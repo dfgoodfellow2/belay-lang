@@ -1,0 +1,1229 @@
+/* runtime.c — the Belay C runtime (M5b).
+ *
+ * The correctness contract: for the same seed and the same program, a compiled
+ * binary must produce byte-identical output to `belay run`. That means this
+ * file reimplements, exactly:
+ *
+ *   - splitmix64 ScratchDb rows (same constants, same shift, same modulo);
+ *   - the logical clock (fixed 2026-01-01T00:00:00Z epoch, +1s per observation);
+ *   - math/rand/v2 PCG (same 128-bit multiply, same DXSM output, same
+ *     Float-free uint64n reduction as Go);
+ *   - print order, audit order, and the canonical Render line.
+ *
+ * Runtime failures print the same structured JSON diagnostic shape as the Go
+ * interpreter and exit 4. Values are allocated with malloc and never freed: a
+ * compiled Belay program is a short-lived process with a fuel bound.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include "belay_rt.h"
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* ------------------------------------------------------------------ */
+/* Allocation                                                          */
+/* ------------------------------------------------------------------ */
+
+static void *bel_xmalloc(size_t n) {
+    void *p = malloc(n == 0 ? 1 : n);
+    if (p == NULL) {
+        fputs("belay runtime: out of memory\n", stderr);
+        exit(1);
+    }
+    return p;
+}
+
+static void *bel_xcalloc(size_t n, size_t size) {
+    void *p = calloc(n == 0 ? 1 : n, size == 0 ? 1 : size);
+    if (p == NULL) {
+        fputs("belay runtime: out of memory\n", stderr);
+        exit(1);
+    }
+    return p;
+}
+
+static char *bel_xstrdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = bel_xmalloc(n);
+    memcpy(p, s, n);
+    return p;
+}
+
+static char *bel_xstrndup(const char *s, size_t n) {
+    char *p = bel_xmalloc(n + 1);
+    memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static bel_val *bel_val_new(bel_val v) {
+    bel_val *p = bel_xmalloc(sizeof *p);
+    *p = v;
+    return p;
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagnostics                                                          */
+/* ------------------------------------------------------------------ */
+
+static void bel_json_escape(FILE *out, const char *s) {
+    const unsigned char *p;
+    fputc('"', out);
+    if (s != NULL) {
+        for (p = (const unsigned char *)s; *p != '\0'; p++) {
+            unsigned char c = *p;
+            switch (c) {
+            case '"':
+                fputs("\\\"", out);
+                break;
+            case '\\':
+                fputs("\\\\", out);
+                break;
+            case '\n':
+                fputs("\\n", out);
+                break;
+            case '\r':
+                fputs("\\r", out);
+                break;
+            case '\t':
+                fputs("\\t", out);
+                break;
+            case '\b':
+                fputs("\\b", out);
+                break;
+            case '\f':
+                fputs("\\f", out);
+                break;
+            default:
+                if (c < 0x20) {
+                    fprintf(out, "\\u%04x", (unsigned)c);
+                } else {
+                    fputc((int)c, out);
+                }
+            }
+        }
+    }
+    fputc('"', out);
+}
+
+static void bel_die(const char *code, int line, int col, const char *msg,
+                    const char *const *hints, int nhints) {
+    int i;
+    fflush(stdout);
+    fputs("{\"code\":", stderr);
+    bel_json_escape(stderr, code);
+    fprintf(stderr, ",\"line\":%d,\"col\":%d,\"message\":", line, col);
+    bel_json_escape(stderr, msg);
+    if (nhints > 0) {
+        fputs(",\"hints\":[", stderr);
+        for (i = 0; i < nhints; i++) {
+            if (i > 0) {
+                fputc(',', stderr);
+            }
+            bel_json_escape(stderr, hints[i]);
+        }
+        fputc(']', stderr);
+    }
+    fputs("}\n", stderr);
+    fflush(stderr);
+    exit(4);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle and evaluation guards                                     */
+/* ------------------------------------------------------------------ */
+
+void bel_gym_init(bel_gym *g, int64_t seed) {
+    memset(g, 0, sizeof *g);
+    g->seed = (uint64_t)seed;
+    g->pcg_hi = (uint64_t)seed;
+    g->pcg_lo = UINT64_C(0x9e3779b97f4a7c15);
+    g->clock_at = 0;
+    g->steps = 0;
+    g->fuel = INT64_C(100000);
+    g->depth = 0;
+    g->max_depth = 256;
+}
+
+void bel_tick(bel_gym *g, int line, int col) {
+    char msg[128];
+    char hint[160];
+    const char *hints[2];
+    g->steps++;
+    if (g->steps > g->fuel) {
+        snprintf(msg, sizeof msg,
+                 "evaluation step budget exhausted after %" PRId64 " steps",
+                 g->fuel);
+        snprintf(hint, sizeof hint, "raise --fuel (currently %" PRId64 " steps)",
+                 g->fuel);
+        hints[0] = hint;
+        hints[1] = "or remove unbounded recursion: bodies have no loops, so "
+                   "recursion is the only way to run forever";
+        bel_die("E_FUEL", line, col, msg, hints, 2);
+    }
+}
+
+void bel_enter(bel_gym *g, int line, int col) {
+    char hint[96];
+    const char *hints[2];
+    bel_tick(g, line, col);
+    if (g->depth >= g->max_depth) {
+        snprintf(hint, sizeof hint, "depth limit: %d", g->max_depth);
+        hints[0] = hint;
+        hints[1] = "recursion is bounded by a depth guard as well as --fuel";
+        bel_die("E_RUNTIME", line, col, "call depth limit exceeded", hints, 2);
+    }
+    g->depth++;
+}
+
+void bel_leave(bel_gym *g) {
+    if (g->depth > 0) {
+        g->depth--;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Value constructors                                                  */
+/* ------------------------------------------------------------------ */
+
+bel_val bel_unit(void) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_UNIT;
+    return v;
+}
+
+bel_val bel_int(int64_t n) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_INT;
+    v.i = n;
+    return v;
+}
+
+bel_val bel_bool(int b) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_BOOL;
+    v.b = b ? 1 : 0;
+    return v;
+}
+
+bel_val bel_string(const char *s) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_STRING;
+    v.s = bel_xstrdup(s == NULL ? "" : s);
+    return v;
+}
+
+bel_val bel_atom(const char *s) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_ATOM;
+    v.s = bel_xstrdup(s == NULL ? "" : s);
+    return v;
+}
+
+bel_val bel_cap(const char *kind, const char *label) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_CAP;
+    v.s = bel_xstrdup(kind == NULL ? "" : kind);
+    v.label = bel_xstrdup(label == NULL ? "" : label);
+    return v;
+}
+
+/* ------------------------------------------------------------------ */
+/* Canonical rendering (interp.Render)                                 */
+/* ------------------------------------------------------------------ */
+
+static void bel_quote(FILE *out, const char *s) {
+    const unsigned char *p;
+    fputc('"', out);
+    if (s != NULL) {
+        for (p = (const unsigned char *)s; *p != '\0'; p++) {
+            unsigned char c = *p;
+            switch (c) {
+            case '"':
+                fputs("\\\"", out);
+                break;
+            case '\\':
+                fputs("\\\\", out);
+                break;
+            case '\n':
+                fputs("\\n", out);
+                break;
+            case '\t':
+                fputs("\\t", out);
+                break;
+            case '\r':
+                fputs("\\r", out);
+                break;
+            case '\a':
+                fputs("\\a", out);
+                break;
+            case '\b':
+                fputs("\\b", out);
+                break;
+            case '\f':
+                fputs("\\f", out);
+                break;
+            case '\v':
+                fputs("\\v", out);
+                break;
+            default:
+                if (c >= 0x20 && c < 0x7f) {
+                    fputc((int)c, out);
+                } else {
+                    fprintf(out, "\\x%02x", (unsigned)c);
+                }
+            }
+        }
+    }
+    fputc('"', out);
+}
+
+static int bel_field_ptr_cmp(const void *pa, const void *pb) {
+    const bel_field *a = *(const bel_field *const *)pa;
+    const bel_field *b = *(const bel_field *const *)pb;
+    return strcmp(a->name, b->name);
+}
+
+static void bel_render_event(FILE *out, bel_tag tag, const char *s) {
+    if (tag == BEL_STRING) {
+        bel_quote(out, s);
+    } else {
+        fputs(s == NULL ? "" : s, out);
+    }
+}
+
+void bel_render_value(FILE *out, bel_val v) {
+    int i;
+    switch (v.tag) {
+    case BEL_UNIT:
+        fputs("()", out);
+        break;
+    case BEL_INT:
+        fprintf(out, "%" PRId64, v.i);
+        break;
+    case BEL_STRING:
+        bel_quote(out, v.s);
+        break;
+    case BEL_ATOM:
+        fputs(v.s == NULL ? "" : v.s, out);
+        break;
+    case BEL_BOOL:
+        fputs(v.b ? "true" : "false", out);
+        break;
+    case BEL_ROW: {
+        bel_field **sorted = bel_xcalloc((size_t)v.nfields, sizeof *sorted);
+        for (i = 0; i < v.nfields; i++) {
+            sorted[i] = &v.fields[i];
+        }
+        qsort(sorted, (size_t)v.nfields, sizeof *sorted, bel_field_ptr_cmp);
+        fputs("Row{", out);
+        for (i = 0; i < v.nfields; i++) {
+            if (i > 0) {
+                fputs(", ", out);
+            }
+            fputs(sorted[i]->name, out);
+            fputs(": ", out);
+            bel_render_value(out, *sorted[i]->val);
+        }
+        fputc('}', out);
+        free(sorted);
+        break;
+    }
+    case BEL_FSNODE:
+        fputs("FsNode{path: ", out);
+        bel_quote(out, v.path);
+        fprintf(out, ", bytes: %zu}", strlen(v.content == NULL ? "" : v.content));
+        break;
+    case BEL_AUDIT:
+        fprintf(out, "AuditEntry{seq: %" PRId64 ", event: ", v.seq);
+        bel_render_event(out, v.evtag, v.evs);
+        fputc('}', out);
+        break;
+    case BEL_LIST:
+        fputc('[', out);
+        for (i = 0; i < v.nitems; i++) {
+            if (i > 0) {
+                fputs(", ", out);
+            }
+            bel_render_value(out, v.items[i]);
+        }
+        fputc(']', out);
+        break;
+    case BEL_CAP:
+        fputs("<capability ", out);
+        fputs(v.s == NULL ? "" : v.s, out);
+        fputc('>', out);
+        break;
+    default:
+        fputs("<value>", out);
+        break;
+    }
+}
+
+static void bel_display(FILE *out, bel_val v) {
+    if (v.tag == BEL_STRING) {
+        fputs(v.s == NULL ? "" : v.s, out);
+    } else {
+        bel_render_value(out, v);
+    }
+}
+
+static const char *bel_type_name(bel_val v) {
+    switch (v.tag) {
+    case BEL_INT:
+        return "Int";
+    case BEL_STRING:
+        return "String";
+    case BEL_ATOM:
+        return "Atom";
+    case BEL_BOOL:
+        return "Bool";
+    case BEL_UNIT:
+        return "Unit";
+    case BEL_ROW:
+        return "Row";
+    case BEL_FSNODE:
+        return "FsNode";
+    case BEL_AUDIT:
+        return "AuditEntry";
+    case BEL_LIST:
+        return "List";
+    case BEL_CAP:
+        return "Capability";
+    default:
+        return "value";
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* ScratchDb: splitmix64, exactly as interp/scratchdb.go                */
+/* ------------------------------------------------------------------ */
+
+static uint64_t bel_mix(uint64_t x) {
+    x += UINT64_C(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return x ^ (x >> 31);
+}
+
+static bel_field bel_mkfield(const char *name, bel_val v) {
+    bel_field f;
+    f.name = (char *)name;
+    f.val = bel_val_new(v);
+    return f;
+}
+
+static const char *const bel_scratch_names[] = {
+    "Ada",    "Babbage", "Curie",   "Dijkstra", "Euler",    "Feynman",
+    "Grace",  "Hopper",  "Lovelace", "Noether", "Ritchie",  "Turing",
+};
+
+static const char *const bel_scratch_tags[] = {
+    ".alpha",
+    ".beta",
+    ".gamma",
+    ".delta",
+};
+
+#define BEL_SCRATCH_ROWS 10
+
+static bel_val bel_db_row(bel_gym *g, int64_t id) {
+    uint64_t n = (uint64_t)id;
+    uint64_t name_i = (bel_mix(g->seed ^ n ^ UINT64_C(0x6e616d65)) >> 33) %
+                      (uint64_t)(sizeof bel_scratch_names / sizeof bel_scratch_names[0]);
+    uint64_t tag_i = (bel_mix(g->seed ^ n ^ UINT64_C(0x746167)) >> 33) %
+                     (uint64_t)(sizeof bel_scratch_tags / sizeof bel_scratch_tags[0]);
+    int64_t value = (int64_t)(bel_mix(g->seed ^ n ^ UINT64_C(0x76616c75)) % 1000);
+    bel_val v;
+    bel_field *fields = bel_xcalloc(4, sizeof *fields);
+    fields[0] = bel_mkfield("id", bel_int(id));
+    fields[1] = bel_mkfield("name", bel_string(bel_scratch_names[name_i]));
+    fields[2] = bel_mkfield("tag", bel_atom(bel_scratch_tags[tag_i]));
+    fields[3] = bel_mkfield("value", bel_int(value));
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_ROW;
+    v.fields = fields;
+    v.nfields = 4;
+    return v;
+}
+
+/* ------------------------------------------------------------------ */
+/* math/rand/v2 PCG, exactly as Go's rand.NewPCG + Uint64 + Int64N       */
+/* ------------------------------------------------------------------ */
+
+static void bel_mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+    uint64_t a0 = a & UINT64_C(0xffffffff);
+    uint64_t a1 = a >> 32;
+    uint64_t b0 = b & UINT64_C(0xffffffff);
+    uint64_t b1 = b >> 32;
+    uint64_t p00 = a0 * b0;
+    uint64_t p01 = a0 * b1;
+    uint64_t p10 = a1 * b0;
+    uint64_t p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (p01 & UINT64_C(0xffffffff)) +
+                   (p10 & UINT64_C(0xffffffff));
+    *lo = (mid << 32) | (p00 & UINT64_C(0xffffffff));
+    *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
+static uint64_t bel_add64(uint64_t a, uint64_t b, uint64_t *carry) {
+    uint64_t s = a + b;
+    *carry = (s < a) ? 1 : 0;
+    return s;
+}
+
+static void bel_pcg_next(bel_gym *g, uint64_t *hi_out, uint64_t *lo_out) {
+    const uint64_t mul_hi = UINT64_C(2549297995355413924);
+    const uint64_t mul_lo = UINT64_C(4865540595714422341);
+    const uint64_t inc_hi = UINT64_C(6364136223846793005);
+    const uint64_t inc_lo = UINT64_C(1442695040888963407);
+    uint64_t hi, lo, carry;
+    bel_mul64(g->pcg_lo, mul_lo, &hi, &lo);
+    hi += g->pcg_hi * mul_lo + g->pcg_lo * mul_hi;
+    lo = bel_add64(lo, inc_lo, &carry);
+    hi = hi + inc_hi + carry;
+    g->pcg_lo = lo;
+    g->pcg_hi = hi;
+    *hi_out = hi;
+    *lo_out = lo;
+}
+
+static uint64_t bel_uint64(bel_gym *g) {
+    const uint64_t cheap_mul = UINT64_C(0xda942042e4dd58b5);
+    uint64_t hi, lo;
+    bel_pcg_next(g, &hi, &lo);
+    hi ^= hi >> 32;
+    hi *= cheap_mul;
+    hi ^= hi >> 48;
+    hi *= (lo | 1);
+    return hi;
+}
+
+static uint64_t bel_uint64n(bel_gym *g, uint64_t n) {
+    uint64_t hi, lo;
+    if ((n & (n - 1)) == 0) {
+        return bel_uint64(g) & (n - 1);
+    }
+    bel_mul64(bel_uint64(g), n, &hi, &lo);
+    if (lo < n) {
+        uint64_t thresh = (uint64_t)(-n) % n;
+        while (lo < thresh) {
+            bel_mul64(bel_uint64(g), n, &hi, &lo);
+        }
+    }
+    return hi;
+}
+
+/* ------------------------------------------------------------------ */
+/* Virtual filesystem: path.Clean + map semantics                      */
+/* ------------------------------------------------------------------ */
+
+static char *bel_clean_path(const char *raw) {
+    const char *p = raw;
+    char **segs = NULL;
+    size_t nsegs = 0, capsegs = 0;
+    size_t i, len;
+    char *out;
+
+    while (*p != '\0') {
+        const char *start;
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        len = (size_t)(p - start);
+        if (len == 1 && start[0] == '.') {
+            continue;
+        }
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (nsegs > 0) {
+                nsegs--;
+            }
+            continue;
+        }
+        if (nsegs == capsegs) {
+            capsegs = capsegs == 0 ? 4 : capsegs * 2;
+            segs = realloc(segs, capsegs * sizeof *segs);
+            if (segs == NULL) {
+                fputs("belay runtime: out of memory\n", stderr);
+                exit(1);
+            }
+        }
+        segs[nsegs++] = bel_xstrndup(start, len);
+    }
+
+    len = 1; /* leading slash */
+    for (i = 0; i < nsegs; i++) {
+        len += strlen(segs[i]) + 1;
+    }
+    out = bel_xmalloc(len + 1);
+    out[0] = '/';
+    out[1] = '\0';
+    {
+        size_t at = 1;
+        for (i = 0; i < nsegs; i++) {
+            size_t slen = strlen(segs[i]);
+            if (at > 1) {
+                out[at++] = '/';
+            }
+            memcpy(out + at, segs[i], slen);
+            at += slen;
+            free(segs[i]);
+        }
+        out[at] = '\0';
+    }
+    free(segs);
+    return out;
+}
+
+static int bel_path_under(const char *p, const char *prefix) {
+    size_t n;
+    if (strcmp(prefix, "/") == 0) {
+        return 1;
+    }
+    n = strlen(prefix);
+    return strcmp(p, prefix) == 0 ||
+           (strncmp(p, prefix, n) == 0 && p[n] == '/');
+}
+
+static int bel_fs_find(bel_gym *g, const char *path) {
+    int i;
+    for (i = 0; i < g->nfiles; i++) {
+        if (strcmp(g->files[i].path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bel_val bel_fs_write(bel_gym *g, const char *path, const char *content) {
+    int i = bel_fs_find(g, path);
+    bel_val v;
+    if (i >= 0) {
+        free(g->files[i].content);
+        g->files[i].content = bel_xstrdup(content);
+    } else {
+        if (g->nfiles == g->capfiles) {
+            g->capfiles = g->capfiles == 0 ? 8 : g->capfiles * 2;
+            g->files = realloc(g->files, (size_t)g->capfiles * sizeof *g->files);
+            if (g->files == NULL) {
+                fputs("belay runtime: out of memory\n", stderr);
+                exit(1);
+            }
+        }
+        g->files[g->nfiles].path = bel_xstrdup(path);
+        g->files[g->nfiles].content = bel_xstrdup(content);
+        g->nfiles++;
+    }
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_FSNODE;
+    v.path = bel_xstrdup(path);
+    v.content = bel_xstrdup(content);
+    return v;
+}
+
+/* ------------------------------------------------------------------ */
+/* Argument helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+static const char *bel_method_sig(const char *kind, const char *method) {
+    if (strcmp(kind, "fs") == 0) {
+        if (strcmp(method, "read") == 0) return "read(path: String) -> String";
+        if (strcmp(method, "write") == 0) return "write(path: String, content: String) -> FsNode";
+        if (strcmp(method, "exists") == 0) return "exists(path: String) -> Bool";
+        if (strcmp(method, "list") == 0) return "list(path: String) -> List<String>";
+        if (strcmp(method, "delete") == 0) return "delete(path: String) -> Unit";
+    } else if (strcmp(kind, "db") == 0) {
+        if (strcmp(method, "row") == 0) return "row(id: Int) -> Row";
+        if (strcmp(method, "count") == 0) return "count() -> Int";
+        if (strcmp(method, "rows") == 0) return "rows() -> List<Row>";
+    } else if (strcmp(kind, "clock") == 0) {
+        if (strcmp(method, "now") == 0) return "now() -> Int";
+        if (strcmp(method, "iso") == 0) return "iso() -> String";
+    } else if (strcmp(kind, "random") == 0) {
+        if (strcmp(method, "next") == 0) return "next() -> Int";
+        if (strcmp(method, "int") == 0) return "int(max: Int) -> Int";
+    } else if (strcmp(kind, "print") == 0) {
+        if (strcmp(method, "print") == 0) return "print(value) -> Unit";
+        if (strcmp(method, "write") == 0) return "write(value) -> Unit";
+    } else if (strcmp(kind, "audit") == 0) {
+        if (strcmp(method, "record") == 0) return "record(event: Atom | String) -> AuditEntry";
+        if (strcmp(method, "count") == 0) return "count() -> Int";
+        if (strcmp(method, "entries") == 0) return "entries() -> List<AuditEntry>";
+    }
+    return "";
+}
+
+static void bel_want_args(bel_gym *g, const char *kind, const char *method,
+                          int nargs, int want, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    const char *sig;
+    if (nargs == want) {
+        return;
+    }
+    snprintf(msg, sizeof msg, "`%s.%s` expects %d argument(s), got %d", kind,
+             method, want, nargs);
+    sig = bel_method_sig(kind, method);
+    if (sig[0] != '\0') {
+        static char hint[192];
+        snprintf(hint, sizeof hint, "signature: `%s`", sig);
+        hints[0] = hint;
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+    (void)g;
+}
+
+static const char *bel_arg_string(bel_gym *g, const char *kind,
+                                  const char *method, bel_val *args, int idx,
+                                  int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    const char *sig;
+    if (args[idx].tag == BEL_STRING) {
+        return args[idx].s == NULL ? "" : args[idx].s;
+    }
+    snprintf(msg, sizeof msg,
+             "argument %d to `%s.%s` must be String, got %s", idx + 1, kind,
+             method, bel_type_name(args[idx]));
+    sig = bel_method_sig(kind, method);
+    if (sig[0] != '\0') {
+        static char hint[192];
+        snprintf(hint, sizeof hint, "signature: `%s`", sig);
+        hints[0] = hint;
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+    (void)g;
+    return "";
+}
+
+static int64_t bel_arg_int(bel_gym *g, const char *kind, const char *method,
+                           bel_val *args, int idx, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    const char *sig;
+    if (args[idx].tag == BEL_INT) {
+        return args[idx].i;
+    }
+    snprintf(msg, sizeof msg, "argument %d to `%s.%s` must be Int, got %s",
+             idx + 1, kind, method, bel_type_name(args[idx]));
+    sig = bel_method_sig(kind, method);
+    if (sig[0] != '\0') {
+        static char hint[192];
+        snprintf(hint, sizeof hint, "signature: `%s`", sig);
+        hints[0] = hint;
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+    (void)g;
+    return 0;
+}
+
+static char *bel_arg_path(bel_gym *g, const char *kind, const char *method,
+                          bel_val *args, int idx, int line, int col) {
+    const char *raw = bel_arg_string(g, kind, method, args, idx, line, col);
+    char msg[256];
+    const char *hints[2];
+    if (raw[0] == '\0') {
+        snprintf(msg, sizeof msg, "invalid scratch path: \"%s\"", raw);
+        hints[0] = "paths are non-empty strings, scoped under the virtual root `/`";
+        hints[1] = "try `/notes/report.txt`";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    return bel_clean_path(raw);
+}
+
+/* ------------------------------------------------------------------ */
+/* Capability field access and dispatch                                */
+/* ------------------------------------------------------------------ */
+
+static const char *bel_kind_methods(const char *kind) {
+    if (strcmp(kind, "fs") == 0) return "delete, exists, list, read, write";
+    if (strcmp(kind, "db") == 0) return "count, row, rows";
+    if (strcmp(kind, "clock") == 0) return "iso, now";
+    if (strcmp(kind, "random") == 0) return "int, next";
+    if (strcmp(kind, "print") == 0) return "print, write";
+    if (strcmp(kind, "audit") == 0) return "count, entries, record";
+    return "";
+}
+
+static int bel_has_method(const char *kind, const char *method) {
+    const char *m = bel_kind_methods(kind);
+    size_t n = strlen(method);
+    const char *p = m;
+    while (*p != '\0') {
+        const char *start = p;
+        while (*p != '\0' && *p != ',' && *p != ' ') {
+            p++;
+        }
+        if ((size_t)(p - start) == n && strncmp(start, method, n) == 0) {
+            return 1;
+        }
+        while (*p == ',' || *p == ' ') {
+            p++;
+        }
+    }
+    return 0;
+}
+
+bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col) {
+    char msg[320];
+    const char *hints[2];
+    int i;
+
+    switch (v.tag) {
+    case BEL_ROW:
+        for (i = 0; i < v.nfields; i++) {
+            if (strcmp(v.fields[i].name, name) == 0) {
+                return *v.fields[i].val;
+            }
+        }
+        snprintf(msg, sizeof msg, "value of type Row has no field `%s`", name);
+        bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+        break;
+    case BEL_FSNODE:
+        if (strcmp(name, "path") == 0) return bel_string(v.path);
+        if (strcmp(name, "content") == 0) return bel_string(v.content);
+        if (strcmp(name, "bytes") == 0)
+            return bel_int((int64_t)strlen(v.content == NULL ? "" : v.content));
+        snprintf(msg, sizeof msg, "value of type FsNode has no field `%s`", name);
+        hints[0] = "fields available: bytes, content, path";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        break;
+    case BEL_AUDIT:
+        if (strcmp(name, "seq") == 0) return bel_int(v.seq);
+        if (strcmp(name, "event") == 0) {
+            if (v.evtag == BEL_STRING) return bel_string(v.evs);
+            return bel_atom(v.evs);
+        }
+        snprintf(msg, sizeof msg, "value of type AuditEntry has no field `%s`", name);
+        hints[0] = "fields available: event, seq";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        break;
+    case BEL_CAP:
+        snprintf(msg, sizeof msg, "capability `%s` has methods, not fields",
+                 v.label == NULL ? "" : v.label);
+        hints[0] = "capability methods are called: `receiver.method(args)`";
+        hints[1] = "available methods:";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        break;
+    default:
+        snprintf(msg, sizeof msg, "value of type %s has no field `%s`",
+                 bel_type_name(v), name);
+        hints[0] = "a value of this type has no fields";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        break;
+    }
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col) {
+    char msg[256];
+    const char *hints[2];
+    snprintf(msg, sizeof msg, "value of type %s is not callable", bel_type_name(v));
+    hints[0] = "capabilities are called as `cap.method(args)`";
+    hints[1] = "fields are read with `.name`, not `(...)`";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col) {
+    const char *hints[1];
+    hints[0] = "callees are capability methods, same-file function names, or fields";
+    bel_die("E_RUNTIME", line, col, "expression is not callable", hints, 1);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_type_namespace(bel_gym *g, const char *ns, const char *method,
+                              int line, int col) {
+    char msg[256];
+    char hint[320];
+    const char *hints[2];
+    snprintf(msg, sizeof msg, "type namespace `%s` is not available in the gym",
+             ns);
+    hints[0] = "the gym dispatches capability methods and same-file functions only";
+    snprintf(hint, sizeof hint,
+             "`%s.%s` needs the stdlib/foreign surface (M5)", ns, method);
+    hints[1] = hint;
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_unknown_symbol(bel_gym *g, const char *name, int line, int col) {
+    char msg[256];
+    const char *hints[2];
+    snprintf(msg, sizeof msg, "unknown symbol: %s", name);
+    hints[0] = "body symbols resolve to parameters and earlier `let` bindings only";
+    hints[1] = "add it as a parameter, or bind it with `let` before use";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_unknown_call(bel_gym *g, const char *name, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    snprintf(msg, sizeof msg, "unknown function: %s", name);
+    hints[0] = "call a same-file function by name, or a capability method as `cap.method(args)`";
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col) {
+    char msg[320];
+    const char *hints[1];
+    snprintf(msg, sizeof msg, "integer literal out of range: %s", text);
+    hints[0] = "integer literals are 64-bit signed values";
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_hole(bel_gym *g, int line, int col) {
+    const char *hints[2];
+    hints[0] = "replace `...` with an expression";
+    hints[1] = "holes are never filled automatically";
+    bel_die("E_HOLE", line, col, "incomplete: this hole was never filled", hints,
+            2);
+    (void)g;
+    return bel_unit();
+}
+
+bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
+                     int col) {
+    char msg[256];
+    const char *hints[1];
+    snprintf(msg, sizeof msg, "`%s` expects %d argument(s), got %d", fn, want,
+             got);
+    hints[0] = "check the declared signature; calls are positional";
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+    return bel_unit();
+}
+
+/* ------------------------------------------------------------------ */
+/* Capability methods                                                  */
+/* ------------------------------------------------------------------ */
+
+#define BEL_EPOCH_MS INT64_C(1767225600000) /* 2026-01-01T00:00:00Z */
+
+static int bel_strptr_cmp(const void *pa, const void *pb) {
+    const char *a = *(const char *const *)pa;
+    const char *b = *(const char *const *)pb;
+    return strcmp(a, b);
+}
+
+static bel_val bel_call_fs(bel_gym *g, const char *method, bel_val *args,
+                           int nargs, int line, int col) {
+    char *path;
+    int i;
+    if (strcmp(method, "write") == 0) {
+        const char *content;
+        bel_want_args(g, "fs", method, nargs, 2, line, col);
+        path = bel_arg_path(g, "fs", method, args, 0, line, col);
+        content = bel_arg_string(g, "fs", method, args, 1, line, col);
+        return bel_fs_write(g, path, content);
+    }
+    if (strcmp(method, "read") == 0) {
+        char msg[320];
+        const char *hints[2];
+        bel_want_args(g, "fs", method, nargs, 1, line, col);
+        path = bel_arg_path(g, "fs", method, args, 0, line, col);
+        i = bel_fs_find(g, path);
+        if (i < 0) {
+            snprintf(msg, sizeof msg, "no such file in the scratch fs: \"%s\"",
+                     path);
+            hints[0] = "the gym filesystem is in-memory and starts empty";
+            hints[1] = "write it first with `fs.write(path, content)`";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        return bel_string(g->files[i].content);
+    }
+    if (strcmp(method, "exists") == 0) {
+        bel_want_args(g, "fs", method, nargs, 1, line, col);
+        path = bel_arg_path(g, "fs", method, args, 0, line, col);
+        return bel_bool(bel_fs_find(g, path) >= 0);
+    }
+    if (strcmp(method, "list") == 0) {
+        char **keys;
+        int nkeys = 0;
+        bel_val out;
+        bel_want_args(g, "fs", method, nargs, 1, line, col);
+        path = bel_arg_path(g, "fs", method, args, 0, line, col);
+        keys = bel_xcalloc((size_t)g->nfiles, sizeof *keys);
+        for (i = 0; i < g->nfiles; i++) {
+            if (bel_path_under(g->files[i].path, path)) {
+                keys[nkeys++] = g->files[i].path;
+            }
+        }
+        qsort(keys, (size_t)nkeys, sizeof *keys, bel_strptr_cmp);
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_LIST;
+        out.nitems = nkeys;
+        out.items = bel_xcalloc((size_t)nkeys, sizeof *out.items);
+        for (i = 0; i < nkeys; i++) {
+            out.items[i] = bel_string(keys[i]);
+        }
+        free(keys);
+        return out;
+    }
+    if (strcmp(method, "delete") == 0) {
+        char msg[320];
+        bel_want_args(g, "fs", method, nargs, 1, line, col);
+        path = bel_arg_path(g, "fs", method, args, 0, line, col);
+        i = bel_fs_find(g, path);
+        if (i < 0) {
+            snprintf(msg, sizeof msg, "no such file in the scratch fs: \"%s\"",
+                     path);
+            bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+        }
+        free(g->files[i].path);
+        free(g->files[i].content);
+        memmove(&g->files[i], &g->files[i + 1],
+                (size_t)(g->nfiles - i - 1) * sizeof *g->files);
+        g->nfiles--;
+        return bel_unit();
+    }
+    return bel_unit();
+}
+
+static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
+                           int nargs, int line, int col) {
+    if (strcmp(method, "row") == 0) {
+        int64_t id;
+        char msg[256];
+        char hint[128];
+        const char *hints[2];
+        bel_want_args(g, "db", method, nargs, 1, line, col);
+        id = bel_arg_int(g, "db", method, args, 0, line, col);
+        if (id < 1 || id > BEL_SCRATCH_ROWS) {
+            snprintf(msg, sizeof msg, "no scratch row with id %" PRId64, id);
+            snprintf(hint, sizeof hint, "the gym ScratchDb has ids 1..%d",
+                     BEL_SCRATCH_ROWS);
+            hints[0] = hint;
+            hints[1] = "call `db.rows()` to list them, or `db.count()` for the count";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        return bel_db_row(g, id);
+    }
+    if (strcmp(method, "count") == 0) {
+        bel_want_args(g, "db", method, nargs, 0, line, col);
+        return bel_int(BEL_SCRATCH_ROWS);
+    }
+    if (strcmp(method, "rows") == 0) {
+        bel_val out;
+        int i;
+        bel_want_args(g, "db", method, nargs, 0, line, col);
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_LIST;
+        out.nitems = BEL_SCRATCH_ROWS;
+        out.items = bel_xcalloc((size_t)BEL_SCRATCH_ROWS, sizeof *out.items);
+        for (i = 0; i < BEL_SCRATCH_ROWS; i++) {
+            out.items[i] = bel_db_row(g, (int64_t)(i + 1));
+        }
+        return out;
+    }
+    return bel_unit();
+}
+
+static bel_val bel_call_clock(bel_gym *g, const char *method, bel_val *args,
+                              int nargs, int line, int col) {
+    int64_t ms;
+    bel_want_args(g, "clock", method, nargs, 0, line, col);
+    ms = BEL_EPOCH_MS + g->clock_at * INT64_C(1000);
+    g->clock_at++;
+    if (strcmp(method, "now") == 0) {
+        return bel_int(ms);
+    }
+    if (strcmp(method, "iso") == 0) {
+        time_t sec = (time_t)(ms / 1000);
+        struct tm tmv;
+        struct tm *tmp = gmtime(&sec);
+        char buf[64];
+        if (tmp == NULL) {
+            return bel_string("1970-01-01T00:00:00Z");
+        }
+        tmv = *tmp;
+        strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+        return bel_string(buf);
+    }
+    (void)args;
+    return bel_unit();
+}
+
+static bel_val bel_call_random(bel_gym *g, const char *method, bel_val *args,
+                               int nargs, int line, int col) {
+    if (strcmp(method, "next") == 0) {
+        bel_want_args(g, "random", method, nargs, 0, line, col);
+        return bel_int((int64_t)(bel_uint64(g) >> 1));
+    }
+    if (strcmp(method, "int") == 0) {
+        int64_t max;
+        char msg[256];
+        char hint[96];
+        const char *hints[2];
+        bel_want_args(g, "random", method, nargs, 1, line, col);
+        max = bel_arg_int(g, "random", method, args, 0, line, col);
+        if (max <= 0) {
+            snprintf(msg, sizeof msg, "random.int requires a positive bound");
+            snprintf(hint, sizeof hint, "got %" PRId64, max);
+            hints[0] = hint;
+            hints[1] = "try `random.int(100)`";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        return bel_int((int64_t)bel_uint64n(g, (uint64_t)max));
+    }
+    return bel_unit();
+}
+
+static bel_val bel_call_print(bel_gym *g, const char *method, bel_val *args,
+                              int nargs, int line, int col) {
+    bel_want_args(g, "print", method, nargs, 1, line, col);
+    bel_display(stdout, args[0]);
+    if (strcmp(method, "print") == 0) {
+        fputc('\n', stdout);
+    }
+    (void)g;
+    return bel_unit();
+}
+
+static bel_val bel_call_audit(bel_gym *g, const char *method, bel_val *args,
+                              int nargs, int line, int col) {
+    if (strcmp(method, "record") == 0) {
+        char msg[320];
+        const char *hints[1];
+        bel_val out;
+        bel_audit *entry;
+        bel_want_args(g, "audit", method, nargs, 1, line, col);
+        if (args[0].tag != BEL_ATOM && args[0].tag != BEL_STRING) {
+            snprintf(msg, sizeof msg,
+                     "audit.record expects an Atom or String event, got %s",
+                     bel_type_name(args[0]));
+            hints[0] = "try `audit.record(.report_read)`";
+            bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        }
+        if (g->naudit == g->capaudit) {
+            g->capaudit = g->capaudit == 0 ? 8 : g->capaudit * 2;
+            g->audit = realloc(g->audit, (size_t)g->capaudit * sizeof *g->audit);
+            if (g->audit == NULL) {
+                fputs("belay runtime: out of memory\n", stderr);
+                exit(1);
+            }
+        }
+        entry = &g->audit[g->naudit];
+        entry->seq = (int64_t)g->naudit + 1;
+        entry->evtag = args[0].tag;
+        entry->evs = bel_xstrdup(args[0].s == NULL ? "" : args[0].s);
+        g->naudit++;
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_AUDIT;
+        out.seq = entry->seq;
+        out.evtag = entry->evtag;
+        out.evs = bel_xstrdup(entry->evs);
+        return out;
+    }
+    if (strcmp(method, "count") == 0) {
+        bel_want_args(g, "audit", method, nargs, 0, line, col);
+        return bel_int((int64_t)g->naudit);
+    }
+    if (strcmp(method, "entries") == 0) {
+        bel_val out;
+        int i;
+        bel_want_args(g, "audit", method, nargs, 0, line, col);
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_LIST;
+        out.nitems = g->naudit;
+        out.items = bel_xcalloc((size_t)g->naudit, sizeof *out.items);
+        for (i = 0; i < g->naudit; i++) {
+            out.items[i].tag = BEL_AUDIT;
+            out.items[i].seq = g->audit[i].seq;
+            out.items[i].evtag = g->audit[i].evtag;
+            out.items[i].evs = bel_xstrdup(g->audit[i].evs);
+        }
+        return out;
+    }
+    return bel_unit();
+}
+
+bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
+                     bel_val *args, int nargs, int line, int col) {
+    const char *kind = recv.s == NULL ? "" : recv.s;
+    char msg[320];
+    char hint[256];
+    const char *hints[3];
+
+    if (recv.tag != BEL_CAP) {
+        snprintf(msg, sizeof msg, "value of type %s is not callable",
+                 bel_type_name(recv));
+        hints[0] = "capabilities are called as `cap.method(args)`";
+        hints[1] = "fields are read with `.name`, not `(...)`";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    if (strcmp(kind, "net") == 0) {
+        hints[0] = "the gym profile grants fs, db, clock, random, print, and audit; net is NONE in v0";
+        hints[1] = "a demo that needs the network is a demo of the wrong thing";
+        hints[2] = "remove the call, or run it outside the gym";
+        bel_die("E_RUNTIME", line, col, "no network in the gym", hints, 3);
+    }
+    if (strcmp(kind, "missing") == 0) {
+        snprintf(msg, sizeof msg,
+                 "capability `%s` is not part of the gym profile",
+                 recv.label == NULL ? "" : recv.label);
+        hints[0] = "the gym grants fs, db, clock, random, print, and audit; net is NONE";
+        hints[1] = "capability method results are not modeled for this type";
+        hints[2] = "remove the call, or declare the demo capability that should back it";
+        bel_die("E_RUNTIME", line, col, msg, hints, 3);
+    }
+    if (!bel_has_method(kind, method)) {
+        snprintf(msg, sizeof msg, "capability `%s` has no method `%s`", kind,
+                 method);
+        snprintf(hint, sizeof hint, "available methods on `%s`: %s", kind,
+                 bel_kind_methods(kind));
+        hints[0] = hint;
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    if (strcmp(kind, "fs") == 0) {
+        return bel_call_fs(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "db") == 0) {
+        return bel_call_db(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "clock") == 0) {
+        return bel_call_clock(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "random") == 0) {
+        return bel_call_random(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "print") == 0) {
+        return bel_call_print(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "audit") == 0) {
+        return bel_call_audit(g, method, args, nargs, line, col);
+    }
+    snprintf(msg, sizeof msg, "capability `%s` has no runtime", kind);
+    bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+    return bel_unit();
+}

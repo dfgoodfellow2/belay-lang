@@ -1,0 +1,12 @@
+fn get(row: Row) -> String
+{
+  row.name
+}
+
+fn main(db: DbCapability, out: PrintCapability) -> Int
+{
+  let row = db.row(1)
+  let name = get(row)
+  let _ = out.print(name)
+  db.count()
+}

@@ -1,0 +1,123 @@
+/* belay_rt.h — the Belay C runtime (M5b).
+ *
+ * This header is the contract between generated C and the runtime that backs
+ * the gym capability profile: a virtual in-memory filesystem, a splitmix64
+ * ScratchDb, a logical clock, a seeded PCG random source, print, and an
+ * append-only audit log. Net is NONE and reports a runtime error, matching the
+ * Go gym exactly.
+ *
+ * The value model mirrors interp/value.go: Int, String, Atom, Bool, Unit, Row,
+ * FsNode, AuditEntry, List, and a capability handle. Values are small flat
+ * structs; allocation is arena-free (malloc, never freed) because a compiled
+ * Belay program is a short-lived process bounded by its fuel budget.
+ */
+#ifndef BELAY_RT_H
+#define BELAY_RT_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+typedef struct bel_gym bel_gym;
+typedef struct bel_val bel_val;
+typedef struct bel_field bel_field;
+
+typedef enum {
+    BEL_UNIT = 0,
+    BEL_INT,
+    BEL_STRING,
+    BEL_ATOM,
+    BEL_BOOL,
+    BEL_ROW,
+    BEL_FSNODE,
+    BEL_AUDIT,
+    BEL_LIST,
+    BEL_CAP
+} bel_tag;
+
+struct bel_field {
+    char *name;
+    bel_val *val;
+};
+
+struct bel_val {
+    bel_tag tag;
+    int64_t i;          /* Int */
+    int b;              /* Bool */
+    char *s;            /* String, Atom, capability kind */
+    char *label;        /* capability label for diagnostics */
+    char *path;         /* FsNode path */
+    char *content;      /* FsNode content */
+    bel_field *fields;  /* Row fields */
+    int nfields;
+    bel_val *items;     /* List items */
+    int nitems;
+    int64_t seq;        /* AuditEntry sequence number */
+    bel_tag evtag;      /* AuditEntry event tag (String or Atom) */
+    char *evs;          /* AuditEntry event payload */
+};
+
+typedef struct {
+    char *path;
+    char *content;
+} bel_file;
+
+typedef struct {
+    int64_t seq;
+    bel_tag evtag;
+    char *evs;
+} bel_audit;
+
+struct bel_gym {
+    uint64_t seed;
+    uint64_t pcg_hi, pcg_lo;
+    int64_t clock_at;
+    int64_t steps;
+    int64_t fuel;
+    int depth;
+    int max_depth;
+    bel_file *files;
+    int nfiles;
+    int capfiles;
+    bel_audit *audit;
+    int naudit;
+    int capaudit;
+};
+
+/* Lifecycle and evaluation guards. */
+void bel_gym_init(bel_gym *g, int64_t seed);
+void bel_enter(bel_gym *g, int line, int col);
+void bel_leave(bel_gym *g);
+void bel_tick(bel_gym *g, int line, int col);
+
+/* Value constructors. */
+bel_val bel_unit(void);
+bel_val bel_int(int64_t n);
+bel_val bel_bool(int b);
+bel_val bel_string(const char *s);
+bel_val bel_atom(const char *s);
+bel_val bel_cap(const char *kind, const char *label);
+
+/* Evaluation helpers used by generated code. Every diagnostic-producing
+ * helper either returns a value or terminates the process with a structured
+ * JSON runtime error on stderr and exit code 4, matching `belay run`. */
+bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col);
+bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
+                     bel_val *args, int nargs, int line, int col);
+bel_val bel_rt_type_namespace(bel_gym *g, const char *ns, const char *method,
+                              int line, int col);
+bel_val bel_rt_unknown_symbol(bel_gym *g, const char *name, int line, int col);
+bel_val bel_rt_unknown_call(bel_gym *g, const char *name, int line, int col);
+bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col);
+bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col);
+bel_val bel_rt_hole(bel_gym *g, int line, int col);
+bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
+                     int line, int col);
+
+/* Canonical rendering. `bel_render_value` matches interp.Render; the final
+ * line of a compiled program is this form. Display (raw strings) is internal
+ * to print. */
+void bel_render_value(FILE *out, bel_val v);
+
+#endif /* BELAY_RT_H */

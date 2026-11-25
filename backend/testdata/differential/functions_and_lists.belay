@@ -1,0 +1,38 @@
+# testdata/differential/functions_and_lists.belay — same-file calls, a
+# capability passed as an argument, field chains, list values, and lexical
+# shadowing. Differential fixture.
+
+fn first_row(db: DbCapability) -> Row
+{
+  db.row(1)
+}
+
+fn row_name(row: Row) -> String
+{
+  row.name
+}
+
+fn announce(out: PrintCapability, text: String) -> Unit
+{
+  out.print(text)
+}
+
+fn main(db: DbCapability, out: PrintCapability, scratch: FsCapability) -> String
+{
+  let first = first_row(db)
+  let name = row_name(first)
+  let every = db.rows()
+  let _ = out.print(every)
+  let _ = out.print(first.tag)
+  let _ = announce(out, name)
+  let _ = scratch.write("/a.txt", "aye")
+  let _ = scratch.write("/dir/b.txt", "bee")
+  let listing = scratch.list("/")
+  let _ = out.print(listing)
+  let _ = scratch.delete("/a.txt")
+  let after = scratch.list("/")
+  let _ = out.print(after)
+  let name = "shadowed"
+  let _ = announce(out, name)
+  name
+}

@@ -129,6 +129,28 @@ func capabilityKind(head string) string {
 	return ""
 }
 
+// CapabilityKind reports the gym family a declared parameter type binds to.
+// ok is false when the type is not a capability at all; kind is empty when the
+// type names a capability the gym profile does not provide (the runtime binds a
+// missing stub, matching CapabilityFor). The C backend uses this so its
+// capability dispatch is the same name-based mapping as the interpreter's.
+func CapabilityKind(t *syntax.Type) (kind string, ok bool) {
+	head, ok := capabilityHead(t)
+	if !ok {
+		return "", false
+	}
+	return capabilityKind(head), true
+}
+
+// CapabilityLabel returns the declared capability head, used for diagnostics
+// and for the runtime stub's name when kind is empty.
+func CapabilityLabel(t *syntax.Type) string {
+	if head, ok := capabilityHead(t); ok {
+		return head
+	}
+	return typeLabel(t)
+}
+
 func typeLabel(t *syntax.Type) string {
 	if t == nil {
 		return "unknown"

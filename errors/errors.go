@@ -87,6 +87,13 @@ const (
 	// whose type name or arguments carry a read-only marker (`Read`, `read`,
 	// or a standalone `ro`).
 	EGetSafety Code = "E_GET_SAFETY"
+
+	// EBuild reports a failure in the C backend: an unsupported construct
+	// (a foreign declaration in C v1), a non-capability entry parameter, or
+	// a compiler invocation that failed. The compiler's stderr is attached
+	// as a hint. `belay build` exits 2 for E_BUILD; a missing C compiler is
+	// an environment failure (exit 1), reported separately.
+	EBuild Code = "E_BUILD"
 )
 
 // Err is one structured diagnostic.
@@ -288,6 +295,13 @@ func Fuel(line, col, limit int) *Err {
 // msg names the failure and hints carry the next moves.
 func Runtime(line, col int, msg string, hints ...string) *Err {
 	return newErr(ERuntime, line, col, msg, hints)
+}
+
+// Build builds an E_BUILD diagnostic for a C-backend failure. It is a program
+// error (exit 2) for unsupported constructs and for a failing compiler
+// invocation; the compiler's stderr, when present, is attached as a hint.
+func Build(line, col int, msg string, hints ...string) *Err {
+	return newErr(EBuild, line, col, msg, hints)
 }
 
 // Foreign builds an E_FOREIGN diagnostic for a foreign call attempted in the

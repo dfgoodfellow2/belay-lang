@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M5a implementation**: the surface
+This repository is the compiler. It is the **M5b implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -16,7 +16,10 @@ as a subprocess, and reports either a proof or a concrete counterexample, a
 ScratchDb, a logical clock, seeded randomness, print, and an audit log — a
 **sandboxed foreign harness** that runs foreign binaries out of process with
 OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
-directory, a per-call timeout), and the **cross-file contract checking** of
+directory, a per-call timeout), a **C backend** (`belay build`) that lowers the
+same checked, operator-free bodies to C, compiles them with the system C
+compiler, and is **differential-tested to produce byte-identical output to the
+interpreter** for the same seed, and the **cross-file contract checking** of
 M4: N files load as one project with a shared symbol table, calls resolve
 across files, callee capability parameters must be satisfied at the call site,
 callee `requires` claims become caller obligations, and GET routes may not take
@@ -48,15 +51,15 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M5a
+## Status: M5b
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
 | Parsed bodies: `let` bindings plus an implicit-return expression | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`) | done |
-| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run` | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
+| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
 | Capability parameters and effect recording (opaque results) | done |
@@ -86,7 +89,11 @@ base kept small and machine-checked.
 | GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
 | Taint tracking | M5+ |
 | Routes as runnable entry points, real-data bindings | M5b+ |
-| C backend | M5b |
+| C backend: one C function per `fn`, `bel_val` tagged-union runtime | done |
+| C runtime: splitmix64 ScratchDb, Go-compatible PCG, fs/db/clock/random/print/audit | done |
+| Differential testing: `belay run` vs compiled binary, byte-identical | done |
+| C compiler probe (`cc`, `gcc`, `clang`); missing compiler degrades cleanly | done |
+| C v1 limits: no foreigns, no net, routes not runnable entries | documented |
 | Kernel-first self-hosting | M6 |
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
@@ -108,7 +115,13 @@ with a user+network namespace, confines relative filesystem access to a fresh
 scratch directory, kills calls that exceed their timeout, and records the
 whole enforcement plan in the run's output. The trusted tier keeps the
 out-of-process protocol but drops the wrapper: its bounds are an audit
-artifact, and the README says so plainly.
+artifact, and the README says so plainly. M5b adds a second execution target:
+`belay build` lowers the same checked bodies to C, compiles them with the
+system C compiler, and bundles a small runtime that reproduces the gym in C —
+including the splitmix64 ScratchDb and the `math/rand/v2` PCG stream. The
+headline promise is differential, not aspirational: for the same file and seed,
+`belay run` and the compiled binary print byte-identical output, and the test
+suite checks that across fixtures and seeds.
 
 ### What works today
 
@@ -224,6 +237,26 @@ artifact, and the README says so plainly.
   contracts. Every other verb is encoded as an uninterpreted predicate: an
   `unsat` result still proves the claim for all interpretations, but a `sat`
   model is not a counterexample, so the verdict is UNKNOWN.
+- **C backend (`belay build`).** The backend lowers each Belay `fn` to one C
+  function over a tagged-union `bel_val` runtime, with sequential temporaries
+  so evaluation order matches the interpreter. Capability parameters become
+  runtime handles; capability methods dispatch by the same name-based mapping;
+  same-file calls become direct C calls; `Type.method(...)` namespace calls
+  become C functions by convention (and keep the interpreter's "not available
+  in the gym" behavior). It probes `cc`, `gcc`, then `clang`; a missing
+  compiler is an environment failure (exit 1), never a fabricated program
+  error. Compiler stderr is attached to `E_BUILD`.
+- **Differential testing is the headline.** For the same file and seed,
+  `belay run --seed N FILE` and `./FILE` print byte-identical output. The test
+  suite checks this across the gym fixtures and several seeds, and separately
+  checks that the Go ScratchDb and the compiled binary generate identical rows
+  and that the Go `math/rand/v2` PCG stream and the C runtime's stream agree
+  element for element.
+- **C runtime.** `backend/runtime/` ships with the compiler (embedded with
+  `go:embed`): the virtual fs, splitmix64 ScratchDb, logical clock,
+  Go-compatible PCG, print, and audit log. Net reports "no network" exactly as
+  the gym does. Allocation is malloc-and-never-free: a compiled program is a
+  short-lived process bounded by fuel.
 
 ### `belay run` and the gym
 
@@ -275,6 +308,39 @@ capability calls and field reads, plus same-file function calls and recursion.
 Recursion without conditionals is only a way to not terminate, which the fuel
 counter reports. Arithmetic in bodies is a future language change, not an
 interpreter feature: claims have operators, bodies compose via calls.
+
+### `belay build` and the C backend (M5b)
+
+`belay build [--seed N] [file] -o out` runs the same parse-and-check pipeline
+as `belay run`, then lowers the checked bodies to one C translation unit,
+compiles it with `cc`, `gcc`, or `clang`, and links the embedded C runtime.
+The seed is baked in, so the binary needs no flags: `./out` prints exactly what
+`belay run --seed N file` prints, including ScratchDb rows, the logical clock,
+the random stream, print order, audit order, and the final rendered value.
+
+The lowering is direct because the fragment is operator-free. Each Belay `fn`
+becomes `fn_<name>(bel_gym *g, ...)`; each `let` and subexpression is
+materialized into a fresh C local so evaluation order is explicit and matches
+the interpreter (receiver first, then arguments left to right); fuel ticks are
+emitted in the same places. Values are a tagged union (`bel_val`): int, string,
+atom, bool, unit, row, fs node, audit entry, list, and capability. Capabilities
+are handles dispatched by the same type-head mapping as the gym.
+
+The runtime is the part that makes differential testing real rather than
+decorative. `runtime.c` reimplements the gym in C: splitmix64 with the same
+constants and shift as `interp/scratchdb.go`; the logical 2026-01-01 epoch with
++1s per observation; and Go's `math/rand/v2` PCG (128-bit LCG advance, DXSM
+output, and the same `uint64n` reduction) so `next()` and `int(max)` agree
+element for element. The test suite compares the two implementations directly.
+
+**C v1 limits, stated plainly:** foreigns are rejected (`E_BUILD`, pointing at
+the sandboxed harness); `NetCapability` compiles but any call reports "no
+network", exactly as the gym; routes are not runnable entry points yet (the
+interpreter does not run them either); only the operator-free body fragment is
+supported; allocation is malloc-and-never-free for a short-lived, fuel-bounded
+process; and string rendering follows Go's `strconv.Quote` for ASCII only
+(non-ASCII bytes are escaped bytewise, not rune-aware). Real-data C runs and a
+virtual-tree mapping into the sandbox are future work.
 
 ### The sandboxed foreign harness (M5a)
 
@@ -421,7 +487,9 @@ collection membership are UNKNOWN. Composite definition satisfiability, lemma
 generalization, and the Lean-formalizable `--verdict` kernel are reserved for
 later milestones. The gym has no net and no real-data bindings, generic (not
 schema-derived) ScratchDb rows, and a name-based capability mapping; routes
-are not runnable entry points yet. The foreign harness is out of process and
+are not runnable entry points yet. The C backend targets the same fragment and
+the same limits: no foreigns, no net, no routes as entry points, and no
+real-data bindings in v1. The foreign harness is out of process and
 enforces net absence and `cwd` scoping, but it does not yet map a virtual file
 tree into the sandbox (absolute paths are not confined), does not enforce
 per-endpoint net grants, and has no in-process trusted tier. Capability
@@ -450,6 +518,8 @@ go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/colli
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
+go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
+/tmp/run_demo                                    # byte-identical to `run --seed 42`
 go build -o /tmp/foreign-demo ./cmd/foreign-demo          # build the fixture foreign
 go run ./cmd/belay run --foreign ping=/tmp/foreign-demo ./testdata/foreign_ping.belay
 go run ./cmd/belay run --foreign try_net=/tmp/foreign-demo ./testdata/foreign_net.belay  # E_FOREIGN: net is absent
@@ -476,8 +546,15 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run
+  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, build
   cmd/belay/run.go           # `run`: check, then interpret in the gym
+  cmd/belay/build.go         # `build`: check, lower to C, compile a binary
+  backend/emit.go            # Belay body fragment -> one C translation unit
+  backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
+  backend/runtime_embed.go   # go:embed of the C runtime
+  backend/runtime/belay_rt.h # bel_val tagged union, bel_gym, generated-code API
+  backend/runtime/runtime.c  # gym in C: fs, splitmix64 db, clock, PCG, print, audit
+  backend/testdata/          # differential fixtures and golden C emission
   cmd/foreign-demo/main.go   # fixture foreign binary: ping, try_net, read_file
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
@@ -609,6 +686,14 @@ Lean-formalizable kernel behind it is not built yet.
 - `belay run` entry parameters must be capabilities; there is no seedable
   source for `Int` or `String` entry parameters yet. Routes are not runnable
   entry points; `fn` only.
+- The C backend has the same entry restriction and the same fragment. Foreigns
+  are rejected at build time (`E_BUILD`), `NetCapability` compiles but its
+  first call reports "no network", routes are not emitted as entry points,
+  allocated values are never freed (the process is short-lived and
+  fuel-bounded), and string rendering is ASCII-faithful `strconv.Quote`
+  (non-ASCII bytes are escaped bytewise). Real-data C runs and the virtual
+  tree mapping are future work. A missing C compiler makes `belay build` exit
+  1, not 2.
 - Cross-file capability requirements are enforced at the call site, with three
   deliberate conservatisms. First, an arity mismatch is not a separate error:
   a missing capability argument is `E_NO_CAP`, while other argument mismatches

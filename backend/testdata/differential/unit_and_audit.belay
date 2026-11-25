@@ -1,0 +1,17 @@
+# testdata/differential/unit_and_audit.belay — a body with no return
+# expression, string and atom audit events, entries(), and print escaping
+# (quotes, backslash, tab, newline). Differential fixture.
+
+fn main(log: AuditCapability, out: PrintCapability) -> Unit
+{
+  let a = log.record(.alpha)
+  let b = log.record("beta")
+  let c = log.record("gamma \"quoted\" \\ slash")
+  let _ = out.print(a)
+  let _ = out.print(b)
+  let _ = out.write(c.event)
+  let _ = out.write("\n")
+  let entries = log.entries()
+  let _ = out.print(entries)
+  out.print(log.count())
+}

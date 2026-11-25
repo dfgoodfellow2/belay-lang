@@ -1,23 +1,25 @@
 // Command belay is the Belay compiler driver.
 //
-// M5a wires the syntax, fmt, errors, check, proof, interpreter, and foreign
-// harness libraries into five subcommands:
+// M5b wires the syntax, fmt, errors, check, proof, interpreter, backend, and
+// foreign harness libraries into six subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
+//	belay build [flags] [file]  lower to C and compile a native binary
 //
-// Parse, name, type, hole, proof, registry, and runtime diagnostics are
+// Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
 // The exit codes are 0 for success, 1 for I/O failures, 2 for program errors
 // (parse errors, name collisions, type mismatches, unknown symbols, typed
-// holes, or a violated claim with a counterexample), 3 for a proof the M3 gate
-// cannot decide, and 4 for a runtime failure in the gym (E_FUEL, a runtime
-// E_HOLE, E_FOREIGN, E_NO_MAIN, or E_RUNTIME). Unknown is not a proof: exit 3
-// is deliberately distinct from exit 2. A stopped program is not a wrong
-// program: exit 4 is deliberately distinct from exit 2.
+// holes, a violated claim with a counterexample, an unsupported C-backend
+// construct, or a failing C compiler), 3 for a proof the M3 gate cannot decide,
+// and 4 for a runtime failure in the gym (E_FUEL, a runtime E_HOLE, E_FOREIGN,
+// E_NO_MAIN, or E_RUNTIME). Unknown is not a proof: exit 3 is deliberately
+// distinct from exit 2. A stopped program is not a wrong program: exit 4 is
+// deliberately distinct from exit 2.
 package main
 
 import (
@@ -34,7 +36,7 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-const usage = `belay — the Belay language compiler (M5a)
+const usage = `belay — the Belay language compiler (M5b)
 
 Usage:
   belay <command> [flags] [file ...]
@@ -52,6 +54,10 @@ Commands:
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
+  build [--seed N] [file] -o out  parse, check, lower to C, and compile a
+                        native binary with cc/gcc/clang; the binary's output
+                        is byte-identical to ` + "`belay run --seed N`" + ` for the
+                        operator-free fragment (no foreigns, no net in C v1)
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
@@ -60,6 +66,7 @@ are written as structured JSON to standard error. Exit 2 means a program error
 the program is incomplete. Exit 3 means the proof gate could not decide a
 claim; unknown is never reported as proven. Exit 4 means the program stopped
 at run time (E_FUEL, a runtime E_HOLE, E_FOREIGN, E_NO_MAIN, or E_RUNTIME).
+A missing C compiler makes ` + "`belay build`" + ` exit 1, not 2.
 `
 
 func main() {
@@ -85,6 +92,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProof(args[1:], stdin, stdout, stderr)
 	case "run":
 		return runRun(args[1:], stdin, stdout, stderr)
+	case "build":
+		return runBuild(args[1:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
