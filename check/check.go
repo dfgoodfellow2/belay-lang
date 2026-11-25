@@ -14,12 +14,30 @@ type Result struct {
 	Summary *Summary
 }
 
+// CheckOptions carries the cross-file context a body check may need. M8 uses it
+// for two things: foreign return taint (a foreign's declared signature and
+// trust tier) and call signatures, so a callee's parameter types and return
+// type — including a sanitizer's `Validated<T>` — reach the caller.
+type CheckOptions struct {
+	// Foreigns is the set of known foreign names. A dotted callee whose full
+	// spelling is in the set resolves as a foreign call rather than an
+	// unknown-symbol error.
+	Foreigns map[string]bool
+	// ForeignSigs adds each foreign's declared signature and trust tier. A
+	// nil map is filled from the foreign declarations in f.
+	ForeignSigs map[string]ForeignSig
+	// Signatures indexes project functions and routes by call name. A nil map
+	// is built from f alone; a project check passes the shared table so
+	// cross-file calls type correctly.
+	Signatures map[string]*FuncSignature
+}
+
 // Check checks every function and route body in f. src must be the source that
 // produced f: the checker re-lexes each captured block at its real position so
 // body diagnostics carry absolute line/column, while the AST keeps its
 // position-free parsed bodies for formatting and equality.
 func Check(src []byte, f *syntax.File) *Result {
-	return CheckWithExternals(src, f, nil)
+	return CheckWithOptions(src, f, CheckOptions{})
 }
 
 // CheckWithExternals checks a body with a set of known external names. M4 uses
@@ -27,7 +45,38 @@ func Check(src []byte, f *syntax.File) *Result {
 // foreign call rather than an unknown-symbol error. A dotted callee whose full
 // spelling is in foreigns is recorded in the summary and left opaque.
 func CheckWithExternals(src []byte, f *syntax.File, foreigns map[string]bool) *Result {
-	c := &checker{summary: &Summary{}, foreigns: foreigns}
+	return CheckWithOptions(src, f, CheckOptions{Foreigns: foreigns})
+}
+
+// CheckWithOptions checks a file with explicit cross-file context. Same-file
+// function signatures and foreign declarations are filled in automatically;
+// the caller supplies anything from other files.
+func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
+	sigs := opts.Signatures
+	if sigs == nil {
+		sigs = buildSignatures(src, f)
+	}
+	fsigs := opts.ForeignSigs
+	if fsigs == nil {
+		fsigs = foreignSignatures(f)
+	}
+	// Copy the caller's foreign name set so filling in same-file names never
+	// mutates shared project state.
+	foreigns := make(map[string]bool, len(opts.Foreigns)+len(fsigs))
+	for name, ok := range opts.Foreigns {
+		if ok {
+			foreigns[name] = true
+		}
+	}
+	for name := range fsigs {
+		foreigns[name] = true
+	}
+	c := &checker{
+		summary:     &Summary{},
+		foreigns:    foreigns,
+		foreignSigs: fsigs,
+		sigs:        sigs,
+	}
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
 	bi, di := 0, 0
@@ -51,9 +100,11 @@ func CheckWithExternals(src []byte, f *syntax.File, foreigns map[string]bool) *R
 
 // checker accumulates diagnostics and the per-file summary.
 type checker struct {
-	errs     belayerr.List
-	summary  *Summary
-	foreigns map[string]bool
+	errs        belayerr.List
+	summary     *Summary
+	foreigns    map[string]bool
+	foreignSigs map[string]ForeignSig
+	sigs        map[string]*FuncSignature
 }
 
 func (c *checker) add(e *belayerr.Err) {
@@ -84,7 +135,7 @@ func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *s
 	scope := NewScope(nil)
 	for _, p := range params {
 		typ := FromSyntax(p.Type)
-		sym := Symbol{Name: p.Name, Type: typ, Kind: SymParam}
+		sym := Symbol{Name: p.Name, Type: typ, Kind: SymParam, Line: site.Line, Col: site.Col}
 		if typ.IsCapability() {
 			sym.Kind = SymCapability
 			fs.Capabilities = append(fs.Capabilities, p.Name)
@@ -117,10 +168,7 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 
 	if body.HasResult {
 		got := c.checkExpr(fs, scope, body.Result, ret, "return position of `"+fs.Name+"`")
-		if !Unify(got, ret) {
-			line, col := exprPos(body.Result)
-			c.add(belayerr.TypeMismatch(line, col, got.String(), ret.String(), site.Line, site.Col))
-		}
+		c.checkFlowAt(scope, body.Result, got, ret, site.Line, site.Col, "return position of `"+fs.Name+"`")
 	}
 }
 
@@ -145,12 +193,9 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 				// The annotation wins for the binding's type even when it is
 				// wrong, so one mismatch does not cascade into later uses.
 				typ = expected
-				if !Unify(got, expected) {
-					line, col := exprPos(st.Value)
-					c.add(belayerr.TypeMismatch(line, col, got.String(), expected.String(), st.AnnLine, st.AnnCol))
-				}
+				c.checkFlowAt(scope, st.Value, got, expected, st.AnnLine, st.AnnCol, where)
 			}
-			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal})
+			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col})
 		case syntax.StmtExpr:
 			// A bare call used for its effect: the value is discarded, so
 			// any type is acceptable.
@@ -193,18 +238,66 @@ func (c *checker) checkIf(fs *FunctionSummary, scope *Scope, x *syntax.IfExpr) T
 	}
 	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `if`")
 
-	if !Unify(thenT, elseT) || !Unify(elseT, thenT) {
-		elseLine, elseCol := branchPos(x.Else, x.Line, x.Col)
-		thenLine, thenCol := branchPos(x.Then, x.Line, x.Col)
-		e := belayerr.TypeMismatch(elseLine, elseCol, elseT.String(), thenT.String(), thenLine, thenCol)
-		e.Hints = append(e.Hints, "an `if` expression's branches must produce the same type")
-		c.add(e)
-		return UnknownType()
+	if joined, ok := joinIfBranches(thenT, elseT); ok {
+		return joined
 	}
-	if thenT.IsUnknown() {
-		return elseT
+	elseLine, elseCol := branchPos(x.Else, x.Line, x.Col)
+	thenLine, thenCol := branchPos(x.Then, x.Line, x.Col)
+	e := belayerr.TypeMismatch(elseLine, elseCol, elseT.String(), thenT.String(), thenLine, thenCol)
+	e.Hints = append(e.Hints, "an `if` expression's branches must produce the same type")
+	c.add(e)
+	return UnknownType()
+}
+
+// joinIfBranches joins the types of an if expression's two branches. It is
+// Unify plus one taint-aware rule: when one branch is Tainted and the other is
+// its clean payload, the result is Tainted, because the value chosen at runtime
+// may be tainted. Taint never disappears through a branch join.
+func joinIfBranches(thenT, elseT Type) (Type, bool) {
+	if thenT.Unknown && elseT.Unknown {
+		return UnknownType(), true
 	}
-	return thenT
+	if thenT.Unknown {
+		return elseT, true
+	}
+	if elseT.Unknown {
+		return thenT, true
+	}
+	if thenT.Text == elseT.Text {
+		return thenT, true
+	}
+	if Unify(thenT, elseT) && Unify(elseT, thenT) {
+		return thenT, true
+	}
+	if joined, ok := joinTaint(thenT, elseT); ok {
+		return joined, true
+	}
+	return UnknownType(), false
+}
+
+// joinTaint returns the tainted join of two branches when their payloads
+// agree. A tainted branch taints the result; two tainted branches require
+// compatible payloads in both directions.
+func joinTaint(a, b Type) (Type, bool) {
+	if a.IsTainted() && b.IsTainted() {
+		ai, _ := a.taintInner()
+		bi, _ := b.taintInner()
+		if cleanFlow(ai, bi) == FlowOK && cleanFlow(bi, ai) == FlowOK {
+			return a, true
+		}
+		return Type{}, false
+	}
+	if a.IsTainted() {
+		if ai, ok := a.taintInner(); ok && cleanFlow(b, ai) == FlowOK {
+			return a, true
+		}
+	}
+	if b.IsTainted() {
+		if bi, ok := b.taintInner(); ok && cleanFlow(a, bi) == FlowOK {
+			return b, true
+		}
+	}
+	return Type{}, false
 }
 
 // branchPos returns the position of a branch's value expression, falling back
@@ -236,15 +329,17 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 
 	switch x.Op {
 	case "+", "-", "*":
-		c.expectType(x.Op, x.Left, lt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
-		c.expectType(x.Op, x.Right, rt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
+		c.expectType(scope, x.Op, x.Left, lt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
+		c.expectType(scope, x.Op, x.Right, rt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
 		return IntType()
 	case "<", "<=":
-		c.expectType(x.Op, x.Left, lt, IntType(), "ordering `"+x.Op+"` is defined over Int")
-		c.expectType(x.Op, x.Right, rt, IntType(), "ordering `"+x.Op+"` is defined over Int")
+		c.expectType(scope, x.Op, x.Left, lt, IntType(), "ordering `"+x.Op+"` is defined over Int")
+		c.expectType(scope, x.Op, x.Right, rt, IntType(), "ordering `"+x.Op+"` is defined over Int")
 		return BoolType()
 	case "==", "!=":
-		if !Unify(lt, rt) || !Unify(rt, lt) {
+		// Comparison is not a sink: a tainted value may be compared with its
+		// clean payload without decontaminating it.
+		if !Comparable(lt, rt) {
 			line, col := exprPos(x.Right)
 			wantLine, wantCol := exprPos(x.Left)
 			e := belayerr.TypeMismatch(line, col, rt.String(), lt.String(), wantLine, wantCol)
@@ -253,8 +348,8 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 		}
 		return BoolType()
 	case "and", "or", "implies":
-		c.expectType(x.Op, x.Left, lt, BoolType(), "`"+x.Op+"` combines Bool conditions")
-		c.expectType(x.Op, x.Right, rt, BoolType(), "`"+x.Op+"` combines Bool conditions")
+		c.expectType(scope, x.Op, x.Left, lt, BoolType(), "`"+x.Op+"` combines Bool conditions")
+		c.expectType(scope, x.Op, x.Right, rt, BoolType(), "`"+x.Op+"` combines Bool conditions")
 		return BoolType()
 	}
 	// The parser only produces pinned operators; an unknown op is not a
@@ -265,19 +360,72 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 // checkUnary types a prefix operator. v1 has exactly unary `-` over Int.
 func (c *checker) checkUnary(fs *FunctionSummary, scope *Scope, x *syntax.UnaryExpr) Type {
 	ot := c.checkExpr(fs, scope, x.Operand, IntType(), "operand of unary `"+x.Op+"`")
-	c.expectType(x.Op, x.Operand, ot, IntType(), "unary `"+x.Op+"` is defined over Int")
+	c.expectType(scope, x.Op, x.Operand, ot, IntType(), "unary `"+x.Op+"` is defined over Int")
 	return IntType()
 }
 
-// expectType reports E_TYPE when got is concrete and does not satisfy want.
+// expectType reports E_TYPE when got is concrete and does not satisfy want, or
+// E_TAINT when a tainted operand reaches an operator that expects a plain type.
 // Unknown unifies freely: a capability result stays acceptable until stdlib
 // signatures exist.
-func (c *checker) expectType(op string, e syntax.BodyExpr, got, want Type, rule string) {
-	if got.IsUnknown() || got.Text == want.Text {
+func (c *checker) expectType(scope *Scope, op string, e syntax.BodyExpr, got, want Type, rule string) {
+	switch Flow(got, want) {
+	case FlowOK:
 		return
+	case FlowTainted:
+		line, col := exprPos(e)
+		srcLine, srcCol := c.taintSource(scope, e)
+		err := belayerr.TaintedFlow(line, col, got.String(), want.String(), srcLine, srcCol)
+		err.Hints = append(err.Hints, rule)
+		c.add(err)
+	default:
+		line, col := exprPos(e)
+		c.add(operatorTypeError(line, col, got, want.String(), rule))
 	}
-	line, col := exprPos(e)
-	c.add(operatorTypeError(line, col, got, want.String(), rule))
+}
+
+// checkFlowAt applies the flow rule at a boundary (return, let annotation, or
+// call argument). FlowOK is silent. FlowTainted is E_TAINT naming the tainted
+// source and the sink. FlowMismatch keeps the existing E_TYPE shape, using the
+// declaration position that supplied the expectation.
+func (c *checker) checkFlowAt(scope *Scope, e syntax.BodyExpr, got, want Type, wantLine, wantCol int, where string) bool {
+	switch Flow(got, want) {
+	case FlowOK:
+		return true
+	case FlowTainted:
+		line, col := exprPos(e)
+		srcLine, srcCol := c.taintSource(scope, e)
+		err := belayerr.TaintedFlow(line, col, got.String(), want.String(), srcLine, srcCol)
+		if where != "" {
+			err.Hints = append(err.Hints, "tainted value flows in "+where)
+		}
+		c.add(err)
+		return false
+	default:
+		line, col := exprPos(e)
+		c.add(belayerr.TypeMismatch(line, col, got.String(), want.String(), wantLine, wantCol))
+		return false
+	}
+}
+
+// taintSource finds where a tainted value entered the body. A symbol reports
+// its binding (a parameter's declaration or a `let` statement); a call reports
+// the call site, which is where a foreign result crossed the seam. Everything
+// else falls back to the expression's own position.
+func (c *checker) taintSource(scope *Scope, e syntax.BodyExpr) (int, int) {
+	switch x := e.(type) {
+	case *syntax.ParenBodyExpr:
+		return c.taintSource(scope, x.Inner)
+	case *syntax.SymExpr:
+		if head, _, tail := splitHead(x.Name); !tail {
+			if sym, ok := scope.Lookup(head); ok && (sym.Line > 0 || sym.Col > 0) {
+				return sym.Line, sym.Col
+			}
+		}
+		return x.Line, x.Col
+	default:
+		return exprPos(e)
+	}
 }
 
 // checkExpr checks e against expected and returns its inferred type. expected
@@ -338,28 +486,79 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 }
 
 // checkCall checks arguments, records effects and unresolved callees, and
-// returns the call's type. M2 has no function signatures to check against, so
-// every call result is Unknown; known symbols still type-check as arguments.
+// returns the call's type. A call to a known function or route is typed by its
+// declared signature (that is how a sanitizer's `Validated<T>` reaches the
+// caller); a call to a foreign is typed by its seam signature, Tainted by
+// default and clean for the trusted tier; capability method results stay
+// Unknown, unchanged from M2.
 func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
-	for _, arg := range x.Args {
-		c.checkExpr(fs, scope, arg, UnknownType(), "call argument to `"+callee+"`")
+
+	// Resolve a signature before checking arguments so each argument is
+	// checked against its declared parameter type. This lookup is silent:
+	// diagnostics keep their original order (arguments first, callee
+	// resolution second).
+	var (
+		sig     *FuncSignature
+		fsig    ForeignSig
+		foreign bool
+	)
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		head, _, hasTail := splitHead(sym.Name)
+		if !hasTail {
+			sig = c.sigs[sym.Name]
+			if sig == nil {
+				if f, ok := c.foreignSigs[sym.Name]; ok {
+					fsig, foreign = f, true
+				}
+			}
+		} else if _, inScope := scope.Lookup(head); !inScope {
+			if f, ok := c.foreignSigs[sym.Name]; ok {
+				fsig, foreign = f, true
+			}
+		}
+	}
+
+	for i, arg := range x.Args {
+		expected := UnknownType()
+		if sig != nil && i < len(sig.Params) {
+			expected = sig.Params[i]
+		} else if foreign && i < len(fsig.Params) {
+			expected = fsig.Params[i]
+		}
+		got := c.checkExpr(fs, scope, arg, expected, "call argument to `"+callee+"`")
+		// Capability parameters are owned by the project's E_NO_CAP check;
+		// flowing them here would double-report the same argument as E_TYPE.
+		if !expected.IsUnknown() && !expected.IsCapability() {
+			c.checkFlowAt(scope, arg, got, expected, x.Line, x.Col, "call argument to `"+callee+"`")
+		}
 	}
 
 	switch calleeExpr := x.Callee.(type) {
 	case *syntax.SymExpr:
 		head, method, hasTail := splitHead(calleeExpr.Name)
 		if !hasTail {
-			// A bare call. Local first-class functions do not exist in
-			// M2 and cross-file functions are M3, so record and move on.
+			// A bare call. A declared function or foreign types the result;
+			// anything else stays opaque, as before.
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			if sig != nil {
+				return sig.Return
+			}
+			if foreign {
+				return fsig.ResultType()
+			}
 			return UnknownType()
 		}
 		sym, ok := scope.Lookup(head)
 		if !ok {
-			if c.foreigns[calleeExpr.Name] {
+			if foreign {
 				// A project-declared foreign: recorded for M4's
-				// bounds/accepted-risk summary, not an unknown symbol.
+				// bounds/accepted-risk summary, and typed by its seam
+				// signature here. Untrusted results are Tainted.
+				fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+				return fsig.ResultType()
+			}
+			if c.foreigns[calleeExpr.Name] {
 				fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 				return UnknownType()
 			}

@@ -16,11 +16,15 @@ const (
 	SymCapability
 )
 
-// Symbol is one environment binding.
+// Symbol is one environment binding. Line and Col locate where the binding
+// entered scope: the declaration for a parameter, the statement for a `let`.
+// Taint diagnostics use them as the source half of a flow path.
 type Symbol struct {
 	Name string
 	Type Type
 	Kind SymbolKind
+	Line int
+	Col  int
 }
 
 // Scope is a lexical environment. Scopes nest; a lookup that misses the

@@ -5,7 +5,7 @@
 
 foreign try_net() -> String
 
-fn main() -> String
+fn main() -> Tainted<String>
 {
   try_net()
 }

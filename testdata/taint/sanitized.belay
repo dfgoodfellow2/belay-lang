@@ -1,0 +1,19 @@
+# testdata/taint/sanitized.belay — the explicit sanitizer is the design: the
+# only way a Tainted value becomes Validated is a call whose declared result
+# says so. The cleanup is visible at the call site and the checker follows the
+# declared return type through the call chain.
+
+fn handle(user_input: Tainted<String>) -> Unit
+{
+  run_query(sanitize(user_input))
+}
+
+fn sanitize(raw: Tainted<String>) -> Validated<Sql>
+{
+  Sql.parse(raw)
+}
+
+fn run_query(q: Validated<Sql>) -> Unit
+{
+  SqlExec.run(q)
+}

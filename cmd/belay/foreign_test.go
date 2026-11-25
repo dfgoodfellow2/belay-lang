@@ -65,7 +65,7 @@ func TestRunForeignProtocol(t *testing.T) {
 	bin := demoForeign(t)
 	path := writeTemp(t, "ping.belay", `foreign ping() -> Bool
 
-fn main() -> Bool
+fn main() -> Tainted<Bool>
 {
   ping()
 }
@@ -89,7 +89,7 @@ fn main() -> Bool
 func TestRunForeignMissingMapping(t *testing.T) {
 	path := writeTemp(t, "ping.belay", `foreign ping() -> Bool
 
-fn main() -> Bool
+fn main() -> Tainted<Bool>
 {
   ping()
 }
@@ -149,7 +149,7 @@ func TestRunForeignAcceptedRiskRecorded(t *testing.T) {
   () -> Bool
   accepted_risk: egress
 
-fn main() -> Bool
+fn main() -> Tainted<Bool>
 {
   ping()
 }
@@ -179,7 +179,7 @@ func TestRunForeignSandboxBlocksNet(t *testing.T) {
 	bin := demoForeign(t)
 	path := writeTemp(t, "net.belay", `foreign try_net() -> String
 
-fn main() -> String
+fn main() -> Tainted<String>
 {
   try_net()
 }
@@ -237,7 +237,7 @@ func TestRunForeignNoEnforceRecordsDegradation(t *testing.T) {
 	bin := demoForeign(t)
 	path := writeTemp(t, "ping.belay", `foreign ping() -> Bool
 
-fn main() -> Bool
+fn main() -> Tainted<Bool>
 {
   ping()
 }
@@ -259,7 +259,7 @@ func TestRunForeignTimeoutKilled(t *testing.T) {
 	}
 	path := writeTemp(t, "slow.belay", `foreign ping() -> Bool
 
-fn main() -> Bool
+fn main() -> Tainted<Bool>
 {
   ping()
 }

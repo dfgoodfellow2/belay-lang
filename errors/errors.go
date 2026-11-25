@@ -88,6 +88,14 @@ const (
 	// or a standalone `ro`).
 	EGetSafety Code = "E_GET_SAFETY"
 
+	// ETaint reports a Tainted value flowing into a position that does not
+	// accept taint: a Validated position, a plain type, or a capability
+	// method argument with no taint-accepting signature. The flow is a
+	// compile-time type error; there is no runtime check and no runtime
+	// cost. The repair is the design: an explicit `validate(...)` or other
+	// sanitizing call whose declared result is Validated<T> or clean.
+	ETaint Code = "E_TAINT"
+
 	// EBuild reports a failure in the C backend: an unsupported construct
 	// (a foreign declaration in C v1), a non-capability entry parameter, or
 	// a compiler invocation that failed. The compiler's stderr is attached
@@ -389,6 +397,23 @@ func NoCapability(line, col int, callee, required, provided string, candidates [
 		"capability compatibility is a match on the capability head and its type arguments")
 	return newErr(ENoCap, line, col,
 		"callee `"+callee+"` requires capability `"+required+"`, caller provides "+got, hints)
+}
+
+// TaintedFlow builds an E_TAINT diagnostic for a Tainted value reaching a
+// position that does not accept taint. got is the tainted type, want the
+// expected type, and sourceLine/sourceCol locate where the taint entered the
+// body (a Tainted parameter's declaration, a `let` binding, or a foreign call).
+// The sink is line/col, so the hints form an explicit flow path from source to
+// sink. The repair is the design's explicit conversion, never an implicit one.
+func TaintedFlow(line, col int, got, want string, sourceLine, sourceCol int) *Err {
+	hints := []string{
+		fmt.Sprintf("tainted source at %d:%d (type `%s`)", sourceLine, sourceCol, got),
+		fmt.Sprintf("sink expects `%s` at %d:%d", want, line, col),
+		"call `validate(...)` or a sanitizing verb first: `Tainted<T>` -> `Validated<T>`",
+		"taint is static and costs nothing at runtime; the explicit call is the design",
+	}
+	return newErr(ETaint, line, col,
+		"tainted value flows into validated position: got `"+got+"`, want `"+want+"`", hints)
 }
 
 // GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares a

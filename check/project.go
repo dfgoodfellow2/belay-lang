@@ -180,6 +180,26 @@ func LoadProject(sources []Source) *Project {
 		foreignNames[name] = true
 	}
 
+	// M8: body checking needs every function signature (call-argument flow and
+	// sanitizer return types reach callers) and every foreign signature (an
+	// untrusted result is Tainted by default). Build both before pass 2 so a
+	// cross-file sink, source, or sanitizer resolves.
+	sigs := make(map[string]*FuncSignature)
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		for name, sig := range buildSignatures(pf.Src, pf.AST) {
+			if _, exists := sigs[name]; !exists {
+				sigs[name] = sig
+			}
+		}
+	}
+	foreignSigs := make(map[string]ForeignSig, len(p.Foreign))
+	for name, fd := range p.Foreign {
+		foreignSigs[name] = foreignSigOf(fd)
+	}
+
 	// Pass 2: declaration checks and body checking for each parsed file.
 	for _, pf := range p.Files {
 		if pf.AST == nil {
@@ -191,7 +211,11 @@ func LoadProject(sources []Source) *Project {
 		if registry := syntax.CheckRegistry(pf.Src, pf.AST); len(registry) > 0 {
 			pf.Errors = append(pf.Errors, registry...)
 		}
-		pf.Result = CheckWithExternals(pf.Src, pf.AST, foreignNames)
+		pf.Result = CheckWithOptions(pf.Src, pf.AST, CheckOptions{
+			Foreigns:    foreignNames,
+			ForeignSigs: foreignSigs,
+			Signatures:  sigs,
+		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)
 	}

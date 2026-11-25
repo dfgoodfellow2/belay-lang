@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M5b implementation**: the surface
+This repository is the compiler. It is the **M8 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -23,8 +23,11 @@ interpreter** for the same seed, and the **cross-file contract checking** of
 M4: N files load as one project with a shared symbol table, calls resolve
 across files, callee capability parameters must be satisfied at the call site,
 callee `requires` claims become caller obligations, and GET routes may not take
-write-class capabilities. There is no taint tracker yet; that is later by
-design.
+write-class capabilities, and the **taint tracking** of M8: `Tainted<T>` values
+cannot flow into a `Validated<T>` or plain position without an explicit
+sanitizing call, so injection and XSS become compile-time type errors with
+**zero runtime cost**. Foreign results are `Tainted` by default; the audited
+trusted tier returns clean values.
 
 ## The pitch
 
@@ -51,14 +54,14 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M5b
+## Status: M8
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
 | Parsed bodies: `let` bindings plus an implicit-return expression | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -87,7 +90,9 @@ base kept small and machine-checked.
 | Capability requirements at call sites (`E_NO_CAP`) | done |
 | Cross-file `requires` obligations composed as caller VCs | done |
 | GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
-| Taint tracking | M5+ |
+| Taint tracking: `Tainted<T>` flow rule, `Tainted`/`Validated` wrappers (`E_TAINT`) | done |
+| Foreign results `Tainted` by default; trusted-tier results clean | done |
+| Taint through `let` bindings and `if`/`else` branch joins; no runtime cost | done |
 | Routes as runnable entry points, real-data bindings | M5b+ |
 | C backend: one C function per `fn`, `bel_val` tagged-union runtime | done |
 | C runtime: splitmix64 ScratchDb, Go-compatible PCG, fs/db/clock/random/print/audit | done |
@@ -121,7 +126,16 @@ system C compiler, and bundles a small runtime that reproduces the gym in C —
 including the splitmix64 ScratchDb and the `math/rand/v2` PCG stream. The
 headline promise is differential, not aspirational: for the same file and seed,
 `belay run` and the compiled binary print byte-identical output, and the test
-suite checks that across fixtures and seeds.
+suite checks that across fixtures and seeds. M8 adds the flagship security
+property: taint tracking. `Tainted<T>` is a wrapper property of ordinary types,
+not a runtime tag. A tainted value may flow into another `Tainted<T>`, an
+`Unknown` position, or a parameter explicitly typed to accept taint; it may
+**not** flow into `Validated<T>`, a plain type, or a non-taint-accepting
+capability argument. That is `E_TAINT`, reported with the flow path from the
+tainted source (a parameter declaration, a `let`, or a foreign call) to the
+sink. Decontamination is always explicit: a call whose declared result is
+`Validated<T>`/clean, or a trusted-tier foreign. Nothing about this touches the
+interpreter or the C backend — taint is static, so it costs zero at runtime.
 
 ### What works today
 
@@ -156,6 +170,22 @@ suite checks that across fixtures and seeds.
 - Typed holes (`...`) report `E_HOLE` with the expected type from context
   (return position, `let` annotation, or call argument) and the in-scope
   symbols whose types fit. Holes are never filled automatically.
+- Taint is a wrapper property of types: `Tainted<T>` and `Validated<T>` use the
+  existing type-application syntax, and no built-in registry is needed — any
+  type named `Tainted<...>` carries the property. `E_TAINT` names the source
+  position and the sink position, so the flow path is explicit:
+  `belay check testdata/taint/injection.belay` reports a `Tainted<String>` user
+  input reaching a `Validated<Sql>` sink at 9:13, sourced at 7:1. The
+  sanitized variant checks clean. Foreign results are `Tainted` by default; a
+  trusted-tier foreign returns a clean value because the human audit bought
+  that. There is no implicit conversion: the explicit `validate(...)` (or any
+  call whose declared result says `Validated<T>`) is the design, and taint is
+  purely compile-time, so the interpreter and C backend are unchanged.
+- Taint-aware boundary rules: a tainted branch taints an `if`/`else` result
+  (taint never disappears through a branch join); `==`/`!=` may compare a
+  tainted value with its clean payload (comparison is not a sink); and
+  capability parameters stay owned by `E_NO_CAP` rather than double-reporting
+  under `E_TAINT`.
 - `belay run` parses, checks, and then interprets one file. It runs `fn main`,
   or the sole function when there is no `main`; capability-typed parameters are
   bound from the gym, and non-capability entry parameters are refused
@@ -454,8 +484,8 @@ fuel without treating the source as ill-typed.
 
 Diagnostics are structured JSON on stderr. For `check`, exit 0 means every file
 checked clean; exit 1 is an I/O failure; exit 2 is a program error (including a
-definite same-file or cross-file call-requirement violation, `E_NO_CAP`, or
-`E_GET_SAFETY`). `E_HOLE` is a program error with a distinct code: exit 2 means
+definite same-file or cross-file call-requirement violation, `E_NO_CAP`,
+`E_GET_SAFETY`, or `E_TAINT`). `E_HOLE` is a program error with a distinct code: exit 2 means
 the program is *incomplete* (a hole awaits an expression), which tooling can
 distinguish from a wrong program (`E_TYPE`, `E_UNMATCHED_WORD`, `E_COLLISION`,
 `E_PARSE`).
@@ -476,9 +506,11 @@ site and its verdict.
 
 ### What does not exist yet
 
-No taint tracking and no guard coverage. Body checking is still deliberately
-small: bodies are an operator-free expression language, capability method
-results are opaque, and there is no standard library to give them shapes. The
+No guard coverage, and taint stops at the shapes the checker can see. Body
+checking is still deliberately small in the places that matter for taint:
+capability method results are opaque, and there is no standard library to give
+capability method arguments declared shapes, so a tainted argument into a
+capability *method* is not checked in M8 (function and route calls are). The
 interpreter inherits that fragment, so demo programs compose capability calls
 but cannot compute over their results. `belay check` reports holes as
 incomplete rather than filling them. The proof gate is honest about its
@@ -514,6 +546,8 @@ go run ./cmd/belay check testdata/project/contracts/callee.belay testdata/projec
 go run ./cmd/belay proof testdata/project/contracts/callee.belay testdata/project/contracts/caller_ok.belay
 go run ./cmd/belay check testdata/project/caps/callee.belay testdata/project/caps/caller_miss.belay  # E_NO_CAP
 go run ./cmd/belay check testdata/project/get/unsafe.belay  # E_GET_SAFETY
+go run ./cmd/belay check testdata/taint/injection.belay     # E_TAINT (flagship)
+go run ./cmd/belay check testdata/taint/sanitized.belay     # clean: explicit sanitize
 go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/collide/b.belay  # cross-file E_COLLISION
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
@@ -564,6 +598,7 @@ belay/
   syntax/registry.go         # VERBS append-only and duplicate-name checks
   check/check.go             # bidirectional body checker
   check/types.go             # semantic types, Unknown sentinel, unification
+  check/taint.go             # Tainted/Validated flow rule, call/foreign signatures
   check/env.go               # lexical scopes, symbols, candidates
   check/summary.go           # effects/calls summary (the proof-gate seam)
   check/project.go           # multi-file project loading, cross-file resolution,
@@ -604,6 +639,8 @@ belay/
   testdata/project/collide/          # cross-file top-level name collision
   testdata/project/foreign/          # foreign call resolution (bounds/risks)
   testdata/project/external.belay    # an external call is recorded, not an error
+  testdata/taint/injection.belay     # flagship: Tainted -> Validated sink is E_TAINT
+  testdata/taint/sanitized.belay     # explicit sanitize clears the flow
 ```
 
 ## Example
@@ -708,6 +745,22 @@ Lean-formalizable kernel behind it is not built yet.
   name/token check (`Read`, `read`, or a standalone `ro`), not a declared
   property of a capability type, so `DbCapability<Read>` is safe and bare
   `DbCapability` is not.
+- Taint tracking is static and conservative in five stated ways. First, taint
+  is a shallow wrapper property: `Tainted<T>` is unwrapped one level, and a
+  container such as `List<Tainted<String>>` does not make the list itself
+  tainted (deep taint is future work). Second, a union with any `Tainted`
+  alternative is treated as tainted, because the runtime value may be the
+  tainted alternative. Third, an `Unknown` value unifies freely, so a
+  capability-method result never produces a spurious `E_TAINT`; capability
+  method arguments have no declared shapes in M8, so taint into a capability
+  *method* is not checked (function and route calls are). Fourth, a tainted
+  branch taints an `if`/`else` result: taint never disappears through a branch
+  join. Fifth, an untrusted foreign's result is `Tainted` even when its
+  declaration says `Validated<T>` — "everything crossing in is Tainted by
+  default" is the seam's honesty rule, and only the human-audited trusted tier
+  returns clean. None of this costs anything at runtime: the interpreter and
+  the C backend are unchanged, and the taint property exists only in the
+  checker.
 - The proof fragment is conservative on purpose: only integer comparisons, the
   `smt.` relation pack, and Boolean combinations are decided. Opaque predicates
   can prove (an `unsat` result is valid for every interpretation) but a

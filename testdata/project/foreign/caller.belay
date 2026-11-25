@@ -1,7 +1,9 @@
 # testdata/project/foreign/caller.belay — the call resolves to the project's
-# foreign declaration (`seam.belay`) rather than an unknown symbol.
+# foreign declaration (`seam.belay`) rather than an unknown symbol. The foreign
+# is untrusted, so its result is Tainted by default (M8); the caller declares
+# that honestly rather than pretending the raw result is clean.
 
-fn fetch() -> Int
+fn fetch() -> Tainted<Int>
 {
   net.to("https://example.test")
 }
