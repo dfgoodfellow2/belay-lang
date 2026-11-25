@@ -112,11 +112,11 @@ func (p *parser) parseFn() *FnDecl {
 	}
 	ret := p.parseType()
 	contracts := p.parseContracts()
-	body := p.parseBlock("function body")
+	body, parsed := p.parseBlock("function body")
 	if p.err != nil {
 		return nil
 	}
-	return &FnDecl{Name: name, Params: params, Return: ret, Contracts: contracts, Body: body}
+	return &FnDecl{Name: name, Params: params, Return: ret, Contracts: contracts, Body: body, BodyParsed: parsed}
 }
 
 func (p *parser) parseRoute() *RouteDecl {
@@ -160,7 +160,7 @@ func (p *parser) parseRoute() *RouteDecl {
 		r.Return = p.parseType()
 	}
 	r.Contracts = p.parseContracts()
-	r.Body = p.parseBlock("route body")
+	r.Body, r.BodyParsed = p.parseBlock("route body")
 	if p.err != nil {
 		return nil
 	}
@@ -568,18 +568,29 @@ func (p *parser) parseArg() Arg {
 	return a
 }
 
-func (p *parser) parseBlock(what string) string {
+// parseBlock parses a `{ ... }` block. It returns the canonical body text (the
+// lossless re-render source, comments retained) and a position-zeroed parsed
+// body when the text fits the M2 body grammar. Bodies that use syntax outside
+// that grammar (for example a nested `if`) keep parsed == nil: formatting still
+// round-trips through the canonical text, and `belay check` reports the body
+// parse failure with real positions.
+func (p *parser) parseBlock(what string) (string, *Body) {
 	if !p.want(TokLBrace, what, "a body is written `{ ... }`") {
-		return ""
+		return "", nil
 	}
 	var raw string
 	if p.peek().Kind == TokBody {
 		raw = p.next().Text
 	}
 	if !p.want(TokRBrace, "`}` closing the block") {
-		return ""
+		return "", nil
 	}
-	return canonicalBody(raw)
+	body := canonicalBody(raw)
+	parsed, err := ParseBody(body, 1, 1)
+	if err != nil {
+		return body, nil
+	}
+	return body, stripBody(parsed)
 }
 
 // canonicalBody normalizes an opaque body: CRLF to LF, trailing whitespace

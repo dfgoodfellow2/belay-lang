@@ -21,26 +21,31 @@ type RegistryDecl struct {
 // Decl is one top-level declaration.
 type Decl interface{ declNode() }
 
-// FnDecl is a function with a signature, an optional contract block, and an
-// opaque body.
+// FnDecl is a function with a signature, an optional contract block, and a
+// parsed body. Body is the canonical re-render source; BodyParsed is the same
+// body as a statement/expression tree with positions stripped, and is nil when
+// the body uses syntax outside the M2 body grammar (the formatter then falls
+// back to the canonical text).
 type FnDecl struct {
-	Name      string
-	Params    []Param
-	Return    *Type
-	Contracts []Contract
-	Body      string // canonicalized raw body (M1 does not parse bodies)
+	Name       string
+	Params     []Param
+	Return     *Type
+	Contracts  []Contract
+	Body       string
+	BodyParsed *Body
 }
 
 // RouteDecl is the route form: a function viewed from the HTTP altitude.
 type RouteDecl struct {
-	Method    string // GET, POST, PUT, DELETE
-	Path      string // e.g. /student/:id/report
-	Alias     string // explicit `as name` override, "" when absent
-	HasAlias  bool
-	Params    []Param
-	Return    *Type // nil when the route declares no return type
-	Contracts []Contract
-	Body      string
+	Method     string // GET, POST, PUT, DELETE
+	Path       string // e.g. /student/:id/report
+	Alias      string // explicit `as name` override, "" when absent
+	HasAlias   bool
+	Params     []Param
+	Return     *Type // nil when the route declares no return type
+	Contracts  []Contract
+	Body       string
+	BodyParsed *Body
 }
 
 // ForeignDecl is a quarantined foreign wrapper. M1 records the declared
@@ -213,6 +218,38 @@ type Type struct {
 	Union []*Type
 }
 
+// String renders a type in canonical form. The formatter and the checker share
+// this one rendering so diagnostics and source agree.
+func (t *Type) String() string {
+	if t == nil {
+		return ""
+	}
+	switch t.Kind {
+	case TypeLiteral:
+		return strconv.Quote(t.Lit)
+	case TypeUnion:
+		parts := make([]string, len(t.Union))
+		for i, alt := range t.Union {
+			parts[i] = alt.String()
+		}
+		return strings.Join(parts, " | ")
+	default:
+		s := t.Name
+		if len(t.Args) > 0 {
+			open, close := "<", ">"
+			if t.Style == ArgsParen {
+				open, close = "(", ")"
+			}
+			parts := make([]string, len(t.Args))
+			for i, a := range t.Args {
+				parts[i] = a.String()
+			}
+			s += open + strings.Join(parts, ", ") + close
+		}
+		return s
+	}
+}
+
 // Expr is a law claim expression.
 type Expr interface{ exprNode() }
 
@@ -242,3 +279,80 @@ func (*NameExpr) exprNode()   {}
 func (*LitExpr) exprNode()    {}
 func (*CallExpr) exprNode()   {}
 func (*BinaryExpr) exprNode() {}
+
+// Body is a parsed function or route body: zero or more `let` statements
+// followed by one implicit-return expression. An empty body is legal (routes
+// frequently declare only effects), but a body with statements and no final
+// expression is not.
+type Body struct {
+	Stmts     []Stmt
+	Result    BodyExpr
+	HasResult bool
+}
+
+// Stmt is one `let` binding: `let NAME (: Type)? = Expr`.
+type Stmt struct {
+	Name            string
+	Ann             *Type // nil when the binding is inferred
+	AnnLine, AnnCol int   // position of the annotation type, when present
+	Value           BodyExpr
+	Line, Col       int // position of the `let` keyword
+}
+
+// BodyExpr is a boring, simply-typed expression in a body. There are no
+// operators: a body expression is a symbol, a literal, a field selection, or a
+// call. Dependent features stay in signatures and laws.
+type BodyExpr interface{ bodyExpr() }
+
+// SymExpr is a symbol used as a value. The lexer merges dotted names, so Name
+// may contain `.` (e.g. `student_db.row`); resolution splits on the first dot.
+type SymExpr struct {
+	Name      string
+	Line, Col int
+}
+
+// AtomExpr is an atom literal such as `.report_read`.
+type AtomExpr struct {
+	Name      string
+	Line, Col int
+}
+
+// LitBodyExpr is a string or integer literal in a body.
+type LitBodyExpr struct {
+	Kind      LitKind
+	Text      string
+	Line, Col int
+}
+
+// CallBodyExpr applies a callee expression to arguments.
+type CallBodyExpr struct {
+	Callee    BodyExpr
+	Args      []BodyExpr
+	Line, Col int
+}
+
+// FieldBodyExpr selects a field (or names a method) on a receiver.
+type FieldBodyExpr struct {
+	Recv      BodyExpr
+	Name      string
+	Line, Col int
+}
+
+// HoleExpr is a typed hole: `...` in a body. Holes are reported, never filled.
+type HoleExpr struct {
+	Line, Col int
+}
+
+// ParenBodyExpr preserves author grouping. Canonical rendering drops
+// parentheses that are not needed for the postfix grammar.
+type ParenBodyExpr struct {
+	Inner BodyExpr
+}
+
+func (*SymExpr) bodyExpr()       {}
+func (*AtomExpr) bodyExpr()      {}
+func (*LitBodyExpr) bodyExpr()   {}
+func (*CallBodyExpr) bodyExpr()  {}
+func (*FieldBodyExpr) bodyExpr() {}
+func (*HoleExpr) bodyExpr()      {}
+func (*ParenBodyExpr) bodyExpr() {}

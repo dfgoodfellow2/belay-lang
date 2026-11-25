@@ -18,6 +18,12 @@ func TestCodesAreStable(t *testing.T) {
 	if belayerr.ECollision != "E_COLLISION" {
 		t.Errorf("ECollision = %q", belayerr.ECollision)
 	}
+	if belayerr.EType != "E_TYPE" {
+		t.Errorf("EType = %q", belayerr.EType)
+	}
+	if belayerr.EHole != "E_HOLE" {
+		t.Errorf("EHole = %q", belayerr.EHole)
+	}
 }
 
 func TestErrJSON(t *testing.T) {

@@ -320,3 +320,90 @@ func TestRunCheckStdin(t *testing.T) {
 		t.Errorf("summary = %#v", s)
 	}
 }
+
+func TestRunCheckHoles(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", fixture("holes.belay"))
+	if code != 2 {
+		t.Errorf("exit = %d, want 2 (holes are incomplete)", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want no summary for an incomplete file", stdout)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 2 {
+		t.Fatalf("diagnostics = %d, want 2: %s", len(list), stderr)
+	}
+	for i, e := range list {
+		if e.Code != belayerr.EHole {
+			t.Errorf("diagnostic %d code = %s, want %s", i, e.Code, belayerr.EHole)
+		}
+	}
+	if list[0].Line != 8 || list[0].Col != 28 {
+		t.Errorf("call-argument hole at %d:%d, want 8:28", list[0].Line, list[0].Col)
+	}
+	if list[1].Line != 9 || list[1].Col != 3 {
+		t.Errorf("return hole at %d:%d, want 9:3", list[1].Line, list[1].Col)
+	}
+	if !strings.Contains(list[1].Msg, "Report<Private>") {
+		t.Errorf("return hole message missing expected type: %q", list[1].Msg)
+	}
+	joined := strings.Join(list[1].Hints, "\n")
+	for _, want := range []string{"return position", "row: Unknown"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("return hole hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestRunCheckTypeMismatch(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", fixture("type_mismatch.belay"))
+	if code != 2 {
+		t.Errorf("exit = %d, want 2", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	e := list[0]
+	if e.Code != belayerr.EType {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
+	}
+	if e.Line != 7 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 7:3", e.Line, e.Col)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	for _, want := range []string{"got `String` at 7:3", "want `Int` at 5:1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestRunCheckUnknownSymbol(t *testing.T) {
+	path := writeTemp(t, "unknown.belay", `fn f(n: Int) -> Int
+{
+  nn
+}
+`)
+	code, _, stderr := runCLI(t, "", "check", path)
+	if code != 2 {
+		t.Errorf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	e := list[0]
+	if e.Code != belayerr.EUnmatchedWord {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnmatchedWord)
+	}
+	if e.Line != 3 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	}
+	if !strings.Contains(strings.Join(e.Hints, "\n"), "`n`") {
+		t.Errorf("missing did-you-mean hint: %v", e.Hints)
+	}
+}

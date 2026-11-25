@@ -1,0 +1,317 @@
+package check_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/belay-lang/belay/check"
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// checkSource parses and checks an inline source string.
+func checkSource(t *testing.T, src string) *check.Result {
+	t.Helper()
+	f, err := syntax.Parse("test.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return check.Check([]byte(src), f)
+}
+
+// checkFixture parses and checks a file from testdata.
+func checkFixture(t *testing.T, name string) *check.Result {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "testdata", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	f, err := syntax.Parse(name, src)
+	if err != nil {
+		t.Fatalf("parse fixture %s: %v", name, err)
+	}
+	return check.Check(src, f)
+}
+
+func TestUnify(t *testing.T) {
+	intT := check.Type{Text: "Int"}
+	strT := check.Type{Text: "String"}
+	unknown := check.UnknownType()
+	union := check.Type{Text: "Principal<Student> | Principal<Teacher>"}
+
+	tests := []struct {
+		name      string
+		got, want check.Type
+		ok        bool
+	}{
+		{"same", intT, intT, true},
+		{"different", intT, strT, false},
+		{"unknown got", unknown, intT, true},
+		{"unknown want", intT, unknown, true},
+		{"both unknown", unknown, unknown, true},
+		{"union alternative", check.Type{Text: "Principal<Student>"}, union, true},
+		{"union mismatch", check.Type{Text: "Report<Private>"}, union, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := check.Unify(tt.got, tt.want); got != tt.ok {
+				t.Errorf("Unify(%s, %s) = %v, want %v", tt.got, tt.want, got, tt.ok)
+			}
+		})
+	}
+}
+
+func TestIsCapability(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{`DbCapability<School("apsis")>`, true},
+		{"NetCapability", true},
+		{"AuthCapability", true},
+		{"Principal<Student>", false},
+		{"Principal<Student> | NetCapability", true},
+		{"Tainted<Bytes>", false},
+		{`School("apsis")`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text, func(t *testing.T) {
+			typ := check.Type{Text: tt.text}
+			if got := typ.IsCapability(); got != tt.want {
+				t.Errorf("IsCapability(%q) = %v, want %v", tt.text, got, tt.want)
+			}
+		})
+	}
+	if check.UnknownType().IsCapability() {
+		t.Error("Unknown must not be a capability")
+	}
+}
+
+func TestScopeShadowingAndCandidates(t *testing.T) {
+	intT := check.Type{Text: "Int"}
+	strT := check.Type{Text: "String"}
+
+	outer := check.NewScope(nil)
+	outer.Define(check.Symbol{Name: "p", Type: intT, Kind: check.SymParam})
+	outer.Define(check.Symbol{Name: "z", Type: strT, Kind: check.SymLocal})
+
+	inner := check.NewScope(outer)
+	inner.Define(check.Symbol{Name: "p", Type: strT, Kind: check.SymLocal})
+	inner.Define(check.Symbol{Name: "a", Type: intT, Kind: check.SymLocal})
+
+	sym, ok := inner.Lookup("p")
+	if !ok || sym.Type.Text != "String" {
+		t.Fatalf("inner p = %#v, ok=%v; inner should shadow outer", sym, ok)
+	}
+	if outerSym, _ := outer.Lookup("p"); outerSym.Type.Text != "Int" {
+		t.Errorf("outer p changed: %#v", outerSym)
+	}
+
+	names := inner.Names()
+	want := []string{"a", "p", "z"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("Names() = %v, want %v", names, want)
+	}
+	// Shadowed names must appear once.
+	if len(inner.Symbols()) != 3 {
+		t.Errorf("Symbols() = %d entries, want 3 (shadowed p once)", len(inner.Symbols()))
+	}
+}
+
+func TestCheckReportFixtureSummary(t *testing.T) {
+	res := checkFixture(t, "report.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("report.belay should check clean, got %v", res.Errors)
+	}
+	fn, ok := res.Summary.Function("student_report")
+	if !ok {
+		t.Fatal("summary missing student_report")
+	}
+	if fn.Kind != "fn" {
+		t.Errorf("kind = %q", fn.Kind)
+	}
+	if fn.Return.Text != "Report<Private>" || fn.Return.Unknown {
+		t.Errorf("return = %#v", fn.Return)
+	}
+	if len(fn.Params) != 3 || !fn.Params[1].Capability {
+		t.Errorf("params = %#v", fn.Params)
+	}
+	if len(fn.Capabilities) != 1 || fn.Capabilities[0] != "student_db" {
+		t.Errorf("capabilities = %v, want [student_db]", fn.Capabilities)
+	}
+	if len(fn.Effects) != 1 {
+		t.Fatalf("effects = %#v, want one capability call", fn.Effects)
+	}
+	eff := fn.Effects[0]
+	if eff.Function != "student_report" || eff.Capability != "student_db" || eff.Method != "row" {
+		t.Errorf("effect = %#v", eff)
+	}
+	if eff.Line == 0 || eff.Col == 0 {
+		t.Errorf("effect position = %d:%d, want real coordinates", eff.Line, eff.Col)
+	}
+	// The M3 seam records both the capability call and the static type call.
+	if len(fn.Calls) != 2 {
+		t.Errorf("calls = %#v, want 2 recorded callees", fn.Calls)
+	}
+}
+
+func TestUnknownSymbolWithCandidates(t *testing.T) {
+	res := checkSource(t, `fn f(n: Int) -> Int
+{
+  nn
+}
+`)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %v, want one", res.Errors)
+	}
+	e := res.Errors[0]
+	if e.Code != belayerr.EUnmatchedWord {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnmatchedWord)
+	}
+	if e.Line != 3 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	}
+	if !strings.Contains(e.Msg, "nn") {
+		t.Errorf("message = %q", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "`n`") {
+		t.Errorf("hints should suggest n:\n%s", joined)
+	}
+}
+
+func TestReturnTypeMismatch(t *testing.T) {
+	res := checkSource(t, `fn f() -> Int
+{
+  "x"
+}
+`)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %v, want one", res.Errors)
+	}
+	e := res.Errors[0]
+	if e.Code != belayerr.EType {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
+	}
+	if e.Line != 3 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	}
+	for _, want := range []string{"String", "Int", "got `String` at 3:3", "want `Int` at 1:1"} {
+		if !strings.Contains(e.Msg+strings.Join(e.Hints, "\n"), want) {
+			t.Errorf("diagnostic missing %q: %v", want, e)
+		}
+	}
+}
+
+func TestLetAnnotationMismatch(t *testing.T) {
+	res := checkSource(t, `fn f() -> Int
+{
+  let n: Int = "x"
+  n
+}
+`)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %v, want one", res.Errors)
+	}
+	e := res.Errors[0]
+	if e.Code != belayerr.EType {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
+	}
+	if e.Line != 3 || e.Col != 16 {
+		t.Errorf("position = %d:%d, want 3:16", e.Line, e.Col)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	for _, want := range []string{"got `String` at 3:16", "want `Int` at 3:10"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestHolesFixture(t *testing.T) {
+	res := checkFixture(t, "holes.belay")
+	if len(res.Errors) != 2 {
+		t.Fatalf("errors = %v, want two holes", res.Errors)
+	}
+	argHole, retHole := res.Errors[0], res.Errors[1]
+
+	if argHole.Code != belayerr.EHole || retHole.Code != belayerr.EHole {
+		t.Fatalf("codes = %s, %s; want two %s", argHole.Code, retHole.Code, belayerr.EHole)
+	}
+	if argHole.Line != 8 || argHole.Col != 28 {
+		t.Errorf("call-argument hole at %d:%d, want 8:28", argHole.Line, argHole.Col)
+	}
+	if !strings.Contains(argHole.Msg, "open") {
+		t.Errorf("call-argument hole should have an open expectation: %q", argHole.Msg)
+	}
+	if retHole.Line != 9 || retHole.Col != 3 {
+		t.Errorf("return hole at %d:%d, want 9:3", retHole.Line, retHole.Col)
+	}
+	if !strings.Contains(retHole.Msg, "Report<Private>") {
+		t.Errorf("return hole expected type missing: %q", retHole.Msg)
+	}
+	joined := strings.Join(retHole.Hints, "\n")
+	for _, want := range []string{"return position", "row: Unknown"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("return hole hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestHoleCandidatesFilteredByExpectedType(t *testing.T) {
+	res := checkSource(t, `fn f(n: Int, s: String) -> Int
+{
+  let x: Int = ...
+  x
+}
+`)
+	if len(res.Errors) != 1 || res.Errors[0].Code != belayerr.EHole {
+		t.Fatalf("errors = %v, want one E_HOLE", res.Errors)
+	}
+	e := res.Errors[0]
+	if !strings.Contains(e.Msg, "Int") {
+		t.Errorf("expected type missing: %q", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "n: Int") {
+		t.Errorf("hints should offer n: Int:\n%s", joined)
+	}
+	if strings.Contains(joined, "s: String") {
+		t.Errorf("hints should reject incompatible s: String:\n%s", joined)
+	}
+}
+
+func TestOpaqueUnknownResultUnifies(t *testing.T) {
+	res := checkSource(t, `fn count(db: DbCapability) -> Int
+{
+  db.size()
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("opaque capability result should unify with Int, got %v", res.Errors)
+	}
+	fn, ok := res.Summary.Function("count")
+	if !ok || len(fn.Effects) != 1 || fn.Effects[0].Method != "size" {
+		t.Errorf("effect not recorded: %#v", fn)
+	}
+}
+
+func TestBodyParseFailureReported(t *testing.T) {
+	res := checkSource(t, `fn f() -> Int
+{
+  if x { 1 }
+}
+`)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %v, want one", res.Errors)
+	}
+	e := res.Errors[0]
+	if e.Code != belayerr.EParse {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EParse)
+	}
+	if e.Line != 3 {
+		t.Errorf("line = %d, want 3 (absolute body position)", e.Line)
+	}
+}

@@ -1,0 +1,8 @@
+# testdata/type_mismatch.belay — a known-vs-known type mismatch.
+# The body returns `String` where the signature declares `Int`; `belay check`
+# reports E_TYPE with both positions.
+
+fn answer() -> Int
+{
+  "forty-two"
+}

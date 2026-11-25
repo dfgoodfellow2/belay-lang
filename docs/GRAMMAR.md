@@ -1,9 +1,10 @@
-# Belay grammar (M1 surface syntax)
+# Belay grammar (M2 surface syntax)
 
-Status: **M1 scaffold**. This grammar is the surface accepted by the M1
-parser. It covers full surface syntax only: declarations, signatures, contract
-blocks, law claims, and opaque bodies. There are no semantics, no name
-resolution, and no type checking here; those start at M2.
+Status: **M2**. This grammar is the surface accepted by the M2 parser and
+body checker. It covers full surface syntax: declarations, signatures, contract
+blocks, law claims, and parsed bodies (`let` bindings plus an implicit-return
+expression). Bodies are simply typed and operator-free; dependent features stay
+in signatures and laws.
 
 The normative one-page production set:
 
@@ -59,7 +60,7 @@ TypeArgs     := "<" Type ("," Type)* [","] ">"
 BOUNDS       := "bounds" Bound ("," Bound)*
 Bound        := NAME "(" Arguments ")"
 AcceptedRisk := "accepted_risk" ":" ident ("," ident)*
-Block        := "{" opaque-body "}"
+Block        := "{" Body? "}"
 ```
 
 Two file-level extensions sit outside `Decl` because they are pragmas, not
@@ -91,16 +92,66 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   by prefix.
 - **Strings.** Double-quoted, with `\n`, `\t`, `\r`, `\"`, and `\\` escapes.
 - **Integers.** Decimal digits.
-- **Bodies.** M1 does not parse bodies. A `{ ... }` body is captured as one
-  opaque, brace-balanced token; braces inside strings and comments do not
-  count. The parser stores a normalized body (dedented, trailing whitespace
-  removed) so canonical formatting is a fixed point.
-- **`trusted`.** Not a reserved word in M1. Immediately after `foreign` it is
+- **Bodies.** A body is parsed as `let` statements followed by one final
+  expression (see "M2 body grammar"). An empty body is legal. The lexer still
+  captures each `{ ... }` as one brace-balanced, comment-and-string-aware token
+  internally; the parser canonicalizes that text, re-parses it as a body, and
+  keeps the canonical text as the lossless re-render source. A body outside the
+  M2 grammar (for example a nested `if`) stays opaque for formatting and is
+  reported by `belay check` as `E_PARSE` at its absolute position.
+- **`trusted`.** Not a reserved word. Immediately after `foreign` it is
   read contextually as the trusted-tier modifier; elsewhere it is an ordinary
   identifier.
 
 Reserved words: `fn route foreign verb law scope requires ensures bounds
-accepted_risk for all in and or implies as GET POST PUT DELETE registry`.
+accepted_risk for all in and or implies as let GET POST PUT DELETE registry`.
+
+## M2 body grammar
+
+```ebnf
+Body       := Stmt* Expr?
+Stmt       := "let" ident (":" Type)? "=" Expr
+Expr       := Postfix
+Postfix    := Atom ( "(" Args? ")" | "." ident )*
+Atom       := sym | string | int | atom | "(" Expr ")" | "..."
+Args       := Expr ("," Expr)* [","]
+sym        := ident ("." ident)*            # lexer merges dotted names
+atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
+```
+
+Rules:
+
+1. **The last expression is the implicit return.** A body must end with an
+   expression. A body with statements and no final expression is a parse error;
+   silently dropping the bindings' work would hide intent.
+2. **No newline tokens, no operators.** Statements are newline-insensitive.
+   There is no infix grammar in a body, so a postfix expression ends at the
+   first token that cannot continue it; the next `let` (or end of body) starts
+   the next statement. `let x = 1 2` therefore parses as a binding followed by
+   the return expression `2`. Put one statement per line as a matter of style;
+   the canonical formatter does.
+3. **No block expressions.** `if`, `match`, and nested `{}` are outside M2.
+   They remain opaque text for formatting and become `E_PARSE` in `belay
+   check`, rather than being rejected at parse time, so M1 fixtures keep their
+   byte-stable round-trips.
+4. **Holes.** `...` is a typed hole. It is not a value: the checker reports
+   `E_HOLE` with the expected type and in-scope candidates, then treats the
+   hole's type as `Unknown` so one hole does not cascade into type errors.
+5. **Capability method calls are effects.** A call whose receiver is a
+   parameter whose type head contains `Capability` is an effect invocation. It
+   is allowed (the capability is in scope) and recorded in the per-function
+   summary. Its result is opaque (`Unknown`), as is any field selected from an
+   opaque result.
+6. **Callee heads.** The lexer merges dotted names, so `db.row(id)` is one
+   symbol head `db` with method tail `row`. If the head resolves in the
+   environment, it is a receiver/method. If the head does not resolve and is
+   capitalized (`Report.render(...)`), it is treated as a type/static call and
+   its result is opaque. If the head does not resolve and is lowercase, it is a
+   typo: `E_UNMATCHED_WORD` with did-you-mean candidates. Bare calls (`f(x)`)
+   are recorded for M3 cross-file resolution and are not rejected.
+7. **Locality.** Only parameters and earlier `let` bindings are in scope.
+   Cross-file functions, stdlib signatures, taint, and requirement checking are
+   M3+; the checker records an effect/call summary as the seam they consume.
 
 ## Canonical form
 
@@ -155,8 +206,8 @@ There is exactly one formatted form. Everything below is enforced by
   re-inserted only where precedence requires them.
 - **Bounds and accepted risks** are sorted.
 - **The registry header** prints first, once.
-- **Comments** outside bodies are not represented in the M1 AST and are
-  therefore dropped by the formatter. Comments inside bodies survive.
+- **Comments** outside bodies are not represented in the AST and are therefore
+  dropped by the formatter. Comments inside bodies survive.
 
 Round-trip invariant: `Format(Parse(x))` is a fixed point, and
 `Parse(Format(Parse(x)))` equals `Parse(x)` as an AST.
@@ -176,9 +227,10 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
 5. **Provenance in names.** Core verbs and project composites are unqualified;
    imported packs are qualified (`packs.privacy.no_egress`) so provenance is
    visible at every citation.
-6. **Unmatched words are rejected later, loudly.** M1 records the citation and
-   provides the `E_UNMATCHED_WORD` diagnostic (did-you-mean candidates plus the
-   two legal next moves). Resolution itself starts when a symbol table exists.
+6. **Unmatched words are rejected loudly.** Contract words are recorded and
+   checked with the `E_UNMATCHED_WORD` diagnostic (did-you-mean candidates plus
+   the two legal next moves). Resolution itself starts when a symbol table
+   exists; body symbols are already resolved against the local environment.
 
 ## Route rules
 
@@ -193,13 +245,17 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
   override wins. Collisions between derived names are `E_COLLISION` errors
   unless one route takes the override.
 - **GET-safety.** `GET` is safe: a GET route may not take write-class
-  capability parameters. This is a declaration-time error in the design. M1
-  parses and records the method and parameters; enforcement starts at M2.
+  capability parameters. M1 parses and records the method and parameters; M2
+  checks bodies and records the capability effects a signature grants. The
+  declaration-time write-class prohibition itself is still future work.
 
-## Ambiguities resolved while implementing M1
+## Ambiguities resolved while implementing M1 surface syntax
 
 These are the places where the one-page grammar and the worked examples did
-not line up, and the reading this implementation chose.
+not line up, and the reading this implementation chose. They are kept as the
+historical M1 record for the declaration surface; the body productions added in
+M2 are specified in "M2 body grammar" above, and the body checker's rules
+(holes, effects, callee heads) are stated there.
 
 1. **Type bracket syntax.** The production block writes `ident"["Type"]"`
    (bracket-looking rendering), while every example uses angle brackets:
@@ -250,13 +306,19 @@ not line up, and the reading this implementation chose.
     examples always have one), and canonical output always prints the
     parentheses, including `()` when the route takes no parameters.
 
-## What M1 deliberately does not do
+## What M2 deliberately does not do
 
-- No name resolution: contract words are recorded, not looked up.
+- No name resolution for contract words: they are recorded, not looked up.
 - No arity or named-argument normalization for verbs.
-- No type checking, capability checks, taint flow, guard coverage, or laws.
-- No body parsing.
+- No taint flow, guard coverage, cross-file capability requirements, or law
+  proving. Body checking is local to parameters and earlier `let` bindings;
+  capability method results are opaque `Unknown` until stdlib and foreign
+  signatures exist.
+- No block expressions or infix operators in bodies; a body outside the M2
+  grammar stays opaque for formatting and is `E_PARSE` in `belay check`.
 - No formatting of comments outside bodies.
+- No declaration-time GET-safety enforcement (write-class capability params on
+  `GET` routes).
 
 The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on
 all of them.

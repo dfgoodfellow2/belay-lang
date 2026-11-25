@@ -7,6 +7,7 @@
 package errors
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -30,6 +31,17 @@ const (
 	// ECollision reports two route declarations that derive the same
 	// function name without an explicit `as` override.
 	ECollision Code = "E_COLLISION"
+
+	// EType reports a known-vs-known type mismatch inside a body: the
+	// expression's inferred type and the expected type are both concrete
+	// and different.
+	EType Code = "E_TYPE"
+
+	// EHole reports a typed hole (`...`) in a body. A hole is not an
+	// ordinary error: it states what the compiler expects, so an agent can
+	// fill it. `belay check` still treats it as incomplete (exit 2) and
+	// keeps the distinct code so tooling can tell holes from mistakes.
+	EHole Code = "E_HOLE"
 )
 
 // Err is one structured diagnostic.
@@ -68,10 +80,18 @@ func (l List) Error() string {
 	return strings.Join(parts, "\n")
 }
 
-// MarshalJSON is the default array encoding, declared for documentation.
+// MarshalJSON is the default array encoding. It disables HTML escaping so a
+// type such as `Report<Private>` appears literally in the JSON, matching the
+// human-readable Error string and keeping agent-facing diagnostics stable.
 func (l List) MarshalJSON() ([]byte, error) {
 	type plain []*Err
-	return json.Marshal(plain(l))
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(plain(l)); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // Parse builds an E_PARSE diagnostic.
@@ -117,6 +137,60 @@ func CollisionBetween(line, col int, name string, firstLine, firstCol int, route
 		hints = append(hints, "colliding routes: "+strings.Join(routes, ", "))
 	}
 	return newErr(ECollision, line, col, "route name collision: "+name, hints)
+}
+
+// UnmatchedSymbol builds an E_UNMATCHED_WORD diagnostic for a body symbol that
+// does not resolve to a parameter, local, or capability. Unlike UnmatchedWord
+// it offers body-shaped next moves: introduce a binding or a parameter.
+func UnmatchedSymbol(line, col int, word string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+2)
+	for _, cand := range DidYouMean(word, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	hints = append(hints,
+		"add it as a parameter, or bind it with `let` before use",
+		"body symbols resolve to parameters and earlier `let` bindings only",
+	)
+	return newErr(EUnmatchedWord, line, col, "unknown symbol: "+word, hints)
+}
+
+// TypeMismatch builds an E_TYPE diagnostic. got is the inferred type and want
+// the expected type; wantLine/wantCol locate the declaration that supplied the
+// expectation (a `let` annotation or the return type). Both positions are in
+// the hints so an agent can compare the two sites directly.
+func TypeMismatch(line, col int, got, want string, wantLine, wantCol int) *Err {
+	hints := []string{
+		fmt.Sprintf("got `%s` at %d:%d", got, line, col),
+		fmt.Sprintf("want `%s` at %d:%d", want, wantLine, wantCol),
+		fmt.Sprintf("change the expression to produce `%s`", want),
+		fmt.Sprintf("or widen the declared type to include `%s`", got),
+	}
+	return newErr(EType, line, col, "type mismatch: got "+got+", want "+want, hints)
+}
+
+// Hole builds an E_HOLE diagnostic for a typed hole. expected is the type the
+// surrounding context demands ("Unknown" when the context is open, such as a
+// call argument), where names the position kind, and candidates are in-scope
+// symbols whose types fit, pre-rendered as "name: Type".
+func Hole(line, col int, expected, where string, candidates []string) *Err {
+	msg := "typed hole: expected `" + expected + "`"
+	if expected == "" || expected == "Unknown" {
+		msg = "typed hole: expected type is open"
+	}
+	hints := make([]string, 0, len(candidates)+3)
+	if where != "" {
+		hints = append(hints, "hole is in "+where)
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "in-scope candidates: "+strings.Join(candidates, ", "))
+	} else if expected != "" && expected != "Unknown" {
+		hints = append(hints, "no in-scope symbol has type `"+expected+"`")
+	}
+	hints = append(hints,
+		"replace `...` with an expression of the expected type",
+		"holes are never filled automatically",
+	)
+	return newErr(EHole, line, col, msg, hints)
 }
 
 func newErr(code Code, line, col int, msg string, hints []string) *Err {

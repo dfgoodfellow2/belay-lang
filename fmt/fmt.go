@@ -68,7 +68,7 @@ func formatDecl(d syntax.Decl) string {
 func formatFn(d *syntax.FnDecl) string {
 	lines := []string{"fn " + d.Name + "(" + formatParams(d.Params) + ") -> " + formatType(d.Return)}
 	lines = append(lines, contractLines(d.Contracts)...)
-	lines = append(lines, bodyLines(d.Body, 0)...)
+	lines = append(lines, bodyLines(bodyText(d.Body, d.BodyParsed), 0)...)
 	return strings.Join(lines, "\n")
 }
 
@@ -82,7 +82,7 @@ func formatRoute(d *syntax.RouteDecl) string {
 		lines = append(lines, "  -> "+formatType(d.Return))
 	}
 	lines = append(lines, contractLines(d.Contracts)...)
-	lines = append(lines, bodyLines(d.Body, 0)...)
+	lines = append(lines, bodyLines(bodyText(d.Body, d.BodyParsed), 0)...)
 	return strings.Join(lines, "\n")
 }
 
@@ -157,30 +157,7 @@ func formatType(t *syntax.Type) string {
 	if t == nil {
 		return ""
 	}
-	switch t.Kind {
-	case syntax.TypeLiteral:
-		return strconv.Quote(t.Lit)
-	case syntax.TypeUnion:
-		parts := make([]string, len(t.Union))
-		for i, alt := range t.Union {
-			parts[i] = formatType(alt)
-		}
-		return strings.Join(parts, " | ")
-	default:
-		s := t.Name
-		if len(t.Args) > 0 {
-			open, close := "<", ">"
-			if t.Style == syntax.ArgsParen {
-				open, close = "(", ")"
-			}
-			parts := make([]string, len(t.Args))
-			for i, a := range t.Args {
-				parts[i] = formatType(a)
-			}
-			s += open + strings.Join(parts, ", ") + close
-		}
-		return s
-	}
+	return t.String()
 }
 
 // contractLines emits canonical contract lines: requires section first, then
@@ -206,6 +183,22 @@ func contractLines(contracts []syntax.Contract) []string {
 		out = append(out, "  ensures "+s)
 	}
 	return out
+}
+
+// bodyText chooses the canonical body text. When the body parsed cleanly and
+// the parsed form renders back to exactly the stored canonical text, the
+// rendering from the parsed form is used; otherwise (comments, redundant
+// grouping, or syntax outside the body grammar) the stored canonical text is
+// used verbatim. The two paths agree byte-for-byte whenever the parsed form is
+// lossless, so formatting stays a fixed point.
+func bodyText(raw string, parsed *syntax.Body) string {
+	if parsed == nil {
+		return raw
+	}
+	if rendered := syntax.RenderBody(parsed); rendered == raw {
+		return rendered
+	}
+	return raw
 }
 
 // bodyLines renders a canonical body at the given indentation. An empty body

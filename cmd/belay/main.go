@@ -1,15 +1,18 @@
 // Command belay is the Belay compiler driver.
 //
-// M1 wires the syntax, fmt, and errors libraries into three subcommands:
+// M2 wires the syntax, fmt, errors, and check libraries into three
+// subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
-//	belay check [file ...]      parse plus declaration-time checks
+//	belay check [file ...]      parse, declaration checks, and body checking
 //
-// Parse and collision diagnostics are written as structured JSON to stderr so
-// an agent can consume them directly. The exit codes are 0 for success, 1 for
-// I/O failures, and 2 for program errors (parse errors, name collisions, or
-// bad usage).
+// Parse, name, type, and hole diagnostics are written as structured JSON to
+// stderr so an agent can consume them directly. The exit codes are 0 for
+// success, 1 for I/O failures, and 2 for program errors (parse errors, name
+// collisions, type mismatches, unknown symbols, or typed holes). A typed hole
+// is an incomplete program, not a broken one: it exits 2 with code E_HOLE so
+// tooling can tell "fill this in" from "this is wrong".
 package main
 
 import (
@@ -19,12 +22,13 @@ import (
 	"io"
 	"os"
 
+	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	belayfmt "github.com/belay-lang/belay/fmt"
 	"github.com/belay-lang/belay/syntax"
 )
 
-const usage = `belay — the Belay language compiler (M1)
+const usage = `belay — the Belay language compiler (M2)
 
 Usage:
   belay <command> [flags] [file ...]
@@ -32,11 +36,13 @@ Usage:
 Commands:
   fmt [-w] [file ...]   format Belay source canonically (stdin when no files)
   parse [file ...]      parse and print a JSON summary per file
-  check [file ...]      parse plus declaration-time checks
+  check [file ...]      parse, declaration checks, and body checking
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
-rewrites the named files in place; it requires at least one file. Parse and
-check diagnostics are written as structured JSON to standard error.
+rewrites the named files in place; it requires at least one file. Diagnostics
+are written as structured JSON to standard error. Exit 2 means a program
+error; among those, E_HOLE means the program is incomplete (a typed hole is
+awaiting an expression), not that it is ill-typed.
 `
 
 func main() {
@@ -184,9 +190,11 @@ func runParse(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-// runCheck parses files (or stdin) and runs the M1 declaration-time checks.
-// M1 checks route-name collisions; type checking begins at M2. Errors from all
-// files are aggregated; any program error makes the exit code 2.
+// runCheck parses files (or stdin), runs declaration-time checks, and checks
+// every function and route body. All structured errors for one file are
+// aggregated (E_PARSE, E_COLLISION, E_UNMATCHED_WORD, E_TYPE, E_HOLE) and
+// written as one JSON array to stderr; any of them makes the exit code 2. A
+// file that checks clean prints its JSON summary to stdout.
 func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -219,8 +227,13 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = atLeast(code, 2)
 			continue
 		}
+		var errs belayerr.List
 		if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
-			writeDiagnostics(stderr, collisions)
+			errs = append(errs, collisions...)
+		}
+		errs = append(errs, check.Check(src, f).Errors...)
+		if len(errs) > 0 {
+			writeDiagnostics(stderr, errs)
 			code = atLeast(code, 2)
 			continue
 		}

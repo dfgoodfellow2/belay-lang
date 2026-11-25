@@ -1,0 +1,10 @@
+# testdata/holes.belay — two typed holes in one body.
+# The first is a call argument (open expectation); the second is in return
+# position (expected `Report<Private>`). `belay check` reports both as E_HOLE
+# and exits 2: holes are incomplete, never silently filled.
+
+fn draft_report(student_db: DbCapability<School("apsis")>, id: S) -> Report<Private>
+{
+  let row = student_db.row(...)
+  ...
+}

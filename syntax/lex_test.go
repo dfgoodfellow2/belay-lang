@@ -179,3 +179,56 @@ func TestLexErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLexEllipsis(t *testing.T) {
+	// At the top level `...` is lexed directly. Inside a body the outer lexer
+	// captures the block opaquely; the body parser re-lexes it with
+	// NewLexerAt, so both paths are checked here.
+	l := NewLexer([]byte("... a ..."))
+	var found []Token
+	for i := 0; i < 100; i++ {
+		tok := l.Next()
+		if tok.Kind == TokEOF {
+			break
+		}
+		if tok.Kind == TokEllipsis {
+			found = append(found, tok)
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("ellipsis tokens = %d, want 2", len(found))
+	}
+	if found[0].Text != "..." || found[1].Text != "..." {
+		t.Errorf("ellipsis text = %q, %q", found[0].Text, found[1].Text)
+	}
+	if found[0].Line != 1 || found[0].Col != 1 {
+		t.Errorf("first ellipsis position = %d:%d, want 1:1", found[0].Line, found[0].Col)
+	}
+	if found[1].Line != 1 || found[1].Col != 7 {
+		t.Errorf("second ellipsis position = %d:%d, want 1:7", found[1].Line, found[1].Col)
+	}
+	if err := l.Err(); err != nil {
+		t.Errorf("unexpected lexer error: %v", err)
+	}
+
+	bl := NewLexerAt([]byte("let x = ...\n..."), 3, 7)
+	var body []Token
+	for i := 0; i < 100; i++ {
+		tok := bl.Next()
+		if tok.Kind == TokEOF {
+			break
+		}
+		if tok.Kind == TokEllipsis {
+			body = append(body, tok)
+		}
+	}
+	if len(body) != 2 {
+		t.Fatalf("body ellipsis tokens = %d, want 2", len(body))
+	}
+	if body[0].Line != 3 || body[0].Col != 15 {
+		t.Errorf("body ellipsis 0 = %d:%d, want 3:15", body[0].Line, body[0].Col)
+	}
+	if body[1].Line != 4 || body[1].Col != 1 {
+		t.Errorf("body ellipsis 1 = %d:%d, want 4:1", body[1].Line, body[1].Col)
+	}
+}

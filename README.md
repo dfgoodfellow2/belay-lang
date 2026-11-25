@@ -5,11 +5,12 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M1 implementation**: the surface
+This repository is the compiler. It is the **M2 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
-formatter, structured JSON diagnostics, and a CLI that wires them together
-(`fmt`, `parse`, `check`). There is no type checker, no prover, and no code
-generation yet. Every one of those is later by design.
+formatter, structured JSON diagnostics, a bidirectional body checker with
+capability parameters and typed holes, and a CLI that wires them together
+(`fmt`, `parse`, `check`). There is no taint tracker, no cross-file capability
+requirement checker, and no prover yet. Every one of those is later by design.
 
 ## The pitch
 
@@ -36,28 +37,36 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M1
+## Status: M2
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
+| Parsed bodies: `let` bindings plus an implicit-return expression | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
-| Name resolution, type checking, capabilities, taint | M2+ |
+| Bidirectional body checking: env, literals, `let`, symbols, calls | done |
+| Capability parameters and effect recording (opaque results) | done |
+| Typed holes (`...`) with expected types and in-scope candidates | done |
+| Taint tracking, cross-file capability requirements, law proving | M3+ |
 | VC generation and the z3 subprocess kernel | M3 |
 | Laws and the VERBS registry as a proof gate | M4 |
 | Routes, foreign harness, demo profile | M5 |
 | Kernel-first self-hosting | M6 |
 
-The M1 milestone is the cheapest, highest-value slice for the agent loop:
-every later rejection depends on parseable input and machine-readable errors.
+M1 made input parseable and errors machine-readable. M2 makes bodies mean
+something: it checks the boring, simply-typed core locally, records the
+capability effects a signature grants and a body uses, and turns `...` into a
+question the compiler answers instead of a hole it guesses.
 
 ### What works today
 
 - `syntax` lexes and parses: `fn`, `route`, `foreign`, `verb`, `law`, `scope`,
   plus the `registry` file pragma.
+- Function and route bodies are parsed as `let` bindings followed by one
+  implicit-return expression. `...` is a typed hole.
 - Contracts use symbol citations only (`requires` / `ensures`), never an
   expression sub-language.
 - Law claims support `== != < <= in and or implies`, plus `->` as a synonym
@@ -71,32 +80,55 @@ every later rejection depends on parseable input and machine-readable errors.
   hints (including did-you-mean candidates).
 - `belay fmt` formats files or stdin canonically and rewrites files in place
   with `-w`; `belay parse` prints a one-line JSON summary per file; `belay
-  check` parses and reports route names that expand to the same function
-  (`E_COLLISION`).
+  check` parses, reports route-name collisions (`E_COLLISION`), and checks
+  every body.
+- Body checking is bidirectional and local: parameters and earlier `let`
+  bindings form a lexical environment; literals, symbols, field selections,
+  and calls infer against the declared return type and `let` annotations.
+  Unknown symbols are `E_UNMATCHED_WORD` with candidates from the environment;
+  known-vs-known mismatches are `E_TYPE` with both positions.
+- Capability parameters (any type head containing `Capability`) grant their
+  method calls. Every such call is recorded as an effect in the per-file
+  summary; its result is an opaque `Unknown` type that unifies with anything,
+  because stdlib and foreign interfaces do not exist yet.
+- Typed holes (`...`) report `E_HOLE` with the expected type from context
+  (return position, `let` annotation, or call argument) and the in-scope
+  symbols whose types fit. Holes are never filled automatically.
+
+### `belay check` exit codes
+
+Diagnostics are structured JSON on stderr. Exit 0 means the file checked
+clean; exit 1 is an I/O failure; exit 2 is a program error. `E_HOLE` is a
+program error with a distinct code: exit 2 means the program is *incomplete*
+(a hole awaits an expression), which tooling can distinguish from a wrong
+program (`E_TYPE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_PARSE`).
 
 ### What does not exist yet
 
-No semantics. No symbol resolution. No arity checking. No type checking, no
-capability checks, no taint flow, no guard coverage, no proofs. Function bodies
-are captured as opaque, brace-balanced text. `check` is only parse plus
-declaration-time route-name collision detection; it does not yet check types.
+No taint tracking, no guard coverage, no cross-file capability requirement
+checking, and no proofs. M2 body checking is deliberately small: bodies are an
+operator-free expression language, capability method results are opaque, and
+there is no standard library to give them shapes. `belay check` reports holes
+as incomplete rather than filling them. Law claims are parsed, not proved.
 
 ## Quickstart
 
 ```sh
-go test ./...                                    # lexer, parser, formatter, errors, CLI
+go test ./...                                    # lexer, parser, bodies, checker, formatter, errors, CLI
 go vet ./...
 
 go run ./cmd/belay fmt -w testdata/*.belay       # rewrite files canonically in place
 go run ./cmd/belay parse testdata/report.belay    # {"file":...,"decls":3,"ok":true}
-go run ./cmd/belay check testdata/*.belay        # parse + route-name checks
+go run ./cmd/belay check testdata/report.belay    # parse + declaration + body checks
+go run ./cmd/belay check testdata/holes.belay     # E_HOLE diagnostics, exit 2
 ```
 
 `fmt` reads stdin when no files are named. Diagnostics are written as
 structured JSON to stderr: exit 1 is an I/O failure, exit 2 is a parse error,
-a route-name collision, or bad usage. Because canonical formatting is
-comment-dropping outside bodies, `fmt -w` on a commented fixture rewrites it
-to its canonical (comment-free) form.
+a route-name collision, an unknown symbol, a type mismatch, a body parse
+failure, or a typed hole. Because canonical formatting is comment-dropping
+outside bodies, `fmt -w` on a commented fixture rewrites it to its canonical
+(comment-free) form; comments inside bodies survive.
 
 There are no third-party dependencies. Module path:
 `github.com/belay-lang/belay`.
@@ -111,8 +143,13 @@ belay/
   cmd/belay/main.go          # CLI driver: fmt, parse, check
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
-  syntax/ast.go              # minimal AST; no positions in the tree
+  syntax/ast.go              # AST; body expressions; no positions in the tree
   syntax/parse.go            # table-free recursive descent + route-name checks
+  syntax/body.go             # body parser, canonical body rendering, block sites
+  check/check.go             # bidirectional body checker
+  check/types.go             # semantic types, Unknown sentinel, unification
+  check/env.go               # lexical scopes, symbols, candidates
+  check/summary.go           # effects/calls summary (the M3 seam)
   fmt/fmt.go                 # canonical formatter
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
@@ -120,6 +157,8 @@ belay/
   testdata/laws.belay        # flagship + audit laws
   testdata/laws.expected.belay
   testdata/collision.belay   # two routes deriving student_report (E_COLLISION)
+  testdata/holes.belay       # two typed holes: call argument and return (E_HOLE)
+  testdata/type_mismatch.belay # String returned where Int is declared (E_TYPE)
 ```
 
 ## Example
@@ -158,16 +197,27 @@ record, including the worked examples that `testdata/` encodes.
 
 The compiler follows its own rules: kernel-adjacent code is human-reviewed
 from commit one, and a `--verdict` path is reserved from the start. Neither is
-implemented in M1.
+implemented yet.
 
 ## Honest limits of this milestone
 
-- The formatter drops comments outside bodies, because the M1 AST does not
-  retain them.
+- The formatter drops comments outside bodies, because the AST does not retain
+  them.
+- Body checking is M2-small: expressions are operator-free (a symbol, literal,
+  atom, field, call, or hole), there are no block expressions, and capability
+  method results are opaque `Unknown` until stdlib and foreign signatures
+  exist.
+- Cross-file capability requirements are recorded but not enforced: the checker
+  writes a per-function summary (grants, effects, unresolved calls) that M3
+  consumes.
+- A body that uses syntax outside the M2 grammar (for example a nested `if`)
+  stays opaque for formatting and is reported by `belay check` as `E_PARSE`
+  with absolute positions, rather than rejected at `belay parse` time. This
+  preserves M1 formatting round-trips.
 - A foreign declaration is single-signature; the design's multi-row auth
   foreigns arrive with the M5 harness.
 - The canonical "named arguments at arity >= 3" rule cannot be enforced until
-  verb signatures are resolvable; M1 preserves the author's argument form.
+  verb signatures are resolvable; M1/M2 preserve the author's argument form.
 - `docs/GRAMMAR.md` records every production the one-page spec left implicit
   and every ambiguity resolved on first contact with the worked examples.
 

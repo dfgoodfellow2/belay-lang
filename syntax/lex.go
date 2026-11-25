@@ -24,6 +24,19 @@ func NewLexer(src []byte) *Lexer {
 	return &Lexer{src: src, line: 1, col: 1}
 }
 
+// NewLexerAt returns a lexer whose first byte is at the given 1-based source
+// coordinate. It is used to re-lex a block body captured by the outer lexer so
+// that body diagnostics carry absolute file positions.
+func NewLexerAt(src []byte, line, col int) *Lexer {
+	if line < 1 {
+		line = 1
+	}
+	if col < 1 {
+		col = 1
+	}
+	return &Lexer{src: src, line: line, col: col}
+}
+
 // Err returns the first lexical error encountered, or nil.
 func (l *Lexer) Err() *belayerr.Err { return l.err }
 
@@ -70,6 +83,11 @@ func (l *Lexer) Next() Token {
 		return l.lexString(startLine, startCol, startPos)
 	case c == '/':
 		return l.lexRoutePath(startLine, startCol, startPos)
+	case c == '.' && l.at(1) == '.' && l.at(2) == '.':
+		l.advance()
+		l.advance()
+		l.advance()
+		return l.token(TokEllipsis, "...", startLine, startCol, startPos)
 	case c == '.' && isIdentStart(l.at(1)):
 		return l.lexAtom(startLine, startCol, startPos)
 	case c == '{':
