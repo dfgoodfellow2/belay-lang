@@ -96,29 +96,58 @@ func (in *Interp) invoke(fn *Func, args []Value, line, col int) (Value, *belayer
 	return in.evalBody(fn, env)
 }
 
-// evalBody walks the `let` bindings and then evaluates the implicit return.
-// A body with no return expression yields Unit, matching the AST contract.
+// evalBody walks a function body's statements and then evaluates the implicit
+// return. A body with no return expression yields Unit, matching the AST
+// contract.
 func (in *Interp) evalBody(fn *Func, env *Env) (Value, *belayerr.Err) {
-	for _, st := range fn.Body.Stmts {
-		if st.Kind != syntax.StmtLet {
-			return nil, belayerr.Runtime(st.Line, st.Col,
-				"operator and if statements are not interpreted until M7.2")
-		}
-		if err := in.tick(st.Line, st.Col); err != nil {
-			return nil, err
-		}
-		v, err := in.eval(env, st.Value)
-		if err != nil {
-			return nil, err
-		}
-		// A `let` annotation is a checker concern; runtime values are the
-		// value. Same-scope rebinding shadows, as in the checker's scope.
-		env.Define(st.Name, v)
+	return in.evalBodyValue(env, fn.Body)
+}
+
+// evalBodyValue evaluates one body (a function body or an if/else branch) in
+// env. Branches receive a child environment, so their `let` bindings never leak
+// into the enclosing scope or a sibling branch.
+func (in *Interp) evalBodyValue(env *Env, b *syntax.Body) (Value, *belayerr.Err) {
+	if err := in.evalStmts(env, b.Stmts); err != nil {
+		return nil, err
 	}
-	if fn.Body.HasResult {
-		return in.eval(env, fn.Body.Result)
+	if b.HasResult {
+		return in.eval(env, b.Result)
 	}
 	return UnitValue{}, nil
+}
+
+// evalStmts executes a statement list. A `let` charges one step for the
+// statement (the value expression charges its own steps); a discarded
+// expression or `if` statement charges the same steps as its expression, so the
+// budget matches the C backend exactly.
+func (in *Interp) evalStmts(env *Env, stmts []syntax.Stmt) *belayerr.Err {
+	for _, st := range stmts {
+		switch st.Kind {
+		case syntax.StmtExpr:
+			if _, err := in.eval(env, st.Value); err != nil {
+				return err
+			}
+		case syntax.StmtIf:
+			if st.If == nil {
+				continue
+			}
+			if _, err := in.eval(env, st.If); err != nil {
+				return err
+			}
+		default: // StmtLet
+			if err := in.tick(st.Line, st.Col); err != nil {
+				return err
+			}
+			v, err := in.eval(env, st.Value)
+			if err != nil {
+				return err
+			}
+			// A `let` annotation is a checker concern; runtime values are
+			// the value. Same-scope rebinding shadows, as in the checker.
+			env.Define(st.Name, v)
+		}
+	}
+	return nil
 }
 
 // eval evaluates one body expression. Every node costs one fuel step, so a
@@ -147,8 +176,165 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.getField(recv, x.Name, x.Line, x.Col)
 	case *syntax.CallBodyExpr:
 		return in.evalCall(env, x)
+	case *syntax.BinExpr:
+		return in.evalBin(env, x)
+	case *syntax.UnaryExpr:
+		return in.evalUnary(env, x)
+	case *syntax.IfExpr:
+		return in.evalIf(env, x)
 	}
 	return nil, belayerr.Runtime(line, col, "unsupported expression in a body")
+}
+
+// evalBin evaluates an infix operator. Operands are always evaluated left to
+// right (no short-circuit): the C backend materializes both operands into temps
+// before applying the operator, so strict evaluation is what keeps the two
+// runtimes byte-identical. Arithmetic wraps at 64 bits, matching Go and the C
+// backend's deliberate uint64 wrapping.
+func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
+	l, err := in.eval(env, x.Left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := in.eval(env, x.Right)
+	if err != nil {
+		return nil, err
+	}
+	switch x.Op {
+	case "+", "-", "*":
+		li, ok := l.(IntValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", l)
+		}
+		ri, ok := r.(IntValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", r)
+		}
+		switch x.Op {
+		case "+":
+			return IntValue(int64(li) + int64(ri)), nil
+		case "-":
+			return IntValue(int64(li) - int64(ri)), nil
+		default:
+			return IntValue(int64(li) * int64(ri)), nil
+		}
+	case "<", "<=":
+		li, ok := l.(IntValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", l)
+		}
+		ri, ok := r.(IntValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", r)
+		}
+		if x.Op == "<" {
+			return BoolValue(li < ri), nil
+		}
+		return BoolValue(li <= ri), nil
+	case "==", "!=":
+		eq, err := equalValues(l, r, x.Line, x.Col)
+		if err != nil {
+			return nil, err
+		}
+		if x.Op == "!=" {
+			eq = !eq
+		}
+		return BoolValue(eq), nil
+	case "and", "or", "implies":
+		lb, ok := l.(BoolValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Bool", l)
+		}
+		rb, ok := r.(BoolValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Bool", r)
+		}
+		switch x.Op {
+		case "and":
+			return BoolValue(bool(lb) && bool(rb)), nil
+		case "or":
+			return BoolValue(bool(lb) || bool(rb)), nil
+		default:
+			return BoolValue(!bool(lb) || bool(rb)), nil
+		}
+	}
+	return nil, belayerr.Runtime(x.Line, x.Col, "unsupported operator `"+x.Op+"`")
+}
+
+// evalUnary evaluates prefix `-` over Int. Negating the minimum int64 wraps to
+// itself, matching the C backend's uint64-based negation.
+func (in *Interp) evalUnary(env *Env, x *syntax.UnaryExpr) (Value, *belayerr.Err) {
+	v, err := in.eval(env, x.Operand)
+	if err != nil {
+		return nil, err
+	}
+	if x.Op != "-" {
+		return nil, belayerr.Runtime(x.Line, x.Col, "unsupported unary operator `"+x.Op+"`")
+	}
+	n, ok := v.(IntValue)
+	if !ok {
+		return nil, in.opTypeError(x.Line, x.Col, "unary `-`", "Int", v)
+	}
+	return IntValue(-int64(n)), nil
+}
+
+// evalIf evaluates a condition and exactly one branch. Only the taken branch is
+// evaluated, so its statements, effects, and fuel are the ones charged.
+func (in *Interp) evalIf(env *Env, x *syntax.IfExpr) (Value, *belayerr.Err) {
+	cond, err := in.eval(env, x.Cond)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := cond.(BoolValue)
+	if !ok {
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"`if` condition must be Bool, got "+TypeName(cond),
+			"body conditions are comparisons: `if a < b { ... }`",
+			"combine conditions with `and`, `or`, and `implies`")
+	}
+	if bool(b) {
+		return in.evalBodyValue(NewEnv(env), x.Then)
+	}
+	if x.Else == nil {
+		return UnitValue{}, nil
+	}
+	return in.evalBodyValue(NewEnv(env), x.Else)
+}
+
+// opTypeError reports a mistyped body operator operand at the operator site.
+func (in *Interp) opTypeError(line, col int, op, want string, got Value) *belayerr.Err {
+	return belayerr.Runtime(line, col,
+		"operator `"+op+"` expects "+want+" operands, got "+TypeName(got),
+		"body operators are typed: Int arithmetic and comparisons, Bool conditions",
+		"bind the value or compute over Int before applying an operator")
+}
+
+// equalValues compares two scalar values for `==`. Int, String, Atom, Bool, and
+// Unit are comparable; aggregate values (rows, files, lists, capabilities) are
+// not, because structural equality over them is not pinned in v1.
+func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
+	switch lv := l.(type) {
+	case IntValue:
+		rv, ok := r.(IntValue)
+		return ok && lv == rv, nil
+	case StringValue:
+		rv, ok := r.(StringValue)
+		return ok && lv == rv, nil
+	case AtomValue:
+		rv, ok := r.(AtomValue)
+		return ok && lv == rv, nil
+	case BoolValue:
+		rv, ok := r.(BoolValue)
+		return ok && lv == rv, nil
+	case UnitValue:
+		_, ok := r.(UnitValue)
+		return ok, nil
+	default:
+		return false, belayerr.Runtime(line, col,
+			"equality is not defined over "+TypeName(l),
+			"`==` compares Int, String, Atom, Bool, and Unit values",
+			"compare an Int field instead, or keep the value as data")
+	}
 }
 
 // evalSym resolves a symbol. The lexer merges dotted names, so `row.name` is

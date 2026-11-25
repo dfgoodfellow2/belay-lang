@@ -716,3 +716,47 @@ func TestRunProofProjectCrossFileUnknown(t *testing.T) {
 		t.Errorf("stdout missing cross-file section:\n%s", stdout)
 	}
 }
+
+// TestCheckArithmeticBranchesBody runs `belay check` over the arithmetic +
+// branch differential fixture: the extended body fragment must type-check
+// cleanly (exit 0), so operators and if/else never masquerade as check errors.
+func TestCheckArithmeticBranchesBody(t *testing.T) {
+	path := backendFixture("differential", "arithmetic_branches.belay")
+	code, stdout, stderr := runCLI(t, "", "check", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "arithmetic_branches.belay") {
+		t.Errorf("stdout missing the checked file:\n%s", stdout)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+// TestRunProofOperatorsProvenAndUnknown is the CLI form of the monotone
+// invariant: one function's requires-backed claim is PROVEN while its nonlinear
+// `a * b` claim is UNKNOWN. Exit 3 reports the honest unknown; the proven result
+// is still printed and counted.
+func TestRunProofOperatorsProvenAndUnknown(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_operators.belay"))
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 (unknown is distinct from proven)", code)
+	}
+	for _, want := range []string{"1 proven", "1 unknown", "PROVEN", "smt.le(0, a)"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	if list[0].Code != belayerr.EUnknown {
+		t.Errorf("code = %s, want %s", list[0].Code, belayerr.EUnknown)
+	}
+	if !strings.Contains(list[0].Msg, "smt.le(prod, 100)") {
+		t.Errorf("unknown diagnostic = %q, want the nonlinear claim", list[0].Msg)
+	}
+}

@@ -925,6 +925,151 @@ bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
 }
 
 /* ------------------------------------------------------------------ */
+/* Body operators (M7.2)                                               */
+/* ------------------------------------------------------------------ */
+
+/* bel_want_int guards one arithmetic/comparison operand. The generated program
+ * has already been typed by the checker; reaching this path means the value is
+ * opaque at compile time (an Unknown capability result), and a lie would be
+ * worse than a structured stop. */
+static void bel_want_int(bel_gym *g, bel_val v, const char *op, int line,
+                         int col) {
+    char msg[256];
+    const char *hints[2];
+    if (v.tag == BEL_INT) {
+        return;
+    }
+    snprintf(msg, sizeof msg, "operator `%s` expects Int operands, got %s", op,
+             bel_type_name(v));
+    hints[0] = "body operators are typed: Int arithmetic and comparisons, "
+               "Bool conditions";
+    hints[1] = "bind the value or compute over Int before applying an operator";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+}
+
+static void bel_want_bool(bel_gym *g, bel_val v, const char *op, int line,
+                          int col) {
+    char msg[256];
+    const char *hints[2];
+    if (v.tag == BEL_BOOL) {
+        return;
+    }
+    snprintf(msg, sizeof msg, "operator `%s` expects Bool operands, got %s", op,
+             bel_type_name(v));
+    hints[0] = "`and`, `or`, and `implies` combine Bool conditions";
+    hints[1] = "compare values with `==`, `!=`, `<`, or `<=` first";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+}
+
+bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "+", line, col);
+    bel_want_int(g, b, "+", line, col);
+    return bel_int((int64_t)((uint64_t)a.i + (uint64_t)b.i));
+}
+
+bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "-", line, col);
+    bel_want_int(g, b, "-", line, col);
+    return bel_int((int64_t)((uint64_t)a.i - (uint64_t)b.i));
+}
+
+bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "*", line, col);
+    bel_want_int(g, b, "*", line, col);
+    return bel_int((int64_t)((uint64_t)a.i * (uint64_t)b.i));
+}
+
+bel_val bel_neg(bel_gym *g, bel_val a, int line, int col) {
+    bel_want_int(g, a, "unary `-`", line, col);
+    return bel_int((int64_t)(UINT64_C(0) - (uint64_t)a.i));
+}
+
+bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "<", line, col);
+    bel_want_int(g, b, "<", line, col);
+    return bel_bool(a.i < b.i);
+}
+
+bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "<=", line, col);
+    bel_want_int(g, b, "<=", line, col);
+    return bel_bool(a.i <= b.i);
+}
+
+/* bel_scalar_eq implements the same scalar equality as interp.equalValues.
+ * Numbers, strings, atoms, booleans, and unit compare structurally; different
+ * scalar tags are simply unequal. Aggregates are refused rather than compared
+ * by address. */
+static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    switch (a.tag) {
+    case BEL_INT:
+        return b.tag == BEL_INT && a.i == b.i;
+    case BEL_STRING:
+    case BEL_ATOM:
+        return b.tag == a.tag && strcmp(a.s, b.s) == 0;
+    case BEL_BOOL:
+        return b.tag == BEL_BOOL && a.b == b.b;
+    case BEL_UNIT:
+        return b.tag == BEL_UNIT;
+    default: {
+        char msg[256];
+        const char *hints[2];
+        snprintf(msg, sizeof msg, "equality is not defined over %s",
+                 bel_type_name(a));
+        hints[0] = "`==` compares Int, String, Atom, Bool, and Unit values";
+        hints[1] = "compare an Int field instead, or keep the value as data";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        (void)g;
+        return 0;
+    }
+    }
+}
+
+bel_val bel_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    return bel_bool(bel_scalar_eq(g, a, b, line, col));
+}
+
+bel_val bel_ne(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    return bel_bool(!bel_scalar_eq(g, a, b, line, col));
+}
+
+bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_bool(g, a, "and", line, col);
+    bel_want_bool(g, b, "and", line, col);
+    return bel_bool(a.b && b.b);
+}
+
+bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_bool(g, a, "or", line, col);
+    bel_want_bool(g, b, "or", line, col);
+    return bel_bool(a.b || b.b);
+}
+
+bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_bool(g, a, "implies", line, col);
+    bel_want_bool(g, b, "implies", line, col);
+    return bel_bool(!a.b || b.b);
+}
+
+/* bel_cond converts a Bool condition to a C control value. */
+int bel_cond(bel_gym *g, bel_val v, int line, int col) {
+    char msg[256];
+    const char *hints[2];
+    if (v.tag == BEL_BOOL) {
+        return v.b;
+    }
+    snprintf(msg, sizeof msg, "`if` condition must be Bool, got %s",
+             bel_type_name(v));
+    hints[0] = "body conditions are comparisons: `if a < b { ... }`";
+    hints[1] = "combine conditions with `and`, `or`, and `implies`";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Capability methods                                                  */
 /* ------------------------------------------------------------------ */
 

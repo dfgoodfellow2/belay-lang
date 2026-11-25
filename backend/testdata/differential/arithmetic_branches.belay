@@ -1,0 +1,21 @@
+# M7.2 differential fixture: arithmetic, comparisons, if/else, and 64-bit wrap.
+fn double(n: Int) -> Int
+{
+  n * 2
+}
+
+fn main(db: DbCapability, out: PrintCapability) -> Int
+{
+  let n = db.count()
+  let doubled = double(n) + 1
+  let capped = if doubled < 20 { doubled } else { 20 }
+  let negated = -capped
+  let big = 9223372036854775807
+  let wrapped = big + n
+  let _ = out.print(doubled)
+  let _ = out.print(capped)
+  let _ = out.print(negated)
+  let _ = out.print(wrapped)
+  let _ = out.print(n <= doubled)
+  doubled + capped
+}

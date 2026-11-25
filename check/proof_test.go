@@ -3,6 +3,7 @@ package check_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +155,57 @@ func TestProveVerdictPlumbing(t *testing.T) {
 	res := check.Prove([]byte(src), f, fakeSolver{}, check.ProofOptions{Verdict: "/tmp/kernel.lean"})
 	if res.KernelSpec != "/tmp/kernel.lean" {
 		t.Fatalf("KernelSpec = %q, want the recorded path", res.KernelSpec)
+	}
+}
+
+// TestProveMonotoneProvability is spec rule 8 made executable: extending the
+// body grammar with operators can only ADD honest per-claim UNKNOWNs, never
+// take a provable claim away. One function carries an M2-era claim (provable
+// from its requires) and a claim over a nonlinear `a * b` term (outside the
+// fragment). In a single proof run the first must be PROVEN and the second
+// UNKNOWN.
+func TestProveMonotoneProvability(t *testing.T) {
+	requireZ3(t)
+	src := `fn mix(a: Int, b: Int) -> Int
+  requires smt.le(0, a)
+  ensures smt.le(0, a)
+  ensures smt.le(prod, 100)
+{
+  let prod = a * b
+  a
+}
+`
+	f, err := syntax.Parse("monotone.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	res := check.Prove([]byte(src), f, z3Solver(), check.ProofOptions{})
+	if len(res.Claims) != 2 {
+		t.Fatalf("claims = %d, want 2", len(res.Claims))
+	}
+	if res.Proven != 1 || res.Unknown != 1 || res.Violated != 0 {
+		t.Fatalf("counts = proven %d, unknown %d, violated %d; want 1/1/0",
+			res.Proven, res.Unknown, res.Violated)
+	}
+
+	var linear, nonlinear check.ClaimResult
+	for _, c := range res.Claims {
+		switch c.Claim {
+		case "ensures smt.le(0, a)":
+			linear = c
+		case "ensures smt.le(prod, 100)":
+			nonlinear = c
+		}
+	}
+	if linear.Verdict.Kind != check.VerdictProven {
+		t.Errorf("the requires-backed claim = %s, want PROVEN (monotonicity forbids losing it)\nreason: %s",
+			linear.Verdict.Kind, linear.Verdict.Reason)
+	}
+	if nonlinear.Verdict.Kind != check.VerdictUnknown {
+		t.Errorf("the nonlinear claim = %s, want UNKNOWN", nonlinear.Verdict.Kind)
+	}
+	if !strings.Contains(nonlinear.Verdict.Reason, "opaque terms") {
+		t.Errorf("nonlinear unknown reason = %q, want the opaque-terms honesty reason",
+			nonlinear.Verdict.Reason)
 	}
 }

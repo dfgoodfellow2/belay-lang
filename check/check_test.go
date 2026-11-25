@@ -315,3 +315,154 @@ func TestBodyParseFailureReported(t *testing.T) {
 		t.Errorf("line = %d, want 3 (absolute body position)", e.Line)
 	}
 }
+
+// TestOperatorTyping pins the M7.2 operator typing rules: Int arithmetic and
+// ordering, Bool comparisons and connectives, and if/else branch unification.
+func TestOperatorTyping(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		wantErr int
+		hints   []string
+	}{
+		{
+			name: "arithmetic precedence",
+			src: `fn f(a: Int, b: Int) -> Int
+{
+  let x = a + b * 2 - 1
+  x
+}
+`,
+		},
+		{
+			name: "unary negation",
+			src: `fn f(a: Int) -> Int
+{
+  -a + -1
+}
+`,
+		},
+		{
+			name: "comparison to Bool",
+			src: `fn f(a: Int, b: Int) -> Bool
+{
+  a < b
+}
+`,
+		},
+		{
+			name: "boolean connectives",
+			src: `fn f(a: Int, b: Int) -> Bool
+{
+  (a < b) and (b <= a) implies (a == b)
+}
+`,
+		},
+		{
+			name: "if branches unify",
+			src: `fn f(a: Int, b: Int) -> Int
+{
+  if a < b { a } else { b }
+}
+`,
+		},
+		{
+			name: "if statement with branch lets",
+			src: `fn f(a: Int, out: PrintCapability) -> Int
+{
+  if a < 0 {
+    let msg = "negative"
+    let _ = out.print(msg)
+  }
+  0
+}
+`,
+		},
+		{
+			name: "unknown unifies with int arithmetic",
+			src: `fn f(db: DbCapability) -> Int
+{
+  db.size() + 1
+}
+`,
+		},
+		{
+			name:    "non-int arithmetic",
+			src:     "fn f(s: String) -> Int\n{\n  s + 1\n}\n",
+			wantErr: 1,
+			hints:   []string{"arithmetic `+` is defined over Int", "got `String`"},
+		},
+		{
+			name:    "non-int unary",
+			src:     "fn f(s: String) -> Int\n{\n  -s\n}\n",
+			wantErr: 1,
+			hints:   []string{"unary `-` is defined over Int"},
+		},
+		{
+			name:    "ordering over string",
+			src:     "fn f(s: String) -> Bool\n{\n  s < s\n}\n",
+			wantErr: 2,
+			hints:   []string{"ordering `<` is defined over Int"},
+		},
+		{
+			name:    "condition not bool",
+			src:     "fn f(a: Int) -> Int\n{\n  if a { 1 } else { 2 }\n}\n",
+			wantErr: 1,
+			hints:   []string{"`if` conditions are Bool", "got `Int`"},
+		},
+		{
+			name:    "statement if condition not bool",
+			src:     "fn f(a: Int) -> Int\n{\n  if a {\n    0\n  }\n  0\n}\n",
+			wantErr: 1,
+			hints:   []string{"`if` conditions are Bool"},
+		},
+		{
+			name:    "branch mismatch names both types",
+			src:     "fn f(a: Int) -> Int\n{\n  if a < 1 { 1 } else { \"x\" }\n}\n",
+			wantErr: 1,
+			hints:   []string{"type mismatch", "got `String`", "want `Int`", "branches must produce the same type"},
+		},
+		{
+			name:    "connectives need bool",
+			src:     "fn f(a: Int) -> Bool\n{\n  a and (a < 1)\n}\n",
+			wantErr: 1,
+			hints:   []string{"`and` combines Bool conditions", "got `Int`"},
+		},
+		{
+			name:    "equality needs matching types",
+			src:     "fn f(a: Int, s: String) -> Bool\n{\n  a == s\n}\n",
+			wantErr: 1,
+			hints:   []string{"type mismatch", "compares two values of the same type"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := checkSource(t, tt.src)
+			if len(res.Errors) != tt.wantErr {
+				t.Fatalf("errors = %d (%v), want %d", len(res.Errors), res.Errors, tt.wantErr)
+			}
+			if tt.wantErr == 0 {
+				return
+			}
+			for _, e := range res.Errors {
+				if e.Code != belayerr.EType {
+					t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
+				}
+			}
+			var text strings.Builder
+			for _, e := range res.Errors {
+				text.WriteString(e.Msg)
+				text.WriteString("\n")
+				text.WriteString(strings.Join(e.Hints, "\n"))
+				text.WriteString("\n")
+			}
+			got := text.String()
+			for _, want := range tt.hints {
+				if !strings.Contains(got, want) {
+					t.Errorf("diagnostics missing %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}

@@ -1,14 +1,20 @@
-// Package interp is Belay's M3.5 tree-walking interpreter and demo capability
+// Package interp is Belay's tree-walking interpreter and demo capability
 // runtime (the gym).
 //
-// The interpreter evaluates exactly the operator-free body fragment that the
-// M2 checker accepts: `let` bindings, symbols, string and integer literals,
-// atoms, field selection, calls, parentheses, and holes. There is no
-// arithmetic, no comparison, no branching, and no loop syntax. Bodies compose
-// work through calls: a capability method (`student_db.row(id)`) or another
-// function in the same file. Claims still have operators; bodies deliberately
-// do not. Arithmetic in bodies is future work, and adding it is a language
-// change, not an interpreter feature.
+// The interpreter evaluates the typed body fragment the checker accepts: `let`
+// bindings, symbols, string and integer literals, atoms, field selection, calls,
+// parentheses, holes, the infix operators `+ - *`, comparisons, `and or
+// implies`, unary `-`, and `if`/`else`. Bodies compose work through calls: a
+// capability method (`student_db.row(id)`) or another function in the same
+// file. Claims have the same operator vocabulary but a separate, unchanged
+// grammar; operators in bodies exist because a self-hosted kernel needs
+// arithmetic and control flow (session 41).
+//
+// Integer arithmetic is 64-bit and wraps, matching Go's signed semantics and
+// the C backend's deliberate uint64 wrapping. Operands are evaluated left to
+// right and never short-circuit, so both runtimes charge identical fuel and
+// produce identical output. Division and modulo stay deferred until their
+// semantics are pinned (Go truncates; SMT `div` is Euclidean).
 //
 // The gym is the demo capability profile from the design note (session 21,
 // "same world, less permissions"): a virtual in-memory fs, a seeded
@@ -46,8 +52,9 @@ type StringValue string
 // is retained, matching AtomExpr.Name.
 type AtomValue string
 
-// BoolValue is true or false. Bodies cannot build booleans with operators; a
-// capability such as `fs.exists` may return one.
+// BoolValue is true or false. Bodies build booleans with comparisons
+// (`== != < <=`) and combine them with `and`, `or`, and `implies`; a capability
+// such as `fs.exists` may also return one.
 type BoolValue bool
 
 // UnitValue is the value of a body with no return expression and of effects

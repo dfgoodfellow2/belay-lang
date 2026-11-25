@@ -113,6 +113,7 @@ type lookupFunc func(name string) (term, bool)
 // verbs, assumptions, and the provenance needed for an honest verdict.
 type vcContext struct {
 	symbols     map[string]term
+	inline      map[string]term // let-bound and result terms substituted at use sites
 	used        map[string]bool
 	decls       []string
 	funs        map[string]string
@@ -128,6 +129,7 @@ type vcContext struct {
 func newVCContext() *vcContext {
 	return &vcContext{
 		symbols:  make(map[string]term),
+		inline:   make(map[string]term),
 		used:     make(map[string]bool),
 		funs:     make(map[string]string),
 		funDecls: make(map[string]string),
@@ -462,6 +464,191 @@ func sortOfType(t *syntax.Type) sortKind {
 	return sortOpaque
 }
 
+// bodyTerm translates a body expression into an SMT term for let-inlining, the
+// M7.2 bridge between body operators and the unchanged claims language:
+//
+//	Int + - *          -> SMT Int arithmetic (`*` linear-only)
+//	unary -            -> SMT negation
+//	== != < <=         -> SMT relations
+//	and or implies     -> SMT Boolean connectives
+//	if/else            -> ite
+//
+// Everything else (calls, fields, atoms, strings) is refused with a reason so
+// the caller can record an honest per-claim UNKNOWN instead of guessing.
+func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
+	switch x := unparen(e).(type) {
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitInt {
+			return intTerm(x.Text), true, ""
+		}
+		return term{}, false, "string literals have no integer interpretation"
+	case *syntax.SymExpr:
+		if strings.Contains(x.Name, ".") {
+			return term{}, false, "field selection `" + x.Name + "` is opaque"
+		}
+		if t, ok := c.inline[x.Name]; ok {
+			return t, true, ""
+		}
+		if t, ok := c.lookup(x.Name); ok {
+			return t, true, ""
+		}
+		return term{}, false, "`" + x.Name + "` is not a declared integer value"
+	case *syntax.UnaryExpr:
+		if x.Op != "-" {
+			return term{}, false, "unsupported unary operator `" + x.Op + "`"
+		}
+		inner, ok, reason := c.bodyTerm(x.Operand)
+		if !ok {
+			return term{}, false, reason
+		}
+		if !isIntTerm(inner) {
+			return term{}, false, "unary `-` is defined over Int"
+		}
+		return term{smt: "(- " + inner.smt + ")", sort: sortInt}, true, ""
+	case *syntax.BinExpr:
+		return c.binTerm(x)
+	case *syntax.IfExpr:
+		return c.ifTerm(x)
+	}
+	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and strings stay opaque)"
+}
+
+// binTerm translates one infix body operator application.
+func (c *vcContext) binTerm(x *syntax.BinExpr) (term, bool, string) {
+	switch x.Op {
+	case "+", "-", "*":
+		l, lok, lreason := c.bodyTerm(x.Left)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.bodyTerm(x.Right)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !isIntTerm(l) || !isIntTerm(r) {
+			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int"
+		}
+		if x.Op == "*" && !isConstInt(x.Left) && !isConstInt(x.Right) {
+			return term{}, false, "nonlinear multiplication `" + syntax.RenderBodyExpr(x) +
+				"`: only `const * value` is in the provable fragment"
+		}
+		return term{smt: "(" + x.Op + " " + l.smt + " " + r.smt + ")", sort: sortInt}, true, ""
+	case "==", "!=", "<", "<=":
+		l, lok, lreason := c.bodyTerm(x.Left)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.bodyTerm(x.Right)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !isIntTerm(l) || !isIntTerm(r) {
+			return term{}, false, "comparison `" + x.Op + "` over non-integer values is outside the provable fragment"
+		}
+		op := x.Op
+		switch op {
+		case "==":
+			op = "="
+		case "!=":
+			op = "distinct"
+		}
+		return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+	case "and", "or", "implies":
+		l, lok, lreason := c.bodyTerm(x.Left)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.bodyTerm(x.Right)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !l.boolean || !r.boolean {
+			return term{}, false, "`" + x.Op + "` combines Boolean claims"
+		}
+		op := x.Op
+		if op == "implies" {
+			op = "=>"
+		}
+		return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+	}
+	return term{}, false, "unsupported body operator `" + x.Op + "`"
+}
+
+// ifTerm translates `if cond { then } else { else }` as an SMT ite. Only pure
+// branch values are inlined; a branch with statements degrades the dependent
+// claim to UNKNOWN rather than inventing a value.
+func (c *vcContext) ifTerm(x *syntax.IfExpr) (term, bool, string) {
+	if x.Else == nil {
+		return term{}, false, "`if` without `else` has no value"
+	}
+	if len(x.Then.Stmts) > 0 || !x.Then.HasResult {
+		return term{}, false, "`if` branch with statements is outside the inlined fragment"
+	}
+	if len(x.Else.Stmts) > 0 || !x.Else.HasResult {
+		return term{}, false, "`if` branch with statements is outside the inlined fragment"
+	}
+	cond, ok, reason := c.bodyTerm(x.Cond)
+	if !ok {
+		return term{}, false, reason
+	}
+	if !cond.boolean {
+		return term{}, false, "`if` condition is not a Boolean claim"
+	}
+	thenT, ok, reason := c.bodyTerm(x.Then.Result)
+	if !ok {
+		return term{}, false, reason
+	}
+	elseT, ok, reason := c.bodyTerm(x.Else.Result)
+	if !ok {
+		return term{}, false, reason
+	}
+	if thenT.sort != elseT.sort || thenT.boolean != elseT.boolean {
+		return term{}, false, "`if` branches have different sorts"
+	}
+	return term{
+		smt:     "(ite " + cond.smt + " " + thenT.smt + " " + elseT.smt + ")",
+		sort:    thenT.sort,
+		boolean: thenT.boolean,
+	}, true, ""
+}
+
+// isIntTerm reports whether a term is a plain SMT Int value (not Boolean).
+func isIntTerm(t term) bool { return t.sort == sortInt && !t.boolean }
+
+// isConstInt reports whether an expression is an integer literal, including a
+// negated literal. Linear multiplication needs at least one such operand.
+func isConstInt(e syntax.BodyExpr) bool {
+	switch x := unparen(e).(type) {
+	case *syntax.LitBodyExpr:
+		return x.Kind == syntax.LitInt
+	case *syntax.UnaryExpr:
+		if x.Op != "-" {
+			return false
+		}
+		l, ok := unparen(x.Operand).(*syntax.LitBodyExpr)
+		return ok && l.Kind == syntax.LitInt
+	}
+	return false
+}
+
+// operatorRoot reports whether a binding's value is an operator or if/else
+// expression, the only values that need let-inlining.
+func operatorRoot(e syntax.BodyExpr) bool {
+	switch unparen(e).(type) {
+	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr:
+		return true
+	}
+	return false
+}
+
+// firstReason returns reason when non-empty, else fallback.
+func firstReason(reason, fallback string) string {
+	if strings.TrimSpace(reason) != "" {
+		return reason
+	}
+	return fallback
+}
+
 // FnLike is the declaration surface shared by fn and route for proof purposes.
 type FnLike struct {
 	Name      string
@@ -533,6 +720,36 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 		} else {
 			s = sortOfValue(st.Value, sorts)
 		}
+		if operatorRoot(st.Value) {
+			// Let-inlining: an arithmetic or branch binding becomes a term
+			// substituted at every claim use site, so a contract about a
+			// computed value translates to SMT without changing the claims
+			// language. A value outside the fragment (nonlinear `*`, a call,
+			// a statement-bearing branch) stays an opaque constant and
+			// records exactly why the dependent claims are UNKNOWN.
+			t, ok, reason := c.bodyTerm(st.Value)
+			switch {
+			case ok && t.boolean:
+				// A Boolean binding is useful only as a later `if`
+				// condition. Claims keep seeing an opaque constant, so
+				// citing one stays honest instead of sort-confused.
+				c.inline[st.Name] = t
+				sorts[st.Name] = sortOpaque
+				ot := c.declareConst(st.Name, st.Name, sortOpaque)
+				c.markOpaque(ot.smt)
+				c.skip("let "+st.Name, "Boolean binding is inlined for `if` conditions only; a claim sees it as opaque")
+			case ok && t.sort == sortInt && s == sortInt:
+				c.inline[st.Name] = t
+				c.symbols[st.Name] = t
+				sorts[st.Name] = sortInt
+			default:
+				ot := c.declareConst(st.Name, st.Name, s)
+				sorts[st.Name] = s
+				c.markOpaque(ot.smt)
+				c.skip("let "+st.Name, firstReason(reason, "binding value is outside the integer fragment"))
+			}
+			continue
+		}
 		t := c.declareConst(st.Name, st.Name, s)
 		sorts[st.Name] = s
 		switch {
@@ -561,29 +778,43 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 
 	if e.hasResult {
 		s := sortOfValue(e.result, sorts)
-		t := c.declareConst("result", "result", s)
-		sorts["result"] = s
-		switch {
-		case s == sortInt && literalInt(e.result):
-			c.assumptions = append(c.assumptions, "(= "+t.smt+" "+e.result.(*syntax.LitBodyExpr).Text+")")
-		case s == sortInt:
-			if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
-				if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
-					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
-					break
-				}
+		if operatorRoot(e.result) {
+			t, ok, reason := c.bodyTerm(e.result)
+			if ok && t.sort == sortInt && s == sortInt {
+				c.inline["result"] = t
+				c.symbols["result"] = t
+				sorts["result"] = sortInt
+			} else {
+				rt := c.declareConst("result", "result", s)
+				sorts["result"] = s
+				c.markOpaque(rt.smt)
+				c.skip("result", firstReason(reason, "return expression is outside the integer fragment"))
 			}
-			c.markOpaque(t.smt)
-			c.skip("result", "return expression is outside the integer fragment")
-		default:
-			if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
-				if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
-					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
-					break
+		} else {
+			t := c.declareConst("result", "result", s)
+			sorts["result"] = s
+			switch {
+			case s == sortInt && literalInt(e.result):
+				c.assumptions = append(c.assumptions, "(= "+t.smt+" "+e.result.(*syntax.LitBodyExpr).Text+")")
+			case s == sortInt:
+				if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+					if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
+						c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+						break
+					}
 				}
+				c.markOpaque(t.smt)
+				c.skip("result", "return expression is outside the integer fragment")
+			default:
+				if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+					if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
+						c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+						break
+					}
+				}
+				c.markOpaque(t.smt)
+				c.skip("result", "return expression is opaque")
 			}
-			c.markOpaque(t.smt)
-			c.skip("result", "return expression is opaque")
 		}
 	}
 
@@ -616,7 +847,9 @@ func unparen(e syntax.BodyExpr) syntax.BodyExpr {
 	}
 }
 
-// sortOfValue infers the translator sort of a body expression.
+// sortOfValue infers the translator sort of a body expression. Operators are
+// classified structurally so an arithmetic or Int-branch binding is known to be
+// integer-valued before it is inlined.
 func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 	switch x := unparen(e).(type) {
 	case *syntax.LitBodyExpr:
@@ -629,9 +862,31 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 			return s
 		}
 		return sortOpaque
-	default:
+	case *syntax.UnaryExpr:
+		return sortInt
+	case *syntax.BinExpr:
+		switch x.Op {
+		case "+", "-", "*":
+			return sortInt
+		}
+		return sortOpaque
+	case *syntax.IfExpr:
+		ts := branchSort(x.Then, sorts)
+		es := branchSort(x.Else, sorts)
+		if ts == es {
+			return ts
+		}
 		return sortOpaque
 	}
+	return sortOpaque
+}
+
+// branchSort infers the sort of a branch body's value.
+func branchSort(b *syntax.Body, sorts map[string]sortKind) sortKind {
+	if b == nil || !b.HasResult {
+		return sortOpaque
+	}
+	return sortOfValue(b.Result, sorts)
 }
 
 // contractVCs builds one VC per ensures claim. Requires are assumptions, so
@@ -797,12 +1052,15 @@ func renderVerbWithSub(v syntax.VerbInstance, sub map[string]string) string {
 	return b.String()
 }
 
-// argTerm translates a caller-side call argument. Only symbols and literals are
-// simple enough to substitute; a compound argument makes the obligation
-// unknown rather than guessed.
+// argTerm translates a caller-side call argument. Symbols, literals, and
+// inlinable arithmetic are simple enough to substitute; anything else makes the
+// obligation unknown rather than guessed.
 func (c *vcContext) argTerm(e syntax.BodyExpr) (term, bool) {
 	switch x := unparen(e).(type) {
 	case *syntax.SymExpr:
+		if t, ok := c.inline[x.Name]; ok {
+			return t, true
+		}
 		if t, ok := c.lookup(x.Name); ok {
 			return t, true
 		}
@@ -815,6 +1073,9 @@ func (c *vcContext) argTerm(e syntax.BodyExpr) (term, bool) {
 	case *syntax.AtomExpr:
 		return c.literalConst("atom", x.Name), true
 	default:
+		if t, ok, _ := c.bodyTerm(e); ok {
+			return t, true
+		}
 		return term{}, false
 	}
 }
@@ -825,6 +1086,12 @@ func findCall(body *syntax.Body, line, col int) *syntax.CallBodyExpr {
 		return nil
 	}
 	for _, st := range body.Stmts {
+		if st.Kind == syntax.StmtIf {
+			if found := findCallIf(st.If, line, col); found != nil {
+				return found
+			}
+			continue
+		}
 		if found := findCallExpr(st.Value, line, col); found != nil {
 			return found
 		}
@@ -833,6 +1100,20 @@ func findCall(body *syntax.Body, line, col int) *syntax.CallBodyExpr {
 		return findCallExpr(body.Result, line, col)
 	}
 	return nil
+}
+
+// findCallIf searches an if condition and both branch bodies for a call.
+func findCallIf(x *syntax.IfExpr, line, col int) *syntax.CallBodyExpr {
+	if x == nil {
+		return nil
+	}
+	if found := findCallExpr(x.Cond, line, col); found != nil {
+		return found
+	}
+	if found := findCall(x.Then, line, col); found != nil {
+		return found
+	}
+	return findCall(x.Else, line, col)
 }
 
 func findCallExpr(e syntax.BodyExpr, line, col int) *syntax.CallBodyExpr {
@@ -853,6 +1134,15 @@ func findCallExpr(e syntax.BodyExpr, line, col int) *syntax.CallBodyExpr {
 		return findCallExpr(x.Recv, line, col)
 	case *syntax.ParenBodyExpr:
 		return findCallExpr(x.Inner, line, col)
+	case *syntax.BinExpr:
+		if found := findCallExpr(x.Left, line, col); found != nil {
+			return found
+		}
+		return findCallExpr(x.Right, line, col)
+	case *syntax.UnaryExpr:
+		return findCallExpr(x.Operand, line, col)
+	case *syntax.IfExpr:
+		return findCallIf(x, line, col)
 	}
 	return nil
 }

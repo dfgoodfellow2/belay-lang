@@ -108,34 +108,12 @@ func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *s
 	c.summary.Functions = append(c.summary.Functions, fs)
 }
 
-// checkBody walks `let` bindings and the implicit-return expression. Operator
-// and `if` statements are parsed but not type-checked until M7.2; they are
-// skipped here so an M7.1 body cannot mask a binding check.
+// checkBody walks a body in three parts: `let` bindings, discarded expression
+// and `if` statements, and the implicit-return expression. Types flow through
+// operators structurally (see checkBin), and every branch gets a child scope so
+// a branch-local binding never leaks into its sibling.
 func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body, ret Type, site syntax.DeclSite) {
-	for _, st := range body.Stmts {
-		if st.Kind != syntax.StmtLet {
-			continue
-		}
-		expected := UnknownType()
-		where := "let binding `" + st.Name + "`"
-		if st.Ann != nil {
-			expected = FromSyntax(st.Ann)
-			where = "let binding `" + st.Name + "`, annotated `" + expected.String() + "`"
-		}
-		got := c.checkExpr(fs, scope, st.Value, expected, where)
-
-		typ := got
-		if st.Ann != nil {
-			// The annotation wins for the binding's type even when it is
-			// wrong, so one mismatch does not cascade into later uses.
-			typ = expected
-			if !Unify(got, expected) {
-				line, col := exprPos(st.Value)
-				c.add(belayerr.TypeMismatch(line, col, got.String(), expected.String(), st.AnnLine, st.AnnCol))
-			}
-		}
-		scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal})
-	}
+	c.checkBodyStmts(fs, scope, body.Stmts)
 
 	if body.HasResult {
 		got := c.checkExpr(fs, scope, body.Result, ret, "return position of `"+fs.Name+"`")
@@ -144,6 +122,162 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 			c.add(belayerr.TypeMismatch(line, col, got.String(), ret.String(), site.Line, site.Col))
 		}
 	}
+}
+
+// checkBodyStmts checks one statement list into scope. A `let` defines a
+// binding in the current scope; a bare call is checked for its effect with its
+// value discarded; an `if` statement checks its condition and both branches,
+// discarding any branch values.
+func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []syntax.Stmt) {
+	for _, st := range stmts {
+		switch st.Kind {
+		case syntax.StmtLet:
+			expected := UnknownType()
+			where := "let binding `" + st.Name + "`"
+			if st.Ann != nil {
+				expected = FromSyntax(st.Ann)
+				where = "let binding `" + st.Name + "`, annotated `" + expected.String() + "`"
+			}
+			got := c.checkExpr(fs, scope, st.Value, expected, where)
+
+			typ := got
+			if st.Ann != nil {
+				// The annotation wins for the binding's type even when it is
+				// wrong, so one mismatch does not cascade into later uses.
+				typ = expected
+				if !Unify(got, expected) {
+					line, col := exprPos(st.Value)
+					c.add(belayerr.TypeMismatch(line, col, got.String(), expected.String(), st.AnnLine, st.AnnCol))
+				}
+			}
+			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal})
+		case syntax.StmtExpr:
+			// A bare call used for its effect: the value is discarded, so
+			// any type is acceptable.
+			c.checkExpr(fs, scope, st.Value, UnknownType(), "discarded expression")
+		case syntax.StmtIf:
+			if st.If != nil {
+				c.checkIf(fs, scope, st.If)
+			}
+		}
+	}
+}
+
+// checkBranch checks one branch body in a child scope and returns the branch
+// value's type. A branch that ends without an expression has the Unit type, so
+// `if c { 1 } else { }` is a real mismatch rather than a silent success.
+func (c *checker) checkBranch(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string) Type {
+	child := NewScope(scope)
+	c.checkBodyStmts(fs, child, body.Stmts)
+	if body.HasResult {
+		return c.checkExpr(fs, child, body.Result, UnknownType(), where)
+	}
+	return UnitType()
+}
+
+// checkIf checks an if condition and its branches. In value position (approved
+// by the parser only when an `else` is present) the branch types must unify;
+// a concrete mismatch is E_TYPE naming both branch types. A statement-position
+// if checks the same way and discards its value.
+func (c *checker) checkIf(fs *FunctionSummary, scope *Scope, x *syntax.IfExpr) Type {
+	cond := c.checkExpr(fs, scope, x.Cond, BoolType(), "condition of `if`")
+	if !Unify(cond, BoolType()) {
+		line, col := exprPos(x.Cond)
+		c.add(operatorTypeError(line, col, cond, "Bool", "`if` conditions are Bool comparisons"))
+	}
+
+	thenT := c.checkBranch(fs, scope, x.Then, "then branch of `if`")
+	if x.Else == nil {
+		// Statement position: no value is produced.
+		return UnitType()
+	}
+	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `if`")
+
+	if !Unify(thenT, elseT) || !Unify(elseT, thenT) {
+		elseLine, elseCol := branchPos(x.Else, x.Line, x.Col)
+		thenLine, thenCol := branchPos(x.Then, x.Line, x.Col)
+		e := belayerr.TypeMismatch(elseLine, elseCol, elseT.String(), thenT.String(), thenLine, thenCol)
+		e.Hints = append(e.Hints, "an `if` expression's branches must produce the same type")
+		c.add(e)
+		return UnknownType()
+	}
+	if thenT.IsUnknown() {
+		return elseT
+	}
+	return thenT
+}
+
+// branchPos returns the position of a branch's value expression, falling back
+// to the `if` keyword when the branch has no expression.
+func branchPos(b *syntax.Body, line, col int) (int, int) {
+	if b != nil && b.HasResult {
+		return exprPos(b.Result)
+	}
+	return line, col
+}
+
+// operatorTypeError builds an E_TYPE diagnostic for a mistyped operator
+// operand or condition, naming the expected type and the operator's rule.
+func operatorTypeError(line, col int, got Type, want, rule string) *belayerr.Err {
+	e := belayerr.TypeMismatch(line, col, got.String(), want, line, col)
+	e.Hints = append(e.Hints, rule)
+	return e
+}
+
+// checkBin types an infix operator application:
+//
+//   - - *               Int × Int -> Int
+//     < <=                Int × Int -> Bool
+//     == !=               a × a     -> Bool (operands must unify)
+//     and or implies      Bool × Bool -> Bool
+func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr) Type {
+	lt := c.checkExpr(fs, scope, x.Left, UnknownType(), "left operand of `"+x.Op+"`")
+	rt := c.checkExpr(fs, scope, x.Right, UnknownType(), "right operand of `"+x.Op+"`")
+
+	switch x.Op {
+	case "+", "-", "*":
+		c.expectType(x.Op, x.Left, lt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
+		c.expectType(x.Op, x.Right, rt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
+		return IntType()
+	case "<", "<=":
+		c.expectType(x.Op, x.Left, lt, IntType(), "ordering `"+x.Op+"` is defined over Int")
+		c.expectType(x.Op, x.Right, rt, IntType(), "ordering `"+x.Op+"` is defined over Int")
+		return BoolType()
+	case "==", "!=":
+		if !Unify(lt, rt) || !Unify(rt, lt) {
+			line, col := exprPos(x.Right)
+			wantLine, wantCol := exprPos(x.Left)
+			e := belayerr.TypeMismatch(line, col, rt.String(), lt.String(), wantLine, wantCol)
+			e.Hints = append(e.Hints, "`"+x.Op+"` compares two values of the same type")
+			c.add(e)
+		}
+		return BoolType()
+	case "and", "or", "implies":
+		c.expectType(x.Op, x.Left, lt, BoolType(), "`"+x.Op+"` combines Bool conditions")
+		c.expectType(x.Op, x.Right, rt, BoolType(), "`"+x.Op+"` combines Bool conditions")
+		return BoolType()
+	}
+	// The parser only produces pinned operators; an unknown op is not a
+	// body expression the checker can assign a type to.
+	return UnknownType()
+}
+
+// checkUnary types a prefix operator. v1 has exactly unary `-` over Int.
+func (c *checker) checkUnary(fs *FunctionSummary, scope *Scope, x *syntax.UnaryExpr) Type {
+	ot := c.checkExpr(fs, scope, x.Operand, IntType(), "operand of unary `"+x.Op+"`")
+	c.expectType(x.Op, x.Operand, ot, IntType(), "unary `"+x.Op+"` is defined over Int")
+	return IntType()
+}
+
+// expectType reports E_TYPE when got is concrete and does not satisfy want.
+// Unknown unifies freely: a capability result stays acceptable until stdlib
+// signatures exist.
+func (c *checker) expectType(op string, e syntax.BodyExpr, got, want Type, rule string) {
+	if got.IsUnknown() || got.Text == want.Text {
+		return
+	}
+	line, col := exprPos(e)
+	c.add(operatorTypeError(line, col, got, want.String(), rule))
 }
 
 // checkExpr checks e against expected and returns its inferred type. expected
@@ -172,6 +306,12 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return UnknownType()
 	case *syntax.CallBodyExpr:
 		return c.checkCall(fs, scope, x)
+	case *syntax.BinExpr:
+		return c.checkBin(fs, scope, x)
+	case *syntax.UnaryExpr:
+		return c.checkUnary(fs, scope, x)
+	case *syntax.IfExpr:
+		return c.checkIf(fs, scope, x)
 	}
 	return UnknownType()
 }

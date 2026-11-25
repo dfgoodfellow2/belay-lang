@@ -1,0 +1,39 @@
+# M7.2 differential fixture: statement-position if/else, else-if chains,
+# boolean lets, and if-expressions in value position.
+fn classify(x: Int) -> Int
+{
+  if x < 0 {
+    -1
+  } else if x == 0 {
+    0
+  } else {
+    1
+  }
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = 3
+  let b = 7
+  let less = a < b
+  if less {
+    let _ = out.print("less")
+  } else {
+    let _ = out.print("more")
+  }
+  if a == b {
+    let _ = out.print("eq")
+  } else if a < b {
+    let _ = out.print("lt")
+  } else {
+    let _ = out.print("gt")
+  }
+  let c = classify(a - b)
+  let d = classify(0)
+  let e = classify(b - a)
+  let _ = out.print(c)
+  let _ = out.print(d)
+  let _ = out.print(e)
+  let m = if a < b { a } else { b }
+  m + c + d + e
+}

@@ -1,4 +1,4 @@
-// Package backend lowers the checked, operator-free Belay body fragment to C.
+// Package backend lowers the checked Belay body fragment to C.
 //
 // M5b is deliberately small: one C function per Belay `fn`, capability
 // parameters become runtime capability handles, and every value is a bel_val
@@ -6,10 +6,13 @@
 // evaluation order and fuel accounting exactly, so a compiled binary and
 // `belay run` produce byte-identical output for the same seed.
 //
-// The fragment is operator-free: bodies are `let` bindings plus an implicit
-// return, and expressions are symbols, literals, atoms, field selections,
-// calls, and parentheses. There is no control flow to lower, which is what
-// makes a direct, statement-by-statement translation tractable and auditable.
+// The fragment is `let` bindings, discarded call/`if` statements, an implicit
+// return, and expressions built from symbols, literals, atoms, field
+// selections, calls, parentheses, `+ - *`, comparisons, `and or implies`,
+// unary `-`, and `if`/`else`. Operators lower to runtime helpers whose
+// semantics mirror interp.evalBin (operands strict and left to right, 64-bit
+// wrapping arithmetic); an `if` lowers to a C `if` statement that assigns an
+// outer temporary, so only the taken branch is evaluated and charged.
 //
 // Foreigns are rejected: they run through the sandboxed harness, and C backend
 // v1 supports pure Belay only. Routes are not runnable entry points yet (the
@@ -47,15 +50,6 @@ func Emit(src []byte, f *syntax.File, seed int64) (string, error) {
 			"foreigns run via the sandboxed harness; C backend v1 supports pure Belay only",
 			"declared foreign(s): "+strings.Join(names, ", "),
 			"remove the foreign declarations, or run the program with `belay run`")
-	}
-
-	for _, fn := range prog.Order {
-		if bad, line, col := firstUnsupported(fn.Body); bad {
-			return "", belayerr.Build(line, col,
-				"body operators and `if`/`else` are not supported by the C backend until M7.2",
-				"C backend v1 lowers the operator-free fragment only",
-				"run the program with `belay run` after M7.2 lands")
-		}
 	}
 
 	for _, fn := range prog.Order {
@@ -143,22 +137,53 @@ func collectNamespaces(fns []*interp.Func) []namespace {
 		for _, p := range fn.Params {
 			env[p.Name] = true
 		}
-		for _, st := range fn.Body.Stmts {
-			if st.Kind != syntax.StmtLet {
-				continue
-			}
-			collectExprNamespaces(st.Value, env, seen)
-			env[st.Name] = true
-		}
-		if fn.Body.HasResult {
-			collectExprNamespaces(fn.Body.Result, env, seen)
-		}
+		collectBodyNamespaces(fn.Body, env, seen)
 	}
 	out := make([]namespace, 0, len(seen))
 	for _, ns := range seen {
 		out = append(out, ns)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].cname < out[j].cname })
+	return out
+}
+
+// collectBodyNamespaces walks a body (including nested if branches) for
+// `Type.method(...)` calls, tracking which names are bound so a local that
+// happens to be capitalized is not mistaken for a namespace.
+func collectBodyNamespaces(b *syntax.Body, env map[string]bool, seen map[string]namespace) {
+	if b == nil {
+		return
+	}
+	for _, st := range b.Stmts {
+		switch st.Kind {
+		case syntax.StmtExpr:
+			collectExprNamespaces(st.Value, env, seen)
+		case syntax.StmtIf:
+			collectIfNamespaces(st.If, env, seen)
+		default: // StmtLet
+			collectExprNamespaces(st.Value, env, seen)
+			env[st.Name] = true
+		}
+	}
+	if b.HasResult {
+		collectExprNamespaces(b.Result, env, seen)
+	}
+}
+
+func collectIfNamespaces(x *syntax.IfExpr, env map[string]bool, seen map[string]namespace) {
+	if x == nil {
+		return
+	}
+	collectExprNamespaces(x.Cond, env, seen)
+	collectBodyNamespaces(x.Then, cloneNames(env), seen)
+	collectBodyNamespaces(x.Else, cloneNames(env), seen)
+}
+
+func cloneNames(env map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(env))
+	for k, v := range env {
+		out[k] = v
+	}
 	return out
 }
 
@@ -183,6 +208,13 @@ func collectExprNamespaces(e syntax.BodyExpr, env map[string]bool, seen map[stri
 		collectExprNamespaces(x.Recv, env, seen)
 	case *syntax.ParenBodyExpr:
 		collectExprNamespaces(x.Inner, env, seen)
+	case *syntax.BinExpr:
+		collectExprNamespaces(x.Left, env, seen)
+		collectExprNamespaces(x.Right, env, seen)
+	case *syntax.UnaryExpr:
+		collectExprNamespaces(x.Operand, env, seen)
+	case *syntax.IfExpr:
+		collectIfNamespaces(x, env, seen)
 	}
 }
 
@@ -192,11 +224,19 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 		return nil
 	}
 	for _, st := range b.Stmts {
-		if st.Kind != syntax.StmtLet {
-			continue
-		}
-		if h := findHoleExpr(st.Value); h != nil {
-			return h
+		switch st.Kind {
+		case syntax.StmtExpr:
+			if h := findHoleExpr(st.Value); h != nil {
+				return h
+			}
+		case syntax.StmtIf:
+			if h := findHoleIf(st.If); h != nil {
+				return h
+			}
+		default: // StmtLet
+			if h := findHoleExpr(st.Value); h != nil {
+				return h
+			}
 		}
 	}
 	if b.HasResult {
@@ -205,49 +245,17 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 	return nil
 }
 
-// firstUnsupported reports the first node outside the M5b lowering fragment:
-// any non-let statement or any operator/if expression.
-func firstUnsupported(b *syntax.Body) (bool, int, int) {
-	if b == nil {
-		return false, 0, 0
+func findHoleIf(x *syntax.IfExpr) *syntax.HoleExpr {
+	if x == nil {
+		return nil
 	}
-	for _, st := range b.Stmts {
-		if st.Kind != syntax.StmtLet {
-			return true, st.Line, st.Col
-		}
-		if bad, line, col := exprUnsupported(st.Value); bad {
-			return true, line, col
-		}
+	if h := findHoleExpr(x.Cond); h != nil {
+		return h
 	}
-	if b.HasResult {
-		return exprUnsupported(b.Result)
+	if h := findHole(x.Then); h != nil {
+		return h
 	}
-	return false, 0, 0
-}
-
-func exprUnsupported(e syntax.BodyExpr) (bool, int, int) {
-	switch x := e.(type) {
-	case *syntax.BinExpr:
-		return true, x.Line, x.Col
-	case *syntax.UnaryExpr:
-		return true, x.Line, x.Col
-	case *syntax.IfExpr:
-		return true, x.Line, x.Col
-	case *syntax.CallBodyExpr:
-		if bad, line, col := exprUnsupported(x.Callee); bad {
-			return bad, line, col
-		}
-		for _, a := range x.Args {
-			if bad, line, col := exprUnsupported(a); bad {
-				return bad, line, col
-			}
-		}
-	case *syntax.FieldBodyExpr:
-		return exprUnsupported(x.Recv)
-	case *syntax.ParenBodyExpr:
-		return exprUnsupported(x.Inner)
-	}
-	return false, 0, 0
+	return findHole(x.Else)
 }
 
 func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
@@ -267,6 +275,15 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 		return findHoleExpr(x.Recv)
 	case *syntax.ParenBodyExpr:
 		return findHoleExpr(x.Inner)
+	case *syntax.BinExpr:
+		if h := findHoleExpr(x.Left); h != nil {
+			return h
+		}
+		return findHoleExpr(x.Right)
+	case *syntax.UnaryExpr:
+		return findHoleExpr(x.Operand)
+	case *syntax.IfExpr:
+		return findHoleIf(x)
 	}
 	return nil
 }
@@ -294,22 +311,11 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func) {
 		fnCName(fn.Name), paramDefs(fn.Params))
 	w.WriteString("  bel_enter(g, line, col);\n")
 
-	for _, st := range fn.Body.Stmts {
-		if st.Kind != syntax.StmtLet {
-			continue
-		}
-		fmt.Fprintf(w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
-		v := fe.expr(st.Value)
-		name := fe.newLocal()
-		fmt.Fprintf(w, "  bel_val %s = %s;\n", name, v)
-		fe.env[st.Name] = name
-	}
+	fe.stmts(fn.Body.Stmts)
 
-	var result string
+	result := "bel_unit()"
 	if fn.Body.HasResult {
 		result = fe.expr(fn.Body.Result)
-	} else {
-		result = "bel_unit()"
 	}
 	w.WriteString("  bel_leave(g);\n")
 	fmt.Fprintf(w, "  return %s;\n", result)
@@ -337,6 +343,43 @@ func (fe *fnEmitter) newLocal() string {
 	name := fmt.Sprintf("b%d", fe.loops)
 	fe.loops++
 	return name
+}
+
+// stmts emits a statement list. A `let` charges one step for the statement and
+// binds the value's temp; a discarded expression or statement `if` charges the
+// same steps as its expression, matching interp.evalStmts.
+func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
+	for _, st := range stmts {
+		switch st.Kind {
+		case syntax.StmtExpr:
+			v := fe.expr(st.Value)
+			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+		case syntax.StmtIf:
+			if st.If == nil {
+				continue
+			}
+			v := fe.expr(st.If)
+			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+		default: // StmtLet
+			fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
+			v := fe.expr(st.Value)
+			name := fe.newLocal()
+			fmt.Fprintf(fe.w, "  bel_val %s = %s;\n", name, v)
+			fe.env[st.Name] = name
+		}
+	}
+}
+
+// withScope runs f with the current name environment and restores it
+// afterwards, so a branch-local `let` never leaks into a sibling or the
+// enclosing body.
+func (fe *fnEmitter) withScope(f func()) {
+	saved := make(map[string]string, len(fe.env))
+	for k, v := range fe.env {
+		saved[k] = v
+	}
+	f()
+	fe.env = saved
 }
 
 // expr emits the statements that evaluate e and returns the C expression that
@@ -375,8 +418,95 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		return t
 	case *syntax.CallBodyExpr:
 		return fe.call(x)
+	case *syntax.BinExpr:
+		return fe.binary(x)
+	case *syntax.UnaryExpr:
+		return fe.unary(x)
+	case *syntax.IfExpr:
+		return fe.ifExpr(x)
 	}
 	return "bel_unit()"
+}
+
+// binary evaluates both operands left to right, then applies the operator
+// through its runtime helper. Both operands are materialized first, which is
+// what makes evaluation strict and identical to interp.evalBin.
+func (fe *fnEmitter) binary(x *syntax.BinExpr) string {
+	l := fe.expr(x.Left)
+	r := fe.expr(x.Right)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %s, %s, %d, %d);\n",
+		t, opFunc(x.Op), l, r, x.Line, x.Col)
+	return t
+}
+
+// unary evaluates its operand and applies prefix `-`.
+func (fe *fnEmitter) unary(x *syntax.UnaryExpr) string {
+	v := fe.expr(x.Operand)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_neg(g, %s, %d, %d);\n",
+		t, v, x.Line, x.Col)
+	return t
+}
+
+// ifExpr lowers an if/else to a C `if` statement assigning an outer temporary:
+// only the taken branch is evaluated, so its effects and fuel match the
+// interpreter. Branches run in a saved/restored name scope.
+func (fe *fnEmitter) ifExpr(x *syntax.IfExpr) string {
+	cond := fe.expr(x.Cond)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s;\n", t)
+	fmt.Fprintf(fe.w, "  if (bel_cond(g, %s, %d, %d)) {\n", cond, x.Line, x.Col)
+	fe.withScope(func() {
+		fe.stmts(x.Then.Stmts)
+		if x.Then.HasResult {
+			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Then.Result))
+		} else {
+			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+		}
+	})
+	fmt.Fprintf(fe.w, "  } else {\n")
+	if x.Else != nil {
+		fe.withScope(func() {
+			fe.stmts(x.Else.Stmts)
+			if x.Else.HasResult {
+				fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Else.Result))
+			} else {
+				fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+			}
+		})
+	} else {
+		fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+	}
+	fmt.Fprintf(fe.w, "  }\n")
+	return t
+}
+
+// opFunc maps a pinned operator to its runtime helper.
+func opFunc(op string) string {
+	switch op {
+	case "+":
+		return "bel_add"
+	case "-":
+		return "bel_sub"
+	case "*":
+		return "bel_mul"
+	case "==":
+		return "bel_eq"
+	case "!=":
+		return "bel_ne"
+	case "<":
+		return "bel_lt"
+	case "<=":
+		return "bel_le"
+	case "and":
+		return "bel_and"
+	case "or":
+		return "bel_or"
+	case "implies":
+		return "bel_implies"
+	}
+	return "bel_add"
 }
 
 // sym resolves a body symbol. A dotted name is one lexer token: resolve the

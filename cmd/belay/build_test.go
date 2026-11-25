@@ -32,6 +32,8 @@ func TestBuildCLIDifferential(t *testing.T) {
 		fixture("run_demo.belay"),
 		backendFixture("differential", "full_gym.belay"),
 		backendFixture("differential", "functions_and_lists.belay"),
+		backendFixture("differential", "arithmetic_branches.belay"),
+		backendFixture("differential", "branches_statements.belay"),
 	}
 	for _, program := range programs {
 		for _, seed := range []int64{1, 42} {

@@ -1,0 +1,11 @@
+fn clamp_low(n: Int) -> Int
+{
+  if n < 0 { 0 } else { n }
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let x = clamp_low(-5) + 2 * 3
+  let _ = out.print(x)
+  x
+}

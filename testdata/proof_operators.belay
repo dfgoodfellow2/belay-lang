@@ -1,0 +1,11 @@
+# M7.2 proof fixture: the monotone-provability invariant. The requires-backed
+# claim is PROVEN while the nonlinear `a * b` claim is honestly UNKNOWN, in one
+# run, from one function.
+fn mix(a: Int, b: Int) -> Int
+  requires smt.le(0, a)
+  ensures smt.le(0, a)
+  ensures smt.le(prod, 100)
+{
+  let prod = a * b
+  a
+}

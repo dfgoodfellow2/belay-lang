@@ -57,7 +57,8 @@ Commands:
   build [--seed N] [file] -o out  parse, check, lower to C, and compile a
                         native binary with cc/gcc/clang; the binary's output
                         is byte-identical to ` + "`belay run --seed N`" + ` for the
-                        operator-free fragment (no foreigns, no net in C v1)
+                        supported fragment (body operators and if/else
+                        included; no foreigns, no net in C v1)
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics

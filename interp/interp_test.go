@@ -517,3 +517,184 @@ func TestDisplayUnquotesStrings(t *testing.T) {
 		t.Fatalf("Display(int) = %q", got)
 	}
 }
+
+// TestRunArithmeticAndPrecedence evaluates the pinned operator table through
+// the tree shape: `*` binds tighter than `+`, unary `-` binds tighter than
+// both, and left associativity holds.
+func TestRunArithmeticAndPrecedence(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  let x = 1 + 2 * 3
+  let y = -x + 10
+  x * y
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(21) {
+		t.Fatalf("value = %s, want 21", Render(res.val))
+	}
+}
+
+// TestRunInt64Wrapping documents the arithmetic semantics: 64-bit signed
+// two's-complement wrap, matching Go and the C backend's uint64 wrapping.
+func TestRunInt64Wrapping(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  let max = 9223372036854775807
+  let min = max + 1
+  let half = 4611686018427387904
+  let doubled = half * 2
+  let negated = -min
+  let _ = max
+  let _ = doubled
+  negated
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	want := IntValue(-1 << 63)
+	if res.val != want {
+		t.Fatalf("value = %s, want %s (negating min-int64 wraps to itself)", Render(res.val), Render(want))
+	}
+
+	res = runSource(t, `fn main() -> Int
+{
+  let max = 9223372036854775807
+  max + 1
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != want {
+		t.Fatalf("max + 1 = %s, want %s", Render(res.val), Render(want))
+	}
+}
+
+// TestRunBranchesEvaluateOnlyTheTakenBranch checks if/else value selection,
+// nested else-if chains, and statement-position ifs.
+func TestRunBranchesEvaluateOnlyTheTakenBranch(t *testing.T) {
+	res := runSource(t, `fn main(out: PrintCapability) -> Int
+{
+  let a = 5
+  if a < 2 {
+    let _ = out.print("then")
+    a
+  } else if a < 10 {
+    let _ = out.print("middle")
+    a * 2
+  } else {
+    let _ = out.print("else")
+    0
+  }
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(10) {
+		t.Fatalf("value = %s, want 10", Render(res.val))
+	}
+	if res.out != "middle\n" {
+		t.Fatalf("print output = %q, want only the taken branch", res.out)
+	}
+
+	res = runSource(t, `fn main(out: PrintCapability) -> Int
+{
+  if 1 < 2 {
+    let _ = out.print("kept")
+  }
+  let _ = out.print("after")
+  7
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(7) {
+		t.Fatalf("value = %s, want 7", Render(res.val))
+	}
+	if res.out != "kept\nafter\n" {
+		t.Fatalf("print output = %q, want kept/after", res.out)
+	}
+}
+
+// TestRunBooleanConnectives checks comparisons and and/or/implies, including
+// that `implies` is material implication.
+func TestRunBooleanConnectives(t *testing.T) {
+	res := runSource(t, `fn main() -> Bool
+{
+  let t = 1 < 2
+  let f = 2 < 1
+  (t and f) or (f implies t)
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != BoolValue(true) {
+		t.Fatalf("value = %s, want true", Render(res.val))
+	}
+
+	res = runSource(t, `fn main() -> Bool
+{
+  ("a" == "a") and ("a" != "b") and (.x != .y)
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != BoolValue(true) {
+		t.Fatalf("scalar equality = %s, want true", Render(res.val))
+	}
+}
+
+// TestRunOperandsAreStrict proves there is no short-circuiting: the right
+// operand of `and` runs even when the left is false, matching the C backend's
+// materialized operands and its identical fuel/side-effect order.
+func TestRunOperandsAreStrict(t *testing.T) {
+	src := `fn truth(out: PrintCapability) -> Bool
+{
+  let _ = out.print("right")
+  1 < 2
+}
+
+fn main(out: PrintCapability) -> Bool
+{
+  let f = 2 < 1
+  f and truth(out)
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != BoolValue(false) {
+		t.Fatalf("value = %s, want false", Render(res.val))
+	}
+	if res.out != "right\n" {
+		t.Fatalf("print output = %q; the right operand must still be evaluated", res.out)
+	}
+}
+
+// TestRunOperatorTypeError checks the runtime guard for an unchecked program:
+// a mistyped operand is E_RUNTIME, never a silent conversion.
+func TestRunOperatorTypeError(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  "a" + 1
+}
+`, 1, Options{})
+	if res.err == nil {
+		t.Fatal("string arithmetic should be a runtime error")
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want E_RUNTIME", res.err.Code)
+	}
+	if !strings.Contains(res.err.Msg, "`+`") || !strings.Contains(res.err.Msg, "String") {
+		t.Fatalf("message = %q, want operator and operand type", res.err.Msg)
+	}
+}

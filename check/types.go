@@ -1,13 +1,15 @@
-// Package check implements Belay's M2 body checker: a small, bidirectional,
+// Package check implements Belay's body checker: a small, bidirectional,
 // simply-typed pass over function and route bodies, plus effect recording for
 // capability parameters and reporting for typed holes.
 //
-// The design stance is deliberate. Bodies are boring: no operators, no
-// generics inference, no dependent types. Dependently typed material lives in
-// signatures and laws, where a human reviews it. Capability method calls return
-// an opaque Unknown type that unifies with anything, because the standard
-// library and foreign interfaces do not exist yet. Holes are reported, never
-// filled.
+// The design stance is deliberate. Body types stay tiny: Int and Bool plus the
+// declared nominal types, with an opaque Unknown sentinel for capability
+// results. Operators are typed structurally (`+ - *` over Int, comparisons to
+// Bool, `and or implies` over Bool); there is no inference beyond that, no
+// generics inference, and no dependent types. Dependently typed material lives
+// in signatures and laws, where a human reviews it. Capability method calls
+// return Unknown, which unifies with anything, because the standard library
+// and foreign interfaces do not exist yet. Holes are reported, never filled.
 package check
 
 import (
@@ -16,11 +18,11 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-// Type is a semantic body type. M2 types are canonical renderings compared for
-// equality, plus one sentinel: Unknown. Unknown is the opaque result of a
-// capability (or other unresolved) method call; it unifies with every type, so
-// an unknown result never produces a false type error before stdlib signatures
-// exist.
+// Type is a semantic body type. Body types are canonical renderings compared
+// for equality — `Int`, `Bool`, `Unit`, and the declared nominal types — plus
+// one sentinel: Unknown. Unknown is the opaque result of a capability (or other
+// unresolved) method call; it unifies with every type, so an unknown result
+// never produces a false type error before stdlib signatures exist.
 type Type struct {
 	Text    string // canonical rendering, e.g. `Report<Private>`
 	Unknown bool   // opaque: unifies with everything
@@ -28,6 +30,17 @@ type Type struct {
 
 // UnknownType returns the opaque type sentinel.
 func UnknownType() Type { return Type{Unknown: true} }
+
+// IntType is the 64-bit signed integer type. Operator typing and the VC
+// translator both treat exactly this canonical spelling as an integer.
+func IntType() Type { return Type{Text: "Int"} }
+
+// BoolType is the condition type.
+func BoolType() Type { return Type{Text: "Bool"} }
+
+// UnitType is the type of a body that produces no value (a branch that ends
+// without an expression, and effect calls).
+func UnitType() Type { return Type{Text: "Unit"} }
 
 // String renders the type. The Unknown sentinel prints as "Unknown".
 func (t Type) String() string {

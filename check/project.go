@@ -414,7 +414,9 @@ func capabilityCandidates(fn *FnLike) []string {
 // fnTypeEnv reconstructs the caller's symbol table from its parameters and
 // `let` bindings. It is enough for capability compatibility: annotations are
 // authoritative, and a binding of a known symbol inherits that symbol's type.
-// Everything else is Unknown.
+// Operator bindings infer their structural type (arithmetic and negation are
+// Int, comparisons and connectives are Bool), so an Int can never masquerade as
+// a capability argument.
 func fnTypeEnv(fn *FnLike) map[string]Type {
 	env := make(map[string]Type)
 	if fn == nil {
@@ -427,27 +429,30 @@ func fnTypeEnv(fn *FnLike) map[string]Type {
 		return env
 	}
 	for _, st := range fn.Body.Stmts {
+		if st.Kind != syntax.StmtLet {
+			continue
+		}
 		typ := UnknownType()
 		if st.Ann != nil {
 			typ = FromSyntax(st.Ann)
-		} else if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
-			if t, ok := env[sym.Name]; ok {
-				typ = t
-			}
+		} else {
+			typ = inferExprType(st.Value, env)
 		}
 		env[st.Name] = typ
 	}
 	return env
 }
 
-// argType infers the type of a call argument for capability compatibility.
-func argType(fn *FnLike, e syntax.BodyExpr) Type {
+// inferExprType infers the structural type of a body expression for
+// capability-compatibility purposes. Unknown is the safe answer for everything
+// whose declared shape is not locally visible.
+func inferExprType(e syntax.BodyExpr, env map[string]Type) Type {
 	switch x := unparen(e).(type) {
 	case *syntax.SymExpr:
 		if strings.Contains(x.Name, ".") {
 			return UnknownType()
 		}
-		if t, ok := fnTypeEnv(fn)[x.Name]; ok {
+		if t, ok := env[x.Name]; ok {
 			return t
 		}
 		return UnknownType()
@@ -455,12 +460,45 @@ func argType(fn *FnLike, e syntax.BodyExpr) Type {
 		if x.Kind == syntax.LitString {
 			return Type{Text: "String"}
 		}
-		return Type{Text: "Int"}
+		return IntType()
 	case *syntax.AtomExpr:
 		return Type{Text: "Atom"}
-	default:
+	case *syntax.UnaryExpr:
+		return IntType()
+	case *syntax.BinExpr:
+		switch x.Op {
+		case "+", "-", "*":
+			return IntType()
+		default:
+			return BoolType()
+		}
+	case *syntax.IfExpr:
+		if x.Else == nil {
+			return UnitType()
+		}
+		thenT := inferBranchType(x.Then, env)
+		elseT := inferBranchType(x.Else, env)
+		if thenT.Unknown == elseT.Unknown && thenT.Text == elseT.Text {
+			return thenT
+		}
 		return UnknownType()
 	}
+	return UnknownType()
+}
+
+// inferBranchType infers a branch body's value type. A branch with statements
+// is opaque here: capability compatibility does not need to thread a branch
+// scope, and Unknown is always the safe answer.
+func inferBranchType(b *syntax.Body, env map[string]Type) Type {
+	if b == nil || len(b.Stmts) > 0 || !b.HasResult {
+		return UnitType()
+	}
+	return inferExprType(b.Result, env)
+}
+
+// argType infers the type of a call argument for capability compatibility.
+func argType(fn *FnLike, e syntax.BodyExpr) Type {
+	return inferExprType(e, fnTypeEnv(fn))
 }
 
 // foreignSummary renders a foreign declaration's bounds and accepted risks.

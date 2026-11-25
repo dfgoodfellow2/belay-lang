@@ -180,3 +180,112 @@ func TestSMTRequiresAreAssumptions(t *testing.T) {
 		t.Fatalf("goal = %q, want (<= 0 x)", c.VC.Goal)
 	}
 }
+
+// TestSMTGoldenLetInlining pins the M7.2 bridge: a let-bound arithmetic value is
+// substituted into the claim as an SMT term, so a contract about a computed
+// value translates without changing the claims language.
+func TestSMTGoldenLetInlining(t *testing.T) {
+	res := proveTranslations(t, `fn sum(a: Int, b: Int) -> Int
+  ensures smt.le(total, 10)
+{
+  let total = a + b
+  total
+}
+`)
+	c := claimByText(t, res, "ensures smt.le(total, 10)")
+	want := `(set-logic ALL)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const result Int)
+(assert (= result (+ a b)))
+(assert (not (<= (+ a b) 10)))
+(check-sat)
+(get-model)
+`
+	if got := c.VC.SMT(); got != want {
+		t.Fatalf("SMT mismatch:\n--- got ---\n%s--- want ---\n%s", got, want)
+	}
+	if c.VC.Opaque {
+		t.Error("let-inlined arithmetic must stay fully interpreted")
+	}
+}
+
+// TestSMTChainedLetInlining checks that a later binding inlines an earlier
+// inlined binding, and that `const * value` stays linear.
+func TestSMTChainedLetInlining(t *testing.T) {
+	res := proveTranslations(t, `fn scale(a: Int) -> Int
+  ensures smt.le(y, 100)
+{
+  let x = a + 1
+  let y = x * 2
+  y
+}
+`)
+	c := claimByText(t, res, "ensures smt.le(y, 100)")
+	if got, want := c.VC.Goal, "(<= (* (+ a 1) 2) 100)"; got != want {
+		t.Fatalf("goal = %q, want %q", got, want)
+	}
+	if c.VC.Opaque {
+		t.Error("linear multiplication must be interpreted")
+	}
+}
+
+// TestSMTGoldenITE pins if/else translation: branches become an SMT ite, so
+// branchy linear bodies stay provable.
+func TestSMTGoldenITE(t *testing.T) {
+	res := proveTranslations(t, `fn pick(a: Int, b: Int) -> Int
+  ensures smt.le(m, b)
+{
+  let m = if a < b { a } else { b }
+  m
+}
+`)
+	c := claimByText(t, res, "ensures smt.le(m, b)")
+	if got, want := c.VC.Goal, "(<= (ite (< a b) a b) b)"; got != want {
+		t.Fatalf("goal = %q, want %q", got, want)
+	}
+	if c.VC.Opaque {
+		t.Error("ite over integer branches must be interpreted")
+	}
+}
+
+// TestSMTNonlinearSubtermIsRecorded checks the honest degradation: `var * var`
+// is not translated, the binding is recorded as a skip, and any claim that
+// depends on it is flagged opaque (so a satisfiable model is never reported as
+// a counterexample). A sibling claim that never touches the nonlinear binding
+// stays clean.
+func TestSMTNonlinearSubtermIsRecorded(t *testing.T) {
+	res := proveTranslations(t, `fn product(a: Int, b: Int) -> Int
+  ensures smt.le(0, a)
+  ensures smt.le(prod, 100)
+{
+  let prod = a * b
+  a
+}
+`)
+	linear := claimByText(t, res, "ensures smt.le(0, a)")
+	if linear.VC.Opaque {
+		t.Error("the linear claim must not be tainted by an unused nonlinear binding")
+	}
+	if got, want := linear.VC.Goal, "(<= 0 a)"; got != want {
+		t.Fatalf("linear goal = %q, want %q", got, want)
+	}
+
+	nonlinear := claimByText(t, res, "ensures smt.le(prod, 100)")
+	if !nonlinear.VC.Opaque {
+		t.Error("a claim over a nonlinear binding must be opaque")
+	}
+	found := false
+	for _, s := range nonlinear.VC.Skips {
+		if strings.Contains(s.Reason, "nonlinear multiplication") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("skips = %v, want a nonlinear-multiplication reason", nonlinear.VC.Skips)
+	}
+	decls := strings.Join(nonlinear.VC.Decls, "\n")
+	if !strings.Contains(decls, "(declare-const prod Int)") {
+		t.Errorf("nonlinear binding should stay an opaque Int constant:\n%s", decls)
+	}
+}

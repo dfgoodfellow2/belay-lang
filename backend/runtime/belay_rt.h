@@ -115,6 +115,24 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col);
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 
+/* Body operators (M7.2). Arithmetic is 64-bit and wraps in two's complement
+ * (computed through uint64_t so C signed-overflow UB never applies); operands
+ * are already evaluated by generated code, so every helper is strict. A
+ * mistyped operand is the same structured E_RUNTIME diagnostic as `belay run`.
+ * The operator semantics are shared verbatim with interp.evalBin. */
+bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_neg(bel_gym *g, bel_val a, int line, int col);
+bel_val bel_eq(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_ne(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col);
+int bel_cond(bel_gym *g, bel_val v, int line, int col);
+
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
  * to print. */

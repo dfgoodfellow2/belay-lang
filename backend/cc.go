@@ -71,7 +71,7 @@ func Build(cSource, outPath string) error {
 	if err := cmd.Run(); err != nil {
 		stderr := strings.TrimSpace(output.String())
 		hints := []string{
-			"the C backend emits the operator-free Belay fragment; this is a backend bug or a C toolchain failure",
+			"the C backend emits the checked Belay body fragment; this is a backend bug or a C toolchain failure",
 		}
 		if stderr != "" {
 			hints = append(hints, "compiler stderr:\n"+stderr)
