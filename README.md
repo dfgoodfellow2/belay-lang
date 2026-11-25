@@ -5,14 +5,17 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M3 implementation**: the surface
+This repository is the compiler. It is the **M3.5 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
-capability parameters and typed holes, and a **proof gate** that compiles
-contracts and central laws into verification conditions, sends SMT-LIB2 to the
-`z3` CLI as a subprocess, and reports either a proof or a concrete
-counterexample. There is no taint tracker and no cross-file capability
-requirement checker yet; those are later by design.
+capability parameters and typed holes, a **proof gate** that compiles contracts
+and central laws into verification conditions, sends SMT-LIB2 to the `z3` CLI
+as a subprocess, and reports either a proof or a concrete counterexample, and a
+**tree-walking interpreter** (`belay run`) that executes bodies against the
+**gym** — the demo capability profile with a virtual filesystem, a seeded
+ScratchDb, a logical clock, seeded randomness, print, and an audit log. There
+is no taint tracker and no cross-file capability requirement checker yet;
+those are later by design.
 
 ## The pitch
 
@@ -39,19 +42,24 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M3
+## Status: M3.5
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
 | Parsed bodies: `let` bindings plus an implicit-return expression | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`) | done |
-| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof` | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`) | done |
+| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
 | Capability parameters and effect recording (opaque results) | done |
 | Typed holes (`...`) with expected types and in-scope candidates | done |
+| Tree-walking interpreter over the M2 body fragment (`belay run`) | done |
+| Gym profile: virtual fs, seeded ScratchDb, logical clock, seeded random, print, audit | done |
+| No net and no foreigns in the gym (`E_RUNTIME`, `E_FOREIGN`) | done |
+| Fuel-bounded evaluation (`E_FUEL`) and a call-depth guard | done |
+| Seeded reproducibility: the same `--seed` gives identical output | done |
 | VC generation over integer claims, opaque terms, and call sites | done |
 | z3 subprocess kernel: SMT-LIB2 out, verdict/model in | done |
 | Three-verdict honesty rule: PROVEN / VIOLATED / UNKNOWN | done |
@@ -60,7 +68,7 @@ base kept small and machine-checked.
 | VERBS registry: `vSEMVER`, duplicates, append-only use-before-define | done |
 | Single-file call requirements composed from the M2 summary | done |
 | Cross-file capability requirements, taint tracking | M4+ |
-| Routes, foreign harness, demo profile | M5 |
+| Routes, foreign harness, real-data bindings | M5 |
 | Kernel-first self-hosting | M6 |
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
@@ -68,7 +76,11 @@ something: it checks the boring, simply-typed core locally, records the
 capability effects a signature grants and a body uses, and turns `...` into a
 question the compiler answers instead of a hole it guesses. M3 makes claims
 executable: contracts and laws become verification conditions, z3 decides them,
-and a failure comes back as a concrete input, not proof-thrash.
+and a failure comes back as a concrete input, not proof-thrash. M3.5 makes code
+executable: `belay run` interprets the same checked bodies against the gym,
+where every effect is a capability the signature grants, every run is
+reproducible from its seed, and a step budget makes non-termination visible
+instead of hanging.
 
 ### What works today
 
@@ -103,6 +115,29 @@ and a failure comes back as a concrete input, not proof-thrash.
 - Typed holes (`...`) report `E_HOLE` with the expected type from context
   (return position, `let` annotation, or call argument) and the in-scope
   symbols whose types fit. Holes are never filled automatically.
+- `belay run` parses, checks, and then interprets one file. It runs `fn main`,
+  or the sole function when there is no `main`; capability-typed parameters are
+  bound from the gym, and non-capability entry parameters are refused
+  (`E_RUNTIME`) rather than invented. Printed effects go to the run's stdout;
+  the final value is rendered on its own line.
+- The gym is the demo capability profile from the design note: an in-memory
+  filesystem scoped under a virtual root (`fs`), a seeded deterministic
+  ScratchDb (`db`), an append-only audit log (`audit`), a logical clock
+  (`clock`), seeded randomness (`random`), and a print sink (`print`). `net`
+  has no grant; any call reports "no network in the gym". Foreigns are not
+  available; a foreign call is `E_FOREIGN` with the M5 sandbox hint.
+- Runs are reproducible: the same `--seed` produces identical ScratchDb rows,
+  random values, and clock readings, so two runs of the same program are
+  byte-identical. `belay run --seed 42 FILE` twice compares equal.
+- Totality is a language guarantee, and the interpreter still enforces a hard
+  fuel budget (default 100k steps, `--fuel N`). Exhaustion is `E_FUEL`, never a
+  hang. A separate call-depth guard keeps a raised fuel value from exhausting
+  the host stack.
+- Runtime failures are structured JSON on stderr and exit 4: `E_FUEL`, a
+  runtime `E_HOLE`, `E_FOREIGN`, `E_NO_MAIN`, and `E_RUNTIME` (unknown
+  capability method with a did-you-mean list, bad capability argument, missing
+  scratch file, empty or unprovided capability). Parse and check failures stay
+  exit 2.
 - `belay proof` generates a verification condition per `ensures` line, per
   same-file call whose callee has `requires`, and per central law claim. The
   function's `requires` and typed `let` bindings become assumptions; the claim
@@ -133,6 +168,68 @@ and a failure comes back as a concrete input, not proof-thrash.
   `unsat` result still proves the claim for all interpretations, but a `sat`
   model is not a counterexample, so the verdict is UNKNOWN.
 
+### `belay run` and the gym
+
+`belay run [--seed N] [--fuel N] [file]` is the first command that executes
+code. It parses and checks first: a parse error, a declaration error, a body
+check error, or a hole stops the run at exit 2, exactly as `belay check`. Only
+a checked program is interpreted. Proof obligations are *not* re-run: the M3
+gate is a separate step, and running a program should not depend on `z3`.
+
+The gym is the demo capability profile (session 21, "same world, less
+permissions"). It is selected by capability type head:
+
+| Capability | Gym grant |
+|---|---|
+| `FsCapability` | an in-memory scratch tree, read/write/list/exists/delete, scoped under `/` |
+| `DbCapability` | `ScratchDb`: 10 deterministic rows with generic v0 fields (`id`, `name`, `tag`, `value`) |
+| `ClockCapability` | a logical clock: fixed 2026-01-01T00:00:00Z epoch, +1s per observation |
+| `RandomCapability` | a seeded PCG stream (`next`, `int(max)`) |
+| `PrintCapability` | `print` (newline) and `write` (no newline) to the run's stdout |
+| `AuditCapability` | an append-only demo audit log (`record`, `count`, `entries`) |
+| `NetCapability` | NONE: every call reports `no network in the gym` |
+| anything else | not provided: the first call names the gap |
+| foreign | not available: `E_FOREIGN`, with the M5 sandbox hint |
+
+The mapping is name-based (`FsCapability`, `DbCapability`, `PrintCapability`,
+...). Capability declarations are not a first-class stdlib yet, so the
+substring is the honest v0 stand-in, not a type-system derivation.
+
+**Reproducibility.** `--seed` (default 1) drives the ScratchDb rows and the
+random stream. The clock is logical, not wall-clock: it starts at a fixed
+instant and advances one second per observation, so identical programs observe
+identical timestamps. Two runs with the same seed are byte-identical; the
+promotion re-check can then show only the capability change, not data noise.
+
+**Fuel.** The interpreter counts every evaluation step against a budget
+(default 100,000, `--fuel N`). Totality argues that evaluation terminates in
+principle; the budget is the runtime backstop that keeps an interpreter bug or
+a pathological composite from hanging a run. Exceeding it is `E_FUEL`. A
+separate call-depth limit (256) bounds recursion even when fuel is raised.
+
+**What bodies can express today.** The interpreter evaluates exactly the M2
+fragment: `let` bindings (effects bind to `_`), symbols, string and integer
+literals, atoms, field selection, calls, parentheses, and holes. There is no
+arithmetic, comparison, string concatenation, branching, indexing, or loop
+syntax, and there are no expression statements — a body is `let` bindings plus
+one final expression. A real program today is therefore a pipeline of
+capability calls and field reads, plus same-file function calls and recursion.
+Recursion without conditionals is only a way to not terminate, which the fuel
+counter reports. Arithmetic in bodies is a future language change, not an
+interpreter feature: claims have operators, bodies compose via calls.
+
+`belay run` exit codes:
+
+| Outcome | Diagnostic | Exit |
+|---|---|---|
+| The program ran; effects on stdout, final value as the last line | none | 0 |
+| Parse, declaration, body, or hole error (incomplete program) | `E_PARSE`, `E_COLLISION`, `E_TYPE`, `E_UNMATCHED_WORD`, `E_HOLE`, ... | 2 |
+| The program stopped at run time | `E_FUEL`, `E_HOLE`, `E_FOREIGN`, `E_NO_MAIN`, `E_RUNTIME` | 4 |
+
+I/O failures exit 1. Exit 4 is deliberately distinct from exit 2: a stopped
+program is not necessarily a wrong program, and a driver can retry with more
+fuel without treating the source as ill-typed.
+
 ### `belay check` and `belay proof` exit codes
 
 Diagnostics are structured JSON on stderr. For `check`, exit 0 means the file
@@ -156,19 +253,22 @@ deliberate third state: the gate refuses to call an undecided claim proven.
 ### What does not exist yet
 
 No taint tracking, no guard coverage, and no cross-file capability requirement
-checking. M3 body checking is still deliberately small: bodies are an
-operator-free expression language, capability method results are opaque, and
-there is no standard library to give them shapes. `belay check` reports holes
-as incomplete rather than filling them. The proof gate is honest about its
-fragment: integer claims and the `smt.` pack are decided; opaque verbs and
-collection membership are UNKNOWN. Composite definition satisfiability,
-lemma generalization, and the Lean-formalizable `--verdict` kernel are
-reserved for later milestones.
+checking. Body checking is still deliberately small: bodies are an operator-free
+expression language, capability method results are opaque, and there is no
+standard library to give them shapes. The interpreter inherits that fragment,
+so demo programs compose capability calls but cannot compute over their results.
+`belay check` reports holes as incomplete rather than filling them. The proof
+gate is honest about its fragment: integer claims and the `smt.` pack are
+decided; opaque verbs and collection membership are UNKNOWN. Composite
+definition satisfiability, lemma generalization, and the Lean-formalizable
+`--verdict` kernel are reserved for later milestones. The gym has no net, no
+foreigns, no real-data bindings, generic (not schema-derived) ScratchDb rows,
+and a name-based capability mapping; routes are not runnable entry points yet.
 
 ## Quickstart
 
 ```sh
-go test ./...                                    # lexer, parser, bodies, checker, formatter, errors, CLI
+go test ./...                                    # lexer, parser, bodies, checker, formatter, errors, interpreter, CLI
 go vet ./...
 
 go run ./cmd/belay fmt -w testdata/*.belay       # rewrite files canonically in place
@@ -179,6 +279,9 @@ go run ./cmd/belay proof testdata/proof_ok.belay  # PROVEN + VACUOUS, exit 0
 go run ./cmd/belay proof testdata/proof_violation.belay  # E_COUNTEREXAMPLE, exit 2
 go run ./cmd/belay proof testdata/proof_unknown.belay    # E_UNKNOWN, exit 3
 go run ./cmd/belay proof --timeout 5s --verdict kernel.lean testdata/proof_calls_ok.belay
+go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
+go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
+go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 ```
 
 `belay proof` requires the `z3` CLI on `PATH`. A missing binary is itself an
@@ -201,7 +304,8 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof
+  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run
+  cmd/belay/run.go           # `run`: check, then interpret in the gym
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # AST; body expressions; no positions in the tree
@@ -215,9 +319,16 @@ belay/
   check/vc.go                # verification conditions and SMT-LIB2 translation
   check/z3.go                # Solver interface, z3 subprocess, model parser
   check/proof.go             # proof orchestration, laws, call obligations
+  interp/interp.go           # tree-walking evaluator, fuel, call depth, dispatch
+  interp/value.go            # runtime values, canonical rendering, capability
+  interp/env.go              # lexical runtime environments
+  interp/program.go          # positioned body loading and entry selection
+  interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub
+  interp/scratchdb.go        # deterministic seeded ScratchDb rows
   fmt/fmt.go                 # canonical formatter
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
+  testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites
   testdata/laws.belay        # flagship + audit laws
   testdata/laws.expected.belay
@@ -280,6 +391,35 @@ Lean-formalizable kernel behind it is not built yet.
   atom, field, call, or hole), there are no block expressions, and capability
   method results are opaque `Unknown` until stdlib and foreign signatures
   exist.
+- The interpreter runs exactly that fragment. There is no arithmetic, string
+  concatenation, comparison, branching, indexing, or loop syntax, and no
+  expression statements: effects bind with `let _ = ...` and the body ends in
+  one expression. Expressiveness is pipelines of capability calls, field
+  reads, and same-file calls; recursion is expressible but useless without a
+  conditional, so the fuel counter is what makes it terminate honestly.
+- Runtime dispatch is dynamic while the checker is opaque. A call that checks
+  clean can still fail at run time: an unknown capability method, a namespace
+  call such as `Report.render`, or a field that a v0 row does not have. The
+  interpreter's errors are the M2 opacity becoming visible, not a checker bug.
+- Capability-to-gym mapping is name-based (type head contains `Fs`, `Db`,
+  `Clock`, `Random`, `Print`, `Audit`, or `Net`). Capability declarations are
+  not first-class yet, so this is a stand-in. A capability outside the profile
+  is bound as a stub whose first call names the gap.
+- ScratchDb rows are generic v0 columns (`id`, `name`, `tag`, `value`), not
+  schema-derived. Session 35's name corpus, in-range ids, and field-shaped
+  generators are a later refinement; the rows are deterministic and seeded
+  today, which is what reproducibility needs.
+- The gym clock is logical, not wall-clock: a fixed 2026-01-01T00:00:00Z epoch
+  with +1s per observation. The design note permits real time when it can be
+  seeded-stable; a logical clock was chosen so same-seed runs are exactly
+  reproducible. Programs that need real timestamps are outside the gym.
+- Net is NONE and foreigns are absent at run time, not in the type system.
+  Binding a `NetCapability` parameter succeeds; the first call errors with
+  "no network in the gym". A foreign call is `E_FOREIGN`. Compile-time absence
+  arrives with the real capability declarations and the M5 sandbox harness.
+- `belay run` entry parameters must be capabilities; there is no seedable
+  source for `Int` or `String` entry parameters yet. Routes are not runnable
+  entry points; `fn` only.
 - Cross-file capability requirements are recorded but not enforced. The proof
   gate consumes the per-function summary for single-file calls only; imported
   functions remain opaque.

@@ -1,19 +1,23 @@
 // Command belay is the Belay compiler driver.
 //
-// M3 wires the syntax, fmt, errors, check, and proof libraries into four
-// subcommands:
+// M3.5 wires the syntax, fmt, errors, check, proof, and interpreter libraries
+// into five subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
+//	belay run [--seed N] [--fuel N] [file]  execute in the gym
 //
-// Parse, name, type, hole, proof, and registry diagnostics are written as
-// structured JSON to stderr so an agent can consume them directly. The exit
-// codes are 0 for success, 1 for I/O failures, 2 for program errors (parse
-// errors, name collisions, type mismatches, unknown symbols, typed holes, or a
-// violated claim with a counterexample), and 3 for a proof the M3 gate cannot
-// decide. Unknown is not a proof: exit 3 is deliberately distinct from exit 2.
+// Parse, name, type, hole, proof, registry, and runtime diagnostics are
+// written as structured JSON to stderr so an agent can consume them directly.
+// The exit codes are 0 for success, 1 for I/O failures, 2 for program errors
+// (parse errors, name collisions, type mismatches, unknown symbols, typed
+// holes, or a violated claim with a counterexample), 3 for a proof the M3 gate
+// cannot decide, and 4 for a runtime failure in the gym (E_FUEL, a runtime
+// E_HOLE, E_FOREIGN, E_NO_MAIN, or E_RUNTIME). Unknown is not a proof: exit 3
+// is deliberately distinct from exit 2. A stopped program is not a wrong
+// program: exit 4 is deliberately distinct from exit 2.
 package main
 
 import (
@@ -30,7 +34,7 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-const usage = `belay — the Belay language compiler (M3)
+const usage = `belay — the Belay language compiler (M3.5)
 
 Usage:
   belay <command> [flags] [file ...]
@@ -42,13 +46,18 @@ Commands:
                         single-file call-requirement violations
   proof [flags] [file ...]  generate verification conditions and decide them
                         with z3
+  run [--seed N] [--fuel N] [file]
+                        parse, check, then execute in the gym (the demo
+                        capability profile: virtual fs, seeded ScratchDb,
+                        logical clock, seeded random, print, audit; no net)
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
 are written as structured JSON to standard error. Exit 2 means a program error
 (including a claim violated with a counterexample); among those, E_HOLE means
 the program is incomplete. Exit 3 means the proof gate could not decide a
-claim; unknown is never reported as proven.
+claim; unknown is never reported as proven. Exit 4 means the program stopped
+at run time (E_FUEL, a runtime E_HOLE, E_FOREIGN, E_NO_MAIN, or E_RUNTIME).
 `
 
 func main() {
@@ -72,6 +81,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCheck(args[1:], stdin, stdout, stderr)
 	case "proof":
 		return runProof(args[1:], stdin, stdout, stderr)
+	case "run":
+		return runRun(args[1:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

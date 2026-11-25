@@ -1,0 +1,33 @@
+# testdata/run_demo.belay — the first `belay run` program.
+# Exercises the gym end to end: a seeded ScratchDb row, field reads, a virtual
+# fs write/read/exists, an audit record, the logical clock, seeded randomness,
+# print effects, and an implicit-return value. Bodies have no operators and no
+# expression statements; the flow is `let` bindings (effects bind to `_`) and
+# one final expression.
+
+scope School(id: SchoolId)
+
+fn main(student_db: DbCapability<School("apsis")>,
+         scratch: FsCapability,
+         log: AuditCapability,
+         out: PrintCapability,
+         clock: ClockCapability,
+         dice: RandomCapability) -> Int
+{
+  let row = student_db.row(1)
+  let note = scratch.write("/scratch/row.txt", row.name)
+  let opened = scratch.read("/scratch/row.txt")
+  let present = scratch.exists("/scratch/row.txt")
+  let entry = log.record(.report_read)
+  let stamp = clock.now()
+  let roll = dice.int(100)
+  let total: Int = student_db.count()
+  let _ = out.print(row)
+  let _ = out.print(opened)
+  let _ = out.print(present)
+  let _ = out.print(entry.event)
+  let _ = out.print(stamp)
+  let _ = out.print(roll)
+  let _ = out.print(note.path)
+  total
+}

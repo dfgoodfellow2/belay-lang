@@ -1,0 +1,537 @@
+package interp
+
+import (
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// demoEpoch is the fixed instant the gym clock starts from. The clock is
+// logical, not wall-clock: every observation advances it by one step. Two runs
+// of the same program therefore observe the same timestamps, which is what
+// reproducibility requires. The decision and its trade-off are documented in
+// the README.
+var demoEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// clockStepMillis is how far the logical demo clock advances per observation.
+const clockStepMillis int64 = 1000
+
+// Gym is the demo capability profile runtime. It owns the in-memory scratch
+// filesystem, the seeded ScratchDb, the logical clock, the seeded random
+// source, the audit log, and the print sink. One Gym belongs to one run.
+type Gym struct {
+	seed   int64
+	stdout io.Writer
+	db     *ScratchDB
+
+	fs      map[string]string
+	audit   []AuditEntryValue
+	rng     *rand.Rand
+	clockAt int64 // number of clock observations so far
+}
+
+// NewGym builds a run's demo capability profile. stdout receives print output;
+// a nil writer discards it.
+func NewGym(seed int64, stdout io.Writer) *Gym {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	return &Gym{
+		seed:   seed,
+		stdout: stdout,
+		db:     NewScratchDB(seed),
+		fs:     make(map[string]string),
+		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
+	}
+}
+
+// GymCapabilities returns the capability families the gym grants, in the order
+// used by diagnostics.
+func GymCapabilities() []string {
+	return []string{"fs", "db", "clock", "random", "print", "audit"}
+}
+
+// CapabilityFor binds one declared capability-typed parameter to a gym object.
+// The mapping is by type head: `FsCapability` → fs, `DbCapability` → db,
+// `NetCapability` → the no-network stub, and so on. A capability the profile
+// does not provide is bound as a stub whose every method errors, so a program
+// that never uses it still runs. A type with no capability head is bound as a
+// stub too; the entry binder rejects it before the body runs.
+func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
+	head, ok := capabilityHead(t)
+	if !ok {
+		return CapValue{Cap: &missingCap{label: typeLabel(t), param: param}}
+	}
+	kind := capabilityKind(head)
+	if kind == "" {
+		return CapValue{Cap: &missingCap{label: head, param: param}}
+	}
+	return CapValue{Cap: &gymCap{g: g, kind: kind}}
+}
+
+// capabilityHead returns the first union alternative whose head contains
+// "Capability". Kind and Name are already separated by the parser, so no
+// string surgery on type arguments is needed.
+func capabilityHead(t *syntax.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if h, ok := capabilityHead(alt); ok {
+				return h, true
+			}
+		}
+		return "", false
+	}
+	if t.Kind == syntax.TypeName && strings.Contains(t.Name, "Capability") {
+		return t.Name, true
+	}
+	return "", false
+}
+
+// capabilityKind maps a capability head to a gym family. The mapping is
+// name-based because capability declarations are not a first-class stdlib yet;
+// this is the honest v0 stand-in.
+func capabilityKind(head string) string {
+	h := strings.ToLower(head)
+	switch {
+	case strings.Contains(h, "audit"):
+		return "audit"
+	case strings.Contains(h, "clock"):
+		return "clock"
+	case strings.Contains(h, "random"):
+		return "random"
+	case strings.Contains(h, "print"), strings.Contains(h, "output"):
+		return "print"
+	case strings.Contains(h, "fs"), strings.Contains(h, "file"):
+		return "fs"
+	case strings.Contains(h, "db"), strings.Contains(h, "database"), strings.Contains(h, "scratch"):
+		return "db"
+	case strings.Contains(h, "net"), strings.Contains(h, "network"):
+		return "net"
+	}
+	return ""
+}
+
+func typeLabel(t *syntax.Type) string {
+	if t == nil {
+		return "unknown"
+	}
+	return t.String()
+}
+
+// capabilityMethods returns the callable surface of one gym capability family,
+// sorted. Net has none by design.
+func capabilityMethods(kind string) []string {
+	switch kind {
+	case "fs":
+		return []string{"delete", "exists", "list", "read", "write"}
+	case "db":
+		return []string{"count", "row", "rows"}
+	case "clock":
+		return []string{"iso", "now"}
+	case "random":
+		return []string{"int", "next"}
+	case "print":
+		return []string{"print", "write"}
+	case "audit":
+		return []string{"count", "entries", "record"}
+	default:
+		return nil
+	}
+}
+
+func methodSignature(kind, method string) string {
+	sigs := map[string]string{
+		"fs.read":       "read(path: String) -> String",
+		"fs.write":      "write(path: String, content: String) -> FsNode",
+		"fs.exists":     "exists(path: String) -> Bool",
+		"fs.list":       "list(path: String) -> List<String>",
+		"fs.delete":     "delete(path: String) -> Unit",
+		"db.row":        "row(id: Int) -> Row",
+		"db.count":      "count() -> Int",
+		"db.rows":       "rows() -> List<Row>",
+		"clock.now":     "now() -> Int",
+		"clock.iso":     "iso() -> String",
+		"random.next":   "next() -> Int",
+		"random.int":    "int(max: Int) -> Int",
+		"print.print":   "print(value) -> Unit",
+		"print.write":   "write(value) -> Unit",
+		"audit.record":  "record(event: Atom | String) -> AuditEntry",
+		"audit.count":   "count() -> Int",
+		"audit.entries": "entries() -> List<AuditEntry>",
+	}
+	return sigs[kind+"."+method]
+}
+
+// gymCap is one capability handle. Calls dispatch into the owning Gym.
+type gymCap struct {
+	g    *Gym
+	kind string
+}
+
+func (c *gymCap) Name() string      { return c.kind }
+func (c *gymCap) Methods() []string { return capabilityMethods(c.kind) }
+
+func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	if c.kind == "net" {
+		return nil, belayerr.Runtime(line, col, "no network in the gym", []string{
+			"the gym profile grants fs, db, clock, random, print, and audit; net is NONE in v0",
+			"a demo that needs the network is a demo of the wrong thing",
+			"remove the call, or run it outside the gym",
+		}...)
+	}
+	methods := capabilityMethods(c.kind)
+	if !containsString(methods, method) {
+		hints := make([]string, 0, len(methods)+1)
+		for _, cand := range belayerr.DidYouMean(method, methods) {
+			hints = append(hints, "did you mean `"+cand+"`?")
+		}
+		if len(methods) > 0 {
+			hints = append(hints, "available methods on `"+c.kind+"`: "+strings.Join(methods, ", "))
+		}
+		return nil, belayerr.Runtime(line, col,
+			"capability `"+c.kind+"` has no method `"+method+"`", hints...)
+	}
+
+	switch c.kind {
+	case "fs":
+		return c.callFS(method, args, line, col)
+	case "db":
+		return c.callDB(method, args, line, col)
+	case "clock":
+		return c.callClock(method, args, line, col)
+	case "random":
+		return c.callRandom(method, args, line, col)
+	case "print":
+		return c.callPrint(method, args, line, col)
+	case "audit":
+		return c.callAudit(method, args, line, col)
+	}
+	// Unreachable: capabilityKind only maps to the families above.
+	return nil, belayerr.Runtime(line, col, "capability `"+c.kind+"` has no runtime")
+}
+
+func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "write":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPath(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		content, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		c.g.fs[p] = content
+		return FsNodeValue{Path: p, Content: content}, nil
+	case "read":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPath(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		content, ok := c.g.fs[p]
+		if !ok {
+			return nil, belayerr.Runtime(line, col,
+				"no such file in the scratch fs: "+fmt.Sprintf("%q", p), []string{
+					"the gym filesystem is in-memory and starts empty",
+					"write it first with `fs.write(path, content)`",
+				}...)
+		}
+		return StringValue(content), nil
+	case "exists":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPath(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		_, ok := c.g.fs[p]
+		return BoolValue(ok), nil
+	case "list":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPath(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		var keys []string
+		for k := range c.g.fs {
+			if pathUnder(k, p) {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		out := make(ListValue, len(keys))
+		for i, k := range keys {
+			out[i] = StringValue(k)
+		}
+		return out, nil
+	case "delete":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPath(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := c.g.fs[p]; !ok {
+			return nil, belayerr.Runtime(line, col,
+				"no such file in the scratch fs: "+fmt.Sprintf("%q", p))
+		}
+		delete(c.g.fs, p)
+		return UnitValue{}, nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `fs` has no method `"+method+"`")
+}
+
+func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "row":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		id, err := argInt(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		row, ok := c.g.db.Row(id)
+		if !ok {
+			return nil, belayerr.Runtime(line, col,
+				fmt.Sprintf("no scratch row with id %d", id), []string{
+					fmt.Sprintf("the gym ScratchDb has ids 1..%d", c.g.db.Count()),
+					"call `db.rows()` to list them, or `db.count()` for the count",
+				}...)
+		}
+		return row, nil
+	case "count":
+		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		return IntValue(c.g.db.Count()), nil
+	case "rows":
+		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		rows := c.g.db.Rows()
+		out := make(ListValue, len(rows))
+		for i, r := range rows {
+			out[i] = r
+		}
+		return out, nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `db` has no method `"+method+"`")
+}
+
+func (c *gymCap) callClock(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+		return nil, err
+	}
+	ms := demoEpoch.UnixMilli() + c.g.clockAt*clockStepMillis
+	c.g.clockAt++
+	if method == "iso" {
+		return StringValue(time.UnixMilli(ms).UTC().Format(time.RFC3339)), nil
+	}
+	return IntValue(ms), nil
+}
+
+func (c *gymCap) callRandom(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "next":
+		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		return IntValue(int64(c.g.rng.Uint64() >> 1)), nil
+	case "int":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		max, err := argInt(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if max <= 0 {
+			return nil, belayerr.Runtime(line, col,
+				"random.int requires a positive bound", []string{
+					fmt.Sprintf("got %d", max),
+					"try `random.int(100)`",
+				}...)
+		}
+		return IntValue(c.g.rng.Int64N(max)), nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `random` has no method `"+method+"`")
+}
+
+func (c *gymCap) callPrint(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+		return nil, err
+	}
+	var werr error
+	if method == "print" {
+		_, werr = fmt.Fprintln(c.g.stdout, Display(args[0]))
+	} else {
+		_, werr = fmt.Fprint(c.g.stdout, Display(args[0]))
+	}
+	if werr != nil {
+		return nil, belayerr.Runtime(line, col, "write print output: "+werr.Error())
+	}
+	return UnitValue{}, nil
+}
+
+func (c *gymCap) callAudit(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "record":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		switch args[0].(type) {
+		case AtomValue, StringValue:
+		default:
+			return nil, belayerr.Runtime(line, col,
+				"audit.record expects an Atom or String event, got "+TypeName(args[0]), []string{
+					"try `audit.record(.report_read)`",
+				}...)
+		}
+		entry := AuditEntryValue{Seq: int64(len(c.g.audit)) + 1, Event: args[0]}
+		c.g.audit = append(c.g.audit, entry)
+		return entry, nil
+	case "count":
+		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		return IntValue(len(c.g.audit)), nil
+	case "entries":
+		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		out := make(ListValue, len(c.g.audit))
+		for i, e := range c.g.audit {
+			out[i] = e
+		}
+		return out, nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `audit` has no method `"+method+"`")
+}
+
+// missingCap is a capability the gym profile does not provide. It exists so a
+// program that never calls it still runs; the first call names the gap.
+type missingCap struct {
+	label string
+	param string
+}
+
+func (m *missingCap) Name() string      { return m.label }
+func (m *missingCap) Methods() []string { return nil }
+
+func (m *missingCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	msg := "capability `" + m.label + "` is not part of the gym profile"
+	if m.param != "" {
+		msg = "capability `" + m.label + "` (parameter `" + m.param + "`) is not part of the gym profile"
+	}
+	return nil, belayerr.Runtime(line, col, msg, []string{
+		"the gym grants fs, db, clock, random, print, and audit; net is NONE",
+		"capability method results are not modeled for this type",
+		"remove the call, or declare the demo capability that should back it",
+	}...)
+}
+
+// wantArgs enforces exact arity and produces a signature hint.
+func wantArgs(kind, method string, args []Value, want, line, col int) *belayerr.Err {
+	if len(args) == want {
+		return nil
+	}
+	hints := []string{}
+	if sig := methodSignature(kind, method); sig != "" {
+		hints = append(hints, "signature: `"+sig+"`")
+	}
+	return belayerr.Runtime(line, col,
+		fmt.Sprintf("`%s.%s` expects %d argument(s), got %d", kind, method, want, len(args)),
+		hints...)
+}
+
+func argString(kind, method string, args []Value, idx, line, col int) (string, *belayerr.Err) {
+	s, ok := args[idx].(StringValue)
+	if !ok {
+		return "", argTypeErr(kind, method, idx, args[idx], "String", line, col)
+	}
+	return string(s), nil
+}
+
+func argInt(kind, method string, args []Value, idx, line, col int) (int64, *belayerr.Err) {
+	n, ok := args[idx].(IntValue)
+	if !ok {
+		return 0, argTypeErr(kind, method, idx, args[idx], "Int", line, col)
+	}
+	return int64(n), nil
+}
+
+func argPath(kind, method string, args []Value, idx, line, col int) (string, *belayerr.Err) {
+	raw, err := argString(kind, method, args, idx, line, col)
+	if err != nil {
+		return "", err
+	}
+	p, ok := scratchPath(raw)
+	if !ok {
+		return "", belayerr.Runtime(line, col,
+			"invalid scratch path: "+fmt.Sprintf("%q", raw), []string{
+				"paths are non-empty strings, scoped under the virtual root `/`",
+				"try `/notes/report.txt`",
+			}...)
+	}
+	return p, nil
+}
+
+func argTypeErr(kind, method string, idx int, got Value, want string, line, col int) *belayerr.Err {
+	hints := []string{}
+	if sig := methodSignature(kind, method); sig != "" {
+		hints = append(hints, "signature: `"+sig+"`")
+	}
+	return belayerr.Runtime(line, col,
+		fmt.Sprintf("argument %d to `%s.%s` must be %s, got %s",
+			idx+1, kind, method, want, TypeName(got)), hints...)
+}
+
+// scratchPath normalizes a path inside the virtual root. `path.Clean` resolves
+// `..` against the root, so traversal cannot leave the scratch tree: the root
+// is the whole world in the gym.
+func scratchPath(raw string) (string, bool) {
+	if raw == "" || strings.ContainsRune(raw, 0) {
+		return "", false
+	}
+	if !strings.HasPrefix(raw, "/") {
+		raw = "/" + raw
+	}
+	return path.Clean(raw), true
+}
+
+func pathUnder(p, prefix string) bool {
+	if prefix == "/" {
+		return true
+	}
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+func containsString(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
+}

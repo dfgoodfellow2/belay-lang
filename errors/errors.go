@@ -54,6 +54,27 @@ const (
 	// satisfiable model, and solver timeouts all land here. The proof command
 	// exits 3 for unknown claims, distinct from exit 2 for violations.
 	EUnknown Code = "E_UNKNOWN"
+
+	// EFuel reports that the interpreter exhausted its evaluation step
+	// budget. Totality argues that evaluation terminates in principle; the
+	// fuel counter is the runtime backstop that keeps a pathological program
+	// (or an interpreter bug) from hanging a run. `belay run` exits 4.
+	EFuel Code = "E_FUEL"
+
+	// ERuntime reports a dynamic failure in the gym: an unknown capability
+	// method, a type error in a capability argument, a missing scratch file,
+	// a call-depth overflow, or a similar execution-time fault. `belay run`
+	// exits 4, distinct from the parse/check exit 2.
+	ERuntime Code = "E_RUNTIME"
+
+	// EForeign reports a foreign call attempted inside the gym. The demo
+	// capability profile has no foreigns: they run under the M5 sandboxed
+	// harness. The diagnostic points at that next move. `belay run` exits 4.
+	EForeign Code = "E_FOREIGN"
+
+	// ENoMain reports that a run had no entry point: no `fn main` and not
+	// exactly one function in the file. `belay run` exits 4.
+	ENoMain Code = "E_NO_MAIN"
 )
 
 // Err is one structured diagnostic.
@@ -240,6 +261,63 @@ func Unknown(line, col int, claim, reason string) *Err {
 	)
 	return newErr(EUnknown, line, col, "cannot decide claim: "+claim, hints)
 }
+
+// Fuel builds an E_FUEL diagnostic for an exhausted interpreter step budget.
+// limit is the configured maximum; the hint names the flag that raises it.
+func Fuel(line, col, limit int) *Err {
+	return newErr(EFuel, line, col,
+		"evaluation step budget exhausted after "+itoa(limit)+" steps", []string{
+			"raise --fuel (currently " + itoa(limit) + " steps)",
+			"or remove unbounded recursion: bodies have no loops, so recursion is the only way to run forever",
+		})
+}
+
+// Runtime builds an E_RUNTIME diagnostic for a dynamic gym failure at line:col.
+// msg names the failure and hints carry the next moves.
+func Runtime(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERuntime, line, col, msg, hints)
+}
+
+// Foreign builds an E_FOREIGN diagnostic for a foreign call attempted in the
+// gym. name is the foreign's declared name as written.
+func Foreign(line, col int, name string) *Err {
+	return newErr(EForeign, line, col, "foreign `"+name+"` is not available in the gym", []string{
+		"foreigns run outside the gym; use a sandboxed run — M5",
+		"remove the foreign call, or keep it for a run under the sandboxed harness",
+	})
+}
+
+// NoMain builds an E_NO_MAIN diagnostic. fns lists the functions that were
+// available, so an agent can see why the entry point was ambiguous.
+func NoMain(line, col int, fns []string) *Err {
+	hints := []string{
+		"name the entry point `main`",
+		"or leave exactly one `fn` in the file",
+	}
+	if len(fns) > 0 {
+		hints = append(hints, "functions in this file: "+joinComma(fns))
+	}
+	return newErr(ENoMain, line, col, "no entry point: no `fn main` and not exactly one function", hints)
+}
+
+// RuntimeHole builds the runtime face of E_HOLE: a `...` reached during
+// evaluation. Holes are compile-time incompleteness (`belay check` exit 2);
+// running one is a runtime error (`belay run` exit 4) saying it was never
+// filled.
+func RuntimeHole(line, col int, where string) *Err {
+	hints := []string{
+		"replace `...` with an expression",
+		"holes are never filled automatically",
+	}
+	if where != "" {
+		hints = append(hints, "hole is in "+where)
+	}
+	return newErr(EHole, line, col, "incomplete: this hole was never filled", hints)
+}
+
+func itoa(n int) string { return fmt.Sprintf("%d", n) }
+
+func joinComma(items []string) string { return strings.Join(items, ", ") }
 
 // VerbCollision builds an E_COLLISION diagnostic for a duplicate verb name in
 // an append-only registry file. line/col locate the later definition and

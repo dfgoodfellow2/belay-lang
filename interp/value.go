@@ -1,0 +1,259 @@
+// Package interp is Belay's M3.5 tree-walking interpreter and demo capability
+// runtime (the gym).
+//
+// The interpreter evaluates exactly the operator-free body fragment that the
+// M2 checker accepts: `let` bindings, symbols, string and integer literals,
+// atoms, field selection, calls, parentheses, and holes. There is no
+// arithmetic, no comparison, no branching, and no loop syntax. Bodies compose
+// work through calls: a capability method (`student_db.row(id)`) or another
+// function in the same file. Claims still have operators; bodies deliberately
+// do not. Arithmetic in bodies is future work, and adding it is a language
+// change, not an interpreter feature.
+//
+// The gym is the demo capability profile from the design note (session 21,
+// "same world, less permissions"): a virtual in-memory fs, a seeded
+// deterministic ScratchDb, a logical clock seeded to a fixed demo epoch,
+// seeded randomness, a print sink, and an append-only audit log. Net is NONE
+// and foreigns are absent; both produce structured runtime errors that point
+// at the sandboxed M5 harness.
+//
+// Totality is a language guarantee in principle. The interpreter still counts
+// every evaluation step against a hard fuel budget, because an interpreter
+// bug or a pathological composite must never hang a run. Exceeding the budget
+// is E_FUEL, never a silent truncation.
+package interp
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// Value is a runtime value in the gym. The set is deliberately small: Int,
+// String, Atom, Bool, Row, FsNode, AuditEntry, List, Unit, and a capability
+// handle supplied by the gym.
+type Value interface{ isValue() }
+
+// IntValue is a 64-bit signed integer.
+type IntValue int64
+
+// StringValue is a Belay string.
+type StringValue string
+
+// AtomValue is a dotted atom literal such as `.report_read`. The leading dot
+// is retained, matching AtomExpr.Name.
+type AtomValue string
+
+// BoolValue is true or false. Bodies cannot build booleans with operators; a
+// capability such as `fs.exists` may return one.
+type BoolValue bool
+
+// UnitValue is the value of a body with no return expression and of effects
+// that produce no data.
+type UnitValue struct{}
+
+// RowValue is one synthetic ScratchDb row: a field table keyed by name. The
+// `id` field is always present; the rest are v0 generic columns.
+type RowValue struct {
+	Fields map[string]Value
+}
+
+// FsNodeValue is one file in the virtual scratch filesystem. Bytes is derived
+// from Content, so a write can report both.
+type FsNodeValue struct {
+	Path    string
+	Content string
+}
+
+// AuditEntryValue is one entry in the demo audit log.
+type AuditEntryValue struct {
+	Seq   int64
+	Event Value // AtomValue or StringValue
+}
+
+// ListValue is an ordered sequence. The design value model did not list a list,
+// but a queryable audit log (`entries()`) and a rows listing (`rows()`) need
+// one; it renders as `[...]`.
+type ListValue []Value
+
+// CapValue wraps a capability handle supplied by the gym. Capability values
+// are called, not inspected; the handle carries the method table used for
+// dispatch and did-you-mean diagnostics.
+type CapValue struct {
+	Cap Capability
+}
+
+func (IntValue) isValue()        {}
+func (StringValue) isValue()     {}
+func (AtomValue) isValue()       {}
+func (BoolValue) isValue()       {}
+func (UnitValue) isValue()       {}
+func (*RowValue) isValue()       {}
+func (FsNodeValue) isValue()     {}
+func (AuditEntryValue) isValue() {}
+func (ListValue) isValue()       {}
+func (CapValue) isValue()        {}
+
+// Capability is one gym-provided capability object. Methods returns the
+// canonical method list for unknown-method diagnostics; Call dispatches one
+// method invocation and reports a structured runtime error at the call site.
+type Capability interface {
+	Name() string
+	Methods() []string
+	Call(method string, args []Value, line, col int) (Value, *belayerr.Err)
+}
+
+// Render renders a value canonically for display: strings are quoted, atoms
+// keep their dot, rows list fields alphabetically, and lists use brackets.
+// This is the form printed for a run's final value and used in diagnostics.
+func Render(v Value) string {
+	switch x := v.(type) {
+	case nil:
+		return "<nil>"
+	case IntValue:
+		return strconv.FormatInt(int64(x), 10)
+	case StringValue:
+		return strconv.Quote(string(x))
+	case AtomValue:
+		return string(x)
+	case BoolValue:
+		if bool(x) {
+			return "true"
+		}
+		return "false"
+	case UnitValue:
+		return "()"
+	case *RowValue:
+		return renderRow(x)
+	case FsNodeValue:
+		return "FsNode{path: " + strconv.Quote(x.Path) + ", bytes: " +
+			strconv.Itoa(len(x.Content)) + "}"
+	case AuditEntryValue:
+		return "AuditEntry{seq: " + strconv.FormatInt(x.Seq, 10) +
+			", event: " + Render(x.Event) + "}"
+	case ListValue:
+		parts := make([]string, len(x))
+		for i, item := range x {
+			parts[i] = Render(item)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case CapValue:
+		if x.Cap == nil {
+			return "<capability>"
+		}
+		return "<capability " + x.Cap.Name() + ">"
+	default:
+		return "<value>"
+	}
+}
+
+// Display renders a value for the print capability: a string prints as its raw
+// content (no quotes), because printing is for humans; every other value uses
+// the canonical Render form.
+func Display(v Value) string {
+	if s, ok := v.(StringValue); ok {
+		return string(s)
+	}
+	return Render(v)
+}
+
+// TypeName names a value's runtime type for diagnostics.
+func TypeName(v Value) string {
+	switch v.(type) {
+	case IntValue:
+		return "Int"
+	case StringValue:
+		return "String"
+	case AtomValue:
+		return "Atom"
+	case BoolValue:
+		return "Bool"
+	case UnitValue:
+		return "Unit"
+	case *RowValue:
+		return "Row"
+	case FsNodeValue:
+		return "FsNode"
+	case AuditEntryValue:
+		return "AuditEntry"
+	case ListValue:
+		return "List"
+	case CapValue:
+		return "Capability"
+	default:
+		return "value"
+	}
+}
+
+func renderRow(r *RowValue) string {
+	if r == nil {
+		return "Row{}"
+	}
+	keys := make([]string, 0, len(r.Fields))
+	for k := range r.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+": "+Render(r.Fields[k]))
+	}
+	return "Row{" + strings.Join(parts, ", ") + "}"
+}
+
+// FieldNames lists a value's readable fields in canonical order. Rows sort
+// their fields; fixed-shape values use declaration order.
+func FieldNames(v Value) []string {
+	switch x := v.(type) {
+	case *RowValue:
+		if x == nil {
+			return nil
+		}
+		names := make([]string, 0, len(x.Fields))
+		for k := range x.Fields {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return names
+	case FsNodeValue:
+		return []string{"bytes", "content", "path"}
+	case AuditEntryValue:
+		return []string{"event", "seq"}
+	default:
+		return nil
+	}
+}
+
+// field resolves one field selection on v.
+func field(v Value, name string) (Value, bool) {
+	switch x := v.(type) {
+	case *RowValue:
+		if x == nil {
+			return nil, false
+		}
+		f, ok := x.Fields[name]
+		return f, ok
+	case FsNodeValue:
+		switch name {
+		case "path":
+			return StringValue(x.Path), true
+		case "content":
+			return StringValue(x.Content), true
+		case "bytes":
+			return IntValue(len(x.Content)), true
+		}
+		return nil, false
+	case AuditEntryValue:
+		switch name {
+		case "seq":
+			return IntValue(x.Seq), true
+		case "event":
+			return x.Event, true
+		}
+		return nil, false
+	default:
+		return nil, false
+	}
+}
