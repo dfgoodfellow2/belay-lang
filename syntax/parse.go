@@ -1,0 +1,864 @@
+package syntax
+
+import (
+	"os"
+	"sort"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// Parse parses one Belay source file. On failure it returns a structured
+// *errors.Err (E_PARSE for grammar violations, or the lexer's diagnostic).
+func Parse(filename string, src []byte) (*File, error) {
+	p := &parser{filename: filename, lx: NewLexer(src)}
+	f := p.parseFile()
+	if p.err == nil {
+		if lexErr := p.lx.Err(); lexErr != nil {
+			p.err = lexErr
+		}
+	}
+	if p.err != nil {
+		return nil, p.err
+	}
+	return f, nil
+}
+
+// ParseFile reads and parses path.
+func ParseFile(path string) (*File, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(path, src)
+}
+
+// parser is a token-stream recursive-descent parser. There is one function per
+// production; there is no parse table.
+type parser struct {
+	filename string
+	lx       *Lexer
+	toks     []Token
+	pos      int
+	err      *belayerr.Err
+}
+
+func (p *parser) parseFile() *File {
+	f := &File{}
+	if p.peek().Kind == TokRegistry {
+		f.Registry = p.parseRegistry()
+	}
+	for p.err == nil && p.peek().Kind != TokEOF {
+		switch p.peek().Kind {
+		case TokFn:
+			if d := p.parseFn(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokRoute:
+			if d := p.parseRoute(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokForeign:
+			if d := p.parseForeign(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokVerb:
+			if d := p.parseVerb(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokLaw:
+			if d := p.parseLaw(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokScope:
+			if d := p.parseScope(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokRegistry:
+			p.fail(p.peek(), "`registry` may appear only once, at the top of the file",
+				"move the registry header above all declarations")
+			return f
+		default:
+			p.fail(p.peek(), "expected a declaration",
+				"expected one of: fn, route, foreign, verb, law, scope",
+				"found "+describeToken(p.peek()))
+		}
+	}
+	return f
+}
+
+func (p *parser) parseRegistry() *RegistryDecl {
+	p.next() // registry
+	name := p.expectQualified("registry name")
+	version := p.expectQualified("registry version")
+	if p.err != nil {
+		return nil
+	}
+	return &RegistryDecl{Name: name, Version: version}
+}
+
+func (p *parser) parseFn() *FnDecl {
+	p.next() // fn
+	name := p.expectIdent("function name")
+	if !p.want(TokLParen, "`(` after the function name",
+		"parameters are declared as `(name: Type, ...)`") {
+		return nil
+	}
+	params := p.parseParamsAfterOpen(TokRParen)
+	if !p.want(TokArrow, "`->` and a return type",
+		"every `fn` declares its return type, e.g. `-> Result<User, Error>`") {
+		return nil
+	}
+	ret := p.parseType()
+	contracts := p.parseContracts()
+	body := p.parseBlock("function body")
+	if p.err != nil {
+		return nil
+	}
+	return &FnDecl{Name: name, Params: params, Return: ret, Contracts: contracts, Body: body}
+}
+
+func (p *parser) parseRoute() *RouteDecl {
+	p.next() // route
+
+	var method string
+	switch t := p.next(); t.Kind {
+	case TokGet:
+		method = "GET"
+	case TokPost:
+		method = "POST"
+	case TokPut:
+		method = "PUT"
+	case TokDelete:
+		method = "DELETE"
+	default:
+		p.fail(t, "expected an HTTP method after `route`",
+			"expected one of: GET, POST, PUT, DELETE")
+		return nil
+	}
+
+	pathTok := p.peek()
+	if pathTok.Kind != TokPath || !strings.HasPrefix(pathTok.Text, "/") {
+		p.fail(pathTok, "expected a route path",
+			"route paths start with `/`, e.g. `/student/:id/report`",
+			"`:param` binds a declared, typed parameter by name")
+		return nil
+	}
+	p.next()
+
+	r := &RouteDecl{Method: method, Path: pathTok.Text}
+	if p.accept(TokAs) {
+		r.Alias = p.expectIdent("route alias")
+		r.HasAlias = true
+	}
+	if p.peek().Kind == TokLParen {
+		p.next()
+		r.Params = p.parseParamsAfterOpen(TokRParen)
+	}
+	if p.accept(TokArrow) {
+		r.Return = p.parseType()
+	}
+	r.Contracts = p.parseContracts()
+	r.Body = p.parseBlock("route body")
+	if p.err != nil {
+		return nil
+	}
+	return r
+}
+
+func (p *parser) parseForeign() *ForeignDecl {
+	p.next() // foreign
+	f := &ForeignDecl{}
+
+	// `trusted` is a tier modifier, not a reserved word in the M1 token set.
+	if p.peek().Kind == TokIdent && p.peek().Text == "trusted" {
+		f.Trusted = true
+		p.next()
+	}
+	f.Name = p.expectQualified("foreign name")
+	if p.err != nil {
+		return nil
+	}
+
+	for p.accept(TokBounds) {
+		for {
+			name := p.expectQualified("bound name")
+			if !p.want(TokLParen, "`(` after the bound name",
+				"bounds are calls, e.g. `bounds net.to(.gemini_api)`") {
+				return nil
+			}
+			args := p.parseArgsAfterOpen(TokRParen)
+			if p.err != nil {
+				return nil
+			}
+			f.Bounds = append(f.Bounds, VerbInstance{Name: name, Args: args, HasArgs: true})
+			if !p.accept(TokComma) {
+				break
+			}
+		}
+	}
+
+	if !p.want(TokLParen, "`(` starting the foreign signature") {
+		return nil
+	}
+	f.Params = p.parseParamsAfterOpen(TokRParen)
+	if !p.want(TokArrow, "`->` and a return type") {
+		return nil
+	}
+	f.Return = p.parseType()
+
+	for p.accept(TokAcceptedRisk) {
+		if !p.want(TokColon, "`:` after `accepted_risk`") {
+			return nil
+		}
+		for {
+			name := p.expectQualified("accepted-risk name")
+			if p.err != nil {
+				return nil
+			}
+			f.AcceptedRisk = append(f.AcceptedRisk, name)
+			if !p.accept(TokComma) {
+				break
+			}
+		}
+	}
+
+	sort.SliceStable(f.Bounds, func(i, j int) bool {
+		return f.Bounds[i].Canonical() < f.Bounds[j].Canonical()
+	})
+	sort.Strings(f.AcceptedRisk)
+	if p.err != nil {
+		return nil
+	}
+	return f
+}
+
+func (p *parser) parseVerb() *VerbDecl {
+	p.next() // verb
+	name := p.expectIdent("verb name")
+	if !p.want(TokLParen, "`(` after the verb name") {
+		return nil
+	}
+	params := p.parseParamsAfterOpen(TokRParen)
+	if !p.want(TokColon, "`:` after the verb signature",
+		"a composite declares its constituents as `ensures` lines") {
+		return nil
+	}
+
+	var ensures []VerbInstance
+	for p.peek().Kind == TokEnsures {
+		p.next()
+		v := p.parseVerbInstance()
+		if v == nil {
+			return nil
+		}
+		ensures = append(ensures, *v)
+	}
+	if p.err != nil {
+		return nil
+	}
+	if len(ensures) == 0 {
+		p.fail(p.peek(), "verb declaration requires at least one `ensures` line",
+			"a composite is a conjunction of admitted verb instances")
+		return nil
+	}
+	sort.SliceStable(ensures, func(i, j int) bool {
+		return ensures[i].Canonical() < ensures[j].Canonical()
+	})
+	return &VerbDecl{Name: name, Params: params, Ensures: ensures}
+}
+
+func (p *parser) parseLaw() *LawDecl {
+	p.next() // law
+	name := p.expectIdent("law name")
+	if !p.want(TokColon, "`:` after the law name") {
+		return nil
+	}
+
+	var quantifiers []Quantifier
+	for p.accept(TokFor) {
+		qname := p.expectIdent("quantified variable name")
+		if !p.want(TokColon, "`:` after the quantified variable") {
+			return nil
+		}
+		qtype := p.parseType()
+		if p.err != nil {
+			return nil
+		}
+		quantifiers = append(quantifiers, Quantifier{Name: qname, Type: qtype})
+	}
+
+	var claims []Expr
+	for {
+		k := p.peek().Kind
+		if k == TokEOF || isDeclStart(k) {
+			break
+		}
+		if k == TokFor {
+			p.fail(p.peek(), "`for` quantifiers must precede all claims",
+				"move the `for` line above the first claim")
+			break
+		}
+		if k == TokRequires || k == TokEnsures || k == TokBounds || k == TokAcceptedRisk {
+			p.fail(p.peek(), "expected a law claim",
+				"`requires` and `ensures` belong to function contracts, not laws")
+			break
+		}
+		e := p.parseExpr()
+		if e == nil {
+			break
+		}
+		claims = append(claims, e)
+	}
+	if p.err != nil {
+		return nil
+	}
+	if len(claims) == 0 {
+		p.fail(p.peek(), "law declaration requires at least one claim",
+			"claims compare values and verb results, e.g. `e in audit_log implies audited(e)`")
+		return nil
+	}
+	return &LawDecl{Name: name, For: quantifiers, Claims: claims}
+}
+
+func (p *parser) parseScope() *ScopeDecl {
+	p.next() // scope
+	name := p.expectIdent("scope name")
+	if !p.want(TokLParen, "`(` after the scope name") {
+		return nil
+	}
+	pname := p.expectIdent("scope parameter name")
+	if !p.want(TokColon, "`:` after the scope parameter name") {
+		return nil
+	}
+	ptype := p.parseType()
+	if !p.want(TokRParen, "`)` closing the scope declaration") {
+		return nil
+	}
+	if p.err != nil {
+		return nil
+	}
+	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}}
+}
+
+// parseParamsAfterOpen parses `name: Type` entries after an opening `(` and
+// consumes the closing delimiter.
+func (p *parser) parseParamsAfterOpen(close TokenKind) []Param {
+	if p.peek().Kind == close {
+		p.next()
+		return nil
+	}
+	var params []Param
+	for {
+		name := p.expectIdent("parameter name")
+		if !p.want(TokColon, "`:` after the parameter name") {
+			return params
+		}
+		typ := p.parseType()
+		if p.err != nil {
+			return params
+		}
+		params = append(params, Param{Name: name, Type: typ})
+		if p.accept(TokComma) {
+			if p.peek().Kind == close {
+				p.next()
+				return params
+			}
+			continue
+		}
+		p.expect(close, "`,` or a closing delimiter after the parameter")
+		return params
+	}
+}
+
+func (p *parser) parseType() *Type {
+	first := p.parseTypeAtom()
+	if first == nil || p.err != nil {
+		return nil
+	}
+	if p.peek().Kind != TokPipe {
+		return first
+	}
+	alts := []*Type{first}
+	for p.accept(TokPipe) {
+		alt := p.parseTypeAtom()
+		if alt == nil {
+			return nil
+		}
+		alts = append(alts, alt)
+	}
+	return &Type{Kind: TypeUnion, Union: alts}
+}
+
+func (p *parser) parseTypeAtom() *Type {
+	t := p.peek()
+	switch t.Kind {
+	case TokString:
+		p.next()
+		return &Type{Kind: TypeLiteral, Lit: t.Text}
+	case TokIdent, TokPath:
+		p.next()
+		typ := &Type{Kind: TypeName, Name: t.Text}
+		switch p.peek().Kind {
+		case TokLT:
+			p.next()
+			typ.Style = ArgsAngle
+			typ.Args = p.parseTypeArgs(TokGT)
+		case TokLBracket:
+			// The grammar sketches `T[U]`; the canonical form is `T<U>`.
+			p.next()
+			typ.Style = ArgsAngle
+			typ.Args = p.parseTypeArgs(TokRBracket)
+		case TokLParen:
+			// Call-style type application (`School("apsis")`) must be
+			// adjacent; otherwise the `(` starts the next law claim line.
+			if adjacent(t, p.peek()) {
+				p.next()
+				typ.Style = ArgsParen
+				typ.Args = p.parseTypeArgs(TokRParen)
+			}
+		}
+		return typ
+	default:
+		p.fail(t, "expected a type",
+			"types are `Name`, `Name<Arg>`, or a union `A | B`",
+			"found "+describeToken(t))
+		return nil
+	}
+}
+
+func (p *parser) parseTypeArgs(close TokenKind) []*Type {
+	if p.peek().Kind == close {
+		p.next()
+		return nil
+	}
+	var args []*Type
+	for {
+		arg := p.parseType()
+		if arg == nil {
+			return args
+		}
+		args = append(args, arg)
+		if p.accept(TokComma) {
+			if p.peek().Kind == close {
+				p.next()
+				return args
+			}
+			continue
+		}
+		p.expect(close, "`,` or a closing delimiter in type arguments")
+		return args
+	}
+}
+
+// parseContracts parses the `requires*` / `ensures*` block up to the body.
+// Input order is accepted in any arrangement; the AST is canonicalized so
+// requires always precede ensures and each section is alphabetical.
+func (p *parser) parseContracts() []Contract {
+	var contracts []Contract
+	for p.err == nil {
+		var kind ContractKind
+		switch p.peek().Kind {
+		case TokRequires:
+			kind = ContractRequires
+		case TokEnsures:
+			kind = ContractEnsures
+		default:
+			sortContracts(contracts)
+			return contracts
+		}
+		p.next()
+		v := p.parseVerbInstance()
+		if v == nil {
+			return contracts
+		}
+		contracts = append(contracts, Contract{Kind: kind, Verb: *v})
+	}
+	sortContracts(contracts)
+	return contracts
+}
+
+func sortContracts(contracts []Contract) {
+	sort.SliceStable(contracts, func(i, j int) bool {
+		ri, rj := 1, 1
+		if contracts[i].Kind == ContractRequires {
+			ri = 0
+		}
+		if contracts[j].Kind == ContractRequires {
+			rj = 0
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return contracts[i].Verb.Canonical() < contracts[j].Verb.Canonical()
+	})
+}
+
+func (p *parser) parseVerbInstance() *VerbInstance {
+	name := p.expectQualified("verb name")
+	if p.err != nil {
+		return nil
+	}
+	v := &VerbInstance{Name: name}
+	if p.accept(TokLParen) {
+		v.HasArgs = true
+		v.Args = p.parseArgsAfterOpen(TokRParen)
+	}
+	if p.err != nil {
+		return nil
+	}
+	return v
+}
+
+func (p *parser) parseArgsAfterOpen(close TokenKind) []Arg {
+	if p.peek().Kind == close {
+		p.next()
+		return nil
+	}
+	var args []Arg
+	for {
+		args = append(args, p.parseArg())
+		if p.err != nil {
+			return args
+		}
+		if p.accept(TokComma) {
+			if p.peek().Kind == close {
+				p.next()
+				return args
+			}
+			continue
+		}
+		p.expect(close, "`,` or a closing delimiter after the argument")
+		return args
+	}
+}
+
+func (p *parser) parseArg() Arg {
+	a := Arg{}
+	if p.peek().Kind == TokIdent && p.peekN(1).Kind == TokColon {
+		a.Name = p.next().Text
+		p.next() // colon
+	}
+	t := p.next()
+	switch t.Kind {
+	case TokString:
+		a.Kind = ArgLiteral
+		a.Lit = LitString
+		a.Value = t.Text
+	case TokInt:
+		a.Kind = ArgLiteral
+		a.Lit = LitInt
+		a.Value = t.Text
+	case TokPath:
+		a.Value = t.Text
+		if strings.HasPrefix(t.Text, ".") {
+			a.Kind = ArgAtom
+		} else {
+			a.Kind = ArgSym
+		}
+	case TokIdent:
+		a.Kind = ArgSym
+		a.Value = t.Text
+	default:
+		p.fail(t, "expected a contract argument",
+			"arguments are symbols, atoms (`.kind`), or literals",
+			"there is no expression sub-language in contracts")
+	}
+	return a
+}
+
+func (p *parser) parseBlock(what string) string {
+	if !p.want(TokLBrace, what, "a body is written `{ ... }`") {
+		return ""
+	}
+	var raw string
+	if p.peek().Kind == TokBody {
+		raw = p.next().Text
+	}
+	if !p.want(TokRBrace, "`}` closing the block") {
+		return ""
+	}
+	return canonicalBody(raw)
+}
+
+// canonicalBody normalizes an opaque body: CRLF to LF, trailing whitespace
+// removed, outer blank lines dropped, and common indentation stripped. The
+// formatter re-indents; reparsing yields the same canonical string, which
+// makes round-trip equality hold.
+func canonicalBody(raw string) string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	lines := strings.Split(raw, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t")
+	}
+	for len(lines) > 0 && lines[0] == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	min := -1
+	for _, ln := range lines {
+		if ln == "" {
+			continue
+		}
+		n := 0
+		for n < len(ln) && (ln[n] == ' ' || ln[n] == '\t') {
+			n++
+		}
+		if min == -1 || n < min {
+			min = n
+		}
+	}
+	if min > 0 {
+		for i, ln := range lines {
+			if ln == "" {
+				continue
+			}
+			if len(ln) >= min {
+				lines[i] = ln[min:]
+			} else {
+				lines[i] = ""
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// parseExpr parses one law claim.
+func (p *parser) parseExpr() Expr { return p.parseImplies() }
+
+func (p *parser) parseImplies() Expr {
+	left := p.parseOr()
+	for left != nil && (p.peek().Kind == TokImplies || p.peek().Kind == TokArrow) {
+		p.next()
+		right := p.parseOr()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "implies", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseOr() Expr {
+	left := p.parseAnd()
+	for left != nil && p.peek().Kind == TokOr {
+		p.next()
+		right := p.parseAnd()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "or", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseAnd() Expr {
+	left := p.parseComparison()
+	for left != nil && p.peek().Kind == TokAnd {
+		p.next()
+		right := p.parseComparison()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "and", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseComparison() Expr {
+	left := p.parseClaimAtom()
+	if left == nil {
+		return nil
+	}
+	var op string
+	switch p.peek().Kind {
+	case TokEQ:
+		op = "=="
+	case TokNEQ:
+		op = "!="
+	case TokLT:
+		op = "<"
+	case TokLE:
+		op = "<="
+	case TokIn:
+		op = "in"
+	default:
+		return left
+	}
+	p.next()
+	right := p.parseClaimAtom()
+	if right == nil {
+		return left
+	}
+	return &BinaryExpr{Op: op, Left: left, Right: right}
+}
+
+func (p *parser) parseClaimAtom() Expr {
+	if p.accept(TokLParen) {
+		e := p.parseExpr()
+		p.expect(TokRParen, "`)` closing the parenthesized claim")
+		return e
+	}
+	t := p.next()
+	switch t.Kind {
+	case TokString:
+		return &LitExpr{Kind: LitString, Text: t.Text}
+	case TokInt:
+		return &LitExpr{Kind: LitInt, Text: t.Text}
+	case TokIdent, TokPath:
+		if p.accept(TokLParen) {
+			return &CallExpr{Callee: t.Text, Args: p.parseExprArgs()}
+		}
+		return &NameExpr{Name: t.Text}
+	default:
+		p.fail(t, "expected a law claim value",
+			"claims compare symbols, literals, and verb results",
+			"found "+describeToken(t))
+		return nil
+	}
+}
+
+func (p *parser) parseExprArgs() []Expr {
+	if p.peek().Kind == TokRParen {
+		p.next()
+		return nil
+	}
+	var args []Expr
+	for {
+		e := p.parseExpr()
+		if e == nil {
+			return args
+		}
+		args = append(args, e)
+		if p.accept(TokComma) {
+			if p.peek().Kind == TokRParen {
+				p.next()
+				return args
+			}
+			continue
+		}
+		p.expect(TokRParen, "`,` or `)` after the claim argument")
+		return args
+	}
+}
+
+func (p *parser) peek() Token { return p.peekN(0) }
+
+func (p *parser) peekN(n int) Token {
+	for len(p.toks) <= p.pos+n {
+		t := p.lx.Next()
+		p.toks = append(p.toks, t)
+		if t.Kind == TokEOF {
+			for len(p.toks) <= p.pos+n {
+				p.toks = append(p.toks, t)
+			}
+			break
+		}
+	}
+	i := p.pos + n
+	if i >= len(p.toks) {
+		return p.toks[len(p.toks)-1]
+	}
+	return p.toks[i]
+}
+
+func (p *parser) next() Token {
+	t := p.peek()
+	if t.Kind != TokEOF {
+		p.pos++
+	}
+	return t
+}
+
+func (p *parser) accept(k TokenKind) bool {
+	if p.peek().Kind != k {
+		return false
+	}
+	p.next()
+	return true
+}
+
+// want consumes k when present; otherwise it records the error and returns
+// false. Unlike expect it is safe to branch on the result.
+func (p *parser) want(k TokenKind, what string, hints ...string) bool {
+	if p.peek().Kind == k {
+		p.next()
+		return true
+	}
+	p.expect(k, what, hints...)
+	return false
+}
+
+func (p *parser) expect(k TokenKind, what string, hints ...string) Token {
+	t := p.peek()
+	if t.Kind == k {
+		return p.next()
+	}
+	hs := append([]string{}, hints...)
+	hs = append(hs, "found "+describeToken(t))
+	p.fail(t, "expected "+what, hs...)
+	return t
+}
+
+func (p *parser) expectIdent(what string) string {
+	t := p.peek()
+	if t.Kind != TokIdent {
+		p.fail(t, "expected "+what, "found "+describeToken(t))
+		return ""
+	}
+	p.next()
+	return t.Text
+}
+
+// expectQualified accepts a bare identifier or a dotted/pack name. Atoms
+// (leading `.`) and route paths (leading `/`) are not names.
+func (p *parser) expectQualified(what string) string {
+	t := p.peek()
+	ok := t.Kind == TokIdent || (t.Kind == TokPath && !strings.HasPrefix(t.Text, ".") && !strings.HasPrefix(t.Text, "/"))
+	if !ok {
+		p.fail(t, "expected "+what, "found "+describeToken(t))
+		return ""
+	}
+	p.next()
+	return t.Text
+}
+
+// adjacent reports whether next begins exactly where prev's text ends. It is
+// used to disambiguate adjacency-sensitive productions such as call-style type
+// application.
+func adjacent(prev, next Token) bool {
+	return next.Pos == prev.Pos+len(prev.Text)
+}
+
+func (p *parser) fail(t Token, msg string, hints ...string) {
+	if p.err != nil {
+		return
+	}
+	p.err = belayerr.Parse(t.Line, t.Col, msg, hints...)
+}
+
+// DeriveRouteName derives the implicit function name for a route: drop the
+// HTTP verb and :params, snake_case the remaining path segments.
+// `/student/:id/report` -> student_report.
+func DeriveRouteName(method, path string) string {
+	_ = method
+	var parts []string
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" || strings.HasPrefix(seg, ":") {
+			continue
+		}
+		seg = strings.ReplaceAll(seg, "-", "_")
+		seg = strings.ReplaceAll(seg, ".", "_")
+		parts = append(parts, strings.ToLower(seg))
+	}
+	if len(parts) == 0 {
+		return "root"
+	}
+	return strings.Join(parts, "_")
+}

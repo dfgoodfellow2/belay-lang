@@ -1,0 +1,376 @@
+package syntax_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	belayfmt "github.com/belay-lang/belay/fmt"
+	"github.com/belay-lang/belay/syntax"
+)
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "testdata", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return src
+}
+
+func parseFixture(t *testing.T, name string) *syntax.File {
+	t.Helper()
+	f, err := syntax.Parse(name, readFixture(t, name))
+	if err != nil {
+		t.Fatalf("parse %s: %v", name, err)
+	}
+	return f
+}
+
+func TestParseReportFixture(t *testing.T) {
+	f := parseFixture(t, "report.belay")
+	if f.Registry != nil {
+		t.Fatalf("report fixture should not have a registry header")
+	}
+	if len(f.Decls) != 3 {
+		t.Fatalf("got %d declarations, want 3", len(f.Decls))
+	}
+
+	sc0, ok := f.Decls[0].(*syntax.ScopeDecl)
+	if !ok || sc0.Name != "School" || sc0.Param.Name != "id" || sc0.Param.Type.Name != "SchoolId" {
+		t.Fatalf("unexpected first scope: %#v", f.Decls[0])
+	}
+	sc1, ok := f.Decls[1].(*syntax.ScopeDecl)
+	if !ok || sc1.Name != "Student" || sc1.Param.Type.Name != "S" {
+		t.Fatalf("unexpected second scope: %#v", f.Decls[1])
+	}
+
+	fn, ok := f.Decls[2].(*syntax.FnDecl)
+	if !ok || fn.Name != "student_report" {
+		t.Fatalf("unexpected function decl: %#v", f.Decls[2])
+	}
+	if len(fn.Params) != 3 {
+		t.Fatalf("got %d params, want 3", len(fn.Params))
+	}
+	if fn.Params[0].Type.Kind != syntax.TypeUnion || len(fn.Params[0].Type.Union) != 2 {
+		t.Errorf("first param should be a union: %#v", fn.Params[0].Type)
+	}
+	db := fn.Params[1].Type
+	if db.Name != "DbCapability" || db.Style != syntax.ArgsAngle || len(db.Args) != 1 {
+		t.Fatalf("second param type: %#v", db)
+	}
+	school := db.Args[0]
+	if school.Name != "School" || school.Style != syntax.ArgsParen || len(school.Args) != 1 {
+		t.Fatalf("School application: %#v", school)
+	}
+	if school.Args[0].Kind != syntax.TypeLiteral || school.Args[0].Lit != "apsis" {
+		t.Errorf("School literal = %#v", school.Args[0])
+	}
+	if fn.Return.Name != "Report" || len(fn.Return.Args) != 1 || fn.Return.Args[0].Name != "Private" {
+		t.Errorf("return type = %#v", fn.Return)
+	}
+
+	if len(fn.Contracts) != 3 {
+		t.Fatalf("got %d contracts, want 3", len(fn.Contracts))
+	}
+	if fn.Contracts[0].Kind != syntax.ContractRequires || fn.Contracts[0].Verb.Name != "lawful_student_data_access" {
+		t.Errorf("contract 0 = %#v", fn.Contracts[0])
+	}
+	if fn.Contracts[1].Kind != syntax.ContractRequires || fn.Contracts[1].Verb.Name != "live" {
+		t.Errorf("contract 1 = %#v", fn.Contracts[1])
+	}
+	if fn.Contracts[2].Kind != syntax.ContractEnsures || fn.Contracts[2].Verb.Name != "safe_report_render" {
+		t.Errorf("contract 2 = %#v", fn.Contracts[2])
+	}
+	args := fn.Contracts[0].Verb.Args
+	if len(args) != 2 || args[0].Kind != syntax.ArgSym || args[0].Value != "p" || args[1].Value != "id" {
+		t.Errorf("contract args = %#v", args)
+	}
+	if !bytes.Contains([]byte(fn.Body), []byte("Report.render(row.mastery)")) {
+		t.Errorf("body missing render call: %q", fn.Body)
+	}
+	if bytes.Contains([]byte(fn.Body), []byte("  let row")) {
+		t.Errorf("body was not dedented: %q", fn.Body)
+	}
+}
+
+func TestParseVerbsFixture(t *testing.T) {
+	f := parseFixture(t, "verbs.belay")
+	if f.Registry == nil || f.Registry.Name != "acme/auth" || f.Registry.Version != "v0.4.1" {
+		t.Fatalf("registry = %#v", f.Registry)
+	}
+	if len(f.Decls) != 3 {
+		t.Fatalf("got %d declarations, want 3", len(f.Decls))
+	}
+
+	lawful, ok := f.Decls[0].(*syntax.VerbDecl)
+	if !ok || lawful.Name != "lawful_student_data_access" {
+		t.Fatalf("decl 0 = %#v", f.Decls[0])
+	}
+	if len(lawful.Params) != 2 || lawful.Params[0].Type.Kind != syntax.TypeUnion {
+		t.Errorf("lawful params = %#v", lawful.Params)
+	}
+	if len(lawful.Ensures) != 2 {
+		t.Fatalf("lawful ensures = %#v", lawful.Ensures)
+	}
+	if lawful.Ensures[0].Name != "audited" || lawful.Ensures[1].Name != "scoped_to" {
+		t.Errorf("ensures not canonical: %#v", lawful.Ensures)
+	}
+	auditedArgs := lawful.Ensures[0].Args
+	if len(auditedArgs) != 2 {
+		t.Fatalf("audited args = %#v", auditedArgs)
+	}
+	if auditedArgs[0].Kind != syntax.ArgAtom || auditedArgs[0].Value != ".student_data_read" {
+		t.Errorf("atom arg = %#v", auditedArgs[0])
+	}
+	if auditedArgs[1].Name != "by" || auditedArgs[1].Kind != syntax.ArgSym || auditedArgs[1].Value != "p" {
+		t.Errorf("named arg = %#v", auditedArgs[1])
+	}
+
+	audited, ok := f.Decls[1].(*syntax.VerbDecl)
+	if !ok || audited.Name != "audited" {
+		t.Fatalf("decl 1 = %#v", f.Decls[1])
+	}
+	if len(audited.Ensures) != 2 || audited.Ensures[0].Name != "precedes" || audited.Ensures[1].Name != "provenance_chain" {
+		t.Errorf("audited ensures = %#v", audited.Ensures)
+	}
+
+	safe, ok := f.Decls[2].(*syntax.VerbDecl)
+	if !ok || safe.Name != "safe_report_render" {
+		t.Fatalf("decl 2 = %#v", f.Decls[2])
+	}
+	if len(safe.Ensures) != 2 || safe.Ensures[0].Name != "redacts" || safe.Ensures[1].Name != "within_local_transport" {
+		t.Errorf("safe ensures = %#v", safe.Ensures)
+	}
+}
+
+func TestParseLawsFixture(t *testing.T) {
+	f := parseFixture(t, "laws.belay")
+	if len(f.Decls) != 2 {
+		t.Fatalf("got %d declarations, want 2", len(f.Decls))
+	}
+
+	flag, ok := f.Decls[0].(*syntax.LawDecl)
+	if !ok || flag.Name != "no_unauth_student_data" {
+		t.Fatalf("decl 0 = %#v", f.Decls[0])
+	}
+	if len(flag.For) != 1 || flag.For[0].Name != "r" || flag.For[0].Type.Name != "Route" {
+		t.Errorf("quantifier = %#v", flag.For)
+	}
+	if len(flag.Claims) != 1 {
+		t.Fatalf("claims = %#v", flag.Claims)
+	}
+	call, ok := flag.Claims[0].(*syntax.CallExpr)
+	if !ok || call.Callee != "requires_identity_binding" || len(call.Args) != 1 {
+		t.Errorf("first claim = %#v", flag.Claims[0])
+	}
+
+	audit, ok := f.Decls[1].(*syntax.LawDecl)
+	if !ok || audit.Name != "audit_truth" {
+		t.Fatalf("decl 1 = %#v", f.Decls[1])
+	}
+	if len(audit.Claims) != 1 {
+		t.Fatalf("audit claims = %#v", audit.Claims)
+	}
+	impl, ok := audit.Claims[0].(*syntax.BinaryExpr)
+	if !ok || impl.Op != "implies" {
+		t.Fatalf("claim should normalize -> to implies: %#v", audit.Claims[0])
+	}
+	left, ok := impl.Left.(*syntax.BinaryExpr)
+	if !ok || left.Op != "in" {
+		t.Errorf("left of implies = %#v", impl.Left)
+	}
+	right, ok := impl.Right.(*syntax.CallExpr)
+	if !ok || right.Callee != "e.by.has_provenance" {
+		t.Errorf("right of implies = %#v", impl.Right)
+	}
+}
+
+func TestRoundTripFixtures(t *testing.T) {
+	for _, name := range []string{"report.belay", "verbs.belay", "laws.belay", "laws.expected.belay"} {
+		t.Run(name, func(t *testing.T) {
+			first := parseFixture(t, name)
+			formatted := belayfmt.Format(first)
+
+			second, err := syntax.Parse(name+" (formatted)", formatted)
+			if err != nil {
+				t.Fatalf("reparse formatted %s: %v\n%s", name, err, formatted)
+			}
+			if !reflect.DeepEqual(first, second) {
+				t.Fatalf("AST changed after round trip for %s", name)
+			}
+			if again := belayfmt.Format(second); !bytes.Equal(formatted, again) {
+				t.Fatalf("formatter is not a fixed point for %s", name)
+			}
+		})
+	}
+}
+
+func TestLawsFormatsToExpected(t *testing.T) {
+	got := belayfmt.Format(parseFixture(t, "laws.belay"))
+	want := readFixture(t, "laws.expected.belay")
+	if !bytes.Equal(got, want) {
+		t.Fatalf("laws canonical form mismatch\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+func TestParseRouteWithAlias(t *testing.T) {
+	src := `route GET /student/:id/report as student_report_view
+  (p: Principal<Student> | Principal<Teacher>, id: S) -> Report<Private>
+  requires live(p)
+  ensures safe_report_render(result, id)
+{ ... }
+`
+	f, err := syntax.Parse("route.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 1 {
+		t.Fatalf("decls = %d", len(f.Decls))
+	}
+	r, ok := f.Decls[0].(*syntax.RouteDecl)
+	if !ok {
+		t.Fatalf("decl = %#v", f.Decls[0])
+	}
+	if r.Method != "GET" || r.Path != "/student/:id/report" {
+		t.Errorf("method/path = %s %s", r.Method, r.Path)
+	}
+	if !r.HasAlias || r.Alias != "student_report_view" {
+		t.Errorf("alias = %#v", r)
+	}
+	if len(r.Params) != 2 || r.Return == nil || r.Return.Name != "Report" {
+		t.Errorf("signature = %#v", r)
+	}
+	if len(r.Contracts) != 2 || r.Body != "..." {
+		t.Errorf("contracts/body = %#v body=%q", r.Contracts, r.Body)
+	}
+}
+
+func TestParseForeign(t *testing.T) {
+	src := `foreign trusted go.kin_auth
+  bounds net.to(.google_jwks), fs.ro(.jwt_keys)
+  (pw: Tainted<Password>) -> Bool
+  accepted_risk: timing_side_channels, jwt_alg_pinning
+`
+	f, err := syntax.Parse("foreign.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d, ok := f.Decls[0].(*syntax.ForeignDecl)
+	if !ok {
+		t.Fatalf("decl = %#v", f.Decls[0])
+	}
+	if !d.Trusted || d.Name != "go.kin_auth" {
+		t.Errorf("foreign = %#v", d)
+	}
+	if len(d.Bounds) != 2 {
+		t.Fatalf("bounds = %#v", d.Bounds)
+	}
+	if d.Bounds[0].Name != "fs.ro" || d.Bounds[1].Name != "net.to" {
+		t.Errorf("bounds should be sorted: %#v", d.Bounds)
+	}
+	if d.Bounds[1].Args[0].Kind != syntax.ArgAtom || d.Bounds[1].Args[0].Value != ".google_jwks" {
+		t.Errorf("bound atom = %#v", d.Bounds[1].Args)
+	}
+	if len(d.AcceptedRisk) != 2 || d.AcceptedRisk[0] != "jwt_alg_pinning" {
+		t.Errorf("accepted risks should be sorted: %#v", d.AcceptedRisk)
+	}
+}
+
+func TestParseEmptyAndMinimalForms(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{"empty function", "fn f() -> T {}"},
+		{"empty verb", "verb v():\n  ensures ok()"},
+		{"scope", "scope School(id: SchoolId)"},
+		{"bare foreign", "foreign go.f(p: X) -> Y"},
+		{"law without quantifier", "law simple: a == b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := syntax.Parse(tt.name, []byte(tt.src)); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseCanonicalizesContractOrder(t *testing.T) {
+	src := `fn f() -> T
+  ensures z()
+  requires b()
+  requires a()
+{}`
+	f, err := syntax.Parse("order.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fn := f.Decls[0].(*syntax.FnDecl)
+	want := []string{"a", "b", "z"}
+	for i, w := range want {
+		if fn.Contracts[i].Verb.Name != w {
+			t.Errorf("contract %d = %s, want %s", i, fn.Contracts[i].Verb.Name, w)
+		}
+	}
+	if fn.Contracts[0].Kind != syntax.ContractRequires || fn.Contracts[2].Kind != syntax.ContractEnsures {
+		t.Errorf("contract sections not canonical: %#v", fn.Contracts)
+	}
+}
+
+func TestDeriveRouteName(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"/student/:id/report", "student_report"},
+		{"/v1/parse/meal", "v1_parse_meal"},
+		{"/login", "login"},
+		{"/", "root"},
+		{"/student/:id/report-card", "student_report_card"},
+	}
+	for _, tt := range tests {
+		if got := syntax.DeriveRouteName("GET", tt.path); got != tt.want {
+			t.Errorf("DeriveRouteName(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestParseErrorsAreStructured(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{"missing declaration", "fn"},
+		{"missing return type", "fn f() ->"},
+		{"missing body brace", "fn f() -> T"},
+		{"unterminated block", "fn f() -> T {"},
+		{"bad route method", "route PATCH /x\n{}\n"},
+		{"bad contract arg", "fn f() -> T\n  requires live(+)\n{}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := syntax.Parse(tt.name, []byte(tt.src))
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			e, ok := err.(*belayerr.Err)
+			if !ok {
+				t.Fatalf("error type = %T, want *errors.Err", err)
+			}
+			if e.Code != belayerr.EParse {
+				t.Errorf("code = %s, want %s", e.Code, belayerr.EParse)
+			}
+			if e.Line < 1 || e.Col < 1 {
+				t.Errorf("bad position %d:%d", e.Line, e.Col)
+			}
+			if len(e.Hints) == 0 {
+				t.Errorf("parse error should carry hints: %#v", e)
+			}
+		})
+	}
+}

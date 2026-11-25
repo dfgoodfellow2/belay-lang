@@ -1,0 +1,181 @@
+package syntax
+
+import (
+	"strings"
+	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+func lexAll(t *testing.T, src string) []Token {
+	t.Helper()
+	l := NewLexer([]byte(src))
+	var toks []Token
+	for i := 0; i < 10000; i++ {
+		tok := l.Next()
+		toks = append(toks, tok)
+		if tok.Kind == TokEOF {
+			return toks
+		}
+	}
+	t.Fatalf("lexer did not terminate on %q", src)
+	return nil
+}
+
+func kinds(toks []Token) []TokenKind {
+	out := make([]TokenKind, len(toks))
+	for i, tok := range toks {
+		out[i] = tok.Kind
+	}
+	return out
+}
+
+func TestLexKeywords(t *testing.T) {
+	src := "fn route foreign verb law scope requires ensures bounds accepted_risk " +
+		"for all in and or implies as GET POST PUT DELETE registry"
+	want := []TokenKind{
+		TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope,
+		TokRequires, TokEnsures, TokBounds, TokAcceptedRisk,
+		TokFor, TokAll, TokIn, TokAnd, TokOr, TokImplies, TokAs,
+		TokGet, TokPost, TokPut, TokDelete, TokRegistry,
+		TokEOF,
+	}
+	got := kinds(lexAll(t, src))
+	if len(got) != len(want) {
+		t.Fatalf("got %d tokens, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("token %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLexNamesAndLiterals(t *testing.T) {
+	src := `ident pack.ident .report_read /student/:id/report "apsis" 42 acme/auth v0.4.1`
+	want := []TokenKind{
+		TokIdent, TokPath, TokPath, TokPath, TokString, TokInt, TokPath, TokPath, TokEOF,
+	}
+	toks := lexAll(t, src)
+	got := kinds(toks)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("token %d: got %v (%q), want %v", i, got[i], toks[i].Text, want[i])
+		}
+	}
+	if toks[4].Text != "apsis" {
+		t.Errorf("string literal text = %q, want apsis", toks[4].Text)
+	}
+	if toks[5].Text != "42" {
+		t.Errorf("integer text = %q, want 42", toks[5].Text)
+	}
+	if !strings.HasPrefix(toks[2].Text, ".") {
+		t.Errorf("atom should retain leading dot, got %q", toks[2].Text)
+	}
+}
+
+func TestLexPunctuation(t *testing.T) {
+	src := `( ) [ ] , : -> @ | < > == != <= =`
+	want := []TokenKind{
+		TokLParen, TokRParen, TokLBracket, TokRBracket, TokComma, TokColon,
+		TokArrow, TokAt, TokPipe, TokLT, TokGT, TokEQ, TokNEQ, TokLE, TokAssign, TokEOF,
+	}
+	got := kinds(lexAll(t, src))
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("token %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLexSkipsCommentsAndBlankLines(t *testing.T) {
+	toks := lexAll(t, "# a comment\n\n  # another\n\tfn")
+	if len(toks) != 2 || toks[0].Kind != TokFn || toks[1].Kind != TokEOF {
+		t.Fatalf("got %v, want [fn EOF]", kinds(toks))
+	}
+	if toks[0].Line != 4 || toks[0].Col != 2 {
+		t.Errorf("fn at %d:%d, want 4:2", toks[0].Line, toks[0].Col)
+	}
+}
+
+func TestLexStringEscapes(t *testing.T) {
+	toks := lexAll(t, `"a\"b\nc"`)
+	if len(toks) != 2 || toks[0].Kind != TokString {
+		t.Fatalf("got %v", kinds(toks))
+	}
+	if toks[0].Text != "a\"b\nc" {
+		t.Errorf("decoded string = %q", toks[0].Text)
+	}
+}
+
+func TestLexBodyIsOpaque(t *testing.T) {
+	src := "{\n  let x = 1 { nested }\n  s := \"}\"  # } inside comment\n}\nfn"
+	toks := lexAll(t, src)
+	got := kinds(toks)
+	want := []TokenKind{TokLBrace, TokBody, TokRBrace, TokFn, TokEOF}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("token %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+	body := toks[1].Text
+	for _, wantSub := range []string{"let x = 1", "nested", `"}"`, "# } inside comment"} {
+		if !strings.Contains(body, wantSub) {
+			t.Errorf("body %q missing %q", body, wantSub)
+		}
+	}
+}
+
+func TestLexTrustedIsContextualIdent(t *testing.T) {
+	toks := lexAll(t, "foreign trusted go.kin_auth")
+	want := []TokenKind{TokForeign, TokIdent, TokPath, TokEOF}
+	got := kinds(toks)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if toks[1].Text != "trusted" {
+		t.Errorf("trusted token = %q", toks[1].Text)
+	}
+}
+
+func TestLexErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{"unterminated string", `"oops`},
+		{"unexpected character", "fn %"},
+		{"unterminated block", "{"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := NewLexer([]byte(tt.src))
+			for i := 0; i < 100; i++ {
+				if tok := l.Next(); tok.Kind == TokEOF {
+					break
+				}
+			}
+			err := l.Err()
+			if err == nil {
+				t.Fatal("expected a lexical error")
+			}
+			if err.Code != belayerr.EParse {
+				t.Errorf("code = %s, want %s", err.Code, belayerr.EParse)
+			}
+			if err.Line < 1 || err.Col < 1 {
+				t.Errorf("bad position %d:%d", err.Line, err.Col)
+			}
+		})
+	}
+}

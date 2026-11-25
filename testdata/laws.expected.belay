@@ -1,0 +1,7 @@
+law no_unauth_student_data:
+  for r: Route<StudentData>
+  requires_identity_binding(r)
+
+law audit_truth:
+  for e: AuditEvent
+  e in audit_log implies e.by.has_provenance()

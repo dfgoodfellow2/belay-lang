@@ -1,0 +1,262 @@
+# Belay grammar (M1 surface syntax)
+
+Status: **M1 scaffold**. This grammar is the surface accepted by the M1
+parser. It covers full surface syntax only: declarations, signatures, contract
+blocks, law claims, and opaque bodies. There are no semantics, no name
+resolution, and no type checking here; those start at M2.
+
+The normative one-page production set:
+
+```ebnf
+File      := Decl*
+Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
+FnDecl    := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
+RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
+ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
+VerbDecl  := "verb" NAME "(" Params? ")" ":" ENSURES+
+LawDecl   := "law" NAME ":" ("for" Quantified)* Claim+
+ScopeDecl := "scope" NAME "(" Param ")"
+CONTRACTS := REQUIRES* ENSURES*            # sections in this order, lines canonically sorted
+REQUIRES  := "requires" VerbInstance
+ENSURES   := "ensures" VerbInstance
+VerbInstance := NAME ( "(" ARGS ")" )?
+ARGS := positional for arity ≤ 2; named (`name: value`) for arity ≥ 3 (canonical)
+NAME := ident | pack.ident                 # core verbs + project composites unqualified; packs qualified
+CLAIM := comparison over values and verb results (ops: == != < <= in and or implies)
+Type := ident | ident"["Type"]" | union of those ("|")
+```
+
+## Supplemental productions
+
+The block above is the design's compact spec. These are the productions the
+parser actually implements, made explicit.
+
+```ebnf
+Params       := "(" [ Param ("," Param)* [","] ] ")"
+Param        := ident ":" Type
+
+Arguments    := "(" [ Arg ("," Arg)* [","] ] ")"
+Arg          := [ ident ":" ] ArgValue
+ArgValue     := sym | atom | STRING | INT
+sym          := ident ("." ident)*
+atom         := "." ident ("." ident)*
+
+Quantified   := ident ":" Type
+
+Claim        := Implies
+Implies      := OrExpr ("implies" OrExpr)*
+OrExpr       := AndExpr ("or" AndExpr)*
+AndExpr      := Comparison ("and" Comparison)*
+Comparison   := Value [ ("==" | "!=" | "<" | "<=" | "in") Value ]
+Value        := STRING | INT | NAME | NAME "(" [ Claim ("," Claim)* [","] ] ")" | "(" Claim ")"
+
+Type         := TypeAtom ("|" TypeAtom)*
+TypeAtom     := NAME [ TypeArgs ]
+TypeArgs     := "<" Type ("," Type)* [","] ">"
+              | "[" Type ("," Type)* [","] "]"      # accepted, normalized to <...>
+              | "(" Type ("," Type)* [","] ")"      # call-style, e.g. School("apsis")
+
+BOUNDS       := "bounds" Bound ("," Bound)*
+Bound        := NAME "(" Arguments ")"
+AcceptedRisk := "accepted_risk" ":" ident ("," ident)*
+Block        := "{" opaque-body "}"
+```
+
+Two file-level extensions sit outside `Decl` because they are pragmas, not
+declarations:
+
+```ebnf
+RegistryHeader := "registry" NAME VERSION       # optional, once, first
+RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
+```
+
+`HTTPVERB` is one of `GET POST PUT DELETE`.
+
+## Lexical rules
+
+- **Comments.** `#` starts a line comment and runs to end of line. Comments
+  are skipped everywhere except inside an opaque body, where they are retained
+  verbatim.
+- **Whitespace.** Space, tab, CR, and LF are insignificant between tokens.
+  There are no statement terminators and no significant newlines outside
+  claims (see ambiguity 11).
+- **Identifiers.** ASCII `[A-Za-z_][A-Za-z0-9_]*`. A dotted continuation is
+  allowed after a dot, and a dotted segment may begin with a digit, so a
+  version such as `v0.4.1` is one token. A `/` continuation keeps registry
+  names such as `acme/auth` together.
+- **Paths.** A token beginning with `/` is a route path and may contain `:`
+  path parameters (`/student/:id/report`). A token beginning with `.` is an
+  atom (`.report_read`). Dotted names (`pack.privacy.no_egress`) are paths
+  too. All three share the internal `PATH` token kind; the parser classifies
+  by prefix.
+- **Strings.** Double-quoted, with `\n`, `\t`, `\r`, `\"`, and `\\` escapes.
+- **Integers.** Decimal digits.
+- **Bodies.** M1 does not parse bodies. A `{ ... }` body is captured as one
+  opaque, brace-balanced token; braces inside strings and comments do not
+  count. The parser stores a normalized body (dedented, trailing whitespace
+  removed) so canonical formatting is a fixed point.
+- **`trusted`.** Not a reserved word in M1. Immediately after `foreign` it is
+  read contextually as the trusted-tier modifier; elsewhere it is an ordinary
+  identifier.
+
+Reserved words: `fn route foreign verb law scope requires ensures bounds
+accepted_risk for all in and or implies as GET POST PUT DELETE registry`.
+
+## Canonical form
+
+There is exactly one formatted form. Everything below is enforced by
+`fmt.Format`.
+
+- **Indent** is two spaces; a file ends with exactly one trailing newline.
+- **Declarations stay in source order.** Order is semantics: registry
+  declaration order is dependency order, and law order is review order.
+- **`fn`** prints the signature on one line, then the contract block, then the
+  body:
+
+  ```belay
+  fn student_report(p: Principal<Student> | Principal<Teacher>, id: S) -> Report<Private>
+    requires lawful_student_data_access(p, id)
+    requires live(p)
+    ensures safe_report_render(result, student_db, id)
+  {
+    Report.render(row.mastery)
+  }
+  ```
+
+- **`route`** prints the header, then an indented parameter line, then an
+  optional return line, contracts, and body. `as name` stays on the header:
+
+  ```belay
+  route GET /student/:id/report as student_report_view
+    (p: Principal<Student> | Principal<Teacher>, id: S)
+    -> Report<Private>
+    requires live(p)
+  {
+  }
+  ```
+
+- **`foreign`** prints bounds, the signature, then accepted risks:
+
+  ```belay
+  foreign go.parse_meal
+    bounds net.to(.gemini_api)
+    (img: Tainted<Bytes>, net: NetCapability) -> Tainted<Meal>
+    accepted_risk: cost, latency
+  ```
+
+- **`verb`** prints one `ensures` constituent per line; constituents are
+  sorted.
+- **`law`** prints `for` bindings in source order, then one claim per line.
+  Claim order is preserved because implication order is semantic.
+- **Contracts:** `requires` lines before `ensures` lines, and each section is
+  sorted lexicographically by its canonical rendering. The parser canonicalizes
+  contract order at parse time, so `fmt` and AST equality agree.
+- **Claims:** `->` is normalized to `implies`. Grouping parentheses are
+  re-inserted only where precedence requires them.
+- **Bounds and accepted risks** are sorted.
+- **The registry header** prints first, once.
+- **Comments** outside bodies are not represented in the M1 AST and are
+  therefore dropped by the formatter. Comments inside bodies survive.
+
+Round-trip invariant: `Format(Parse(x))` is a fixed point, and
+`Parse(Format(Parse(x)))` equals `Parse(x)` as an AST.
+
+## Contract rules (from the design record)
+
+1. **Symbol citation only.** A contract line is exactly one verb instance. An
+   argument is a symbol, an atom, or a literal. There is no expression
+   sub-language in contracts. Composite *bodies* may use expressions; contract
+   *lines* may not.
+2. **One dictionary, three roles.** The same verb vocabulary powers contracts
+   (attached to signatures) and central laws (program-scoped claims).
+3. **No `for` at function level.** "All calls" is the implicit quantifier.
+   `for` appears only in central laws.
+4. **Canonical order everywhere.** Fixed section order and alphabetical lines
+   keep diffs stable and make formatting non-negotiable.
+5. **Provenance in names.** Core verbs and project composites are unqualified;
+   imported packs are qualified (`packs.privacy.no_egress`) so provenance is
+   visible at every citation.
+6. **Unmatched words are rejected later, loudly.** M1 records the citation and
+   provides the `E_UNMATCHED_WORD` diagnostic (did-you-mean candidates plus the
+   two legal next moves). Resolution itself starts when a symbol table exists.
+
+## Route rules
+
+- **`:param` binds declared parameters by name.** `/student/:id/report` binds
+  the declared parameter `id`; the path is where the parameter comes from, and
+  it is typed in the signature. No string parsing in the body.
+- **Expansion.** A route expands to `fn <derived-name>(...)` plus a
+  registration event. Names are derived implicitly: drop the HTTP verb,
+  snake_case path segments, exclude `:params`
+  (`/student/:id/report` -> `student_report`).
+- **`as` override.** A route may take an explicit `as name` override; the
+  override wins. Collisions between derived names are `E_COLLISION` errors
+  unless one route takes the override.
+- **GET-safety.** `GET` is safe: a GET route may not take write-class
+  capability parameters. This is a declaration-time error in the design. M1
+  parses and records the method and parameters; enforcement starts at M2.
+
+## Ambiguities resolved while implementing M1
+
+These are the places where the one-page grammar and the worked examples did
+not line up, and the reading this implementation chose.
+
+1. **Type bracket syntax.** The production block writes `ident"["Type"]"`
+   (bracket-looking rendering), while every example uses angle brackets:
+   `Result<Meal, ParseError>`, `DbCapability<School("apsis")>`. M1 accepts
+   `<...>` canonically and also accepts `[...]`, normalizing it to `<...>`.
+2. **Call-style type arguments.** `School("apsis")` applies a type name to a
+   string literal. M1 parses `Name(args)` as call-style type application and
+   requires the `(` to be adjacent to the name; otherwise a following
+   parenthesized law claim would be misread as type arguments.
+3. **Multi-row foreigns.** Design examples show one `foreign` with several
+   signature rows (kinetistasis auth). The `ForeignDecl` production is
+   single-signature. M1 implements the single-signature form; a second row is a
+   parse error. Per-function foreign promotion (M5) will need the row list.
+4. **Contract section order.** `CONTRACTS := REQUIRES* ENSURES*` says the
+   sections are ordered, but the formatter's job is to normalize hand-written
+   input that may not be. M1's parser accepts either keyword in any order and
+   canonicalizes the AST; the formatter always emits requires first.
+5. **`accepted_risk` punctuation.** The production writes `AcceptedRisk*`,
+   while examples write `accepted_risk: a, b`. M1 requires the colon and reads
+   one or more comma-separated names per line, accumulating repeated lines.
+6. **`trusted` tier modifier.** Design examples write `foreign trusted
+   go.kin_auth`; `trusted` is absent from the keyword list. M1 treats it as a
+   contextual identifier immediately after `foreign`, preserving the design
+   surface without reserving a word the spec did not reserve.
+7. **`registry` header.** Required by every VERBS fixture but absent from
+   `Decl`. M1 models it as an optional `File.Registry` pragma that must appear
+   first and at most once.
+8. **Implication spelling.** The `CLAIM` production lists `implies`; the
+   `audit_truth` example writes `->` and calls a member path
+   (`e.by.has_provenance()`). M1 accepts `->` as implication in claims, accepts
+   call terms, and canonicalizes the operator to `implies`.
+9. **Named arguments at arity >= 3.** The rule is spec'd, but M1 has no verb
+   signatures, so the parser cannot know an arity or a parameter name. The
+   formatter preserves positional/named arguments exactly as written; the
+   canonical named form becomes enforceable once the VERBS registry is
+   resolvable (M4).
+10. **`as` route override.** Missing from `RouteDecl` but required by the
+    session-35 expansion rule. M1 accepts `as name` after the path.
+11. **Claim boundaries.** There are no newline tokens, so claims are parsed as
+    greedy expressions that stop at the next declaration keyword. One claim
+    per line is canonical; two adjacent name-only claims on one line still
+    parse as two claims.
+12. **`bounds` syntax.** To avoid consuming the following signature's `(` as a
+    bound's argument list, M1 requires each bound to be a call:
+    `bounds name(args)`.
+13. **Route parameter parentheses.** `RouteDecl` writes `Params?` without
+    parentheses. M1 parses an optional `(...)` group (the design's route
+    examples always have one), and canonical output always prints the
+    parentheses, including `()` when the route takes no parameters.
+
+## What M1 deliberately does not do
+
+- No name resolution: contract words are recorded, not looked up.
+- No arity or named-argument normalization for verbs.
+- No type checking, capability checks, taint flow, guard coverage, or laws.
+- No body parsing.
+- No formatting of comments outside bodies.
+
+The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on
+all of them.

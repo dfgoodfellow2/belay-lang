@@ -1,0 +1,232 @@
+// Package syntax implements the Belay lexer, AST, and recursive-descent
+// parser for the M1 surface language.
+//
+// The language is intentionally tiny: six declaration forms, one contract
+// sub-language of symbol citations, and opaque function bodies. There are no
+// macros and no expression grammar outside law claims, so every production is
+// hand-written and table-free (only the keyword map is a table).
+package syntax
+
+import "strconv"
+
+// TokenKind enumerates the lexical classes of Belay.
+type TokenKind int
+
+const (
+	TokInvalid TokenKind = iota
+	TokEOF
+
+	// Literals and names.
+	TokIdent  // plain identifier
+	TokString // "double-quoted" string literal
+	TokInt    // decimal integer literal
+	TokPath   // dotted names, atoms (.report_read), route paths, registry names
+
+	// Delimiters and punctuation.
+	TokLBrace
+	TokRBrace
+	TokLParen
+	TokRParen
+	TokLBracket
+	TokRBracket
+	TokComma
+	TokColon
+	TokArrow // ->
+	TokAt    // @ (reserved)
+	TokPipe  // |
+	TokLT    // <
+	TokGT    // >
+	TokEQ    // ==
+	TokNEQ   // !=
+	TokLE    // <=
+	TokAssign
+	TokBody // opaque balanced block contents (internal)
+
+	// Keywords.
+	TokFn
+	TokRoute
+	TokForeign
+	TokVerb
+	TokLaw
+	TokScope
+	TokRequires
+	TokEnsures
+	TokBounds
+	TokAcceptedRisk
+	TokFor
+	TokAll
+	TokIn
+	TokAnd
+	TokOr
+	TokImplies
+	TokAs
+	TokGet
+	TokPost
+	TokPut
+	TokDelete
+	TokRegistry
+)
+
+// keywords is the language's entire reserved-word table.
+var keywords = map[string]TokenKind{
+	"fn":            TokFn,
+	"route":         TokRoute,
+	"foreign":       TokForeign,
+	"verb":          TokVerb,
+	"law":           TokLaw,
+	"scope":         TokScope,
+	"requires":      TokRequires,
+	"ensures":       TokEnsures,
+	"bounds":        TokBounds,
+	"accepted_risk": TokAcceptedRisk,
+	"for":           TokFor,
+	"all":           TokAll,
+	"in":            TokIn,
+	"and":           TokAnd,
+	"or":            TokOr,
+	"implies":       TokImplies,
+	"as":            TokAs,
+	"GET":           TokGet,
+	"POST":          TokPost,
+	"PUT":           TokPut,
+	"DELETE":        TokDelete,
+	"registry":      TokRegistry,
+}
+
+// isKeyword reports whether k is a reserved word.
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokRegistry }
+
+// syntaxKind reports whether k starts a top-level declaration.
+func isDeclStart(k TokenKind) bool {
+	switch k {
+	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry:
+		return true
+	}
+	return false
+}
+
+// String renders a token kind for diagnostics.
+func (k TokenKind) String() string {
+	switch k {
+	case TokInvalid:
+		return "invalid token"
+	case TokEOF:
+		return "end of file"
+	case TokIdent:
+		return "identifier"
+	case TokString:
+		return "string literal"
+	case TokInt:
+		return "integer literal"
+	case TokPath:
+		return "path"
+	case TokLBrace:
+		return "`{`"
+	case TokRBrace:
+		return "`}`"
+	case TokLParen:
+		return "`(`"
+	case TokRParen:
+		return "`)`"
+	case TokLBracket:
+		return "`[`"
+	case TokRBracket:
+		return "`]`"
+	case TokComma:
+		return "`,`"
+	case TokColon:
+		return "`:`"
+	case TokArrow:
+		return "`->`"
+	case TokAt:
+		return "`@`"
+	case TokPipe:
+		return "`|`"
+	case TokLT:
+		return "`<`"
+	case TokGT:
+		return "`>`"
+	case TokEQ:
+		return "`==`"
+	case TokNEQ:
+		return "`!=`"
+	case TokLE:
+		return "`<=`"
+	case TokAssign:
+		return "`=`"
+	case TokBody:
+		return "block body"
+	case TokFn:
+		return "`fn`"
+	case TokRoute:
+		return "`route`"
+	case TokForeign:
+		return "`foreign`"
+	case TokVerb:
+		return "`verb`"
+	case TokLaw:
+		return "`law`"
+	case TokScope:
+		return "`scope`"
+	case TokRequires:
+		return "`requires`"
+	case TokEnsures:
+		return "`ensures`"
+	case TokBounds:
+		return "`bounds`"
+	case TokAcceptedRisk:
+		return "`accepted_risk`"
+	case TokFor:
+		return "`for`"
+	case TokAll:
+		return "`all`"
+	case TokIn:
+		return "`in`"
+	case TokAnd:
+		return "`and`"
+	case TokOr:
+		return "`or`"
+	case TokImplies:
+		return "`implies`"
+	case TokAs:
+		return "`as`"
+	case TokGet:
+		return "`GET`"
+	case TokPost:
+		return "`POST`"
+	case TokPut:
+		return "`PUT`"
+	case TokDelete:
+		return "`DELETE`"
+	case TokRegistry:
+		return "`registry`"
+	}
+	return "token(" + strconv.Itoa(int(k)) + ")"
+}
+
+// Token is a lexed token with 1-based line/column source coordinates.
+type Token struct {
+	Kind TokenKind
+	Text string
+	Line int
+	Col  int
+	Pos  int // byte offset of the token start
+}
+
+// describeToken renders a token for "found ..." hints in parse errors.
+func describeToken(t Token) string {
+	switch t.Kind {
+	case TokEOF:
+		return "end of file"
+	case TokIdent:
+		return "identifier `" + t.Text + "`"
+	case TokPath:
+		return "path `" + t.Text + "`"
+	case TokString:
+		return "string literal " + strconv.Quote(t.Text)
+	case TokInt:
+		return "integer " + t.Text
+	default:
+		return t.Kind.String()
+	}
+}

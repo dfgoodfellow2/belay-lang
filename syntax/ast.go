@@ -1,0 +1,244 @@
+package syntax
+
+import (
+	"strconv"
+	"strings"
+)
+
+// File is one parsed Belay source file. The registry header, when present, is
+// a file-level pragma (the append-only VERBS registry pins a whole version).
+type File struct {
+	Registry *RegistryDecl
+	Decls    []Decl
+}
+
+// RegistryDecl is the `registry NAME VERSION` header of a VERBS file.
+type RegistryDecl struct {
+	Name    string // e.g. acme/auth
+	Version string // e.g. v0.4.1
+}
+
+// Decl is one top-level declaration.
+type Decl interface{ declNode() }
+
+// FnDecl is a function with a signature, an optional contract block, and an
+// opaque body.
+type FnDecl struct {
+	Name      string
+	Params    []Param
+	Return    *Type
+	Contracts []Contract
+	Body      string // canonicalized raw body (M1 does not parse bodies)
+}
+
+// RouteDecl is the route form: a function viewed from the HTTP altitude.
+type RouteDecl struct {
+	Method    string // GET, POST, PUT, DELETE
+	Path      string // e.g. /student/:id/report
+	Alias     string // explicit `as name` override, "" when absent
+	HasAlias  bool
+	Params    []Param
+	Return    *Type // nil when the route declares no return type
+	Contracts []Contract
+	Body      string
+}
+
+// ForeignDecl is a quarantined foreign wrapper. M1 records the declared
+// surface; the seam itself is M5.
+type ForeignDecl struct {
+	Name         string
+	Trusted      bool // declared trusted tier (audit-facing); default is sandboxed
+	Bounds       []VerbInstance
+	Params       []Param
+	Return       *Type
+	AcceptedRisk []string
+}
+
+// VerbDecl is a project-scoped composite verb definition (VERBS.belay).
+type VerbDecl struct {
+	Name    string
+	Params  []Param
+	Ensures []VerbInstance
+}
+
+// LawDecl is a program-scoped, universally quantified claim in the central,
+// human-owned law file.
+type LawDecl struct {
+	Name   string
+	For    []Quantifier
+	Claims []Expr
+}
+
+// ScopeDecl declares a named scope over a typed identifier.
+type ScopeDecl struct {
+	Name  string
+	Param Param
+}
+
+func (*FnDecl) declNode()      {}
+func (*RouteDecl) declNode()   {}
+func (*ForeignDecl) declNode() {}
+func (*VerbDecl) declNode()    {}
+func (*LawDecl) declNode()     {}
+func (*ScopeDecl) declNode()   {}
+
+// Param is a named, typed parameter: `p: Principal<Student>`.
+type Param struct {
+	Name string
+	Type *Type
+}
+
+// Quantifier is one `for id: Type` binding in a central law.
+type Quantifier struct {
+	Name string
+	Type *Type
+}
+
+// ContractKind distinguishes the two directions of a contract.
+type ContractKind int
+
+const (
+	ContractRequires ContractKind = iota
+	ContractEnsures
+)
+
+// String renders the contract keyword.
+func (k ContractKind) String() string {
+	if k == ContractRequires {
+		return "requires"
+	}
+	return "ensures"
+}
+
+// Contract is one line of a contract block: a keyword and exactly one verb
+// instance (a symbol citation).
+type Contract struct {
+	Kind ContractKind
+	Verb VerbInstance
+}
+
+// VerbInstance is a citation of a named, proven symbol with optional
+// arguments. `HasArgs` distinguishes `live(p)` from `live` and `live()`.
+type VerbInstance struct {
+	Name    string
+	Args    []Arg
+	HasArgs bool
+}
+
+// Canonical renders the instance in canonical form. The parser, the formatter,
+// and the contract sorter all share this one rendering so ordering is stable.
+func (v VerbInstance) Canonical() string {
+	var b strings.Builder
+	b.WriteString(v.Name)
+	if v.HasArgs {
+		b.WriteByte('(')
+		for i, a := range v.Args {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(a.Canonical())
+		}
+		b.WriteByte(')')
+	}
+	return b.String()
+}
+
+// ArgKind classifies a contract argument.
+type ArgKind int
+
+const (
+	ArgSym     ArgKind = iota // parameter, result, named scope, or plain symbol
+	ArgLiteral                // string or integer literal
+	ArgAtom                   // dotted atom literal, e.g. .report_read
+)
+
+// Arg is one contract argument. Contract arguments are symbols, atoms, or
+// literals only; there is no expression sub-language (session 18 rule).
+type Arg struct {
+	Name  string // named-argument label, "" for positional
+	Kind  ArgKind
+	Value string // symbol path, atom (with dot), or literal text
+	Lit   LitKind
+}
+
+// Canonical renders the argument in canonical form.
+func (a Arg) Canonical() string {
+	var v string
+	if a.Kind == ArgLiteral && a.Lit == LitString {
+		v = strconv.Quote(a.Value)
+	} else {
+		v = a.Value
+	}
+	if a.Name != "" {
+		return a.Name + ": " + v
+	}
+	return v
+}
+
+// LitKind distinguishes literal payloads.
+type LitKind int
+
+const (
+	LitString LitKind = iota
+	LitInt
+)
+
+// TypeKind classifies a type expression.
+type TypeKind int
+
+const (
+	TypeName    TypeKind = iota // ident, optionally applied to type arguments
+	TypeUnion                   // A | B
+	TypeLiteral                 // string literal type argument, e.g. School("apsis")
+)
+
+// TypeArgStyle records how type arguments were written. `[T]` is normalized to
+// the canonical `<T>` at parse time; `School("apsis")` keeps its parentheses.
+type TypeArgStyle int
+
+const (
+	ArgsNone TypeArgStyle = iota
+	ArgsAngle
+	ArgsParen
+)
+
+// Type is a minimal Belay type expression. The grammar stays tiny: a name, a
+// name applied to arguments, or a union of those.
+type Type struct {
+	Kind  TypeKind
+	Name  string
+	Args  []*Type
+	Style TypeArgStyle
+	Lit   string
+	Union []*Type
+}
+
+// Expr is a law claim expression.
+type Expr interface{ exprNode() }
+
+// NameExpr is a qualified name or dotted symbol used as a value.
+type NameExpr struct{ Name string }
+
+// LitExpr is a string or integer literal.
+type LitExpr struct {
+	Kind LitKind
+	Text string
+}
+
+// CallExpr is a verb result or member call, e.g. `e.by.has_provenance()`.
+type CallExpr struct {
+	Callee string
+	Args   []Expr
+}
+
+// BinaryExpr is a claim operator application. Ops are == != < <= in and or
+// implies; `->` in source is normalized to implies.
+type BinaryExpr struct {
+	Op          string
+	Left, Right Expr
+}
+
+func (*NameExpr) exprNode()   {}
+func (*LitExpr) exprNode()    {}
+func (*CallExpr) exprNode()   {}
+func (*BinaryExpr) exprNode() {}

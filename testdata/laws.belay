@@ -1,0 +1,11 @@
+# testdata/laws.belay — central, human-owned law file.
+# The flagship law makes Apsis's no-auth default mode unrepresentable; the
+# audit law says every logged event names a real principal chain.
+
+law no_unauth_student_data:                  # the flagship
+  for r: Route<StudentData>
+  requires_identity_binding(r)
+
+law audit_truth:
+  for e: AuditEvent
+  e in audit_log -> e.by.has_provenance()    # every event names a real principal chain

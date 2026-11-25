@@ -1,0 +1,17 @@
+# testdata/verbs.belay — the project-scoped VERBS registry (pinned v0.4.1).
+# Definitions are immutable once appended; changes = a new registry version.
+# Three composites from worked example 1.
+
+registry acme/auth v0.4.1
+
+verb lawful_student_data_access(p: Principal<Student> | Principal<Teacher>, id: S):
+  ensures scoped_to(p, id)
+  ensures audited(.student_data_read, by: p)
+
+verb audited(kind: Atom, by: Principal):
+  ensures precedes(.effect, kind)
+  ensures provenance_chain(by)
+
+verb safe_report_render(report: Report<Private>, src: DbCapability, id: S):
+  ensures redacts(src.pii_fields)
+  ensures within_local_transport(report)

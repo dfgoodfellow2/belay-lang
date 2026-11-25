@@ -1,0 +1,6 @@
+# Compiled binaries
+bin/
+
+# Local test and coverage artifacts
+*.test
+coverage.out
