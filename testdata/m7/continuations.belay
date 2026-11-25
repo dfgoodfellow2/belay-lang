@@ -1,0 +1,12 @@
+# M7.1 continuation rule: a trailing binary operator continues the line.
+
+fn sums(a: Int, b: Int, c: Int) -> Int
+{
+  let total = a +
+    b * c
+  let more = total
+    + a
+  let both = a and
+    b or c
+  more
+}

@@ -1,0 +1,22 @@
+# M7.1 if/else: expression form and statement form, with else-if chains.
+
+fn classify(n: Int) -> Int
+{
+  if n < 0 {
+    -1
+  } else if n == 0 {
+    0
+  } else {
+    1
+  }
+}
+
+fn clamp(n: Int, hi: Int) -> Int
+{
+  let x = n
+  if hi < n {
+    let over = n - hi
+    x - over
+  }
+  n + 1
+}

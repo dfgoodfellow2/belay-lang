@@ -106,7 +106,8 @@ func TestParseBodyErrors(t *testing.T) {
 		{"missing equals", "let x 1"},
 		{"statements without result", "let x = 1"},
 		{"two results", "1 2"},
-		{"unsupported block", "if x { 1 }"},
+		{"if without else in value position", "if x { 1 }"},
+		{"non-final bare expression", "x + 1\n2"},
 		{"call without close", "f(x"},
 	}
 	for _, tt := range tests {
@@ -147,18 +148,39 @@ func TestParsedBodyStoredPositionFree(t *testing.T) {
 	}
 }
 
-// Bodies outside the M2 grammar stay opaque so formatting still round-trips.
-func TestUnsupportedBodyStaysOpaque(t *testing.T) {
-	f, err := syntax.Parse("opaque.belay", []byte("fn f() -> T\n{\n  if x {\n    1\n  }\n}\n"))
+// Bodies outside the M7 grammar stay opaque so formatting still round-trips.
+func TestOutOfGrammarBodyStaysOpaque(t *testing.T) {
+	f, err := syntax.Parse("opaque.belay", []byte("fn f() -> T\n{\n  match x {\n    1\n  }\n}\n"))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	fn := f.Decls[0].(*syntax.FnDecl)
 	if fn.BodyParsed != nil {
-		t.Errorf("unsupported body should not be parsed: %#v", fn.BodyParsed)
+		t.Errorf("out-of-grammar body should not be parsed: %#v", fn.BodyParsed)
 	}
-	if !strings.Contains(fn.Body, "if x") {
+	if !strings.Contains(fn.Body, "match x") {
 		t.Errorf("canonical body text lost: %q", fn.Body)
+	}
+}
+
+// An if without else is only a statement. As the body's final expression it
+// has no value and is rejected, leaving the body opaque for formatting.
+func TestIfWithoutElseInValuePosition(t *testing.T) {
+	src := []byte("fn f(x: Bool) -> T\n{\n  if x {\n    1\n  }\n}\n")
+	f, err := syntax.Parse("if.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fn := f.Decls[0].(*syntax.FnDecl)
+	if fn.BodyParsed != nil {
+		t.Errorf("if without else in value position should not parse: %#v", fn.BodyParsed)
+	}
+	body, perr := syntax.ParseBody("if x {\n  1\n}", 1, 1)
+	if perr == nil || body != nil {
+		t.Fatalf("ParseBody = %#v, %v; want E_PARSE", body, perr)
+	}
+	if perr.Code != belayerr.EParse {
+		t.Errorf("code = %s, want %s", perr.Code, belayerr.EParse)
 	}
 }
 
@@ -199,5 +221,252 @@ func TestStripBodyRoundTripEquality(t *testing.T) {
 	}
 	if !reflect.DeepEqual(a, b) {
 		t.Fatal("identical sources should produce equal ASTs")
+	}
+}
+
+func parseBodyResult(t *testing.T, src string) syntax.BodyExpr {
+	t.Helper()
+	b := mustParseBody(t, src, 1, 1)
+	if !b.HasResult {
+		t.Fatalf("%q: no result", src)
+	}
+	return b.Result
+}
+
+func TestPrecedenceTreeShape(t *testing.T) {
+	t.Run("add-mul", func(t *testing.T) {
+		e := parseBodyResult(t, "a + b * c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "+" {
+			t.Fatalf("root = %#v, want +", e)
+		}
+		right, ok := bin.Right.(*syntax.BinExpr)
+		if !ok || right.Op != "*" {
+			t.Fatalf("right = %#v, want *", bin.Right)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a + b * c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("mul-add", func(t *testing.T) {
+		e := parseBodyResult(t, "a * b + c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "+" {
+			t.Fatalf("root = %#v, want +", e)
+		}
+		if left, ok := bin.Left.(*syntax.BinExpr); !ok || left.Op != "*" {
+			t.Fatalf("left = %#v, want *", bin.Left)
+		}
+	})
+
+	t.Run("implies-right-assoc", func(t *testing.T) {
+		e := parseBodyResult(t, "a implies b implies c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "implies" {
+			t.Fatalf("root = %#v, want implies", e)
+		}
+		if _, ok := bin.Left.(*syntax.SymExpr); !ok {
+			t.Fatalf("left = %#v, want symbol", bin.Left)
+		}
+		if right, ok := bin.Right.(*syntax.BinExpr); !ok || right.Op != "implies" {
+			t.Fatalf("right = %#v, want implies", bin.Right)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a implies b implies c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("implies-left-nested-parenthesized", func(t *testing.T) {
+		e := parseBodyResult(t, "(a implies b) implies c")
+		bin := e.(*syntax.BinExpr)
+		if _, ok := bin.Left.(*syntax.BinExpr); !ok {
+			t.Fatalf("left = %#v, want nested implies", bin.Left)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "(a implies b) implies c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("parens-preserved-by-shape", func(t *testing.T) {
+		e := parseBodyResult(t, "(a + b) * c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "*" {
+			t.Fatalf("root = %#v, want *", e)
+		}
+		if left, ok := bin.Left.(*syntax.BinExpr); !ok || left.Op != "+" {
+			t.Fatalf("left = %#v, want +", bin.Left)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "(a + b) * c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("redundant-parens-dropped", func(t *testing.T) {
+		e := parseBodyResult(t, "(a)")
+		if _, ok := e.(*syntax.SymExpr); !ok {
+			t.Fatalf("result = %#v, want bare symbol", e)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a" {
+			t.Errorf("render = %q", got)
+		}
+	})
+}
+
+func TestUnaryMinusPrecedence(t *testing.T) {
+	e := parseBodyResult(t, "-x * y")
+	bin, ok := e.(*syntax.BinExpr)
+	if !ok || bin.Op != "*" {
+		t.Fatalf("root = %#v, want *", e)
+	}
+	if _, ok := bin.Left.(*syntax.UnaryExpr); !ok {
+		t.Fatalf("left = %#v, want unary -", bin.Left)
+	}
+	if got := syntax.RenderBodyExpr(e); got != "-x * y" {
+		t.Errorf("render = %q", got)
+	}
+
+	nested := parseBodyResult(t, "--x")
+	if got := syntax.RenderBodyExpr(nested); got != "--x" {
+		t.Errorf("nested unary render = %q", got)
+	}
+
+	grouped := parseBodyResult(t, "-(x * y)")
+	if got := syntax.RenderBodyExpr(grouped); got != "-(x * y)" {
+		t.Errorf("grouped unary render = %q", got)
+	}
+}
+
+func TestIfStatementAndExpression(t *testing.T) {
+	src := `if n < 0 {
+  let z = n * 2
+  z + 1
+} else if n == 0 {
+  0
+} else {
+  -n
+}`
+	b := mustParseBody(t, src, 1, 1)
+	if !b.HasResult {
+		t.Fatal("final if should be an expression")
+	}
+	ie, ok := b.Result.(*syntax.IfExpr)
+	if !ok {
+		t.Fatalf("result = %#v, want if", b.Result)
+	}
+	if ie.Else == nil {
+		t.Fatal("if should have an else")
+	}
+	if nested, ok := ie.Else.Result.(*syntax.IfExpr); !ok || nested.Else == nil {
+		t.Fatalf("else-if chain not preserved: %#v", ie.Else)
+	}
+	render := syntax.RenderBody(b)
+	want := `if n < 0 {
+  let z = n * 2
+  z + 1
+} else if n == 0 {
+  0
+} else {
+  -n
+}`
+	if render != want {
+		t.Fatalf("render:\n%s\nwant:\n%s", render, want)
+	}
+}
+
+func TestIfStatementDiscardsBranchValue(t *testing.T) {
+	src := "if n < 0 {\n  f(n)\n}\nn + 1"
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtIf {
+		t.Fatalf("stmts = %#v, want one if statement", b.Stmts)
+	}
+	if b.Stmts[0].If.Else != nil {
+		t.Error("statement if should have no else")
+	}
+	if !b.HasResult {
+		t.Fatal("body should end with n + 1")
+	}
+	if got, want := syntax.RenderBody(b), src; got != want {
+		t.Fatalf("render = %q, want %q", got, want)
+	}
+}
+
+func TestBareCallStatement(t *testing.T) {
+	b := mustParseBody(t, "out.print(n)\nn + 1", 1, 1)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtExpr {
+		t.Fatalf("stmts = %#v, want one call statement", b.Stmts)
+	}
+	if got, want := syntax.RenderBody(b), "out.print(n)\nn + 1"; got != want {
+		t.Fatalf("render = %q, want %q", got, want)
+	}
+}
+
+func TestNonFinalBareExpressionRejected(t *testing.T) {
+	_, err := syntax.ParseBody("n + 1\nn", 1, 1)
+	if err == nil {
+		t.Fatal("expected E_PARSE for a non-final bare expression")
+	}
+	if err.Code != belayerr.EParse {
+		t.Errorf("code = %s, want %s", err.Code, belayerr.EParse)
+	}
+}
+
+func TestHoleInExpression(t *testing.T) {
+	b := mustParseBody(t, "... + 1", 4, 9)
+	bin, ok := b.Result.(*syntax.BinExpr)
+	if !ok {
+		t.Fatalf("result = %#v, want +", b.Result)
+	}
+	hole, ok := bin.Left.(*syntax.HoleExpr)
+	if !ok {
+		t.Fatalf("left = %#v, want hole", bin.Left)
+	}
+	if hole.Line != 4 || hole.Col != 9 {
+		t.Errorf("hole position = %d:%d, want 4:9", hole.Line, hole.Col)
+	}
+	if got := syntax.RenderBody(b); got != "... + 1" {
+		t.Errorf("render = %q", got)
+	}
+
+	ifHole := mustParseBody(t, "if ... {\n  1\n} else {\n  2\n}", 1, 1)
+	if ie, ok := ifHole.Result.(*syntax.IfExpr); !ok {
+		t.Fatalf("if-hole result = %#v", ifHole.Result)
+	} else if _, ok := ie.Cond.(*syntax.HoleExpr); !ok {
+		t.Errorf("if condition = %#v, want hole", ie.Cond)
+	}
+}
+
+func TestContinuationLines(t *testing.T) {
+	src := "let x = 1 +\n  2 * 3\nlet y = x\n  + 4\nx + y"
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 2 {
+		t.Fatalf("stmts = %d, want 2", len(b.Stmts))
+	}
+	if got, want := syntax.RenderBody(b), "let x = 1 + 2 * 3\nlet y = x + 4\nx + y"; got != want {
+		t.Fatalf("render = %q, want %q", got, want)
+	}
+}
+
+// TestImpliesParenRoundTrip pins the right-assoc canonical-paren rule: a
+// left-nested implies must keep its parentheses, and rendering must reparse to
+// the same tree.
+func TestImpliesParenRoundTrip(t *testing.T) {
+	left := mustParseBody(t, "(a implies b) implies c", 1, 1)
+	rendered := syntax.RenderBody(left)
+	if rendered != "(a implies b) implies c" {
+		t.Fatalf("left-nested render = %q, want parens on the left operand", rendered)
+	}
+	reparsed := mustParseBody(t, rendered, 1, 1)
+	if !reflect.DeepEqual(left, reparsed) {
+		t.Fatal("left-nested implies did not round-trip AST-equal")
+	}
+
+	right := mustParseBody(t, "a implies (b implies c)", 1, 1)
+	if got := syntax.RenderBody(right); got != "a implies b implies c" {
+		t.Fatalf("right-nested render = %q, want no parens", got)
+	}
+	unparen := mustParseBody(t, "a implies b implies c", 1, 1)
+	if syntax.RenderBody(right) != syntax.RenderBody(unparen) {
+		t.Fatal("right-nested implies should be the unparenthesized tree")
 	}
 }

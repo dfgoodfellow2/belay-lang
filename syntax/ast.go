@@ -280,28 +280,42 @@ func (*LitExpr) exprNode()    {}
 func (*CallExpr) exprNode()   {}
 func (*BinaryExpr) exprNode() {}
 
-// Body is a parsed function or route body: zero or more `let` statements
-// followed by one implicit-return expression. An empty body is legal (routes
-// frequently declare only effects), but a body with statements and no final
-// expression is not.
+// Body is a parsed function or route body: a statement list and, when the
+// block ends in a value, one implicit-return expression. An empty body is
+// legal (routes frequently declare only effects). A body with statements and
+// no final value is not legal at the top level.
 type Body struct {
 	Stmts     []Stmt
 	Result    BodyExpr
 	HasResult bool
 }
 
-// Stmt is one `let` binding: `let NAME (: Type)? = Expr`.
+// StmtKind distinguishes the three statement forms of the M7 body grammar.
+type StmtKind int
+
+const (
+	// StmtLet is `let NAME (: Type)? = Expr`.
+	StmtLet StmtKind = iota
+	// StmtExpr is a bare call used for its effect; its value is discarded.
+	StmtExpr
+	// StmtIf is an `if` used for control flow; any branch value is discarded.
+	StmtIf
+)
+
+// Stmt is one body statement. `let` bindings use Name/Ann/Value; a discarded
+// call uses Value; an `if` statement uses If.
 type Stmt struct {
+	Kind            StmtKind
 	Name            string
 	Ann             *Type // nil when the binding is inferred
 	AnnLine, AnnCol int   // position of the annotation type, when present
 	Value           BodyExpr
-	Line, Col       int // position of the `let` keyword
+	If              *IfExpr
+	Line, Col       int // position of the statement
 }
 
-// BodyExpr is a boring, simply-typed expression in a body. There are no
-// operators: a body expression is a symbol, a literal, a field selection, or a
-// call. Dependent features stay in signatures and laws.
+// BodyExpr is an expression in a body. v1 operators are `+ - *`, unary `-`,
+// comparisons, and `and or implies`; branches are if/else expressions.
 type BodyExpr interface{ bodyExpr() }
 
 // SymExpr is a symbol used as a value. The lexer merges dotted names, so Name
@@ -338,13 +352,40 @@ type FieldBodyExpr struct {
 	Line, Col int
 }
 
+// BinExpr is an infix operator application. Op is one of the pinned
+// BinaryOperators; the tree shape already encodes precedence and
+// associativity, so canonical rendering only re-inserts required parens.
+type BinExpr struct {
+	Op          string
+	Left, Right BodyExpr
+	Line, Col   int
+}
+
+// UnaryExpr is a prefix operator application. v1 has exactly unary `-`.
+type UnaryExpr struct {
+	Op        string
+	Operand   BodyExpr
+	Line, Col int
+}
+
+// IfExpr is an if/else expression or statement. Then is always present; Else
+// is nil for an if used as a statement. Each branch is a body: a statement
+// list plus an optional ending value.
+type IfExpr struct {
+	Cond      BodyExpr
+	Then      *Body
+	Else      *Body
+	Line, Col int
+}
+
 // HoleExpr is a typed hole: `...` in a body. Holes are reported, never filled.
 type HoleExpr struct {
 	Line, Col int
 }
 
-// ParenBodyExpr preserves author grouping. Canonical rendering drops
-// parentheses that are not needed for the postfix grammar.
+// ParenBodyExpr is legacy: the M7 parser encodes grouping in the tree shape
+// and no longer produces this node. It remains so older tooling switches keep
+// compiling; canonical rendering delegates to the inner expression.
 type ParenBodyExpr struct {
 	Inner BodyExpr
 }
@@ -354,5 +395,8 @@ func (*AtomExpr) bodyExpr()      {}
 func (*LitBodyExpr) bodyExpr()   {}
 func (*CallBodyExpr) bodyExpr()  {}
 func (*FieldBodyExpr) bodyExpr() {}
+func (*BinExpr) bodyExpr()       {}
+func (*UnaryExpr) bodyExpr()     {}
+func (*IfExpr) bodyExpr()        {}
 func (*HoleExpr) bodyExpr()      {}
 func (*ParenBodyExpr) bodyExpr() {}

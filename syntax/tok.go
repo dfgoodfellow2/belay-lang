@@ -40,6 +40,10 @@ const (
 	TokNEQ   // !=
 	TokLE    // <=
 	TokAssign
+	TokPlus     // +
+	TokMinus    // - (unary and binary, body mode)
+	TokStar     // *
+	TokNewline  // significant newline (body mode only)
 	TokEllipsis // ... (typed hole in a body)
 	TokBody     // opaque balanced block contents (internal)
 
@@ -67,6 +71,8 @@ const (
 	TokDelete
 	TokRegistry
 	TokLet
+	TokIf
+	TokElse
 )
 
 // keywords is the language's entire reserved-word table.
@@ -94,10 +100,12 @@ var keywords = map[string]TokenKind{
 	"DELETE":        TokDelete,
 	"registry":      TokRegistry,
 	"let":           TokLet,
+	"if":            TokIf,
+	"else":          TokElse,
 }
 
 // isKeyword reports whether k is a reserved word.
-func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokLet }
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokElse }
 
 // syntaxKind reports whether k starts a top-level declaration.
 func isDeclStart(k TokenKind) bool {
@@ -157,6 +165,14 @@ func (k TokenKind) String() string {
 		return "`<=`"
 	case TokAssign:
 		return "`=`"
+	case TokPlus:
+		return "`+`"
+	case TokMinus:
+		return "`-`"
+	case TokStar:
+		return "`*`"
+	case TokNewline:
+		return "end of line"
 	case TokEllipsis:
 		return "`...`"
 	case TokBody:
@@ -207,6 +223,10 @@ func (k TokenKind) String() string {
 		return "`registry`"
 	case TokLet:
 		return "`let`"
+	case TokIf:
+		return "`if`"
+	case TokElse:
+		return "`else`"
 	}
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }

@@ -1,0 +1,75 @@
+package syntax
+
+// This file is the single source of truth for expression precedence. The
+// parser, the canonical renderer, and docs/GRAMMAR.md all consume the table
+// below; changing binding power means changing this table, not the grammar
+// (session-41 decision, M7.1).
+//
+// The table is ordered lowest to highest. Everything is left-associative
+// except `implies`, which is right-associative so `a implies b implies c`
+// reads as `a implies (b implies c)` (matching the claims language).
+
+// Precedence levels. PrecIfExpr is below every infix operator: an if is an
+// expression atom for grouping purposes, but it must be parenthesized when it
+// appears as an operand. PrecPostfix covers calls and field selection.
+const (
+	PrecIfExpr  = 0
+	PrecImplies = 1
+	PrecOr      = 2
+	PrecAnd     = 3
+	PrecCompare = 4
+	PrecAdd     = 5
+	PrecMul     = 6
+	PrecUnary   = 7
+	PrecPostfix = 8
+)
+
+// OpSpec pins one infix operator: its spelling, binding power, and
+// associativity.
+type OpSpec struct {
+	Op         string
+	Prec       int
+	RightAssoc bool
+}
+
+// BinaryOperators is the pinned v1 precedence table, lowest binding power
+// first. Comparisons share one level and are left-associative; chained
+// comparisons are therefore `(a < b) < c`, which M7.2's checker will reject
+// on type grounds rather than by making the grammar non-associative.
+var BinaryOperators = []OpSpec{
+	{Op: "implies", Prec: PrecImplies, RightAssoc: true},
+	{Op: "or", Prec: PrecOr},
+	{Op: "and", Prec: PrecAnd},
+	{Op: "==", Prec: PrecCompare},
+	{Op: "!=", Prec: PrecCompare},
+	{Op: "<", Prec: PrecCompare},
+	{Op: "<=", Prec: PrecCompare},
+	{Op: "+", Prec: PrecAdd},
+	{Op: "-", Prec: PrecAdd},
+	{Op: "*", Prec: PrecMul},
+}
+
+// LookupBinaryOp returns the pinned spec for op.
+func LookupBinaryOp(op string) (OpSpec, bool) {
+	for _, spec := range BinaryOperators {
+		if spec.Op == op {
+			return spec, true
+		}
+	}
+	return OpSpec{}, false
+}
+
+// BinaryPrecedence returns the binding power of op, or PrecIfExpr when op is
+// not a v1 binary operator.
+func BinaryPrecedence(op string) int {
+	if spec, ok := LookupBinaryOp(op); ok {
+		return spec.Prec
+	}
+	return PrecIfExpr
+}
+
+// RightAssociative reports whether op associates to the right.
+func RightAssociative(op string) bool {
+	spec, ok := LookupBinaryOp(op)
+	return ok && spec.RightAssoc
+}

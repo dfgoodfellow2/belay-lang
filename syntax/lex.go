@@ -9,14 +9,22 @@ import (
 // Lexer turns Belay source into tokens. It is a single-pass hand-rolled
 // scanner: whitespace and `#` comments are skipped, and a `{ ... }` body is
 // captured as one opaque BODY token (with balanced braces, strings, and
-// comments respected) because M1 does not parse bodies.
+// comments respected) at the declaration level.
+//
+// A second mode re-lexes that captured text as a body (NewBodyLexerAt). Body
+// mode is where newlines become significant (TokNewline), where `{` and `}`
+// are ordinary block delimiters rather than a capture, and where `+ - *` are
+// operators. The outer lexer is unchanged: out-of-grammar body text still
+// round-trips as an opaque token.
 type Lexer struct {
-	src     []byte
-	off     int
-	line    int
-	col     int
-	pending []Token
-	err     *belayerr.Err
+	src      []byte
+	off      int
+	line     int
+	col      int
+	pending  []Token
+	err      *belayerr.Err
+	bodyMode bool
+	lastKind TokenKind
 }
 
 // NewLexer returns a lexer over src starting at line 1, column 1.
@@ -26,7 +34,8 @@ func NewLexer(src []byte) *Lexer {
 
 // NewLexerAt returns a lexer whose first byte is at the given 1-based source
 // coordinate. It is used to re-lex a block body captured by the outer lexer so
-// that body diagnostics carry absolute file positions.
+// that body diagnostics carry absolute file positions. It keeps declaration
+// mode; use NewBodyLexerAt for bodies.
 func NewLexerAt(src []byte, line, col int) *Lexer {
 	if line < 1 {
 		line = 1
@@ -37,12 +46,28 @@ func NewLexerAt(src []byte, line, col int) *Lexer {
 	return &Lexer{src: src, line: line, col: col}
 }
 
+// NewBodyLexerAt returns a lexer in body mode: newlines are significant
+// statement boundaries (subject to the continuation rule), braces delimit
+// blocks instead of capturing them, and arithmetic operators are lexed.
+func NewBodyLexerAt(src []byte, line, col int) *Lexer {
+	l := NewLexerAt(src, line, col)
+	l.bodyMode = true
+	return l
+}
+
 // Err returns the first lexical error encountered, or nil.
 func (l *Lexer) Err() *belayerr.Err { return l.err }
 
 // Next returns the next token. At end of input it returns a TokEOF token
-// repeatedly.
-func (l *Lexer) Next() Token {
+// repeatedly. In body mode, statement-separating newlines are returned as
+// TokNewline tokens; continuations are swallowed per the pinned rule.
+func (l *Lexer) Next() (tok Token) {
+	defer func() {
+		if tok.Kind != TokNewline && tok.Kind != TokBody {
+			l.lastKind = tok.Kind
+		}
+	}()
+
 	if len(l.pending) > 0 {
 		t := l.pending[0]
 		l.pending = l.pending[1:]
@@ -50,9 +75,19 @@ func (l *Lexer) Next() Token {
 	}
 
 	for {
-		c := l.cur()
 		if l.off >= len(l.src) {
 			return l.token(TokEOF, "", l.line, l.col, l.off)
+		}
+		c := l.cur()
+		if c == '\n' && l.bodyMode {
+			if l.continuesLine() {
+				l.advance()
+				continue
+			}
+			nl := l.token(TokNewline, "\n", l.line, l.col, l.off)
+			l.advance()
+			l.skipBlankLines()
+			return nl
 		}
 		if isSpace(c) {
 			l.advance()
@@ -92,6 +127,11 @@ func (l *Lexer) Next() Token {
 		return l.lexAtom(startLine, startCol, startPos)
 	case c == '{':
 		l.advance()
+		if l.bodyMode {
+			// Inside a body a brace delimits a nested block (if/else);
+			// the body parser consumes it directly.
+			return l.token(TokLBrace, "{", startLine, startCol, startPos)
+		}
 		bodyLine, bodyCol, bodyPos := l.line, l.col, l.off
 		inner, closeTok := l.scanBody()
 		l.pending = append(l.pending,
@@ -128,7 +168,20 @@ func (l *Lexer) Next() Token {
 			l.advance()
 			return l.token(TokArrow, "->", startLine, startCol, startPos)
 		}
+		if l.bodyMode {
+			return l.token(TokMinus, "-", startLine, startCol, startPos)
+		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `-` (did you mean `->`?)")
+	case '+':
+		if l.bodyMode {
+			return l.token(TokPlus, "+", startLine, startCol, startPos)
+		}
+		return l.invalid(startLine, startCol, startPos, "unexpected `+`")
+	case '*':
+		if l.bodyMode {
+			return l.token(TokStar, "*", startLine, startCol, startPos)
+		}
+		return l.invalid(startLine, startCol, startPos, "unexpected `*`")
 	case '=':
 		if l.cur() == '=' {
 			l.advance()
@@ -150,6 +203,84 @@ func (l *Lexer) Next() Token {
 	}
 
 	return l.invalid(startLine, startCol, startPos, "unexpected character "+quoteByte(c))
+}
+
+// continuesLine reports whether the newline at the current offset is a
+// continuation (and must not become a statement boundary). The pinned rule:
+// a newline continues when the previous token is a binary operator or an open
+// paren, or the next significant token begins with a binary operator or a
+// closing paren.
+func (l *Lexer) continuesLine() bool {
+	switch l.lastKind {
+	case TokPlus, TokMinus, TokStar, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
+		return true
+	}
+	return l.nextLineContinues()
+}
+
+// nextLineContinues looks ahead past whitespace and comments to the first
+// significant byte and reports whether it leads a continuation token.
+func (l *Lexer) nextLineContinues() bool {
+	i := l.off
+	for i < len(l.src) {
+		c := l.src[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i++
+			continue
+		}
+		if c == '#' {
+			for i < len(l.src) && l.src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		break
+	}
+	if i >= len(l.src) {
+		return false
+	}
+	c := l.src[i]
+	switch c {
+	case '+', '*', '<', ')':
+		return true
+	case '-':
+		// `->` is an arrow, not an operator.
+		return i+1 >= len(l.src) || l.src[i+1] != '>'
+	case '=':
+		return i+1 < len(l.src) && l.src[i+1] == '='
+	case '!':
+		return i+1 < len(l.src) && l.src[i+1] == '='
+	}
+	if isIdentStart(c) {
+		j := i
+		for j < len(l.src) && isIdentPart(l.src[j]) {
+			j++
+		}
+		switch string(l.src[i:j]) {
+		case "and", "or", "implies":
+			return true
+		}
+	}
+	return false
+}
+
+// skipBlankLines consumes indentation and blank lines after an emitted
+// statement boundary, so a run of blank lines produces one TokNewline.
+func (l *Lexer) skipBlankLines() {
+	for l.off < len(l.src) {
+		c := l.cur()
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			l.advance()
+			continue
+		}
+		if c == '#' {
+			for l.off < len(l.src) && l.cur() != '\n' {
+				l.advance()
+			}
+			continue
+		}
+		return
+	}
 }
 
 // lexWord scans an identifier, a dotted name, a registry-style name, or a

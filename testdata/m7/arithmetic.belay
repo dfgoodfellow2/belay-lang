@@ -1,0 +1,9 @@
+# M7.1 arithmetic: operators bind by the pinned precedence table.
+
+fn total(items: Int, unit: Int) -> Int
+{
+  let base = items * unit
+  let shipping = 5 + 2 * 3
+  let discount = (base + shipping) * 2
+  base + shipping - discount
+}

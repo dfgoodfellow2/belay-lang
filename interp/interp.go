@@ -100,6 +100,10 @@ func (in *Interp) invoke(fn *Func, args []Value, line, col int) (Value, *belayer
 // A body with no return expression yields Unit, matching the AST contract.
 func (in *Interp) evalBody(fn *Func, env *Env) (Value, *belayerr.Err) {
 	for _, st := range fn.Body.Stmts {
+		if st.Kind != syntax.StmtLet {
+			return nil, belayerr.Runtime(st.Line, st.Col,
+				"operator and if statements are not interpreted until M7.2")
+		}
 		if err := in.tick(st.Line, st.Col); err != nil {
 			return nil, err
 		}
@@ -397,6 +401,12 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.FieldBodyExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
+		return x.Line, x.Col
+	case *syntax.BinExpr:
+		return x.Line, x.Col
+	case *syntax.UnaryExpr:
+		return x.Line, x.Col
+	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

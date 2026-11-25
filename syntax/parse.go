@@ -631,6 +631,13 @@ func (p *parser) parseBlock(what string) (string, *Body) {
 	if err != nil {
 		return body, nil
 	}
+	// Store the canonical rendering as the lossless re-render source unless
+	// the body has comments (which the parsed tree cannot represent). This
+	// keeps the stored text and the formatter's output byte-identical, so
+	// parse->format->parse preserves the whole AST including Body.
+	if !HasBodyComment(body) {
+		body = RenderBody(parsed)
+	}
 	return body, stripBody(parsed)
 }
 

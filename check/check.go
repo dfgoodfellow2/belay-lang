@@ -108,9 +108,14 @@ func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *s
 	c.summary.Functions = append(c.summary.Functions, fs)
 }
 
-// checkBody walks `let` bindings and the implicit-return expression.
+// checkBody walks `let` bindings and the implicit-return expression. Operator
+// and `if` statements are parsed but not type-checked until M7.2; they are
+// skipped here so an M7.1 body cannot mask a binding check.
 func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body, ret Type, site syntax.DeclSite) {
 	for _, st := range body.Stmts {
+		if st.Kind != syntax.StmtLet {
+			continue
+		}
 		expected := UnknownType()
 		where := "let binding `" + st.Name + "`"
 		if st.Ann != nil {
@@ -301,6 +306,12 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.FieldBodyExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
+		return x.Line, x.Col
+	case *syntax.BinExpr:
+		return x.Line, x.Col
+	case *syntax.UnaryExpr:
+		return x.Line, x.Col
+	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

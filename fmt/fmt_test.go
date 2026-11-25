@@ -209,3 +209,75 @@ func TestFormatAllTestdataFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalOperatorExpressions(t *testing.T) {
+	got := formatSource(t, `fn p(a: Int, b: Int, c: Int) -> Int
+{
+  let x=(a)
+  let y = a+b*c
+  let z = (a+b)*c
+  let w = (a implies b) implies c
+  let v = a implies (b implies c)
+  let u = -(-a) * b
+  x + y + z + w + v + u
+}
+`)
+	want := `fn p(a: Int, b: Int, c: Int) -> Int
+{
+  let x = a
+  let y = a + b * c
+  let z = (a + b) * c
+  let w = (a implies b) implies c
+  let v = a implies b implies c
+  let u = --a * b
+  x + y + z + w + v + u
+}
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestFormatM7Fixtures pins the round-trip property on the M7 fixture
+// subdirectory: parse -> format -> parse yields an equal AST, and the
+// formatter is a fixed point.
+func TestFormatM7Fixtures(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "testdata", "m7", "*.belay"))
+	if err != nil {
+		t.Fatalf("glob fixtures: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no M7 fixtures found")
+	}
+	for _, path := range paths {
+		path := path
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			want, err := syntax.Parse(path, src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			first, err := belayfmt.FormatSource(path, src)
+			if err != nil {
+				t.Fatalf("format: %v", err)
+			}
+			got, err := syntax.Parse(path+" (formatted)", first)
+			if err != nil {
+				t.Fatalf("reparse formatted: %v\n%s", err, first)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("AST changed after round trip:\n%s", first)
+			}
+			second, err := belayfmt.FormatSource(path+" (formatted)", first)
+			if err != nil {
+				t.Fatalf("format twice: %v", err)
+			}
+			if !bytes.Equal(first, second) {
+				t.Fatalf("formatter is not a fixed point:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+			}
+		})
+	}
+}

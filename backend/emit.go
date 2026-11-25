@@ -50,6 +50,15 @@ func Emit(src []byte, f *syntax.File, seed int64) (string, error) {
 	}
 
 	for _, fn := range prog.Order {
+		if bad, line, col := firstUnsupported(fn.Body); bad {
+			return "", belayerr.Build(line, col,
+				"body operators and `if`/`else` are not supported by the C backend until M7.2",
+				"C backend v1 lowers the operator-free fragment only",
+				"run the program with `belay run` after M7.2 lands")
+		}
+	}
+
+	for _, fn := range prog.Order {
 		if h := findHole(fn.Body); h != nil {
 			return "", belayerr.Hole(h.Line, h.Col, "", "the C backend body", nil)
 		}
@@ -135,6 +144,9 @@ func collectNamespaces(fns []*interp.Func) []namespace {
 			env[p.Name] = true
 		}
 		for _, st := range fn.Body.Stmts {
+			if st.Kind != syntax.StmtLet {
+				continue
+			}
 			collectExprNamespaces(st.Value, env, seen)
 			env[st.Name] = true
 		}
@@ -180,6 +192,9 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 		return nil
 	}
 	for _, st := range b.Stmts {
+		if st.Kind != syntax.StmtLet {
+			continue
+		}
 		if h := findHoleExpr(st.Value); h != nil {
 			return h
 		}
@@ -188,6 +203,51 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 		return findHoleExpr(b.Result)
 	}
 	return nil
+}
+
+// firstUnsupported reports the first node outside the M5b lowering fragment:
+// any non-let statement or any operator/if expression.
+func firstUnsupported(b *syntax.Body) (bool, int, int) {
+	if b == nil {
+		return false, 0, 0
+	}
+	for _, st := range b.Stmts {
+		if st.Kind != syntax.StmtLet {
+			return true, st.Line, st.Col
+		}
+		if bad, line, col := exprUnsupported(st.Value); bad {
+			return true, line, col
+		}
+	}
+	if b.HasResult {
+		return exprUnsupported(b.Result)
+	}
+	return false, 0, 0
+}
+
+func exprUnsupported(e syntax.BodyExpr) (bool, int, int) {
+	switch x := e.(type) {
+	case *syntax.BinExpr:
+		return true, x.Line, x.Col
+	case *syntax.UnaryExpr:
+		return true, x.Line, x.Col
+	case *syntax.IfExpr:
+		return true, x.Line, x.Col
+	case *syntax.CallBodyExpr:
+		if bad, line, col := exprUnsupported(x.Callee); bad {
+			return bad, line, col
+		}
+		for _, a := range x.Args {
+			if bad, line, col := exprUnsupported(a); bad {
+				return bad, line, col
+			}
+		}
+	case *syntax.FieldBodyExpr:
+		return exprUnsupported(x.Recv)
+	case *syntax.ParenBodyExpr:
+		return exprUnsupported(x.Inner)
+	}
+	return false, 0, 0
 }
 
 func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
@@ -235,6 +295,9 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func) {
 	w.WriteString("  bel_enter(g, line, col);\n")
 
 	for _, st := range fn.Body.Stmts {
+		if st.Kind != syntax.StmtLet {
+			continue
+		}
 		fmt.Fprintf(w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
 		v := fe.expr(st.Value)
 		name := fe.newLocal()
@@ -575,6 +638,12 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.FieldBodyExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
+		return x.Line, x.Col
+	case *syntax.BinExpr:
+		return x.Line, x.Col
+	case *syntax.UnaryExpr:
+		return x.Line, x.Col
+	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return bodyExprPos(x.Inner)

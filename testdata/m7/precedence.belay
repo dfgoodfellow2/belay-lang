@@ -1,0 +1,12 @@
+# M7.1 precedence tricks. Right-associative `implies`; minimal parens.
+
+fn precedence(a: Int, b: Int, c: Int) -> Int
+{
+  let implied = a implies b implies c
+  let grouped = (a implies b) implies c
+  let diff = a - (b - c)
+  let flat = a - b - c
+  let scaled = -(a + b) * c
+  let chained = a + b * c
+  implied + grouped + diff + flat + scaled + chained
+}

@@ -185,20 +185,20 @@ func contractLines(contracts []syntax.Contract) []string {
 	return out
 }
 
-// bodyText chooses the canonical body text. When the body parsed cleanly and
-// the parsed form renders back to exactly the stored canonical text, the
-// rendering from the parsed form is used; otherwise (comments, redundant
-// grouping, or syntax outside the body grammar) the stored canonical text is
-// used verbatim. The two paths agree byte-for-byte whenever the parsed form is
-// lossless, so formatting stays a fixed point.
+// bodyText chooses the canonical body text. When the body parsed cleanly, the
+// parsed form renders canonically; a body containing comments keeps its
+// stored text verbatim so comments survive. A body outside the grammar also
+// keeps its stored canonical text. The two paths agree byte-for-byte whenever
+// the parsed form is already canonical, so formatting stays a fixed point.
 func bodyText(raw string, parsed *syntax.Body) string {
 	if parsed == nil {
 		return raw
 	}
-	if rendered := syntax.RenderBody(parsed); rendered == raw {
-		return rendered
+	rendered := syntax.RenderBody(parsed)
+	if rendered == raw || syntax.HasBodyComment(raw) {
+		return raw
 	}
-	return raw
+	return rendered
 }
 
 // bodyLines renders a canonical body at the given indentation. An empty body

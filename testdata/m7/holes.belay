@@ -1,0 +1,11 @@
+# M7.1 holes compose with operators and if conditions.
+
+fn incomplete(n: Int) -> Int
+{
+  let x = ... + 1
+  if ... {
+    n
+  } else {
+    x
+  }
+}

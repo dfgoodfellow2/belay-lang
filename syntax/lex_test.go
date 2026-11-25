@@ -232,3 +232,106 @@ func TestLexEllipsis(t *testing.T) {
 		t.Errorf("body ellipsis 1 = %d:%d, want 4:1", body[1].Line, body[1].Col)
 	}
 }
+
+func lexBodyAll(t *testing.T, src string) []Token {
+	t.Helper()
+	l := NewBodyLexerAt([]byte(src), 1, 1)
+	var toks []Token
+	for i := 0; i < 10000; i++ {
+		tok := l.Next()
+		toks = append(toks, tok)
+		if tok.Kind == TokEOF {
+			return toks
+		}
+	}
+	t.Fatalf("body lexer did not terminate on %q", src)
+	return nil
+}
+
+func TestBodyLexerEmitsNewlines(t *testing.T) {
+	toks := lexBodyAll(t, "let x = 1\nlet y = 2\n")
+	got := kinds(toks)
+	want := []TokenKind{
+		TokLet, TokIdent, TokAssign, TokInt, TokNewline,
+		TokLet, TokIdent, TokAssign, TokInt, TokNewline,
+		TokEOF,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("token %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestBodyLexerTrailingContinuation(t *testing.T) {
+	cases := []string{
+		"let x = 1 +\n2\n",
+		"let x = 1 *\n2\n",
+		"let x = f(\n2)\n",
+		"let x = a and\nb\n",
+	}
+	for _, src := range cases {
+		toks := lexBodyAll(t, src)
+		for _, tok := range toks {
+			if tok.Kind == TokNewline && tok.Line == 1 {
+				t.Errorf("%q: unexpected statement boundary at end of line 1", src)
+			}
+		}
+	}
+}
+
+func TestBodyLexerLeadingContinuation(t *testing.T) {
+	cases := []string{
+		"let x = 1\n+ 2\n",
+		"let x = a\n  and b\n",
+		"let x = f(a\n+ b)\n",
+		"let x = (a\n)\n",
+	}
+	for _, src := range cases {
+		toks := lexBodyAll(t, src)
+		if len(toks) > 0 && toks[0].Line == 1 {
+			for _, tok := range toks {
+				if tok.Kind == TokNewline && tok.Line == 1 {
+					t.Errorf("%q: unexpected boundary after line 1", src)
+				}
+			}
+		}
+	}
+}
+
+func TestBodyLexerCollapsesBlankLines(t *testing.T) {
+	toks := lexBodyAll(t, "1\n\n\n   \n2")
+	nl := 0
+	for _, tok := range toks {
+		if tok.Kind == TokNewline {
+			nl++
+		}
+	}
+	if nl != 1 {
+		t.Fatalf("newline tokens = %d, want 1: %v", nl, kinds(toks))
+	}
+}
+
+func TestBodyLexerOperators(t *testing.T) {
+	toks := lexBodyAll(t, "- + * ->")
+	got := kinds(toks)
+	want := []TokenKind{TokMinus, TokPlus, TokStar, TokArrow, TokEOF}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestOuterLexerKeepsBareDashError(t *testing.T) {
+	l := NewLexer([]byte("-"))
+	if tok := l.Next(); tok.Kind != TokInvalid {
+		t.Fatalf("outer lexer token = %v, want invalid", tok.Kind)
+	}
+	if l.Err() == nil {
+		t.Fatal("outer lexer should error on a bare `-`")
+	}
+}

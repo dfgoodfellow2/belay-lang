@@ -1,10 +1,10 @@
-# Belay grammar (M2 surface syntax)
+# Belay grammar (M7 surface syntax)
 
-Status: **M2**. This grammar is the surface accepted by the M2 parser and
-body checker. It covers full surface syntax: declarations, signatures, contract
-blocks, law claims, and parsed bodies (`let` bindings plus an implicit-return
-expression). Bodies are simply typed and operator-free; dependent features stay
-in signatures and laws.
+Status: **M7**. This grammar is the surface accepted by the M7.1 parser and
+body checker. It covers declarations, signatures, contract blocks, law claims,
+and parsed bodies (statements plus an implicit-return expression with operators
+and `if`/`else`). Type checking, VC generation, interpretation, and C emission
+for the new body forms are M7.2; M7.1 parses and canonicalizes them.
 
 The normative one-page production set:
 
@@ -78,9 +78,9 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
 - **Comments.** `#` starts a line comment and runs to end of line. Comments
   are skipped everywhere except inside an opaque body, where they are retained
   verbatim.
-- **Whitespace.** Space, tab, CR, and LF are insignificant between tokens.
-  There are no statement terminators and no significant newlines outside
-  claims (see ambiguity 11).
+- **Whitespace.** Space, tab, CR, and LF are insignificant between tokens
+  outside bodies. Inside a body, a newline is a statement boundary (see "M7
+  body grammar"); `see ambiguity 11` for claims.
 - **Identifiers.** ASCII `[A-Za-z_][A-Za-z0-9_]*`. A dotted continuation is
   allowed after a dot, and a dotted segment may begin with a digit, so a
   version such as `v0.4.1` is one token. A `/` continuation keeps registry
@@ -92,28 +92,35 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   by prefix.
 - **Strings.** Double-quoted, with `\n`, `\t`, `\r`, `\"`, and `\\` escapes.
 - **Integers.** Decimal digits.
-- **Bodies.** A body is parsed as `let` statements followed by one final
-  expression (see "M2 body grammar"). An empty body is legal. The lexer still
-  captures each `{ ... }` as one brace-balanced, comment-and-string-aware token
-  internally; the parser canonicalizes that text, re-parses it as a body, and
-  keeps the canonical text as the lossless re-render source. A body outside the
-  M2 grammar (for example a nested `if`) stays opaque for formatting and is
-  reported by `belay check` as `E_PARSE` at its absolute position.
+- **Bodies.** A body is a statement list plus an optional final expression
+  (see "M7 body grammar"). An empty body is legal. The lexer captures each
+  `{ ... }` as one brace-balanced, comment-and-string-aware token internally,
+  then re-lexes that text in body mode, and keeps the canonical text as the
+  lossless re-render source. A body still outside the M7 grammar (for example
+  `match`) stays opaque for formatting and is reported by `belay check` as
+  `E_PARSE` at its absolute position.
 - **`trusted`.** Not a reserved word. Immediately after `foreign` it is
   read contextually as the trusted-tier modifier; elsewhere it is an ordinary
   identifier.
 
 Reserved words: `fn route foreign verb law scope requires ensures bounds
-accepted_risk for all in and or implies as let GET POST PUT DELETE registry`.
+accepted_risk for all in and or implies as let if else GET POST PUT DELETE
+registry`.
 
-## M2 body grammar
+## M7 body grammar
 
 ```ebnf
-Body       := Stmt* Expr?
-Stmt       := "let" ident (":" Type)? "=" Expr
-Expr       := Postfix
+Body       := Stmt* (Expr | IfExpr)?
+Stmt       := LetStmt | CallStmt | IfStmt
+LetStmt    := "let" ident (":" Type)? "=" Expr
+CallStmt   := Postfix                      # bare call used for its effect
+IfStmt     := IfExpr                       # branch values discarded
+Expr       := Binary
+Binary     := Unary (binop Unary)*         # precedence climbing, see the table
+Unary      := "-" Unary | Postfix
 Postfix    := Atom ( "(" Args? ")" | "." ident )*
-Atom       := sym | string | int | atom | "(" Expr ")" | "..."
+Atom       := sym | string | int | atom | "(" Expr ")" | IfExpr | "..."
+IfExpr     := "if" Expr "{" Body "}" ("else" (IfExpr | "{" Body "}"))?
 Args       := Expr ("," Expr)* [","]
 sym        := ident ("." ident)*            # lexer merges dotted names
 atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
@@ -121,37 +128,89 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
 
 Rules:
 
-1. **The last expression is the implicit return.** A body must end with an
-   expression. A body with statements and no final expression is a parse error;
-   silently dropping the bindings' work would hide intent.
-2. **No newline tokens, no operators.** Statements are newline-insensitive.
-   There is no infix grammar in a body, so a postfix expression ends at the
-   first token that cannot continue it; the next `let` (or end of body) starts
-   the next statement. `let x = 1 2` therefore parses as a binding followed by
-   the return expression `2`. Put one statement per line as a matter of style;
-   the canonical formatter does.
-3. **No block expressions.** `if`, `match`, and nested `{}` are outside M2.
-   They remain opaque text for formatting and become `E_PARSE` in `belay
-   check`, rather than being rejected at parse time, so M1 fixtures keep their
-   byte-stable round-trips.
-4. **Holes.** `...` is a typed hole. It is not a value: the checker reports
+1. **Newlines are significant (Python-shaped).** Inside a body the lexer
+   emits a statement boundary at a newline. A newline **does not** end a
+   statement when:
+   - the line ends with a binary operator (`+ - * == != < <= and or
+     implies`) or an open paren `(`; or
+   - the next significant line begins with a binary operator or a closing
+     paren `)`.
+
+   The second form is *leading continuation*: `let x = a` followed by a line
+   starting with `+ b` is one expression. Blank lines collapse into one
+   boundary. Canonical form keeps continuations with the operator at the end
+   of the preceding line.
+2. **The last expression is the implicit return.** A body must end with an
+   expression (or be empty). A body with statements and no final expression is
+   a parse error; silently dropping the bindings' work would hide intent. A
+   trailing bare call is that value (session-41 decision 4); use
+   `let _ = f(x)` to discard a call's result deliberately.
+3. **Statement forms.** A non-final expression statement must be a bare call
+   (an effect) or an `if`. Any other non-final expression is `E_PARSE`: only
+   the final expression returns. `let` bindings, bare calls, and `if`
+   statements are the three statement forms.
+4. **`if`/`else`.** `if COND { ... } else { ... }`; `else if` chains nest in
+   the else position. A condition is an ordinary body expression, so it
+   includes arithmetic and comparisons (`if x + 1 < n { ... }`).
+   - **Statement position** (followed by another statement): an `if` may omit
+     `else`, and each branch is a statement list. A branch's trailing
+     expression is the branch's value and is discarded.
+   - **Expression position** (a `let` value, an argument, an operand, or the
+     body's final expression): every branch must end with a value, and an
+     `if` without `else` is `E_PARSE` — an expression must cover every branch.
+5. **Holes.** `...` is a typed hole. It is not a value: the checker reports
    `E_HOLE` with the expected type and in-scope candidates, then treats the
    hole's type as `Unknown` so one hole does not cascade into type errors.
-5. **Capability method calls are effects.** A call whose receiver is a
+   Holes compose with operators and conditions (`... + 1`,
+   `if ... { } else { }`) and keep their source positions.
+6. **Capability method calls are effects.** A call whose receiver is a
    parameter whose type head contains `Capability` is an effect invocation. It
    is allowed (the capability is in scope) and recorded in the per-function
    summary. Its result is opaque (`Unknown`), as is any field selected from an
    opaque result.
-6. **Callee heads.** The lexer merges dotted names, so `db.row(id)` is one
+7. **Callee heads.** The lexer merges dotted names, so `db.row(id)` is one
    symbol head `db` with method tail `row`. If the head resolves in the
    environment, it is a receiver/method. If the head does not resolve and is
    capitalized (`Report.render(...)`), it is treated as a type/static call and
    its result is opaque. If the head does not resolve and is lowercase, it is a
    typo: `E_UNMATCHED_WORD` with did-you-mean candidates. Bare calls (`f(x)`)
-   are recorded for M3 cross-file resolution and are not rejected.
-7. **Locality.** Only parameters and earlier `let` bindings are in scope.
+   are recorded for cross-file resolution and are not rejected.
+8. **Locality.** Only parameters and earlier `let` bindings are in scope.
    Cross-file functions, stdlib signatures, taint, and requirement checking are
-   M3+; the checker records an effect/call summary as the seam they consume.
+   later milestones; the checker records an effect/call summary as the seam
+   they consume.
+
+### Historical note
+
+The M2 body grammar (operator-free; statements newline-insensitive; `if` and
+nested blocks opaque) is **superseded**. Those rules are kept only as history:
+the operator-free fragment is now a strict subset of the M7 grammar, and every
+M2-legal body parses identically except that newlines now separate statements.
+`match` remains outside the grammar and stays opaque for formatting.
+
+## Operator precedence (pinned)
+
+The table below is the single source of truth (`syntax.BinaryOperators` in
+`syntax/ops.go`), lowest binding power first. Everything is left-associative
+except `implies`, which is right-associative.
+
+| Level | Operators              | Associativity | Notes                          |
+|-------|------------------------|---------------|--------------------------------|
+| 1     | `implies`              | right         | `a implies b implies c` =      |
+|       |                        |               | `a implies (b implies c)`      |
+| 2     | `or`                   | left          |                                |
+| 3     | `and`                  | left          |                                |
+| 4     | `== != < <=`           | left          | comparisons share one level    |
+| 5     | `+ -`                  | left          |                                |
+| 6     | `*`                    | left          |                                |
+| 7     | unary `-`              | prefix        | binds tighter than `*`         |
+| 8     | calls, field access,   | postfix       | binds tightest                |
+|       | parenthesized group    |               |                                |
+
+`div` and `mod` are deliberately absent (session 41): Go and SMT-LIB disagree
+on negative division. `>` and `>=` are not in v1; write `b < a` or extend the
+table deliberately.
+
 
 ## Canonical form
 
@@ -204,6 +263,21 @@ There is exactly one formatted form. Everything below is enforced by
   contract order at parse time, so `fmt` and AST equality agree.
 - **Claims:** `->` is normalized to `implies`. Grouping parentheses are
   re-inserted only where precedence requires them.
+- **Body statements:** one statement per line; every `let` prints as
+  `let name: Type = expr` (annotation preserved only when written).
+- **Body expressions:** minimal parentheses from the pinned precedence table,
+  single spaces around every binary operator, no space after unary `-`, and
+  calls/field selections printed as written (`f(x)`, `x.f`). Parentheses are
+  emitted only when grouping or associativity demands them:
+  - `a + b * c` stays bare; `(a + b) * c` keeps its parentheses.
+  - `a implies b implies c` is right-associative and prints without inner
+    parentheses; `(a implies b) implies c` prints with them.
+  - `-x * y` is `(-x) * y` and prints `-x * y`; `-(x * y)` prints
+    `-(x * y)`.
+  - Continuations keep the binary operator at the end of the first line.
+- **Body `if`/`else`:** `if cond {` then a two-space-indented branch, then
+  `}`; `else` and `else if` follow on the closing-brace line. An empty branch
+  collapses to `{}`.
 - **Bounds and accepted risks** are sorted.
 - **The registry header** prints first, once.
 - **Comments** outside bodies are not represented in the AST and are therefore
@@ -254,7 +328,7 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
 These are the places where the one-page grammar and the worked examples did
 not line up, and the reading this implementation chose. They are kept as the
 historical M1 record for the declaration surface; the body productions added in
-M2 are specified in "M2 body grammar" above, and the body checker's rules
+M2 are specified in "M7 body grammar" above, and the body checker's rules
 (holes, effects, callee heads) are stated there.
 
 1. **Type bracket syntax.** The production block writes `ident"["Type"]"`
@@ -306,7 +380,7 @@ M2 are specified in "M2 body grammar" above, and the body checker's rules
     examples always have one), and canonical output always prints the
     parentheses, including `()` when the route takes no parameters.
 
-## What M2 deliberately does not do
+## What M7.1 deliberately does not do
 
 - No name resolution for contract words: they are recorded, not looked up.
 - No arity or named-argument normalization for verbs.
@@ -314,11 +388,14 @@ M2 are specified in "M2 body grammar" above, and the body checker's rules
   proving. Body checking is local to parameters and earlier `let` bindings;
   capability method results are opaque `Unknown` until stdlib and foreign
   signatures exist.
-- No block expressions or infix operators in bodies; a body outside the M2
-  grammar stays opaque for formatting and is `E_PARSE` in `belay check`.
+- **No type checking, VC generation, interpretation, or C emission for the new
+  body forms.** Operators and `if`/`else` parse and format canonically; the
+  checker skips operator/`if` statements, the interpreter refuses them, and
+  the C backend rejects them until M7.2.
+- `match` and other block expressions remain outside the grammar; such a body
+  stays opaque for formatting and is `E_PARSE` in `belay check`.
+- No `div`/`mod`, `>`, or `>=` in v1.
 - No formatting of comments outside bodies.
-- No declaration-time GET-safety enforcement (write-class capability params on
-  `GET` routes).
 
 The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on
 all of them.
