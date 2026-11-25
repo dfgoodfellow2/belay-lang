@@ -1,0 +1,8 @@
+# testdata/project/contracts/caller_ok.belay — the caller states the callee's
+# requirement, so the cross-file call obligation is PROVEN.
+
+fn caller(n: Int) -> Int
+  requires smt.le(0, n)
+{
+  guarded(n)
+}

@@ -1,0 +1,8 @@
+# testdata/project/contracts/unknown_callee.belay — the callee's requirement is
+# an opaque predicate, so a cross-file obligation over it is honestly UNKNOWN.
+
+fn gate(p: Principal<Student>) -> Int
+  requires live(p)
+{
+  0
+}

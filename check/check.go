@@ -19,7 +19,15 @@ type Result struct {
 // body diagnostics carry absolute line/column, while the AST keeps its
 // position-free parsed bodies for formatting and equality.
 func Check(src []byte, f *syntax.File) *Result {
-	c := &checker{summary: &Summary{}}
+	return CheckWithExternals(src, f, nil)
+}
+
+// CheckWithExternals checks a body with a set of known external names. M4 uses
+// it so a call to a project-declared foreign (`net.to(...)`) resolves as a
+// foreign call rather than an unknown-symbol error. A dotted callee whose full
+// spelling is in foreigns is recorded in the summary and left opaque.
+func CheckWithExternals(src []byte, f *syntax.File, foreigns map[string]bool) *Result {
+	c := &checker{summary: &Summary{}, foreigns: foreigns}
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
 	bi, di := 0, 0
@@ -43,8 +51,9 @@ func Check(src []byte, f *syntax.File) *Result {
 
 // checker accumulates diagnostics and the per-file summary.
 type checker struct {
-	errs    belayerr.List
-	summary *Summary
+	errs     belayerr.List
+	summary  *Summary
+	foreigns map[string]bool
 }
 
 func (c *checker) add(e *belayerr.Err) {
@@ -203,6 +212,12 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		}
 		sym, ok := scope.Lookup(head)
 		if !ok {
+			if c.foreigns[calleeExpr.Name] {
+				// A project-declared foreign: recorded for M4's
+				// bounds/accepted-risk summary, not an unknown symbol.
+				fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+				return UnknownType()
+			}
 			if looksLikeTypeName(head) {
 				// `Report.render(...)`: a type-namespace call.
 				fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})

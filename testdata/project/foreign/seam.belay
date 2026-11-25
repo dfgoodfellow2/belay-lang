@@ -1,0 +1,8 @@
+# testdata/project/foreign/seam.belay — a quarantined foreign declared in the
+# project. M4 records its bounds and accepted risk; the body stays outside the
+# language until the M5 sandbox harness.
+
+foreign net.to
+  bounds net.allow(.gemini_api)
+  (url: String) -> Int
+  accepted_risk: egress

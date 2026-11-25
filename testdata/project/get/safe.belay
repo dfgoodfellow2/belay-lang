@@ -1,0 +1,7 @@
+# testdata/project/get/safe.belay — a GET route may take a read-only
+# capability. The `Read` marker is heuristic v1's read-only signal.
+
+route GET /reports (db: DbCapability<Read>) -> Int
+{
+  0
+}

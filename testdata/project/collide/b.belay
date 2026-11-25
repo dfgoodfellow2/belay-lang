@@ -1,0 +1,7 @@
+# testdata/project/collide/b.belay — a cross-file duplicate of `shared` from
+# a.belay. `belay check` reports both positions.
+
+fn shared() -> Int
+{
+  0
+}

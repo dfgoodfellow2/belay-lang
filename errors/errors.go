@@ -75,6 +75,18 @@ const (
 	// ENoMain reports that a run had no entry point: no `fn main` and not
 	// exactly one function in the file. `belay run` exits 4.
 	ENoMain Code = "E_NO_MAIN"
+
+	// ENoCap reports a call-site capability requirement the caller cannot
+	// satisfy: the callee needs a capability argument and the caller passed
+	// nothing compatible. It is a declaration-time check in M4, reported at
+	// the call.
+	ENoCap Code = "E_NO_CAP"
+
+	// EGetSafety reports a GET route whose capability parameter is
+	// write-class under the M4 heuristic: a GET may only take capabilities
+	// whose type name or arguments carry a read-only marker (`Read`, `read`,
+	// or a standalone `ro`).
+	EGetSafety Code = "E_GET_SAFETY"
 )
 
 // Err is one structured diagnostic.
@@ -298,6 +310,64 @@ func NoMain(line, col int, fns []string) *Err {
 		hints = append(hints, "functions in this file: "+joinComma(fns))
 	}
 	return newErr(ENoMain, line, col, "no entry point: no `fn main` and not exactly one function", hints)
+}
+
+// NameCollision builds an E_COLLISION diagnostic for a duplicate top-level
+// name in a multi-file project. kind names the declaration form ("fn",
+// "route", "foreign", "verb", or "scope"). The later declaration is at
+// line/col in file; the first declaration is at firstLine/firstCol in
+// firstFile. Both positions are hints so an agent can jump to either.
+func NameCollision(line, col int, name, kind, file, firstFile string, firstLine, firstCol int) *Err {
+	hints := []string{
+		fmt.Sprintf("first declared as %s `%s` at %s:%d:%d", kind, name, firstFile, firstLine, firstCol),
+		"rename one declaration, or give a route an explicit `as name` override",
+	}
+	if file != "" && file != firstFile {
+		hints = append(hints, "the declarations are in different files; a project shares one top-level namespace")
+	}
+	return newErr(ECollision, line, col, "name collision: "+kind+" `"+name+"`", hints)
+}
+
+// NoCapability builds an E_NO_CAP diagnostic for a call whose callee requires a
+// capability argument the caller did not provide compatibly. provided is the
+// actual argument type, or "" when no argument was supplied; an unknown actual
+// type is rendered as "Unknown". candidates are the caller's in-scope
+// capability names, ranked by DidYouMean.
+func NoCapability(line, col int, callee, required, provided string, candidates []string) *Err {
+	var got string
+	switch provided {
+	case "":
+		got = "nothing"
+	case "Unknown":
+		got = "an unknown value"
+	default:
+		got = "`" + provided + "`"
+	}
+	hints := make([]string, 0, len(candidates)+3)
+	for _, cand := range DidYouMean(required, candidates) {
+		hints = append(hints, "did you mean capability `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "capabilities in scope: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"pass a compatible capability argument at the call site",
+		"capability compatibility is a match on the capability head and its type arguments")
+	return newErr(ENoCap, line, col,
+		"callee `"+callee+"` requires capability `"+required+"`, caller provides "+got, hints)
+}
+
+// GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares a
+// write-class capability parameter. The M4 classifier is a documented
+// heuristic: write-class means the capability type name or its type arguments
+// carry no read-only marker.
+func GetSafety(line, col int, route, param, typ string) *Err {
+	return newErr(EGetSafety, line, col,
+		"GET route `"+route+"` takes write-class capability `"+param+": "+typ+"`", []string{
+			"GET routes may only take read-only capabilities (heuristic v1: a type name or type argument containing `Read`, `read`, or a standalone `ro`)",
+			"declare the capability read-only, for example `DbCapability<Read>`",
+			"or use a non-GET method for a route that performs a write",
+		})
 }
 
 // RuntimeHole builds the runtime face of E_HOLE: a `...` reached during

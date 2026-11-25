@@ -1,0 +1,7 @@
+# testdata/project/contracts/caller_bad.belay — the caller does not establish
+# `0 <= n`, so the cross-file call obligation has a counterexample at 6:3.
+
+fn caller(n: Int) -> Int
+{
+  guarded(n)
+}

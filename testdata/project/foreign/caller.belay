@@ -1,0 +1,7 @@
+# testdata/project/foreign/caller.belay — the call resolves to the project's
+# foreign declaration (`seam.belay`) rather than an unknown symbol.
+
+fn fetch() -> Int
+{
+  net.to("https://example.test")
+}

@@ -37,6 +37,7 @@ type VC struct {
 	File        string
 	Function    string
 	Kind        string // "ensures", "call", or "law"
+	Callee      string // for Kind == "call", the resolved callee name
 	Claim       string // canonical claim text, for diagnostics
 	Line        int
 	Col         int
@@ -696,6 +697,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 			out = append(out, &VC{
 				Function:    e.name,
 				Kind:        "call",
+				Callee:      callee.Name,
 				Claim:       claim,
 				Line:        call.Line,
 				Col:         call.Col,
@@ -725,6 +727,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 			vc := &VC{
 				Function: e.name,
 				Kind:     "call",
+				Callee:   callee.Name,
 				Claim:    claim,
 				Line:     call.Line,
 				Col:      call.Col,

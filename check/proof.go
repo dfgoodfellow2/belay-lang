@@ -15,6 +15,8 @@ type ClaimResult struct {
 	Function       string
 	Kind           string
 	Claim          string
+	Callee         string // non-empty for Kind == "call"
+	CrossFile      bool   // the callee is declared in another source file
 	Line           int
 	Col            int
 	Verdict        Verdict
@@ -26,6 +28,7 @@ type ClaimResult struct {
 // Err converts a non-proven result into a structured diagnostic. A proven
 // claim returns nil.
 func (r ClaimResult) Err() *belayerr.Err {
+	var e *belayerr.Err
 	switch r.Verdict.Kind {
 	case VerdictViolated:
 		var values []string
@@ -34,12 +37,16 @@ func (r ClaimResult) Err() *belayerr.Err {
 				values = append(values, v.Name+" = "+v.Value)
 			}
 		}
-		return belayerr.Counterexample(r.Line, r.Col, r.Claim, values)
+		e = belayerr.Counterexample(r.Line, r.Col, r.Claim, values)
 	case VerdictUnknown:
-		return belayerr.Unknown(r.Line, r.Col, r.Claim, r.reason())
+		e = belayerr.Unknown(r.Line, r.Col, r.Claim, r.reason())
 	default:
 		return nil
 	}
+	if e != nil && r.CrossFile && r.File != "" && r.File != "<src>" && r.File != "<stdin>" {
+		e.Hints = append(e.Hints, "call site is in "+r.File+"; the callee is declared in another file")
+	}
+	return e
 }
 
 // reason merges the verdict reason with every skipped construct.
@@ -205,6 +212,7 @@ func evaluate(vc *VC, solver Solver) ClaimResult {
 		Function: vc.Function,
 		Kind:     vc.Kind,
 		Claim:    vc.Claim,
+		Callee:   vc.Callee,
 		Line:     vc.Line,
 		Col:      vc.Col,
 		VC:       vc,
@@ -371,11 +379,17 @@ func (c *vcContext) renameDisplay(smt, name string) {
 }
 
 // declInfo pairs one declaration with its keyword position and, for functions,
-// the position-bearing body used by call-site obligations.
+// the position-bearing body used by call-site obligations. M4's project pass
+// also reads the name and form of every decl to build the shared symbol table.
 type declInfo struct {
-	site syntax.DeclSite
-	fn   *FnLike
-	law  *syntax.LawDecl
+	site    syntax.DeclSite
+	kind    string
+	name    string
+	fn      *FnLike
+	law     *syntax.LawDecl
+	foreign *syntax.ForeignDecl
+	verb    *syntax.VerbDecl
+	scope   *syntax.ScopeDecl
 }
 
 // collectDecls walks declarations in source order, aligning them with
@@ -398,6 +412,8 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 		info := declInfo{site: site}
 		switch x := d.(type) {
 		case *syntax.FnDecl:
+			info.kind = "fn"
+			info.name = x.Name
 			info.fn = &FnLike{
 				Name:      x.Name,
 				Kind:      "fn",
@@ -408,8 +424,11 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 				Col:       site.Col,
 			}
 		case *syntax.RouteDecl:
+			name := syntax.EffectiveRouteName(x)
+			info.kind = "route"
+			info.name = name
 			info.fn = &FnLike{
-				Name:      syntax.EffectiveRouteName(x),
+				Name:      name,
 				Kind:      "route",
 				Params:    x.Params,
 				Contracts: x.Contracts,
@@ -417,7 +436,21 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 				Line:      site.Line,
 				Col:       site.Col,
 			}
+		case *syntax.ForeignDecl:
+			info.kind = "foreign"
+			info.name = x.Name
+			info.foreign = x
+		case *syntax.VerbDecl:
+			info.kind = "verb"
+			info.name = x.Name
+			info.verb = x
+		case *syntax.ScopeDecl:
+			info.kind = "scope"
+			info.name = x.Name
+			info.scope = x
 		case *syntax.LawDecl:
+			info.kind = "law"
+			info.name = x.Name
 			info.law = x
 		}
 		out = append(out, info)

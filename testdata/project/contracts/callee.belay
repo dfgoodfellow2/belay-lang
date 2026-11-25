@@ -1,0 +1,8 @@
+# testdata/project/contracts/callee.belay — a cross-file callee with a requires
+# contract. `belay check`/`belay proof` compose this claim at every call site.
+
+fn guarded(x: Int) -> Int
+  requires smt.le(0, x)
+{
+  x
+}

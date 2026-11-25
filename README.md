@@ -5,17 +5,20 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M3.5 implementation**: the surface
+This repository is the compiler. It is the **M4 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
 and central laws into verification conditions, sends SMT-LIB2 to the `z3` CLI
-as a subprocess, and reports either a proof or a concrete counterexample, and a
+as a subprocess, and reports either a proof or a concrete counterexample, a
 **tree-walking interpreter** (`belay run`) that executes bodies against the
 **gym** — the demo capability profile with a virtual filesystem, a seeded
-ScratchDb, a logical clock, seeded randomness, print, and an audit log. There
-is no taint tracker and no cross-file capability requirement checker yet;
-those are later by design.
+ScratchDb, a logical clock, seeded randomness, print, and an audit log — and
+**cross-file contract checking**: N files load as one project with a shared
+symbol table, calls resolve across files, callee capability parameters must be
+satisfied at the call site, callee `requires` claims become caller obligations,
+and GET routes may not take write-class capabilities. There is no taint tracker
+yet; that is later by design.
 
 ## The pitch
 
@@ -42,14 +45,14 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M3.5
+## Status: M4
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
 | Parsed bodies: `let` bindings plus an implicit-return expression | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -66,8 +69,12 @@ base kept small and machine-checked.
 | Counterexample emission (`E_COUNTEREXAMPLE`) with model values | done |
 | Central laws bound over matching functions; vacuous laws reported | done |
 | VERBS registry: `vSEMVER`, duplicates, append-only use-before-define | done |
-| Single-file call requirements composed from the M2 summary | done |
-| Cross-file capability requirements, taint tracking | M4+ |
+| Multi-file project loading, shared symbol table, cross-file `E_COLLISION` | done |
+| Cross-file call resolution: fn, foreign (bounds/risks), external | done |
+| Capability requirements at call sites (`E_NO_CAP`) | done |
+| Cross-file `requires` obligations composed as caller VCs | done |
+| GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
+| Taint tracking | M5+ |
 | Routes, foreign harness, real-data bindings | M5 |
 | Kernel-first self-hosting | M6 |
 
@@ -80,7 +87,10 @@ and a failure comes back as a concrete input, not proof-thrash. M3.5 makes code
 executable: `belay run` interprets the same checked bodies against the gym,
 where every effect is a capability the signature grants, every run is
 reproducible from its seed, and a step budget makes non-termination visible
-instead of hanging.
+instead of hanging. M4 makes the seams hold: N files are one project, calls
+resolve across files, callee capability requirements are checked at the call
+site, callee `requires` claims become caller obligations decided by the same
+proof gate, and GET routes are barred from write-class capabilities.
 
 ### What works today
 
@@ -158,10 +168,38 @@ instead of hanging.
 - The VERBS registry validates `registry NAME vSEMVER`, rejects duplicate verb
   names (`E_COLLISION`), and enforces append-only ordering: a verb may cite
   only verbs defined earlier, and self-reference is `E_PARSE`.
-- Single-file call requirements consume the M2 summary: at `guarded(n)` the
+- Call requirements consume the per-function summary: at `guarded(n)` the
   caller must establish `guarded`'s `requires` with the actual arguments.
   `belay check` surfaces definite violations; `belay proof` also reports
   obligations it cannot decide.
+- **Multi-file projects.** `belay check FILE...` and `belay proof FILE...` load
+  every named file as one project. Functions, routes, foreigns, verbs, and
+  scopes share a single top-level namespace; a duplicate name in two files is
+  `E_COLLISION` with both file and line positions. The VERBS registry and the
+  foreign table are project-wide.
+- **Cross-file resolution.** Each recorded call resolves against the project
+  table: another `fn`/route yields its summary (capability parameters and
+  `requires` contracts), a declared foreign yields its bounds and accepted
+  risks, and anything else is recorded as external, never rejected. A call to a
+  project foreign (`net.to(...)`) is accepted by body checking instead of
+  becoming an unknown-symbol error.
+- **Capability requirements at call sites.** A callee capability parameter must
+  receive a compatible capability argument. Compatibility is a match on the
+  capability head and its type arguments; a bare `DbCapability` accepts any
+  `DbCapability<...>`. Missing, unknown, or incompatible arguments are
+  `E_NO_CAP` at the call, with a did-you-mean over the caller's in-scope
+  capabilities. Satisfied requirements are recorded in the caller's summary.
+- **Cross-file obligations.** A callee's `requires` lines become caller
+  obligations with the actual arguments substituted, exactly as for same-file
+  calls. `belay check` surfaces a definite violation at the call site
+  (`E_COUNTEREXAMPLE`, exit 2); obligations the solver cannot decide (opaque
+  verbs, capability-method claims, compound arguments) are UNKNOWN and reported
+  by `belay proof` (exit 3), never silently treated as proven.
+- **GET-safety.** A `GET` route may not take a write-class capability parameter.
+  The M4 classifier is heuristic v1: read-only iff the capability type name or
+  one of its type arguments carries a `Read`/`read` marker or a standalone `ro`
+  token (so `DbCapability<Read>` is safe and `DbCapability` is not).
+  Violations are `E_GET_SAFETY` at declaration time.
 - The interpreted `smt.` pack (`smt.eq`, `smt.ne`, `smt.lt`, `smt.le`,
   `smt.gt`, `smt.ge`) is the M3 escape hatch for integer relations in
   contracts. Every other verb is encoded as an uninterpreted predicate: an
@@ -232,12 +270,13 @@ fuel without treating the source as ill-typed.
 
 ### `belay check` and `belay proof` exit codes
 
-Diagnostics are structured JSON on stderr. For `check`, exit 0 means the file
-checked clean; exit 1 is an I/O failure; exit 2 is a program error (including
-a definite single-file call-requirement violation). `E_HOLE` is a program
-error with a distinct code: exit 2 means the program is *incomplete* (a hole
-awaits an expression), which tooling can distinguish from a wrong program
-(`E_TYPE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_PARSE`).
+Diagnostics are structured JSON on stderr. For `check`, exit 0 means every file
+checked clean; exit 1 is an I/O failure; exit 2 is a program error (including a
+definite same-file or cross-file call-requirement violation, `E_NO_CAP`, or
+`E_GET_SAFETY`). `E_HOLE` is a program error with a distinct code: exit 2 means
+the program is *incomplete* (a hole awaits an expression), which tooling can
+distinguish from a wrong program (`E_TYPE`, `E_UNMATCHED_WORD`, `E_COLLISION`,
+`E_PARSE`).
 
 For `proof`, the three verdicts map to three exit codes:
 
@@ -249,21 +288,26 @@ For `proof`, the three verdicts map to three exit codes:
 
 A violation outranks an unknown when a file contains both. `E_UNKNOWN` is a
 deliberate third state: the gate refuses to call an undecided claim proven.
+`belay proof` prints a `cross-file obligations:` section when a project has
+call obligations whose callee lives in another file, with each resolved call
+site and its verdict.
 
 ### What does not exist yet
 
-No taint tracking, no guard coverage, and no cross-file capability requirement
-checking. Body checking is still deliberately small: bodies are an operator-free
-expression language, capability method results are opaque, and there is no
-standard library to give them shapes. The interpreter inherits that fragment,
-so demo programs compose capability calls but cannot compute over their results.
-`belay check` reports holes as incomplete rather than filling them. The proof
-gate is honest about its fragment: integer claims and the `smt.` pack are
-decided; opaque verbs and collection membership are UNKNOWN. Composite
-definition satisfiability, lemma generalization, and the Lean-formalizable
-`--verdict` kernel are reserved for later milestones. The gym has no net, no
-foreigns, no real-data bindings, generic (not schema-derived) ScratchDb rows,
-and a name-based capability mapping; routes are not runnable entry points yet.
+No taint tracking and no guard coverage. Body checking is still deliberately
+small: bodies are an operator-free expression language, capability method
+results are opaque, and there is no standard library to give them shapes. The
+interpreter inherits that fragment, so demo programs compose capability calls
+but cannot compute over their results. `belay check` reports holes as
+incomplete rather than filling them. The proof gate is honest about its
+fragment: integer claims and the `smt.` pack are decided; opaque verbs and
+collection membership are UNKNOWN. Composite definition satisfiability, lemma
+generalization, and the Lean-formalizable `--verdict` kernel are reserved for
+later milestones. The gym has no net, no foreigns, no real-data bindings,
+generic (not schema-derived) ScratchDb rows, and a name-based capability
+mapping; routes are not runnable entry points yet. Capability read/write
+classification for GET-safety is a name/token heuristic, not a declared
+property of a capability type.
 
 ## Quickstart
 
@@ -279,6 +323,11 @@ go run ./cmd/belay proof testdata/proof_ok.belay  # PROVEN + VACUOUS, exit 0
 go run ./cmd/belay proof testdata/proof_violation.belay  # E_COUNTEREXAMPLE, exit 2
 go run ./cmd/belay proof testdata/proof_unknown.belay    # E_UNKNOWN, exit 3
 go run ./cmd/belay proof --timeout 5s --verdict kernel.lean testdata/proof_calls_ok.belay
+go run ./cmd/belay check testdata/project/contracts/callee.belay testdata/project/contracts/caller_ok.belay
+go run ./cmd/belay proof testdata/project/contracts/callee.belay testdata/project/contracts/caller_ok.belay
+go run ./cmd/belay check testdata/project/caps/callee.belay testdata/project/caps/caller_miss.belay  # E_NO_CAP
+go run ./cmd/belay check testdata/project/get/unsafe.belay  # E_GET_SAFETY
+go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/collide/b.belay  # cross-file E_COLLISION
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
@@ -316,6 +365,8 @@ belay/
   check/types.go             # semantic types, Unknown sentinel, unification
   check/env.go               # lexical scopes, symbols, candidates
   check/summary.go           # effects/calls summary (the proof-gate seam)
+  check/project.go           # multi-file project loading, cross-file resolution,
+                             #   capability requirements, GET-safety, project proof
   check/vc.go                # verification conditions and SMT-LIB2 translation
   check/z3.go                # Solver interface, z3 subprocess, model parser
   check/proof.go             # proof orchestration, laws, call obligations
@@ -342,6 +393,12 @@ belay/
   testdata/proof_calls_ok.belay  # discharged call requirement (exit 0)
   testdata/registry_use_before.belay # append-only use-before-define
   testdata/invalid/registry_bad_version.belay # non-vSEMVER version
+  testdata/project/contracts/        # cross-file callee/caller obligations
+  testdata/project/caps/             # capability pass/miss at a call site
+  testdata/project/get/              # GET-safety safe/unsafe routes
+  testdata/project/collide/          # cross-file top-level name collision
+  testdata/project/foreign/          # foreign call resolution (bounds/risks)
+  testdata/project/external.belay    # an external call is recorded, not an error
 ```
 
 ## Example
@@ -420,9 +477,20 @@ Lean-formalizable kernel behind it is not built yet.
 - `belay run` entry parameters must be capabilities; there is no seedable
   source for `Int` or `String` entry parameters yet. Routes are not runnable
   entry points; `fn` only.
-- Cross-file capability requirements are recorded but not enforced. The proof
-  gate consumes the per-function summary for single-file calls only; imported
-  functions remain opaque.
+- Cross-file capability requirements are enforced at the call site, with three
+  deliberate conservatisms. First, an arity mismatch is not a separate error:
+  a missing capability argument is `E_NO_CAP`, while other argument mismatches
+  are left to the proof gate and body checking. Second, an argument whose type
+  is `Unknown` (a capability-method result, a compound expression, or a
+  receiver-based value) never satisfies a requirement: `E_NO_CAP` is the
+  honest answer until stdlib signatures give those expressions shapes. Third,
+  a callee `requires` claim that mentions a capability method is an opaque
+  predicate in the VC; an `unsat` result can still PROVE it, but a satisfiable
+  model is UNKNOWN, surfaced by `belay proof` (exit 3), never by `belay check`
+  as a violation. GET-safety classification is heuristic v1: read-only is a
+  name/token check (`Read`, `read`, or a standalone `ro`), not a declared
+  property of a capability type, so `DbCapability<Read>` is safe and bare
+  `DbCapability` is not.
 - The proof fragment is conservative on purpose: only integer comparisons, the
   `smt.` relation pack, and Boolean combinations are decided. Opaque predicates
   can prove (an `unsat` result is valid for every interpretation) but a

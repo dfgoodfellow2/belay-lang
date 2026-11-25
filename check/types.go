@@ -87,6 +87,121 @@ func Unify(got, want Type) bool {
 	return false
 }
 
+// CapabilityCompatible reports whether an actual capability type satisfies a
+// required capability parameter. Compatibility is a match on the capability
+// head plus its type arguments:
+//
+//   - an unknown actual type never satisfies a requirement (the caller cannot
+//     prove it holds the grant);
+//   - both sides must be capabilities;
+//   - the heads must be equal;
+//   - a required head with no type arguments is satisfied by any application
+//     of the same head (`DbCapability` accepts `DbCapability<School("apsis")>`);
+//   - when both sides carry type arguments they must be canonically equal.
+//
+// A union alternative on either side is compatible when any pairing is.
+func CapabilityCompatible(actual, required Type) bool {
+	if actual.Unknown || required.Unknown {
+		return false
+	}
+	if !actual.IsCapability() || !required.IsCapability() {
+		return false
+	}
+	for _, ra := range splitUnion(required.Text) {
+		for _, aa := range splitUnion(actual.Text) {
+			if capabilityAltCompatible(aa, ra) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// capabilityAltCompatible compares two single (non-union) capability
+// alternatives by head and type arguments.
+func capabilityAltCompatible(actual, required string) bool {
+	actualHead, actualArgs := splitTypeApp(actual)
+	requiredHead, requiredArgs := splitTypeApp(required)
+	if actualHead != requiredHead {
+		return false
+	}
+	if requiredArgs == "" {
+		return true
+	}
+	return actualArgs == requiredArgs
+}
+
+// splitTypeApp splits a canonical type application into its head and the text
+// inside the outer delimiters. `DbCapability<School("apsis")>` becomes
+// ("DbCapability", `School("apsis")`); a bare `NetCapability` becomes
+// ("NetCapability", "").
+func splitTypeApp(s string) (head, args string) {
+	s = strings.TrimSpace(s)
+	i := strings.IndexAny(s, "<([")
+	if i < 0 {
+		return s, ""
+	}
+	depth := 0
+	inString := false
+	for j := i; j < len(s); j++ {
+		c := s[j]
+		if inString {
+			if c == '\\' {
+				j++
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1 : j])
+			}
+		}
+	}
+	return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:])
+}
+
+// ReadOnlyCapability reports whether a capability type is read-only under the
+// M4 heuristic v1: its canonical spelling contains `Read` or `read`, or a
+// standalone `ro` marker (a token delimited by non-letter, non-digit
+// characters, so `foo_ro` qualifies and `provenance` does not). A declared
+// read/write classification per capability type is future work once a stdlib
+// exists.
+func ReadOnlyCapability(t Type) bool {
+	if t.Unknown || !t.IsCapability() {
+		return false
+	}
+	return hasReadOnlyMarker(t.Text)
+}
+
+func hasReadOnlyMarker(s string) bool {
+	if strings.Contains(s, "Read") || strings.Contains(s, "read") {
+		return true
+	}
+	for i := 0; i+2 <= len(s); i++ {
+		if s[i] != 'r' || s[i+1] != 'o' {
+			continue
+		}
+		beforeOK := i == 0 || !isAlphaNum(s[i-1])
+		afterOK := i+2 == len(s) || !isAlphaNum(s[i+2])
+		if beforeOK && afterOK {
+			return true
+		}
+	}
+	return false
+}
+
+func isAlphaNum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
 // splitUnion splits a rendered type on top-level `|`, respecting nested angle,
 // paren, and bracket groups and string literals so `School("a|b")` stays one
 // alternative.

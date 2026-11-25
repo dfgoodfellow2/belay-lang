@@ -572,3 +572,147 @@ func TestRunCheckRegistryUseBeforeDefine(t *testing.T) {
 		t.Errorf("position = %d:%d, want 6:1", list[0].Line, list[0].Col)
 	}
 }
+
+// projectFixture returns the path of a multi-file fixture.
+func projectFixture(name string) string {
+	return filepath.Join("..", "..", "testdata", "project", name)
+}
+
+func TestRunCheckProjectCrossFileOK(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", projectFixture("contracts/callee.belay"), projectFixture("contracts/caller_ok.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout = %q, want two per-file summaries", stdout)
+	}
+	for _, line := range lines {
+		if s := decodeSummary(t, line); !s.OK {
+			t.Errorf("summary not ok: %#v", s)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+func TestRunCheckProjectMissingCapability(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", projectFixture("caps/callee.belay"), projectFixture("caps/caller_miss.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	// The clean callee file still reports ok; the failing caller does not.
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("stdout = %q, want one summary for the clean callee file", stdout)
+	}
+	if s := decodeSummary(t, lines[0]); !strings.HasSuffix(s.File, "caps/callee.belay") || !s.OK {
+		t.Errorf("summary = %#v, want ok for caps/callee.belay", s)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.ENoCap {
+		t.Fatalf("diagnostics = %v, want one E_NO_CAP", list)
+	}
+	e := list[0]
+	if e.Line != 7 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 7:3", e.Line, e.Col)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "did you mean capability `db_capability`?") {
+		t.Errorf("hints missing did-you-mean:\n%s", joined)
+	}
+}
+
+func TestRunCheckProjectGetSafety(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "check", projectFixture("get/unsafe.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EGetSafety {
+		t.Fatalf("diagnostics = %v, want one E_GET_SAFETY", list)
+	}
+	if list[0].Line != 4 || list[0].Col != 1 {
+		t.Errorf("position = %d:%d, want 4:1", list[0].Line, list[0].Col)
+	}
+}
+
+func TestRunCheckProjectCrossFileCollision(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "check", projectFixture("collide/a.belay"), projectFixture("collide/b.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.ECollision {
+		t.Fatalf("diagnostics = %v, want one E_COLLISION", list)
+	}
+	joined := strings.Join(list[0].Hints, "\n")
+	if !strings.Contains(joined, "a.belay:4:1") || !strings.Contains(joined, "different files") {
+		t.Errorf("hints should name both files and positions:\n%s", joined)
+	}
+}
+
+func TestRunCheckProjectObligationViolation(t *testing.T) {
+	requireZ3CLI(t)
+	code, _, stderr := runCLI(t, "", "check", projectFixture("contracts/callee.belay"), projectFixture("contracts/caller_bad.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.ECounterexample {
+		t.Fatalf("diagnostics = %v, want one E_COUNTEREXAMPLE", list)
+	}
+	if list[0].Line != 6 || list[0].Col != 3 {
+		t.Errorf("position = %d:%d, want cross-file call site 6:3", list[0].Line, list[0].Col)
+	}
+}
+
+func TestRunProofProjectCrossFileProven(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", projectFixture("contracts/callee.belay"), projectFixture("contracts/caller_ok.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{"cross-file obligations:", "PROVEN", "guarded", "proof: 1 proven"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+func TestRunProofProjectCrossFileViolation(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", projectFixture("contracts/callee.belay"), projectFixture("contracts/caller_bad.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.ECounterexample {
+		t.Fatalf("diagnostics = %v, want one E_COUNTEREXAMPLE", list)
+	}
+	if list[0].Line != 6 || list[0].Col != 3 {
+		t.Errorf("position = %d:%d, want 6:3", list[0].Line, list[0].Col)
+	}
+	if !strings.Contains(stdout, "cross-file obligations:") {
+		t.Errorf("stdout missing cross-file section:\n%s", stdout)
+	}
+}
+
+func TestRunProofProjectCrossFileUnknown(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", projectFixture("contracts/unknown_callee.belay"), projectFixture("contracts/caller_unknown.belay"))
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 (unknown is distinct from violated)", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EUnknown {
+		t.Fatalf("diagnostics = %v, want one E_UNKNOWN", list)
+	}
+	if !strings.Contains(stdout, "cross-file obligations:") {
+		t.Errorf("stdout missing cross-file section:\n%s", stdout)
+	}
+}

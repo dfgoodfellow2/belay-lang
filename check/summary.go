@@ -29,13 +29,29 @@ type ParamSummary struct {
 	Capability bool
 }
 
-// FunctionSummary is the M2 record of one checked function or route.
+// CapabilityRequirement records one callee capability parameter together with
+// the caller's argument as M4 resolved it. Satisfied requirements are recorded
+// on the caller's summary; an unsatisfied one also produces E_NO_CAP.
+type CapabilityRequirement struct {
+	Callee    string
+	Param     string
+	Required  Type
+	Provided  Type // Unknown when the argument is absent or has no known type
+	Satisfied bool
+	Line      int
+	Col       int
+}
+
+// FunctionSummary is the per-function record produced by body checking and
+// consumed by the project pass.
 //
-// The M3 seam: Capabilities lists the effects the function was *granted* by its
-// signature. Effects lists the effects it *used*. Calls lists callees it made
-// but that were not local symbols. M3 will resolve each Call against another
-// function's Capabilities and emit a requirement diagnostic when a caller must
-// pass a capability it does not hold. Nothing cross-file is enforced in M2.
+// Capabilities lists the effects the function was *granted* by its signature.
+// Effects lists the effects it *used*. Calls lists callees it made but that
+// were not local symbols. M4 resolves each Call against the project table:
+// another fn yields its FunctionSummary (capabilities + requires contracts), a
+// foreign name yields its bounds and accepted risks, and anything else stays
+// external and is recorded, not rejected. Requirements records the capability
+// arguments checked at each resolved call site.
 type FunctionSummary struct {
 	Name         string
 	Kind         string // "fn" or "route"
@@ -43,7 +59,8 @@ type FunctionSummary struct {
 	Return       Type
 	Capabilities []string // capability parameter names: the function's grants
 	Effects      []Effect // capability method calls made in the body
-	Calls        []Call   // unresolved callees, for M3 cross-file checking
+	Calls        []Call   // unresolved callees, for cross-file checking
+	Requirements []CapabilityRequirement
 	Line         int
 	Col          int
 }

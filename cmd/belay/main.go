@@ -209,11 +209,14 @@ func runParse(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-// runCheck parses files (or stdin), runs declaration-time checks, and checks
-// every function and route body. All structured errors for one file are
-// aggregated (E_PARSE, E_COLLISION, E_UNMATCHED_WORD, E_TYPE, E_HOLE) and
-// written as one JSON array to stderr; any of them makes the exit code 2. A
-// file that checks clean prints its JSON summary to stdout.
+// runCheck parses files (or stdin) as one project, runs declaration-time
+// checks, checks every function and route body, resolves cross-file calls, and
+// enforces capability requirements at call sites. All structured errors are
+// aggregated (E_PARSE, E_COLLISION, E_UNMATCHED_WORD, E_TYPE, E_HOLE,
+// E_NO_CAP, E_GET_SAFETY) and written as one JSON array to stderr; any of them
+// makes the exit code 2. A file that checks clean prints its JSON summary to
+// stdout. Definite call-site requirement violations are also surfaced; unknown
+// obligations stay silent here and are reported by `belay proof`.
 func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -230,9 +233,8 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		paths = []string{""}
 	}
 
-	enc := json.NewEncoder(stdout)
-	enc.SetEscapeHTML(false)
 	code := 0
+	sources := make([]check.Source, 0, len(paths))
 	for _, path := range paths {
 		name, src, err := readInput(path, stdin)
 		if err != nil {
@@ -240,38 +242,49 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = atLeast(code, 1)
 			continue
 		}
-		f, err := syntax.Parse(name, src)
-		if err != nil {
-			writeDiagnostics(stderr, err)
-			code = atLeast(code, 2)
+		sources = append(sources, check.Source{Name: name, Src: src})
+	}
+
+	project := check.LoadProject(sources)
+
+	// Call requirements are consumed from the per-function summary. Only a
+	// definite violation is a check error: an obligation the solver cannot
+	// decide is reported by `belay proof` as unknown, not silently treated as
+	// proven. A file that already failed body checking is not proved further.
+	clean := make(map[string]bool)
+	for _, pf := range project.Files {
+		if len(pf.Errors) == 0 {
+			clean[pf.Name] = true
+		}
+	}
+	for _, c := range project.CallObligations(check.NewZ3(2 * time.Second)) {
+		if c.Verdict.Kind != check.VerdictViolated || !clean[c.File] {
 			continue
 		}
-		var errs belayerr.List
-		if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
-			errs = append(errs, collisions...)
+		if pf, ok := project.File(c.File); ok {
+			pf.Errors = append(pf.Errors, c.Err())
 		}
-		if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
-			errs = append(errs, registry...)
-		}
-		res := check.Check(src, f)
-		errs = append(errs, res.Errors...)
-		// Single-file call requirements are consumed from the M2 summary.
-		// Only a definite violation is a check error here: an obligation the
-		// solver cannot decide is reported by `belay proof` as unknown, not
-		// silently treated as proven.
-		if len(errs) == 0 {
-			for _, c := range check.ProveCalls(src, f, res.Summary, check.NewZ3(2*time.Second)) {
-				if c.Verdict.Kind == check.VerdictViolated {
-					errs = append(errs, c.Err())
-				}
-			}
-		}
-		if len(errs) > 0 {
+	}
+
+	if errs := project.AllErrors(); len(errs) > 0 {
+		// A single parse failure keeps the pre-project shape (one JSON
+		// object); everything else aggregates as a JSON array. This keeps
+		// `belay check` stable for callers that decode a lone E_PARSE.
+		if len(project.Files) == 1 && project.Files[0].AST == nil && len(errs) == 1 {
+			writeDiagnostics(stderr, errs[0])
+		} else {
 			writeDiagnostics(stderr, errs)
-			code = atLeast(code, 2)
+		}
+		code = atLeast(code, 2)
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	for _, pf := range project.Files {
+		if len(pf.Errors) > 0 {
 			continue
 		}
-		if err := enc.Encode(summary{File: name, Decls: len(f.Decls), OK: true}); err != nil {
+		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true}); err != nil {
 			fmt.Fprintf(stderr, "belay check: write summary: %v\n", err)
 			code = atLeast(code, 1)
 		}
@@ -279,12 +292,13 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-// runProof parses files (or stdin), generates verification conditions for
-// contracts, same-file call requirements, and central laws, and decides each
-// with z3. Proven claims and vacuous laws are one-line records on stdout.
-// Violations emit E_COUNTEREXAMPLE and unknowns emit E_UNKNOWN as structured
-// JSON on stderr. Exit codes are 0 (all proven or vacuous), 2 (any violation),
-// and 3 (any unknown, with no violation).
+// runProof parses files (or stdin) as one project, generates verification
+// conditions for contracts, same-file and cross-file call requirements, and
+// central laws, and decides each with z3. Proven claims and vacuous laws are
+// one-line records on stdout; a cross-file section renders the resolved call
+// sites. Violations emit E_COUNTEREXAMPLE and unknowns emit E_UNKNOWN as
+// structured JSON on stderr. Exit codes are 0 (all proven or vacuous), 2 (any
+// violation), and 3 (any unknown, with no violation).
 func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -310,6 +324,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	code := 0
+	sources := make([]check.Source, 0, len(paths))
 	for _, path := range paths {
 		name, src, err := readInput(path, stdin)
 		if err != nil {
@@ -317,70 +332,73 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = mergeProofCode(code, 1)
 			continue
 		}
-		f, err := syntax.Parse(name, src)
-		if err != nil {
-			writeDiagnostics(stderr, err)
-			code = mergeProofCode(code, 2)
-			continue
+		sources = append(sources, check.Source{Name: name, Src: src})
+	}
+	if len(sources) == 0 {
+		return code
+	}
+
+	project := check.LoadProject(sources)
+	if errs := project.AllErrors(); len(errs) > 0 {
+		writeDiagnostics(stderr, errs)
+		return mergeProofCode(code, 2)
+	}
+
+	if *verdict != "" {
+		// Reserved kernel path: the plumbing exists from the start, but
+		// M3 does not consume the spec's contents.
+		if _, err := os.ReadFile(*verdict); err != nil {
+			fmt.Fprintf(stderr, "belay proof: read kernel spec %s: %v\n", *verdict, err)
+			return mergeProofCode(code, 1)
 		}
-		var declErrs belayerr.List
-		if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
-			declErrs = append(declErrs, collisions...)
+	}
+
+	solver := check.NewZ3(*timeout)
+	res := project.Prove(solver, check.ProofOptions{Verdict: *verdict})
+	for _, c := range res.Claims {
+		if c.Verdict.Kind == check.VerdictProven {
+			fmt.Fprintln(stdout, check.RenderClaim(c))
 		}
-		if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
-			declErrs = append(declErrs, registry...)
+	}
+	for _, law := range res.Laws {
+		if law.Vacuous {
+			fmt.Fprintf(stdout, "VACUOUS   law %s: %s\n", law.Name, law.Reason)
 		}
-		if len(declErrs) > 0 {
-			writeDiagnostics(stderr, declErrs)
-			code = mergeProofCode(code, 2)
-			continue
-		}
-		if *verdict != "" {
-			// Reserved kernel path: the plumbing exists from the start, but
-			// M3 does not consume the spec's contents.
-			if _, err := os.ReadFile(*verdict); err != nil {
-				fmt.Fprintf(stderr, "belay proof: read kernel spec %s: %v\n", *verdict, err)
-				code = mergeProofCode(code, 1)
-				continue
+	}
+
+	if len(res.CrossFile) > 0 {
+		fmt.Fprintln(stdout, "cross-file obligations:")
+		for i, c := range res.CrossFile {
+			if i < len(res.CrossFileCalls) {
+				fmt.Fprintf(stdout, "  %-9s %s\n", c.Verdict.Kind.String(), check.RenderProjectCall(res.CrossFileCalls[i]))
+			} else {
+				fmt.Fprintf(stdout, "  %-9s %s\n", c.Verdict.Kind.String(), c.Claim)
 			}
 		}
+	}
 
-		solver := check.NewZ3(*timeout)
-		res := check.Prove(src, f, solver, check.ProofOptions{Verdict: *verdict})
+	var errs belayerr.List
+	if !solver.Available() && res.TotalClaims() > 0 {
+		errs = append(errs, belayerr.Unknown(1, 1, "proof",
+			"z3 not found on PATH; install z3 to run the proof gate"))
+	} else {
 		for _, c := range res.Claims {
-			if c.Verdict.Kind == check.VerdictProven {
-				fmt.Fprintln(stdout, check.RenderClaim(c))
+			if c.Verdict.Kind != check.VerdictProven {
+				errs = append(errs, c.Err())
 			}
 		}
-		for _, law := range res.Laws {
-			if law.Vacuous {
-				fmt.Fprintf(stdout, "VACUOUS   law %s: %s\n", law.Name, law.Reason)
-			}
-		}
+	}
+	if len(errs) > 0 {
+		writeDiagnostics(stderr, errs)
+	}
+	fmt.Fprintf(stdout, "proof: %d proven, %d unknown, %d violated, %d vacuous\n",
+		res.Proven, res.Unknown, res.Violated, res.Vacuous)
 
-		var errs belayerr.List
-		if !solver.Available() && res.TotalClaims() > 0 {
-			errs = append(errs, belayerr.Unknown(1, 1, "proof",
-				"z3 not found on PATH; install z3 to run the proof gate"))
-		} else {
-			for _, c := range res.Claims {
-				if c.Verdict.Kind != check.VerdictProven {
-					errs = append(errs, c.Err())
-				}
-			}
-		}
-		if len(errs) > 0 {
-			writeDiagnostics(stderr, errs)
-		}
-		fmt.Fprintf(stdout, "proof: %d proven, %d unknown, %d violated, %d vacuous\n",
-			res.Proven, res.Unknown, res.Violated, res.Vacuous)
-
-		switch {
-		case res.Violated > 0:
-			code = mergeProofCode(code, 2)
-		case res.Unknown > 0 || (!solver.Available() && res.TotalClaims() > 0):
-			code = mergeProofCode(code, 3)
-		}
+	switch {
+	case res.Violated > 0:
+		code = mergeProofCode(code, 2)
+	case res.Unknown > 0 || (!solver.Available() && res.TotalClaims() > 0):
+		code = mergeProofCode(code, 3)
 	}
 	return code
 }

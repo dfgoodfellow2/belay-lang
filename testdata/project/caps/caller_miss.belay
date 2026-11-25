@@ -1,0 +1,8 @@
+# testdata/project/caps/caller_miss.belay — passes FsCapability where
+# DbCapability is required: E_NO_CAP at 7:3, with a did-you-mean over the
+# caller's in-scope capabilities (`db_capability`).
+
+fn make_report(db_capability: FsCapability) -> Int
+{
+  report(db_capability)
+}
