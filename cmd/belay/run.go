@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
 
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
@@ -11,19 +13,57 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
+// foreignFlag collects repeatable `--foreign NAME=path` mappings. A mapping
+// binds one declared foreign to the binary the harness spawns for it.
+type foreignFlag map[string]string
+
+func (f foreignFlag) String() string {
+	if len(f) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(f))
+	for name := range f {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+f[name])
+	}
+	return strings.Join(parts, ",")
+}
+
+func (f foreignFlag) Set(s string) error {
+	name, path, ok := strings.Cut(s, "=")
+	if !ok || name == "" || path == "" {
+		return fmt.Errorf("want NAME=path, got %q", s)
+	}
+	f[name] = path
+	return nil
+}
+
 // runRun parses, checks, and interprets one file in the gym (the demo
 // capability profile). Parse and check failures exit 2, exactly as `belay
 // check`; runtime failures (E_FUEL, a runtime E_HOLE, E_FOREIGN, E_NO_MAIN, or
 // E_RUNTIME) exit 4, so a driver can tell "the program is wrong" from "the
 // program stopped". Proof obligations are not re-run here: the M3 gate remains
 // a separate step, and running a program should not depend on z3.
+//
+// Foreigns run out of process through the harness when `--foreign NAME=path`
+// maps them to a binary. The harness writes its audit-facing plan (tier,
+// bounds, accepted risks, enforcement warnings) to stdout before any body
+// effect, so the enforcement story is visible in the run's output.
 func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	seed := fs.Int64("seed", 1, "gym seed: the same seed produces the same ScratchDb rows and random stream")
 	fuel := fs.Int("fuel", interp.DefaultFuel, "maximum evaluation steps before E_FUEL")
+	foreigns := foreignFlag{}
+	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable)")
+	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns (degraded mode, recorded in the run output)")
+	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--seed N] [--fuel N] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -33,6 +73,10 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *fuel <= 0 {
 		fmt.Fprintln(stderr, "belay run: --fuel must be positive")
+		return 2
+	}
+	if *foreignTimeout <= 0 {
+		fmt.Fprintln(stderr, "belay run: --foreign-timeout must be positive")
 		return 2
 	}
 	paths := fs.Args()
@@ -63,7 +107,14 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
 		errs = append(errs, registry...)
 	}
-	res := check.Check(src, f)
+	// A declared foreign must check as a known callee, not an unknown symbol.
+	foreignNames := make(map[string]bool)
+	for _, d := range f.Decls {
+		if fd, ok := d.(*syntax.ForeignDecl); ok {
+			foreignNames[fd.Name] = true
+		}
+	}
+	res := check.CheckWithExternals(src, f, foreignNames)
 	errs = append(errs, res.Errors...)
 	if len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
@@ -76,7 +127,34 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// A mapping for an undeclared foreign is a typo, not a plan: reject it
+	// before the run instead of silently ignoring it.
+	for _, mapped := range sortedKeys(foreigns) {
+		if _, ok := prog.Foreigns[mapped]; !ok {
+			fmt.Fprintf(stderr, "belay run: --foreign %s: no foreign declaration named %q\n", mapped, mapped)
+			return 2
+		}
+	}
+
 	gym := interp.NewGym(*seed, stdout)
+	harness := &interp.Harness{
+		Binaries: map[string]string(foreigns),
+		Enforce:  !*noEnforce,
+		Timeout:  *foreignTimeout,
+	}
+	gym.SetForeignHarness(harness)
+
+	// Record the enforcement plan before the body runs. Only mapped foreigns
+	// produce lines, so a run without --foreign is byte-identical to M4.
+	for _, foreignName := range sortedKeys(foreigns) {
+		for _, line := range harness.Records(prog.Foreigns[foreignName]) {
+			if _, err := fmt.Fprintln(stdout, line); err != nil {
+				fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+				return 1
+			}
+		}
+	}
+
 	in := interp.New(prog, gym, interp.Options{Fuel: *fuel})
 	value, rerr := in.RunEntry()
 	if rerr != nil {
@@ -88,4 +166,14 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// sortedKeys returns a map's keys in sorted order for deterministic output.
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

@@ -1,0 +1,11 @@
+# testdata/foreign_net.belay — the headline enforcement demo.
+# A sandboxed foreign declares no net bound, so the harness spawns it inside
+# `unshare -r -n`: the HTTP attempt inside `try_net` fails with E_FOREIGN.
+# `--no-enforce` runs the same program in degraded mode and records why.
+
+foreign try_net() -> String
+
+fn main() -> String
+{
+  try_net()
+}

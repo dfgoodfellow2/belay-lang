@@ -294,9 +294,29 @@ func Runtime(line, col int, msg string, hints ...string) *Err {
 // gym. name is the foreign's declared name as written.
 func Foreign(line, col int, name string) *Err {
 	return newErr(EForeign, line, col, "foreign `"+name+"` is not available in the gym", []string{
-		"foreigns run outside the gym; use a sandboxed run — M5",
-		"remove the foreign call, or keep it for a run under the sandboxed harness",
+		"map the foreign to a binary with `--foreign " + name + "=path`",
+		"foreigns run out of process under the harness; without a mapping the gym has nothing to run",
+		"remove the foreign call, or provide its binary",
 	})
+}
+
+// ForeignNoBinary builds an E_FOREIGN diagnostic for a foreign call whose
+// declaration has no binary mapping. The run never called it, so it never
+// needed one; the call site is where the gap becomes real.
+func ForeignNoBinary(line, col int, name string) *Err {
+	return newErr(EForeign, line, col,
+		"no binary provided for foreign `"+name+"`", []string{
+			"pass `--foreign " + name + "=path` to `belay run`",
+			"the binary speaks one line-delimited JSON request on stdio per invocation",
+			"a foreign that is declared but never called needs no binary",
+		})
+}
+
+// ForeignFailure builds an E_FOREIGN diagnostic for a harness-level failure:
+// a protocol violation, a non-zero exit, a timeout kill, or an argument that
+// cannot cross the seam. msg names the failure; hints carry the next moves.
+func ForeignFailure(line, col int, name, msg string, hints ...string) *Err {
+	return newErr(EForeign, line, col, "foreign `"+name+"` failed: "+msg, hints)
 }
 
 // NoMain builds an E_NO_MAIN diagnostic. fns lists the functions that were

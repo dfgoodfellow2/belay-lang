@@ -212,8 +212,8 @@ func (in *Interp) getField(v Value, name string, line, col int) (Value, *belayer
 func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
 	switch callee := x.Callee.(type) {
 	case *syntax.SymExpr:
-		if _, ok := in.prog.Foreigns[callee.Name]; ok {
-			return nil, belayerr.Foreign(x.Line, x.Col, callee.Name)
+		if decl, ok := in.prog.Foreigns[callee.Name]; ok {
+			return in.callForeign(decl, env, x)
 		}
 		head, rest, tail := splitSymbol(callee.Name)
 		if recv, ok := env.Lookup(head); ok {
@@ -266,6 +266,24 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 				"callees are capability methods, same-file function names, or fields",
 			}...)
 	}
+}
+
+// callForeign runs one declared foreign through the harness. Without a mapped
+// binary the gym keeps its M3.5 behaviour: E_FOREIGN names the gap, and a
+// declared-but-never-called foreign costs nothing. Arguments are evaluated
+// before the seam so a body failure stays a body failure.
+func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
+	if in.gym == nil || in.gym.foreign == nil {
+		return nil, belayerr.Foreign(x.Line, x.Col, decl.Name)
+	}
+	if !in.gym.foreign.Has(decl.Name) {
+		return nil, belayerr.ForeignNoBinary(x.Line, x.Col, decl.Name)
+	}
+	args, err := in.evalArgs(env, x.Args)
+	if err != nil {
+		return nil, err
+	}
+	return in.gym.foreign.Call(decl, args, x.Line, x.Col)
 }
 
 // dispatch evaluates call arguments and invokes a capability method.

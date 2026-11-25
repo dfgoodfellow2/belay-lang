@@ -1,0 +1,532 @@
+package interp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// DefaultForeignTimeout bounds one foreign call. A foreign that exceeds it is
+// killed and reported as E_FOREIGN. `belay run --foreign-timeout` overrides it.
+const DefaultForeignTimeout = 5 * time.Second
+
+// harnessStdoutLimit and harnessStderrLimit cap how much a foreign process may
+// write. The harness reads its result from stdout; a runaway process must not
+// be able to exhaust the host's memory before the timeout fires.
+const (
+	harnessStdoutLimit = 1 << 20 // 1 MiB
+	harnessStderrLimit = 64 << 10
+)
+
+// foreignRequest is the line-delimited JSON request the harness writes to a
+// foreign's stdin. One process invocation serves exactly one request; the
+// protocol is stateless by construction.
+type foreignRequest struct {
+	Op   string         `json:"op"`
+	Fn   string         `json:"fn"`
+	Args map[string]any `json:"args,omitempty"`
+}
+
+// foreignResponse is the foreign's reply on stdout.
+type foreignResponse struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result"`
+	Error  string          `json:"error"`
+}
+
+// Harness runs foreign binaries out of process, one request per invocation.
+//
+// The sandboxed tier is enforced, not declared: a foreign whose bounds exclude
+// net runs inside a fresh user+network namespace (`unshare -r -n`), so no
+// network exists to reach. Filesystem access is confined by working directory:
+// every call runs with cwd set to a fresh, empty scratch directory. That is a
+// real confinement for relative paths and no confinement at all for absolute
+// paths; virtual-tree mapping is future work and the README says so.
+//
+// The trusted tier is declared, not enforced: the same out-of-process protocol
+// and scratch cwd, but no namespace wrapper. Its bounds are an audit artifact
+// that rests on the human review. Generic in-process trusted foreigns (linking
+// arbitrary Go into the interpreter) are future work.
+//
+// Enforcement degrades honestly. If `unshare` is unavailable, or the caller
+// passes --no-enforce, a sandboxed foreign still runs out of process and still
+// gets a scratch cwd, but network isolation is absent and the run records a
+// warning. A declared net bound is coarsened to full network in M5a: the
+// endpoint argument (`.gemini_api`) is not enforced yet, and the run says so.
+type Harness struct {
+	// Binaries maps a declared foreign name to its executable path.
+	Binaries map[string]string
+	// Enforce applies OS isolation to sandboxed foreigns. False is the
+	// degraded --no-enforce mode.
+	Enforce bool
+	// Timeout is the per-call budget. Zero selects DefaultForeignTimeout.
+	Timeout time.Duration
+
+	// probe isolates the unshare availability check for tests. Nil uses the
+	// process-wide probe.
+	probe func() bool
+}
+
+// Has reports whether a binary mapping exists for a foreign name.
+func (h *Harness) Has(name string) bool {
+	if h == nil {
+		return false
+	}
+	_, ok := h.Binaries[name]
+	return ok
+}
+
+// Enforcement is the planned isolation for one foreign call. It is exported so
+// the CLI can record the plan in the run's harness preamble and tests can
+// assert the wrapper choice without spawning a process.
+type Enforcement struct {
+	// NetIsolated is true when the process will run inside a network
+	// namespace with no interfaces.
+	NetIsolated bool
+	// NetGranted is true when the declaration includes a net bound. M5a
+	// grants the whole network; endpoint scoping is future work.
+	NetGranted bool
+	// Reason is non-empty when a sandboxed foreign runs without network
+	// isolation. It names why, for the recorded warning.
+	Reason string
+}
+
+// Enforcement reports the isolation plan for one declaration. Trusted
+// foreigns are declared, not enforced, so they never report NetIsolated.
+func (h *Harness) Enforcement(decl *syntax.ForeignDecl) Enforcement {
+	if decl == nil {
+		return Enforcement{}
+	}
+	if decl.Trusted {
+		return Enforcement{NetGranted: boundsGrantNet(decl)}
+	}
+	if boundsGrantNet(decl) {
+		return Enforcement{
+			NetGranted: true,
+			Reason:     "declared net bounds coarsen to full network in M5a; per-endpoint enforcement is future work",
+		}
+	}
+	if !h.Enforce {
+		return Enforcement{Reason: "enforcement disabled (--no-enforce)"}
+	}
+	if !h.unshareAvailable() {
+		return Enforcement{Reason: "unshare unavailable; network is not isolated"}
+	}
+	return Enforcement{NetIsolated: true}
+}
+
+// Records renders the harness's audit-facing lines for one foreign. They are
+// written to the run's output before any body effect, so a caller sees the
+// enforcement plan and every accepted risk before the foreign can act.
+func (h *Harness) Records(decl *syntax.ForeignDecl) []string {
+	if decl == nil || !h.Has(decl.Name) {
+		return nil
+	}
+	e := h.Enforcement(decl)
+	tier := "sandboxed"
+	if decl.Trusted {
+		tier = "trusted"
+	}
+	net := "unrestricted"
+	switch {
+	case e.NetIsolated:
+		net = "isolated"
+	case e.NetGranted:
+		net = "declared (coarsened to allow-all in M5a)"
+	case decl.Trusted:
+		net = "declared"
+	}
+	lines := []string{fmt.Sprintf(
+		"harness: foreign %s tier=%s net=%s fs=scratch timeout=%s",
+		decl.Name, tier, net, h.timeout(),
+	)}
+	for _, b := range decl.Bounds {
+		lines = append(lines, fmt.Sprintf("harness: bound %s: %s", decl.Name, b.Canonical()))
+	}
+	for _, risk := range decl.AcceptedRisk {
+		lines = append(lines, fmt.Sprintf("harness: accepted_risk %s: %s", decl.Name, risk))
+	}
+	if e.Reason != "" {
+		lines = append(lines, fmt.Sprintf("harness: warning %s: %s", decl.Name, e.Reason))
+	}
+	return lines
+}
+
+// Call executes one foreign call. The argument values are marshaled to the
+// protocol, the process is spawned with the planned isolation, and the result
+// is decoded back into a Value. JSON scalars, arrays, and objects cross the
+// seam; an object becomes a Row so field selection keeps working. Capability
+// handles cannot cross and are reported as E_FOREIGN.
+func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (Value, *belayerr.Err) {
+	if decl == nil {
+		return nil, belayerr.Runtime(line, col, "foreign declaration is missing")
+	}
+	bin, ok := h.Binaries[decl.Name]
+	if !ok || bin == "" {
+		return nil, belayerr.ForeignNoBinary(line, col, decl.Name)
+	}
+	if len(args) != len(decl.Params) {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name,
+			fmt.Sprintf("argument count %d does not match the declaration's %d parameter(s)", len(args), len(decl.Params)),
+			"the harness marshals arguments positionally by the declared parameter names")
+	}
+	reqArgs := make(map[string]any, len(args))
+	for i, p := range decl.Params {
+		v, err := marshalForeignValue(args[i])
+		if err != nil {
+			return nil, belayerr.ForeignFailure(line, col, decl.Name,
+				fmt.Sprintf("argument `%s` cannot cross the seam: %v", p.Name, err),
+				"foreign arguments are JSON scalars, arrays, and objects; capability handles stay inside the interpreter")
+		}
+		reqArgs[p.Name] = v
+	}
+
+	payload, err := json.Marshal(foreignRequest{Op: "call", Fn: decl.Name, Args: reqArgs})
+	if err != nil {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, "encode request: "+err.Error())
+	}
+
+	path, err := resolveForeignBinary(bin)
+	if err != nil {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, err.Error(),
+			"pass --foreign NAME=path with an executable path",
+			"or build the foreign binary first")
+	}
+
+	scratch, err := os.MkdirTemp("", "belay-foreign-")
+	if err != nil {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, "create scratch dir: "+err.Error())
+	}
+	defer os.RemoveAll(scratch)
+
+	e := h.Enforcement(decl)
+	argv := []string{path}
+	if e.NetIsolated {
+		unshare, lookErr := exec.LookPath("unshare")
+		if lookErr != nil {
+			return nil, belayerr.ForeignFailure(line, col, decl.Name,
+				"network isolation was planned but `unshare` is not on PATH",
+				"install util-linux, or pass --no-enforce to run in degraded mode")
+		}
+		argv = []string{unshare, "-r", "-n", path}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), h.timeout())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = scratch
+	// Minimal environment: PATH so a foreign can exec helpers, and a
+	// scratch-scoped HOME/TMPDIR so accidental writes land inside the
+	// sandbox. Nothing else is inherited: no API keys, no real HOME, no
+	// secrets from the parent process.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + scratch,
+		"TMPDIR=" + scratch,
+		"LANG=C",
+		"TZ=UTC",
+	}
+	cmd.Stdin = strings.NewReader(string(payload) + "\n")
+	stdout := &cappedBuffer{limit: harnessStdoutLimit}
+	stderr := &cappedBuffer{limit: harnessStderrLimit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = time.Second
+
+	runErr := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name,
+			fmt.Sprintf("call exceeded its %s timeout and was killed", h.timeout()),
+			"raise --foreign-timeout, or make the foreign return sooner",
+			"a hung foreign is a stopped program, not a wrong one")
+	}
+	if runErr != nil {
+		msg := "spawn or execution failed: " + runErr.Error()
+		if tail := strings.TrimSpace(stderr.String()); tail != "" {
+			msg += ": " + truncate(tail, 400)
+		}
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, msg,
+			"the foreign exited non-zero or could not be executed")
+	}
+
+	var resp foreignResponse
+	dec := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		detail := "no response on stdout"
+		if stdout.Len() > 0 {
+			detail = truncate(strings.TrimSpace(string(stdout.Bytes())), 400)
+		}
+		return nil, belayerr.ForeignFailure(line, col, decl.Name,
+			"protocol violation: "+err.Error()+": "+detail,
+			"a foreign writes exactly one JSON object per invocation")
+	}
+	if !resp.OK {
+		msg := resp.Error
+		if msg == "" {
+			msg = "the foreign reported failure without an error message"
+		}
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, msg)
+	}
+	if len(resp.Result) == 0 {
+		return UnitValue{}, nil
+	}
+	raw, err := decodeForeignJSON(resp.Result)
+	if err != nil {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, "decode result: "+err.Error())
+	}
+	v, err := unmarshalForeignValue(raw)
+	if err != nil {
+		return nil, belayerr.ForeignFailure(line, col, decl.Name, "decode result: "+err.Error())
+	}
+	return v, nil
+}
+
+func (h *Harness) timeout() time.Duration {
+	if h == nil || h.Timeout <= 0 {
+		return DefaultForeignTimeout
+	}
+	return h.Timeout
+}
+
+func (h *Harness) unshareAvailable() bool {
+	if h != nil && h.probe != nil {
+		return h.probe()
+	}
+	return UnshareAvailable()
+}
+
+// boundsGrantNet reports whether a declaration asks for any network bound. M5a
+// cannot enforce a per-endpoint grant, so any net bound is treated as a
+// whole-network grant (and recorded as coarsened). No net bound means the
+// network can be removed entirely.
+func boundsGrantNet(decl *syntax.ForeignDecl) bool {
+	if decl == nil {
+		return false
+	}
+	for _, b := range decl.Bounds {
+		if b.Name == "net" || strings.HasPrefix(b.Name, "net.") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveForeignBinary turns a mapping value into an executable path. A bare
+// name is looked up on PATH; a path is made absolute because the process runs
+// with a scratch working directory.
+func resolveForeignBinary(bin string) (string, error) {
+	if strings.ContainsRune(bin, os.PathSeparator) {
+		abs, err := filepath.Abs(bin)
+		if err != nil {
+			return "", fmt.Errorf("resolve %q: %w", bin, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return "", fmt.Errorf("foreign binary %q: %w", bin, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("foreign binary %q is a directory", bin)
+		}
+		return abs, nil
+	}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return "", fmt.Errorf("foreign binary %q not found on PATH: %w", bin, err)
+	}
+	return path, nil
+}
+
+// marshalForeignValue converts one runtime value to a JSON-encodable value.
+// The set is deliberately the data a foreign can honestly receive: scalars,
+// lists, and field tables. Capability handles are powers, not data, and never
+// cross the seam.
+func marshalForeignValue(v Value) (any, error) {
+	switch x := v.(type) {
+	case IntValue:
+		return int64(x), nil
+	case StringValue:
+		return string(x), nil
+	case AtomValue:
+		return string(x), nil
+	case BoolValue:
+		return bool(x), nil
+	case UnitValue:
+		return nil, nil
+	case ListValue:
+		out := make([]any, len(x))
+		for i, item := range x {
+			m, err := marshalForeignValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = m
+		}
+		return out, nil
+	case *RowValue:
+		if x == nil {
+			return nil, nil
+		}
+		out := make(map[string]any, len(x.Fields))
+		for k, f := range x.Fields {
+			m, err := marshalForeignValue(f)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = m
+		}
+		return out, nil
+	case FsNodeValue:
+		return map[string]any{"path": x.Path, "content": x.Content}, nil
+	case AuditEntryValue:
+		event, err := marshalForeignValue(x.Event)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"seq": x.Seq, "event": event}, nil
+	default:
+		return nil, fmt.Errorf("%s has no JSON representation", TypeName(v))
+	}
+}
+
+// decodeForeignJSON decodes raw JSON with numbers kept as json.Number so
+// integer values survive without a float round-trip.
+func decodeForeignJSON(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out any
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// unmarshalForeignValue converts decoded JSON into a runtime value. Objects
+// become Rows so `result.field` keeps working; arrays become Lists; numbers
+// must be integral because the language's only numeric type is Int.
+func unmarshalForeignValue(raw any) (Value, error) {
+	switch x := raw.(type) {
+	case nil:
+		return UnitValue{}, nil
+	case bool:
+		return BoolValue(x), nil
+	case string:
+		return StringValue(x), nil
+	case json.Number:
+		n, err := x.Int64()
+		if err != nil {
+			return nil, fmt.Errorf("number %s is not a 64-bit integer (bodies have Int only)", x.String())
+		}
+		return IntValue(n), nil
+	case []any:
+		out := make(ListValue, len(x))
+		for i, item := range x {
+			v, err := unmarshalForeignValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	case map[string]any:
+		fields := make(map[string]Value, len(x))
+		for k, item := range x {
+			v, err := unmarshalForeignValue(item)
+			if err != nil {
+				return nil, err
+			}
+			fields[k] = v
+		}
+		return &RowValue{Fields: fields}, nil
+	default:
+		return nil, fmt.Errorf("unsupported JSON value %T", raw)
+	}
+}
+
+// cappedBuffer accepts writes up to limit bytes and silently discards the
+// rest, flagging truncation. It keeps a hostile foreign from growing host
+// memory without bound before the timeout kills it.
+type cappedBuffer struct {
+	buf     bytes.Buffer
+	limit   int
+	dropped bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) <= remaining {
+			b.buf.Write(p)
+		} else {
+			b.buf.Write(p[:remaining])
+			b.dropped = true
+		}
+	} else if len(p) > 0 {
+		b.dropped = true
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
+func (b *cappedBuffer) Len() int      { return b.buf.Len() }
+func (b *cappedBuffer) String() string {
+	s := b.buf.String()
+	if b.dropped {
+		s += "\n[output truncated by the harness]"
+	}
+	return s
+}
+
+// truncate keeps error text bounded in a diagnostic.
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "…"
+}
+
+var (
+	unshareProbeMu     sync.Mutex
+	unshareProbeCached *bool
+)
+
+// UnshareAvailable reports whether this host can create an unprivileged user
+// and network namespace. The probe actually runs `unshare -r -n true`: a
+// binary on PATH is not enough, because user namespaces can be disabled by
+// sysctl or a container seccomp profile. The answer is cached for the process.
+func UnshareAvailable() bool {
+	unshareProbeMu.Lock()
+	defer unshareProbeMu.Unlock()
+	if unshareProbeCached != nil {
+		return *unshareProbeCached
+	}
+	ok := probeUnshare()
+	unshareProbeCached = &ok
+	return ok
+}
+
+func probeUnshare() bool {
+	path, err := exec.LookPath("unshare")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-r", "-n", "true")
+	cmd.Stdin = nil
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = time.Second
+	return cmd.Run() == nil
+}

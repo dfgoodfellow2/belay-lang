@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M4 implementation**: the surface
+This repository is the compiler. It is the **M5a implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -13,12 +13,15 @@ and central laws into verification conditions, sends SMT-LIB2 to the `z3` CLI
 as a subprocess, and reports either a proof or a concrete counterexample, a
 **tree-walking interpreter** (`belay run`) that executes bodies against the
 **gym** — the demo capability profile with a virtual filesystem, a seeded
-ScratchDb, a logical clock, seeded randomness, print, and an audit log — and
-**cross-file contract checking**: N files load as one project with a shared
-symbol table, calls resolve across files, callee capability parameters must be
-satisfied at the call site, callee `requires` claims become caller obligations,
-and GET routes may not take write-class capabilities. There is no taint tracker
-yet; that is later by design.
+ScratchDb, a logical clock, seeded randomness, print, and an audit log — a
+**sandboxed foreign harness** that runs foreign binaries out of process with
+OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
+directory, a per-call timeout), and the **cross-file contract checking** of
+M4: N files load as one project with a shared symbol table, calls resolve
+across files, callee capability parameters must be satisfied at the call site,
+callee `requires` claims become caller obligations, and GET routes may not take
+write-class capabilities. There is no taint tracker yet; that is later by
+design.
 
 ## The pitch
 
@@ -45,7 +48,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M4
+## Status: M5a
 
 | Piece | State |
 |---|---|
@@ -60,7 +63,14 @@ base kept small and machine-checked.
 | Typed holes (`...`) with expected types and in-scope candidates | done |
 | Tree-walking interpreter over the M2 body fragment (`belay run`) | done |
 | Gym profile: virtual fs, seeded ScratchDb, logical clock, seeded random, print, audit | done |
-| No net and no foreigns in the gym (`E_RUNTIME`, `E_FOREIGN`) | done |
+| No net in the gym (`E_RUNTIME`); foreign calls without a mapping (`E_FOREIGN`) | done |
+| Out-of-process foreign harness: line-delimited JSON on stdio, one call per process | done |
+| Enforced bounds: `unshare -r -n` net namespace, scratch cwd, per-call timeout, minimal env | done |
+| Sandboxed vs trusted tier selected from the `foreign` declaration | done |
+| Trusted tier: declared (audit-facing) bounds, still out of process | done |
+| Enforcement verification: `try_net` fails inside the namespace (headline test) | done |
+| Harness preamble records tier, bounds, accepted risks, and degradation warnings | done |
+| `--foreign NAME=path`, `--no-enforce`, `--foreign-timeout` on `belay run` | done |
 | Fuel-bounded evaluation (`E_FUEL`) and a call-depth guard | done |
 | Seeded reproducibility: the same `--seed` gives identical output | done |
 | VC generation over integer claims, opaque terms, and call sites | done |
@@ -75,7 +85,8 @@ base kept small and machine-checked.
 | Cross-file `requires` obligations composed as caller VCs | done |
 | GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
 | Taint tracking | M5+ |
-| Routes, foreign harness, real-data bindings | M5 |
+| Routes as runnable entry points, real-data bindings | M5b+ |
+| C backend | M5b |
 | Kernel-first self-hosting | M6 |
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
@@ -90,7 +101,14 @@ reproducible from its seed, and a step budget makes non-termination visible
 instead of hanging. M4 makes the seams hold: N files are one project, calls
 resolve across files, callee capability requirements are checked at the call
 site, callee `requires` claims become caller obligations decided by the same
-proof gate, and GET routes are barred from write-class capabilities.
+proof gate, and GET routes are barred from write-class capabilities. M5a makes
+the seam's bounds enforced rather than declared for the sandboxed tier: a
+foreign binary runs out of process behind a harness that removes the network
+with a user+network namespace, confines relative filesystem access to a fresh
+scratch directory, kills calls that exceed their timeout, and records the
+whole enforcement plan in the run's output. The trusted tier keeps the
+out-of-process protocol but drops the wrapper: its bounds are an audit
+artifact, and the README says so plainly.
 
 ### What works today
 
@@ -134,8 +152,9 @@ proof gate, and GET routes are barred from write-class capabilities.
   filesystem scoped under a virtual root (`fs`), a seeded deterministic
   ScratchDb (`db`), an append-only audit log (`audit`), a logical clock
   (`clock`), seeded randomness (`random`), and a print sink (`print`). `net`
-  has no grant; any call reports "no network in the gym". Foreigns are not
-  available; a foreign call is `E_FOREIGN` with the M5 sandbox hint.
+  has no grant; any call reports "no network in the gym". A foreign with no
+  binary mapping is `E_FOREIGN`; a mapped foreign runs out of process through
+  the M5a harness (see below).
 - Runs are reproducible: the same `--seed` produces identical ScratchDb rows,
   random values, and clock readings, so two runs of the same program are
   byte-identical. `belay run --seed 42 FILE` twice compares equal.
@@ -208,10 +227,11 @@ proof gate, and GET routes are barred from write-class capabilities.
 
 ### `belay run` and the gym
 
-`belay run [--seed N] [--fuel N] [file]` is the first command that executes
-code. It parses and checks first: a parse error, a declaration error, a body
-check error, or a hole stops the run at exit 2, exactly as `belay check`. Only
-a checked program is interpreted. Proof obligations are *not* re-run: the M3
+`belay run [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce]
+[--foreign-timeout 5s] [file]` is the first command that executes code. It
+parses and checks first: a parse error, a declaration error, a body check
+error, or a hole stops the run at exit 2, exactly as `belay check`. Only a
+checked program is interpreted. Proof obligations are *not* re-run: the M3
 gate is a separate step, and running a program should not depend on `z3`.
 
 The gym is the demo capability profile (session 21, "same world, less
@@ -227,7 +247,7 @@ permissions"). It is selected by capability type head:
 | `AuditCapability` | an append-only demo audit log (`record`, `count`, `entries`) |
 | `NetCapability` | NONE: every call reports `no network in the gym` |
 | anything else | not provided: the first call names the gap |
-| foreign | not available: `E_FOREIGN`, with the M5 sandbox hint |
+| foreign | out of process through the harness when `--foreign NAME=path` maps it; otherwise `E_FOREIGN` |
 
 The mapping is name-based (`FsCapability`, `DbCapability`, `PrintCapability`,
 ...). Capability declarations are not a first-class stdlib yet, so the
@@ -255,6 +275,102 @@ capability calls and field reads, plus same-file function calls and recursion.
 Recursion without conditionals is only a way to not terminate, which the fuel
 counter reports. Arithmetic in bodies is a future language change, not an
 interpreter feature: claims have operators, bodies compose via calls.
+
+### The sandboxed foreign harness (M5a)
+
+A foreign binary is a separate executable speaking one line-delimited JSON
+request per process invocation on stdio:
+
+```
+stdin:  {"op":"call","fn":"<name>","args":{"<param>":<json>}}
+stdout: {"ok":true,"result":<json>}   or   {"ok":false,"error":"..."}
+```
+
+One request per process keeps the protocol stateless: there is no session to
+escape, no long-lived channel to poison, and a hung call is a process to kill.
+`--foreign NAME=path` (repeatable) maps a declared foreign to its binary. A
+declared foreign that is never called needs no mapping; a call to an unmapped
+foreign is `E_FOREIGN` with the mapping it wanted. A mapping for an undeclared
+name is rejected before the run (exit 2) as a typo.
+
+**Tier selection comes from the declaration, not the command line.**
+`foreign NAME` is sandboxed (the safe default); `foreign trusted NAME` is
+trusted. Both run out of process through the same harness.
+
+| Tier | Bounds | What runs |
+|---|---|---|
+| sandboxed (default) | **enforced** | `unshare -r -n BINARY` when the bounds exclude net, a fresh scratch cwd, a per-call timeout, minimal env |
+| trusted | **declared** (audit-facing) | the same protocol and scratch cwd, but no namespace wrapper |
+
+**Net enforcement.** For a sandboxed foreign with no `net.*` bound, the
+harness spawns `unshare -r -n` — an unprivileged user and network namespace —
+so the process starts with no network interfaces and no route. This is the
+milestone's headline property: the harness actually blocks what the bounds say
+is blocked, and the tests prove it by running a foreign that attempts an HTTP
+request and asserting it fails. Availability is probed by actually running
+`unshare -r -n true`, because a binary on `PATH` is not enough (user
+namespaces can be disabled by sysctl or a container profile). The answer is
+cached per process.
+
+**Filesystem scoping.** Every call runs with `cwd` set to a fresh, empty
+temporary directory, which is removed afterward. Relative paths therefore see
+an empty world, not the project. This is the honest M5a mechanism and its
+honest limit: `cwd` confines relative access, not absolute paths. A virtual
+tree mapped into the sandbox is future work, so the harness does not claim
+more than the OS provides here.
+
+**Timeout and resources.** Each call has a budget (default 5s,
+`--foreign-timeout`). Exceeding it kills the process and reports `E_FOREIGN`.
+Stdout and stderr are capped (1 MiB / 64 KiB) so a hostile foreign cannot grow
+host memory before the kill. Stdout is the protocol; stderr is diagnostic text.
+
+**Environment.** The child receives only `PATH` (so a foreign can exec
+helpers), `HOME` and `TMPDIR` pointing into its scratch directory, `LANG=C`,
+and `TZ=UTC`. Nothing else is inherited: no real `HOME`, no API keys, no
+secrets from the parent environment.
+
+**Trusted-tier honesty.** The trusted tier is still out of process and still
+scratch-confined in `cwd`, but it has the host's network and its bounds are not
+OS-enforced. Its `bounds` and `accepted_risk` lines are a review artifact that
+rests on the human audit; the harness records them but does not enforce them.
+Generic in-process trusted foreigns (linking arbitrary Go into the interpreter)
+are future work. No proof crosses the seam in either tier: the seam remains
+bounded and audited, not verified.
+
+**Degraded modes are recorded, never silent.** If `unshare` is unavailable, or
+the run passes `--no-enforce`, a sandboxed foreign still runs out of process
+with a scratch cwd, but network isolation is absent and the run prints a
+`harness: warning` line. A declaration that *does* include a `net.*` bound is
+coarsened to full network in M5a — the endpoint argument (`.gemini_api`) is not
+enforced yet — and the run says so in the same place.
+
+**The harness preamble.** Whenever at least one foreign is mapped, `belay run`
+writes the enforcement plan to stdout before any body effect, so the
+enforcement story is visible in the run's output:
+
+```
+harness: foreign ping tier=sandboxed net=isolated fs=scratch timeout=5s
+harness: bound ping: net.to(.gemini_api)
+harness: accepted_risk ping: egress
+harness: warning ping: declared net bounds coarsen to full network in M5a; ...
+```
+
+A program's final value remains the last line of stdout. A run without
+`--foreign` is byte-identical to M4.
+
+**Marshaling limits.** Arguments and results cross as JSON: `Int`, `String`,
+`Bool`, `Atom` (as a string), `Unit` (null), lists (arrays), and records
+(objects) are supported. A JSON object arrives as a `Row`, so field selection
+keeps working; a JSON array arrives as a `List`. Numbers must be integral
+because the only numeric type is `Int`. Capability handles never cross: a
+capability is a power, not data, and passing one is `E_FOREIGN`. A foreign's
+result is `Unknown` to the checker — the seam is where the checker stops — and
+becomes a generic runtime value of the shape above.
+
+`try_net` inside the sandbox is the test fixture this milestone ships:
+`cmd/foreign-demo` implements `ping`, `try_net`, and `read_file(path)`. Build
+it with `go build ./cmd/foreign-demo` and map it with
+`--foreign try_net=./foreign-demo`.
 
 `belay run` exit codes:
 
@@ -303,11 +419,14 @@ incomplete rather than filling them. The proof gate is honest about its
 fragment: integer claims and the `smt.` pack are decided; opaque verbs and
 collection membership are UNKNOWN. Composite definition satisfiability, lemma
 generalization, and the Lean-formalizable `--verdict` kernel are reserved for
-later milestones. The gym has no net, no foreigns, no real-data bindings,
-generic (not schema-derived) ScratchDb rows, and a name-based capability
-mapping; routes are not runnable entry points yet. Capability read/write
-classification for GET-safety is a name/token heuristic, not a declared
-property of a capability type.
+later milestones. The gym has no net and no real-data bindings, generic (not
+schema-derived) ScratchDb rows, and a name-based capability mapping; routes
+are not runnable entry points yet. The foreign harness is out of process and
+enforces net absence and `cwd` scoping, but it does not yet map a virtual file
+tree into the sandbox (absolute paths are not confined), does not enforce
+per-endpoint net grants, and has no in-process trusted tier. Capability
+read/write classification for GET-safety is a name/token heuristic, not a
+declared property of a capability type.
 
 ## Quickstart
 
@@ -331,6 +450,10 @@ go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/colli
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
+go build -o /tmp/foreign-demo ./cmd/foreign-demo          # build the fixture foreign
+go run ./cmd/belay run --foreign ping=/tmp/foreign-demo ./testdata/foreign_ping.belay
+go run ./cmd/belay run --foreign try_net=/tmp/foreign-demo ./testdata/foreign_net.belay  # E_FOREIGN: net is absent
+go run ./cmd/belay run --no-enforce --foreign try_net=/tmp/foreign-demo ./testdata/foreign_net.belay  # degraded
 ```
 
 `belay proof` requires the `z3` CLI on `PATH`. A missing binary is itself an
@@ -355,6 +478,7 @@ belay/
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
   cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run
   cmd/belay/run.go           # `run`: check, then interpret in the gym
+  cmd/foreign-demo/main.go   # fixture foreign binary: ping, try_net, read_file
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # AST; body expressions; no positions in the tree
@@ -375,11 +499,15 @@ belay/
   interp/env.go              # lexical runtime environments
   interp/program.go          # positioned body loading and entry selection
   interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub
+  interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
+                             #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
   fmt/fmt.go                 # canonical formatter
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
   testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
+  testdata/foreign_ping.belay # mapped foreign: protocol round-trip
+  testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites
   testdata/laws.belay        # flagship + audit laws
   testdata/laws.expected.belay
@@ -470,10 +598,14 @@ Lean-formalizable kernel behind it is not built yet.
   with +1s per observation. The design note permits real time when it can be
   seeded-stable; a logical clock was chosen so same-seed runs are exactly
   reproducible. Programs that need real timestamps are outside the gym.
-- Net is NONE and foreigns are absent at run time, not in the type system.
-  Binding a `NetCapability` parameter succeeds; the first call errors with
-  "no network in the gym". A foreign call is `E_FOREIGN`. Compile-time absence
-  arrives with the real capability declarations and the M5 sandbox harness.
+- Net is NONE in the gym, not in the type system. Binding a `NetCapability`
+  parameter succeeds; the first call errors with "no network in the gym".
+  Compile-time absence arrives with the real capability declarations. A foreign
+  without a binary mapping is `E_FOREIGN`; a mapped foreign runs out of process
+  under the M5a harness. The harness's own limits are stated in its section:
+  `cwd` scoping rather than a virtual tree, whole-network coarsening for
+  declared `net.*` bounds, and a trusted tier whose bounds rest on the audit.
+  Generic in-process trusted foreigns are future work.
 - `belay run` entry parameters must be capabilities; there is no seedable
   source for `Int` or `String` entry parameters yet. Routes are not runnable
   entry points; `fn` only.

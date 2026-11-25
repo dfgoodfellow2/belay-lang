@@ -34,7 +34,8 @@ type Gym struct {
 	fs      map[string]string
 	audit   []AuditEntryValue
 	rng     *rand.Rand
-	clockAt int64 // number of clock observations so far
+	clockAt int64    // number of clock observations so far
+	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 }
 
 // NewGym builds a run's demo capability profile. stdout receives print output;
@@ -51,6 +52,13 @@ func NewGym(seed int64, stdout io.Writer) *Gym {
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 	}
 }
+
+// SetForeignHarness installs the out-of-process foreign harness. Without one,
+// a foreign call keeps its E_FOREIGN "not available in the gym" diagnostic.
+func (g *Gym) SetForeignHarness(h *Harness) { g.foreign = h }
+
+// ForeignHarness returns the installed harness, or nil.
+func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.

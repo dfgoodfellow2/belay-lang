@@ -1,13 +1,13 @@
 // Command belay is the Belay compiler driver.
 //
-// M3.5 wires the syntax, fmt, errors, check, proof, and interpreter libraries
-// into five subcommands:
+// M5a wires the syntax, fmt, errors, check, proof, interpreter, and foreign
+// harness libraries into five subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
-//	belay run [--seed N] [--fuel N] [file]  execute in the gym
+//	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
 //
 // Parse, name, type, hole, proof, registry, and runtime diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
@@ -34,7 +34,7 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-const usage = `belay — the Belay language compiler (M3.5)
+const usage = `belay — the Belay language compiler (M5a)
 
 Usage:
   belay <command> [flags] [file ...]
@@ -46,10 +46,12 @@ Commands:
                         single-file call-requirement violations
   proof [flags] [file ...]  generate verification conditions and decide them
                         with z3
-  run [--seed N] [--fuel N] [file]
-                        parse, check, then execute in the gym (the demo
+  run [flags] [file]    parse, check, then execute in the gym (the demo
                         capability profile: virtual fs, seeded ScratchDb,
-                        logical clock, seeded random, print, audit; no net)
+                        logical clock, seeded random, print, audit; no net),
+                        with mapped foreigns in the out-of-process harness:
+                        --foreign NAME=path (repeatable), --no-enforce,
+                        --foreign-timeout 5s
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
@@ -220,7 +222,14 @@ func runParse(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay check [file ...]\n") }
+	// --foreign is accepted for command-line symmetry with `run` so a driver
+	// can share one flag set between checking and running. `check` never
+	// executes a foreign, so the mapping has no effect here: linking a binary
+	// is a runtime decision, and a missing mapping is an E_FOREIGN at the
+	// call site when the program actually runs.
+	foreigns := foreignFlag{}
+	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable; accepted for `run` symmetry)")
+	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay check [--foreign NAME=path]... [file ...]\n") }
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
