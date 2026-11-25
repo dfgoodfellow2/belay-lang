@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -162,5 +163,49 @@ func TestFormatLawsFixtureMatchesExpected(t *testing.T) {
 func TestFormatSourcePropagatesErrors(t *testing.T) {
 	if _, err := belayfmt.FormatSource("bad.belay", []byte("fn")); err == nil {
 		t.Fatal("expected a parse error")
+	}
+}
+
+// TestFormatAllTestdataFixtures pins the round-trip property on every fixture:
+// parse -> format -> parse yields an equal AST, and the formatter is a fixed
+// point. Globbing means new fixtures are covered automatically.
+func TestFormatAllTestdataFixtures(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "testdata", "*.belay"))
+	if err != nil {
+		t.Fatalf("glob fixtures: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no testdata fixtures found")
+	}
+	for _, path := range paths {
+		path := path
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			first, err := belayfmt.FormatSource(path, src)
+			if err != nil {
+				t.Fatalf("format: %v", err)
+			}
+			want, err := syntax.Parse(path, src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := syntax.Parse(path+" (formatted)", first)
+			if err != nil {
+				t.Fatalf("reparse formatted: %v\n%s", err, first)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("AST changed after round trip")
+			}
+			second, err := belayfmt.FormatSource(path+" (formatted)", first)
+			if err != nil {
+				t.Fatalf("format twice: %v", err)
+			}
+			if !bytes.Equal(first, second) {
+				t.Fatalf("formatter is not a fixed point:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+			}
+		})
 	}
 }

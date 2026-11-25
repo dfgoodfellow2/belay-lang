@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -337,6 +338,87 @@ func TestDeriveRouteName(t *testing.T) {
 		if got := syntax.DeriveRouteName("GET", tt.path); got != tt.want {
 			t.Errorf("DeriveRouteName(%q) = %q, want %q", tt.path, got, tt.want)
 		}
+	}
+}
+
+func TestCheckRoutesCollision(t *testing.T) {
+	src := readFixture(t, "collision.belay")
+	f, err := syntax.Parse("collision.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	infos := syntax.RouteInfos(src, f)
+	if len(infos) != 2 {
+		t.Fatalf("route infos = %d, want 2", len(infos))
+	}
+	if infos[0].Name != "student_report" || infos[1].Name != "student_report" {
+		t.Errorf("derived names = %q, %q", infos[0].Name, infos[1].Name)
+	}
+	if infos[0].Line != 5 || infos[1].Line != 10 {
+		t.Errorf("declaration lines = %d, %d, want 5, 10", infos[0].Line, infos[1].Line)
+	}
+
+	errs := syntax.CheckRoutes(src, f)
+	if len(errs) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %v", len(errs), errs)
+	}
+	e := errs[0]
+	if e.Code != belayerr.ECollision {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.ECollision)
+	}
+	if e.Line != 10 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 10:1", e.Line, e.Col)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	for _, want := range []string{"as name", "first declared at 5:1", "/student/:id/report"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestCheckRoutesAliasOverrides(t *testing.T) {
+	src := []byte(`route GET /student/:id/report as student_report_view
+  (id: S) -> Report<Private>
+{}
+
+route GET /student/report/:id
+  (id: S) -> Report<Private>
+{}
+`)
+	f, err := syntax.Parse("alias.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if errs := syntax.CheckRoutes(src, f); len(errs) != 0 {
+		t.Fatalf("alias should suppress the collision, got %v", errs)
+	}
+	infos := syntax.RouteInfos(src, f)
+	if infos[0].Name != "student_report_view" || infos[1].Name != "student_report" {
+		t.Errorf("effective names = %q, %q", infos[0].Name, infos[1].Name)
+	}
+}
+
+func TestCheckRoutesDuplicateAliases(t *testing.T) {
+	src := []byte(`route GET /one as shared
+  () -> T
+{}
+
+route POST /two as shared
+  () -> T
+{}
+`)
+	f, err := syntax.Parse("alias.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	errs := syntax.CheckRoutes(src, f)
+	if len(errs) != 1 || errs[0].Code != belayerr.ECollision {
+		t.Fatalf("diagnostics = %v, want one E_COLLISION", errs)
+	}
+	if errs[0].Line != 5 {
+		t.Errorf("collision line = %d, want 5", errs[0].Line)
 	}
 }
 

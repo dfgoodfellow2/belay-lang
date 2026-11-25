@@ -104,6 +104,21 @@ func Collision(line, col int, name string, routes ...string) *Err {
 	return newErr(ECollision, line, col, "route name collision: "+name, hints)
 }
 
+// CollisionBetween builds an E_COLLISION diagnostic for a duplicate
+// route-derived function name. line/col locate the later declaration and
+// firstLine/firstCol locate the declaration it collides with, so an agent can
+// jump to either site. routes optionally describes the colliding declarations.
+func CollisionBetween(line, col int, name string, firstLine, firstCol int, routes ...string) *Err {
+	hints := []string{
+		"give one route an explicit `as name` override",
+		fmt.Sprintf("first declared at %d:%d", firstLine, firstCol),
+	}
+	if len(routes) > 0 {
+		hints = append(hints, "colliding routes: "+strings.Join(routes, ", "))
+	}
+	return newErr(ECollision, line, col, "route name collision: "+name, hints)
+}
+
 func newErr(code Code, line, col int, msg string, hints []string) *Err {
 	if line < 1 {
 		line = 1

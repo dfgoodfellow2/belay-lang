@@ -5,9 +5,10 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is an **M1 scaffold**: the surface grammar,
-a hand-rolled lexer and recursive-descent parser, the canonical formatter, and
-structured JSON diagnostics. There is no type checker, no prover, and no code
+This repository is the compiler. It is the **M1 implementation**: the surface
+grammar, a hand-rolled lexer and recursive-descent parser, the canonical
+formatter, structured JSON diagnostics, and a CLI that wires them together
+(`fmt`, `parse`, `check`). There is no type checker, no prover, and no code
 generation yet. Every one of those is later by design.
 
 ## The pitch
@@ -42,7 +43,8 @@ base kept small and machine-checked.
 | Lexer, parser for all six declaration forms | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`) | done |
-| CLI driver | stubs; `fmt`, `check`, `parse` exit 2 |
+| CLI driver: `fmt` (`-w`), `parse`, `check` | done |
+| Route-name collision detection (`E_COLLISION`) | done |
 | Name resolution, type checking, capabilities, taint | M2+ |
 | VC generation and the z3 subprocess kernel | M3 |
 | Laws and the VERBS registry as a proof gate | M4 |
@@ -67,21 +69,34 @@ every later rejection depends on parseable input and machine-readable errors.
   point.
 - Errors marshal to JSON with a stable code, exact line/column, and actionable
   hints (including did-you-mean candidates).
+- `belay fmt` formats files or stdin canonically and rewrites files in place
+  with `-w`; `belay parse` prints a one-line JSON summary per file; `belay
+  check` parses and reports route names that expand to the same function
+  (`E_COLLISION`).
 
 ### What does not exist yet
 
 No semantics. No symbol resolution. No arity checking. No type checking, no
 capability checks, no taint flow, no guard coverage, no proofs. Function bodies
-are captured as opaque, brace-balanced text. The CLI does not call the
-libraries yet; the subcommands are placeholders.
+are captured as opaque, brace-balanced text. `check` is only parse plus
+declaration-time route-name collision detection; it does not yet check types.
 
 ## Quickstart
 
 ```sh
-go test ./...        # lexer, parser, formatter, errors, CLI
+go test ./...                                    # lexer, parser, formatter, errors, CLI
 go vet ./...
-go run ./cmd/belay check   # prints "not implemented", exits 2
+
+go run ./cmd/belay fmt -w testdata/*.belay       # rewrite files canonically in place
+go run ./cmd/belay parse testdata/report.belay    # {"file":...,"decls":3,"ok":true}
+go run ./cmd/belay check testdata/*.belay        # parse + route-name checks
 ```
+
+`fmt` reads stdin when no files are named. Diagnostics are written as
+structured JSON to stderr: exit 1 is an I/O failure, exit 2 is a parse error,
+a route-name collision, or bad usage. Because canonical formatting is
+comment-dropping outside bodies, `fmt -w` on a commented fixture rewrites it
+to its canonical (comment-free) form.
 
 There are no third-party dependencies. Module path:
 `github.com/belay-lang/belay`.
@@ -93,17 +108,18 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  cmd/belay/main.go          # CLI driver (M1 stubs)
+  cmd/belay/main.go          # CLI driver: fmt, parse, check
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # minimal AST; no positions in the tree
-  syntax/parse.go            # table-free recursive descent
+  syntax/parse.go            # table-free recursive descent + route-name checks
   fmt/fmt.go                 # canonical formatter
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites
   testdata/laws.belay        # flagship + audit laws
   testdata/laws.expected.belay
+  testdata/collision.belay   # two routes deriving student_report (E_COLLISION)
 ```
 
 ## Example

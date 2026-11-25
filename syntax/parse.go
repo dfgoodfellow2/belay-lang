@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -861,4 +862,107 @@ func DeriveRouteName(method, path string) string {
 		return "root"
 	}
 	return strings.Join(parts, "_")
+}
+
+// EffectiveRouteName returns the function name a route expands to. An explicit
+// `as name` override wins over the name derived from the path.
+func EffectiveRouteName(r *RouteDecl) string {
+	if r == nil {
+		return ""
+	}
+	if r.HasAlias && r.Alias != "" {
+		return r.Alias
+	}
+	return DeriveRouteName(r.Method, r.Path)
+}
+
+// Pos is a 1-based source coordinate.
+type Pos struct {
+	Line int
+	Col  int
+}
+
+// RouteInfo is one route's effective function name together with the source
+// position of its `route` keyword. The AST deliberately carries no positions,
+// so this side table is what declaration-time checks report against.
+type RouteInfo struct {
+	Name   string
+	Method string
+	Path   string
+	Line   int
+	Col    int
+}
+
+// RouteInfos derives the effective function name of every route in f, in
+// declaration order. src must be the source that produced f; it is re-lexed
+// only to recover the position of each `route` keyword. Re-lexing is safe
+// because bodies are opaque tokens, so a TokRoute outside the declaration
+// stream cannot occur.
+func RouteInfos(src []byte, f *File) []RouteInfo {
+	if f == nil {
+		return nil
+	}
+	positions := routePositions(src)
+	infos := make([]RouteInfo, 0, len(positions))
+	next := 0
+	for _, d := range f.Decls {
+		r, ok := d.(*RouteDecl)
+		if !ok {
+			continue
+		}
+		info := RouteInfo{
+			Name:   EffectiveRouteName(r),
+			Method: r.Method,
+			Path:   r.Path,
+		}
+		if next < len(positions) {
+			info.Line, info.Col = positions[next].Line, positions[next].Col
+		}
+		next++
+		infos = append(infos, info)
+	}
+	return infos
+}
+
+// routePositions returns the positions of the `route` keyword tokens in src,
+// in source order.
+func routePositions(src []byte) []Pos {
+	lx := NewLexer(src)
+	var positions []Pos
+	for {
+		t := lx.Next()
+		if t.Kind == TokEOF {
+			return positions
+		}
+		if t.Kind == TokRoute {
+			positions = append(positions, Pos{Line: t.Line, Col: t.Col})
+		}
+	}
+}
+
+// CheckRoutes reports E_COLLISION diagnostics for route declarations in f
+// whose effective function names collide. The first route of a name is kept;
+// each later route with the same name produces one diagnostic at its own
+// position that points back at the first declaration. src must be the source
+// parsed into f.
+func CheckRoutes(src []byte, f *File) belayerr.List {
+	var errs belayerr.List
+	seen := make(map[string]RouteInfo)
+	for _, info := range RouteInfos(src, f) {
+		first, ok := seen[info.Name]
+		if !ok {
+			seen[info.Name] = info
+			continue
+		}
+		errs = append(errs, belayerr.CollisionBetween(
+			info.Line, info.Col, info.Name, first.Line, first.Col,
+			describeRoute(first), describeRoute(info),
+		))
+	}
+	return errs
+}
+
+// describeRoute renders a route declaration for a collision hint.
+func describeRoute(info RouteInfo) string {
+	return fmt.Sprintf("%s %s (line %d)", info.Method, info.Path, info.Line)
 }
