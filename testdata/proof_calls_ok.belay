@@ -1,0 +1,14 @@
+# testdata/proof_calls_ok.belay — a discharged call requirement.
+# `caller` states `smt.le(0, n)`, so the obligation at `guarded(n)` is proven.
+
+fn guarded(x: Int) -> Int
+  requires smt.le(0, x)
+{
+  x
+}
+
+fn caller(n: Int) -> Int
+  requires smt.le(0, n)
+{
+  guarded(n)
+}

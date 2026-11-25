@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -405,5 +406,169 @@ func TestRunCheckUnknownSymbol(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(e.Hints, "\n"), "`n`") {
 		t.Errorf("missing did-you-mean hint: %v", e.Hints)
+	}
+}
+
+// requireZ3CLI skips proof-gate CLI tests when z3 is absent. The gate is a
+// subprocess kernel, so its end-to-end behavior needs the binary.
+func requireZ3CLI(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("z3"); err != nil {
+		t.Skip("z3 not found on PATH; skipping proof-gate CLI test")
+	}
+}
+
+func TestRunProofOK(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_ok.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{"PROVEN", "int_refl", "VACUOUS", "vacuous_route"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+func TestRunProofViolationCounterexample(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_violation.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	e := list[0]
+	if e.Code != belayerr.ECounterexample {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.ECounterexample)
+	}
+	if e.Line != 5 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want law position 5:1", e.Line, e.Col)
+	}
+	if !strings.Contains(e.Msg, "nonnegative") {
+		t.Errorf("message = %q, want the violated law name", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	for _, want := range []string{"counterexample: n = -1", "violated claim"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hints missing %q:\n%s", want, joined)
+		}
+	}
+	if !strings.Contains(stdout, "1 violated") {
+		t.Errorf("stdout missing violation count:\n%s", stdout)
+	}
+}
+
+func TestRunProofUnknownExitsThree(t *testing.T) {
+	requireZ3CLI(t)
+	code, _, stderr := runCLI(t, "", "proof", fixture("proof_unknown.belay"))
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 (unknown is distinct from violated)", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	e := list[0]
+	if e.Code != belayerr.EUnknown {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnknown)
+	}
+	if e.Line != 6 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want law position 6:1", e.Line, e.Col)
+	}
+	if !strings.Contains(strings.Join(e.Hints, "\n"), "opaque") {
+		t.Errorf("hints missing opacity explanation: %v", e.Hints)
+	}
+}
+
+func TestRunProofCallObligation(t *testing.T) {
+	requireZ3CLI(t)
+	code, _, stderr := runCLI(t, "", "proof", fixture("proof_calls.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 {
+		t.Fatalf("diagnostics = %d, want 1: %s", len(list), stderr)
+	}
+	e := list[0]
+	if e.Code != belayerr.ECounterexample {
+		t.Errorf("code = %s, want %s", e.Code, belayerr.ECounterexample)
+	}
+	if e.Line != 14 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want call position 14:3", e.Line, e.Col)
+	}
+	if !strings.Contains(e.Msg, "smt.le(0, n)") {
+		t.Errorf("message = %q, want the substituted requirement", e.Msg)
+	}
+}
+
+func TestRunProofVerdictFlag(t *testing.T) {
+	requireZ3CLI(t)
+	spec := writeTemp(t, "kernel.lean", "-- reserved kernel spec\n")
+	code, _, stderr := runCLI(t, "", "proof", "--verdict", spec, fixture("proof_ok.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+}
+
+func TestRunCheckCallViolation(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "check", fixture("proof_calls.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want no summary for a violated obligation", stdout)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.ECounterexample {
+		t.Fatalf("diagnostics = %v, want one E_COUNTEREXAMPLE", list)
+	}
+}
+
+func TestRunCheckCallOK(t *testing.T) {
+	requireZ3CLI(t)
+	code, _, stderr := runCLI(t, "", "check", fixture("proof_calls_ok.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+}
+
+func TestRunCheckRegistryBadVersion(t *testing.T) {
+	path := filepath.Join("..", "..", "testdata", "invalid", "registry_bad_version.belay")
+	code, _, stderr := runCLI(t, "", "check", path)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	var e belayerr.Err
+	if err := json.Unmarshal([]byte(stderr), &e); err != nil {
+		t.Fatalf("stderr is not a JSON diagnostic: %v\n%s", err, stderr)
+	}
+	if e.Code != belayerr.EParse {
+		t.Fatalf("code = %s, want %s", e.Code, belayerr.EParse)
+	}
+	if !strings.Contains(e.Msg, "vSEMVER") {
+		t.Errorf("message = %q, want vSEMVER", e.Msg)
+	}
+}
+
+func TestRunCheckRegistryUseBeforeDefine(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "check", fixture("registry_use_before.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EParse {
+		t.Fatalf("diagnostics = %v, want one E_PARSE", list)
+	}
+	if list[0].Line != 6 || list[0].Col != 1 {
+		t.Errorf("position = %d:%d, want 6:1", list[0].Line, list[0].Col)
 	}
 }

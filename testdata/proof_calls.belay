@@ -1,0 +1,15 @@
+# testdata/proof_calls.belay — single-file call-requirement obligations.
+# `caller` calls `guarded(n)` without establishing `0 <= n`, so the obligation
+# fails with a counterexample. Move the `requires` line onto `caller` (see
+# proof_calls_ok.belay) to discharge it.
+
+fn guarded(x: Int) -> Int
+  requires smt.le(0, x)
+{
+  x
+}
+
+fn caller(n: Int) -> Int
+{
+  guarded(n)
+}

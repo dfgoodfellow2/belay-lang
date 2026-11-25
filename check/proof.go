@@ -1,0 +1,449 @@
+package check
+
+import (
+	"fmt"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// ClaimResult is one claim's proof outcome. VC is retained so callers can
+// snapshot the emitted SMT-LIB2 and inspect the translation.
+type ClaimResult struct {
+	File           string
+	Function       string
+	Kind           string
+	Claim          string
+	Line           int
+	Col            int
+	Verdict        Verdict
+	Counterexample *Counterexample
+	VC             *VC
+	Skips          []Skip
+}
+
+// Err converts a non-proven result into a structured diagnostic. A proven
+// claim returns nil.
+func (r ClaimResult) Err() *belayerr.Err {
+	switch r.Verdict.Kind {
+	case VerdictViolated:
+		var values []string
+		if r.Counterexample != nil {
+			for _, v := range r.Counterexample.Values {
+				values = append(values, v.Name+" = "+v.Value)
+			}
+		}
+		return belayerr.Counterexample(r.Line, r.Col, r.Claim, values)
+	case VerdictUnknown:
+		return belayerr.Unknown(r.Line, r.Col, r.Claim, r.reason())
+	default:
+		return nil
+	}
+}
+
+// reason merges the verdict reason with every skipped construct.
+func (r ClaimResult) reason() string {
+	parts := []string{}
+	if r.Verdict.Reason != "" {
+		parts = append(parts, r.Verdict.Reason)
+	}
+	for _, s := range r.Skips {
+		if s.Reason != "" {
+			parts = append(parts, "skipped "+s.Claim+": "+s.Reason)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// LawReport is one central law's proof report. Vacuous laws are reported, never
+// silently dropped: a law with no matching function is true by lack of
+// subjects, which is different from proven.
+type LawReport struct {
+	Name    string
+	Line    int
+	Col     int
+	Vacuous bool
+	Reason  string
+	Targets []string
+	Claims  []ClaimResult
+}
+
+// ProofOptions carries the reserved kernel plumbing. Verdict is the path to a
+// kernel spec passed with --verdict; M3 records it but does not consume it.
+type ProofOptions struct {
+	Verdict string
+}
+
+// ProofResult is the outcome of proving one file.
+type ProofResult struct {
+	File       string
+	Claims     []ClaimResult
+	Laws       []LawReport
+	Proven     int
+	Violated   int
+	Unknown    int
+	Vacuous    int
+	KernelSpec string
+}
+
+// TotalClaims is the number of function, call, and law claims considered.
+func (r *ProofResult) TotalClaims() int {
+	return len(r.Claims)
+}
+
+// Prove generates and discharges every verification condition in f:
+//
+//   - one claim per `ensures` line, with the function's requires as assumptions;
+//   - one obligation per same-file call whose callee has requirements, with the
+//     caller's arguments substituted into the callee's requires;
+//   - one claim per central law, bound over every function whose parameter types
+//     match the law's quantifiers.
+//
+// The M2 Summary (capabilities, effects, calls) is the seam consumed here: the
+// call list comes from body checking, not from a second traversal.
+func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofResult {
+	res := &ProofResult{File: "<src>", KernelSpec: opts.Verdict}
+	if solver == nil {
+		solver = NewZ3(0)
+	}
+	summary := Check(src, f).Summary
+	decls := collectDecls(src, f)
+	fns := make([]*FnLike, 0, len(decls))
+	callees := make(map[string]*FnLike)
+	for _, d := range decls {
+		if d.fn == nil {
+			continue
+		}
+		fns = append(fns, d.fn)
+		callees[d.fn.Name] = d.fn
+	}
+
+	for _, d := range decls {
+		if d.fn == nil {
+			continue
+		}
+		env := newFnEnv(d.fn)
+		vcs := env.contractVCs()
+		if fs, ok := summary.Function(d.fn.Name); ok {
+			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees)...)
+		}
+		for _, vc := range vcs {
+			vc.File = res.File
+			res.Claims = append(res.Claims, evaluate(vc, solver))
+		}
+	}
+
+	for _, d := range decls {
+		if d.law == nil {
+			continue
+		}
+		report := proveLaw(res.File, d.law, d.site, fns, solver)
+		res.Laws = append(res.Laws, report)
+		if report.Vacuous {
+			res.Vacuous++
+			continue
+		}
+		for _, c := range report.Claims {
+			res.Claims = append(res.Claims, c)
+		}
+	}
+
+	for _, c := range res.Claims {
+		switch c.Verdict.Kind {
+		case VerdictProven:
+			res.Proven++
+		case VerdictViolated:
+			res.Violated++
+		default:
+			res.Unknown++
+		}
+	}
+	return res
+}
+
+// ProveCalls is the `belay check` seam: it returns only same-file call
+// requirement obligations. The checker surfaces definite violations; unknown
+// obligations stay silent here and are reported by `belay proof`.
+func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []ClaimResult {
+	if summary == nil {
+		summary = Check(src, f).Summary
+	}
+	if solver == nil {
+		solver = NewZ3(0)
+	}
+	decls := collectDecls(src, f)
+	callees := make(map[string]*FnLike)
+	for _, d := range decls {
+		if d.fn != nil {
+			callees[d.fn.Name] = d.fn
+		}
+	}
+	var out []ClaimResult
+	for _, d := range decls {
+		if d.fn == nil {
+			continue
+		}
+		fs, ok := summary.Function(d.fn.Name)
+		if !ok || len(fs.Calls) == 0 {
+			continue
+		}
+		env := newFnEnv(d.fn)
+		for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees) {
+			vc.File = "<src>"
+			out = append(out, evaluate(vc, solver))
+		}
+	}
+	return out
+}
+
+// evaluate runs one VC and enforces the honesty rule a second time: a
+// satisfiable model over opaque terms is never promoted to a counterexample.
+func evaluate(vc *VC, solver Solver) ClaimResult {
+	r := ClaimResult{
+		File:     vc.File,
+		Function: vc.Function,
+		Kind:     vc.Kind,
+		Claim:    vc.Claim,
+		Line:     vc.Line,
+		Col:      vc.Col,
+		VC:       vc,
+		Skips:    vc.Skips,
+	}
+	if vc.Unencodable != "" {
+		r.Verdict = Verdict{Kind: VerdictUnknown, Reason: vc.Unencodable}
+		return r
+	}
+	r.Verdict, r.Counterexample = solver.Check(vc)
+	if r.Verdict.Kind == VerdictViolated && vc.Opaque {
+		r.Verdict = Verdict{Kind: VerdictUnknown, Reason: "claim uses opaque terms; a satisfiable model is not a counterexample"}
+		r.Counterexample = nil
+	}
+	return r
+}
+
+// proveLaw binds one law over its target functions and discharges each claim.
+func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver) LawReport {
+	report := LawReport{Name: law.Name, Line: site.Line, Col: site.Col}
+	targets, reason := lawTargets(fns, law)
+	if len(targets) == 0 {
+		report.Vacuous = true
+		report.Reason = reason
+		return report
+	}
+	for _, target := range targets {
+		if target.fn != nil {
+			report.Targets = append(report.Targets, target.fn.Name)
+		} else {
+			report.Targets = append(report.Targets, "<program>")
+		}
+		for _, claim := range law.Claims {
+			vc := lawVC(file, law, site, target, claim)
+			report.Claims = append(report.Claims, evaluate(vc, solver))
+		}
+	}
+	return report
+}
+
+// lawTarget is one function the law quantifies over, plus the mapping from each
+// quantifier name to the parameter that instantiates it.
+type lawTarget struct {
+	fn       *FnLike
+	bindings map[string]string // quantifier name -> parameter name
+}
+
+// lawTargets applies the M3 heuristic: a law binds over functions whose
+// parameter types match every quantified type. A law with no quantifiers is a
+// single program-scoped claim. A law with quantifiers but no matching function
+// is vacuous.
+func lawTargets(fns []*FnLike, law *syntax.LawDecl) ([]lawTarget, string) {
+	if len(law.For) == 0 {
+		return []lawTarget{{}}, ""
+	}
+	var targets []lawTarget
+	for _, fn := range fns {
+		used := make(map[string]bool)
+		bindings := make(map[string]string)
+		ok := true
+		for _, q := range law.For {
+			found := ""
+			for _, p := range fn.Params {
+				if used[p.Name] {
+					continue
+				}
+				if typeMatches(q.Type, p.Type) {
+					found = p.Name
+					break
+				}
+			}
+			if found == "" {
+				ok = false
+				break
+			}
+			used[found] = true
+			bindings[q.Name] = found
+		}
+		if ok {
+			targets = append(targets, lawTarget{fn: fn, bindings: bindings})
+		}
+	}
+	if len(targets) > 0 {
+		return targets, ""
+	}
+	types := make([]string, len(law.For))
+	for i, q := range law.For {
+		types[i] = "`" + q.Type.String() + "`"
+	}
+	return nil, "no function parameter matches " + strings.Join(types, ", ")
+}
+
+// lawVC builds one verification condition for a law claim instantiated at a
+// target function. The function's requires are assumptions; the law claim is
+// the goal.
+func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr) *VC {
+	c := newVCContext()
+	bindings := make(map[string]term)
+	function := ""
+	var assumptions []string
+	if target.fn != nil {
+		function = target.fn.Name
+		for _, p := range target.fn.Params {
+			c.declareConst(p.Name, p.Name, sortOfType(p.Type))
+		}
+		for qname, pname := range target.bindings {
+			if t, ok := c.symbols[pname]; ok {
+				bindings[qname] = t
+				c.renameDisplay(t.smt, qname)
+			}
+		}
+		for _, ct := range target.fn.Contracts {
+			if ct.Kind != syntax.ContractRequires {
+				continue
+			}
+			t, ok, reason := c.translateVerb(ct.Verb, c.lookup)
+			if !ok {
+				c.incomplete = true
+				c.skip("requires "+ct.Verb.Canonical(), reason)
+				continue
+			}
+			assumptions = append(assumptions, t.smt)
+		}
+	}
+	vc := &VC{
+		File:     file,
+		Function: function,
+		Kind:     "law",
+		Claim:    law.Name + ": " + renderExpr(claim),
+		Line:     site.Line,
+		Col:      site.Col,
+	}
+	lookup := func(name string) (term, bool) {
+		if t, ok := bindings[name]; ok {
+			return t, true
+		}
+		return c.lookup(name)
+	}
+	goal, ok, reason := c.translateClaim(claim, lookup)
+	if !ok {
+		vc.Unencodable = "law claim is outside the M3 decidable fragment: " + reason
+		c.skip(vc.Claim, reason)
+		vc.Skips = c.skips
+		return vc
+	}
+	vc.Decls = c.decls
+	vc.Assumptions = assumptions
+	vc.Goal = goal.smt
+	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+	vc.uSort = c.uSort
+	vc.Display = c.display
+	vc.Skips = c.skips
+	return vc
+}
+
+// renameDisplay changes the printed name of an SMT constant.
+func (c *vcContext) renameDisplay(smt, name string) {
+	for i := range c.display {
+		if c.display[i].SMT == smt {
+			c.display[i].Name = name
+			return
+		}
+	}
+}
+
+// declInfo pairs one declaration with its keyword position and, for functions,
+// the position-bearing body used by call-site obligations.
+type declInfo struct {
+	site syntax.DeclSite
+	fn   *FnLike
+	law  *syntax.LawDecl
+}
+
+// collectDecls walks declarations in source order, aligning them with
+// DeclSites and BlockSites. Bodies are re-parsed at their real absolute
+// positions so call-site diagnostics carry file coordinates.
+func collectDecls(src []byte, f *syntax.File) []declInfo {
+	if f == nil {
+		return nil
+	}
+	sites := syntax.DeclSites(src)
+	blocks := syntax.BlockSites(src)
+	di, bi := 0, 0
+	out := make([]declInfo, 0, len(f.Decls))
+	for _, d := range f.Decls {
+		var site syntax.DeclSite
+		if di < len(sites) {
+			site = sites[di]
+		}
+		di++
+		info := declInfo{site: site}
+		switch x := d.(type) {
+		case *syntax.FnDecl:
+			info.fn = &FnLike{
+				Name:      x.Name,
+				Kind:      "fn",
+				Params:    x.Params,
+				Contracts: x.Contracts,
+				Body:      takeBody(&bi, blocks),
+				Line:      site.Line,
+				Col:       site.Col,
+			}
+		case *syntax.RouteDecl:
+			info.fn = &FnLike{
+				Name:      syntax.EffectiveRouteName(x),
+				Kind:      "route",
+				Params:    x.Params,
+				Contracts: x.Contracts,
+				Body:      takeBody(&bi, blocks),
+				Line:      site.Line,
+				Col:       site.Col,
+			}
+		case *syntax.LawDecl:
+			info.law = x
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// takeBody parses the next captured block at its absolute position.
+func takeBody(i *int, blocks []syntax.BlockSite) *syntax.Body {
+	if *i >= len(blocks) {
+		return nil
+	}
+	bs := blocks[*i]
+	(*i)++
+	body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col)
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
+// RenderClaim renders a claim result for the human-readable proof line.
+func RenderClaim(r ClaimResult) string {
+	where := r.Function
+	if where == "" {
+		where = "program"
+	}
+	return fmt.Sprintf("%-9s %s %s %s", r.Verdict.Kind.String(), where, r.Kind, r.Claim)
+}

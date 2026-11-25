@@ -1,0 +1,158 @@
+package check_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/belay-lang/belay/check"
+	"github.com/belay-lang/belay/syntax"
+)
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "testdata", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return src
+}
+
+func proveFixture(t *testing.T, name string, solver check.Solver) *check.ProofResult {
+	t.Helper()
+	src := readFixture(t, name)
+	f, err := syntax.Parse(name, src)
+	if err != nil {
+		t.Fatalf("parse fixture %s: %v", name, err)
+	}
+	return check.Prove(src, f, solver, check.ProofOptions{})
+}
+
+func TestProveLawBindingAndVacuous(t *testing.T) {
+	src := `law int_refl:
+  for n: Int
+  n == n
+
+law principal_live:
+  for p: Principal
+  live(p)
+
+law vacuous_route:
+  for r: Route<StudentData>
+  live(r)
+
+fn one(n: Int) -> Int
+{
+  n
+}
+
+fn two(p: Principal<Student>) -> Int
+{
+  0
+}
+`
+	res := proveTranslations(t, src)
+	if len(res.Laws) != 3 {
+		t.Fatalf("laws = %d, want 3", len(res.Laws))
+	}
+	if got := res.Laws[0].Targets; len(got) != 1 || got[0] != "one" {
+		t.Errorf("int_refl targets = %v, want [one]", got)
+	}
+	if res.Laws[0].Vacuous {
+		t.Error("int_refl must not be vacuous")
+	}
+	if got := res.Laws[1].Targets; len(got) != 1 || got[0] != "two" {
+		t.Errorf("principal_live targets = %v, want [two] (head match)", got)
+	}
+	if !res.Laws[2].Vacuous {
+		t.Error("vacuous_route must be reported vacuous")
+	}
+	if res.Laws[2].Reason == "" {
+		t.Error("vacuous law must explain why it has no subjects")
+	}
+	if res.Vacuous != 1 {
+		t.Errorf("Vacuous = %d, want 1", res.Vacuous)
+	}
+}
+
+func TestProveFixtures(t *testing.T) {
+	requireZ3(t)
+	tests := []struct {
+		fixture  string
+		proven   int
+		violated int
+		unknown  int
+		vacuous  int
+	}{
+		{"proof_ok.belay", 1, 0, 0, 1},
+		{"proof_violation.belay", 0, 1, 0, 0},
+		{"proof_unknown.belay", 0, 0, 1, 0},
+		{"proof_calls.belay", 0, 1, 0, 0},
+		{"proof_calls_ok.belay", 1, 0, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			res := proveFixture(t, tt.fixture, check.NewZ3(5*time.Second))
+			if res.Proven != tt.proven || res.Violated != tt.violated || res.Unknown != tt.unknown || res.Vacuous != tt.vacuous {
+				t.Fatalf("counts = proven %d, violated %d, unknown %d, vacuous %d; want %d/%d/%d/%d",
+					res.Proven, res.Violated, res.Unknown, res.Vacuous,
+					tt.proven, tt.violated, tt.unknown, tt.vacuous)
+			}
+		})
+	}
+}
+
+func TestProveViolationCarriesCounterexample(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_violation.belay", check.NewZ3(5*time.Second))
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1", len(res.Claims))
+	}
+	c := res.Claims[0]
+	if c.Verdict.Kind != check.VerdictViolated {
+		t.Fatalf("verdict = %s, want VIOLATED", c.Verdict.Kind)
+	}
+	if c.Counterexample == nil || len(c.Counterexample.Values) == 0 {
+		t.Fatal("violation must carry a counterexample")
+	}
+	if c.Counterexample.Values[0].Name != "n" || c.Counterexample.Values[0].Value != "-1" {
+		t.Errorf("counterexample = %v, want n = -1", c.Counterexample.Values)
+	}
+	e := c.Err()
+	if e == nil || e.Code != "E_COUNTEREXAMPLE" {
+		t.Fatalf("Err() = %v, want E_COUNTEREXAMPLE", e)
+	}
+	if e.Line != 5 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 5:1", e.Line, e.Col)
+	}
+}
+
+func TestProveCallsConsumesSummary(t *testing.T) {
+	src := readFixture(t, "proof_calls.belay")
+	f, err := syntax.Parse("proof_calls.belay", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := check.Check(src, f).Summary
+	calls := check.ProveCalls(src, f, summary, fakeSolver{})
+	if len(calls) != 1 {
+		t.Fatalf("call obligations = %d, want 1 (the Summary seam must expose one call)", len(calls))
+	}
+	if calls[0].Kind != "call" || calls[0].Function != "caller" {
+		t.Errorf("obligation = %+v, want caller/call", calls[0])
+	}
+	if calls[0].Line != 14 || calls[0].Col != 3 {
+		t.Errorf("position = %d:%d, want 14:3", calls[0].Line, calls[0].Col)
+	}
+}
+
+func TestProveVerdictPlumbing(t *testing.T) {
+	src := `fn f(n: Int) -> Int { n }
+`
+	f := parse(t, src)
+	res := check.Prove([]byte(src), f, fakeSolver{}, check.ProofOptions{Verdict: "/tmp/kernel.lean"})
+	if res.KernelSpec != "/tmp/kernel.lean" {
+		t.Fatalf("KernelSpec = %q, want the recorded path", res.KernelSpec)
+	}
+}

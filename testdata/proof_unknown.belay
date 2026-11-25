@@ -1,0 +1,13 @@
+# testdata/proof_unknown.belay — a claim outside the M3 decidable fragment.
+# `live` is an opaque predicate: z3 can satisfy its negation, but the model is
+# not a counterexample because the predicate's meaning is unknown. The honest
+# verdict is UNKNOWN and `belay proof` exits 3.
+
+law opaque_claim:
+  for p: Principal<Student>
+  live(p)
+
+fn fetch(p: Principal<Student>) -> Int
+{
+  0
+}

@@ -1,0 +1,17 @@
+# testdata/proof_ok.belay — the proof gate at exit 0.
+# `int_refl` is decided by z3 (unsat after negation) against the Int parameter
+# of `identity`. `vacuous_route` has no matching function, so it is reported as
+# vacuous: true by lack of subjects, not proven and not an error.
+
+law int_refl:
+  for n: Int
+  n == n
+
+law vacuous_route:
+  for r: Route<StudentData>
+  live(r)
+
+fn identity(n: Int) -> Int
+{
+  n
+}

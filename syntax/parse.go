@@ -91,11 +91,52 @@ func (p *parser) parseFile() *File {
 func (p *parser) parseRegistry() *RegistryDecl {
 	p.next() // registry
 	name := p.expectQualified("registry name")
+	versionTok := p.peek()
+	// A version written without the leading `v` (for example `0.4.1`)
+	// starts with a digit. Give the version-shaped diagnostic rather than a
+	// generic one.
+	if versionTok.Kind == TokInt {
+		p.fail(versionTok, "registry version must be vSEMVER: `v<major>.<minor>.<patch>`",
+			"found `"+versionTok.Text+"...`, which is missing the leading `v`",
+			"for example `registry acme/auth v0.4.1`")
+		return nil
+	}
 	version := p.expectQualified("registry version")
 	if p.err != nil {
 		return nil
 	}
+	if !ValidRegistryVersion(version) {
+		p.fail(versionTok, "registry version must be vSEMVER: `v<major>.<minor>.<patch>`",
+			"for example `registry acme/auth v0.4.1`",
+			"the version pins the append-only registry as a whole")
+		return nil
+	}
 	return &RegistryDecl{Name: name, Version: version}
+}
+
+// ValidRegistryVersion reports whether v is the canonical registry version
+// spelling: a leading `v` followed by three dot-separated decimal components,
+// e.g. `v0.4.1`. The registry is versioned as a unit, so no partial or
+// prerelease forms are accepted in M3.
+func ValidRegistryVersion(v string) bool {
+	if len(v) < 2 || v[0] != 'v' {
+		return false
+	}
+	parts := strings.Split(v[1:], ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			if part[i] < '0' || part[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (p *parser) parseFn() *FnDecl {

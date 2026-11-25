@@ -1,18 +1,19 @@
 // Command belay is the Belay compiler driver.
 //
-// M2 wires the syntax, fmt, errors, and check libraries into three
+// M3 wires the syntax, fmt, errors, check, and proof libraries into four
 // subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
 //	belay check [file ...]      parse, declaration checks, and body checking
+//	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //
-// Parse, name, type, and hole diagnostics are written as structured JSON to
-// stderr so an agent can consume them directly. The exit codes are 0 for
-// success, 1 for I/O failures, and 2 for program errors (parse errors, name
-// collisions, type mismatches, unknown symbols, or typed holes). A typed hole
-// is an incomplete program, not a broken one: it exits 2 with code E_HOLE so
-// tooling can tell "fill this in" from "this is wrong".
+// Parse, name, type, hole, proof, and registry diagnostics are written as
+// structured JSON to stderr so an agent can consume them directly. The exit
+// codes are 0 for success, 1 for I/O failures, 2 for program errors (parse
+// errors, name collisions, type mismatches, unknown symbols, typed holes, or a
+// violated claim with a counterexample), and 3 for a proof the M3 gate cannot
+// decide. Unknown is not a proof: exit 3 is deliberately distinct from exit 2.
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
@@ -28,7 +30,7 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-const usage = `belay — the Belay language compiler (M2)
+const usage = `belay — the Belay language compiler (M3)
 
 Usage:
   belay <command> [flags] [file ...]
@@ -36,13 +38,17 @@ Usage:
 Commands:
   fmt [-w] [file ...]   format Belay source canonically (stdin when no files)
   parse [file ...]      parse and print a JSON summary per file
-  check [file ...]      parse, declaration checks, and body checking
+  check [file ...]      parse, declaration checks, body checking, and
+                        single-file call-requirement violations
+  proof [flags] [file ...]  generate verification conditions and decide them
+                        with z3
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
-are written as structured JSON to standard error. Exit 2 means a program
-error; among those, E_HOLE means the program is incomplete (a typed hole is
-awaiting an expression), not that it is ill-typed.
+are written as structured JSON to standard error. Exit 2 means a program error
+(including a claim violated with a counterexample); among those, E_HOLE means
+the program is incomplete. Exit 3 means the proof gate could not decide a
+claim; unknown is never reported as proven.
 `
 
 func main() {
@@ -64,6 +70,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runParse(args[1:], stdin, stdout, stderr)
 	case "check":
 		return runCheck(args[1:], stdin, stdout, stderr)
+	case "proof":
+		return runProof(args[1:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -231,7 +239,22 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
 			errs = append(errs, collisions...)
 		}
-		errs = append(errs, check.Check(src, f).Errors...)
+		if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
+			errs = append(errs, registry...)
+		}
+		res := check.Check(src, f)
+		errs = append(errs, res.Errors...)
+		// Single-file call requirements are consumed from the M2 summary.
+		// Only a definite violation is a check error here: an obligation the
+		// solver cannot decide is reported by `belay proof` as unknown, not
+		// silently treated as proven.
+		if len(errs) == 0 {
+			for _, c := range check.ProveCalls(src, f, res.Summary, check.NewZ3(2*time.Second)) {
+				if c.Verdict.Kind == check.VerdictViolated {
+					errs = append(errs, c.Err())
+				}
+			}
+		}
 		if len(errs) > 0 {
 			writeDiagnostics(stderr, errs)
 			code = atLeast(code, 2)
@@ -243,6 +266,134 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// runProof parses files (or stdin), generates verification conditions for
+// contracts, same-file call requirements, and central laws, and decides each
+// with z3. Proven claims and vacuous laws are one-line records on stdout.
+// Violations emit E_COUNTEREXAMPLE and unknowns emit E_UNKNOWN as structured
+// JSON on stderr. Exit codes are 0 (all proven or vacuous), 2 (any violation),
+// and 3 (any unknown, with no violation).
+func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("proof", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	timeout := fs.Duration("timeout", 5*time.Second, "per-claim solver timeout")
+	verdict := fs.String("verdict", "", "path to a kernel spec (reserved; M3 records it but does not consume it)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [file ...]\n")
+	}
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *timeout <= 0 {
+		fmt.Fprintln(stderr, "belay proof: --timeout must be positive")
+		return 2
+	}
+
+	paths := fs.Args()
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+
+	code := 0
+	for _, path := range paths {
+		name, src, err := readInput(path, stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "belay proof: read %s: %v\n", name, err)
+			code = mergeProofCode(code, 1)
+			continue
+		}
+		f, err := syntax.Parse(name, src)
+		if err != nil {
+			writeDiagnostics(stderr, err)
+			code = mergeProofCode(code, 2)
+			continue
+		}
+		var declErrs belayerr.List
+		if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
+			declErrs = append(declErrs, collisions...)
+		}
+		if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
+			declErrs = append(declErrs, registry...)
+		}
+		if len(declErrs) > 0 {
+			writeDiagnostics(stderr, declErrs)
+			code = mergeProofCode(code, 2)
+			continue
+		}
+		if *verdict != "" {
+			// Reserved kernel path: the plumbing exists from the start, but
+			// M3 does not consume the spec's contents.
+			if _, err := os.ReadFile(*verdict); err != nil {
+				fmt.Fprintf(stderr, "belay proof: read kernel spec %s: %v\n", *verdict, err)
+				code = mergeProofCode(code, 1)
+				continue
+			}
+		}
+
+		solver := check.NewZ3(*timeout)
+		res := check.Prove(src, f, solver, check.ProofOptions{Verdict: *verdict})
+		for _, c := range res.Claims {
+			if c.Verdict.Kind == check.VerdictProven {
+				fmt.Fprintln(stdout, check.RenderClaim(c))
+			}
+		}
+		for _, law := range res.Laws {
+			if law.Vacuous {
+				fmt.Fprintf(stdout, "VACUOUS   law %s: %s\n", law.Name, law.Reason)
+			}
+		}
+
+		var errs belayerr.List
+		if !solver.Available() && res.TotalClaims() > 0 {
+			errs = append(errs, belayerr.Unknown(1, 1, "proof",
+				"z3 not found on PATH; install z3 to run the proof gate"))
+		} else {
+			for _, c := range res.Claims {
+				if c.Verdict.Kind != check.VerdictProven {
+					errs = append(errs, c.Err())
+				}
+			}
+		}
+		if len(errs) > 0 {
+			writeDiagnostics(stderr, errs)
+		}
+		fmt.Fprintf(stdout, "proof: %d proven, %d unknown, %d violated, %d vacuous\n",
+			res.Proven, res.Unknown, res.Violated, res.Vacuous)
+
+		switch {
+		case res.Violated > 0:
+			code = mergeProofCode(code, 2)
+		case res.Unknown > 0 || (!solver.Available() && res.TotalClaims() > 0):
+			code = mergeProofCode(code, 3)
+		}
+	}
+	return code
+}
+
+// mergeProofCode combines exit codes with the proof gate's precedence:
+// a violation (2) outranks unknown (3), which outranks success (0); an I/O
+// failure (1) is kept only when nothing more specific occurred.
+func mergeProofCode(a, b int) int {
+	rank := func(c int) int {
+		switch c {
+		case 2:
+			return 3
+		case 3:
+			return 2
+		case 1:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
 }
 
 // readInput returns a display name and bytes for path, or reads stdin when

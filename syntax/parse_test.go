@@ -107,9 +107,17 @@ func TestParseVerbsFixture(t *testing.T) {
 		t.Fatalf("got %d declarations, want 3", len(f.Decls))
 	}
 
-	lawful, ok := f.Decls[0].(*syntax.VerbDecl)
-	if !ok || lawful.Name != "lawful_student_data_access" {
+	audited, ok := f.Decls[0].(*syntax.VerbDecl)
+	if !ok || audited.Name != "audited" {
 		t.Fatalf("decl 0 = %#v", f.Decls[0])
+	}
+	if len(audited.Ensures) != 2 || audited.Ensures[0].Name != "precedes" || audited.Ensures[1].Name != "provenance_chain" {
+		t.Errorf("audited ensures = %#v", audited.Ensures)
+	}
+
+	lawful, ok := f.Decls[1].(*syntax.VerbDecl)
+	if !ok || lawful.Name != "lawful_student_data_access" {
+		t.Fatalf("decl 1 = %#v", f.Decls[1])
 	}
 	if len(lawful.Params) != 2 || lawful.Params[0].Type.Kind != syntax.TypeUnion {
 		t.Errorf("lawful params = %#v", lawful.Params)
@@ -129,14 +137,6 @@ func TestParseVerbsFixture(t *testing.T) {
 	}
 	if auditedArgs[1].Name != "by" || auditedArgs[1].Kind != syntax.ArgSym || auditedArgs[1].Value != "p" {
 		t.Errorf("named arg = %#v", auditedArgs[1])
-	}
-
-	audited, ok := f.Decls[1].(*syntax.VerbDecl)
-	if !ok || audited.Name != "audited" {
-		t.Fatalf("decl 1 = %#v", f.Decls[1])
-	}
-	if len(audited.Ensures) != 2 || audited.Ensures[0].Name != "precedes" || audited.Ensures[1].Name != "provenance_chain" {
-		t.Errorf("audited ensures = %#v", audited.Ensures)
 	}
 
 	safe, ok := f.Decls[2].(*syntax.VerbDecl)

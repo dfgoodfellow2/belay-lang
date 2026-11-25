@@ -42,6 +42,18 @@ const (
 	// fill it. `belay check` still treats it as incomplete (exit 2) and
 	// keeps the distinct code so tooling can tell holes from mistakes.
 	EHole Code = "E_HOLE"
+
+	// ECounterexample reports a claim the solver refuted. The message names
+	// the violated claim; the hints carry the concrete input values from the
+	// solver model, so an agent can reproduce and fix the failure without
+	// proof-thrash.
+	ECounterexample Code = "E_COUNTEREXAMPLE"
+
+	// EUnknown reports a claim the M3 proof gate could not decide. Unknown is
+	// deliberately not a proof: untranslatable constructs, opaque verbs with a
+	// satisfiable model, and solver timeouts all land here. The proof command
+	// exits 3 for unknown claims, distinct from exit 2 for violations.
+	EUnknown Code = "E_UNKNOWN"
 )
 
 // Err is one structured diagnostic.
@@ -191,6 +203,52 @@ func Hole(line, col int, expected, where string, candidates []string) *Err {
 		"holes are never filled automatically",
 	)
 	return newErr(EHole, line, col, msg, hints)
+}
+
+// Counterexample builds an E_COUNTEREXAMPLE diagnostic. claim is the violated
+// contract or law text; values are rendered "name = value" pairs from the
+// solver model, in display order. The hints point at the violated claim and at
+// the two legal repairs: change the body, or state a precondition that excludes
+// the counterexample.
+func Counterexample(line, col int, claim string, values []string) *Err {
+	hints := []string{"violated claim: " + claim}
+	if len(values) > 0 {
+		hints = append(hints, "counterexample: "+strings.Join(values, ", "))
+	} else {
+		hints = append(hints, "counterexample: the solver found a satisfying input")
+	}
+	hints = append(hints,
+		"did you mean to weaken `"+claim+"` with a precondition that excludes this input?",
+		"or change the body so the claim holds for every input",
+	)
+	return newErr(ECounterexample, line, col, "claim violated: "+claim, hints)
+}
+
+// Unknown builds an E_UNKNOWN diagnostic. claim is the claim the proof gate
+// could not decide and reason states why (an untranslatable construct, an
+// opaque verb whose model is not a counterexample, or a solver timeout).
+// Unknown is never rendered as proven; exit 3 keeps it distinct from a
+// violation.
+func Unknown(line, col int, claim, reason string) *Err {
+	hints := []string{}
+	if reason != "" {
+		hints = append(hints, reason)
+	}
+	hints = append(hints,
+		"the M3 fragment is conservative: untranslatable claims are never reported as proven",
+		"reduce the claim to integer comparisons or keep it as a documented obligation",
+	)
+	return newErr(EUnknown, line, col, "cannot decide claim: "+claim, hints)
+}
+
+// VerbCollision builds an E_COLLISION diagnostic for a duplicate verb name in
+// an append-only registry file. line/col locate the later definition and
+// firstLine/firstCol the definition it collides with.
+func VerbCollision(line, col int, name string, firstLine, firstCol int) *Err {
+	return newErr(ECollision, line, col, "verb name collision: "+name, []string{
+		fmt.Sprintf("first declared at %d:%d", firstLine, firstCol),
+		"registry definitions are append-only; a changed definition needs a new registry version",
+	})
 }
 
 func newErr(code Code, line, col int, msg string, hints []string) *Err {

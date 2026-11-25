@@ -1,0 +1,10 @@
+# testdata/registry_use_before.belay — the VERBS registry is append-only.
+# `a` cites `b`, which is declared later, so `a` is a use-before-define.
+
+registry acme/auth v0.1.0
+
+verb a():
+  ensures b()
+
+verb b():
+  ensures c()

@@ -1,0 +1,908 @@
+package check
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/belay-lang/belay/syntax"
+)
+
+// Skip records one construct the M3 translator could not encode, together with
+// the reason. A skipped construct never becomes a proof: its claim's verdict is
+// unknown, and the reason is carried into the diagnostic so an agent can see
+// exactly why the gate did not decide it.
+type Skip struct {
+	Claim  string
+	Reason string
+}
+
+// DisplayName maps an SMT symbol back to the source name a counterexample
+// should print. Atoms and literals keep their source spelling; law quantifiers
+// keep the quantifier's name even when bound to a function parameter.
+type DisplayName struct {
+	SMT  string
+	Name string
+}
+
+// VC is one verification condition: a claim to prove under a set of
+// assumptions. SMT renders the whole SMT-LIB2 script, including the negated
+// goal, so a solver result of `unsat` means the claim holds.
+//
+// Opaque is the honesty flag. It is set when the translation contains
+// uninterpreted predicates (contract verbs, law calls, fields) or when an
+// assumption had to be dropped. An `unsat` result is still a proof for every
+// interpretation of those symbols; a `sat` model is only a counterexample when
+// Opaque is false.
+type VC struct {
+	File        string
+	Function    string
+	Kind        string // "ensures", "call", or "law"
+	Claim       string // canonical claim text, for diagnostics
+	Line        int
+	Col         int
+	Decls       []string
+	Assumptions []string
+	Goal        string
+	Opaque      bool
+	Unencodable string // non-empty: the claim is outside the fragment
+	Skips       []Skip
+	Display     []DisplayName
+	uSort       bool
+}
+
+// SMT renders the verification condition as an SMT-LIB2 script. The goal is
+// negated because the runner checks satisfiability: unsat means the claim is
+// valid for the assumptions.
+func (vc *VC) SMT() string {
+	var b strings.Builder
+	b.WriteString("(set-logic ALL)\n")
+	if vc.uSort {
+		b.WriteString("(declare-sort U 0)\n")
+	}
+	for _, d := range vc.Decls {
+		b.WriteString(d)
+		b.WriteByte('\n')
+	}
+	for _, a := range vc.Assumptions {
+		b.WriteString("(assert ")
+		b.WriteString(a)
+		b.WriteString(")\n")
+	}
+	if vc.Goal != "" {
+		b.WriteString("(assert (not ")
+		b.WriteString(vc.Goal)
+		b.WriteString("))\n")
+	}
+	b.WriteString("(check-sat)\n(get-model)\n")
+	return b.String()
+}
+
+// sortKind is the translator's sort classification. M3 has exactly two sorts:
+// Int, and an uninterpreted U for strings, atoms, capabilities, and every other
+// type. A comparison is translated only when both sides are Int.
+type sortKind int
+
+const (
+	sortInt sortKind = iota
+	sortOpaque
+)
+
+func (s sortKind) smt() string {
+	if s == sortInt {
+		return "Int"
+	}
+	return "U"
+}
+
+// term is one translated SMT expression.
+type term struct {
+	smt     string
+	sort    sortKind
+	boolean bool
+}
+
+func intTerm(v string) term { return term{smt: v, sort: sortInt} }
+
+// lookupFunc resolves a source symbol to a term. It returns false when the
+// symbol is unknown, in which case the translator declares an uninterpreted
+// constant for it.
+type lookupFunc func(name string) (term, bool)
+
+// vcContext is the per-claim translation state: declared symbols, uninterpreted
+// verbs, assumptions, and the provenance needed for an honest verdict.
+type vcContext struct {
+	symbols     map[string]term
+	used        map[string]bool
+	decls       []string
+	funs        map[string]string
+	funDecls    map[string]string
+	assumptions []string
+	skips       []Skip
+	incomplete  bool     // an assumption could not be encoded
+	opaqueNames []string // uninterpreted constants/functions, by SMT name
+	uSort       bool
+	display     []DisplayName
+}
+
+func newVCContext() *vcContext {
+	return &vcContext{
+		symbols:  make(map[string]term),
+		used:     make(map[string]bool),
+		funs:     make(map[string]string),
+		funDecls: make(map[string]string),
+	}
+}
+
+// lookup resolves a declared constant.
+func (c *vcContext) lookup(name string) (term, bool) {
+	t, ok := c.symbols[name]
+	return t, ok
+}
+
+// skip records an untranslatable construct.
+func (c *vcContext) skip(claim, reason string) {
+	c.skips = append(c.skips, Skip{Claim: claim, Reason: reason})
+}
+
+// markOpaque records an uninterpreted symbol whose meaning is unknown.
+func (c *vcContext) markOpaque(smt string) {
+	c.opaqueNames = append(c.opaqueNames, smt)
+}
+
+// usesOpaque reports whether the assumptions or goal actually mention an
+// uninterpreted symbol, or whether an assumption had to be dropped. Opacity is
+// use-sensitive: an unconstrained local that a claim never mentions must not
+// turn a real counterexample into an unknown.
+func (c *vcContext) usesOpaque(assumptions []string, goal string) bool {
+	if c.incomplete {
+		return true
+	}
+	if len(c.opaqueNames) == 0 {
+		return false
+	}
+	text := goal + "\n" + strings.Join(assumptions, "\n")
+	for _, name := range c.opaqueNames {
+		if mentions(text, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitize converts a Belay name into an SMT simple symbol.
+func sanitize(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '\'':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	s := b.String()
+	if s == "" {
+		s = "x"
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		s = "v_" + s
+	}
+	return s
+}
+
+// unique returns base, or base_2, base_3, ... when base is already used.
+func (c *vcContext) unique(base string) string {
+	name := base
+	for n := 2; c.used[name]; n++ {
+		name = base + "_" + strconv.Itoa(n)
+	}
+	c.used[name] = true
+	return name
+}
+
+// declareConst declares (or returns) a constant under a source key. The display
+// name is what a counterexample prints.
+func (c *vcContext) declareConst(key, display string, sort sortKind) term {
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	if sort == sortOpaque {
+		c.uSort = true
+	}
+	name := c.unique(sanitize(key))
+	c.decls = append(c.decls, "(declare-const "+name+" "+sort.smt()+")")
+	t := term{smt: name, sort: sort}
+	c.symbols[key] = t
+	c.display = append(c.display, DisplayName{SMT: name, Name: display})
+	return t
+}
+
+// declareBoolConst declares an uninterpreted Boolean constant. It is used for
+// a bare name in a claim position; the value is opaque.
+func (c *vcContext) declareBoolConst(key, display string) term {
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	name := c.unique(sanitize(key))
+	c.decls = append(c.decls, "(declare-const "+name+" Bool)")
+	t := term{smt: name, sort: sortOpaque, boolean: true}
+	c.symbols[key] = t
+	c.display = append(c.display, DisplayName{SMT: name, Name: display})
+	c.markOpaque(name)
+	return t
+}
+
+// literalConst declares an uninterpreted constant for an atom, string literal,
+// or unknown symbol. Equal source literals share one constant.
+func (c *vcContext) literalConst(prefix, display string) term {
+	key := prefix + ":" + display
+	return c.declareConst(key, display, sortOpaque)
+}
+
+// opaqueFun applies an uninterpreted Boolean function. The symbol is keyed by
+// name, arity, and argument sorts so two uses with different signatures never
+// collide.
+func (c *vcContext) opaqueFun(name string, args []term) term {
+	sig := make([]string, len(args))
+	for i, a := range args {
+		sig[i] = a.sort.smt()
+	}
+	key := name + "(" + strings.Join(sig, ",") + ")"
+	if fname, ok := c.funs[key]; ok {
+		return term{smt: apply(fname, args), sort: sortOpaque, boolean: true}
+	}
+	fname := c.unique(sanitize(name))
+	decl := "(declare-fun " + fname + " (" + strings.Join(sig, " ") + ") Bool)"
+	c.funs[key] = fname
+	c.funDecls[fname] = decl
+	c.decls = append(c.decls, decl)
+	c.markOpaque(fname)
+	return term{smt: apply(fname, args), sort: sortOpaque, boolean: true}
+}
+
+func apply(fname string, args []term) string {
+	if len(args) == 0 {
+		return fname
+	}
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = a.smt
+	}
+	return "(" + fname + " " + strings.Join(parts, " ") + ")"
+}
+
+// interpretedVerbs is the qualified `smt.` pack: the M3 mapping from contract
+// verbs to SMT relations. Only qualified names are interpreted so the mapping
+// never shadows a project composite or core verb.
+var interpretedVerbs = map[string]struct {
+	op    string
+	arity int
+}{
+	"smt.eq": {"=", 2},
+	"smt.ne": {"distinct", 2},
+	"smt.lt": {"<", 2},
+	"smt.le": {"<=", 2},
+	"smt.gt": {">", 2},
+	"smt.ge": {">=", 2},
+}
+
+// translateArg translates one contract argument.
+func (c *vcContext) translateArg(a syntax.Arg, lookup lookupFunc) (term, bool) {
+	switch a.Kind {
+	case syntax.ArgLiteral:
+		if a.Lit == syntax.LitInt {
+			return intTerm(a.Value), true
+		}
+		return c.literalConst("str", strconv.Quote(a.Value)), true
+	case syntax.ArgAtom:
+		return c.literalConst("atom", a.Value), true
+	case syntax.ArgSym:
+		if lookup != nil {
+			if t, ok := lookup(a.Value); ok {
+				return t, true
+			}
+		}
+		return c.literalConst("sym", a.Value), true
+	}
+	return term{}, false
+}
+
+// translateVerb translates one contract verb instance. The returned reason is
+// non-empty only when the verb is in the interpreted pack but its arguments do
+// not fit the fragment.
+func (c *vcContext) translateVerb(v syntax.VerbInstance, lookup lookupFunc) (term, bool, string) {
+	args := make([]term, len(v.Args))
+	for i, a := range v.Args {
+		t, ok := c.translateArg(a, lookup)
+		if !ok {
+			return term{}, false, "unsupported contract argument"
+		}
+		args[i] = t
+	}
+	if sig, ok := interpretedVerbs[v.Name]; ok {
+		if len(args) != sig.arity {
+			return term{}, false, "`" + v.Name + "` expects " + strconv.Itoa(sig.arity) + " arguments"
+		}
+		for _, a := range args {
+			if a.sort != sortInt || a.boolean {
+				return term{}, false, "`" + v.Name + "` compares non-integer values; only Int is in the M3 fragment"
+			}
+		}
+		return term{smt: "(" + sig.op + " " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true, ""
+	}
+	return c.opaqueFun(v.Name, args), true, ""
+}
+
+// translateClaim translates a law claim, which must be Boolean.
+func (c *vcContext) translateClaim(e syntax.Expr, lookup lookupFunc) (term, bool, string) {
+	switch x := e.(type) {
+	case *syntax.BinaryExpr:
+		switch x.Op {
+		case "and", "or", "implies":
+			l, lok, lreason := c.translateClaim(x.Left, lookup)
+			if !lok {
+				return term{}, false, lreason
+			}
+			r, rok, rreason := c.translateClaim(x.Right, lookup)
+			if !rok {
+				return term{}, false, rreason
+			}
+			op := x.Op
+			if op == "implies" {
+				op = "=>"
+			}
+			return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+		case "==", "!=", "<", "<=":
+			l, lok, lreason := c.translateValue(x.Left, lookup)
+			if !lok {
+				return term{}, false, lreason
+			}
+			r, rok, rreason := c.translateValue(x.Right, lookup)
+			if !rok {
+				return term{}, false, rreason
+			}
+			if l.sort != sortInt || r.sort != sortInt || l.boolean || r.boolean {
+				return term{}, false, "comparison `" + x.Op + "` over non-integer values is outside the M3 fragment"
+			}
+			op := x.Op
+			switch op {
+			case "==":
+				op = "="
+			case "!=":
+				op = "distinct"
+			}
+			return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+		case "in":
+			return term{}, false, "`in` over collections is outside the M3 decidable fragment"
+		default:
+			return term{}, false, "unsupported claim operator `" + x.Op + "`"
+		}
+	case *syntax.CallExpr:
+		if t, ok, reason := c.translateCall(x, lookup); ok {
+			if !t.boolean {
+				return term{}, false, "call `" + x.Callee + "` is not a Boolean claim"
+			}
+			return t, true, ""
+		} else {
+			return term{}, false, reason
+		}
+	case *syntax.NameExpr:
+		if lookup != nil {
+			if t, ok := lookup(x.Name); ok {
+				if t.boolean {
+					return t, true, ""
+				}
+				return term{}, false, "`" + x.Name + "` is a value, not a Boolean claim"
+			}
+		}
+		return c.declareBoolConst("pred:"+x.Name, x.Name), true, ""
+	default:
+		return term{}, false, "literal used as a claim is outside the M3 fragment"
+	}
+}
+
+// translateValue translates a non-Boolean claim value.
+func (c *vcContext) translateValue(e syntax.Expr, lookup lookupFunc) (term, bool, string) {
+	switch x := e.(type) {
+	case *syntax.LitExpr:
+		if x.Kind == syntax.LitInt {
+			return intTerm(x.Text), true, ""
+		}
+		return c.literalConst("str", strconv.Quote(x.Text)), true, ""
+	case *syntax.NameExpr:
+		if lookup != nil {
+			if t, ok := lookup(x.Name); ok {
+				return t, true, ""
+			}
+		}
+		return c.literalConst("sym", x.Name), true, ""
+	case *syntax.CallExpr:
+		return c.translateCall(x, lookup)
+	default:
+		return term{}, false, "nested expression in value position is outside the M3 fragment"
+	}
+}
+
+// translateCall translates a verb result or member call. Interpreted `smt.`
+// relations become comparisons; everything else is an opaque Boolean function.
+func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, bool, string) {
+	args := make([]term, len(x.Args))
+	for i, a := range x.Args {
+		t, ok, reason := c.translateValue(a, lookup)
+		if !ok {
+			return term{}, false, reason
+		}
+		args[i] = t
+	}
+	if sig, ok := interpretedVerbs[x.Callee]; ok {
+		if len(args) != sig.arity {
+			return term{}, false, "`" + x.Callee + "` expects " + strconv.Itoa(sig.arity) + " arguments"
+		}
+		for _, a := range args {
+			if a.sort != sortInt || a.boolean {
+				return term{}, false, "`" + x.Callee + "` compares non-integer values; only Int is in the M3 fragment"
+			}
+		}
+		return term{smt: "(" + sig.op + " " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true, ""
+	}
+	return c.opaqueFun(x.Callee, args), true, ""
+}
+
+// sortOfType classifies a declared type. Only the exact Int type has an
+// integer interpretation; unions, strings, capabilities, and unknowns are all
+// uninterpreted.
+func sortOfType(t *syntax.Type) sortKind {
+	if t == nil {
+		return sortOpaque
+	}
+	if t.Kind == syntax.TypeName && t.Name == "Int" && len(t.Args) == 0 {
+		return sortInt
+	}
+	return sortOpaque
+}
+
+// FnLike is the declaration surface shared by fn and route for proof purposes.
+type FnLike struct {
+	Name      string
+	Kind      string
+	Params    []syntax.Param
+	Contracts []syntax.Contract
+	Body      *syntax.Body // position-bearing parse, when the body parsed
+	Line      int
+	Col       int
+}
+
+// fnEnv is the proof environment of one function: its parameters, local
+// bindings, return expression, and contract block. A fresh vcContext is built
+// from it for every claim so declarations never leak between claims.
+type fnEnv struct {
+	name      string
+	kind      string
+	params    []syntax.Param
+	locals    []syntax.Stmt
+	hasResult bool
+	result    syntax.BodyExpr
+	requires  []syntax.VerbInstance
+	ensures   []syntax.VerbInstance
+	line      int
+	col       int
+}
+
+func newFnEnv(fn *FnLike) *fnEnv {
+	env := &fnEnv{
+		name:   fn.Name,
+		kind:   fn.Kind,
+		params: fn.Params,
+		line:   fn.Line,
+		col:    fn.Col,
+	}
+	if fn.Body != nil {
+		env.locals = fn.Body.Stmts
+		env.hasResult = fn.Body.HasResult
+		env.result = fn.Body.Result
+	}
+	for _, c := range fn.Contracts {
+		if c.Kind == syntax.ContractRequires {
+			env.requires = append(env.requires, c.Verb)
+		} else {
+			env.ensures = append(env.ensures, c.Verb)
+		}
+	}
+	return env
+}
+
+// newContext builds a fresh translation context: parameters and locals become
+// constants, integer-valued bindings get equality assumptions, and requires
+// become assumptions. The returned strings are the assumptions in canonical
+// order: bindings first, then requires.
+func (e *fnEnv) newContext() (*vcContext, []string) {
+	c := newVCContext()
+	sorts := make(map[string]sortKind)
+
+	for _, p := range e.params {
+		s := sortOfType(p.Type)
+		c.declareConst(p.Name, p.Name, s)
+		sorts[p.Name] = s
+	}
+
+	for _, st := range e.locals {
+		s := sortOpaque
+		if st.Ann != nil {
+			s = sortOfType(st.Ann)
+		} else {
+			s = sortOfValue(st.Value, sorts)
+		}
+		t := c.declareConst(st.Name, st.Name, s)
+		sorts[st.Name] = s
+		switch {
+		case s == sortInt && literalInt(st.Value):
+			c.assumptions = append(c.assumptions, "(= "+t.smt+" "+st.Value.(*syntax.LitBodyExpr).Text+")")
+		case s == sortInt:
+			if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
+				if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
+					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+					continue
+				}
+			}
+			c.markOpaque(t.smt)
+			c.skip("let "+st.Name, "binding value is outside the integer fragment")
+		default:
+			if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
+				if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
+					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+					continue
+				}
+			}
+			c.markOpaque(t.smt)
+			c.skip("let "+st.Name, "binding value is opaque")
+		}
+	}
+
+	if e.hasResult {
+		s := sortOfValue(e.result, sorts)
+		t := c.declareConst("result", "result", s)
+		sorts["result"] = s
+		switch {
+		case s == sortInt && literalInt(e.result):
+			c.assumptions = append(c.assumptions, "(= "+t.smt+" "+e.result.(*syntax.LitBodyExpr).Text+")")
+		case s == sortInt:
+			if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+				if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
+					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+					break
+				}
+			}
+			c.markOpaque(t.smt)
+			c.skip("result", "return expression is outside the integer fragment")
+		default:
+			if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+				if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
+					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+					break
+				}
+			}
+			c.markOpaque(t.smt)
+			c.skip("result", "return expression is opaque")
+		}
+	}
+
+	assumptions := append([]string(nil), c.assumptions...)
+	for _, r := range e.requires {
+		claim := "requires " + r.Canonical()
+		t, ok, reason := c.translateVerb(r, c.lookup)
+		if !ok {
+			c.incomplete = true
+			c.skip(claim, reason)
+			continue
+		}
+		assumptions = append(assumptions, t.smt)
+	}
+	return c, assumptions
+}
+
+func literalInt(e syntax.BodyExpr) bool {
+	x, ok := unparen(e).(*syntax.LitBodyExpr)
+	return ok && x.Kind == syntax.LitInt
+}
+
+func unparen(e syntax.BodyExpr) syntax.BodyExpr {
+	for {
+		p, ok := e.(*syntax.ParenBodyExpr)
+		if !ok {
+			return e
+		}
+		e = p.Inner
+	}
+}
+
+// sortOfValue infers the translator sort of a body expression.
+func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
+	switch x := unparen(e).(type) {
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitInt {
+			return sortInt
+		}
+		return sortOpaque
+	case *syntax.SymExpr:
+		if s, ok := sorts[x.Name]; ok {
+			return s
+		}
+		return sortOpaque
+	default:
+		return sortOpaque
+	}
+}
+
+// contractVCs builds one VC per ensures claim. Requires are assumptions, so
+// each goal is checked under all of them.
+func (e *fnEnv) contractVCs() []*VC {
+	out := make([]*VC, 0, len(e.ensures))
+	for _, ensures := range e.ensures {
+		claim := "ensures " + ensures.Canonical()
+		c, assumptions := e.newContext()
+		vc := &VC{
+			Function: e.name,
+			Kind:     "ensures",
+			Claim:    claim,
+			Line:     e.line,
+			Col:      e.col,
+		}
+		goal, ok, reason := c.translateVerb(ensures, c.lookup)
+		if !ok {
+			vc.Unencodable = "ensures is outside the M3 decidable fragment: " + reason
+			c.skip(claim, reason)
+			vc.Skips = c.skips
+			out = append(out, vc)
+			continue
+		}
+		c.assumptions = nil // assumptions are rendered separately
+		vc.Decls = c.decls
+		vc.Assumptions = assumptions
+		vc.Goal = goal.smt
+		vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+		vc.uSort = c.uSort
+		vc.Display = c.display
+		vc.Skips = c.skips
+		out = append(out, vc)
+	}
+	return out
+}
+
+// callVCs builds one requirement obligation per call to a same-file function
+// that has a requires block. The caller's own requires and bindings are the
+// assumptions; the callee's requirement, with actual arguments substituted, is
+// the goal. This is the single-file composition of the M2 Summary seam.
+func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnLike) []*VC {
+	if body == nil {
+		return nil
+	}
+	var out []*VC
+	for _, call := range calls {
+		callee, ok := callees[call.Callee]
+		if !ok || callee.Name == "" {
+			continue
+		}
+		// Only bare same-file calls are in scope; dotted names are
+		// capability methods or cross-file/type calls.
+		if strings.Contains(call.Callee, ".") {
+			continue
+		}
+		ce := findCall(body, call.Line, call.Col)
+		if ce == nil {
+			continue
+		}
+		if len(ce.Args) != len(callee.Params) {
+			claim := "call " + callee.Name
+			out = append(out, &VC{
+				Function:    e.name,
+				Kind:        "call",
+				Claim:       claim,
+				Line:        call.Line,
+				Col:         call.Col,
+				Unencodable: "call arity does not match `" + callee.Name + "`",
+				Opaque:      true,
+			})
+			continue
+		}
+		for _, req := range callee.Contracts {
+			if req.Kind != syntax.ContractRequires {
+				continue
+			}
+			c, assumptions := e.newContext()
+			sub := make(map[string]term, len(callee.Params))
+			argNames := make(map[string]string, len(callee.Params))
+			bad := ""
+			for i, p := range callee.Params {
+				argNames[p.Name] = syntax.RenderBodyExpr(ce.Args[i])
+				t, ok := c.argTerm(ce.Args[i])
+				if !ok {
+					bad = "argument `" + syntax.RenderBodyExpr(ce.Args[i]) + "` is outside the M3 fragment"
+					break
+				}
+				sub[p.Name] = t
+			}
+			claim := "call " + callee.Name + " requires " + renderVerbWithSub(req.Verb, argNames)
+			vc := &VC{
+				Function: e.name,
+				Kind:     "call",
+				Claim:    claim,
+				Line:     call.Line,
+				Col:      call.Col,
+			}
+			if bad != "" {
+				vc.Unencodable = bad
+				c.skip(claim, bad)
+				vc.Skips = c.skips
+				out = append(out, vc)
+				continue
+			}
+			lookup := func(name string) (term, bool) {
+				if t, ok := sub[name]; ok {
+					return t, true
+				}
+				return c.lookup(name)
+			}
+			goal, ok, reason := c.translateVerb(req.Verb, lookup)
+			if !ok {
+				vc.Unencodable = "callee requirement is outside the M3 decidable fragment: " + reason
+				c.skip(claim, reason)
+				vc.Skips = c.skips
+				out = append(out, vc)
+				continue
+			}
+			c.assumptions = nil
+			vc.Decls = c.decls
+			vc.Assumptions = assumptions
+			vc.Goal = goal.smt
+			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.uSort = c.uSort
+			vc.Display = c.display
+			vc.Skips = c.skips
+			out = append(out, vc)
+		}
+	}
+	return out
+}
+
+// renderVerbWithSub renders a contract verb with call-site argument names
+// substituted for the callee's parameters, so a violated call obligation
+// points at the actual values used at the call.
+func renderVerbWithSub(v syntax.VerbInstance, sub map[string]string) string {
+	var b strings.Builder
+	b.WriteString(v.Name)
+	if !v.HasArgs {
+		return b.String()
+	}
+	b.WriteByte('(')
+	for i, a := range v.Args {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		if a.Kind == syntax.ArgSym {
+			if repl, ok := sub[a.Value]; ok {
+				if a.Name != "" {
+					b.WriteString(a.Name)
+					b.WriteString(": ")
+				}
+				b.WriteString(repl)
+				continue
+			}
+		}
+		b.WriteString(a.Canonical())
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// argTerm translates a caller-side call argument. Only symbols and literals are
+// simple enough to substitute; a compound argument makes the obligation
+// unknown rather than guessed.
+func (c *vcContext) argTerm(e syntax.BodyExpr) (term, bool) {
+	switch x := unparen(e).(type) {
+	case *syntax.SymExpr:
+		if t, ok := c.lookup(x.Name); ok {
+			return t, true
+		}
+		return c.literalConst("sym", x.Name), true
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitInt {
+			return intTerm(x.Text), true
+		}
+		return c.literalConst("str", strconv.Quote(x.Text)), true
+	case *syntax.AtomExpr:
+		return c.literalConst("atom", x.Name), true
+	default:
+		return term{}, false
+	}
+}
+
+// findCall returns the call expression at the given absolute position.
+func findCall(body *syntax.Body, line, col int) *syntax.CallBodyExpr {
+	if body == nil {
+		return nil
+	}
+	for _, st := range body.Stmts {
+		if found := findCallExpr(st.Value, line, col); found != nil {
+			return found
+		}
+	}
+	if body.HasResult {
+		return findCallExpr(body.Result, line, col)
+	}
+	return nil
+}
+
+func findCallExpr(e syntax.BodyExpr, line, col int) *syntax.CallBodyExpr {
+	switch x := e.(type) {
+	case *syntax.CallBodyExpr:
+		if x.Line == line && x.Col == col {
+			return x
+		}
+		if found := findCallExpr(x.Callee, line, col); found != nil {
+			return found
+		}
+		for _, a := range x.Args {
+			if found := findCallExpr(a, line, col); found != nil {
+				return found
+			}
+		}
+	case *syntax.FieldBodyExpr:
+		return findCallExpr(x.Recv, line, col)
+	case *syntax.ParenBodyExpr:
+		return findCallExpr(x.Inner, line, col)
+	}
+	return nil
+}
+
+// typeMatches reports whether a parameter type satisfies a law's quantified
+// type. Exact canonical equality wins; a bare type name matches an applied type
+// with the same head (`Principal` matches `Principal<Student>`), and unions
+// match when any alternative does.
+func typeMatches(q, p *syntax.Type) bool {
+	if q == nil || p == nil {
+		return false
+	}
+	if q.String() == p.String() {
+		return true
+	}
+	if q.Kind == syntax.TypeUnion {
+		for _, alt := range q.Union {
+			if typeMatches(alt, p) {
+				return true
+			}
+		}
+	}
+	if p.Kind == syntax.TypeUnion {
+		for _, alt := range p.Union {
+			if typeMatches(q, alt) {
+				return true
+			}
+		}
+	}
+	if q.Kind == syntax.TypeName && p.Kind == syntax.TypeName && len(q.Args) == 0 && q.Name == p.Name {
+		return true
+	}
+	return false
+}
+
+// renderExpr renders a law claim back to canonical-ish text for diagnostics.
+func renderExpr(e syntax.Expr) string {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		return x.Name
+	case *syntax.LitExpr:
+		if x.Kind == syntax.LitString {
+			return strconv.Quote(x.Text)
+		}
+		return x.Text
+	case *syntax.CallExpr:
+		args := make([]string, len(x.Args))
+		for i, a := range x.Args {
+			args[i] = renderExpr(a)
+		}
+		return x.Callee + "(" + strings.Join(args, ", ") + ")"
+	case *syntax.BinaryExpr:
+		return renderExpr(x.Left) + " " + x.Op + " " + renderExpr(x.Right)
+	}
+	return ""
+}
