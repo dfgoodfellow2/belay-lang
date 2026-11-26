@@ -144,6 +144,41 @@ func (c *checker) add(e *belayerr.Err) {
 	}
 }
 
+// checkResultSignature validates the error half of a `Result<T, E>` return
+// type (M16). The error type is part of the reviewed signature: it must name a
+// declared error enum (one, or a union of declared enums). An agent therefore
+// cannot invent an undocumented failure mode in a signature. A non-Result
+// return is untouched.
+func (c *checker) checkResultSignature(name string, ret *syntax.Type, site syntax.DeclSite) *belayerr.Err {
+	if ret == nil || ret.Kind != syntax.TypeName || ret.Name != "Result" {
+		return nil
+	}
+	if len(ret.Args) != 2 {
+		return belayerr.ResultSignature(site.Line, site.Col, name,
+			"`Result` takes exactly two type arguments: `Result<T, E>`",
+			"the success type comes first, the declared error enum second",
+			"e.g. `-> Result<Report, AuthError>`")
+	}
+	alts := []*syntax.Type{ret.Args[1]}
+	if ret.Args[1].Kind == syntax.TypeUnion {
+		alts = ret.Args[1].Union
+	}
+	for _, alt := range alts {
+		if alt == nil || alt.Kind != syntax.TypeName {
+			return belayerr.ResultSignature(site.Line, site.Col, name,
+				"error type `"+alt.String()+"` is not a declared enum",
+				"the error side names one declared error enum, or a union of them")
+		}
+		if td := c.types[alt.Name]; td == nil || td.Kind != "enum" {
+			return belayerr.ResultSignature(site.Line, site.Col, name,
+				"error type `"+alt.Name+"` is not a declared enum",
+				"declare `enum "+alt.Name+" { ... }` before this signature",
+				"the error type is part of the reviewed signature: name every failure mode")
+		}
+	}
+	return nil
+}
+
 func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 	if *i >= len(blocks) {
 		return syntax.BlockSite{}, false
@@ -163,6 +198,7 @@ func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *s
 		Line:   site.Line,
 		Col:    site.Col,
 	}
+	c.add(c.checkResultSignature(name, ret, site))
 	scope := NewScope(nil)
 	for _, p := range params {
 		typ := FromSyntax(p.Type)
@@ -264,6 +300,19 @@ func (c *checker) checkBranchIn(fs *FunctionSummary, scope *Scope, body *syntax.
 	return UnitType()
 }
 
+// checkBranchAs checks a branch body in a child scope with an expected type,
+// so expected-type-directed values (a collection literal, a parameterized enum
+// construction such as `Result.ok(x)`) read their type from the surrounding
+// return or binding. The branch's own inferred type is still returned.
+func (c *checker) checkBranchAs(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string, expected Type) Type {
+	child := NewScope(scope)
+	c.checkBodyStmts(fs, child, body.Stmts)
+	if body.HasResult {
+		return c.checkExpr(fs, child, body.Result, expected, where)
+	}
+	return UnitType()
+}
+
 // checkIf checks an if condition and its branches. In value position (approved
 // by the parser only when an `else` is present) the branch types must unify;
 // a concrete mismatch is E_TYPE naming both branch types. A statement-position
@@ -317,7 +366,7 @@ func (c *checker) checkWhenStatement(fs *FunctionSummary, scope *Scope, x *synta
 // the checker never rejects a project verb merely because it cannot see its
 // definition. The branch assumption itself is a VC concern; this pass only
 // types the citation and the branches.
-func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExpr) Type {
+func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExpr, expected Type) Type {
 	cond := c.checkCondition(scope, x.Cond, x.CondLine, x.CondCol)
 	if !Unify(cond, BoolType()) {
 		c.add(operatorTypeError(x.CondLine, x.CondCol, cond, "Bool",
@@ -325,13 +374,13 @@ func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExp
 	}
 
 	c.pushAssume(x.Cond, x.CondLine, x.CondCol, false)
-	thenT := c.checkBranch(fs, scope, x.Then, "when branch")
+	thenT := c.checkBranchAs(fs, scope, x.Then, "when branch", expected)
 	c.popAssume()
 	if x.Else == nil {
 		return UnitType()
 	}
 	c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
-	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+	elseT := c.checkBranchAs(fs, scope, x.Else, "else branch of `when`", expected)
 	c.popAssume()
 
 	if joined, ok := joinIfBranches(thenT, elseT); ok {
@@ -652,7 +701,7 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 	case *syntax.ComprehensionExpr:
 		return c.checkComprehension(fs, scope, x, expected)
 	case *syntax.CallBodyExpr:
-		return c.checkCall(fs, scope, x)
+		return c.checkCall(fs, scope, x, expected)
 	case *syntax.BinExpr:
 		return c.checkBin(fs, scope, x)
 	case *syntax.UnaryExpr:
@@ -660,7 +709,7 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 	case *syntax.IfExpr:
 		return c.checkIf(fs, scope, x)
 	case *syntax.WhenExpr:
-		return c.checkWhen(fs, scope, x)
+		return c.checkWhen(fs, scope, x, expected)
 	}
 	return UnknownType()
 }
@@ -792,9 +841,35 @@ func (c *checker) checkComprehension(fs *FunctionSummary, scope *Scope, x *synta
 // checkSym resolves a value symbol. The lexer merges dotted names, so a symbol
 // may carry a field/method tail; the first segment is the environment lookup.
 func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
-	head, _, tail := splitHead(x.Name)
+	head, rest, tail := splitHead(x.Name)
 	sym, ok := scope.Lookup(head)
 	if !ok {
+		// M16: `AuthError.denied` names a nullary enum case as a value. M14's
+		// construction form covers payload cases; a nullary case is written
+		// as the dotted case name, which is also how a Base LookupError value
+		// is spoken.
+		if td := c.types[head]; td != nil && td.Kind == "enum" && tail && !strings.Contains(rest, ".") {
+			if len(td.TypeParams) > 0 {
+				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+					"`"+td.Name+"."+rest+"` is not a value",
+					"a parameterized enum case is constructed as `"+td.Name+"."+rest+"(payload)` under an expected `"+td.Name+"<...>`"))
+				return UnknownType()
+			}
+			cs := td.Case(rest)
+			if cs == nil {
+				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+					"unknown case `"+rest+"`",
+					"declared cases: "+strings.Join(td.CaseNames(), ", ")))
+				return Type{Text: td.Name}
+			}
+			if cs.HasPayload {
+				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+					"case `"+rest+"` takes a payload",
+					"construct it as `"+td.Name+"."+rest+"(value)`"))
+				return Type{Text: td.Name}
+			}
+			return Type{Text: td.Name}
+		}
 		if looksLikeTypeName(head) {
 			// A type or namespace used as a value, e.g. `Report`.
 			// M2 has no type namespaces to resolve; stay opaque.
@@ -817,12 +892,13 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 // caller); a call to a foreign is typed by its seam signature, Tainted by
 // default and clean for the trusted tier; capability method results stay
 // Unknown, unchanged from M2.
-func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr) Type {
+func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, expected Type) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
 
 	// M14a: a call whose callee names a declared type is construction, not a
 	// function call. `Account(...)` builds a struct memberwise;
-	// `SessionState.authed(p)` builds an enum case.
+	// `SessionState.authed(p)` builds an enum case. M16: a parameterized enum
+	// (`Result<T, E>`) reads its type arguments from the expected type.
 	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
 		if !strings.Contains(sym.Name, ".") {
 			if td := c.types[sym.Name]; td != nil && td.Kind == "struct" {
@@ -830,7 +906,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			}
 		} else if head, rest, hasTail := splitHead(sym.Name); hasTail && !strings.Contains(rest, ".") {
 			if td := c.types[head]; td != nil && td.Kind == "enum" {
-				return c.checkEnumConstruction(fs, scope, x, td, rest)
+				return c.checkEnumConstruction(fs, scope, x, td, rest, expected)
 			}
 		}
 	}
@@ -1006,7 +1082,7 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 				if n, ok := listLiteralLen(scope, recvExpr); ok && n == 0 {
 					line, col := exprPos(x.Callee)
 					e := belayerr.TypeMismatch(line, col, "index 0", "a non-empty list", line, col)
-					e.Hints = append(e.Hints, "`first()` on an empty list is a runtime error")
+					e.Hints = append(e.Hints, "`first()` on an empty list returns `Result.err(LookupError.empty)` at run time")
 					c.add(e)
 				}
 			}
@@ -1020,7 +1096,7 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 							"a valid index 0.."+strconv.Itoa(n-1), line, col)
 						e.Hints = append(e.Hints,
 							"index out of bounds: the list length is known to be "+strconv.Itoa(n),
-							"a symbolic index is a runtime E_RUNTIME check instead")
+							"a symbolic index returns `Result.err(LookupError.out_of_bounds)` at run time")
 						c.add(e)
 					}
 				}

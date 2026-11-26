@@ -90,7 +90,7 @@ func collectPartitions(decls []syntax.Decl) map[string]*Partition {
 // case set: the case set must equal it exactly. A payload case names a binding
 // in its `when` citation (`when authed(p) { ... }`) and that binding is in
 // scope with the declared payload type in the case body.
-func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo) {
+func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo, subjectType Type) {
 	if d.Partition != td.Name {
 		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
 			"dispatch on an enum requires the enum name as the label",
@@ -113,14 +113,15 @@ func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax
 
 		child := NewScope(scope)
 		if ci.HasPayload {
+			payloadType := td.PayloadType(name, subjectType)
 			if !cs.Cond.HasArgs || len(cs.Cond.Args) != 1 || cs.Cond.Args[0].Kind != syntax.ArgSym {
 				c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
 					"payload case `"+name+"` must bind its payload",
-					"write `when "+name+"(p) { ... }`; `p` has type `"+ci.PayloadType.String()+"`"))
+					"write `when "+name+"(p) { ... }`; `p` has type `"+payloadType.String()+"`"))
 			} else {
 				child.Define(Symbol{
 					Name: cs.Cond.Args[0].Value,
-					Type: ci.PayloadType,
+					Type: payloadType,
 					Kind: SymLocal,
 					Line: cs.CondLine,
 					Col:  cs.CondCol,
@@ -178,7 +179,7 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 	// No partition law is required; the case set must equal the enum's case
 	// set, and a payload case binds its payload in the case body.
 	if td := c.types[typeHead(subjectType.Text)]; td != nil && td.Kind == "enum" {
-		c.checkEnumDispatch(fs, scope, d, td)
+		c.checkEnumDispatch(fs, scope, d, td, subjectType)
 		return
 	}
 

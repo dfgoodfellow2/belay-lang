@@ -40,14 +40,14 @@ func TestCollectionRuntime(t *testing.T) {
 	agg := runSource(t, `fn main() -> Int
 {
   let xs: List<Int> = [3, 1, 2]
-  xs.sum() + xs.count() + xs.get(1) + xs.first()
+  xs.sum() + xs.count()
 }
 `, 1, Options{})
 	if agg.err != nil {
 		t.Fatalf("run agg: %v", agg.err)
 	}
-	if agg.val != IntValue(6+3+1+3) {
-		t.Fatalf("aggregates = %v, want 13", agg.val)
+	if agg.val != IntValue(6+3) {
+		t.Fatalf("aggregates = %v, want 9", agg.val)
 	}
 }
 
@@ -81,68 +81,94 @@ func TestComprehensionRuntime(t *testing.T) {
 	}
 }
 
-// TestCollectionRuntimeErrors pins the policy's runtime half with the exact
-// diagnostics the checker leaves to execution.
-func TestCollectionRuntimeErrors(t *testing.T) {
+// TestCollectionLookupOutcomes pins the M16 error philosophy at the runtime
+// boundary: a data-dependent lookup miss is a VALUES, not a crash. Each source
+// returns a Base Result and the interpreter renders the exact enum value.
+func TestCollectionLookupOutcomes(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
 		want string
 	}{
 		{
+			name: "list hit",
+			src: `fn main() -> Result<Int, LookupError>
+{
+  let xs: List<Int> = [1, 2]
+  xs.get(1)
+}
+`,
+			want: "Result.ok(2)",
+		},
+		{
 			name: "index out of bounds",
-			src: `fn main() -> Int
+			src: `fn main() -> Result<Int, LookupError>
 {
   let xs: List<Int> = [1, 2]
   xs.get(2)
 }
 `,
-			want: "index out of bounds",
+			want: "Result.err(LookupError.out_of_bounds)",
+		},
+		{
+			name: "map hit",
+			src: `fn main() -> Result<Int, LookupError>
+{
+  let m: Map<String, Int> = ["a": 1]
+  m.get("a")
+}
+`,
+			want: "Result.ok(1)",
 		},
 		{
 			name: "key not found",
-			src: `fn main() -> Int
+			src: `fn main() -> Result<Int, LookupError>
 {
   let m: Map<String, Int> = ["a": 1]
   m.get("b")
 }
 `,
-			want: "key not found",
+			want: "Result.err(LookupError.missing_key)",
 		},
 		{
 			name: "first empty",
-			src: `fn main() -> Int
+			src: `fn main() -> Result<Int, LookupError>
 {
   let xs: List<Int> = []
   xs.first()
 }
 `,
-			want: "empty list",
-		},
-		{
-			name: "sum non-int",
-			src: `fn main() -> Int
-{
-  let ss: List<String> = ["a"]
-  ss.sum()
-}
-`,
-			want: "sum requires Int elements",
+			want: "Result.err(LookupError.empty)",
 		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runSource(t, tt.src, 1, Options{})
-			if r.err == nil {
-				t.Fatalf("run succeeded; want %s", tt.want)
+			if r.err != nil {
+				t.Fatalf("run: %v", r.err)
 			}
-			if r.err.Code != belayerr.ERuntime {
-				t.Fatalf("code = %s, want E_RUNTIME", r.err.Code)
-			}
-			if !strings.Contains(r.err.Msg, tt.want) {
-				t.Fatalf("message = %q, want it to contain %q", r.err.Msg, tt.want)
+			if got := Render(r.val); got != tt.want {
+				t.Fatalf("value = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestCollectionCrashSet keeps the other half of the boundary honest: a
+// mistyped element is a checker-bypass alarm, so `sum` over non-Int elements is
+// still a structured E_RUNTIME, never a fabricated value.
+func TestCollectionCrashSet(t *testing.T) {
+	r := runSource(t, `fn main() -> Int
+{
+  let ss: List<String> = ["a"]
+  ss.sum()
+}
+`, 1, Options{})
+	if r.err == nil || r.err.Code != belayerr.ERuntime {
+		t.Fatalf("err = %v, want E_RUNTIME", r.err)
+	}
+	if !strings.Contains(r.err.Msg, "sum requires Int elements") {
+		t.Fatalf("message = %q, want the sum diagnostic", r.err.Msg)
 	}
 }
 

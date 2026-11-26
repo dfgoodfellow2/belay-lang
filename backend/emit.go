@@ -854,6 +854,15 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := fe.env[head]
 	if !ok {
+		// M16: a dotted nullary enum case is a value (`AuthError.denied`).
+		if t := fe.types[head]; t != nil && t.Enum && tail && !strings.Contains(rest, ".") {
+			if cs := t.Case(rest); cs != nil && !cs.HasPayload {
+				tmp := fe.temp()
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+					tmp, cString(t.Name), cString(cs.Name))
+				return tmp
+			}
+		}
 		t := fe.temp()
 		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_unknown_symbol(g, %s, %d, %d);\n",
 			t, cString(x.Name), x.Line, x.Col)

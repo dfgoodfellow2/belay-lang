@@ -1708,13 +1708,11 @@ bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col) {
 }
 
 bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
-    char h1[128];
-    char h2[64];
-    const char *hints[2];
+    char msg[160];
+    const char *hints[1];
     int64_t idx;
     (void)g;
     if (i.tag != BEL_INT) {
-        char msg[160];
         snprintf(msg, sizeof msg,
                  "`get` expects an Int index, got %s", bel_type_name(i));
         hints[0] = "signature: `List.get(index: Int)`";
@@ -1722,26 +1720,23 @@ bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
     }
     idx = i.i;
     if (idx < 0 || idx >= (int64_t)v.nitems) {
-        snprintf(h1, sizeof h1,
-                 "index %" PRId64 " is outside 0..%d", idx, v.nitems - 1);
-        snprintf(h2, sizeof h2, "list length: %d", v.nitems);
-        hints[0] = h1;
-        hints[1] = h2;
-        bel_die("E_RUNTIME", line, col, "index out of bounds", hints, 2);
+        /* Expected failure (M16): an index is data, so a miss is a value. */
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "out_of_bounds", 0, bel_unit()));
     }
-    return v.items[idx];
+    return bel_enum("Result", "ok", 1, v.items[idx]);
 }
 
 bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col) {
-    const char *hints[2];
     (void)g;
+    (void)line;
+    (void)col;
     if (v.nitems == 0) {
-        hints[0] = "the list is empty; `first()` requires at least one element";
-        hints[1] = "guard with a length check or use `get(0)` after proving non-emptiness";
-        bel_die("E_RUNTIME", line, col,
-                "cannot take `first()` of an empty list", hints, 2);
+        /* Expected failure (M16): emptiness is data, so a miss is a value. */
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "empty", 0, bel_unit()));
     }
-    return v.items[0];
+    return bel_enum("Result", "ok", 1, v.items[0]);
 }
 
 bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {
@@ -1772,16 +1767,17 @@ bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col) {
 }
 
 bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
-    const char *hints[2];
     int i;
     (void)g;
+    (void)line;
+    (void)col;
     i = bel_map_index(m, k);
     if (i < 0) {
-        hints[0] = "`Map.get(key)` requires the key to be present";
-        hints[1] = "check `keys()` or provide the key";
-        bel_die("E_RUNTIME", line, col, "key not found", hints, 2);
+        /* Expected failure (M16): the key is data, so a miss is a value. */
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "missing_key", 0, bel_unit()));
     }
-    return m.values[i];
+    return bel_enum("Result", "ok", 1, m.values[i]);
 }
 
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col) {

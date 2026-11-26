@@ -48,6 +48,10 @@ func (c *checker) reportTypeCollisions(src []byte, f *syntax.File) {
 		default:
 			continue
 		}
+		if syntax.IsBaseType(name) {
+			c.add(belayerr.ReservedType(site.Line, site.Col, name, kind))
+			continue
+		}
 		if prev, ok := seen[name]; ok {
 			c.add(belayerr.NameCollision(site.Line, site.Col, name, kind, "", prev.kind, prev.site.Line, prev.site.Col))
 			continue
@@ -231,7 +235,14 @@ func (c *checker) decideFieldClaim(scope *Scope, f *FieldInfo, values map[string
 // checkEnumConstruction type-checks `SessionState.authed(p)`: the case must
 // exist, a payload case takes exactly one positional argument of the declared
 // payload type, and a nullary case takes none.
-func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, td *TypeDeclInfo, caseName string) Type {
+//
+// M16: an enum with type parameters (the Base `Result<T, E>`) is checked
+// expected-type-directed, exactly like a collection literal. The expected type
+// supplies the arguments (`-> Result<Report, AuthError>`), the case's payload
+// is checked against the substituted parameter, and the construction's type is
+// the expected type. There is no inference: a bare `Result.ok(x)` with no
+// expected `Result<...>` is E_TYPE with the annotate hint.
+func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, td *TypeDeclInfo, caseName string, expected Type) Type {
 	cs := td.Case(caseName)
 	if cs == nil {
 		c.add(belayerr.Construction(x.Line, x.Col, td.Name,
@@ -239,22 +250,54 @@ func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *sy
 			"declared cases: "+strings.Join(td.CaseNames(), ", ")))
 		return Type{Text: td.Name}
 	}
+
+	resultType := Type{Text: td.Name}
+	payloadType := UnknownType()
+	if len(td.TypeParams) > 0 {
+		if expected.Unknown || typeHead(expected.Text) != td.Name || len(expected.TypeArgs()) != len(td.TypeParams) {
+			c.add(enumNeedsType(x.Line, x.Col, td.Name, caseName))
+			for _, a := range x.Args {
+				c.checkExpr(fs, scope, a, UnknownType(), "payload of `"+td.Name+"."+caseName+"`")
+			}
+			return UnknownType()
+		}
+		resultType = expected
+		payloadType = td.PayloadType(caseName, expected)
+	} else if cs.HasPayload {
+		payloadType = cs.PayloadType
+	}
+
 	if !cs.HasPayload {
 		if len(x.Args) != 0 {
 			c.add(belayerr.Construction(x.Line, x.Col, td.Name,
 				"case `"+caseName+"` takes no payload"))
 		}
-		return Type{Text: td.Name}
+		return resultType
 	}
 	if len(x.Args) != 1 {
 		c.add(belayerr.Construction(x.Line, x.Col, td.Name,
 			"case `"+caseName+"` takes exactly one payload value"))
-		return Type{Text: td.Name}
+		return resultType
 	}
 	where := "payload of case `" + td.Name + "." + caseName + "`"
-	got := c.checkExpr(fs, scope, x.Args[0], cs.PayloadType, where)
-	c.checkFlowAt(scope, x.Args[0], got, cs.PayloadType, x.Line, x.Col, where)
-	return Type{Text: td.Name}
+	got := c.checkExpr(fs, scope, x.Args[0], payloadType, where)
+	c.checkFlowAt(scope, x.Args[0], got, payloadType, x.Line, x.Col, where)
+	return resultType
+}
+
+// enumNeedsType is E_TYPE for a parameterized enum construction with no
+// expected type. The rule mirrors M15's collection literal: the definition
+// supplies the type arguments, and the hint is the fixed repair an agent keys
+// off.
+func enumNeedsType(line, col int, typ, caseName string) *belayerr.Err {
+	e := belayerr.TypeMismatch(line, col,
+		typ+"."+caseName+"(...)", "an expected `"+typ+"<...>`", line, col)
+	e.Hints = []string{
+		"parameterized enum construction requires a type — annotate the binding",
+		"e.g. `let r: Result<Report, AuthError> = Result.ok(report)`",
+		"or return it from a function whose signature declares `-> Result<T, E>`",
+	}
+	return e
 }
 
 // fieldAccessType resolves a dotted access chain against declared types.

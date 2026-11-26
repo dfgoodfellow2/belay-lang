@@ -48,7 +48,9 @@ func TestCollectionLiteralsType(t *testing.T) {
 	}
 }
 
-// TestCollectionMethodsType pins the parametric builtin signatures.
+// TestCollectionMethodsType pins the parametric builtin signatures. M16:
+// `get`/`first` return Base `Result<..., LookupError>` values, because a
+// lookup miss is an expected failure, not a crash.
 func TestCollectionMethodsType(t *testing.T) {
 	res := checkSource(t, `fn f() -> Int
 {
@@ -58,8 +60,13 @@ func TestCollectionMethodsType(t *testing.T) {
   let m2 = m.set("b", 2)
   let ks: List<String> = m2.keys()
   let vs: List<Int> = m2.values()
-  xs.len() + xs.count() + xs.first() + xs.get(0) + xs.sum() +
-    ys.len() + m.len() + m.get("a") + ks.len() + vs.len()
+  let a: Result<Int, LookupError> = xs.first()
+  let b: Result<Int, LookupError> = xs.get(0)
+  let c: Result<Int, LookupError> = m.get("a")
+  let _ = a
+  let _ = b
+  let _ = c
+  xs.len() + xs.count() + xs.sum() + ys.len() + m.len() + ks.len() + vs.len()
 }
 `)
 	if len(res.Errors) != 0 {
@@ -79,9 +86,9 @@ func TestCollectionMethodsType(t *testing.T) {
 
 // TestCollectionStaticBounds pins the division-precedent policy's static half:
 // a literal index against a list of statically known length is rejected now;
-// a symbolic index stays a runtime check.
+// a symbolic index returns a Result err VALUE at run time (M16).
 func TestCollectionStaticBounds(t *testing.T) {
-	res := checkSource(t, `fn f() -> Int
+	res := checkSource(t, `fn f() -> Result<Int, LookupError>
 {
   let xs: List<Int> = [1, 2]
   xs.get(2)
@@ -94,14 +101,14 @@ func TestCollectionStaticBounds(t *testing.T) {
 		t.Fatalf("hints = %v, want an index-out-of-bounds hint", hintSet(res.Errors))
 	}
 
-	sym := checkSource(t, `fn f(i: Int) -> Int
+	sym := checkSource(t, `fn f(i: Int) -> Result<Int, LookupError>
 {
   let xs: List<Int> = [1, 2]
   xs.get(i)
 }
 `)
 	if len(sym.Errors) != 0 {
-		t.Fatalf("symbolic index must stay a runtime check: %v", sym.Errors)
+		t.Fatalf("symbolic index must stay a runtime value: %v", sym.Errors)
 	}
 }
 
@@ -146,12 +153,21 @@ func TestCollectionTaintComposes(t *testing.T) {
 
 	read := checkSource(t, `fn take(xs: List<Tainted<Int>>) -> Int
 {
-  let n: Int = xs.get(0)
-  n
+  let r: Result<Tainted<Int>, LookupError> = xs.get(0)
+  dispatch r on Result {
+    when ok(v) {
+      let n: Int = v
+      let _ = n
+    }
+    when err(e) {
+      let _ = e
+    }
+  }
+  0
 }
 `)
 	if !hasCode(read.Errors, belayerr.ETaint) {
-		t.Fatalf("tainted get into Int errors = %v, want E_TAINT", read.Errors)
+		t.Fatalf("tainted get payload into Int errors = %v, want E_TAINT", read.Errors)
 	}
 }
 

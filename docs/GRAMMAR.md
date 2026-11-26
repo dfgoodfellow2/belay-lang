@@ -1,6 +1,6 @@
-# Belay grammar (M15 surface syntax)
+# Belay grammar (M16 surface syntax)
 
-Status: **M15**. This grammar is the surface accepted by the parser, checker,
+Status: **M16**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
@@ -14,8 +14,10 @@ state a length sum. M13 adds `/` and `%` at the multiplicative tier, pinned to
 Go truncation everywhere, plus the `divisible_by` Base condition and the
 bitblast-retry proof tier over BV64. M15 adds collection literals and
 comprehensions: `[a, b]` is a list, `[k: v]` is a map, `[:]` is the empty map,
-and `[expr for x in xs where cond]` filters and maps in one pass. The `belay
-migrate` tool rewrites legacy if/else source.
+and `[expr for x in xs where cond]` filters and maps in one pass. M16 adds the
+Base `Result<T, E>` and `LookupError` enums, expected-type-directed generic
+enum checking, typed error enums in signatures, and the crash/Result boundary.
+The `belay migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -462,10 +464,10 @@ Rules:
    | `List<T>` | `len` | `len() -> Int` |
    | `List<T>` | `count` | `count() -> Int` |
    | `List<T>` | `push` | `push(value: T) -> List<T>` |
-   | `List<T>` | `get` | `get(index: Int) -> T` |
-   | `List<T>` | `first` | `first() -> T` |
+   | `List<T>` | `get` | `get(index: Int) -> Result<T, LookupError>` |
+   | `List<T>` | `first` | `first() -> Result<T, LookupError>` |
    | `List<T>` | `sum` | `sum() -> Int` (requires `List<Int>`) |
-   | `Map<K, V>` | `get` | `get(key: K) -> V` |
+   | `Map<K, V>` | `get` | `get(key: K) -> Result<V, LookupError>` |
    | `Map<K, V>` | `set` | `set(key: K, value: V) -> Map<K, V>` |
    | `Map<K, V>` | `len` | `len() -> Int` |
    | `Map<K, V>` | `keys` | `keys() -> List<K>` |
@@ -475,10 +477,12 @@ Rules:
    the receiver unchanged, matching record update. Bounds and lookup follow the
    division precedent: a literal index against a list of statically known
    length that is out of range is rejected at check time (and `first()` on a
-   known-empty list too); every other case is an `E_RUNTIME` check
-   (`index out of bounds`, `key not found`, `first()` on an empty list,
-   `sum requires Int elements`). No symbolic interval prover is wired into the
-   body VC path for bounds.
+   known-empty list too). Every other lookup miss is a **value**, not a crash
+   (M16): `get`/`first` return `Result<T, LookupError>` and the runtime yields
+   `lookup_outcome := ok(T) | err(LookupError)` with `LookupError` cases
+   `out_of_bounds`, `missing_key`, and `empty`. A checker-bypassed mistyped
+   element remains an `E_RUNTIME` alarm (`sum requires Int elements`). No
+   symbolic interval prover is wired into the body VC path for bounds.
 5. **Deterministic iteration.** A map is insertion-ordered: the runtime stores
    parallel key/value arrays in insertion order, `set` updates a key in place
    (keeping its position) or appends a new one, and `keys()`/`values()` and
@@ -511,6 +515,86 @@ Rules:
    comprehension's length is unknown because the filter decides it.
 9. **Sets are deferred.** The roadmap names sets; M15 implements lists and maps
    only, and no set literal or method exists.
+
+## M16 Result and the error philosophy
+
+```ebnf
+# Base enums (available to every program, no declaration):
+#   enum Result<T, E> { ok(value: T)  err(reason: E) }
+#   enum LookupError  { out_of_bounds  empty  missing_key }
+
+EnumCaseValue := NAME "." NAME                       # nullary case, e.g. AuthError.denied
+EnumConstruct := NAME "." NAME "(" Expr ")"           # payload case, e.g. Result.ok(v)
+```
+
+Rules:
+
+1. **Base enums.** `Result<T, E>` and `LookupError` ship in the Base position:
+   they need no declaration, exactly as Base condition verbs are citations
+   without a registry entry. Base type names are **reserved**: a user `type` or
+   `enum` declaring `Result` or `LookupError` is `E_COLLISION` ("reserved Base
+   type name"), never a silent shadow.
+2. **Expected-type-directed generic enums (no inference).** An enum may declare
+   type parameters (`enum Envelope<T> { ... }`). Construction of a parameterized
+   enum reads its arguments from the **expected type**, matching M15's
+   collection-literal rule: a `let` annotation, parameter, call argument, or
+   return type supplies them, and `when` branches receive the expected type from
+   the enclosing return. A bare `Result.ok(x)` with no expected `Result<...>` is
+   `E_TYPE` with the hint `parameterized enum construction requires a type —
+   annotate the binding`. There is no unification/inference over type variables;
+   the printed type is exactly the expected canonical type.
+3. **Typed error enums per signature.** A function or route returning
+   `Result<T, E>` must name a **declared enum** (or a union of declared enums)
+   on the error side; otherwise `E_RESULT` ("error type `X` is not a declared
+   enum"). `Result` also requires exactly two type arguments. The error type is
+   part of the reviewed signature, so an agent cannot invent an undocumented
+   failure mode. The success side is unrestricted (`Report`, `Int`, a struct...).
+4. **Construction and nullary cases.** A payload case is built with a call:
+   `Result.ok(v)`, `Result.err(AuthError.denied)`, `SessionState.authed(p)`. A
+   nullary case is a value written as the dotted case name:
+   `AuthError.denied`, `LookupError.out_of_bounds`. Using a payload case without
+   its argument, or a parameterized case without an expected type, is a
+   construction diagnostic.
+5. **Handling is dispatch (one idiom).** Handle a Result with enum dispatch in
+   statement position:
+
+   ```
+   dispatch r on Result {
+     when ok(v) { ... v has type T ... }
+     when err(e) { ... e has type E ... }
+   }
+   ```
+
+   The label must be the enum name (`Result`); the case set is exhaustive by the
+   declaration, and payload bindings are substituted from the subject's type
+   arguments (`Result<Report, AuthError>` binds `v: Report`, `e: AuthError`).
+   Dispatch branch values are discarded in statement position. The **`?`
+   operator and expression-position dispatch / an unwrap operator are
+   deferred** (pending gym data); a Result is either handled at a boundary by
+   dispatching or propagated outward as a value. A branch body may bind lets and
+   perform effects; it may not yield a value to the surrounding expression.
+6. **The crash/Result boundary (the philosophy, per operation).**
+
+   | Situation | Outcome |
+   |---|---|
+   | `xs.get(i)` out of bounds | `Result.err(LookupError.out_of_bounds)` |
+   | `m.get(k)` key absent | `Result.err(LookupError.missing_key)` |
+   | `xs.first()` on an empty list | `Result.err(LookupError.empty)` |
+   | Division by zero | `E_RUNTIME` crash (VC assumes divisor != 0) |
+   | Field claim violated | `E_RUNTIME` crash |
+   | Partition / enum dispatch fell through | `E_RUNTIME` crash |
+   | Checker-bypassed operator/method type mismatch | `E_RUNTIME` crash |
+
+   The dividing line: **expected, data-dependent failures are values; law
+   violations crash.** A crash means a law was broken or the checker was
+   bypassed — it is an alarm, not a value. Both runtimes construct the same
+   `EnumValue` / `bel_enum` shapes, so a Result is byte-identical across the
+   interpreter and C.
+7. **Totality audit.** After the conversion sweep, the remaining `E_RUNTIME`
+   crash set is exactly the law-breakage set: div-by-zero, field-claim
+   violation, branch/dispatch fallthrough, and checker-bypassed type mismatches.
+   `TestCrashSetIsLawBreakage` pins the interpreter set; a `belay check` pass
+   that lists every remaining crash path is future work.
 
 ## Operator precedence (pinned)
 
@@ -727,7 +811,8 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
 ```ebnf
 TypeDecl   := "type" NAME "{" Field+ "}"
 Field      := ["taint"] ident ":" Type ["where" FieldClaim]
-EnumDecl   := "enum" NAME "{" EnumCase ("," EnumCase)* [","] "}"
+EnumDecl   := "enum" NAME TypeParams? "{" EnumCase ("," EnumCase)* [","] "}"
+TypeParams := "<" ident ("," ident)* ">"
 EnumCase   := ident ["(" ident ":" Type ")"]
 
 FieldClaim := FieldImplies
@@ -738,6 +823,7 @@ FieldComp  := Term [ ("==" | "!=" | "<" | "<=" | ">" | ">=") Term ]
 
 NamedArg   := ident ":" Expr
 Construction := NAME "(" NamedArg ("," NamedArg)* [","] ")"
+EnumCaseValue := NAME "." ident                       # nullary case value (M16)
 EnumConstruction := NAME "." ident "(" [Expr] ")"
 Update     := "{" Expr "|" UpdateField ("," UpdateField)* [","] "}"
 UpdateField := ident "=" Expr
@@ -782,7 +868,11 @@ Rules:
 7. **`>` and `>=`** are accepted only in a field claim. Body and law-claim
    operator tables are unchanged (M13's surface rule holds).
 8. **Enum construction.** `SessionState.authed(p)` resolves by the enum
-   declaration; the payload is type-checked. A nullary case takes no argument.
+   declaration; the payload is type-checked. A nullary case is a VALUE written
+   as the dotted case name (`SessionState.guest`, `AuthError.denied`,
+   `LookupError.empty`); a payload case is constructed with a call. M16 adds
+   the nullary value form and parameterized enums (`Result<T, E>`), whose
+   construction is expected-type-directed with no inference.
 9. **Enum dispatch.** `dispatch s on <label>` where `s` has a declared enum
    type needs no partition law: exhaustiveness is the declaration's case set.
    The label must be the **enum name** (`dispatch s on SessionState`); a

@@ -74,9 +74,15 @@ type FieldObligation struct {
 	Col          int
 }
 
-// buildTypeInfo indexes type declarations for the interpreter.
+// buildTypeInfo indexes type declarations for the interpreter. The Base enums
+// (M16: Result, LookupError) are registered first so enum dispatch over a
+// Result and construction of Result/LookupError values work without a program
+// declaration.
 func buildTypeInfo(decls []syntax.Decl) map[string]*TypeInfo {
 	out := make(map[string]*TypeInfo)
+	for _, d := range syntax.BaseEnums() {
+		out[d.Name] = enumTypeInfo(d)
+	}
 	for _, d := range decls {
 		switch x := d.(type) {
 		case *syntax.TypeDecl:
@@ -96,19 +102,24 @@ func buildTypeInfo(decls []syntax.Decl) map[string]*TypeInfo {
 			if _, exists := out[x.Name]; exists {
 				continue
 			}
-			ti := &TypeInfo{Name: x.Name, Enum: true}
-			for _, c := range x.Cases {
-				ci := CaseInfo{Name: c.Name}
-				if c.Payload != nil {
-					ci.HasPayload = true
-					ci.PayloadName = c.Payload.Name
-				}
-				ti.Cases = append(ti.Cases, ci)
-			}
-			out[x.Name] = ti
+			out[x.Name] = enumTypeInfo(x)
 		}
 	}
 	return out
+}
+
+// enumTypeInfo converts one enum declaration for the runtime.
+func enumTypeInfo(x *syntax.EnumDecl) *TypeInfo {
+	ti := &TypeInfo{Name: x.Name, Enum: true}
+	for _, c := range x.Cases {
+		ci := CaseInfo{Name: c.Name}
+		if c.Payload != nil {
+			ci.HasPayload = true
+			ci.PayloadName = c.Payload.Name
+		}
+		ti.Cases = append(ti.Cases, ci)
+	}
+	return ti
 }
 
 // SetFieldObligations installs the checker's runtime-check set. A nil set

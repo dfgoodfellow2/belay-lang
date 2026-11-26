@@ -269,6 +269,13 @@ func (p *Project) checkNames() {
 			if d.name == "" {
 				continue
 			}
+			// M16: Base type names are reserved. A user `type`/`enum` that
+			// reuses one is reported rather than silently shadowed.
+			if (d.kind == "type" || d.kind == "enum") && syntax.IsBaseType(d.name) {
+				pf.Errors = append(pf.Errors, belayerr.ReservedType(
+					d.site.Line, d.site.Col, d.name, d.kind))
+				continue
+			}
 			prev, ok := seen[d.name]
 			if !ok {
 				seen[d.name] = first{file: pf.Name, kind: d.kind, site: d.site}

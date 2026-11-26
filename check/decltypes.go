@@ -11,12 +11,13 @@ import (
 // so a struct declared in one file constructs and types in every other file,
 // exactly like a function.
 type TypeDeclInfo struct {
-	Name   string
-	Kind   string // "struct" or "enum"
-	Fields []FieldInfo
-	Cases  []CaseInfo
-	Line   int
-	Col    int
+	Name       string
+	Kind       string // "struct" or "enum"
+	TypeParams []string
+	Fields     []FieldInfo
+	Cases      []CaseInfo
+	Line       int
+	Col        int
 }
 
 // FieldInfo is one declared struct field. Claim is nil when the field carries
@@ -96,11 +97,17 @@ func (d *TypeDeclInfo) CaseNames() []string {
 	return names
 }
 
-// collectTypes indexes the type declarations in decls. The first declaration of
-// a name wins; duplicate reporting is the project namespace pass's job (or, in
-// a standalone check, CheckWithOptions reports the duplicates itself).
+// collectTypes indexes the type declarations in decls. The Base enums (M16:
+// Result, LookupError) are registered first and are reserved: a user
+// declaration with a Base name never overrides them (reportReservedTypes
+// reports the reuse as a diagnostic). The first declaration of any other name
+// wins; duplicate reporting is the project namespace pass's job (or, in a
+// standalone check, CheckWithOptions reports the duplicates itself).
 func collectTypes(decls []syntax.Decl) map[string]*TypeDeclInfo {
 	out := make(map[string]*TypeDeclInfo)
+	for _, d := range syntax.BaseEnums() {
+		out[d.Name] = enumInfo(d)
+	}
 	for _, d := range decls {
 		switch x := d.(type) {
 		case *syntax.TypeDecl:
@@ -121,20 +128,109 @@ func collectTypes(decls []syntax.Decl) map[string]*TypeDeclInfo {
 			if _, exists := out[x.Name]; exists {
 				continue
 			}
-			info := &TypeDeclInfo{Name: x.Name, Kind: "enum"}
-			for _, c := range x.Cases {
-				ci := CaseInfo{Name: c.Name}
-				if c.Payload != nil {
-					ci.HasPayload = true
-					ci.PayloadName = c.Payload.Name
-					ci.PayloadType = FromSyntax(c.Payload.Type)
-				}
-				info.Cases = append(info.Cases, ci)
-			}
-			out[x.Name] = info
+			out[x.Name] = enumInfo(x)
 		}
 	}
 	return out
+}
+
+// enumInfo converts one enum declaration, keeping its type parameters so
+// payload types can be substituted at a use site.
+func enumInfo(x *syntax.EnumDecl) *TypeDeclInfo {
+	info := &TypeDeclInfo{Name: x.Name, Kind: "enum", TypeParams: append([]string(nil), x.TypeParams...)}
+	for _, c := range x.Cases {
+		ci := CaseInfo{Name: c.Name}
+		if c.Payload != nil {
+			ci.HasPayload = true
+			ci.PayloadName = c.Payload.Name
+			ci.PayloadType = FromSyntax(c.Payload.Type)
+		}
+		info.Cases = append(info.Cases, ci)
+	}
+	return info
+}
+
+// TypeArgs returns the canonical type arguments of a single application,
+// `["Report", "AuthError"]` for `Result<Report, AuthError>`. A bare name or a
+// union has no arguments.
+func (t Type) TypeArgs() []string {
+	if t.Unknown {
+		return nil
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return nil
+	}
+	_, args := splitTypeApp(alts[0])
+	if args == "" {
+		return nil
+	}
+	parts := splitTypeArgs(args)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PayloadType returns a case's payload type as seen by a value of type recv.
+// For an enum with type parameters the receiver's arguments are substituted
+// (`Result<Report, AuthError>.err` binds `reason: AuthError`); an enum without
+// parameters returns its declared payload type unchanged.
+func (d *TypeDeclInfo) PayloadType(caseName string, recv Type) Type {
+	cs := d.Case(caseName)
+	if cs == nil || !cs.HasPayload {
+		return UnknownType()
+	}
+	if len(d.TypeParams) == 0 {
+		return cs.PayloadType
+	}
+	args := recv.TypeArgs()
+	if len(args) != len(d.TypeParams) {
+		return UnknownType()
+	}
+	subs := make(map[string]string, len(args))
+	for i, p := range d.TypeParams {
+		subs[p] = args[i]
+	}
+	return Type{Text: substituteTypeParams(cs.PayloadType.Text, subs)}
+}
+
+// substituteTypeParams replaces whole identifier tokens that name a type
+// parameter. Payload types are simple canonical renderings (`T`, `List<T>`),
+// so a token scan is exact and avoids a second type parser.
+func substituteTypeParams(text string, subs map[string]string) string {
+	if len(subs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		c := text[i]
+		if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			j := i + 1
+			for j < len(text) {
+				d := text[j]
+				if d == '_' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
+					j++
+					continue
+				}
+				break
+			}
+			tok := text[i:j]
+			if repl, ok := subs[tok]; ok {
+				b.WriteString(repl)
+			} else {
+				b.WriteString(tok)
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
 }
 
 // mergeTypes adds every type in src to dst when dst does not already have the

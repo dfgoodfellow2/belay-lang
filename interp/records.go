@@ -2,6 +2,7 @@ package interp
 
 import (
 	"strconv"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -140,6 +141,26 @@ func (in *Interp) evalUpdate(env *Env, x *syntax.UpdateExpr) (Value, *belayerr.E
 		}
 	}
 	return rec, nil
+}
+
+// nullaryEnumValue resolves a dotted nullary enum case used as a value:
+// `SessionState.guest`, `AuthError.denied`, `LookupError.empty`. A payload case
+// is constructed with a call instead, and a parameterized enum needs its type
+// arguments, so neither is accepted here.
+func (in *Interp) nullaryEnumValue(name string) (Value, bool) {
+	head, rest, tail := splitSymbol(name)
+	if !tail || strings.Contains(rest, ".") {
+		return nil, false
+	}
+	t := in.prog.Types[head]
+	if t == nil || !t.Enum {
+		return nil, false
+	}
+	cs := t.Case(rest)
+	if cs == nil || cs.HasPayload {
+		return nil, false
+	}
+	return EnumValue{Type: t.Name, Case: cs.Name}, true
 }
 
 // evalEnumConstruction evaluates `SessionState.authed(p)`.

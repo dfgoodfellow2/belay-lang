@@ -116,9 +116,15 @@ type FieldDecl struct {
 //
 // A case with a Payload carries exactly one typed value; a nullary case has a
 // nil Payload. Construction is `SessionState.authed(p)`.
+//
+// TypeParams names an enum's type parameters (M16): `enum Result<T, E>` has
+// TypeParams ["T", "E"] and a payload type that may mention them. Checking is
+// expected-type-directed — no inference — exactly like a collection literal:
+// the binding, parameter, or return type supplies the arguments.
 type EnumDecl struct {
-	Name  string
-	Cases []EnumCase
+	Name       string
+	TypeParams []string
+	Cases      []EnumCase
 }
 
 // EnumCase is one enum alternative. Payload is nil for a nullary case.

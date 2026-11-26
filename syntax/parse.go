@@ -418,10 +418,11 @@ func (p *parser) parseTypeDecl() *TypeDecl {
 	return &TypeDecl{Name: name, Fields: fields}
 }
 
-// parseEnumDecl parses `enum NAME { case, case(payload: Type), ... }`.
+// parseEnumDecl parses `enum NAME<T, E> { case, case(payload: Type), ... }`.
 func (p *parser) parseEnumDecl() *EnumDecl {
 	p.next() // enum
 	name := p.expectIdent("enum name")
+	typeParams := p.parseTypeParamNames()
 	text, line, col, ok := p.parseDeclBody("enum body")
 	if !ok {
 		return nil
@@ -432,7 +433,29 @@ func (p *parser) parseEnumDecl() *EnumDecl {
 		p.err = sub.err
 		return nil
 	}
-	return &EnumDecl{Name: name, Cases: cases}
+	return &EnumDecl{Name: name, TypeParams: typeParams, Cases: cases}
+}
+
+// parseTypeParamNames parses an optional `<T, E>` header on a declaration.
+func (p *parser) parseTypeParamNames() []string {
+	if p.peek().Kind != TokLT {
+		return nil
+	}
+	p.next()
+	var names []string
+	for {
+		names = append(names, p.expectIdent("type parameter name"))
+		if p.err != nil {
+			return names
+		}
+		if p.accept(TokComma) {
+			continue
+		}
+		if !p.want(TokGT, "`>` closing the type parameters") {
+			return names
+		}
+		return names
+	}
 }
 
 // parseDeclBody consumes a `{ ... }` declaration body and returns its inner

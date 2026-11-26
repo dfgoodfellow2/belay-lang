@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M14b implementation**: the surface
+This repository is the compiler. It is the **M16 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -125,6 +125,33 @@ static-only — runtime collections carry no tags. The proof side gains the
 literal has its exact entry count, and non-length collection claims stay
 honestly opaque/UNKNOWN.
 
+M16 adds **`Result` and the error philosophy**. `Result<T, E>` is a **Base
+enum**, available to every program without a declaration:
+`enum Result<T, E> { ok(value: T), err(reason: E) }`. The error side is part of
+the reviewed signature — `fn load(id: S) -> Result<Report, AuthError>` requires
+`AuthError` to be a **declared enum** (`E_RESULT` otherwise), so an agent cannot
+invent an undocumented failure mode. Generic enum checking is
+**expected-type-directed with no inference**, exactly like a collection literal:
+the binding, parameter, or return type supplies the arguments, and a bare
+`Result.ok(x)` with no expected `Result<...>` is `E_TYPE` with the annotate
+hint. Base type names (`Result`, `LookupError`) are **reserved**; a user
+declaration that reuses one is `E_COLLISION`. The **crash/Result boundary** is
+the philosophy, spec'd per operation: **law violations crash** — dispatch fell
+through, a field claim broke, division by zero (the VC already assumes a
+non-zero divisor), a checker-bypassed operator mismatch — because those mean a
+law was broken or the checker was bypassed and are alarms, not values;
+**expected, data-dependent failures are values** — so `xs.get(i)` out of
+bounds, `m.get(k)` missing, and `xs.first()` on an empty list now return
+`Result.err(LookupError.out_of_bounds | missing_key | empty)` in **both**
+runtimes, where they previously crashed. `LookupError` is a Base error enum;
+user errors are declared enums, and a nullary case is a value
+(`AuthError.denied`). The one handling idiom is **enum dispatch**:
+`dispatch r on Result { when ok(v) { ... } when err(e) { ... } }` binds the
+payload at its substituted type. The `?` operator and expression-position
+dispatch/unwrap are **deferred** (pending gym data), recorded as the next
+ergonomic step; a Result is handled at a boundary by dispatching, or propagated
+outward as a value.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -150,7 +177,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M15
+## Status: M16
 
 | Piece | State |
 |---|---|
@@ -202,8 +229,17 @@ base kept small and machine-checked.
 | Element-wise taint composition through List/Map wrappers (M15) | done |
 | len-append rewrite `xs.push(x).len() == xs.len() + 1` proven by construction (M15) | done |
 | Differential collections fixture byte-identical interp vs C; immutable push/set (M15) | done |
+| Base `Result<T, E>` enum + `LookupError` error enum, available without declaration (M16) | done |
+| Parameterized enum checking expected-type-directed; bare `Result.ok` -> `E_TYPE` annotate hint (M16) | done |
+| Typed error enums in signatures; undeclared/non-enum error type -> `E_RESULT` (M16) | done |
+| Base type names reserved; user `Result`/`LookupError` declaration -> `E_COLLISION` (M16) | done |
+| Lookup misses (`get` OOB, missing key, `first` empty) return `Result.err` values, not crashes (M16) | done |
+| Law violations stay `E_RUNTIME`: div-by-zero, field claim, dispatch fallthrough (M16) | done |
+| Nullary enum case values (`AuthError.denied`); user-raised `Result.err` (M16) | done |
+| Dispatch over `Result` binds payloads at their substituted types (M16) | done |
+| Differential Result fixture byte-identical interp vs C (M16) | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -856,6 +892,7 @@ belay/
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # AST; body expressions; law claim term nodes (M12)
+  syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; reserved names
   syntax/parse.go            # table-free recursive descent + route-name checks;
                              #   law claim terms share the body operator table (M12)
   syntax/body.go             # body parser, canonical body rendering, block sites
@@ -883,6 +920,7 @@ belay/
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
   interp/records.go          # M14b runtime: construction, update, enums, guards
   interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions
+  interp/outcome.go          # M16 Result values: resultOK/resultErr (Base enums)
   interp/types.go            # runtime type table and field-check obligations
   interp/strmethods.go       # String/Int builtin methods: byte len, prefix/suffix, quote
   interp/value.go            # runtime values, canonical rendering, shared Quote
@@ -937,6 +975,7 @@ belay/
   backend/testdata/differential/records.belay # M14b records/enums/update/equality parity
   backend/testdata/differential/records_runtime_check.belay # guard insertion parity
   backend/testdata/differential/collections.belay # M15 lists/maps/comprehensions parity
+  backend/testdata/differential/result.belay # M16 Result/LookupError/typed-error parity
   backend/testdata/golden/strings.c       # golden C: bel_concat + builtin dispatch
 ```
 

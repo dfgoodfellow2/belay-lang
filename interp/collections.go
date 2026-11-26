@@ -120,8 +120,11 @@ func collectionReceiver(v Value) (string, bool) {
 
 // callCollection applies one type-directed collection method. Dispatch is by
 // the receiver's runtime tag, exactly as the checker's static view and the C
-// runtime's bel_collection_call. A wrong name, arity, argument type, index, or
-// key is a structured E_RUNTIME.
+// runtime's bel_collection_call. A wrong name, arity, or argument type is a
+// structured E_RUNTIME (the checker already typed those; reaching one means it
+// was bypassed). Data-dependent LOOKUPS are different (M16): an out-of-range
+// index, an empty `first()`, and a missing map key return `Result.err(...)`
+// values — expected failures, not crashes.
 func (in *Interp) callCollection(recv Value, kind, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	m, ok := builtins.Lookup(kind, method)
 	if !ok {
@@ -160,22 +163,16 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			}
 			i := int64(idx)
 			if i < 0 || i >= int64(len(list)) {
-				return nil, belayerr.Runtime(line, col,
-					"index out of bounds", []string{
-						"index " + strconv.FormatInt(i, 10) + " is outside 0.." + strconv.Itoa(len(list)-1),
-						"list length: " + strconv.Itoa(len(list)),
-					}...)
+				// Expected failure: the index is data, so a miss is a value.
+				return resultErr("out_of_bounds"), nil
 			}
-			return list[i], nil
+			return resultOK(list[i]), nil
 		case "first":
 			if len(list) == 0 {
-				return nil, belayerr.Runtime(line, col,
-					"cannot take `first()` of an empty list", []string{
-						"the list is empty; `first()` requires at least one element",
-						"guard with a length check or use `get(0)` after proving non-emptiness",
-					}...)
+				// Expected failure: emptiness is data, so a miss is a value.
+				return resultErr("empty"), nil
 			}
-			return list[0], nil
+			return resultOK(list[0]), nil
 		case "sum":
 			var total int64
 			for i, v := range list {
@@ -199,13 +196,10 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 		case "get":
 			i := mapKeyIndex(mv, args[0])
 			if i < 0 {
-				return nil, belayerr.Runtime(line, col,
-					"key not found", []string{
-						"no entry for key " + Render(args[0]),
-						"`Map.get(key)` requires the key to be present; check `keys()` or provide the key",
-					}...)
+				// Expected failure: the key is data, so a miss is a value.
+				return resultErr("missing_key"), nil
 			}
-			return mv[i].Value, nil
+			return resultOK(mv[i].Value), nil
 		case "set":
 			return mapSetValue(mv, args[0], args[1]), nil
 		case "keys":

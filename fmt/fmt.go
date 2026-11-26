@@ -168,7 +168,11 @@ func formatTypeDecl(d *syntax.TypeDecl) string {
 // formatEnumDecl renders an enum declaration: one case per line, in
 // declaration order. A payload case keeps its single typed payload.
 func formatEnumDecl(d *syntax.EnumDecl) string {
-	lines := []string{"enum " + d.Name + " {"}
+	head := "enum " + d.Name
+	if len(d.TypeParams) > 0 {
+		head += "<" + strings.Join(d.TypeParams, ", ") + ">"
+	}
+	lines := []string{head + " {"}
 	for _, c := range d.Cases {
 		line := "  " + c.Name
 		if c.Payload != nil {

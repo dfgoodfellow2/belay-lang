@@ -731,6 +731,10 @@ func (in *Interp) evalSym(env *Env, x *syntax.SymExpr) (Value, *belayerr.Err) {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := env.Lookup(head)
 	if !ok {
+		// M16: a dotted nullary enum case is a value (`AuthError.denied`).
+		if ev, ok := in.nullaryEnumValue(x.Name); ok {
+			return ev, nil
+		}
 		return nil, in.unknownSymbol(x, head, env)
 	}
 	if !tail {

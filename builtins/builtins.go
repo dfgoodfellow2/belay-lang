@@ -32,6 +32,9 @@ const (
 	Bool   = "Bool"
 	List   = "List"
 	Map    = "Map"
+	// LookupError is the Base error enum (M16) carried by data-dependent
+	// collection lookups. Its cases are out_of_bounds, empty, and missing_key.
+	LookupError = "LookupError"
 )
 
 // Type-parameter templates used by the parametric collection signatures.
@@ -61,24 +64,30 @@ var Methods = []Method{
 	{Recv: String, Name: "suffix", Params: []string{Int}, Return: String},
 	{Recv: Int, Name: "to_str", Return: String},
 
-	// List<T>. `push` is immutable: it returns a new list. `get` is
-	// bounds-checked; `first` is the empty-list-checked head; `sum` aggregates
-	// Int elements; `count` is the aggregation spelling of len.
+	// List<T>. `push` is immutable: it returns a new list. `get`/`first` are
+	// data-dependent lookups, so they return Result values (M16): an
+	// out-of-range index or an empty list is an EXPECTED failure — an err
+	// value — not a crash. `sum` aggregates Int elements; `count` is the
+	// aggregation spelling of len.
 	{Recv: List, Name: "count", Return: Int},
-	{Recv: List, Name: "first", Return: TmplElem},
-	{Recv: List, Name: "get", Params: []string{Int}, Return: TmplElem},
+	{Recv: List, Name: "first", Return: ResultOf(TmplElem, LookupError)},
+	{Recv: List, Name: "get", Params: []string{Int}, Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "len", Return: Int},
 	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
 	{Recv: List, Name: "sum", Return: Int},
 
-	// Map<K, V>, insertion-ordered. `set` returns a new map; `get` is the
-	// key-not-found-checked lookup; keys/values preserve insertion order.
-	{Recv: Map, Name: "get", Params: []string{TmplKey}, Return: TmplValue},
+	// Map<K, V>, insertion-ordered. `set` returns a new map; `get` is a
+	// data-dependent lookup, so a missing key returns a Result err value
+	// (M16). keys/values preserve insertion order.
+	{Recv: Map, Name: "get", Params: []string{TmplKey}, Return: ResultOf(TmplValue, LookupError)},
 	{Recv: Map, Name: "keys", Return: List + "<" + TmplKey + ">"},
 	{Recv: Map, Name: "len", Return: Int},
 	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
 	{Recv: Map, Name: "values", Return: List + "<" + TmplValue + ">"},
 }
+
+// ResultOf renders the canonical Base Result type (M16).
+func ResultOf(ok, err string) string { return "Result<" + ok + ", " + err + ">" }
 
 // Lookup returns the method with the given receiver type and name. The receiver
 // may be an exact built-in (`String`, `Int`) or a parametric application

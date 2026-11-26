@@ -51,6 +51,15 @@ func UnitType() Type { return Type{Text: "Unit"} }
 // ListType returns the canonical `List<E>` type.
 func ListType(elem Type) Type { return Type{Text: "List<" + elem.String() + ">"} }
 
+// ResultType returns the canonical `Result<T, E>` type (M16). Result is a Base
+// enum; LookupError is the Base error enum for collection lookups.
+func ResultType(ok, err Type) Type {
+	return Type{Text: "Result<" + ok.String() + ", " + err.String() + ">"}
+}
+
+// LookupErrorType returns the Base `LookupError` type.
+func LookupErrorType() Type { return Type{Text: "LookupError"} }
+
 // MapType returns the canonical `Map<K, V>` type.
 func MapType(key, val Type) Type {
 	return Type{Text: "Map<" + key.String() + ", " + val.String() + ">"}

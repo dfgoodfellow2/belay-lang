@@ -26,6 +26,7 @@ var differentialFixtures = []string{
 	"records.belay",
 	"records_runtime_check.belay",
 	"collections.belay",
+	"result.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,

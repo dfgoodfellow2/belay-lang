@@ -1,0 +1,56 @@
+# M16 differential: Result and the error philosophy. Pins the Base Result enum
+# (construction, dispatch, canonical rendering), the LookupError outcomes of
+# collection lookups (a miss is a value, not a crash), typed user errors, and
+# byte-identical interp/C behavior.
+
+enum AuthError {
+  denied
+  expired
+}
+
+type Report {
+  title: String
+}
+
+fn load(n: Int) -> Result<Report, AuthError>
+{
+  let r = Report(title: "q3")
+  when is_positive(n) {
+    Result.ok(r)
+  } else {
+    Result.err(AuthError.denied)
+  }
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let xs: List<Int> = [7, 8]
+  let idx = 9
+  let hit: Result<Int, LookupError> = xs.get(1)
+  let miss: Result<Int, LookupError> = xs.get(idx)
+  let empty: Result<Int, LookupError> = xs.first()
+  let _ = out.print(hit)
+  let _ = out.print(miss)
+  let _ = out.print(empty)
+
+  let m: Map<String, Int> = ["apsis": 1]
+  let found: Result<Int, LookupError> = m.get("apsis")
+  let absent: Result<Int, LookupError> = m.get("gemini")
+  let _ = out.print(found)
+  let _ = out.print(absent)
+
+  let good = load(3)
+  let bad = load(0 - 3)
+  let _ = out.print(good)
+  let _ = out.print(bad)
+
+  dispatch bad on Result {
+    when ok(v) {
+      let _ = out.print(v)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  0
+}

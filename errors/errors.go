@@ -116,6 +116,12 @@ const (
 	// as a hint. `belay build` exits 2 for E_BUILD; a missing C compiler is
 	// an environment failure (exit 1), reported separately.
 	EBuild Code = "E_BUILD"
+
+	// EResult reports a malformed Result signature (M16): a Result return
+	// without two type arguments, or an error argument that does not name a
+	// declared error enum. The error type is part of the reviewed signature;
+	// an agent cannot invent an undocumented failure mode identifier.
+	EResult Code = "E_RESULT"
 )
 
 // Err is one structured diagnostic.
@@ -353,6 +359,24 @@ func Construction(line, col int, typ, msg string, hints ...string) *Err {
 // invocation; the compiler's stderr, when present, is attached as a hint.
 func Build(line, col int, msg string, hints ...string) *Err {
 	return newErr(EBuild, line, col, msg, hints)
+}
+
+// ResultSignature builds an E_RESULT diagnostic for a malformed Result return
+// signature (M16). name is the function or route, msg the specific defect.
+func ResultSignature(line, col int, name, msg string, hints ...string) *Err {
+	return newErr(EResult, line, col, "invalid Result signature on `"+name+"`: "+msg, hints)
+}
+
+// ReservedType builds an E_COLLISION diagnostic for a user declaration that
+// reuses a Base type name (M16). Base names (Result, LookupError) ship with
+// the language and may not be redefined.
+func ReservedType(line, col int, name, kind string) *Err {
+	return newErr(ECollision, line, col,
+		"`"+name+"` is a reserved Base type name", []string{
+			"Base types (`Result`, `LookupError`) are available to every program without a declaration",
+			"rename the " + kind + " `" + name + "`",
+			"declare a distinct error enum, e.g. `enum AuthError { ... }`",
+		})
 }
 
 // Foreign builds an E_FOREIGN diagnostic for a foreign call attempted in the
