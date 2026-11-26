@@ -83,13 +83,25 @@ func (p *parser) parseFile() *File {
 			if d := p.parseEnumDecl(); d != nil {
 				f.Decls = append(f.Decls, d)
 			}
+		case TokInterface:
+			if d := p.parseInterfaceDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokImpl:
+			if d := p.parseImplDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokCapability:
+			if d := p.parseCapabilityDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
 		case TokRegistry:
 			p.fail(p.peek(), "`registry` may appear only once, at the top of the file",
 				"move the registry header above all declarations")
 			return f
 		default:
 			p.fail(p.peek(), "expected a declaration",
-				"expected one of: fn, route, foreign, verb, law, scope, type, enum",
+				"expected one of: fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability",
 				"found "+describeToken(p.peek()))
 		}
 	}
@@ -434,6 +446,190 @@ func (p *parser) parseEnumDecl() *EnumDecl {
 		return nil
 	}
 	return &EnumDecl{Name: name, TypeParams: typeParams, Cases: cases}
+}
+
+// parseInterfaceDecl parses `interface NAME[ read][ extends A, B] { fn ... }`.
+// The `read` modifier is an identifier, not a keyword (exactly like `trusted`
+// on a foreign), so existing programs using `read` as a name keep parsing. The
+// body is captured by the lexer and re-lexed in declaration mode: each method
+// signature is a `fn` line with an optional contract block and no body. Method
+// order is preserved so canonical rendering is declaration order.
+func (p *parser) parseInterfaceDecl() *InterfaceDecl {
+	p.next() // interface
+	name := p.expectIdent("interface name")
+	d := &InterfaceDecl{Name: name}
+	sawExtends := false
+	for {
+		if p.peek().Kind == TokIdent && p.peek().Text == "read" {
+			if d.Read {
+				p.fail(p.peek(), "duplicate `read` modifier",
+					"an interface is read-authority at most once")
+				return nil
+			}
+			p.next()
+			d.Read = true
+			continue
+		}
+		if p.peek().Kind == TokExtends {
+			if sawExtends {
+				p.fail(p.peek(), "duplicate `extends` clause",
+					"list every composed interface in one `extends A, B`")
+				return nil
+			}
+			sawExtends = true
+			p.next()
+			for {
+				d.Extends = append(d.Extends, p.expectIdent("extended interface name"))
+				if p.err != nil {
+					return nil
+				}
+				if p.accept(TokComma) {
+					continue
+				}
+				break
+			}
+			continue
+		}
+		break
+	}
+	text, line, col, ok := p.parseDeclBody("interface body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
+	d.Methods = sub.parseInterfaceMethods(name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return d
+}
+
+// parseInterfaceMethods parses the `fn` signatures of an interface body.
+func (p *parser) parseInterfaceMethods(iface string) []InterfaceMethod {
+	var methods []InterfaceMethod
+	for p.err == nil && p.peek().Kind == TokFn {
+		p.next()
+		m := InterfaceMethod{Name: p.expectIdent("method name in interface `" + iface + "`")}
+		if p.err != nil {
+			return methods
+		}
+		if !p.want(TokLParen, "`(` after interface method `"+m.Name+"`",
+			"interface methods are declared `fn name(param: Type, ...) -> Type`") {
+			return methods
+		}
+		m.Params = p.parseParamsAfterOpen(TokRParen)
+		if !p.want(TokArrow, "`->` and a return type",
+			"every interface method declares its return type") {
+			return methods
+		}
+		m.Return = p.parseType()
+		m.Contracts = p.parseContracts()
+		if p.err != nil {
+			return methods
+		}
+		methods = append(methods, m)
+	}
+	if p.err == nil && p.peek().Kind != TokEOF {
+		p.fail(p.peek(), "expected an interface method signature",
+			"an interface body is a list of `fn name(params) -> Type` signatures",
+			"interface methods have no body: every impl supplies one")
+	}
+	return methods
+}
+
+// parseImplDecl parses `impl Interface for Type { fn ... { body } }`. The body
+// is re-lexed in declaration mode, so each method's `{ ... }` is captured as an
+// opaque block and canonicalized exactly like an `fn` body.
+func (p *parser) parseImplDecl() *ImplDecl {
+	p.next() // impl
+	d := &ImplDecl{Interface: p.expectIdent("interface name after `impl`")}
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokFor, "`for` and the implementing type",
+		"an implementation is `impl InterfaceName for TypeName { ... }`",
+		"satisfaction is explicit: a type implements an interface only when an impl says so") {
+		return nil
+	}
+	d.For = p.expectQualified("implementing type name")
+	if p.err != nil {
+		return nil
+	}
+	text, line, col, ok := p.parseDeclBody("impl body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
+	d.Methods = sub.parseImplMethods(d.Interface, d.For)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return d
+}
+
+// parseImplMethods parses the method implementations of an impl body.
+func (p *parser) parseImplMethods(iface, typ string) []ImplMethod {
+	var methods []ImplMethod
+	for p.err == nil && p.peek().Kind == TokFn {
+		p.next()
+		m := ImplMethod{Name: p.expectIdent("method name in `impl " + iface + " for " + typ + "`")}
+		if p.err != nil {
+			return methods
+		}
+		if !p.want(TokLParen, "`(` after impl method `"+m.Name+"`") {
+			return methods
+		}
+		m.Params = p.parseParamsAfterOpen(TokRParen)
+		if !p.want(TokArrow, "`->` and a return type") {
+			return methods
+		}
+		m.Return = p.parseType()
+		m.Contracts = p.parseContracts()
+		m.Body, m.BodyParsed = p.parseBlock("method body")
+		if p.err != nil {
+			return methods
+		}
+		methods = append(methods, m)
+	}
+	if p.err == nil && p.peek().Kind != TokEOF {
+		p.fail(p.peek(), "expected a method implementation",
+			"an impl body is a list of `fn name(params) -> Type { body }`",
+			"every interface method must be implemented")
+	}
+	return methods
+}
+
+// parseCapabilityDecl parses `capability Name: Interface, Interface`.
+func (p *parser) parseCapabilityDecl() *CapabilityDecl {
+	p.next() // capability
+	d := &CapabilityDecl{Name: p.expectIdent("capability name")}
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokColon, "`:` and the capability's interface set",
+		"a capability declares the interfaces it satisfies",
+		"e.g. `capability DbCapability: DbRead, DbWrite`") {
+		return nil
+	}
+	if p.peek().Kind == TokEOF {
+		p.fail(p.peek(), "capability `"+d.Name+"` declares no interfaces",
+			"a capability's interface set is its authority",
+			"e.g. `capability DbCapability: DbRead, DbWrite`")
+		return nil
+	}
+	for {
+		d.Interfaces = append(d.Interfaces, p.expectIdent("interface name in capability `"+d.Name+"`"))
+		if p.err != nil {
+			return nil
+		}
+		if p.accept(TokComma) {
+			continue
+		}
+		break
+	}
+	return d
 }
 
 // parseTypeParamNames parses an optional `<T, E>` header on a declaration.

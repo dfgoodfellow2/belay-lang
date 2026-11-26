@@ -1,0 +1,760 @@
+package check
+
+import (
+	"sort"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// InterfaceInfo is the checker's view of one capability interface declaration
+// (M18a). Read records the `read` modifier: an interface is read-authority only
+// when it opts in, so a newly declared interface is write-class by default.
+// Extends names the composed interfaces; the transitive closure is the
+// interface's method and authority set.
+type InterfaceInfo struct {
+	Name      string
+	Read      bool
+	Extends   []string
+	Methods   []InterfaceMethodInfo
+	Line, Col int
+}
+
+// ParamInfo is one declared parameter of an interface method.
+type ParamInfo struct {
+	Name string
+	Type Type
+}
+
+// InterfaceMethodInfo is one method signature declared by an interface. The
+// contracts are the obligations an implementation must satisfy and the
+// guarantees a caller may assume (assume-guarantee at the type level).
+type InterfaceMethodInfo struct {
+	Name      string
+	Params    []ParamInfo
+	Return    Type
+	Contracts []syntax.Contract
+	Line, Col int
+}
+
+// String renders the signature for diagnostics.
+func (m InterfaceMethodInfo) String(iface string) string {
+	parts := make([]string, len(m.Params))
+	for i, p := range m.Params {
+		parts[i] = p.Name + ": " + p.Type.String()
+	}
+	return iface + "." + m.Name + "(" + strings.Join(parts, ", ") + ") -> " + m.Return.String()
+}
+
+// canonical renders the signature with types only: parameter names are
+// documentation, since calls are positional.
+func (m InterfaceMethodInfo) canonical() string {
+	parts := make([]string, len(m.Params))
+	for i, p := range m.Params {
+		parts[i] = p.Type.String()
+	}
+	return m.Name + "(" + strings.Join(parts, ", ") + ") -> " + m.Return.String()
+}
+
+// CapabilityInfo is the checker's view of one capability declaration: a
+// capability head bound to the interface set that is its authority.
+type CapabilityInfo struct {
+	Name       string
+	Interfaces []string
+	Line, Col  int
+}
+
+// AuthorityTable is the project-wide registry of capability interfaces and
+// capability declarations. It is the one source of truth for authority:
+// precise capability method typing, capability compatibility (E_NO_CAP), and
+// structural GET-safety all read it.
+type AuthorityTable struct {
+	Ifaces map[string]*InterfaceInfo
+	Caps   map[string]*CapabilityInfo
+}
+
+// newAuthorityTable returns a table containing the Base interfaces and Base
+// capability declarations. Base entries carry no position (Line 0), which is
+// how registration diagnostics skip them: Base is trusted.
+func newAuthorityTable() *AuthorityTable {
+	t := &AuthorityTable{
+		Ifaces: make(map[string]*InterfaceInfo),
+		Caps:   make(map[string]*CapabilityInfo),
+	}
+	for _, d := range syntax.BaseInterfaces() {
+		t.Ifaces[d.Name] = interfaceInfoOf(d, 0, 0)
+	}
+	for _, d := range syntax.BaseCapabilityDecls() {
+		t.Caps[d.Name] = &CapabilityInfo{
+			Name:       d.Name,
+			Interfaces: append([]string(nil), d.Interfaces...),
+		}
+	}
+	return t
+}
+
+// authorityFor indexes Base plus one file's declarations. sites, when present,
+// aligns with decls and supplies declaration positions for diagnostics. The
+// first declaration of a name wins; duplicates are reported by the namespace
+// pass (reportTypeCollisions standalone, checkNames in a project), never
+// silently applied twice.
+func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable {
+	t := newAuthorityTable()
+	for i, d := range decls {
+		var site syntax.DeclSite
+		if i < len(sites) {
+			site = sites[i]
+		}
+		switch x := d.(type) {
+		case *syntax.InterfaceDecl:
+			if _, exists := t.Ifaces[x.Name]; exists {
+				continue
+			}
+			t.Ifaces[x.Name] = interfaceInfoOf(x, site.Line, site.Col)
+		case *syntax.CapabilityDecl:
+			if _, exists := t.Caps[x.Name]; exists {
+				continue
+			}
+			t.Caps[x.Name] = &CapabilityInfo{
+				Name:       x.Name,
+				Interfaces: append([]string(nil), x.Interfaces...),
+				Line:       site.Line,
+				Col:        site.Col,
+			}
+		}
+	}
+	return t
+}
+
+// mergeAuthority adds every entry other does not already define. It is used to
+// build the project-wide table in file order.
+func mergeAuthority(dst, other *AuthorityTable) {
+	for name, info := range other.Ifaces {
+		if _, exists := dst.Ifaces[name]; !exists {
+			dst.Ifaces[name] = info
+		}
+	}
+	for name, info := range other.Caps {
+		if _, exists := dst.Caps[name]; !exists {
+			dst.Caps[name] = info
+		}
+	}
+}
+
+// interfaceInfoOf converts one interface declaration.
+func interfaceInfoOf(d *syntax.InterfaceDecl, line, col int) *InterfaceInfo {
+	info := &InterfaceInfo{
+		Name:    d.Name,
+		Read:    d.Read,
+		Extends: append([]string(nil), d.Extends...),
+		Line:    line,
+		Col:     col,
+	}
+	for _, m := range d.Methods {
+		mi := InterfaceMethodInfo{
+			Name:      m.Name,
+			Return:    FromSyntax(m.Return),
+			Contracts: append([]syntax.Contract(nil), m.Contracts...),
+			Line:      line,
+			Col:       col,
+		}
+		for _, p := range m.Params {
+			mi.Params = append(mi.Params, ParamInfo{Name: p.Name, Type: FromSyntax(p.Type)})
+		}
+		info.Methods = append(info.Methods, mi)
+	}
+	return info
+}
+
+// InterfaceNames returns the declared interface names, sorted.
+func (t *AuthorityTable) InterfaceNames() []string {
+	out := make([]string, 0, len(t.Ifaces))
+	for name := range t.Ifaces {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsInterface reports whether name is a declared interface.
+func (t *AuthorityTable) IsInterface(name string) bool {
+	_, ok := t.Ifaces[name]
+	return ok
+}
+
+// IsCapability reports whether name is a declared capability head.
+func (t *AuthorityTable) IsCapability(name string) bool {
+	_, ok := t.Caps[name]
+	return ok
+}
+
+// Declared reports whether name is declared authority (an interface or a
+// capability head). An undeclared name containing `Capability` is still
+// authority-shaped (the M2/M4 rule) but not declared, so its method set stays
+// opaque and its GET-safety classification is deny-by-default.
+func (t *AuthorityTable) Declared(name string) bool {
+	return t.IsInterface(name) || t.IsCapability(name)
+}
+
+// IsAuthority reports whether every alternative of typ is an authority type:
+// a declared interface, a declared capability head, or a legacy
+// `*Capability` head with no declaration. This is the predicate that replaces
+// the M2 `IsCapability` name test at every authority-shaped decision point.
+func (t *AuthorityTable) IsAuthority(typ Type) bool {
+	if typ.Unknown {
+		return false
+	}
+	for _, alt := range splitUnion(typ.Text) {
+		head, _ := splitTypeApp(alt)
+		if head == "" {
+			return false
+		}
+		if !(t.Declared(head) || strings.Contains(head, "Capability")) {
+			return false
+		}
+	}
+	return true
+}
+
+// HeadOf returns the head of a single-alternative authority type. Unions stay
+// unresolved: a method call on a union has no single declared signature.
+func (t *AuthorityTable) HeadOf(typ Type) (string, bool) {
+	if typ.Unknown {
+		return "", false
+	}
+	alts := splitUnion(typ.Text)
+	if len(alts) != 1 {
+		return "", false
+	}
+	head, _ := splitTypeApp(alts[0])
+	if head == "" {
+		return "", false
+	}
+	if t.Declared(head) || strings.Contains(head, "Capability") {
+		return head, true
+	}
+	return "", false
+}
+
+// ClosureOf returns the transitive interface closure of name, including name
+// itself, sorted. Undeclared names are skipped (registration diagnostics name
+// them).
+func (t *AuthorityTable) ClosureOf(name string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	var walk func(string)
+	walk = func(n string) {
+		if seen[n] {
+			return
+		}
+		seen[n] = true
+		info := t.Ifaces[n]
+		if info == nil {
+			return
+		}
+		out = append(out, n)
+		for _, e := range info.Extends {
+			walk(e)
+		}
+	}
+	walk(name)
+	sort.Strings(out)
+	return out
+}
+
+// Cycle returns the extends cycle reachable from name as a path ending at the
+// repeated name, or nil when the graph is acyclic from name.
+func (t *AuthorityTable) Cycle(name string) []string {
+	visited := make(map[string]bool)
+	var path []string
+	var dfs func(string) []string
+	dfs = func(n string) []string {
+		for i, p := range path {
+			if p == n {
+				cycle := make([]string, 0, len(path)-i+1)
+				cycle = append(cycle, path[i:]...)
+				return append(cycle, n)
+			}
+		}
+		if visited[n] {
+			return nil
+		}
+		info := t.Ifaces[n]
+		if info == nil {
+			return nil
+		}
+		visited[n] = true
+		path = append(path, n)
+		for _, e := range info.Extends {
+			if c := dfs(e); c != nil {
+				return c
+			}
+		}
+		path = path[:len(path)-1]
+		return nil
+	}
+	return dfs(name)
+}
+
+// closureNames returns the interface names a method call on head resolves
+// through: an interface's closure, or the union of a capability's interface
+// closures. Sorted, so lookup is deterministic.
+func (t *AuthorityTable) closureNames(head string) []string {
+	if cap := t.Caps[head]; cap != nil {
+		set := make(map[string]bool)
+		for _, n := range cap.Interfaces {
+			for _, c := range t.ClosureOf(n) {
+				set[c] = true
+			}
+		}
+		out := make([]string, 0, len(set))
+		for n := range set {
+			out = append(out, n)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return t.ClosureOf(head)
+}
+
+// Method resolves one method of an authority head through its interface
+// closure. The first declaration in sorted closure order wins; conflicting
+// duplicate signatures are a registration diagnostic, so a capability's method
+// table is unambiguous by construction.
+func (t *AuthorityTable) Method(head, name string) (InterfaceMethodInfo, bool) {
+	for _, iface := range t.closureNames(head) {
+		info := t.Ifaces[iface]
+		if info == nil {
+			continue
+		}
+		for _, m := range info.Methods {
+			if m.Name == name {
+				return m, true
+			}
+		}
+	}
+	return InterfaceMethodInfo{}, false
+}
+
+// MethodNames returns the callable method names of an authority head, sorted.
+func (t *AuthorityTable) MethodNames(head string) []string {
+	set := make(map[string]bool)
+	for _, iface := range t.closureNames(head) {
+		info := t.Ifaces[iface]
+		if info == nil {
+			continue
+		}
+		for _, m := range info.Methods {
+			set[m.Name] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for name := range set {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// methodSet returns the declared method table of one interface's closure, at
+// the interface's own signatures. It is the impl-coverage check's view.
+func (t *AuthorityTable) methodSet(head string) (map[string]InterfaceMethodInfo, []string) {
+	out := make(map[string]InterfaceMethodInfo)
+	var order []string
+	for _, iface := range t.ClosureOf(head) {
+		info := t.Ifaces[iface]
+		if info == nil {
+			continue
+		}
+		for _, m := range info.Methods {
+			if _, exists := out[m.Name]; exists {
+				continue
+			}
+			out[m.Name] = m
+			order = append(order, m.Name)
+		}
+	}
+	sort.Strings(order)
+	return out, order
+}
+
+// methodConflicts returns human-readable conflicts where two interfaces in
+// head's closure declare the same method with different signatures. A composed
+// method set must be unambiguous.
+func (t *AuthorityTable) methodConflicts(head string) []string {
+	type decl struct {
+		iface string
+		sig   string
+	}
+	seen := make(map[string]decl)
+	var conflicts []string
+	for _, iface := range t.closureNames(head) {
+		info := t.Ifaces[iface]
+		if info == nil {
+			continue
+		}
+		for _, m := range info.Methods {
+			if prev, ok := seen[m.Name]; ok {
+				if prev.sig != m.canonical() {
+					conflicts = append(conflicts, "method `"+m.Name+"` is declared by `"+prev.iface+"` and `"+iface+"` with different signatures")
+				}
+				continue
+			}
+			seen[m.Name] = decl{iface: iface, sig: m.canonical()}
+		}
+	}
+	sort.Strings(conflicts)
+	return conflicts
+}
+
+// TypeRefs returns the interface names reachable from every alternative of an
+// authority type, including undeclared names a declaration references. ok is
+// false when some alternative is not authority-shaped at all.
+func (t *AuthorityTable) TypeRefs(typ Type) (map[string]bool, bool) {
+	if typ.Unknown {
+		return nil, false
+	}
+	set := make(map[string]bool)
+	for _, alt := range splitUnion(typ.Text) {
+		head, _ := splitTypeApp(alt)
+		if head == "" {
+			return nil, false
+		}
+		if cap := t.Caps[head]; cap != nil {
+			seen := make(map[string]bool)
+			for _, n := range cap.Interfaces {
+				t.addRefs(n, seen, set)
+			}
+			continue
+		}
+		if t.IsInterface(head) || strings.Contains(head, "Capability") {
+			t.addRefs(head, make(map[string]bool), set)
+			continue
+		}
+		return nil, false
+	}
+	return set, true
+}
+
+// addRefs walks one interface reference, adding every reachable name including
+// undeclared ones. Cycles terminate through seen.
+func (t *AuthorityTable) addRefs(name string, seen, out map[string]bool) {
+	if seen[name] {
+		return
+	}
+	seen[name] = true
+	out[name] = true
+	info := t.Ifaces[name]
+	if info == nil {
+		return
+	}
+	for _, e := range info.Extends {
+		t.addRefs(e, seen, out)
+	}
+}
+
+// ReadSafe reports whether an authority type is structurally read-authority:
+// every interface in its closure (declared or merely referenced) must be
+// declared `read`, and the closure must not be empty. Undeclared heads are
+// write-class by default. writes names the interfaces that fail, sorted.
+func (t *AuthorityTable) ReadSafe(typ Type) (safe bool, writes []string) {
+	refs, ok := t.TypeRefs(typ)
+	if !ok || len(refs) == 0 {
+		if head, ok := t.HeadOf(typ); ok {
+			return false, []string{head}
+		}
+		return false, nil
+	}
+	for name := range refs {
+		info := t.Ifaces[name]
+		if info == nil || !info.Read {
+			writes = append(writes, name)
+		}
+	}
+	sort.Strings(writes)
+	return len(writes) == 0, writes
+}
+
+// Satisfies reports whether a value of type provided supplies the authority of
+// required (M18a capability compatibility):
+//
+//   - a required INTERFACE is satisfied when the provided type's closure
+//     includes the required interface's whole closure (transitively);
+//   - a required CAPABILITY keeps the legacy head-and-arguments rule;
+//   - an undeclared head keeps the legacy rule (honest M2 behaviour);
+//   - an unknown or non-authority provided type never satisfies anything.
+func (t *AuthorityTable) Satisfies(provided, required Type) bool {
+	if provided.Unknown || required.Unknown {
+		return false
+	}
+	if reqIface, ok := t.interfaceHeadOf(required); ok {
+		providedRefs, ok := t.TypeRefs(provided)
+		if !ok {
+			return false
+		}
+		for _, n := range t.ClosureOf(reqIface) {
+			if !providedRefs[n] {
+				return false
+			}
+		}
+		return true
+	}
+	return CapabilityCompatible(provided, required)
+}
+
+// interfaceHeadOf returns required's head when it is a single declared
+// interface.
+func (t *AuthorityTable) interfaceHeadOf(required Type) (string, bool) {
+	if required.Unknown {
+		return "", false
+	}
+	alts := splitUnion(required.Text)
+	if len(alts) != 1 {
+		return "", false
+	}
+	head, _ := splitTypeApp(alts[0])
+	if !t.IsInterface(head) {
+		return "", false
+	}
+	return head, true
+}
+
+// MissingAuthority returns the interface names a provided type lacks to satisfy
+// a required interface, sorted. It is empty when required is not an interface
+// (the legacy rule already names the missing head) or when nothing is missing.
+func (t *AuthorityTable) MissingAuthority(provided, required Type) []string {
+	reqIface, ok := t.interfaceHeadOf(required)
+	if !ok {
+		return nil
+	}
+	providedRefs, _ := t.TypeRefs(provided)
+	var missing []string
+	for _, n := range t.ClosureOf(reqIface) {
+		if !providedRefs[n] {
+			missing = append(missing, n)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// Diagnostics reports registration defects for the user-declared entries, in
+// declaration order: unknown extended interfaces, inheritance cycles, unknown
+// interfaces in a capability set, and conflicting methods in a composed set.
+// Base entries (Line 0) are trusted and skipped.
+func (t *AuthorityTable) Diagnostics() belayerr.List {
+	var errs belayerr.List
+
+	var ifaces []*InterfaceInfo
+	for _, info := range t.Ifaces {
+		if info.Line > 0 {
+			ifaces = append(ifaces, info)
+		}
+	}
+	sortByPosition(len(ifaces), func(i, j int) bool {
+		return lessPosition(ifaces[i].Line, ifaces[i].Col, ifaces[j].Line, ifaces[j].Col)
+	}, func(i, j int) { ifaces[i], ifaces[j] = ifaces[j], ifaces[i] })
+	reportedCycles := make(map[string]bool)
+	for _, info := range ifaces {
+		for _, e := range info.Extends {
+			if !t.IsInterface(e) {
+				errs = append(errs, belayerr.UnknownInterface(info.Line, info.Col, e,
+					"`extends` of interface `"+info.Name+"`", t.InterfaceNames()))
+			}
+		}
+		if cycle := t.Cycle(info.Name); cycle != nil {
+			// One cycle is one defect: report it from the lexicographically
+			// first interface in the loop, so A<->B does not produce two
+			// diagnostics (and output is deterministic).
+			if cycleOwner(cycle) == info.Name {
+				reportedCycles[strings.Join(cycle, ">")] = true
+				errs = append(errs, belayerr.InterfaceCycle(info.Line, info.Col, info.Name, cycle))
+			}
+		}
+	}
+
+	var caps []*CapabilityInfo
+	for _, info := range t.Caps {
+		if info.Line > 0 {
+			caps = append(caps, info)
+		}
+	}
+	sortByPosition(len(caps), func(i, j int) bool {
+		return lessPosition(caps[i].Line, caps[i].Col, caps[j].Line, caps[j].Col)
+	}, func(i, j int) { caps[i], caps[j] = caps[j], caps[i] })
+	for _, info := range caps {
+		for _, n := range info.Interfaces {
+			if !t.IsInterface(n) {
+				errs = append(errs, belayerr.UnknownInterface(info.Line, info.Col, n,
+					"capability `"+info.Name+"`", t.InterfaceNames()))
+			}
+		}
+		for _, conflict := range t.methodConflicts(info.Name) {
+			errs = append(errs, belayerr.InterfaceDefect(info.Line, info.Col,
+				"capability `"+info.Name+"`: "+conflict,
+				"a capability's composed method set must be unambiguous"))
+		}
+	}
+	return errs
+}
+
+// cycleOwner returns the lexicographically first interface in a cycle path
+// (whose last element repeats the first interface of the loop).
+func cycleOwner(cycle []string) string {
+	if len(cycle) == 0 {
+		return ""
+	}
+	names := cycle
+	if len(names) > 1 {
+		names = names[:len(names)-1]
+	}
+	owner := names[0]
+	for _, n := range names[1:] {
+		if n < owner {
+			owner = n
+		}
+	}
+	return owner
+}
+
+// sortByPosition is a tiny stable insertion sort over a parallel comparison, so
+// diagnostics are emitted in source order without importing sort.Slice's
+// reflection path twice.
+func sortByPosition(n int, less func(i, j int) bool, swap func(i, j int)) {
+	for i := 1; i < n; i++ {
+		for j := i; j > 0 && less(j, j-1); j-- {
+			swap(j, j-1)
+		}
+	}
+}
+
+func lessPosition(lineA, colA, lineB, colB int) bool {
+	if lineA != lineB {
+		return lineA < lineB
+	}
+	return colA < colB
+}
+
+// checkImpl checks one `impl Interface for Type` declaration: the interface and
+// implementing type must exist, the method set must match exactly, and each
+// signature must be canonically equal. Method bodies are checked separately as
+// function bodies so typing, holes, and effects behave exactly as they do in an
+// `fn`.
+func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []syntax.ImplMethodSite) {
+	if len(x.Methods) == 0 {
+		c.add(implError(site, x, "the impl declares no methods"))
+	}
+
+	if !c.auth.IsInterface(x.Interface) {
+		c.add(belayerr.UnknownInterface(site.Line, site.Col, x.Interface, "impl", c.auth.InterfaceNames()))
+	} else {
+		c.checkImplShape(x, site)
+	}
+
+	for i := range x.Methods {
+		m := &x.Methods[i]
+		msite := site
+		var bs syntax.BlockSite
+		haveBody := false
+		if i < len(sites) {
+			msite = syntax.DeclSite{Line: sites[i].Line, Col: sites[i].Col}
+			bs = sites[i].Body
+			haveBody = true
+		}
+		name := x.Interface + "." + m.Name + " for " + x.For
+		c.checkFunction(name, "impl", m.Params, m.Return, msite, bs, haveBody)
+	}
+}
+
+// checkImplShape validates the implementing type and the method set.
+func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
+	head := typeHead(x.For)
+	if head == "" || c.types[head] == nil {
+		c.add(implError(site, x, "implementing type `"+x.For+"` is not a declared type",
+			"declare it first: `type "+x.For+" { ... }` or `enum "+x.For+" { ... }`",
+			"an interface names authority; an impl says which concrete type supplies it"))
+	} else if c.auth.Declared(head) {
+		c.add(implError(site, x, "implementing type `"+x.For+"` is itself an interface or capability",
+			"implement an interface for a concrete declared type"))
+	}
+
+	wanted, order := c.auth.methodSet(x.Interface)
+	seen := make(map[string]bool, len(x.Methods))
+	for i := range x.Methods {
+		m := &x.Methods[i]
+		msite := site
+		if seen[m.Name] {
+			c.add(implError(site, x, "method `"+m.Name+"` is implemented more than once",
+				"each interface method has exactly one implementation"))
+			continue
+		}
+		seen[m.Name] = true
+		wm, ok := wanted[m.Name]
+		if !ok {
+			c.add(implError(msite, x, "method `"+m.Name+"` is not declared by interface `"+x.Interface+"`",
+				"implemented methods: "+strings.Join(order, ", "),
+				"an impl implements exactly the interface's method set"))
+			continue
+		}
+		if reason := signatureMismatch(wm, m); reason != "" {
+			c.add(implError(msite, x, reason,
+				"interface signature: `"+wm.String(x.Interface)+"`"))
+		}
+	}
+	for _, name := range order {
+		if !seen[name] {
+			c.add(implError(site, x, "method `"+name+"` is not implemented",
+				"missing signature: `"+wanted[name].String(x.Interface)+"`",
+				"every interface method must be implemented"))
+		}
+	}
+}
+
+// signatureMismatch returns "" when an impl method satisfies an interface
+// signature, or a human-readable reason. Parameter names are documentation
+// (calls are positional); arity, parameter types, and the return type must
+// match exactly.
+func signatureMismatch(wm InterfaceMethodInfo, m *syntax.ImplMethod) string {
+	if len(m.Params) != len(wm.Params) {
+		return "method `" + m.Name + "` takes " + itoa(len(m.Params)) + " parameter(s), the interface declares " + itoa(len(wm.Params))
+	}
+	for i, p := range m.Params {
+		got := FromSyntax(p.Type)
+		if got.String() != wm.Params[i].Type.String() {
+			return "parameter " + itoa(i+1) + " of `" + m.Name + "` is `" + got.String() + "`, the interface declares `" + wm.Params[i].Type.String() + "`"
+		}
+	}
+	gotRet := FromSyntax(m.Return)
+	if gotRet.String() != wm.Return.String() {
+		return "`" + m.Name + "` returns `" + gotRet.String() + "`, the interface declares `" + wm.Return.String() + "`"
+	}
+	return ""
+}
+
+// implError builds an E_INTERFACE diagnostic at site for impl problem msg.
+func implError(site syntax.DeclSite, x *syntax.ImplDecl, msg string, hints ...string) *belayerr.Err {
+	return belayerr.ImplMismatch(site.Line, site.Col, x.Interface, x.For, msg, hints...)
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

@@ -1,0 +1,47 @@
+# testdata/interfaces/store.belay — an interface with a contract and two
+# explicit implementations. Explicit satisfaction is the ocap rule: a type
+# implements an interface only because an `impl` says so.
+#
+# `Counter` is read-authority (`read`). Its method carries a contract that every
+# implementation must prove: `count()` never returns a negative number. The
+# ScratchDb-shaped implementation proves it with a literal; the mock proves it
+# with zero. Both are honest implementations of the same interface.
+
+interface Counter read {
+  fn count() -> Int
+    ensures is_at_least(result, 0)
+}
+
+# Composition is the Go rule: a write interface extends its read half.
+interface CounterWrite extends Counter {
+  fn reset() -> Int
+}
+
+type ScratchCounter {
+  rows: Int
+}
+
+type MockCounter {
+  rows: Int
+}
+
+impl Counter for ScratchCounter {
+  fn count() -> Int {
+    10
+  }
+}
+
+impl Counter for MockCounter {
+  fn count() -> Int {
+    0
+  }
+}
+
+impl CounterWrite for MockCounter {
+  fn count() -> Int {
+    0
+  }
+  fn reset() -> Int {
+    0
+  }
+}

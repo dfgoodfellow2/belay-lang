@@ -433,3 +433,71 @@ func TestNestedMultiLineAlignment(t *testing.T) {
 		t.Fatalf("not a fixed point:\n%s", again)
 	}
 }
+
+// TestInterfaceDeclarationsCanonical pins the M18a declaration layouts:
+// interface (read modifier, extends, method contracts), impl (method bodies and
+// contracts), and capability (one-line interface set). Format is a fixed point:
+// the canonical output parses back to the same bytes.
+func TestInterfaceDeclarationsCanonical(t *testing.T) {
+	src := `capability Store: DbRead, DbWrite
+
+interface Reader read extends Base, Other {
+  fn fetch(id: Int) -> Row requires live(id) ensures is_at_least(id, 0)
+  fn size() -> Int
+}
+
+impl Reader for MockReader {
+  fn fetch(id: Int) -> Row requires live(id) {
+    ...
+  }
+  fn size() -> Int {
+    0
+  }
+}
+`
+	want := `capability Store: DbRead, DbWrite
+
+interface Reader read extends Base, Other {
+  fn fetch(id: Int) -> Row
+    requires live(id)
+    ensures is_at_least(id, 0)
+  fn size() -> Int
+}
+
+impl Reader for MockReader {
+  fn fetch(id: Int) -> Row
+    requires live(id)
+  {
+    ...
+  }
+  fn size() -> Int
+  {
+    0
+  }
+}
+`
+	got := formatSource(t, src)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// Fixed point: formatting the canonical text yields itself.
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}
+
+// TestInterfaceReadModifierOrderCanonicalizes pins that `read` and `extends`
+// may be written in either order and render canonically as `read extends`.
+func TestInterfaceReadModifierOrderCanonicalizes(t *testing.T) {
+	got := formatSource(t, `interface A extends B read {
+  fn m() -> Int
+}
+`)
+	want := `interface A read extends B {
+  fn m() -> Int
+}
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

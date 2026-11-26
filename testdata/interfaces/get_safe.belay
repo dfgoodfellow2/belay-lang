@@ -1,0 +1,8 @@
+# testdata/interfaces/get_safe.belay — a GET route takes read-authority
+# STRUCTURALLY: `DbRead` is an interface declared `read`, so its closure is
+# entirely read-authority. The classification is declared, not a name marker.
+
+route GET /interfaces/reports (db: DbRead) -> Int
+{
+  db.count()
+}

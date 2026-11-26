@@ -122,6 +122,14 @@ const (
 	// declared error enum. The error type is part of the reviewed signature;
 	// an agent cannot invent an undocumented failure mode identifier.
 	EResult Code = "E_RESULT"
+
+	// EInterface reports a malformed capability interface declaration or an
+	// implementation that does not satisfy one: an unknown extended interface,
+	// an inheritance cycle, a conflicting method in a composed set, an unknown
+	// capability interface, or an impl whose method set or signature does not
+	// match the interface. Interfaces are the authority vocabulary (M18a), so
+	// their defects are their own code rather than E_TYPE.
+	EInterface Code = "E_INTERFACE"
 )
 
 // Err is one structured diagnostic.
@@ -461,7 +469,7 @@ func NoCapability(line, col int, callee, required, provided string, candidates [
 	}
 	hints = append(hints,
 		"pass a compatible capability argument at the call site",
-		"capability compatibility is a match on the capability head and its type arguments")
+		"capability compatibility is declared: a required interface is satisfied when the provided authority's interface set includes it")
 	return newErr(ENoCap, line, col,
 		"callee `"+callee+"` requires capability `"+required+"`, caller provides "+got, hints)
 }
@@ -483,16 +491,79 @@ func TaintedFlow(line, col int, got, want string, sourceLine, sourceCol int) *Er
 		"tainted value flows into validated position: got `"+got+"`, want `"+want+"`", hints)
 }
 
-// GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares a
-// write-class capability parameter. The M4 classifier is a documented
-// heuristic: write-class means the capability type name or its type arguments
-// carry no read-only marker.
-func GetSafety(line, col int, route, param, typ string) *Err {
+// GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares an
+// authority parameter whose interface closure is not read-authority (M18a:
+// structural, deny by default). writes names the interfaces that make the
+// parameter write-class, or the unresolved head when the authority is not
+// declared.
+func GetSafety(line, col int, route, param, typ string, writes []string) *Err {
+	hints := []string{
+		"GET routes may only take read-authority capabilities: every interface in the parameter's closure must be declared `read`",
+		"declare the capability with a read-only interface set, e.g. `capability DbReadCapability: DbRead`",
+		"or use a non-GET method for a route that performs a write",
+	}
+	if len(writes) > 0 {
+		hints = append([]string{"write-class interfaces reachable from `" + typ + "`: " + strings.Join(writes, ", ")}, hints...)
+	}
 	return newErr(EGetSafety, line, col,
-		"GET route `"+route+"` takes write-class capability `"+param+": "+typ+"`", []string{
-			"GET routes may only take read-only capabilities (heuristic v1: a type name or type argument containing `Read`, `read`, or a standalone `ro`)",
-			"declare the capability read-only, for example `DbCapability<Read>`",
-			"or use a non-GET method for a route that performs a write",
+		"GET route `"+route+"` takes write-class capability `"+param+": "+typ+"`", hints)
+}
+
+// UnknownInterface builds an E_INTERFACE diagnostic for a named interface that
+// is not declared. context says where the name was used ("extends", "capability
+// set", "impl"). known lists the declared interface names for did-you-mean.
+func UnknownInterface(line, col int, name, context string, known []string) *Err {
+	hints := make([]string, 0, len(known)+2)
+	for _, cand := range DidYouMean(name, known) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(known) > 0 {
+		hints = append(hints, "declared interfaces: "+strings.Join(known, ", "))
+	}
+	hints = append(hints,
+		"declare it as `interface "+name+" { fn ... }`",
+		"or use a Base interface (DbRead, DbWrite, FsRead, FsWrite, NetSend, Clock, Random, Print, Audit)")
+	return newErr(EInterface, line, col,
+		"unknown interface `"+name+"` in "+context, hints)
+}
+
+// InterfaceCycle builds an E_INTERFACE diagnostic for an `extends` cycle.
+func InterfaceCycle(line, col int, name string, path []string) *Err {
+	hints := []string{
+		"an interface may extend only interfaces that do not (transitively) extend it",
+		"composition is acyclic: remove the back edge",
+	}
+	if len(path) > 0 {
+		hints = append(hints, "cycle: "+strings.Join(path, " -> "))
+	}
+	return newErr(EInterface, line, col,
+		"interface `"+name+"` participates in an extends cycle", hints)
+}
+
+// ImplMismatch builds an E_INTERFACE diagnostic for an `impl` that does not
+// satisfy its interface. msg names the defect; hints carry the exact repair.
+func ImplMismatch(line, col int, iface, typ, msg string, hints ...string) *Err {
+	hs := append([]string{}, hints...)
+	hs = append(hs, "satisfaction is explicit: the impl must implement exactly the interface's methods with matching signatures")
+	return newErr(EInterface, line, col,
+		"`impl "+iface+" for "+typ+"`: "+msg, hs)
+}
+
+// InterfaceDefect builds an E_INTERFACE diagnostic for a malformed interface or
+// capability declaration (a composed method set that is ambiguous, for
+// example).
+func InterfaceDefect(line, col int, msg string, hints ...string) *Err {
+	return newErr(EInterface, line, col, msg, hints)
+}
+
+// ReservedName builds an E_COLLISION diagnostic for a user declaration that
+// reuses a reserved Base name (a Base interface or Base capability).
+func ReservedName(line, col int, name, kind string) *Err {
+	return newErr(ECollision, line, col,
+		"`"+name+"` is a reserved Base name", []string{
+			"Base interfaces and capabilities ship with the language and may not be redefined",
+			"rename the " + kind + " `" + name + "`",
+			"declare a distinct " + kind + ", e.g. `" + kind + " My" + name + " { ... }`",
 		})
 }
 

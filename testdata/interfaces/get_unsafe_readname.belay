@@ -1,0 +1,11 @@
+# testdata/interfaces/get_unsafe_readname.belay — the retired heuristic's
+# counterexample. `FalseReadCapability` has `Read` in its NAME but declares
+# `DbWrite`, so a GET route taking it is E_GET_SAFETY. Authority is declared,
+# never spelled.
+
+capability FalseReadCapability: DbWrite
+
+route GET /interfaces/false-read (db: FalseReadCapability) -> Int
+{
+  db.count()
+}

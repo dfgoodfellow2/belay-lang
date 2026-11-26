@@ -19,9 +19,10 @@ func (c *checker) popAssume() {
 	}
 }
 
-// reportTypeCollisions reports duplicate type names inside one file for a
-// standalone check. A project check reports collisions once, in checkNames,
-// where cross-file duplicates are visible too.
+// reportTypeCollisions reports duplicate top-level type-like names inside one
+// file for a standalone check: structs, enums, interfaces, and capabilities
+// share one reserved namespace (M18a). A project check reports collisions once,
+// in checkNames, where cross-file duplicates are visible too.
 func (c *checker) reportTypeCollisions(src []byte, f *syntax.File) {
 	if f == nil {
 		return
@@ -45,11 +46,15 @@ func (c *checker) reportTypeCollisions(src []byte, f *syntax.File) {
 			name, kind = x.Name, "type"
 		case *syntax.EnumDecl:
 			name, kind = x.Name, "enum"
+		case *syntax.InterfaceDecl:
+			name, kind = x.Name, "interface"
+		case *syntax.CapabilityDecl:
+			name, kind = x.Name, "capability"
 		default:
 			continue
 		}
-		if syntax.IsBaseType(name) {
-			c.add(belayerr.ReservedType(site.Line, site.Col, name, kind))
+		if syntax.IsBaseName(name) {
+			c.add(belayerr.ReservedName(site.Line, site.Col, name, kind))
 			continue
 		}
 		if prev, ok := seen[name]; ok {

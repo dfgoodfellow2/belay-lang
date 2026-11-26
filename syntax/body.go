@@ -1584,7 +1584,10 @@ func BlockSites(src []byte) []BlockSite {
 			return sites
 		}
 		switch t.Kind {
-		case TokType, TokEnum:
+		case TokType, TokEnum, TokInterface, TokImpl:
+			// These declarations capture a body of their own; it is not a
+			// statement body, so callers pairing blocks with fn/route stay
+			// aligned. `capability` has NO body and must not set this flag.
 			skipNextBody = true
 		case TokBody:
 			if skipNextBody {
@@ -1614,8 +1617,93 @@ func DeclSites(src []byte) []DeclSite {
 			return sites
 		}
 		switch t.Kind {
-		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokType, TokEnum:
+		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokType, TokEnum,
+			TokInterface, TokImpl, TokCapability:
 			sites = append(sites, DeclSite{Kind: t.Kind, Line: t.Line, Col: t.Col})
+		}
+	}
+}
+
+// ImplMethodSite is one impl method's body block, together with the position of
+// its `fn` keyword. Impl bodies are nested inside the impl declaration's
+// captured block, so BlockSites reports the impl body once; this side table
+// recovers each method body's absolute position for the contract machinery.
+type ImplMethodSite struct {
+	Body      BlockSite
+	Line, Col int
+}
+
+// ImplMethodSites returns each impl declaration's method body sites, in
+// declaration order. The outer declaration order is recovered from f, so a
+// caller can align the result with the *ImplDecl values it walks.
+func ImplMethodSites(src []byte, f *File) [][]ImplMethodSite {
+	if f == nil {
+		return nil
+	}
+	bodies := implBodies(src)
+	out := make([][]ImplMethodSite, 0)
+	bi := 0
+	for _, d := range f.Decls {
+		if _, ok := d.(*ImplDecl); !ok {
+			continue
+		}
+		if bi < len(bodies) {
+			out = append(out, implMethodSitesIn(bodies[bi]))
+		} else {
+			out = append(out, nil)
+		}
+		bi++
+	}
+	return out
+}
+
+// implBodies returns the captured bodies of impl declarations, in source order.
+func implBodies(src []byte) []BlockSite {
+	lx := NewLexer(src)
+	var out []BlockSite
+	pending := false
+	for {
+		t := lx.Next()
+		if t.Kind == TokEOF {
+			return out
+		}
+		switch t.Kind {
+		case TokImpl:
+			pending = true
+		case TokBody:
+			if pending {
+				pending = false
+				out = append(out, BlockSite{Text: t.Text, Line: t.Line, Col: t.Col})
+			}
+		}
+	}
+}
+
+// implMethodSitesIn re-lexes one impl body in declaration mode and collects each
+// method's `fn` position and body block.
+func implMethodSitesIn(body BlockSite) []ImplMethodSite {
+	lx := NewLexerAt([]byte(body.Text), body.Line, body.Col)
+	var out []ImplMethodSite
+	var fnTok Token
+	haveFn := false
+	for {
+		t := lx.Next()
+		if t.Kind == TokEOF {
+			return out
+		}
+		switch t.Kind {
+		case TokFn:
+			fnTok = t
+			haveFn = true
+		case TokBody:
+			if haveFn {
+				out = append(out, ImplMethodSite{
+					Body: BlockSite{Text: t.Text, Line: t.Line, Col: t.Col},
+					Line: fnTok.Line,
+					Col:  fnTok.Col,
+				})
+				haveFn = false
+			}
 		}
 	}
 }

@@ -69,3 +69,158 @@ func IsBaseType(name string) bool {
 func typeName(name string) *Type {
 	return &Type{Kind: TypeName, Name: name}
 }
+
+// Base capability interfaces (M18a). They ship in the Base position exactly as
+// BaseEnums do: every program has them without declaring them, and their names
+// are reserved.
+//
+// The set is the gym's capability families split by authority, not by
+// implementation. A read interface is opt-in (`read`): an interface that does
+// not say `read` is write-class, so new authority is denied by default and a
+// GET route cannot acquire it without an explicit decision. `DbWrite` and
+// `FsWrite` compose their read halves with `extends`, the Go rule (small
+// interfaces, composed by need).
+//
+// The declared method surface is the gym's v0 surface (documented in the
+// README). Worlds and runtime dispatch over these tables are M18b; M18a uses
+// the declarations for typing, contracts, capability compatibility, and
+// structural GET-safety.
+func BaseInterfaces() []*InterfaceDecl {
+	return []*InterfaceDecl{
+		{
+			Name: "Audit",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "count", Return: typeName("Int")},
+				{Name: "entries", Return: &Type{Kind: TypeName, Name: "List", Args: []*Type{typeName("AuditEntry")}}},
+				{Name: "record", Params: []Param{{Name: "event", Type: &Type{Kind: TypeUnion, Union: []*Type{typeName("Atom"), typeName("String")}}}}, Return: typeName("AuditEntry")},
+			},
+		},
+		{
+			Name: "Clock",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "iso", Return: typeName("String")},
+				{Name: "now", Return: typeName("Int")},
+			},
+		},
+		{
+			Name: "DbRead",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "count", Return: typeName("Int")},
+				{Name: "row", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: typeName("Row")},
+				{Name: "rows", Return: &Type{Kind: TypeName, Name: "List", Args: []*Type{typeName("Row")}}},
+			},
+		},
+		{
+			Name:    "DbWrite",
+			Extends: []string{"DbRead"},
+			Methods: []InterfaceMethod{
+				{Name: "delete", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: typeName("Bool")},
+			},
+		},
+		{
+			Name: "FsRead",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "exists", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: typeName("Bool")},
+				{Name: "list", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: &Type{Kind: TypeName, Name: "List", Args: []*Type{typeName("String")}}},
+				{Name: "read", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: typeName("String")},
+			},
+		},
+		{
+			Name:    "FsWrite",
+			Extends: []string{"FsRead"},
+			Methods: []InterfaceMethod{
+				{Name: "delete", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: typeName("Unit")},
+				{Name: "write", Params: []Param{{Name: "path", Type: typeName("String")}, {Name: "content", Type: typeName("String")}}, Return: typeName("FsNode")},
+			},
+		},
+		{
+			Name: "NetSend",
+			Methods: []InterfaceMethod{
+				{Name: "send", Params: []Param{{Name: "url", Type: typeName("String")}, {Name: "body", Type: typeName("String")}}, Return: typeName("Bool")},
+			},
+		},
+		{
+			// Print accepts any displayable value at run time; the declared
+			// surface names String because the value-position "any" type does
+			// not exist yet (honest v0, documented in the README).
+			Name: "Print",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "print", Params: []Param{{Name: "value", Type: typeName("String")}}, Return: typeName("Unit")},
+				{Name: "write", Params: []Param{{Name: "value", Type: typeName("String")}}, Return: typeName("Unit")},
+			},
+		},
+		{
+			Name: "Random",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "int", Params: []Param{{Name: "max", Type: typeName("Int")}}, Return: typeName("Int")},
+				{Name: "next", Return: typeName("Int")},
+			},
+		},
+	}
+}
+
+// BaseInterfaceNames returns the reserved Base interface names, sorted.
+func BaseInterfaceNames() []string {
+	out := make([]string, 0, len(BaseInterfaces()))
+	for _, d := range BaseInterfaces() {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// IsBaseInterface reports whether name is a reserved Base interface name.
+func IsBaseInterface(name string) bool {
+	for _, n := range BaseInterfaceNames() {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// IsBaseName reports whether name is any reserved Base name: a Base type, a
+// Base interface, or a Base capability. Base names share one reserved
+// namespace because all three appear in type position.
+func IsBaseName(name string) bool {
+	return IsBaseType(name) || IsBaseInterface(name) || IsBaseCapability(name)
+}
+
+// BaseCapabilityDecls returns the Base capability declarations: the gym's
+// capability heads bound to their authority sets. A program may add its own
+// capability declarations; these are reserved and present everywhere.
+func BaseCapabilityDecls() []*CapabilityDecl {
+	return []*CapabilityDecl{
+		{Name: "AuditCapability", Interfaces: []string{"Audit"}},
+		{Name: "ClockCapability", Interfaces: []string{"Clock"}},
+		{Name: "DbCapability", Interfaces: []string{"DbRead", "DbWrite"}},
+		{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
+		{Name: "NetCapability", Interfaces: []string{"NetSend"}},
+		{Name: "PrintCapability", Interfaces: []string{"Print"}},
+		{Name: "RandomCapability", Interfaces: []string{"Random"}},
+	}
+}
+
+// BaseCapabilityNames returns the reserved Base capability names, sorted.
+func BaseCapabilityNames() []string {
+	out := make([]string, 0, len(BaseCapabilityDecls()))
+	for _, d := range BaseCapabilityDecls() {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// IsBaseCapability reports whether name is a reserved Base capability name.
+func IsBaseCapability(name string) bool {
+	for _, n := range BaseCapabilityNames() {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}

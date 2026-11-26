@@ -349,10 +349,14 @@ func TestRunCheckHoles(t *testing.T) {
 		t.Errorf("return hole message missing expected type: %q", list[1].Msg)
 	}
 	joined := strings.Join(list[1].Hints, "\n")
-	for _, want := range []string{"return position", "row: Unknown"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("return hole hints missing %q:\n%s", want, joined)
-		}
+	if !strings.Contains(joined, "return position") {
+		t.Errorf("return hole hints missing the position:\n%s", joined)
+	}
+	// M18a precise typing: the capability result is `Row`, which cannot
+	// produce `Report<Private>`, so the hole excludes it instead of offering
+	// the retired opaque `row: Unknown` candidate.
+	if strings.Contains(joined, "row:") {
+		t.Errorf("return hole hints still offer a capability result:\n%s", joined)
 	}
 }
 

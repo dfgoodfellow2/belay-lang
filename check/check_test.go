@@ -253,10 +253,15 @@ func TestHolesFixture(t *testing.T) {
 		t.Errorf("return hole expected type missing: %q", retHole.Msg)
 	}
 	joined := strings.Join(retHole.Hints, "\n")
-	for _, want := range []string{"return position", "row: Unknown"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("return hole hints missing %q:\n%s", want, joined)
-		}
+	// M18a: the capability's declared interface set makes `student_db.row(...)`
+	// a `Row`, not Unknown. Precise typing therefore EXCLUDES `row` from the
+	// candidates (a Row cannot produce `Report<Private>`), and the honest
+	// message says so. The M2 opaque candidate is retired.
+	if !strings.Contains(joined, "no in-scope symbol has type `Report<Private>`") {
+		t.Errorf("return hole hints should state the precise exclusion:\n%s", joined)
+	}
+	if strings.Contains(joined, "row:") {
+		t.Errorf("return hole hints still offer a capability result as a candidate:\n%s", joined)
 	}
 }
 
@@ -284,7 +289,9 @@ func TestHoleCandidatesFilteredByExpectedType(t *testing.T) {
 }
 
 func TestOpaqueUnknownResultUnifies(t *testing.T) {
-	res := checkSource(t, `fn count(db: DbCapability) -> Int
+	// M18a boundary: an UNDECLARED capability head has no interface set, so its
+	// method results stay honestly opaque and unify with the declared return.
+	res := checkSource(t, `fn count(db: LedgerCapability) -> Int
 {
   db.size()
 }
@@ -295,6 +302,54 @@ func TestOpaqueUnknownResultUnifies(t *testing.T) {
 	fn, ok := res.Summary.Function("count")
 	if !ok || len(fn.Effects) != 1 || fn.Effects[0].Method != "size" {
 		t.Errorf("effect not recorded: %#v", fn)
+	}
+}
+
+// TestDeclaredCapabilityPreciseTyping pins the M18a headline: a method on a
+// capability whose head declares an interface set resolves the interface's
+// declared return type, so Unknown is retired for declared authority.
+func TestDeclaredCapabilityPreciseTyping(t *testing.T) {
+	res := checkSource(t, `capability Store: DbRead
+
+fn count(store: Store) -> Int
+{
+  store.count()
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("declared capability call should check clean, got %v", res.Errors)
+	}
+
+	// The precise return type makes a String return an E_TYPE at the return
+	// boundary; with the M2 opaque rule this body would have been accepted.
+	mismatch := checkSource(t, `capability Store: DbRead
+
+fn label(store: Store) -> String
+{
+  store.count()
+}
+`)
+	if len(mismatch.Errors) != 1 || mismatch.Errors[0].Code != belayerr.EType {
+		t.Fatalf("errors = %v, want one E_TYPE naming the declared Int return", mismatch.Errors)
+	}
+	if !strings.Contains(mismatch.Errors[0].Msg, "Int") {
+		t.Errorf("message = %q, want the declared return type", mismatch.Errors[0].Msg)
+	}
+
+	// An undeclared method on declared authority is rejected: the interface set
+	// IS the capability's callable surface.
+	unknown := checkSource(t, `capability Store: DbRead
+
+fn size(store: Store) -> Int
+{
+  store.size()
+}
+`)
+	if len(unknown.Errors) != 1 || unknown.Errors[0].Code != belayerr.EType {
+		t.Fatalf("errors = %v, want one E_TYPE for the undeclared method", unknown.Errors)
+	}
+	if !strings.Contains(strings.Join(unknown.Errors[0].Hints, "\n"), "available methods on `Store`") {
+		t.Errorf("hints should list the declared method surface: %v", unknown.Errors[0].Hints)
 	}
 }
 
@@ -380,7 +435,7 @@ func TestOperatorTyping(t *testing.T) {
 		},
 		{
 			name: "unknown unifies with int arithmetic",
-			src: `fn f(db: DbCapability) -> Int
+			src: `fn f(db: LedgerCapability) -> Int
 {
   db.size() + 1
 }
@@ -539,8 +594,11 @@ func TestStringOperatorAndMethodTyping(t *testing.T) {
 			hints:   []string{"available methods on `Int`", "to_str"},
 		},
 		{
+			// M18a boundary: precise typing applies to capability heads with a
+			// DECLARED interface set. An undeclared `*Capability` head keeps
+			// the M2 opaque rule honestly.
 			name: "unknown receiver keeps the opaque rule",
-			src: `fn f(db: DbCapability) -> Int
+			src: `fn f(db: LedgerCapability) -> Int
 {
   let x = db.lens()
   0

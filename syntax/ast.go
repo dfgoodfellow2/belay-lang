@@ -132,14 +132,93 @@ type EnumCase struct {
 	Payload *Param
 }
 
-func (*FnDecl) declNode()      {}
-func (*RouteDecl) declNode()   {}
-func (*ForeignDecl) declNode() {}
-func (*VerbDecl) declNode()    {}
-func (*LawDecl) declNode()     {}
-func (*ScopeDecl) declNode()   {}
-func (*TypeDecl) declNode()    {}
-func (*EnumDecl) declNode()    {}
+// InterfaceDecl is a capability interface declaration (M18a):
+//
+//	interface DbRead read {
+//	  fn count() -> Int
+//	  fn row(id: Int) -> Row ensures live(id)
+//	}
+//
+// An interface declares a method set with the same contracts `fn` declarations
+// carry: an implementation must satisfy them (assume-guarantee at the type
+// level). `read` is an opt-in marker: an interface is READ-AUTHORITY only when
+// it declares `read`, so a new interface is write-class (deny by default) and
+// a GET route cannot take it without an explicit decision.
+//
+// Extends names the interfaces whose method sets this interface composes; the
+// composed (transitive) set is the interface's closure.
+type InterfaceDecl struct {
+	Name    string
+	Read    bool
+	Extends []string
+	Methods []InterfaceMethod
+}
+
+// InterfaceMethod is one signature in an interface body: params, a return type,
+// and an optional contract block. Interface methods have no body; every
+// implementation supplies one.
+type InterfaceMethod struct {
+	Name      string
+	Params    []Param
+	Return    *Type
+	Contracts []Contract
+}
+
+// ImplDecl is an explicit satisfaction declaration (M18a):
+//
+//	impl DbRead for ScratchDb {
+//	  fn count() -> Int {
+//	    10
+//	  }
+//	}
+//
+// Satisfaction is declared, never inferred (the ocap rule): a type satisfies an
+// interface only because an impl says so. Each method's body must satisfy the
+// interface method's contracts; the impl's own contract lines add to them.
+type ImplDecl struct {
+	Interface string
+	For       string
+	Methods   []ImplMethod
+}
+
+// ImplMethod is one method implementation: the signature it satisfies plus a
+// body. Body is the canonical re-render source; BodyParsed is the same body
+// with positions stripped (nil when the body is outside the parsed grammar),
+// exactly like FnDecl.
+type ImplMethod struct {
+	Name       string
+	Params     []Param
+	Return     *Type
+	Contracts  []Contract
+	Body       string
+	BodyParsed *Body
+}
+
+// CapabilityDecl declares a capability type's interface set (M18a):
+//
+//	capability DbCapability: DbRead, DbWrite
+//
+// The declaration is head-level: every application of the head
+// (`DbCapability<School("apsis")>`) carries the declared set. The interface set
+// IS the capability's authority: a parameter typed with the capability can
+// invoke exactly the methods of that closure, and GET-safety is decided from
+// the declared set instead of a name marker.
+type CapabilityDecl struct {
+	Name       string
+	Interfaces []string
+}
+
+func (*FnDecl) declNode()         {}
+func (*RouteDecl) declNode()      {}
+func (*ForeignDecl) declNode()    {}
+func (*VerbDecl) declNode()       {}
+func (*LawDecl) declNode()        {}
+func (*ScopeDecl) declNode()      {}
+func (*TypeDecl) declNode()       {}
+func (*EnumDecl) declNode()       {}
+func (*InterfaceDecl) declNode()  {}
+func (*ImplDecl) declNode()       {}
+func (*CapabilityDecl) declNode() {}
 
 // Param is a named, typed parameter: `p: Principal<Student>`.
 type Param struct {

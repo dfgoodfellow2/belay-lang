@@ -86,6 +86,11 @@ const (
 	TokEnum
 	TokTaint
 	TokWhere
+	// M18a capability interfaces.
+	TokInterface
+	TokImpl
+	TokExtends
+	TokCapability
 )
 
 // keywords is the language's entire reserved-word table.
@@ -122,15 +127,23 @@ var keywords = map[string]TokenKind{
 	"enum":          TokEnum,
 	"taint":         TokTaint,
 	"where":         TokWhere,
+	// M18a capability interfaces. `read` is deliberately NOT a keyword: it is
+	// a modifier identifier (like `trusted` on a foreign), so existing
+	// programs that use `read` as a name keep working.
+	"interface":  TokInterface,
+	"impl":       TokImpl,
+	"extends":    TokExtends,
+	"capability": TokCapability,
 }
 
 // isKeyword reports whether k is a reserved word.
-func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokWhere }
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokCapability }
 
 // syntaxKind reports whether k starts a top-level declaration.
 func isDeclStart(k TokenKind) bool {
 	switch k {
-	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry, TokType, TokEnum:
+	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry, TokType, TokEnum,
+		TokInterface, TokImpl, TokCapability:
 		return true
 	}
 	return false
@@ -269,6 +282,14 @@ func (k TokenKind) String() string {
 		return "`taint`"
 	case TokWhere:
 		return "`where`"
+	case TokInterface:
+		return "`interface`"
+	case TokImpl:
+		return "`impl`"
+	case TokExtends:
+		return "`extends`"
+	case TokCapability:
+		return "`capability`"
 	}
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }

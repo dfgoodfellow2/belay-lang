@@ -564,3 +564,120 @@ func TestParseLawClaimGroupingStillClaimLevel(t *testing.T) {
 		t.Fatalf("comparison left = %#v, want (n + 1) * 2", eq.Left)
 	}
 }
+
+// TestParseInterfaceImplCapability pins the M18a declaration shapes: the
+// interface method set with contracts, the explicit impl with its method bodies
+// (parsed like fn bodies), and the capability's interface set. The Base tables
+// ship the gym's authority vocabulary and reserve their names.
+func TestParseInterfaceImplCapability(t *testing.T) {
+	src := []byte(`interface Counter read extends Base {
+  fn count() -> Int
+    ensures is_at_least(result, 0)
+  fn reset() -> Int
+}
+
+impl Counter for MockCounter {
+  fn count() -> Int
+  {
+    3
+  }
+  fn reset() -> Int
+  {
+    0
+  }
+}
+
+capability Store: DbRead, DbWrite
+`)
+	f, err := syntax.Parse("test.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 3 {
+		t.Fatalf("decls = %d, want 3", len(f.Decls))
+	}
+
+	iface, ok := f.Decls[0].(*syntax.InterfaceDecl)
+	if !ok {
+		t.Fatalf("decl 0 = %T, want *InterfaceDecl", f.Decls[0])
+	}
+	if iface.Name != "Counter" || !iface.Read {
+		t.Errorf("interface = %q read=%v, want Counter read", iface.Name, iface.Read)
+	}
+	if !reflect.DeepEqual(iface.Extends, []string{"Base"}) {
+		t.Errorf("extends = %v, want [Base]", iface.Extends)
+	}
+	if len(iface.Methods) != 2 || iface.Methods[0].Name != "count" || len(iface.Methods[0].Contracts) != 1 {
+		t.Fatalf("methods = %#v, want count (1 contract) then reset", iface.Methods)
+	}
+	if iface.Methods[0].Contracts[0].Kind != syntax.ContractEnsures {
+		t.Errorf("contract kind = %v, want ensures", iface.Methods[0].Contracts[0].Kind)
+	}
+
+	impl, ok := f.Decls[1].(*syntax.ImplDecl)
+	if !ok {
+		t.Fatalf("decl 1 = %T, want *ImplDecl", f.Decls[1])
+	}
+	if impl.Interface != "Counter" || impl.For != "MockCounter" {
+		t.Errorf("impl = %s for %s, want Counter for MockCounter", impl.Interface, impl.For)
+	}
+	if len(impl.Methods) != 2 || impl.Methods[0].Body != "3" {
+		t.Errorf("impl methods = %#v, want two methods with canonical bodies", impl.Methods)
+	}
+
+	cap, ok := f.Decls[2].(*syntax.CapabilityDecl)
+	if !ok {
+		t.Fatalf("decl 2 = %T, want *CapabilityDecl", f.Decls[2])
+	}
+	if !reflect.DeepEqual(cap.Interfaces, []string{"DbRead", "DbWrite"}) {
+		t.Errorf("capability set = %v, want [DbRead DbWrite]", cap.Interfaces)
+	}
+}
+
+// TestBaseAuthorityTables pins the Base interface/capability surface to the
+// gym's capability families and the reserved-name set.
+func TestBaseAuthorityTables(t *testing.T) {
+	names := syntax.BaseInterfaceNames()
+	want := []string{"Audit", "Clock", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random"}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("Base interfaces = %v, want %v", names, want)
+	}
+	for _, n := range want {
+		if !syntax.IsBaseInterface(n) || !syntax.IsBaseName(n) {
+			t.Errorf("`%s` should be a reserved Base name", n)
+		}
+	}
+	// Read authority is opt-in; write interfaces compose their read half.
+	if !syntax.BaseInterfaces()[0].Read && names[0] == "Audit" {
+		t.Errorf("Audit should be read-authority")
+	}
+	dbWrite := map[string]bool{}
+	for _, d := range syntax.BaseInterfaces() {
+		if d.Name == "DbWrite" {
+			if d.Read {
+				t.Error("DbWrite must not be read-authority")
+			}
+			for _, e := range d.Extends {
+				dbWrite[e] = true
+			}
+		}
+	}
+	if !dbWrite["DbRead"] {
+		t.Error("DbWrite must extend DbRead (composition)")
+	}
+	caps := map[string][]string{}
+	for _, d := range syntax.BaseCapabilityDecls() {
+		caps[d.Name] = d.Interfaces
+	}
+	if !reflect.DeepEqual(caps["DbCapability"], []string{"DbRead", "DbWrite"}) {
+		t.Errorf("DbCapability set = %v", caps["DbCapability"])
+	}
+	if !reflect.DeepEqual(caps["NetCapability"], []string{"NetSend"}) {
+		t.Errorf("NetCapability set = %v", caps["NetCapability"])
+	}
+	for _, n := range syntax.BaseCapabilityNames() {
+		if !syntax.IsBaseCapability(n) || !syntax.IsBaseName(n) {
+			t.Errorf("`%s` should be a reserved Base name", n)
+		}
+	}
+}

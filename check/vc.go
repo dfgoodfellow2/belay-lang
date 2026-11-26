@@ -730,6 +730,14 @@ func (c *vcContext) translateVerb(v syntax.VerbInstance, lookup lookupFunc) (ter
 		}
 		return term{smt: c.relSMT(sig.op, args[0].smt, args[1].smt), boolean: true}, true, ""
 	}
+	// A Base condition verb means the same thing in a contract as it does in a
+	// `when` citation (rule: one dictionary, two roles). Its Int encoding is
+	// the fragment's, so `ensures is_at_least(result, 0)` is decidable rather
+	// than opaque. Non-Int or wrong-arity uses fall through to the opaque path,
+	// exactly as they do in a condition.
+	if t, ok := c.baseConditionTerm(v.Name, args); ok {
+		return t, true, ""
+	}
 	return c.opaqueFun(v.Name, args), true, ""
 }
 

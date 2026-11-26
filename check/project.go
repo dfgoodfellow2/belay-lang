@@ -38,6 +38,10 @@ type Project struct {
 	Funcs   map[string]*ProjectFunction
 	Foreign map[string]*syntax.ForeignDecl
 	Summary *ProjectSummary
+	// Auth is the project-wide capability interface and capability table
+	// (M18a). It is the source of truth for precise capability typing,
+	// capability compatibility, and structural GET-safety.
+	Auth *AuthorityTable
 }
 
 // ProjectFunction is one resolved function or route in the shared table. The
@@ -148,7 +152,6 @@ func LoadProject(sources []Source) *Project {
 		Foreign: make(map[string]*syntax.ForeignDecl),
 		Summary: &ProjectSummary{},
 	}
-
 	// Pass 1: parse every file so the foreign table is available to body
 	// checking in every other file.
 	for _, src := range sources {
@@ -223,6 +226,17 @@ func LoadProject(sources []Source) *Project {
 		}
 		mergeTypes(types, collectTypes(pf.AST.Decls))
 	}
+	// M18a: capability interfaces and capability declarations are project-wide
+	// too. Build the authority table before body checking so a capability
+	// declared in one file types precisely in another.
+	auth := newAuthorityTable()
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		mergeAuthority(auth, authorityFor(pf.AST.Decls, syntax.DeclSites(pf.Src)))
+	}
+	p.Auth = auth
 
 	// Pass 2: declaration checks and body checking for each parsed file.
 	for _, pf := range p.Files {
@@ -241,17 +255,53 @@ func LoadProject(sources []Source) *Project {
 			Signatures:  sigs,
 			Partitions:  partitions,
 			Types:       types,
+			Authority:   auth,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)
 	}
 
 	p.checkNames()
+	// Registration diagnostics for the shared authority table are reported once,
+	// on the declaration's own file, so a project check never repeats them per
+	// file.
+	p.reportAuthorityDiagnostics()
 	p.checkGetSafety()
+	p.checkImplDecls()
 	p.indexFunctions()
 	p.resolveCalls()
 
 	return p
+}
+
+// reportAuthorityDiagnostics attaches each E_INTERFACE registration diagnostic
+// to the file that declares the offending name.
+func (p *Project) reportAuthorityDiagnostics() {
+	if p.Auth == nil {
+		return
+	}
+	for _, e := range p.Auth.Diagnostics() {
+		if pf := p.fileAtPosition(e.Line, e.Col); pf != nil {
+			pf.Errors = append(pf.Errors, e)
+		}
+	}
+}
+
+// fileAtPosition returns the first parsed file that declares a line/col. A
+// diagnostic position is a declaration keyword, which is unique per file in
+// practice; the first match is the file that owns it.
+func (p *Project) fileAtPosition(line, col int) *ProjectFile {
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		for _, site := range syntax.DeclSites(pf.Src) {
+			if site.Line == line && site.Col == col {
+				return pf
+			}
+		}
+	}
+	return nil
 }
 
 // checkNames builds the shared top-level namespace. Same-file route collisions
@@ -269,12 +319,17 @@ func (p *Project) checkNames() {
 			if d.name == "" {
 				continue
 			}
-			// M16: Base type names are reserved. A user `type`/`enum` that
-			// reuses one is reported rather than silently shadowed.
-			if (d.kind == "type" || d.kind == "enum") && syntax.IsBaseType(d.name) {
-				pf.Errors = append(pf.Errors, belayerr.ReservedType(
-					d.site.Line, d.site.Col, d.name, d.kind))
-				continue
+			// M16/M18a: Base names are reserved across all type-like
+			// declarations (structs, enums, interfaces, capabilities). A user
+			// declaration that reuses one is reported rather than silently
+			// shadowing the Base entry.
+			switch d.kind {
+			case "type", "enum", "interface", "capability":
+				if syntax.IsBaseName(d.name) {
+					pf.Errors = append(pf.Errors, belayerr.ReservedName(
+						d.site.Line, d.site.Col, d.name, d.kind))
+					continue
+				}
 			}
 			prev, ok := seen[d.name]
 			if !ok {
@@ -292,10 +347,14 @@ func (p *Project) checkNames() {
 	}
 }
 
-// checkGetSafety enforces the M4 heuristic: a GET route may only take
-// read-only capability parameters. The classification is name-based and is
-// documented as heuristic v1 in the README; a declared read/write split per
-// capability type is future work once a stdlib exists.
+// checkGetSafety enforces structural GET-safety (M18a). A GET route may only
+// take authority parameters whose declared interface closure is entirely
+// read-authority. The M4 name heuristic is retired: the classification comes
+// from the AuthorityTable, not from a substring of the type's spelling.
+//
+// Deny by default: an undeclared `*Capability` head has no declared interface
+// set, so it cannot be proven read-authority and is refused. The diagnostic
+// names the interfaces that make the parameter write-class.
 func (p *Project) checkGetSafety() {
 	for _, pf := range p.Files {
 		if pf.AST == nil {
@@ -318,12 +377,45 @@ func (p *Project) checkGetSafety() {
 			}
 			for _, param := range r.Params {
 				typ := FromSyntax(param.Type)
-				if typ.IsCapability() && !ReadOnlyCapability(typ) {
+				if !p.Auth.IsAuthority(typ) {
+					continue
+				}
+				if safe, writes := p.Auth.ReadSafe(typ); !safe {
 					pf.Errors = append(pf.Errors, belayerr.GetSafety(
-						info.Line, info.Col, info.Name, param.Name, typ.String(),
+						info.Line, info.Col, info.Name, param.Name, typ.String(), writes,
 					))
 				}
 			}
+		}
+	}
+}
+
+// checkImplDecls reports duplicate `impl Interface for Type` declarations
+// project-wide. An impl says which concrete type supplies an interface's
+// authority, so exactly one declaration per (interface, type) pair is
+// meaningful; a second would make the choice ambiguous.
+func (p *Project) checkImplDecls() {
+	type key struct{ iface, typ string }
+	type first struct {
+		file string
+		site syntax.DeclSite
+	}
+	seen := make(map[key]first)
+	for _, pf := range p.Files {
+		for _, d := range pf.decls {
+			if d.impl == nil {
+				continue
+			}
+			k := key{iface: d.impl.Interface, typ: d.impl.For}
+			if prev, ok := seen[k]; ok {
+				pf.Errors = append(pf.Errors, belayerr.NameCollision(
+					d.site.Line, d.site.Col,
+					"impl "+d.impl.Interface+" for "+d.impl.For, "impl",
+					pf.Name, prev.file, prev.site.Line, prev.site.Col,
+				))
+				continue
+			}
+			seen[k] = first{file: pf.Name, site: d.site}
 		}
 	}
 }
@@ -416,10 +508,10 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 	if ce == nil {
 		return
 	}
-	candidates := capabilityCandidates(caller)
+	candidates := capabilityCandidates(caller, p.Auth)
 	for i, param := range target.Fn.Params {
 		required := FromSyntax(param.Type)
-		if !required.IsCapability() {
+		if !p.Auth.IsAuthority(required) {
 			continue
 		}
 		var provided Type
@@ -429,7 +521,7 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 		} else {
 			provided = UnknownType()
 		}
-		satisfied := hasArg && CapabilityCompatible(provided, required)
+		satisfied := hasArg && p.Auth.Satisfies(provided, required)
 		req := CapabilityRequirement{
 			Callee:    call.Callee,
 			Param:     param.Name,
@@ -448,19 +540,23 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 		if hasArg {
 			providedText = provided.String()
 		}
-		pf.Errors = append(pf.Errors, belayerr.NoCapability(
+		e := belayerr.NoCapability(
 			call.Line, call.Col, call.Callee, required.String(), providedText, candidates,
-		))
+		)
+		if missing := p.Auth.MissingAuthority(provided, required); len(missing) > 0 {
+			e.Hints = append([]string{"missing interface: " + strings.Join(missing, ", ")}, e.Hints...)
+		}
+		pf.Errors = append(pf.Errors, e)
 	}
 }
 
 // capabilityCandidates lists the caller's in-scope capability names, sorted,
 // for a did-you-mean hint.
-func capabilityCandidates(fn *FnLike) []string {
+func capabilityCandidates(fn *FnLike, auth *AuthorityTable) []string {
 	env := fnTypeEnv(fn)
 	names := make([]string, 0, len(env))
 	for name, typ := range env {
-		if typ.IsCapability() {
+		if auth.IsAuthority(typ) {
 			names = append(names, name)
 		}
 	}
@@ -724,6 +820,32 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		}
 	}
 
+	// M18a: an impl method's obligations are the interface method's contracts
+	// composed with the impl's own. The impl is where the interface's promises
+	// become theorems, so the proof gate decides them exactly as it decides an
+	// `fn` ensures claim: assumed `requires`, claimed `ensures`.
+	for _, pf := range p.Files {
+		if pf.Result == nil {
+			continue
+		}
+		for _, d := range pf.decls {
+			if d.impl == nil {
+				continue
+			}
+			for i := range d.impl.Methods {
+				fn := p.implFn(d.impl, i, d.implSites)
+				if fn == nil {
+					continue
+				}
+				env := newFnEnv(fn)
+				for _, vc := range env.contractVCs() {
+					vc.File = pf.Name
+					res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
+				}
+			}
+		}
+	}
+
 	for _, pf := range p.Files {
 		if pf.Result == nil {
 			continue
@@ -753,6 +875,56 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		}
 	}
 	return res
+}
+
+// implFn builds the proof-facing function-like view of one impl method: the
+// interface method's contracts are the obligations, and the impl's own contract
+// lines add to them (identical lines are stated once). The body is re-parsed at
+// its absolute position so a counterexample points at the impl, not at a
+// detached snippet.
+func (p *Project) implFn(x *syntax.ImplDecl, i int, sites []syntax.ImplMethodSite) *FnLike {
+	if p.Auth == nil || !p.Auth.IsInterface(x.Interface) || i >= len(x.Methods) {
+		return nil
+	}
+	m := &x.Methods[i]
+	wm, ok := p.Auth.Method(x.Interface, m.Name)
+	if !ok {
+		return nil
+	}
+	fn := &FnLike{
+		Name:      "impl " + x.Interface + " for " + x.For + "." + m.Name,
+		Kind:      "impl",
+		Params:    m.Params,
+		Contracts: mergeContracts(wm.Contracts, m.Contracts),
+	}
+	if i < len(sites) {
+		bs := sites[i].Body
+		fn.Line, fn.Col = sites[i].Line, sites[i].Col
+		if body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col); err == nil {
+			fn.Body = body
+		}
+	} else {
+		fn.Body = m.BodyParsed
+	}
+	return fn
+}
+
+// mergeContracts concatenates two contract blocks, keeping the first occurrence
+// of each `kind instance` line and dropping exact repeats a method restates.
+func mergeContracts(a, b []syntax.Contract) []syntax.Contract {
+	out := make([]syntax.Contract, 0, len(a)+len(b))
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, group := range [][]syntax.Contract{a, b} {
+		for _, c := range group {
+			key := c.Kind.String() + " " + c.Verb.Canonical()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // fnLikes returns the project-wide callee table.

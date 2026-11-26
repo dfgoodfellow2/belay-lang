@@ -295,36 +295,16 @@ func splitTypeApp(s string) (head, args string) {
 	return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:])
 }
 
-// ReadOnlyCapability reports whether a capability type is read-only under the
-// M4 heuristic v1: its canonical spelling contains `Read` or `read`, or a
-// standalone `ro` marker (a token delimited by non-letter, non-digit
-// characters, so `foo_ro` qualifies and `provenance` does not). A declared
-// read/write classification per capability type is future work once a stdlib
-// exists.
-func ReadOnlyCapability(t Type) bool {
-	if t.Unknown || !t.IsCapability() {
-		return false
-	}
-	return hasReadOnlyMarker(t.Text)
-}
+// ReadOnlyCapability was the M4 name-marker heuristic. M18a retires it: read
+// authority is now declared structurally, through interface declarations and
+// the `read` modifier (see AuthorityTable.ReadSafe). The function is kept only
+// as a deprecated shim that reports false, so a downstream caller cannot
+// accidentally revive the heuristic.
+//
+// Deprecated: use AuthorityTable.ReadSafe.
+func ReadOnlyCapability(t Type) bool { return false }
 
-func hasReadOnlyMarker(s string) bool {
-	if strings.Contains(s, "Read") || strings.Contains(s, "read") {
-		return true
-	}
-	for i := 0; i+2 <= len(s); i++ {
-		if s[i] != 'r' || s[i+1] != 'o' {
-			continue
-		}
-		beforeOK := i == 0 || !isAlphaNum(s[i-1])
-		afterOK := i+2 == len(s) || !isAlphaNum(s[i+2])
-		if beforeOK && afterOK {
-			return true
-		}
-	}
-	return false
-}
-
+// isAlphaNum reports whether b is an ASCII letter or digit.
 func isAlphaNum(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }

@@ -1,0 +1,12 @@
+# testdata/interfaces/precise.belay — the Unknown-retirement. `src.row(1)`
+# resolves through `RowSource`'s declared signature to `Row`, so it satisfies
+# `-> Row` and would NOT satisfy `-> String`. Before M18a both unified freely.
+
+interface RowSource read {
+  fn row(id: Int) -> Row
+}
+
+fn first_row(src: RowSource) -> Row
+{
+  src.row(1)
+}

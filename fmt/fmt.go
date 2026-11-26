@@ -63,6 +63,12 @@ func formatDecl(d syntax.Decl) string {
 		return formatTypeDecl(x)
 	case *syntax.EnumDecl:
 		return formatEnumDecl(x)
+	case *syntax.InterfaceDecl:
+		return formatInterfaceDecl(x)
+	case *syntax.ImplDecl:
+		return formatImplDecl(x)
+	case *syntax.CapabilityDecl:
+		return formatCapabilityDecl(x)
 	default:
 		return ""
 	}
@@ -181,6 +187,59 @@ func formatEnumDecl(d *syntax.EnumDecl) string {
 	}
 	lines = append(lines, "}")
 	return strings.Join(lines, "\n")
+}
+
+// formatInterfaceDecl renders an interface: the `read` modifier and `extends`
+// clause in canonical order, then one method signature per line followed by its
+// contract lines. Method order is declaration order (the interface's own order
+// is the reviewed surface).
+func formatInterfaceDecl(d *syntax.InterfaceDecl) string {
+	head := "interface " + d.Name
+	if d.Read {
+		head += " read"
+	}
+	if len(d.Extends) > 0 {
+		head += " extends " + strings.Join(d.Extends, ", ")
+	}
+	lines := []string{head + " {"}
+	for _, m := range d.Methods {
+		lines = append(lines, "  fn "+m.Name+"("+formatParams(m.Params)+") -> "+formatType(m.Return))
+		lines = append(lines, indentLines(contractLines(m.Contracts), 2)...)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
+}
+
+// formatImplDecl renders an explicit implementation: each method signature with
+// its contracts and body, in declaration order.
+func formatImplDecl(d *syntax.ImplDecl) string {
+	lines := []string{"impl " + d.Interface + " for " + d.For + " {"}
+	for _, m := range d.Methods {
+		lines = append(lines, "  fn "+m.Name+"("+formatParams(m.Params)+") -> "+formatType(m.Return))
+		lines = append(lines, indentLines(contractLines(m.Contracts), 2)...)
+		lines = append(lines, bodyLines(bodyText(m.Body, m.BodyParsed), 2)...)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
+}
+
+// formatCapabilityDecl renders a capability's interface set on one line.
+func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
+	return "capability " + d.Name + ": " + strings.Join(d.Interfaces, ", ")
+}
+
+// indentLines prefixes every non-empty line with n spaces.
+func indentLines(lines []string, n int) []string {
+	pad := strings.Repeat(" ", n)
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		if ln == "" {
+			out[i] = ln
+			continue
+		}
+		out[i] = pad + ln
+	}
+	return out
 }
 
 func formatParams(params []syntax.Param) string {

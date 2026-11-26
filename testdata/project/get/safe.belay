@@ -1,7 +1,11 @@
-# testdata/project/get/safe.belay — a GET route may take a read-only
-# capability. The `Read` marker is heuristic v1's read-only signal.
+# testdata/project/get/safe.belay — a GET route takes a structurally
+# read-authority capability. `DbReadCapability` declares exactly `DbRead`, an
+# interface declared `read`; the M4 name heuristic is retired, so this passes
+# because of the declaration, not because the name contains `Read`.
 
-route GET /reports (db: DbCapability<Read>) -> Int
+capability DbReadCapability: DbRead
+
+route GET /reports (db: DbReadCapability) -> Int
 {
-  0
+  db.count()
 }

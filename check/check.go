@@ -41,6 +41,11 @@ type CheckOptions struct {
 	// from f alone; a project check passes the shared table so a struct or
 	// enum declared in another file constructs and types here.
 	Types map[string]*TypeDeclInfo
+	// Authority indexes capability interfaces and capability declarations
+	// (M18a). A nil table is built from f alone plus the Base declarations; a
+	// project check passes the shared project-wide table so an interface
+	// declared in one file types a capability in another.
+	Authority *AuthorityTable
 }
 
 // Check checks every function and route body in f. src must be the source that
@@ -91,6 +96,11 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if standaloneTypes {
 		types = collectTypes(f.Decls)
 	}
+	auth := opts.Authority
+	standaloneAuthority := auth == nil
+	if standaloneAuthority {
+		auth = authorityFor(f.Decls, syntax.DeclSites(src))
+	}
 	c := &checker{
 		summary:     &Summary{},
 		foreigns:    foreigns,
@@ -98,13 +108,20 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		sigs:        sigs,
 		partitions:  partitions,
 		types:       types,
+		auth:        auth,
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
 	}
+	if standaloneAuthority {
+		for _, e := range auth.Diagnostics() {
+			c.add(e)
+		}
+	}
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
-	bi, di := 0, 0
+	implMethodSites := syntax.ImplMethodSites(src, f)
+	bi, di, ii := 0, 0, 0
 	for _, d := range f.Decls {
 		var site syntax.DeclSite
 		if di < len(decls) {
@@ -118,6 +135,13 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", x.Params, x.Return, site, bs, ok)
+		case *syntax.ImplDecl:
+			var ms []syntax.ImplMethodSite
+			if ii < len(implMethodSites) {
+				ms = implMethodSites[ii]
+			}
+			ii++
+			c.checkImpl(x, site, ms)
 		}
 	}
 	return &Result{Errors: c.errs, Summary: c.summary}
@@ -132,6 +156,7 @@ type checker struct {
 	sigs        map[string]*FuncSignature
 	partitions  map[string]*Partition
 	types       map[string]*TypeDeclInfo
+	auth        *AuthorityTable
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
@@ -203,7 +228,7 @@ func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *s
 	for _, p := range params {
 		typ := FromSyntax(p.Type)
 		sym := Symbol{Name: p.Name, Type: typ, Kind: SymParam, Line: site.Line, Col: site.Col}
-		if typ.IsCapability() {
+		if c.auth.IsAuthority(typ) {
 			sym.Kind = SymCapability
 			fs.Capabilities = append(fs.Capabilities, p.Name)
 		}
@@ -643,7 +668,7 @@ func (c *checker) displayable(t Type) bool {
 	case "Unit":
 		return false
 	}
-	if t.IsList() || t.IsMap() || t.IsCapability() {
+	if t.IsList() || t.IsMap() || c.auth.IsAuthority(t) {
 		return false
 	}
 	head := t.Text
@@ -1010,7 +1035,16 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		}
 	}
 
+	// A capability method call owns its argument checking (see
+	// checkCapabilityMethodCall): it knows the declared signature and emits a
+	// signature-bearing hint. Handling it there avoids reporting a hole or
+	// type error twice for the same argument.
+	capCall := c.authorityCall(scope, x.Callee)
+
 	for i, arg := range x.Args {
+		if capCall {
+			break
+		}
 		expected := UnknownType()
 		if sig != nil && i < len(sig.Params) {
 			expected = sig.Params[i]
@@ -1020,7 +1054,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		got := c.checkExpr(fs, scope, arg, expected, "call argument to `"+callee+"`")
 		// Capability parameters are owned by the project's E_NO_CAP check;
 		// flowing them here would double-report the same argument as E_TYPE.
-		if !expected.IsUnknown() && !expected.IsCapability() {
+		if !expected.IsUnknown() && !c.auth.IsAuthority(expected) {
 			c.checkFlowAt(scope, arg, got, expected, x.Line, x.Col, "call argument to `"+callee+"`")
 		}
 	}
@@ -1061,7 +1095,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			c.add(belayerr.UnmatchedSymbol(calleeExpr.Line, calleeExpr.Col, head, scope.Names()))
 			return UnknownType()
 		}
-		if sym.Kind == SymCapability || sym.Type.IsCapability() {
+		if sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
 			fs.Effects = append(fs.Effects, Effect{
 				Function:   fs.Name,
 				Capability: head,
@@ -1069,7 +1103,10 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				Line:       x.Line,
 				Col:        x.Col,
 			})
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkCapabilityMethodCall(fs, scope, x, sym.Type, method)
 		}
+		// A non-authority local receiver: not a callable method surface.
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 		return UnknownType()
 	case *syntax.FieldBodyExpr:
@@ -1082,6 +1119,81 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
 		return UnknownType()
 	}
+}
+
+// authorityCall reports whether callee is a dotted capability-method call whose
+// receiver resolves to an authority value. It only routes argument checking;
+// the call itself is typed in checkCapabilityMethodCall.
+func (c *checker) authorityCall(scope *Scope, callee syntax.BodyExpr) bool {
+	sym, ok := callee.(*syntax.SymExpr)
+	if !ok {
+		return false
+	}
+	head, _, hasTail := splitHead(sym.Name)
+	if !hasTail {
+		return false
+	}
+	s, found := scope.Lookup(head)
+	return found && c.auth.IsAuthority(s.Type)
+}
+
+// checkCapabilityMethodCall types a method call on an authority value (M18a).
+//
+// The receiver's head resolves through its declared interface closure, so the
+// declared return type is now KNOWN: `row(1)` on a DbCapability is `Row`, not
+// Unknown. The M2 opaque rule retires only for authority an interface declares;
+// an undeclared `*Capability` head stays honestly opaque, because there is no
+// declaration to trust.
+//
+// Arity is checked against the declared signature. Argument TYPES are not
+// rejected in M18a: the demo surface has value-polymorphic methods (`Print.print`
+// accepts any displayable value) and the language has no value-position "any"
+// type yet. Arguments are still checked (symbols resolve, effects record). Exact
+// argument typing is part of worlds/runtime dispatch (M18b), where declared
+// tables drive the runtime as well.
+func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv Type, method string) Type {
+	head, ok := c.auth.HeadOf(recv)
+	if !ok {
+		for _, arg := range x.Args {
+			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+method+"`")
+		}
+		return UnknownType()
+	}
+	m, found := c.auth.Method(head, method)
+	if !found {
+		if c.auth.Declared(head) {
+			e := belayerr.TypeMismatch(x.Line, x.Col,
+				head+"."+method, "a declared method of `"+head+"`", x.Line, x.Col)
+			names := c.auth.MethodNames(head)
+			if len(names) > 0 {
+				e.Hints = append(e.Hints, "available methods on `"+head+"`: "+strings.Join(names, ", "))
+			} else {
+				e.Hints = append(e.Hints, "`"+head+"` declares no methods")
+			}
+			e.Hints = append(e.Hints,
+				"capability authority is the declared interface set: an undeclared method is not part of it",
+				"add the method to an interface the capability declares (`interface ... { fn "+method+"(...) -> Type }`)")
+			c.add(e)
+		}
+		for _, arg := range x.Args {
+			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+method+"`")
+		}
+		return UnknownType()
+	}
+
+	if len(x.Args) != len(m.Params) {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			strconv.Itoa(len(x.Args))+" argument(s)",
+			strconv.Itoa(len(m.Params))+" argument(s)", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"signature: `"+m.String(head)+"`",
+			"capability method calls are positional")
+		c.add(e)
+	}
+	for _, arg := range x.Args {
+		c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+m.String(head)+"`")
+	}
+	return m.Return
 }
 
 // checkBuiltinCall resolves a method call whose receiver is a built-in value

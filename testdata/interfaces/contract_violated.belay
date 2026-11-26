@@ -1,0 +1,19 @@
+# testdata/interfaces/contract_violated.belay — the interface's contract is the
+# implementation's obligation. `count()` promises `is_at_least(result, 0)`, and
+# this body returns -5: `belay check` is clean (the shape is right), and
+# `belay proof` refutes the impl obligation with a counterexample.
+
+interface Counter read {
+  fn count() -> Int
+    ensures is_at_least(result, 0)
+}
+
+type BrokenCounter {
+  rows: Int
+}
+
+impl Counter for BrokenCounter {
+  fn count() -> Int {
+    -5
+  }
+}

@@ -1,0 +1,15 @@
+# testdata/interfaces/no_cap.belay — precise E_NO_CAP. The callee needs the
+# DbWrite interface; the caller holds only DbRead. The diagnostic names the
+# missing interface (`DbWrite`), because the requirement is now an interface
+# rather than an opaque capability.
+
+fn require_write(store: DbWrite) -> Int
+{
+  let _ = store.delete(1)
+  0
+}
+
+fn caller(read_only: DbRead) -> Int
+{
+  require_write(read_only)
+}

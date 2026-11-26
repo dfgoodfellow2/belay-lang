@@ -495,14 +495,16 @@ func (c *vcContext) renameDisplay(smt, name string) {
 // the position-bearing body used by call-site obligations. M4's project pass
 // also reads the name and form of every decl to build the shared symbol table.
 type declInfo struct {
-	site    syntax.DeclSite
-	kind    string
-	name    string
-	fn      *FnLike
-	law     *syntax.LawDecl
-	foreign *syntax.ForeignDecl
-	verb    *syntax.VerbDecl
-	scope   *syntax.ScopeDecl
+	site      syntax.DeclSite
+	kind      string
+	name      string
+	fn        *FnLike
+	law       *syntax.LawDecl
+	foreign   *syntax.ForeignDecl
+	verb      *syntax.VerbDecl
+	scope     *syntax.ScopeDecl
+	impl      *syntax.ImplDecl
+	implSites []syntax.ImplMethodSite
 }
 
 // collectDecls walks declarations in source order, aligning them with
@@ -514,7 +516,8 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 	}
 	sites := syntax.DeclSites(src)
 	blocks := syntax.BlockSites(src)
-	di, bi := 0, 0
+	implSites := syntax.ImplMethodSites(src, f)
+	di, bi, ii := 0, 0, 0
 	out := make([]declInfo, 0, len(f.Decls))
 	for _, d := range f.Decls {
 		var site syntax.DeclSite
@@ -571,6 +574,19 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 			info.kind = "law"
 			info.name = x.Name
 			info.law = x
+		case *syntax.InterfaceDecl:
+			info.kind = "interface"
+			info.name = x.Name
+		case *syntax.CapabilityDecl:
+			info.kind = "capability"
+			info.name = x.Name
+		case *syntax.ImplDecl:
+			info.kind = "impl"
+			info.impl = x
+			if ii < len(implSites) {
+				info.implSites = implSites[ii]
+			}
+			ii++
 		}
 		out = append(out, info)
 	}
