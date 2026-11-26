@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M23 implementation**: the surface
+This repository is the compiler. It is the **M24 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -339,6 +339,28 @@ REVIEW stub (`ensures is_equal(0, 0)` plus `# REVIEW:`), because the contract
 DAG forbids self-citation — migrating a legacy fixture now round-trips through
 `belay check`.
 
+M24 is the **cleanup batch**: every spec-review item that survived M22/M23 is
+fixed, or verified and recorded. The claim parser now **right-associates
+`implies`** like the pinned table and the body parser, so `belay fmt` no longer
+flips the grouping and the proof verdict of a right-nested claim. **`Ordered`
+is a value-type interface**, not authority: an `Ordered`-typed parameter is not
+world-governed, records no capability effect, and is not GET-authority, while
+ordinary interfaces remain authority-shaped. **Worlds narrow by closure**, so
+`capability Store: DbWrite` may be provided as `Store: DbRead` (the reverse is
+`E_WORLD`). **Signature type names resolve** with a documented two-tier rule:
+an unapplied unknown head is `E_UNKNOWN_TYPE` with did-you-mean candidates, an
+applied unknown head is a legal opaque type scheme (`Principal<Student>`), and
+a known head resolves its arguments (`List<Ghost>` errors); `Row`, `FsNode`,
+`AuditEntry`, and `Unit` join the reserved Base types. Type-parameter **bounds**
+are resolved at the declaration site, so an uncalled generic cannot carry a
+meaningless bound. **Named arguments are enforced** against declared parameter
+names (`E_NAMED_ARG`) for Base condition verbs, composites, and interface
+methods, with opaque core verbs and `smt.*` exempt. The implicit **`T`
+self-type convention is Base-only**. Finally, the SMT emitter's **length laws
+are central laws proven by construction**: eight `ensures` on the emitter
+functions plus two quantified laws, all PROVEN with no UNKNOWN — the M12 + M15
++ M17 arcs composing.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -364,7 +386,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M23
+## Status: M24
 
 | Piece | State |
 |---|---|
@@ -1254,6 +1276,11 @@ belay/
   check/vocabulary.go        # M23 citation vocabulary: Base verbs + core opaque
                              #   words + smt.* + interfaces/methods + composites,
                              #   exact-match resolution and did-you-mean candidates
+  check/typename.go          # M24 signature type-name resolution (E_UNKNOWN_TYPE,
+                             #   two-tier: unapplied unknown heads error, applied
+                             #   heads are opaque schemes; Base type declarations)
+  check/namedarg.go          # M24 named-argument enforcement (E_NAMED_ARG) against
+                             #   Base/composite/interface parameter names
   check/audit.go             # M22 .belay-audit parser + audited-foreigns gate
   check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
