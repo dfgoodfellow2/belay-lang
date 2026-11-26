@@ -494,10 +494,24 @@ func ForeignNoBinary(line, col int, name string) *Err {
 func ForeignUnaudited(line, col int, name string) *Err {
 	return newErr(EForeign, line, col,
 		"foreign `"+name+"` is trusted but has no audit grant", []string{
-			"add `trusted " + name + "` to `.belay-audit` in the project root (human-owned)",
-			"the audit file records the reviewer, date, and code hash per the M18b design",
+			"add `trusted " + name + " hash <sha256>` to `.belay-audit` in the project root (human-owned)",
+			"the hash pins the audited declaration: re-audit and update it when the declaration changes",
 			"or declare the foreign without `trusted`; its result is Tainted by default",
 			"a deliberate escape for a trusted-but-unaudited seam is --allow-unaudited-trusted",
+		})
+}
+
+// ForeignHashMismatch builds an E_FOREIGN diagnostic for an audit grant whose
+// pinned content hash no longer matches the foreign declaration. Auditing
+// binary A must not trust binary B (M26 hash-pinning).
+func ForeignHashMismatch(line, col int, name, want, got string) *Err {
+	return newErr(EForeign, line, col,
+		"audit grant for `"+name+"` does not match the foreign declaration", []string{
+			"pinned hash:  " + want,
+			"declaration:  " + got,
+			"a grant binds the audited declaration, not just its name",
+			"re-audit the declaration and update `trusted " + name + " hash <sha256>` in `.belay-audit`",
+			"or use --allow-unaudited-trusted to accept it with eyes open",
 		})
 }
 

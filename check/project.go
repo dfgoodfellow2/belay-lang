@@ -118,7 +118,7 @@ type Project struct {
 	// auditGrants is the human-owned `.belay-audit` grant set (M22), threaded
 	// into every per-file check so a `foreign trusted` without a grant is
 	// E_FOREIGN.
-	auditGrants           map[string]bool
+	auditGrants           map[string]string
 	allowUnauditedTrusted bool
 }
 
@@ -234,7 +234,7 @@ type ProjectOptions struct {
 	AuditDir string
 	// AuditGrants overrides the file lookup (tests, embedded callers). A nil
 	// map still loads from AuditDir.
-	AuditGrants map[string]bool
+	AuditGrants map[string]string
 	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
 	// without a grant; documented and used only with the CLI flag.
 	AllowUnauditedTrusted bool

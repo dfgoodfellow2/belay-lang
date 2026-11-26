@@ -1492,19 +1492,33 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    map-literal `len` is exact only when every key is a distinct static literal or
    atom; duplicate or symbolic keys leave the length uninterpreted.
 
-3. **The audited-foreigns gate.** `foreign trusted` requires the canonical name
-   in a human-owned `.belay-audit` file in the project root:
+3. **The audited-foreigns gate (hash-pinned).** `foreign trusted` requires both
+   the canonical name and the SHA-256 of the foreign declaration's canonical
+   text in a human-owned `.belay-audit` file in the project root:
 
    ```text
    # .belay-audit — human-owned; agents must not edit this file
-   trusted go.clean_attack   # auditor: alice  date: 2026-11-26  hash: abc123
+   trusted go.clean_attack hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
    ```
 
-   Only the `trusted <name>` pair is read; the trailing fields are the human
-   record. Without a grant, `belay check` reports
+   Both `hash <sha256>` and `hash:<sha256>` are accepted. The pinned text is the
+   declaration's tier, name, parameter types, return type, bounds, and accepted
+   risks, so a grant binds the *audited declaration*, not merely its name. An
+   entry with no hash grants nothing. A grant whose hash does not match the
+   current declaration is
+   `E_FOREIGN: audit grant for `X` does not match the foreign declaration` —
+   auditing declaration A does not trust declaration B. Without a grant,
+   `belay check` reports
    `E_FOREIGN: foreign `X` is trusted but has no audit grant`. The deliberate
    escape is `--allow-unaudited-trusted` (on `check`, `run`, `proof`). Source
    alone cannot confer trust.
+
+   **Honesty note (M26).** The sandboxed foreign tier isolates the network, but
+   its filesystem confinement is the *working directory only*: an absolute path
+   can still read or write the host. The `fs=scratch` audit line means "cwd set
+   to a fresh scratch directory", not "hermetic". Virtual-tree confinement is
+   future work; hash-pinning plus the human-owned grant are the mechanical trust
+   boundary today.
 
 4. **`fs.read` / `db.row` return `Result`.** The Base signatures are now
    `FsRead.read(path: String) -> Result<String, LookupError>` and

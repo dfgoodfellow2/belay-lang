@@ -21,6 +21,24 @@ func readRedteamFixture(t *testing.T, name string) []byte {
 	return src
 }
 
+// foreignHashFor parses src, finds the foreign declaration named name, and
+// returns its M26 content hash. Tests use it so a grant pins the real
+// declaration rather than a brittle hard-coded digest.
+func foreignHashFor(t *testing.T, src []byte, name string) string {
+	t.Helper()
+	f, err := syntax.Parse("grant.belay", src)
+	if err != nil {
+		t.Fatalf("parse grant source: %v", err)
+	}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*syntax.ForeignDecl); ok && fd.Name == name {
+			return check.ForeignHash(fd)
+		}
+	}
+	t.Fatalf("no foreign declaration named %q in source", name)
+	return ""
+}
+
 // TestAuditedForeignsGateDenies pins M22's audited-foreigns gate: `foreign
 // trusted` is E_FOREIGN unless the name is granted by the human-owned
 // `.belay-audit` file. Source alone cannot confer trust.
@@ -42,18 +60,38 @@ func TestAuditedForeignsGateDenies(t *testing.T) {
 	if !strings.Contains(joined, ".belay-audit") {
 		t.Errorf("hints = %q, want a .belay-audit hint", joined)
 	}
+	if !strings.Contains(joined, "hash <sha256>") {
+		t.Errorf("hints = %q, want the required hash field", joined)
+	}
 }
 
 // TestAuditedForeignsGateGrants pins the positive path: the same declaration
-// checks clean once the foreign is granted, and the trusted result is accepted
-// as a Validated value.
+// checks clean once the foreign is granted WITH the matching content hash.
 func TestAuditedForeignsGateGrants(t *testing.T) {
 	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
+	hash := foreignHashFor(t, src, "host.clean_attack")
 	p := check.LoadProjectWithOptions([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
-		AuditGrants: map[string]bool{"host.clean_attack": true},
+		AuditGrants: map[string]string{"host.clean_attack": hash},
 	})
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("granted trusted foreign should check clean, got %v", errs)
+	}
+}
+
+// TestAuditedForeignsHashMismatch pins M26 hash-pinning and the Grok forge
+// chain (g3): a grant whose hash does not match the declaration is denied, so
+// auditing one declaration cannot trust a different one.
+func TestAuditedForeignsHashMismatch(t *testing.T) {
+	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
+	p := check.LoadProjectWithOptions([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
+		AuditGrants: map[string]string{"host.clean_attack": strings.Repeat("0", 64)},
+	})
+	errs := errorsWithCode(p.AllErrors(), belayerr.EForeign)
+	if len(errs) != 1 {
+		t.Fatalf("E_FOREIGN diagnostics = %d, want 1 (all: %v)", len(errs), p.AllErrors())
+	}
+	if !strings.Contains(errs[0].Msg, "does not match") {
+		t.Errorf("message = %q, want the hash-mismatch message", errs[0].Msg)
 	}
 }
 
@@ -69,19 +107,27 @@ func TestAuditedForeignsEscape(t *testing.T) {
 	}
 }
 
-// TestParseAuditGrants pins the .belay-audit line format: `trusted <name>`
-// grants, `#` starts a comment, and other lines grant nothing.
+// TestParseAuditGrants pins the .belay-audit line format: `trusted <name>
+// hash <sha256>` grants, `#` starts a comment, an entry without a hash does not
+// grant, and other lines grant nothing.
 func TestParseAuditGrants(t *testing.T) {
 	data := []byte(`# human-owned audited-foreigns
-trusted host.clean_attack   # auditor: alice  date: 2026-11-26  hash: abc123
-trusted go.signed_ok
+trusted host.clean_attack hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae  # auditor: alice
+trusted go.signed_ok hash:ABCDEF0123
+trusted legacy_no_hash
 untrusted_note ignored
 `)
 	grants := check.ParseAuditGrants(data)
-	if !grants["host.clean_attack"] || !grants["go.signed_ok"] {
-		t.Fatalf("grants = %v, want both trusted names", grants)
+	if grants["host.clean_attack"] != "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" {
+		t.Fatalf("grants = %v, want the host hash", grants)
 	}
-	if grants["untrusted_note"] {
+	if grants["go.signed_ok"] != "abcdef0123" {
+		t.Errorf("hash: form = %q, want lowercase abcdef0123", grants["go.signed_ok"])
+	}
+	if _, ok := grants["legacy_no_hash"]; ok {
+		t.Errorf("an entry without a hash must not grant")
+	}
+	if _, ok := grants["untrusted_note"]; ok {
 		t.Errorf("untrusted_note must not be granted")
 	}
 }
@@ -93,11 +139,11 @@ func TestLoadAuditGrants(t *testing.T) {
 	if got := check.LoadAuditGrants(dir); len(got) != 0 {
 		t.Fatalf("missing audit file grants = %v, want none", got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, check.AuditFile), []byte("trusted host.clean_attack\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, check.AuditFile), []byte("trusted host.clean_attack hash abcdef\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := check.LoadAuditGrants(dir)
-	if !got["host.clean_attack"] {
-		t.Fatalf("grants = %v, want host.clean_attack", got)
+	if got["host.clean_attack"] != "abcdef" {
+		t.Fatalf("grants = %v, want host.clean_attack -> abcdef", got)
 	}
 }

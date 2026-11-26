@@ -139,7 +139,7 @@ fn good(c: Tainted<String>) -> Unit
   sink_clean(ext.trusted_fetch(c))
 }
 `)},
-	}, check.ProjectOptions{AuditGrants: map[string]bool{"ext.trusted_fetch": true}})
+	}, check.ProjectOptions{AuditGrants: map[string]string{"ext.trusted_fetch": foreignHashFor(t, []byte("foreign trusted ext.trusted_fetch (c: Tainted<String>) -> String\n"), "ext.trusted_fetch")}})
 	errs := errorsWithCode(p.AllErrors(), belayerr.ETaint)
 	if len(errs) != 1 {
 		t.Fatalf("E_TAINT diagnostics = %d, want 1: %v", len(errs), p.AllErrors())
@@ -222,7 +222,7 @@ fn send(to: Validated<Email>) -> Unit
   exec(to)
 }
 `)},
-	}, check.ProjectOptions{AuditGrants: map[string]bool{"ext.checked_email": true}})
+	}, check.ProjectOptions{AuditGrants: map[string]string{"ext.checked_email": foreignHashFor(t, []byte("foreign trusted ext.checked_email (raw: Tainted<String>) -> Validated<Email>\n"), "ext.checked_email")}})
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("trusted Validated foreign should check clean, got %v", errs)
 	}

@@ -72,7 +72,7 @@ type CheckOptions struct {
 	// AuditedForeigns is the set of foreign names granted the `trusted` tier by
 	// the human-owned `.belay-audit` file. A nil set grants nothing: `foreign
 	// trusted` is then E_FOREIGN unless AllowUnauditedTrusted is set (M22).
-	AuditedForeigns map[string]bool
+	AuditedForeigns map[string]string
 	// AllowUnauditedTrusted is the deliberate escape for the audit gate: it
 	// accepts `foreign trusted` even without a grant. It exists for a
 	// trusted-but-unaudited seam chosen with eyes open, never as the default.
@@ -323,7 +323,7 @@ type checker struct {
 	verbParams map[string][]string
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
 	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
-	auditedForeigns       map[string]bool
+	auditedForeigns       map[string]string
 	allowUnauditedTrusted bool
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
@@ -455,10 +455,17 @@ func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite)
 	if c.allowUnauditedTrusted {
 		return
 	}
-	if c.auditedForeigns[d.Name] {
+	grant, ok := c.auditedForeigns[d.Name]
+	if !ok {
+		c.add(belayerr.ForeignUnaudited(site.Line, site.Col, d.Name))
 		return
 	}
-	c.add(belayerr.ForeignUnaudited(site.Line, site.Col, d.Name))
+	// M26: the grant binds the audited declaration's content hash, not merely
+	// its name. A changed declaration (or a forged name-only entry) is denied.
+	want := ForeignHash(d)
+	if !strings.EqualFold(grant, want) {
+		c.add(belayerr.ForeignHashMismatch(site.Line, site.Col, d.Name, want, grant))
+	}
 }
 
 // checkResultSignature validates the error half of a `Result<T, E>` return
