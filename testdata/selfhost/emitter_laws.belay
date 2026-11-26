@@ -1,0 +1,53 @@
+# testdata/selfhost/emitter_laws.belay — the emitter's quantified length laws,
+# stated in Belay and discharged by the M3 proof gate.
+#
+# The arithmetic core of the assembly law (`emitted length = prefix + rows +
+# suffix`) is stated as `ensures` postconditions in emitter.belay, because a
+# contract claim can carry inlined terms: `smt.eq(n, want)` where `n` and
+# `want` are let-bound length values. The quantified `law` form cannot state
+# sums: a law claim's arguments are citations (symbols, atoms, literals), so
+# there is no way to write `len(out) = len(a) + len(b)` as a law today. That is
+# the current self-hosting boundary in miniature, recorded honestly rather than
+# papered over. What the law form *can* state is a relation between named
+# lengths, which is what these two laws do: a row kind is in its declared
+# domain, and an emitted line is never shorter than the text it carries.
+#
+# Both laws bind to the emitter-shaped functions below by the M3 rule: a law's
+# quantifiers match a function's parameters by type. The file therefore
+# contains only functions whose declared `requires` make the laws true.
+
+# row_kind_domain is the domain model of the row-kind wire format:
+# 0 declaration, 1 assumption, 2 goal. Its requires are the producer's
+# guarantee, which the emitter relies on when it dispatches.
+fn row_kind_domain(kind: Int) -> Int
+  requires smt.ge(kind, 0)
+  requires smt.le(kind, 2)
+{
+  kind
+}
+
+# line_budget models one emitted line: a kind, the body text's byte length, and
+# the line's byte length. The wrapper only ever adds bytes, so `requires
+# smt.le(body_len, line_len)` is the caller's obligation and the law's premise.
+fn line_budget(kind: Int, body_len: Int, line_len: Int) -> Int
+  requires smt.ge(kind, 0)
+  requires smt.le(kind, 2)
+  requires smt.ge(body_len, 0)
+  requires smt.le(body_len, line_len)
+{
+  line_len
+}
+
+# Law 1: every row kind the emitter dispatches on is non-negative. Proven for
+# both targets from their declared preconditions.
+law emitted_row_kind_is_nonnegative:
+  for kind: Int
+  smt.ge(kind, 0)
+
+# Law 2: the emitted line never truncates its body text. Proven for
+# line_budget from its declared budget relation.
+law emitted_line_covers_its_body:
+  for kind: Int
+  for body_len: Int
+  for line_len: Int
+  smt.le(body_len, line_len)

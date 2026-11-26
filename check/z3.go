@@ -106,6 +106,19 @@ func (z *Z3) Check(vc *VC) (Verdict, *Counterexample) {
 	if vc.Unencodable != "" {
 		return Verdict{Kind: VerdictUnknown, Reason: vc.Unencodable}, nil
 	}
+	return z.CheckSMT(vc.SMT(), vc)
+}
+
+// CheckSMT runs an already-rendered SMT-LIB2 script through z3 and interprets
+// the answer against vc (its display names and opacity flag). It exists so a
+// different renderer of the same verification condition — the self-hosted Belay
+// emitter (M11) — can be fed to the unchanged runner and compared verdict for
+// verdict with the Go renderer. The script must describe the same constants as
+// vc for counterexample display to make sense.
+func (z *Z3) CheckSMT(smt string, vc *VC) (Verdict, *Counterexample) {
+	if vc == nil {
+		return Verdict{Kind: VerdictUnknown, Reason: "empty verification condition"}, nil
+	}
 	if !z.Available() {
 		return Verdict{Kind: VerdictUnknown, Reason: "z3 not found on PATH; install z3 or set PATH for the proof gate"}, nil
 	}
@@ -116,7 +129,7 @@ func (z *Z3) Check(vc *VC) (Verdict, *Counterexample) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "claim.smt2")
-	if err := os.WriteFile(path, []byte(vc.SMT()), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(smt), 0o600); err != nil {
 		return Verdict{Kind: VerdictUnknown, Reason: "cannot write SMT-LIB2 file: " + err.Error()}, nil
 	}
 

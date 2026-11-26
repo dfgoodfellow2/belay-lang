@@ -51,30 +51,85 @@ type VC struct {
 	uSort       bool
 }
 
+// The SMT-LIB2 text-assembly contract. SMT() is exactly SMTPrefix, then every
+// row's Line(), then SMTSuffix; nothing else. The constants are exported
+// because they are the seam the self-hosted emitter mirrors: the Belay module
+// testdata/selfhost/emitter.belay assembles the same bytes from the same rows
+// (M11). Changing one side without the other is a differential-test failure.
+const (
+	// SMTPrefix is the first line of every emitted script.
+	SMTPrefix = "(set-logic ALL)\n"
+	// SMTSuffix closes the query and asks for a model.
+	SMTSuffix = "(check-sat)\n(get-model)\n"
+)
+
+// SMTKind classifies one row of the assembly. The numeric values are the wire
+// format of the self-hosted emitter: a (kind, text) row carries its kind as an
+// Int (0 declaration, 1 assumption, 2 goal), so the Belay side can branch on it
+// without a new data type.
+type SMTKind int
+
+const (
+	// SMTDeclaration is a declaration line: the text is already complete
+	// SMT-LIB2 (`(declare-const x Int)`, `(declare-fun f (U) Int)`, or the
+	// uninterpreted sort `(declare-sort U 0)`).
+	SMTDeclaration SMTKind = iota
+	// SMTAssumption is one assertion: wrapped as `(assert <text>)`.
+	SMTAssumption
+	// SMTGoal is the negated claim: wrapped as `(assert (not <text>))`.
+	SMTGoal
+)
+
+// SMTRow is one unit of text assembly: a kind that selects the wrapper and the
+// term text the translator rendered. Rows are the intermediate structured input
+// of the Belay emitter — the Go side renders terms, the Belay side assembles
+// text.
+type SMTRow struct {
+	Kind SMTKind
+	Text string
+}
+
+// Line renders the row's complete line, including the terminating newline.
+func (r SMTRow) Line() string {
+	switch r.Kind {
+	case SMTAssumption:
+		return "(assert " + r.Text + ")\n"
+	case SMTGoal:
+		return "(assert (not " + r.Text + "))\n"
+	}
+	return r.Text + "\n"
+}
+
+// SMTRows renders the verification condition as its ordered (kind, text) rows:
+// the uninterpreted sort when used, then every declaration, then every
+// assumption, then the negated goal when present.
+func (vc *VC) SMTRows() []SMTRow {
+	rows := make([]SMTRow, 0, len(vc.Decls)+len(vc.Assumptions)+2)
+	if vc.uSort {
+		rows = append(rows, SMTRow{Kind: SMTDeclaration, Text: "(declare-sort U 0)"})
+	}
+	for _, d := range vc.Decls {
+		rows = append(rows, SMTRow{Kind: SMTDeclaration, Text: d})
+	}
+	for _, a := range vc.Assumptions {
+		rows = append(rows, SMTRow{Kind: SMTAssumption, Text: a})
+	}
+	if vc.Goal != "" {
+		rows = append(rows, SMTRow{Kind: SMTGoal, Text: vc.Goal})
+	}
+	return rows
+}
+
 // SMT renders the verification condition as an SMT-LIB2 script. The goal is
 // negated because the runner checks satisfiability: unsat means the claim is
 // valid for the assumptions.
 func (vc *VC) SMT() string {
 	var b strings.Builder
-	b.WriteString("(set-logic ALL)\n")
-	if vc.uSort {
-		b.WriteString("(declare-sort U 0)\n")
+	b.WriteString(SMTPrefix)
+	for _, r := range vc.SMTRows() {
+		b.WriteString(r.Line())
 	}
-	for _, d := range vc.Decls {
-		b.WriteString(d)
-		b.WriteByte('\n')
-	}
-	for _, a := range vc.Assumptions {
-		b.WriteString("(assert ")
-		b.WriteString(a)
-		b.WriteString(")\n")
-	}
-	if vc.Goal != "" {
-		b.WriteString("(assert (not ")
-		b.WriteString(vc.Goal)
-		b.WriteString("))\n")
-	}
-	b.WriteString("(check-sat)\n(get-model)\n")
+	b.WriteString(SMTSuffix)
 	return b.String()
 }
 

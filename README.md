@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M10 implementation**: the surface
+This repository is the compiler. It is the **M11 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -37,7 +37,12 @@ operations**: `++` concatenation at the additive tier (`+` stays Int-only),
 type-directed methods on built-in values (`String.len/prefix/suffix/contains/
 quote`, `Int.to_str`), UTF-8 **byte** semantics, and the **len-concat proof
 rewrite** that makes length arithmetic over concatenations provable while the
-string values themselves stay opaque to SMT.
+string values themselves stay opaque to SMT. M11 writes the **SMT-LIB2 emitter
+in Belay**: the text-assembly half of the proof gate is now a Belay program
+(`testdata/selfhost/emitter.belay`), **differential-tested byte-identical** to
+the Go renderer across every VC shape in the corpus, accepted unchanged by the
+`z3` runner with the same verdicts and counterexamples, and carrying length
+laws the M3 gate proves.
 
 ## The pitch
 
@@ -64,7 +69,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M10
+## Status: M11
 
 | Piece | State |
 |---|---|
@@ -78,6 +83,10 @@ base kept small and machine-checked.
 | Type-directed builtin methods: `String.len/prefix/suffix/contains/quote`, `Int.to_str` | done (M10) |
 | UTF-8 byte semantics: `len` is byte length; `quote` escapes non-ASCII bytes | done (M10) |
 | len-concat rewrite (`len(a ++ b)` = `len(a) + len(b)`); strings opaque in proofs | done (M10) |
+| SMT-LIB2 emitter written in Belay: row assembly via `++`, `when`, recursion (M11) | done |
+| Differential harness: Belay emitter bytes == `vc.SMT()` for every VC shape | done (M11) |
+| z3 accepts Belay-emitted text unchanged; verdicts and counterexamples match | done (M11) |
+| Emitter length laws (line wrappers, prefix/suffix, frame, sum) proven by the gate | done (M11) |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -117,7 +126,44 @@ base kept small and machine-checked.
 | Differential testing: `belay run` vs compiled binary, byte-identical | done |
 | C compiler probe (`cc`, `gcc`, `clang`); missing compiler degrades cleanly | done |
 | C v1 limits: no foreigns, no net, routes not runnable entries | documented |
-| Kernel-first self-hosting | M6 (partial: emitter in Belay) |
+| Kernel-first self-hosting | partial (M11: emitter in Belay; inference and parser in Go) |
+
+### Self-hosting boundary (M11)
+
+The proof gate's **text assembly** is written in Belay. `check.VC.SMT()` is
+defined as `SMTPrefix` + every `(kind, text)` row + `SMTSuffix`, and
+`testdata/selfhost/emitter.belay` produces exactly those bytes from the same
+rows: declarations are the text plus a newline, assumptions are
+`(assert …)`, the goal is `(assert (not …))`, and the frame is fixed. The
+differential harness (`check/selfhost_test.go`) runs the Belay module in the
+same interpreter/gym path as `belay run --seed N`, compares byte-for-byte with
+the Go renderer for every VC in the corpus at seeds 1 and 42, feeds the
+emitted text to the unchanged z3 runner, and requires identical verdicts and
+counterexamples. An 83-row condition exercises the recursion beyond the
+fixture sizes.
+
+What stays in Go — and what the milestone deliberately does not claim:
+
+- **Term-level rendering.** Turning typed terms, sorts, sanitized symbols, and
+  declaration text into SMT-LIB2 is still `check/vc.go`. The intermediate input
+  is the row list (`VC.SMTRows()`), which is the seam: Go renders rows, Belay
+  assembles text.
+- **The row list is not a Belay value.** Belay v1 has no list or row literals
+  and its entry points take capability parameters only, so the harness encodes
+  rows as generated constant-returning accessors (`row_count`, `row_kind`,
+  `row_text`) spliced into a marked block. Recursion depth is the row count,
+  bounded by the interpreter's call-depth guard (256), so ~250 rows is the
+  documented ceiling of this encoding.
+- **Type inference and the parser** remain Go. Both need data structures the
+  body fragment does not have.
+
+**Next design item: the law form cannot state length sums.** A quantified law
+claim takes citations only (symbols, atoms, literals), so
+`len(out) == len(a) + len(b)` cannot be written as a `law`; arithmetic length
+laws live as `ensures` postconditions, where let-inlining carries terms. The
+emitter's quantified laws cover the relations the law form can express (kind
+domain, line-covers-body). Widening the law form to carry terms is the
+prerequisite for stating the assembly law itself as a central law.
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
 something: it checks the boring, simply-typed core locally, records the
@@ -679,8 +725,11 @@ belay/
   check/summary.go           # effects/calls summary (the proof-gate seam)
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, GET-safety, project proof
-  check/vc.go                # verification conditions and SMT-LIB2 translation
-  check/z3.go                # Solver interface, z3 subprocess, model parser
+  check/vc.go                # verification conditions and SMT-LIB2 translation;
+                             #   SMTRows()/SMTPrefix/SMTSuffix are the M11 seam
+  check/z3.go                # Solver interface, z3 subprocess, model parser;
+                             #   CheckSMT() feeds an alternative renderer's text
+  check/selfhost_test.go     # M11 differential harness: Belay emitter bytes == vc.SMT()
   check/proof.go             # proof orchestration, laws, call obligations
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
@@ -726,6 +775,9 @@ belay/
   testdata/migrate/expected_ifelse.belay # tool-generated expected when-form
   testdata/proof_len_concat.belay         # len-concat over literals: PROVEN (M10)
   testdata/proof_len_concat_params.belay  # len-concat over params: PROVEN (M10)
+  testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
+                                          #   rows via generated row_* accessors; 7 length laws
+  testdata/selfhost/emitter_laws.belay    # quantified emitter length laws: PROVEN (M11)
   backend/testdata/differential/strings.belay # interp vs C byte parity with UTF-8
   backend/testdata/golden/strings.c       # golden C: bel_concat + builtin dispatch
 ```
@@ -782,8 +834,9 @@ Lean-formalizable kernel behind it is not built yet.
 - The interpreter runs exactly that fragment. There is no indexing or loop
   syntax, and no expression statements: effects bind with `let _ = ...` and the
   body ends in one expression. Expressiveness is pipelines of capability calls, field
-  reads, and same-file calls; recursion is expressible but useless without a
-  conditional, so the fuel counter is what makes it terminate honestly.
+  reads, same-file calls, and recursion guarded by `when` (the M11 emitter is
+  the first real customer); the fuel counter and the call-depth guard are what
+  make runaway recursion terminate honestly.
 - Runtime dispatch is dynamic while the checker is opaque. A call that checks
   clean can still fail at run time: an unknown capability method, a namespace
   call such as `Report.render`, or a field that a v0 row does not have. The
@@ -855,6 +908,16 @@ Lean-formalizable kernel behind it is not built yet.
   satisfiable model over them is reported UNKNOWN, never as a counterexample.
 - Law binding is a heuristic: a law applies to functions whose parameter types
   match its quantifiers. A law with no matching function is reported VACUOUS.
+- The self-hosted emitter (M11) assembles **text only**. Terms, sorts, and
+  sanitized symbol names are rendered in Go, and the intermediate row list is
+  encoded as generated Belay accessor functions because the body fragment has
+  no list or row literals. Recursion depth is the row count, bounded by the
+  interpreter's 256-frame guard, so a condition with ~250+ rows is outside the
+  current encoding. Type inference and the parser remain Go. The quantified
+  law form takes citations only, so `len(out) == len(a) + len(b)` cannot be
+  stated as a `law` today; the emitter's arithmetic length laws live as
+  `ensures` claims, and widening the law form to carry terms is the next
+  design item.
 - A body that uses syntax outside the M2 grammar (for example a nested `if`)
   stays opaque for formatting and is reported by `belay check` as `E_PARSE`
   with absolute positions, rather than rejected at `belay parse` time. This

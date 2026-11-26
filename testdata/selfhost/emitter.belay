@@ -1,0 +1,172 @@
+# testdata/selfhost/emitter.belay — the SMT-LIB2 text emitter, written in Belay.
+#
+# This is the first piece of self-hosting (M11): the text-assembly half of
+# `check.VC.SMT()` lives here instead of Go. The term-level half — turning typed
+# terms, sorts, and declarations into text — stays in Go. The intermediate
+# input is a list of (kind, text) rows, carried below as the generated
+# `row_count` / `row_kind` / `row_text` functions. Belay v1 has no list or row
+# literals and its entry points take capability parameters only, so the row
+# list is encoded as constant-returning accessors; `check/selfhost_test.go`
+# replaces the BEGIN/END ROWS block with the rows of a real verification
+# condition before every differential run.
+#
+# The assembly contract, mirrored byte-for-byte from check/vc.go:
+#
+#   SMTPrefix      = "(set-logic ALL)\n"
+#   declaration row: text + "\n"
+#   assumption row:  "(assert " + text + ")\n"
+#   goal row:        "(assert (not " + text + "))\n"
+#   SMTSuffix      = "(check-sat)\n(get-model)\n"
+#
+# Rows arrive in canonical order — uninterpreted sort, declarations,
+# assumptions, negated goal — so the emitter never reorders or inspects them.
+# It wraps and concatenates, and nothing else. That is deliberate: the
+# trusted text surface is this small, and the differential test holds it to
+# byte equality with the Go renderer.
+#
+# The `ensures` claims are the emitter's length laws, proved by the M3 gate
+# (`belay proof testdata/selfhost/emitter.belay`): every line's byte length is
+# its text length plus its fixed wrapper, the frame's length is the body plus
+# 40, and the prefix occupies exactly 16 bytes. String values stay opaque to
+# SMT (M10 policy); the provable shadow of "the output starts with
+# `(set-logic ALL)`" is its exact byte length, and the bytes themselves are
+# pinned by the differential test and by z3 accepting the emitted script.
+
+# --- text assembly ---------------------------------------------------------
+
+# decl_line emits one declaration row. The text is already complete SMT-LIB2
+# (rendered by the Go translator); the line is the text plus its newline.
+fn decl_line(text: String) -> String
+  ensures smt.eq(n, want)
+{
+  let line = text ++ "\n"
+  let n = line.len()
+  let text_len = text.len()
+  let want = text_len + 1
+  line
+}
+
+# assume_line emits one assumption row: `(assert <text>)` plus a newline.
+# The wrapper is 8 bytes and the closing `)` plus newline is 2.
+fn assume_line(text: String) -> String
+  ensures smt.eq(n, want)
+{
+  let line = "(assert " ++ text ++ ")\n"
+  let n = line.len()
+  let text_len = text.len()
+  let want = text_len + 10
+  line
+}
+
+# goal_line emits the negated goal: `(assert (not <text>))` plus a newline.
+# The opening wrapper is 13 bytes and the closing `))` plus newline is 3.
+fn goal_line(text: String) -> String
+  ensures smt.eq(n, want)
+{
+  let line = "(assert (not " ++ text ++ "))\n"
+  let n = line.len()
+  let text_len = text.len()
+  let want = text_len + 16
+  line
+}
+
+# row_line dispatches one (kind, text) row to its line form. Kind values are
+# the SMTKind wire format: 0 declaration, 1 assumption, 2 goal. Only those
+# three exist; anything else falls to the goal wrapper, which keeps the
+# function total without inventing a silent drop.
+fn row_line(kind: Int, text: String) -> String
+{
+  when is_zero(kind) {
+    decl_line(text)
+  } else when is_equal(kind, 1) {
+    assume_line(text)
+  } else {
+    goal_line(text)
+  }
+}
+
+# emit_rows assembles rows i..n-1 in order. Right recursion, because the
+# accumulator would copy the whole prefix once per row; the emitted text is at
+# most a few kilobytes per verification condition. Recursion depth is the row
+# count (the interpreter's default call-depth guard is 256, so the emitter is
+# documented as handling fewer than ~250 rows per condition).
+fn emit_rows(i: Int, n: Int) -> String
+{
+  when is_at_least(i, n) {
+    ""
+  } else {
+    row_line(row_kind(i), row_text(i)) ++ emit_rows(i + 1, n)
+  }
+}
+
+# frame wraps the assembled row text in the SMT-LIB2 prefix and suffix. The
+# fixed text is 16 bytes before and 24 bytes after the body; the ensures pins
+# all three facts (prefix length, suffix length, total length).
+fn frame(body: String) -> String
+  ensures smt.eq(n, want)
+  ensures smt.eq(prefix_len, 16)
+  ensures smt.eq(suffix_len, 24)
+{
+  let head = "(set-logic ALL)\n"
+  let tail = "(check-sat)\n(get-model)\n"
+  let out = head ++ body ++ tail
+  let n = out.len()
+  let body_len = body.len()
+  let prefix_len = head.len()
+  let suffix_len = tail.len()
+  let want = body_len + 40
+  out
+}
+
+# emit_vc is the whole script: prefix, every row, suffix.
+fn emit_vc() -> String
+{
+  frame(emit_rows(0, row_count()))
+}
+
+# emitted_length states the assembly law's arithmetic core: the emitted length
+# is the sum of the prefix, the rows, and the suffix. It is the length model the
+# M3 gate proves; `frame` is the same law with its fixed constants folded in.
+fn emitted_length(prefix_len: Int, rows_len: Int, suffix_len: Int) -> Int
+  ensures smt.eq(n, want)
+{
+  let n = prefix_len + rows_len + suffix_len
+  let want = prefix_len + (rows_len + suffix_len)
+  n
+}
+
+# --- entry -----------------------------------------------------------------
+
+fn main() -> String
+{
+  emit_vc()
+}
+
+# --- rows ------------------------------------------------------------------
+# Sample rows for a law-reflexivity VC. check/selfhost_test.go replaces this
+# block with the rows of each differential case; the sample keeps the module
+# runnable and checkable on its own, and its output is pinned by a test.
+# BEGIN ROWS
+fn row_count() -> Int
+{
+  2
+}
+
+fn row_kind(i: Int) -> Int
+{
+  when is_zero(i) {
+    0
+  } else {
+    2
+  }
+}
+
+fn row_text(i: Int) -> String
+{
+  when is_zero(i) {
+    "(declare-const n Int)"
+  } else {
+    "(= n n)"
+  }
+}
+# END ROWS
