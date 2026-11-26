@@ -33,7 +33,8 @@ const (
 	List   = "List"
 	Map    = "Map"
 	// LookupError is the Base error enum (M16) carried by data-dependent
-	// collection lookups. Its cases are out_of_bounds, empty, and missing_key.
+	// collection lookups. Its cases are out_of_bounds, empty, missing_key, and
+	// missing (the last for an absent scratch file or db row).
 	LookupError = "LookupError"
 )
 
@@ -54,8 +55,10 @@ type Method struct {
 	Return string   // result type
 }
 
-// Methods is the complete built-in method table. Keep it sorted by receiver
-// then name: diagnostics list methods in table order.
+// Methods is the complete built-in method table. Entries are grouped by
+// receiver in the order String, Int, List, Map and then by method name;
+// diagnostics list methods in table order. (This is not alphabetical by
+// receiver: Int intentionally sits between String and List.)
 var Methods = []Method{
 	{Recv: String, Name: "contains", Params: []string{String}, Return: Bool},
 	{Recv: String, Name: "ends_with", Params: []string{String}, Return: Bool},

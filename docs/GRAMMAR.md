@@ -1,6 +1,7 @@
-# Belay grammar (M23 surface syntax)
+# Belay grammar (M26 surface syntax)
 
-Status: **M23**. The parser and checker accept the whole surface below; the
+Status: **M26**. Surface as of commit `8465623`. The parser and checker accept
+the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -402,11 +403,16 @@ The parser rejects `if`/`else` with a migration hint; `belay migrate` rewrites
 the source text (it cannot use the main parser, which rejects the old form).
 
 - A Bool-symbol condition becomes `when ok`.
-- A comparison `a < b` becomes a proposed condition verb cited as
-  `when is_a_under_b(a, b)`, with a `verb` declaration emitted in the file:
+- A comparison over Int operands `a < b` becomes the executable Base citation
+  `when is_less_than(a, b)` (or `is_at_most`/`is_equal`/`is_not_equal`), with a
+  named `verb` declaration emitted as the documented record:
   `verb is_a_under_b(a: Int, b: Int): ensures is_less_than(a, b)`.
   Naming rule: `is_<lhs>_<relation>_<rhs>` where relation is `under` (`<`),
-  `at_most` (`<=`), `equal` (`==`), `not_equal` (`!=`), or `over` (`>`).
+  `at_most` (`<=`), `equal` (`==`), or `not_equal` (`!=`). `>` is not a body
+  operator; it exists only in field claims, so the migrator has no `over`
+  relation. A comparison whose operands are not Int (two Strings, for example)
+  has no executable Base comparison verb, so it becomes the generic REVIEW stub
+  below with honest (non-Int) parameter types.
 - Arithmetic and other conditions get a generic `is_condition_<params>`
   proposal. Its ensures line is a non-self-citing REVIEW stub,
   `ensures is_equal(0, 0)`, preceded by
@@ -458,8 +464,11 @@ Rules:
    This is the M10 baseline. M15 extends it with the parametric `List`/`Map`
    receivers (below) and M17b adds `String.split/trim/replace/starts_with/
    ends_with/upper/lower` plus `List<String>.join` (see "M17b method surface").
-   `builtins/builtins.go` is the single source of truth: the three tables in
-   this document are sections of it, not alternatives.
+   `builtins/builtins.go` is the source of truth for each method's *shape*
+   (receiver, arity, parameter and return types); the three tables in this
+   document mirror it. Element constraints the parametric table cannot express
+   (`List<String>.join`, `List<Int>.sum`) are enforced in `check/check.go`, so
+   the table carries shape and the checker carries the constraints.
 
    The receiver must be exactly the builtin type: a `Tainted<String>` is not a
    `String`, so method resolution does not launder taint. An `Unknown` receiver
@@ -498,7 +507,10 @@ comparisons, `in`) is unchanged: only the term positions widen, so a law still
 reads as a claim, not as an arbitrary expression.
 
 ```ebnf
-Term      := Unary (("+" | "-" | "++" | "*" | "/" | "%") Term)*  # additive tier and below
+# Terms use the same precedence-climbing grammar as bodies (see the top-of-file
+# productions): additive/`++` tier, then multiplicative, then unary, then
+# postfix/atom. The old flat right-recursive `Term` production was wrong; do
+# not reintroduce it.
 Unary     := "-" Unary | Postfix
 Postfix   := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
 Atom      := STRING | INT | NAME | "(" Claim ")"
@@ -644,7 +656,7 @@ Rules:
 ```ebnf
 # Base enums (available to every program, no declaration):
 #   enum Result<T, E> { ok(value: T)  err(reason: E) }
-#   enum LookupError  { out_of_bounds  empty  missing_key }
+#   enum LookupError  { out_of_bounds  empty  missing_key  missing }
 
 EnumCaseValue := NAME "." NAME                       # nullary case, e.g. AuthError.denied
 EnumConstruct := NAME "." NAME "(" Expr ")"           # payload case, e.g. Result.ok(v)
@@ -962,10 +974,10 @@ Rules:
 
    | Base interface | Read | Methods |
    |---|---|---|
-   | `Ordered` | yes | `less(a: T, b: T) -> Bool` (value type; three strict-order laws) |
+   | `Ordered` | n/a (value type) | `less(a: T, b: T) -> Bool` (three strict-order laws) |
    | `Audit` | yes | `count() -> Int`; `entries() -> List<AuditEntry>`; `record(event: Atom \| String) -> AuditEntry` |
    | `Clock` | yes | `iso() -> String`; `now() -> Int` |
-   | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Row`; `rows() -> List<Row>` |
+   | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Result<Row, LookupError>`; `rows() -> List<Row>` |
    | `DbWrite` | no | extends `DbRead`; `delete(id: Int) -> Bool` |
    | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> Result<String, LookupError>` |
    | `FsWrite` | no | extends `FsRead`; `delete(path: String) -> Unit`; `write(path: String, content: String) -> FsNode` |
@@ -1704,6 +1716,65 @@ citation-only: it is also a **Bool-valued call expression**, so
    dispatch repair, closing the `db.row(2).name` check-green/run-red gap. A
    declared struct field read is unchanged; a Base opaque value (a `Row`
    payload, a foreign result) keeps the honest M2 opaque answer.
+
+## M26 the wave-2 fix arc
+
+M26 closes the seams verified by red-team pass 2. It introduces no new surface
+syntax; it tightens the rules the existing surface is checked against.
+
+1. **Interface composition is a union of contracts (M18a/M20 refinement).** An
+   impl's obligation is the union of every `ensures` declared by any interface
+   in the composed closure that declares the method, not the first declaration
+   in alphabetical order. The order is child-first, so an interface's meaning
+   never depends on its name. Compound M20 laws (`ensures !pred(...)`) are part
+   of the union and are discharged per implementor by inlining the method body;
+   the authority table used is the project table, so a user interface's law is
+   never silently dropped.
+2. **Authority impl targets.** A base primitive (`Int`, `String`, `Bool`) may
+   implement only a Base value-type interface (`Ordered`). Implementing a
+   non-value authority interface with a primitive is `E_INTERFACE` at the
+   declaration (M18a rule 4). A child interface may not redeclare an inherited
+   method with a different signature; that is `E_INTERFACE` naming both
+   interfaces.
+3. **Named arguments on user-interface methods.** A label on a user-interface
+   method citation is checked against that method's declared parameter names.
+   A user declaration takes precedence over a same-named Base method; two user
+   interfaces with different parameter names produce an explicit `E_NAMED_ARG`
+   ambiguity rather than a silent skip.
+4. **Laws enter `belay check`.** A program-scoped `law` is decided by the
+   z3-free advisory prover and reported as a `claims` item (`proven`,
+   `violated`, or `unproven`). No law is ever silently green; `belay proof`
+   remains the enforcing gate.
+5. **Arithmetic guards.** Unary negation carries the same int64 range guard as
+   binary `+ - *`. `requires n < 0; ensures -n > 0` is UNKNOWN, never PROVEN at
+   `INT64_MIN`. A vacuous law is not a proof: `belay proof` exits 3 for it
+   unless `--allow-vacuous` is passed.
+6. **Dispatch typing.** A dispatch subject's type must equal the partition
+   law's quantifier type, and a Base-verb partition member must accept that
+   type; a mismatch is `E_DISPATCH` at check time.
+7. **The undeclared capability seam is closed.** An unapplied `*Capability`
+   type name that is not declared is `E_UNKNOWN_TYPE` with did-you-mean. The
+   gym binds only declared heads (Base-declared heads keep their shipped
+   family); the old name-based dispatch of an unchecked head is gone.
+8. **Taint and crash enforcement.** `Print` rejects any value carrying tainted
+   data through `taintCarrier` (a `taint` field, a nested record, or a `Tainted`
+   type argument). A route with no declared return type may not return tainted
+   data (`E_TAINT`). Record update re-checks sibling-dependent claims on
+   unchanged fields as runtime guards. `NotExpr` field claims are enforced at
+   run time, and any recorded obligation whose shape the runtime cannot decide
+   fails closed (`E_RUNTIME "field claim not runtime-checkable"`).
+9. **Calls and conditions.** `fn`, `route`, and `foreign` calls are arity-checked
+   at check time (`E_TYPE`). A `when` or dispatch citing a declared project
+   composite — a proof-only `verb` with no runtime definition — is a check-time
+   `E_TYPE` ("condition verb `X` has no runtime definition"). `belay migrate`
+   therefore cites the executable Base comparison verb for Int comparisons and
+   emits the typed REVIEW stub for non-Int comparisons.
+10. **Trust binds content.** `.belay-audit` grants require `hash <sha256>`, the
+    SHA-256 of the foreign declaration's canonical text. A grant whose hash does
+    not match the declaration is denied; auditing one declaration does not trust
+    another. `--allow-unaudited-trusted` remains the explicit escape. The
+    sandboxed tier's filesystem confinement is cwd-only (absolute paths are not
+    confined), stated honestly.
 
 ## M14a user-defined types and field claims
 

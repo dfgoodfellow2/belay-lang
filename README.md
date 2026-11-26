@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M25 implementation**: the surface
+This repository is the compiler. It is the **M26 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -199,10 +199,11 @@ method set with canonical signatures, and **the interface's contracts become
 the impl's obligations**: `belay proof` decides them, which is assume-guarantee
 reasoning at the type level. A `capability Name: A, B` declaration binds a
 head to its interface set, and that set is both the capability's authority and
-its typed method surface: `db.row(1)` is a `Row` because `DbRead.row` declares
-it, so the M2-era opaque `Unknown` result is **retired for declared heads** (an
-undeclared `*Capability` head stays honestly opaque — there is no declaration
-to trust). `E_NO_CAP` now names the **missing interface**, not an opaque head.
+its typed method surface: `db.row(1)` is a `Result<Row, LookupError>` because
+`DbRead.row` declares it, so the M2-era opaque `Unknown` result is **retired for
+declared heads** (M26 closes the undeclared `*Capability` seam: an unknown head
+is `E_UNKNOWN_TYPE`, not an unchecked name-dispatched authority).
+`E_NO_CAP` now names the **missing interface**, not an opaque head.
 Read authority is declared too: an interface opts in with `read`, and
 **GET-safety is structural** — every interface in a GET parameter's closure
 must be declared `read`, deny by default. The M4 name heuristic (`Read`/`read`/
@@ -241,10 +242,11 @@ only `demo` has a runtime. A capability or interface a signature needs but the
 target world does not provide is `E_WORLD` at the parameter, so "no network in
 the demo realm" is a declaration-time fact rather than a runtime surprise.
 
-Worlds govern **declared** authority. An undeclared `*Capability` head remains
-the M18a legacy boundary: it stays honestly opaque and name-dispatched, because
-there is no declaration for a world to profile. Dispatch itself moves to the
-declared tables: a capability's gym family comes from the interfaces it
+Worlds govern **declared** authority. M26 closes the undeclared `*Capability`
+legacy boundary: an unknown head is `E_UNKNOWN_TYPE` at declaration and is not
+name-dispatched, because there is no declaration for a world to profile or for
+the gym to bind. Dispatch itself moves to the declared tables: a capability's
+gym family comes from the interfaces it
 declares (`DbRead` -> the db family), so an interface-typed parameter
 (`fn main(db: DbRead)`) binds and runs, and the interpreter, the C backend, and
 the checker read the same tables. `Gym.VerifyWorld` machine-checks the demo
@@ -380,6 +382,44 @@ it one. The one precision gap the recon found is closed too: a field read on a
 known enum (`db.row(2).name`) is now a check-time `E_TYPE` with a dispatch
 hint, instead of a green check followed by a run-time surprise.
 
+M26 is the **wave-2 fix arc**: the red-team pass-2 corpus (six independent
+lineages — security, spec, design — around 94 static findings, all verified
+before fixing) closed the authority, proof, taint, and trust seams that survived
+M22–M25. It lands in four batches:
+
+- **Interfaces and authority.** An impl's obligation is the **union of every
+  contract** declared by any interface in the composed closure that declares the
+  method (child-first, compound M20 laws included), not the alphabetically first
+  declaration — renaming an interface can no longer change which promise binds.
+  `ProveImplLaws` resolves against the **project** authority table, so a user
+  interface's compound law is discharged or counterexampled, never silently
+  dropped. A base primitive (`Int`/`String`/`Bool`) can no longer implement a
+  non-value authority interface (`impl DbRead for Int` is `E_INTERFACE` at the
+  declaration), composed signature conflicts are `E_INTERFACE`, and
+  user-interface method labels are checked (`E_NAMED_ARG`, with an explicit
+  ambiguity diagnostic instead of a silent skip).
+- **The proof gate and check.** Program-scoped `law`s join the z3-free advisory
+  prover, so `belay check` never reports a false law as silently green. Unary
+  negation carries the int64 range guard (`requires n < 0; ensures -n > 0` is
+  UNKNOWN, never falsely PROVEN at `INT64_MIN`). `belay proof` exits `3` for a
+  vacuous law unless `--allow-vacuous`. A dispatch subject's type must equal the
+  law's quantifier type (`E_DISPATCH`), and a partition verb must accept it.
+- **Taint, capability, and crash.** Undeclared `*Capability` heads are
+  `E_UNKNOWN_TYPE` and the gym binds only declared heads; `Print` reuses the
+  deep `taintCarrier` check, so records with taint fields and enums carrying
+  `Tainted` payloads are `E_TAINT`; an unannotated route may not launder taint
+  across its boundary; record update re-checks sibling-dependent invariants in
+  the checker, interpreter, and C backend; `NotExpr` field claims are enforced
+  at run time with a **fail-closed** error for any unsupported recorded
+  obligation; fn/route/foreign calls are arity-checked at check time; and a
+  `when` citing a declared-but-unexecutable composite is a check-time `E_TYPE`.
+- **Trust and docs.** `.belay-audit` grants now pin the audited declaration's
+  **content hash** (SHA-256 of its canonical text), not just its name, so
+  auditing one declaration does not trust another; `--allow-unaudited-trusted`
+  remains the explicit escape. The foreign sandbox's cwd-only filesystem
+  confinement and absolute-path gap are stated honestly. A ten-item doc-drift
+  sweep reconciles GRAMMAR, `builtins`, and README with the code.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -405,7 +445,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M25
+## Status: M26
 
 | Piece | State |
 |---|---|
@@ -535,6 +575,13 @@ base kept small and machine-checked.
 | Base condition verbs in value position: `let ok = is_positive(n)` types Bool and runs (M25) | done |
 | Capability methods in value position keep declared returns and record effects (M25) | done |
 | Field read on a known enum is check-time `E_TYPE` with a dispatch hint (M25) | done |
+| Interface impl obligations are the union of every composed contract; user-interface laws discharged from the project table (M26) | done |
+| `impl <authority> for Int/String/Bool` is `E_INTERFACE`; composed signature conflicts diagnosed (M26) | done |
+| Program-scoped `law`s enter the z3-free `check` prover (never silently green) (M26) | done |
+| Unary negation carries the int64 range guard; vacuous proof exits 3 unless `--allow-vacuous` (M26) | done |
+| Undeclared `*Capability` heads are `E_UNKNOWN_TYPE`; gym binds declared heads only (M26) | done |
+| Deep Print taint, route return taint, sibling update claims, fail-closed `NotExpr` guards, static arity, opaque `when` rejection (M26) | done |
+| `.belay-audit` grants pin the foreign declaration's SHA-256, not just its name (M26) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -699,8 +746,9 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   typed with a capability, a declared interface, or a legacy `*Capability`
   head grants exactly the declared closure: every call is recorded as an
   effect, and its result is the interface method's declared return type, so
-  `Unknown` is retired for declared heads. An undeclared `*Capability` head
-  keeps the honest M2 opaque rule. Capability-method **arity** is checked;
+  `Unknown` is retired for declared heads. M26 rejects an undeclared
+  `*Capability` head at declaration (`E_UNKNOWN_TYPE`) instead of leaving it
+  name-dispatched. Capability-method **arity** is checked;
   argument **types** are the M18b boundary (the `Print` value-position gap).
 - Interfaces are checked structurally. `interface NAME [read] [extends A, B]`
   composes acyclic method sets; an unknown extends target, an inheritance
@@ -934,9 +982,9 @@ Dispatch reads the **declared tables** (M18b). A capability head resolves to a
 gym family through the interfaces its world provides: `DbRead` is the db
 family, `FsRead`/`FsWrite` the fs family, and so on. An interface-typed
 parameter binds to the demonstrated capability that provides it, so
-`fn main(db: DbRead)` runs against the ScratchDb. The name-based mapping remains
-only as the honest fallback for an undeclared `*Capability` head, which worlds
-do not govern. `Gym.VerifyWorld` checks at startup that every declared method of
+`fn main(db: DbRead)` runs against the ScratchDb. M26 removes the name-based
+fallback for an undeclared `*Capability` head: only declared heads bind, and a
+Base-declared head keeps its shipped family. `Gym.VerifyWorld` checks at startup that every declared method of
 the demo world's provided capabilities exists in the backing family, and the
 world's narrowed method set is enforced at the call (`db.delete` is refused
 because the demo world provides only `DbRead`).
@@ -1304,12 +1352,15 @@ belay/
                              #   exact-match resolution and did-you-mean candidates
   check/typename.go          # M24 signature type-name resolution (E_UNKNOWN_TYPE,
                              #   two-tier: unapplied unknown heads error, applied
-                             #   heads are opaque schemes; Base type declarations)
+                             #   heads are opaque schemes; Base type declarations);
+                             #   M26: an undeclared `*Capability` head is an error
   check/namedarg.go          # M24 named-argument enforcement (E_NAMED_ARG) against
-                             #   Base/composite/interface parameter names
+                             #   Base/composite/interface parameter names; M26
+                             #   user-interface names (Base-collision fix) + ambiguity
   check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
                              #   fixed arity, argument sorts, positional labels
-  check/audit.go             # M22 .belay-audit parser + audited-foreigns gate
+  check/audit.go             # M22 .belay-audit parser + audited-foreigns gate;
+                             #   M26 content-hash pinning (ForeignHash)
   check/construct.go         # construction checking, field access typing, path
                              #   assumptions; M25 enum field reads are E_TYPE
   check/project.go           # multi-file project loading, cross-file resolution,
@@ -1333,8 +1384,12 @@ belay/
                              #   (M17.5: splices a List<SmtRow> rows() body)
   check/proof.go             # proof orchestration, laws, call obligations;
                              #   M20 ProveImplLaws (interface laws with the impl
-                             #   body inlined as the predicate)
-  check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
+                             #   body inlined as the predicate); M26
+                             #   ProveImplLawsWithAuth resolves the project table
+  check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH);
+                             #   M26 subject/quantifier type equality
+  check/redteam_wave2_test.go # M26 wave-2 regressions: undeclared heads, deep
+                             #   print taint, route taint, arity, opaque `when`
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
   interp/records.go          # M14b runtime: construction, update, enums, guards
   interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions

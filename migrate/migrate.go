@@ -529,8 +529,9 @@ func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (base, name, guard s
 		rel, base = "equal", "is_equal"
 	case syntax.TokNEQ:
 		rel, base = "not_equal", "is_not_equal"
-	case syntax.TokGT:
-		rel, base = "over", "is_greater_than"
+	// No TokGT case: `>` is not a body operator (M14a admits it only in field
+	// claims), so the migrator never sees a `>` comparison. The old `over`
+	// relation was dead and advertised a capability the language does not have.
 	default:
 		return "", "", "", false
 	}
