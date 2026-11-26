@@ -134,6 +134,13 @@ func (in *Interp) evalStmts(env *Env, stmts []syntax.Stmt) *belayerr.Err {
 			if _, err := in.eval(env, st.If); err != nil {
 				return err
 			}
+		case syntax.StmtWhen:
+			if st.When == nil {
+				continue
+			}
+			if _, err := in.eval(env, st.When); err != nil {
+				return err
+			}
 		default: // StmtLet
 			if err := in.tick(st.Line, st.Col); err != nil {
 				return err
@@ -182,6 +189,8 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.evalUnary(env, x)
 	case *syntax.IfExpr:
 		return in.evalIf(env, x)
+	case *syntax.WhenExpr:
+		return in.evalWhen(env, x)
 	}
 	return nil, belayerr.Runtime(line, col, "unsupported expression in a body")
 }
@@ -299,6 +308,208 @@ func (in *Interp) evalIf(env *Env, x *syntax.IfExpr) (Value, *belayerr.Err) {
 		return UnitValue{}, nil
 	}
 	return in.evalBodyValue(NewEnv(env), x.Else)
+}
+
+// evalWhen evaluates a `when` citation and exactly one branch. The condition
+// is a citation, not an expression: a Bool-typed symbol or a Bool verb. A when
+// with no else that falls through is a runtime error, never a silent skip: the
+// author asked for a branch, so a false condition with nowhere to go means the
+// program's shape is wrong.
+func (in *Interp) evalWhen(env *Env, x *syntax.WhenExpr) (Value, *belayerr.Err) {
+	cond, err := in.evalCondition(env, x.Cond, x.CondLine, x.CondCol)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := cond.(BoolValue)
+	if !ok {
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"`when` condition must be Bool, got "+TypeName(cond), []string{
+				"conditions are citations: a Bool verb or a Bool symbol",
+				"bind a Bool first: `let ok = ...`, then `when ok { ... }`",
+			}...)
+	}
+	if bool(b) {
+		return in.evalBodyValue(NewEnv(env), x.Then)
+	}
+	if x.Else == nil {
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"when fell through — add an else branch", []string{
+				"`when` with no `else` is only total when the condition always holds",
+				"add `else { ... }` to cover the false case",
+				"or use `dispatch` over a declared partition (M9b)",
+			}...)
+	}
+	return in.evalBodyValue(NewEnv(env), x.Else)
+}
+
+// evalCondition evaluates one condition citation. The citation charges one
+// step; arguments charge their own steps, matching the C backend's lowering.
+func (in *Interp) evalCondition(env *Env, v syntax.VerbInstance, line, col int) (Value, *belayerr.Err) {
+	if err := in.tick(line, col); err != nil {
+		return nil, err
+	}
+	if !v.HasArgs {
+		return in.evalSym(env, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
+	}
+	args := make([]Value, len(v.Args))
+	for i, a := range v.Args {
+		av, err := in.eval(env, conditionArgExpr(a, line, col))
+		if err != nil {
+			return nil, err
+		}
+		args[i] = av
+	}
+	return in.evalBaseCondition(v.Name, args, line, col)
+}
+
+// conditionArgExpr turns a citation argument back into the body expression the
+// evaluator understands. A citation argument is a symbol, atom, or literal.
+func conditionArgExpr(a syntax.Arg, line, col int) syntax.BodyExpr {
+	switch a.Kind {
+	case syntax.ArgAtom:
+		return &syntax.AtomExpr{Name: a.Value, Line: line, Col: col}
+	case syntax.ArgLiteral:
+		if a.Lit == syntax.LitString {
+			return &syntax.LitBodyExpr{Kind: syntax.LitString, Text: a.Value, Line: line, Col: col}
+		}
+		return &syntax.LitBodyExpr{Kind: syntax.LitInt, Text: a.Value, Line: line, Col: col}
+	default:
+		return &syntax.SymExpr{Name: a.Value, Line: line, Col: col}
+	}
+}
+
+// evalBaseCondition applies one Base condition verb. The SMT encodings in
+// check/vc.go and the C lowering in backend/emit.go use the same semantics:
+// in_range is half-open [lo, hi); expired(now, t) means now > t.
+func (in *Interp) evalBaseCondition(name string, args []Value, line, col int) (Value, *belayerr.Err) {
+	bad := func(want string, got Value) (Value, *belayerr.Err) {
+		return nil, belayerr.Runtime(line, col,
+			"condition verb `"+name+"` expects "+want+", got "+TypeName(got), []string{
+				"Base condition verbs are typed; cite them with matching arguments",
+				"or define a condition verb for this predicate",
+			}...)
+	}
+	intArg := func(i int) (int64, bool) {
+		if i >= len(args) {
+			return 0, false
+		}
+		n, ok := args[i].(IntValue)
+		return int64(n), ok
+	}
+	strArg := func(i int) (string, bool) {
+		if i >= len(args) {
+			return "", false
+		}
+		s, ok := args[i].(StringValue)
+		return string(s), ok
+	}
+	arity := func(n int) (Value, *belayerr.Err) {
+		if len(args) == n {
+			return nil, nil
+		}
+		return nil, belayerr.Runtime(line, col,
+			"condition verb `"+name+"` expects "+strconv.Itoa(n)+" argument(s), got "+strconv.Itoa(len(args)))
+	}
+
+	switch name {
+	case "is_positive", "is_negative", "is_zero":
+		if _, err := arity(1); err != nil {
+			return nil, err
+		}
+		n, ok := intArg(0)
+		if !ok {
+			return bad("Int", args[0])
+		}
+		switch name {
+		case "is_positive":
+			return BoolValue(n > 0), nil
+		case "is_negative":
+			return BoolValue(n < 0), nil
+		default:
+			return BoolValue(n == 0), nil
+		}
+	case "is_less_than", "is_at_most", "is_greater_than", "is_at_least":
+		if _, err := arity(2); err != nil {
+			return nil, err
+		}
+		a, ok := intArg(0)
+		if !ok {
+			return bad("Int", args[0])
+		}
+		b, ok := intArg(1)
+		if !ok {
+			return bad("Int", args[1])
+		}
+		switch name {
+		case "is_less_than":
+			return BoolValue(a < b), nil
+		case "is_at_most":
+			return BoolValue(a <= b), nil
+		case "is_greater_than":
+			return BoolValue(a > b), nil
+		default:
+			return BoolValue(a >= b), nil
+		}
+	case "is_equal", "is_not_equal":
+		if _, err := arity(2); err != nil {
+			return nil, err
+		}
+		eq, err := equalValues(args[0], args[1], line, col)
+		if err != nil {
+			return nil, err
+		}
+		if name == "is_not_equal" {
+			eq = !eq
+		}
+		return BoolValue(eq), nil
+	case "in_range":
+		if _, err := arity(3); err != nil {
+			return nil, err
+		}
+		lo, ok := intArg(0)
+		if !ok {
+			return bad("Int", args[0])
+		}
+		x, ok := intArg(1)
+		if !ok {
+			return bad("Int", args[1])
+		}
+		hi, ok := intArg(2)
+		if !ok {
+			return bad("Int", args[2])
+		}
+		return BoolValue(lo <= x && x < hi), nil
+	case "expired":
+		if _, err := arity(2); err != nil {
+			return nil, err
+		}
+		now, ok := intArg(0)
+		if !ok {
+			return bad("Int", args[0])
+		}
+		t, ok := intArg(1)
+		if !ok {
+			return bad("Int", args[1])
+		}
+		return BoolValue(now > t), nil
+	case "is_empty", "nonempty":
+		if _, err := arity(1); err != nil {
+			return nil, err
+		}
+		s, ok := strArg(0)
+		if !ok {
+			return bad("String", args[0])
+		}
+		if name == "is_empty" {
+			return BoolValue(len(s) == 0), nil
+		}
+		return BoolValue(len(s) > 0), nil
+	}
+	return nil, belayerr.Runtime(line, col,
+		"condition verb `"+name+"` is not executable in the gym", []string{
+			"Base verbs run natively; a project verb needs a definition the runtime understands (M9b)",
+			"cite a Base condition verb, or bind a Bool and cite the symbol",
+		}...)
 }
 
 // opTypeError reports a mistyped body operator operand at the operator site.
@@ -593,6 +804,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.UnaryExpr:
 		return x.Line, x.Col
 	case *syntax.IfExpr:
+		return x.Line, x.Col
+	case *syntax.WhenExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

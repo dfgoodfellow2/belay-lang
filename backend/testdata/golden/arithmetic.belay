@@ -1,6 +1,6 @@
 fn clamp_low(n: Int) -> Int
 {
-  if n < 0 { 0 } else { n }
+  when is_negative(n) { 0 } else { n }
 }
 
 fn main(out: PrintCapability) -> Int

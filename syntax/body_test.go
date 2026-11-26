@@ -106,7 +106,7 @@ func TestParseBodyErrors(t *testing.T) {
 		{"missing equals", "let x 1"},
 		{"statements without result", "let x = 1"},
 		{"two results", "1 2"},
-		{"if without else in value position", "if x { 1 }"},
+		{"when without else in value position", "when x { 1 }"},
 		{"non-final bare expression", "x + 1\n2"},
 		{"call without close", "f(x"},
 	}
@@ -337,34 +337,34 @@ func TestUnaryMinusPrecedence(t *testing.T) {
 	}
 }
 
-func TestIfStatementAndExpression(t *testing.T) {
-	src := `if n < 0 {
+func TestWhenStatementAndExpression(t *testing.T) {
+	src := `when is_negative(n) {
   let z = n * 2
   z + 1
-} else if n == 0 {
+} else when is_zero(n) {
   0
 } else {
   -n
 }`
 	b := mustParseBody(t, src, 1, 1)
 	if !b.HasResult {
-		t.Fatal("final if should be an expression")
+		t.Fatal("final when should be an expression")
 	}
-	ie, ok := b.Result.(*syntax.IfExpr)
+	we, ok := b.Result.(*syntax.WhenExpr)
 	if !ok {
-		t.Fatalf("result = %#v, want if", b.Result)
+		t.Fatalf("result = %#v, want when", b.Result)
 	}
-	if ie.Else == nil {
-		t.Fatal("if should have an else")
+	if we.Else == nil {
+		t.Fatal("when should have an else")
 	}
-	if nested, ok := ie.Else.Result.(*syntax.IfExpr); !ok || nested.Else == nil {
-		t.Fatalf("else-if chain not preserved: %#v", ie.Else)
+	if nested, ok := we.Else.Result.(*syntax.WhenExpr); !ok || nested.Else == nil {
+		t.Fatalf("else-when chain not preserved: %#v", we.Else)
 	}
 	render := syntax.RenderBody(b)
-	want := `if n < 0 {
+	want := `when is_negative(n) {
   let z = n * 2
   z + 1
-} else if n == 0 {
+} else when is_zero(n) {
   0
 } else {
   -n
@@ -374,14 +374,14 @@ func TestIfStatementAndExpression(t *testing.T) {
 	}
 }
 
-func TestIfStatementDiscardsBranchValue(t *testing.T) {
-	src := "if n < 0 {\n  f(n)\n}\nn + 1"
+func TestWhenStatementDiscardsBranchValue(t *testing.T) {
+	src := "when is_negative(n) {\n  f(n)\n} else {}\nn + 1"
 	b := mustParseBody(t, src, 1, 1)
-	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtIf {
-		t.Fatalf("stmts = %#v, want one if statement", b.Stmts)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtWhen {
+		t.Fatalf("stmts = %#v, want one when statement", b.Stmts)
 	}
-	if b.Stmts[0].If.Else != nil {
-		t.Error("statement if should have no else")
+	if b.Stmts[0].When.Else == nil {
+		t.Error("statement when should carry its else")
 	}
 	if !b.HasResult {
 		t.Fatal("body should end with n + 1")
@@ -428,11 +428,13 @@ func TestHoleInExpression(t *testing.T) {
 		t.Errorf("render = %q", got)
 	}
 
-	ifHole := mustParseBody(t, "if ... {\n  1\n} else {\n  2\n}", 1, 1)
-	if ie, ok := ifHole.Result.(*syntax.IfExpr); !ok {
-		t.Fatalf("if-hole result = %#v", ifHole.Result)
-	} else if _, ok := ie.Cond.(*syntax.HoleExpr); !ok {
-		t.Errorf("if condition = %#v, want hole", ie.Cond)
+	condHole := mustParseBody(t, "let c = ...\nwhen c {\n  1\n} else {\n  2\n}", 1, 1)
+	we, ok := condHole.Result.(*syntax.WhenExpr)
+	if !ok {
+		t.Fatalf("when result = %#v", condHole.Result)
+	}
+	if we.Cond.Name != "c" || we.Cond.HasArgs {
+		t.Errorf("when condition = %#v, want Bool symbol c", we.Cond)
 	}
 }
 
@@ -468,5 +470,59 @@ func TestImpliesParenRoundTrip(t *testing.T) {
 	unparen := mustParseBody(t, "a implies b implies c", 1, 1)
 	if syntax.RenderBody(right) != syntax.RenderBody(unparen) {
 		t.Fatal("right-nested implies should be the unparenthesized tree")
+	}
+}
+
+// TestLegacyIfElseMigrationHint pins the M9a removal: if/else is a parse error
+// that names the migration rather than silently treating `if` as an identifier.
+func TestLegacyIfElseMigrationHint(t *testing.T) {
+	_, err := syntax.ParseBody("if n < 0 {\n  1\n} else {\n  2\n}", 2, 1)
+	if err == nil {
+		t.Fatal("expected E_PARSE for the retired if/else form")
+	}
+	if err.Code != belayerr.EParse {
+		t.Fatalf("code = %s, want %s", err.Code, belayerr.EParse)
+	}
+	joined := strings.Join(err.Hints, "\n")
+	for _, want := range []string{"belay migrate", "when"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hints missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestWhenConditionMustBeCitation pins citation-only conditions: an operator
+// expression is a parse error with the migration/let guidance.
+func TestWhenConditionMustBeCitation(t *testing.T) {
+	for _, src := range []string{
+		"when n < 0 {\n  1\n} else {\n  2\n}",
+		"when is_positive(n + 1) {\n  1\n} else {\n  2\n}",
+	} {
+		_, err := syntax.ParseBody(src, 1, 1)
+		if err == nil {
+			t.Fatalf("expected E_PARSE for %q", src)
+		}
+		if err.Code != belayerr.EParse {
+			t.Fatalf("code = %s, want %s", err.Code, belayerr.EParse)
+		}
+		joined := strings.Join(err.Hints, "\n")
+		if !strings.Contains(joined, "belay migrate") && !strings.Contains(joined, "`let`") {
+			t.Errorf("hints missing migration/let guidance for %q:\n%s", src, joined)
+		}
+	}
+}
+
+// TestWhenCanonicalRenderRoundTrip checks that `else when` chains render and
+// reparse to the same tree.
+func TestWhenCanonicalRenderRoundTrip(t *testing.T) {
+	src := "when is_negative(n) {\n  -1\n} else when is_zero(n) {\n  0\n} else {\n  1\n}"
+	b := mustParseBody(t, src, 1, 1)
+	rendered := syntax.RenderBody(b)
+	if rendered != src {
+		t.Fatalf("render:\n%s\nwant:\n%s", rendered, src)
+	}
+	again := mustParseBody(t, rendered, 1, 1)
+	if !reflect.DeepEqual(b, again) {
+		t.Fatal("when render did not round-trip")
 	}
 }

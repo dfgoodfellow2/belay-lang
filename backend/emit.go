@@ -160,6 +160,8 @@ func collectBodyNamespaces(b *syntax.Body, env map[string]bool, seen map[string]
 			collectExprNamespaces(st.Value, env, seen)
 		case syntax.StmtIf:
 			collectIfNamespaces(st.If, env, seen)
+		case syntax.StmtWhen:
+			collectWhenNamespaces(st.When, env, seen)
 		default: // StmtLet
 			collectExprNamespaces(st.Value, env, seen)
 			env[st.Name] = true
@@ -175,6 +177,14 @@ func collectIfNamespaces(x *syntax.IfExpr, env map[string]bool, seen map[string]
 		return
 	}
 	collectExprNamespaces(x.Cond, env, seen)
+	collectBodyNamespaces(x.Then, cloneNames(env), seen)
+	collectBodyNamespaces(x.Else, cloneNames(env), seen)
+}
+
+func collectWhenNamespaces(x *syntax.WhenExpr, env map[string]bool, seen map[string]namespace) {
+	if x == nil {
+		return
+	}
 	collectBodyNamespaces(x.Then, cloneNames(env), seen)
 	collectBodyNamespaces(x.Else, cloneNames(env), seen)
 }
@@ -215,6 +225,8 @@ func collectExprNamespaces(e syntax.BodyExpr, env map[string]bool, seen map[stri
 		collectExprNamespaces(x.Operand, env, seen)
 	case *syntax.IfExpr:
 		collectIfNamespaces(x, env, seen)
+	case *syntax.WhenExpr:
+		collectWhenNamespaces(x, env, seen)
 	}
 }
 
@@ -231,6 +243,10 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 			}
 		case syntax.StmtIf:
 			if h := findHoleIf(st.If); h != nil {
+				return h
+			}
+		case syntax.StmtWhen:
+			if h := findHoleWhen(st.When); h != nil {
 				return h
 			}
 		default: // StmtLet
@@ -251,6 +267,16 @@ func findHoleIf(x *syntax.IfExpr) *syntax.HoleExpr {
 	}
 	if h := findHoleExpr(x.Cond); h != nil {
 		return h
+	}
+	if h := findHole(x.Then); h != nil {
+		return h
+	}
+	return findHole(x.Else)
+}
+
+func findHoleWhen(x *syntax.WhenExpr) *syntax.HoleExpr {
+	if x == nil {
+		return nil
 	}
 	if h := findHole(x.Then); h != nil {
 		return h
@@ -284,6 +310,8 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 		return findHoleExpr(x.Operand)
 	case *syntax.IfExpr:
 		return findHoleIf(x)
+	case *syntax.WhenExpr:
+		return findHoleWhen(x)
 	}
 	return nil
 }
@@ -360,6 +388,12 @@ func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
 			}
 			v := fe.expr(st.If)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+		case syntax.StmtWhen:
+			if st.When == nil {
+				continue
+			}
+			v := fe.expr(st.When)
+			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
 		default: // StmtLet
 			fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
 			v := fe.expr(st.Value)
@@ -424,6 +458,8 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		return fe.unary(x)
 	case *syntax.IfExpr:
 		return fe.ifExpr(x)
+	case *syntax.WhenExpr:
+		return fe.whenExpr(x)
 	}
 	return "bel_unit()"
 }
@@ -480,6 +516,139 @@ func (fe *fnEmitter) ifExpr(x *syntax.IfExpr) string {
 	}
 	fmt.Fprintf(fe.w, "  }\n")
 	return t
+}
+
+// whenExpr lowers `when <citation> { ... } else { ... }` to a C `if`/`else` on
+// the citation's Bool value. Only the taken branch is evaluated, matching
+// interp.evalWhen. A when with no else that falls through calls the runtime
+// fallthrough helper, which terminates with the same E_RUNTIME diagnostic as
+// the interpreter.
+func (fe *fnEmitter) whenExpr(x *syntax.WhenExpr) string {
+	cond := fe.condition(x.Cond, x.CondLine, x.CondCol)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s;\n", t)
+	fmt.Fprintf(fe.w, "  if (bel_cond(g, %s, %d, %d)) {\n", cond, x.Line, x.Col)
+	fe.withScope(func() {
+		fe.stmts(x.Then.Stmts)
+		if x.Then.HasResult {
+			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Then.Result))
+		} else {
+			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+		}
+	})
+	fmt.Fprintf(fe.w, "  } else {\n")
+	if x.Else != nil {
+		fe.withScope(func() {
+			fe.stmts(x.Else.Stmts)
+			if x.Else.HasResult {
+				fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Else.Result))
+			} else {
+				fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+			}
+		})
+	} else {
+		fmt.Fprintf(fe.w, "  %s = bel_rt_when_fallthrough(g, %d, %d);\n", t, x.Line, x.Col)
+	}
+	fmt.Fprintf(fe.w, "  }\n")
+	return t
+}
+
+// condition emits the statements that evaluate a condition citation and returns
+// the C expression naming its Bool value. The citation charges one tick, then
+// each argument charges its own, matching interp.evalCondition.
+func (fe *fnEmitter) condition(v syntax.VerbInstance, line, col int) string {
+	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", line, col)
+	if !v.HasArgs {
+		return fe.sym(&syntax.SymExpr{Name: v.Name, Line: line, Col: col})
+	}
+	args := make([]string, len(v.Args))
+	for i, a := range v.Args {
+		args[i] = fe.expr(conditionArgExpr(a, line, col))
+	}
+	helper := func(expr string) string {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = %s;\n", t, expr)
+		return t
+	}
+	need := func(n int) bool { return len(args) == n }
+	switch v.Name {
+	case "is_positive":
+		if need(1) {
+			return helper(fmt.Sprintf("bel_lt(g, bel_int(INT64_C(0)), %s, %d, %d)", args[0], line, col))
+		}
+	case "is_negative":
+		if need(1) {
+			return helper(fmt.Sprintf("bel_lt(g, %s, bel_int(INT64_C(0)), %d, %d)", args[0], line, col))
+		}
+	case "is_zero":
+		if need(1) {
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(INT64_C(0)), %d, %d)", args[0], line, col))
+		}
+	case "is_less_than":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+		}
+	case "is_at_most":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+		}
+	case "is_greater_than":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[1], args[0], line, col))
+		}
+	case "is_at_least":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", args[1], args[0], line, col))
+		}
+	case "is_equal":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_eq(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+		}
+	case "is_not_equal":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_ne(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+		}
+	case "in_range":
+		if need(3) {
+			// Half-open [lo, hi): lo <= x && x < hi, matching the
+			// interpreter and the SMT encoding exactly.
+			lower := helper(fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+			upper := helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[1], args[2], line, col))
+			return helper(fmt.Sprintf("bel_and(g, %s, %s, %d, %d)", lower, upper, line, col))
+		}
+	case "expired":
+		if need(2) {
+			return helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[1], args[0], line, col))
+		}
+	case "is_empty":
+		if need(1) {
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_string(\"\"), %d, %d)", args[0], line, col))
+		}
+	case "nonempty":
+		if need(1) {
+			return helper(fmt.Sprintf("bel_ne(g, %s, bel_string(\"\"), %d, %d)", args[0], line, col))
+		}
+	}
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_condition_verb(g, %s, %d, %d);\n",
+		t, cString(v.Name), line, col)
+	return t
+}
+
+// conditionArgExpr turns a citation argument back into the body expression the
+// emitter understands.
+func conditionArgExpr(a syntax.Arg, line, col int) syntax.BodyExpr {
+	switch a.Kind {
+	case syntax.ArgAtom:
+		return &syntax.AtomExpr{Name: a.Value, Line: line, Col: col}
+	case syntax.ArgLiteral:
+		if a.Lit == syntax.LitString {
+			return &syntax.LitBodyExpr{Kind: syntax.LitString, Text: a.Value, Line: line, Col: col}
+		}
+		return &syntax.LitBodyExpr{Kind: syntax.LitInt, Text: a.Value, Line: line, Col: col}
+	default:
+		return &syntax.SymExpr{Name: a.Value, Line: line, Col: col}
+	}
 }
 
 // opFunc maps a pinned operator to its runtime helper.
@@ -774,6 +943,8 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.UnaryExpr:
 		return x.Line, x.Col
 	case *syntax.IfExpr:
+		return x.Line, x.Col
+	case *syntax.WhenExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return bodyExprPos(x.Inner)

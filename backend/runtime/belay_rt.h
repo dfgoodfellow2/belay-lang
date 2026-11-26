@@ -114,6 +114,8 @@ bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col);
 bel_val bel_rt_hole(bel_gym *g, int line, int col);
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
+bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);
+bel_val bel_rt_condition_verb(bel_gym *g, const char *name, int line, int col);
 
 /* Body operators (M7.2). Arithmetic is 64-bit and wraps in two's complement
  * (computed through uint64_t so C signed-overflow UB never applies); operands

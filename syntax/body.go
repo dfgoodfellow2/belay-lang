@@ -12,15 +12,20 @@ import (
 // of text in the enclosing file, so every body diagnostic points at the real
 // source position even though the body was captured as one opaque token.
 //
-// The M7 body grammar is newline-sensitive:
+// The M9 body grammar is newline-sensitive:
 //
-//	Body   := Stmt* (Expr | IfExpr)?
-//	Stmt   := LetStmt | CallStmt | IfStmt
-//	LetStmt := "let" NAME (":" Type)? "=" Expr
-//	CallStmt := Postfix                      # value discarded, must be a call
-//	IfStmt := IfExpr                          # value discarded
-//	Expr   := Binary precedence climbing over Unary/Postfix/Atom
-//	IfExpr := "if" Expr "{" Body "}" ("else" ("if" ... | "{" Body "}"))?
+//	Body     := Stmt* (Expr | WhenExpr)?
+//	Stmt      := LetStmt | CallStmt | WhenStmt
+//	LetStmt   := "let" NAME (":" Type)? "=" Expr
+//	CallStmt  := Postfix                      # value discarded, must be a call
+//	WhenStmt  := WhenExpr                     # value discarded
+//	Expr      := Binary precedence climbing over Unary/Postfix/Atom
+//	WhenExpr  := "when" Citation "{" Body "}" ("else" (WhenExpr | "{" Body "}"))?
+//	Citation  := NAME ("(" ConditionArgs ")")?  # Bool verb or Bool symbol
+//
+// `if`/`else` are retired. The lexer still emits TokIf/TokElse so this parser
+// can reject them with the migration diagnostic instead of treating the old
+// keywords as ordinary identifiers.
 //
 // A newline ends a statement unless the line ends with a binary operator or an
 // open paren, or the next line begins with a binary operator or a closing
@@ -70,6 +75,12 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 			if st := p.parseLet(); st != nil {
 				b.Stmts = append(b.Stmts, *st)
 			}
+		case TokIf, TokElse:
+			p.legacyIfElse(p.peek())
+			return b
+		case TokDispatch:
+			p.dispatchPending(p.peek())
+			return b
 		default:
 			e := p.parseBodyExpr()
 			if e == nil || p.err != nil {
@@ -86,7 +97,10 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 			case *CallBodyExpr:
 				line, col := bodyExprPos(x)
 				b.Stmts = append(b.Stmts, Stmt{Kind: StmtExpr, Value: e, Line: line, Col: col})
+			case *WhenExpr:
+				b.Stmts = append(b.Stmts, Stmt{Kind: StmtWhen, When: x, Line: x.Line, Col: x.Col})
 			case *IfExpr:
+				// Retired node: the parser never builds one.
 				b.Stmts = append(b.Stmts, Stmt{Kind: StmtIf, If: x, Line: x.Line, Col: x.Col})
 			default:
 				t := p.peek()
@@ -264,58 +278,68 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		// Grouping is encoded in the tree shape; canonical rendering
 		// re-inserts only the parentheses precedence requires.
 		return inner
-	case TokIf:
-		return p.parseIf()
+	case TokWhen:
+		return p.parseWhen()
+	case TokIf, TokElse:
+		p.legacyIfElse(t)
+		return nil
+	case TokDispatch:
+		p.dispatchPending(t)
+		return nil
 	case TokLet:
 		p.fail(t, "expected an expression",
 			"`let` starts a binding; a return expression cannot be a binding")
 		return nil
 	default:
 		p.fail(t, "expected an expression",
-			"expressions are symbols, literals, atoms, calls, operators, `if`, or `...` holes",
+			"expressions are symbols, literals, atoms, calls, operators, `when`, or `...` holes",
 			"found "+describeToken(t))
 		return nil
 	}
 }
 
-// parseIf parses `if COND { ... } else ...`. The condition uses the body
-// expression language, which already includes arithmetic and comparisons.
-func (p *parser) parseIf() BodyExpr {
-	t := p.next() // if
-	cond := p.parseBodyExpr()
-	if cond == nil || p.err != nil {
+// parseWhen parses `when <citation> { ... } else { ... }`. The condition is a
+// citation, so the body expression parser is used only to collect the maximal
+// tokens and is then validated down to a VerbInstance.
+func (p *parser) parseWhen() BodyExpr {
+	t := p.next() // when
+	cond, condLine, condCol, ok := p.parseCitation()
+	if !ok || p.err != nil {
 		return nil
 	}
-	p.requireValue(cond)
-	if !p.want(TokLBrace, "`{` after the if condition",
-		"an if is `if cond { ... } else { ... }`") {
+	if !p.want(TokLBrace, "`{` after the when condition",
+		"a when is `when <citation> { ... } else { ... }`") {
 		return nil
 	}
-	then := p.parseStmtList(TokRBrace, "if branch")
+	then := p.parseStmtList(TokRBrace, "when branch")
 	if p.err != nil {
 		return nil
 	}
-	if !p.want(TokRBrace, "`}` closing the if block") {
+	if !p.want(TokRBrace, "`}` closing the when block") {
 		return nil
 	}
-	ie := &IfExpr{Cond: cond, Then: then, Line: t.Line, Col: t.Col}
+	we := &WhenExpr{Cond: cond, CondLine: condLine, CondCol: condCol, Then: then, Line: t.Line, Col: t.Col}
 
 	// `else` may sit on the line after the closing brace.
 	p.skipNewlines()
 	if !p.accept(TokElse) {
-		return ie
+		return we
 	}
 	p.skipNewlines()
-	if p.peek().Kind == TokIf {
-		inner := p.parseIf()
+	if p.peek().Kind == TokWhen {
+		inner := p.parseWhen()
 		if inner == nil || p.err != nil {
 			return nil
 		}
-		ie.Else = &Body{Result: inner, HasResult: true}
-		return ie
+		we.Else = &Body{Result: inner, HasResult: true}
+		return we
+	}
+	if p.peek().Kind == TokIf {
+		p.legacyIfElse(p.peek())
+		return nil
 	}
 	if !p.want(TokLBrace, "`{` after `else`",
-		"write `else { ... }` or `else if ...`") {
+		"write `else { ... }` or `else when <citation> { ... }`") {
 		return nil
 	}
 	els := p.parseStmtList(TokRBrace, "else branch")
@@ -325,8 +349,100 @@ func (p *parser) parseIf() BodyExpr {
 	if !p.want(TokRBrace, "`}` closing the else block") {
 		return nil
 	}
-	ie.Else = els
-	return ie
+	we.Else = els
+	return we
+}
+
+// parseCitation parses the condition of a when: a Bool verb instance or a
+// Bool-typed symbol citation. It reuses the expression parser to consume the
+// tokens, then rejects anything whose root is an operator.
+func (p *parser) parseCitation() (VerbInstance, int, int, bool) {
+	start := p.peek()
+	e := p.parseBodyExpr()
+	if e == nil || p.err != nil {
+		return VerbInstance{}, start.Line, start.Col, false
+	}
+	line, col := bodyExprPos(e)
+	switch x := e.(type) {
+	case *SymExpr:
+		return VerbInstance{Name: x.Name}, line, col, true
+	case *CallBodyExpr:
+		sym, ok := x.Callee.(*SymExpr)
+		if !ok {
+			p.conditionNotCitation(line, col)
+			return VerbInstance{}, line, col, false
+		}
+		args, ok := p.citationArgs(x.Args)
+		if !ok {
+			return VerbInstance{}, line, col, false
+		}
+		return VerbInstance{Name: sym.Name, Args: args, HasArgs: true}, line, col, true
+	case *HoleExpr:
+		p.fail(Token{Kind: TokWhen, Text: "when", Line: line, Col: col},
+			"a when condition must be a Bool citation, not a hole",
+			"bind the hole first: `let c = ...`, then `when c { ... }`",
+			"conditions are citations only; computation belongs in a `let`")
+		return VerbInstance{}, line, col, false
+	default:
+		p.conditionNotCitation(line, col)
+		return VerbInstance{}, line, col, false
+	}
+}
+
+// citationArgs converts condition arguments. Argument positions are symbols,
+// atoms, or literals, mirroring contract arguments; there is no nested
+// expression sub-language in a citation.
+func (p *parser) citationArgs(exprs []BodyExpr) ([]Arg, bool) {
+	args := make([]Arg, 0, len(exprs))
+	for _, e := range exprs {
+		switch x := e.(type) {
+		case *SymExpr:
+			args = append(args, Arg{Kind: ArgSym, Value: x.Name})
+		case *AtomExpr:
+			args = append(args, Arg{Kind: ArgAtom, Value: x.Name})
+		case *LitBodyExpr:
+			if x.Kind == LitString {
+				args = append(args, Arg{Kind: ArgLiteral, Lit: LitString, Value: x.Text})
+			} else {
+				args = append(args, Arg{Kind: ArgLiteral, Lit: LitInt, Value: x.Text})
+			}
+		default:
+			line, col := bodyExprPos(e)
+			p.fail(Token{Kind: TokWhen, Text: "when", Line: line, Col: col},
+				"condition arguments are symbols, atoms, or literals",
+				"move the computation into a `let` before the when",
+				"or define a condition verb that names the computation",
+				"conditions are citations only")
+			return nil, false
+		}
+	}
+	return args, true
+}
+
+// conditionNotCitation rejects an operator-rooted when condition and points at
+// the migration path.
+func (p *parser) conditionNotCitation(line, col int) {
+	p.fail(Token{Kind: TokWhen, Text: "when", Line: line, Col: col},
+		"a when condition must be a Bool citation, not an expression",
+		"if/else was replaced by when/dispatch; run `belay migrate` to rewrite it",
+		"move the computation to a `let` or a condition verb",
+		"cite a Bool verb, e.g. `when is_positive(n) { ... }`, or a Bool symbol")
+}
+
+// legacyIfElse rejects the retired if/else keywords with a migration hint. The
+// lexer still recognizes them so they never become accidental identifiers.
+func (p *parser) legacyIfElse(t Token) {
+	p.fail(t, "`if`/`else` was replaced by `when`/`dispatch`",
+		"run `belay migrate` to rewrite if/else into the when form",
+		"write `when <citation> { ... } else { ... }`; conditions are citations",
+		"cite a Bool verb (e.g. `is_positive(n)`) or a Bool symbol")
+}
+
+// dispatchPending rejects a dispatch until M9b lands the partition checker.
+func (p *parser) dispatchPending(t Token) {
+	p.fail(t, "`dispatch` is not implemented yet (M9b)",
+		"use `when` for single-condition branches now",
+		"dispatch needs a declared partition law; it lands in M9b")
 }
 
 func (p *parser) parseBodyArgs() []BodyExpr {
@@ -354,13 +470,22 @@ func (p *parser) parseBodyArgs() []BodyExpr {
 }
 
 // requireValue rejects constructs that only make sense in statement position
-// when they are used where a value is expected. In v1 the only such construct
-// is an `if` with no `else`: an expression must cover every branch.
+// when they are used where a value is expected. A `when` with no `else` is
+// statement-only: an expression must cover every branch.
 func (p *parser) requireValue(e BodyExpr) {
 	if e == nil || p.err != nil {
 		return
 	}
 	switch x := e.(type) {
+	case *WhenExpr:
+		if x.Else == nil {
+			p.fail(Token{Kind: TokWhen, Text: "when", Line: x.Line, Col: x.Col},
+				"`when` used as an expression needs an `else` branch",
+				"add `else { ... }`, or use the `when` as a statement before the final expression")
+			return
+		}
+		p.requireBranchValueAt(x.Then, x.Line, x.Col, "when")
+		p.requireBranchValueAt(x.Else, x.Line, x.Col, "when")
 	case *IfExpr:
 		if x.Else == nil {
 			p.fail(Token{Kind: TokIf, Text: "if", Line: x.Line, Col: x.Col},
@@ -401,6 +526,19 @@ func (p *parser) requireBranchValue(b *Body, at *IfExpr) {
 	p.requireValue(b.Result)
 }
 
+func (p *parser) requireBranchValueAt(b *Body, line, col int, what string) {
+	if b == nil {
+		return
+	}
+	if !b.HasResult {
+		p.fail(Token{Kind: TokWhen, Text: what, Line: line, Col: col},
+			"`"+what+"` used as an expression needs a value in every branch",
+			"end each branch with an expression")
+		return
+	}
+	p.requireValue(b.Result)
+}
+
 func (p *parser) skipNewlines() {
 	for p.peek().Kind == TokNewline {
 		p.next()
@@ -424,6 +562,8 @@ func bodyExprPos(e BodyExpr) (int, int) {
 	case *UnaryExpr:
 		return x.Line, x.Col
 	case *IfExpr:
+		return x.Line, x.Col
+	case *WhenExpr:
 		return x.Line, x.Col
 	case *HoleExpr:
 		return x.Line, x.Col
@@ -451,6 +591,8 @@ func renderBodyAt(b *Body, indent int) string {
 			lines = append(lines, pad+RenderBodyExpr(st.Value))
 		case StmtIf:
 			lines = append(lines, renderIfAt(st.If, indent))
+		case StmtWhen:
+			lines = append(lines, renderWhenAt(st.When, indent))
 		default:
 			s := pad + "let " + st.Name
 			if st.Ann != nil {
@@ -461,17 +603,48 @@ func renderBodyAt(b *Body, indent int) string {
 		}
 	}
 	if b.HasResult {
-		if ie, ok := b.Result.(*IfExpr); ok {
-			lines = append(lines, renderIfAt(ie, indent))
-		} else {
+		switch x := b.Result.(type) {
+		case *IfExpr:
+			lines = append(lines, renderIfAt(x, indent))
+		case *WhenExpr:
+			lines = append(lines, renderWhenAt(x, indent))
+		default:
 			lines = append(lines, pad+RenderBodyExpr(b.Result))
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-// renderIfAt renders an if/else at the given indentation. `else if` chains
-// stay on one line, matching the canonical form.
+// renderWhenAt renders a when/else at the given indentation. `else when`
+// chains stay on the closing-brace line, matching the canonical form.
+func renderWhenAt(we *WhenExpr, indent int) string {
+	if we == nil {
+		return ""
+	}
+	pad := strings.Repeat(" ", indent)
+	s := pad + "when " + we.Cond.Canonical() + " " + blockText(we.Then, indent)
+	if we.Else != nil {
+		if nested, ok := elseWhen(we.Else); ok {
+			s += " else " + strings.TrimPrefix(renderWhenAt(nested, indent), pad)
+		} else {
+			s += " else " + blockText(we.Else, indent)
+		}
+	}
+	return s
+}
+
+// elseWhen reports whether an else body is exactly one nested when expression,
+// the encoding used for `else when` chains.
+func elseWhen(b *Body) (*WhenExpr, bool) {
+	if b == nil || len(b.Stmts) != 0 || !b.HasResult {
+		return nil, false
+	}
+	we, ok := b.Result.(*WhenExpr)
+	return we, ok
+}
+
+// renderIfAt renders the retired if/else node. It is unreachable from the M9
+// parser but kept with the type for historical tooling.
 func renderIfAt(ie *IfExpr, indent int) string {
 	if ie == nil {
 		return ""
@@ -557,6 +730,12 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 			return "(" + s + ")"
 		}
 		return s
+	case *WhenExpr:
+		s := renderWhenAt(x, 0)
+		if minPrec > PrecIfExpr {
+			return "(" + s + ")"
+		}
+		return s
 	case *CallBodyExpr:
 		callee := renderExprPrec(x.Callee, PrecPostfix)
 		args := make([]string, len(x.Args))
@@ -603,6 +782,7 @@ func stripBody(b *Body) *Body {
 				Ann:   st.Ann,
 				Value: stripBodyExpr(st.Value),
 				If:    stripIf(st.If),
+				When:  stripWhen(st.When),
 			}
 		}
 	}
@@ -618,6 +798,17 @@ func stripIf(x *IfExpr) *IfExpr {
 	}
 	return &IfExpr{
 		Cond: stripBodyExpr(x.Cond),
+		Then: stripBody(x.Then),
+		Else: stripBody(x.Else),
+	}
+}
+
+func stripWhen(x *WhenExpr) *WhenExpr {
+	if x == nil {
+		return nil
+	}
+	return &WhenExpr{
+		Cond: x.Cond,
 		Then: stripBody(x.Then),
 		Else: stripBody(x.Else),
 	}
@@ -645,6 +836,8 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 		return &UnaryExpr{Op: x.Op, Operand: stripBodyExpr(x.Operand)}
 	case *IfExpr:
 		return stripIf(x)
+	case *WhenExpr:
+		return stripWhen(x)
 	case *HoleExpr:
 		return &HoleExpr{}
 	case *ParenBodyExpr:

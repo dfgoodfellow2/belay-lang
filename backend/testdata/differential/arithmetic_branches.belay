@@ -1,4 +1,5 @@
-# M7.2 differential fixture: arithmetic, comparisons, if/else, and 64-bit wrap.
+# M7.2 differential fixture, migrated in M9a: arithmetic, comparisons, when,
+# and 64-bit wrap.
 fn double(n: Int) -> Int
 {
   n * 2
@@ -8,7 +9,7 @@ fn main(db: DbCapability, out: PrintCapability) -> Int
 {
   let n = db.count()
   let doubled = double(n) + 1
-  let capped = if doubled < 20 { doubled } else { 20 }
+  let capped = when is_less_than(doubled, 20) { doubled } else { 20 }
   let negated = -capped
   let big = 9223372036854775807
   let wrapped = big + n

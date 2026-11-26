@@ -139,3 +139,29 @@ fn identity(n: Int) -> Int
 		t.Errorf("reason = %q, want a missing-z3 explanation", c.Verdict.Reason)
 	}
 }
+
+// TestWhenBranchAssumptionProves is the M9a headline: a contract on a function
+// whose value comes from a when is proven using the branch condition, without
+// restating it. Each path is a separate VC; the then path assumes the citation
+// and the else path assumes its negation.
+func TestWhenBranchAssumptionProves(t *testing.T) {
+	requireZ3(t)
+	src := `fn abs(n: Int) -> Int
+  ensures smt.le(0, result)
+{
+  when is_negative(n) { -n } else { n }
+}
+
+fn abs_symbol(n: Int) -> Int
+  ensures smt.le(0, result)
+{
+  let negative = n < 0
+  when negative { -n } else { n }
+}
+`
+	res := check.Prove([]byte(src), parse(t, src), z3Solver(), check.ProofOptions{})
+	if res.Proven != 4 || res.Violated != 0 || res.Unknown != 0 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 4/0/0\nclaims: %#v",
+			res.Proven, res.Violated, res.Unknown, res.Claims)
+	}
+}

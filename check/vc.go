@@ -509,6 +509,8 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 		return c.binTerm(x)
 	case *syntax.IfExpr:
 		return c.ifTerm(x)
+	case *syntax.WhenExpr:
+		return c.whenTerm(x)
 	}
 	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and strings stay opaque)"
 }
@@ -612,6 +614,156 @@ func (c *vcContext) ifTerm(x *syntax.IfExpr) (term, bool, string) {
 	}, true, ""
 }
 
+// whenTerm translates a when/else value as an SMT ite. Only pure branch values
+// are inlined; a statement-bearing branch degrades the dependent claim to
+// UNKNOWN rather than inventing a value. The condition is a citation, so it is
+// encoded through conditionTerm (Base verbs become relations; unknown verbs
+// stay opaque).
+func (c *vcContext) whenTerm(x *syntax.WhenExpr) (term, bool, string) {
+	if x.Else == nil {
+		return term{}, false, "`when` without `else` has no value"
+	}
+	if len(x.Then.Stmts) > 0 || !x.Then.HasResult {
+		return term{}, false, "`when` branch with statements is outside the inlined fragment"
+	}
+	if len(x.Else.Stmts) > 0 || !x.Else.HasResult {
+		return term{}, false, "`when` branch with statements is outside the inlined fragment"
+	}
+	cond, ok, reason := c.conditionTerm(x.Cond, false)
+	if !ok {
+		return term{}, false, reason
+	}
+	thenT, ok, reason := c.bodyTerm(x.Then.Result)
+	if !ok {
+		return term{}, false, reason
+	}
+	elseT, ok, reason := c.bodyTerm(x.Else.Result)
+	if !ok {
+		return term{}, false, reason
+	}
+	if thenT.sort != elseT.sort || thenT.boolean != elseT.boolean {
+		return term{}, false, "`when` branches have different sorts"
+	}
+	return term{
+		smt:     "(ite " + cond.smt + " " + thenT.smt + " " + elseT.smt + ")",
+		sort:    thenT.sort,
+		boolean: thenT.boolean,
+	}, true, ""
+}
+
+// conditionTerm encodes a when condition citation as an SMT Boolean term.
+// Base verbs with Int arguments get their fragment-decidable meaning, so a
+// branch assumption is a real fact (`is_negative(n)` becomes `(< n 0)`).
+// Unknown verbs, string predicates, and non-Int arguments stay opaque; that is
+// honest, and negation of an opaque fact is still a sound assumption.
+func (c *vcContext) conditionTerm(v syntax.VerbInstance, negated bool) (term, bool, string) {
+	var out term
+	if !v.HasArgs {
+		if t, ok := c.inline[v.Name]; ok && t.boolean {
+			out = t
+		} else if t, ok := c.lookup(v.Name); ok && t.boolean {
+			out = t
+		} else {
+			out = c.declareBoolConst("cond:"+v.Name, v.Name)
+		}
+	} else {
+		args := make([]term, len(v.Args))
+		for i, a := range v.Args {
+			t, ok := c.translateArg(a, c.lookup)
+			if !ok {
+				return term{}, false, "unsupported condition argument"
+			}
+			args[i] = t
+		}
+		if t, ok := c.baseConditionTerm(v.Name, args); ok {
+			out = t
+		} else {
+			out = c.opaqueFun(v.Name, args)
+		}
+	}
+	if negated {
+		out = term{smt: "(not " + out.smt + ")", sort: sortOpaque, boolean: true}
+	}
+	return out, true, ""
+}
+
+// baseConditionTerm maps a Base condition verb over integer arguments to its
+// SMT relation. ok is false when the verb is not Base, has the wrong arity, or
+// has a non-integer argument; the caller then falls back to an opaque function.
+func (c *vcContext) baseConditionTerm(name string, args []term) (term, bool) {
+	ints := func(n int) bool {
+		if len(args) != n {
+			return false
+		}
+		for _, a := range args {
+			if !isIntTerm(a) {
+				return false
+			}
+		}
+		return true
+	}
+	rel := func(op string, n int) (term, bool) {
+		if !ints(n) {
+			return term{}, false
+		}
+		return term{smt: "(" + op + " " + joinTerms(args) + ")", boolean: true}, true
+	}
+	switch name {
+	case "is_positive":
+		if !ints(1) {
+			return term{}, false
+		}
+		return term{smt: "(> " + args[0].smt + " 0)", boolean: true}, true
+	case "is_negative":
+		if !ints(1) {
+			return term{}, false
+		}
+		return term{smt: "(< " + args[0].smt + " 0)", boolean: true}, true
+	case "is_zero":
+		if !ints(1) {
+			return term{}, false
+		}
+		return term{smt: "(= " + args[0].smt + " 0)", boolean: true}, true
+	case "is_less_than":
+		return rel("<", 2)
+	case "is_at_most":
+		return rel("<=", 2)
+	case "is_equal":
+		if len(args) == 2 && isIntTerm(args[0]) && isIntTerm(args[1]) {
+			return term{smt: "(= " + joinTerms(args) + ")", boolean: true}, true
+		}
+		return term{}, false
+	case "is_not_equal":
+		if len(args) == 2 && isIntTerm(args[0]) && isIntTerm(args[1]) {
+			return term{smt: "(distinct " + joinTerms(args) + ")", boolean: true}, true
+		}
+		return term{}, false
+	case "is_greater_than":
+		return rel(">", 2)
+	case "is_at_least":
+		return rel(">=", 2)
+	case "in_range":
+		if !ints(3) {
+			return term{}, false
+		}
+		return term{smt: "(and (<= " + args[0].smt + " " + args[1].smt + ") (< " + args[1].smt + " " + args[2].smt + "))", boolean: true}, true
+	case "expired":
+		if !ints(2) {
+			return term{}, false
+		}
+		return term{smt: "(> " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true
+	}
+	return term{}, false
+}
+
+func joinTerms(args []term) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = a.smt
+	}
+	return strings.Join(parts, " ")
+}
+
 // isIntTerm reports whether a term is a plain SMT Int value (not Boolean).
 func isIntTerm(t term) bool { return t.sort == sortInt && !t.boolean }
 
@@ -631,11 +783,11 @@ func isConstInt(e syntax.BodyExpr) bool {
 	return false
 }
 
-// operatorRoot reports whether a binding's value is an operator or if/else
-// expression, the only values that need let-inlining.
+// operatorRoot reports whether a binding's value is an operator, if/else, or
+// when expression, the values that need let-inlining.
 func operatorRoot(e syntax.BodyExpr) bool {
 	switch unparen(e).(type) {
-	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr:
+	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr, *syntax.WhenExpr:
 		return true
 	}
 	return false
@@ -699,11 +851,156 @@ func newFnEnv(fn *FnLike) *fnEnv {
 	return env
 }
 
-// newContext builds a fresh translation context: parameters and locals become
-// constants, integer-valued bindings get equality assumptions, and requires
-// become assumptions. The returned strings are the assumptions in canonical
-// order: bindings first, then requires.
+// branchAssume is one when-condition fact in scope on a path. Negated records
+// that the path took the else side (or fell through a when with no else).
+type branchAssume struct {
+	Cond    syntax.VerbInstance
+	Negated bool
+	Line    int
+	Col     int
+}
+
+// fnPath is one control-flow path through a function body: the `let` bindings
+// that dominate the path, the value the path returns, and the when conditions
+// (or their negations) assumed along the way. A body without when/dispatch has
+// exactly one path, so claim counts are unchanged from M8.
+type fnPath struct {
+	locals    []syntax.Stmt
+	result    syntax.BodyExpr
+	hasResult bool
+	assumes   []branchAssume
+}
+
+// paths enumerates every branch path of the function body. Each path becomes
+// one VC per ensures claim, with its condition assumptions added; branches only
+// ADD assumptions, so provability is monotone.
+func (e *fnEnv) paths() []fnPath {
+	return e.expandStmts(e.locals, nil, nil, func(locals []syntax.Stmt, assumes []branchAssume) []fnPath {
+		if e.hasResult {
+			return e.expandResult(e.result, locals, assumes)
+		}
+		return []fnPath{{locals: locals, assumes: assumes}}
+	})
+}
+
+type pathCont func(locals []syntax.Stmt, assumes []branchAssume) []fnPath
+
+func (e *fnEnv) expandStmts(stmts []syntax.Stmt, locals []syntax.Stmt, assumes []branchAssume, k pathCont) []fnPath {
+	if len(stmts) == 0 {
+		return k(locals, assumes)
+	}
+	st := stmts[0]
+	rest := stmts[1:]
+	restK := func(l []syntax.Stmt, a []branchAssume) []fnPath {
+		return e.expandStmts(rest, l, a, k)
+	}
+	switch st.Kind {
+	case syntax.StmtLet:
+		return e.expandStmts(rest, appendStmt(locals, st), assumes, k)
+	case syntax.StmtWhen:
+		w := st.When
+		if w == nil {
+			return restK(locals, assumes)
+		}
+		var out []fnPath
+		out = append(out, e.expandBranch(w.Then, locals, addAssume(assumes, w.Cond, false), restK)...)
+		if w.Else != nil {
+			out = append(out, e.expandBranch(w.Else, locals, addAssume(assumes, w.Cond, true), restK)...)
+		} else {
+			// Falling through a when with no else is a runtime error; for
+			// proof purposes the continuation is still reachable only under
+			// the negated condition, which is the sound assumption.
+			out = append(out, restK(locals, addAssume(assumes, w.Cond, true))...)
+		}
+		return out
+	default:
+		// A discarded expression statement has no proof effect.
+		return restK(locals, assumes)
+	}
+}
+
+// expandBranch processes a branch body whose value is discarded, then continues
+// with k. Nested whens in a discarded trailing expression still split paths, so
+// an `else when` statement chain enumerates correctly.
+func (e *fnEnv) expandBranch(b *syntax.Body, locals []syntax.Stmt, assumes []branchAssume, k pathCont) []fnPath {
+	if b == nil {
+		return k(locals, assumes)
+	}
+	next := func(l []syntax.Stmt, a []branchAssume) []fnPath {
+		if b.HasResult {
+			return e.expandDiscard(b.Result, l, a, k)
+		}
+		return k(l, a)
+	}
+	return e.expandStmts(b.Stmts, locals, assumes, next)
+}
+
+// expandDiscard walks a discarded trailing expression. Only a when splits
+// paths; any other expression has no proof effect.
+func (e *fnEnv) expandDiscard(expr syntax.BodyExpr, locals []syntax.Stmt, assumes []branchAssume, k pathCont) []fnPath {
+	switch x := unparen(expr).(type) {
+	case *syntax.WhenExpr:
+		var out []fnPath
+		out = append(out, e.expandBranch(x.Then, locals, addAssume(assumes, x.Cond, false), k)...)
+		if x.Else != nil {
+			out = append(out, e.expandBranch(x.Else, locals, addAssume(assumes, x.Cond, true), k)...)
+		}
+		return out
+	}
+	return k(locals, assumes)
+}
+
+// expandResult expands a when in value position. Each branch contributes its
+// own result expression and condition assumption.
+func (e *fnEnv) expandResult(expr syntax.BodyExpr, locals []syntax.Stmt, assumes []branchAssume) []fnPath {
+	switch x := unparen(expr).(type) {
+	case *syntax.WhenExpr:
+		var out []fnPath
+		out = append(out, e.expandResultBranch(x.Then, locals, addAssume(assumes, x.Cond, false))...)
+		if x.Else != nil {
+			out = append(out, e.expandResultBranch(x.Else, locals, addAssume(assumes, x.Cond, true))...)
+		}
+		return out
+	}
+	return []fnPath{{locals: locals, assumes: assumes, result: expr, hasResult: true}}
+}
+
+func (e *fnEnv) expandResultBranch(b *syntax.Body, locals []syntax.Stmt, assumes []branchAssume) []fnPath {
+	if b == nil {
+		return nil
+	}
+	return e.expandStmts(b.Stmts, locals, assumes, func(l []syntax.Stmt, a []branchAssume) []fnPath {
+		if !b.HasResult {
+			return []fnPath{{locals: l, assumes: a}}
+		}
+		return e.expandResult(b.Result, l, a)
+	})
+}
+
+func appendStmt(locals []syntax.Stmt, st syntax.Stmt) []syntax.Stmt {
+	out := make([]syntax.Stmt, len(locals), len(locals)+1)
+	copy(out, locals)
+	return append(out, st)
+}
+
+func addAssume(assumes []branchAssume, cond syntax.VerbInstance, negated bool) []branchAssume {
+	out := make([]branchAssume, len(assumes), len(assumes)+1)
+	copy(out, assumes)
+	return append(out, branchAssume{Cond: cond, Negated: negated})
+}
+
+// newContext builds the single-path context used by call obligations and by
+// bodies without when (the common case).
 func (e *fnEnv) newContext() (*vcContext, []string) {
+	return e.newContextPath(fnPath{locals: e.locals, result: e.result, hasResult: e.hasResult})
+}
+
+// newContextPath builds a fresh translation context: parameters and locals
+// become constants, integer-valued bindings get equality assumptions, requires
+// become assumptions, and the path's when conditions (or their negations)
+// become assumptions. The returned strings are the assumptions in canonical
+// order: bindings first, then requires, then branch assumptions.
+func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 	c := newVCContext()
 	sorts := make(map[string]sortKind)
 
@@ -713,7 +1010,7 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 		sorts[p.Name] = s
 	}
 
-	for _, st := range e.locals {
+	for _, st := range path.locals {
 		s := sortOpaque
 		if st.Ann != nil {
 			s = sortOfType(st.Ann)
@@ -737,7 +1034,7 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 				sorts[st.Name] = sortOpaque
 				ot := c.declareConst(st.Name, st.Name, sortOpaque)
 				c.markOpaque(ot.smt)
-				c.skip("let "+st.Name, "Boolean binding is inlined for `if` conditions only; a claim sees it as opaque")
+				c.skip("let "+st.Name, "Boolean binding is inlined for `when` conditions only; a claim sees it as opaque")
 			case ok && t.sort == sortInt && s == sortInt:
 				c.inline[st.Name] = t
 				c.symbols[st.Name] = t
@@ -776,10 +1073,10 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 		}
 	}
 
-	if e.hasResult {
-		s := sortOfValue(e.result, sorts)
-		if operatorRoot(e.result) {
-			t, ok, reason := c.bodyTerm(e.result)
+	if path.hasResult {
+		s := sortOfValue(path.result, sorts)
+		if operatorRoot(path.result) {
+			t, ok, reason := c.bodyTerm(path.result)
 			if ok && t.sort == sortInt && s == sortInt {
 				c.inline["result"] = t
 				c.symbols["result"] = t
@@ -794,10 +1091,10 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 			t := c.declareConst("result", "result", s)
 			sorts["result"] = s
 			switch {
-			case s == sortInt && literalInt(e.result):
-				c.assumptions = append(c.assumptions, "(= "+t.smt+" "+e.result.(*syntax.LitBodyExpr).Text+")")
+			case s == sortInt && literalInt(path.result):
+				c.assumptions = append(c.assumptions, "(= "+t.smt+" "+path.result.(*syntax.LitBodyExpr).Text+")")
 			case s == sortInt:
-				if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+				if sym, ok := unparen(path.result).(*syntax.SymExpr); ok {
 					if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
 						c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
 						break
@@ -806,7 +1103,7 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 				c.markOpaque(t.smt)
 				c.skip("result", "return expression is outside the integer fragment")
 			default:
-				if sym, ok := unparen(e.result).(*syntax.SymExpr); ok {
+				if sym, ok := unparen(path.result).(*syntax.SymExpr); ok {
 					if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
 						c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
 						break
@@ -822,6 +1119,19 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 	for _, r := range e.requires {
 		claim := "requires " + r.Canonical()
 		t, ok, reason := c.translateVerb(r, c.lookup)
+		if !ok {
+			c.incomplete = true
+			c.skip(claim, reason)
+			continue
+		}
+		assumptions = append(assumptions, t.smt)
+	}
+	for _, a := range path.assumes {
+		claim := "when " + a.Cond.Canonical()
+		if a.Negated {
+			claim = "else " + claim
+		}
+		t, ok, reason := c.conditionTerm(a.Cond, a.Negated)
 		if !ok {
 			c.incomplete = true
 			c.skip(claim, reason)
@@ -877,6 +1187,13 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 			return ts
 		}
 		return sortOpaque
+	case *syntax.WhenExpr:
+		ts := branchSort(x.Then, sorts)
+		es := branchSort(x.Else, sorts)
+		if ts == es {
+			return ts
+		}
+		return sortOpaque
 	}
 	return sortOpaque
 }
@@ -892,34 +1209,37 @@ func branchSort(b *syntax.Body, sorts map[string]sortKind) sortKind {
 // contractVCs builds one VC per ensures claim. Requires are assumptions, so
 // each goal is checked under all of them.
 func (e *fnEnv) contractVCs() []*VC {
-	out := make([]*VC, 0, len(e.ensures))
+	paths := e.paths()
+	out := make([]*VC, 0, len(e.ensures)*len(paths))
 	for _, ensures := range e.ensures {
 		claim := "ensures " + ensures.Canonical()
-		c, assumptions := e.newContext()
-		vc := &VC{
-			Function: e.name,
-			Kind:     "ensures",
-			Claim:    claim,
-			Line:     e.line,
-			Col:      e.col,
-		}
-		goal, ok, reason := c.translateVerb(ensures, c.lookup)
-		if !ok {
-			vc.Unencodable = "ensures is outside the M3 decidable fragment: " + reason
-			c.skip(claim, reason)
+		for _, path := range paths {
+			c, assumptions := e.newContextPath(path)
+			vc := &VC{
+				Function: e.name,
+				Kind:     "ensures",
+				Claim:    claim,
+				Line:     e.line,
+				Col:      e.col,
+			}
+			goal, ok, reason := c.translateVerb(ensures, c.lookup)
+			if !ok {
+				vc.Unencodable = "ensures is outside the M3 decidable fragment: " + reason
+				c.skip(claim, reason)
+				vc.Skips = c.skips
+				out = append(out, vc)
+				continue
+			}
+			c.assumptions = nil // assumptions are rendered separately
+			vc.Decls = c.decls
+			vc.Assumptions = assumptions
+			vc.Goal = goal.smt
+			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.uSort = c.uSort
+			vc.Display = c.display
 			vc.Skips = c.skips
 			out = append(out, vc)
-			continue
 		}
-		c.assumptions = nil // assumptions are rendered separately
-		vc.Decls = c.decls
-		vc.Assumptions = assumptions
-		vc.Goal = goal.smt
-		vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
-		vc.uSort = c.uSort
-		vc.Display = c.display
-		vc.Skips = c.skips
-		out = append(out, vc)
 	}
 	return out
 }
@@ -1086,8 +1406,14 @@ func findCall(body *syntax.Body, line, col int) *syntax.CallBodyExpr {
 		return nil
 	}
 	for _, st := range body.Stmts {
-		if st.Kind == syntax.StmtIf {
+		switch st.Kind {
+		case syntax.StmtIf:
 			if found := findCallIf(st.If, line, col); found != nil {
+				return found
+			}
+			continue
+		case syntax.StmtWhen:
+			if found := findCallWhen(st.When, line, col); found != nil {
 				return found
 			}
 			continue
@@ -1109,6 +1435,18 @@ func findCallIf(x *syntax.IfExpr, line, col int) *syntax.CallBodyExpr {
 	}
 	if found := findCallExpr(x.Cond, line, col); found != nil {
 		return found
+	}
+	if found := findCall(x.Then, line, col); found != nil {
+		return found
+	}
+	return findCall(x.Else, line, col)
+}
+
+// findCallWhen searches a when's branch bodies for a call. Condition citations
+// contain no calls (their arguments are symbols, atoms, and literals).
+func findCallWhen(x *syntax.WhenExpr, line, col int) *syntax.CallBodyExpr {
+	if x == nil {
+		return nil
 	}
 	if found := findCall(x.Then, line, col); found != nil {
 		return found
@@ -1143,6 +1481,8 @@ func findCallExpr(e syntax.BodyExpr, line, col int) *syntax.CallBodyExpr {
 		return findCallExpr(x.Operand, line, col)
 	case *syntax.IfExpr:
 		return findCallIf(x, line, col)
+	case *syntax.WhenExpr:
+		return findCallWhen(x, line, col)
 	}
 	return nil
 }

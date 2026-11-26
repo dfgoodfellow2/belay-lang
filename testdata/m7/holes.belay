@@ -1,9 +1,10 @@
-# M7.1 holes compose with operators and if conditions.
+# M9a holes compose with operators and Bool-symbol conditions.
 
 fn incomplete(n: Int) -> Int
 {
   let x = ... + 1
-  if ... {
+  let c = ...
+  when c {
     n
   } else {
     x

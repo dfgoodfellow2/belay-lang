@@ -1,10 +1,11 @@
-# M7.2 differential fixture: statement-position if/else, else-if chains,
-# boolean lets, and if-expressions in value position.
+# M7.2 differential fixture, migrated in M9a: statement-position when,
+# else-when chains, Bool-symbol conditions, and when-expressions in value
+# position.
 fn classify(x: Int) -> Int
 {
-  if x < 0 {
+  when is_negative(x) {
     -1
-  } else if x == 0 {
+  } else when is_zero(x) {
     0
   } else {
     1
@@ -16,14 +17,14 @@ fn main(out: PrintCapability) -> Int
   let a = 3
   let b = 7
   let less = a < b
-  if less {
+  when less {
     let _ = out.print("less")
   } else {
     let _ = out.print("more")
   }
-  if a == b {
+  when is_equal(a, b) {
     let _ = out.print("eq")
-  } else if a < b {
+  } else when is_less_than(a, b) {
     let _ = out.print("lt")
   } else {
     let _ = out.print("gt")
@@ -34,6 +35,6 @@ fn main(out: PrintCapability) -> Int
   let _ = out.print(c)
   let _ = out.print(d)
   let _ = out.print(e)
-  let m = if a < b { a } else { b }
+  let m = when is_less_than(a, b) { a } else { b }
   m + c + d + e
 }

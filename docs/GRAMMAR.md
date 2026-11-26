@@ -1,10 +1,11 @@
-# Belay grammar (M7 surface syntax)
+# Belay grammar (M9a surface syntax)
 
-Status: **M7**. This grammar is the surface accepted by the M7.1 parser and
-body checker. It covers declarations, signatures, contract blocks, law claims,
-and parsed bodies (statements plus an implicit-return expression with operators
-and `if`/`else`). Type checking, VC generation, interpretation, and C emission
-for the new body forms are M7.2; M7.1 parses and canonicalizes them.
+Status: **M9a**. This grammar is the surface accepted by the M9a parser,
+checker, interpreter, and C backend. It covers declarations, signatures,
+contract blocks, law claims, and parsed bodies (statements plus an
+implicit-return expression with operators and `when`). `when` replaces the M7
+`if`/`else` form; `dispatch` over a declared partition and the `belay migrate`
+tool are M9b.
 
 The normative one-page production set:
 
@@ -104,27 +105,64 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   identifier.
 
 Reserved words: `fn route foreign verb law scope requires ensures bounds
-accepted_risk for all in and or implies as let if else GET POST PUT DELETE
-registry`.
+accepted_risk for all in and or implies as let when dispatch on GET POST PUT
+DELETE registry`. `if` and `else` remain lexically reserved only so the parser
+can reject them with the M9a migration diagnostic; they are not part of the
+grammar.
 
-## M7 body grammar
+## M9a body grammar
 
 ```ebnf
-Body       := Stmt* (Expr | IfExpr)?
-Stmt       := LetStmt | CallStmt | IfStmt
+Body       := Stmt* (Expr | WhenExpr)?
+Stmt       := LetStmt | CallStmt | WhenStmt
 LetStmt    := "let" ident (":" Type)? "=" Expr
 CallStmt   := Postfix                      # bare call used for its effect
-IfStmt     := IfExpr                       # branch values discarded
+WhenStmt   := WhenExpr                     # branch values discarded
 Expr       := Binary
 Binary     := Unary (binop Unary)*         # precedence climbing, see the table
 Unary      := "-" Unary | Postfix
 Postfix    := Atom ( "(" Args? ")" | "." ident )*
-Atom       := sym | string | int | atom | "(" Expr ")" | IfExpr | "..."
-IfExpr     := "if" Expr "{" Body "}" ("else" (IfExpr | "{" Body "}"))?
+Atom       := sym | string | int | atom | "(" Expr ")" | WhenExpr | "..."
+WhenExpr   := "when" Citation "{" Body "}"
+              ("else" (WhenExpr | "{" Body "}"))?
+Citation   := NAME ("(" CondArgs ")")?     # Bool verb or Bool symbol
+CondArgs   := CondArg ("," CondArg)* [","]
+CondArg    := sym | atom | STRING | INT    # no nested expressions
 Args       := Expr ("," Expr)* [","]
 sym        := ident ("." ident)*            # lexer merges dotted names
 atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
 ```
+
+### M9a rules
+
+1. **Citation-only conditions.** A `when` condition is a citation, never an
+   operator expression: a Bool verb instance (`is_positive(n)`) or a
+   Bool-typed symbol (a parameter or an earlier `let`, e.g.
+   `let ok = n < 0` then `when ok`). Comparison or arithmetic in a condition
+   is `E_PARSE` with the migration hint ("move the computation to a `let` or a
+   condition verb"). `if`/`else` are retired and produce the same hint; run
+   `belay migrate` (M9b) to rewrite them.
+2. **`else when` chains.** `when c1 { ... } else when c2 { ... } else { ... }`
+   nests in the else position. Canonical form keeps the chain on the
+   closing-brace line.
+3. **Statement vs expression.** In value position (a `let` initializer, a call
+   argument, the final expression) a `when` requires an `else` and every
+   branch must end in a value. In statement position `else` is optional; a
+   false condition with no `else` is a runtime error (`E_RUNTIME`: "when fell
+   through — add an else branch"), never a silent skip.
+4. **Branch assumptions (provability boost).** The condition is assumed in the
+   then branch's VCs and its negation in the else branch's VCs. Branches only
+   add assumptions, so provability is monotone.
+5. **Base condition verbs.** `is_positive`, `is_zero`, `is_negative`,
+   `is_empty`, `nonempty`, `in_range(lo, x, hi)`, `expired(now, t)`,
+   `is_less_than`, `is_at_most`, `is_equal`, `is_not_equal`,
+   `is_greater_than`, `is_at_least`. Int-shaped verbs have fragment-decidable
+   SMT encodings (`is_negative(n)` is `(< n 0)`); `in_range` is **half-open
+   `[lo, hi)`**; `expired(now, t)` means `now > t`; string predicates stay
+   opaque to the proof fragment. Base verbs execute as citations in the
+   interpreter and C backend; `divisible_by` waits for M9b's modulo decision.
+6. **Holes.** `...` is a typed hole; a hole is not a citation. Bind it first
+   (`let c = ...`) and cite `c` as a Bool symbol.
 
 Rules:
 

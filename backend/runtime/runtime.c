@@ -924,6 +924,35 @@ bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
     return bel_unit();
 }
 
+/* bel_rt_when_fallthrough reports a `when` with no else whose condition was
+ * false. Silent skipping would hide a wrong program shape; this matches
+ * interp.evalWhen exactly. */
+bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col) {
+    const char *hints[3];
+    hints[0] = "`when` with no `else` is only total when the condition always holds";
+    hints[1] = "add `else { ... }` to cover the false case";
+    hints[2] = "or use `dispatch` over a declared partition (M9b)";
+    bel_die("E_RUNTIME", line, col, "when fell through — add an else branch",
+            hints, 3);
+    (void)g;
+    return bel_unit();
+}
+
+/* bel_rt_condition_verb reports a condition verb the native backend cannot
+ * execute. Base condition verbs lower to operator helpers; anything else is a
+ * project/opaque verb whose definition the C backend does not have (M9b). */
+bel_val bel_rt_condition_verb(bel_gym *g, const char *name, int line, int col) {
+    char msg[256];
+    const char *hints[2];
+    snprintf(msg, sizeof msg, "condition verb `%s` is not executable in the C backend",
+             name);
+    hints[0] = "Base condition verbs (is_positive, is_less_than, ...) run natively";
+    hints[1] = "cite a Base condition verb, or bind a Bool and cite the symbol";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+    return bel_unit();
+}
+
 /* ------------------------------------------------------------------ */
 /* Body operators (M7.2)                                               */
 /* ------------------------------------------------------------------ */
@@ -1060,10 +1089,10 @@ int bel_cond(bel_gym *g, bel_val v, int line, int col) {
     if (v.tag == BEL_BOOL) {
         return v.b;
     }
-    snprintf(msg, sizeof msg, "`if` condition must be Bool, got %s",
+    snprintf(msg, sizeof msg, "`when` condition must be Bool, got %s",
              bel_type_name(v));
-    hints[0] = "body conditions are comparisons: `if a < b { ... }`";
-    hints[1] = "combine conditions with `and`, `or`, and `implies`";
+    hints[0] = "conditions are citations: a Bool verb or a Bool symbol";
+    hints[1] = "cite a Base condition verb, or bind a Bool and cite the symbol";
     bel_die("E_RUNTIME", line, col, msg, hints, 2);
     (void)g;
     return 0;

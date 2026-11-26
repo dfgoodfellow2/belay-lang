@@ -359,21 +359,21 @@ func TestOperatorTyping(t *testing.T) {
 `,
 		},
 		{
-			name: "if branches unify",
+			name: "when branches unify",
 			src: `fn f(a: Int, b: Int) -> Int
 {
-  if a < b { a } else { b }
+  when is_less_than(a, b) { a } else { b }
 }
 `,
 		},
 		{
-			name: "if statement with branch lets",
+			name: "when statement with branch lets",
 			src: `fn f(a: Int, out: PrintCapability) -> Int
 {
-  if a < 0 {
+  when is_negative(a) {
     let msg = "negative"
     let _ = out.print(msg)
-  }
+  } else {}
   0
 }
 `,
@@ -406,19 +406,19 @@ func TestOperatorTyping(t *testing.T) {
 		},
 		{
 			name:    "condition not bool",
-			src:     "fn f(a: Int) -> Int\n{\n  if a { 1 } else { 2 }\n}\n",
+			src:     "fn f(a: Int) -> Int\n{\n  when a { 1 } else { 2 }\n}\n",
 			wantErr: 1,
-			hints:   []string{"`if` conditions are Bool", "got `Int`"},
+			hints:   []string{"`when` conditions are Bool", "got `Int`"},
 		},
 		{
-			name:    "statement if condition not bool",
-			src:     "fn f(a: Int) -> Int\n{\n  if a {\n    0\n  }\n  0\n}\n",
+			name:    "statement when condition not bool",
+			src:     "fn f(a: Int) -> Int\n{\n  when a {\n    0\n  } else {}\n  0\n}\n",
 			wantErr: 1,
-			hints:   []string{"`if` conditions are Bool"},
+			hints:   []string{"`when` conditions are Bool"},
 		},
 		{
 			name:    "branch mismatch names both types",
-			src:     "fn f(a: Int) -> Int\n{\n  if a < 1 { 1 } else { \"x\" }\n}\n",
+			src:     "fn f(a: Int) -> Int\n{\n  when is_less_than(a, 1) { 1 } else { \"x\" }\n}\n",
 			wantErr: 1,
 			hints:   []string{"type mismatch", "got `String`", "want `Int`", "branches must produce the same type"},
 		},

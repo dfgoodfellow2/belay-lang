@@ -574,16 +574,16 @@ func TestRunInt64Wrapping(t *testing.T) {
 	}
 }
 
-// TestRunBranchesEvaluateOnlyTheTakenBranch checks if/else value selection,
-// nested else-if chains, and statement-position ifs.
-func TestRunBranchesEvaluateOnlyTheTakenBranch(t *testing.T) {
+// TestRunWhenEvaluatesOnlyTheTakenBranch checks when value selection, nested
+// else-when chains, and statement-position whens.
+func TestRunWhenEvaluatesOnlyTheTakenBranch(t *testing.T) {
 	res := runSource(t, `fn main(out: PrintCapability) -> Int
 {
   let a = 5
-  if a < 2 {
+  when is_less_than(a, 2) {
     let _ = out.print("then")
     a
-  } else if a < 10 {
+  } else when is_less_than(a, 10) {
     let _ = out.print("middle")
     a * 2
   } else {
@@ -604,9 +604,9 @@ func TestRunBranchesEvaluateOnlyTheTakenBranch(t *testing.T) {
 
 	res = runSource(t, `fn main(out: PrintCapability) -> Int
 {
-  if 1 < 2 {
+  when is_less_than(1, 2) {
     let _ = out.print("kept")
-  }
+  } else {}
   let _ = out.print("after")
   7
 }
@@ -696,5 +696,105 @@ func TestRunOperatorTypeError(t *testing.T) {
 	}
 	if !strings.Contains(res.err.Msg, "`+`") || !strings.Contains(res.err.Msg, "String") {
 		t.Fatalf("message = %q, want operator and operand type", res.err.Msg)
+	}
+}
+
+// TestRunWhenStatementAndExpression covers the two when forms: a value when
+// with an else-when chain and a Bool-symbol condition.
+func TestRunWhenStatementAndExpression(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  let n = 0 - 4
+  when is_negative(n) {
+    let z = n * 2
+    z + 1
+  } else when is_zero(n) {
+    0
+  } else {
+    -n
+  }
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(-7) {
+		t.Fatalf("value = %s, want -7", Render(res.val))
+	}
+
+	res = runSource(t, `fn main(out: PrintCapability) -> Int
+{
+  let ok = 1 < 2
+  when ok {
+    let _ = out.print("yes")
+  } else {
+    let _ = out.print("no")
+  }
+  3
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(3) || res.out != "yes\n" {
+		t.Fatalf("value/out = %s/%q, want 3/yes", Render(res.val), res.out)
+	}
+}
+
+// TestRunWhenFallthroughIsRuntimeError pins the honest no-else behavior: a
+// false condition with nowhere to go is E_RUNTIME, never a silent skip.
+func TestRunWhenFallthroughIsRuntimeError(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  when is_negative(1) {
+    0
+  }
+  7
+}
+`, 1, Options{})
+	if res.err == nil {
+		t.Fatal("expected E_RUNTIME for a when with no else that falls through")
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
+	}
+	if !strings.Contains(res.err.Msg, "when fell through") {
+		t.Fatalf("message = %q, want the fallthrough diagnostic", res.err.Msg)
+	}
+}
+
+// TestRunBaseConditionVerbs exercises the Base predicate semantics, including
+// the half-open in_range interval and expired's now > t direction.
+func TestRunBaseConditionVerbs(t *testing.T) {
+	cases := []struct {
+		pre  string
+		cond string
+		want IntValue
+	}{
+		{"", "is_positive(3)", 1},
+		{"", "is_zero(0)", 1},
+		{"  let x = 0 - 2\n", "is_negative(x)", 1},
+		{"", "in_range(1, 1, 5)", 1},
+		{"", "in_range(1, 5, 5)", 0}, // half-open: hi is excluded
+		{"", "is_less_than(1, 2)", 1},
+		{"", "is_at_most(2, 2)", 1},
+		{"", "is_greater_than(5, 1)", 1},
+		{"", "is_at_least(1, 1)", 1},
+		{"", "is_equal(3, 3)", 1},
+		{"", "is_not_equal(3, 4)", 1},
+		{"", "expired(10, 9)", 1},
+		{"", "expired(10, 10)", 0},
+		{"", `is_empty("")`, 1},
+		{"", `nonempty("x")`, 1},
+	}
+	for _, tc := range cases {
+		src := "fn main() -> Int\n{\n" + tc.pre + "  when " + tc.cond + " {\n    1\n  } else {\n    0\n  }\n}\n"
+		res := runSource(t, src, 1, Options{})
+		if res.err != nil {
+			t.Fatalf("%s: run: %v", tc.cond, res.err)
+		}
+		if res.val != tc.want {
+			t.Errorf("%s = %s, want %d", tc.cond, Render(res.val), tc.want)
+		}
 	}
 }

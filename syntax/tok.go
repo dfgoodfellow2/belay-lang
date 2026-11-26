@@ -71,8 +71,13 @@ const (
 	TokDelete
 	TokRegistry
 	TokLet
+	// TokIf and TokElse remain lexically reserved so the body parser can give
+	// a migration diagnostic. The parser never produces an if/else node.
 	TokIf
 	TokElse
+	TokWhen
+	TokDispatch
+	TokOn
 )
 
 // keywords is the language's entire reserved-word table.
@@ -102,10 +107,13 @@ var keywords = map[string]TokenKind{
 	"let":           TokLet,
 	"if":            TokIf,
 	"else":          TokElse,
+	"when":          TokWhen,
+	"dispatch":      TokDispatch,
+	"on":            TokOn,
 }
 
 // isKeyword reports whether k is a reserved word.
-func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokElse }
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokOn }
 
 // syntaxKind reports whether k starts a top-level declaration.
 func isDeclStart(k TokenKind) bool {
@@ -227,6 +235,12 @@ func (k TokenKind) String() string {
 		return "`if`"
 	case TokElse:
 		return "`else`"
+	case TokWhen:
+		return "`when`"
+	case TokDispatch:
+		return "`dispatch`"
+	case TokOn:
+		return "`on`"
 	}
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -204,6 +205,10 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 			if st.If != nil {
 				c.checkIf(fs, scope, st.If)
 			}
+		case syntax.StmtWhen:
+			if st.When != nil {
+				c.checkWhenStatement(fs, scope, st.When)
+			}
 		}
 	}
 }
@@ -247,6 +252,116 @@ func (c *checker) checkIf(fs *FunctionSummary, scope *Scope, x *syntax.IfExpr) T
 	e.Hints = append(e.Hints, "an `if` expression's branches must produce the same type")
 	c.add(e)
 	return UnknownType()
+}
+
+// checkWhenStatement checks a statement-position when: the condition must be a
+// Bool citation and each branch is checked for its contents, but branch values
+// are discarded (there is no result join in statement position).
+func (c *checker) checkWhenStatement(fs *FunctionSummary, scope *Scope, x *syntax.WhenExpr) {
+	cond := c.checkCondition(scope, x.Cond, x.CondLine, x.CondCol)
+	if !Unify(cond, BoolType()) {
+		c.add(operatorTypeError(x.CondLine, x.CondCol, cond, "Bool",
+			"`when` conditions are Bool citations: a Bool verb or a Bool symbol"))
+	}
+	c.checkBranch(fs, scope, x.Then, "when branch")
+	if x.Else != nil {
+		c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+	}
+}
+
+// checkWhen checks a `when` condition citation and its branches. The condition
+// must be Bool: either a Bool-typed symbol citation or a Bool verb instance.
+// A verb that is not in the Base table is a legal but opaque Bool citation, so
+// the checker never rejects a project verb merely because it cannot see its
+// definition. The branch assumption itself is a VC concern; this pass only
+// types the citation and the branches.
+func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExpr) Type {
+	cond := c.checkCondition(scope, x.Cond, x.CondLine, x.CondCol)
+	if !Unify(cond, BoolType()) {
+		c.add(operatorTypeError(x.CondLine, x.CondCol, cond, "Bool",
+			"`when` conditions are Bool citations: a Bool verb or a Bool symbol"))
+	}
+
+	thenT := c.checkBranch(fs, scope, x.Then, "when branch")
+	if x.Else == nil {
+		return UnitType()
+	}
+	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+
+	if joined, ok := joinIfBranches(thenT, elseT); ok {
+		return joined
+	}
+	elseLine, elseCol := branchPos(x.Else, x.Line, x.Col)
+	thenLine, thenCol := branchPos(x.Then, x.Line, x.Col)
+	e := belayerr.TypeMismatch(elseLine, elseCol, elseT.String(), thenT.String(), thenLine, thenCol)
+	e.Hints = append(e.Hints, "a `when` expression's branches must produce the same type")
+	c.add(e)
+	return UnknownType()
+}
+
+// checkCondition types a condition citation and returns its type. A bare symbol
+// citation resolves like any body symbol (so a Bool parameter or Bool let is
+// legal). A verb citation is Bool; Base verbs additionally check arity and
+// argument sorts, while unknown verbs stay opaque Bool.
+func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col int) Type {
+	if !v.HasArgs {
+		return c.checkSym(scope, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
+	}
+	if base, ok := syntax.LookupBaseConditionVerb(v.Name); ok {
+		if len(v.Args) != len(base.Args) {
+			e := belayerr.TypeMismatch(line, col,
+				fmt.Sprintf("%d argument(s)", len(v.Args)),
+				fmt.Sprintf("%d argument(s)", len(base.Args)), line, col)
+			e.Hints = append(e.Hints, "`"+v.Name+"` is a Base condition verb with fixed arity")
+			c.add(e)
+			return BoolType()
+		}
+		for i, a := range v.Args {
+			got, ok := c.conditionArgType(scope, a, line, col)
+			if !ok || got.Unknown {
+				continue
+			}
+			var want Type
+			switch base.Args[i] {
+			case syntax.CondInt:
+				want = IntType()
+			case syntax.CondString:
+				want = Type{Text: "String"}
+			default:
+				continue
+			}
+			if !Unify(got, want) {
+				c.add(operatorTypeError(line, col, got, want.String(),
+					fmt.Sprintf("`%s` argument %d expects `%s`", v.Name, i+1, want.String())))
+			}
+		}
+		return BoolType()
+	}
+	// A project or unknown verb: resolve symbol arguments so typos surface,
+	// but keep the result Bool and its meaning opaque.
+	for _, a := range v.Args {
+		if a.Kind == syntax.ArgSym {
+			c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col})
+		}
+	}
+	return BoolType()
+}
+
+// conditionArgType infers the type of one condition-verb argument. Condition
+// arguments are citations (symbols, atoms, literals), so inference is direct.
+func (c *checker) conditionArgType(scope *Scope, a syntax.Arg, line, col int) (Type, bool) {
+	switch a.Kind {
+	case syntax.ArgSym:
+		return c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col}), true
+	case syntax.ArgAtom:
+		return Type{Text: "Atom"}, true
+	case syntax.ArgLiteral:
+		if a.Lit == syntax.LitString {
+			return Type{Text: "String"}, true
+		}
+		return IntType(), true
+	}
+	return UnknownType(), false
 }
 
 // joinIfBranches joins the types of an if expression's two branches. It is
@@ -460,6 +575,8 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return c.checkUnary(fs, scope, x)
 	case *syntax.IfExpr:
 		return c.checkIf(fs, scope, x)
+	case *syntax.WhenExpr:
+		return c.checkWhen(fs, scope, x)
 	}
 	return UnknownType()
 }
@@ -651,6 +768,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.UnaryExpr:
 		return x.Line, x.Col
 	case *syntax.IfExpr:
+		return x.Line, x.Col
+	case *syntax.WhenExpr:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

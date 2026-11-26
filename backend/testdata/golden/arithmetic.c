@@ -8,16 +8,15 @@ static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0);
 static bel_val fn_clamp_low(bel_gym *g, int line, int col, bel_val p0) {
   bel_enter(g, line, col);
   bel_tick(g, 3, 3);
-  bel_tick(g, 3, 6);
-  bel_tick(g, 3, 6);
-  bel_tick(g, 3, 10);
-  bel_val t0 = bel_lt(g, p0, bel_int(INT64_C(0)), 3, 6);
+  bel_tick(g, 3, 8);
+  bel_tick(g, 3, 8);
+  bel_val t0 = bel_lt(g, p0, bel_int(INT64_C(0)), 3, 8);
   bel_val t1;
   if (bel_cond(g, t0, 3, 3)) {
-  bel_tick(g, 3, 14);
+  bel_tick(g, 3, 25);
   t1 = bel_int(INT64_C(0));
   } else {
-  bel_tick(g, 3, 25);
+  bel_tick(g, 3, 36);
   t1 = p0;
   }
   bel_leave(g);

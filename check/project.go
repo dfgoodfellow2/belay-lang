@@ -506,6 +506,16 @@ func inferExprType(e syntax.BodyExpr, env map[string]Type) Type {
 			return thenT
 		}
 		return UnknownType()
+	case *syntax.WhenExpr:
+		if x.Else == nil {
+			return UnitType()
+		}
+		thenT := inferBranchType(x.Then, env)
+		elseT := inferBranchType(x.Else, env)
+		if thenT.Unknown == elseT.Unknown && thenT.Text == elseT.Text {
+			return thenT
+		}
+		return UnknownType()
 	}
 	return UnknownType()
 }

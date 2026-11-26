@@ -230,13 +230,14 @@ func TestSMTChainedLetInlining(t *testing.T) {
 	}
 }
 
-// TestSMTGoldenITE pins if/else translation: branches become an SMT ite, so
-// branchy linear bodies stay provable.
+// TestSMTGoldenITE pins when translation: branches become an SMT ite and the
+// citation is encoded as its Base relation, so branchy linear bodies stay
+// provable.
 func TestSMTGoldenITE(t *testing.T) {
 	res := proveTranslations(t, `fn pick(a: Int, b: Int) -> Int
   ensures smt.le(m, b)
 {
-  let m = if a < b { a } else { b }
+  let m = when is_less_than(a, b) { a } else { b }
   m
 }
 `)
@@ -246,6 +247,66 @@ func TestSMTGoldenITE(t *testing.T) {
 	}
 	if c.VC.Opaque {
 		t.Error("ite over integer branches must be interpreted")
+	}
+}
+
+// TestWhenBranchAssumptions is the M9a provability-boost translation test: a
+// when produces one VC per path, and each path carries its condition (or its
+// negation) as an assumption. `is_negative(n)` is a Base verb, so it encodes
+// as the relation `(< n 0)` rather than an opaque predicate.
+func TestWhenBranchAssumptions(t *testing.T) {
+	res := proveTranslations(t, `fn abs(n: Int) -> Int
+  ensures smt.le(0, result)
+{
+  when is_negative(n) { -n } else { n }
+}
+`)
+	if len(res.Claims) != 2 {
+		t.Fatalf("claims = %d, want 2 paths", len(res.Claims))
+	}
+	var positive, negative bool
+	for _, c := range res.Claims {
+		for _, a := range c.VC.Assumptions {
+			if a == "(< n 0)" {
+				negative = true
+			}
+			if a == "(not (< n 0))" {
+				positive = true
+			}
+		}
+	}
+	if !negative {
+		t.Errorf("missing then-branch assumption `(< n 0)`; claims: %#v", res.Claims)
+	}
+	if !positive {
+		t.Errorf("missing else-branch assumption `(not (< n 0))` (the negation)")
+	}
+}
+
+// TestWhenBoolSymbolAssumption checks the Bool-symbol citation path: a Bool let
+// is inlined for the condition, so the branch assumption is the defining
+// relation, not an opaque constant.
+func TestWhenBoolSymbolAssumption(t *testing.T) {
+	res := proveTranslations(t, `fn abs(n: Int) -> Int
+  ensures smt.le(0, result)
+{
+  let negative = n < 0
+  when negative { -n } else { n }
+}
+`)
+	var negative, positive bool
+	for _, c := range res.Claims {
+		for _, a := range c.VC.Assumptions {
+			if a == "(< n 0)" {
+				negative = true
+			}
+			if a == "(not (< n 0))" {
+				positive = true
+			}
+		}
+	}
+	if !negative || !positive {
+		t.Fatalf("Bool-symbol assumptions = then %v else %v; want both relations", negative, positive)
 	}
 }
 

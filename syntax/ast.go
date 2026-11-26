@@ -298,20 +298,24 @@ const (
 	StmtLet StmtKind = iota
 	// StmtExpr is a bare call used for its effect; its value is discarded.
 	StmtExpr
-	// StmtIf is an `if` used for control flow; any branch value is discarded.
+	// StmtIf is the retired if/else statement form. The parser no longer
+	// produces it; the kind remains so historical tooling compiles.
 	StmtIf
+	// StmtWhen is a `when` used for control flow; a branch value is discarded.
+	StmtWhen
 )
 
 // Stmt is one body statement. `let` bindings use Name/Ann/Value; a discarded
-// call uses Value; an `if` statement uses If.
+// call uses Value; a `when` statement uses When.
 type Stmt struct {
 	Kind            StmtKind
 	Name            string
 	Ann             *Type // nil when the binding is inferred
 	AnnLine, AnnCol int   // position of the annotation type, when present
 	Value           BodyExpr
-	If              *IfExpr
-	Line, Col       int // position of the statement
+	If              *IfExpr   // retired; always nil from the M9 parser
+	When            *WhenExpr // set for StmtWhen
+	Line, Col       int       // position of the statement
 }
 
 // BodyExpr is an expression in a body. v1 operators are `+ - *`, unary `-`,
@@ -368,14 +372,29 @@ type UnaryExpr struct {
 	Line, Col int
 }
 
-// IfExpr is an if/else expression or statement. Then is always present; Else
-// is nil for an if used as a statement. Each branch is a body: a statement
-// list plus an optional ending value.
+// IfExpr is the retired if/else node. The M9 parser never produces it; it is
+// retained only so historical callers compile. New code must use WhenExpr.
 type IfExpr struct {
 	Cond      BodyExpr
 	Then      *Body
 	Else      *Body
 	Line, Col int
+}
+
+// WhenExpr is the single branch idiom: `when <citation> { ... } else { ... }`.
+// The condition is a citation, never an operator expression: either a Bool
+// verb instance such as `is_positive(n)` or a Bool-typed symbol such as a
+// let-bound `ok`. Else is nil for a statement-position when.
+//
+// `else when ...` chains are encoded as Else holding a body whose Result is the
+// nested WhenExpr, mirroring the retired else-if encoding, so canonical
+// rendering reproduces the chain.
+type WhenExpr struct {
+	Cond              VerbInstance
+	CondLine, CondCol int
+	Then              *Body
+	Else              *Body
+	Line, Col         int
 }
 
 // HoleExpr is a typed hole: `...` in a body. Holes are reported, never filled.
@@ -398,5 +417,6 @@ func (*FieldBodyExpr) bodyExpr() {}
 func (*BinExpr) bodyExpr()       {}
 func (*UnaryExpr) bodyExpr()     {}
 func (*IfExpr) bodyExpr()        {}
+func (*WhenExpr) bodyExpr()      {}
 func (*HoleExpr) bodyExpr()      {}
 func (*ParenBodyExpr) bodyExpr() {}

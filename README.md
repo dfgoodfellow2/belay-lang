@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M8 implementation**: the surface
+This repository is the compiler. It is the **M9a implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -27,7 +27,9 @@ write-class capabilities, and the **taint tracking** of M8: `Tainted<T>` values
 cannot flow into a `Validated<T>` or plain position without an explicit
 sanitizing call, so injection and XSS become compile-time type errors with
 **zero runtime cost**. Foreign results are `Tainted` by default; the audited
-trusted tier returns clean values.
+trusted tier returns clean values. M9a replaces `if`/`else` with one branch
+idiom, **`when`**: a condition is a citation (a Bool verb or a Bool symbol),
+and each branch assumes its condition — the **provability boost**.
 
 ## The pitch
 
@@ -54,12 +56,14 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M8
+## Status: M9a
 
 | Piece | State |
 |---|---|
 | Lexer, parser for all six declaration forms | done |
-| Parsed bodies: `let` bindings plus an implicit-return expression | done |
+| Parsed bodies: `let` bindings, `when` branches, implicit-return expression | done |
+| `when` one-idiom branches: else-when chains, Bool-symbol conditions, Base condition verbs | done (M9a) |
+| Branch assumptions in VCs (condition in the then body, negation in the else body) | done (M9a) |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -143,6 +147,11 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   plus the `registry` file pragma.
 - Function and route bodies are parsed as `let` bindings followed by one
   implicit-return expression. `...` is a typed hole.
+- Branch conditions are **citation only** (M9a): `when is_negative(n) { ... }`
+  or `when ok { ... }` for a Bool-typed symbol. `else when` chains nest in the
+  else position. A comparison or arithmetic expression in a condition is
+  `E_PARSE` with a migration hint; `if`/`else` are retired with the same hint
+  (`belay migrate` automates the rewrite in M9b).
 - Contracts use symbol citations only (`requires` / `ensures`), never an
   expression sub-language.
 - Law claims support `== != < <= in and or implies`, plus `->` as a synonym
@@ -181,6 +190,15 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   that. There is no implicit conversion: the explicit `validate(...)` (or any
   call whose declared result says `Validated<T>`) is the design, and taint is
   purely compile-time, so the interpreter and C backend are unchanged.
+- The M9a **provability boost**: a `when` condition becomes an assumption in
+  the branch body's VC, and its negation becomes the else body's assumption.
+  `testdata`'s `TestWhenBranchAssumptionProves` proves `ensures smt.le(0,
+  result)` for both `when is_negative(n) { -n } else { n }` and the
+  Bool-symbol form — 4 claims, 0 violated, 0 unknown under z3. Base condition
+  verbs (`is_positive`, `is_negative`, `is_zero`, `is_less_than`, ...,
+  `in_range` [half-open `[lo, hi)`], `expired` [`now > t`], `is_empty`,
+  `nonempty`) encode as real SMT relations, not opaque predicates. Using a
+  Base verb in a value position is still an unknown call (M9b).
 - Taint-aware boundary rules: a tainted branch taints an `if`/`else` result
   (taint never disappears through a branch join); `==`/`!=` may compare a
   tainted value with its clean payload (comparison is not a sink); and
@@ -506,6 +524,8 @@ site and its verdict.
 
 ### What does not exist yet
 
+`dispatch` over a law-declared partition and the `belay migrate` rewrite
+tool are M9b; `dispatch` currently reports "not implemented yet (M9b)".
 No guard coverage, and taint stops at the shapes the checker can see. Body
 checking is still deliberately small in the places that matter for taint:
 capability method results are opaque, and there is no standard library to give
@@ -595,6 +615,7 @@ belay/
   syntax/ast.go              # AST; body expressions; no positions in the tree
   syntax/parse.go            # table-free recursive descent + route-name checks
   syntax/body.go             # body parser, canonical body rendering, block sites
+  syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
   syntax/registry.go         # VERBS append-only and duplicate-name checks
   check/check.go             # bidirectional body checker
   check/types.go             # semantic types, Unknown sentinel, unification
@@ -641,6 +662,8 @@ belay/
   testdata/project/external.belay    # an external call is recorded, not an error
   testdata/taint/injection.belay     # flagship: Tainted -> Validated sink is E_TAINT
   testdata/taint/sanitized.belay     # explicit sanitize clears the flow
+  testdata/m7/ifelse.belay           # M9a when-form: else-when chain + statement guard
+  testdata/m7/holes.belay            # holes compose with operators and Bool conditions
 ```
 
 ## Example
