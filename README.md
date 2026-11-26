@@ -374,7 +374,7 @@ expressible as a `law`. The translator's structural len-concat rewrite makes
 length laws directly on its interpolated literals: 8 PROVEN in `emitter.belay`
 (the three wrappers, a two-hole `tagged_line` interpolation law, the frame's
 total length, its 16-byte prefix, its 24-byte suffix, and the assembly-sum
-identity) plus the 3 quantified laws in `emitter_laws.belay`.
+identity) plus the 3 PROVEN claims in `emitter_laws.belay`.
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
 something: it checks the boring, simply-typed core locally, records the
