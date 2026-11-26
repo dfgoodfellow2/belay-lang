@@ -32,6 +32,8 @@ typedef enum {
     BEL_FSNODE,
     BEL_AUDIT,
     BEL_LIST,
+    BEL_RECORD,
+    BEL_ENUM,
     BEL_CAP
 } bel_tag;
 
@@ -50,8 +52,10 @@ struct bel_val {
     char *content;      /* FsNode content */
     bel_field *fields;  /* Row fields */
     int nfields;
-    bel_val *items;     /* List items */
+    bel_val *items;     /* List items; enum payload is items[0] */
     int nitems;
+    char *type_name;    /* Record/Enum declared type */
+    char *case_name;    /* Enum case */
     int64_t seq;        /* AuditEntry sequence number */
     bel_tag evtag;      /* AuditEntry event tag (String or Atom) */
     char *evs;          /* AuditEntry event payload */
@@ -97,6 +101,20 @@ bel_val bel_bool(int b);
 bel_val bel_string(const char *s);
 bel_val bel_atom(const char *s);
 bel_val bel_cap(const char *kind, const char *label);
+
+/* M14b user-defined values. Records carry their declared type and field table
+ * (declaration order); enums carry type, case, and an optional payload. */
+bel_val bel_record(const char *type, const char *const *names,
+                   bel_val *vals, int n);
+bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
+                        bel_val *vals, int n, int line, int col);
+bel_val bel_enum(const char *type, const char *case_name, int has_payload,
+                 bel_val payload);
+int bel_enum_is(bel_gym *g, bel_val v, const char *case_name, int line, int col);
+bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
+                           int line, int col);
+bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col);
 
 /* Evaluation helpers used by generated code. Every diagnostic-producing
  * helper either returns a value or terminates the process with a structured

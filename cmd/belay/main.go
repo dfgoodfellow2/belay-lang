@@ -34,6 +34,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	belayfmt "github.com/belay-lang/belay/fmt"
+	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -129,6 +130,28 @@ func allFieldChecks(res *check.Result) []check.FieldCheck {
 	var out []check.FieldCheck
 	for _, fn := range res.Summary.Functions {
 		out = append(out, fn.FieldChecks...)
+	}
+	return out
+}
+
+// fieldObligations converts the checker's INFO records into the interpreter's
+// runtime-check set. A statically proven claim has no record, so no guard is
+// inserted for it in either runtime.
+func fieldObligations(res *check.Result) []interp.FieldObligation {
+	checks := allFieldChecks(res)
+	if len(checks) == 0 {
+		return nil
+	}
+	out := make([]interp.FieldObligation, len(checks))
+	for i, c := range checks {
+		out[i] = interp.FieldObligation{
+			Function:     c.Function,
+			Construction: c.Construction,
+			Field:        c.Field,
+			Claim:        c.Claim,
+			Line:         c.Line,
+			Col:          c.Col,
+		}
 	}
 	return out
 }

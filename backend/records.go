@@ -1,0 +1,314 @@
+package backend
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// This file lowers M14b's user-defined-type runtime to C: record construction,
+// record update, enum construction, enum dispatch, and the field-claim guards.
+// Every helper call and every evaluation order mirrors interp/records.go, so a
+// compiled binary and `belay run` are byte-identical (the differential suite).
+
+// construction lowers a memberwise struct construction and its guards.
+func (fe *fnEmitter) construction(x *syntax.CallBodyExpr, t *interp.TypeInfo) string {
+	vals := make(map[string]string, len(t.Fields))
+	exprs := make(map[string]syntax.BodyExpr, len(t.Fields))
+	for _, a := range x.Args {
+		na, ok := a.(*syntax.NamedArgExpr)
+		if !ok {
+			continue
+		}
+		v := fe.expr(na.Value)
+		vals[na.Name] = v
+		exprs[na.Name] = na.Value
+	}
+	names := make([]string, 0, len(t.Fields))
+	values := make([]string, 0, len(t.Fields))
+	for _, f := range t.Fields {
+		names = append(names, f.Name)
+		if v, ok := vals[f.Name]; ok {
+			values = append(values, v)
+		} else {
+			values = append(values, "bel_unit()")
+		}
+	}
+	rec := fe.temp()
+	if len(names) == 0 {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_record(%s, NULL, NULL, 0);\n", rec, cString(t.Name))
+		return rec
+	}
+	nameArr := fmt.Sprintf("rn%d", fe.arrs)
+	valArr := fmt.Sprintf("rv%d", fe.arrs)
+	fe.arrs++
+	fmt.Fprintf(fe.w, "  const char *%s[%d] = {%s};\n", nameArr, len(names), cStringList(names))
+	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", valArr, len(values), strings.Join(values, ", "))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_record(%s, %s, %s, %d);\n",
+		rec, cString(t.Name), nameArr, valArr, len(names))
+	for _, f := range t.Fields {
+		if f.Claim == nil {
+			continue
+		}
+		valueExpr := exprs[f.Name]
+		line, col := bodyExprPos(valueExpr)
+		if !fe.needs(t.Name, f.Name, line, col) {
+			continue
+		}
+		cond := fe.claimCond(f.Claim, vals, line, col)
+		if cond == "" {
+			continue
+		}
+		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
+			cond, cString(f.ClaimText), line, col)
+	}
+	return rec
+}
+
+// update lowers `{ recv | field = value, ... }` and re-checks only changed
+// fields' claims.
+func (fe *fnEmitter) update(x *syntax.UpdateExpr) string {
+	recv := fe.expr(x.Recv)
+	typ := fe.exprType(x.Recv)
+	t := fe.types[typ]
+
+	changed := make(map[string]string, len(x.Fields))
+	exprs := make(map[string]syntax.BodyExpr, len(x.Fields))
+	var order []string
+	for _, ch := range x.Fields {
+		v := fe.expr(ch.Value)
+		changed[ch.Name] = v
+		exprs[ch.Name] = ch.Value
+		order = append(order, ch.Name)
+	}
+	names := order
+	values := make([]string, 0, len(order))
+	for _, n := range order {
+		values = append(values, changed[n])
+	}
+	rec := fe.temp()
+	if len(names) == 0 {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_record_with(g, %s, NULL, NULL, 0, %d, %d);\n",
+			rec, recv, x.Line, x.Col)
+		return rec
+	}
+	nameArr := fmt.Sprintf("un%d", fe.arrs)
+	valArr := fmt.Sprintf("uv%d", fe.arrs)
+	fe.arrs++
+	fmt.Fprintf(fe.w, "  const char *%s[%d] = {%s};\n", nameArr, len(names), cStringList(names))
+	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", valArr, len(values), strings.Join(values, ", "))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_record_with(g, %s, %s, %s, %d, %d, %d);\n",
+		rec, recv, nameArr, valArr, len(names), x.Line, x.Col)
+	if t == nil {
+		return rec
+	}
+	// Bind every field for claim evaluation: changed fields use their new
+	// temps, unchanged fields are read from the new record.
+	bind := make(map[string]string, len(t.Fields))
+	for _, f := range t.Fields {
+		if v, ok := changed[f.Name]; ok {
+			bind[f.Name] = v
+			continue
+		}
+		tmp := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_get_field(g, %s, %s, %d, %d);\n",
+			tmp, rec, cString(f.Name), x.Line, x.Col)
+		bind[f.Name] = tmp
+	}
+	for _, name := range order {
+		f := t.Field(name)
+		if f == nil || f.Claim == nil {
+			continue
+		}
+		valueExpr := exprs[name]
+		line, col := bodyExprPos(valueExpr)
+		if !fe.needs(t.Name, f.Name, line, col) {
+			continue
+		}
+		cond := fe.claimCond(f.Claim, bind, line, col)
+		if cond == "" {
+			continue
+		}
+		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
+			cond, cString(f.ClaimText), line, col)
+	}
+	return rec
+}
+
+// enumConstruction lowers `SessionState.authed(p)`.
+func (fe *fnEmitter) enumConstruction(x *syntax.CallBodyExpr, t *interp.TypeInfo, caseName string) string {
+	cs := t.Case(caseName)
+	tmp := fe.temp()
+	if cs == nil || !cs.HasPayload {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+			tmp, cString(t.Name), cString(caseName))
+		return tmp
+	}
+	if len(x.Args) != 1 {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+			tmp, cString(t.Name), cString(caseName))
+		return tmp
+	}
+	payload := fe.expr(x.Args[0])
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 1, %s);\n",
+		tmp, cString(t.Name), cString(caseName), payload)
+	return tmp
+}
+
+// enumDispatchChain emits the case chain for an enum-typed dispatch. The
+// subject is evaluated once by dispatchStmt; matching is by case value, exactly
+// as interp.evalEnumDispatch.
+func (fe *fnEmitter) enumDispatchChain(d *syntax.DispatchStmt, t *interp.TypeInfo, i int, subj, out string) {
+	if i >= len(d.Cases) {
+		fmt.Fprintf(fe.w, "  %s = bel_rt_enum_dispatch_fallthrough(g, %d, %d);\n", out, d.Line, d.Col)
+		return
+	}
+	cs := d.Cases[i]
+	fmt.Fprintf(fe.w, "  if (bel_enum_is(g, %s, %s, %d, %d)) {\n",
+		subj, cString(cs.Cond.Name), cs.CondLine, cs.CondCol)
+	fe.withScope(func() {
+		if ci := t.Case(cs.Cond.Name); ci != nil && ci.HasPayload && len(cs.Cond.Args) == 1 {
+			pay := fe.temp()
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_enum_payload(g, %s, %d, %d);\n",
+				pay, subj, cs.CondLine, cs.CondCol)
+			fe.env[cs.Cond.Args[0].Value] = pay
+		}
+		fe.stmts(cs.Body.Stmts)
+		if cs.Body.HasResult {
+			fmt.Fprintf(fe.w, "  %s = %s;\n", out, fe.expr(cs.Body.Result))
+		} else {
+			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", out)
+		}
+	})
+	fmt.Fprintf(fe.w, "  } else {\n")
+	fe.enumDispatchChain(d, t, i+1, subj, out)
+	fmt.Fprintf(fe.w, "  }\n")
+}
+
+// claimCond renders a field claim as a C Bool bel_val expression.
+func (fe *fnEmitter) claimCond(e syntax.Expr, vals map[string]string, line, col int) string {
+	switch x := e.(type) {
+	case *syntax.BinaryExpr:
+		l := fe.claimTerm(x.Left, vals)
+		r := fe.claimTerm(x.Right, vals)
+		switch x.Op {
+		case "<":
+			return fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", l, r, line, col)
+		case "<=":
+			return fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", l, r, line, col)
+		case ">":
+			return fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", r, l, line, col)
+		case ">=":
+			return fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", r, l, line, col)
+		case "==":
+			return fmt.Sprintf("bel_eq(g, %s, %s, %d, %d)", l, r, line, col)
+		case "!=":
+			return fmt.Sprintf("bel_ne(g, %s, %s, %d, %d)", l, r, line, col)
+		case "and":
+			return fmt.Sprintf("bel_and(g, %s, %s, %d, %d)", l, r, line, col)
+		case "or":
+			return fmt.Sprintf("bel_or(g, %s, %s, %d, %d)", l, r, line, col)
+		case "implies":
+			return fmt.Sprintf("bel_implies(g, %s, %s, %d, %d)", l, r, line, col)
+		}
+	}
+	return ""
+}
+
+// claimTerm renders an integer term in a field claim.
+func (fe *fnEmitter) claimTerm(e syntax.Expr, vals map[string]string) string {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		if v, ok := vals[x.Name]; ok {
+			return v
+		}
+		return "bel_unit()"
+	case *syntax.LitExpr:
+		if x.Kind == syntax.LitInt {
+			if _, err := strconv.ParseInt(x.Text, 10, 64); err == nil {
+				return "bel_int(INT64_C(" + x.Text + "))"
+			}
+		}
+	case *syntax.NegExpr:
+		return fmt.Sprintf("bel_neg(g, %s, 0, 0)", fe.claimTerm(x.Operand, vals))
+	case *syntax.BinaryExpr:
+		l := fe.claimTerm(x.Left, vals)
+		r := fe.claimTerm(x.Right, vals)
+		switch x.Op {
+		case "+":
+			return fmt.Sprintf("bel_add(g, %s, %s, 0, 0)", l, r)
+		case "-":
+			return fmt.Sprintf("bel_sub(g, %s, %s, 0, 0)", l, r)
+		case "*":
+			return fmt.Sprintf("bel_mul(g, %s, %s, 0, 0)", l, r)
+		}
+	}
+	return "bel_unit()"
+}
+
+// exprType infers the declared struct/enum type of a simple expression for
+// update/claim lowering. Unknown answers ""; the caller then skips claim
+// guards rather than guessing.
+func (fe *fnEmitter) exprType(e syntax.BodyExpr) string {
+	switch x := e.(type) {
+	case *syntax.ParenBodyExpr:
+		return fe.exprType(x.Inner)
+	case *syntax.SymExpr:
+		if strings.Contains(x.Name, ".") {
+			return ""
+		}
+		return fe.tenv[x.Name]
+	case *syntax.CallBodyExpr:
+		sym, ok := x.Callee.(*syntax.SymExpr)
+		if !ok {
+			return ""
+		}
+		if !strings.Contains(sym.Name, ".") {
+			if t := fe.types[sym.Name]; t != nil && !t.Enum {
+				return t.Name
+			}
+			return ""
+		}
+		head, rest, tail := splitSymbol(sym.Name)
+		if tail && !strings.Contains(rest, ".") {
+			if t := fe.types[head]; t != nil && t.Enum {
+				return t.Name
+			}
+		}
+	case *syntax.UpdateExpr:
+		return fe.exprType(x.Recv)
+	}
+	return ""
+}
+
+// needs reports whether a site carries a required runtime check. A nil check
+// set means "check every claim" (the no-summary fallback).
+func (fe *fnEmitter) needs(typ, field string, line, col int) bool {
+	if fe.checks == nil {
+		return true
+	}
+	return fe.checks[obligationKey(fe.fn, typ, field, line, col)]
+}
+
+func obligationKey(fn, typ, field string, line, col int) string {
+	return fn + "|" + typ + "|" + field + "|" + strconv.Itoa(line) + "|" + strconv.Itoa(col)
+}
+
+func typeHead(text string) string {
+	text = strings.TrimSpace(text)
+	if i := strings.IndexAny(text, "<([| "); i >= 0 {
+		text = strings.TrimSpace(text[:i])
+	}
+	return text
+}
+
+func cStringList(items []string) string {
+	parts := make([]string, len(items))
+	for i, s := range items {
+		parts[i] = cString(s)
+	}
+	return strings.Join(parts, ", ")
+}

@@ -31,6 +31,7 @@ type Interp struct {
 	maxDepth int
 	steps    int
 	depth    int
+	fnName   string // current function, for runtime field-check lookup
 }
 
 // New builds an interpreter. The gym supplies capability values and the print
@@ -88,6 +89,9 @@ func (in *Interp) invoke(fn *Func, args []Value, line, col int) (Value, *belayer
 	}
 	in.depth++
 	defer func() { in.depth-- }()
+	savedFn := in.fnName
+	in.fnName = fn.Name
+	defer func() { in.fnName = savedFn }()
 
 	env := NewEnv(nil)
 	for i, p := range fn.Params {
@@ -190,6 +194,8 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.getField(recv, x.Name, x.Line, x.Col)
 	case *syntax.CallBodyExpr:
 		return in.evalCall(env, x)
+	case *syntax.UpdateExpr:
+		return in.evalUpdate(env, x)
 	case *syntax.BinExpr:
 		return in.evalBin(env, x)
 	case *syntax.UnaryExpr:
@@ -383,6 +389,21 @@ func (in *Interp) evalWhen(env *Env, x *syntax.WhenExpr) (Value, *belayerr.Err) 
 func (in *Interp) evalDispatch(env *Env, d *syntax.DispatchStmt) (Value, *belayerr.Err) {
 	if err := in.tick(d.Line, d.Col); err != nil {
 		return nil, err
+	}
+	// M14b: `dispatch s on EnumName` is enum-subject dispatch. The label names
+	// the enum type; matching is by case value, not by condition verbs.
+	if t := in.prog.Types[d.Partition]; t != nil && t.Enum {
+		subj, err := in.eval(env, &syntax.SymExpr{Name: d.Subject, Line: d.Line, Col: d.Col})
+		if err != nil {
+			return nil, err
+		}
+		ev, ok := subj.(EnumValue)
+		if !ok {
+			return nil, belayerr.Runtime(d.Line, d.Col,
+				"enum dispatch subject is not an enum value: got "+TypeName(subj),
+				"`dispatch x on "+d.Partition+"` expects x: "+d.Partition)
+		}
+		return in.evalEnumDispatch(env, d, ev)
 	}
 	for _, cs := range d.Cases {
 		cond, err := in.evalCondition(env, cs.Cond, cs.CondLine, cs.CondCol)
@@ -626,6 +647,37 @@ func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 	case UnitValue:
 		_, ok := r.(UnitValue)
 		return ok, nil
+	case *RecordValue:
+		// Structural equality: same declared type and every field equal.
+		rv, ok := r.(*RecordValue)
+		if !ok || lv == nil || rv == nil || lv.Type != rv.Type || len(lv.Fields) != len(rv.Fields) {
+			return false, nil
+		}
+		for name, lf := range lv.Fields {
+			rf, ok := rv.Fields[name]
+			if !ok {
+				return false, nil
+			}
+			eq, err := equalValues(lf, rf, line, col)
+			if err != nil || !eq {
+				return eq, err
+			}
+		}
+		return true, nil
+	case EnumValue:
+		// Enums are equal when the type and case match and the payloads (when
+		// present) are structurally equal.
+		rv, ok := r.(EnumValue)
+		if !ok || lv.Type != rv.Type || lv.Case != rv.Case {
+			return false, nil
+		}
+		if (lv.Payload == nil) != (rv.Payload == nil) {
+			return false, nil
+		}
+		if lv.Payload == nil {
+			return true, nil
+		}
+		return equalValues(lv.Payload, rv.Payload, line, col)
 	default:
 		return false, belayerr.Runtime(line, col,
 			"equality is not defined over "+TypeName(l),
@@ -699,6 +751,16 @@ func (in *Interp) getField(v Value, name string, line, col int) (Value, *belayer
 func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
 	switch callee := x.Callee.(type) {
 	case *syntax.SymExpr:
+		// M14b: a call whose callee names a declared type is construction.
+		if !strings.Contains(callee.Name, ".") {
+			if t := in.prog.Types[callee.Name]; t != nil && !t.Enum {
+				return in.evalConstruction(env, x, t)
+			}
+		} else if head, rest, tail := splitSymbol(callee.Name); tail && !strings.Contains(rest, ".") {
+			if t := in.prog.Types[head]; t != nil && t.Enum {
+				return in.evalEnumConstruction(env, x, t, rest)
+			}
+		}
 		if decl, ok := in.prog.Foreigns[callee.Name]; ok {
 			return in.callForeign(decl, env, x)
 		}
@@ -889,6 +951,10 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.CallBodyExpr:
 		return x.Line, x.Col
 	case *syntax.FieldBodyExpr:
+		return x.Line, x.Col
+	case *syntax.NamedArgExpr:
+		return x.Line, x.Col
+	case *syntax.UpdateExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
 		return x.Line, x.Col

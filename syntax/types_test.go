@@ -1,6 +1,7 @@
 package syntax_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -175,5 +176,55 @@ fn f(n: Int) -> Int
 	fn := f.Decls[1].(*syntax.FnDecl)
 	if fn.BodyParsed == nil || !fn.BodyParsed.HasResult {
 		t.Errorf("fn body did not parse: %#v", fn.BodyParsed)
+	}
+}
+
+func TestParseRecordUpdate(t *testing.T) {
+	src := `fn adjust(acct: Account, d: Int) -> Account
+{
+  { acct | balance = acct.balance + d, owner = "grace" }
+}
+`
+	f, err := syntax.Parse("t.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fn := f.Decls[0].(*syntax.FnDecl)
+	up, ok := fn.BodyParsed.Result.(*syntax.UpdateExpr)
+	if !ok {
+		t.Fatalf("result = %T, want *syntax.UpdateExpr", fn.BodyParsed.Result)
+	}
+	recv, ok := up.Recv.(*syntax.SymExpr)
+	if !ok || recv.Name != "acct" {
+		t.Errorf("receiver = %#v", up.Recv)
+	}
+	if len(up.Fields) != 2 {
+		t.Fatalf("fields = %d, want 2", len(up.Fields))
+	}
+	if up.Fields[0].Name != "balance" || up.Fields[1].Name != "owner" {
+		t.Errorf("field order = %q, %q", up.Fields[0].Name, up.Fields[1].Name)
+	}
+	if _, ok := up.Fields[0].Value.(*syntax.BinExpr); !ok {
+		t.Errorf("balance value = %T, want *syntax.BinExpr", up.Fields[0].Value)
+	}
+
+	want := "{ acct | balance = acct.balance + d, owner = \"grace\" }"
+	if got := syntax.RenderBody(fn.BodyParsed); got != want {
+		t.Errorf("canonical = %q, want %q", got, want)
+	}
+
+	out, err := belayfmt.FormatSource("t.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("format: %v", err)
+	}
+	if !strings.Contains(string(out), want) {
+		t.Errorf("formatted output missing canonical update:\n%s", out)
+	}
+	f2, err := syntax.Parse("t.belay", out)
+	if err != nil {
+		t.Fatalf("reparse formatted: %v", err)
+	}
+	if !reflect.DeepEqual(f, f2) {
+		t.Errorf("format is not AST-preserving for a record update")
 	}
 }

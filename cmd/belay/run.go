@@ -126,6 +126,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, lerr)
 		return 2
 	}
+	prog.SetFieldObligations(fieldObligations(res))
 
 	// A mapping for an undeclared foreign is a typo, not a plan: reject it
 	// before the run instead of silently ignoring it.

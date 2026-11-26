@@ -86,6 +86,23 @@ type AuditEntryValue struct {
 // one; it renders as `[...]`.
 type ListValue []Value
 
+// RecordValue is an instance of a user-declared struct (M14b). Order preserves
+// declaration order for canonical rendering; Fields is the memberwise value
+// table. Struct values are immutable: an update produces a new RecordValue.
+type RecordValue struct {
+	Type   string
+	Order  []string
+	Fields map[string]Value
+}
+
+// EnumValue is a tagged sum value (M14b): the declaration name, the case, and
+// the payload for a payload case. Nullary cases have Payload nil.
+type EnumValue struct {
+	Type    string
+	Case    string
+	Payload Value
+}
+
 // CapValue wraps a capability handle supplied by the gym. Capability values
 // are called, not inspected; the handle carries the method table used for
 // dispatch and did-you-mean diagnostics.
@@ -99,6 +116,8 @@ func (AtomValue) isValue()       {}
 func (BoolValue) isValue()       {}
 func (UnitValue) isValue()       {}
 func (*RowValue) isValue()       {}
+func (*RecordValue) isValue()    {}
+func (EnumValue) isValue()       {}
 func (FsNodeValue) isValue()     {}
 func (AuditEntryValue) isValue() {}
 func (ListValue) isValue()       {}
@@ -135,6 +154,13 @@ func Render(v Value) string {
 		return "()"
 	case *RowValue:
 		return renderRow(x)
+	case *RecordValue:
+		return renderRecord(x)
+	case EnumValue:
+		if x.Payload == nil {
+			return x.Type + "." + x.Case
+		}
+		return x.Type + "." + x.Case + "(" + Render(x.Payload) + ")"
 	case FsNodeValue:
 		return "FsNode{path: " + Quote(x.Path) + ", bytes: " +
 			strconv.Itoa(len(x.Content)) + "}"
@@ -219,7 +245,7 @@ func Quote(s string) string {
 
 // TypeName names a value's runtime type for diagnostics.
 func TypeName(v Value) string {
-	switch v.(type) {
+	switch x := v.(type) {
 	case IntValue:
 		return "Int"
 	case StringValue:
@@ -232,6 +258,13 @@ func TypeName(v Value) string {
 		return "Unit"
 	case *RowValue:
 		return "Row"
+	case *RecordValue:
+		if x == nil {
+			return "record"
+		}
+		return x.Type
+	case EnumValue:
+		return x.Type
 	case FsNodeValue:
 		return "FsNode"
 	case AuditEntryValue:
@@ -261,6 +294,19 @@ func renderRow(r *RowValue) string {
 	return "Row{" + strings.Join(parts, ", ") + "}"
 }
 
+// renderRecord renders a struct in DECLARATION order (Order), which is the
+// fixed-shape convention and the same order the C runtime prints.
+func renderRecord(r *RecordValue) string {
+	if r == nil {
+		return "<record>"
+	}
+	parts := make([]string, 0, len(r.Order))
+	for _, k := range r.Order {
+		parts = append(parts, k+": "+Render(r.Fields[k]))
+	}
+	return r.Type + "{" + strings.Join(parts, ", ") + "}"
+}
+
 // FieldNames lists a value's readable fields in canonical order. Rows sort
 // their fields; fixed-shape values use declaration order.
 func FieldNames(v Value) []string {
@@ -277,6 +323,11 @@ func FieldNames(v Value) []string {
 		return names
 	case FsNodeValue:
 		return []string{"bytes", "content", "path"}
+	case *RecordValue:
+		if x == nil {
+			return nil
+		}
+		return x.Order
 	case AuditEntryValue:
 		return []string{"event", "seq"}
 	default:
@@ -288,6 +339,12 @@ func FieldNames(v Value) []string {
 func field(v Value, name string) (Value, bool) {
 	switch x := v.(type) {
 	case *RowValue:
+		if x == nil {
+			return nil, false
+		}
+		f, ok := x.Fields[name]
+		return f, ok
+	case *RecordValue:
 		if x == nil {
 			return nil, false
 		}

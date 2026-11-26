@@ -33,9 +33,7 @@ func emitProgram(t *testing.T, src string, seed int64) string {
 		t.Fatalf("Emit: %v", err)
 	}
 	return out
-}
-
-// requireCC skips a test when no C compiler is present.
+} // requireCC skips a test when no C compiler is present.
 func requireCC(t *testing.T) {
 	t.Helper()
 	if _, ok := FindCC(); !ok {
@@ -47,7 +45,12 @@ func requireCC(t *testing.T) {
 func runCompiled(t *testing.T, src string, seed int64) string {
 	t.Helper()
 	requireCC(t)
-	csrc := emitProgram(t, src, seed)
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	csrc, err := EmitWithObligations([]byte(src), f, seed, obligationsFromResult(res))
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
 	out := filepath.Join(t.TempDir(), "prog")
 	if err := Build(csrc, out); err != nil {
 		t.Fatalf("Build: %v", err)
@@ -60,6 +63,29 @@ func runCompiled(t *testing.T, src string, seed int64) string {
 		t.Fatalf("run compiled: %v\nstderr: %s\nC source:\n%s", err, stderr.String(), csrc)
 	}
 	return stdout.String()
+}
+
+// obligationsFromResult converts a checker summary into the runtime-check set
+// shared by the interpreter and the C backend. A statically proven claim has no
+// record, so neither runtime inserts a guard for it.
+func obligationsFromResult(res *check.Result) []interp.FieldObligation {
+	if res == nil || res.Summary == nil {
+		return nil
+	}
+	var out []interp.FieldObligation
+	for _, fn := range res.Summary.Functions {
+		for _, c := range fn.FieldChecks {
+			out = append(out, interp.FieldObligation{
+				Function:     c.Function,
+				Construction: c.Construction,
+				Field:        c.Field,
+				Claim:        c.Claim,
+				Line:         c.Line,
+				Col:          c.Col,
+			})
+		}
+	}
+	return out
 }
 
 // runInterpreted runs src through the same pipeline as `belay run`: parse,
@@ -76,7 +102,8 @@ func runInterpreted(t *testing.T, src string, seed int64) string {
 	var errs belayerr.List
 	errs = append(errs, syntax.CheckRoutes([]byte(src), f)...)
 	errs = append(errs, syntax.CheckRegistry([]byte(src), f)...)
-	errs = append(errs, check.CheckWithExternals([]byte(src), f, foreignNames).Errors...)
+	res := check.CheckWithExternals([]byte(src), f, foreignNames)
+	errs = append(errs, res.Errors...)
 	if len(errs) > 0 {
 		t.Fatalf("check: %v", errs)
 	}
@@ -84,6 +111,7 @@ func runInterpreted(t *testing.T, src string, seed int64) string {
 	if lerr != nil {
 		t.Fatalf("load: %v", lerr)
 	}
+	prog.SetFieldObligations(obligationsFromResult(res))
 	var out bytes.Buffer
 	gym := interp.NewGym(seed, &out)
 	in := interp.New(prog, gym, interp.Options{})
@@ -214,4 +242,107 @@ func asErr(t *testing.T, err error) *belayerr.Err {
 		t.Fatalf("error = %T %v, want *belayerr.Err", err, err)
 	}
 	return e
+}
+
+// TestRecordGuardsOnlyWhereObligated pins the parity rule: a statically proven
+// construction emits NO runtime field-check call; an unprovable one emits it.
+func TestRecordGuardsOnlyWhereObligated(t *testing.T) {
+	staticSrc := `type Account {
+  balance: Int where balance >= 0
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = Account(balance: 0)
+  a.balance
+}
+`
+	f := parseFile(t, staticSrc)
+	res := check.CheckWithExternals([]byte(staticSrc), f, nil)
+	if len(res.Errors) != 0 {
+		t.Fatalf("static check: %v", res.Errors)
+	}
+	csrc, err := EmitWithObligations([]byte(staticSrc), f, 1, obligationsFromResult(res))
+	if err != nil {
+		t.Fatalf("emit static: %v", err)
+	}
+	if strings.Contains(csrc, "bel_rt_field_check") {
+		t.Fatalf("statically proven claim emitted a runtime guard:\n%s", csrc)
+	}
+
+	runtimeSrc := `type Account {
+  balance: Int where balance >= 0
+}
+
+fn open(n: Int) -> Account
+{
+  Account(balance: n)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = open(3)
+  a.balance
+}
+`
+	f2 := parseFile(t, runtimeSrc)
+	res2 := check.CheckWithExternals([]byte(runtimeSrc), f2, nil)
+	if len(res2.Errors) != 0 {
+		t.Fatalf("runtime check: %v", res2.Errors)
+	}
+	obs := obligationsFromResult(res2)
+	if len(obs) == 0 {
+		t.Fatal("unprovable construction recorded no runtime obligation")
+	}
+	csrc2, err := EmitWithObligations([]byte(runtimeSrc), f2, 1, obs)
+	if err != nil {
+		t.Fatalf("emit runtime: %v", err)
+	}
+	if !strings.Contains(csrc2, "bel_rt_field_check") {
+		t.Fatalf("unprovable claim emitted no runtime guard:\n%s", csrc2)
+	}
+}
+
+// TestCompiledFieldClaimGuardFires: the compiled binary fails with the same
+// E_RUNTIME diagnostic as the interpreter when an unprovable claim is violated.
+func TestCompiledFieldClaimGuardFires(t *testing.T) {
+	requireCC(t)
+	src := `type Account {
+  balance: Int where balance >= 0
+}
+
+fn open(n: Int) -> Account
+{
+  Account(balance: n)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = open(0 - 1)
+  a.balance
+}
+`
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	csrc, err := EmitWithObligations([]byte(src), f, 1, obligationsFromResult(res))
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatalf("compiled binary exited 0; want the field-claim guard to fire\nstdout: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "field claim violated: balance >= 0") {
+		t.Fatalf("stderr = %q, want the shared field-claim diagnostic", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "E_RUNTIME") {
+		t.Fatalf("stderr = %q, want E_RUNTIME", stderr.String())
+	}
 }

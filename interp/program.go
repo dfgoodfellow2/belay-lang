@@ -24,6 +24,11 @@ type Program struct {
 	Fns      map[string]*Func
 	Order    []*Func // declaration order, for deterministic entry selection
 	Foreigns map[string]*syntax.ForeignDecl
+	Types    map[string]*TypeInfo
+	// FieldObligations is the checker's set of required runtime field-claim
+	// checks. A statically proven claim has no entry, so no guard is inserted
+	// for it.
+	FieldObligations map[string]bool
 }
 
 // Load re-parses every function body from src at its real source position.
@@ -36,6 +41,7 @@ func Load(src []byte, f *syntax.File) (*Program, *belayerr.Err) {
 	p := &Program{
 		Fns:      make(map[string]*Func),
 		Foreigns: make(map[string]*syntax.ForeignDecl),
+		Types:    buildTypeInfo(f.Decls),
 	}
 	blocks := syntax.BlockSites(src)
 	bi := 0

@@ -421,8 +421,7 @@ type FieldBodyExpr struct {
 	Line, Col int
 }
 
-// NamedArgExpr is a named call argument, `field: value` (M14a). It is legal
-// only in a memberwise construction call; the checker rejects it in an
+// NamedArgExpr is a named call argument, `field: value` (M14a). It is legal// only in a memberwise construction call; the checker rejects it in an
 // ordinary call. Keeping the label as a node (rather than a parallel slice)
 // means canonical rendering preserves it without changing CallBodyExpr's
 // shape for every other consumer.
@@ -493,6 +492,22 @@ type DispatchCase struct {
 	Line, Col         int
 }
 
+// UpdateField is one `field = value` assignment in a record update.
+type UpdateField struct {
+	Name      string
+	Value     BodyExpr
+	Line, Col int
+}
+
+// UpdateExpr is a record update: `{ recv | field = value, ... }`. It produces
+// a new record of recv's declared type with the named fields replaced; every
+// other field is copied unchanged. Only changed fields' claims are re-checked.
+type UpdateExpr struct {
+	Recv      BodyExpr
+	Fields    []UpdateField
+	Line, Col int
+}
+
 // HoleExpr is a typed hole: `...` in a body. Holes are reported, never filled.
 type HoleExpr struct {
 	Line, Col int
@@ -516,4 +531,5 @@ func (*UnaryExpr) bodyExpr()     {}
 func (*IfExpr) bodyExpr()        {}
 func (*WhenExpr) bodyExpr()      {}
 func (*HoleExpr) bodyExpr()      {}
+func (*UpdateExpr) bodyExpr()    {}
 func (*ParenBodyExpr) bodyExpr() {}

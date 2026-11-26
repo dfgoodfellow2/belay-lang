@@ -1,0 +1,21 @@
+# M14b parity subtlety: this construction's claim is NOT provable at check
+# time (n is an unconstrained parameter), so the checker records a runtime
+# check and BOTH runtimes insert the guard. At runtime n is positive, so the
+# guard passes and output is byte-identical.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open(owner: String, n: Int) -> Account
+{
+  Account(owner: owner, balance: n)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = open("ada", 7)
+  let _ = out.print(a)
+  a.balance
+}

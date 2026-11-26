@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M14a implementation**: the surface
+This repository is the compiler. It is the **M14b implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -76,10 +76,24 @@ the context proves false is `E_CLAIM`. `dispatch` over an enum-typed subject
 takes exhaustiveness from the declaration (no partition law required), and a
 payload case binds its payload in the case body (`when authed(p) { ... }`).
 `taint` fields are M8 sources: reading one yields `Tainted<T>` and flowing it
-into a validated sink is `E_TAINT`. M14a is grammar + checking only; the
-interpreter and C backend still treat declared type values as opaque, and
-M14b adds their runtime (record values, enum dispatch, record update, derived
-equality).
+into a validated sink is `E_TAINT`. M14b adds the **runtime half**: struct
+construction and field reads, immutable record update
+(`{ acct | balance = acct.balance + deposit }`, re-checking only changed
+fields' claims), enum construction and dispatch with payload binding, and
+derived **structural equality** (records: same type and all fields equal;
+enums: same type, case, and payload). The interpreter and C backend produce
+byte-identical output for the same program and seed (differential-tested).
+
+The field-check split is the parity subtlety: a claim the checker **proved**
+emits **no runtime guard**; a claim recorded as an INFO `field_checks` item
+emits the same `E_RUNTIME "field claim violated: <claim>"` guard in **both**
+runtimes. So a construction inside `when is_positive(x)` runs clean with no
+field-check path, while the same construction on an unconstrained value is
+guarded at run time. `taint` remains static-only: runtime values are untagged
+and the taint wrapper costs nothing at run time. An enum-typed dispatch must
+name the enum as its label (`dispatch s on SessionState`); exhaustiveness is the
+declaration, and a fallthrough is `E_RUNTIME "dispatch fell through — enum
+violated?"`.
 
 ## The pitch
 
@@ -106,7 +120,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M14a
+## Status: M14b
 
 | Piece | State |
 |---|---|
@@ -143,6 +157,12 @@ base kept small and machine-checked.
 | Field invariants propagate through field access; `taint` field reads are `Tainted<T>` (M14a) | done |
 | Enum dispatch: exhaustiveness from the declaration, payload binding, `E_DISPATCH` (M14a) | done |
 | Project-wide type declarations; duplicate type names -> `E_COLLISION` (M14a) | done |
+| Runtime record values: construction, field reads, canonical rendering (M14b) | done |
+| Runtime field-claim guards inserted only for INFO-recorded claims; parity interp/C (M14b) | done |
+| Record update `{ recv | field = value }`; changed-field claims re-checked (M14b) | done |
+| Enum construction, enum dispatch with payload binding at run time (M14b) | done |
+| Derived structural equality for records and enums (M14b) | done |
+| Differential fixtures pin records/enums/update/guards byte-identical interp vs C (M14b) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -774,6 +794,7 @@ belay/
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit
+  backend/records.go         # M14b C lowering: records, update, enums, guards
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
   backend/runtime_embed.go   # go:embed of the C runtime
   backend/runtime/belay_rt.h # bel_val tagged union, bel_gym, generated-code API
@@ -809,6 +830,8 @@ belay/
   check/proof.go             # proof orchestration, laws, call obligations
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
+  interp/records.go          # M14b runtime: construction, update, enums, guards
+  interp/types.go            # runtime type table and field-check obligations
   interp/strmethods.go       # String/Int builtin methods: byte len, prefix/suffix, quote
   interp/value.go            # runtime values, canonical rendering, shared Quote
   interp/env.go              # lexical runtime environments
@@ -858,6 +881,8 @@ belay/
                                           #   rows via generated row_* accessors; 7 length laws
   testdata/selfhost/emitter_laws.belay    # quantified emitter length laws: PROVEN (M11)
   backend/testdata/differential/strings.belay # interp vs C byte parity with UTF-8
+  backend/testdata/differential/records.belay # M14b records/enums/update/equality parity
+  backend/testdata/differential/records_runtime_check.belay # guard insertion parity
   backend/testdata/golden/strings.c       # golden C: bel_concat + builtin dispatch
 ```
 

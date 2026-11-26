@@ -1,10 +1,11 @@
-# Belay grammar (M14a surface syntax)
+# Belay grammar (M14b surface syntax)
 
-Status: **M14a**. This grammar is the surface accepted by the parser, checker,
+Status: **M14b**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
-field claims, and memberwise construction. `when` replaces the M7 `if`/`else` form,
+field claims, memberwise construction, record update, and the runtime semantics
+the interpreter and C backend share. `when` replaces the M7 `if`/`else` form,
 and `dispatch` covers a law-declared partition. M10 adds the String-only `++`
 operator and type-directed methods on built-in values; strings are UTF-8 byte
 sequences. M12 widens law claim operands to carry the body term grammar
@@ -640,6 +641,8 @@ FieldComp  := Term [ ("==" | "!=" | "<" | "<=" | ">" | ">=") Term ]
 NamedArg   := ident ":" Expr
 Construction := NAME "(" NamedArg ("," NamedArg)* [","] ")"
 EnumConstruction := NAME "." ident "(" [Expr] ")"
+Update     := "{" Expr "|" UpdateField ("," UpdateField)* [","] "}"
+UpdateField := ident "=" Expr
 ```
 
 Rules:
@@ -684,13 +687,34 @@ Rules:
    declaration; the payload is type-checked. A nullary case takes no argument.
 9. **Enum dispatch.** `dispatch s on <label>` where `s` has a declared enum
    type needs no partition law: exhaustiveness is the declaration's case set.
-   The case set must equal the enum's cases (missing/extra/duplicate is
-   `E_DISPATCH`). A payload case cites a binding: `when authed(p) { ... }`
-   puts `p` in scope with the declared payload type in that case body.
-10. **Runtime boundary.** M14a is grammar and checking. The interpreter and C
-    backend still treat declared type values as opaque/`Unknown`; M14b adds
-    record values, enum dispatch execution, record update, and derived
-    equality.
+   The label must be the **enum name** (`dispatch s on SessionState`); a
+   partition-law name here is `E_DISPATCH` ("dispatch on an enum requires the
+   enum name as the label"), which keeps runtime dispatch keyed by the type
+   declaration. The case set must equal the enum's cases (missing/extra/
+   duplicate is `E_DISPATCH`). A payload case cites a binding:
+   `when authed(p) { ... }` puts `p` in scope with the declared payload type
+   in that case body. At run time the subject's case selects the arm and the
+   payload is bound; falling through is `E_RUNTIME "dispatch fell through —
+   enum violated?"`, never a silent no-op.
+10. **Record update.** `{ recv | field = value, ... }` is an expression that
+    produces a new value of the receiver's declared struct type: named fields
+    are replaced, every other field is copied unchanged, and the old value is
+    untouched (no setters). Only the changed fields' claims are re-decided
+    (statically when provable; a runtime check is recorded when not); the
+    unchanged fields' claims are not re-checked, because those values already
+    satisfied them when they were constructed. Field selectors use `=`, not
+    `:` (`{ acct | balance = acct.balance + d }`).
+11. **Taint is static-only.** A `taint` field read is typed `Tainted<T>`, but
+    the runtime value is untagged: the interpreter and C backend never see the
+    wrapper. There is no runtime taint cost, and M8's flow rule is the whole
+    enforcement.
+12. **Runtime (M14b).** The interpreter and C backend execute records,
+    construction, field reads, record update, enum construction/dispatch, and
+    derived structural equality (records: same type and all fields equal;
+    enums: same type, case, and payload). Both insert field-claim guards only
+    where the checker recorded a required runtime check; a statically proven
+    claim has no guard in either runtime. `belay run` and a compiled binary are
+    byte-identical for the same program and seed (differential suite).
 
 ## What M7.1 deliberately does not do
 

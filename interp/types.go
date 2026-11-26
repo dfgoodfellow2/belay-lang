@@ -1,0 +1,131 @@
+package interp
+
+import (
+	"strconv"
+
+	"github.com/belay-lang/belay/syntax"
+)
+
+// TypeInfo is the interpreter's runtime view of one user-defined type (M14b):
+// a struct's declared fields (in declaration order, with their claims) or an
+// enum's cases. The interpreter needs the field order for canonical rendering
+// and the claim expressions for the runtime fallback guards.
+type TypeInfo struct {
+	Name   string
+	Enum   bool
+	Fields []FieldInfo
+	Cases  []CaseInfo
+}
+
+// FieldInfo is one struct field. Claim is nil when the field carries no
+// invariant. Taint is static-only: runtime values are untagged.
+type FieldInfo struct {
+	Name      string
+	Taint     bool
+	Claim     syntax.Expr
+	ClaimText string
+}
+
+// CaseInfo is one enum case. HasPayload distinguishes `authed(p)` from
+// `guest`.
+type CaseInfo struct {
+	Name        string
+	HasPayload  bool
+	PayloadName string
+}
+
+// Field returns the field named name, or nil.
+func (t *TypeInfo) Field(name string) *FieldInfo {
+	if t == nil {
+		return nil
+	}
+	for i := range t.Fields {
+		if t.Fields[i].Name == name {
+			return &t.Fields[i]
+		}
+	}
+	return nil
+}
+
+// Case returns the case named name, or nil.
+func (t *TypeInfo) Case(name string) *CaseInfo {
+	if t == nil {
+		return nil
+	}
+	for i := range t.Cases {
+		if t.Cases[i].Name == name {
+			return &t.Cases[i]
+		}
+	}
+	return nil
+}
+
+// FieldObligation is one required runtime field-claim check, converted from
+// the checker's INFO `field_checks` record. A construction or update site
+// inserts a guard exactly when its (function, type, field, line, col) matches
+// an obligation here; a statically proven claim has no obligation, so no
+// runtime check is inserted.
+type FieldObligation struct {
+	Function     string
+	Construction string
+	Field        string
+	Claim        string
+	Line         int
+	Col          int
+}
+
+// buildTypeInfo indexes type declarations for the interpreter.
+func buildTypeInfo(decls []syntax.Decl) map[string]*TypeInfo {
+	out := make(map[string]*TypeInfo)
+	for _, d := range decls {
+		switch x := d.(type) {
+		case *syntax.TypeDecl:
+			if _, exists := out[x.Name]; exists {
+				continue
+			}
+			ti := &TypeInfo{Name: x.Name}
+			for _, f := range x.Fields {
+				fi := FieldInfo{Name: f.Name, Taint: f.Taint, Claim: f.Claim}
+				if f.Claim != nil {
+					fi.ClaimText = syntax.RenderClaim(f.Claim)
+				}
+				ti.Fields = append(ti.Fields, fi)
+			}
+			out[x.Name] = ti
+		case *syntax.EnumDecl:
+			if _, exists := out[x.Name]; exists {
+				continue
+			}
+			ti := &TypeInfo{Name: x.Name, Enum: true}
+			for _, c := range x.Cases {
+				ci := CaseInfo{Name: c.Name}
+				if c.Payload != nil {
+					ci.HasPayload = true
+					ci.PayloadName = c.Payload.Name
+				}
+				ti.Cases = append(ti.Cases, ci)
+			}
+			out[x.Name] = ti
+		}
+	}
+	return out
+}
+
+// SetFieldObligations installs the checker's runtime-check set. A nil set
+// means "no obligations recorded"; every claim-bearing construction then checks
+// at runtime, which is the honest fallback when the checker's summary is
+// unavailable.
+func (p *Program) SetFieldObligations(obs []FieldObligation) {
+	if len(obs) == 0 {
+		p.FieldObligations = nil
+		return
+	}
+	p.FieldObligations = make(map[string]bool, len(obs))
+	for _, o := range obs {
+		p.FieldObligations[obligationKey(o.Function, o.Construction, o.Field, o.Line, o.Col)] = true
+	}
+}
+
+func obligationKey(fn, typ, field string, line, col int) string {
+	return fn + "|" + typ + "|" + field + "|" + strconv.Itoa(line) + "|" + strconv.Itoa(col)
+}

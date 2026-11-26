@@ -310,6 +310,8 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		return inner
 	case TokWhen:
 		return p.parseWhen()
+	case TokLBrace:
+		return p.parseUpdate()
 	case TokIf, TokElse:
 		p.legacyIfElse(t)
 		return nil
@@ -328,6 +330,54 @@ func (p *parser) parseBodyAtom() BodyExpr {
 			"found "+describeToken(t))
 		return nil
 	}
+}
+
+// parseUpdate parses `{ recv | field = value, ... }` in expression position.
+// The braces are unambiguous: a block brace follows a when/fn/route head and is
+// consumed by that parser, while an atom brace starts a record update.
+func (p *parser) parseUpdate() BodyExpr {
+	t := p.next() // {
+	recv := p.parseBodyExpr()
+	if p.err != nil {
+		return nil
+	}
+	p.skipNewlines()
+	if !p.want(TokPipe, "`|` after the record value in an update",
+		"a record update is `{ recv | field = value, ... }`") {
+		return nil
+	}
+	up := &UpdateExpr{Recv: recv, Line: t.Line, Col: t.Col}
+	for p.err == nil {
+		p.skipNewlines()
+		if p.accept(TokRBrace) {
+			return up
+		}
+		nameTok := p.peek()
+		name := p.expectIdent("field name in the record update")
+		if p.err != nil {
+			return nil
+		}
+		if !p.want(TokAssign, "`=` after the updated field name") {
+			return nil
+		}
+		value := p.parseBodyExpr()
+		if p.err != nil {
+			return nil
+		}
+		up.Fields = append(up.Fields, UpdateField{Name: name, Value: value, Line: nameTok.Line, Col: nameTok.Col})
+		if p.accept(TokComma) {
+			continue
+		}
+		p.skipNewlines()
+		if p.peek().Kind == TokRBrace {
+			p.next()
+			return up
+		}
+		p.fail(p.peek(), "`,` or `}` after the updated field",
+			"a record update lists `field = value` pairs")
+		return nil
+	}
+	return nil
 }
 
 // parseWhen parses `when <citation> { ... } else { ... }`. The condition is a
@@ -615,6 +665,11 @@ func (p *parser) requireValue(e BodyExpr) {
 		p.requireValue(x.Recv)
 	case *NamedArgExpr:
 		p.requireValue(x.Value)
+	case *UpdateExpr:
+		p.requireValue(x.Recv)
+		for _, f := range x.Fields {
+			p.requireValue(f.Value)
+		}
 	case *ParenBodyExpr:
 		p.requireValue(x.Inner)
 	}
@@ -665,6 +720,8 @@ func bodyExprPos(e BodyExpr) (int, int) {
 	case *FieldBodyExpr:
 		return x.Line, x.Col
 	case *NamedArgExpr:
+		return x.Line, x.Col
+	case *UpdateExpr:
 		return x.Line, x.Col
 	case *BinExpr:
 		return x.Line, x.Col
@@ -883,6 +940,12 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 		return s
 	case *NamedArgExpr:
 		return x.Name + ": " + renderExprPrec(x.Value, PrecIfExpr)
+	case *UpdateExpr:
+		fields := make([]string, len(x.Fields))
+		for i, f := range x.Fields {
+			fields[i] = f.Name + " = " + renderExprPrec(f.Value, PrecIfExpr)
+		}
+		return "{ " + renderExprPrec(x.Recv, PrecIfExpr) + " | " + strings.Join(fields, ", ") + " }"
 	}
 	return ""
 }
@@ -975,6 +1038,12 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 		return &FieldBodyExpr{Recv: stripBodyExpr(x.Recv), Name: x.Name}
 	case *NamedArgExpr:
 		return &NamedArgExpr{Name: x.Name, Value: stripBodyExpr(x.Value)}
+	case *UpdateExpr:
+		out := &UpdateExpr{Recv: stripBodyExpr(x.Recv)}
+		for _, f := range x.Fields {
+			out.Fields = append(out.Fields, UpdateField{Name: f.Name, Value: stripBodyExpr(f.Value)})
+		}
+		return out
 	case *BinExpr:
 		return &BinExpr{Op: x.Op, Left: stripBodyExpr(x.Left), Right: stripBodyExpr(x.Right)}
 	case *UnaryExpr:

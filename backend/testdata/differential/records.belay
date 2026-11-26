@@ -1,0 +1,43 @@
+# M14b differential: user-defined types at runtime. Field claims here are
+# statically proven at each construction/update site (literal 4; and
+# acct.balance >= 0 implies acct.balance + 1 >= 0), so no runtime guard is
+# inserted. The output pins rendering, field reads, record update, structural
+# equality, enum construction, and enum dispatch with payload binding.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+enum SessionState {
+  guest
+  authed(p: Account)
+  locked(until: Time)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let acct = Account(owner: "ada", balance: 4)
+  let moved = { acct | balance = acct.balance + 1 }
+  let same = { acct | owner = "ada" }
+  let _ = out.print(acct)
+  let _ = out.print(moved)
+  let _ = out.print(acct.balance)
+  let _ = out.print(moved.balance)
+  let _ = out.print(acct == same)
+  let _ = out.print(acct == moved)
+  let ev = SessionState.authed(acct)
+  let _ = out.print(ev)
+  dispatch ev on SessionState {
+    when guest {
+      let _ = out.print("guest")
+    }
+    when authed(p) {
+      let _ = out.print(p.owner)
+    }
+    when locked(t) {
+      let _ = out.print("locked")
+    }
+  }
+  0
+}

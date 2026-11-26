@@ -643,6 +643,8 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 			"named argument `"+x.Name+"` outside a memberwise construction"))
 		c.checkExpr(fs, scope, x.Value, UnknownType(), where)
 		return UnknownType()
+	case *syntax.UpdateExpr:
+		return c.checkUpdate(fs, scope, x)
 	case *syntax.CallBodyExpr:
 		return c.checkCall(fs, scope, x)
 	case *syntax.BinExpr:
@@ -980,6 +982,10 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.CallBodyExpr:
 		return x.Line, x.Col
 	case *syntax.FieldBodyExpr:
+		return x.Line, x.Col
+	case *syntax.NamedArgExpr:
+		return x.Line, x.Col
+	case *syntax.UpdateExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
 		return x.Line, x.Col

@@ -238,6 +238,136 @@ bel_val bel_cap(const char *kind, const char *label) {
     return v;
 }
 
+bel_val bel_record(const char *type, const char *const *names,
+                   bel_val *vals, int n) {
+    bel_val v;
+    int i;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_RECORD;
+    v.type_name = bel_xstrdup(type == NULL ? "" : type);
+    v.nfields = n;
+    v.fields = bel_xcalloc((size_t)n, sizeof *v.fields);
+    for (i = 0; i < n; i++) {
+        v.fields[i].name = bel_xstrdup(names[i]);
+        v.fields[i].val = bel_val_new(vals[i]);
+    }
+    return v;
+}
+
+bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
+                        bel_val *vals, int n, int line, int col) {
+    bel_val out;
+    int i, j, extra = 0;
+    const char *hints[2];
+    if (rec.tag != BEL_RECORD) {
+        bel_die("E_RUNTIME", line, col, "record update needs a record value",
+                NULL, 0);
+        return rec;
+    }
+    /* Count names that are not already fields; they append in order. */
+    for (i = 0; i < n; i++) {
+        int found = 0;
+        for (j = 0; j < rec.nfields; j++) {
+            if (strcmp(rec.fields[j].name, names[i]) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            extra++;
+        }
+    }
+    (void)g;
+    (void)hints;
+    out = bel_record(rec.type_name, NULL, NULL, 0);
+    out.fields = bel_xcalloc((size_t)(rec.nfields + extra), sizeof *out.fields);
+    out.nfields = 0;
+    for (j = 0; j < rec.nfields; j++) {
+        bel_val nv = *rec.fields[j].val;
+        for (i = 0; i < n; i++) {
+            if (strcmp(rec.fields[j].name, names[i]) == 0) {
+                nv = vals[i];
+                break;
+            }
+        }
+        out.fields[out.nfields].name = bel_xstrdup(rec.fields[j].name);
+        out.fields[out.nfields].val = bel_val_new(nv);
+        out.nfields++;
+    }
+    for (i = 0; i < n; i++) {
+        int found = 0;
+        for (j = 0; j < rec.nfields; j++) {
+            if (strcmp(rec.fields[j].name, names[i]) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            out.fields[out.nfields].name = bel_xstrdup(names[i]);
+            out.fields[out.nfields].val = bel_val_new(vals[i]);
+            out.nfields++;
+        }
+    }
+    return out;
+}
+
+bel_val bel_enum(const char *type, const char *case_name, int has_payload,
+                 bel_val payload) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_ENUM;
+    v.type_name = bel_xstrdup(type == NULL ? "" : type);
+    v.case_name = bel_xstrdup(case_name == NULL ? "" : case_name);
+    if (has_payload) {
+        v.nitems = 1;
+        v.items = bel_xcalloc(1, sizeof *v.items);
+        v.items[0] = payload;
+    }
+    return v;
+}
+
+int bel_enum_is(bel_gym *g, bel_val v, const char *case_name, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return v.tag == BEL_ENUM && v.case_name != NULL &&
+           strcmp(v.case_name, case_name) == 0;
+}
+
+bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    if (v.tag == BEL_ENUM && v.nitems > 0) {
+        return v.items[0];
+    }
+    return bel_unit();
+}
+
+bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
+                           int line, int col) {
+    char msg[320];
+    const char *hints[2];
+    (void)g;
+    if (cond.tag != BEL_BOOL || !cond.b) {
+        snprintf(msg, sizeof msg, "field claim violated: %s",
+                 claim == NULL ? "" : claim);
+        hints[0] = "the claim was not provable at check time, so the runtime check is the fallback";
+        hints[1] = "the constructed value does not satisfy the type's declared invariant";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    return bel_unit();
+}
+
+bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col) {
+    const char *hints[2];
+    (void)g;
+    hints[0] = "the enum declaration is exhaustive in the checker; reaching here means the value was not a declared case";
+    hints[1] = "check the value and the enum declaration";
+    bel_die("E_RUNTIME", line, col, "dispatch fell through — enum violated?", hints, 2);
+    return bel_unit();
+}
+
 /* ------------------------------------------------------------------ */
 /* Canonical rendering (interp.Render)                                 */
 /* ------------------------------------------------------------------ */
@@ -363,9 +493,31 @@ void bel_render_value(FILE *out, bel_val v) {
         free(sorted);
         break;
     }
+    case BEL_RECORD:
+        fputs(v.type_name == NULL ? "" : v.type_name, out);
+        fputc('{', out);
+        for (i = 0; i < v.nfields; i++) {
+            if (i > 0) {
+                fputs(", ", out);
+            }
+            fputs(v.fields[i].name, out);
+            fputs(": ", out);
+            bel_render_value(out, *v.fields[i].val);
+        }
+        fputc('}', out);
+        break;
+    case BEL_ENUM:
+        fputs(v.type_name == NULL ? "" : v.type_name, out);
+        fputc('.', out);
+        fputs(v.case_name == NULL ? "" : v.case_name, out);
+        if (v.nitems > 0) {
+            fputc('(', out);
+            bel_render_value(out, v.items[0]);
+            fputc(')', out);
+        }
+        break;
     case BEL_FSNODE:
-        fputs("FsNode{path: ", out);
-        bel_quote(out, v.path);
+        fputs("FsNode{path: ", out);        bel_quote(out, v.path);
         fprintf(out, ", bytes: %zu}", strlen(v.content == NULL ? "" : v.content));
         break;
     case BEL_AUDIT:
@@ -422,6 +574,9 @@ static const char *bel_type_name(bel_val v) {
         return "AuditEntry";
     case BEL_LIST:
         return "List";
+    case BEL_RECORD:
+    case BEL_ENUM:
+        return v.type_name == NULL ? "value" : v.type_name;
     case BEL_CAP:
         return "Capability";
     default:
@@ -823,6 +978,16 @@ bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col
         snprintf(msg, sizeof msg, "value of type Row has no field `%s`", name);
         bel_die("E_RUNTIME", line, col, msg, NULL, 0);
         break;
+    case BEL_RECORD:
+        for (i = 0; i < v.nfields; i++) {
+            if (strcmp(v.fields[i].name, name) == 0) {
+                return *v.fields[i].val;
+            }
+        }
+        snprintf(msg, sizeof msg, "value of type %s has no field `%s`",
+                 v.type_name == NULL ? "record" : v.type_name, name);
+        bel_die("E_RUNTIME", line, col, msg, NULL, 0);
+        break;
     case BEL_FSNODE:
         if (strcmp(name, "path") == 0) return bel_string(v.path);
         if (strcmp(name, "content") == 0) return bel_string(v.content);
@@ -1122,6 +1287,39 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         return b.tag == BEL_BOOL && a.b == b.b;
     case BEL_UNIT:
         return b.tag == BEL_UNIT;
+    case BEL_RECORD: {
+        int i;
+        if (b.tag != BEL_RECORD || strcmp(a.type_name, b.type_name) != 0 ||
+            a.nfields != b.nfields) {
+            return 0;
+        }
+        for (i = 0; i < a.nfields; i++) {
+            int j, found = 0;
+            for (j = 0; j < b.nfields; j++) {
+                if (strcmp(a.fields[i].name, b.fields[j].name) == 0) {
+                    if (!bel_scalar_eq(g, *a.fields[i].val, *b.fields[j].val,
+                                       line, col)) {
+                        return 0;
+                    }
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    case BEL_ENUM:
+        if (b.tag != BEL_ENUM || strcmp(a.type_name, b.type_name) != 0 ||
+            strcmp(a.case_name, b.case_name) != 0 || a.nitems != b.nitems) {
+            return 0;
+        }
+        if (a.nitems == 0) {
+            return 1;
+        }
+        return bel_scalar_eq(g, a.items[0], b.items[0], line, col);
     default: {
         char msg[256];
         const char *hints[2];

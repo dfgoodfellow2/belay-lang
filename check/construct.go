@@ -101,33 +101,116 @@ func (c *checker) checkConstruction(fs *FunctionSummary, scope *Scope, x *syntax
 		if !c.checkFlowAt(scope, v, got, f.Type, x.Line, x.Col, where) {
 			continue
 		}
-		if f.Claim == nil {
+		c.applyFieldClaim(fs, scope, td, f, values, v)
+	}
+	return Type{Text: td.Name}
+}
+
+// applyFieldClaim decides one field claim for a construction or update and
+// records the outcome: silent when proven, E_CLAIM when refuted, and a
+// FieldCheck (the runtime fallback) when unprovable.
+func (c *checker) applyFieldClaim(fs *FunctionSummary, scope *Scope, td *TypeDeclInfo, f *FieldInfo, bind map[string]syntax.BodyExpr, value syntax.BodyExpr) {
+	if f.Claim == nil {
+		return
+	}
+	tri := c.decideFieldClaim(scope, f, bind)
+	line, col := exprPos(value)
+	line, col = claimPos(value, line, col)
+	switch tri {
+	case claimTrue:
+		// Statically verified: the value's type is trusted downstream and no
+		// runtime check is inserted.
+	case claimFalse:
+		c.add(belayerr.ClaimViolated(line, col, td.Name, f.Name, f.ClaimText()))
+	default:
+		// Not provable here: the runtime check is the dynamic fallback. M14b
+		// inserts it identically in the interpreter and the C backend.
+		fs.FieldChecks = append(fs.FieldChecks, FieldCheck{
+			Function:     fs.Name,
+			Construction: td.Name,
+			Field:        f.Name,
+			Claim:        f.ClaimText(),
+			Line:         line,
+			Col:          col,
+		})
+	}
+}
+
+// claimPos falls back to the enclosing construction when an expression has no
+// position of its own.
+func claimPos(e syntax.BodyExpr, line, col int) (int, int) {
+	if line > 0 && col > 0 {
+		return line, col
+	}
+	return exprPos(e)
+}
+
+// checkUpdate type-checks `{ recv | field = value, ... }`: the receiver must be
+// a declared struct value, each named field must exist and take a value of its
+// declared type, and only the CHANGED fields' claims are re-checked (unchanged
+// fields are copied and already satisfied their invariants).
+func (c *checker) checkUpdate(fs *FunctionSummary, scope *Scope, x *syntax.UpdateExpr) Type {
+	recvT := c.checkExpr(fs, scope, x.Recv, UnknownType(), "record update base")
+	var td *TypeDeclInfo
+	if !recvT.IsUnknown() {
+		td = c.types[typeHead(recvT.Text)]
+	}
+	if recvT.IsUnknown() || td == nil || td.Kind != "struct" {
+		line, col := exprPos(x.Recv)
+		c.add(operatorTypeError(line, col, recvT, "a declared struct type",
+			"a record update needs a record value: `{ recv | field = value }`"))
+		for _, ch := range x.Fields {
+			c.checkExpr(fs, scope, ch.Value, UnknownType(), "record update field `"+ch.Name+"`")
+		}
+		return UnknownType()
+	}
+
+	// Bind every field: changed fields to their new values, unchanged fields to
+	// their access path when the receiver is a plain symbol chain.
+	bind := make(map[string]syntax.BodyExpr, len(td.Fields))
+	if path, ok := accessPath(x.Recv); ok {
+		for _, f := range td.Fields {
+			bind[f.Name] = &syntax.SymExpr{Name: path + "." + f.Name, Line: x.Line, Col: x.Col}
+		}
+	}
+	changed := make(map[string]bool, len(x.Fields))
+	var order []string
+	for _, ch := range x.Fields {
+		f := td.Field(ch.Name)
+		if f == nil {
+			c.add(belayerr.Construction(ch.Line, ch.Col, td.Name,
+				"unknown field `"+ch.Name+"`",
+				"declared fields: "+strings.Join(td.FieldNames(), ", ")))
 			continue
 		}
-		tri := c.decideFieldClaim(scope, f, values)
-		line, col := exprPos(v)
-		if line == 0 && col == 0 {
-			line, col = x.Line, x.Col
+		if changed[ch.Name] {
+			c.add(belayerr.Construction(ch.Line, ch.Col, td.Name,
+				"field `"+ch.Name+"` is updated more than once"))
+			continue
 		}
-		switch tri {
-		case claimTrue:
-			// Statically verified: the value's type is trusted downstream and
-			// no runtime check is needed.
-		case claimFalse:
-			c.add(belayerr.ClaimViolated(line, col, td.Name, f.Name, f.ClaimText()))
-		default:
-			// Not provable here: record the required runtime check. M14b
-			// inserts the guard in the interpreter and the C backend; M14a
-			// reports it as an INFO item.
-			fs.FieldChecks = append(fs.FieldChecks, FieldCheck{
-				Function:     fs.Name,
-				Construction: td.Name,
-				Field:        f.Name,
-				Claim:        f.ClaimText(),
-				Line:         line,
-				Col:          col,
-			})
+		where := "updated field `" + f.Name + "` of `" + td.Name + "`"
+		got := c.checkExpr(fs, scope, ch.Value, f.Type, where)
+		c.checkFlowAt(scope, ch.Value, got, f.Type, x.Line, x.Col, where)
+		changed[ch.Name] = true
+		bind[ch.Name] = ch.Value
+		order = append(order, ch.Name)
+	}
+
+	// Claims are decided after every new value is bound, so a claim may
+	// mention another changed field.
+	for _, name := range order {
+		f := td.Field(name)
+		if f == nil || !changed[name] {
+			continue
 		}
+		var value syntax.BodyExpr
+		for _, ch := range x.Fields {
+			if ch.Name == name {
+				value = ch.Value
+				break
+			}
+		}
+		c.applyFieldClaim(fs, scope, td, f, bind, value)
 	}
 	return Type{Text: td.Name}
 }

@@ -245,3 +245,91 @@ type Account {
 		t.Fatalf("E_COLLISION errors = %v, want exactly one (all: %v)", errs, res.Errors)
 	}
 }
+
+// TestEnumDispatchLabelMustNameEnum: the pinned M14b rule. An enum-typed
+// subject requires the enum name as the dispatch label.
+func TestEnumDispatchLabelMustNameEnum(t *testing.T) {
+	res := checkSource(t, `enum SessionState {
+  guest
+  authed(p: Principal)
+}
+
+fn f(s: SessionState) -> Int
+{
+  dispatch s on account {
+    when guest {
+      0
+    }
+    when authed(p) {
+      1
+    }
+  }
+  0
+}
+`)
+	errs := resultErrorsWithCode(res, belayerr.EDispatch)
+	if len(errs) != 1 {
+		t.Fatalf("E_DISPATCH errors = %v, want exactly one (all: %v)", errs, res.Errors)
+	}
+	if !strings.Contains(errs[0].Msg, "requires the enum name as the label") {
+		t.Errorf("message = %q", errs[0].Msg)
+	}
+}
+
+// TestRecordUpdateRechecksOnlyChangedFields: an update's changed field is
+// decided; an unchanged field's claim is not re-decided (the value was already
+// checked when it was constructed).
+func TestRecordUpdateRechecksOnlyChangedFields(t *testing.T) {
+	clean := checkSource(t, `type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn rename(a: Account) -> Account
+{
+  { a | owner = "grace" }
+}
+`)
+	if len(clean.Errors) != 0 {
+		t.Fatalf("rename update errors = %v, want none", clean.Errors)
+	}
+	if got := fieldChecks(clean); len(got) != 0 {
+		t.Errorf("field checks = %v, want none for an unchanged claim", got)
+	}
+
+	unprovable := checkSource(t, `type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn deposit(a: Account, d: Int) -> Account
+{
+  { a | balance = a.balance + d }
+}
+`)
+	if len(unprovable.Errors) != 0 {
+		t.Fatalf("deposit errors = %v, want none (a runtime check is recorded)", unprovable.Errors)
+	}
+	checks := fieldChecks(unprovable)
+	if len(checks) != 1 || checks[0].Field != "balance" {
+		t.Fatalf("field checks = %v, want one for the changed balance field", checks)
+	}
+
+	violated := checkSource(t, `type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn bad(a: Account, x: Int) -> Account
+{
+  when is_negative(x) {
+    { a | balance = x }
+  } else {
+    a
+  }
+}
+`)
+	if errs := resultErrorsWithCode(violated, belayerr.EClaim); len(errs) != 1 {
+		t.Fatalf("E_CLAIM errors = %v, want exactly one (all: %v)", errs, violated.Errors)
+	}
+}

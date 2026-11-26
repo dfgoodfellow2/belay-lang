@@ -85,11 +85,18 @@ func collectPartitions(decls []syntax.Decl) map[string]*Partition {
 }
 
 // checkEnumDispatch checks `dispatch x on <label> { when case ... }` for an
-// enum-typed subject. The declaration supplies exhaustiveness: the case set
-// must equal the enum's case set exactly. A payload case names a binding in
-// its `when` citation (`when authed(p) { ... }`) and that binding is in scope
-// with the declared payload type in the case body.
+// enum-typed subject. The label must name the declared enum (M14b; this keeps
+// runtime dispatch keyed by the type declaration). Exhaustiveness is the enum's
+// case set: the case set must equal it exactly. A payload case names a binding
+// in its `when` citation (`when authed(p) { ... }`) and that binding is in
+// scope with the declared payload type in the case body.
 func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo) {
+	if d.Partition != td.Name {
+		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
+			"dispatch on an enum requires the enum name as the label",
+			"enum `"+td.Name+"` is dispatched as `dispatch "+d.Subject+" on "+td.Name+" { ... }`",
+			"the label names the type, not a partition law; exhaustiveness comes from the declaration"))
+	}
 	seen := make(map[string]bool, len(td.Cases))
 	var extras, duplicates []string
 	for _, cs := range d.Cases {

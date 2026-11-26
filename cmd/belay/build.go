@@ -71,13 +71,14 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			foreignNames[fd.Name] = true
 		}
 	}
-	errs = append(errs, check.CheckWithExternals(src, f, foreignNames).Errors...)
+	res := check.CheckWithExternals(src, f, foreignNames)
+	errs = append(errs, res.Errors...)
 	if len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
 
-	cSource, berr := backend.Emit(src, f, *seed)
+	cSource, berr := backend.EmitWithObligations(src, f, *seed, fieldObligations(res))
 	if berr != nil {
 		writeDiagnostics(stderr, berr)
 		return 2
