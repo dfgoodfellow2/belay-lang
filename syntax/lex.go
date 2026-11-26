@@ -167,6 +167,10 @@ func (l *Lexer) Next() (tok Token) {
 	case '|':
 		return l.token(TokPipe, "|", startLine, startCol, startPos)
 	case '>':
+		if l.cur() == '=' {
+			l.advance()
+			return l.token(TokGE, ">=", startLine, startCol, startPos)
+		}
 		return l.token(TokGT, ">", startLine, startCol, startPos)
 	case '-':
 		if l.cur() == '>' {
@@ -235,7 +239,7 @@ func (l *Lexer) Next() (tok Token) {
 // closing paren.
 func (l *Lexer) continuesLine() bool {
 	switch l.lastKind {
-	case TokPlus, TokConcat, TokMinus, TokStar, TokSlash, TokPercent, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
+	case TokPlus, TokConcat, TokMinus, TokStar, TokSlash, TokPercent, TokEQ, TokNEQ, TokLT, TokLE, TokGT, TokGE, TokAnd, TokOr, TokImplies, TokLParen:
 		return true
 	}
 	return l.nextLineContinues()
@@ -264,7 +268,7 @@ func (l *Lexer) nextLineContinues() bool {
 	}
 	c := l.src[i]
 	switch c {
-	case '+', '*', '/', '%', '<', ')':
+	case '+', '*', '/', '%', '<', '>', ')':
 		return true
 	case '-':
 		// `->` is an arrow, not an operator.

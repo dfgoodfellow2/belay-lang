@@ -113,9 +113,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // summary is the one-line JSON success record emitted by parse and check.
 type summary struct {
-	File  string `json:"file"`
-	Decls int    `json:"decls"`
-	OK    bool   `json:"ok"`
+	File        string             `json:"file"`
+	Decls       int                `json:"decls"`
+	OK          bool               `json:"ok"`
+	FieldChecks []check.FieldCheck `json:"field_checks,omitempty"`
+}
+
+// allFieldChecks collects the required-runtime field-claim checks recorded on
+// a file's function summaries. They are INFO items: `belay check` reports them
+// without changing the exit code, because the runtime check will enforce them.
+func allFieldChecks(res *check.Result) []check.FieldCheck {
+	if res == nil || res.Summary == nil {
+		return nil
+	}
+	var out []check.FieldCheck
+	for _, fn := range res.Summary.Functions {
+		out = append(out, fn.FieldChecks...)
+	}
+	return out
 }
 
 // runFmt formats files (or stdin) canonically. With -w the result is written
@@ -309,7 +324,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(pf.Errors) > 0 {
 			continue
 		}
-		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true}); err != nil {
+		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, FieldChecks: allFieldChecks(pf.Result)}); err != nil {
 			fmt.Fprintf(stderr, "belay check: write summary: %v\n", err)
 			code = atLeast(code, 1)
 		}

@@ -1,9 +1,10 @@
-# Belay grammar (M13 surface syntax)
+# Belay grammar (M14a surface syntax)
 
-Status: **M13**. This grammar is the surface accepted by the parser, checker,
+Status: **M14a**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
-blocks, law claims, and parsed bodies (statements plus an implicit-return
-expression with operators and `when`). `when` replaces the M7 `if`/`else` form,
+blocks, law claims, parsed bodies (statements plus an implicit-return
+expression with operators and `when`), user-defined struct and enum types with
+field claims, and memberwise construction. `when` replaces the M7 `if`/`else` form,
 and `dispatch` covers a law-declared partition. M10 adds the String-only `++`
 operator and type-directed methods on built-in values; strings are UTF-8 byte
 sequences. M12 widens law claim operands to carry the body term grammar
@@ -17,7 +18,7 @@ The normative one-page production set:
 
 ```ebnf
 File      := Decl*
-Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
+Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl | TypeDecl | EnumDecl
 FnDecl    := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
 RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
 ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
@@ -119,8 +120,8 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   identifier.
 
 Reserved words: `fn route foreign verb law scope requires ensures bounds
-accepted_risk for all in and or implies as let when dispatch on GET POST PUT
-DELETE registry`. `if` and `else` remain lexically reserved only so the parser
+accepted_risk for all in and or implies as let when dispatch on type enum taint
+where GET POST PUT DELETE registry`. `if` and `else` remain lexically reserved only so the parser
 can reject them with the M9a migration diagnostic; they are not part of the
 grammar.
 
@@ -621,6 +622,75 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
     parentheses. M1 parses an optional `(...)` group (the design's route
     examples always have one), and canonical output always prints the
     parentheses, including `()` when the route takes no parameters.
+
+## M14a user-defined types and field claims
+
+```ebnf
+TypeDecl   := "type" NAME "{" Field+ "}"
+Field      := ["taint"] ident ":" Type ["where" FieldClaim]
+EnumDecl   := "enum" NAME "{" EnumCase ("," EnumCase)* [","] "}"
+EnumCase   := ident ["(" ident ":" Type ")"]
+
+FieldClaim := FieldImplies
+FieldImplies := FieldOr ("implies" FieldOr)*
+FieldOr    := FieldAnd ("or" FieldAnd)*
+FieldAnd   := FieldComp ("and" FieldComp)*
+FieldComp  := Term [ ("==" | "!=" | "<" | "<=" | ">" | ">=") Term ]
+
+NamedArg   := ident ":" Expr
+Construction := NAME "(" NamedArg ("," NamedArg)* [","] ")"
+EnumConstruction := NAME "." ident "(" [Expr] ")"
+```
+
+Rules:
+
+1. **Field separators.** Struct fields are newline-separated in canonical
+   form; commas are also accepted. The body is re-lexed in body mode, so a
+   claim never swallows the next field.
+2. **Types are first-class names.** A declared struct name is an ordinary
+   `Type` (`Account`, `Account | Guest`), and an enum name is the type of its
+   constructor values. Declarations are project-wide like functions; a
+   duplicate type name is `E_COLLISION`.
+3. **Memberwise construction.** A bare call whose callee is a declared struct
+   is construction, not a function call. Every field must be named exactly
+   once: a missing field, an unknown field, a duplicate, or a positional
+   argument is `E_TYPE`. Each value is checked against the declared field
+   type, and the result's type is the struct name.
+4. **Construction checking (the centerpiece).** Each field's `where` claim is
+   decided at the construction site against the current context: branch
+   assumptions from `when`/`dispatch`, inlined `let` terms, and the invariants
+   of fields read on the way. Three outcomes:
+   - **provable** — statically verified, no runtime check;
+   - **unprovable** — a REQUIRED RUNTIME CHECK is recorded (`field_checks` in
+     `belay check` output, INFO, exit 0). M14b inserts the guard in the
+     interpreter and the C backend;
+   - **provably false** — `E_CLAIM` naming the type, field, and claim.
+   The prover is fast, deterministic, and z3-free: linear terms with one
+   interval per variable. It is deliberately conservative (unknown is never a
+   proof): multi-variable assumptions, nonlinear `*`, `/`, `%`, and `!=`
+   assumptions are dropped, which can only make a claim less provable.
+5. **Invariant propagation.** A value of a declared struct type carries its
+   field claims. Reading `acct.balance` makes `balance >= 0` an assumption at
+   any later site. Only self-referential claims (`balance >= 0`) propagate
+   through an access path; a claim naming a sibling field needs both fields
+   bound where it is decided.
+6. **Taint fields.** `taint token: String` makes a read of that field
+   `Tainted<String>`; the M8 flow rule then rejects it at a `Validated<T>` or
+   plain sink with `E_TAINT`, naming the field access as the source. Taint is
+   static and costs nothing at runtime.
+7. **`>` and `>=`** are accepted only in a field claim. Body and law-claim
+   operator tables are unchanged (M13's surface rule holds).
+8. **Enum construction.** `SessionState.authed(p)` resolves by the enum
+   declaration; the payload is type-checked. A nullary case takes no argument.
+9. **Enum dispatch.** `dispatch s on <label>` where `s` has a declared enum
+   type needs no partition law: exhaustiveness is the declaration's case set.
+   The case set must equal the enum's cases (missing/extra/duplicate is
+   `E_DISPATCH`). A payload case cites a binding: `when authed(p) { ... }`
+   puts `p` in scope with the declared payload type in that case body.
+10. **Runtime boundary.** M14a is grammar and checking. The interpreter and C
+    backend still treat declared type values as opaque/`Unknown`; M14b adds
+    record values, enum dispatch execution, record update, and derived
+    equality.
 
 ## What M7.1 deliberately does not do
 

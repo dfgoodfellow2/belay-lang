@@ -1,0 +1,18 @@
+# M14a: a `taint` field is an E_TAINT source. Reading `s.token` yields
+# `Tainted<String>`, so passing it to a validated sink is a compile-time error
+# with zero runtime cost.
+
+type Session {
+  user: String
+  taint token: String
+}
+
+fn handle(s: Session) -> Unit
+{
+  run_query(s.token)
+}
+
+fn run_query(q: Validated<Sql>) -> Unit
+{
+  SqlExec.run(q)
+}

@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M13 implementation**: the surface
+This repository is the compiler. It is the **M14a implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -62,6 +62,25 @@ division, BV64 `bvsdiv`/`bvsrem`), unblocks the `divisible_by` Base condition
 `belay check` never bitblasts (fast build gate); `belay proof` does by default
 (`--bitblast=false` disables).
 
+M14a adds **user-defined types**: `type` struct declarations with field-level
+claims (`balance: Int where balance >= 0`) and `taint` fields, `enum` sum
+declarations with optional payloads, and memberwise construction
+(`Account(owner: o, balance: n)`, `SessionState.authed(p)`). The centerpiece is
+**construction checking**: every field claim is decided at the construction
+site from the current context — branch assumptions from `when`, inlined `let`
+terms, and field invariants that propagate through field access. A provable
+claim is statically verified with **no runtime check**; an unprovable claim
+records a **required runtime check** (an INFO `field_checks` item in
+`belay check`; M14b inserts the guard in the interpreter and C backend); a claim
+the context proves false is `E_CLAIM`. `dispatch` over an enum-typed subject
+takes exhaustiveness from the declaration (no partition law required), and a
+payload case binds its payload in the case body (`when authed(p) { ... }`).
+`taint` fields are M8 sources: reading one yields `Tainted<T>` and flowing it
+into a validated sink is `E_TAINT`. M14a is grammar + checking only; the
+interpreter and C backend still treat declared type values as opaque, and
+M14b adds their runtime (record values, enum dispatch, record update, derived
+equality).
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -87,7 +106,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M13
+## Status: M14a
 
 | Piece | State |
 |---|---|
@@ -115,8 +134,17 @@ base kept small and machine-checked.
 | `/` and `%` in bodies and law terms, pinned to Go truncation across interp/C/BV64 (M13) | done |
 | `divisible_by(x, n)` Base condition (`x % n == 0`), bitblast-PROVEN (M13) | done |
 | INT64_MIN / -1 wrap parity: Go wraps to INT64_MIN (r=0); C matches (M13) | done |
+| `type` struct declarations: fields, `where` field claims, `taint` markers (M14a) | done |
+| `enum` sum declarations with optional typed payloads (M14a) | done |
+| Memberwise construction `Name(field: value, ...)`; enum case construction `Name.case(v)` (M14a) | done |
+| Construction checking: branch-proven claims statically verified, no runtime check (M14a headline) | done |
+| Unprovable field claims record INFO `field_checks` (runtime check is M14b) | done |
+| Claim contradicted by context -> `E_CLAIM`; malformed construction -> `E_TYPE` (M14a) | done |
+| Field invariants propagate through field access; `taint` field reads are `Tainted<T>` (M14a) | done |
+| Enum dispatch: exhaustiveness from the declaration, payload binding, `E_DISPATCH` (M14a) | done |
+| Project-wide type declarations; duplicate type names -> `E_COLLISION` (M14a) | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -761,11 +789,15 @@ belay/
   syntax/body.go             # body parser, canonical body rendering, block sites
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
   syntax/registry.go         # VERBS append-only and duplicate-name checks
+  syntax/claim.go             # canonical claim rendering (field claims reuse it)
   check/check.go             # bidirectional body checker
   check/types.go             # semantic types, Unknown sentinel, unification
   check/taint.go             # Tainted/Validated flow rule, call/foreign signatures
   check/env.go               # lexical scopes, symbols, candidates
   check/summary.go           # effects/calls summary (the proof-gate seam)
+  check/decltypes.go         # user-defined type table: struct fields/claims, enum cases
+  check/fieldclaim.go        # M14a field-claim prover: intervals over linear terms
+  check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, GET-safety, project proof
   check/vc.go                # verification conditions and SMT-LIB2 translation;
@@ -796,6 +828,7 @@ belay/
   testdata/laws.belay        # flagship + audit laws
   testdata/laws.expected.belay
   testdata/collision.belay   # two routes deriving student_report (E_COLLISION)
+  testdata/types/            # M14a: field claims, taint fields, enum dispatch fixtures
   testdata/holes.belay       # two typed holes: call argument and return (E_HOLE)
   testdata/type_mismatch.belay # String returned where Int is declared (E_TYPE)
   testdata/proof_ok.belay    # one PROVEN law + one VACUOUS law

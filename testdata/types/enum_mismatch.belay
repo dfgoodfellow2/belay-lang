@@ -1,0 +1,21 @@
+# M14a: an enum dispatch must cover every declared case. `locked` is missing,
+# so this is E_DISPATCH naming the uncovered case.
+
+enum SessionState {
+  guest
+  authed(p: Principal)
+  locked(until: Time)
+}
+
+fn partial(s: SessionState) -> Int
+{
+  dispatch s on SessionState {
+    when guest {
+      0
+    }
+    when authed(p) {
+      1
+    }
+  }
+  0
+}

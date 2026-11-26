@@ -84,6 +84,78 @@ func collectPartitions(decls []syntax.Decl) map[string]*Partition {
 	return out
 }
 
+// checkEnumDispatch checks `dispatch x on <label> { when case ... }` for an
+// enum-typed subject. The declaration supplies exhaustiveness: the case set
+// must equal the enum's case set exactly. A payload case names a binding in
+// its `when` citation (`when authed(p) { ... }`) and that binding is in scope
+// with the declared payload type in the case body.
+func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo) {
+	seen := make(map[string]bool, len(td.Cases))
+	var extras, duplicates []string
+	for _, cs := range d.Cases {
+		name := cs.Cond.Name
+		ci := td.Case(name)
+		if ci == nil {
+			extras = append(extras, name)
+			continue
+		}
+		if seen[name] {
+			duplicates = append(duplicates, name)
+		}
+		seen[name] = true
+
+		child := NewScope(scope)
+		if ci.HasPayload {
+			if !cs.Cond.HasArgs || len(cs.Cond.Args) != 1 || cs.Cond.Args[0].Kind != syntax.ArgSym {
+				c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
+					"payload case `"+name+"` must bind its payload",
+					"write `when "+name+"(p) { ... }`; `p` has type `"+ci.PayloadType.String()+"`"))
+			} else {
+				child.Define(Symbol{
+					Name: cs.Cond.Args[0].Value,
+					Type: ci.PayloadType,
+					Kind: SymLocal,
+					Line: cs.CondLine,
+					Col:  cs.CondCol,
+				})
+			}
+		} else if cs.Cond.HasArgs && len(cs.Cond.Args) > 0 {
+			c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
+				"nullary case `"+name+"` takes no payload",
+				"write `when "+name+" { ... }`"))
+		}
+		c.checkBranchIn(fs, child, cs.Body, "dispatch case")
+	}
+
+	var missing []string
+	for _, ci := range td.Cases {
+		if !seen[ci.Name] {
+			missing = append(missing, ci.Name)
+		}
+	}
+	if len(missing) > 0 || len(extras) > 0 {
+		hints := []string{
+			"the dispatch case set must equal the enum's case set",
+			"enum `" + td.Name + "`: " + strings.Join(td.CaseNames(), ", "),
+		}
+		if len(missing) > 0 {
+			hints = append(hints, "missing case(s): "+strings.Join(missing, ", "))
+		}
+		if len(extras) > 0 {
+			hints = append(hints, "not a case of `"+td.Name+"`: "+strings.Join(extras, ", "))
+		}
+		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
+			"dispatch on enum `"+td.Name+"` does not cover every case", hints...))
+	}
+	if len(duplicates) > 0 {
+		sort.Strings(duplicates)
+		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
+			"dispatch cites an enum case more than once",
+			"duplicated: "+strings.Join(duplicates, ", "),
+			"cite each case exactly once"))
+	}
+}
+
 // checkDispatch checks a dispatch against its partition law: the law must
 // exist, each case must cite a verb of the partition over the dispatched
 // symbol, every partition verb must be cited exactly once, and no extra verb
@@ -94,6 +166,14 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 		return
 	}
 	subjectType := c.checkSym(scope, &syntax.SymExpr{Name: d.Subject, Line: d.Line, Col: d.Col})
+
+	// M14a: an enum-typed subject takes exhaustiveness from the declaration.
+	// No partition law is required; the case set must equal the enum's case
+	// set, and a payload case binds its payload in the case body.
+	if td := c.types[typeHead(subjectType.Text)]; td != nil && td.Kind == "enum" {
+		c.checkEnumDispatch(fs, scope, d, td)
+		return
+	}
 
 	part, ok := c.partitions[d.Partition]
 	if !ok {
@@ -134,7 +214,9 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 		}
 		seen[name] = true
 		c.checkCondition(scope, cs.Cond, cs.CondLine, cs.CondCol)
+		c.pushAssume(cs.Cond, cs.CondLine, cs.CondCol, false)
 		c.checkBranch(fs, scope, cs.Body, "dispatch case")
+		c.popAssume()
 	}
 
 	var missing []string

@@ -80,12 +80,61 @@ type ScopeDecl struct {
 	Param Param
 }
 
+// TypeDecl is a user-defined struct declaration (M14a):
+//
+//	type Account {
+//	  owner: String
+//	  balance: Int where balance >= 0
+//	  taint token: String
+//	}
+//
+// Fields are declared one per line (commas are accepted as separators). A
+// field's optional Claim is a boolean field-claim expression over the struct's
+// field names; it must hold of every value of the type and is enforced at
+// construction.
+type TypeDecl struct {
+	Name   string
+	Fields []FieldDecl
+}
+
+// FieldDecl is one struct field. Taint marks a tainted field: reading it
+// yields Tainted<Type>. Claim is nil when the field carries no invariant.
+type FieldDecl struct {
+	Name  string
+	Taint bool
+	Type  *Type
+	Claim Expr
+}
+
+// EnumDecl is a sum declaration (M14a):
+//
+//	enum SessionState {
+//	  guest
+//	  authed(p: Principal)
+//	  locked(until: Time)
+//	}
+//
+// A case with a Payload carries exactly one typed value; a nullary case has a
+// nil Payload. Construction is `SessionState.authed(p)`.
+type EnumDecl struct {
+	Name  string
+	Cases []EnumCase
+}
+
+// EnumCase is one enum alternative. Payload is nil for a nullary case.
+type EnumCase struct {
+	Name    string
+	Payload *Param
+}
+
 func (*FnDecl) declNode()      {}
 func (*RouteDecl) declNode()   {}
 func (*ForeignDecl) declNode() {}
 func (*VerbDecl) declNode()    {}
 func (*LawDecl) declNode()     {}
 func (*ScopeDecl) declNode()   {}
+func (*TypeDecl) declNode()    {}
+func (*EnumDecl) declNode()    {}
 
 // Param is a named, typed parameter: `p: Principal<Student>`.
 type Param struct {
@@ -372,6 +421,17 @@ type FieldBodyExpr struct {
 	Line, Col int
 }
 
+// NamedArgExpr is a named call argument, `field: value` (M14a). It is legal
+// only in a memberwise construction call; the checker rejects it in an
+// ordinary call. Keeping the label as a node (rather than a parallel slice)
+// means canonical rendering preserves it without changing CallBodyExpr's
+// shape for every other consumer.
+type NamedArgExpr struct {
+	Name      string
+	Value     BodyExpr
+	Line, Col int
+}
+
 // BinExpr is an infix operator application. Op is one of the pinned
 // BinaryOperators; the tree shape already encodes precedence and
 // associativity, so canonical rendering only re-inserts required parens.
@@ -450,6 +510,7 @@ func (*AtomExpr) bodyExpr()      {}
 func (*LitBodyExpr) bodyExpr()   {}
 func (*CallBodyExpr) bodyExpr()  {}
 func (*FieldBodyExpr) bodyExpr() {}
+func (*NamedArgExpr) bodyExpr()  {}
 func (*BinExpr) bodyExpr()       {}
 func (*UnaryExpr) bodyExpr()     {}
 func (*IfExpr) bodyExpr()        {}

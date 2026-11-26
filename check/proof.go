@@ -561,6 +561,12 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 			info.kind = "scope"
 			info.name = x.Name
 			info.scope = x
+		case *syntax.TypeDecl:
+			info.kind = "type"
+			info.name = x.Name
+		case *syntax.EnumDecl:
+			info.kind = "enum"
+			info.name = x.Name
 		case *syntax.LawDecl:
 			info.kind = "law"
 			info.name = x.Name

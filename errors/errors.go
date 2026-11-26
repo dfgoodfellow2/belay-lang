@@ -101,6 +101,15 @@ const (
 	// Bool verbs), or the case set does not match the partition's verb set.
 	EDispatch Code = "E_DISPATCH"
 
+	// EClaim reports a field claim that the checker can prove false at a
+	// construction site. The context (branch assumptions, inlined lets, and
+	// previously proven field invariants) proves the negation of the claim;
+	// the construction can never satisfy its type. It is distinct from
+	// E_TYPE so agents can tell a contract violation from a shape error. A
+	// claim that is merely unprovable is not an error: it records a required
+	// runtime check (M14a INFO item; M14b inserts the check).
+	EClaim Code = "E_CLAIM"
+
 	// EBuild reports a failure in the C backend: an unsupported construct
 	// (a foreign declaration in C v1), a non-capability entry parameter, or
 	// a compiler invocation that failed. The compiler's stderr is attached
@@ -314,6 +323,29 @@ func Runtime(line, col int, msg string, hints ...string) *Err {
 // is missing/invalid or whose case set does not cover the partition.
 func Dispatch(line, col int, msg string, hints ...string) *Err {
 	return newErr(EDispatch, line, col, msg, hints)
+}
+
+// ClaimViolated builds an E_CLAIM diagnostic for a construction whose field
+// invariant the checker can prove false. typ is the struct type, field the
+// field name, and claim the invariant's canonical text. The construction can
+// never produce a value of the declared type, so it is rejected statically.
+func ClaimViolated(line, col int, typ, field, claim string) *Err {
+	return newErr(EClaim, line, col,
+		"field claim violated: `"+typ+"."+field+"` requires `"+claim+"`", []string{
+			"the current context proves the claim is false at this construction",
+			"branch assumptions (`when`), inlined `let` terms, and proven field invariants are the context",
+			"change the field value, or move the construction under a branch that establishes the claim",
+		})
+}
+
+// Construction builds an E_TYPE diagnostic for a malformed memberwise
+// construction: a missing field, an unknown field, a duplicate field, or a
+// positional argument where named fields are required.
+func Construction(line, col int, typ, msg string, hints ...string) *Err {
+	hs := append([]string{}, hints...)
+	hs = append(hs, "memberwise construction names every field: `"+typ+"(field: value, ...)`")
+	hs = append(hs, "the struct declaration is the authority for field names and types")
+	return newErr(EType, line, col, "invalid construction of `"+typ+"`: "+msg, hs)
 }
 
 // Build builds an E_BUILD diagnostic for a C-backend failure. It is a program

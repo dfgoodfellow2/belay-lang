@@ -1,0 +1,14 @@
+# M14a: the same field claim outside a proving branch is not statically
+# provable. The construction records a REQUIRED RUNTIME CHECK (an INFO
+# `field_checks` item in `belay check` output); M14b inserts the guard in the
+# interpreter and the C backend. This is not an error.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open(owner: String, x: Int) -> Account
+{
+  Account(owner: owner, balance: x)
+}

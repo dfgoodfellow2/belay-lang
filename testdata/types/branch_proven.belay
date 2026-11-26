@@ -1,0 +1,19 @@
+# M14a HEADLINE: field claims are proven at construction from branch
+# assumptions. `is_positive(x)` gives the checker `x >= 1`, so both
+# constructions satisfy `balance >= 0` with NO runtime check recorded.
+#
+# `belay check` reports zero field_checks for this file.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open(owner: String, x: Int) -> Account
+{
+  when is_positive(x) {
+    Account(owner: owner, balance: x)
+  } else {
+    Account(owner: owner, balance: 0)
+  }
+}

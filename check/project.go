@@ -213,6 +213,16 @@ func LoadProject(sources []Source) *Project {
 			}
 		}
 	}
+	// M14a: type declarations are project-wide too. A struct or enum declared
+	// in one file constructs and types in every other, so index them before
+	// body checking. Duplicate names are reported by checkNames below.
+	types := make(map[string]*TypeDeclInfo)
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		mergeTypes(types, collectTypes(pf.AST.Decls))
+	}
 
 	// Pass 2: declaration checks and body checking for each parsed file.
 	for _, pf := range p.Files {
@@ -230,6 +240,7 @@ func LoadProject(sources []Source) *Project {
 			ForeignSigs: foreignSigs,
 			Signatures:  sigs,
 			Partitions:  partitions,
+			Types:       types,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)

@@ -1,6 +1,10 @@
 package check
 
-import "sort"
+import (
+	"sort"
+
+	"github.com/belay-lang/belay/syntax"
+)
 
 // SymbolKind classifies an environment binding.
 type SymbolKind int
@@ -25,6 +29,10 @@ type Symbol struct {
 	Kind SymbolKind
 	Line int
 	Col  int
+	// Value is the `let` binding's initializer, when it has one. It stays nil
+	// for parameters and for synthesized bindings. The field-claim prover
+	// inlines it so a claim over a computed value is decided on the terms.
+	Value syntax.BodyExpr
 }
 
 // Scope is a lexical environment. Scopes nest; a lookup that misses the

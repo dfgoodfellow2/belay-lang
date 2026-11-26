@@ -546,9 +546,20 @@ func (p *parser) parseBodyArgs() []BodyExpr {
 	}
 	var args []BodyExpr
 	for {
-		arg := p.parseBodyExpr()
-		if p.err != nil {
-			return args
+		var arg BodyExpr
+		if p.peek().Kind == TokIdent && p.peekN(1).Kind == TokColon {
+			t := p.next()
+			p.next() // colon
+			value := p.parseBodyExpr()
+			if p.err != nil {
+				return args
+			}
+			arg = &NamedArgExpr{Name: t.Text, Value: value, Line: t.Line, Col: t.Col}
+		} else {
+			arg = p.parseBodyExpr()
+			if p.err != nil {
+				return args
+			}
 		}
 		args = append(args, arg)
 		if p.accept(TokComma) {
@@ -602,6 +613,8 @@ func (p *parser) requireValue(e BodyExpr) {
 		}
 	case *FieldBodyExpr:
 		p.requireValue(x.Recv)
+	case *NamedArgExpr:
+		p.requireValue(x.Value)
 	case *ParenBodyExpr:
 		p.requireValue(x.Inner)
 	}
@@ -650,6 +663,8 @@ func bodyExprPos(e BodyExpr) (int, int) {
 	case *CallBodyExpr:
 		return x.Line, x.Col
 	case *FieldBodyExpr:
+		return x.Line, x.Col
+	case *NamedArgExpr:
 		return x.Line, x.Col
 	case *BinExpr:
 		return x.Line, x.Col
@@ -866,6 +881,8 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 			return "(" + s + ")"
 		}
 		return s
+	case *NamedArgExpr:
+		return x.Name + ": " + renderExprPrec(x.Value, PrecIfExpr)
 	}
 	return ""
 }
@@ -956,6 +973,8 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 		return &CallBodyExpr{Callee: stripBodyExpr(x.Callee), Args: args}
 	case *FieldBodyExpr:
 		return &FieldBodyExpr{Recv: stripBodyExpr(x.Recv), Name: x.Name}
+	case *NamedArgExpr:
+		return &NamedArgExpr{Name: x.Name, Value: stripBodyExpr(x.Value)}
 	case *BinExpr:
 		return &BinExpr{Op: x.Op, Left: stripBodyExpr(x.Left), Right: stripBodyExpr(x.Right)}
 	case *UnaryExpr:
@@ -1034,17 +1053,28 @@ type BlockSite struct {
 }
 
 // BlockSites returns the block bodies of src in source order. Because the
-// lexer captures each `{ ... }` as one token, a TokBody can only occur at a
-// declaration body; nested braces live inside its Text.
+// lexer captures each `{ ... }` as one token, a TokBody occurs at a
+// declaration body; nested braces live inside its Text. Type and enum bodies
+// are declaration bodies too, but they are not statement bodies: they are
+// skipped here so callers that pair blocks with fn/route declarations stay
+// aligned.
 func BlockSites(src []byte) []BlockSite {
 	lx := NewLexer(src)
 	var sites []BlockSite
+	skipNextBody := false
 	for {
 		t := lx.Next()
 		if t.Kind == TokEOF {
 			return sites
 		}
-		if t.Kind == TokBody {
+		switch t.Kind {
+		case TokType, TokEnum:
+			skipNextBody = true
+		case TokBody:
+			if skipNextBody {
+				skipNextBody = false
+				continue
+			}
 			sites = append(sites, BlockSite{Text: t.Text, Line: t.Line, Col: t.Col})
 		}
 	}
@@ -1068,7 +1098,7 @@ func DeclSites(src []byte) []DeclSite {
 			return sites
 		}
 		switch t.Kind {
-		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope:
+		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokType, TokEnum:
 			sites = append(sites, DeclSite{Kind: t.Kind, Line: t.Line, Col: t.Col})
 		}
 	}

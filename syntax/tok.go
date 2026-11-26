@@ -36,6 +36,7 @@ const (
 	TokPipe  // |
 	TokLT    // <
 	TokGT    // >
+	TokGE    // >= (field claims only)
 	TokEQ    // ==
 	TokNEQ   // !=
 	TokLE    // <=
@@ -81,6 +82,10 @@ const (
 	TokWhen
 	TokDispatch
 	TokOn
+	TokType
+	TokEnum
+	TokTaint
+	TokWhere
 )
 
 // keywords is the language's entire reserved-word table.
@@ -113,15 +118,19 @@ var keywords = map[string]TokenKind{
 	"when":          TokWhen,
 	"dispatch":      TokDispatch,
 	"on":            TokOn,
+	"type":          TokType,
+	"enum":          TokEnum,
+	"taint":         TokTaint,
+	"where":         TokWhere,
 }
 
 // isKeyword reports whether k is a reserved word.
-func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokOn }
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokWhere }
 
 // syntaxKind reports whether k starts a top-level declaration.
 func isDeclStart(k TokenKind) bool {
 	switch k {
-	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry:
+	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry, TokType, TokEnum:
 		return true
 	}
 	return false
@@ -168,6 +177,8 @@ func (k TokenKind) String() string {
 		return "`<`"
 	case TokGT:
 		return "`>`"
+	case TokGE:
+		return "`>=`"
 	case TokEQ:
 		return "`==`"
 	case TokNEQ:
@@ -250,6 +261,14 @@ func (k TokenKind) String() string {
 		return "`dispatch`"
 	case TokOn:
 		return "`on`"
+	case TokType:
+		return "`type`"
+	case TokEnum:
+		return "`enum`"
+	case TokTaint:
+		return "`taint`"
+	case TokWhere:
+		return "`where`"
 	}
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }

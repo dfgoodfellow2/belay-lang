@@ -42,6 +42,20 @@ type CapabilityRequirement struct {
 	Col       int
 }
 
+// FieldCheck is one field-claim obligation the checker could not prove at a
+// construction site (M14a). It is a REQUIRED RUNTIME CHECK: M14b's interpreter
+// and C backend insert an `E_RUNTIME "field claim violated: ..."` guard at the
+// recorded position. `belay check` reports it as an INFO item, never an error;
+// the runtime check enforces it.
+type FieldCheck struct {
+	Function     string `json:"function"`
+	Construction string `json:"construction"`
+	Field        string `json:"field"`
+	Claim        string `json:"claim"`
+	Line         int    `json:"line"`
+	Col          int    `json:"col"`
+}
+
 // FunctionSummary is the per-function record produced by body checking and
 // consumed by the project pass.
 //
@@ -61,6 +75,7 @@ type FunctionSummary struct {
 	Effects      []Effect // capability method calls made in the body
 	Calls        []Call   // unresolved callees, for cross-file checking
 	Requirements []CapabilityRequirement
+	FieldChecks  []FieldCheck // required runtime field-claim checks (M14a)
 	Line         int
 	Col          int
 }

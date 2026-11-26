@@ -37,6 +37,10 @@ type CheckOptions struct {
 	// built from f alone; a project check passes the shared table so a
 	// dispatch can cite a law declared in another file.
 	Partitions map[string]*Partition
+	// Types indexes user-defined type declarations (M14a). A nil map is built
+	// from f alone; a project check passes the shared table so a struct or
+	// enum declared in another file constructs and types here.
+	Types map[string]*TypeDeclInfo
 }
 
 // Check checks every function and route body in f. src must be the source that
@@ -82,12 +86,21 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if partitions == nil {
 		partitions = collectPartitions(f.Decls)
 	}
+	types := opts.Types
+	standaloneTypes := types == nil
+	if standaloneTypes {
+		types = collectTypes(f.Decls)
+	}
 	c := &checker{
 		summary:     &Summary{},
 		foreigns:    foreigns,
 		foreignSigs: fsigs,
 		sigs:        sigs,
 		partitions:  partitions,
+		types:       types,
+	}
+	if standaloneTypes {
+		c.reportTypeCollisions(src, f)
 	}
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
@@ -118,6 +131,11 @@ type checker struct {
 	foreignSigs map[string]ForeignSig
 	sigs        map[string]*FuncSignature
 	partitions  map[string]*Partition
+	types       map[string]*TypeDeclInfo
+	// assumes is the current path's branch-assumption stack. `when` pushes its
+	// condition (or negation) while checking a branch; the field-claim prover
+	// reads the stack at every construction site.
+	assumes []branchAssume
 }
 
 func (c *checker) add(e *belayerr.Err) {
@@ -208,7 +226,7 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 				typ = expected
 				c.checkFlowAt(scope, st.Value, got, expected, st.AnnLine, st.AnnCol, where)
 			}
-			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col})
+			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col, Value: st.Value})
 		case syntax.StmtExpr:
 			// A bare call used for its effect: the value is discarded, so
 			// any type is acceptable.
@@ -233,10 +251,15 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 // value's type. A branch that ends without an expression has the Unit type, so
 // `if c { 1 } else { }` is a real mismatch rather than a silent success.
 func (c *checker) checkBranch(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string) Type {
-	child := NewScope(scope)
-	c.checkBodyStmts(fs, child, body.Stmts)
+	return c.checkBranchIn(fs, NewScope(scope), body, where)
+}
+
+// checkBranchIn checks a branch body in exactly the scope supplied. Enum
+// dispatch uses it to bind a payload variable in the case scope.
+func (c *checker) checkBranchIn(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string) Type {
+	c.checkBodyStmts(fs, scope, body.Stmts)
 	if body.HasResult {
-		return c.checkExpr(fs, child, body.Result, UnknownType(), where)
+		return c.checkExpr(fs, scope, body.Result, UnknownType(), where)
 	}
 	return UnitType()
 }
@@ -258,7 +281,6 @@ func (c *checker) checkIf(fs *FunctionSummary, scope *Scope, x *syntax.IfExpr) T
 		return UnitType()
 	}
 	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `if`")
-
 	if joined, ok := joinIfBranches(thenT, elseT); ok {
 		return joined
 	}
@@ -279,9 +301,13 @@ func (c *checker) checkWhenStatement(fs *FunctionSummary, scope *Scope, x *synta
 		c.add(operatorTypeError(x.CondLine, x.CondCol, cond, "Bool",
 			"`when` conditions are Bool citations: a Bool verb or a Bool symbol"))
 	}
+	c.pushAssume(x.Cond, x.CondLine, x.CondCol, false)
 	c.checkBranch(fs, scope, x.Then, "when branch")
+	c.popAssume()
 	if x.Else != nil {
+		c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
 		c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+		c.popAssume()
 	}
 }
 
@@ -298,11 +324,15 @@ func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExp
 			"`when` conditions are Bool citations: a Bool verb or a Bool symbol"))
 	}
 
+	c.pushAssume(x.Cond, x.CondLine, x.CondCol, false)
 	thenT := c.checkBranch(fs, scope, x.Then, "when branch")
+	c.popAssume()
 	if x.Else == nil {
 		return UnitType()
 	}
+	c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
 	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+	c.popAssume()
 
 	if joined, ok := joinIfBranches(thenT, elseT); ok {
 		return joined
@@ -602,8 +632,16 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return c.checkSym(scope, x)
 	case *syntax.FieldBodyExpr:
 		c.checkExpr(fs, scope, x.Recv, UnknownType(), "")
-		// Field access is opaque: fields on capability results and
-		// parameters have no declared shapes until the stdlib exists.
+		if path, ok := accessPath(x); ok {
+			return c.fieldAccessType(scope, path, x.Line, x.Col)
+		}
+		// Field access on an undeclared receiver (a capability result, a
+		// foreign value) has no declared shape until the stdlib exists.
+		return UnknownType()
+	case *syntax.NamedArgExpr:
+		c.add(belayerr.Construction(x.Line, x.Col, "call",
+			"named argument `"+x.Name+"` outside a memberwise construction"))
+		c.checkExpr(fs, scope, x.Value, UnknownType(), where)
 		return UnknownType()
 	case *syntax.CallBodyExpr:
 		return c.checkCall(fs, scope, x)
@@ -634,8 +672,9 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 		return UnknownType()
 	}
 	if tail {
-		// `row.mastery`: field access on a resolved receiver is opaque.
-		return UnknownType()
+		// `row.mastery`: a field access is typed when the receiver names a
+		// declared struct (M14a); otherwise it stays opaque.
+		return c.fieldAccessType(scope, x.Name, x.Line, x.Col)
 	}
 	return sym.Type
 }
@@ -648,6 +687,21 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 // Unknown, unchanged from M2.
 func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
+
+	// M14a: a call whose callee names a declared type is construction, not a
+	// function call. `Account(...)` builds a struct memberwise;
+	// `SessionState.authed(p)` builds an enum case.
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		if !strings.Contains(sym.Name, ".") {
+			if td := c.types[sym.Name]; td != nil && td.Kind == "struct" {
+				return c.checkConstruction(fs, scope, x, td)
+			}
+		} else if head, rest, hasTail := splitHead(sym.Name); hasTail && !strings.Contains(rest, ".") {
+			if td := c.types[head]; td != nil && td.Kind == "enum" {
+				return c.checkEnumConstruction(fs, scope, x, td, rest)
+			}
+		}
+	}
 
 	// Type-directed built-in methods (M10): `s.len()`, `n.to_str()`. The
 	// receiver's inferred type decides; an Unknown receiver keeps the M2 rule

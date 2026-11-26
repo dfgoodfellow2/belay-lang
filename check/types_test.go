@@ -1,0 +1,247 @@
+package check_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/belay-lang/belay/check"
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// fieldChecks flattens the runtime field-claim obligations in a check result.
+func fieldChecks(res *check.Result) []check.FieldCheck {
+	if res == nil || res.Summary == nil {
+		return nil
+	}
+	var out []check.FieldCheck
+	for _, fn := range res.Summary.Functions {
+		out = append(out, fn.FieldChecks...)
+	}
+	return out
+}
+
+// resultErrorsWithCode returns a check result's diagnostics with the given
+// stable code.
+func resultErrorsWithCode(res *check.Result, code belayerr.Code) belayerr.List {
+	return errorsWithCode(res.Errors, code)
+}
+
+// TestConstructionBranchProven is the M14a headline: a construction inside
+// `when is_positive(x)` is statically verified from the branch assumption, so
+// no runtime field check is recorded and the file checks clean.
+func TestConstructionBranchProven(t *testing.T) {
+	res := checkFixture(t, "types/branch_proven.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", res.Errors)
+	}
+	if got := fieldChecks(res); len(got) != 0 {
+		t.Fatalf("field checks = %v, want none (the branch assumption proves the claim)", got)
+	}
+}
+
+// TestConstructionRuntimeCheckRecorded: the same claim outside a proving branch
+// is an INFO-level required runtime check, not an error.
+func TestConstructionRuntimeCheckRecorded(t *testing.T) {
+	res := checkFixture(t, "types/runtime_check.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (an unprovable claim is a runtime check)", res.Errors)
+	}
+	checks := fieldChecks(res)
+	if len(checks) != 1 {
+		t.Fatalf("field checks = %v, want exactly one", checks)
+	}
+	c := checks[0]
+	if c.Function != "open" || c.Construction != "Account" || c.Field != "balance" {
+		t.Errorf("field check = %#v", c)
+	}
+	if c.Claim != "balance >= 0" {
+		t.Errorf("claim text = %q, want %q", c.Claim, "balance >= 0")
+	}
+	if c.Line == 0 || c.Col == 0 {
+		t.Errorf("field check position = %d:%d, want a real source position", c.Line, c.Col)
+	}
+}
+
+// TestConstructionClaimViolated: when the context proves the negation of the
+// claim, the construction is rejected statically as E_CLAIM.
+func TestConstructionClaimViolated(t *testing.T) {
+	res := checkSource(t, `type Account {
+  balance: Int where balance >= 0
+}
+
+fn bad(x: Int) -> Account
+{
+  when is_negative(x) {
+    Account(balance: x)
+  } else {
+    Account(balance: 0)
+  }
+}
+`)
+	errs := resultErrorsWithCode(res, belayerr.EClaim)
+	if len(errs) != 1 {
+		t.Fatalf("E_CLAIM errors = %v, want exactly one (all: %v)", errs, res.Errors)
+	}
+	if !strings.Contains(errs[0].Msg, "Account.balance") || !strings.Contains(errs[0].Msg, "balance >= 0") {
+		t.Errorf("message = %q", errs[0].Msg)
+	}
+	if got := fieldChecks(res); len(got) != 0 {
+		t.Errorf("field checks = %v; a proven contradiction is an error, not a runtime check", got)
+	}
+}
+
+// TestFieldClaimPropagation: a proven field invariant travels with the value
+// through field access, so `a.balance + d` is proven non-negative under
+// `is_positive(d)`.
+func TestFieldClaimPropagation(t *testing.T) {
+	res := checkSource(t, `type Account {
+  balance: Int where balance >= 0
+}
+
+fn add(a: Account, d: Int) -> Account
+{
+  when is_positive(d) {
+    Account(balance: a.balance + d)
+  } else {
+    Account(balance: a.balance)
+  }
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", res.Errors)
+	}
+	if got := fieldChecks(res); len(got) != 0 {
+		t.Fatalf("field checks = %v, want none (the invariant propagates through a.balance)", got)
+	}
+}
+
+// TestTaintFieldFlow: reading a `taint` field yields Tainted<String>, so it is
+// E_TAINT at a validated sink.
+func TestTaintFieldFlow(t *testing.T) {
+	res := checkFixture(t, "types/taint_field.belay")
+	errs := resultErrorsWithCode(res, belayerr.ETaint)
+	if len(errs) != 1 {
+		t.Fatalf("E_TAINT errors = %v, want exactly one (all: %v)", errs, res.Errors)
+	}
+	if !strings.Contains(errs[0].Msg, "Tainted<String>") || !strings.Contains(errs[0].Msg, "Validated<Sql>") {
+		t.Errorf("message = %q", errs[0].Msg)
+	}
+}
+
+// TestEnumDispatchPayloadBinding: an enum-typed dispatch needs no partition
+// law, and the payload binding is in scope with its declared type.
+func TestEnumDispatchPayloadBinding(t *testing.T) {
+	res := checkSource(t, `enum SessionState {
+  guest
+  authed(p: Principal)
+}
+
+fn use(p: Principal) -> Int
+{
+  0
+}
+
+fn describe(s: SessionState) -> Int
+{
+  dispatch s on SessionState {
+    when guest {
+      0
+    }
+    when authed(p) {
+      use(p)
+    }
+  }
+  0
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (payload `p` must be bound as Principal)", res.Errors)
+	}
+}
+
+// TestEnumDispatchCaseSetMismatch: a missing enum case is E_DISPATCH naming it.
+func TestEnumDispatchCaseSetMismatch(t *testing.T) {
+	res := checkFixture(t, "types/enum_mismatch.belay")
+	errs := resultErrorsWithCode(res, belayerr.EDispatch)
+	if len(errs) != 1 {
+		t.Fatalf("E_DISPATCH errors = %v, want exactly one", errs)
+	}
+	joined := strings.Join(errs[0].Hints, "\n")
+	if !strings.Contains(joined, "missing case(s): locked") {
+		t.Errorf("hints missing the uncovered case:\n%s", joined)
+	}
+}
+
+// TestEnumConstruction: `SessionState.authed(p)` is memberwise case
+// construction; the payload is type-checked.
+func TestEnumConstruction(t *testing.T) {
+	clean := checkSource(t, `enum SessionState {
+  guest
+  authed(p: Principal)
+}
+
+fn login(p: Principal) -> SessionState
+{
+  SessionState.authed(p)
+}
+`)
+	if len(clean.Errors) != 0 {
+		t.Fatalf("clean enum construction errors = %v", clean.Errors)
+	}
+	bad := checkSource(t, `enum SessionState {
+  guest
+  authed(p: Principal)
+}
+
+fn login(n: Int) -> SessionState
+{
+  SessionState.authed(n)
+}
+`)
+	if errs := resultErrorsWithCode(bad, belayerr.EType); len(errs) != 1 {
+		t.Fatalf("payload E_TYPE = %v, want exactly one (all: %v)", errs, bad.Errors)
+	}
+}
+
+// TestConstructionFieldShapeErrors: missing, unknown, and duplicate fields are
+// E_TYPE naming the shape problem.
+func TestConstructionFieldShapeErrors(t *testing.T) {
+	res := checkSource(t, `type Point {
+  x: Int
+  y: Int
+}
+
+fn bad() -> Point
+{
+  Point(x: 1, z: 2, x: 3)
+}
+`)
+	errs := resultErrorsWithCode(res, belayerr.EType)
+	if len(errs) != 3 {
+		t.Fatalf("E_TYPE errors = %v, want 3 (unknown z, duplicate x, missing y): %v", errs, res.Errors)
+	}
+	joined := ""
+	for _, e := range errs {
+		joined += e.Msg + "\n"
+	}
+	for _, want := range []string{"unknown field `z`", "more than once", "missing field `y`"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("errors missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestTypeNameCollision: two type declarations may not share a name.
+func TestTypeNameCollision(t *testing.T) {
+	res := checkSource(t, `type Account {
+  balance: Int
+}
+
+type Account {
+  owner: String
+}
+`)
+	if errs := resultErrorsWithCode(res, belayerr.ECollision); len(errs) != 1 {
+		t.Fatalf("E_COLLISION errors = %v, want exactly one (all: %v)", errs, res.Errors)
+	}
+}

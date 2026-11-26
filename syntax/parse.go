@@ -75,13 +75,21 @@ func (p *parser) parseFile() *File {
 			if d := p.parseScope(); d != nil {
 				f.Decls = append(f.Decls, d)
 			}
+		case TokType:
+			if d := p.parseTypeDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
+		case TokEnum:
+			if d := p.parseEnumDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
 		case TokRegistry:
 			p.fail(p.peek(), "`registry` may appear only once, at the top of the file",
 				"move the registry header above all declarations")
 			return f
 		default:
 			p.fail(p.peek(), "expected a declaration",
-				"expected one of: fn, route, foreign, verb, law, scope",
+				"expected one of: fn, route, foreign, verb, law, scope, type, enum",
 				"found "+describeToken(p.peek()))
 		}
 	}
@@ -387,6 +395,204 @@ func (p *parser) parseScope() *ScopeDecl {
 		return nil
 	}
 	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}}
+}
+
+// parseTypeDecl parses `type NAME { field: Type ... }`. The body is captured
+// by the lexer as one opaque block; it is re-lexed in body mode so newlines
+// are reliable field separators and its diagnostics carry absolute file
+// positions. Commas are accepted as separators too, but canonical form is one
+// field per line.
+func (p *parser) parseTypeDecl() *TypeDecl {
+	p.next() // type
+	name := p.expectIdent("type name")
+	text, line, col, ok := p.parseDeclBody("type body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewBodyLexerAt([]byte(text), line, col)}
+	fields := sub.parseStructFields(name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return &TypeDecl{Name: name, Fields: fields}
+}
+
+// parseEnumDecl parses `enum NAME { case, case(payload: Type), ... }`.
+func (p *parser) parseEnumDecl() *EnumDecl {
+	p.next() // enum
+	name := p.expectIdent("enum name")
+	text, line, col, ok := p.parseDeclBody("enum body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewBodyLexerAt([]byte(text), line, col)}
+	cases := sub.parseEnumCases(name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return &EnumDecl{Name: name, Cases: cases}
+}
+
+// parseDeclBody consumes a `{ ... }` declaration body and returns its inner
+// text with the absolute position of its first byte. Unlike parseBlock it does
+// not parse the text as statements: type and enum bodies have their own
+// grammars.
+func (p *parser) parseDeclBody(what string) (string, int, int, bool) {
+	if !p.want(TokLBrace, what, "a declaration body is written `{ ... }`") {
+		return "", 0, 0, false
+	}
+	var tok Token
+	if p.peek().Kind == TokBody {
+		tok = p.next()
+	}
+	if !p.want(TokRBrace, "`}` closing the declaration body") {
+		return "", 0, 0, false
+	}
+	return tok.Text, tok.Line, tok.Col, true
+}
+
+// parseStructFields parses the fields of a struct body. Each field is
+// `[taint] name: Type [where claim]`, separated by newlines and/or commas.
+func (p *parser) parseStructFields(typeName string) []FieldDecl {
+	var fields []FieldDecl
+	for {
+		p.skipNewlines()
+		if p.peek().Kind == TokEOF {
+			return fields
+		}
+		f := FieldDecl{}
+		if p.accept(TokTaint) {
+			f.Taint = true
+		}
+		f.Name = p.expectIdent("field name in type `" + typeName + "`")
+		if p.err != nil {
+			return fields
+		}
+		if !p.want(TokColon, "`:` after field `"+f.Name+"`") {
+			return fields
+		}
+		f.Type = p.parseType()
+		if p.err != nil {
+			return fields
+		}
+		if p.accept(TokWhere) {
+			f.Claim = p.parseFieldClaim()
+			if p.err != nil {
+				return fields
+			}
+		}
+		fields = append(fields, f)
+		p.accept(TokComma)
+	}
+}
+
+// parseEnumCases parses the cases of an enum body: `name` or
+// `name(payload: Type)`, separated by newlines and/or commas.
+func (p *parser) parseEnumCases(typeName string) []EnumCase {
+	var cases []EnumCase
+	for {
+		p.skipNewlines()
+		if p.peek().Kind == TokEOF {
+			return cases
+		}
+		c := EnumCase{Name: p.expectIdent("case name in enum `" + typeName + "`")}
+		if p.err != nil {
+			return cases
+		}
+		if p.accept(TokLParen) {
+			pname := p.expectIdent("payload name for case `" + c.Name + "`")
+			if !p.want(TokColon, "`:` after the payload name") {
+				return cases
+			}
+			ptype := p.parseType()
+			if !p.want(TokRParen, "`)` after the payload type") {
+				return cases
+			}
+			c.Payload = &Param{Name: pname, Type: ptype}
+			if p.err != nil {
+				return cases
+			}
+		}
+		cases = append(cases, c)
+		p.accept(TokComma)
+	}
+}
+
+// parseFieldClaim parses a field invariant: the claim fragment over arithmetic
+// terms, comparisons (including `>` and `>=`, which exist only here), and the
+// Boolean connectives. Terms reuse the law-claim term parser and the shared
+// operator table, so precedence agrees with every other site.
+func (p *parser) parseFieldClaim() Expr { return p.parseFieldImplies() }
+
+func (p *parser) parseFieldImplies() Expr {
+	left := p.parseFieldOr()
+	for left != nil && p.peek().Kind == TokImplies {
+		p.next()
+		right := p.parseFieldOr()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "implies", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseFieldOr() Expr {
+	left := p.parseFieldAnd()
+	for left != nil && p.peek().Kind == TokOr {
+		p.next()
+		right := p.parseFieldAnd()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "or", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseFieldAnd() Expr {
+	left := p.parseFieldComparison()
+	for left != nil && p.peek().Kind == TokAnd {
+		p.next()
+		right := p.parseFieldComparison()
+		if right == nil {
+			return left
+		}
+		left = &BinaryExpr{Op: "and", Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseFieldComparison() Expr {
+	left := p.parseTerm()
+	if left == nil {
+		return nil
+	}
+	var op string
+	switch p.peek().Kind {
+	case TokEQ:
+		op = "=="
+	case TokNEQ:
+		op = "!="
+	case TokLT:
+		op = "<"
+	case TokLE:
+		op = "<="
+	case TokGT:
+		op = ">"
+	case TokGE:
+		op = ">="
+	default:
+		return left
+	}
+	p.next()
+	right := p.parseTerm()
+	if right == nil {
+		return left
+	}
+	return &BinaryExpr{Op: op, Left: left, Right: right}
 }
 
 // parseParamsAfterOpen parses `name: Type` entries after an opening `(` and

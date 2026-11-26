@@ -60,6 +60,10 @@ func formatDecl(d syntax.Decl) string {
 		return formatLaw(x)
 	case *syntax.ScopeDecl:
 		return formatScope(x)
+	case *syntax.TypeDecl:
+		return formatTypeDecl(x)
+	case *syntax.EnumDecl:
+		return formatEnumDecl(x)
 	default:
 		return ""
 	}
@@ -139,6 +143,41 @@ func formatLaw(d *syntax.LawDecl) string {
 
 func formatScope(d *syntax.ScopeDecl) string {
 	return "scope " + d.Name + "(" + formatParam(d.Param) + ")"
+}
+
+// formatTypeDecl renders a struct declaration: one field per line, in
+// declaration order. A tainted field keeps its `taint` marker and a field
+// claim keeps its `where` clause.
+func formatTypeDecl(d *syntax.TypeDecl) string {
+	lines := []string{"type " + d.Name + " {"}
+	for _, f := range d.Fields {
+		line := "  "
+		if f.Taint {
+			line += "taint "
+		}
+		line += f.Name + ": " + formatType(f.Type)
+		if f.Claim != nil {
+			line += " where " + formatExpr(f.Claim, 0)
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
+}
+
+// formatEnumDecl renders an enum declaration: one case per line, in
+// declaration order. A payload case keeps its single typed payload.
+func formatEnumDecl(d *syntax.EnumDecl) string {
+	lines := []string{"enum " + d.Name + " {"}
+	for _, c := range d.Cases {
+		line := "  " + c.Name
+		if c.Payload != nil {
+			line += "(" + formatParam(*c.Payload) + ")"
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
 }
 
 func formatParams(params []syntax.Param) string {

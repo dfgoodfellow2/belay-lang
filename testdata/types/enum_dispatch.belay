@@ -1,0 +1,25 @@
+# M14a: enum dispatch takes exhaustiveness from the type declaration, not a
+# partition law. Each case binds its payload: `when authed(p)` puts
+# `p: Principal` in scope in the case body.
+
+enum SessionState {
+  guest
+  authed(p: Principal)
+  locked(until: Time)
+}
+
+fn describe(s: SessionState) -> Int
+{
+  dispatch s on SessionState {
+    when guest {
+      0
+    }
+    when authed(p) {
+      1
+    }
+    when locked(t) {
+      2
+    }
+  }
+  0
+}
