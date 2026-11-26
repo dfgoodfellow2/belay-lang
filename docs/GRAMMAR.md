@@ -1,7 +1,10 @@
 # Belay grammar (M17 surface syntax)
 
-Status: **M17**. This grammar is the surface accepted by the parser, checker,
-interpreter, and C backend. It covers declarations, signatures, contract
+Status: **M17**. The parser and checker accept the whole surface below; the
+interpreter and C backend execute its *runnable* subset (the C backend takes no
+foreigns and does not emit routes as entry points) and share the value,
+rendering, branch, collection, record/enum, and interpolation semantics. It
+covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
 field claims, memberwise construction, record update, and the runtime semantics
@@ -71,7 +74,7 @@ Implies      := OrExpr ("implies" OrExpr)*
 OrExpr       := AndExpr ("or" AndExpr)*
 AndExpr      := Comparison ("and" Comparison)*
 Comparison   := Term [ ("==" | "!=" | "<" | "<=" | "in") Term ]
-Term         := Postfix (("+" | "-" | "++" | "*") Term)*   # additive tier and below
+Term         := Postfix (("+" | "-" | "++" | "*" | "/" | "%") Term)*   # additive tier and below
 Postfix      := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
 Atom         := STRING | INT | NAME | "(" Claim ")"
 Type         := TypeAtom ("|" TypeAtom)*
@@ -116,9 +119,10 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
 - **Strings.** Double-quoted, with `\n`, `\t`, `\r`, `\"`, and `\\` escapes.
   A string is a UTF-8 byte sequence; `len` is byte length (see "M10 strings
   and builtin methods").
-- **Operators.** `+ - *` and `++` lex only inside a body. `++` is a single
-  concatenation token; `+ +` stays two additive tokens, and `+++` is `++`
-  followed by `+`. At the top level `++` is a lexical error.
+- **Operators.** `+ - * / %` and `++` lex only inside a body (and in law-claim
+  term positions). `++` is a single concatenation token; `+ +` stays two
+  additive tokens, and `+++` is `++` followed by `+`. At the top level `++` is
+  a lexical error.
 - **Integers.** Decimal digits.
 - **Bodies.** A body is a statement list plus an optional final expression
   (see "M7 body grammar"). An empty body is legal. The lexer captures each
@@ -157,8 +161,6 @@ ListLit    := "[" [ Expr ("," Expr)* [","] ] "]"
 MapLit     := "[" ":" "]"                            # empty map
             | "[" Expr ":" Expr ("," Expr ":" Expr)* [","] "]"
 Comprehension := "[" Expr "for" ident "in" Expr ("where" Expr)? "]"
-WhenExpr   := "when" Citation "{" Body "}"
-              ("else" (WhenExpr | "{" Body "}"))?
 Citation   := NAME ("(" CondArgs ")")?     # Bool verb or Bool symbol
 CondArgs   := CondArg ("," CondArg)* [","]
 CondArg    := sym | atom | STRING | INT    # no nested expressions
@@ -201,12 +203,19 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
 6. **Holes.** `...` is a typed hole; a hole is not a citation. Bind it first
    (`let c = ...`) and cite `c` as a Bool symbol.
 
-Rules:
+### M7 body rules (historical; branch forms retired by M9a)
+
+These are the rules that landed with M7.1/M7.2. Rules 1–2 and 5–8 remain the
+operator and statement grammar; rules 3–4 describe the original `if`/`else`
+branches, which **M9a retired** in favour of `when`/`dispatch` (see "M9a body
+grammar" above — read a branch statement there). Later milestones also
+superseded some "later milestone" notes here: cross-file checking (M4), taint
+(M8), and user-defined types (M14a) have landed.
 
 1. **Newlines are significant (Python-shaped).** Inside a body the lexer
    emits a statement boundary at a newline. A newline **does not** end a
    statement when:
-   - the line ends with a binary operator (`+ - * == != < <= and or
+   - the line ends with a binary operator (`+ - * / % ++ == != < <= and or
      implies`) or an open paren `(`; or
    - the next significant line begins with a binary operator or a closing
      paren `)`.
@@ -221,12 +230,16 @@ Rules:
    trailing bare call is that value (session-41 decision 4); use
    `let _ = f(x)` to discard a call's result deliberately.
 3. **Statement forms.** A non-final expression statement must be a bare call
-   (an effect) or an `if`. Any other non-final expression is `E_PARSE`: only
-   the final expression returns. `let` bindings, bare calls, and `if`
+   (an effect) or a branch statement. In M7.1 that branch was `if`; since M9a
+   it is `when` (or `dispatch`). Any other non-final expression is `E_PARSE`:
+   only the final expression returns. `let` bindings, bare calls, and branch
    statements are the three statement forms.
-4. **`if`/`else`.** `if COND { ... } else { ... }`; `else if` chains nest in
-   the else position. A condition is an ordinary body expression, so it
-   includes arithmetic and comparisons (`if x + 1 < n { ... }`).
+4. **`if`/`else` (RETIRED in M9a).** The rules below record the M7.1 form as
+   history; `if`/`else` now parse as `E_PARSE` with the migration hint and
+   `belay migrate` rewrites them. `if COND { ... } else { ... }`; `else if`
+   chains nest in the else position. A condition is an ordinary body
+   expression, so it includes arithmetic and comparisons
+   (`if x + 1 < n { ... }`).
    - **Statement position** (followed by another statement): an `if` may omit
      `else`, and each branch is a statement list. A branch's trailing
      expression is the branch's value and is discarded.
@@ -236,8 +249,8 @@ Rules:
 5. **Holes.** `...` is a typed hole. It is not a value: the checker reports
    `E_HOLE` with the expected type and in-scope candidates, then treats the
    hole's type as `Unknown` so one hole does not cascade into type errors.
-   Holes compose with operators and conditions (`... + 1`,
-   `if ... { } else { }`) and keep their source positions.
+   Holes compose with operators and conditions (`... + 1`) and keep their
+   source positions.
 6. **Capability method calls are effects.** A call whose receiver is a
    parameter whose type head contains `Capability` is an effect invocation. It
    is allowed (the capability is in scope) and recorded in the per-function
@@ -349,6 +362,12 @@ Rules:
    | `String` | `contains`   | `contains(sub: String) -> Bool`        |
    | `String` | `quote`      | `quote() -> String`                    |
    | `Int`    | `to_str`     | `to_str() -> String`                   |
+
+   This is the M10 baseline. M15 extends it with the parametric `List`/`Map`
+   receivers (below) and M17b adds `String.split/trim/replace/starts_with/
+   ends_with/upper/lower` plus `List<String>.join` (see "M17b method surface").
+   `builtins/builtins.go` is the single source of truth: the three tables in
+   this document are sections of it, not alternatives.
 
    The receiver must be exactly the builtin type: a `Tainted<String>` is not a
    `String`, so method resolution does not launder taint. An `Unknown` receiver
@@ -480,6 +499,10 @@ Rules:
    | `Map<K, V>` | `len` | `len() -> Int` |
    | `Map<K, V>` | `keys` | `keys() -> List<K>` |
    | `Map<K, V>` | `values` | `values() -> List<V>` |
+
+   M17b adds `List<String>.join(sep: String) -> String` (see "M17b method
+   surface"); it needs the element constraint the parametric template cannot
+   express, so the checker rejects `List<Int>.join` with `E_TYPE`.
 
    `push` and `set` are **immutable**: they return a new collection and leave
    the receiver unchanged, matching record update. Bounds and lookup follow the
@@ -708,7 +731,9 @@ as interpolation must be authored after migrating.
 
 ## M17b method surface
 
-Extends the M10 type-directed table. All operations are **byte-level** and the
+Extends the M10 type-directed table (the third section of
+`builtins/builtins.go`, with the M10 baseline and the M15 parametric
+collection table). All operations are **byte-level** and the
 interpreter and C runtime implement the same rules (differential-pinned).
 
 | Receiver | Method | Signature |
@@ -852,9 +877,11 @@ There is exactly one formatted form. Everything below is enforced by
   - `-x * y` is `(-x) * y` and prints `-x * y`; `-(x * y)` prints
     `-(x * y)`.
   - Continuations keep the binary operator at the end of the first line.
-- **Body `if`/`else`:** `if cond {` then a two-space-indented branch, then
-  `}`; `else` and `else if` follow on the closing-brace line. An empty branch
-  collapses to `{}`.
+- **Body `when`/`dispatch`:** `when cond {` then a two-space-indented body,
+  then `}`; `else when` and a plain `else` follow on the closing-brace line. A
+  `dispatch` prints its cases the same way, one `when` case per line. An empty
+  branch collapses to `{}`. (The retired `if`/`else` form is not formatted: the
+  parser rejects it.)
 - **Bounds and accepted risks** are sorted.
 - **The registry header** prints first, once.
 - **Comments** outside bodies are not represented in the AST and are therefore
@@ -897,8 +924,12 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
   unless one route takes the override.
 - **GET-safety.** `GET` is safe: a GET route may not take write-class
   capability parameters. M1 parses and records the method and parameters; M2
-  checks bodies and records the capability effects a signature grants. The
-  declaration-time write-class prohibition itself is still future work.
+  checks bodies and records the capability effects a signature grants; **M4
+  enforces the declaration-time write-class prohibition as `E_GET_SAFETY`**
+  using heuristic-v1 classification (read-only iff the capability type name or
+  one of its type arguments carries a `Read`/`read` marker or a standalone `ro`
+  token). M14 named a declared read/write classification as the successor to
+  the heuristic; it is not part of M14 and remains a follow-up.
 
 ## Ambiguities resolved while implementing M1 surface syntax
 
@@ -1057,23 +1088,35 @@ Rules:
     claim has no guard in either runtime. `belay run` and a compiled binary are
     byte-identical for the same program and seed (differential suite).
 
-## What M7.1 deliberately does not do
+## What M7.1 deliberately did not do (historical)
+
+This section is the M7.1 landing note, retained as history. It is placed after
+M14a because milestone sections were appended in landing order rather than
+renumbered. Each bullet below is marked with the later milestone that resolved
+it where one did.
 
 - No name resolution for contract words: they are recorded, not looked up.
-- No arity or named-argument normalization for verbs.
+  (Still true: contract-word resolution begins when a symbol table exists.)
+- No arity or named-argument normalization for verbs. (Still true until verb
+  signatures are resolvable.)
 - No taint flow, guard coverage, cross-file capability requirements, or law
   proving. Body checking is local to parameters and earlier `let` bindings;
   capability method results are opaque `Unknown` until stdlib and foreign
-  signatures exist.
+  signatures exist. **RESOLVED:** taint (M8), cross-file requirements (M4), and
+  law proving (M3) have since landed; capability results stay opaque by design.
 - **No type checking, VC generation, interpretation, or C emission for the new
   body forms.** Operators and `if`/`else` parse and format canonically; the
   checker skips operator/`if` statements, the interpreter refuses them, and
-  the C backend rejects them until M7.2.
+  the C backend rejects them until M7.2. **RESOLVED by M7.2** (checker, VC,
+  interpreter, and C parity), and further extended by M9a/M9b (branch forms),
+  M10/M13 (operators), M14 (records/enums), and M15 (collections).
 - `match` and other block expressions remain outside the grammar; such a body
-  stays opaque for formatting and is `E_PARSE` in `belay check`.
+  stays opaque for formatting and is `E_PARSE` in `belay check`. (Still true:
+  exhaustiveness is the dispatch partition/enum, so no `match` production.)
 - At M7.1, no `div`/`mod`, `>`, or `>=` (M13 subsequently added `/` and `%`;
-  `>` and `>=` remain absent).
-- No formatting of comments outside bodies.
+  `>` and `>=` remain absent outside field claims).
+- No formatting of comments outside bodies. (Still true: the AST does not
+  retain them.)
 
 The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on
 all of them.

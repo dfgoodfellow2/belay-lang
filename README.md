@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M16 implementation**: the surface
+This repository is the compiler. It is the **M17 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -17,7 +17,7 @@ ScratchDb, a logical clock, seeded randomness, print, and an audit log — a
 **sandboxed foreign harness** that runs foreign binaries out of process with
 OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
 directory, a per-call timeout), a **C backend** (`belay build`) that lowers the
-same checked, operator-free bodies to C, compiles them with the system C
+same checked bodies to C, compiles them with the system C
 compiler, and is **differential-tested to produce byte-identical output to the
 interpreter** for the same seed, and the **cross-file contract checking** of
 M4: N files load as one project with a shared symbol table, calls resolve
@@ -276,13 +276,13 @@ base kept small and machine-checked.
 | Differential M17 fixture byte-identical interp vs C (interp, multi-line, methods, UTF-8, `\$`) (M17) | done |
 | `belay migrate` escapes `$` in ordinary literals (string-aware, idempotent) (M17) | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
-| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
+| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
 | Capability parameters and effect recording (opaque results) | done |
 | Typed holes (`...`) with expected types and in-scope candidates | done |
-| Tree-walking interpreter over the M2 body fragment (`belay run`) | done |
+| Tree-walking interpreter over the checked body surface (`belay run`) | done |
 | Gym profile: virtual fs, seeded ScratchDb, logical clock, seeded random, print, audit | done |
 | No net in the gym (`E_RUNTIME`); foreign calls without a mapping (`E_FOREIGN`) | done |
 | Out-of-process foreign harness: line-delimited JSON on stdio, one call per process | done |
@@ -307,7 +307,7 @@ base kept small and machine-checked.
 | GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
 | Taint tracking: `Tainted<T>` flow rule, `Tainted`/`Validated` wrappers (`E_TAINT`) | done |
 | Foreign results `Tainted` by default; trusted-tier results clean | done |
-| Taint through `let` bindings and `if`/`else` branch joins; no runtime cost | done |
+| Taint through `let` bindings and `when`/`dispatch` branch joins; no runtime cost | done |
 | Routes as runnable entry points, real-data bindings | M5b+ |
 | C backend: one C function per `fn`, `bel_val` tagged-union runtime | done |
 | C runtime: splitmix64 ScratchDb, Go-compatible PCG, fs/db/clock/random/print/audit | done |
@@ -485,8 +485,8 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   claims over concatenations are decided by linear arithmetic:
   `belay proof testdata/proof_len_concat.belay` reports PROVEN. `to_str`
   exists so a Belay-written SMT-LIB2 emitter can render integers.
-- Taint-aware boundary rules: a tainted branch taints an `if`/`else` result
-  (taint never disappears through a branch join); `==`/`!=` may compare a
+- Taint-aware boundary rules: a tainted branch taints a `when`/`dispatch`
+  result (taint never disappears through a branch join); `==`/`!=` may compare a
   tainted value with its clean payload (comparison is not a sink); and
   capability parameters stay owned by `E_NO_CAP` rather than double-reporting
   under `E_TAINT`.
@@ -644,16 +644,21 @@ principle; the budget is the runtime backstop that keeps an interpreter bug or
 a pathological composite from hanging a run. Exceeding it is `E_FUEL`. A
 separate call-depth limit (256) bounds recursion even when fuel is raised.
 
-**What bodies can express today.** The interpreter evaluates exactly the M2
-fragment: `let` bindings (effects bind to `_`), symbols, string and integer
-literals, atoms, field selection, calls, parentheses, and holes. There is no
-arithmetic, comparison, string concatenation, branching, indexing, or loop
-syntax, and there are no expression statements — a body is `let` bindings plus
-one final expression. A real program today is therefore a pipeline of
-capability calls and field reads, plus same-file function calls and recursion.
-Recursion without conditionals is only a way to not terminate, which the fuel
-counter reports. Arithmetic in bodies is a future language change, not an
-interpreter feature: claims have operators, bodies compose via calls.
+**What bodies can express today.** The interpreter evaluates the full checked
+body surface through M17: `let` bindings (effects bind to `_`), symbols, string,
+integer, atom, and Bool literals, field selection, calls, parentheses, and typed
+holes; the pinned operators `+ - * / % ++ == != < <=` and `and or implies` with
+unary `-`; `when`/`dispatch` branches; list and map literals, comprehensions,
+record construction and update, enum construction; string interpolation and
+multi-line literals; and the type-directed builtin methods (String/Int, and the
+parametric List/Map methods). There are still no expression statements — a body
+is `let` bindings plus one final expression (or a trailing branch) — no bracketed
+indexing syntax (`xs.get(i)` is the lookup), no user-defined operators, and no
+loop syntax. A real program today is therefore a pipeline of capability calls,
+field reads, same-file function calls, builtin-method calls, and recursion
+guarded by `when` (the M11 emitter is the first real customer). Operators do not
+change the claim language: claims keep their own tier, and body arithmetic only
+enters proofs as terms via let-inlining (the monotone-provability rule).
 
 ### `belay build` and the C backend (M5b)
 
@@ -664,13 +669,19 @@ The seed is baked in, so the binary needs no flags: `./out` prints exactly what
 `belay run --seed N file` prints, including ScratchDb rows, the logical clock,
 the random stream, print order, audit order, and the final rendered value.
 
-The lowering is direct because the fragment is operator-free. Each Belay `fn`
-becomes `fn_<name>(bel_gym *g, ...)`; each `let` and subexpression is
-materialized into a fresh C local so evaluation order is explicit and matches
-the interpreter (receiver first, then arguments left to right); fuel ticks are
-emitted in the same places. Values are a tagged union (`bel_val`): int, string,
-atom, bool, unit, row, fs node, audit entry, list, and capability. Capabilities
-are handles dispatched by the same type-head mapping as the gym.
+The lowering is direct because it mirrors the checked form one operation at a
+time. Each Belay `fn` becomes `fn_<name>(bel_gym *g, ...)`; each `let` and
+subexpression is materialized into a fresh C local so evaluation order is
+explicit and matches the interpreter (receiver first, then arguments left to
+right); fuel ticks are emitted in the same places. Operators lower to runtime
+helpers with pinned semantics (`bel_add`, `bel_div`/`bel_rem` for Go-truncating
+`/`/`%`, `bel_concat` for `++`, `bel_builtin_call` for methods); branches lower
+to nested `if`/`else` chains that preserve first-true evaluation; collections,
+records, enums, and guards live in `backend/collections.go` and
+`backend/records.go`. Values are a tagged union (`bel_val`): int, string,
+atom, bool, unit, row, fs node, audit entry, list, map, enum, record, and
+capability. Capabilities are handles dispatched by the same type-head mapping
+as the gym.
 
 The runtime is the part that makes differential testing real rather than
 decorative. `runtime.c` reimplements the gym in C: splitmix64 with the same
@@ -682,11 +693,10 @@ element for element. The test suite compares the two implementations directly.
 **C v1 limits, stated plainly:** foreigns are rejected (`E_BUILD`, pointing at
 the sandboxed harness); `NetCapability` compiles but any call reports "no
 network", exactly as the gym; routes are not runnable entry points yet (the
-interpreter does not run them either); only the operator-free body fragment is
-supported; allocation is malloc-and-never-free for a short-lived, fuel-bounded
-process; and string rendering follows Go's `strconv.Quote` for ASCII only
-(non-ASCII bytes are escaped bytewise, not rune-aware). Real-data C runs and a
-virtual-tree mapping into the sandbox are future work.
+interpreter does not run them either); allocation is malloc-and-never-free for a
+short-lived, fuel-bounded process; and string rendering is byte-level and shared
+with the interpreter (M10 retired the old ASCII-only `strconv.Quote` limit).
+Real-data C runs and a virtual-tree mapping into the sandbox are future work.
 
 ### The sandboxed foreign harness (M5a)
 
@@ -912,7 +922,7 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, build
+  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, build, migrate
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
@@ -930,6 +940,7 @@ belay/
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # AST; body expressions; law claim term nodes (M12)
+  syntax/ops.go              # pinned operator precedence table (M7.1/M10/M13)
   syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; reserved names
   syntax/parse.go            # table-free recursive descent + route-name checks;
                              #   law claim terms share the body operator table (M12)
@@ -999,6 +1010,9 @@ belay/
   testdata/taint/sanitized.belay     # explicit sanitize clears the flow
   testdata/m7/ifelse.belay           # M9a when-form: else-when chain + statement guard
   testdata/m7/holes.belay            # holes compose with operators and Bool conditions
+  testdata/m7/arithmetic.belay       # M7.2 operator typing and canonical form
+  testdata/m7/continuations.belay    # newline continuation rules (M7.1)
+  testdata/m7/precedence.belay       # pinned precedence and minimal parentheses (M7.1)
   testdata/migrate/legacy_ifelse.belay   # legacy input for `belay migrate`
   testdata/migrate/expected_ifelse.belay # tool-generated expected when-form
   testdata/proof_len_concat.belay         # len-concat over literals: PROVEN (M10)
@@ -1009,10 +1023,21 @@ belay/
   testdata/proof_interp_len_opaque.belay   # non-String part: UNKNOWN, honestly (M17)
   testdata/proof_law_len_concat.belay     # len_concat central law: PROVEN by
                                           #   construction, no function binding (M12)
+  testdata/proof_operators.belay          # operator law VCs, two claims (M7.2)
+  testdata/proof_bitblast_ring.belay      # ring identities PROVEN by bitblast (M13)
+  testdata/proof_bitblast_wrap.belay      # order claim VIOLATED at INT64_MIN (M13)
+  testdata/proof_divisible_by.belay       # divisible_by: UNKNOWN fast, PROVEN (M13)
   testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
                                           #   rows via generated row_* accessors; 7 length laws
   testdata/selfhost/emitter_laws.belay    # quantified emitter length laws: PROVEN (M11)
   backend/testdata/differential/strings.belay # interp vs C byte parity with UTF-8
+  backend/testdata/differential/divmod.belay # M13 `/`/`%` Go-truncation parity
+  backend/testdata/differential/arithmetic_branches.belay # M7.2 operators + `when` parity
+  backend/testdata/differential/branches_statements.belay # statement-form branch parity
+  backend/testdata/differential/dispatch_partition.belay # partition dispatch parity (M9b)
+  backend/testdata/differential/full_gym.belay # every gym capability, one run
+  backend/testdata/differential/functions_and_lists.belay # calls + collections compose
+  backend/testdata/differential/unit_and_audit.belay # Unit values and the audit log
   backend/testdata/differential/records.belay # M14b records/enums/update/equality parity
   backend/testdata/differential/records_runtime_check.belay # guard insertion parity
   backend/testdata/differential/collections.belay # M15 lists/maps/comprehensions parity
@@ -1067,17 +1092,23 @@ Lean-formalizable kernel behind it is not built yet.
 - The formatter drops comments outside bodies, because the AST does not retain
   them.
 - Body checking is local and small: expressions are symbols, literals, atoms,
-  fields, calls, holes, `when`/`dispatch`, and the pinned operators
-  (`+ - * ++ == != < <=` and `and or implies`); there is no indexing, no
-  user-defined operator, and no loop syntax. Capability method results and
-  field shapes are opaque `Unknown` until stdlib and foreign signatures exist.
-  Builtin methods cover exactly the String and Int table listed above.
-- The interpreter runs exactly that fragment. There is no indexing or loop
-  syntax, and no expression statements: effects bind with `let _ = ...` and the
-  body ends in one expression. Expressiveness is pipelines of capability calls, field
-  reads, same-file calls, and recursion guarded by `when` (the M11 emitter is
-  the first real customer); the fuel counter and the call-depth guard are what
-  make runaway recursion terminate honestly.
+  fields, calls, holes, `when`/`dispatch`, collection literals and
+  comprehensions, record construction/update, enum construction, interpolation,
+  and the pinned operators (`+ - * / % ++ == != < <=` and `and or implies`,
+  with unary `-`); there is no bracketed indexing syntax (`xs.get(i)` is the
+  lookup), no user-defined operator, and no loop syntax. Capability method
+  results and field shapes are opaque `Unknown` until stdlib and foreign
+  signatures exist. Builtin methods are the parametric table in
+  `builtins/builtins.go`: `String.len/prefix/suffix/contains/quote/split/trim/
+  replace/starts_with/ends_with/upper/lower`, `Int.to_str`, `List.len/count/
+  push/get/first/sum/join`, and `Map.get/set/len/keys/values`.
+- The interpreter runs exactly that fragment. There is no bracketed indexing or
+  loop syntax, and no expression statements: effects bind with `let _ = ...` and
+  the body ends in one expression. Expressiveness is pipelines of capability
+  calls, field reads, same-file calls, builtin-method calls, and recursion
+  guarded by `when` (the M11 emitter is the first real customer); the fuel
+  counter and the call-depth guard are what make runaway recursion terminate
+  honestly.
 - Runtime dispatch is dynamic while the checker is opaque. A call that checks
   clean can still fail at run time: an unknown capability method, a namespace
   call such as `Report.render`, or a field that a v0 row does not have. The
@@ -1128,23 +1159,29 @@ Lean-formalizable kernel behind it is not built yet.
   property of a capability type, so `DbCapability<Read>` is safe and bare
   `DbCapability` is not.
 - Taint tracking is static and conservative in five stated ways. First, taint
-  is a shallow wrapper property: `Tainted<T>` is unwrapped one level, and a
-  container such as `List<Tainted<String>>` does not make the list itself
-  tainted (deep taint is future work). Second, a union with any `Tainted`
+  is a wrapper property that composes **element-wise** through collections
+  (M15): `List<Tainted<X>>` may not flow into `List<X>`, and a tainted element
+  read is `Tainted<X>`; maps behave the same for keys and values. The wrapper is
+  unwrapped one level at a scalar, and a container's own type does not become
+  tainted — the elements do. Second, a union with any `Tainted`
   alternative is treated as tainted, because the runtime value may be the
   tainted alternative. Third, an `Unknown` value unifies freely, so a
   capability-method result never produces a spurious `E_TAINT`; capability
   method arguments have no declared shapes in M8, so taint into a capability
   *method* is not checked (function and route calls are). Fourth, a tainted
-  branch taints an `if`/`else` result: taint never disappears through a branch
+  branch taints a `when`/`dispatch` result: taint never disappears through a branch
   join. Fifth, an untrusted foreign's result is `Tainted` even when its
   declaration says `Validated<T>` — "everything crossing in is Tainted by
   default" is the seam's honesty rule, and only the human-audited trusted tier
   returns clean. None of this costs anything at runtime: the interpreter and
   the C backend are unchanged, and the taint property exists only in the
   checker.
-- The proof fragment is conservative on purpose: only integer comparisons, the
-  `smt.` relation pack, and Boolean combinations are decided. Opaque predicates
+- The proof fragment is conservative on purpose: linear integer arithmetic over
+  the body term grammar (`+ - * / %`, unary `-`, `len(term)`, `++` in length
+  positions), integer comparisons, the `smt.` relation pack, and Boolean
+  combinations are decided on the fast path; nonlinear `var * var` and `/`/`%`
+  are UNKNOWN there and decided by the opt-in BV64 bitblast-retry tier on
+  `belay proof`. Opaque predicates
   can prove (an `unsat` result is valid for every interpretation) but a
   satisfiable model over them is reported UNKNOWN, never as a counterexample.
 - Law binding is a heuristic: a law applies to functions whose parameter types
@@ -1153,17 +1190,22 @@ Lean-formalizable kernel behind it is not built yet.
   is decided directly (M12).
 - The self-hosted emitter (M11) assembles **text only**. Terms, sorts, and
   sanitized symbol names are rendered in Go, and the intermediate row list is
-  encoded as generated Belay accessor functions because the body fragment has
-  no list or row literals. Recursion depth is the row count, bounded by the
-  interpreter's 256-frame guard, so a condition with ~250+ rows is outside the
-  current encoding. Type inference and the parser remain Go. The quantified
-  law form carries terms as of M12, so `len(out) == len(a) + len(b)` is stated
-  as a `law` (see `len_concat`); centralizing the emitter's frame laws still
-  waits for first-class data structures.
-- A body that uses syntax outside the M2 grammar (for example a nested `if`)
-  stays opaque for formatting and is reported by `belay check` as `E_PARSE`
-  with absolute positions, rather than rejected at `belay parse` time. This
-  preserves M1 formatting round-trips.
+  still encoded as generated Belay accessor functions (`row_count`/`row_kind`/
+  `row_text`) spliced into the module. M15 landed first-class lists, so a real
+  `List<String>` of rendered rows is now expressible; the accessor workaround
+  remains only until the **M15.5** upgrade replaces it. Recursion depth is the
+  row count, bounded by the interpreter's 256-frame guard, so a condition with
+  ~250+ rows is outside the current encoding. Type inference and the parser
+  remain Go. The quantified law form carries terms as of M12, so
+  `len(out) == len(a) + len(b)` is stated as a `law` (see `len_concat`);
+  centralizing the emitter's frame laws is the M15.5 follow-up (it needed both
+  the term-carrying law form and first-class lists, which have now landed).
+- A body that uses syntax outside the current grammar (for example `match`, or
+  `>`/`>=` as body infix operators) stays opaque for formatting and is reported
+  by `belay check` as `E_PARSE` with absolute positions, rather than rejected at
+  `belay parse` time. This preserves formatting round-trips for un-migrated
+  source. Retired `if`/`else` is the one deliberate exception: the parser
+  rejects it with the M9a migration hint so `belay migrate` can rewrite it.
 - A foreign declaration is single-signature; the design's multi-row auth
   foreigns arrive with the M5 harness.
 - The canonical "named arguments at arity >= 3" rule cannot be enforced until
