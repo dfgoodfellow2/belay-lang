@@ -15,6 +15,11 @@ import (
 type Result struct {
 	Errors  belayerr.List
 	Summary *Summary
+	// Claims are the z3-free contract-prover's advisory verdicts (M22). They
+	// never change the exit code: `belay check` reports them so the default gate
+	// teaches, while `belay proof` enforces. A violated claim is a warning here,
+	// not an error.
+	Claims []ContractClaim
 	// Instantiations records every concretely-instantiated generic call in the
 	// checked file (M20). The C backend's monomorphizer consumes this set: one
 	// C function per distinct (Function, TypeArgs) pair, nothing for the rest.
@@ -258,9 +263,11 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		case *syntax.FnDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
+			c.auditContracts(x.Name, x.Params, x.Contracts, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
+			c.auditContracts(syntax.EffectiveRouteName(x), x.Params, x.Contracts, site)
 		case *syntax.ImplDecl:
 			var ms []syntax.ImplMethodSite
 			if ii < len(implMethodSites) {
@@ -272,7 +279,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkForeignTrust(x, site)
 		}
 	}
-	return &Result{Errors: c.errs, Summary: c.summary, Instantiations: c.instantiations}
+	return &Result{Errors: c.errs, Summary: c.summary, Claims: c.contractClaims, Instantiations: c.instantiations}
 }
 
 // checker accumulates diagnostics and the per-file summary.
@@ -303,6 +310,8 @@ type checker struct {
 	// It is the seam the C backend's monomorphizer consumes: name the used
 	// combinations, and generate nothing for the unused ones.
 	instantiations []Instantiation
+	// contractClaims accumulates the z3-free prover's advisory verdicts (M22).
+	contractClaims []ContractClaim
 }
 
 // Instantiation is one call to a generic function at a concrete type

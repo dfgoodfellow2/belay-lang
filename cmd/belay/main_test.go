@@ -880,3 +880,25 @@ func TestRunInterfaceTypedEntry(t *testing.T) {
 		t.Errorf("stdout = %q, want the ScratchDb count 10", stdout)
 	}
 }
+
+// TestRunCheckReportsContractClaims pins the M22 Fix 2 output: `belay check`
+// reports the z3-free prover's contract verdicts as structured, non-fatal items.
+// The d02 false contract must appear as violated while the command still exits 0
+// (check teaches; `belay proof` enforces).
+func TestRunCheckReportsContractClaims(t *testing.T) {
+	path := filepath.Join("..", "..", "testdata", "redteam", "d02_check_false_claim.belay")
+	code, stdout, stderr := runCLI(t, "", "check", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (a violated contract is a warning, not an error): %s", code, stderr)
+	}
+	s := decodeSummary(t, strings.TrimSpace(stdout))
+	var found bool
+	for _, c := range s.Claims {
+		if c.Function == "misclassify" && string(c.Status) == "violated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("claims = %#v, want a violated misclassify claim", s.Claims)
+	}
+}

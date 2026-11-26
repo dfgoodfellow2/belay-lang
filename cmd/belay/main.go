@@ -114,10 +114,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // summary is the one-line JSON success record emitted by parse and check.
 type summary struct {
-	File        string             `json:"file"`
-	Decls       int                `json:"decls"`
-	OK          bool               `json:"ok"`
-	FieldChecks []check.FieldCheck `json:"field_checks,omitempty"`
+	File        string                `json:"file"`
+	Decls       int                   `json:"decls"`
+	OK          bool                  `json:"ok"`
+	FieldChecks []check.FieldCheck    `json:"field_checks,omitempty"`
+	Claims      []check.ContractClaim `json:"claims,omitempty"`
 }
 
 // allFieldChecks collects the required-runtime field-claim checks recorded on
@@ -132,6 +133,16 @@ func allFieldChecks(res *check.Result) []check.FieldCheck {
 		out = append(out, fn.FieldChecks...)
 	}
 	return out
+}
+
+// contractClaims returns the z3-free prover's advisory verdicts. They are INFO
+// items: `belay check` reports them without changing the exit code, because the
+// proof gate is `belay proof`.
+func contractClaims(res *check.Result) []check.ContractClaim {
+	if res == nil {
+		return nil
+	}
+	return res.Claims
 }
 
 // fieldObligations converts the checker's INFO records into the interpreter's
@@ -351,7 +362,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(pf.Errors) > 0 {
 			continue
 		}
-		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, FieldChecks: allFieldChecks(pf.Result)}); err != nil {
+		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, FieldChecks: allFieldChecks(pf.Result), Claims: contractClaims(pf.Result)}); err != nil {
 			fmt.Fprintf(stderr, "belay check: write summary: %v\n", err)
 			code = atLeast(code, 1)
 		}
