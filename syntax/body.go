@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"strconv"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -283,7 +282,10 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		return &HoleExpr{Line: t.Line, Col: t.Col}
 	case TokString:
 		p.next()
-		return &LitBodyExpr{Kind: LitString, Text: t.Text, Line: t.Line, Col: t.Col}
+		if t.Segs != nil {
+			return p.parseInterpString(t)
+		}
+		return &LitBodyExpr{Kind: LitString, Text: t.Text, Multi: t.Multi, Line: t.Line, Col: t.Col}
 	case TokInt:
 		p.next()
 		return &LitBodyExpr{Kind: LitInt, Text: t.Text, Line: t.Line, Col: t.Col}
@@ -332,6 +334,65 @@ func (p *parser) parseBodyAtom() BodyExpr {
 			"found "+describeToken(t))
 		return nil
 	}
+}
+
+// parseInterpString builds the segment node for a `$`-interpolated literal
+// (M17a). `$name` becomes a symbol segment; `${expr}` is sub-parsed with the
+// ordinary body expression parser, so interpolation shares one expression
+// grammar with statement bodies. A segment carries no exact column (the token
+// is one lexed unit), so its expression takes the literal's position.
+func (p *parser) parseInterpString(t Token) BodyExpr {
+	x := &InterpStringExpr{Line: t.Line, Col: t.Col}
+	for _, seg := range t.Segs {
+		switch seg.Kind {
+		case SegLit:
+			x.Segs = append(x.Segs, InterpSeg{Kind: InterpLit, Lit: seg.Text})
+		case SegSym:
+			x.Segs = append(x.Segs, InterpSeg{
+				Kind: InterpSym,
+				Sym:  seg.Text,
+				Expr: &SymExpr{Name: seg.Text, Line: t.Line, Col: t.Col},
+			})
+		case SegExpr:
+			e, err := parseSegmentExpr(seg.Text, t.Line, t.Col)
+			if err != nil {
+				p.err = err
+				return nil
+			}
+			x.Segs = append(x.Segs, InterpSeg{Kind: InterpExpr, Expr: e})
+		}
+	}
+	return x
+}
+
+// parseSegmentExpr parses one `${...}` hole's source as a body expression. The
+// hole is single-line by construction, so the body lexer's newline rules never
+// fire; the expression must consume the whole segment.
+func parseSegmentExpr(text string, line, col int) (BodyExpr, *belayerr.Err) {
+	sub := &parser{filename: "<interpolation>", lx: NewBodyLexerAt([]byte(text), line, col)}
+	e := sub.parseBodyExpr()
+	if e == nil {
+		if sub.err != nil {
+			return nil, sub.err
+		}
+		return nil, belayerr.Parse(line, col,
+			"empty `${}` interpolation",
+			"write an expression inside the hole, e.g. `${n + 1}`",
+			"to interpolate a symbol, `$name` is enough")
+	}
+	if sub.err != nil {
+		return nil, sub.err
+	}
+	if sub.peek().Kind != TokEOF {
+		return nil, belayerr.Parse(sub.peek().Line, sub.peek().Col,
+			"unexpected "+describeToken(sub.peek())+" in a `${...}` interpolation",
+			"a hole holds exactly one expression",
+			"bind a computed value with `let` and interpolate the binding")
+	}
+	if lexErr := sub.lx.Err(); lexErr != nil {
+		return nil, lexErr
+	}
+	return e, nil
 }
 
 // parseBracketLiteral parses the whole bracket family in expression position:
@@ -828,6 +889,10 @@ func (p *parser) requireValue(e BodyExpr) {
 		p.requireValue(x.Body)
 		p.requireValue(x.Source)
 		p.requireValue(x.Where)
+	case *InterpStringExpr:
+		for _, seg := range x.Segs {
+			p.requireValue(seg.Expr)
+		}
 	case *ParenBodyExpr:
 		p.requireValue(x.Inner)
 	}
@@ -872,6 +937,8 @@ func bodyExprPos(e BodyExpr) (int, int) {
 	case *AtomExpr:
 		return x.Line, x.Col
 	case *LitBodyExpr:
+		return x.Line, x.Col
+	case *InterpStringExpr:
 		return x.Line, x.Col
 	case *CallBodyExpr:
 		return x.Line, x.Col
@@ -1042,6 +1109,8 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 		return x.Name
 	case *LitBodyExpr:
 		return renderBodyLit(x)
+	case *InterpStringExpr:
+		return renderInterpString(x)
 	case *HoleExpr:
 		return "..."
 	case *ParenBodyExpr:
@@ -1138,9 +1207,98 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 
 func renderBodyLit(l *LitBodyExpr) string {
 	if l.Kind == LitString {
-		return strconv.Quote(l.Text)
+		if l.Multi {
+			return renderMultiLine(l.Text)
+		}
+		return QuoteString(l.Text)
 	}
 	return l.Text
+}
+
+// renderMultiLine renders a multi-line literal with its delimiters at column
+// zero. The delimiter lines carry no indentation, so re-parsing strips nothing
+// and the value round-trips exactly. A self-delimiting literal is safe inside
+// an indented block: its inner lines are content, not structure.
+func renderMultiLine(s string) string {
+	return `"""` + "\n" + s + "\n" + `"""`
+}
+
+// renderInterpString renders an interpolated literal in its AUTHORED shape:
+// `$name` stays bare, `${expr}` stays braced, and a literal `$`, quote,
+// backslash, or control byte is escaped so the text re-lexes to the same
+// segments.
+func renderInterpString(x *InterpStringExpr) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, seg := range x.Segs {
+		switch seg.Kind {
+		case InterpLit:
+			b.WriteString(escapeInterpLit(seg.Lit))
+		case InterpSym:
+			b.WriteByte('$')
+			b.WriteString(seg.Sym)
+		case InterpExpr:
+			b.WriteString("${")
+			b.WriteString(renderExprPrec(seg.Expr, PrecIfExpr))
+			b.WriteByte('}')
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// escapeInterpLit escapes one literal run of an interpolated string. `$` is
+// always escaped: bare, it would start a hole on the next lex.
+func escapeInterpLit(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '$':
+			b.WriteString(`\$`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// QuoteString renders a Belay string literal. It is the single source-rendering
+// rule for string literals (body literals, contract arguments, type literals,
+// and claim literals), and it escapes `$` so a literal dollar never re-lexes as
+// interpolation (M17a). The escape set is exactly the lexer's.
+func QuoteString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '$':
+			b.WriteString(`\$`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // stripBody returns a copy of b with every source position zeroed. The parser
@@ -1213,7 +1371,18 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 	case *AtomExpr:
 		return &AtomExpr{Name: x.Name}
 	case *LitBodyExpr:
-		return &LitBodyExpr{Kind: x.Kind, Text: x.Text}
+		return &LitBodyExpr{Kind: x.Kind, Text: x.Text, Multi: x.Multi}
+	case *InterpStringExpr:
+		out := &InterpStringExpr{}
+		for _, seg := range x.Segs {
+			out.Segs = append(out.Segs, InterpSeg{
+				Kind: seg.Kind,
+				Lit:  seg.Lit,
+				Sym:  seg.Sym,
+				Expr: stripBodyExpr(seg.Expr),
+			})
+		}
+		return out
 	case *CallBodyExpr:
 		args := make([]BodyExpr, len(x.Args))
 		for i, a := range x.Args {
@@ -1267,56 +1436,106 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 	return e
 }
 
-// quoteString renders a string literal with Go's escaping rules, matching the
-// formatter's rendering of literals and type literals.
-func quoteString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\r':
-			b.WriteString(`\r`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 // HasBodyComment reports whether raw contains a `#` comment outside a string
 // literal. Comments are not represented in the parsed AST, so a body with one
 // keeps its raw text for formatting.
+//
+// The scan is string-aware in the M17a sense: a `"""` multi-line literal is
+// skipped whole (its content may contain `#`), and a single-line literal's
+// `${...}` hole is skipped with nested strings and braces (a `#` inside a hole
+// is not a comment).
 func HasBodyComment(raw string) bool {
-	inString := false
 	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if inString {
-			if c == '\\' {
-				i++
-				continue
-			}
-			if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		switch c {
+		switch raw[i] {
 		case '"':
-			inString = true
+			i = skipStringAt(raw, i) - 1
 		case '#':
 			return true
 		}
 	}
 	return false
+}
+
+// SkipStringAt returns the index just past the string literal starting at i.
+// It is the exported seam for tools that must scan source text without parsing
+// it (the M17a migrate escape rewrite); the lexer's skipQuoted and
+// HasBodyComment use the same rules. An index that does not begin a string is
+// returned unchanged plus one.
+func SkipStringAt(s string, i int) int { return skipStringAt(s, i) }
+
+// skipStringAt returns the index just past the string literal starting at i.
+// It mirrors the lexer's skipQuoted on plain text: a `"""` literal ends at the
+// closing delimiter line, a single-line literal at its unescaped closing quote
+// (with `${...}` holes and nested strings skipped). An unterminated literal
+// ends the scan.
+func skipStringAt(s string, i int) int {
+	if i+3 <= len(s) && s[i+1] == '"' && s[i+2] == '"' {
+		j := i + 3
+		for j < len(s) && s[j] != '\n' {
+			j++
+		}
+		if j < len(s) {
+			j++
+		}
+		for j < len(s) {
+			k := j
+			for k < len(s) && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r') {
+				k++
+			}
+			if k+3 <= len(s) && s[k] == '"' && s[k+1] == '"' && s[k+2] == '"' {
+				return k + 3
+			}
+			for j < len(s) && s[j] != '\n' {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+		}
+		return len(s)
+	}
+	j := i + 1
+	for j < len(s) {
+		switch s[j] {
+		case '\\':
+			j += 2
+		case '$':
+			j++
+			if j < len(s) && s[j] == '{' {
+				j = skipBracesAt(s, j+1)
+			}
+		case '"':
+			return j + 1
+		case '\n':
+			return j
+		default:
+			j++
+		}
+	}
+	return len(s)
+}
+
+// skipBracesAt skips a `${ ... }` hole whose opening brace is just before j.
+func skipBracesAt(s string, j int) int {
+	depth := 1
+	for j < len(s) {
+		switch s[j] {
+		case '{':
+			depth++
+			j++
+		case '}':
+			depth--
+			j++
+			if depth == 0 {
+				return j
+			}
+		case '"':
+			j = skipStringAt(s, j)
+		default:
+			j++
+		}
+	}
+	return len(s)
 }
 
 // BlockSite is one captured block body together with the absolute position of

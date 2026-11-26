@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/migrate"
+	"github.com/belay-lang/belay/syntax"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -124,5 +125,99 @@ func TestMigrateBoolSymbolAndElseIf(t *testing.T) {
 	}
 	if !strings.Contains(out, "} else when is_n_under_0(n) {") {
 		t.Errorf("else-if chain not rewritten as else-when:\n%s", out)
+	}
+}
+
+// TestMigrateEscapesDollars pins the M17a escape rewrite: a literal `$` in an
+// ordinary single-line string becomes `\$`, because after interpolation a bare
+// `$` is a hard lexical error. The rewrite is string-aware and idempotent.
+func TestMigrateEscapesDollars(t *testing.T) {
+	src := []byte(`fn f() -> String
+{
+  let a = "cost $5"
+  a
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if res.Escapes != 1 {
+		t.Fatalf("Escapes = %d, want 1", res.Escapes)
+	}
+	if !strings.Contains(string(res.Source), `"cost \$5"`) {
+		t.Fatalf("source missing the escaped dollar:\n%s", res.Source)
+	}
+	if !res.Changed {
+		t.Error("Changed = false, want true")
+	}
+
+	// Idempotent: the second pass finds nothing to escape and changes nothing.
+	second, err := migrate.Migrate("x.belay", res.Source)
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if second.Escapes != 0 {
+		t.Errorf("second pass Escapes = %d, want 0", second.Escapes)
+	}
+	if second.Changed {
+		t.Fatalf("second pass changed the file:\n%s", second.Source)
+	}
+}
+
+// TestMigrateEscapeScope pins what the rewrite must NOT touch: comments,
+// multi-line literals (raw content by rule), and an already-escaped `\$`.
+func TestMigrateEscapeScope(t *testing.T) {
+	src := []byte("fn f() -> String\n" +
+		"{\n" +
+		"  # a comment costs $5, do not touch\n" +
+		"  let a = \"already \\$escaped\"\n" +
+		"  let b = \"\"\"\n" +
+		"  raw $content\n" +
+		"  \"\"\"\n" +
+		"  a ++ b\n" +
+		"}\n")
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if res.Escapes != 0 {
+		t.Fatalf("Escapes = %d, want 0 (only comments, multi-line, and \\$ present)", res.Escapes)
+	}
+	out := string(res.Source)
+	if !strings.Contains(out, "# a comment costs $5") {
+		t.Errorf("comment was rewritten:\n%s", out)
+	}
+	if !strings.Contains(out, `"already \$escaped"`) {
+		t.Errorf("escaped dollar not preserved:\n%s", out)
+	}
+	if !strings.Contains(out, "raw $content") {
+		t.Errorf("multi-line content was rewritten:\n%s", out)
+	}
+}
+
+// TestMigrateEscapesContractArguments pins that the rewrite is not body-only: a
+// contract argument is declaration-level text, and a `$` there must be escaped
+// too or the migrated file would not parse.
+func TestMigrateEscapesContractArguments(t *testing.T) {
+	src := []byte(`fn f() -> String
+  requires below("$limit")
+{
+  "ok"
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if res.Escapes != 1 {
+		t.Fatalf("Escapes = %d, want 1", res.Escapes)
+	}
+	if !strings.Contains(string(res.Source), `below("\$limit")`) {
+		t.Fatalf("contract argument not escaped:\n%s", res.Source)
+	}
+	// The result must parse (the whole point of the rewrite).
+	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
 	}
 }

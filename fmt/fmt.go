@@ -15,7 +15,6 @@ package fmt
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/belay-lang/belay/syntax"
@@ -301,7 +300,7 @@ func formatExpr(e syntax.Expr, minPrec int) string {
 		return x.Name
 	case *syntax.LitExpr:
 		if x.Kind == syntax.LitString {
-			return strconv.Quote(x.Text)
+			return syntax.QuoteString(x.Text)
 		}
 		return x.Text
 	case *syntax.CallExpr:

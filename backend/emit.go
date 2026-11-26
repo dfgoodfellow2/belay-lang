@@ -545,6 +545,13 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 			return t
 		}
 		return "bel_int(INT64_C(" + x.Text + "))"
+	case *syntax.InterpStringExpr:
+		// M17a: interpolation is parsed and typed but not lowered; M17b emits
+		// the bel_concat chain. Failing loudly keeps a build honest.
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_interp_pending(g, %d, %d);\n",
+			t, x.Line, x.Col)
+		return t
 	case *syntax.AtomExpr:
 		return "bel_atom(" + cString(x.Name) + ")"
 	case *syntax.ParenBodyExpr:
@@ -1119,6 +1126,8 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.AtomExpr:
 		return x.Line, x.Col
 	case *syntax.LitBodyExpr:
+		return x.Line, x.Col
+	case *syntax.InterpStringExpr:
 		return x.Line, x.Col
 	case *syntax.CallBodyExpr:
 		return x.Line, x.Col

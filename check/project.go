@@ -518,6 +518,8 @@ func inferExprType(e syntax.BodyExpr, env map[string]Type) Type {
 			return Type{Text: "String"}
 		}
 		return IntType()
+	case *syntax.InterpStringExpr:
+		return Type{Text: "String"}
 	case *syntax.AtomExpr:
 		return Type{Text: "Atom"}
 	case *syntax.UnaryExpr:

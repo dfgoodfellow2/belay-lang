@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"strconv"
 	"strings"
 )
 
@@ -225,7 +224,7 @@ type Arg struct {
 func (a Arg) Canonical() string {
 	var v string
 	if a.Kind == ArgLiteral && a.Lit == LitString {
-		v = strconv.Quote(a.Value)
+		v = QuoteString(a.Value)
 	} else {
 		v = a.Value
 	}
@@ -281,7 +280,7 @@ func (t *Type) String() string {
 	}
 	switch t.Kind {
 	case TypeLiteral:
-		return strconv.Quote(t.Lit)
+		return QuoteString(t.Lit)
 	case TypeUnion:
 		parts := make([]string, len(t.Union))
 		for i, alt := range t.Union {
@@ -406,10 +405,46 @@ type AtomExpr struct {
 	Line, Col int
 }
 
-// LitBodyExpr is a string or integer literal in a body.
+// LitBodyExpr is a string or integer literal in a body. Multi marks a string
+// written with the `"""` delimiter (M17a); Text is then the already stripped
+// value, and canonical rendering re-emits the triple-quoted form so the
+// authored shape survives a format round-trip.
 type LitBodyExpr struct {
 	Kind      LitKind
 	Text      string
+	Multi     bool
+	Line, Col int
+}
+
+// InterpSegKind classifies one segment of an interpolated string expression.
+type InterpSegKind int
+
+const (
+	// InterpLit is literal text (escapes decoded; a `$` here is a real dollar).
+	InterpLit InterpSegKind = iota
+	// InterpSym is an authored `$name`. Expr is the equivalent SymExpr.
+	InterpSym
+	// InterpExpr is an authored `${expr}`. Expr is the parsed expression.
+	InterpExpr
+)
+
+// InterpSeg is one segment of an interpolated string expression.
+type InterpSeg struct {
+	Kind InterpSegKind
+	Lit  string   // InterpLit
+	Sym  string   // InterpSym: the identifier as written
+	Expr BodyExpr // InterpSym and InterpExpr
+}
+
+// InterpStringExpr is a string literal with interpolation: `"Hi $name!"` or
+// `"n=${n + 1}"` (M17a). Segments are kept rather than desugared to a `++`
+// chain so canonical rendering reproduces the AUTHORED shape, exactly as an
+// `else when` chain keeps its authored shape. The checker types it as a `++`
+// concat chain; interpolation is not itself an operator, so the condition
+// boundary is unchanged (an interpolated string is a String value, never a
+// `when` condition).
+type InterpStringExpr struct {
+	Segs      []InterpSeg
 	Line, Col int
 }
 
@@ -566,6 +601,7 @@ type ParenBodyExpr struct {
 func (*SymExpr) bodyExpr()           {}
 func (*AtomExpr) bodyExpr()          {}
 func (*LitBodyExpr) bodyExpr()       {}
+func (*InterpStringExpr) bodyExpr()  {}
 func (*CallBodyExpr) bodyExpr()      {}
 func (*FieldBodyExpr) bodyExpr()     {}
 func (*NamedArgExpr) bodyExpr()      {}

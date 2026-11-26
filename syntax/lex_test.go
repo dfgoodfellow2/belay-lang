@@ -404,3 +404,207 @@ func TestLexConcatOutsideBodyIsRejected(t *testing.T) {
 		t.Fatalf("lex error = %v, want an `unexpected ++` diagnostic", l.Err())
 	}
 }
+
+// TestLexInterpolationSegments pins the M17a segment split: literal runs,
+// bare `$symbol` references, and `${expr}` holes, in source order. Text on a
+// segmented token is only the concatenated literal text.
+func TestLexInterpolationSegments(t *testing.T) {
+	toks := lexAll(t, `"Hi $name, n=${n + 1}!"`)
+	if len(toks) != 2 || toks[0].Kind != TokString {
+		t.Fatalf("got %v", kinds(toks))
+	}
+	segs := toks[0].Segs
+	want := []StringSeg{
+		{Kind: SegLit, Text: "Hi "},
+		{Kind: SegSym, Text: "name"},
+		{Kind: SegLit, Text: ", n="},
+		{Kind: SegExpr, Text: "n + 1"},
+		{Kind: SegLit, Text: "!"},
+	}
+	if len(segs) != len(want) {
+		t.Fatalf("segments = %#v, want %#v", segs, want)
+	}
+	for i := range want {
+		if segs[i] != want[i] {
+			t.Errorf("segment %d = %#v, want %#v", i, segs[i], want[i])
+		}
+	}
+	if got := toks[0].Text; got != "Hi , n=!" {
+		t.Errorf("Text = %q, want the concatenated literal runs", got)
+	}
+}
+
+// TestLexInterpolationShapes covers the single-segment shapes: a lone symbol, a
+// lone hole, an empty literal, and a leading hole.
+func TestLexInterpolationShapes(t *testing.T) {
+	cases := []struct {
+		src  string
+		want []StringSeg
+	}{
+		{`"$name"`, []StringSeg{{Kind: SegSym, Text: "name"}}},
+		{`"${n}"`, []StringSeg{{Kind: SegExpr, Text: "n"}}},
+		{`"${a}${b}"`, []StringSeg{{Kind: SegExpr, Text: "a"}, {Kind: SegExpr, Text: "b"}}},
+		{`"x$y"`, []StringSeg{{Kind: SegLit, Text: "x"}, {Kind: SegSym, Text: "y"}}},
+	}
+	for _, tc := range cases {
+		toks := lexAll(t, tc.src)
+		if len(toks) != 2 || toks[0].Kind != TokString {
+			t.Fatalf("%s: got %v", tc.src, kinds(toks))
+		}
+		got := toks[0].Segs
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: segments = %#v, want %#v", tc.src, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: segment %d = %#v, want %#v", tc.src, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
+
+// TestLexDollarEscape pins `\$` as the one literal-dollar spelling: the token
+// has no segments, so it is an ordinary literal.
+func TestLexDollarEscape(t *testing.T) {
+	toks := lexAll(t, `"\$5 and \$x"`)
+	if toks[0].Segs != nil {
+		t.Fatalf("escaped dollars produced segments: %#v", toks[0].Segs)
+	}
+	if got := toks[0].Text; got != "$5 and $x" {
+		t.Fatalf("Text = %q, want %q", got, "$5 and $x")
+	}
+}
+
+// TestLexInterpolationErrors pins the bare-`$` rule: `$` must be followed by an
+// identifier start or `{`. `$$` is not an escape.
+func TestLexInterpolationErrors(t *testing.T) {
+	for _, src := range []string{`"a $ b"`, `"a $$ b"`, `"a $"`, `"a $5"`} {
+		l := NewLexer([]byte(src))
+		for i := 0; i < 100; i++ {
+			if l.Next().Kind == TokEOF {
+				break
+			}
+		}
+		err := l.Err()
+		if err == nil {
+			t.Fatalf("%s: expected a lexical error", src)
+		}
+		if !strings.Contains(err.Msg, "starts interpolation") {
+			t.Errorf("%s: message = %q, want the interpolation hint", src, err.Msg)
+		}
+		if !strings.Contains(strings.Join(err.Hints, "\n"), `\$`) {
+			t.Errorf("%s: hints missing the `\\$` repair: %v", src, err.Hints)
+		}
+	}
+}
+
+// TestLexInterpolationSkipsNestedStrings pins the hole scanner: a nested string
+// inside `${...}` is skipped whole, so a brace inside it does not close the
+// hole.
+func TestLexInterpolationSkipsNestedStrings(t *testing.T) {
+	toks := lexAll(t, `"${f("}")}"`)
+	segs := toks[0].Segs
+	if len(segs) != 1 || segs[0].Kind != SegExpr {
+		t.Fatalf("segments = %#v", segs)
+	}
+	if segs[0].Text != `f("}")` {
+		t.Fatalf("hole text = %q, want %q", segs[0].Text, `f("}")`)
+	}
+}
+
+// TestLexMultiLineLiteral pins Swift-style stripping: the closing delimiter's
+// indentation is the baseline, a blank line before the closing delimiter keeps
+// its newline, and a whitespace-only line becomes empty.
+func TestLexMultiLineLiteral(t *testing.T) {
+	src := "\"\"\"\n  line1\n    deeper\n\n  \"\"\""
+	toks := lexAll(t, src)
+	if len(toks) != 2 || toks[0].Kind != TokString {
+		t.Fatalf("got %v", kinds(toks))
+	}
+	if !toks[0].Multi {
+		t.Error("Multi = false, want true")
+	}
+	if got, want := toks[0].Text, "line1\n  deeper\n"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+}
+
+func TestLexMultiLineWhitespaceOnlyLine(t *testing.T) {
+	src := "\"\"\"\n  a\n   \n  b\n  \"\"\""
+	toks := lexAll(t, src)
+	if got, want := toks[0].Text, "a\n\nb"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+}
+
+// TestLexMultiLineIsRaw pins the v1 rule: no escapes and no interpolation
+// inside `"""`. A backslash and a `$` are content bytes.
+func TestLexMultiLineIsRaw(t *testing.T) {
+	src := "\"\"\"\n  a\\nb $name\n  \"\"\""
+	toks := lexAll(t, src)
+	if toks[0].Segs != nil {
+		t.Fatalf("multi-line literal produced segments: %#v", toks[0].Segs)
+	}
+	if got, want := toks[0].Text, "a\\nb $name"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+}
+
+// TestLexMultiLineErrors pins the three structural rules: the opening delimiter
+// needs a newline, the closing delimiter must be alone on its line, and an
+// under-indented line is rejected rather than guessed at.
+func TestLexMultiLineErrors(t *testing.T) {
+	cases := []struct{ name, src, wantSub string }{
+		{"no newline after opener", "\"\"\"abc\n  \"\"\"", "opens with"},
+		{"less indented line", "\"\"\"\n  a\n b\n  \"\"\"", "less indented"},
+		{"unterminated", "\"\"\"\n  a\n b\n", "unterminated multi-line"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := NewLexer([]byte(tc.src))
+			for i := 0; i < 100; i++ {
+				if l.Next().Kind == TokEOF {
+					break
+				}
+			}
+			err := l.Err()
+			if err == nil {
+				t.Fatal("expected a lexical error")
+			}
+			if !strings.Contains(err.Msg, tc.wantSub) {
+				t.Fatalf("message = %q, want %q", err.Msg, tc.wantSub)
+			}
+		})
+	}
+}
+
+// TestLexBodySkipsMultiLineAndInterpolationBraces is the named risk #1 guard:
+// the opaque-body scanner must not count braces that are string content, even
+// inside a `"""` block or a `${...}` hole containing a nested string.
+func TestLexBodySkipsMultiLineAndInterpolationBraces(t *testing.T) {
+	src := `{
+  s := """
+  { not a brace }
+  """
+  t := "${f("}")}"
+  # comment with }
+}
+fn`
+	toks := lexAll(t, src)
+	got := kinds(toks)
+	want := []TokenKind{TokLBrace, TokBody, TokRBrace, TokFn, TokEOF}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("token %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+	body := toks[1].Text
+	for _, sub := range []string{"{ not a brace }", `"${f("}")}"`} {
+		if !strings.Contains(body, sub) {
+			t.Errorf("body %q missing %q", body, sub)
+		}
+	}
+}

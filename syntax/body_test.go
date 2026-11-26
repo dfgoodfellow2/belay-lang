@@ -1,6 +1,7 @@
 package syntax_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -623,4 +624,127 @@ func TestConcatPrecedence(t *testing.T) {
 			t.Errorf("render = %q", got)
 		}
 	})
+}
+
+// TestParseInterpStringSegments pins the M17a AST shape: literal runs, bare
+// `$name` symbols (carrying both the authored name and a SymExpr), and
+// `${expr}` holes, with the authored shape surviving canonical rendering.
+func TestParseInterpStringSegments(t *testing.T) {
+	b := mustParseBody(t, `"Hi $name, n=${n + 1}!"`, 1, 1)
+	interp, ok := b.Result.(*syntax.InterpStringExpr)
+	if !ok {
+		t.Fatalf("result = %#v, want InterpStringExpr", b.Result)
+	}
+	if len(interp.Segs) != 5 {
+		t.Fatalf("segments = %d, want 5: %#v", len(interp.Segs), interp.Segs)
+	}
+	if interp.Segs[0].Kind != syntax.InterpLit || interp.Segs[0].Lit != "Hi " {
+		t.Errorf("segment 0 = %#v", interp.Segs[0])
+	}
+	if interp.Segs[1].Kind != syntax.InterpSym || interp.Segs[1].Sym != "name" {
+		t.Errorf("segment 1 = %#v", interp.Segs[1])
+	}
+	if sym, ok := interp.Segs[1].Expr.(*syntax.SymExpr); !ok || sym.Name != "name" {
+		t.Errorf("bare segment expr = %#v, want SymExpr(name)", interp.Segs[1].Expr)
+	}
+	if interp.Segs[3].Kind != syntax.InterpExpr {
+		t.Errorf("segment 3 = %#v, want an expression hole", interp.Segs[3])
+	}
+	if _, ok := interp.Segs[3].Expr.(*syntax.BinExpr); !ok {
+		t.Errorf("hole expr = %#v, want a BinExpr", interp.Segs[3].Expr)
+	}
+	if got, want := syntax.RenderBodyExpr(interp), `"Hi $name, n=${n + 1}!"`; got != want {
+		t.Errorf("render = %s, want %s", got, want)
+	}
+}
+
+// TestRenderInterpStringKeepsAuthoredShape pins the canonical form's
+// conservative rule: a braced single-symbol hole is NOT collapsed to `$name`
+// (the author wrote `${name}`), and a literal dollar is re-escaped.
+func TestRenderInterpStringKeepsAuthoredShape(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`"$name"`, `"$name"`},
+		{`"${name}"`, `"${name}"`},
+		{`"cost \$5"`, `"cost \$5"`},
+		{`"${a}${b}"`, `"${a}${b}"`},
+		{`"$a.\$b"`, `"$a.\$b"`},
+	}
+	for _, tc := range cases {
+		b := mustParseBody(t, tc.src, 1, 1)
+		got := syntax.RenderBodyExpr(b.Result)
+		if got != tc.want {
+			t.Errorf("%s rendered %s, want %s", tc.src, got, tc.want)
+		}
+		// Rendering must re-parse to the same rendered form.
+		again := mustParseBody(t, got, 1, 1)
+		if round := syntax.RenderBodyExpr(again.Result); round != got {
+			t.Errorf("%s not stable: %s -> %s", tc.src, got, round)
+		}
+	}
+}
+
+// TestParseMultiLineLiteral pins the multi-line node: Multi is set, Text is the
+// stripped value, and canonical rendering re-emits a `"""` block that parses
+// back to the same value.
+func TestParseMultiLineLiteral(t *testing.T) {
+	src := "\"\"\"\n  line1\n    deeper\n\n  \"\"\""
+	b := mustParseBody(t, src, 1, 1)
+	lit, ok := b.Result.(*syntax.LitBodyExpr)
+	if !ok {
+		t.Fatalf("result = %#v, want LitBodyExpr", b.Result)
+	}
+	if !lit.Multi {
+		t.Error("Multi = false, want true")
+	}
+	if want := "line1\n  deeper\n"; lit.Text != want {
+		t.Fatalf("Text = %q, want %q", lit.Text, want)
+	}
+	rendered := syntax.RenderBodyExpr(lit)
+	if want := "\"\"\"\nline1\n  deeper\n\n\"\"\""; rendered != want {
+		t.Fatalf("render = %q, want %q", rendered, want)
+	}
+	again := mustParseBody(t, rendered, 1, 1)
+	relit, ok := again.Result.(*syntax.LitBodyExpr)
+	if !ok || relit.Text != lit.Text || !relit.Multi {
+		t.Fatalf("round trip = %#v, want %#v", again.Result, lit)
+	}
+}
+
+// TestInterpolationRejectedOutsideValues pins the three M17a rejection sites:
+// a type literal, a contract argument, and a law claim are all outside the
+// value grammar, so interpolation there is a parse error with the
+// citation-only hint.
+func TestInterpolationRejectedOutsideValues(t *testing.T) {
+	cases := []struct{ name, src, wantSub string }{
+		{
+			name:    "type literal",
+			src:     "fn f() -> School(\"$name\") {}\n",
+			wantSub: "type literal cannot use string interpolation",
+		},
+		{
+			name:    "contract argument",
+			src:     "fn f() -> String\n  requires owned(\"$name\")\n{}\n",
+			wantSub: "contract argument cannot use string interpolation",
+		},
+		{
+			name:    "law claim",
+			src:     "law l:\n  for a: String\n  a == \"$name\"\n",
+			wantSub: "claim cannot use string interpolation",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := syntax.Parse("test.belay", []byte(tc.src))
+			if err == nil {
+				t.Fatalf("expected a parse error for:\n%s", tc.src)
+			}
+			var derr *belayerr.Err
+			if !errors.As(err, &derr) {
+				t.Fatalf("error is not a structured diagnostic: %v", err)
+			}
+			if !strings.Contains(derr.Msg, tc.wantSub) {
+				t.Fatalf("message = %q, want %q", derr.Msg, tc.wantSub)
+			}
+		})
+	}
 }

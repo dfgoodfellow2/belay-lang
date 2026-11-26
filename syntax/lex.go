@@ -348,16 +348,48 @@ func (l *Lexer) lexWord(line, col, pos int) Token {
 	return l.token(TokIdent, text, line, col, pos)
 }
 
-// lexString scans a double-quoted string with backslash escapes.
+// lexString scans a double-quoted string. Three forms are distinguished
+// (M17a):
+//
+//   - `"..."` with no `$` is an ordinary literal: escapes are decoded and the
+//     token carries no segments (the pre-M17 shape, unchanged).
+//   - `"..."` with `$name` or `${expr}` is an interpolated literal: the token
+//     carries segments, and Text holds only the concatenated literal text.
+//   - `"""` opens a multi-line literal (see lexMultiString).
+//
+// Escapes are `\n \t \r \" \\` and `\$`; any other escaped byte stands for
+// itself. A bare `$` — one followed by neither an identifier start nor `{` —
+// is a hard error: after M17a a literal dollar must be written `\$`, so `$$`
+// is a typo rather than an escape.
 func (l *Lexer) lexString(line, col, pos int) Token {
+	if l.at(1) == '"' && l.at(2) == '"' {
+		return l.lexMultiString(line, col, pos)
+	}
 	l.advance() // opening quote
-	var b strings.Builder
+	var lit strings.Builder
+	var segs []StringSeg
+	sawInterp := false
+	// flush ends the current literal run. An empty run is not a segment: a
+	// literal `"$name"` has exactly one segment, not an empty one first.
+	flush := func() {
+		if lit.Len() == 0 {
+			return
+		}
+		segs = append(segs, StringSeg{Kind: SegLit, Text: lit.String()})
+		lit.Reset()
+	}
 	for l.off < len(l.src) {
 		c := l.cur()
 		switch c {
 		case '"':
 			l.advance()
-			return l.token(TokString, b.String(), line, col, pos)
+			if !sawInterp {
+				return l.token(TokString, lit.String(), line, col, pos)
+			}
+			flush()
+			tok := l.token(TokString, literalText(segs), line, col, pos)
+			tok.Segs = segs
+			return tok
 		case '\n':
 			l.setErr(line, col, "unterminated string literal", "close the string with `\"`")
 			return l.token(TokInvalid, "", line, col, pos)
@@ -369,26 +401,195 @@ func (l *Lexer) lexString(line, col, pos int) Token {
 			}
 			switch e := l.cur(); e {
 			case 'n':
-				b.WriteByte('\n')
+				lit.WriteByte('\n')
 			case 't':
-				b.WriteByte('\t')
+				lit.WriteByte('\t')
 			case 'r':
-				b.WriteByte('\r')
+				lit.WriteByte('\r')
 			case '"':
-				b.WriteByte('"')
+				lit.WriteByte('"')
 			case '\\':
-				b.WriteByte('\\')
+				lit.WriteByte('\\')
+			case '$':
+				// `\$` is the one way to write a literal dollar.
+				lit.WriteByte('$')
 			default:
-				b.WriteByte(e)
+				lit.WriteByte(e)
 			}
 			l.advance()
+		case '$':
+			l.advance() // the dollar
+			sawInterp = true
+			flush()
+			if l.cur() == '{' {
+				l.advance()
+				text, ok := l.scanInterpExpr(line, col)
+				if !ok {
+					return l.token(TokInvalid, "", line, col, pos)
+				}
+				segs = append(segs, StringSeg{Kind: SegExpr, Text: text})
+				continue
+			}
+			if isIdentStart(l.cur()) {
+				start := l.off
+				for isIdentPart(l.cur()) {
+					l.advance()
+				}
+				segs = append(segs, StringSeg{Kind: SegSym, Text: string(l.src[start:l.off])})
+				continue
+			}
+			l.setErr(line, col,
+				"a `$` in a string starts interpolation, but nothing follows it",
+				"write `\\$` for a literal dollar",
+				"`$name` interpolates a symbol; `${expr}` interpolates an expression",
+				"`$$` is not an escape: a literal dollar is always `\\$`")
+			return l.token(TokInvalid, "", line, col, pos)
 		default:
-			b.WriteByte(c)
+			lit.WriteByte(c)
 			l.advance()
 		}
 	}
 	l.setErr(line, col, "unterminated string literal", "close the string with `\"`")
 	return l.token(TokInvalid, "", line, col, pos)
+}
+
+// literalText returns the concatenated literal segments of an interpolated
+// literal. It is what Text holds for a segmented token; never the value.
+func literalText(segs []StringSeg) string {
+	var b strings.Builder
+	for _, s := range segs {
+		if s.Kind == SegLit {
+			b.WriteString(s.Text)
+		}
+	}
+	return b.String()
+}
+
+// scanInterpExpr captures the source of a `${ ... }` hole. The opening `${` has
+// already been consumed; it returns the text up to the matching `}` and
+// consumes that brace. Braces balance, and a nested string is skipped whole, so
+// `"${f("}")}"` captures `f("}")` correctly. A newline is an error because the
+// enclosing literal is single-line.
+func (l *Lexer) scanInterpExpr(line, col int) (string, bool) {
+	start := l.off
+	depth := 1
+	for l.off < len(l.src) {
+		switch l.cur() {
+		case '{':
+			depth++
+			l.advance()
+		case '}':
+			depth--
+			if depth == 0 {
+				text := string(l.src[start:l.off])
+				l.advance()
+				return text, true
+			}
+			l.advance()
+		case '"':
+			l.skipQuoted()
+		case '\n':
+			l.setErr(line, col, "unterminated interpolation: `${` is not closed before the end of the line",
+				"close the hole with `}` on the same line",
+				"a `${...}` hole is single-line")
+			return "", false
+		default:
+			l.advance()
+		}
+	}
+	l.setErr(line, col, "unterminated interpolation: missing `}`",
+		"close the hole with `}`", "write `\\$` for a literal dollar")
+	return "", false
+}
+
+// lexMultiString scans a `"""` multi-line literal (M17a). The pinned rules:
+//
+//   - the opening `"""` must be followed immediately by a newline;
+//   - the closing `"""` must be alone on its line (only whitespace before it);
+//   - that line's whitespace prefix is the baseline, stripped from every line;
+//   - a whitespace-only line becomes empty;
+//   - there are NO escapes and NO interpolation inside: `\` and `$` are
+//     content bytes (deferred to a later milestone, documented).
+//
+// The value joins the stripped lines with `\n`, so a blank line before the
+// closing delimiter (the Swift idiom) produces a trailing newline.
+func (l *Lexer) lexMultiString(line, col, pos int) Token {
+	l.advance()
+	l.advance()
+	l.advance()
+	if l.cur() != '\n' {
+		l.setErr(line, col, "a multi-line string opens with `\"\"\"` and a newline",
+			"put the first content line after the opening `\"\"\"`",
+			"or use one pair of quotes for a single-line string")
+		return l.token(TokInvalid, "", line, col, pos)
+	}
+	l.advance() // the newline that opens the content
+	contentStart := l.off
+	for l.off < len(l.src) {
+		lineStart := l.off
+		i := l.off
+		for i < len(l.src) && l.src[i] != '\n' {
+			i++
+		}
+		lineText := string(l.src[lineStart:i])
+		trimmed := strings.TrimLeft(lineText, " \t\r")
+		if trimmed == `"""` {
+			baseline := lineText[:len(lineText)-len(trimmed)]
+			raw := string(l.src[contentStart:lineStart])
+			// Consume the baseline and the closing quotes.
+			for l.off < lineStart+len(baseline)+3 {
+				l.advance()
+			}
+			text, ok := stripBaseline(raw, baseline)
+			if !ok {
+				l.setErr(line, col, "a multi-line string line is less indented than its closing `\"\"\"`",
+					"indent every content line at least as far as the closing delimiter",
+					"the closing delimiter's indentation is the baseline stripped from every line")
+				return l.token(TokInvalid, "", line, col, pos)
+			}
+			tok := l.token(TokString, text, line, col, pos)
+			tok.Multi = true
+			return tok
+		}
+		for l.off < i {
+			l.advance()
+		}
+		if l.off < len(l.src) {
+			l.advance() // the newline ending this content line
+		}
+	}
+	l.setErr(line, col, "unterminated multi-line string literal",
+		"close the string with a line containing only `\"\"\"`",
+		"the closing delimiter's indentation is stripped from every line")
+	return l.token(TokInvalid, "", line, col, pos)
+}
+
+// stripBaseline strips baseline from every line of raw and joins the result
+// with `\n`. raw is the text between the opening newline and the closing
+// delimiter's line, so it ends with a newline (unless the literal is empty).
+// A whitespace-only line becomes empty; a non-blank line that does not start
+// with baseline makes the literal invalid.
+func stripBaseline(raw, baseline string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	lines := strings.Split(raw, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		ln = strings.TrimSuffix(ln, "\r")
+		if strings.TrimSpace(ln) == "" {
+			out[i] = ""
+			continue
+		}
+		if !strings.HasPrefix(ln, baseline) {
+			return "", false
+		}
+		out[i] = ln[len(baseline):]
+	}
+	return strings.Join(out, "\n"), true
 }
 
 // lexRoutePath scans a route path such as /student/:id/report. `:` binds
@@ -424,15 +625,19 @@ func (l *Lexer) lexAtom(line, col, pos int) Token {
 
 // scanBody captures a balanced `{ ... }` body verbatim. It returns the inner
 // text and the closing-brace token. Braces inside strings and comments do not
-// count. The closing brace is consumed; on EOF a synthetic brace is returned
-// so the parser can finish structurally, while the lexer error is reported.
+// count. Because M17a strings may contain `${...}` holes (whose expression can
+// itself contain braces) and multi-line `"""` bodies (whose content may contain
+// braces), the scanner skips a whole string at a time via skipQuoted rather
+// than testing quote bytes. The closing brace is consumed; on EOF a synthetic
+// brace is returned so the parser can finish structurally, while the lexer
+// error is reported.
 func (l *Lexer) scanBody() (string, Token) {
 	start := l.off
 	depth := 1
 	for l.off < len(l.src) {
 		switch l.cur() {
 		case '"':
-			l.skipRawString()
+			l.skipQuoted()
 		case '#':
 			for l.off < len(l.src) && l.cur() != '\n' {
 				l.advance()
@@ -457,21 +662,91 @@ func (l *Lexer) scanBody() (string, Token) {
 	return string(l.src[start:]), l.token(TokRBrace, "}", l.line, l.col, l.off)
 }
 
-// skipRawString advances past a string inside an opaque body without decoding.
-func (l *Lexer) skipRawString() {
+// skipQuoted advances past one string literal without decoding it, so the
+// opaque-body scanner never mistakes a brace inside a string for structure.
+// It handles single-line literals (escapes and `${...}` holes, whose braces and
+// nested strings are skipped) and `"""` multi-line literals (whose content runs
+// to the closing delimiter line). It assumes l.cur() == '"'.
+func (l *Lexer) skipQuoted() {
+	if l.at(1) == '"' && l.at(2) == '"' {
+		l.skipMultiQuoted()
+		return
+	}
 	l.advance() // opening quote
 	for l.off < len(l.src) {
-		c := l.cur()
-		if c == '\\' {
+		switch l.cur() {
+		case '\\':
 			l.advance()
 			if l.off < len(l.src) {
 				l.advance()
 			}
-			continue
-		}
-		l.advance()
-		if c == '"' {
+		case '$':
+			l.advance()
+			if l.cur() == '{' {
+				l.advance()
+				l.skipBraces()
+			}
+		case '"':
+			l.advance()
 			return
+		default:
+			l.advance()
+		}
+	}
+}
+
+// skipBraces advances past a `${ ... }` region whose opening brace has already
+// been consumed. Nested strings are skipped whole, so a brace inside a nested
+// string does not close the hole.
+func (l *Lexer) skipBraces() {
+	depth := 1
+	for l.off < len(l.src) {
+		switch l.cur() {
+		case '{':
+			depth++
+			l.advance()
+		case '}':
+			depth--
+			l.advance()
+			if depth == 0 {
+				return
+			}
+		case '"':
+			l.skipQuoted()
+		default:
+			l.advance()
+		}
+	}
+}
+
+// skipMultiQuoted advances past a `"""` literal: past the opening line and on
+// to the end of the first line whose only non-whitespace content is `"""`.
+func (l *Lexer) skipMultiQuoted() {
+	l.advance()
+	l.advance()
+	l.advance()
+	for l.off < len(l.src) && l.cur() != '\n' {
+		l.advance()
+	}
+	if l.off < len(l.src) {
+		l.advance()
+	}
+	for l.off < len(l.src) {
+		i := l.off
+		for i < len(l.src) && (l.src[i] == ' ' || l.src[i] == '\t' || l.src[i] == '\r') {
+			i++
+		}
+		if i+3 <= len(l.src) && l.src[i] == '"' && l.src[i+1] == '"' && l.src[i+2] == '"' {
+			for l.off < i+3 {
+				l.advance()
+			}
+			return
+		}
+		for l.off < len(l.src) && l.cur() != '\n' {
+			l.advance()
+		}
+		if l.off < len(l.src) {
+			l.advance()
 		}
 	}
 }

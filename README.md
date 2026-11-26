@@ -152,6 +152,10 @@ dispatch/unwrap are **deferred** (pending gym data), recorded as the next
 ergonomic step; a Result is handled at a boundary by dispatching, or propagated
 outward as a value.
 
+M17a adds **string interpolation** `$name`/`${expr}` and `"""` **multi-line
+literals** to the surface — parsed, canonically rendered, and covered by the
+`\$` migration rewrite; execution and the len-concat typing land in M17b.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by

@@ -672,6 +672,12 @@ func (p *parser) parseTypeAtom() *Type {
 	switch t.Kind {
 	case TokString:
 		p.next()
+		if t.Segs != nil {
+			p.fail(t, "a type literal cannot use string interpolation",
+				"a literal type is a plain string, e.g. `School(\"apsis\")`",
+				"`$name` and `${expr}` are value interpolation, not type syntax")
+			return nil
+		}
 		return &Type{Kind: TypeLiteral, Lit: t.Text}
 	case TokIdent, TokPath:
 		p.next()
@@ -819,6 +825,16 @@ func (p *parser) parseArg() Arg {
 	t := p.next()
 	switch t.Kind {
 	case TokString:
+		if t.Segs != nil {
+			// Contract arguments are citations: symbols, atoms, and plain
+			// literals only. Interpolation is computation, so it belongs in a
+			// body `let`, never in a contract line (session-14 rule).
+			p.fail(t, "a contract argument cannot use string interpolation",
+				"contract arguments are symbols, atoms, or literals only",
+				"interpolation is computation: bind it with `let` in the body",
+				"claims stay citation-only; the term grammar is the future extension")
+			return a
+		}
 		a.Kind = ArgLiteral
 		a.Lit = LitString
 		a.Value = t.Text
@@ -1069,6 +1085,15 @@ func (p *parser) parseClaimAtom() Expr {
 	t := p.next()
 	switch t.Kind {
 	case TokString:
+		if t.Segs != nil {
+			// A claim is citation-only: it has no interpolation, and a
+			// `$`-literal here would be a silently different value.
+			p.fail(t, "a claim cannot use string interpolation",
+				"claims are citation-only: name the computed value instead",
+				"bind it with `let` in the body and cite the binding",
+				"to write a literal dollar in a claim string, use `\\$`")
+			return nil
+		}
 		return &LitExpr{Kind: LitString, Text: t.Text}
 	case TokInt:
 		return &LitExpr{Kind: LitInt, Text: t.Text}

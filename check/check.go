@@ -673,6 +673,17 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 			return Type{Text: "String"}
 		}
 		return Type{Text: "Int"}
+	case *syntax.InterpStringExpr:
+		// M17a: interpolation parses and types as String. Segment expressions
+		// are checked so an unknown symbol is still reported. Displayability
+		// (Int/String/Atom/Bool/record/enum, and the taint rule) lands in
+		// M17b with the `++`-chain typing and the len-concat rewrite.
+		for _, seg := range x.Segs {
+			if seg.Expr != nil {
+				c.checkExpr(fs, scope, seg.Expr, UnknownType(), "interpolation segment")
+			}
+		}
+		return StringType()
 	case *syntax.AtomExpr:
 		return Type{Text: "Atom"}
 	case *syntax.ParenBodyExpr:
@@ -1207,6 +1218,9 @@ func peekBuiltinType(scope *Scope, e syntax.BodyExpr) Type {
 			return StringType()
 		}
 		return IntType()
+	case *syntax.InterpStringExpr:
+		// An interpolated literal is a String receiver (M17a).
+		return StringType()
 	case *syntax.UnaryExpr:
 		return IntType()
 	case *syntax.BinExpr:

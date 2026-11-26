@@ -1128,6 +1128,20 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col) {
     return bel_unit();
 }
 
+/* M17a: an interpolated literal is parsed and typed as a String, but the
+ * lowering (a bel_concat chain over bel_interp parts) lands in M17b. Until
+ * then a build must fail loudly rather than silently produce a wrong value;
+ * the interpreter reports the same gap. */
+bel_val bel_rt_interp_pending(bel_gym *g, int line, int col) {
+    const char *hints[2];
+    hints[0] = "the literal is parsed and typed as String; the C lowering lands in M17b";
+    hints[1] = "for now, build the string with `++` and `Int.to_str`";
+    bel_die("E_RUNTIME", line, col,
+            "string interpolation is not executable yet (M17b)", hints, 2);
+    (void)g;
+    return bel_unit();
+}
+
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
                      int col) {
     char msg[256];

@@ -134,6 +134,7 @@ bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col);
 bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col);
 bel_val bel_rt_hole(bel_gym *g, int line, int col);
+bel_val bel_rt_interp_pending(bel_gym *g, int line, int col);
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);

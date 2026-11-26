@@ -281,3 +281,103 @@ func TestFormatM7Fixtures(t *testing.T) {
 		})
 	}
 }
+
+// bodyLiteralValue returns the value of the first string literal in a parsed
+// body, following a when chain, or "" when there is none.
+func bodyLiteralValue(b *syntax.Body) (string, bool) {
+	if b == nil {
+		return "", false
+	}
+	switch x := b.Result.(type) {
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitString {
+			return x.Text, true
+		}
+	case *syntax.WhenExpr:
+		if v, ok := bodyLiteralValue(x.Then); ok {
+			return v, true
+		}
+		return bodyLiteralValue(x.Else)
+	}
+	return "", false
+}
+
+// TestMultiLineLiteralFormatRoundTrip pins the M17a formatting contract for
+// `"""` literals, which carries the formatter's one new asymmetry: the closing
+// delimiter's indentation IS the stripping baseline, and the formatter indents
+// every body line. The contract is therefore (a) the VALUE survives
+// format->parse and (b) the formatted text is a fixed point, including inside
+// nested `when` blocks where the formatter's per-level indent accumulates.
+func TestMultiLineLiteralFormatRoundTrip(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{
+			name: "top level, blank line and trailing newline",
+			src:  "fn f() -> String\n{\n  \"\"\"\n  line1\n    indented\n\n  \"\"\"\n}\n",
+		},
+		{
+			name: "single line content",
+			src:  "fn f() -> String\n{\n  \"\"\"\n  only\n  \"\"\"\n}\n",
+		},
+		{
+			name: "nested branch",
+			src:  "fn f(ok: Bool) -> String\n{\n  when ok {\n    \"\"\"\n    a\n      b\n    \"\"\"\n  } else {\n    \"x\"\n  }\n}\n",
+		},
+		{
+			name: "doubly nested branch",
+			src:  "fn f(ok: Bool) -> String\n{\n  when ok {\n    when ok {\n      \"\"\"\n      a\n      \"\"\"\n    } else {\n      \"y\"\n    }\n  } else {\n    \"x\"\n  }\n}\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original, err := syntax.Parse("test.belay", []byte(tc.src))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			want, ok := bodyLiteralValue(original.Decls[0].(*syntax.FnDecl).BodyParsed)
+			if !ok {
+				t.Fatal("fixture has no string literal")
+			}
+			first := string(belayfmt.Format(original))
+
+			reparsed, err := syntax.Parse("test.belay", []byte(first))
+			if err != nil {
+				t.Fatalf("reparse formatted: %v\n%s", err, first)
+			}
+			got, ok := bodyLiteralValue(reparsed.Decls[0].(*syntax.FnDecl).BodyParsed)
+			if !ok {
+				t.Fatalf("formatted body lost its literal:\n%s", first)
+			}
+			if got != want {
+				t.Fatalf("literal value changed across format: %q -> %q\n%s", want, got, first)
+			}
+			second := string(belayfmt.Format(reparsed))
+			if second != first {
+				t.Fatalf("formatter is not a fixed point for a multi-line literal:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+			}
+		})
+	}
+}
+
+// TestInterpolationFormatPreservesAuthoredShape pins the M17a canonical form:
+// `$name` stays bare, `${expr}` stays braced (even when the hole is a single
+// symbol), a literal dollar is re-escaped as `\$`, and formatting is a fixed
+// point.
+func TestInterpolationFormatPreservesAuthoredShape(t *testing.T) {
+	src := `fn f(name: String, n: Int) -> String
+{
+  "Hi $name, n=${n + 1}, braced=${name}, \$5"
+}
+`
+	got := formatSource(t, src)
+	want := `fn f(name: String, n: Int) -> String
+{
+  "Hi $name, n=${n + 1}, braced=${name}, \$5"
+}
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("not a fixed point:\n%s\n%s", got, again)
+	}
+}

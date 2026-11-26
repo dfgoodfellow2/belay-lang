@@ -180,6 +180,14 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return nil, belayerr.RuntimeHole(x.Line, x.Col, "")
 	case *syntax.LitBodyExpr:
 		return literal(x)
+	case *syntax.InterpStringExpr:
+		// M17a parses and types interpolation; executing it is M17b's concat
+		// chain. Report the gap instead of guessing a value.
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"string interpolation is not executable yet (M17b)", []string{
+				"the literal is parsed and typed as String, but the runtime lowering lands in M17b",
+				"for now, build the string with `++` and `Int.to_str`",
+			}...)
 	case *syntax.AtomExpr:
 		return AtomValue(x.Name), nil
 	case *syntax.ParenBodyExpr:
@@ -998,6 +1006,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.AtomExpr:
 		return x.Line, x.Col
 	case *syntax.LitBodyExpr:
+		return x.Line, x.Col
+	case *syntax.InterpStringExpr:
 		return x.Line, x.Col
 	case *syntax.CallBodyExpr:
 		return x.Line, x.Col

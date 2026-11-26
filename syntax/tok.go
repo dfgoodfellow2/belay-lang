@@ -273,6 +273,27 @@ func (k TokenKind) String() string {
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }
 
+// StringSegKind classifies one piece of an interpolated string literal (M17a).
+type StringSegKind int
+
+const (
+	// SegLit is literal text with escapes already decoded.
+	SegLit StringSegKind = iota
+	// SegSym is a bare `$name` reference. Text is the identifier.
+	SegSym
+	// SegExpr is a `${expr}` hole. Text is the raw expression source, which
+	// the parser sub-parses; the lexer never needs the expression grammar.
+	SegExpr
+)
+
+// StringSeg is one segment of an interpolated string token. The lexer splits a
+// literal into segments and the parser turns them into expression nodes, so
+// interpolation shares exactly one expression grammar with statement bodies.
+type StringSeg struct {
+	Kind StringSegKind
+	Text string
+}
+
 // Token is a lexed token with 1-based line/column source coordinates.
 type Token struct {
 	Kind TokenKind
@@ -280,6 +301,14 @@ type Token struct {
 	Line int
 	Col  int
 	Pos  int // byte offset of the token start
+
+	// Segs holds the segments of an interpolated string literal (M17a). It is
+	// nil for an ordinary literal. When set, Text is only the concatenation of
+	// the literal segments and must not be used as the value.
+	Segs []StringSeg
+	// Multi records that a TokString was written with the `"""` delimiter
+	// (M17a). Text is then the already stripped value.
+	Multi bool
 }
 
 // describeToken renders a token for "found ..." hints in parse errors.

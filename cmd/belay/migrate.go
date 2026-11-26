@@ -77,7 +77,7 @@ func migrateOne(name string, src []byte, write bool, stdout, stderr io.Writer) i
 			}
 		}
 	}
-	fmt.Fprintf(stderr, "migrate: %s: %d if/else rewritten, %d proposed verb(s)\n",
-		name, res.Migrated, len(res.Proposals))
+	fmt.Fprintf(stderr, "migrate: %s: %d if/else rewritten, %d dollar escape(s), %d proposed verb(s)\n",
+		name, res.Migrated, res.Escapes, len(res.Proposals))
 	return 0
 }

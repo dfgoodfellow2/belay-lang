@@ -1,6 +1,6 @@
-# Belay grammar (M16 surface syntax)
+# Belay grammar (M16 + M17a surface syntax)
 
-Status: **M16**. This grammar is the surface accepted by the parser, checker,
+Status: **M16 + M17a**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
@@ -17,6 +17,10 @@ comprehensions: `[a, b]` is a list, `[k: v]` is a map, `[:]` is the empty map,
 and `[expr for x in xs where cond]` filters and maps in one pass. M16 adds the
 Base `Result<T, E>` and `LookupError` enums, expected-type-directed generic
 enum checking, typed error enums in signatures, and the crash/Result boundary.
+M17a adds **string interpolation** (`$name`, `${expr}`) and **multi-line
+literals** (`"""` with Swift-style indentation stripping) to the surface, with
+the `\$` escape and the `belay migrate` escape rewrite; their execution and
+proof lowering land in M17b.
 The `belay migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
@@ -595,6 +599,82 @@ Rules:
    violation, branch/dispatch fallthrough, and checker-bypassed type mismatches.
    `TestCrashSetIsLawBreakage` pins the interpreter set; a `belay check` pass
    that lists every remaining crash path is future work.
+
+## M17a string interpolation and multi-line literals
+
+M17a is the syntactic half of M17 string ergonomics: the lexer, parser, canonical
+renderer, and migration tool understand interpolated and multi-line literals.
+Execution and proof lowering land in M17b, so a body containing interpolation
+type-checks as `String` but is a clear `E_RUNTIME` ("not executable yet") in
+both runtimes until then. Multi-line literals are plain `String` values and
+already execute.
+
+```ebnf
+# Inside a single-line string literal (one lexed unit):
+InterpString := '"' InterpPart* '"'
+InterpPart   := TEXT                      # literal run; `\$` is a literal dollar
+             | "$" ident                  # bare symbol reference
+             | "${" Expr "}"              # any body expression, single-line
+# Multi-line literal: the delimiter lines are structural.
+MultiString  := '"""' NEWLINE Line* Indent '"""'
+```
+
+Rules:
+
+1. **Two interpolation tiers.** `$name` interpolates a symbol; `${expr}`
+   interpolates any body expression. `${` may nest braces and strings
+   (`"${f("}")}"` captures `f("}")`); a newline inside a hole is an error. The
+   hole is parsed by the ordinary body-expression parser, so interpolation has
+   exactly one expression grammar, shared with statements.
+2. **Escaping.** `\$` is the only way to write a literal dollar. A `$` followed
+   by neither an identifier start nor `{` is a hard lexical error whose hint is
+   `write \$ for a literal dollar`; `$$` is therefore an error, not an escape.
+   `\n \t \r \" \\` keep their M10 meanings. The canonical renderer re-escapes a
+   literal `$` and any other byte it must, and `syntax.QuoteString` is the one
+   rule used for body, contract, type, and claim literals.
+3. **Canonical form keeps the authored shape.** Interpolation is parsed into
+   segments (literal / `$sym` / `${expr}`), not desugared to a `++` chain, so
+   rendering reproduces what the author wrote: `$name` stays bare and
+   `${name}` stays braced (a braced hole is not collapsed to the bare form).
+   This mirrors the `else when` chain precedent. The checker types the segment
+   sequence as a `++` concat chain in M17b; interpolation is not itself an
+   operator.
+4. **Condition boundary unchanged (M9a).** An interpolated string is a `String`
+   value, never a `when` condition: conditions remain citations.
+5. **Three rejection sites.** Interpolation is a *value* form only. A `$` string
+   in a **type literal** (`School("$x")`), a **contract argument**
+   (`requires owned("$x")`), or a **claim/law atom** (`a == "$x"`) is a parse
+   error with a citation-only hint: claims cite names, they do not compute.
+   Escaping makes the intent explicit where a literal dollar really is wanted.
+6. **Multi-line literals (`"""`).** The opening delimiter must be followed
+   immediately by a newline. The closing delimiter must be alone on its line
+   (only whitespace before it). That line's whitespace prefix is the **baseline**
+   and is stripped from every line; a whitespace-only line becomes empty; a
+   non-blank line indented less than the baseline is a lexical error. The value
+   is the stripped lines joined with `\n`, so a blank line before the closing
+   delimiter (the Swift idiom) produces a trailing newline. There are **no
+   escapes and no interpolation** inside a multi-line literal in v1: `\` and `$`
+   are content bytes. Both are deferred (see the deferral list below).
+7. **Formatting.** A multi-line literal is rendered with its delimiters at the
+   start of the line and its content relative to them; the formatter's uniform
+   body indent then becomes the stripping baseline, so the value survives
+   `Format(Parse(x))` and formatting is a fixed point. Inside a nested block the
+   continuation lines are indented by the enclosing body level only, so a
+   multi-line literal there can look under-aligned; the value is unaffected.
+   Alignment polish is deferred with the M17b docs.
+
+**Migration (session-53 addendum).** A pre-interpolation literal may contain a
+bare `$`, which is now a lexical error. `belay migrate` performs the mechanical
+escape rewrite: every `$` inside an ordinary single-line string becomes `\$`,
+string-aware (comments untouched, `"""` content untouched, an existing `\$`
+preserved), and reports the count (`N dollar escape(s)`). It runs before the
+if/else rewrite and is idempotent. It escapes *every* `$`, so `${...}` intended
+as interpolation must be authored after migrating.
+
+**Deferred to M17b/later.** Interpolation lowering and the `++`-chain typing
+with the len-concat rewrite; displayability and the taint rule for interpolated
+expressions; interpolation and escapes inside multi-line literals; format specs
+(`{x:>10}`); raw strings (`r"..."`).
 
 ## Operator precedence (pinned)
 

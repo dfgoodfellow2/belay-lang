@@ -346,3 +346,44 @@ fn main(out: PrintCapability) -> Int
 		t.Fatalf("stderr = %q, want E_RUNTIME", stderr.String())
 	}
 }
+
+// TestEmitInterpolationIsPending pins the M17a backend guard: an interpolated
+// literal parses, checks, and emits, but lowering lands in M17b, so the built
+// program must fail loudly with E_RUNTIME naming the gap rather than print a
+// wrong string.
+func TestEmitInterpolationIsPending(t *testing.T) {
+	requireCC(t)
+	src := `fn main() -> String
+{
+  let n = 7
+  "count=$n"
+}
+`
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	if len(res.Errors) > 0 {
+		t.Fatalf("check: %v", res.Errors)
+	}
+	csrc, err := EmitWithObligations([]byte(src), f, 1, obligationsFromResult(res))
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr == nil {
+		t.Fatalf("program exited 0; want the pending-interpolation error\nstdout: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "M17b") {
+		t.Fatalf("stderr missing the M17b gap:\n%s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "E_RUNTIME") {
+		t.Fatalf("stderr missing E_RUNTIME:\n%s", stderr.String())
+	}
+}

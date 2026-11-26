@@ -47,14 +47,21 @@ type Result struct {
 	Source    []byte
 	Proposals []Proposal
 	Migrated  int // number of if/else constructs rewritten
-	Changed   bool
+	// Escapes is the number of literal `$` bytes escaped to `\$` (M17a: after
+	// interpolation lands, a bare `$` in an ordinary literal is a hard error).
+	Escapes int
+	Changed bool
 }
 
-// Migrate rewrites every declaration-level body in src. It returns a structured
-// parse/format error if the rewritten file is still not valid Belay.
+// Migrate rewrites every declaration-level body in src. It first escapes `$`
+// inside ordinary single-line string literals (the M17a escape rewrite), so
+// pre-interpolation text keeps its meaning, then rewrites if/else. It returns a
+// structured parse/format error if the rewritten file is still not valid Belay.
 func Migrate(filename string, src []byte) (*Result, error) {
 	res := &Result{File: filename}
-	rewritten, proposals, count := rewriteSource(src, res)
+	escaped, escapes := escapeDollars(src)
+	res.Escapes = escapes
+	rewritten, proposals, count := rewriteSource(escaped, res)
 	res.Proposals = dedupeProposals(proposals)
 	res.Migrated = count
 
@@ -69,6 +76,73 @@ func Migrate(filename string, src []byte) (*Result, error) {
 	res.Source = formatted
 	res.Changed = string(formatted) != string(src)
 	return res, nil
+}
+
+// escapeDollars rewrites every literal `$` inside an ordinary single-line
+// string to `\$` (the M17a escape rewrite, session-53 addendum). Before
+// interpolation, `$` was a plain byte; after M17a a bare `$` starts a hole or
+// is a hard lexical error. Escaping every `$` preserves the pre-M17 meaning of
+// exactly that text.
+//
+// The scan is string-aware and idempotent: `#` comments are copied verbatim, a
+// `"""` block is raw content (no escapes there by rule), a backslash escape is
+// copied whole (so an existing `\$` is preserved), and non-string bytes are
+// untouched. Consequence, documented: run this on PRE-M17 code. `${...}` that
+// you intend as interpolation must be authored after migrating, because this
+// step escapes such a `$` into literal text.
+func escapeDollars(src []byte) ([]byte, int) {
+	s := string(src)
+	var out strings.Builder
+	out.Grow(len(s))
+	escapes := 0
+	i := 0
+	for i < len(s) {
+		switch s[i] {
+		case '#':
+			j := i
+			for j < len(s) && s[j] != '\n' {
+				j++
+			}
+			out.WriteString(s[i:j])
+			i = j
+		case '"':
+			end := syntax.SkipStringAt(s, i)
+			multi := i+3 <= len(s) && s[i+1] == '"' && s[i+2] == '"'
+			if multi {
+				out.WriteString(s[i:end])
+				i = end
+				continue
+			}
+			out.WriteByte('"')
+			inner := end
+			if inner > i+1 && s[inner-1] == '"' {
+				inner--
+			}
+			for k := i + 1; k < inner; k++ {
+				switch s[k] {
+				case '\\':
+					out.WriteByte('\\')
+					if k+1 < inner {
+						k++
+						out.WriteByte(s[k])
+					}
+				case '$':
+					out.WriteString(`\$`)
+					escapes++
+				default:
+					out.WriteByte(s[k])
+				}
+			}
+			if inner < end {
+				out.WriteByte('"')
+			}
+			i = end
+		default:
+			out.WriteByte(s[i])
+			i++
+		}
+	}
+	return []byte(out.String()), escapes
 }
 
 // rewriteSource rewrites each captured body, preserving all non-body bytes.

@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"strconv"
 	"strings"
 )
 
@@ -40,7 +39,7 @@ func renderClaimPrec(e Expr, minPrec int) string {
 		return x.Name
 	case *LitExpr:
 		if x.Kind == LitString {
-			return strconv.Quote(x.Text)
+			return QuoteString(x.Text)
 		}
 		return x.Text
 	case *CallExpr:
