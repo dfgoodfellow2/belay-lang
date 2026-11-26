@@ -1,7 +1,7 @@
 # testdata/report.belay — Worked example 1: the Apsis student-report function.
 # Exercises scopes, union principals, a capability parameter, generic type
-# arguments with a literal ("apsis"), symbol-citation contracts, and an
-# opaque body. This is a parse fixture; no semantics are checked in M1.
+# arguments with a literal ("apsis"), symbol-citation contracts, and a body
+# that also checks clean: the M22 Result binds and passes as a value (M25).
 
 scope School(id: SchoolId)
 scope Student(id: S)
@@ -13,6 +13,6 @@ fn student_report(p: Principal<Student> | Principal<Teacher>,
   requires lawful_student_data_access(p, id)      # one composite line replaces three
   ensures safe_report_render(result, student_db, id)
 {
-  let row = student_db.row(id)                    # Private<T> flows — guarded
-  Report.render(row.mastery)
+  let row_result = student_db.row(id)             # M22: Result<Row, LookupError>
+  Report.render(row_result)                       # M25: a Result binds and passes
 }

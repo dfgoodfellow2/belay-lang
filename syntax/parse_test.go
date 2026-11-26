@@ -90,7 +90,7 @@ func TestParseReportFixture(t *testing.T) {
 	if len(args) != 2 || args[0].Kind != syntax.ArgSym || args[0].Value != "p" || args[1].Value != "id" {
 		t.Errorf("contract args = %#v", args)
 	}
-	if !bytes.Contains([]byte(fn.Body), []byte("Report.render(row.mastery)")) {
+	if !bytes.Contains([]byte(fn.Body), []byte("Report.render(row_result)")) {
 		t.Errorf("body missing render call: %q", fn.Body)
 	}
 	if bytes.Contains([]byte(fn.Body), []byte("  let row")) {

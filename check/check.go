@@ -1154,6 +1154,15 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		if path, ok := accessPath(x); ok {
 			return c.fieldAccessType(scope, path, x.Line, x.Col)
 		}
+		// M25 precision: an enum has cases, not fields. This closes the
+		// `db.row(2).name` gap where the M2 opaque rule let a field read on a
+		// known Result pass `check` and fail at run time. A declared struct
+		// still types through fieldAccessType above; a Base opaque value such
+		// as Row has no declaration and keeps the honest M2 answer.
+		if td := c.types[typeHead(recvT.Text)]; td != nil && td.Kind == "enum" && !recvT.Unknown {
+			c.add(belayerr.EnumFieldAccess(x.Line, x.Col, td.Name, x.Name, td.CaseNames()))
+			return UnknownType()
+		}
 		// Field access on an undeclared receiver (a capability result, a
 		// foreign value) has no declared shape until the stdlib exists. A
 		// tainted receiver must not launder through that opacity (M22).
@@ -1656,6 +1665,17 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// signature-bearing hint. Handling it there avoids reporting a hole or
 	// type error twice for the same argument.
 	capCall := c.authorityCall(scope, x.Callee)
+
+	// M25: a Base condition verb in value position is a Bool expression. A
+	// local, declared function, foreign, or type of the same spelling wins, so
+	// existing programs keep their meaning; only a name that would otherwise
+	// fall through to the M4 external-call seam is interpreted as a Base value
+	// verb. Project verbs stays citation-only (no runtime definition).
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok && sig == nil && !foreign && c.types[sym.Name] == nil {
+		if base, ok := baseConditionValueCall(scope, sym); ok {
+			return c.checkBaseConditionValueCall(fs, scope, x, base)
+		}
+	}
 
 	// M20: a generic callee needs its type arguments inferred from the actual
 	// arguments before any flow check, because its declared parameter types

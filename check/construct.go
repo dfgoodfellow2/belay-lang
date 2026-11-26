@@ -337,6 +337,10 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 			tainted = true
 		}
 		td := c.types[typeHead(typ.Text)]
+		if td != nil && td.Kind == "enum" && !typ.Unknown {
+			c.add(belayerr.EnumFieldAccess(line, col, td.Name, parts[i], td.CaseNames()))
+			return UnknownType()
+		}
 		if td == nil || td.Kind != "struct" {
 			if tainted {
 				return TaintOf(UnknownType())

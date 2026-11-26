@@ -268,6 +268,22 @@ func UnmatchedSymbol(line, col int, word string, candidates []string) *Err {
 	return newErr(EUnmatchedWord, line, col, "unknown symbol: "+word, hints)
 }
 
+// EnumFieldAccess builds an E_TYPE diagnostic for a field read on an enum
+// value (M25 precision). An enum has cases, not fields; a payload binds
+// through dispatch, so the repair is a dispatch, not a different field name.
+func EnumFieldAccess(line, col int, typ, field string, cases []string) *Err {
+	hints := []string{
+		"`" + typ + "` is an enum: dispatch it to bind its payload",
+	}
+	if len(cases) > 0 {
+		hints = append(hints, "declared cases: "+joinComma(cases))
+	}
+	hints = append(hints,
+		"a capability call returns a value: bind it with `let`, then dispatch",
+		"enum payloads are values inside their case, not fields on the enum")
+	return newErr(EType, line, col, "`"+typ+"` is an enum and has no field `"+field+"`", hints)
+}
+
 // TypeMismatch builds an E_TYPE diagnostic. got is the inferred type and want
 // the expected type; wantLine/wantCol locate the declaration that supplied the
 // expectation (a `let` annotation or the return type). Both positions are in

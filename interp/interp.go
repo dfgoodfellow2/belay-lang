@@ -490,6 +490,26 @@ func conditionArgExpr(a syntax.Arg, line, col int) syntax.BodyExpr {
 	}
 }
 
+// evalBaseConditionValue evaluates a Base condition verb used in value
+// position (M25): `let ok = is_positive(n)`. Arguments are full body
+// expressions, so they are evaluated left to right like any call; the verb
+// itself reuses evalBaseCondition, the same semantics as a citation.
+func (in *Interp) evalBaseConditionValue(env *Env, x *syntax.CallBodyExpr, base syntax.ConditionVerb) (Value, *belayerr.Err) {
+	args := make([]Value, len(x.Args))
+	for i, a := range x.Args {
+		expr := a
+		if na, ok := a.(*syntax.NamedArgExpr); ok {
+			expr = na.Value
+		}
+		v, err := in.eval(env, expr)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
+	}
+	return in.evalBaseCondition(base.Name, args, x.Line, x.Col)
+}
+
 // evalBaseCondition applies one Base condition verb. The SMT encodings in
 // check/vc.go and the C lowering in backend/emit.go use the same semantics:
 // in_range is half-open [lo, hi); expired(now, t) means now > t.
@@ -874,6 +894,13 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 					return nil, err
 				}
 				return in.invoke(fn, args, x.Line, x.Col)
+			}
+			// M25: a Base condition verb in value position evaluates through
+			// the same table and semantics as a citation. The call node already
+			// charged its step in eval, so the argument evaluations are the only
+			// remaining fuel; the C backend's baseValueCall matches.
+			if base, ok := syntax.LookupBaseConditionVerb(head); ok {
+				return in.evalBaseConditionValue(env, x, base)
 			}
 			return nil, in.unknownCall(callee.Name, x.Line, x.Col, env)
 		}

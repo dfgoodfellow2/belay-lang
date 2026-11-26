@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M24 implementation**: the surface
+This repository is the compiler. It is the **M25 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -361,6 +361,25 @@ are central laws proven by construction**: eight `ensures` on the emitter
 functions plus two quantified laws, all PROVEN with no UNKNOWN — the M12 + M15
 + M17 arcs composing.
 
+M25 closes the last recorded M9a limitation: **Base condition verbs are
+value-position Bool expressions.** `let ok = is_positive(n)` used to check as
+an unknown call and fail at run time; the same Base table now types it `Bool`
+in the checker and evaluates it with the citation semantics in both the
+interpreter and the C backend. Arity and argument sorts are `E_TYPE`, and
+labels follow the M24 named-argument rule positionally (the label at argument
+`i` must be the verb's declared name at `i`, exactly as citations do). The
+conversion is deliberately **Base-only**: a project verb has no runtime
+definition, so it stays citation-only. The other half of the milestone is a
+verification rather than a new mechanism: **capability methods already work in
+value position** — a let-bound `Result`, a call argument, an interpolated
+part, and a returned capability call all keep the interface's declared return
+type and still record their effect — so M25 pins that behavior across check,
+run, and C instead of changing it. **Branch extraction remains
+dispatch-statement**: dispatch was never an expression, and M25 does not make
+it one. The one precision gap the recon found is closed too: a field read on a
+known enum (`db.row(2).name`) is now a check-time `E_TYPE` with a dispatch
+hint, instead of a green check followed by a run-time surprise.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -386,7 +405,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M24
+## Status: M25
 
 | Piece | State |
 |---|---|
@@ -513,6 +532,9 @@ base kept small and machine-checked.
 | Dispatch partition case words resolve too, with the partition's verbs in the candidate set (M23) | done |
 | `belay migrate` inserts after `module`/`use`, splits dotted operands, preserves comments, conditional `$` escape (M23) | done |
 | Migrate placeholders are non-self-citing REVIEW stubs; migrate -> check round-trips green (M23) | done |
+| Base condition verbs in value position: `let ok = is_positive(n)` types Bool and runs (M25) | done |
+| Capability methods in value position keep declared returns and record effects (M25) | done |
+| Field read on a known enum is check-time `E_TYPE` with a dispatch hint (M25) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -648,7 +670,9 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   or `when ok { ... }` for a Bool-typed symbol. `else when` chains nest in the
   else position. A comparison or arithmetic expression in a condition is
   `E_PARSE` with a migration hint; `if`/`else` are retired with the same hint
-  (`belay migrate` automates the rewrite).
+  (`belay migrate` automates the rewrite). A Base condition verb is also an
+  ordinary **Bool expression** outside a condition (M25): `let ok =
+  is_positive(n)`. Project verbs remain citation-only.
 - Contracts use symbol citations only (`requires` / `ensures`), never an
   expression sub-language.
 - Law claims support `== != < <= in and or implies`, plus `->` as a synonym
@@ -710,8 +734,10 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   Bool-symbol form — 4 claims, 0 violated, 0 unknown under z3. Base condition
   verbs (`is_positive`, `is_negative`, `is_zero`, `is_less_than`, ...,
   `in_range` [half-open `[lo, hi)`], `expired` [`now > t`], `is_empty`,
-  `nonempty`) encode as real SMT relations, not opaque predicates. Using a
-  Base verb in a value position is still an unknown call; M9b leaves that as a future extension.
+  `nonempty`) encode as real SMT relations, not opaque predicates. The same
+  verbs execute as citations and as **value-position Bool expressions** (M25):
+  `let ok = is_positive(n)` types `Bool`, records any effects in its
+  arguments, and runs identically in the interpreter and C backend.
 - **Dispatch over law-proven partitions (M9b).** A partition is one law with
   one quantifier and one `or` chain of single-argument Bool verb calls:
   `law account: for u: Account; is_active(u) or is_locked(u) or is_closed(u)`.
@@ -1281,8 +1307,11 @@ belay/
                              #   heads are opaque schemes; Base type declarations)
   check/namedarg.go          # M24 named-argument enforcement (E_NAMED_ARG) against
                              #   Base/composite/interface parameter names
+  check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
+                             #   fixed arity, argument sorts, positional labels
   check/audit.go             # M22 .belay-audit parser + audited-foreigns gate
-  check/construct.go         # construction checking, field access typing, path assumptions
+  check/construct.go         # construction checking, field access typing, path
+                             #   assumptions; M25 enum field reads are E_TYPE
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   module table/expose validation/qualified calls (M19),

@@ -6,9 +6,10 @@
 # one final expression.
 #
 # M22: `db.row` and `fs.read` return `Result<_, LookupError>` (expected failure
-# is a value). Value extraction across a dispatch boundary is the recorded
-# M16-deferred limitation: `dispatch` is a statement, so the row's fields are
-# used INSIDE the `when ok(row)` branch.
+# is a value). Value-position capability calls work (M25): the Result binds,
+# passes, and crosses a dispatch boundary as an ordinary value. Payload
+# extraction itself stays dispatch-statement, so the row's fields are used
+# INSIDE the `when ok(row)` branch.
 
 scope School(id: SchoolId)
 

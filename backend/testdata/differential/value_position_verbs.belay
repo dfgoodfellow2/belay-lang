@@ -1,0 +1,41 @@
+# M25 differential fixture: Base condition verbs in value position and
+# capability methods in value position.
+#
+# `is_positive(...)` is a Bool expression here, evaluated through the same Base
+# condition table and semantics as a citation. `db.row(2)` binds its declared
+# `Result<Row, LookupError>` and crosses a dispatch boundary as an argument.
+# Branch extraction itself remains dispatch-statement: dispatch was never an
+# expression, and M25 does not change that.
+
+fn show(r: Result<Row, LookupError>, out: PrintCapability) -> Unit
+{
+  dispatch r on Result {
+    when ok(row) { out.print(row.name) }
+    when err(e) { out.print(e) }
+  }
+  out.print("shown")
+}
+
+fn classify(n: Int) -> Bool
+{
+  is_positive(n) and in_range(0, n, 100)
+}
+
+fn main(db: DbCapability, out: PrintCapability) -> Bool
+{
+  let n = db.count()
+  let positive = is_positive(n)
+  let bounded = in_range(1, n, 100)
+  let sentinel = is_equal(n, 10)
+  let both = is_positive(n) and is_zero(n - n)
+  let empty = is_empty("")
+  let _ = out.print(positive)
+  let _ = out.print(bounded)
+  let _ = out.print(sentinel)
+  let _ = out.print(both)
+  let _ = out.print(empty)
+  let _ = show(db.row(2), out)
+  let label = "n=$n"
+  let _ = out.print(label)
+  classify(n) and both
+}

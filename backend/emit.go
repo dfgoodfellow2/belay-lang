@@ -775,13 +775,22 @@ func (fe *fnEmitter) condition(v syntax.VerbInstance, line, col int) string {
 	for i, a := range v.Args {
 		args[i] = fe.expr(conditionArgExpr(a, line, col))
 	}
+	return fe.conditionValue(v.Name, args, line, col)
+}
+
+// conditionValue lowers a Base condition verb over already-evaluated C
+// expressions and returns the expression naming its Bool value. The caller has
+// already emitted the tick for the citation or call node, and every argument
+// has already charged its own, so citations and M25 value-position calls share
+// this lowering and stay byte-identical to the interpreter.
+func (fe *fnEmitter) conditionValue(name string, args []string, line, col int) string {
 	helper := func(expr string) string {
 		t := fe.temp()
 		fmt.Fprintf(fe.w, "  bel_val %s = %s;\n", t, expr)
 		return t
 	}
 	need := func(n int) bool { return len(args) == n }
-	switch v.Name {
+	switch name {
 	case "is_positive":
 		if need(1) {
 			return helper(fmt.Sprintf("bel_lt(g, bel_int(INT64_C(0)), %s, %d, %d)", args[0], line, col))
@@ -848,8 +857,24 @@ func (fe *fnEmitter) condition(v syntax.VerbInstance, line, col int) string {
 	}
 	t := fe.temp()
 	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_condition_verb(g, %s, %d, %d);\n",
-		t, cString(v.Name), line, col)
+		t, cString(name), line, col)
 	return t
+}
+
+// baseValueCall lowers a Base condition verb used in value position (M25). The
+// call node's tick was already emitted by expr; arguments are body expressions
+// (a named label is a checker concern), and the verb shares conditionValue with
+// the citation path so the two runtimes agree byte for byte.
+func (fe *fnEmitter) baseValueCall(x *syntax.CallBodyExpr, name string) string {
+	args := make([]string, len(x.Args))
+	for i, a := range x.Args {
+		expr := a
+		if na, ok := a.(*syntax.NamedArgExpr); ok {
+			expr = na.Value
+		}
+		args[i] = fe.expr(expr)
+	}
+	return fe.conditionValue(name, args, x.Line, x.Col)
 }
 
 // conditionArgExpr turns a citation argument back into the body expression the
@@ -1028,6 +1053,12 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 		if !tail {
 			if t, ok := fe.directCall(x, head); ok {
 				return t
+			}
+			// M25: a Base condition verb in value position shares the citation
+			// lowering (conditionValue). A declared function of the same name
+			// was resolved by directCall above and wins.
+			if _, ok := syntax.LookupBaseConditionVerb(head); ok {
+				return fe.baseValueCall(x, head)
 			}
 			t := fe.temp()
 			fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_unknown_call(g, %s, %d, %d);\n",

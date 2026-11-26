@@ -270,8 +270,9 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
    `divisible_by(x, n)` means `x % n == 0` (sign-independent: Go's remainder
    is zero on both sides of zero) and is encoded by the bitblast tier as
    `bvsrem(x, n) == 0` under an `n != 0` assumption. String predicates stay
-   opaque to the proof fragment. Base verbs execute as citations in the
-   interpreter and C backend.
+   opaque to the proof fragment. Base verbs execute as citations **and**, from
+   M25, as value-position Bool expressions (`let ok = is_positive(n)`); the two
+   forms share one semantics in the interpreter and C backend (see "M25").
 6. **Holes.** `...` is a typed hole; a hole is not a citation. Bind it first
    (`let c = ...`) and cite `c` as a Bool symbol.
 
@@ -1514,7 +1515,10 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    fallthrough.
 
    `dispatch` is a statement, not an expression, so a caller uses the payload
-   inside the branch (the recorded M16-deferred limitation):
+   inside the branch. Value-position capability calls themselves work (M25):
+   `let r = db.row(1)` binds the `Result`, and the value may be passed to
+   another function or dispatch. What remains statement-only is **payload
+   extraction** (the M16-deferred boundary, re-scoped by M25):
 
    ```belay
    let r = db.row(1)
@@ -1642,6 +1646,50 @@ new surface form; it makes existing rules true and consistent.
    (term-carrying law claims), M15 (`List<SmtRow>`), and M17 (interpolation
    lengths) compose: each interpolated wrapper's length is its text length plus
    a fixed constant, by construction, with no SMT string theory.
+
+## M25 Base condition verbs in value position
+
+M25 closes the M9a limitation. A Base condition verb is no longer
+citation-only: it is also a **Bool-valued call expression**, so
+`let ok = is_positive(n)` types and executes like any other Bool expression.
+
+1. **Value position is a call.** `is_positive(n)`, `in_range(lo, x, hi)`,
+   `divisible_by(x, n)`, `is_empty(s)`, and the rest of
+   `syntax.BaseConditionVerbs` type as `Bool` wherever an `Expr` is expected
+   (a `let` initializer, a call argument, an operand, the final expression).
+   Arity and the declared argument sorts are `E_TYPE`. Labels follow the M24
+   rule **positionally**: the label at argument `i` must equal the verb's
+   declared parameter name at `i`, exactly as in a citation
+   (`is_positive(value: n)` is accepted; `in_range(lo: 0, n, hi: 3)` is
+   `E_NAMED_ARG` because `lo` is not position 0's name). The arguments are
+   full expressions, so they may evaluate effects, which are recorded
+   normally.
+2. **One semantics.** The interpreter and the C backend lower a value call
+   through the same Base table and the same relation as the citation path:
+   `in_range` stays half-open `[lo, hi)`, `expired` stays `now > t`,
+   `divisible_by` stays `x % n == 0` with the divisor guard, and the String
+   predicates stay byte-level. A cited verb and the same verb in value
+   position agree byte for byte.
+3. **A declared spelling wins.** A local, `fn`, `foreign`, or type of the same
+   name keeps its meaning; the Base table is a fallback, not a reserved
+   takeover. A project verb has no runtime definition, so `let x =
+   my_verb(n)` remains an unresolved/external call — only Base verbs convert.
+4. **Capability methods were already value expressions.** `let r = db.row(1)`,
+   `show(db.row(1), out)`, `"${db.count()}"`, and a returned capability call
+   bind the interface's declared return type and still record the capability
+   effect. M25 pins this behavior across check, run, and C; it adds no new
+   capability mechanism. A `Result` is a value and may be passed to a
+   dispatch boundary.
+5. **Dispatch stays statement-only.** Branch extraction is unchanged:
+   `dispatch` is a statement, never an expression, and M25 does not make it
+   one. The M16-deferred limitation is therefore **re-scoped**, not lifted: a
+   caller can bind and pass a `Result`, but a payload is extracted in a `when`
+   branch.
+6. **Enum field reads are rejected at check time.** A field read on a known
+   enum is `E_TYPE` ("`Result` is an enum and has no field `name`") with the
+   dispatch repair, closing the `db.row(2).name` check-green/run-red gap. A
+   declared struct field read is unchanged; a Base opaque value (a `Row`
+   payload, a foreign result) keeps the honest M2 opaque answer.
 
 ## M14a user-defined types and field claims
 

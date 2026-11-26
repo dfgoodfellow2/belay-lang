@@ -3,8 +3,9 @@
 # shadowing. Differential fixture.
 #
 # M22: `db.row` returns `Result<Row, LookupError>`, so `first_row` returns the
-# Result and the caller dispatches to reach the row's fields. Value extraction
-# across a dispatch boundary is the recorded M16-deferred limitation.
+# Result and the caller dispatches to reach the row's fields. Value-position
+# capability calls work (M25): binding and passing the Result are ordinary
+# expressions; only payload extraction across the branch is dispatch-statement.
 
 fn first_row(db: DbCapability) -> Result<Row, LookupError>
 {
