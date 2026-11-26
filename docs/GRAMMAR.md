@@ -1596,6 +1596,53 @@ writing files the compiler rejects.
      forbids self-citation, so the stub is checkable and a human replaces the
      claim. Migrate output round-trips through `belay check`.
 
+## M24 the cleanup batch
+
+M24 closes the spec-review items that survived the M22/M23 passes. It adds no
+new surface form; it makes existing rules true and consistent.
+
+1. **`implies` associativity.** The claim parsers (`parseImplies`,
+   `parseFieldImplies`) now right-associate like the pinned table and the body
+   parser: `a implies b implies c` is `a implies (b implies c)`. Before, a
+   right-nested claim survived `belay fmt` as unparenthesized text and
+   re-parsed left-nested, changing the proof verdict. A format round trip now
+   preserves the AST.
+2. **`Ordered` is a value-type interface.** `Ordered` is declared `value` in
+   the Base table: a parameter typed `Ordered` is an ordinary value, not
+   capability authority. It is not world-governed, records no effect, and is
+   not GET-authority. User interfaces remain authority-shaped; only Base can
+   declare a value type.
+3. **Worlds narrow by closure.** A world entry's grant is the union of its
+   interfaces' closures, and it may only narrow the closure of the capability's
+   declared set. `capability Store: DbWrite` may be provided as
+   `Store: DbRead`; the reverse is `E_WORLD`.
+4. **Signature type names resolve.** An **unapplied** unknown type head in a
+   fn/route/foreign/verb/impl signature is `E_UNKNOWN_TYPE` with did-you-mean
+   candidates. An **applied** unknown head is a legal opaque type scheme
+   (`Principal<Student>`, `Report<Private>`); a **known** head resolves its
+   arguments (`List<Ghost>` errors). Base now declares `Row`, `FsNode`,
+   `AuditEntry`, and `Unit` in the reserved namespace. A type-parameter
+   **bound** must name a declared interface at the declaration site; an
+   unknown bound is `E_UNKNOWN_TYPE` even for an uncalled generic.
+5. **Named arguments are enforced.** A label on a contract or `when` citation
+   must match a declared parameter name of a Base condition verb, a project
+   composite, or an interface method; otherwise `E_NAMED_ARG` with
+   did-you-mean candidates. Opaque core verbs and the `smt.` pack declare no
+   names and stay exempt. Positional calls are unchanged.
+6. **The `T` self-type convention is Base-only.** A Base interface may spell
+   the implementing type as `T`; an impl substitutes its `for` type. A user
+   interface has no type-parameter list, so its `T` is an ordinary type and
+   matches literally.
+7. **The emitter's length laws are central laws.** The SMT emitter's byte
+   lengths are `ensures` postconditions on its own functions in
+   `testdata/selfhost/emitter.belay` (three wrappers, `tagged_line`, the frame's
+   prefix/suffix/total, and `emitted_length`), plus two quantified laws in
+   `emitter_laws.belay`. The standard gate proves all of them
+   (`8 proven` + `3 proven`, no UNKNOWN) — the demonstration that M12
+   (term-carrying law claims), M15 (`List<SmtRow>`), and M17 (interpolation
+   lengths) compose: each interpolated wrapper's length is its text length plus
+   a fixed constant, by construction, with no SMT string theory.
+
 ## M14a user-defined types and field claims
 
 ```ebnf

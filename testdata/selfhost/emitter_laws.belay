@@ -2,15 +2,16 @@
 # stated in Belay and discharged by the M3 proof gate.
 #
 # The arithmetic core of the assembly law (`emitted length = prefix + rows +
-# suffix`) is stated as `ensures` postconditions in emitter.belay, because a
-# contract claim can carry inlined terms: `smt.eq(n, want)` where `n` and
-# `want` are let-bound length values. The quantified `law` form cannot state
-# sums: a law claim's arguments are citations (symbols, atoms, literals), so
-# there is no way to write `len(out) = len(a) + len(b)` as a law today. That is
-# the current self-hosting boundary in miniature, recorded honestly rather than
-# papered over. What the law form *can* state is a relation between named
-# lengths, which is what these two laws do: a row kind is in its declared
-# domain, and an emitted line is never shorter than the text it carries.
+# suffix`) is stated as `ensures` postconditions on the emitter functions in
+# emitter.belay, because each law is about THAT function's output: the claim
+# carries the local let-bound lengths (`n`, `want`). Since M12 the law claim
+# grammar also carries terms, so a quantified law can state a sum over
+# quantified values; these two laws use the law form for the relations that are
+# not tied to one function's local bindings: a row kind is in its declared
+# domain, and an emitted line is never shorter than the text it carries. The
+# composition is the M24 demonstration: M12 (law claims as terms) + M15
+# (List<SmtRow>) + M17 (interpolation lengths) make the emitter's length laws
+# provable by construction.
 #
 # Both laws bind to the emitter-shaped functions below by the M3 rule: a law's
 # quantifiers match a function's parameters by type. The file therefore
