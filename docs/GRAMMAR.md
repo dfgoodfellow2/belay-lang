@@ -356,10 +356,22 @@ the source text (it cannot use the main parser, which rejects the old form).
   Naming rule: `is_<lhs>_<relation>_<rhs>` where relation is `under` (`<`),
   `at_most` (`<=`), `equal` (`==`), `not_equal` (`!=`), or `over` (`>`).
 - Arithmetic and other conditions get a generic `is_condition_<params>`
-  proposal whose body is a self-citation placeholder for human review.
+  proposal. Its ensures line is a non-self-citing REVIEW stub,
+  `ensures is_equal(0, 0)`, preceded by
+  `# REVIEW: migrate proposed this verb — verify the claim`. The stub never
+  cites the proposed verb: the contract DAG forbids self-citation, so the
+  generated file stays checkable and a human replaces the claim.
+- A dotted operand is split for the parameter list: `r.balance < n` proposes
+  `is_r_balance_under_n(r_balance: Int, n: Int)` while the call site keeps the
+  path, `when is_r_balance_under_n(r.balance, n)`. A slug collision with a
+  different guard gets a deterministic suffix (`_2`), so no guard is dropped.
+- The proposed `verb` block is inserted after any leading comments and after
+  the M19 `module`/`use` header block (and after a `registry` line), never
+  before them.
 - `else if` chains become `else when` chains; a plain `else` is preserved.
 - Default mode prints a unified diff; `-w` rewrites in place. Migrating
-  migrated code is a no-op (idempotent).
+  migrated code is a no-op (idempotent), and a file with nothing to rewrite is
+  returned byte-for-byte, preserving its comments.
 
 ## M10 strings and builtin methods
 
@@ -723,11 +735,13 @@ Rules:
 
 **Migration (session-53 addendum).** A pre-interpolation literal may contain a
 bare `$`, which is now a lexical error. `belay migrate` performs the mechanical
-escape rewrite: every `$` inside an ordinary single-line string becomes `\$`,
-string-aware (comments untouched, `"""` content untouched, an existing `\$`
-preserved), and reports the count (`N dollar escape(s)`). It runs before the
-if/else rewrite and is idempotent. It escapes *every* `$`, so `${...}` intended
-as interpolation must be authored after migrating.
+escape rewrite for a `$` that cannot start interpolation: a bare `$` (for
+example `$5` or a trailing `$`) inside an ordinary single-line string becomes
+`\$`. A `$` followed by an identifier start or `{` (`$name`, `${expr}`) is
+valid M17 interpolation and is preserved, so migrating post-M17 code is a
+no-op. The scan is string-aware (comments untouched, `"""` content untouched,
+an existing `\$` preserved) and reports the count (`N dollar escape(s)`). It
+runs before the if/else rewrite and is idempotent.
 
 8. **Semantics: interpolation is the `++` chain (M17b).** A part renders with
    the **display rule**: a `String` contributes its raw bytes, every other
@@ -798,9 +812,10 @@ Pinned edge rules:
 5. **`upper`/`lower` are ASCII-only.** Non-ASCII bytes pass through unchanged.
    UTF-8 case mapping is locale-dependent and **deferred**.
 
-**Migration.** `belay migrate` escapes every `$` in an ordinary single-line
-string to `\$` (string-aware and idempotent) so pre-interpolation source keeps
-its meaning, and reports the count.
+**Migration.** `belay migrate` escapes a `$` in an ordinary single-line string
+to `\$` when that `$` cannot start interpolation (a bare `$`, not `$name` or
+`${expr}`), string-aware and idempotent, so pre-interpolation source keeps its
+meaning while post-M17 interpolation is left alone. It reports the count.
 
 **Deferred.** Interpolation and escapes inside multi-line literals; format specs
 (`{x:>10}`); raw strings (`r"..."`); UTF-8 case mapping; Unicode-aware

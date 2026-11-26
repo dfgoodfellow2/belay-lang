@@ -11,15 +11,21 @@
 //     `when is_a_under_b(a, b)`; a `verb` declaration carrying the original
 //     comparison as its `ensures` line is added to the file;
 //   - any other condition (arithmetic, a hole) becomes a generic proposed verb
-//     `is_condition_N(...)` with the original text preserved as its ensures.
+//     `is_condition_N(...)` with a REVIEW placeholder ensures line. The
+//     placeholder does not cite the proposed verb: the contract DAG forbids
+//     self-citation, so the stub is `ensures is_equal(0, 0)` plus a
+//     `# REVIEW: migrate proposed this verb — verify the claim` comment.
 //
 // Naming rule (documented): is_<lhs>_<relation>_<rhs> for comparisons, where
 // relation is under (<), at_most (<=), equal (==), not_equal (!=), or over (>).
 // Slugs keep identifiers and integer literals, replacing other bytes with `_`.
-// The proposed verb takes the condition's free identifiers as parameters.
+// The proposed verb takes the condition's free identifiers as parameters; a
+// dotted operand (`r.balance`) becomes the parameter `r_balance` while the call
+// site still passes the path.
 //
 // Migrating already-migrated code is a no-op: there is no if/else, so no
-// proposals are generated and the canonical form is unchanged.
+// proposals are generated and the input bytes are returned unchanged (including
+// its top-level comments).
 package migrate
 
 import (
@@ -38,6 +44,11 @@ type Proposal struct {
 	Name   string
 	Params []string
 	Guard  string
+	// Placeholder marks a generic proposal whose Guard is a REVIEW stub rather
+	// than the original condition. The stub never cites the proposed verb: the
+	// contract DAG forbids self-citation, so the verb is admitted and a human
+	// replaces the claim.
+	Placeholder bool
 }
 
 // Result is one file's migration outcome. Source is the migrated bytes (equal
@@ -53,43 +64,87 @@ type Result struct {
 	Changed bool
 }
 
-// Migrate rewrites every declaration-level body in src. It first escapes `$`
-// inside ordinary single-line string literals (the M17a escape rewrite), so
-// pre-interpolation text keeps its meaning, then rewrites if/else. It returns a
-// structured parse/format error if the rewritten file is still not valid Belay.
+// Migrate rewrites every declaration-level body in src. It escapes only those
+// `$` bytes that cannot start M17 interpolation, then rewrites if/else. A file
+// with no if/else and nothing to escape is returned unchanged (so comments and
+// authored formatting survive). It returns a structured parse error if the
+// rewritten file is not valid Belay.
 func Migrate(filename string, src []byte) (*Result, error) {
 	res := &Result{File: filename}
 	escaped, escapes := escapeDollars(src)
 	res.Escapes = escapes
-	rewritten, proposals, count := rewriteSource(escaped, res)
+	rewritten, proposals, count := rewriteSource(escaped)
 	res.Proposals = dedupeProposals(proposals)
 	res.Migrated = count
 
-	// Parse and canonicalize. The proposed verbs are real `verb` declarations,
-	// so a second migration pass is stable and the file stays checkable.
-	withVerbs := insertProposedVerbs(rewritten, res.Proposals)
-	f, err := syntax.Parse(filename, withVerbs)
+	// Nothing to rewrite: return the input byte-for-byte. This is what makes
+	// migration a true no-op on already-migrated code, including its top-level
+	// comments (which the canonical formatter drops by design).
+	if count == 0 && escapes == 0 {
+		res.Source = src
+		res.Changed = false
+		return res, nil
+	}
+
+	// Canonicalize the rewritten bodies WITHOUT the proposed verbs, then splice
+	// the verb block in afterwards. That keeps the block's REVIEW comment (the
+	// formatter has no top-level comment model) and its position after any
+	// module/use header.
+	f, err := syntax.Parse(filename, rewritten)
 	if err != nil {
 		return nil, err
 	}
 	formatted := belayfmt.Format(f)
-	res.Source = formatted
-	res.Changed = string(formatted) != string(src)
+	withVerbs := insertProposedVerbs(formatted, res.Proposals)
+	// The formatter drops comments outside bodies; restore the leading comment
+	// block so a migrated file keeps its provenance note.
+	if lead := leadingComments(src); len(lead) > 0 {
+		withVerbs = append(append([]byte(nil), lead...), withVerbs...)
+	}
+	res.Source = withVerbs
+	res.Changed = string(withVerbs) != string(src)
 	return res, nil
 }
 
-// escapeDollars rewrites every literal `$` inside an ordinary single-line
-// string to `\$` (the M17a escape rewrite, session-53 addendum). Before
-// interpolation, `$` was a plain byte; after M17a a bare `$` starts a hole or
-// is a hard lexical error. Escaping every `$` preserves the pre-M17 meaning of
-// exactly that text.
+// leadingComments returns the file's leading blank/comment lines (the comment
+// header). The canonical formatter has no top-level comment model, so migration
+// restores this prefix verbatim after formatting.
+func leadingComments(src []byte) []byte {
+	s := string(src)
+	pos := 0
+	for pos < len(s) {
+		next := strings.IndexByte(s[pos:], '\n')
+		var line string
+		if next < 0 {
+			line = s[pos:]
+			next = len(s) - pos
+		} else {
+			line = s[pos : pos+next]
+		}
+		trim := strings.TrimSpace(line)
+		if trim != "" && !strings.HasPrefix(trim, "#") {
+			return []byte(s[:pos])
+		}
+		if next >= len(s)-pos {
+			pos = len(s)
+			break
+		}
+		pos += next + 1
+	}
+	return []byte(s[:pos])
+}
+
+// escapeDollars rewrites a literal `$` inside an ordinary single-line string to
+// `\$` (the M17a escape rewrite) ONLY when that `$` cannot start interpolation.
+// A `$` followed by an identifier start or `{` is valid M17 interpolated text
+// and is copied verbatim, so migrating post-M17 code is a no-op. Before
+// interpolation, `$` was a plain byte; the bare forms (`$5`, `$ `, a trailing
+// `$`) are rewritten so pre-M17 text keeps its meaning.
 //
 // The scan is string-aware and idempotent: `#` comments are copied verbatim, a
 // `"""` block is raw content (no escapes there by rule), a backslash escape is
 // copied whole (so an existing `\$` is preserved), and non-string bytes are
-// untouched. Consequence, documented: run this on PRE-M17 code. `${...}` that
-// you intend as interpolation must be authored after migrating, because this
-// step escapes such a `$` into literal text.
+// untouched.
 func escapeDollars(src []byte) ([]byte, int) {
 	s := string(src)
 	var out strings.Builder
@@ -127,6 +182,11 @@ func escapeDollars(src []byte) ([]byte, int) {
 						out.WriteByte(s[k])
 					}
 				case '$':
+					if k+1 < inner && startsInterpolation(s[k+1]) {
+						// `$name` / `${...}`: valid M17 interpolation.
+						out.WriteByte('$')
+						continue
+					}
 					out.WriteString(`\$`)
 					escapes++
 				default:
@@ -145,13 +205,20 @@ func escapeDollars(src []byte) ([]byte, int) {
 	return []byte(out.String()), escapes
 }
 
+// startsInterpolation reports whether c can begin an M17 interpolation hole:
+// `$name` or `${expr}`.
+func startsInterpolation(c byte) bool {
+	return c == '{' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 // rewriteSource rewrites each captured body, preserving all non-body bytes.
-func rewriteSource(src []byte, res *Result) ([]byte, []Proposal, int) {
+func rewriteSource(src []byte) ([]byte, []Proposal, int) {
 	lx := syntax.NewLexer(src)
 	var out []byte
 	var proposals []Proposal
 	count := 0
 	last := 0
+	namer := newNamer()
 	for {
 		t := lx.Next()
 		if t.Kind == syntax.TokEOF {
@@ -161,7 +228,7 @@ func rewriteSource(src []byte, res *Result) ([]byte, []Proposal, int) {
 			continue
 		}
 		out = append(out, src[last:t.Pos]...)
-		body, props, n := rewriteBody(t.Text, t.Line, t.Col)
+		body, props, n := rewriteBody(t.Text, t.Line, t.Col, namer)
 		proposals = append(proposals, props...)
 		count += n
 		out = append(out, body...)
@@ -173,7 +240,7 @@ func rewriteSource(src []byte, res *Result) ([]byte, []Proposal, int) {
 
 // rewriteBody rewrites one block body's text. line/col are the absolute
 // position of its first byte, used for body diagnostics.
-func rewriteBody(text string, line, col int) (string, []Proposal, int) {
+func rewriteBody(text string, line, col int, namer *namer) (string, []Proposal, int) {
 	lx := syntax.NewBodyLexerAt([]byte(text), line, col)
 	var toks []syntax.Token
 	for {
@@ -196,7 +263,7 @@ func rewriteBody(text string, line, col int) (string, []Proposal, int) {
 			continue
 		}
 		out.WriteString(text[start:t.Pos])
-		repl, props, n, end := rewriteIf(toks, match, text, i)
+		repl, props, n, end := rewriteIf(toks, match, text, i, namer)
 		proposals = append(proposals, props...)
 		count += n
 		out.WriteString(repl)
@@ -231,7 +298,7 @@ func braceMatches(toks []syntax.Token) map[int]int {
 // rewriteIf rewrites the if construct starting at token index i. It returns the
 // replacement text, any proposals, the construct count, and the byte offset just
 // past the construct.
-func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int) (string, []Proposal, int, int) {
+func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer *namer) (string, []Proposal, int, int) {
 	open := -1
 	depth := 0
 	for j := i + 1; j < len(toks); j++ {
@@ -258,9 +325,9 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int) (stri
 	if !ok {
 		return text[toks[i].Pos:], nil, 0, len(text)
 	}
-	citation, props := citationFor(toks[i+1 : open])
+	citation, props := citationFor(toks[i+1:open], namer)
 
-	thenText, thenProps, thenCount := rewriteBody(text[toks[open].Pos+1:toks[close].Pos], toks[open].Line, toks[open].Col+1)
+	thenText, thenProps, thenCount := rewriteBody(text[toks[open].Pos+1:toks[close].Pos], toks[open].Line, toks[open].Col+1, namer)
 	props = append(props, thenProps...)
 	count := 1 + thenCount
 
@@ -276,7 +343,7 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int) (stri
 			next++
 		}
 		if next < len(toks) && toks[next].Kind == syntax.TokIf {
-			nested, nestedProps, nestedCount, end := rewriteIf(toks, match, text, next)
+			nested, nestedProps, nestedCount, end := rewriteIf(toks, match, text, next, namer)
 			props = append(props, nestedProps...)
 			count += nestedCount
 			repl += " else " + nested
@@ -285,7 +352,7 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int) (stri
 		if next < len(toks) && toks[next].Kind == syntax.TokLBrace {
 			ec, ok := match[next]
 			if ok {
-				elseText, elseProps, elseCount := rewriteBody(text[toks[next].Pos+1:toks[ec].Pos], toks[next].Line, toks[next].Col+1)
+				elseText, elseProps, elseCount := rewriteBody(text[toks[next].Pos+1:toks[ec].Pos], toks[next].Line, toks[next].Col+1, namer)
 				props = append(props, elseProps...)
 				count += elseCount
 				repl += " else {" + elseText + "}"
@@ -296,8 +363,95 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int) (stri
 	return repl, props, count, toks[close].Pos + 1
 }
 
+// operand is one free identifier/path in a condition. Param is the sanitized
+// identifier a proposed verb can declare (`r.balance` -> `r_balance`); Expr is
+// the original text used at the call site (`r.balance` keeps its path).
+type operand struct {
+	Param string
+	Expr  string
+}
+
+// operandsFor returns the unique condition operands in source order. A dotted
+// path is a legal call argument but not a legal parameter name, so the two
+// spellings are carried separately.
+func operandsFor(toks []syntax.Token) []operand {
+	seenExpr := make(map[string]bool)
+	usedParam := make(map[string]bool)
+	var out []operand
+	for _, t := range toks {
+		var expr string
+		switch {
+		case t.Kind == syntax.TokIdent:
+			expr = t.Text
+		case t.Kind == syntax.TokPath && !strings.HasPrefix(t.Text, ".") && !strings.HasPrefix(t.Text, "/"):
+			expr = t.Text
+		default:
+			continue
+		}
+		if seenExpr[expr] {
+			continue
+		}
+		seenExpr[expr] = true
+		base := slug(expr)
+		param := base
+		for n := 2; usedParam[param]; n++ {
+			param = fmt.Sprintf("%s_%d", base, n)
+		}
+		usedParam[param] = true
+		out = append(out, operand{Param: param, Expr: expr})
+	}
+	return out
+}
+
+func operandExprs(ops []operand) []string {
+	out := make([]string, len(ops))
+	for i, o := range ops {
+		out[i] = o.Expr
+	}
+	return out
+}
+
+func operandParams(ops []operand) []string {
+	out := make([]string, len(ops))
+	for i, o := range ops {
+		out[i] = o.Param
+	}
+	return out
+}
+
+// namer keeps proposed verb names unique when two distinct conditions would
+// otherwise produce the same slug (for example `rec.b < c` and `rec_b < c`).
+// It keys on (name, guard): the same name with an identical guard is one verb;
+// the same name with a different guard gets a deterministic numeric suffix, so
+// neither guard is silently dropped.
+type namer struct {
+	guardByName map[string]string
+}
+
+func newNamer() *namer {
+	return &namer{guardByName: make(map[string]string)}
+}
+
+func (n *namer) unique(base, guard string) string {
+	if g, ok := n.guardByName[base]; !ok {
+		n.guardByName[base] = guard
+		return base
+	} else if g == guard {
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s_%d", base, i)
+		if g, ok := n.guardByName[cand]; !ok {
+			n.guardByName[cand] = guard
+			return cand
+		} else if g == guard {
+			return cand
+		}
+	}
+}
+
 // citationFor builds the when citation and any proposal from condition tokens.
-func citationFor(cond []syntax.Token) (string, []Proposal) {
+func citationFor(cond []syntax.Token, namer *namer) (string, []Proposal) {
 	cond = trimNewlines(cond)
 	if len(cond) == 0 {
 		return "false", nil
@@ -308,26 +462,28 @@ func citationFor(cond []syntax.Token) (string, []Proposal) {
 		}
 	}
 	if len(cond) == 3 && simpleOperand(cond[0]) && simpleOperand(cond[2]) {
-		if name, guard, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
-			params := freeIdents(cond)
-			return name + "(" + strings.Join(params, ", ") + ")",
-				[]Proposal{{Name: name, Params: params, Guard: guard}}
+		if baseName, guard, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
+			ops := operandsFor(cond)
+			name := namer.unique(baseName, guard)
+			return name + "(" + strings.Join(operandExprs(ops), ", ") + ")",
+				[]Proposal{{Name: name, Params: operandParams(ops), Guard: guard}}
 		}
 	}
-	// Arithmetic or any other expression: propose a deterministic generic verb
-	// and keep the original condition as its ensures text.
-	params := freeIdents(cond)
-	name := "is_condition"
+	// Arithmetic or any other expression: propose a deterministic generic verb.
+	// The original condition text is not representable as a verb constituent,
+	// so the ensures line is a REVIEW placeholder. It deliberately does NOT
+	// cite the proposed verb (the contract DAG forbids self-citation); a human
+	// replaces it with the real definition.
+	ops := operandsFor(cond)
+	params := operandParams(ops)
+	baseName := "is_condition"
 	if len(params) > 0 {
-		name = "is_condition_" + slug(strings.Join(params, "_"))
+		baseName = "is_condition_" + slug(strings.Join(params, "_"))
 	}
-	// A generic proposal has no Base verb equivalent, so its ensures line is a
-	// self-citation placeholder: it is syntactically a valid verb body for the
-	// human to replace with the real definition. The original condition text is
-	// not representable as a verb constituent.
-	guard := name + "(" + strings.Join(params, ", ") + ")"
-	return name + "(" + strings.Join(params, ", ") + ")",
-		[]Proposal{{Name: name, Params: params, Guard: guard}}
+	guard := "is_equal(0, 0)"
+	name := namer.unique(baseName, guard)
+	return name + "(" + strings.Join(operandExprs(ops), ", ") + ")",
+		[]Proposal{{Name: name, Params: params, Guard: guard, Placeholder: true}}
 }
 
 // comparisonVerb maps a comparison token to the proposed verb name and the Base
@@ -367,36 +523,6 @@ func trimNewlines(toks []syntax.Token) []syntax.Token {
 	return toks
 }
 
-// freeIdents returns the unique identifier/path operands in source order.
-func freeIdents(toks []syntax.Token) []string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, t := range toks {
-		if t.Kind != syntax.TokIdent && t.Kind != syntax.TokPath {
-			continue
-		}
-		if strings.HasPrefix(t.Text, ".") || strings.HasPrefix(t.Text, "/") {
-			continue
-		}
-		if seen[t.Text] {
-			continue
-		}
-		seen[t.Text] = true
-		out = append(out, t.Text)
-	}
-	return out
-}
-
-// renderTokens reconstructs a condition for a proposal's ensures line. It is a
-// deliberately simple, single-space rendering; the human reviews the proposal.
-func renderTokens(toks []syntax.Token) string {
-	parts := make([]string, len(toks))
-	for i, t := range toks {
-		parts[i] = t.Text
-	}
-	return strings.Join(parts, " ")
-}
-
 // slug keeps letters, digits, and `_`; every other run collapses to `_`.
 func slug(s string) string {
 	var b strings.Builder
@@ -421,43 +547,85 @@ func slug(s string) string {
 	return out
 }
 
-// dedupeProposals keeps one proposal per name, preserving first-seen order.
+// dedupeProposals keeps one proposal per (name, guard) pair, preserving
+// first-seen order. Keying on the pair means two distinct guards sharing a slug
+// are never silently collapsed; the namer upstream gives them distinct names.
 func dedupeProposals(in []Proposal) []Proposal {
 	seen := make(map[string]bool)
 	var out []Proposal
 	for _, p := range in {
-		if seen[p.Name] {
+		key := p.Name + "\x00" + p.Guard
+		if seen[key] {
 			continue
 		}
-		seen[p.Name] = true
+		seen[key] = true
 		out = append(out, p)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
-// insertProposedVerbs adds a `verb` declaration per proposal, after the
-// registry header when present. A proposal's guard is its single ensures line.
+// insertProposedVerbs adds the proposed `verb` declarations at the first
+// declaration position: after any leading comments and after the M19
+// `module`/`use` header block (and after a `registry` line). Inserting before a
+// module header or a `use` import produces a file the parser rejects.
 func insertProposedVerbs(src []byte, proposals []Proposal) []byte {
 	if len(proposals) == 0 {
 		return src
 	}
+	block := renderProposals(proposals)
+	text := string(src)
+	at := firstDeclOffset(text)
+	if at == 0 {
+		return []byte(block + text)
+	}
+	return []byte(text[:at] + block + text[at:])
+}
+
+// renderProposals renders the proposed verb declarations. A placeholder verb
+// carries a REVIEW comment telling the human what to verify; the comment must
+// be spliced in after formatting because the canonical formatter does not keep
+// top-level comments.
+func renderProposals(proposals []Proposal) string {
 	var b strings.Builder
 	for _, p := range proposals {
+		if p.Placeholder {
+			b.WriteString("# REVIEW: migrate proposed this verb — verify the claim\n")
+		}
 		params := make([]string, len(p.Params))
 		for i, name := range p.Params {
 			params[i] = name + ": Int"
 		}
 		fmt.Fprintf(&b, "verb %s(%s):\n  ensures %s\n\n", p.Name, strings.Join(params, ", "), p.Guard)
 	}
-	block := b.String()
-	text := string(src)
-	if strings.HasPrefix(text, "registry ") {
-		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
-			return []byte(text[:idx+1] + block + text[idx+1:])
+	return b.String()
+}
+
+// firstDeclOffset returns the byte offset of the first line that is not blank,
+// a comment, or part of the file header (`registry`, `module`, `use`). It is
+// the position where a proposed verb block belongs.
+func firstDeclOffset(text string) int {
+	pos := 0
+	for pos < len(text) {
+		end := strings.IndexByte(text[pos:], '\n')
+		var line string
+		next := len(text)
+		if end < 0 {
+			line = text[pos:]
+		} else {
+			line = text[pos : pos+end]
+			next = pos + end + 1
 		}
+		trim := strings.TrimSpace(line)
+		header := trim == "" || strings.HasPrefix(trim, "#") ||
+			strings.HasPrefix(trim, "module ") || strings.HasPrefix(trim, "use ") ||
+			strings.HasPrefix(trim, "registry ")
+		if !header {
+			return pos
+		}
+		pos = next
 	}
-	return []byte(block + text)
+	return len(text)
 }
 
 // UnifiedDiff returns a minimal unified diff between old and new. It is a

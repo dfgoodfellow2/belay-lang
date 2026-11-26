@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/migrate"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -200,8 +201,10 @@ func TestMigrateEscapeScope(t *testing.T) {
 // contract argument is declaration-level text, and a `$` there must be escaped
 // too or the migrated file would not parse.
 func TestMigrateEscapesContractArguments(t *testing.T) {
+	// A bare pre-M17 dollar (`$5`, not `$name`/`${...}`) in a contract
+	// argument is declaration-level text and must be escaped too.
 	src := []byte(`fn f() -> String
-  requires below("$limit")
+  requires below("cost $5")
 {
   "ok"
 }
@@ -213,11 +216,258 @@ func TestMigrateEscapesContractArguments(t *testing.T) {
 	if res.Escapes != 1 {
 		t.Fatalf("Escapes = %d, want 1", res.Escapes)
 	}
-	if !strings.Contains(string(res.Source), `below("\$limit")`) {
+	if !strings.Contains(string(res.Source), `below("cost \$5")`) {
 		t.Fatalf("contract argument not escaped:\n%s", res.Source)
 	}
 	// The result must parse (the whole point of the rewrite).
 	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
 		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigrateInsertsAfterModuleHeader pins the M19 file shape: proposed verbs
+// land after the module header (the header must be the first declaration).
+func TestMigrateInsertsAfterModuleHeader(t *testing.T) {
+	src := []byte(`module users exposing (classify)
+
+fn classify(n: Int) -> Int
+{
+  if n < 0 { -1 } else { n }
+}
+`)
+	res, err := migrate.Migrate("users.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	out := string(res.Source)
+	if !strings.HasPrefix(out, "module users exposing (classify)") {
+		t.Fatalf("module header is not first:\n%s", out)
+	}
+	mod := strings.Index(out, "module users")
+	verb := strings.Index(out, "verb is_n_under_0")
+	fn := strings.Index(out, "fn classify")
+	if !(mod < verb && verb < fn) {
+		t.Fatalf("verb block not between header and first fn:\n%s", out)
+	}
+	if _, err := syntax.Parse("users.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigrateInsertsAfterUseImport pins the M19 import block: verbs land after
+// `use`, not before it.
+func TestMigrateInsertsAfterUseImport(t *testing.T) {
+	src := []byte(`module app exposing (classify)
+
+use users
+
+fn classify(n: Int) -> Int
+{
+  if n < 0 { -1 } else { n }
+}
+`)
+	res, err := migrate.Migrate("app.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	out := string(res.Source)
+	use := strings.Index(out, "use users")
+	verb := strings.Index(out, "verb is_n_under_0")
+	if !(use >= 0 && use < verb) {
+		t.Fatalf("verb block is not after `use`:\n%s", out)
+	}
+	if _, err := syntax.Parse("app.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigrateDottedOperand pins dotted-operand support: `r.balance` becomes the
+// legal parameter `r_balance`, while the call site keeps the path.
+func TestMigrateDottedOperand(t *testing.T) {
+	src := []byte(`fn classify(r: Row, n: Int) -> Int
+{
+  if r.balance < n { -1 } else { n }
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(res.Proposals) != 1 {
+		t.Fatalf("proposals = %#v", res.Proposals)
+	}
+	p := res.Proposals[0]
+	if p.Name != "is_r_balance_under_n" {
+		t.Errorf("name = %q, want is_r_balance_under_n", p.Name)
+	}
+	if strings.Join(p.Params, ",") != "r_balance,n" {
+		t.Errorf("params = %v, want [r_balance n]", p.Params)
+	}
+	out := string(res.Source)
+	if !strings.Contains(out, "verb is_r_balance_under_n(r_balance: Int, n: Int):") {
+		t.Errorf("dotted operand not sanitized into the parameter list:\n%s", out)
+	}
+	if !strings.Contains(out, "when is_r_balance_under_n(r.balance, n)") {
+		t.Errorf("call site lost the dotted path:\n%s", out)
+	}
+	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigratePreservesTopLevelComments pins comment preservation: a file with
+// nothing to migrate is returned byte-for-byte, and a migrated file keeps its
+// leading comment block above the proposed verbs.
+func TestMigratePreservesTopLevelComments(t *testing.T) {
+	const noop = "# Ledger note: the reviewer agreed to keep this comment.\nfn ok() -> Int\n{\n  1\n}\n"
+	res, err := migrate.Migrate("x.belay", []byte(noop))
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if string(res.Source) != noop {
+		t.Fatalf("comment-bearing no-op changed:\n%s", res.Source)
+	}
+	if res.Changed {
+		t.Error("Changed = true, want false for a no-op")
+	}
+
+	const legacy = "# Header note.\n\nfn f(n: Int) -> Int\n{\n  if n < 0 { -1 } else { n }\n}\n"
+	res, err = migrate.Migrate("x.belay", []byte(legacy))
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	out := string(res.Source)
+	if !strings.HasPrefix(out, "# Header note.\n\n") {
+		t.Fatalf("leading comment lost:\n%s", out)
+	}
+	if !strings.Contains(out, "verb is_n_under_0") {
+		t.Fatalf("verb block missing:\n%s", out)
+	}
+}
+
+// TestMigrateKeepsPostM17Interpolation pins the conditional dollar rewrite: a
+// valid `$name` hole is left alone, so migrating post-M17 code is a no-op.
+func TestMigrateKeepsPostM17Interpolation(t *testing.T) {
+	src := []byte(`fn greet(name: String) -> String
+{
+  "hello $name"
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if res.Escapes != 0 {
+		t.Errorf("Escapes = %d, want 0 for valid interpolation", res.Escapes)
+	}
+	if string(res.Source) != string(src) {
+		t.Fatalf("post-M17 source changed:\n%s", res.Source)
+	}
+	if res.Changed {
+		t.Error("Changed = true, want false")
+	}
+}
+
+// TestMigrateSlugCollisionKeepsBothGuards pins dedupe on (name, guard): two
+// distinct conditions that slug to the same base name get distinct verbs, so
+// neither guard is silently dropped.
+func TestMigrateSlugCollisionKeepsBothGuards(t *testing.T) {
+	src := []byte(`fn f(rec: Row, c: Int) -> Int
+{
+  if rec.b < c { 1 } else { 0 }
+}
+
+fn g(rec_b: Int, c: Int) -> Int
+{
+  if rec_b < c { 1 } else { 0 }
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(res.Proposals) != 2 {
+		t.Fatalf("proposals = %#v, want both guards preserved", res.Proposals)
+	}
+	out := string(res.Source)
+	for _, want := range []string{
+		"ensures is_less_than(rec.b, c)",
+		"ensures is_less_than(rec_b, c)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing guard %q:\n%s", want, out)
+		}
+	}
+	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigrateReviewPlaceholder pins the non-self-citing stub: a generic
+// proposal carries a REVIEW comment and a Base tautology placeholder, never a
+// citation of itself (the contract DAG rejects self-citation).
+func TestMigrateReviewPlaceholder(t *testing.T) {
+	src := []byte(`fn f(a: Int, b: Int) -> Int
+{
+  if a + b > 0 { 1 } else { 0 }
+}
+`)
+	res, err := migrate.Migrate("x.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(res.Proposals) != 1 || !res.Proposals[0].Placeholder {
+		t.Fatalf("proposals = %#v, want one placeholder", res.Proposals)
+	}
+	out := string(res.Source)
+	if !strings.Contains(out, "# REVIEW: migrate proposed this verb — verify the claim") {
+		t.Errorf("REVIEW comment missing:\n%s", out)
+	}
+	if !strings.Contains(out, "ensures is_equal(0, 0)") {
+		t.Errorf("placeholder ensures missing:\n%s", out)
+	}
+	if strings.Contains(out, "ensures is_condition_a_b(") {
+		t.Errorf("placeholder self-cites:\n%s", out)
+	}
+	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
+		t.Fatalf("migrated source does not parse: %v", err)
+	}
+}
+
+// TestMigratedOutputChecks is the round trip the tool promises: migrate output
+// parses AND passes the registry/checker, with no self-citation error and no
+// silent review hole beyond the documented REVIEW stub.
+func TestMigratedOutputChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		src  []byte
+	}{
+		{"legacy_ifelse.belay", readFixture(t, "legacy_ifelse.belay")},
+		{"generic.belay", []byte(`fn f(a: Int, b: Int) -> Int
+{
+  if a + b > 0 { 1 } else { 0 }
+}
+`)},
+		{"dotted.belay", []byte(`fn classify(r: Row, n: Int) -> Int
+{
+  if r.balance < n { -1 } else { n }
+}
+`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := migrate.Migrate(tc.name, tc.src)
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			f, err := syntax.Parse(tc.name, res.Source)
+			if err != nil {
+				t.Fatalf("migrated source does not parse: %v", err)
+			}
+			cres := check.Check(res.Source, f)
+			if len(cres.Errors) != 0 {
+				t.Fatalf("migrated source does not check: %v\n%s", cres.Errors, res.Source)
+			}
+		})
 	}
 }
