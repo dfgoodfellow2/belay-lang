@@ -202,8 +202,15 @@ func runInterpreted(t *testing.T, src string, seed int64) string {
 func TestEmitSmokeOneFunction(t *testing.T) {
 	src := `fn main(db: DbCapability, out: PrintCapability) -> Int
 {
-  let row = db.row(2)
-  let _ = out.print(row.name)
+  let r = db.row(2)
+  dispatch r on Result {
+    when ok(row) {
+      let _ = out.print(row.name)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
   db.count()
 }
 `

@@ -1,8 +1,12 @@
 # testdata/differential/functions_and_lists.belay — same-file calls, a
 # capability passed as an argument, field chains, list values, and lexical
 # shadowing. Differential fixture.
+#
+# M22: `db.row` returns `Result<Row, LookupError>`, so `first_row` returns the
+# Result and the caller dispatches to reach the row's fields. Value extraction
+# across a dispatch boundary is the recorded M16-deferred limitation.
 
-fn first_row(db: DbCapability) -> Row
+fn first_row(db: DbCapability) -> Result<Row, LookupError>
 {
   db.row(1)
 }
@@ -20,11 +24,18 @@ fn announce(out: PrintCapability, text: String) -> Unit
 fn main(db: DbCapability, out: PrintCapability, scratch: FsCapability) -> String
 {
   let first = first_row(db)
-  let name = row_name(first)
+  dispatch first on Result {
+    when ok(row) {
+      let name = row_name(row)
+      let _ = out.print(row.tag)
+      let _ = announce(out, name)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
   let every = db.rows()
   let _ = out.print(every)
-  let _ = out.print(first.tag)
-  let _ = announce(out, name)
   let _ = scratch.write("/a.txt", "aye")
   let _ = scratch.write("/dir/b.txt", "bee")
   let listing = scratch.list("/")

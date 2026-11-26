@@ -87,23 +87,34 @@ func TestEnvLookupAndShadowing(t *testing.T) {
 }
 
 func TestRunLetAndFieldChains(t *testing.T) {
+	// M22: db.row returns Result<Row, LookupError>, so the caller dispatches to
+	// reach the row's fields. This tests binding, enum dispatch, and field
+	// chains together.
 	src := `fn main(db: DbCapability<X>, out: PrintCapability) -> String
 {
-  let row = db.row(2)
-  let name = row.name
-  let tag = db.row(2).tag
-  let _ = out.print(tag)
-  name
+  let r = db.row(2)
+  dispatch r on Result {
+    when ok(row) {
+      let _ = out.print(row.name)
+      let _ = out.print(row.tag)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  "done"
 }`
 	res := runSource(t, src, 3, Options{})
 	if res.err != nil {
 		t.Fatalf("run: %v", res.err)
 	}
-	row, _ := NewScratchDB(3).Row(2)
-	if got, want := res.val, row.Fields["name"]; got != want {
+	if got, want := res.val, StringValue("done"); got != want {
 		t.Fatalf("value = %s, want %s", Render(got), Render(want))
 	}
-	if want := Render(row.Fields["tag"]) + "\n"; res.out != want {
+	row, _ := NewScratchDB(3).Row(2)
+	wantName, _ := row.Fields["name"].(StringValue)
+	want := string(wantName) + "\n" + Render(row.Fields["tag"]) + "\n"
+	if res.out != want {
 		t.Fatalf("stdout = %q, want %q", res.out, want)
 	}
 }
@@ -437,8 +448,12 @@ func TestGymFSRootScoping(t *testing.T) {
 		t.Fatalf("list = %s, want %s", got, want)
 	}
 
-	if _, err := fs.Call("read", []Value{StringValue("/missing.txt")}, 1, 1); err == nil {
-		t.Fatal("read of a missing file should error")
+	missing, err := fs.Call("read", []Value{StringValue("/missing.txt")}, 1, 1)
+	if err != nil {
+		t.Fatalf("read of a missing file must return a value, not crash: %v", err)
+	}
+	if got, want := Render(missing), "Result.err(LookupError.missing)"; got != want {
+		t.Fatalf("missing read = %s, want %s", got, want)
 	}
 	if _, err := fs.Call("write", []Value{StringValue(""), StringValue("x")}, 1, 1); err == nil {
 		t.Fatal("empty path should error")

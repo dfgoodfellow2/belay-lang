@@ -1,0 +1,6 @@
+# M22 happy-path control: an existing file reads as `Result.ok(content)`, so the
+# Result conversion did not change the successful case, only the failure value.
+fn main(fs: FsCapability) -> Result<String, LookupError> {
+  let _ = fs.write("/present.txt", "here")
+  fs.read("/present.txt")
+}

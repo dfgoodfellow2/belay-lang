@@ -639,6 +639,8 @@ Rules:
    | `xs.get(i)` out of bounds | `Result.err(LookupError.out_of_bounds)` |
    | `m.get(k)` key absent | `Result.err(LookupError.missing_key)` |
    | `xs.first()` on an empty list | `Result.err(LookupError.empty)` |
+   | `fs.read(path)` file absent | `Result.err(LookupError.missing)` |
+   | `db.row(id)` row absent | `Result.err(LookupError.missing)` |
    | Division by zero | `E_RUNTIME` crash (VC assumes divisor != 0) |
    | Field claim violated | `E_RUNTIME` crash |
    | Partition / enum dispatch fell through | `E_RUNTIME` crash |
@@ -652,8 +654,10 @@ Rules:
 7. **Totality audit.** After the conversion sweep, the remaining `E_RUNTIME`
    crash set is exactly the law-breakage set: div-by-zero, field-claim
    violation, branch/dispatch fallthrough, and checker-bypassed type mismatches.
-   `TestCrashSetIsLawBreakage` pins the interpreter set; a `belay check` pass
-   that lists every remaining crash path is future work.
+   Missing-data failures (a lookup miss, an absent scratch file, a missing db
+   row) are `Result` values, never crashes. `TestCrashSetIsLawBreakage` pins the
+   interpreter set; a `belay check` pass that lists every remaining crash path is
+   future work.
 
 ## M17 string interpolation, multi-line literals, and the method surface
 

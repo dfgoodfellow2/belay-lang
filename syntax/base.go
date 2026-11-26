@@ -15,14 +15,15 @@ package syntax
 //	  out_of_bounds
 //	  empty
 //	  missing_key
+//	  missing
 //	}
 //
 // Result is the universal outcome value. LookupError is the Base error enum
-// for data-dependent collection lookups: an out-of-range index, `first()` of
-// an empty list, and a missing map key. Those are EXPECTED FAILURES — values,
-// not crashes (the M16 error philosophy). A program declares its own error
-// enums for everything else; a Result return names its error enum in the
-// reviewed signature.
+// for data-dependent lookups: an out-of-range index, `first()` of an empty
+// list, a missing map key, and (M22) a missing scratch file or db row. Those are
+// EXPECTED FAILURES — values, not crashes (the M16 error philosophy). A program
+// declares its own error enums for everything else; a Result return names its
+// error enum in the reviewed signature.
 //
 // Names here are RESERVED: a user declaration that reuses one is reported
 // rather than silently shadowed (check.reportReservedTypes).
@@ -46,6 +47,7 @@ func BaseEnums() []*EnumDecl {
 				{Name: "out_of_bounds"},
 				{Name: "empty"},
 				{Name: "missing_key"},
+				{Name: "missing"},
 			},
 		},
 	}
@@ -68,6 +70,16 @@ func IsBaseType(name string) bool {
 
 func typeName(name string) *Type {
 	return &Type{Kind: TypeName, Name: name}
+}
+
+// resultOf builds `Result<okType, LookupError>`, the M16 outcome type used by
+// data-dependent lookups (and, from M22, fs.read and db.row).
+func resultOf(okType string) *Type {
+	return &Type{
+		Kind: TypeName,
+		Name: "Result",
+		Args: []*Type{typeName(okType), typeName("LookupError")},
+	}
 }
 
 // Base capability interfaces (M18a). They ship in the Base position exactly as
@@ -142,7 +154,7 @@ func BaseInterfaces() []*InterfaceDecl {
 			Read: true,
 			Methods: []InterfaceMethod{
 				{Name: "count", Return: typeName("Int")},
-				{Name: "row", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: typeName("Row")},
+				{Name: "row", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: resultOf("Row")},
 				{Name: "rows", Return: &Type{Kind: TypeName, Name: "List", Args: []*Type{typeName("Row")}}},
 			},
 		},
@@ -159,7 +171,7 @@ func BaseInterfaces() []*InterfaceDecl {
 			Methods: []InterfaceMethod{
 				{Name: "exists", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: typeName("Bool")},
 				{Name: "list", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: &Type{Kind: TypeName, Name: "List", Args: []*Type{typeName("String")}}},
-				{Name: "read", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: typeName("String")},
+				{Name: "read", Params: []Param{{Name: "path", Type: typeName("String")}}, Return: resultOf("String")},
 			},
 		},
 		{

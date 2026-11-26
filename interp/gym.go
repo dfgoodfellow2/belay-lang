@@ -399,13 +399,10 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 		}
 		content, ok := c.g.fs[p]
 		if !ok {
-			return nil, belayerr.Runtime(line, col,
-				"no such file in the scratch fs: "+fmt.Sprintf("%q", p), []string{
-					"the gym filesystem is in-memory and starts empty",
-					"write it first with `fs.write(path, content)`",
-				}...)
+			// M22: a missing file is expected data-dependent failure, a value.
+			return resultErr("missing"), nil
 		}
-		return StringValue(content), nil
+		return resultOK(StringValue(content)), nil
 	case "exists":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
@@ -466,13 +463,10 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 		}
 		row, ok := c.g.db.Row(id)
 		if !ok {
-			return nil, belayerr.Runtime(line, col,
-				fmt.Sprintf("no scratch row with id %d", id), []string{
-					fmt.Sprintf("the gym ScratchDb has ids 1..%d", c.g.db.Count()),
-					"call `db.rows()` to list them, or `db.count()` for the count",
-				}...)
+			// M22: a missing row is expected data-dependent failure, a value.
+			return resultErr("missing"), nil
 		}
-		return row, nil
+		return resultOK(row), nil
 	case "count":
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err

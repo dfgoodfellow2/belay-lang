@@ -1,0 +1,6 @@
+# Kimi K3.1 Pro #6: reading a missing scratch file is expected, data-dependent
+# absence. It is a `Result.err(LookupError.missing)` value, never an E_RUNTIME
+# crash (M22).
+fn main(fs: FsCapability) -> Result<String, LookupError> {
+  fs.read("/definitely-missing")
+}

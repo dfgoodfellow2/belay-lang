@@ -2410,19 +2410,15 @@ static bel_val bel_call_fs(bel_gym *g, const char *method, bel_val *args,
         return bel_fs_write(g, path, content);
     }
     if (strcmp(method, "read") == 0) {
-        char msg[320];
-        const char *hints[2];
         bel_want_args(g, "fs", method, nargs, 1, line, col);
         path = bel_arg_path(g, "fs", method, args, 0, line, col);
         i = bel_fs_find(g, path);
         if (i < 0) {
-            snprintf(msg, sizeof msg, "no such file in the scratch fs: \"%s\"",
-                     path);
-            hints[0] = "the gym filesystem is in-memory and starts empty";
-            hints[1] = "write it first with `fs.write(path, content)`";
-            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+            /* M22: a missing file is an expected failure value, not a crash. */
+            return bel_enum("Result", "err", 1,
+                            bel_enum("LookupError", "missing", 0, bel_unit()));
         }
-        return bel_string(g->files[i].content);
+        return bel_enum("Result", "ok", 1, bel_string(g->files[i].content));
     }
     if (strcmp(method, "exists") == 0) {
         bel_want_args(g, "fs", method, nargs, 1, line, col);
@@ -2476,20 +2472,14 @@ static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
                            int nargs, int line, int col) {
     if (strcmp(method, "row") == 0) {
         int64_t id;
-        char msg[256];
-        char hint[128];
-        const char *hints[2];
         bel_want_args(g, "db", method, nargs, 1, line, col);
         id = bel_arg_int(g, "db", method, args, 0, line, col);
         if (id < 1 || id > BEL_SCRATCH_ROWS) {
-            snprintf(msg, sizeof msg, "no scratch row with id %" PRId64, id);
-            snprintf(hint, sizeof hint, "the gym ScratchDb has ids 1..%d",
-                     BEL_SCRATCH_ROWS);
-            hints[0] = hint;
-            hints[1] = "call `db.rows()` to list them, or `db.count()` for the count";
-            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+            /* M22: a missing row is an expected failure value, not a crash. */
+            return bel_enum("Result", "err", 1,
+                            bel_enum("LookupError", "missing", 0, bel_unit()));
         }
-        return bel_db_row(g, id);
+        return bel_enum("Result", "ok", 1, bel_db_row(g, id));
     }
     if (strcmp(method, "count") == 0) {
         bel_want_args(g, "db", method, nargs, 0, line, col);
