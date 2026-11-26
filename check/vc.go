@@ -48,7 +48,14 @@ type VC struct {
 	Unencodable string // non-empty: the claim is outside the fragment
 	Skips       []Skip
 	Display     []DisplayName
-	uSort       bool
+	// Guards are the side conditions this claim depends on: a nonzero divisor
+	// (bitblast div/mod) or a no-overflow range fact (the fast Int path).
+	// guardedGoal makes the goal conditional on them, and a PROVEN verdict is
+	// only honest when every guard is ENTAILED by the surrounding assumptions —
+	// a merely assumed guard would certify a claim where the runtime divides by
+	// zero or wraps. evaluate() enforces that rule.
+	Guards []string
+	uSort  bool
 	// Bitblast marks a VC encoded over (_ BitVec 64) instead of SMT Int. Its
 	// model values are two's-complement bitvectors and are rendered as signed
 	// int64 counterexample values.
@@ -212,10 +219,12 @@ type vcContext struct {
 	display     []DisplayName
 	// mode selects Int or BV64 numeric rendering. The default is modeInt.
 	mode smtMode
-	// divGuards are the `divisor != 0` assumptions for div/mod subterms in
-	// the bitblast tier. They are appended to the VC's assumptions so a
-	// division claim is honest: it holds only where the divisor is nonzero.
-	divGuards []string
+	// guards are the honest side conditions a claim depends on: `divisor != 0`
+	// for div/mod subterms in the bitblast tier, and (modeInt) no-overflow range
+	// facts for integer arithmetic. guardedGoal turns them into the antecedent
+	// of the claim, and they are copied to VC.Guards so the evaluator can
+	// require each to be entailed before a PROVEN verdict.
+	guards    []string
 	guardSeen map[string]bool
 }
 
@@ -319,6 +328,33 @@ func (c *vcContext) relSMT(op, l, r string) string {
 	return "(" + op + " " + l + " " + r + ")"
 }
 
+// addGuard records a side condition once, in canonical text form. The same
+// guard is never added twice, so a repeated division or arithmetic subterm
+// contributes one assumption.
+func (c *vcContext) addGuard(guard string) {
+	if c.guardSeen[guard] {
+		return
+	}
+	c.guardSeen[guard] = true
+	c.guards = append(c.guards, guard)
+}
+
+// guardedGoal makes a claim conditional on its side conditions: the goal
+// becomes `(=> (and guards...) claim)`. The guards are deliberately NOT
+// assumptions; evaluate() separately requires each guard to be entailed by the
+// surrounding assumptions before a PROVEN verdict stands. Negating the
+// implication still yields a genuine counterexample (guards hold, claim false).
+func (c *vcContext) guardedGoal(goal string) string {
+	if len(c.guards) == 0 {
+		return goal
+	}
+	conj := c.guards[0]
+	if len(c.guards) > 1 {
+		conj = "(and " + strings.Join(c.guards, " ") + ")"
+	}
+	return "(=> " + conj + " " + goal + ")"
+}
+
 // guardDivisor records the honest side condition `divisor != 0` for a
 // bitblasted div/mod subterm. The Int path never encodes division, so it adds
 // no guard.
@@ -326,12 +362,7 @@ func (c *vcContext) guardDivisor(divisor string) {
 	if c.mode != modeBV {
 		return
 	}
-	guard := "(distinct " + divisor + " " + c.zero() + ")"
-	if c.guardSeen[guard] {
-		return
-	}
-	c.guardSeen[guard] = true
-	c.divGuards = append(c.divGuards, guard)
+	c.addGuard("(distinct " + divisor + " " + c.zero() + ")")
 }
 
 // divisibleByTerm encodes `divisible_by(x, n)` in the bitblast tier as
@@ -595,9 +626,14 @@ func (c *vcContext) listLitTerm(x *syntax.ListExpr) term {
 	return t
 }
 
-// mapLitTerm declares an opaque map constant for a literal, carrying its length
-// (the entry count). Insertion order is a runtime property; only the count is
-// interpreted here.
+// mapLitTerm declares an opaque map constant for a literal, carrying its exact
+// length only when that length is statically certain. Runtime maps are
+// insertion-ordered and deduplicate keys (last value wins, first position
+// kept), so the syntactic entry count is NOT the runtime length when a key
+// repeats. An exact length is therefore claimed only when every key is a
+// distinct literal or atom; a duplicate key, or a key whose equality cannot be
+// decided statically, leaves the length uninterpreted (honest UNKNOWN) rather
+// than proving the entry count (M22, red-team Kimi #4 / Grok #9.1).
 func (c *vcContext) mapLitTerm(x *syntax.MapExpr) term {
 	display := syntax.RenderBodyExpr(x)
 	key := "maplit:" + display
@@ -605,9 +641,58 @@ func (c *vcContext) mapLitTerm(x *syntax.MapExpr) term {
 		return t
 	}
 	t := c.declareConst(key, display, sortMap)
-	t.lenSmt = c.lengthLiteral(len(x.Entries))
+	if n, ok := distinctStaticKeyCount(x.Entries); ok {
+		t.lenSmt = c.lengthLiteral(n)
+	} else {
+		// The runtime collapses duplicate keys, so the entry count is not the
+		// length. With no decidable key equality the length stays
+		// uninterpreted; marking the map constant opaque keeps a satisfiable
+		// model from being misread as a counterexample (an arbitrary `len`
+		// interpretation is not the runtime one).
+		c.markOpaque(t.smt)
+		c.skip(display, "map literal length is not statically decidable (duplicate or symbolic keys); `len` is uninterpreted")
+	}
 	c.symbols[key] = t
 	return t
+}
+
+// distinctStaticKeyCount returns the exact map length when every key is a
+// distinct statically-decidable literal or atom. Duplicate or undecidable keys
+// make the length unknown: the runtime dedup rule cannot be applied without
+// value equality, so no count is claimed.
+func distinctStaticKeyCount(entries []syntax.MapEntry) (int, bool) {
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		k, ok := staticMapKey(e.Key)
+		if !ok {
+			return 0, false
+		}
+		if seen[k] {
+			return 0, false
+		}
+		seen[k] = true
+	}
+	return len(entries), true
+}
+
+// staticMapKey renders a map key as a kind-tagged canonical string when the key
+// is a literal or an atom. Two such keys are equal at runtime exactly when
+// their canonical strings match; anything else (a symbol, a call, arithmetic)
+// is not statically decidable.
+func staticMapKey(e syntax.BodyExpr) (string, bool) {
+	switch x := unparen(e).(type) {
+	case *syntax.LitBodyExpr:
+		switch x.Kind {
+		case syntax.LitInt:
+			return "i:" + x.Text, true
+		case syntax.LitString:
+			return "s:" + x.Text, true
+		}
+		return "", false
+	case *syntax.AtomExpr:
+		return "a:" + x.Name, true
+	}
+	return "", false
 }
 
 // comprehensionTerm declares an opaque list constant for a comprehension. Its
@@ -2188,11 +2273,11 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 				out = append(out, vc)
 				continue
 			}
-			assumptions = append(assumptions, c.divGuards...)
+			vc.Guards = append([]string(nil), c.guards...)
 			c.assumptions = nil // assumptions are rendered separately
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = goal.smt
+			vc.Goal = c.guardedGoal(goal.smt)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display
@@ -2223,11 +2308,11 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 				out = append(out, vc)
 				continue
 			}
-			assumptions = append(assumptions, c.divGuards...)
+			vc.Guards = append([]string(nil), c.guards...)
 			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = goal.smt
+			vc.Goal = c.guardedGoal(goal.smt)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display
@@ -2343,11 +2428,11 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 				out = append(out, vc)
 				continue
 			}
-			assumptions = append(assumptions, c.divGuards...)
+			vc.Guards = append([]string(nil), c.guards...)
 			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = goal.smt
+			vc.Goal = c.guardedGoal(goal.smt)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display

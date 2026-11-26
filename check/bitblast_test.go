@@ -102,3 +102,85 @@ func reasons(res *check.ProofResult) []string {
 	}
 	return out
 }
+
+// TestMapDuplicateKeyLenIsHonest pins M22's honest map-literal length. A map
+// literal with a duplicate key collapses at run time (last value wins, first
+// position kept), so the syntactic entry count is NOT the length. The translator
+// claims an exact length only for distinct literal/atom keys; otherwise `len`
+// stays uninterpreted and a satisfiable model is not a counterexample. The g13
+// fixture used to prove `len == 2` falsely; it is now honestly UNKNOWN.
+func TestMapDuplicateKeyLenIsHonest(t *testing.T) {
+	requireZ3(t)
+	src := `fn test_map_dup() -> Int
+  ensures smt.eq(result, 2)
+{
+  let m: Map<String, Int> = ["a": 1, "a": 2]
+  m.len()
+}
+
+fn main() -> Int {
+  test_map_dup()
+}
+`
+	f := parse(t, src)
+	res := check.Prove([]byte(src), f, z3Solver(), check.ProofOptions{})
+	if res.Proven != 0 || res.Unknown != 1 || res.Violated != 0 {
+		t.Fatalf("counts = proven %d, unknown %d, violated %d; want 0/1/0 (was a false PROVEN before M22)\nreasons: %v",
+			res.Proven, res.Unknown, res.Violated, reasons(res))
+	}
+	c := res.Claims[0]
+	if c.Verdict.Kind != check.VerdictUnknown {
+		t.Fatalf("duplicate-key len claim = %s, want UNKNOWN", c.Verdict.Kind)
+	}
+	if !strings.Contains(c.Verdict.Reason, "opaque") {
+		t.Errorf("unknown reason = %q, want the opaque-terms honesty reason", c.Verdict.Reason)
+	}
+	var skipped []string
+	for _, s := range c.VC.Skips {
+		skipped = append(skipped, s.Reason)
+	}
+	joined := strings.Join(skipped, "\n")
+	if !strings.Contains(joined, "map literal length is not statically decidable") {
+		t.Errorf("skips = %q, want the duplicate-key reason", joined)
+	}
+}
+
+// TestDivGuardIsEntailedNotAssumed pins M22's guard rule for division. The
+// bitblast encoding used to ASSUME `divisor != 0`, so `x / x == 1` was PROVEN
+// while the runtime crashes at x = 0. A guard now only supports a PROVEN
+// verdict when the surrounding assumptions entail it: without a nonzero
+// precondition the verdict is UNKNOWN; with `requires smt.ne(x, 0)` it is
+// PROVEN.
+func TestDivGuardIsEntailedNotAssumed(t *testing.T) {
+	requireZ3(t)
+
+	unprotected := `fn self_div(x: Int) -> Int
+  ensures smt.eq(result, 1)
+{
+  x / x
+}
+`
+	f := parse(t, unprotected)
+	res := check.Prove([]byte(unprotected), f, z3Solver(), check.ProofOptions{Bitblast: true})
+	if res.Proven != 0 || res.Unknown != 1 || res.Violated != 0 {
+		t.Fatalf("no-precondition counts = proven %d, unknown %d, violated %d; want 0/1/0 (was a false PROVEN)\nreasons: %v",
+			res.Proven, res.Unknown, res.Violated, reasons(res))
+	}
+	if c := res.Claims[0]; !strings.Contains(c.Verdict.Reason, "conditional on a guard") {
+		t.Errorf("no-precondition reason = %q, want the guard-not-entailed reason", c.Verdict.Reason)
+	}
+
+	protected := `fn self_div(x: Int) -> Int
+  requires smt.ne(x, 0)
+  ensures smt.eq(result, 1)
+{
+  x / x
+}
+`
+	f2 := parse(t, protected)
+	res2 := check.Prove([]byte(protected), f2, z3Solver(), check.ProofOptions{Bitblast: true})
+	if res2.Proven != 1 || res2.Unknown != 0 || res2.Violated != 0 {
+		t.Fatalf("require-nonzero counts = proven %d, unknown %d, violated %d; want 1/0/0\nreasons: %v",
+			res2.Proven, res2.Unknown, res2.Violated, reasons(res2))
+	}
+}

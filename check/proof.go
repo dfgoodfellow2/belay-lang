@@ -265,7 +265,48 @@ func evaluate(vc *VC, solver Solver, allowBitblast bool) ClaimResult {
 			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
 		}
 	}
+	// A PROVEN verdict over a claim that depends on side conditions (a nonzero
+	// divisor, a no-overflow range fact) is honest only when those conditions
+	// are ENTAILED by the surrounding assumptions. guardedGoal makes the claim
+	// conditional (guards => goal), so the solver only proves it under the
+	// guards; here we additionally require the guards to be universally true
+	// for the claim's inputs. Otherwise the runtime could divide by zero or wrap
+	// under a "proof" — the exact hole the red team found. A VIOLATED verdict
+	// already carries a model that satisfies the guards, so it is a genuine
+	// counterexample and is left alone.
+	if r.VC != nil && len(r.VC.Guards) > 0 && r.Verdict.Kind != VerdictViolated {
+		if ok, reason := guardsEntailed(r.VC, solver); !ok {
+			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
+			r.Counterexample = nil
+		}
+	}
 	return r
+}
+
+// guardsEntailed reports whether every guard of vc is implied by the VC's
+// assumptions. It asks the solver once about the conjunction of guards under
+// the same declarations and assumptions; unsat means entailed. A model that
+// violates a guard is not needed: the point is only whether the guard holds
+// for ALL inputs the assumptions admit, so an opaque satisfiable model still
+// means "not entailed".
+func guardsEntailed(vc *VC, solver Solver) (bool, string) {
+	conj := vc.Guards[0]
+	if len(vc.Guards) > 1 {
+		conj = "(and " + strings.Join(vc.Guards, " ") + ")"
+	}
+	gvc := &VC{
+		Decls:       vc.Decls,
+		Assumptions: vc.Assumptions,
+		Goal:        conj,
+		uSort:       vc.uSort,
+		Opaque:      true,
+	}
+	verdict, _ := solver.Check(gvc)
+	if verdict.Kind == VerdictProven {
+		return true, ""
+	}
+	return false, "claim is conditional on a guard that the assumptions do not establish " +
+		"(" + conj + "); the runtime check/wrap may violate it, so the verdict is unknown"
 }
 
 // needsBitblast reports whether a claim's recorded skips name a construct the
@@ -470,10 +511,10 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 		vc.Skips = c.skips
 		return vc
 	}
-	assumptions = append(assumptions, c.divGuards...)
+	vc.Guards = append([]string(nil), c.guards...)
 	vc.Decls = c.decls
 	vc.Assumptions = assumptions
-	vc.Goal = goal.smt
+	vc.Goal = c.guardedGoal(goal.smt)
 	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 	vc.uSort = c.uSort
 	vc.Display = c.display
@@ -857,12 +898,12 @@ func implLawVC(impl *syntax.ImplDecl, m *syntax.ImplMethod, claim syntax.Expr, m
 		vc.Skips = c.skips
 		return vc
 	}
-	assumptions := append([]string(nil), c.divGuards...)
+	vc.Guards = append([]string(nil), c.guards...)
 	c.assumptions = nil
 	vc.Decls = c.decls
-	vc.Assumptions = assumptions
-	vc.Goal = goal.smt
-	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+	vc.Assumptions = nil
+	vc.Goal = c.guardedGoal(goal.smt)
+	vc.Opaque = c.usesOpaque(nil, vc.Goal)
 	vc.uSort = c.uSort
 	vc.Display = c.display
 	vc.Skips = c.skips
