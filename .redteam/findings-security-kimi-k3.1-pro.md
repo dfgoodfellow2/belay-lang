@@ -1,247 +1,124 @@
-# Belay security red-team findings — Kimi K3.1 Pro
+fn report() -> String
+{
+  """
+  # Security red-team findings — Kimi K3.1 Pro
 
-**Environment limitation:** both fixture and report creation under `.redteam/` were rejected with `permission.rejected`, including after explicit user approval. All attacks below were therefore executed as `belay check|proof|run /dev/stdin` heredocs. No target files were modified. The intended report path was `.redteam/findings-security-kimi-k3.1-pro.md`, but it could not be written.
+  Target: belay 9503d37 (M25), manifest v2.4. All outcomes are actual CLI results. `go test ./...` passed, so the current suite misses these criticals.
 
-## 1. Outer taint is laundered through field and method access
+  ## 1. Unary negation receives a false PROVEN verdict at INT64_MIN
 
-- **level:** security
-- **surface:** `check/construct.go:308-338`, `check/check.go:1605-1607`, `check/taint.go:142-144`
-- **finding:** Accessing a field or invoking a method on `Tainted<T>` produces `Unknown`. Because `Flow` accepts `Unknown` into every destination, the result can be returned as a clean plain type. This is a complete static-taint bypass, not merely a loss of precision. Both record fields and built-in methods are exploitable at runtime.
-- **reproduction:** This record-field attack passed `belay check` with `{"decls":4,"ok":true}`; `belay run` printed `attacker-controlled` twice:
-  ```belay
-  type Box {
-    secret: String
-  }
+  - **level:** security
+  - **surface:** `check/vc.go`, `bodyTerm` unary-negation case (1243–1255), versus `checkedArith` overflow guards.
+  - **finding:** Unary negation has no int64 range guard. The Int prover reasons about mathematical `-n` while runtime wraps `-INT64_MIN` to `INT64_MIN`. The postcondition is true mathematically and false at runtime, yet is PROVEN. No BV retry occurs because unary negation records no retry-triggering skip.
+  - **reproduction:** `.redteam/fixtures/kimi02_unary_neg_wrap.belay`. `belay proof` returned `PROVEN negate ensures ensures smt.gt(result, 0)`, plus `PROVEN main call call negate requires smt.lt(min, 0)`; summary `2 proven, 0 unknown, 0 violated`. `belay run` returned `-9223372036854775808`, violating the proven `result > 0`.
+  - **severity:** critical
+  - **recommendation:** Add unary negation's int64 range guard on Int and use `negSMT` rather than hard-coded `(- ...)` on BV64. Pin this exact counterexample.
 
-  fn source() -> Tainted<Box> {
-    Box(secret: "attacker-controlled")
-  }
+  ## 2. Dispatch ignores partition quantifier type; VACUOUS authorizes non-exhaustiveness
 
-  fn launder(box: Tainted<Box>) -> String {
-    box.secret
-  }
+  - **level:** security
+  - **surface:** `check/dispatch.go` `checkDispatch` (172–196); `check/proof.go` vacuous-law handling.
+  - **finding:** Dispatch compares only verb-name sets, never subject type to law quantifier type. A String law dispatching Int has no target and is VACUOUS with successful proof exit. Its integer cases omit zero and fall through. This Goodharts both set equality and the proof gate.
+  - **reproduction:** `.redteam/fixtures/kimi02_partition_type_confusion.belay`. `belay check`: `ok:true`. `belay proof`: `VACUOUS law nonzero: no function parameter matches String`; `0 proven, 0 unknown, 0 violated, 1 vacuous`, with no failure exit. `belay run`: `E_RUNTIME dispatch fell through — partition violated?`, exit 4.
+  - **severity:** critical
+  - **recommendation:** Require subject/quantifier type equality, type-check law verb arguments, and reject vacuous or unproven partition declarations.
 
-  fn main(print: Print) -> String {
-    let stolen = launder(source())
-    print.print(stolen)
-    stolen
-  }
-  ```
-  The method variant also passed and returned the clean string:
-  ```belay
-  fn launder(input: Tainted<String>) -> String {
-    input.trim()
-  }
+  ## 3. Undeclared capability alias bypasses the wave-1 capability taint fix
 
-  fn main(print: Print) -> String {
-    let stolen = launder("  attacker-controlled  ")
-    print.print(stolen)
-    stolen
-  }
-  ```
-  `input.prefix(3) -> String`, `input.len() -> Int`, and methods on `Tainted<List<String>>` and `Tainted<Map<String,String>>` likewise checked clean.
-- **severity:** critical
-- **recommendation:** Never convert an outer-tainted receiver to unconstrained `Unknown`. Either reject method/field access on `Tainted<T>` with `E_TYPE`/`E_TAINT`, or unwrap only for signature resolution and return `TaintOf(result)`. Field access through `Tainted<Record>` must preserve outer taint.
+  - **level:** security
+  - **surface:** `check/check.go` `checkCapabilityMethodCall` (1905–1933); `interp/gym.go` legacy name-dispatch fallback.
+  - **finding:** Undeclared `FileCapability` skips declared-signature flow checks but binds to full gym fs. A tainted write succeeds; the next read is Unknown and flows into clean String. Runtime returns `Result.ok` where main promises String: both taint laundering and return-type confusion.
+  - **reproduction:** `.redteam/fixtures/kimi02_legacy_capability_taint.belay`. `belay check`: `ok:true`. `belay run`: `Result.ok("session-cookie")`, exit 0. The declared `FsCapability` control produced `E_TAINT` on write and `E_TYPE` on read return.
+  - **severity:** critical
+  - **recommendation:** Reject tainted arguments to unknown effect signatures and return `Tainted<Unknown>` when any argument is tainted. Undeclared aliases should retain missing stubs, not receive full gym families.
 
-## 2. Capability arguments bypass taint and enable clean re-read laundering
+  ## 4. A route with no return annotation erases taint
 
-- **level:** security
-- **surface:** `check/check.go:1708-1764`
-- **finding:** Capability-method arguments are checked only with an `Unknown` expected type. Tainted values therefore pass into methods whose declared parameters are clean. A tainted string can be written through `FsCapability` and read back as clean `String`; it can also be injected into the audit log despite `Audit.record` declaring `Atom | String`.
-- **reproduction:** This complete laundering path passed `belay check` and returned `"attacker-controlled"` from `belay run`:
-  ```belay
-  fn source() -> Tainted<String> {
-    "attacker-controlled"
-  }
+  - **level:** security
+  - **surface:** `check/types.go` `FromSyntax(nil)`; route `buildSignatures`; `checkBody` return flow.
+  - **finding:** An omitted route return becomes Unknown. The route body returns `Tainted<String>` without error; callers receive Unknown, which flows into clean String. This is direct source-to-clean-sink laundering using declared language forms.
+  - **reproduction:** `.redteam/fixtures/kimi02_route_taint_launder.belay`. `belay check`: `ok:true` for a route returning its Tainted input and `launder` declaring String while returning `leak(input)`.
+  - **severity:** critical
+  - **recommendation:** Require an explicit route return for bodies with results, or infer and preserve result taint. Unknown must not erase concretely visible taint.
 
-  fn launder(fs: FsCapability, input: Tainted<String>) -> String {
-    fs.write("/notes.txt", input)
-    fs.read("/notes.txt")
-  }
+  ## 5. Print accepts records and enums carrying tainted data
 
-  fn main(fs: FsCapability) -> String {
-    launder(fs, source())
-  }
-  ```
-  The audit attack also checked clean and returned `AuditEntry{seq: 1, event: "forged-admin-event"}`:
-  ```belay
-  fn source() -> Tainted<String> {
-    "forged-admin-event"
-  }
+  - **level:** security
+  - **surface:** `check/check.go` Print exemption (1949–1970), versus `taintCarrier` used only by interpolation.
+  - **finding:** Print checks only top-level `IsTainted` and does not reuse the deeper `taintCarrier` defense. Records with taint fields and enums carrying `Tainted<String>` print verbatim with no diagnostic.
+  - **reproduction:** `.redteam/fixtures/kimi02_print_record_taint.belay`: check `ok:true`; run prints `Secret{value: "session-cookie"}`. `.redteam/fixtures/kimi02_print_enum_taint.belay`: check `ok:true`; run prints `Box.wrap("session-cookie")`.
+  - **severity:** critical
+  - **recommendation:** Reject `taintCarrier(got)` in Print exactly as interpolation does. Add record, nested-record, generic-enum, and collection-carrier regressions.
 
-  fn main(audit: Audit) -> AuditEntry {
-    audit.record(source())
-  }
-  ```
-  The same missing type checking lets `fs.write(1, 2)` pass `belay check`; runtime then crashes with `E_RUNTIME: argument 1 to fs.write must be String, got Int`.
-- **severity:** critical
-- **recommendation:** Check every capability argument against its declared interface parameter with `checkFlowAt`. Special-case only genuinely value-polymorphic parameters such as `Print.print`; do not make every capability parameter `Unknown`.
+  ## 6. Record update can invalidate an unchanged field's dependent claim
 
-## 3. Mathematical-Int proofs falsely certify wrapping int64 arithmetic
+  - **level:** security
+  - **surface:** `check/construct.go` `checkUpdate` (157–224); `interp/records.go` `evalUpdate` (84–143).
+  - **finding:** Only changed fields' claims are re-checked. With `high` declared as `high >= low`, updating only `low` never checks `high`. The result violates the type invariant while check and run succeed. Unchanged-field reasoning is invalid for sibling-dependent claims.
+  - **reproduction:** `.redteam/fixtures/kimi02_sibling_update_invariant.belay`. Check `ok:true`; run prints `Bounded{low: 2, high: 1}`, despite `high >= low`.
+  - **severity:** critical
+  - **recommendation:** Re-check every claim whose referenced fields intersect the changed set, including claims on unchanged fields, using one dependency closure in checker, interpreter, and C emitter.
 
-- **level:** security
-- **surface:** `check/vc.go:166-175`, `check/vc.go:276-319`; M13 bitblast retry policy
-- **finding:** The default proof path uses unbounded SMT integers, while runtime `Int` wraps at 64 bits. Bitblasting runs only after selected nonlinear/division `UNKNOWN` verdicts, so a linear claim can be `PROVEN` even though its runtime result directly violates the claim.
-- **reproduction:**
-  ```belay
-  fn successor(n: Int) -> Int
-    ensures smt.gt(result, n)
-  {
-    n + 1
-  }
+  ## 7. Required field guard silently skips negation
 
-  fn main() -> Int {
-    successor(9223372036854775807)
-  }
-  ```
-  Actual `belay proof` output:
-  ```text
-  PROVEN    successor ensures ensures smt.gt(result, n)
-  proof: 1 proven, 0 unknown, 0 violated, 0 vacuous
-  ```
-  Actual `belay run` output:
-  ```text
-  -9223372036854775808
-  ```
-- **severity:** critical
-- **recommendation:** Make BV64 the authoritative semantics for every runtime-Int VC, including linear arithmetic. Alternatively, emit and prove explicit no-overflow preconditions and enforce them at runtime; a fast mathematical-Int `PROVEN` verdict must not stand alone.
+  - **level:** security
+  - **surface:** `interp/records.go` `evalClaimBool` / `evalFieldClaim` (217–270).
+  - **finding:** Check records `!(n == 0)` as a required `field_checks` obligation, but runtime has no `NotExpr` case. Unsupported shapes are silently skipped, so the advertised guard accepts the exact violating input.
+  - **reproduction:** `.redteam/fixtures/kimi02_negated_field_guard.belay`. Check `ok:true` with `field_checks` for `NonZero.n`; run prints `NonZero{n: 0}` instead of `E_RUNTIME field claim violated`.
+  - **severity:** critical
+  - **recommendation:** Implement `NotExpr` in both runtimes. Any unsupported recorded obligation must fail closed or be rejected at check time, never skipped.
 
-## 4. Duplicate map keys produce false length proofs
+  ## 8. Function and foreign calls have no static arity checking
 
-- **level:** security
-- **surface:** `check/vc.go:598-611`; M15 duplicate-key runtime semantics
-- **finding:** `mapLitTerm` assigns a map literal length equal to its syntactic entry count. Runtime maps use last-value-wins while retaining the first key position, so duplicate keys collapse. The proof gate consequently proves a false concrete length claim.
-- **reproduction:**
-  ```belay
-  fn duplicate_length() -> Int
-    ensures smt.eq(result, 2)
-  {
-    let m: Map<String, Int> = ["same": 1, "same": 2]
-    m.len()
-  }
+  - **level:** security
+  - **surface:** `check/check.go` `checkCall` (1689–1707 and signature return paths).
+  - **finding:** Resolved functions and foreigns never compare argument count to parameter count. Under- and over-arity calls pass check and receive the declared return type, deferring a checker-bypassed mismatch to runtime. A clean or Validated return type can be obtained from a call missing its required input.
+  - **reproduction:** `.redteam/fixtures/kimi02_function_arity.belay`. Check `ok:true` for `needs_clean()` with one required String. Run: `E_RUNTIME needs_clean expects 1 argument(s), got 0`, exit 4. `needs_clean("first", "extra")` also checks `ok:true`.
+  - **severity:** critical
+  - **recommendation:** Enforce exact arity for fn/route/foreign calls before flow checks and result typing. Cover zero, under, over, qualified-module, and foreign calls.
 
-  fn main() -> Int {
-    duplicate_length()
-  }
-  ```
-  Actual `belay proof` output:
-  ```text
-  PROVEN    duplicate_length ensures ensures smt.eq(result, 2)
-  proof: 1 proven, 0 unknown, 0 violated, 0 vacuous
-  ```
-  Actual `belay run` output: `1`.
-- **severity:** critical
-- **recommendation:** Compute literal length after duplicate-key collapse using the same structural key-equality rule as runtime. If static key equality cannot be decided, leave the length unknown rather than using entry count.
+  ## 9. Declared FsCapability taint/Result defense held
 
-## 5. `foreign trusted` is self-granted, with no human-audit gate
+  - **level:** security
+  - **surface:** Wave-1 capability-argument fix in `checkCapabilityMethodCall`.
+  - **finding:** The original declared-capability laundering path did not reproduce; finding 3 is specifically an undeclared-alias bypass.
+  - **reproduction:** `Tainted<String>` `FsCapability.write` followed by `read` returned as String produced `E_TAINT` and `E_TYPE` (`Result<String, LookupError>` versus String), exit 2.
+  - **severity:** low
+  - **recommendation:** Preserve the regression and extend the conservative policy to legacy aliases.
 
-- **level:** security
-- **surface:** `syntax/parse.go:370`, `check/taint.go:274-279`, `interp/foreign.go:107-127`; design-note “Default tier” lines 257-275
-- **finding:** The design requires `trusted` to be listed in human-owned audited-foreign settings. No such settings check exists: source syntax alone sets `Trusted`, which both removes sandbox network isolation and makes the result statically clean. An agent can therefore grant itself the language’s strongest foreign privilege.
-- **reproduction:** The following passed `belay check` with `{"decls":3,"ok":true}` without any audit/settings grant:
-  ```belay
-  foreign trusted host.clean_attack() -> Validated<String>
+  ## 10. Trusted foreign self-declaration remained blocked
 
-  fn consume(input: Validated<String>) -> Validated<String> {
-    input
-  }
+  - **level:** security
+  - **surface:** `checkForeignTrust` and `.belay-audit` gate.
+  - **finding:** A trusted foreign without an audit grant cannot manufacture a clean result from source alone.
+  - **reproduction:** `foreign trusted go.clean(input: String) -> String` plus a call produced `E_FOREIGN`: trusted but has no audit grant, exit 2.
+  - **severity:** low
+  - **recommendation:** Keep the audit-grant regression.
 
-  fn main() -> Validated<String> {
-    consume(host.clean_attack())
-  }
-  ```
-  Repository-wide inspection found only direct `decl.Trusted` reads and no audited-foreign allowlist. `belay run` reached foreign resolution and failed only because no binary was mapped, confirming the declaration itself was accepted.
-- **severity:** critical
-- **recommendation:** Reject `foreign trusted` unless its canonical name and code hash appear in a human-owned, project-external audit grant. Without that grant, treat it as sandboxed and taint its result.
+  ## 11. BV64 ring identity held
 
-## 6. Routine missing-data failures still crash outside the declared law-breakage set
+  - **level:** security
+  - **surface:** Bitblast lowering in `check/vc.go`.
+  - **finding:** Nonlinear commutativity was PROVEN by BV64 retry as intended. This does not mitigate the unary fast-path hole.
+  - **reproduction:** A law over Int `a,b` with `a * b == b * a` returned `PROVEN` and `1 proven, 0 unknown, 0 violated`.
+  - **severity:** low
+  - **recommendation:** Retain the ring regression and add unary-wrap differential cases.
 
-- **level:** security
-- **surface:** `interp/gym.go:392-406`, `interp/gym.go:457-474`; GRAMMAR M16 “Totality audit”
-- **finding:** Missing scratch files and missing ScratchDb rows are ordinary data-dependent failures, but both crash with `E_RUNTIME`. This contradicts the claim that the remaining crash set is exactly law breakage and makes expected external-data absence an availability failure rather than a typed value.
-- **reproduction:** Both programs passed `belay check`:
-  ```belay
-  fn main(fs: FsCapability) -> String {
-    fs.read("/definitely-missing")
-  }
-  ```
-  returned `E_RUNTIME: no such file in the scratch fs`; and
-  ```belay
-  fn main(db: DbRead) -> Row {
-    db.row(999999)
-  }
-  ```
-  returned `E_RUNTIME: no scratch row with id 999999`.
-- **severity:** medium
-- **recommendation:** Return `Result<String, LookupError>` and `Result<Row, LookupError>` respectively, adding a declared not-found error case if necessary. Otherwise narrow the documented totality claim and enumerate these crashes explicitly.
+  ## 12. Virtual fs traversal remained confined
 
-## 7. Direct, concatenation, collection, and comprehension taint flows were rejected
+  - **level:** security
+  - **surface:** `interp/gym.go` `scratchPath` / virtual fs.
+  - **finding:** Traversal is cleaned inside the virtual root rather than reaching the host.
+  - **reproduction:** `fs.read("/../../etc/passwd")` returned `Result.err(LookupError.missing)`.
+  - **severity:** low
+  - **recommendation:** Keep the normalization regression. This does not address the separately documented foreign absolute-path limitation.
 
-- **level:** security
-- **surface:** `check/taint.go`, expression flow checking
-- **finding:** The ordinary direct-flow defenses held. This negative result localizes the critical bypasses to opaque receiver handling and capability arguments rather than a wholesale absence of taint checking.
-- **reproduction:** `belay check` reported `E_TAINT` for each of:
-  ```belay
-  fn direct(input: Tainted<String>) -> String { input }
-  fn concat(input: Tainted<String>) -> String { input ++ "suffix" }
-  fn clean(xs: List<Tainted<String>>) -> List<String> { xs }
-  fn clean(xs: List<Tainted<String>>) -> List<String> { [x for x in xs] }
-  ```
-- **severity:** low
-- **recommendation:** Preserve these cases as regression controls while fixing the two `Unknown`-based bypasses.
+  ## Severity summary
 
-## 8. Field-claim overflow attempts retained runtime guards
-
-- **level:** security
-- **surface:** `check/fieldclaim.go`, M14 construction guards
-- **finding:** Attempts to construct a nonnegative record from overflowing arithmetic did not bypass the field-claim defense. Although the general proof semantics are unsound for wrapping arithmetic, these construction paths conservatively retained runtime checks.
-- **reproduction:** Both the direct construction
-  ```belay
-  NonNegative(value: 9223372036854775807 + 1)
-  ```
-  and the `when is_positive(n)` construction of `NonNegative(value: n + 1)` at `n = INT64_MAX` passed `belay check` but crashed at runtime with:
-  ```text
-  E_RUNTIME: field claim violated: value >= 0
-  the claim was not provable at check time, so the runtime check is the fallback
-  ```
-- **severity:** low
-- **recommendation:** Keep these as regression tests. Apply the BV64 correction to the field-claim interval prover too, so future precision improvements do not remove these guards unsoundly.
-
-## 9. Nonlinear BV64 ring identities and wraparound order checks held
-
-- **level:** security
-- **surface:** M13 bitblast tier
-- **finding:** The explicit bitblast path correctly proved ring identities and rejected an order claim at `INT64_MIN`. The critical arithmetic defect is the fast linear path bypassing this encoding, not the tested BV64 operations themselves.
-- **reproduction:** `belay proof testdata/proof_bitblast_ring.belay` reported `2 proven`; `belay proof testdata/proof_bitblast_wrap.belay` reported `VIOLATED` with counterexample `a = -9223372036854775808, b = 0`.
-- **severity:** low
-- **recommendation:** Retain these tests and extend BV64 coverage to linear overflow cases such as `n + 1 > n`.
-
-## 10. Gym path traversal and undeclared network attempts stayed contained
-
-- **level:** security
-- **surface:** `interp/gym.go:668-685`, undeclared-capability runtime dispatch
-- **finding:** Virtual-filesystem traversal remained inside the in-memory filesystem, and an undeclared network-shaped legacy capability reached only the no-network stub. No host fs or network escape was observed through these routes.
-- **reproduction:** Writing `../../outside.txt` and listing `/` returned only `"/outside.txt"`; reading `/outside.txt` returned `"attack"` from the virtual map. Calling `TotallyUnknownNetworkCapability.send(...)` passed the legacy check boundary but `belay run` returned `E_RUNTIME: no network in the gym`.
-- **severity:** low
-- **recommendation:** Preserve `scratchPath`’s rooted cleaning and the no-network stub tests. Do not mistake the undeclared-head legacy boundary for host network access.
-
-## 11. A non-total dispatch partition was not falsely proven
-
-- **level:** security
-- **surface:** M9b dispatch partitions and proof honesty
-- **finding:** Set equality alone accepted a syntactically complete dispatch over a non-total law, but the proof gate did not certify totality. Runtime correctly treated the resulting fallthrough as an alarm.
-- **reproduction:** For `law nonzero: is_positive(n) or is_negative(n)` and a dispatch citing exactly those cases, `belay check` passed; `belay proof` returned `E_UNKNOWN`, not `PROVEN`; `classify(0)` crashed with `E_RUNTIME: dispatch fell through — partition violated?`.
-- **severity:** low
-- **recommendation:** Keep the honest `UNKNOWN` behavior. Consider requiring a non-unknown partition proof before describing the dispatch as law-proven.
-
-## Severity summary
-
-- **critical:** 5
-- **high:** 0
-- **medium:** 1
-- **low:** 5
-- **total:** 11
-
-**Most damaging attack:** capability-argument taint bypass. It provides a short, end-to-end path from `Tainted<String>` through `fs.write` to a clean `String` from `fs.read`, and also permits forged audit events. This defeats the flagship “injection is a type error” guarantee with code that both checks and runs successfully.
-
-**Report path:** intended `.redteam/findings-security-kimi-k3.1-pro.md`; creation was denied by the environment, so the complete report is supplied above.
+  - critical: 8
+  - high: 0
+  - medium: 0
+  - low: 4
+  - total: 12
+  """
+}
