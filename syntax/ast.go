@@ -6,9 +6,38 @@ import (
 
 // File is one parsed Belay source file. The registry header, when present, is
 // a file-level pragma (the append-only VERBS registry pins a whole version).
+// The module header (M19) names the file's namespace and the items other files
+// may cite; a file without one is an implicit legacy module named by its
+// basename that exposes everything.
 type File struct {
 	Registry *RegistryDecl
+	Module   *ModuleDecl
+	Uses     []UseDecl
 	Decls    []Decl
+}
+
+// ModuleDecl is the `module NAME exposing (item, ...)` header (M19). It is the
+// first declaration in a file (after an optional registry pragma). The expose
+// list names the fn, type, and enum declarations other modules may cite through
+// qualified access. Routes are entry points, foreigns are project-scoped seams,
+// laws are project-scoped, verbs are registry-level, and worlds are
+// project-level, so none of those is module-exposed.
+type ModuleDecl struct {
+	Name    string
+	Exposes []string
+	Line    int
+	Col     int
+}
+
+// UseDecl is one namespace import (M19): `use NAME` or `use NAME as ALIAS`.
+// The import makes the module's exposed items reachable as `NAME.item` or
+// `ALIAS.item`. Imports carry no list of names: the module header's expose list
+// is the authority.
+type UseDecl struct {
+	Name  string // the imported module's name
+	Alias string // "" when the import uses the module's own name
+	Line  int
+	Col   int
 }
 
 // RegistryDecl is the `registry NAME VERSION` header of a VERBS file.

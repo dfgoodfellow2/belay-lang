@@ -1,7 +1,7 @@
 # testdata/project/external.belay — a bare call the project does not declare is
 # recorded as external, never rejected. M4 checks the seams it can see.
 
-fn use() -> Int
+fn record_use() -> Int
 {
   telemetry()
 }

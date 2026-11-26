@@ -93,6 +93,10 @@ const (
 	TokCapability
 	// M18b capability worlds.
 	TokWorld
+	// M19 modules and visibility.
+	TokModule
+	TokExposing
+	TokUse
 )
 
 // keywords is the language's entire reserved-word table.
@@ -138,16 +142,21 @@ var keywords = map[string]TokenKind{
 	"capability": TokCapability,
 	// M18b capability worlds: a named capability profile.
 	"world": TokWorld,
+	// M19 modules and visibility. `use` is reserved: a module import is a
+	// header, and a name that reads as the import keyword would be ambiguous.
+	"module":   TokModule,
+	"exposing": TokExposing,
+	"use":      TokUse,
 }
 
 // isKeyword reports whether k is a reserved word.
-func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokWorld }
+func (k TokenKind) isKeyword() bool { return k >= TokFn && k <= TokUse }
 
 // syntaxKind reports whether k starts a top-level declaration.
 func isDeclStart(k TokenKind) bool {
 	switch k {
 	case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokRegistry, TokType, TokEnum,
-		TokInterface, TokImpl, TokCapability, TokWorld:
+		TokInterface, TokImpl, TokCapability, TokWorld, TokModule, TokUse:
 		return true
 	}
 	return false
@@ -296,6 +305,12 @@ func (k TokenKind) String() string {
 		return "`capability`"
 	case TokWorld:
 		return "`world`"
+	case TokModule:
+		return "`module`"
+	case TokExposing:
+		return "`exposing`"
+	case TokUse:
+		return "`use`"
 	}
 	return "token(" + strconv.Itoa(int(k)) + ")"
 }

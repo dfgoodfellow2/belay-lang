@@ -2149,13 +2149,21 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 	}
 	var out []*VC
 	for _, call := range calls {
-		callee, ok := callees[call.Callee]
+		// M19: a qualified cross-module callee records its bare target; use
+		// it so the callee's contracts become obligations exactly as for an
+		// unqualified same-file call. An unqualified call has no Target.
+		name := call.Callee
+		if call.Target != "" {
+			name = call.Target
+		}
+		callee, ok := callees[name]
 		if !ok || callee.Name == "" {
 			continue
 		}
 		// Only bare same-file calls are in scope; dotted names are
-		// capability methods or cross-file/type calls.
-		if strings.Contains(call.Callee, ".") {
+		// capability methods or type/field calls. A resolved M19 target has
+		// already been reduced to its bare name above.
+		if strings.Contains(name, ".") {
 			continue
 		}
 		ce := findCall(body, call.Line, call.Col)

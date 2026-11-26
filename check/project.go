@@ -2,6 +2,7 @@ package check
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -28,6 +29,64 @@ type ProjectFile struct {
 	Result *Result
 
 	decls []declInfo
+
+	// Module is the file's namespace registration (M19). Every parsed file
+	// belongs to exactly one module: the explicit header's name, or an
+	// implicit legacy module named by the file's basename.
+	Module *Module
+	// Imports maps each qualifier in this file (a `use` alias or the imported
+	// module's own name) to the imported module. A qualified reference
+	// resolves only through this table, or through the file's own module.
+	Imports map[string]*Module
+}
+
+// Module is one file's namespace (M19). An explicit module declares what it
+// exposes; an implicit legacy module (no header, M1-M19 back-compat) exposes
+// everything. Visibility is cross-module only: every item is visible inside its
+// own file, so "private" means file-visible.
+//
+// Modules add visibility and provenance, not a second declaration dictionary:
+// the project keeps one shared name table (`Project.Funcs`), so a duplicate item
+// name across two modules is still E_COLLISION. Qualification carries the
+// module in every name; the dictionary stays one.
+type Module struct {
+	Name     string
+	File     *ProjectFile
+	Explicit bool
+	Exposes  []string
+	Items    map[string]string // declared name -> declaration kind
+
+	exposeSet map[string]bool
+}
+
+// ExposesItem reports whether name is visible to another module. An implicit
+// module exposes all of its items; an explicit module exposes exactly its
+// header list.
+func (m *Module) ExposesItem(name string) bool {
+	if m == nil {
+		return false
+	}
+	if !m.Explicit {
+		return true
+	}
+	return m.exposeSet[name]
+}
+
+// ExposableItems returns the module's fn, type, and enum names in declaration
+// order. It is the candidate list for expose-list diagnostics.
+func (m *Module) ExposableItems() []string {
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for name, kind := range m.Items {
+		switch kind {
+		case "fn", "type", "enum":
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Project is a set of Belay files checked as one program. All top-level
@@ -48,6 +107,14 @@ type Project struct {
 	// World is the selected capability profile for this check. Empty means
 	// `demo`, the gym's profile and the default world.
 	World string
+	// Modules maps a module name to its registration (M19). Every parsed file
+	// contributes one module; duplicates are E_COLLISION.
+	Modules map[string]*Module
+	// DeclModules maps a top-level declaration name to the module that owns
+	// it. It is the provenance side of the one shared dictionary: the name is
+	// looked up globally, and this table says which module must be used to
+	// reach it from another explicit module.
+	DeclModules map[string]string
 }
 
 // ProjectFunction is one resolved function or route in the shared table. The
@@ -163,10 +230,12 @@ func LoadProjectInWorld(sources []Source, world string) *Project {
 		world = "demo"
 	}
 	p := &Project{
-		Funcs:   make(map[string]*ProjectFunction),
-		Foreign: make(map[string]*syntax.ForeignDecl),
-		Summary: &ProjectSummary{},
-		World:   world,
+		Funcs:       make(map[string]*ProjectFunction),
+		Foreign:     make(map[string]*syntax.ForeignDecl),
+		Summary:     &ProjectSummary{},
+		Modules:     make(map[string]*Module),
+		DeclModules: make(map[string]string),
+		World:       world,
 	}
 	// Pass 1: parse every file so the foreign table is available to body
 	// checking in every other file.
@@ -185,6 +254,9 @@ func LoadProjectInWorld(sources []Source, world string) *Project {
 		}
 		p.Files = append(p.Files, pf)
 	}
+	// M19: register every file's module before any body checking, so a
+	// qualified reference resolves through the project's module table.
+	p.registerModules()
 	for _, pf := range p.Files {
 		if pf.AST == nil {
 			continue
@@ -282,6 +354,7 @@ func LoadProjectInWorld(sources []Source, world string) *Project {
 			Partitions:  partitions,
 			Types:       types,
 			Authority:   auth,
+			Module:      p.moduleContext(pf),
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)
@@ -303,8 +376,193 @@ func LoadProjectInWorld(sources []Source, world string) *Project {
 	return p
 }
 
-// reportAuthorityDiagnostics attaches each E_INTERFACE registration diagnostic
-// to the file that declares the offending name.
+// registerModules builds the M19 module table. Each parsed file contributes one
+// module: its explicit header name, or an implicit legacy module named by the
+// file's basename that exposes everything. Duplicate module names are
+// E_COLLISION; an unknown `use` is E_UNMATCHED_WORD; an expose-list entry that
+// names no exposable declaration is E_UNMATCHED_WORD.
+func (p *Project) registerModules() {
+	// First pass: reserve names so duplicate detection and use resolution see
+	// the whole project regardless of file order.
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		m := &Module{
+			Name:      implicitModuleName(pf.Name),
+			File:      pf,
+			Items:     moduleItems(pf.AST.Decls),
+			Explicit:  pf.AST.Module != nil,
+			exposeSet: make(map[string]bool),
+		}
+		line, col := 1, 1
+		if pf.AST.Module != nil {
+			m.Name = pf.AST.Module.Name
+			m.Exposes = append([]string(nil), pf.AST.Module.Exposes...)
+			line, col = pf.AST.Module.Line, pf.AST.Module.Col
+			for _, item := range m.Exposes {
+				m.exposeSet[item] = true
+			}
+		}
+		pf.Module = m
+		if first, ok := p.Modules[m.Name]; ok {
+			pf.Errors = append(pf.Errors, belayerr.ModuleCollision(
+				line, col, m.Name, pf.Name, first.File.Name, first.moduleLine(), first.moduleCol()))
+			continue
+		}
+		p.Modules[m.Name] = m
+		// The shared dictionary keeps one entry per name; this table records
+		// the module that owns it (provenance, not a second namespace).
+		for name := range m.Items {
+			if _, exists := p.DeclModules[name]; !exists {
+				p.DeclModules[name] = m.Name
+			}
+		}
+	}
+
+	// Second pass: validate expose lists and resolve imports now that every
+	// module name is known.
+	for _, pf := range p.Files {
+		if pf.AST == nil || pf.Module == nil {
+			continue
+		}
+		m := pf.Module
+		if m.Explicit {
+			p.validateExposes(pf, m)
+		}
+		pf.Imports = make(map[string]*Module)
+		for _, u := range pf.AST.Uses {
+			imported, ok := p.Modules[u.Name]
+			if !ok {
+				pf.Errors = append(pf.Errors, belayerr.UnknownModule(
+					u.Line, u.Col, u.Name, p.moduleNames()))
+				continue
+			}
+			qual := u.Name
+			if u.Alias != "" {
+				qual = u.Alias
+			}
+			pf.Imports[qual] = imported
+		}
+	}
+}
+
+// validateExposes checks that every explicit expose-list entry names a
+// declaration of an exposable kind in the same file.
+func (p *Project) validateExposes(pf *ProjectFile, m *Module) {
+	candidates := m.ExposableItems()
+	for _, item := range m.Exposes {
+		kind, ok := m.Items[item]
+		if !ok {
+			pf.Errors = append(pf.Errors, belayerr.UnknownExpose(
+				m.moduleLine(), m.moduleCol(), m.Name, item, candidates))
+			continue
+		}
+		switch kind {
+		case "fn", "type", "enum":
+		default:
+			pf.Errors = append(pf.Errors, belayerr.NonExposableExpose(
+				m.moduleLine(), m.moduleCol(), m.Name, item, kind))
+		}
+	}
+}
+
+// moduleContext builds the checker's per-file module view: its own module, its
+// imports, and the shared provenance table.
+func (p *Project) moduleContext(pf *ProjectFile) *ModuleContext {
+	if pf == nil || pf.Module == nil {
+		return nil
+	}
+	return &ModuleContext{
+		Current:     pf.Module.Name,
+		Explicit:    pf.Module.Explicit,
+		Imports:     pf.Imports,
+		Modules:     p.Modules,
+		DeclModules: p.DeclModules,
+	}
+}
+
+// moduleNames returns every module name sorted, for did-you-mean candidates.
+func (p *Project) moduleNames() []string {
+	names := make([]string, 0, len(p.Modules))
+	for name := range p.Modules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// implicitModuleName derives the namespace of a file without a module header:
+// the basename without `.belay`. A display name with no such shape (stdin, a
+// test label) is used as-is; only a real file name participates in the idiom.
+func implicitModuleName(display string) string {
+	base := filepath.Base(display)
+	if strings.HasSuffix(base, ".belay") {
+		return strings.TrimSuffix(base, ".belay")
+	}
+	return base
+}
+
+// moduleItems indexes a file's top-level names by declaration kind. It is the
+// module's item table: the expose list may name only fn, type, and enum, but
+// every kind is recorded so a qualified reference can explain why a route,
+// foreign, law, verb, world, interface, or capability is not exposed.
+func moduleItems(decls []syntax.Decl) map[string]string {
+	items := make(map[string]string)
+	add := func(name, kind string) {
+		if name == "" {
+			return
+		}
+		if _, exists := items[name]; !exists {
+			items[name] = kind
+		}
+	}
+	for _, d := range decls {
+		switch x := d.(type) {
+		case *syntax.FnDecl:
+			add(x.Name, "fn")
+		case *syntax.RouteDecl:
+			add(syntax.EffectiveRouteName(x), "route")
+		case *syntax.ForeignDecl:
+			add(x.Name, "foreign")
+		case *syntax.VerbDecl:
+			add(x.Name, "verb")
+		case *syntax.LawDecl:
+			add(x.Name, "law")
+		case *syntax.ScopeDecl:
+			add(x.Name, "scope")
+		case *syntax.TypeDecl:
+			add(x.Name, "type")
+		case *syntax.EnumDecl:
+			add(x.Name, "enum")
+		case *syntax.InterfaceDecl:
+			add(x.Name, "interface")
+		case *syntax.CapabilityDecl:
+			add(x.Name, "capability")
+		case *syntax.WorldDecl:
+			add(x.Name, "world")
+		}
+	}
+	return items
+}
+
+// moduleLine returns the module header's line, or 1 for an implicit module.
+func (m *Module) moduleLine() int {
+	if m != nil && m.File != nil && m.File.AST != nil && m.File.AST.Module != nil {
+		return m.File.AST.Module.Line
+	}
+	return 1
+}
+
+// moduleCol returns the module header name's column, or 1 for an implicit
+// module.
+func (m *Module) moduleCol() int {
+	if m != nil && m.File != nil && m.File.AST != nil && m.File.AST.Module != nil {
+		return m.File.AST.Module.Col
+	}
+	return 1
+}
+
 func (p *Project) reportAuthorityDiagnostics() {
 	if p.Auth == nil {
 		return
@@ -514,12 +772,22 @@ func (p *Project) resolveCalls() {
 					File:   pf.Name,
 					Call:   call,
 				}
-				if target, ok := p.Funcs[call.Callee]; ok {
-					rc.Kind = CalleeFunction
-					rc.Target = call.Callee
-					rc.TargetFile = target.File.Name
-					p.checkCapabilityArgs(pf, d.fn, summary, call, target, &rc)
-				} else if foreign, ok := p.Foreign[call.Callee]; ok {
+				// M19: a qualified callee resolves through its recorded bare
+				// target (or, as a fallback, this file's imports) so the
+				// resolved name in summaries stays the declared dictionary
+				// entry. The Call keeps the qualified spelling for provenance.
+				bare, resolved := p.resolveCallTarget(pf, call)
+				if resolved {
+					if target, ok := p.Funcs[bare]; ok {
+						rc.Kind = CalleeFunction
+						rc.Target = bare
+						rc.TargetFile = target.File.Name
+						p.checkCapabilityArgs(pf, d.fn, summary, call, target, &rc)
+						p.Summary.Calls = append(p.Summary.Calls, rc)
+						continue
+					}
+				}
+				if foreign, ok := p.Foreign[call.Callee]; ok {
 					rc.Kind = CalleeForeign
 					rc.Target = call.Callee
 					rc.Foreign = foreignSummary(foreign)
@@ -533,10 +801,34 @@ func (p *Project) resolveCalls() {
 	}
 }
 
-// checkCapabilityArgs compares a callee's capability parameters with the
-// caller's actual arguments. A missing or incompatible argument is E_NO_CAP;
-// every checked requirement is recorded on the caller's summary whether or not
-// it was satisfied.
+// resolveCallTarget reduces a recorded call to its shared-dictionary name. An
+// unqualified call is already bare. A qualified call uses the checker's
+// recorded Target; the import table is the fallback for a summary built without
+// it. ok is false when the qualifier does not name an imported (or own) module
+// exposing the item, in which case the call stays external (the checker has
+// already reported E_PRIVATE/E_UNMATCHED_WORD).
+func (p *Project) resolveCallTarget(pf *ProjectFile, call Call) (string, bool) {
+	if call.Target != "" {
+		return call.Target, true
+	}
+	bare := call.Callee
+	head, rest, hasDot := strings.Cut(bare, ".")
+	if !hasDot {
+		return bare, true
+	}
+	if rest == "" || strings.Contains(rest, ".") || pf == nil {
+		return bare, false
+	}
+	mod := pf.Imports[head]
+	if mod == nil && pf.Module != nil && pf.Module.Name == head {
+		mod = pf.Module
+	}
+	if mod == nil || !mod.ExposesItem(rest) {
+		return bare, false
+	}
+	return rest, true
+}
+
 func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *FunctionSummary, call Call, target *ProjectFunction, rc *ResolvedCall) {
 	ce := findCall(caller.Body, call.Line, call.Col)
 	if ce == nil {

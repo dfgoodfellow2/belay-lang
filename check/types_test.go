@@ -136,7 +136,7 @@ func TestEnumDispatchPayloadBinding(t *testing.T) {
   authed(p: Principal)
 }
 
-fn use(p: Principal) -> Int
+fn record(p: Principal) -> Int
 {
   0
 }
@@ -148,7 +148,7 @@ fn describe(s: SessionState) -> Int
       0
     }
     when authed(p) {
-      use(p)
+      record(p)
     }
   }
   0

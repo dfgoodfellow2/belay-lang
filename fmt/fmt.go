@@ -26,6 +26,9 @@ func Format(f *syntax.File) []byte {
 	if f.Registry != nil {
 		blocks = append(blocks, "registry "+f.Registry.Name+" "+f.Registry.Version)
 	}
+	if header := formatModuleHeader(f); header != "" {
+		blocks = append(blocks, header)
+	}
 	for _, d := range f.Decls {
 		blocks = append(blocks, formatDecl(d))
 	}
@@ -33,6 +36,25 @@ func Format(f *syntax.File) []byte {
 		return []byte{}
 	}
 	return []byte(strings.Join(blocks, "\n\n") + "\n")
+}
+
+// formatModuleHeader renders the M19 module header and its imports as one
+// block. The expose list keeps authored order: growing the visibility of a
+// module is an append, which is the free operation; reordering the list would
+// turn growth into a review event it is not meant to be.
+func formatModuleHeader(f *syntax.File) string {
+	var lines []string
+	if f.Module != nil {
+		lines = append(lines, "module "+f.Module.Name+" exposing ("+strings.Join(f.Module.Exposes, ", ")+")")
+	}
+	for _, u := range f.Uses {
+		line := "use " + u.Name
+		if u.Alias != "" {
+			line += " as " + u.Alias
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // FormatSource parses src and returns its canonical bytes. Parse errors are

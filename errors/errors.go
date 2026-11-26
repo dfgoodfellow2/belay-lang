@@ -137,6 +137,12 @@ const (
 	// authority, or a selected world is unknown or has no runtime. Worlds are
 	// the deployment profile, so their defects are their own code.
 	EWorld Code = "E_WORLD"
+
+	// EPrivate reports a cross-module reference to an item a module does not
+	// expose (M19), or an unqualified cross-module reference between two
+	// explicit modules. Visibility is a reviewed declaration, so the repair is
+	// an expose-list append (free) or a qualified name, never an implicit grant.
+	EPrivate Code = "E_PRIVATE"
 )
 
 // Err is one structured diagnostic.
@@ -586,8 +592,131 @@ func WorldDefect(line, col int, msg string, hints ...string) *Err {
 	return newErr(EWorld, line, col, msg, hints)
 }
 
-// ReservedName builds an E_COLLISION diagnostic for a user declaration that
-// reuses a reserved Base name (a Base interface or Base capability).
+// Private builds an E_PRIVATE diagnostic for a qualified reference to an item
+// its module does not expose (M19). qualified is the reference as written
+// (`users.balance_of`); module and item are its two parts. The repair is an
+// expose-list append, which is a free visibility growth.
+func Private(line, col int, qualified, module, item string) *Err {
+	return newErr(EPrivate, line, col,
+		qualified+" is not exposed by module "+module, []string{
+			"expose it in the module header",
+			"e.g. `module " + module + " exposing (..., " + item + ")`",
+			"exposure growth is free: append the name to the expose list",
+		})
+}
+
+// UnqualifiedCrossModule builds an E_PRIVATE diagnostic for an unqualified
+// reference between two explicit modules (M19). Within its own module every
+// item is visible; across explicit modules the name must carry its provenance.
+func UnqualifiedCrossModule(line, col int, name, module string) *Err {
+	return newErr(EPrivate, line, col,
+		"`"+name+"` is declared in module `"+module+"`", []string{
+			"explicit modules use qualified access: `" + module + "." + name + "`",
+			"add `use " + module + "` (or `use " + module + " as alias`) above the declarations",
+			"private items are file-visible: calling from module " + module + " needs no qualification",
+		})
+}
+
+// UnimportedModule builds an E_UNMATCHED_WORD diagnostic for a qualified
+// reference whose qualifier names a project module that this file did not
+// import (M19). Qualification is the provenance, and `use` is how a module
+// enters scope.
+func UnimportedModule(line, col int, name string) *Err {
+	return newErr(EUnmatchedWord, line, col,
+		"module `"+name+"` is not imported", []string{
+			"add `use " + name + "` above the declarations",
+			"or `use " + name + " as alias` and qualify through the alias",
+			"a qualified name reaches another module only through an import",
+		})
+}
+
+// ModuleCollision builds an E_COLLISION diagnostic for two files that declare
+// the same module name (M19). The file is the namespace, so one module name
+// identifies one file.
+func ModuleCollision(line, col int, name, file, firstFile string, firstLine, firstCol int) *Err {
+	return newErr(ECollision, line, col,
+		"module collision: `"+name+"`", []string{
+			fmt.Sprintf("first declared in %s at %d:%d", firstFile, firstLine, firstCol),
+			"the file is the namespace: one module name identifies one file",
+			"rename one file (and its module header), or check only one of them",
+		})
+}
+
+// UnknownModule builds an E_UNMATCHED_WORD diagnostic for a `use` of a module
+// the project does not load (M19). candidates are the project's module names.
+func UnknownModule(line, col int, name string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+3)
+	for _, cand := range DidYouMean(name, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "modules in this project: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"declare `module "+name+" exposing (...)` in a file named "+name+".belay",
+		"or check the import spelling; `use` imports a module, not a file path")
+	return newErr(EUnmatchedWord, line, col, "unknown module: "+name, hints)
+}
+
+// UnknownModuleItem builds an E_UNMATCHED_WORD diagnostic for `module.item`
+// where the module exists but declares no item of that name (M19).
+func UnknownModuleItem(line, col int, module, item string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+2)
+	for _, cand := range DidYouMean(item, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "items in module `"+module+"`: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"the module header's expose list is the authority for cross-module names",
+		"check the name, or declare it in the module")
+	return newErr(EUnmatchedWord, line, col,
+		"unknown name `"+item+"` in module `"+module+"`", hints)
+}
+
+// UnknownExpose builds an E_UNMATCHED_WORD diagnostic for an expose-list entry
+// that names no declaration in the module (M19).
+func UnknownExpose(line, col int, module, item string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+2)
+	for _, cand := range DidYouMean(item, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "exposable declarations in this module: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"only fn, type, and enum declarations are module-exposed",
+		"routes are entry points, foreigns are project-scoped seams, and laws, verbs, and worlds are project-level")
+	return newErr(EUnmatchedWord, line, col,
+		"module `"+module+"` exposes `"+item+"`, but the file declares no such item", hints)
+}
+
+// NonExposableExpose builds an E_UNMATCHED_WORD diagnostic for an expose-list
+// entry that names a declaration form modules do not expose (M19).
+func NonExposableExpose(line, col int, module, item, kind string) *Err {
+	why := "only fn, type, and enum declarations are module-exposed"
+	switch kind {
+	case "route":
+		why = "routes are HTTP entry points, not module items: call an exposed fn instead"
+	case "foreign":
+		why = "foreigns are project-scoped seams, not module items: cite the seam by its declared name"
+	case "law":
+		why = "laws are project-scoped claims, not module items"
+	case "verb":
+		why = "verbs are registry-level declarations, not module items"
+	case "world":
+		why = "worlds are project-level capability profiles, not module items"
+	case "capability", "interface":
+		why = "capability vocabulary is project-wide (M18), not module-scoped"
+	}
+	return newErr(EUnmatchedWord, line, col,
+		"module `"+module+"` cannot expose "+kind+" `"+item+"`", []string{
+			why,
+			"remove `" + item + "` from the expose list",
+		})
+}
+
 func ReservedName(line, col int, name, kind string) *Err {
 	return newErr(ECollision, line, col,
 		"`"+name+"` is a reserved Base name", []string{

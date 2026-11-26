@@ -46,6 +46,112 @@ type CheckOptions struct {
 	// project check passes the shared project-wide table so an interface
 	// declared in one file types a capability in another.
 	Authority *AuthorityTable
+	// Module is the file's M19 module view: its own namespace, its imports,
+	// the project's module table, and the declaration-provenance table. A nil
+	// context is built from f alone when f has an explicit header; a file
+	// without a header is the implicit legacy boundary and needs none.
+	Module *ModuleContext
+}
+
+// ModuleContext is the checker's per-file view of M19 modules. Visibility is
+// cross-module only: inside Current every item is in scope, while a qualified
+// reference resolves through Imports (or Current itself) and is gated by the
+// target module's expose list.
+type ModuleContext struct {
+	Current     string
+	Explicit    bool
+	Imports     map[string]*Module // qualifier -> imported module
+	Modules     map[string]*Module
+	DeclModules map[string]string // declaration name -> owning module
+}
+
+// qualifierModule resolves a qualifier (`users` or an alias from `use users as
+// u`) to the imported module. A file may always name its own module. An
+// unimported module is not addressable, exactly like a Go package that is not
+// imported.
+func (mc *ModuleContext) qualifierModule(head string) *Module {
+	if mc == nil {
+		return nil
+	}
+	if m := mc.Imports[head]; m != nil {
+		return m
+	}
+	if head == mc.Current {
+		return mc.Modules[head]
+	}
+	return nil
+}
+
+// knownModule reports whether head names a project module, imported or not. It
+// lets a diagnostic distinguish an unimported module from an unknown symbol.
+func (mc *ModuleContext) knownModule(head string) bool {
+	if mc == nil {
+		return false
+	}
+	_, ok := mc.Modules[head]
+	return ok
+}
+
+// owner returns the module that declares name, or "" when the name is not a
+// project declaration.
+func (mc *ModuleContext) owner(name string) string {
+	if mc == nil {
+		return ""
+	}
+	return mc.DeclModules[name]
+}
+
+// explicitModule reports whether the named module exists and has an explicit
+// header. An implicit legacy module is never a qualification boundary.
+func (mc *ModuleContext) explicitModule(name string) bool {
+	if mc == nil {
+		return false
+	}
+	m := mc.Modules[name]
+	return m != nil && m.Explicit
+}
+
+// standaloneModuleContext builds the single-file module view used by `belay
+// run`, `belay build`, and inline checks. Only explicit headers contribute: a
+// legacy file keeps the everything-visible implicit behavior.
+func standaloneModuleContext(f *syntax.File) *ModuleContext {
+	if f == nil || f.Module == nil {
+		return nil
+	}
+	m := &Module{
+		Name:      f.Module.Name,
+		Explicit:  true,
+		Exposes:   append([]string(nil), f.Module.Exposes...),
+		Items:     moduleItems(f.Decls),
+		exposeSet: make(map[string]bool),
+	}
+	for _, item := range m.Exposes {
+		m.exposeSet[item] = true
+	}
+	imports := make(map[string]*Module, len(f.Uses))
+	for _, u := range f.Uses {
+		qual := u.Name
+		if u.Alias != "" {
+			qual = u.Alias
+		}
+		// Only the file's own module is loaded in a standalone check; an
+		// unresolvable import stays absent, exactly as in a project with a
+		// missing module.
+		if u.Name == m.Name {
+			imports[qual] = m
+		}
+	}
+	decls := make(map[string]string, len(m.Items))
+	for name := range m.Items {
+		decls[name] = m.Name
+	}
+	return &ModuleContext{
+		Current:     m.Name,
+		Explicit:    true,
+		Imports:     imports,
+		Modules:     map[string]*Module{m.Name: m},
+		DeclModules: decls,
+	}
 }
 
 // Check checks every function and route body in f. src must be the source that
@@ -101,6 +207,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if standaloneAuthority {
 		auth = authorityFor(f.Decls, syntax.DeclSites(src))
 	}
+	mod := opts.Module
+	if mod == nil {
+		mod = standaloneModuleContext(f)
+	}
 	c := &checker{
 		summary:     &Summary{},
 		foreigns:    foreigns,
@@ -109,6 +219,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		partitions:  partitions,
 		types:       types,
 		auth:        auth,
+		module:      mod,
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
@@ -157,6 +268,9 @@ type checker struct {
 	partitions  map[string]*Partition
 	types       map[string]*TypeDeclInfo
 	auth        *AuthorityTable
+	// module is the file's M19 namespace view; nil for an implicit legacy
+	// file with no imports.
+	module *ModuleContext
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
@@ -933,6 +1047,22 @@ func (c *checker) checkComprehension(fs *FunctionSummary, scope *Scope, x *synta
 // checkSym resolves a value symbol. The lexer merges dotted names, so a symbol
 // may carry a field/method tail; the first segment is the environment lookup.
 func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
+	// M19: `module.item` resolves through the import table before the ordinary
+	// dotted-symbol rules. A local binding owns its head first.
+	if c.module != nil {
+		if head, rest, tail := splitHead(x.Name); tail {
+			if _, inScope := scope.Lookup(head); !inScope {
+				if mod := c.module.qualifierModule(head); mod != nil {
+					if typ, handled := c.checkQualifiedValue(mod, head, rest, x); handled {
+						return typ
+					}
+				} else if c.module.knownModule(head) {
+					c.add(belayerr.UnimportedModule(x.Line, x.Col, head))
+					return UnknownType()
+				}
+			}
+		}
+	}
 	head, rest, tail := splitHead(x.Name)
 	sym, ok := scope.Lookup(head)
 	if !ok {
@@ -978,6 +1108,212 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 	return sym.Type
 }
 
+// checkQualifiedCall resolves a call whose callee is `module.item` or
+// `module.Enum.case` (M19). It reports the qualified-access diagnostics itself
+// and returns handled=true when the callee is module-shaped; handled=false lets
+// the ordinary paths handle a capability method, a field path, or a type
+// namespace.
+func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, expected Type) (bool, Type) {
+	if c.module == nil {
+		return false, Type{}
+	}
+	head, rest, tail := splitHead(sym.Name)
+	if !tail {
+		return false, Type{}
+	}
+	// A local (a capability parameter, a record, a let binding) owns the head
+	// before any module does.
+	if _, inScope := scope.Lookup(head); inScope {
+		return false, Type{}
+	}
+	mod := c.module.qualifierModule(head)
+	if mod == nil {
+		if c.module.knownModule(head) {
+			c.add(belayerr.UnimportedModule(sym.Line, sym.Col, head))
+			return true, UnknownType()
+		}
+		return false, Type{}
+	}
+	// `module.Enum.case(...)`: the item is the enum, the tail names a case.
+	if strings.Contains(rest, ".") {
+		item, caseName, _ := splitHead(rest)
+		kind, ok := mod.Items[item]
+		if !ok {
+			c.add(belayerr.UnknownModuleItem(sym.Line, sym.Col, mod.Name, item, mod.ExposableItems()))
+			return true, UnknownType()
+		}
+		if kind != "enum" {
+			c.add(belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item))
+			return true, UnknownType()
+		}
+		if !mod.ExposesItem(item) {
+			e := belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item)
+			c.add(e)
+			return true, UnknownType()
+		}
+		td := c.types[item]
+		if td == nil || td.Kind != "enum" {
+			return true, UnknownType()
+		}
+		inner := &syntax.CallBodyExpr{
+			Callee: &syntax.SymExpr{Name: item + "." + caseName, Line: sym.Line, Col: sym.Col},
+			Args:   x.Args,
+			Line:   x.Line,
+			Col:    x.Col,
+		}
+		return true, c.checkEnumConstruction(fs, scope, inner, td, caseName, expected)
+	}
+
+	kind, ok := mod.Items[rest]
+	if !ok {
+		c.add(belayerr.UnknownModuleItem(sym.Line, sym.Col, mod.Name, rest, mod.ExposableItems()))
+		return true, UnknownType()
+	}
+	if !isModuleExposable(kind) {
+		c.add(nonExposedDiagnostic(sym.Line, sym.Col, head, mod.Name, rest, kind))
+		return true, UnknownType()
+	}
+	if !mod.ExposesItem(rest) {
+		c.add(belayerr.Private(sym.Line, sym.Col, head+"."+rest, mod.Name, rest))
+		return true, UnknownType()
+	}
+
+	switch kind {
+	case "fn":
+		sig := c.sigs[rest]
+		for i, arg := range x.Args {
+			want := UnknownType()
+			if sig != nil && i < len(sig.Params) {
+				want = sig.Params[i]
+			}
+			got := c.checkExpr(fs, scope, arg, want, "call argument to `"+sym.Name+"`")
+			if !want.IsUnknown() && !c.auth.IsAuthority(want) {
+				c.checkFlowAt(scope, arg, got, want, x.Line, x.Col, "call argument to `"+sym.Name+"`")
+			}
+		}
+		// Callee keeps the qualified spelling (provenance); Target is the bare
+		// shared-dictionary entry the project resolves.
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: sym.Name, Target: rest, Line: x.Line, Col: x.Col})
+		if sig != nil {
+			return true, sig.Return
+		}
+		return true, UnknownType()
+	case "type":
+		if td := c.types[rest]; td != nil && td.Kind == "struct" {
+			return true, c.checkConstruction(fs, scope, x, td)
+		}
+		return true, UnknownType()
+	case "enum":
+		c.add(belayerr.Construction(x.Line, x.Col, rest,
+			"`"+rest+"` is an enum; construct one of its cases",
+			"write `"+head+"."+rest+"."+firstCaseName(c.types[rest])+"(...)`"))
+		return true, UnknownType()
+	}
+	return true, UnknownType()
+}
+
+// checkQualifiedValue resolves a module-qualified value symbol (M19), such as a
+// nullary enum case `module.State.guest` or a type name used as a value.
+func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *syntax.SymExpr) (Type, bool) {
+	if strings.Contains(rest, ".") {
+		item, caseName, _ := splitHead(rest)
+		kind, ok := mod.Items[item]
+		if !ok {
+			c.add(belayerr.UnknownModuleItem(x.Line, x.Col, mod.Name, item, mod.ExposableItems()))
+			return UnknownType(), true
+		}
+		if kind != "enum" || !mod.ExposesItem(item) {
+			if kind == "enum" {
+				c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+item, mod.Name, item))
+			} else {
+				c.add(nonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, item, kind))
+			}
+			return UnknownType(), true
+		}
+		td := c.types[item]
+		if td == nil || td.Kind != "enum" {
+			return UnknownType(), true
+		}
+		if len(td.TypeParams) > 0 {
+			c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+				"`"+td.Name+"."+caseName+"` is not a value",
+				"a parameterized enum case is constructed as `"+qualifier+"."+td.Name+"."+caseName+"(payload)`"))
+			return UnknownType(), true
+		}
+		cs := td.Case(caseName)
+		if cs == nil {
+			c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+				"unknown case `"+caseName+"`",
+				"declared cases: "+strings.Join(td.CaseNames(), ", ")))
+			return Type{Text: td.Name}, true
+		}
+		if cs.HasPayload {
+			c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+				"case `"+caseName+"` takes a payload",
+				"construct it as `"+qualifier+"."+td.Name+"."+caseName+"(value)`"))
+			return Type{Text: td.Name}, true
+		}
+		return Type{Text: td.Name}, true
+	}
+	kind, ok := mod.Items[rest]
+	if !ok {
+		c.add(belayerr.UnknownModuleItem(x.Line, x.Col, mod.Name, rest, mod.ExposableItems()))
+		return UnknownType(), true
+	}
+	if !isModuleExposable(kind) {
+		c.add(nonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, rest, kind))
+		return UnknownType(), true
+	}
+	if !mod.ExposesItem(rest) {
+		c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+rest, mod.Name, rest))
+		return UnknownType(), true
+	}
+	// A type used as a value stays opaque, exactly like the unqualified path.
+	return UnknownType(), true
+}
+
+// isModuleExposable reports whether a declaration kind may appear in an expose
+// list: fn, type, and enum are module items; everything else is project-scoped.
+func isModuleExposable(kind string) bool {
+	switch kind {
+	case "fn", "type", "enum":
+		return true
+	}
+	return false
+}
+
+// nonExposedDiagnostic explains why a qualified reference cannot reach a
+// declaration of a non-exposable kind. Routes are entry points; foreigns are
+// project-scoped seams; the rest are project-level vocabulary.
+func nonExposedDiagnostic(line, col int, qualifier, module, item, kind string) *belayerr.Err {
+	e := belayerr.Private(line, col, qualifier+"."+item, module, item)
+	why := "only fn, type, and enum declarations are module-exposed"
+	switch kind {
+	case "route":
+		why = "routes are HTTP entry points, not module items: call an exposed fn instead"
+	case "foreign":
+		why = "foreigns are project-scoped seams: cite the seam by its declared name, without a module qualifier"
+	case "law":
+		why = "laws are project-scoped claims, not module items"
+	case "verb":
+		why = "verbs are registry-level declarations, not module items"
+	case "world":
+		why = "worlds are project-level capability profiles, not module items"
+	case "interface", "capability":
+		why = "capability vocabulary is project-wide (M18), not module-scoped"
+	}
+	e.Hints = append([]string{why}, e.Hints...)
+	return e
+}
+
+// firstCaseName returns an enum's first declared case for a construction hint.
+func firstCaseName(td *TypeDeclInfo) string {
+	if td == nil || len(td.Cases) == 0 {
+		return "case"
+	}
+	return td.Cases[0].Name
+}
+
 // checkCall checks arguments, records effects and unresolved callees, and
 // returns the call's type. A call to a known function or route is typed by its
 // declared signature (that is how a sanitizer's `Validated<T>` reaches the
@@ -986,6 +1322,16 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 // Unknown, unchanged from M2.
 func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, expected Type) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
+
+	// M19: a qualified call (`users.balance_of(...)` or `u.balance_of(...)`)
+	// resolves through the import table and the target module's expose list.
+	// A local binding of the same spelling wins, so a capability parameter
+	// named like a module keeps its method-call meaning.
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		if handled, typ := c.checkQualifiedCall(fs, scope, x, sym, expected); handled {
+			return typ
+		}
+	}
 
 	// M14a: a call whose callee names a declared type is construction, not a
 	// function call. `Account(...)` builds a struct memberwise;
@@ -1066,6 +1412,17 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			// A bare call. A declared function or foreign types the result;
 			// anything else stays opaque, as before.
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			// M19: between two explicit modules, the shared dictionary is
+			// reached through a qualified name. An unqualified call to a
+			// function owned by another explicit module is E_PRIVATE, not a
+			// silent grant. Implicit legacy modules keep the old everything-
+			// visible rule, so M1-M19 programs are unchanged. Foreigns are
+			// project-scoped seams and are exempt.
+			if c.module != nil && c.module.Explicit && !c.foreigns[calleeExpr.Name] {
+				if owner := c.module.owner(calleeExpr.Name); owner != "" && owner != c.module.Current && c.module.explicitModule(owner) {
+					c.add(belayerr.UnqualifiedCrossModule(calleeExpr.Line, calleeExpr.Col, calleeExpr.Name, owner))
+				}
+			}
 			if sig != nil {
 				return sig.Return
 			}

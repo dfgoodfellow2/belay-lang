@@ -3,6 +3,7 @@ package syntax
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -49,8 +50,23 @@ func (p *parser) parseFile() *File {
 	if p.peek().Kind == TokRegistry {
 		f.Registry = p.parseRegistry()
 	}
+	// The module header (M19) comes before every declaration. A file without
+	// one is an implicit legacy module named by its basename that exposes
+	// everything, so every pre-M19 program keeps its meaning.
+	if p.peek().Kind == TokModule {
+		f.Module = p.parseModule()
+	}
 	for p.err == nil && p.peek().Kind != TokEOF {
 		switch p.peek().Kind {
+		case TokUse:
+			if d := p.parseUse(); d != nil {
+				f.Uses = append(f.Uses, *d)
+			}
+		case TokModule:
+			p.fail(p.peek(), "the module header must be the first declaration",
+				"move `module NAME exposing (...)` to the top of the file",
+				"a file declares exactly one module")
+			return f
 		case TokFn:
 			if d := p.parseFn(); d != nil {
 				f.Decls = append(f.Decls, d)
@@ -105,11 +121,120 @@ func (p *parser) parseFile() *File {
 			return f
 		default:
 			p.fail(p.peek(), "expected a declaration",
-				"expected one of: fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability",
+				"expected one of: module, use, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
 				"found "+describeToken(p.peek()))
 		}
 	}
+	if p.err == nil {
+		p.checkUseImports(f.Uses)
+	}
 	return f
+}
+
+// parseModule parses the `module NAME exposing (item, ...)` header (M19). The
+// module name must match the file basename: the file is the namespace, so a
+// mismatch is deterministic rather than a naming preference.
+func (p *parser) parseModule() *ModuleDecl {
+	p.next() // module
+	nameTok := p.peek()
+	name := p.expectIdent("module name")
+	if p.err != nil {
+		return nil
+	}
+	d := &ModuleDecl{Name: name, Line: nameTok.Line, Col: nameTok.Col}
+	if !p.want(TokExposing, "`exposing` and the module's expose list",
+		"a module header is `module NAME exposing (item, ...)`",
+		"`exposing ()` declares a module that exposes nothing") {
+		return nil
+	}
+	if !p.want(TokLParen, "`(` after `exposing`",
+		"the expose list is a parenthesized list, e.g. `exposing (balance_of)`") {
+		return nil
+	}
+	seen := make(map[string]bool)
+	for p.peek().Kind != TokRParen {
+		itemTok := p.peek()
+		item := p.expectIdent("exposed item name")
+		if p.err != nil {
+			return nil
+		}
+		if seen[item] {
+			p.fail(itemTok, "duplicate exposed item `"+item+"`",
+				"list each exposed item exactly once",
+				"exposure growth appends a new name; repeats add nothing")
+			return nil
+		}
+		seen[item] = true
+		d.Exposes = append(d.Exposes, item)
+		if p.accept(TokComma) {
+			continue
+		}
+		break
+	}
+	if !p.want(TokRParen, "`)` closing the expose list") {
+		return nil
+	}
+	p.checkModuleFilename(d, nameTok)
+	return d
+}
+
+// checkModuleFilename enforces the M19 rule that an explicit module is named by
+// its file. Display names such as `<stdin>` (and test-only names without a
+// .belay suffix) have no basename to compare, so the rule applies only to a
+// .belay file.
+func (p *parser) checkModuleFilename(d *ModuleDecl, tok Token) {
+	base := filepath.Base(p.filename)
+	if !strings.HasSuffix(base, ".belay") {
+		return
+	}
+	want := strings.TrimSuffix(base, ".belay")
+	if want == d.Name {
+		return
+	}
+	p.fail(tok, "module name `"+d.Name+"` does not match the file basename `"+want+"`",
+		"the file is the namespace: users.belay declares `module users`",
+		"rename the file, or rename the module header")
+}
+
+// parseUse parses one namespace import (M19): `use NAME` or `use NAME as
+// ALIAS`. Imports are conventionally grouped after the module header, but the
+// parser accepts them anywhere at the top level and the formatter emits them
+// as one header block.
+func (p *parser) parseUse() *UseDecl {
+	t := p.next() // use
+	d := &UseDecl{Line: t.Line, Col: t.Col}
+	d.Name = p.expectIdent("module name after `use`")
+	if p.err != nil {
+		return nil
+	}
+	if p.accept(TokAs) {
+		d.Alias = p.expectIdent("import alias after `as`")
+		if p.err != nil {
+			return nil
+		}
+	}
+	return d
+}
+
+// checkUseImports rejects two imports bound to the same qualifier. The alias is
+// the qualifier when present, otherwise the module's own name; `use users as u`
+// followed by `use users as u` is a typo, not a useful second import.
+func (p *parser) checkUseImports(uses []UseDecl) {
+	seen := make(map[string]Token)
+	for _, u := range uses {
+		qual := u.Name
+		if u.Alias != "" {
+			qual = u.Alias
+		}
+		if first, ok := seen[qual]; ok {
+			p.fail(Token{Line: u.Line, Col: u.Col},
+				"duplicate import qualifier `"+qual+"`",
+				fmt.Sprintf("already imported at %d:%d", first.Line, first.Col),
+				"give one import a distinct alias: `use NAME as other`")
+			return
+		}
+		seen[qual] = Token{Line: u.Line, Col: u.Col}
+	}
 }
 
 func (p *parser) parseRegistry() *RegistryDecl {

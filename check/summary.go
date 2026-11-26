@@ -18,8 +18,12 @@ type Effect struct {
 type Call struct {
 	Function string
 	Callee   string // dotted callee as written, e.g. `Report.render`
-	Line     int
-	Col      int
+	// Target is the bare shared-dictionary name a module-qualified callee
+	// resolves to (M19), e.g. `balance_of` for `users.balance_of`. It is ""
+	// for an unqualified callee, where Callee is already the dictionary key.
+	Target string
+	Line   int
+	Col    int
 }
 
 // ParamSummary is one parameter as the checker saw it.
