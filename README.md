@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M17 implementation**: the surface
+This repository is the compiler. It is the **M17.5 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -177,8 +177,17 @@ String`, `trim()`, `replace(from, to)`, `starts_with(p)`, `ends_with(p)`, and
 deferred). All of it is byte-level and **differential-pinned byte-identical**
 against the C runtime, including UTF-8 bytes and `\$`. A literal dollar is
 `\$`, and `belay migrate` escapes pre-interpolation literals mechanically.
-**M17.5** is the follow-up demonstration: interpolation plus multi-line literals
-make the self-hosted SMT emitter rewritable readably.
+**M17.5** is the readability demonstration, and it has **landed**: the
+self-hosted SMT emitter was rewritten with interpolation and multi-line
+literals, and its intermediate rows became a real `List<SmtRow>` (the M15.5
+list upgrade the M11 note predicted). The wrappers now read as the SMT grammar
+they emit — `"(assert $text)\n"` instead of a `++` recipe — the frame is a
+`"""` block at its natural shape, and assembly is
+`[line_of(r) for r in rs].join("")`, so the old per-row recursion and its
+~250-row ceiling are gone. Output is **byte-identical** to the pre-rewrite
+emitter and to `vc.SMT()`; the length laws prove (8 in the module, plus the 3
+quantified laws), including a new multi-hole interpolation law the readable
+form made natural to state.
 
 ## The pitch
 
@@ -205,7 +214,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M17
+## Status: M17.5
 
 | Piece | State |
 |---|---|
@@ -219,10 +228,11 @@ base kept small and machine-checked.
 | Type-directed builtin methods: `String.len/prefix/suffix/contains/quote`, `Int.to_str` | done (M10) |
 | UTF-8 byte semantics: `len` is byte length; `quote` escapes non-ASCII bytes | done (M10) |
 | len-concat rewrite (`len(a ++ b)` = `len(a) + len(b)`); strings opaque in proofs | done (M10) |
-| SMT-LIB2 emitter written in Belay: row assembly via `++`, `when`, recursion (M11) | done |
-| Differential harness: Belay emitter bytes == `vc.SMT()` for every VC shape | done (M11) |
-| z3 accepts Belay-emitted text unchanged; verdicts and counterexamples match | done (M11) |
-| Emitter length laws (line wrappers, prefix/suffix, frame, sum) proven by the gate | done (M11) |
+| SMT-LIB2 emitter written in Belay: `when` dispatch, `List<SmtRow>` rows (M11/M15.5) | done |
+| Emitter rewritten with interpolation + multi-line frame; assembly is `List.join` (M17.5) | done |
+| Differential harness: Belay emitter bytes == `vc.SMT()` for every VC shape | done (M11, re-checked M17.5) |
+| z3 accepts Belay-emitted text unchanged; verdicts and counterexamples match | done (M11, re-checked M17.5) |
+| Emitter length laws (wrappers, interpolation, prefix/suffix, frame, sum) proven by the gate | done (8 + 3 at M17.5) |
 | Law claim operands carry the body term grammar: arithmetic, `len(term)`, `++` (M12) | done |
 | `len_concat` central law: `len(a ++ b) == len(a) + len(b)` proven by construction (M12) | done |
 | Translation-level laws: no matching function + fully translatable terms -> PROVEN (M12) | done |
@@ -275,6 +285,8 @@ base kept small and machine-checked.
 | ASCII-only case mapping documented; split/replace edge rules pinned (M17) | done |
 | Differential M17 fixture byte-identical interp vs C (interp, multi-line, methods, UTF-8, `\$`) (M17) | done |
 | `belay migrate` escapes `$` in ordinary literals (string-aware, idempotent) (M17) | done |
+| Self-hosted emitter readable via interpolation + `"""` + `List<SmtRow>`/`join`; no recursion ceiling (M17.5) | done |
+| Differential + z3 + law gates re-run on the rewritten emitter; byte-identical (M17.5) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -316,19 +328,26 @@ base kept small and machine-checked.
 | C v1 limits: no foreigns, no net, routes not runnable entries | documented |
 | Kernel-first self-hosting | partial (M11: emitter in Belay; inference and parser in Go) |
 
-### Self-hosting boundary (M11)
+### Self-hosting boundary (M11, readable as of M17.5)
 
 The proof gate's **text assembly** is written in Belay. `check.VC.SMT()` is
 defined as `SMTPrefix` + every `(kind, text)` row + `SMTSuffix`, and
 `testdata/selfhost/emitter.belay` produces exactly those bytes from the same
-rows: declarations are the text plus a newline, assumptions are
-`(assert …)`, the goal is `(assert (not …))`, and the frame is fixed. The
-differential harness (`check/selfhost_test.go`) runs the Belay module in the
+rows. As of the M17.5 rewrite the module reads like the SMT grammar it emits:
+a `SmtRow` record carries `kind` and `text`, `row_line` dispatches on the kind
+with `when`, each wrapper is one interpolated literal
+(`"(assert $text)\n"`), the frame's fixed text is a multi-line `"""` block,
+and `emit_rows` is `[line_of(r) for r in rs].join("")`. The pre-M17 form needed
+generated row accessors and hand-written concatenation; the rewrite is the
+**readability demonstration** of the self-hosting path.
+
+The differential harness (`check/selfhost_test.go`) runs the Belay module in the
 same interpreter/gym path as `belay run --seed N`, compares byte-for-byte with
 the Go renderer for every VC in the corpus at seeds 1 and 42, feeds the
 emitted text to the unchanged z3 runner, and requires identical verdicts and
-counterexamples. An 83-row condition exercises the recursion beyond the
-fixture sizes.
+counterexamples. An 83-row condition exercises assembly beyond the fixture
+sizes. Assembly is a comprehension join now, so there is **no recursion-depth
+ceiling** any more: the old ~250-row limit is gone.
 
 What stays in Go — and what the milestone deliberately does not claim:
 
@@ -336,13 +355,12 @@ What stays in Go — and what the milestone deliberately does not claim:
   declaration text into SMT-LIB2 is still `check/vc.go`. The intermediate input
   is the row list (`VC.SMTRows()`), which is the seam: Go renders rows, Belay
   assembles text.
-- **The row list is now expressible (M15 upgrade available).** The M11 harness
-  encodes rows as generated constant-returning accessors (`row_count`,
-  `row_kind`, `row_text`) spliced into a marked block, because Belay v1 then had
-  no list literals. M15 removes that limitation: a real `List<Row>` (or a
-  `List<String>` of pre-rendered lines) is now a first-class value, so the
-  accessor workaround can be replaced by a genuine list, with the same recursion
-  over it. The upgrade is a follow-up (M15.5), not part of M15's landed surface.
+- **The row list is a first-class Belay value (M15.5 landed inside M17.5).** The
+  M11 harness originally encoded rows as generated constant-returning accessors
+  (`row_count`, `row_kind`, `row_text`) because Belay had no list literals. M15
+  made lists values; M17.5 replaced the accessors with a real
+  `List<SmtRow>` spliced into the module's `rows()` function. The splice now
+  escapes `$` in generated literals so interpolation cannot re-read row text.
 - **Type inference and the parser** remain Go. Both need data structures the
   body fragment does not have; M15 supplies lists and maps, so a Belay-written
   parser/inference kernel becomes buildable, but neither is implemented.
@@ -352,9 +370,11 @@ term operands now share the body grammar, so `len(out) == len(a) + len(b)` is
 expressible as a `law`. The translator's structural len-concat rewrite makes
 `len(a ++ b)` equal `len(a) + len(b)` by construction: the flagship
 `law len_concat` is PROVEN with no string theory and no function binding
-(`testdata/proof_law_len_concat.belay`). This is the prerequisite the M11 note
-called for; centralizing the emitter's frame laws still waits for first-class
-data structures (arc #2), where the row list becomes a Belay value.
+(`testdata/proof_law_len_concat.belay`). The M17.5 rewrite states the emitter's
+length laws directly on its interpolated literals: 8 PROVEN in `emitter.belay`
+(the three wrappers, a two-hole `tagged_line` interpolation law, the frame's
+total length, its 16-byte prefix, its 24-byte suffix, and the assembly-sum
+identity) plus the 3 quantified laws in `emitter_laws.belay`.
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
 something: it checks the boring, simply-typed core locally, records the
@@ -964,6 +984,7 @@ belay/
   check/z3.go                # Solver interface, z3 subprocess, model parser;
                              #   CheckSMT() feeds an alternative renderer's text
   check/selfhost_test.go     # M11 differential harness: Belay emitter bytes == vc.SMT()
+                             #   (M17.5: splices a List<SmtRow> rows() body)
   check/proof.go             # proof orchestration, laws, call obligations
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
@@ -1027,8 +1048,8 @@ belay/
   testdata/proof_bitblast_ring.belay      # ring identities PROVEN by bitblast (M13)
   testdata/proof_bitblast_wrap.belay      # order claim VIOLATED at INT64_MIN (M13)
   testdata/proof_divisible_by.belay       # divisible_by: UNKNOWN fast, PROVEN (M13)
-  testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
-                                          #   rows via generated row_* accessors; 7 length laws
+  testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11, M17.5 rewrite)
+                                          #   List<SmtRow>, interpolation, """ frame; 8 length laws
   testdata/selfhost/emitter_laws.belay    # quantified emitter length laws: PROVEN (M11)
   backend/testdata/differential/strings.belay # interp vs C byte parity with UTF-8
   backend/testdata/differential/divmod.belay # M13 `/`/`%` Go-truncation parity
@@ -1188,18 +1209,18 @@ Lean-formalizable kernel behind it is not built yet.
   match its quantifiers. A law with no matching function is VACUOUS unless its
   terms are fully translatable, in which case it is a translation-level law and
   is decided directly (M12).
-- The self-hosted emitter (M11) assembles **text only**. Terms, sorts, and
-  sanitized symbol names are rendered in Go, and the intermediate row list is
-  still encoded as generated Belay accessor functions (`row_count`/`row_kind`/
-  `row_text`) spliced into the module. M15 landed first-class lists, so a real
-  `List<String>` of rendered rows is now expressible; the accessor workaround
-  remains only until the **M15.5** upgrade replaces it. Recursion depth is the
-  row count, bounded by the interpreter's 256-frame guard, so a condition with
-  ~250+ rows is outside the current encoding. Type inference and the parser
-  remain Go. The quantified law form carries terms as of M12, so
-  `len(out) == len(a) + len(b)` is stated as a `law` (see `len_concat`);
-  centralizing the emitter's frame laws is the M15.5 follow-up (it needed both
-  the term-carrying law form and first-class lists, which have now landed).
+- The self-hosted emitter (M11, readable as of M17.5) assembles **text only**.
+  Terms, sorts, and sanitized symbol names are rendered in Go. The intermediate
+  row list is a first-class `List<SmtRow>` spliced into the module's `rows()`
+  function: the M15.5 list upgrade landed inside M17.5, replacing the M11
+  `row_count`/`row_kind`/`row_text` accessors. Assembly is
+  `[line_of(r) for r in rs].join("")`, so there is no recursion-depth ceiling;
+  an arbitrarily long condition is bounded only by fuel and memory. Type
+  inference and the parser remain Go. The quantified law form carries terms as
+  of M12, so `len(out) == len(a) + len(b)` is stated as a `law` (see
+  `len_concat`); the emitter's own length laws are stated as `ensures`
+  postconditions on its interpolated literals (8 PROVEN, including the
+  `tagged_line` two-hole interpolation law).
 - A body that uses syntax outside the current grammar (for example `match`, or
   `>`/`>=` as body infix operators) stays opaque for formatting and is reported
   by `belay check` as `E_PARSE` with absolute positions, rather than rejected at

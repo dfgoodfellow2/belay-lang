@@ -1,14 +1,23 @@
 # testdata/selfhost/emitter.belay — the SMT-LIB2 text emitter, written in Belay.
 #
-# This is the first piece of self-hosting (M11): the text-assembly half of
-# `check.VC.SMT()` lives here instead of Go. The term-level half — turning typed
-# terms, sorts, and declarations into text — stays in Go. The intermediate
-# input is a list of (kind, text) rows, carried below as the generated
-# `row_count` / `row_kind` / `row_text` functions. Belay v1 has no list or row
-# literals and its entry points take capability parameters only, so the row
-# list is encoded as constant-returning accessors; `check/selfhost_test.go`
-# replaces the BEGIN/END ROWS block with the rows of a real verification
-# condition before every differential run.
+# This is the text-assembly half of `check.VC.SMT()` living in Belay instead of
+# Go (M11), rewritten with the M17 string ergonomics (M17.5). The term-level
+# half — turning typed terms, sorts, and declarations into text — stays in Go.
+# The intermediate input is a list of (kind, text) rows, a real `List<SmtRow>`
+# as of M15: `check/selfhost_test.go` replaces the BEGIN/END ROWS block with the
+# rows of a verification condition before every differential run.
+#
+# The rewrite is the readability demonstration. The pre-M17 form needed
+# generated row accessors and hand-written `++` chains; this version reads like
+# the SMT grammar it emits:
+#
+#   * interpolation (`$text`, `${expr}`) writes each wrapper as one literal —
+#     `"(assert $text)\n"` is the assumption line, not a concatenation recipe;
+#   * multi-line `"""` literals carry the fixed frame text at its natural shape,
+#     with Swift-style stripping so the source indentation is not part of the
+#     bytes;
+#   * the rows are a `List<SmtRow>` and the body is a comprehension joined with
+#     the M17 `List.join`, so there is no per-row recursion and no row ceiling.
 #
 # The assembly contract, mirrored byte-for-byte from check/vc.go:
 #
@@ -20,17 +29,29 @@
 #
 # Rows arrive in canonical order — uninterpreted sort, declarations,
 # assumptions, negated goal — so the emitter never reorders or inspects them.
-# It wraps and concatenates, and nothing else. That is deliberate: the
-# trusted text surface is this small, and the differential test holds it to
-# byte equality with the Go renderer.
+# It wraps and concatenates, and nothing else. That is deliberate: the trusted
+# text surface is this small, and the differential test holds it to byte
+# equality with the Go renderer.
 #
 # The `ensures` claims are the emitter's length laws, proved by the M3 gate
-# (`belay proof testdata/selfhost/emitter.belay`): every line's byte length is
+# (`belay proof testdata/selfhost/emitter.belay`): each line's byte length is
 # its text length plus its fixed wrapper, the frame's length is the body plus
-# 40, and the prefix occupies exactly 16 bytes. String values stay opaque to
-# SMT (M10 policy); the provable shadow of "the output starts with
-# `(set-logic ALL)`" is its exact byte length, and the bytes themselves are
-# pinned by the differential test and by z3 accepting the emitted script.
+# 40, and the prefix/suffix occupy exactly 16/24 bytes. Interpolation lengths
+# are provable by construction (the len-concat rewrite), so the laws are stated
+# directly on the interpolated literals: the M17 form proves the same set plus
+# `tagged_line`, a two-hole line that pins the multi-part interpolation law.
+# String values stay opaque to SMT (M10 policy); the provable shadow of "the
+# output starts with `(set-logic ALL)`" is its exact byte length, and the bytes
+# themselves are pinned by the differential test and by z3 accepting the
+# emitted script.
+
+# SmtRow is one unit of text assembly: a kind that selects the wrapper and the
+# term text the translator rendered. Kind values are the SMTKind wire format:
+# 0 declaration, 1 assumption, 2 goal.
+type SmtRow {
+  kind: Int
+  text: String
+}
 
 # --- text assembly ---------------------------------------------------------
 
@@ -39,19 +60,20 @@
 fn decl_line(text: String) -> String
   ensures smt.eq(n, want)
 {
-  let line = text ++ "\n"
+  let line = "$text\n"
   let n = line.len()
   let text_len = text.len()
   let want = text_len + 1
   line
 }
 
-# assume_line emits one assumption row: `(assert <text>)` plus a newline.
-# The wrapper is 8 bytes and the closing `)` plus newline is 2.
+# assume_line emits one assumption row: `(assert <text>)` plus a newline. The
+# interpolation reads as the wrapper it is; the closing `)` plus newline is 2
+# bytes on top of the 8-byte `(assert ` opener.
 fn assume_line(text: String) -> String
   ensures smt.eq(n, want)
 {
-  let line = "(assert " ++ text ++ ")\n"
+  let line = "(assert $text)\n"
   let n = line.len()
   let text_len = text.len()
   let want = text_len + 10
@@ -63,17 +85,30 @@ fn assume_line(text: String) -> String
 fn goal_line(text: String) -> String
   ensures smt.eq(n, want)
 {
-  let line = "(assert (not " ++ text ++ "))\n"
+  let line = "(assert (not $text))\n"
   let n = line.len()
   let text_len = text.len()
   let want = text_len + 16
   line
 }
 
-# row_line dispatches one (kind, text) row to its line form. Kind values are
-# the SMTKind wire format: 0 declaration, 1 assumption, 2 goal. Only those
-# three exist; anything else falls to the goal wrapper, which keeps the
-# function total without inventing a silent drop.
+# tagged_line is not on the emission path. It exists to state the multi-part
+# interpolation law the M17 form makes natural: a line built from two String
+# holes and three literal runs has length tag + text + 4, proved by the same
+# len-concat rewrite that proves the wrappers above. It is the provability
+# gain, recorded as a law rather than claimed in prose.
+fn tagged_line(tag: String, text: String) -> String
+  ensures smt.eq(n, want)
+{
+  let line = "[$tag] $text\n"
+  let n = line.len()
+  let want = tag.len() + text.len() + 4
+  line
+}
+
+# row_line dispatches one (kind, text) row to its line form. Only the three
+# declared kinds exist; anything else falls to the goal wrapper, which keeps
+# the function total without inventing a silent drop.
 fn row_line(kind: Int, text: String) -> String
 {
   when is_zero(kind) {
@@ -85,31 +120,41 @@ fn row_line(kind: Int, text: String) -> String
   }
 }
 
-# emit_rows assembles rows i..n-1 in order. Right recursion, because the
-# accumulator would copy the whole prefix once per row; the emitted text is at
-# most a few kilobytes per verification condition. Recursion depth is the row
-# count (the interpreter's default call-depth guard is 256, so the emitter is
-# documented as handling fewer than ~250 rows per condition).
-fn emit_rows(i: Int, n: Int) -> String
+# line_of selects one row's line. Field access into the record is the whole
+# adapter: the kind chooses the wrapper, the text is carried verbatim.
+fn line_of(r: SmtRow) -> String
 {
-  when is_at_least(i, n) {
-    ""
-  } else {
-    row_line(row_kind(i), row_text(i)) ++ emit_rows(i + 1, n)
-  }
+  row_line(r.kind, r.text)
+}
+
+# emit_rows joins every row's line in order. The comprehension is the M15
+# iteration form and `List.join("")` is the M17 concatenation, so assembly is
+# a single declarative line with no recursion-depth ceiling.
+fn emit_rows(rs: List<SmtRow>) -> String
+{
+  [line_of(r) for r in rs].join("")
 }
 
 # frame wraps the assembled row text in the SMT-LIB2 prefix and suffix. The
 # fixed text is 16 bytes before and 24 bytes after the body; the ensures pins
-# all three facts (prefix length, suffix length, total length).
+# all three facts (prefix length, suffix length, total length). The blank line
+# before each closing `"""` is the Swift idiom that keeps the trailing newline;
+# the closing delimiter's indentation is stripped from every content line.
 fn frame(body: String) -> String
   ensures smt.eq(n, want)
   ensures smt.eq(prefix_len, 16)
   ensures smt.eq(suffix_len, 24)
 {
-  let head = "(set-logic ALL)\n"
-  let tail = "(check-sat)\n(get-model)\n"
-  let out = head ++ body ++ tail
+  let head = """
+    (set-logic ALL)
+
+    """
+  let tail = """
+    (check-sat)
+    (get-model)
+
+    """
+  let out = "${head}${body}${tail}"
   let n = out.len()
   let body_len = body.len()
   let prefix_len = head.len()
@@ -121,7 +166,7 @@ fn frame(body: String) -> String
 # emit_vc is the whole script: prefix, every row, suffix.
 fn emit_vc() -> String
 {
-  frame(emit_rows(0, row_count()))
+  frame(emit_rows(rows()))
 }
 
 # emitted_length states the assembly law's arithmetic core: the emitted length
@@ -147,26 +192,11 @@ fn main() -> String
 # block with the rows of each differential case; the sample keeps the module
 # runnable and checkable on its own, and its output is pinned by a test.
 # BEGIN ROWS
-fn row_count() -> Int
+fn rows() -> List<SmtRow>
 {
-  2
-}
-
-fn row_kind(i: Int) -> Int
-{
-  when is_zero(i) {
-    0
-  } else {
-    2
-  }
-}
-
-fn row_text(i: Int) -> String
-{
-  when is_zero(i) {
-    "(declare-const n Int)"
-  } else {
-    "(= n n)"
-  }
+  [
+    SmtRow(kind: 0, text: "(declare-const n Int)"),
+    SmtRow(kind: 2, text: "(= n n)")
+  ]
 }
 # END ROWS
