@@ -1,0 +1,13 @@
+# Grok g01d: the field-on-tainted laundering path.
+type Account {
+  secret: String
+}
+
+fn sink(s: Validated<String>) -> Int {
+  1
+}
+
+fn launder_field(input: Tainted<Account>) -> Int {
+  let x = input.secret
+  sink(x)
+}

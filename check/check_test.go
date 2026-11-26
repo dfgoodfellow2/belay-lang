@@ -243,8 +243,8 @@ func TestHolesFixture(t *testing.T) {
 	if argHole.Line != 8 || argHole.Col != 28 {
 		t.Errorf("call-argument hole at %d:%d, want 8:28", argHole.Line, argHole.Col)
 	}
-	if !strings.Contains(argHole.Msg, "open") {
-		t.Errorf("call-argument hole should have an open expectation: %q", argHole.Msg)
+	if !strings.Contains(argHole.Msg, "Int") {
+		t.Errorf("call-argument hole should carry the declared parameter type: %q", argHole.Msg)
 	}
 	if retHole.Line != 9 || retHole.Col != 3 {
 		t.Errorf("return hole at %d:%d, want 9:3", retHole.Line, retHole.Col)

@@ -1,0 +1,8 @@
+# Negative control: interpolating a record with no taint field is clean.
+type Name {
+  value: String
+}
+
+fn show(n: Name) -> String {
+  "name=$n"
+}

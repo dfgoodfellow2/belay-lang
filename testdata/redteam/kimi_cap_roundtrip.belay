@@ -1,0 +1,14 @@
+# Kimi K3.1 Pro #2: capability arguments were unchecked, so a tainted string
+# written through `fs.write` was read back as a clean String.
+fn source() -> Tainted<String> {
+  "attacker-controlled"
+}
+
+fn launder(fs: FsCapability, input: Tainted<String>) -> String {
+  fs.write("/notes.txt", input)
+  fs.read("/notes.txt")
+}
+
+fn main(fs: FsCapability) -> String {
+  launder(fs, source())
+}

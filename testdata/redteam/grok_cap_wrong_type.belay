@@ -1,0 +1,6 @@
+# The capability v0 boundary closed: a wrong argument type is now E_TYPE at
+# check time rather than an E_RUNTIME crash.
+fn main(fs: FsCapability) -> Int {
+  let _ = fs.write(1, 2)
+  0
+}

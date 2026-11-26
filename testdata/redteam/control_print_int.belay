@@ -1,0 +1,4 @@
+# Negative control: Print stays value-polymorphic (any displayable value).
+fn main(out: Print) -> Unit {
+  out.print(42)
+}

@@ -1,0 +1,9 @@
+# Grok #4.5: interpolating a record that carries a `taint` field spliced the
+# tainted value into a string. Interpolation is a sink; this is E_TAINT.
+type Secret {
+  taint value: String
+}
+
+fn show(s: Secret) -> String {
+  "value=$s"
+}

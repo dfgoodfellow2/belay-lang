@@ -1,0 +1,9 @@
+# Grok g01: a generic identity preserves the Tainted wrapper; returning it as
+# String is E_TAINT.
+fn identity<T>(x: T) -> T {
+  x
+}
+
+fn launder(input: Tainted<String>) -> String {
+  identity(input)
+}

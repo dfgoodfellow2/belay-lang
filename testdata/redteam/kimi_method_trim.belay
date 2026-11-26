@@ -1,0 +1,11 @@
+# Kimi K3.1 Pro #1 (method variant): a method call on `Tainted<String>` used to
+# yield Unknown and flow out clean. The opaque result is now Tainted<Unknown>.
+fn launder(input: Tainted<String>) -> String {
+  input.trim()
+}
+
+fn main(print: Print) -> String {
+  let stolen = launder("  attacker-controlled  ")
+  print.print(stolen)
+  stolen
+}

@@ -307,9 +307,15 @@ func enumNeedsType(line, col int, typ, caseName string) *belayerr.Err {
 
 // fieldAccessType resolves a dotted access chain against declared types.
 // `acct.balance` on an `Account` yields the field's declared type; a `taint`
-// field yields `Tainted<T>`, which the M8 flow rule treats as a source. A
-// receiver whose declared shape is not a struct keeps the M2 opaque answer, so
-// capability and foreign field access is unchanged.
+// field yields `Tainted<T>`, which the M8 flow rule treats as a source.
+//
+// M22: a field read through a `Tainted<R>` receiver is itself tainted. The
+// wrapper is unwrapped only to resolve the field's declared type, and the
+// result is re-wrapped `Tainted<FieldType>` (deep taint through declared
+// structs). This closes the `box.secret` laundering path: a field of a tainted
+// record can never flow out as a clean value. A receiver whose declared shape
+// is not a struct keeps the M2 opaque answer, so capability and foreign field
+// access is unchanged.
 func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type {
 	parts := strings.Split(path, ".")
 	if len(parts) < 2 {
@@ -320,9 +326,21 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 		return UnknownType()
 	}
 	typ := sym.Type
+	tainted := typ.IsTainted()
 	for i := 1; i < len(parts); i++ {
+		if inner, ok := typ.TaintedInner(); ok {
+			typ = inner
+			tainted = true
+		} else if typ.IsTainted() {
+			// A union or nested tainted wrapper with no single payload: keep
+			// the opaque answer but never lose the taint.
+			tainted = true
+		}
 		td := c.types[typeHead(typ.Text)]
 		if td == nil || td.Kind != "struct" {
+			if tainted {
+				return TaintOf(UnknownType())
+			}
 			return UnknownType()
 		}
 		f := td.Field(parts[i])
@@ -332,6 +350,11 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 		}
 		typ = f.Type
 		if f.Taint {
+			typ = TaintOf(typ)
+		}
+		if tainted {
+			// Deep taint: any field read through a tainted receiver carries
+			// the outer taint.
 			typ = TaintOf(typ)
 		}
 	}

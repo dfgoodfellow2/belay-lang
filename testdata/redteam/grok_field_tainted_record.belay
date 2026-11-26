@@ -1,0 +1,9 @@
+# Grok #4.2: field access on a tainted record produced a clean value.
+type Account {
+  balance: Int
+}
+
+fn leak(t: Tainted<Account>) -> Int {
+  let b: Int = t.balance
+  b
+}

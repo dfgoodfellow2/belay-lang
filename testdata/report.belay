@@ -8,7 +8,7 @@ scope Student(id: S)
 
 fn student_report(p: Principal<Student> | Principal<Teacher>,
                   student_db: DbCapability<School("apsis")>,
-                  id: S) -> Report<Private>
+                  id: Int) -> Report<Private>
   requires live(p)
   requires lawful_student_data_access(p, id)      # one composite line replaces three
   ensures safe_report_render(result, student_db, id)

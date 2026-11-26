@@ -1,0 +1,9 @@
+# Negative control: an ordinary clean String flow checks clean.
+fn trim_it(x: String) -> String {
+  let t = x.trim()
+  t
+}
+
+fn main(out: Print) -> Unit {
+  out.print("ok")
+}

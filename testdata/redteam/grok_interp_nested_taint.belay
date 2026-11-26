@@ -1,0 +1,10 @@
+# Grok #4.5 (nested variant): a declared enum whose payload is Tainted<String>
+# renders the tainted payload. Interpolation rejects it at the sink.
+enum Box2<T> {
+  wrap(v: T)
+}
+
+fn show(input: Tainted<String>) -> String {
+  let b: Box2<Tainted<String>> = Box2.wrap(input)
+  "value=$b"
+}

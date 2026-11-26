@@ -1,0 +1,5 @@
+# Grok #4.1: a built-in method on a tainted receiver produced a clean Int.
+fn leak(t: Tainted<String>) -> Int {
+  let n: Int = t.len()
+  n
+}

@@ -878,6 +878,21 @@ func (c *checker) checkInterp(fs *FunctionSummary, scope *Scope, x *syntax.Inter
 			c.add(e)
 			continue
 		}
+		if field, ok := c.taintCarrier(t); ok {
+			// M22: a declared record with a `taint` field (or a type with a
+			// nested Tainted payload) renders that tainted value to text. The
+			// rendered string inherits the taint, so interpolation is the sink.
+			srcLine, srcCol := c.taintSource(scope, seg.Expr)
+			e := belayerr.TaintedFlow(line, col, t.String(), builtins.String, srcLine, srcCol)
+			e.Hints = append(e.Hints,
+				"interpolation is a sink: this value carries tainted data and would splice it into a string")
+			if field != "" {
+				e.Hints = append(e.Hints,
+					"field `"+field+"` is declared `taint`: sanitize it before rendering the record")
+			}
+			c.add(e)
+			continue
+		}
 		if c.displayable(t) {
 			continue
 		}
@@ -919,6 +934,47 @@ func (c *checker) displayable(t Type) bool {
 	}
 	_, declared := c.types[head]
 	return declared
+}
+
+// taintCarrier reports whether t renders tainted data even though it is not
+// itself a `Tainted<...>`: a declared record carrying a `taint` field (or a
+// field whose type is itself tainted, recursively), or a type with a nested
+// `Tainted<...>` argument. The returned name is the field that carries the
+// taint, when known. Interpolation is a sink, so such a value is E_TAINT
+// (M22, the record-interpolation bypass).
+func (c *checker) taintCarrier(t Type) (string, bool) {
+	if t.Unknown {
+		return "", false
+	}
+	if strings.Contains(t.Text, taintHead+"<") {
+		return "", true
+	}
+	td := c.types[typeHead(t.Text)]
+	if td == nil {
+		return "", false
+	}
+	return c.typeTaintField(td, make(map[string]bool))
+}
+
+// typeTaintField walks a declared type's fields (following nested declared
+// records) looking for a `taint` field or a field of tainted type.
+func (c *checker) typeTaintField(td *TypeDeclInfo, seen map[string]bool) (string, bool) {
+	if td == nil || seen[td.Name] {
+		return "", false
+	}
+	seen[td.Name] = true
+	for i := range td.Fields {
+		f := &td.Fields[i]
+		if f.Taint || strings.Contains(f.Type.Text, taintHead+"<") {
+			return f.Name, true
+		}
+		if inner := c.types[typeHead(f.Type.Text)]; inner != nil {
+			if name, ok := c.typeTaintField(inner, seen); ok {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // checkUnary types a prefix operator. v1 has exactly unary `-` over Int.
@@ -1014,12 +1070,16 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 	case *syntax.SymExpr:
 		return c.checkSym(scope, x)
 	case *syntax.FieldBodyExpr:
-		c.checkExpr(fs, scope, x.Recv, UnknownType(), "")
+		recvT := c.checkExpr(fs, scope, x.Recv, UnknownType(), "")
 		if path, ok := accessPath(x); ok {
 			return c.fieldAccessType(scope, path, x.Line, x.Col)
 		}
 		// Field access on an undeclared receiver (a capability result, a
-		// foreign value) has no declared shape until the stdlib exists.
+		// foreign value) has no declared shape until the stdlib exists. A
+		// tainted receiver must not launder through that opacity (M22).
+		if recvT.IsTainted() {
+			return TaintOf(UnknownType())
+		}
 		return UnknownType()
 	case *syntax.NamedArgExpr:
 		c.add(belayerr.Construction(x.Line, x.Col, "call",
@@ -1526,6 +1586,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		return c.checkGenericCall(fs, scope, x, sig, callee)
 	}
 
+	argTypes := make([]Type, len(x.Args))
 	for i, arg := range x.Args {
 		if capCall {
 			break
@@ -1537,6 +1598,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			expected = fsig.Params[i]
 		}
 		got := c.checkExpr(fs, scope, arg, expected, "call argument to `"+callee+"`")
+		argTypes[i] = got
 		// Capability parameters are owned by the project's E_NO_CAP check;
 		// flowing them here would double-report the same argument as E_TYPE.
 		if !expected.IsUnknown() && !c.auth.IsAuthority(expected) {
@@ -1602,19 +1664,40 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 			return c.checkCapabilityMethodCall(fs, scope, x, sym.Type, method)
 		}
-		// A non-authority local receiver: not a callable method surface.
+		// A non-authority local receiver: not a callable method surface. Its
+		// result is opaque, but opacity must not launder taint: a tainted
+		// receiver (or tainted argument) makes the result Tainted<Unknown>
+		// (M22, the `input.trim()` bypass).
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
-		return UnknownType()
+		return c.opaqueCallResult(sym.Type, argTypes)
 	case *syntax.FieldBodyExpr:
 		// `f(x).g(...)`: check the receiver chain, then stay opaque.
-		c.checkExpr(fs, scope, calleeExpr.Recv, UnknownType(), "")
+		recvT := c.checkExpr(fs, scope, calleeExpr.Recv, UnknownType(), "")
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
-		return UnknownType()
+		return c.opaqueCallResult(recvT, argTypes)
 	default:
-		c.checkExpr(fs, scope, x.Callee, UnknownType(), "")
+		recvT := c.checkExpr(fs, scope, x.Callee, UnknownType(), "")
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
-		return UnknownType()
+		return c.opaqueCallResult(recvT, argTypes)
 	}
+}
+
+// opaqueCallResult types an opaque call (a method on a non-authority value, or
+// an unresolvable receiver). The result is Unknown, but if the receiver or any
+// argument is tainted the result is Tainted<Unknown>: an opaque surface must
+// propagate taint rather than strip it. This is the M22 rule that closes the
+// method-receiver laundering family (`input.trim()`, `t.len()`, etc.).
+func (c *checker) opaqueCallResult(recvType Type, argTypes []Type) Type {
+	tainted := recvType.IsTainted()
+	for _, t := range argTypes {
+		if t.IsTainted() {
+			tainted = true
+		}
+	}
+	if tainted {
+		return TaintOf(UnknownType())
+	}
+	return UnknownType()
 }
 
 // checkGenericCall checks a call to a generic function (M20). It infers the
@@ -1758,10 +1841,50 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			"capability method calls are positional")
 		c.add(e)
 	}
-	for _, arg := range x.Args {
-		c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+m.String(head)+"`")
+	// M22: check every argument against the declared parameter type. This
+	// closes the capability-argument taint hole (`fs.write(tainted)` then
+	// `fs.read` returned a clean value; `audit.record(tainted)` forged log
+	// entries). `Print` keeps its documented v0 value-polymorphism: it accepts
+	// any displayable value at run time, so only taint is rejected there.
+	printHead := c.isPrintHead(head)
+	for i, arg := range x.Args {
+		want := UnknownType()
+		if i < len(m.Params) {
+			want = m.Params[i].Type
+		}
+		where := "argument " + strconv.Itoa(i+1) + " to `" + m.String(head) + "`"
+		got := c.checkExpr(fs, scope, arg, want, where)
+		if want.IsUnknown() {
+			continue
+		}
+		if printHead {
+			if got.IsTainted() {
+				line, col := exprPos(arg)
+				srcLine, srcCol := c.taintSource(scope, arg)
+				e := belayerr.TaintedFlow(line, col, got.String(), want.String(), srcLine, srcCol)
+				e.Hints = append(e.Hints,
+					"`Print` accepts any displayable value but not a tainted one",
+					"sanitize the value first (`Tainted<T>` -> `Validated<T>`)")
+				c.add(e)
+			}
+			continue
+		}
+		c.checkFlowAt(scope, arg, got, want, x.Line, x.Col, where)
 	}
 	return m.Return
+}
+
+// isPrintHead reports whether the authority head's interface closure includes
+// the Base `Print` interface, whose methods are value-polymorphic at run time
+// (the declared parameter type is String as a v0 stand-in for "any displayable
+// value"). It is used to exempt only the taint check from the exact-type rule.
+func (c *checker) isPrintHead(head string) bool {
+	for _, name := range c.auth.closureNames(head) {
+		if name == "Print" {
+			return true
+		}
+	}
+	return false
 }
 
 // checkBuiltinCall resolves a method call whose receiver is a built-in value
