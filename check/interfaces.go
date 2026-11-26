@@ -721,6 +721,7 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 		}
 		name := x.Interface + "." + m.Name + " for " + x.For
 		c.checkFunction(name, "impl", nil, m.Params, m.Return, msite, bs, haveBody)
+		c.checkContractWords(m.Contracts, msite)
 	}
 }
 

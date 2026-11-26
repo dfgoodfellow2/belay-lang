@@ -35,6 +35,22 @@ func checkFixture(t *testing.T, name string) *check.Result {
 	return check.Check(src, f)
 }
 
+// checkProjectFixture parses and checks several testdata files as one project.
+// A file that cites composites declared in another file needs this context.
+func checkProjectFixture(t *testing.T, names ...string) *check.Project {
+	t.Helper()
+	sources := make([]check.Source, 0, len(names))
+	for _, name := range names {
+		path := filepath.Join("..", "testdata", name)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read fixture %s: %v", name, err)
+		}
+		sources = append(sources, check.Source{Name: path, Src: src})
+	}
+	return check.LoadProject(sources)
+}
+
 func TestUnify(t *testing.T) {
 	intT := check.Type{Text: "Int"}
 	strT := check.Type{Text: "String"}
@@ -121,7 +137,18 @@ func TestScopeShadowingAndCandidates(t *testing.T) {
 }
 
 func TestCheckReportFixtureSummary(t *testing.T) {
-	res := checkFixture(t, "report.belay")
+	// report.belay cites composites declared in the project's VERBS registry,
+	// so it is checked in project context: a composite citation that is not in
+	// scope is an E_UNMATCHED_WORD (M23).
+	p := checkProjectFixture(t, "report.belay", "verbs.belay")
+	pf, ok := p.File(filepath.Join("..", "testdata", "report.belay"))
+	if !ok {
+		t.Fatal("project missing report.belay")
+	}
+	res := pf.Result
+	if res == nil {
+		t.Fatal("report.belay was not checked")
+	}
 	if len(res.Errors) != 0 {
 		t.Fatalf("report.belay should check clean, got %v", res.Errors)
 	}
@@ -731,5 +758,111 @@ func TestListJoinRequiresStringElements(t *testing.T) {
 `)
 	if len(ok.Errors) != 0 {
 		t.Fatalf("List<String>.join rejected: %v", ok.Errors)
+	}
+}
+
+// TestContractTypoIsUnmatchedWord pins M23: a contract citation that matches
+// no candidate word is a loud E_UNMATCHED_WORD naming the typo and the nearest
+// real word, not a silently opaque predicate that degrades the proof gate to
+// an unexplained UNKNOWN.
+func TestContractTypoIsUnmatchedWord(t *testing.T) {
+	res := checkSource(t, `fn f(n: Int) -> Int
+  ensures is_positve(n)
+{
+  n
+}
+`)
+	matches := errorsWithCode(res.Errors, belayerr.EUnmatchedWord)
+	if len(matches) != 1 {
+		t.Fatalf("E_UNMATCHED_WORD count = %d, want 1: %v", len(matches), res.Errors)
+	}
+	e := matches[0]
+	if !strings.Contains(e.Msg, "is_positve") {
+		t.Errorf("message = %q, want the typo named", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "is_positive") {
+		t.Errorf("hints missing nearest candidate `is_positive`:\n%s", joined)
+	}
+}
+
+// TestWhenTypoIsUnmatchedWord is the when-condition twin of the contract test.
+func TestWhenTypoIsUnmatchedWord(t *testing.T) {
+	res := checkSource(t, `fn f(n: Int) -> Int
+{
+  when is_postive(n) { 1 } else { 0 }
+}
+`)
+	matches := errorsWithCode(res.Errors, belayerr.EUnmatchedWord)
+	if len(matches) != 1 {
+		t.Fatalf("E_UNMATCHED_WORD count = %d, want 1: %v", len(matches), res.Errors)
+	}
+	e := matches[0]
+	if !strings.Contains(e.Msg, "is_postive") {
+		t.Errorf("message = %q, want the typo named", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "is_positive") {
+		t.Errorf("hints missing nearest candidate `is_positive`:\n%s", joined)
+	}
+}
+
+// TestCoreContractWordStaysOpaque pins the other half of M23: the core opaque
+// vocabulary (live, precedes, ...) resolves, so it is not an error. Its meaning
+// stays opaque to the proof fragment, which is the seam's design.
+func TestCoreContractWordStaysOpaque(t *testing.T) {
+	res := checkSource(t, `fn f(p: Principal<Student>) -> Int
+  requires live(p)
+{
+  0
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("core word `live` must resolve, got %v", res.Errors)
+	}
+}
+
+// TestDispatchPartitionTypoIsUnmatchedWord checks the dispatch case path: a
+// case word that is not a partition verb is an E_UNMATCHED_WORD, while the
+// correctly spelled partition is unchanged.
+func TestDispatchPartitionTypoIsUnmatchedWord(t *testing.T) {
+	const bad = `law status_partition:
+  for s: String
+  ready(s) or pending(s)
+
+fn f(s: String) -> Int
+{
+  dispatch s on status_partition {
+    when ready(s) { 1 }
+    when pendng(s) { 2 }
+  }
+  0
+}
+`
+	res := checkSource(t, bad)
+	matches := errorsWithCode(res.Errors, belayerr.EUnmatchedWord)
+	if len(matches) != 1 {
+		t.Fatalf("E_UNMATCHED_WORD count = %d, want 1: %v", len(matches), res.Errors)
+	}
+	if !strings.Contains(matches[0].Msg, "pendng") {
+		t.Errorf("message = %q, want the typo named", matches[0].Msg)
+	}
+
+	const good = `law status_partition:
+  for s: String
+  ready(s) or pending(s)
+
+fn f(s: String) -> Int
+{
+  dispatch s on status_partition {
+    when ready(s) { 1 }
+    when pending(s) { 2 }
+  }
+  0
+}
+`
+	res = checkSource(t, good)
+	if len(res.Errors) != 0 {
+		t.Fatalf("valid partition dispatch must check clean, got %v", res.Errors)
 	}
 }

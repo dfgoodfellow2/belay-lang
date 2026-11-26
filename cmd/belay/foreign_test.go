@@ -280,7 +280,7 @@ fn main() -> Tainted<Bool>
 
 // TestCheckAcceptsForeignFlag keeps one command line usable for check and run.
 func TestCheckAcceptsForeignFlag(t *testing.T) {
-	code, _, stderr := runCLI(t, "", "check", "--foreign", "ping=/bin/true", fixture("report.belay"))
+	code, _, stderr := runCLI(t, "", "check", "--foreign", "ping=/bin/true", fixture("report.belay"), fixture("verbs.belay"))
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}

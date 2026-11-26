@@ -60,6 +60,11 @@ type CheckOptions struct {
 	// context is built from f alone when f has an explicit header; a file
 	// without a header is the implicit legacy boundary and needs none.
 	Module *ModuleContext
+	// Verbs is the project-wide composite verb name set (the VERBS registry).
+	// A nil set means only verbs declared in this file are in scope. A project
+	// check passes the shared table so a citation of a composite declared in
+	// another file resolves instead of becoming E_UNMATCHED_WORD (M23).
+	Verbs map[string]bool
 	// AuditedForeigns is the set of foreign names granted the `trusted` tier by
 	// the human-owned `.belay-audit` file. A nil set grants nothing: `foreign
 	// trusted` is then E_FOREIGN unless AllowUnauditedTrusted is set (M22).
@@ -249,6 +254,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.add(e)
 		}
 	}
+	c.buildCitationVocabulary(f, opts.Verbs)
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
 	implMethodSites := syntax.ImplMethodSites(src, f)
@@ -263,10 +269,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		case *syntax.FnDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
+			c.checkContractWords(x.Contracts, site)
 			c.auditContracts(x.Name, x.Params, x.Contracts, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
+			c.checkContractWords(x.Contracts, site)
 			c.auditContracts(syntax.EffectiveRouteName(x), x.Params, x.Contracts, site)
 		case *syntax.ImplDecl:
 			var ms []syntax.ImplMethodSite
@@ -312,6 +320,11 @@ type checker struct {
 	instantiations []Instantiation
 	// contractClaims accumulates the z3-free prover's advisory verdicts (M22).
 	contractClaims []ContractClaim
+	// citationVocab is the sorted vocabulary a contract word or `when` citation
+	// may resolve to (M23). citationKnown is its membership set. Both are built
+	// once per file before body checking.
+	citationVocab []string
+	citationKnown map[string]bool
 }
 
 // Instantiation is one call to a generic function at a concrete type
@@ -688,9 +701,15 @@ func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExp
 // checkCondition types a condition citation and returns its type. A bare symbol
 // citation resolves like any body symbol (so a Bool parameter or Bool let is
 // legal). A verb citation is Bool; Base verbs additionally check arity and
-// argument sorts, while unknown verbs stay opaque Bool.
+// argument sorts. A declared or core verb stays opaque Bool, while a word that
+// matches no candidate (Base verbs, the core vocabulary, the smt. pack,
+// interfaces and their methods, declared composites, partition verbs) is an
+// E_UNMATCHED_WORD typo (M23), not a silently opaque condition.
 func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col int) Type {
 	if !v.HasArgs {
+		if c.knownCitation(v.Name) {
+			return BoolType()
+		}
 		return c.checkSym(scope, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
 	}
 	if base, ok := syntax.LookupBaseConditionVerb(v.Name); ok {
@@ -723,8 +742,11 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 		}
 		return BoolType()
 	}
-	// A project or unknown verb: resolve symbol arguments so typos surface,
-	// but keep the result Bool and its meaning opaque.
+	if !c.knownCitation(v.Name) {
+		c.add(belayerr.UnmatchedWord(line, col, v.Name, c.citationVocab))
+	}
+	// A project, core, or interface-method verb: resolve symbol arguments so
+	// typos surface, but keep the result Bool and its meaning opaque.
 	for _, a := range v.Args {
 		if a.Kind == syntax.ArgSym {
 			c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col})

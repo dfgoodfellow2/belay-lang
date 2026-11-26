@@ -59,6 +59,47 @@ var BaseConditionVerbs = map[string]ConditionVerb{
 	"is_at_least":     {Name: "is_at_least", Args: []ConditionArgSort{CondInt, CondInt}},
 }
 
+// CoreContractVerbs is the core opaque contract vocabulary: design-level
+// verbs that name a policy fact but have no M3 encoding (and therefore no
+// executable condition). They are admitted as citations so a contract can
+// state an opaque obligation; the proof gate keeps them honest by reporting
+// an UNKNOWN rather than a PROVEN. The list is the resolution set's "core
+// vocabulary" leg, alongside the Base condition verbs and the qualified
+// `smt.` pack: a word that matches none of the three (and no declared
+// interface, method, composite, or partition verb) is a typo and is rejected
+// with E_UNMATCHED_WORD.
+//
+// These names are deliberately unqualified, matching the design's "core verbs
+// and project composites are unqualified; imported packs are qualified" rule.
+var CoreContractVerbs = []string{
+	"live",
+	"pins",
+	"precedes",
+	"provenance_chain",
+	"redacts",
+	"scoped_to",
+	"within_local_transport",
+}
+
+// CoreContractVerbNames returns the core opaque contract vocabulary in sorted
+// order for diagnostics and did-you-mean candidates.
+func CoreContractVerbNames() []string {
+	names := append([]string(nil), CoreContractVerbs...)
+	sortStrings(names)
+	return names
+}
+
+// IsCoreContractVerb reports whether name belongs to the core opaque contract
+// vocabulary.
+func IsCoreContractVerb(name string) bool {
+	for _, n := range CoreContractVerbs {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
 // LookupBaseConditionVerb returns the Base verb named name.
 func LookupBaseConditionVerb(name string) (ConditionVerb, bool) {
 	v, ok := BaseConditionVerbs[name]

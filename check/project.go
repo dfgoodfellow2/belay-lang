@@ -327,6 +327,20 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	for name, fd := range p.Foreign {
 		foreignSigs[name] = foreignSigOf(fd)
 	}
+	// M23: composite verb declarations are project-wide name candidates. A
+	// file may cite a composite declared in the registry file, so the shared
+	// set is threaded into every per-file check.
+	projectVerbs := make(map[string]bool)
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		for _, d := range pf.AST.Decls {
+			if v, ok := d.(*syntax.VerbDecl); ok {
+				projectVerbs[v.Name] = true
+			}
+		}
+	}
 	// Partition laws are project-wide: a dispatch may cite a law declared in
 	// another file, so index every file's laws before body checking.
 	partitions := make(map[string]*Partition)
@@ -391,6 +405,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			Types:       types,
 			Authority:   auth,
 			Module:      p.moduleContext(pf),
+			Verbs:       projectVerbs,
 			// M22 audited-foreigns gate.
 			AuditedForeigns:       p.auditGrants,
 			AllowUnauditedTrusted: p.allowUnauditedTrusted,

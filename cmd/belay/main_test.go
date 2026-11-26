@@ -256,13 +256,13 @@ func TestRunParseAggregatesMultipleFiles(t *testing.T) {
 }
 
 func TestRunCheckOK(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "", "check", fixture("report.belay"), fixture("laws.belay"))
+	code, stdout, stderr := runCLI(t, "", "check", fixture("report.belay"), fixture("verbs.belay"), fixture("laws.belay"))
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("stdout = %q, want two summary lines", stdout)
+	if len(lines) != 3 {
+		t.Fatalf("stdout = %q, want three summary lines", stdout)
 	}
 	for _, line := range lines {
 		if s := decodeSummary(t, line); !s.OK {
@@ -299,12 +299,18 @@ func TestRunCheckCollision(t *testing.T) {
 }
 
 func TestRunCheckAggregatesErrors(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "", "check", fixture("report.belay"), fixture("collision.belay"))
+	code, stdout, stderr := runCLI(t, "", "check", fixture("report.belay"), fixture("verbs.belay"), fixture("collision.belay"))
 	if code != 2 {
 		t.Errorf("exit = %d, want 2", code)
 	}
-	if s := decodeSummary(t, strings.TrimSpace(stdout)); !s.OK {
-		t.Errorf("passing file should still report ok: %#v", s)
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout = %q, want two passing summaries", stdout)
+	}
+	for _, line := range lines {
+		if s := decodeSummary(t, line); !s.OK {
+			t.Errorf("passing file should still report ok: %#v", s)
+		}
 	}
 	if !strings.Contains(stderr, "E_COLLISION") {
 		t.Errorf("stderr = %q, want a collision diagnostic", stderr)
