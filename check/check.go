@@ -55,6 +55,14 @@ type CheckOptions struct {
 	// context is built from f alone when f has an explicit header; a file
 	// without a header is the implicit legacy boundary and needs none.
 	Module *ModuleContext
+	// AuditedForeigns is the set of foreign names granted the `trusted` tier by
+	// the human-owned `.belay-audit` file. A nil set grants nothing: `foreign
+	// trusted` is then E_FOREIGN unless AllowUnauditedTrusted is set (M22).
+	AuditedForeigns map[string]bool
+	// AllowUnauditedTrusted is the deliberate escape for the audit gate: it
+	// accepts `foreign trusted` even without a grant. It exists for a
+	// trusted-but-unaudited seam chosen with eyes open, never as the default.
+	AllowUnauditedTrusted bool
 }
 
 // ModuleContext is the checker's per-file view of M19 modules. Visibility is
@@ -224,6 +232,9 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		types:       types,
 		auth:        auth,
 		module:      mod,
+		// M22 audited-foreigns gate: nil grants nothing (the safe default).
+		auditedForeigns:       opts.AuditedForeigns,
+		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
@@ -257,6 +268,8 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			}
 			ii++
 			c.checkImpl(x, site, ms)
+		case *syntax.ForeignDecl:
+			c.checkForeignTrust(x, site)
 		}
 	}
 	return &Result{Errors: c.errs, Summary: c.summary, Instantiations: c.instantiations}
@@ -272,9 +285,11 @@ type checker struct {
 	partitions  map[string]*Partition
 	types       map[string]*TypeDeclInfo
 	auth        *AuthorityTable
-	// module is the file's M19 namespace view; nil for an implicit legacy
-	// file with no imports.
-	module *ModuleContext
+	module      *ModuleContext
+	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
+	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
+	auditedForeigns       map[string]bool
+	allowUnauditedTrusted bool
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
@@ -384,6 +399,24 @@ func (c *checker) add(e *belayerr.Err) {
 	if e != nil {
 		c.errs = append(c.errs, e)
 	}
+}
+
+// checkForeignTrust enforces the audited-foreigns gate (M22): a `foreign
+// trusted` declaration must be granted by a human-owned `.belay-audit` entry,
+// unless the deliberate --allow-unaudited-trusted escape is set. Trust removes
+// sandbox isolation and makes the result statically clean, so an agent must not
+// be able to confer it by editing source alone.
+func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite) {
+	if d == nil || !d.Trusted {
+		return
+	}
+	if c.allowUnauditedTrusted {
+		return
+	}
+	if c.auditedForeigns[d.Name] {
+		return
+	}
+	c.add(belayerr.ForeignUnaudited(site.Line, site.Col, d.Name))
 }
 
 // checkResultSignature validates the error half of a `Result<T, E>` return

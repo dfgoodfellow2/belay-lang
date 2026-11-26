@@ -284,8 +284,9 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	foreigns := foreignFlag{}
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable; accepted for `run` symmetry)")
 	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
+	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--foreign NAME=path]... [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -311,7 +312,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		sources = append(sources, check.Source{Name: name, Src: src})
 	}
 
-	project := check.LoadProjectInWorld(sources, *world)
+	project := check.LoadProjectInWorldWithOptions(sources, *world, check.ProjectOptions{AllowUnauditedTrusted: *allowUnaudited})
 
 	// Call requirements are consumed from the per-function summary. Only a
 	// definite violation is a check error: an obligation the solver cannot

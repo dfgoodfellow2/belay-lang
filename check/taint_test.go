@@ -111,7 +111,7 @@ fn validated(v: Validated<String>) -> String
 // E_TAINT; the trusted result into a plain sink is fine. The declarations are
 // in another file, so this also exercises the project-wide signature table.
 func TestTaintForeignSeam(t *testing.T) {
-	p := check.LoadProject([]check.Source{
+	p := check.LoadProjectWithOptions([]check.Source{
 		{Name: "seam.belay", Src: []byte(`foreign ext.fetch (id: String) -> String
 foreign trusted ext.trusted_fetch (c: Tainted<String>) -> String
 `)},
@@ -135,7 +135,7 @@ fn good(c: Tainted<String>) -> Unit
   sink_clean(ext.trusted_fetch(c))
 }
 `)},
-	})
+	}, check.ProjectOptions{AuditGrants: map[string]bool{"ext.trusted_fetch": true}})
 	errs := errorsWithCode(p.AllErrors(), belayerr.ETaint)
 	if len(errs) != 1 {
 		t.Fatalf("E_TAINT diagnostics = %d, want 1: %v", len(errs), p.AllErrors())
@@ -197,7 +197,7 @@ fn arithmetic(a: Int) -> Int
 // path: a trusted foreign may declare a Validated return, and that clean value
 // reaches a Validated sink.
 func TestTaintTrustedForeignCleanIntoValidated(t *testing.T) {
-	p := check.LoadProject([]check.Source{
+	p := check.LoadProjectWithOptions([]check.Source{
 		{Name: "seam.belay", Src: []byte(`foreign trusted ext.checked_email (raw: Tainted<String>) -> Validated<Email>
 `)},
 		{Name: "caller.belay", Src: []byte(`fn handle(raw: Tainted<String>) -> Unit
@@ -210,7 +210,7 @@ fn send(to: Validated<Email>) -> Unit
   exec(to)
 }
 `)},
-	})
+	}, check.ProjectOptions{AuditGrants: map[string]bool{"ext.checked_email": true}})
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("trusted Validated foreign should check clean, got %v", errs)
 	}

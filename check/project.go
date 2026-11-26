@@ -115,6 +115,11 @@ type Project struct {
 	// looked up globally, and this table says which module must be used to
 	// reach it from another explicit module.
 	DeclModules map[string]string
+	// auditGrants is the human-owned `.belay-audit` grant set (M22), threaded
+	// into every per-file check so a `foreign trusted` without a grant is
+	// E_FOREIGN.
+	auditGrants           map[string]bool
+	allowUnauditedTrusted bool
 }
 
 // ProjectFunction is one resolved function or route in the shared table. The
@@ -221,21 +226,52 @@ func LoadProject(sources []Source) *Project {
 	return LoadProjectInWorld(sources, "demo")
 }
 
+// ProjectOptions carries project-wide check settings. The audited-foreigns gate
+// (M22) reads `.belay-audit` from AuditDir (the project root; empty means the
+// current directory) unless explicit AuditGrants are supplied.
+type ProjectOptions struct {
+	// AuditDir is the directory containing `.belay-audit`. Empty means ".".
+	AuditDir string
+	// AuditGrants overrides the file lookup (tests, embedded callers). A nil
+	// map still loads from AuditDir.
+	AuditGrants map[string]bool
+	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
+	// without a grant; documented and used only with the CLI flag.
+	AllowUnauditedTrusted bool
+}
+
 // LoadProjectInWorld loads a project targeting one capability world (M18b).
-// Parsing failures are per-file errors; files that parsed still participate in
-// the shared symbol table. The returned project always carries per-file
-// diagnostics, even when the whole load failed.
 func LoadProjectInWorld(sources []Source, world string) *Project {
+	return LoadProjectInWorldWithOptions(sources, world, ProjectOptions{})
+}
+
+// LoadProjectWithOptions loads a project in the default world with explicit
+// options (the audited-foreigns gate).
+func LoadProjectWithOptions(sources []Source, opts ProjectOptions) *Project {
+	return LoadProjectInWorldWithOptions(sources, "demo", opts)
+}
+
+// LoadProjectInWorldWithOptions loads a project targeting one capability world
+// with explicit options. Parsing failures are per-file errors; files that
+// parsed still participate in the shared symbol table. The returned project
+// always carries per-file diagnostics, even when the whole load failed.
+func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectOptions) *Project {
 	if world == "" {
 		world = "demo"
 	}
+	grants := opts.AuditGrants
+	if grants == nil {
+		grants = LoadAuditGrants(opts.AuditDir)
+	}
 	p := &Project{
-		Funcs:       make(map[string]*ProjectFunction),
-		Foreign:     make(map[string]*syntax.ForeignDecl),
-		Summary:     &ProjectSummary{},
-		Modules:     make(map[string]*Module),
-		DeclModules: make(map[string]string),
-		World:       world,
+		Funcs:                 make(map[string]*ProjectFunction),
+		Foreign:               make(map[string]*syntax.ForeignDecl),
+		Summary:               &ProjectSummary{},
+		Modules:               make(map[string]*Module),
+		DeclModules:           make(map[string]string),
+		World:                 world,
+		auditGrants:           grants,
+		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
 	}
 	// Pass 1: parse every file so the foreign table is available to body
 	// checking in every other file.
@@ -355,6 +391,9 @@ func LoadProjectInWorld(sources []Source, world string) *Project {
 			Types:       types,
 			Authority:   auth,
 			Module:      p.moduleContext(pf),
+			// M22 audited-foreigns gate.
+			AuditedForeigns:       p.auditGrants,
+			AllowUnauditedTrusted: p.allowUnauditedTrusted,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)

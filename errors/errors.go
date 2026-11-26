@@ -444,6 +444,20 @@ func ForeignNoBinary(line, col int, name string) *Err {
 		})
 }
 
+// ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
+// declaration with no entry in the human-owned audited-foreigns file. Trust is
+// a privilege an agent cannot grant itself: it must be listed in `.belay-audit`
+// (project root) by a human reviewer.
+func ForeignUnaudited(line, col int, name string) *Err {
+	return newErr(EForeign, line, col,
+		"foreign `"+name+"` is trusted but has no audit grant", []string{
+			"add `trusted " + name + "` to `.belay-audit` in the project root (human-owned)",
+			"the audit file records the reviewer, date, and code hash per the M18b design",
+			"or declare the foreign without `trusted`; its result is Tainted by default",
+			"a deliberate escape for a trusted-but-unaudited seam is --allow-unaudited-trusted",
+		})
+}
+
 // ForeignFailure builds an E_FOREIGN diagnostic for a harness-level failure:
 // a protocol violation, a non-zero exit, a timeout kill, or an argument that
 // cannot cross the seam. msg names the failure; hints carry the next moves.

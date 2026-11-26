@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -61,6 +62,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	foreigns := foreignFlag{}
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable)")
 	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns (degraded mode, recorded in the run output)")
+	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
 	world := fs.String("world", "demo", "capability world to run in (M18b); only `demo` has a gym runtime today")
 	fs.Usage = func() {
@@ -115,7 +117,13 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			foreignNames[fd.Name] = true
 		}
 	}
-	res := check.CheckWithExternals(src, f, foreignNames)
+	res := check.CheckWithOptions(src, f, check.CheckOptions{
+		Foreigns: foreignNames,
+		// M22: `foreign trusted` needs a human-owned audit grant, read from
+		// the source file's directory (the project root for a single file).
+		AuditedForeigns:       check.LoadAuditGrants(filepath.Dir(path)),
+		AllowUnauditedTrusted: *allowUnaudited,
+	})
 	errs = append(errs, res.Errors...)
 	// M18b: the target world decides which capability parameters are legal. A
 	// parameter the world does not provide is refused before the body runs, so

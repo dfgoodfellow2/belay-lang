@@ -214,7 +214,7 @@ fn main() -> String
   go.try_net()
 }
 `)
-	code, stdout, stderr := runCLI(t, "", "run", "--foreign", "go.try_net="+bin, path)
+	code, stdout, stderr := runCLI(t, "", "run", "--allow-unaudited-trusted", "--foreign", "go.try_net="+bin, path)
 	if code != 0 && code != 4 {
 		t.Fatalf("exit = %d, want 0 (network) or 4 (no network) (stderr %q)", code, stderr)
 	}
