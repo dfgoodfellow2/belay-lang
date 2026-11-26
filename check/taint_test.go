@@ -66,6 +66,10 @@ fn run_query(q: Validated<Sql>) -> Unit
 {
   SqlExec.run(q)
 }
+
+type Sql {
+  text: String
+}
 `)
 	errs := errorsWithCode(res.Errors, belayerr.ETaint)
 	if len(errs) != 1 {
@@ -176,6 +180,10 @@ fn arithmetic(a: Int) -> Int
 {
   a + 1
 }
+
+type Sql {
+  text: String
+}
 `
 	f := parse(t, src)
 	checked := check.Check([]byte(src), f)
@@ -199,6 +207,10 @@ fn arithmetic(a: Int) -> Int
 func TestTaintTrustedForeignCleanIntoValidated(t *testing.T) {
 	p := check.LoadProjectWithOptions([]check.Source{
 		{Name: "seam.belay", Src: []byte(`foreign trusted ext.checked_email (raw: Tainted<String>) -> Validated<Email>
+
+type Email {
+  address: String
+}
 `)},
 		{Name: "caller.belay", Src: []byte(`fn handle(raw: Tainted<String>) -> Unit
 {

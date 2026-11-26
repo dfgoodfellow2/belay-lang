@@ -131,7 +131,11 @@ func TestTaintFieldFlow(t *testing.T) {
 // TestEnumDispatchPayloadBinding: an enum-typed dispatch needs no partition
 // law, and the payload binding is in scope with its declared type.
 func TestEnumDispatchPayloadBinding(t *testing.T) {
-	res := checkSource(t, `enum SessionState {
+	res := checkSource(t, `type Principal {
+  id: Int
+}
+
+enum SessionState {
   guest
   authed(p: Principal)
 }
@@ -175,7 +179,11 @@ func TestEnumDispatchCaseSetMismatch(t *testing.T) {
 // TestEnumConstruction: `SessionState.authed(p)` is memberwise case
 // construction; the payload is type-checked.
 func TestEnumConstruction(t *testing.T) {
-	clean := checkSource(t, `enum SessionState {
+	clean := checkSource(t, `type Principal {
+  id: Int
+}
+
+enum SessionState {
   guest
   authed(p: Principal)
 }
@@ -188,7 +196,11 @@ fn login(p: Principal) -> SessionState
 	if len(clean.Errors) != 0 {
 		t.Fatalf("clean enum construction errors = %v", clean.Errors)
 	}
-	bad := checkSource(t, `enum SessionState {
+	bad := checkSource(t, `type Principal {
+  id: Int
+}
+
+enum SessionState {
   guest
   authed(p: Principal)
 }
@@ -249,7 +261,11 @@ type Account {
 // TestEnumDispatchLabelMustNameEnum: the pinned M14b rule. An enum-typed
 // subject requires the enum name as the dispatch label.
 func TestEnumDispatchLabelMustNameEnum(t *testing.T) {
-	res := checkSource(t, `enum SessionState {
+	res := checkSource(t, `type Principal {
+  id: Int
+}
+
+enum SessionState {
   guest
   authed(p: Principal)
 }

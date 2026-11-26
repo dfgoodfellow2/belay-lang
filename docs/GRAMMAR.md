@@ -133,6 +133,18 @@ comparison only: `parseComparison` accepts it in a law claim, and it is
 deliberately absent from `syntax.BinaryOperators` because it is not a body
 operator.
 
+**Type-name resolution (M24).** A signature type is resolved against the
+declared struct/enum table, the Base types (`Result`, `LookupError`, `Row`,
+`FsNode`, `AuditEntry`, `Unit`), the primitives and collection heads
+(`Int`, `String`, `Bool`, `Atom`, `List`, `Map`, `Tainted`, `Validated`), the
+signature's type parameters, and the project's interfaces and capability
+heads. The rule is two-tier: an **unapplied** unknown head is
+`E_UNKNOWN_TYPE` with did-you-mean candidates; an **applied** unknown head is
+a legal **opaque type scheme** (`Principal<Student>`, `Report<Private>`) whose
+arguments are part of the opaque type and are not resolved separately; a
+**known** head resolves its arguments, so `List<Ghost>` is still an error. An
+unapplied `*Capability` head remains the legacy boundary, not a typo.
+
 Two file-level extensions sit outside `Decl` because they are pragmas, not
 declarations:
 

@@ -3,11 +3,11 @@
 # `belay check` reports E_COLLISION at the second declaration (line 10).
 
 route GET /student/:id/report
-  (p: Principal<Student>, id: S) -> Report<Private>
+  (p: Principal<Student>, id: Int) -> Report<Private>
   requires live(p)
 {}
 
 route GET /student/report/:id
-  (p: Principal<Student>, id: S) -> Report<Private>
+  (p: Principal<Student>, id: Int) -> Report<Private>
   requires live(p)
 {}

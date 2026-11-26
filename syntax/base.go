@@ -54,8 +54,14 @@ func BaseEnums() []*EnumDecl {
 }
 
 // BaseTypeNames returns the reserved Base type names, sorted.
+//
+// `Row`, `FsNode`, and `AuditEntry` are the opaque value types the Base
+// capability signatures mention; `Unit` is the no-value return. They are
+// declared by the language exactly like `Result` and `LookupError`, so a user
+// declaration reusing one is E_COLLISION and a signature may name them
+// without a project declaration.
 func BaseTypeNames() []string {
-	return []string{"LookupError", "Result"}
+	return []string{"AuditEntry", "FsNode", "LookupError", "Result", "Row", "Unit"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.

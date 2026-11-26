@@ -285,6 +285,9 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkImpl(x, site, ms)
 		case *syntax.ForeignDecl:
 			c.checkForeignTrust(x, site)
+			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
+		case *syntax.VerbDecl:
+			c.checkSignatureTypes(x.Params, nil, x.TypeParams, site, "verb `"+x.Name+"`")
 		}
 	}
 	return &Result{Errors: c.errs, Summary: c.summary, Claims: c.contractClaims, Instantiations: c.instantiations}
@@ -503,6 +506,7 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 		Col:    site.Col,
 	}
 	c.add(c.checkResultSignature(name, ret, site))
+	c.checkSignatureTypes(params, ret, typeParams, site, kind+" `"+name+"`")
 	scope := NewScope(nil)
 	for _, p := range params {
 		typ := c.typeFromSyntax(p.Type)

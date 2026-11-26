@@ -9,7 +9,11 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-const accountPartition = `law account:
+const accountPartition = `type Account {
+  balance: Int
+}
+
+law account:
   for u: Account
   is_active(u) or is_locked(u) or is_closed(u)
 `

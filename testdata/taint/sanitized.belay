@@ -17,3 +17,8 @@ fn run_query(q: Validated<Sql>) -> Unit
 {
   SqlExec.run(q)
 }
+
+# The taint marker type: nominal tag, never constructed.
+type Sql {
+  text: String
+}

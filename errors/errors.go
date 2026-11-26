@@ -143,6 +143,13 @@ const (
 	// explicit modules. Visibility is a reviewed declaration, so the repair is
 	// an expose-list append (free) or a qualified name, never an implicit grant.
 	EPrivate Code = "E_PRIVATE"
+
+	// EUnknownType reports a type name in a signature that resolves to no
+	// declared type, Base type, collection head, type parameter, interface,
+	// or capability. An unknown type used to stay silently opaque; it is now a
+	// declaration-time error with did-you-mean candidates, so a typo cannot
+	// hide as an unconstrained type (M24).
+	EUnknownType Code = "E_UNKNOWN_TYPE"
 )
 
 // Err is one structured diagnostic.
@@ -574,6 +581,21 @@ func UnknownInterface(line, col int, name, context string, known []string) *Err 
 		"or use a Base interface (DbRead, DbWrite, FsRead, FsWrite, NetSend, Clock, Random, Print, Audit)")
 	return newErr(EInterface, line, col,
 		"unknown interface `"+name+"` in "+context, hints)
+}
+
+// UnknownTypeName builds an E_UNKNOWN_TYPE diagnostic for a type name used in
+// a signature. It ranks the known type names with DidYouMean, so a misspelling
+// names the intended type, and states the two legal repairs.
+func UnknownTypeName(line, col int, name string, known []string) *Err {
+	hints := make([]string, 0, len(known)+2)
+	for _, cand := range DidYouMean(name, known) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	hints = append(hints,
+		"declare it first: `type "+name+" { ... }` or `enum "+name+" { ... }`",
+		"or use a Base type (`Int`, `String`, `Bool`, `Atom`, `Unit`, `List`, `Map`, `Result`, `LookupError`, `Row`, `FsNode`, `AuditEntry`)",
+	)
+	return newErr(EUnknownType, line, col, "unknown type: "+name, hints)
 }
 
 // InterfaceCycle builds an E_INTERFACE diagnostic for an `extends` cycle.

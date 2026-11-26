@@ -5,14 +5,14 @@
 
 registry acme/auth v0.4.1
 
-verb audited(kind: Atom, by: Principal):
+verb audited(kind: Atom, by: Principal<Student>):
   ensures precedes(.effect, kind)
   ensures provenance_chain(by)
 
-verb lawful_student_data_access(p: Principal<Student> | Principal<Teacher>, id: S):
+verb lawful_student_data_access(p: Principal<Student> | Principal<Teacher>, id: Int):
   ensures audited(.student_data_read, by: p)
   ensures scoped_to(p, id)
 
-verb safe_report_render(report: Report<Private>, src: DbCapability, id: S):
+verb safe_report_render(report: Report<Private>, src: DbCapability, id: Int):
   ensures redacts(src.pii_fields)
   ensures within_local_transport(report)
