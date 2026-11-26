@@ -132,7 +132,7 @@ func formatLaw(d *syntax.LawDecl) string {
 		lines = append(lines, "  for "+q.Name+": "+formatType(q.Type))
 	}
 	for _, claim := range d.Claims {
-		lines = append(lines, "  "+formatExpr(claim, 0, false))
+		lines = append(lines, "  "+formatExpr(claim, 0))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -222,12 +222,35 @@ func bodyLines(body string, indent int) []string {
 
 // formatExpr renders a claim with minimal parentheses, preserving the parsed
 // grouping. Precedence: implies < or < and < comparison < atom.
-func formatExpr(e syntax.Expr, parentPrec int, right bool) string {
+// formatExpr renders one law claim with the minimal parentheses the shared
+// operator table requires. Claim connectors and term arithmetic use the same
+// precedence table (syntax.BinaryOperators), so a widened claim formats like a
+// body expression (M12).
+func formatExpr(e syntax.Expr, minPrec int) string {
 	switch x := e.(type) {
 	case *syntax.BinaryExpr:
-		p := exprPrec(x)
-		s := formatExpr(x.Left, p, false) + " " + x.Op + " " + formatExpr(x.Right, p, true)
-		if p < parentPrec || (p == parentPrec && right) {
+		spec, ok := syntax.LookupBinaryOp(x.Op)
+		if !ok {
+			// `in` is a claim-only operator at the comparison tier.
+			spec = syntax.OpSpec{Op: x.Op, Prec: syntax.PrecCompare}
+		}
+		leftMin := spec.Prec
+		rightMin := spec.Prec + 1
+		if spec.RightAssoc {
+			// A right-associative operator groups to the right, so a
+			// same-precedence LEFT operand needs parentheses and a
+			// same-precedence right operand does not.
+			leftMin = spec.Prec + 1
+			rightMin = spec.Prec
+		}
+		s := formatExpr(x.Left, leftMin) + " " + x.Op + " " + formatExpr(x.Right, rightMin)
+		if spec.Prec < minPrec {
+			return "(" + s + ")"
+		}
+		return s
+	case *syntax.NegExpr:
+		s := "-" + formatExpr(x.Operand, syntax.PrecUnary)
+		if syntax.PrecUnary < minPrec {
 			return "(" + s + ")"
 		}
 		return s
@@ -241,27 +264,10 @@ func formatExpr(e syntax.Expr, parentPrec int, right bool) string {
 	case *syntax.CallExpr:
 		args := make([]string, len(x.Args))
 		for i, a := range x.Args {
-			args[i] = formatExpr(a, 0, false)
+			args[i] = formatExpr(a, 0)
 		}
 		return x.Callee + "(" + strings.Join(args, ", ") + ")"
 	default:
 		return ""
-	}
-}
-
-func exprPrec(e syntax.Expr) int {
-	b, ok := e.(*syntax.BinaryExpr)
-	if !ok {
-		return 5
-	}
-	switch b.Op {
-	case "implies":
-		return 1
-	case "or":
-		return 2
-	case "and":
-		return 3
-	default:
-		return 4
 	}
 }

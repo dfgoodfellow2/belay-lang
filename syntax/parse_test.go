@@ -456,3 +456,111 @@ func TestParseErrorsAreStructured(t *testing.T) {
 		})
 	}
 }
+
+// TestParseLawClaimTermsWiden pins the M12 grammar: a law claim's term operands
+// carry the body term language (arithmetic, `len(...)`, `++`), while the claim
+// structure (comparisons, and/or/implies) is unchanged.
+func TestParseLawClaimTermsWiden(t *testing.T) {
+	src := `law len_concat:
+  for a: String
+  for b: String
+  len(a ++ b) == len(a) + len(b)
+`
+	f, err := syntax.Parse("terms.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	law, ok := f.Decls[0].(*syntax.LawDecl)
+	if !ok || law.Name != "len_concat" {
+		t.Fatalf("decl = %#v", f.Decls[0])
+	}
+	if len(law.For) != 2 || law.For[0].Type.Name != "String" || law.For[1].Type.Name != "String" {
+		t.Fatalf("quantifiers = %#v", law.For)
+	}
+	claim, ok := law.Claims[0].(*syntax.BinaryExpr)
+	if !ok || claim.Op != "==" {
+		t.Fatalf("claim = %#v", law.Claims[0])
+	}
+	left, ok := claim.Left.(*syntax.CallExpr)
+	if !ok || left.Callee != "len" || len(left.Args) != 1 {
+		t.Fatalf("left = %#v, want len(...)", claim.Left)
+	}
+	concat, ok := left.Args[0].(*syntax.BinaryExpr)
+	if !ok || concat.Op != "++" {
+		t.Fatalf("len argument = %#v, want a ++ b", left.Args[0])
+	}
+	right, ok := claim.Right.(*syntax.BinaryExpr)
+	if !ok || right.Op != "+" {
+		t.Fatalf("right = %#v, want len(a) + len(b)", claim.Right)
+	}
+	if lc, ok := right.Left.(*syntax.CallExpr); !ok || lc.Callee != "len" {
+		t.Fatalf("right.Left = %#v, want len(a)", right.Left)
+	}
+}
+
+// TestParseLawClaimTermPrecedence checks that the law term tier uses the shared
+// operator table: `*` binds tighter than `+`, and unary `-` tighter than `*`.
+func TestParseLawClaimTermPrecedence(t *testing.T) {
+	src := `law arith:
+  for n: Int
+  -n * 2 < 0
+  n + 2 * 3 == 7
+`
+	f, err := syntax.Parse("arith.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	law := f.Decls[0].(*syntax.LawDecl)
+	if len(law.Claims) != 2 {
+		t.Fatalf("claims = %d, want 2", len(law.Claims))
+	}
+	second := law.Claims[1].(*syntax.BinaryExpr)
+	sum := second.Left.(*syntax.BinaryExpr)
+	if sum.Op != "+" {
+		t.Fatalf("left = %q, want +", sum.Op)
+	}
+	if mul, ok := sum.Right.(*syntax.BinaryExpr); !ok || mul.Op != "*" {
+		t.Fatalf("sum right = %#v, want 2 * 3", sum.Right)
+	}
+	first := law.Claims[0].(*syntax.BinaryExpr)
+	prod := first.Left.(*syntax.BinaryExpr)
+	if prod.Op != "*" {
+		t.Fatalf("first left = %q, want *", prod.Op)
+	}
+	neg, ok := prod.Left.(*syntax.NegExpr)
+	if !ok {
+		t.Fatalf("product left = %#v, want unary -n", prod.Left)
+	}
+	if name, ok := neg.Operand.(*syntax.NameExpr); !ok || name.Name != "n" {
+		t.Fatalf("unary operand = %#v, want n", neg.Operand)
+	}
+}
+
+// TestParseLawClaimGroupingStillClaimLevel checks that parenthesized Boolean
+// claim structure and parenthesized term grouping coexist: the claim tier wins
+// for `(a or b) and c`, and arithmetic grouping works inside a comparison.
+func TestParseLawClaimGroupingStillClaimLevel(t *testing.T) {
+	src := `law mixed:
+  for n: Int
+  (n < 1 or n < 2) and (n + 1) * 2 == 4
+`
+	f, err := syntax.Parse("mixed.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	claim := f.Decls[0].(*syntax.LawDecl).Claims[0].(*syntax.BinaryExpr)
+	if claim.Op != "and" {
+		t.Fatalf("root = %q, want and", claim.Op)
+	}
+	if or, ok := claim.Left.(*syntax.BinaryExpr); !ok || or.Op != "or" {
+		t.Fatalf("left = %#v, want the grouped disjunction", claim.Left)
+	}
+	eq, ok := claim.Right.(*syntax.BinaryExpr)
+	if !ok || eq.Op != "==" {
+		t.Fatalf("right = %#v, want the arithmetic comparison", claim.Right)
+	}
+	mul, ok := eq.Left.(*syntax.BinaryExpr)
+	if !ok || mul.Op != "*" {
+		t.Fatalf("comparison left = %#v, want (n + 1) * 2", eq.Left)
+	}
+}

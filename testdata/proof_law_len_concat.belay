@@ -1,0 +1,16 @@
+# testdata/proof_law_len_concat.belay — the M12 flagship central law.
+#
+# A quantified law claim now carries the body term language: `len(a ++ b)` is a
+# term, and the translator's structural len-concat rewrite makes it
+# `len(a) + len(b)` by construction. The two sides are the same SMT length sum,
+# so z3 proves the claim without string theory and without a function binding.
+#
+# This law names no function whose parameter types match `String`, so under the
+# M3 vacuous rule it would have been VACUOUS. M12's translation-level rule: a
+# law whose quantifiers match no function is PROVEN when every claim is fully
+# translatable (no opaque term, nothing unencodable), and VACUOUS otherwise.
+
+law len_concat:
+  for a: String
+  for b: String
+  len(a ++ b) == len(a) + len(b)

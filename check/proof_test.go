@@ -91,6 +91,7 @@ func TestProveFixtures(t *testing.T) {
 		{"proof_unknown.belay", 0, 0, 1, 0},
 		{"proof_calls.belay", 0, 1, 0, 0},
 		{"proof_calls_ok.belay", 1, 0, 0, 0},
+		{"proof_law_len_concat.belay", 1, 0, 0, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {

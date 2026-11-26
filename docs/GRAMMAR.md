@@ -1,12 +1,14 @@
-# Belay grammar (M10 surface syntax)
+# Belay grammar (M12 surface syntax)
 
-Status: **M10**. This grammar is the surface accepted by the parser, checker,
+Status: **M12**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, and parsed bodies (statements plus an implicit-return
 expression with operators and `when`). `when` replaces the M7 `if`/`else` form,
 and `dispatch` covers a law-declared partition. M10 adds the String-only `++`
 operator and type-directed methods on built-in values; strings are UTF-8 byte
-sequences. The `belay migrate` tool rewrites legacy if/else source.
+sequences. M12 widens law claim operands to carry the body term grammar
+(arithmetic, `len(term)`, and `++` in length positions), so a central law can
+state a length sum. The `belay migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -25,7 +27,8 @@ ENSURES   := "ensures" VerbInstance
 VerbInstance := NAME ( "(" ARGS ")" )?
 ARGS := positional for arity ≤ 2; named (`name: value`) for arity ≥ 3 (canonical)
 NAME := ident | pack.ident                 # core verbs + project composites unqualified; packs qualified
-CLAIM := comparison over values and verb results (ops: == != < <= in and or implies)
+CLAIM := comparison over terms and verb results (ops: == != < <= in and or implies)
+Term := arithmetic over values: + - * unary -, len(term), and ++ (M12)
 Type := ident | ident"["Type"]" | union of those ("|")
 ```
 
@@ -50,8 +53,10 @@ Claim        := Implies
 Implies      := OrExpr ("implies" OrExpr)*
 OrExpr       := AndExpr ("or" AndExpr)*
 AndExpr      := Comparison ("and" Comparison)*
-Comparison   := Value [ ("==" | "!=" | "<" | "<=" | "in") Value ]
-Value        := STRING | INT | NAME | NAME "(" [ Claim ("," Claim)* [","] ] ")" | "(" Claim ")"
+Comparison   := Term [ ("==" | "!=" | "<" | "<=" | "in") Term ]
+Term         := Postfix (("+" | "-" | "++" | "*") Term)*   # additive tier and below
+Postfix      := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
+Atom         := STRING | INT | NAME | "(" Claim ")"
 
 Type         := TypeAtom ("|" TypeAtom)*
 TypeAtom     := NAME [ TypeArgs ]
@@ -342,10 +347,63 @@ Rules:
    therefore decided by linear arithmetic:
    `ensures smt.eq(out_len, 6)` over a concatenation of literals is PROVEN.
    Let-inlining substitutes the rewritten length term at claim use sites, so
-   the claims language itself is unchanged (monotone, per rule 8).
+   the claims language itself is unchanged in M10 (monotone, per rule 8); M12
+   later widens claim term positions to state the same sums inside a law.
 6. **Emitter rationale.** `++`, `to_str`, and `quote` are the surface an
    SMT-LIB2 emitter written in Belay needs: terse string building without
    verb chains, integer rendering, and correct escaping.
+
+## M12 law claim terms
+
+A law claim's TERM positions — the operands of a comparison — carry the body
+term grammar. The claim structure above them (`and`, `or`, `implies`,
+comparisons, `in`) is unchanged: only the term positions widen, so a law still
+reads as a claim, not as an arbitrary expression.
+
+```ebnf
+Term      := Unary (("+" | "-" | "++" | "*") Term)*   # additive tier and below
+Unary     := "-" Unary | Postfix
+Postfix   := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
+Atom      := STRING | INT | NAME | "(" Claim ")"
+```
+
+Rules:
+
+1. **One term grammar, shared table.** The law term tier reuses the pinned
+   operator table (`syntax.BinaryOperators`) and climbing rule as body
+   expressions; it is the additive level and below, so comparisons, `and`,
+   `or`, and `implies` stay at the claim tier. Precedence and canonical
+   parentheses therefore agree at every site.
+2. **Int terms.** `+ - *`, unary `-`, and `len(term)` are Int-valued.
+   `len(term)` is the free-call spelling of the builtin `.len()`; its argument's
+   term carries the provable byte length and the String value stays opaque.
+3. **`++` in length positions.** `++` is allowed in law terms. The translator's
+   structural len-concat rewrite makes `len(a ++ b)` equal `len(a) + len(b)`
+   by construction, so a length sum needs no axiom and no search. A non-len use
+   of `++` yields an opaque String value; a String comparison is therefore
+   outside the fragment and honestly UNKNOWN. There is no special case.
+4. **Nonlinear arithmetic.** `var * var` is refused with a recorded skip and
+   the claim is UNKNOWN. `const * value` stays linear and decidable. A
+   bitblast-retry tier (Int -> BV64) is a later knob, never the default path;
+   `div`/`mod` remain absent until that tier pins Go's truncation bit-exactly.
+5. **String content stays out.** String equality and ordering in law claims
+   remain unencodable (UNKNOWN), exactly as before M12: strings have no
+   provable value, only lengths.
+6. **Binding and the vacuous rule.** Quantifiers still bind by parameter-type
+   matching. When no function parameter matches the law's quantifiers, the law
+   is a **translation-level law**: if every claim translates fully (nothing
+   unencodable, no opaque term) it is decided directly and can be PROVEN;
+   otherwise it is VACUOUS. This is how the flagship
+
+   ```belay
+   law len_concat:
+     for a: String
+     for b: String
+     len(a ++ b) == len(a) + len(b)
+   ```
+
+   is PROVEN with no function binding: both sides rewrite to the same length
+   sum, a reflexive identity for the solver.
 
 ## Operator precedence (pinned)
 
@@ -421,7 +479,9 @@ There is exactly one formatted form. Everything below is enforced by
   sorted lexicographically by its canonical rendering. The parser canonicalizes
   contract order at parse time, so `fmt` and AST equality agree.
 - **Claims:** `->` is normalized to `implies`. Grouping parentheses are
-  re-inserted only where precedence requires them.
+  re-inserted only where precedence requires them. Law claim terms share the
+  body precedence table and canonical spacing (M12), so
+  `len(a ++ b) == len(a) + len(b)` prints bare.
 - **Body statements:** one statement per line; every `let` prints as
   `let name: Type = expr` (annotation preserved only when written).
 - **Body expressions:** minimal parentheses from the pinned precedence table,
@@ -530,7 +590,9 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
 11. **Claim boundaries.** There are no newline tokens, so claims are parsed as
     greedy expressions that stop at the next declaration keyword. One claim
     per line is canonical; two adjacent name-only claims on one line still
-    parse as two claims.
+    parse as two claims. Because term operators are greedy too, a line that
+    BEGINS with a binary operator continues the previous claim (the same
+    continuation rule as bodies); the canonical form never produces one.
 12. **`bounds` syntax.** To avoid consuming the following signature's `(` as a
     bound's argument list, M1 requires each bound to be a call:
     `bounds name(args)`.

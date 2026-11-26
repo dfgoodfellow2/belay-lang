@@ -24,6 +24,11 @@ type Lexer struct {
 	pending  []Token
 	err      *belayerr.Err
 	bodyMode bool
+	// termMode enables the arithmetic and concatenation operators in a law
+	// claim (M12): the claim operands share the body term grammar, so `+ - *`
+	// and `++` must lex outside a `{ ... }` body. It is set only while a law's
+	// claims are being parsed and never relaxes declaration syntax elsewhere.
+	termMode bool
 	lastKind TokenKind
 }
 
@@ -168,12 +173,12 @@ func (l *Lexer) Next() (tok Token) {
 			l.advance()
 			return l.token(TokArrow, "->", startLine, startCol, startPos)
 		}
-		if l.bodyMode {
+		if l.bodyMode || l.termMode {
 			return l.token(TokMinus, "-", startLine, startCol, startPos)
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `-` (did you mean `->`?)")
 	case '+':
-		if l.bodyMode {
+		if l.bodyMode || l.termMode {
 			if l.cur() == '+' {
 				l.advance()
 				return l.token(TokConcat, "++", startLine, startCol, startPos)
@@ -186,7 +191,7 @@ func (l *Lexer) Next() (tok Token) {
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `+`")
 	case '*':
-		if l.bodyMode {
+		if l.bodyMode || l.termMode {
 			return l.token(TokStar, "*", startLine, startCol, startPos)
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `*`")

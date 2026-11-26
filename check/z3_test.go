@@ -165,3 +165,58 @@ fn abs_symbol(n: Int) -> Int
 			res.Proven, res.Violated, res.Unknown, res.Claims)
 	}
 }
+
+// TestZ3ProvesLawLenConcat is the M12 headline: the len-concat central law is
+// stated with `++` in a law term and proven under real z3, with no function
+// binding. The proof is the structural rewrite (`len(a ++ b)` becomes
+// `len(a) + len(b)`), so the goal is a reflexive length identity.
+func TestZ3ProvesLawLenConcat(t *testing.T) {
+	requireZ3(t)
+	src := `law len_concat:
+  for a: String
+  for b: String
+  len(a ++ b) == len(a) + len(b)
+`
+	res := check.Prove([]byte(src), parse(t, src), z3Solver(), check.ProofOptions{})
+	if len(res.Laws) != 1 || res.Laws[0].Vacuous {
+		t.Fatalf("laws = %#v, want one non-vacuous law", res.Laws)
+	}
+	c := claimByText(t, res, "len_concat: len(a ++ b) == len(a) + len(b)")
+	if c.Verdict.Kind != check.VerdictProven {
+		t.Fatalf("verdict = %s (%s), want PROVEN", c.Verdict.Kind, c.Verdict.Reason)
+	}
+	if !strings.Contains(c.VC.Goal, "(+ (len a) (len b))") {
+		t.Errorf("goal = %q, want the structural rewrite `(+ (len a) (len b))`", c.VC.Goal)
+	}
+	if c.VC.Opaque {
+		t.Error("the length identity must be fully interpreted")
+	}
+}
+
+// TestZ3NonlinearLawTermIsUnknown checks the nonlinear policy: a `var * var`
+// law claim is not guessed. It is recorded as a skip and the claim is UNKNOWN
+// (the bitblast-retry tier is a later knob, never the default path).
+func TestZ3NonlinearLawTermIsUnknown(t *testing.T) {
+	requireZ3(t)
+	src := `law nonlinear:
+  for a: Int
+  for b: Int
+  a * b == b * a
+
+fn pair(a: Int, b: Int) -> Int
+{
+  a
+}
+`
+	res := check.Prove([]byte(src), parse(t, src), z3Solver(), check.ProofOptions{})
+	c := claimByText(t, res, "nonlinear: a * b == b * a")
+	if c.Verdict.Kind != check.VerdictUnknown {
+		t.Fatalf("verdict = %s, want UNKNOWN for nonlinear law arithmetic", c.Verdict.Kind)
+	}
+	if !strings.Contains(c.Verdict.Reason, "nonlinear") {
+		t.Errorf("reason = %q, want a nonlinear explanation", c.Verdict.Reason)
+	}
+	if len(c.Skips) == 0 {
+		t.Error("nonlinear law term must record a skip")
+	}
+}

@@ -350,3 +350,53 @@ func TestSMTNonlinearSubtermIsRecorded(t *testing.T) {
 		t.Errorf("nonlinear binding should stay an opaque Int constant:\n%s", decls)
 	}
 }
+
+// TestSMTGoldenLawLenConcat pins the M12 flagship: a law claim carries
+// `len(a ++ b)` and the translator's structural len-concat rewrite turns the
+// concatenation's length into `(+ (len a) (len b))`. No SMT string theory is
+// involved and no function binding is needed; the emitted goal is a length
+// identity, which is the translator's lemma made visible.
+func TestSMTGoldenLawLenConcat(t *testing.T) {
+	res := proveTranslations(t, `law len_concat:
+  for a: String
+  for b: String
+  len(a ++ b) == len(a) + len(b)
+`)
+	c := claimByText(t, res, "len_concat: len(a ++ b) == len(a) + len(b)")
+	want := `(set-logic ALL)
+(declare-sort U 0)
+(declare-const a U)
+(declare-const b U)
+(declare-fun len (U) Int)
+(declare-fun concat (U U) U)
+(assert (not (= (+ (len a) (len b)) (+ (len a) (len b)))))
+(check-sat)
+(get-model)
+`
+	if got := c.VC.SMT(); got != want {
+		t.Fatalf("SMT mismatch:\n--- got ---\n%s--- want ---\n%s", got, want)
+	}
+	if c.VC.Opaque {
+		t.Error("a length identity must stay fully interpreted")
+	}
+	if c.VC.Unencodable != "" {
+		t.Errorf("law claim is unencodable: %s", c.VC.Unencodable)
+	}
+}
+
+// TestSMTGoldenLawArithmetic checks that law claim terms translate as ordinary
+// SMT Int arithmetic: `n + 2 * 3` keeps the shared precedence (`(* 2 3)` as the
+// right operand of `+`).
+func TestSMTGoldenLawArithmetic(t *testing.T) {
+	res := proveTranslations(t, `law arith:
+  for n: Int
+  n + 2 * 3 == 7
+`)
+	c := claimByText(t, res, "arith: n + 2 * 3 == 7")
+	if got, want := c.VC.Goal, "(= (+ n (* 2 3)) 7)"; got != want {
+		t.Fatalf("goal = %q, want %q", got, want)
+	}
+	if c.VC.Opaque {
+		t.Error("linear law arithmetic must be fully interpreted")
+	}
+}

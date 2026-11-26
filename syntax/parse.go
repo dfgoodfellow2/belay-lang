@@ -316,6 +316,12 @@ func (p *parser) parseLaw() *LawDecl {
 	if !p.want(TokColon, "`:` after the law name") {
 		return nil
 	}
+	// Law claim operands carry the body term grammar (M12), so arithmetic,
+	// `len(...)`, and `++` must lex from here through the last claim. The mode
+	// is scoped to this declaration: the next declaration keyword lexes
+	// normally and the flag is cleared on return.
+	p.lx.termMode = true
+	defer func() { p.lx.termMode = false }()
 
 	var quantifiers []Quantifier
 	for p.accept(TokFor) {
@@ -732,7 +738,7 @@ func (p *parser) parseAnd() Expr {
 }
 
 func (p *parser) parseComparison() Expr {
-	left := p.parseClaimAtom()
+	left := p.parseTerm()
 	if left == nil {
 		return nil
 	}
@@ -752,11 +758,56 @@ func (p *parser) parseComparison() Expr {
 		return left
 	}
 	p.next()
-	right := p.parseClaimAtom()
+	right := p.parseTerm()
 	if right == nil {
 		return left
 	}
 	return &BinaryExpr{Op: op, Left: left, Right: right}
+}
+
+// parseTerm parses a law claim's term operand: the body grammar's additive
+// tier and below. It shares the pinned operator table (binaryOpFor, which reads
+// syntax.BinaryOperators) and the precedence-climbing rule with the body term
+// parser in body.go, so the two sites cannot drift. It stops at the claim tier
+// (`and`, `or`, `implies`, comparisons), which parseComparison and the Boolean
+// levels above it own.
+func (p *parser) parseTerm() Expr { return p.parseTermPrec(PrecAdd) }
+
+func (p *parser) parseTermPrec(minPrec int) Expr {
+	left := p.parseTermUnary()
+	if left == nil || p.err != nil {
+		return nil
+	}
+	for {
+		spec, ok := binaryOpFor(p.peek().Kind)
+		if !ok || spec.Prec < minPrec {
+			return left
+		}
+		p.next()
+		nextMin := spec.Prec + 1
+		if spec.RightAssoc {
+			nextMin = spec.Prec
+		}
+		right := p.parseTermPrec(nextMin)
+		if right == nil || p.err != nil {
+			return left
+		}
+		left = &BinaryExpr{Op: spec.Op, Left: left, Right: right}
+	}
+}
+
+// parseTermUnary parses prefix `-` and then a term atom. Unary binds tighter
+// than every infix operator, matching parseUnary in body.go.
+func (p *parser) parseTermUnary() Expr {
+	if p.peek().Kind == TokMinus {
+		p.next()
+		operand := p.parseTermUnary()
+		if operand == nil || p.err != nil {
+			return nil
+		}
+		return &NegExpr{Operand: operand}
+	}
+	return p.parseClaimAtom()
 }
 
 func (p *parser) parseClaimAtom() Expr {

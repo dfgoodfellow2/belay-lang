@@ -529,6 +529,9 @@ func (c *vcContext) translateClaim(e syntax.Expr, lookup lookupFunc) (term, bool
 			return term{}, false, "unsupported claim operator `" + x.Op + "`"
 		}
 	case *syntax.CallExpr:
+		if x.Callee == "len" {
+			return term{}, false, "`len(...)` is an Int term, not a Boolean claim"
+		}
 		if t, ok, reason := c.translateCall(x, lookup); ok {
 			if !t.boolean {
 				return term{}, false, "call `" + x.Callee + "` is not a Boolean claim"
@@ -568,10 +571,110 @@ func (c *vcContext) translateValue(e syntax.Expr, lookup lookupFunc) (term, bool
 		}
 		return c.literalConst("sym", x.Name), true, ""
 	case *syntax.CallExpr:
+		if x.Callee == "len" {
+			return c.lawLen(x, lookup)
+		}
 		return c.translateCall(x, lookup)
+	case *syntax.BinaryExpr:
+		return c.lawBin(x, lookup)
+	case *syntax.NegExpr:
+		inner, ok, reason := c.translateValue(x.Operand, lookup)
+		if !ok {
+			return term{}, false, reason
+		}
+		if !isIntTerm(inner) {
+			return term{}, false, "unary `-` is defined over Int terms"
+		}
+		return intTerm("(- " + inner.smt + ")"), true, ""
 	default:
 		return term{}, false, "nested expression in value position is outside the M3 fragment"
 	}
+}
+
+// lawLen translates `len(term)` in a law claim term position (M12). It is the
+// free-call spelling of the builtin `.len()` method: the argument's term carries
+// its byte length (a literal length, a concat sum from the len-concat rewrite,
+// or the uninterpreted len function), so the result is an SMT Int. The String
+// value itself stays opaque.
+func (c *vcContext) lawLen(x *syntax.CallExpr, lookup lookupFunc) (term, bool, string) {
+	if len(x.Args) != 1 {
+		return term{}, false, "`len` takes exactly one String term"
+	}
+	inner, ok, reason := c.translateValue(x.Args[0], lookup)
+	if !ok {
+		return term{}, false, reason
+	}
+	if inner.sort != sortString || inner.boolean {
+		return term{}, false, "`len` is defined over String terms"
+	}
+	ls, ok := c.lenOf(inner)
+	if !ok {
+		return term{}, false, "`len` argument has no provable byte length"
+	}
+	return intTerm(ls), true, ""
+}
+
+// lawBin translates a law claim's term arithmetic (M12):
+//
+//	Int + - *   -> SMT Int arithmetic (`*` linear-only)
+//	String ++   -> opaque U value carrying the len-concat sum by construction
+//
+// A non-linear `var * var` is refused with a reason so the dependent claim is
+// UNKNOWN and the skip is recorded; the bitblast-retry tier is a later knob
+// (session-47 rule 6), never the default path. `++` in a non-len position stays
+// opaque: the term has the String sort and any String comparison remains
+// outside the fragment, honestly unknown.
+func (c *vcContext) lawBin(x *syntax.BinaryExpr, lookup lookupFunc) (term, bool, string) {
+	switch x.Op {
+	case "+", "-", "*":
+		l, lok, lreason := c.translateValue(x.Left, lookup)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.translateValue(x.Right, lookup)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !isIntTerm(l) || !isIntTerm(r) {
+			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int terms"
+		}
+		if x.Op == "*" && !isConstIntExpr(x.Left) && !isConstIntExpr(x.Right) {
+			return term{}, false, "nonlinear multiplication `" + renderExpr(x) +
+				"`: only `const * value` is in the provable fragment"
+		}
+		return term{smt: "(" + x.Op + " " + l.smt + " " + r.smt + ")", sort: sortInt}, true, ""
+	case "++":
+		l, lok, lreason := c.translateValue(x.Left, lookup)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.translateValue(x.Right, lookup)
+		if !rok {
+			return term{}, false, rreason
+		}
+		t, ok := c.concatTerm(l, r)
+		if !ok {
+			return term{}, false, "`++` concatenates String terms"
+		}
+		// The value is opaque; the length is carried by construction, so a
+		// `len(...)` around this term needs no axiom.
+		c.skip(renderExpr(x), "string concat is opaque; only its byte length is provable (len-concat lemma)")
+		return t, true, ""
+	}
+	return term{}, false, "unsupported term operator `" + x.Op + "`"
+}
+
+// isConstIntExpr reports whether a law term is an integer literal, including a
+// negated literal. Linear multiplication needs at least one such operand.
+func isConstIntExpr(e syntax.Expr) bool {
+	switch x := e.(type) {
+	case *syntax.LitExpr:
+		return x.Kind == syntax.LitInt
+	case *syntax.NegExpr:
+		l, ok := x.Operand.(*syntax.LitExpr)
+		return ok && l.Kind == syntax.LitInt
+	}
+	return false
 }
 
 // translateCall translates a verb result or member call. Interpreted `smt.`
@@ -1836,6 +1939,8 @@ func renderExpr(e syntax.Expr) string {
 		return x.Callee + "(" + strings.Join(args, ", ") + ")"
 	case *syntax.BinaryExpr:
 		return renderExpr(x.Left) + " " + x.Op + " " + renderExpr(x.Right)
+	case *syntax.NegExpr:
+		return "-" + renderExpr(x.Operand)
 	}
 	return ""
 }

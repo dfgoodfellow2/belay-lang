@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M11 implementation**: the surface
+This repository is the compiler. It is the **M12 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -42,7 +42,14 @@ in Belay**: the text-assembly half of the proof gate is now a Belay program
 (`testdata/selfhost/emitter.belay`), **differential-tested byte-identical** to
 the Go renderer across every VC shape in the corpus, accepted unchanged by the
 `z3` runner with the same verdicts and counterexamples, and carrying length
-laws the M3 gate proves.
+laws the M3 gate proves. M12 widens **law claims to carry terms**: a claim
+operand uses the body term grammar (`+ - *`, unary `-`, `len(term)`, and `++`),
+so the flagship central law `len_concat` states
+`len(a ++ b) == len(a) + len(b)` and is **proven by construction** through the
+same structural len-concat rewrite, with no function binding and no SMT search.
+Nonlinear `var * var` terms stay honestly UNKNOWN (the bitblast-retry tier is a
+later knob), and a law that matches no function is PROVEN when every claim is
+fully translatable, VACUOUS otherwise.
 
 ## The pitch
 
@@ -69,7 +76,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M11
+## Status: M12
 
 | Piece | State |
 |---|---|
@@ -87,6 +94,10 @@ base kept small and machine-checked.
 | Differential harness: Belay emitter bytes == `vc.SMT()` for every VC shape | done (M11) |
 | z3 accepts Belay-emitted text unchanged; verdicts and counterexamples match | done (M11) |
 | Emitter length laws (line wrappers, prefix/suffix, frame, sum) proven by the gate | done (M11) |
+| Law claim operands carry the body term grammar: arithmetic, `len(term)`, `++` (M12) | done |
+| `len_concat` central law: `len(a ++ b) == len(a) + len(b)` proven by construction (M12) | done |
+| Translation-level laws: no matching function + fully translatable terms -> PROVEN (M12) | done |
+| Nonlinear law terms (`var * var`) stay UNKNOWN with a recorded skip (M12) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -157,13 +168,14 @@ What stays in Go — and what the milestone deliberately does not claim:
 - **Type inference and the parser** remain Go. Both need data structures the
   body fragment does not have.
 
-**Next design item: the law form cannot state length sums.** A quantified law
-claim takes citations only (symbols, atoms, literals), so
-`len(out) == len(a) + len(b)` cannot be written as a `law`; arithmetic length
-laws live as `ensures` postconditions, where let-inlining carries terms. The
-emitter's quantified laws cover the relations the law form can express (kind
-domain, line-covers-body). Widening the law form to carry terms is the
-prerequisite for stating the assembly law itself as a central law.
+**Resolved in M12: the law form states length sums.** A quantified law claim's
+term operands now share the body grammar, so `len(out) == len(a) + len(b)` is
+expressible as a `law`. The translator's structural len-concat rewrite makes
+`len(a ++ b)` equal `len(a) + len(b)` by construction: the flagship
+`law len_concat` is PROVEN with no string theory and no function binding
+(`testdata/proof_law_len_concat.belay`). This is the prerequisite the M11 note
+called for; centralizing the emitter's frame laws still waits for first-class
+data structures (arc #2), where the row list becomes a Belay value.
 
 M1 made input parseable and errors machine-readable. M2 makes bodies mean
 something: it checks the boring, simply-typed core locally, records the
@@ -339,7 +351,14 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   violation.
 - Central laws bind over every function whose parameter types match the
   quantifiers (exact match, same head, or a union alternative). A law with no
-  matching function is reported as VACUOUS, not as proven and not as an error.
+  matching function is VACUOUS when its terms cannot stand alone; if every
+  claim translates fully (no opaque term, nothing unencodable), it is a
+  **translation-level law** and is decided directly — `len_concat` is PROVEN
+  this way by the len-concat rewrite. A law claim's term operands carry the
+  body grammar (`+ - *`, unary `-`, `len(term)`, `++`); `++` is useful in
+  `len` positions, where the rewrite is structural, and any other String use
+  stays opaque. Nonlinear `var * var` terms are refused with a recorded skip
+  and the claim is UNKNOWN.
 - The VERBS registry validates `registry NAME vSEMVER`, rejects duplicate verb
   names (`E_COLLISION`), and enforces append-only ordering: a verb may cite
   only verbs defined earlier, and self-reference is `E_PARSE`.
@@ -669,6 +688,7 @@ go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/colli
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run backend/testdata/differential/strings.belay  # M10 strings: concat, byte len, quote
 go run ./cmd/belay proof testdata/proof_len_concat.belay # len-concat rewrite: PROVEN
+go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: PROVEN by construction
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -713,8 +733,9 @@ belay/
   builtins/builtins.go       # shared table of type-directed methods on builtins
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
-  syntax/ast.go              # AST; body expressions; no positions in the tree
-  syntax/parse.go            # table-free recursive descent + route-name checks
+  syntax/ast.go              # AST; body expressions; law claim term nodes (M12)
+  syntax/parse.go            # table-free recursive descent + route-name checks;
+                             #   law claim terms share the body operator table (M12)
   syntax/body.go             # body parser, canonical body rendering, block sites
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
   syntax/registry.go         # VERBS append-only and duplicate-name checks
@@ -726,6 +747,7 @@ belay/
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, GET-safety, project proof
   check/vc.go                # verification conditions and SMT-LIB2 translation;
+                             #   law terms: arithmetic, len, ++ rewrite (M12);
                              #   SMTRows()/SMTPrefix/SMTSuffix are the M11 seam
   check/z3.go                # Solver interface, z3 subprocess, model parser;
                              #   CheckSMT() feeds an alternative renderer's text
@@ -775,6 +797,8 @@ belay/
   testdata/migrate/expected_ifelse.belay # tool-generated expected when-form
   testdata/proof_len_concat.belay         # len-concat over literals: PROVEN (M10)
   testdata/proof_len_concat_params.belay  # len-concat over params: PROVEN (M10)
+  testdata/proof_law_len_concat.belay     # len_concat central law: PROVEN by
+                                          #   construction, no function binding (M12)
   testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
                                           #   rows via generated row_* accessors; 7 length laws
   testdata/selfhost/emitter_laws.belay    # quantified emitter length laws: PROVEN (M11)
@@ -907,17 +931,18 @@ Lean-formalizable kernel behind it is not built yet.
   can prove (an `unsat` result is valid for every interpretation) but a
   satisfiable model over them is reported UNKNOWN, never as a counterexample.
 - Law binding is a heuristic: a law applies to functions whose parameter types
-  match its quantifiers. A law with no matching function is reported VACUOUS.
+  match its quantifiers. A law with no matching function is VACUOUS unless its
+  terms are fully translatable, in which case it is a translation-level law and
+  is decided directly (M12).
 - The self-hosted emitter (M11) assembles **text only**. Terms, sorts, and
   sanitized symbol names are rendered in Go, and the intermediate row list is
   encoded as generated Belay accessor functions because the body fragment has
   no list or row literals. Recursion depth is the row count, bounded by the
   interpreter's 256-frame guard, so a condition with ~250+ rows is outside the
   current encoding. Type inference and the parser remain Go. The quantified
-  law form takes citations only, so `len(out) == len(a) + len(b)` cannot be
-  stated as a `law` today; the emitter's arithmetic length laws live as
-  `ensures` claims, and widening the law form to carry terms is the next
-  design item.
+  law form carries terms as of M12, so `len(out) == len(a) + len(b)` is stated
+  as a `law` (see `len_concat`); centralizing the emitter's frame laws still
+  waits for first-class data structures.
 - A body that uses syntax outside the M2 grammar (for example a nested `if`)
   stays opaque for formatting and is reported by `belay check` as `E_PARSE`
   with absolute positions, rather than rejected at `belay parse` time. This

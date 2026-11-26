@@ -63,9 +63,10 @@ func (r ClaimResult) reason() string {
 	return strings.Join(parts, "; ")
 }
 
-// LawReport is one central law's proof report. Vacuous laws are reported, never
-// silently dropped: a law with no matching function is true by lack of
-// subjects, which is different from proven.
+// LawReport is one central law's proof report. A law with no function subjects
+// is vacuous only when its terms cannot stand alone: a fully translatable law
+// is decided as a translation-level law (M12), which is different from being
+// true by lack of subjects.
 type LawReport struct {
 	Name    string
 	Line    int
@@ -231,10 +232,25 @@ func evaluate(vc *VC, solver Solver) ClaimResult {
 }
 
 // proveLaw binds one law over its target functions and discharges each claim.
+//
+// The M12 vacuous rule: a law whose quantifiers match no function is still
+// VACUOUS when its terms depend on opaque constructs (the M3 meaning: true by
+// lack of subjects, not proven). But if every claim translates fully with the
+// quantifiers as fresh constants — no unencodable construct and no opaque term —
+// the law is a translation-level law: it is decided directly, without a
+// function binding. That is how `len(a ++ b) == len(a) + len(b)` is PROVEN by
+// the len-concat rewrite (the structural lemma needs no subject and no search).
 func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver) LawReport {
 	report := LawReport{Name: law.Name, Line: site.Line, Col: site.Col}
 	targets, reason := lawTargets(fns, law)
 	if len(targets) == 0 {
+		if vcs := translationLevelVCs(file, law, site); vcs != nil {
+			report.Targets = []string{"<translation>"}
+			for _, vc := range vcs {
+				report.Claims = append(report.Claims, evaluate(vc, solver))
+			}
+			return report
+		}
 		report.Vacuous = true
 		report.Reason = reason
 		return report
@@ -253,6 +269,26 @@ func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnL
 	return report
 }
 
+// translationLevelVCs builds a law's claims with each quantifier bound to a
+// fresh constant and no function subjects. It returns nil when any claim is
+// unencodable or depends on opaque terms, which keeps the M3 vacuous rule for
+// laws whose subjects are absent and whose terms cannot stand alone.
+func translationLevelVCs(file string, law *syntax.LawDecl, site syntax.DeclSite) []*VC {
+	if len(law.For) == 0 {
+		// A quantifier-free law is already a single program-scoped target.
+		return nil
+	}
+	var out []*VC
+	for _, claim := range law.Claims {
+		vc := lawVC(file, law, site, lawTarget{}, claim)
+		if vc.Unencodable != "" || vc.Opaque {
+			return nil
+		}
+		out = append(out, vc)
+	}
+	return out
+}
+
 // lawTarget is one function the law quantifies over, plus the mapping from each
 // quantifier name to the parameter that instantiates it.
 type lawTarget struct {
@@ -263,7 +299,8 @@ type lawTarget struct {
 // lawTargets applies the M3 heuristic: a law binds over functions whose
 // parameter types match every quantified type. A law with no quantifiers is a
 // single program-scoped claim. A law with quantifiers but no matching function
-// is vacuous.
+// is a candidate for the M12 translation-level rule (proveLaw): PROVEN when
+// every claim translates fully, VACUOUS otherwise.
 func lawTargets(fns []*FnLike, law *syntax.LawDecl) ([]lawTarget, string) {
 	if len(law.For) == 0 {
 		return []lawTarget{{}}, ""
@@ -306,8 +343,9 @@ func lawTargets(fns []*FnLike, law *syntax.LawDecl) ([]lawTarget, string) {
 }
 
 // lawVC builds one verification condition for a law claim instantiated at a
-// target function. The function's requires are assumptions; the law claim is
-// the goal.
+// target function, or at a translation-level target (target.fn == nil), where
+// each quantifier becomes a fresh constant. The function's requires are
+// assumptions when there is a function; the law claim is the goal.
 func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr) *VC {
 	c := newVCContext()
 	bindings := make(map[string]term)
@@ -335,6 +373,14 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 				continue
 			}
 			assumptions = append(assumptions, t.smt)
+		}
+	} else {
+		// Translation-level target (M12): each quantifier is a fresh constant
+		// of its declared sort. There is no function and no requires block, so
+		// the claim stands or falls on its terms alone.
+		for _, q := range law.For {
+			t := c.declareConst(q.Name, q.Name, sortOfType(q.Type))
+			bindings[q.Name] = t
 		}
 	}
 	vc := &VC{

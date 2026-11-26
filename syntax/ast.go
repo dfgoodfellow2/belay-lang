@@ -268,17 +268,29 @@ type CallExpr struct {
 	Args   []Expr
 }
 
-// BinaryExpr is a claim operator application. Ops are == != < <= in and or
-// implies; `->` in source is normalized to implies.
+// BinaryExpr is a claim operator application. Claim connectors are
+// == != < <= in and or implies; `->` in source is normalized to implies.
+// A law claim's TERM positions (the operands of a comparison) also carry the
+// body arithmetic operators + - * and String concatenation ++, so the same
+// node represents both tiers (M12). The operator table is shared with body
+// expressions (syntax.BinaryOperators), so precedence and associativity agree
+// at every site.
 type BinaryExpr struct {
 	Op          string
 	Left, Right Expr
+}
+
+// NegExpr is unary negation in a law claim's term position (M12). It is the
+// same operator as the body's unary `-`, defined only over Int terms.
+type NegExpr struct {
+	Operand Expr
 }
 
 func (*NameExpr) exprNode()   {}
 func (*LitExpr) exprNode()    {}
 func (*CallExpr) exprNode()   {}
 func (*BinaryExpr) exprNode() {}
+func (*NegExpr) exprNode()    {}
 
 // Body is a parsed function or route body: a statement list and, when the
 // block ends in a value, one implicit-return expression. An empty body is
