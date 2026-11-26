@@ -65,6 +65,10 @@ type CheckOptions struct {
 	// check passes the shared table so a citation of a composite declared in
 	// another file resolves instead of becoming E_UNMATCHED_WORD (M23).
 	Verbs map[string]bool
+	// VerbParams indexes each composite verb by its declared parameter names
+	// (M24). It is the enforcement set for named arguments; a nil map means
+	// only this file's composites are known.
+	VerbParams map[string][]string
 	// AuditedForeigns is the set of foreign names granted the `trusted` tier by
 	// the human-owned `.belay-audit` file. A nil set grants nothing: `foreign
 	// trusted` is then E_FOREIGN unless AllowUnauditedTrusted is set (M22).
@@ -233,6 +237,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if mod == nil {
 		mod = standaloneModuleContext(f)
 	}
+	verbParams := opts.VerbParams
+	if verbParams == nil {
+		verbParams = collectVerbParams(f.Decls)
+	}
 	c := &checker{
 		summary:     &Summary{},
 		foreigns:    foreigns,
@@ -242,6 +250,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		types:       types,
 		auth:        auth,
 		module:      mod,
+		verbParams:  verbParams,
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
@@ -304,6 +313,8 @@ type checker struct {
 	types       map[string]*TypeDeclInfo
 	auth        *AuthorityTable
 	module      *ModuleContext
+	// verbParams indexes composite verbs by declared parameter names (M24).
+	verbParams map[string][]string
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
 	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
 	auditedForeigns       map[string]bool
@@ -716,6 +727,7 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 		}
 		return c.checkSym(scope, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
 	}
+	c.checkNamedArgs(v, line, col)
 	if base, ok := syntax.LookupBaseConditionVerb(v.Name); ok {
 		if len(v.Args) != len(base.Args) {
 			e := belayerr.TypeMismatch(line, col,

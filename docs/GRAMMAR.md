@@ -78,6 +78,7 @@ REQUIRES  := "requires" VerbInstance
 ENSURES   := "ensures" VerbInstance
 VerbInstance := NAME ( "(" ARGS ")" )?
 ARGS := positional for arity ≤ 2; named (`name: value`) for arity ≥ 3 (canonical)
+        # a label must match a declared parameter name, else E_NAMED_ARG (M24)
 NAME := ident | pack.ident                 # core verbs + project composites unqualified; packs qualified
 CLAIM := comparison over terms and verb results (ops: == != < <= in and or implies)
 Term := arithmetic over values: + - * / % unary -, len(term), and ++ (M12/M13)
@@ -1418,11 +1419,14 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
    `audit_truth` example writes `->` and calls a member path
    (`e.by.has_provenance()`). M1 accepts `->` as implication in claims, accepts
    call terms, and canonicalizes the operator to `implies`.
-9. **Named arguments at arity >= 3.** The rule is spec'd, but M1 has no verb
-   signatures, so the parser cannot know an arity or a parameter name. The
-   formatter preserves positional/named arguments exactly as written; the
-   canonical named form becomes enforceable once the VERBS registry is
-   resolvable (M4).
+9. **Named arguments at arity >= 3.** The rule is spec'd, but M1 had no verb
+   signatures, so the parser could not know an arity or a parameter name. The
+   formatter preserves positional/named arguments exactly as written. **M24
+   resolves the enforcement:** a label is checked against the callee's declared
+   parameter names for Base condition verbs, project composites, and interface
+   methods; a miss is `E_NAMED_ARG` with did-you-mean candidates. Opaque core
+   verbs and the `smt.` pack declare no names, so their citations stay
+   positional/opaque.
 10. **`as` route override.** Missing from `RouteDecl` but required by the
     session-35 expansion rule. M1 accepts `as name` after the path.
 11. **Claim boundaries.** There are no newline tokens, so claims are parsed as
@@ -1673,8 +1677,10 @@ it where one did.
 
 - No name resolution for contract words: they are recorded, not looked up.
   (Still true: contract-word resolution begins when a symbol table exists.)
-- No arity or named-argument normalization for verbs. (Still true until verb
-  signatures are resolvable.)
+- No arity or named-argument normalization for verbs. **RESOLVED (M24):**
+  named-argument labels are enforced against declared parameter names
+  (`E_NAMED_ARG`); the formatter still preserves the authored positional/
+  named form.
 - No taint flow, guard coverage, cross-file capability requirements, or law
   proving. Body checking is local to parameters and earlier `let` bindings;
   capability method results are opaque `Unknown` until stdlib and foreign

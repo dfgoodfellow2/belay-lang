@@ -108,6 +108,7 @@ func (c *checker) checkContractWords(contracts []syntax.Contract, site syntax.De
 		if !c.knownCitation(ct.Verb.Name) {
 			c.add(belayerr.UnmatchedWord(line, col, ct.Verb.Name, c.citationVocab))
 		}
+		c.checkNamedArgs(ct.Verb, line, col)
 	}
 }
 

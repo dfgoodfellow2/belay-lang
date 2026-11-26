@@ -150,6 +150,12 @@ const (
 	// declaration-time error with did-you-mean candidates, so a typo cannot
 	// hide as an unconstrained type (M24).
 	EUnknownType Code = "E_UNKNOWN_TYPE"
+
+	// ENamedArg reports a named argument whose label matches no declared
+	// parameter name on the cited verb. Contract arguments are positional by
+	// default; a label is a claim about the callee's parameter names, so a
+	// miss is loud instead of silently accepted (M24).
+	ENamedArg Code = "E_NAMED_ARG"
 )
 
 // Err is one structured diagnostic.
@@ -596,6 +602,24 @@ func UnknownTypeName(line, col int, name string, known []string) *Err {
 		"or use a Base type (`Int`, `String`, `Bool`, `Atom`, `Unit`, `List`, `Map`, `Result`, `LookupError`, `Row`, `FsNode`, `AuditEntry`)",
 	)
 	return newErr(EUnknownType, line, col, "unknown type: "+name, hints)
+}
+
+// NamedArg builds an E_NAMED_ARG diagnostic for a named argument whose label
+// is not a declared parameter of the cited verb. It ranks the declared names
+// with DidYouMean and states the two legal repairs.
+func NamedArg(line, col int, name, callee string, params []string) *Err {
+	hints := make([]string, 0, len(params)+2)
+	for _, cand := range DidYouMean(name, params) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(params) > 0 {
+		hints = append(hints, "`"+callee+"` declares: "+joinComma(params))
+	}
+	hints = append(hints,
+		"named arguments must match a declared parameter name",
+		"or drop the label: contract arguments are positional by default",
+	)
+	return newErr(ENamedArg, line, col, "named argument `"+name+"` is not a parameter of `"+callee+"`", hints)
 }
 
 // InterfaceCycle builds an E_INTERFACE diagnostic for an `extends` cycle.

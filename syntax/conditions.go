@@ -26,10 +26,13 @@ const (
 	CondString
 )
 
-// ConditionVerb is one Base condition verb: its name and argument sorts.
+// ConditionVerb is one Base condition verb: its name, argument sorts, and the
+// declared parameter names. Names are documentation for positional calls and
+// the enforcement set for named arguments (M24 E_NAMED_ARG).
 type ConditionVerb struct {
-	Name string
-	Args []ConditionArgSort
+	Name    string
+	Args    []ConditionArgSort
+	ArgName []string
 }
 
 // BaseConditionVerbs is the M9 Base set. The first group is the required
@@ -40,23 +43,23 @@ type ConditionVerb struct {
 // remainder is zero on both sides of zero. Its proof encoding needs the
 // bitblast tier (bvsrem), so the Int path records an honest skip.
 var BaseConditionVerbs = map[string]ConditionVerb{
-	"is_positive":  {Name: "is_positive", Args: []ConditionArgSort{CondInt}},
-	"is_zero":      {Name: "is_zero", Args: []ConditionArgSort{CondInt}},
-	"is_negative":  {Name: "is_negative", Args: []ConditionArgSort{CondInt}},
-	"divisible_by": {Name: "divisible_by", Args: []ConditionArgSort{CondInt, CondInt}},
-	"is_empty":     {Name: "is_empty", Args: []ConditionArgSort{CondString}},
-	"nonempty":     {Name: "nonempty", Args: []ConditionArgSort{CondString}},
-	"in_range":     {Name: "in_range", Args: []ConditionArgSort{CondInt, CondInt, CondInt}},
-	"expired":      {Name: "expired", Args: []ConditionArgSort{CondInt, CondInt}},
+	"is_positive":  {Name: "is_positive", Args: []ConditionArgSort{CondInt}, ArgName: []string{"value"}},
+	"is_zero":      {Name: "is_zero", Args: []ConditionArgSort{CondInt}, ArgName: []string{"value"}},
+	"is_negative":  {Name: "is_negative", Args: []ConditionArgSort{CondInt}, ArgName: []string{"value"}},
+	"divisible_by": {Name: "divisible_by", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"value", "divisor"}},
+	"is_empty":     {Name: "is_empty", Args: []ConditionArgSort{CondString}, ArgName: []string{"value"}},
+	"nonempty":     {Name: "nonempty", Args: []ConditionArgSort{CondString}, ArgName: []string{"value"}},
+	"in_range":     {Name: "in_range", Args: []ConditionArgSort{CondInt, CondInt, CondInt}, ArgName: []string{"value", "lo", "hi"}},
+	"expired":      {Name: "expired", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"now", "t"}},
 
 	// Comparison-shaped condition verbs, used by migration for existing
 	// comparison conditions and by authors who prefer a named predicate.
-	"is_less_than":    {Name: "is_less_than", Args: []ConditionArgSort{CondInt, CondInt}},
-	"is_at_most":      {Name: "is_at_most", Args: []ConditionArgSort{CondInt, CondInt}},
-	"is_equal":        {Name: "is_equal", Args: []ConditionArgSort{CondAny, CondAny}},
-	"is_not_equal":    {Name: "is_not_equal", Args: []ConditionArgSort{CondAny, CondAny}},
-	"is_greater_than": {Name: "is_greater_than", Args: []ConditionArgSort{CondInt, CondInt}},
-	"is_at_least":     {Name: "is_at_least", Args: []ConditionArgSort{CondInt, CondInt}},
+	"is_less_than":    {Name: "is_less_than", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"a", "b"}},
+	"is_at_most":      {Name: "is_at_most", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"a", "b"}},
+	"is_equal":        {Name: "is_equal", Args: []ConditionArgSort{CondAny, CondAny}, ArgName: []string{"a", "b"}},
+	"is_not_equal":    {Name: "is_not_equal", Args: []ConditionArgSort{CondAny, CondAny}, ArgName: []string{"a", "b"}},
+	"is_greater_than": {Name: "is_greater_than", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"a", "b"}},
+	"is_at_least":     {Name: "is_at_least", Args: []ConditionArgSort{CondInt, CondInt}, ArgName: []string{"a", "b"}},
 }
 
 // CoreContractVerbs is the core opaque contract vocabulary: design-level

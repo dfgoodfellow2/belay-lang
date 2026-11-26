@@ -331,9 +331,13 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	// file may cite a composite declared in the registry file, so the shared
 	// set is threaded into every per-file check.
 	projectVerbs := make(map[string]bool)
+	projectVerbParams := make(map[string][]string)
 	for _, pf := range p.Files {
 		if pf.AST == nil {
 			continue
+		}
+		for name, params := range collectVerbParams(pf.AST.Decls) {
+			projectVerbParams[name] = params
 		}
 		for _, d := range pf.AST.Decls {
 			if v, ok := d.(*syntax.VerbDecl); ok {
@@ -406,6 +410,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			Authority:   auth,
 			Module:      p.moduleContext(pf),
 			Verbs:       projectVerbs,
+			VerbParams:  projectVerbParams,
 			// M22 audited-foreigns gate.
 			AuditedForeigns:       p.auditGrants,
 			AllowUnauditedTrusted: p.allowUnauditedTrusted,
