@@ -121,8 +121,9 @@ func BaseInterfaces() []*InterfaceDecl {
 			// claim provable: the generic proof uses the interface contracts
 			// as assumptions, and the per-impl proofs discharge them once per
 			// concrete type.
-			Name: "Ordered",
-			Read: true,
+			Name:  "Ordered",
+			Read:  true,
+			Value: true,
 			Methods: []InterfaceMethod{
 				{
 					Name:      "less",

@@ -76,6 +76,27 @@ func TestWorldDemoIsDefault(t *testing.T) {
 	}
 }
 
+// TestOrderedIsValueNotAuthority pins M24's split: Ordered is a Base
+// VALUE-TYPE interface, so an Ordered-typed parameter is an ordinary value,
+// not capability authority — the demo world neither provides nor governs it.
+// A capability-typed parameter stays world-governed (E_WORLD when absent).
+func TestOrderedIsValueNotAuthority(t *testing.T) {
+	if errs := worldProject("demo", `fn main(x: Ordered) -> Int
+{
+  0
+}
+`).AllErrors(); len(errs) != 0 {
+		t.Fatalf("Ordered parameter errors = %v, want none (Ordered is not authority)", errs)
+	}
+
+	p := worldProject("demo", `fn main(net: NetCapability) -> Int
+{
+  0
+}
+`)
+	requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+}
+
 // TestWorldMissingDeclaredCapability pins that a declared capability the world
 // does not provide is refused, while an UNDECLARED head is the legacy boundary
 // and is not governed by worlds.

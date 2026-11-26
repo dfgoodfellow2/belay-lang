@@ -178,9 +178,16 @@ type EnumCase struct {
 //
 // Extends names the interfaces whose method sets this interface composes; the
 // composed (transitive) set is the interface's closure.
+//
+// Value marks a VALUE-TYPE interface: it describes ordinary values (Ordered
+// pins `<`), so a parameter typed by it is not capability authority. Value
+// interfaces never enter a world check, a capability effect summary, or
+// GET-safety. Only the Base table can declare one (the interface grammar has
+// no `value` modifier), so user interfaces remain authority-shaped.
 type InterfaceDecl struct {
 	Name    string
 	Read    bool
+	Value   bool
 	Extends []string
 	Methods []InterfaceMethod
 }

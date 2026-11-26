@@ -930,6 +930,7 @@ Rules:
 
    | Base interface | Read | Methods |
    |---|---|---|
+   | `Ordered` | yes | `less(a: T, b: T) -> Bool` (value type; three strict-order laws) |
    | `Audit` | yes | `count() -> Int`; `entries() -> List<AuditEntry>`; `record(event: Atom \| String) -> AuditEntry` |
    | `Clock` | yes | `iso() -> String`; `now() -> Int` |
    | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Row`; `rows() -> List<Row>` |
@@ -952,6 +953,14 @@ Rules:
 
    Composition follows the Go rule: a write interface extends its read half,
    so `DbWrite` carries `DbRead`'s methods and authority.
+
+   **`Ordered` is a value-type interface, not authority.** It describes
+   ordinary values (it pins `<`), so a parameter typed `Ordered` is not
+   capability authority: it is not world-governed, records no capability
+   effect, and is not GET-authority. Its methods are pure comparisons. Only
+   the Base table can mark an interface as a value type; a user `interface` is
+   authority-shaped exactly as before. `Ordered`'s `T` is the self-type
+   convention described in M18a rule 4.
 9. **Print value-position v0 boundary.** Capability-method **arity** is checked
    against the declared signature. Argument **types** are not rejected yet: the
    demo surface has value-polymorphic methods (`Print.print` accepts any

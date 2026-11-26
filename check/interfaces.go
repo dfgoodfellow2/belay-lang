@@ -14,8 +14,13 @@ import (
 // Extends names the composed interfaces; the transitive closure is the
 // interface's method and authority set.
 type InterfaceInfo struct {
-	Name      string
-	Read      bool
+	Name string
+	Read bool
+	// Value is true for a Base VALUE-TYPE interface (Ordered): it describes
+	// ordinary values, not capability authority. IsAuthority and HeadOf skip
+	// it, so a parameter typed Ordered is not world-governed, records no
+	// effect, and is not GET-authority.
+	Value     bool
 	Extends   []string
 	Methods   []InterfaceMethodInfo
 	Line, Col int
@@ -196,6 +201,7 @@ func interfaceInfoOf(d *syntax.InterfaceDecl, line, col int) *InterfaceInfo {
 	info := &InterfaceInfo{
 		Name:    d.Name,
 		Read:    d.Read,
+		Value:   d.Value,
 		Extends: append([]string(nil), d.Extends...),
 		Line:    line,
 		Col:     col,
@@ -238,8 +244,10 @@ func (t *AuthorityTable) IsCapability(name string) bool {
 	return ok
 }
 
-// Declared reports whether name is declared authority (an interface or a
-// capability head). An undeclared name containing `Capability` is still
+// Declared reports whether name is declared in the authority vocabulary (an
+// interface or a capability head). A value-type interface (Ordered) is
+// declared but not authority, so callers that need the authority question
+// must use IsAuthority. An undeclared name containing `Capability` is still
 // authority-shaped (the M2/M4 rule) but not declared, so its method set stays
 // opaque and its GET-safety classification is deny-by-default.
 func (t *AuthorityTable) Declared(name string) bool {
@@ -247,9 +255,12 @@ func (t *AuthorityTable) Declared(name string) bool {
 }
 
 // IsAuthority reports whether every alternative of typ is an authority type:
-// a declared interface, a declared capability head, or a legacy
-// `*Capability` head with no declaration. This is the predicate that replaces
-// the M2 `IsCapability` name test at every authority-shaped decision point.
+// a declared capability interface, a declared capability head, or a legacy
+// `*Capability` head with no declaration. A Base VALUE-TYPE interface
+// (`Ordered`) is declared but grants no authority, so it is excluded; its
+// methods are pure comparisons with no effects. This is the predicate that
+// replaces the M2 `IsCapability` name test at every authority-shaped decision
+// point.
 func (t *AuthorityTable) IsAuthority(typ Type) bool {
 	if typ.Unknown {
 		return false
@@ -257,6 +268,11 @@ func (t *AuthorityTable) IsAuthority(typ Type) bool {
 	for _, alt := range splitUnion(typ.Text) {
 		head, _ := splitTypeApp(alt)
 		if head == "" {
+			return false
+		}
+		if info := t.Ifaces[head]; info != nil && info.Value {
+			// A value-type interface (Ordered) grants no authority: a
+			// parameter typed by it is an ordinary value, not a capability.
 			return false
 		}
 		if !(t.Declared(head) || strings.Contains(head, "Capability")) {
@@ -278,6 +294,9 @@ func (t *AuthorityTable) HeadOf(typ Type) (string, bool) {
 	}
 	head, _ := splitTypeApp(alts[0])
 	if head == "" {
+		return "", false
+	}
+	if info := t.Ifaces[head]; info != nil && info.Value {
 		return "", false
 	}
 	if t.Declared(head) || strings.Contains(head, "Capability") {
