@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M22 implementation**: the surface
+This repository is the compiler. It is the **M23 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -317,6 +317,28 @@ longer silently green — `check` teaches, `proof` enforces. `fs.read` and
 remaining `E_RUNTIME` set to the law-breakage set (div-by-zero, field-claim
 violation, dispatch fallthrough).
 
+M23 is the **tooling arc**: the two language promises agents rely on are now
+enforced. **Unmatched contract words are errors.** Every citation in a
+`requires`/`ensures` line and every `when`/dispatch-partition word resolves
+against one candidate set — the Base condition verbs, the core opaque
+vocabulary (`syntax.CoreContractVerbs`: `live`, `precedes`,
+`provenance_chain`, `scoped_to`, `redacts`, `within_local_transport`, `pins`),
+the `smt.*` pack, declared interfaces and their methods, and in-scope
+composites and partition verbs. A word matching nothing is `E_UNMATCHED_WORD`
+with did-you-mean candidates (for example `ensures is_positve(n)` suggests
+`is_positive`), instead of silently becoming an opaque predicate and degrading
+the proof gate to an unexplained UNKNOWN. Declared-but-opaque verbs keep the
+opaque-Bool seam; only a miss is an error. **`belay migrate` handles modern
+files.** Proposed verbs are inserted after leading comments and the M19
+`module`/`use` header, dotted operands are split into legal slugged parameters
+(`r.balance` -> `r_balance`) while call sites keep the path, top-level comments
+survive (a no-op file is returned byte-for-byte), a `$` is escaped only when it
+cannot start interpolation, and slug collisions with different guards get
+distinct names. The generic proposal's ensures line is a non-self-citing
+REVIEW stub (`ensures is_equal(0, 0)` plus `# REVIEW:`), because the contract
+DAG forbids self-citation — migrating a legacy fixture now round-trips through
+`belay check`.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -342,7 +364,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M22
+## Status: M23
 
 | Piece | State |
 |---|---|
@@ -464,6 +486,11 @@ base kept small and machine-checked.
 | `belay check` runs a z3-free contract prover: proven/violated/unproven as structured non-fatal items (M22) | done |
 | `fs.read` / `db.row` return `Result<_, LookupError>`; the `E_RUNTIME` set is the law-breakage set (M22) | done |
 | Every red-team bypass fixture is a regression test in `testdata/redteam/` (M22) | done |
+| Contract and `when` citations resolve against one vocabulary; a typo is `E_UNMATCHED_WORD` with did-you-mean candidates (M23) | done |
+| Core opaque vocabulary recorded (`syntax.CoreContractVerbs`); declared-but-opaque verbs stay opaque Bool (M23) | done |
+| Dispatch partition case words resolve too, with the partition's verbs in the candidate set (M23) | done |
+| `belay migrate` inserts after `module`/`use`, splits dotted operands, preserves comments, conditional `$` escape (M23) | done |
+| Migrate placeholders are non-self-citing REVIEW stubs; migrate -> check round-trips green (M23) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -1204,6 +1231,7 @@ belay/
                              #   Ordered laws, Base impls, `!` in laws/field claims
   syntax/body.go             # body parser, canonical body rendering, block sites
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
+                             #   and the M23 core opaque contract vocabulary
   syntax/registry.go         # VERBS append-only and duplicate-name checks
   syntax/claim.go             # canonical claim rendering (field claims reuse it)
   check/check.go             # bidirectional body checker; M20 generic type-param
@@ -1223,6 +1251,9 @@ belay/
   check/fieldclaim.go        # M14a field-claim prover: intervals over linear terms
   check/contractclaim.go     # M22 z3-free contract-claim prover: proven/violated/
                              #   unproven advisory items surfaced by `belay check`
+  check/vocabulary.go        # M23 citation vocabulary: Base verbs + core opaque
+                             #   words + smt.* + interfaces/methods + composites,
+                             #   exact-match resolution and did-you-mean candidates
   check/audit.go             # M22 .belay-audit parser + audited-foreigns gate
   check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
@@ -1261,7 +1292,9 @@ belay/
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
-  migrate/migrate.go         # raw-text if/else rewrite, proposed verbs, diff
+  migrate/migrate.go         # raw-text if/else rewrite, proposed verbs, diff;
+                             #   M23 modern file shapes, dotted operands,
+                             #   conditional $ escape, REVIEW placeholders
   fmt/fmt.go                 # canonical formatter
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report

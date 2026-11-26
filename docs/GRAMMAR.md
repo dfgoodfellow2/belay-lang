@@ -1446,6 +1446,61 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    z3 gate, and the documented agent loop runs both. A provably false contract
    is no longer silently green.
 
+## M23 the tooling arc
+
+M23 makes the citation vocabulary explicit and stops the migration tool from
+writing files the compiler rejects.
+
+1. **Unmatched words are errors.** A contract citation (`requires`/`ensures`,
+   plain or M20 compound) and a `when` condition or non-enum dispatch case word
+   resolve against exactly one candidate set:
+
+   - Base condition verbs (`is_positive`, `is_less_than`, ...);
+   - the core opaque contract vocabulary, `syntax.CoreContractVerbs`
+     (`live`, `pins`, `precedes`, `provenance_chain`, `redacts`, `scoped_to`,
+     `within_local_transport`), whose meaning is opaque to the proof fragment;
+   - the qualified `smt.` pack (`smt.eq`, `smt.ne`, `smt.lt`, `smt.le`,
+     `smt.gt`, `smt.ge`);
+   - declared interface names and their method names (the `less` in an
+     `Ordered` law);
+   - composite verbs declared in the file or, in a project check, in any file;
+   - partition-law verb names (the case set of a dispatch).
+
+   Resolution is **exact-match-only**. A word matching nothing is
+   `E_UNMATCHED_WORD`, with `errors.DidYouMean` suggestions drawn from the same
+   set (`ensures is_positve(n)` suggests `is_positive`) and the two legal next
+   moves (define a composite; propose an atomic verb). A declared-but-opaque
+   verb is *not* an error: it stays an opaque Bool citation, which is the seam
+   the proof gate reports as UNKNOWN. Only a miss is loud. This replaces the
+   old behavior where a typo was accepted silently and the proof gate blamed
+   "the M3 fragment".
+
+   The diagnostic anchors at the declaration site (the contract AST deliberately
+   carries no positions, so `Format(Parse(x))` stays comparable); the message
+   names the offending word and the candidates.
+
+2. **`belay migrate` handles modern file shapes.**
+   - The proposed `verb` block is inserted after leading comments and after the
+     M19 `module`/`use` header (and after a `registry` line), never before a
+     header the parser requires to be first.
+   - A dotted operand is split for the parameter list: `r.balance < n` proposes
+     `verb is_r_balance_under_n(r_balance: Int, n: Int)` while the call site
+     keeps the path, `when is_r_balance_under_n(r.balance, n)`.
+   - A slug collision with a different guard gets a deterministic suffix
+     (`_2`), and dedupe keys on `(name, guard)`, so no guard is silently
+     dropped.
+   - Top-level comments survive: a file with nothing to rewrite is returned
+     byte-for-byte, and a migrated file keeps its leading comment block above
+     the proposed verbs.
+   - The `$` escape is conditional: only a `$` that cannot start interpolation
+     (a bare `$` such as `$5` or a trailing `$`) is escaped; `$name` and
+     `${expr}` are preserved, so migrating post-M17 code is a no-op.
+   - A generic (`is_condition_<params>`) proposal's ensures line is a
+     **non-self-citing REVIEW stub**: `ensures is_equal(0, 0)` preceded by
+     `# REVIEW: migrate proposed this verb — verify the claim`. The contract DAG
+     forbids self-citation, so the stub is checkable and a human replaces the
+     claim. Migrate output round-trips through `belay check`.
+
 ## M14a user-defined types and field claims
 
 ```ebnf
