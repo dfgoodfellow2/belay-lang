@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -225,7 +226,7 @@ func parseModel(output string, vc *VC) *Counterexample {
 			if !seen[name] {
 				seen[name] = true
 				if shown, ok := display[name]; ok && mentions(vc.Goal, name) {
-					values = append(values, CounterexampleValue{Name: shown, Value: renderSexpr(x.list[4])})
+					values = append(values, CounterexampleValue{Name: shown, Value: renderModelValue(x.list[4], vc)})
 				}
 			}
 			return
@@ -338,6 +339,49 @@ func renderSexpr(x *sexpr) string {
 		parts[i] = renderSexpr(child)
 	}
 	return "(" + strings.Join(parts, " ") + ")"
+}
+
+// renderModelValue renders one model value. A bitblasted VC's integer constants
+// are (_ BitVec 64): z3 prints them as #x…, #b…, or (_ bvN 64), and the
+// counterexample must show the signed int64 the runtime would hold.
+func renderModelValue(x *sexpr, vc *VC) string {
+	text := renderSexpr(x)
+	if vc == nil || !vc.Bitblast {
+		return text
+	}
+	if v, ok := parseBVValue(text); ok {
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return text
+}
+
+// parseBVValue reads a 64-bit bitvector literal and returns its unsigned bits.
+// The caller interprets them as two's complement.
+func parseBVValue(s string) (uint64, bool) {
+	s = strings.TrimSpace(s)
+	switch {
+	case strings.HasPrefix(s, "#x"):
+		digits := strings.TrimPrefix(s, "#x")
+		if len(digits) > 16 {
+			digits = digits[len(digits)-16:]
+		}
+		v, err := strconv.ParseUint(digits, 16, 64)
+		return v, err == nil
+	case strings.HasPrefix(s, "#b"):
+		digits := strings.TrimPrefix(s, "#b")
+		if len(digits) > 64 {
+			digits = digits[len(digits)-64:]
+		}
+		v, err := strconv.ParseUint(digits, 2, 64)
+		return v, err == nil
+	}
+	// `(_ bvN 64)` and the parenthesized rendering z3 sometimes uses.
+	fields := strings.Fields(strings.Trim(s, "()"))
+	if len(fields) == 3 && fields[0] == "_" && strings.HasPrefix(fields[1], "bv") && fields[2] == "64" {
+		n, err := strconv.ParseUint(strings.TrimPrefix(fields[1], "bv"), 10, 64)
+		return n, err == nil
+	}
+	return 0, false
 }
 
 // mentions reports whether name occurs in s as a whole symbol. It is used to

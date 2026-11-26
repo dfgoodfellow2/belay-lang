@@ -1,0 +1,17 @@
+# testdata/proof_divisible_by.belay — the M13 divisible_by condition verb.
+#
+# `divisible_by(x, n)` means `x % n == 0`. The Int path has no exact division
+# encoding, so it records a skip and reports UNKNOWN; the bitblast tier encodes
+# it as `bvsrem(x, n) == 0` under the honest `n != 0` assumption.
+#
+# The law says every doubled integer is even, which is exactly the bvsrem fact.
+# `div_probe` gives the quantified law a function subject.
+
+law double_is_divisible:
+  for n: Int
+  divisible_by(n * 2, 2)
+
+fn div_probe(n: Int) -> Int
+{
+  n
+}

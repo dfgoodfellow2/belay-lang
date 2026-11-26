@@ -44,6 +44,8 @@ const (
 	TokConcat   // ++ (String concatenation, body mode)
 	TokMinus    // - (unary and binary, body mode)
 	TokStar     // *
+	TokSlash    // / (division, body and term mode)
+	TokPercent  // % (remainder, body and term mode)
 	TokNewline  // significant newline (body mode only)
 	TokEllipsis // ... (typed hole in a body)
 	TokBody     // opaque balanced block contents (internal)
@@ -182,6 +184,10 @@ func (k TokenKind) String() string {
 		return "`-`"
 	case TokStar:
 		return "`*`"
+	case TokSlash:
+		return "`/`"
+	case TokPercent:
+		return "`%`"
 	case TokNewline:
 		return "end of line"
 	case TokEllipsis:

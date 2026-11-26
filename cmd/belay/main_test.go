@@ -509,6 +509,48 @@ func TestRunProofCallObligation(t *testing.T) {
 	}
 }
 
+// TestRunProofBitblastDefault pins the knob: `belay proof` retries nonlinear
+// UNKNOWNs over BV64 by default, turning both ring identities PROVEN.
+func TestRunProofBitblastDefault(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_bitblast_ring.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "2 proven, 0 unknown") {
+		t.Errorf("stdout missing the bitblast proof count:\n%s", stdout)
+	}
+}
+
+// TestRunProofBitblastDisabled pins --bitblast=false: the fast Int path stays
+// UNKNOWN and the proof gate exits 3.
+func TestRunProofBitblastDisabled(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, stderr := runCLI(t, "", "proof", "--bitblast=false", fixture("proof_bitblast_ring.belay"))
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "0 proven, 2 unknown") {
+		t.Errorf("stdout = %q, want 0 proven / 2 unknown", stdout)
+	}
+}
+
+// TestRunCheckNeverBitblasts pins the other half of the knob: the fast build
+// gate never runs the retry tier, so a wrap-specific law it cannot decide is
+// not reported as a violation by `check`.
+func TestRunCheckNeverBitblasts(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", fixture("proof_bitblast_wrap.belay"))
+	if code != 0 {
+		t.Fatalf("check exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stdout, "VIOLATED") {
+		t.Errorf("check must not bitblast; stdout: %s", stdout)
+	}
+	if stderr != "" {
+		t.Errorf("check stderr = %q, want empty", stderr)
+	}
+}
+
 func TestRunProofVerdictFlag(t *testing.T) {
 	requireZ3CLI(t)
 	spec := writeTemp(t, "kernel.lean", "-- reserved kernel spec\n")
@@ -735,12 +777,14 @@ func TestCheckArithmeticBranchesBody(t *testing.T) {
 }
 
 // TestRunProofOperatorsProvenAndUnknown is the CLI form of the monotone
-// invariant: one function's requires-backed claim is PROVEN while its nonlinear
-// `a * b` claim is UNKNOWN. Exit 3 reports the honest unknown; the proven result
-// is still printed and counted.
+// invariant on the fast path: one function's requires-backed claim is PROVEN
+// while its nonlinear `a * b` claim is UNKNOWN. Exit 3 reports the honest
+// unknown; the proven result is still printed and counted. `--bitblast=false`
+// pins the M12 behavior, because the M13 default retries the nonlinear claim
+// over BV64 and finds a real counterexample.
 func TestRunProofOperatorsProvenAndUnknown(t *testing.T) {
 	requireZ3CLI(t)
-	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_operators.belay"))
+	code, stdout, stderr := runCLI(t, "", "proof", "--bitblast=false", fixture("proof_operators.belay"))
 	if code != 3 {
 		t.Fatalf("exit = %d, want 3 (unknown is distinct from proven)", code)
 	}

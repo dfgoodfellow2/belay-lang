@@ -1048,6 +1048,48 @@ bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     return bel_int((int64_t)((uint64_t)a.i * (uint64_t)b.i));
 }
 
+/* bel_rt_div_zero is the structured E_RUNTIME for a zero divisor. Generated
+ * code never divides before this check, so C's undefined behaviour is
+ * unreachable. */
+bel_val bel_rt_div_zero(bel_gym *g, int line, int col) {
+    const char *hints[3];
+    hints[0] = "the divisor evaluated to 0";
+    hints[1] = "`/` and `%` are Go truncation: -7/2 = -3, -7%2 = -1";
+    hints[2] = "a symbolic divisor must be proven nonzero before dividing";
+    bel_die("E_RUNTIME", line, col, "division by zero", hints, 3);
+    (void)g;
+    return bel_unit();
+}
+
+/* bel_div and bel_rem pin C99 truncating division to Go's semantics. Both
+ * operands are evaluated by generated code, so the helpers are strict. The
+ * INT64_MIN / -1 case is specified by Go to wrap (quotient INT64_MIN,
+ * remainder 0) rather than trap; computing it explicitly avoids C's signed
+ * overflow UB and keeps the interpreter and compiled binary byte-identical. */
+bel_val bel_div(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "/", line, col);
+    bel_want_int(g, b, "/", line, col);
+    if (b.i == 0) {
+        return bel_rt_div_zero(g, line, col);
+    }
+    if (a.i == INT64_MIN && b.i == -1) {
+        return bel_int(INT64_MIN);
+    }
+    return bel_int(a.i / b.i);
+}
+
+bel_val bel_rem(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_want_int(g, a, "%", line, col);
+    bel_want_int(g, b, "%", line, col);
+    if (b.i == 0) {
+        return bel_rt_div_zero(g, line, col);
+    }
+    if (a.i == INT64_MIN && b.i == -1) {
+        return bel_int(INT64_C(0));
+    }
+    return bel_int(a.i % b.i);
+}
+
 bel_val bel_neg(bel_gym *g, bel_val a, int line, int col) {
     bel_want_int(g, a, "unary `-`", line, col);
     return bel_int((int64_t)(UINT64_C(0) - (uint64_t)a.i));

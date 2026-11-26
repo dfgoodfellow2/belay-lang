@@ -81,6 +81,12 @@ type LawReport struct {
 // kernel spec passed with --verdict; M3 records it but does not consume it.
 type ProofOptions struct {
 	Verdict string
+	// Bitblast enables the bitblast-retry tier (M13): an UNKNOWN claim whose
+	// recorded skips include a nonlinear or div/mod construct is re-encoded
+	// over (_ BitVec 64) and handed to the solver again. `belay proof` sets
+	// this by default; `belay check` and callers that want the fast gate leave
+	// it false.
+	Bitblast bool
 }
 
 // ProofResult is the outcome of proving one file.
@@ -138,7 +144,7 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		}
 		for _, vc := range vcs {
 			vc.File = res.File
-			res.Claims = append(res.Claims, evaluate(vc, solver))
+			res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
 		}
 	}
 
@@ -146,7 +152,7 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		if d.law == nil {
 			continue
 		}
-		report := proveLaw(res.File, d.law, d.site, fns, solver)
+		report := proveLaw(res.File, d.law, d.site, fns, solver, opts.Bitblast)
 		res.Laws = append(res.Laws, report)
 		if report.Vacuous {
 			res.Vacuous++
@@ -199,7 +205,7 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 		env := newFnEnv(d.fn)
 		for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees) {
 			vc.File = "<src>"
-			out = append(out, evaluate(vc, solver))
+			out = append(out, evaluate(vc, solver, false))
 		}
 	}
 	return out
@@ -207,7 +213,12 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 
 // evaluate runs one VC and enforces the honesty rule a second time: a
 // satisfiable model over opaque terms is never promoted to a counterexample.
-func evaluate(vc *VC, solver Solver) ClaimResult {
+//
+// When allowBitblast is set and the Int-path verdict is UNKNOWN for a
+// nonlinear/div/mod reason, the claim is retried against its bitblasted twin:
+// PROVEN replaces the unknown, a sat model becomes VIOLATED with its int64
+// counterexample, and a still-unknown result leaves the original UNKNOWN.
+func evaluate(vc *VC, solver Solver, allowBitblast bool) ClaimResult {
 	r := ClaimResult{
 		File:     vc.File,
 		Function: vc.Function,
@@ -219,16 +230,57 @@ func evaluate(vc *VC, solver Solver) ClaimResult {
 		VC:       vc,
 		Skips:    vc.Skips,
 	}
-	if vc.Unencodable != "" {
+	if vc.Unencodable == "" {
+		r.Verdict, r.Counterexample = solver.Check(vc)
+		if r.Verdict.Kind == VerdictViolated && vc.Opaque {
+			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: "claim uses opaque terms; a satisfiable model is not a counterexample"}
+			r.Counterexample = nil
+		}
+	} else {
 		r.Verdict = Verdict{Kind: VerdictUnknown, Reason: vc.Unencodable}
-		return r
 	}
-	r.Verdict, r.Counterexample = solver.Check(vc)
-	if r.Verdict.Kind == VerdictViolated && vc.Opaque {
-		r.Verdict = Verdict{Kind: VerdictUnknown, Reason: "claim uses opaque terms; a satisfiable model is not a counterexample"}
-		r.Counterexample = nil
+
+	if allowBitblast && vc.bv != nil && r.Verdict.Kind == VerdictUnknown && needsBitblast(vc.Skips) {
+		bv := vc.bv
+		verdict, ce := solver.Check(bv)
+		if verdict.Kind == VerdictViolated && bv.Opaque {
+			verdict = Verdict{Kind: VerdictUnknown, Reason: "bitblasted claim uses opaque terms; a satisfiable model is not a counterexample"}
+			ce = nil
+		}
+		switch verdict.Kind {
+		case VerdictProven, VerdictViolated:
+			r.Verdict = verdict
+			r.Counterexample = ce
+			r.VC = bv
+			r.Skips = bv.Skips
+		default:
+			reason := r.Verdict.Reason
+			if verdict.Reason != "" {
+				if reason != "" {
+					reason += "; bitblast: " + verdict.Reason
+				} else {
+					reason = "bitblast: " + verdict.Reason
+				}
+			}
+			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
+		}
 	}
 	return r
+}
+
+// needsBitblast reports whether a claim's recorded skips name a construct the
+// bitblast tier can recover: nonlinear multiplication, division/remainder, or
+// the divisible_by condition.
+func needsBitblast(skips []Skip) bool {
+	for _, s := range skips {
+		reason := s.Reason
+		if strings.Contains(reason, "nonlinear multiplication") ||
+			strings.Contains(reason, "division requires the bitblast tier") ||
+			strings.Contains(reason, "divisible_by") {
+			return true
+		}
+	}
+	return false
 }
 
 // proveLaw binds one law over its target functions and discharges each claim.
@@ -240,14 +292,14 @@ func evaluate(vc *VC, solver Solver) ClaimResult {
 // the law is a translation-level law: it is decided directly, without a
 // function binding. That is how `len(a ++ b) == len(a) + len(b)` is PROVEN by
 // the len-concat rewrite (the structural lemma needs no subject and no search).
-func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver) LawReport {
+func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver, allowBitblast bool) LawReport {
 	report := LawReport{Name: law.Name, Line: site.Line, Col: site.Col}
 	targets, reason := lawTargets(fns, law)
 	if len(targets) == 0 {
-		if vcs := translationLevelVCs(file, law, site); vcs != nil {
+		if vcs := translationLevelVCs(file, law, site, allowBitblast); vcs != nil {
 			report.Targets = []string{"<translation>"}
 			for _, vc := range vcs {
-				report.Claims = append(report.Claims, evaluate(vc, solver))
+				report.Claims = append(report.Claims, evaluate(vc, solver, allowBitblast))
 			}
 			return report
 		}
@@ -262,8 +314,11 @@ func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnL
 			report.Targets = append(report.Targets, "<program>")
 		}
 		for _, claim := range law.Claims {
-			vc := lawVC(file, law, site, target, claim)
-			report.Claims = append(report.Claims, evaluate(vc, solver))
+			vc := lawVC(file, law, site, target, claim, modeInt)
+			if allowBitblast {
+				vc.bv = lawVC(file, law, site, target, claim, modeBV)
+			}
+			report.Claims = append(report.Claims, evaluate(vc, solver, allowBitblast))
 		}
 	}
 	return report
@@ -273,16 +328,26 @@ func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnL
 // fresh constant and no function subjects. It returns nil when any claim is
 // unencodable or depends on opaque terms, which keeps the M3 vacuous rule for
 // laws whose subjects are absent and whose terms cannot stand alone.
-func translationLevelVCs(file string, law *syntax.LawDecl, site syntax.DeclSite) []*VC {
+func translationLevelVCs(file string, law *syntax.LawDecl, site syntax.DeclSite, allowBitblast bool) []*VC {
 	if len(law.For) == 0 {
 		// A quantifier-free law is already a single program-scoped target.
 		return nil
 	}
 	var out []*VC
 	for _, claim := range law.Claims {
-		vc := lawVC(file, law, site, lawTarget{}, claim)
+		vc := lawVC(file, law, site, lawTarget{}, claim, modeInt)
 		if vc.Unencodable != "" || vc.Opaque {
-			return nil
+			// The Int path cannot stand alone. With the bitblast tier on, a
+			// nonlinear claim becomes a translation-level target when its
+			// BV64 twin is fully encodable.
+			if !allowBitblast {
+				return nil
+			}
+			bv := lawVC(file, law, site, lawTarget{}, claim, modeBV)
+			if bv.Unencodable != "" || bv.Opaque {
+				return nil
+			}
+			vc.bv = bv
 		}
 		out = append(out, vc)
 	}
@@ -346,8 +411,8 @@ func lawTargets(fns []*FnLike, law *syntax.LawDecl) ([]lawTarget, string) {
 // target function, or at a translation-level target (target.fn == nil), where
 // each quantifier becomes a fresh constant. The function's requires are
 // assumptions when there is a function; the law claim is the goal.
-func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr) *VC {
-	c := newVCContext()
+func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode) *VC {
+	c := newVCContextMode(mode)
 	bindings := make(map[string]term)
 	function := ""
 	var assumptions []string
@@ -390,6 +455,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 		Claim:    law.Name + ": " + renderExpr(claim),
 		Line:     site.Line,
 		Col:      site.Col,
+		Bitblast: mode == modeBV,
 	}
 	lookup := func(name string) (term, bool) {
 		if t, ok := bindings[name]; ok {
@@ -404,6 +470,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 		vc.Skips = c.skips
 		return vc
 	}
+	assumptions = append(assumptions, c.divGuards...)
 	vc.Decls = c.decls
 	vc.Assumptions = assumptions
 	vc.Goal = goal.smt

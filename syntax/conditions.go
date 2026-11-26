@@ -34,16 +34,20 @@ type ConditionVerb struct {
 
 // BaseConditionVerbs is the M9 Base set. The first group is the required
 // session-42 set; the comparison verbs make every `a < b`, `a <= b`, `a == b`,
-// and `a != b` migration an executable citation. `divisible_by` is reserved
-// for M9b when its modulo semantics are pinned end to end.
+// and `a != b` migration an executable citation. `divisible_by` is the M13
+// modulo condition: `divisible_by(x, n)` means `x % n == 0`, which is
+// sign-independent because Go's remainder takes the dividend's sign, so a zero
+// remainder is zero on both sides of zero. Its proof encoding needs the
+// bitblast tier (bvsrem), so the Int path records an honest skip.
 var BaseConditionVerbs = map[string]ConditionVerb{
-	"is_positive": {Name: "is_positive", Args: []ConditionArgSort{CondInt}},
-	"is_zero":     {Name: "is_zero", Args: []ConditionArgSort{CondInt}},
-	"is_negative": {Name: "is_negative", Args: []ConditionArgSort{CondInt}},
-	"is_empty":    {Name: "is_empty", Args: []ConditionArgSort{CondString}},
-	"nonempty":    {Name: "nonempty", Args: []ConditionArgSort{CondString}},
-	"in_range":    {Name: "in_range", Args: []ConditionArgSort{CondInt, CondInt, CondInt}},
-	"expired":     {Name: "expired", Args: []ConditionArgSort{CondInt, CondInt}},
+	"is_positive":  {Name: "is_positive", Args: []ConditionArgSort{CondInt}},
+	"is_zero":      {Name: "is_zero", Args: []ConditionArgSort{CondInt}},
+	"is_negative":  {Name: "is_negative", Args: []ConditionArgSort{CondInt}},
+	"divisible_by": {Name: "divisible_by", Args: []ConditionArgSort{CondInt, CondInt}},
+	"is_empty":     {Name: "is_empty", Args: []ConditionArgSort{CondString}},
+	"nonempty":     {Name: "nonempty", Args: []ConditionArgSort{CondString}},
+	"in_range":     {Name: "in_range", Args: []ConditionArgSort{CondInt, CondInt, CondInt}},
+	"expired":      {Name: "expired", Args: []ConditionArgSort{CondInt, CondInt}},
 
 	// Comparison-shaped condition verbs, used by migration for existing
 	// comparison conditions and by authors who prefer a named predicate.

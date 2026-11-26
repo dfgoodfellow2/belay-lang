@@ -41,6 +41,12 @@ type OpSpec struct {
 // `a ++ b ++ c` groups left like `a + b + c` (M10, session 44). It is a
 // distinct operator from `+`: `+` stays Int-only, which keeps operator
 // diagnostics sharp.
+//
+// `/` and `%` share the multiplicative tier (M13, session 48). Their runtime
+// semantics are Go truncation everywhere: Go `/` and `%` in the interpreter,
+// C99 truncating division in the C backend, and BV64 `bvsdiv`/`bvsrem` in the
+// bitblast tier. The Int-path SMT translator records a skip instead of
+// guessing SMT-LIB's Euclidean division.
 var BinaryOperators = []OpSpec{
 	{Op: "implies", Prec: PrecImplies, RightAssoc: true},
 	{Op: "or", Prec: PrecOr},
@@ -53,6 +59,8 @@ var BinaryOperators = []OpSpec{
 	{Op: "++", Prec: PrecAdd},
 	{Op: "-", Prec: PrecAdd},
 	{Op: "*", Prec: PrecMul},
+	{Op: "/", Prec: PrecMul},
+	{Op: "%", Prec: PrecMul},
 }
 
 // LookupBinaryOp returns the pinned spec for op.

@@ -156,7 +156,8 @@ func (p *parser) parseBinary(minPrec int) BodyExpr {
 		return nil
 	}
 	for {
-		spec, ok := binaryOpFor(p.peek().Kind)
+		opTok := p.peek()
+		spec, ok := binaryOpFor(opTok.Kind)
 		if !ok || spec.Prec < minPrec {
 			return left
 		}
@@ -167,6 +168,14 @@ func (p *parser) parseBinary(minPrec int) BodyExpr {
 		}
 		right := p.parseBinary(nextMin)
 		if right == nil || p.err != nil {
+			return left
+		}
+		if (spec.Op == "/" || spec.Op == "%") && isZeroBodyExpr(right) {
+			p.fail(Token{Kind: opTok.Kind, Text: spec.Op, Line: opTok.Line, Col: opTok.Col},
+				"division by zero",
+				"the divisor is the literal 0; division by a literal zero is never defined",
+				"use a non-zero literal, or compute the divisor from a value",
+				"a symbolic divisor is a runtime E_RUNTIME when it evaluates to 0 and a bitblast-tier VC assumption otherwise")
 			return left
 		}
 		line, col := bodyExprPos(left)
@@ -200,10 +209,27 @@ func binaryOpFor(k TokenKind) (OpSpec, bool) {
 		op = "-"
 	case TokStar:
 		op = "*"
+	case TokSlash:
+		op = "/"
+	case TokPercent:
+		op = "%"
 	default:
 		return OpSpec{}, false
 	}
 	return LookupBinaryOp(op)
+}
+
+// isZeroBodyExpr reports whether a body term is the literal integer zero,
+// including a negated literal (`-0`). It is used for the parse-time
+// division-by-literal-zero diagnostic; a computed expression is not folded.
+func isZeroBodyExpr(e BodyExpr) bool {
+	switch x := e.(type) {
+	case *LitBodyExpr:
+		return x.Kind == LitInt && x.Text == "0"
+	case *UnaryExpr:
+		return x.Op == "-" && isZeroBodyExpr(x.Operand)
+	}
+	return false
 }
 
 func (p *parser) parseUnary() BodyExpr {

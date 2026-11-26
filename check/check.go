@@ -460,8 +460,11 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 	rt := c.checkExpr(fs, scope, x.Right, UnknownType(), "right operand of `"+x.Op+"`")
 
 	switch x.Op {
-	case "+", "-", "*":
+	case "+", "-", "*", "/", "%":
 		rule := "arithmetic `" + x.Op + "` is defined over Int"
+		if x.Op == "/" || x.Op == "%" {
+			rule += "; `/` and `%` truncate toward zero (Go semantics), and a zero divisor is a runtime error"
+		}
 		if x.Op == "+" && (isStringType(lt) || isStringType(rt)) {
 			// `+` stays Int-only. Point at the deliberate spelling rather
 			// than letting an agent guess at a coercion (M10).
@@ -856,7 +859,7 @@ func peekBuiltinType(scope *Scope, e syntax.BodyExpr) Type {
 		switch x.Op {
 		case "++":
 			return StringType()
-		case "+", "-", "*":
+		case "+", "-", "*", "/", "%":
 			return IntType()
 		case "<", "<=", "==", "!=", "and", "or", "implies":
 			return BoolType()

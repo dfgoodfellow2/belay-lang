@@ -1,0 +1,28 @@
+# M13 differential fixture: `/` and `%` are Go truncation in the interpreter and
+# C99 truncation in the C backend. Negative operands, the INT64_MIN / -1 wrap,
+# and the divisible_by condition must all agree byte-for-byte.
+fn main(out: PrintCapability) -> Int
+{
+  let a = -7
+  let b = 2
+  let q1 = a / b
+  let r1 = a % b
+  let q2 = 7 / -2
+  let r2 = 7 % -2
+  let min = -9223372036854775807 - 1
+  let qmin = min / -1
+  let rmin = min % -1
+  let negsix = -6
+  let negseven = -7
+  let even = when divisible_by(negsix, 3) { 1 } else { 0 }
+  let odd = when divisible_by(negseven, 3) { 1 } else { 0 }
+  let _ = out.print(q1)
+  let _ = out.print(r1)
+  let _ = out.print(q2)
+  let _ = out.print(r2)
+  let _ = out.print(qmin)
+  let _ = out.print(rmin)
+  let _ = out.print(even)
+  let _ = out.print(odd)
+  0
+}

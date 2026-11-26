@@ -779,7 +779,8 @@ func (p *parser) parseTermPrec(minPrec int) Expr {
 		return nil
 	}
 	for {
-		spec, ok := binaryOpFor(p.peek().Kind)
+		opTok := p.peek()
+		spec, ok := binaryOpFor(opTok.Kind)
 		if !ok || spec.Prec < minPrec {
 			return left
 		}
@@ -792,8 +793,28 @@ func (p *parser) parseTermPrec(minPrec int) Expr {
 		if right == nil || p.err != nil {
 			return left
 		}
+		if (spec.Op == "/" || spec.Op == "%") && isZeroClaimExpr(right) {
+			p.fail(Token{Kind: opTok.Kind, Text: spec.Op, Line: opTok.Line, Col: opTok.Col},
+				"division by zero",
+				"the divisor is the literal 0; division by a literal zero is never defined",
+				"use a non-zero literal, or quantify over a symbolic divisor")
+			return left
+		}
 		left = &BinaryExpr{Op: spec.Op, Left: left, Right: right}
 	}
+}
+
+// isZeroClaimExpr reports whether a law term is the literal integer zero,
+// including a negated literal (`-0`). It mirrors isZeroBodyExpr for the claim
+// tree and is used for the parse-time division-by-literal-zero diagnostic.
+func isZeroClaimExpr(e Expr) bool {
+	switch x := e.(type) {
+	case *LitExpr:
+		return x.Kind == LitInt && x.Text == "0"
+	case *NegExpr:
+		return isZeroClaimExpr(x.Operand)
+	}
+	return false
 }
 
 // parseTermUnary parses prefix `-` and then a term atom. Unary binds tighter

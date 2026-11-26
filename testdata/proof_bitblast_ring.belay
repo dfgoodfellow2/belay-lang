@@ -1,0 +1,24 @@
+# testdata/proof_bitblast_ring.belay — the M13 ring identities.
+#
+# Both claims are true over every 64-bit bitvector because wrapping arithmetic
+# is a commutative ring: multiplication commutes, and (a+b)(a-b) = a^2 - b^2
+# holds modulo 2^64. The Int path refuses the nonlinear products, so each claim
+# is UNKNOWN by default and the bitblast-retry tier decides it PROVEN.
+#
+# `ring_probe` gives the quantified law a function subject: the M12 vacuous rule
+# would otherwise make a fully-untranslatable law VACUOUS rather than UNKNOWN.
+
+law mul_commutes:
+  for a: Int
+  for b: Int
+  a * b == b * a
+
+law difference_of_squares:
+  for a: Int
+  for b: Int
+  (a + b) * (a - b) == a * a - b * b
+
+fn ring_probe(a: Int, b: Int) -> Int
+{
+  a * b
+}

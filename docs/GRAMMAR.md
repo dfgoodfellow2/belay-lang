@@ -1,6 +1,6 @@
-# Belay grammar (M12 surface syntax)
+# Belay grammar (M13 surface syntax)
 
-Status: **M12**. This grammar is the surface accepted by the parser, checker,
+Status: **M13**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, and parsed bodies (statements plus an implicit-return
 expression with operators and `when`). `when` replaces the M7 `if`/`else` form,
@@ -8,7 +8,10 @@ and `dispatch` covers a law-declared partition. M10 adds the String-only `++`
 operator and type-directed methods on built-in values; strings are UTF-8 byte
 sequences. M12 widens law claim operands to carry the body term grammar
 (arithmetic, `len(term)`, and `++` in length positions), so a central law can
-state a length sum. The `belay migrate` tool rewrites legacy if/else source.
+state a length sum. M13 adds `/` and `%` at the multiplicative tier, pinned to
+Go truncation everywhere, plus the `divisible_by` Base condition and the
+bitblast-retry proof tier over BV64. The `belay migrate` tool rewrites legacy
+if/else source.
 
 The normative one-page production set:
 
@@ -28,7 +31,7 @@ VerbInstance := NAME ( "(" ARGS ")" )?
 ARGS := positional for arity ≤ 2; named (`name: value`) for arity ≥ 3 (canonical)
 NAME := ident | pack.ident                 # core verbs + project composites unqualified; packs qualified
 CLAIM := comparison over terms and verb results (ops: == != < <= in and or implies)
-Term := arithmetic over values: + - * unary -, len(term), and ++ (M12)
+Term := arithmetic over values: + - * / % unary -, len(term), and ++ (M12/M13)
 Type := ident | ident"["Type"]" | union of those ("|")
 ```
 
@@ -167,11 +170,14 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
 5. **Base condition verbs.** `is_positive`, `is_zero`, `is_negative`,
    `is_empty`, `nonempty`, `in_range(lo, x, hi)`, `expired(now, t)`,
    `is_less_than`, `is_at_most`, `is_equal`, `is_not_equal`,
-   `is_greater_than`, `is_at_least`. Int-shaped verbs have fragment-decidable
-   SMT encodings (`is_negative(n)` is `(< n 0)`); `in_range` is **half-open
-   `[lo, hi)`**; `expired(now, t)` means `now > t`; string predicates stay
+   `is_greater_than`, `is_at_least`, `divisible_by(x, n)`. Int-shaped verbs
+   have fragment-decidable SMT encodings (`is_negative(n)` is `(< n 0)`);
+   `in_range` is **half-open `[lo, hi)`**; `expired(now, t)` means `now > t`;
+   `divisible_by(x, n)` means `x % n == 0` (sign-independent: Go's remainder
+   is zero on both sides of zero) and is encoded by the bitblast tier as
+   `bvsrem(x, n) == 0` under an `n != 0` assumption. String predicates stay
    opaque to the proof fragment. Base verbs execute as citations in the
-   interpreter and C backend; `divisible_by` waits for M9b's modulo decision.
+   interpreter and C backend.
 6. **Holes.** `...` is a typed hole; a hole is not a citation. Bind it first
    (`let c = ...`) and cite `c` as a Bool symbol.
 
@@ -361,7 +367,7 @@ comparisons, `in`) is unchanged: only the term positions widen, so a law still
 reads as a claim, not as an arbitrary expression.
 
 ```ebnf
-Term      := Unary (("+" | "-" | "++" | "*") Term)*   # additive tier and below
+Term      := Unary (("+" | "-" | "++" | "*" | "/" | "%") Term)*  # additive tier and below
 Unary     := "-" Unary | Postfix
 Postfix   := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
 Atom      := STRING | INT | NAME | "(" Claim ")"
@@ -382,10 +388,14 @@ Rules:
    by construction, so a length sum needs no axiom and no search. A non-len use
    of `++` yields an opaque String value; a String comparison is therefore
    outside the fragment and honestly UNKNOWN. There is no special case.
-4. **Nonlinear arithmetic.** `var * var` is refused with a recorded skip and
-   the claim is UNKNOWN. `const * value` stays linear and decidable. A
-   bitblast-retry tier (Int -> BV64) is a later knob, never the default path;
-   `div`/`mod` remain absent until that tier pins Go's truncation bit-exactly.
+4. **Nonlinear and division arithmetic.** The Int path refuses `var * var` and
+   every `/`/`%` term with a recorded skip and the claim is UNKNOWN; `const *
+   value` stays linear and decidable. The M13 bitblast-retry tier re-encodes
+   the claim over `(_ BitVec 64)`: `*` is a finite circuit, and `/`/`%` use
+   `bvsdiv`/`bvsrem`, which are exactly Go's truncation. It is on by default
+   for `belay proof` and never runs in `belay check` (`--bitblast=false`
+   disables it). Wrapping is a ring, so ring identities prove; **order does not
+   survive wraparound**.
 5. **String content stays out.** String equality and ordering in law claims
    remain unencodable (UNKNOWN), exactly as before M12: strings have no
    provable value, only lengths.
@@ -419,14 +429,25 @@ except `implies`, which is right-associative.
 | 3     | `and`                  | left          |                                |
 | 4     | `== != < <=`           | left          | comparisons share one level    |
 | 5     | `+ - ++`               | left          | `+` Int; `++` String concat    |
-| 6     | `*`                    | left          |                                |
+| 6     | `* / %`                | left          | `* / %` are Int; Go truncation |
 | 7     | unary `-`              | prefix        | binds tighter than `*`         |
 | 8     | calls, field access,   | postfix       | binds tightest                |
 |       | parenthesized group    |               |                                |
 
-`div` and `mod` are deliberately absent (session 41): Go and SMT-LIB disagree
-on negative division. `>` and `>=` are not in v1; write `b < a` or extend the
-table deliberately.
+`/` and `%` are present at level 6 (M13). Their semantics are Go truncation
+everywhere: the interpreter uses Go `/`/`%`, the C backend uses C99 truncating
+division, and the bitblast tier uses BV64 `bvsdiv`/`bvsrem`. SMT-LIB's Int
+`div`/`mod` are not used (they differ on negative operands), so the Int path
+records a skip instead of guessing. `INT64_MIN / -1` wraps to `INT64_MIN`
+(remainder 0) in Go and in the C runtime. `>` and `>=` are not infix operators;
+write `b < a` or extend the table deliberately.
+
+**Ring versus order (M13).** Wrapping 64-bit arithmetic is a commutative ring,
+so `a * b == b * a` and `(a + b) * (a - b) == a * a - b * b` are valid under
+`bv*` circuits. Order is not a ring axiom and is not preserved by wraparound:
+`a*b == b*a implies a - 1 < a` is true over the true integers but false at
+`a = INT64_MIN` (`a - 1` wraps to `INT64_MAX`). The bitblast tier reports that
+counterexample honestly.
 
 
 ## Canonical form
@@ -615,7 +636,8 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
   the C backend rejects them until M7.2.
 - `match` and other block expressions remain outside the grammar; such a body
   stays opaque for formatting and is `E_PARSE` in `belay check`.
-- No `div`/`mod`, `>`, or `>=` in v1.
+- At M7.1, no `div`/`mod`, `>`, or `>=` (M13 subsequently added `/` and `%`;
+  `>` and `>=` remain absent).
 - No formatting of comments outside bodies.
 
 The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on

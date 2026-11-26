@@ -217,7 +217,7 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 		return nil, err
 	}
 	switch x.Op {
-	case "+", "-", "*":
+	case "+", "-", "*", "/", "%":
 		li, ok := l.(IntValue)
 		if !ok {
 			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", l)
@@ -231,8 +231,23 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 			return IntValue(int64(li) + int64(ri)), nil
 		case "-":
 			return IntValue(int64(li) - int64(ri)), nil
-		default:
+		case "*":
 			return IntValue(int64(li) * int64(ri)), nil
+		default:
+			if ri == 0 {
+				return nil, belayerr.Runtime(x.Line, x.Col,
+					"division by zero", []string{
+						"the divisor evaluated to 0",
+						"`/` and `%` are Go truncation: -7/2 = -3, -7%2 = -1",
+						"a symbolic divisor must be proven nonzero before dividing",
+					}...)
+			}
+			// Go integer division truncates toward zero and the
+			// MIN/-1 quotient wraps to MIN, which the C backend matches.
+			if x.Op == "/" {
+				return IntValue(int64(li) / int64(ri)), nil
+			}
+			return IntValue(int64(li) % int64(ri)), nil
 		}
 	case "<", "<=":
 		li, ok := l.(IntValue)
@@ -513,6 +528,26 @@ func (in *Interp) evalBaseCondition(name string, args []Value, line, col int) (V
 			eq = !eq
 		}
 		return BoolValue(eq), nil
+	case "divisible_by":
+		if _, err := arity(2); err != nil {
+			return nil, err
+		}
+		x, ok := intArg(0)
+		if !ok {
+			return bad("Int", args[0])
+		}
+		n, ok := intArg(1)
+		if !ok {
+			return bad("Int", args[1])
+		}
+		if n == 0 {
+			return nil, belayerr.Runtime(line, col,
+				"division by zero", []string{
+					"`divisible_by(x, n)` computes x % n; n evaluated to 0",
+					"the divisor of a divisibility condition must be nonzero",
+				}...)
+		}
+		return BoolValue(x%n == 0), nil
 	case "in_range":
 		if _, err := arity(3); err != nil {
 			return nil, err

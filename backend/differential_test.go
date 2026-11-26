@@ -22,6 +22,7 @@ var differentialFixtures = []string{
 	"branches_statements.belay",
 	"dispatch_partition.belay",
 	"strings.belay",
+	"divmod.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,

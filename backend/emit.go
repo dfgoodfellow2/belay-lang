@@ -677,6 +677,13 @@ func (fe *fnEmitter) condition(v syntax.VerbInstance, line, col int) string {
 		if need(2) {
 			return helper(fmt.Sprintf("bel_ne(g, %s, %s, %d, %d)", args[0], args[1], line, col))
 		}
+	case "divisible_by":
+		if need(2) {
+			// x % n == 0; bel_rem guards n == 0 with the runtime
+			// division-by-zero diagnostic, matching the interpreter.
+			rem := helper(fmt.Sprintf("bel_rem(g, %s, %s, %d, %d)", args[0], args[1], line, col))
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(INT64_C(0)), %d, %d)", rem, line, col))
+		}
 	case "in_range":
 		if need(3) {
 			// Half-open [lo, hi): lo <= x && x < hi, matching the
@@ -731,6 +738,10 @@ func opFunc(op string) string {
 		return "bel_sub"
 	case "*":
 		return "bel_mul"
+	case "/":
+		return "bel_div"
+	case "%":
+		return "bel_rem"
 	case "==":
 		return "bel_eq"
 	case "!=":

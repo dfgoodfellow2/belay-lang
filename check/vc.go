@@ -49,6 +49,14 @@ type VC struct {
 	Skips       []Skip
 	Display     []DisplayName
 	uSort       bool
+	// Bitblast marks a VC encoded over (_ BitVec 64) instead of SMT Int. Its
+	// model values are two's-complement bitvectors and are rendered as signed
+	// int64 counterexample values.
+	Bitblast bool
+	// bv is the bitblasted re-encoding of this same claim, built eagerly by
+	// the VC constructors and used only by the retry tier when the Int path
+	// could not decide. It is nil when no retry was constructed.
+	bv *VC
 }
 
 // The SMT-LIB2 text-assembly contract. SMT() is exactly SMTPrefix, then every
@@ -153,6 +161,18 @@ func (s sortKind) smt() string {
 	return "U"
 }
 
+// smtMode selects the numeric encoding of one translation context. modeInt is
+// the fast, mathematical-integer path (the M3/M12 default). modeBV is the
+// bitblast-retry tier: integers become fixed-width 64-bit bitvectors, so
+// nonlinear and div/mod terms become finite circuits that z3 can decide,
+// exactly matching the runtime's wrapping int64 semantics.
+type smtMode int
+
+const (
+	modeInt smtMode = iota
+	modeBV
+)
+
 // term is one translated SMT expression.
 type term struct {
 	smt     string
@@ -188,17 +208,131 @@ type vcContext struct {
 	lenFn       string   // the uninterpreted byte-length function, once declared
 	uSort       bool
 	display     []DisplayName
+	// mode selects Int or BV64 numeric rendering. The default is modeInt.
+	mode smtMode
+	// divGuards are the `divisor != 0` assumptions for div/mod subterms in
+	// the bitblast tier. They are appended to the VC's assumptions so a
+	// division claim is honest: it holds only where the divisor is nonzero.
+	divGuards []string
+	guardSeen map[string]bool
 }
 
-func newVCContext() *vcContext {
+func newVCContext() *vcContext { return newVCContextMode(modeInt) }
+
+func newVCContextMode(mode smtMode) *vcContext {
 	return &vcContext{
-		symbols:  make(map[string]term),
-		inline:   make(map[string]term),
-		used:     make(map[string]bool),
-		funs:     make(map[string]string),
-		funDecls: make(map[string]string),
-		strFuns:  make(map[string]string),
+		symbols:   make(map[string]term),
+		inline:    make(map[string]term),
+		used:      make(map[string]bool),
+		funs:      make(map[string]string),
+		funDecls:  make(map[string]string),
+		strFuns:   make(map[string]string),
+		mode:      mode,
+		guardSeen: make(map[string]bool),
 	}
+}
+
+// sortSMT renders a translator sort in the context's numeric mode.
+func (c *vcContext) sortSMT(s sortKind) string {
+	if s == sortInt && c.mode == modeBV {
+		return "(_ BitVec 64)"
+	}
+	return s.smt()
+}
+
+// intLiteral renders an integer literal in the current mode. Int mode keeps
+// the source text (byte-identical to the pre-M13 goldens); BV mode renders a
+// 64-bit bitvector literal.
+func (c *vcContext) intLiteral(text string) (term, bool) {
+	if c.mode == modeInt {
+		return intTerm(text), true
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return term{}, false
+	}
+	return term{smt: "(_ bv" + strconv.FormatUint(n, 10) + " 64)", sort: sortInt}, true
+}
+
+// zero is the additive identity in the current mode.
+func (c *vcContext) zero() string {
+	if c.mode == modeBV {
+		return "(_ bv0 64)"
+	}
+	return "0"
+}
+
+// arithSMT applies an arithmetic operator in the current mode. The Int branch
+// produces exactly the pre-M13 strings.
+func (c *vcContext) arithSMT(op, l, r string) string {
+	if c.mode == modeBV {
+		switch op {
+		case "+":
+			return "(bvadd " + l + " " + r + ")"
+		case "-":
+			return "(bvsub " + l + " " + r + ")"
+		case "*":
+			return "(bvmul " + l + " " + r + ")"
+		case "/":
+			return "(bvsdiv " + l + " " + r + ")"
+		case "%":
+			return "(bvsrem " + l + " " + r + ")"
+		}
+	}
+	return "(" + op + " " + l + " " + r + ")"
+}
+
+// negSMT applies unary negation in the current mode.
+func (c *vcContext) negSMT(t string) string {
+	if c.mode == modeBV {
+		return "(bvneg " + t + ")"
+	}
+	return "(- " + t + ")"
+}
+
+// relSMT applies a comparison relation in the current mode. `=` and `distinct`
+// are mode-independent; the orderings become signed bitvector comparisons.
+func (c *vcContext) relSMT(op, l, r string) string {
+	if c.mode == modeBV {
+		switch op {
+		case "<":
+			op = "bvslt"
+		case "<=":
+			op = "bvsle"
+		case ">":
+			op = "bvsgt"
+		case ">=":
+			op = "bvsge"
+		}
+	}
+	return "(" + op + " " + l + " " + r + ")"
+}
+
+// guardDivisor records the honest side condition `divisor != 0` for a
+// bitblasted div/mod subterm. The Int path never encodes division, so it adds
+// no guard.
+func (c *vcContext) guardDivisor(divisor string) {
+	if c.mode != modeBV {
+		return
+	}
+	guard := "(distinct " + divisor + " " + c.zero() + ")"
+	if c.guardSeen[guard] {
+		return
+	}
+	c.guardSeen[guard] = true
+	c.divGuards = append(c.divGuards, guard)
+}
+
+// divisibleByTerm encodes `divisible_by(x, n)` in the bitblast tier as
+// `bvsrem(x, n) == 0` under the nonzero-divisor guard. The Int path has no
+// exact encoding, so ok is false and the caller records a skip.
+func (c *vcContext) divisibleByTerm(args []term) (term, bool) {
+	if c.mode != modeBV || len(args) != 2 || !isIntTerm(args[0]) || !isIntTerm(args[1]) {
+		return term{}, false
+	}
+	c.guardDivisor(args[1].smt)
+	rem := c.arithSMT("%", args[0].smt, args[1].smt)
+	return term{smt: c.relSMT("=", rem, c.zero()), boolean: true}, true
 }
 
 // lookup resolves a declared constant.
@@ -278,7 +412,7 @@ func (c *vcContext) declareConst(key, display string, sort sortKind) term {
 		c.uSort = true
 	}
 	name := c.unique(sanitize(key))
-	c.decls = append(c.decls, "(declare-const "+name+" "+sort.smt()+")")
+	c.decls = append(c.decls, "(declare-const "+name+" "+c.sortSMT(sort)+")")
 	t := term{smt: name, sort: sort}
 	c.symbols[key] = t
 	c.display = append(c.display, DisplayName{SMT: name, Name: display})
@@ -317,15 +451,23 @@ func (c *vcContext) stringLit(s string) term {
 		// an opaque U constant); upgrade this use to a string term.
 		t.sort = sortString
 		if t.lenSmt == "" {
-			t.lenSmt = strconv.Itoa(len(s))
+			t.lenSmt = c.lengthLiteral(len(s))
 		}
 		c.symbols[key] = t
 		return t
 	}
 	t := c.declareConst(key, strconv.Quote(s), sortString)
-	t.lenSmt = strconv.Itoa(len(s))
+	t.lenSmt = c.lengthLiteral(len(s))
 	c.symbols[key] = t
 	return t
+}
+
+// lengthLiteral renders a known byte length in the current mode.
+func (c *vcContext) lengthLiteral(n int) string {
+	if c.mode == modeBV {
+		return "(_ bv" + strconv.Itoa(n) + " 64)"
+	}
+	return strconv.Itoa(n)
 }
 
 // lenFunction declares, once, the uninterpreted byte-length function
@@ -337,7 +479,7 @@ func (c *vcContext) lenFunction() string {
 		return c.lenFn
 	}
 	c.lenFn = c.unique("len")
-	c.decls = append(c.decls, "(declare-fun "+c.lenFn+" (U) Int)")
+	c.decls = append(c.decls, "(declare-fun "+c.lenFn+" (U) "+c.sortSMT(sortInt)+")")
 	return c.lenFn
 }
 
@@ -386,7 +528,7 @@ func (c *vcContext) concatTerm(l, r term) (term, bool) {
 	return term{
 		smt:    "(" + name + " " + l.smt + " " + r.smt + ")",
 		sort:   sortString,
-		lenSmt: "(+ " + ll + " " + rl + ")",
+		lenSmt: c.arithSMT("+", ll, rl),
 	}, true
 }
 
@@ -442,7 +584,7 @@ func (c *vcContext) translateArg(a syntax.Arg, lookup lookupFunc) (term, bool) {
 	switch a.Kind {
 	case syntax.ArgLiteral:
 		if a.Lit == syntax.LitInt {
-			return intTerm(a.Value), true
+			return c.intLiteral(a.Value)
 		}
 		return c.literalConst("str", strconv.Quote(a.Value)), true
 	case syntax.ArgAtom:
@@ -470,6 +612,21 @@ func (c *vcContext) translateVerb(v syntax.VerbInstance, lookup lookupFunc) (ter
 		}
 		args[i] = t
 	}
+	if v.Name == "divisible_by" {
+		if len(args) != 2 {
+			return term{}, false, "`divisible_by` expects 2 arguments"
+		}
+		for _, a := range args {
+			if !isIntTerm(a) {
+				return term{}, false, "`divisible_by` expects integer arguments"
+			}
+		}
+		if t, ok := c.divisibleByTerm(args); ok {
+			return t, true, ""
+		}
+		c.skip(v.Canonical(), "divisible_by requires the bitblast tier")
+		return c.opaqueFun(v.Name, args), true, ""
+	}
 	if sig, ok := interpretedVerbs[v.Name]; ok {
 		if len(args) != sig.arity {
 			return term{}, false, "`" + v.Name + "` expects " + strconv.Itoa(sig.arity) + " arguments"
@@ -479,7 +636,7 @@ func (c *vcContext) translateVerb(v syntax.VerbInstance, lookup lookupFunc) (ter
 				return term{}, false, "`" + v.Name + "` compares non-integer values; only Int is in the M3 fragment"
 			}
 		}
-		return term{smt: "(" + sig.op + " " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true, ""
+		return term{smt: c.relSMT(sig.op, args[0].smt, args[1].smt), boolean: true}, true, ""
 	}
 	return c.opaqueFun(v.Name, args), true, ""
 }
@@ -522,7 +679,7 @@ func (c *vcContext) translateClaim(e syntax.Expr, lookup lookupFunc) (term, bool
 			case "!=":
 				op = "distinct"
 			}
-			return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+			return term{smt: c.relSMT(op, l.smt, r.smt), boolean: true}, true, ""
 		case "in":
 			return term{}, false, "`in` over collections is outside the M3 decidable fragment"
 		default:
@@ -560,7 +717,11 @@ func (c *vcContext) translateValue(e syntax.Expr, lookup lookupFunc) (term, bool
 	switch x := e.(type) {
 	case *syntax.LitExpr:
 		if x.Kind == syntax.LitInt {
-			return intTerm(x.Text), true, ""
+			t, ok := c.intLiteral(x.Text)
+			if !ok {
+				return term{}, false, "integer literal `" + x.Text + "` is outside the 64-bit bitvector range"
+			}
+			return t, true, ""
 		}
 		return c.literalConst("str", strconv.Quote(x.Text)), true, ""
 	case *syntax.NameExpr:
@@ -585,7 +746,7 @@ func (c *vcContext) translateValue(e syntax.Expr, lookup lookupFunc) (term, bool
 		if !isIntTerm(inner) {
 			return term{}, false, "unary `-` is defined over Int terms"
 		}
-		return intTerm("(- " + inner.smt + ")"), true, ""
+		return term{smt: c.negSMT(inner.smt), sort: sortInt}, true, ""
 	default:
 		return term{}, false, "nested expression in value position is outside the M3 fragment"
 	}
@@ -638,11 +799,28 @@ func (c *vcContext) lawBin(x *syntax.BinaryExpr, lookup lookupFunc) (term, bool,
 		if !isIntTerm(l) || !isIntTerm(r) {
 			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int terms"
 		}
-		if x.Op == "*" && !isConstIntExpr(x.Left) && !isConstIntExpr(x.Right) {
+		if c.mode == modeInt && x.Op == "*" && !isConstIntExpr(x.Left) && !isConstIntExpr(x.Right) {
 			return term{}, false, "nonlinear multiplication `" + renderExpr(x) +
 				"`: only `const * value` is in the provable fragment"
 		}
-		return term{smt: "(" + x.Op + " " + l.smt + " " + r.smt + ")", sort: sortInt}, true, ""
+		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
+	case "/", "%":
+		l, lok, lreason := c.translateValue(x.Left, lookup)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.translateValue(x.Right, lookup)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !isIntTerm(l) || !isIntTerm(r) {
+			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int terms"
+		}
+		if c.mode == modeInt {
+			return term{}, false, "division requires the bitblast tier"
+		}
+		c.guardDivisor(r.smt)
+		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
 	case "++":
 		l, lok, lreason := c.translateValue(x.Left, lookup)
 		if !lok {
@@ -688,6 +866,21 @@ func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, 
 		}
 		args[i] = t
 	}
+	if x.Callee == "divisible_by" {
+		if len(args) != 2 {
+			return term{}, false, "`divisible_by` expects 2 arguments"
+		}
+		for _, a := range args {
+			if !isIntTerm(a) {
+				return term{}, false, "`divisible_by` expects integer arguments"
+			}
+		}
+		if t, ok := c.divisibleByTerm(args); ok {
+			return t, true, ""
+		}
+		c.skip(x.Callee+"("+joinTerms(args)+")", "divisible_by requires the bitblast tier")
+		return c.opaqueFun(x.Callee, args), true, ""
+	}
 	if sig, ok := interpretedVerbs[x.Callee]; ok {
 		if len(args) != sig.arity {
 			return term{}, false, "`" + x.Callee + "` expects " + strconv.Itoa(sig.arity) + " arguments"
@@ -697,7 +890,7 @@ func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, 
 				return term{}, false, "`" + x.Callee + "` compares non-integer values; only Int is in the M3 fragment"
 			}
 		}
-		return term{smt: "(" + sig.op + " " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true, ""
+		return term{smt: c.relSMT(sig.op, args[0].smt, args[1].smt), boolean: true}, true, ""
 	}
 	return c.opaqueFun(x.Callee, args), true, ""
 }
@@ -739,7 +932,11 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 	switch x := unparen(e).(type) {
 	case *syntax.LitBodyExpr:
 		if x.Kind == syntax.LitInt {
-			return intTerm(x.Text), true, ""
+			t, ok := c.intLiteral(x.Text)
+			if !ok {
+				return term{}, false, "integer literal `" + x.Text + "` is outside the 64-bit bitvector range"
+			}
+			return t, true, ""
 		}
 		return c.stringLit(x.Text), true, ""
 	case *syntax.SymExpr:
@@ -836,11 +1033,28 @@ func (c *vcContext) binTerm(x *syntax.BinExpr) (term, bool, string) {
 		if !isIntTerm(l) || !isIntTerm(r) {
 			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int"
 		}
-		if x.Op == "*" && !isConstInt(x.Left) && !isConstInt(x.Right) {
+		if c.mode == modeInt && x.Op == "*" && !isConstInt(x.Left) && !isConstInt(x.Right) {
 			return term{}, false, "nonlinear multiplication `" + syntax.RenderBodyExpr(x) +
 				"`: only `const * value` is in the provable fragment"
 		}
-		return term{smt: "(" + x.Op + " " + l.smt + " " + r.smt + ")", sort: sortInt}, true, ""
+		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
+	case "/", "%":
+		l, lok, lreason := c.bodyTerm(x.Left)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.bodyTerm(x.Right)
+		if !rok {
+			return term{}, false, rreason
+		}
+		if !isIntTerm(l) || !isIntTerm(r) {
+			return term{}, false, "arithmetic `" + x.Op + "` is defined over Int"
+		}
+		if c.mode == modeInt {
+			return term{}, false, "division requires the bitblast tier"
+		}
+		c.guardDivisor(r.smt)
+		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
 	case "++":
 		l, lok, lreason := c.bodyTerm(x.Left)
 		if !lok {
@@ -878,7 +1092,7 @@ func (c *vcContext) binTerm(x *syntax.BinExpr) (term, bool, string) {
 		case "!=":
 			op = "distinct"
 		}
-		return term{smt: "(" + op + " " + l.smt + " " + r.smt + ")", boolean: true}, true, ""
+		return term{smt: c.relSMT(op, l.smt, r.smt), boolean: true}, true, ""
 	case "and", "or", "implies":
 		l, lok, lreason := c.bodyTerm(x.Left)
 		if !lok {
@@ -999,7 +1213,16 @@ func (c *vcContext) conditionTerm(v syntax.VerbInstance, negated bool) (term, bo
 			}
 			args[i] = t
 		}
-		if t, ok := c.baseConditionTerm(v.Name, args); ok {
+		if v.Name == "divisible_by" {
+			if t, ok := c.divisibleByTerm(args); ok {
+				out = t
+			} else {
+				if c.mode != modeBV {
+					c.skip(v.Canonical(), "divisible_by requires the bitblast tier")
+				}
+				out = c.opaqueFun(v.Name, args)
+			}
+		} else if t, ok := c.baseConditionTerm(v.Name, args); ok {
 			out = t
 		} else {
 			out = c.opaqueFun(v.Name, args)
@@ -1030,36 +1253,36 @@ func (c *vcContext) baseConditionTerm(name string, args []term) (term, bool) {
 		if !ints(n) {
 			return term{}, false
 		}
-		return term{smt: "(" + op + " " + joinTerms(args) + ")", boolean: true}, true
+		return term{smt: c.relSMT(op, args[0].smt, args[1].smt), boolean: true}, true
 	}
 	switch name {
 	case "is_positive":
 		if !ints(1) {
 			return term{}, false
 		}
-		return term{smt: "(> " + args[0].smt + " 0)", boolean: true}, true
+		return term{smt: c.relSMT(">", args[0].smt, c.zero()), boolean: true}, true
 	case "is_negative":
 		if !ints(1) {
 			return term{}, false
 		}
-		return term{smt: "(< " + args[0].smt + " 0)", boolean: true}, true
+		return term{smt: c.relSMT("<", args[0].smt, c.zero()), boolean: true}, true
 	case "is_zero":
 		if !ints(1) {
 			return term{}, false
 		}
-		return term{smt: "(= " + args[0].smt + " 0)", boolean: true}, true
+		return term{smt: c.relSMT("=", args[0].smt, c.zero()), boolean: true}, true
 	case "is_less_than":
 		return rel("<", 2)
 	case "is_at_most":
 		return rel("<=", 2)
 	case "is_equal":
 		if len(args) == 2 && isIntTerm(args[0]) && isIntTerm(args[1]) {
-			return term{smt: "(= " + joinTerms(args) + ")", boolean: true}, true
+			return term{smt: c.relSMT("=", args[0].smt, args[1].smt), boolean: true}, true
 		}
 		return term{}, false
 	case "is_not_equal":
 		if len(args) == 2 && isIntTerm(args[0]) && isIntTerm(args[1]) {
-			return term{smt: "(distinct " + joinTerms(args) + ")", boolean: true}, true
+			return term{smt: c.relSMT("distinct", args[0].smt, args[1].smt), boolean: true}, true
 		}
 		return term{}, false
 	case "is_greater_than":
@@ -1070,12 +1293,12 @@ func (c *vcContext) baseConditionTerm(name string, args []term) (term, bool) {
 		if !ints(3) {
 			return term{}, false
 		}
-		return term{smt: "(and (<= " + args[0].smt + " " + args[1].smt + ") (< " + args[1].smt + " " + args[2].smt + "))", boolean: true}, true
+		return term{smt: "(and " + c.relSMT("<=", args[0].smt, args[1].smt) + " " + c.relSMT("<", args[1].smt, args[2].smt) + ")", boolean: true}, true
 	case "expired":
 		if !ints(2) {
 			return term{}, false
 		}
-		return term{smt: "(> " + args[0].smt + " " + args[1].smt + ")", boolean: true}, true
+		return term{smt: c.relSMT(">", args[0].smt, args[1].smt), boolean: true}, true
 	}
 	return term{}, false
 }
@@ -1339,7 +1562,11 @@ func addAssume(assumes []branchAssume, cond syntax.VerbInstance, negated bool) [
 // newContext builds the single-path context used by call obligations and by
 // bodies without when (the common case).
 func (e *fnEnv) newContext() (*vcContext, []string) {
-	return e.newContextPath(fnPath{locals: e.locals, result: e.result, hasResult: e.hasResult})
+	return e.newContextMode(modeInt)
+}
+
+func (e *fnEnv) newContextMode(mode smtMode) (*vcContext, []string) {
+	return e.newContextPathMode(fnPath{locals: e.locals, result: e.result, hasResult: e.hasResult}, mode)
 }
 
 // newContextPath builds a fresh translation context: parameters and locals
@@ -1348,7 +1575,11 @@ func (e *fnEnv) newContext() (*vcContext, []string) {
 // become assumptions. The returned strings are the assumptions in canonical
 // order: bindings first, then requires, then branch assumptions.
 func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
-	c := newVCContext()
+	return e.newContextPathMode(path, modeInt)
+}
+
+func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []string) {
+	c := newVCContextMode(mode)
 	sorts := make(map[string]sortKind)
 
 	for _, p := range e.params {
@@ -1405,7 +1636,12 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 		sorts[st.Name] = s
 		switch {
 		case s == sortInt && literalInt(st.Value):
-			c.assumptions = append(c.assumptions, "(= "+t.smt+" "+st.Value.(*syntax.LitBodyExpr).Text+")")
+			if lit, ok := c.intLiteral(st.Value.(*syntax.LitBodyExpr).Text); ok {
+				c.assumptions = append(c.assumptions, c.relSMT("=", t.smt, lit.smt))
+			} else {
+				c.markOpaque(t.smt)
+				c.skip("let "+st.Name, "integer literal is outside the 64-bit bitvector range")
+			}
 		case s == sortInt:
 			if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
 				if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
@@ -1419,7 +1655,7 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 			// A string binding is an opaque U constant, but a literal's
 			// length is exact, so record it for the len-concat rewrite.
 			if lit, ok := unparen(st.Value).(*syntax.LitBodyExpr); ok && lit.Kind == syntax.LitString {
-				t.lenSmt = strconv.Itoa(len(lit.Text))
+				t.lenSmt = c.lengthLiteral(len(lit.Text))
 				c.symbols[st.Name] = t
 				continue
 			}
@@ -1466,7 +1702,12 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 			sorts["result"] = s
 			switch {
 			case s == sortInt && literalInt(path.result):
-				c.assumptions = append(c.assumptions, "(= "+t.smt+" "+path.result.(*syntax.LitBodyExpr).Text+")")
+				if lit, ok := c.intLiteral(path.result.(*syntax.LitBodyExpr).Text); ok {
+					c.assumptions = append(c.assumptions, c.relSMT("=", t.smt, lit.smt))
+				} else {
+					c.markOpaque(t.smt)
+					c.skip("result", "integer literal is outside the 64-bit bitvector range")
+				}
 			case s == sortInt:
 				if sym, ok := unparen(path.result).(*syntax.SymExpr); ok {
 					if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortInt {
@@ -1550,7 +1791,7 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 		return sortInt
 	case *syntax.BinExpr:
 		switch x.Op {
-		case "+", "-", "*":
+		case "+", "-", "*", "/", "%":
 			return sortInt
 		case "++":
 			return sortString
@@ -1592,20 +1833,33 @@ func branchSort(b *syntax.Body, sorts map[string]sortKind) sortKind {
 }
 
 // contractVCs builds one VC per ensures claim. Requires are assumptions, so
-// each goal is checked under all of them.
+// each goal is checked under all of them. Each claim also carries a bitblasted
+// twin in vc.bv for the retry tier; the Int variants are what callers see.
 func (e *fnEnv) contractVCs() []*VC {
+	ints := e.contractVCsMode(modeInt)
+	bvs := e.contractVCsMode(modeBV)
+	for i := range ints {
+		if i < len(bvs) {
+			ints[i].bv = bvs[i]
+		}
+	}
+	return ints
+}
+
+func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 	paths := e.paths()
 	out := make([]*VC, 0, len(e.ensures)*len(paths))
 	for _, ensures := range e.ensures {
 		claim := "ensures " + ensures.Canonical()
 		for _, path := range paths {
-			c, assumptions := e.newContextPath(path)
+			c, assumptions := e.newContextPathMode(path, mode)
 			vc := &VC{
 				Function: e.name,
 				Kind:     "ensures",
 				Claim:    claim,
 				Line:     e.line,
 				Col:      e.col,
+				Bitblast: mode == modeBV,
 			}
 			goal, ok, reason := c.translateVerb(ensures, c.lookup)
 			if !ok {
@@ -1615,6 +1869,7 @@ func (e *fnEnv) contractVCs() []*VC {
 				out = append(out, vc)
 				continue
 			}
+			assumptions = append(assumptions, c.divGuards...)
 			c.assumptions = nil // assumptions are rendered separately
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
@@ -1634,6 +1889,17 @@ func (e *fnEnv) contractVCs() []*VC {
 // assumptions; the callee's requirement, with actual arguments substituted, is
 // the goal. This is the single-file composition of the M2 Summary seam.
 func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnLike) []*VC {
+	ints := e.callVCsMode(body, calls, callees, modeInt)
+	bvs := e.callVCsMode(body, calls, callees, modeBV)
+	if len(ints) == len(bvs) {
+		for i := range ints {
+			ints[i].bv = bvs[i]
+		}
+	}
+	return ints
+}
+
+func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]*FnLike, mode smtMode) []*VC {
 	if body == nil {
 		return nil
 	}
@@ -1663,6 +1929,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 				Col:         call.Col,
 				Unencodable: "call arity does not match `" + callee.Name + "`",
 				Opaque:      true,
+				Bitblast:    mode == modeBV,
 			})
 			continue
 		}
@@ -1670,7 +1937,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 			if req.Kind != syntax.ContractRequires {
 				continue
 			}
-			c, assumptions := e.newContext()
+			c, assumptions := e.newContextMode(mode)
 			sub := make(map[string]term, len(callee.Params))
 			argNames := make(map[string]string, len(callee.Params))
 			bad := ""
@@ -1691,6 +1958,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 				Claim:    claim,
 				Line:     call.Line,
 				Col:      call.Col,
+				Bitblast: mode == modeBV,
 			}
 			if bad != "" {
 				vc.Unencodable = bad
@@ -1713,6 +1981,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 				out = append(out, vc)
 				continue
 			}
+			assumptions = append(assumptions, c.divGuards...)
 			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
@@ -1922,7 +2191,11 @@ func typeMatches(q, p *syntax.Type) bool {
 }
 
 // renderExpr renders a law claim back to canonical-ish text for diagnostics.
-func renderExpr(e syntax.Expr) string {
+// Parentheses follow the same pinned precedence table as the parser and body
+// renderer, so a diagnostic never prints a claim that means something else.
+func renderExpr(e syntax.Expr) string { return renderExprPrec(e, syntax.PrecIfExpr) }
+
+func renderExprPrec(e syntax.Expr, minPrec int) string {
 	switch x := e.(type) {
 	case *syntax.NameExpr:
 		return x.Name
@@ -1934,13 +2207,31 @@ func renderExpr(e syntax.Expr) string {
 	case *syntax.CallExpr:
 		args := make([]string, len(x.Args))
 		for i, a := range x.Args {
-			args[i] = renderExpr(a)
+			args[i] = renderExprPrec(a, syntax.PrecIfExpr)
 		}
 		return x.Callee + "(" + strings.Join(args, ", ") + ")"
 	case *syntax.BinaryExpr:
-		return renderExpr(x.Left) + " " + x.Op + " " + renderExpr(x.Right)
+		prec := syntax.PrecCompare
+		rightAssoc := false
+		if spec, ok := syntax.LookupBinaryOp(x.Op); ok {
+			prec = spec.Prec
+			rightAssoc = spec.RightAssoc
+		}
+		leftMin, rightMin := prec, prec+1
+		if rightAssoc {
+			leftMin, rightMin = prec+1, prec
+		}
+		s := renderExprPrec(x.Left, leftMin) + " " + x.Op + " " + renderExprPrec(x.Right, rightMin)
+		if prec < minPrec {
+			return "(" + s + ")"
+		}
+		return s
 	case *syntax.NegExpr:
-		return "-" + renderExpr(x.Operand)
+		s := "-" + renderExprPrec(x.Operand, syntax.PrecUnary)
+		if syntax.PrecUnary < minPrec {
+			return "(" + s + ")"
+		}
+		return s
 	}
 	return ""
 }

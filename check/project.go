@@ -644,7 +644,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 			env := newFnEnv(d.fn)
 			for _, vc := range env.callVCs(d.fn.Body, summary.Calls, callees) {
 				vc.File = pf.Name
-				res := evaluate(vc, solver)
+				res := evaluate(vc, solver, false)
 				res.CrossFile = p.isCrossFile(pf.Name, res.Callee)
 				out = append(out, res)
 			}
@@ -682,7 +682,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			}
 			for _, vc := range vcs {
 				vc.File = pf.Name
-				claim := evaluate(vc, solver)
+				claim := evaluate(vc, solver, opts.Bitblast)
 				if vc.Kind == "call" {
 					claim.CrossFile = p.isCrossFile(pf.Name, claim.Callee)
 					if claim.CrossFile {
@@ -712,7 +712,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			if d.law == nil {
 				continue
 			}
-			report := proveLaw(pf.Name, d.law, d.site, fns, solver)
+			report := proveLaw(pf.Name, d.law, d.site, fns, solver, opts.Bitblast)
 			res.Laws = append(res.Laws, report)
 			if report.Vacuous {
 				res.Vacuous++

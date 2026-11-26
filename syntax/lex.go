@@ -121,7 +121,7 @@ func (l *Lexer) Next() (tok Token) {
 		return l.token(TokInt, string(l.src[start:l.off]), startLine, startCol, startPos)
 	case c == '"':
 		return l.lexString(startLine, startCol, startPos)
-	case c == '/':
+	case c == '/' && !l.bodyMode && !l.termMode:
 		return l.lexRoutePath(startLine, startCol, startPos)
 	case c == '.' && l.at(1) == '.' && l.at(2) == '.':
 		l.advance()
@@ -195,6 +195,16 @@ func (l *Lexer) Next() (tok Token) {
 			return l.token(TokStar, "*", startLine, startCol, startPos)
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `*`")
+	case '/':
+		if l.bodyMode || l.termMode {
+			return l.token(TokSlash, "/", startLine, startCol, startPos)
+		}
+		return l.invalid(startLine, startCol, startPos, "unexpected `/`")
+	case '%':
+		if l.bodyMode || l.termMode {
+			return l.token(TokPercent, "%", startLine, startCol, startPos)
+		}
+		return l.invalid(startLine, startCol, startPos, "unexpected `%`")
 	case '=':
 		if l.cur() == '=' {
 			l.advance()
@@ -225,7 +235,7 @@ func (l *Lexer) Next() (tok Token) {
 // closing paren.
 func (l *Lexer) continuesLine() bool {
 	switch l.lastKind {
-	case TokPlus, TokConcat, TokMinus, TokStar, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
+	case TokPlus, TokConcat, TokMinus, TokStar, TokSlash, TokPercent, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
 		return true
 	}
 	return l.nextLineContinues()
@@ -254,7 +264,7 @@ func (l *Lexer) nextLineContinues() bool {
 	}
 	c := l.src[i]
 	switch c {
-	case '+', '*', '<', ')':
+	case '+', '*', '/', '%', '<', ')':
 		return true
 	case '-':
 		// `->` is an arrow, not an operator.
@@ -312,7 +322,10 @@ func (l *Lexer) lexWord(line, col, pos int) Token {
 			}
 			continue
 		}
-		if l.cur() == '/' && isIdentStart(l.at(1)) {
+		// A `/`-joined segment is a registry-style name only in declaration
+		// mode. In a body or a law term `/` is the division operator, so
+		// `a/b` must lex as three tokens (`a`, `/`, `b`).
+		if l.cur() == '/' && isIdentStart(l.at(1)) && !l.bodyMode && !l.termMode {
 			l.advance()
 			for isIdentPart(l.cur()) {
 				l.advance()

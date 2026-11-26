@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M12 implementation**: the surface
+This repository is the compiler. It is the **M13 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -47,9 +47,20 @@ operand uses the body term grammar (`+ - *`, unary `-`, `len(term)`, and `++`),
 so the flagship central law `len_concat` states
 `len(a ++ b) == len(a) + len(b)` and is **proven by construction** through the
 same structural len-concat rewrite, with no function binding and no SMT search.
-Nonlinear `var * var` terms stay honestly UNKNOWN (the bitblast-retry tier is a
-later knob), and a law that matches no function is PROVEN when every claim is
-fully translatable, VACUOUS otherwise.
+Nonlinear `var * var` terms stay honestly UNKNOWN on the fast path, and a law
+that matches no function is PROVEN when every claim is fully translatable,
+VACUOUS otherwise. M13 adds the **bitblast-retry tier**: `belay proof` retries
+an UNKNOWN nonlinear or division claim over `(_ BitVec 64)`, where wrapping
+arithmetic is a finite circuit. The two ring identities `a * b == b * a` and
+`(a + b) * (a - b) == a * a - b * b` are **PROVEN** by bitblasting, while an
+order claim such as `a*b == b*a implies a - 1 < a` is honestly **VIOLATED** at
+`a = INT64_MIN` (order is not preserved by wraparound). M13 also pins `/` and
+`%` to **Go truncation** everywhere (interpreter `/` `%`, C99 truncating
+division, BV64 `bvsdiv`/`bvsrem`), unblocks the `divisible_by` Base condition
+(`x % n == 0`), and documents the `INT64_MIN / -1` wrap: Go wraps to
+`INT64_MIN` (remainder 0), and the C backend matches it. The knob is explicit:
+`belay check` never bitblasts (fast build gate); `belay proof` does by default
+(`--bitblast=false` disables).
 
 ## The pitch
 
@@ -76,7 +87,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M12
+## Status: M13
 
 | Piece | State |
 |---|---|
@@ -97,7 +108,13 @@ base kept small and machine-checked.
 | Law claim operands carry the body term grammar: arithmetic, `len(term)`, `++` (M12) | done |
 | `len_concat` central law: `len(a ++ b) == len(a) + len(b)` proven by construction (M12) | done |
 | Translation-level laws: no matching function + fully translatable terms -> PROVEN (M12) | done |
-| Nonlinear law terms (`var * var`) stay UNKNOWN with a recorded skip (M12) | done |
+| Nonlinear law terms (`var * var`) stay UNKNOWN on the fast path with a recorded skip (M12) | done |
+| Bitblast-retry tier: UNKNOWN nonlinear/div claims re-encoded over BV64 (M13) | done |
+| Ring identities `a*b == b*a` and `(a+b)*(a-b) == a*a - b*b` PROVEN by bitblast (M13) | done |
+| `belay proof` bitblasts by default; `belay check` never does; `--bitblast=false` disables (M13) | done |
+| `/` and `%` in bodies and law terms, pinned to Go truncation across interp/C/BV64 (M13) | done |
+| `divisible_by(x, n)` Base condition (`x % n == 0`), bitblast-PROVEN (M13) | done |
+| INT64_MIN / -1 wrap parity: Go wraps to INT64_MIN (r=0); C matches (M13) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -357,8 +374,13 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   this way by the len-concat rewrite. A law claim's term operands carry the
   body grammar (`+ - *`, unary `-`, `len(term)`, `++`); `++` is useful in
   `len` positions, where the rewrite is structural, and any other String use
-  stays opaque. Nonlinear `var * var` terms are refused with a recorded skip
-  and the claim is UNKNOWN.
+  stays opaque. Nonlinear `var * var` and `/`/`%` terms are refused with a
+  recorded skip and the claim is UNKNOWN on the fast path; with `belay proof`'s
+  bitblast-retry tier they are re-encoded over BV64 and decided. Wrapping
+  arithmetic is a ring, so ring identities prove, but **order does not survive
+  wraparound**: `a*b == b*a implies a - 1 < a` is VIOLATED at `a = INT64_MIN`.
+  Division is Go truncation everywhere; the `divisor != 0` side condition is an
+  explicit BV assumption, and a symbolic divisor is an `E_RUNTIME` at run time.
 - The VERBS registry validates `registry NAME vSEMVER`, rejects duplicate verb
   names (`E_COLLISION`), and enforces append-only ordering: a verb may cite
   only verbs defined earlier, and self-reference is `E_PARSE`.

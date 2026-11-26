@@ -48,7 +48,8 @@ Commands:
   check [file ...]      parse, declaration checks, body checking, and
                         single-file call-requirement violations
   proof [flags] [file ...]  generate verification conditions and decide them
-                        with z3
+                        with z3; nonlinear/div/mod UNKNOWNs are retried over
+                        BV64 unless --bitblast=false
   run [flags] [file]    parse, check, then execute in the gym (the demo
                         capability profile: virtual fs, seeded ScratchDb,
                         logical clock, seeded random, print, audit; no net),
@@ -328,8 +329,9 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	timeout := fs.Duration("timeout", 5*time.Second, "per-claim solver timeout")
 	verdict := fs.String("verdict", "", "path to a kernel spec (reserved; M3 records it but does not consume it)")
+	bitblast := fs.Bool("bitblast", true, "retry nonlinear/div UNKNOWNs over BV64 (slow; the deliberate proof gate)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -378,7 +380,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	solver := check.NewZ3(*timeout)
-	res := project.Prove(solver, check.ProofOptions{Verdict: *verdict})
+	res := project.Prove(solver, check.ProofOptions{Verdict: *verdict, Bitblast: *bitblast})
 	for _, c := range res.Claims {
 		if c.Verdict.Kind == check.VerdictProven {
 			fmt.Fprintln(stdout, check.RenderClaim(c))

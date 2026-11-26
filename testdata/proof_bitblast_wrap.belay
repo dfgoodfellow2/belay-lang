@@ -1,0 +1,19 @@
+# testdata/proof_bitblast_wrap.belay — order is not preserved by wrapping.
+#
+# `a - 1 < a` is true over the true integers, but over 64-bit two's complement
+# it fails at a = INT64_MIN: subtracting 1 wraps to INT64_MAX, which is not less
+# than INT64_MIN. The ring premise forces the nonlinear skip, so the Int path
+# reports UNKNOWN and the bitblast-retry tier is what finds the counterexample.
+#
+# The counterexample prints as a signed int64, proving the BV model is read back
+# through two's-complement interpretation rather than shown as a raw hex word.
+
+law wrap_breaks_order:
+  for a: Int
+  for b: Int
+  a * b == b * a implies a - 1 < a
+
+fn wrap_probe(a: Int, b: Int) -> Int
+{
+  a * b
+}
