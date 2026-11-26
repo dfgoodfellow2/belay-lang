@@ -251,12 +251,13 @@ func Comparable(a, b Type) bool {
 // small: parameters and return only. Cross-file depth (contracts, laws) stays in
 // the project proof pass.
 type FuncSignature struct {
-	Name   string
-	Kind   string // "fn" or "route"
-	Params []Type
-	Return Type
-	Line   int
-	Col    int
+	Name       string
+	Kind       string // "fn" or "route"
+	TypeParams []syntax.TypeParam
+	Params     []Type
+	Return     Type
+	Line       int
+	Col        int
 }
 
 // ForeignSig is a foreign declaration's seam signature plus its trust tier. Per
@@ -279,13 +280,14 @@ func (f ForeignSig) ResultType() Type {
 }
 
 // signatureOfFn builds a call signature from a declaration.
-func signatureOfFn(name, kind string, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite) *FuncSignature {
+func signatureOfFn(name, kind string, typeParams []syntax.TypeParam, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite) *FuncSignature {
 	sig := &FuncSignature{
-		Name:   name,
-		Kind:   kind,
-		Return: FromSyntax(ret),
-		Line:   site.Line,
-		Col:    site.Col,
+		Name:       name,
+		Kind:       kind,
+		TypeParams: append([]syntax.TypeParam(nil), typeParams...),
+		Return:     FromSyntax(ret),
+		Line:       site.Line,
+		Col:        site.Col,
 	}
 	sig.Params = make([]Type, len(params))
 	for i, p := range params {
@@ -331,12 +333,12 @@ func buildSignatures(src []byte, f *syntax.File) map[string]*FuncSignature {
 		switch x := d.(type) {
 		case *syntax.FnDecl:
 			if _, exists := sigs[x.Name]; !exists {
-				sigs[x.Name] = signatureOfFn(x.Name, "fn", x.Params, x.Return, site)
+				sigs[x.Name] = signatureOfFn(x.Name, "fn", x.TypeParams, x.Params, x.Return, site)
 			}
 		case *syntax.RouteDecl:
 			name := syntax.EffectiveRouteName(x)
 			if _, exists := sigs[name]; !exists {
-				sigs[name] = signatureOfFn(name, "route", x.Params, x.Return, site)
+				sigs[name] = signatureOfFn(name, "route", nil, x.Params, x.Return, site)
 			}
 		}
 	}

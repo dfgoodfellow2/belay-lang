@@ -15,6 +15,10 @@ import (
 type Result struct {
 	Errors  belayerr.List
 	Summary *Summary
+	// Instantiations records every concretely-instantiated generic call in the
+	// checked file (M20). The C backend's monomorphizer consumes this set: one
+	// C function per distinct (Function, TypeArgs) pair, nothing for the rest.
+	Instantiations []Instantiation
 }
 
 // CheckOptions carries the cross-file context a body check may need. M8 uses it
@@ -242,10 +246,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		switch x := d.(type) {
 		case *syntax.FnDecl:
 			bs, ok := takeBlock(blocks, &bi)
-			c.checkFunction(x.Name, "fn", x.Params, x.Return, site, bs, ok)
+			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
-			c.checkFunction(syntax.EffectiveRouteName(x), "route", x.Params, x.Return, site, bs, ok)
+			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
 		case *syntax.ImplDecl:
 			var ms []syntax.ImplMethodSite
 			if ii < len(implMethodSites) {
@@ -255,7 +259,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkImpl(x, site, ms)
 		}
 	}
-	return &Result{Errors: c.errs, Summary: c.summary}
+	return &Result{Errors: c.errs, Summary: c.summary, Instantiations: c.instantiations}
 }
 
 // checker accumulates diagnostics and the per-file summary.
@@ -275,6 +279,105 @@ type checker struct {
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
 	assumes []branchAssume
+	// typeParams is the current function's generic parameters (M20). It is nil
+	// for a monomorphic fn and for every route and impl method. The body is
+	// checked once with these parameters abstract; a call site instantiates
+	// them and checks the bounds.
+	typeParams map[string]*TypeParam
+	// instantiations records each concretely-instantiated generic call (M20).
+	// It is the seam the C backend's monomorphizer consumes: name the used
+	// combinations, and generate nothing for the unused ones.
+	instantiations []Instantiation
+}
+
+// Instantiation is one call to a generic function at a concrete type
+// combination (M20). Caller/Line/Col identify the call site; Function names the
+// generic declaration; TypeArgs are the inferred concrete type texts in
+// declaration order. The C backend emits one monomorphized function per
+// distinct (Function, TypeArgs) pair.
+type Instantiation struct {
+	Function string
+	Caller   string
+	Line     int
+	Col      int
+	TypeArgs []string
+}
+
+// Key renders the instantiation's type combination canonically (`Int` or
+// `Int, String`) for stable naming and deduplication.
+func (i Instantiation) Key() string { return strings.Join(i.TypeArgs, ", ") }
+
+// typeFromSyntax converts a declared type in the current generic environment.
+// A bare type-parameter name becomes an explicit Param; a type that mentions a
+// parameter keeps its canonical text (so `List<T>` still list-shapes correctly)
+// and list-element extraction yields the parameter name as text.
+func (c *checker) typeFromSyntax(t *syntax.Type) Type {
+	if t == nil {
+		return UnknownType()
+	}
+	switch t.Kind {
+	case syntax.TypeLiteral:
+		return Type{Text: t.String()}
+	case syntax.TypeUnion:
+		parts := make([]string, len(t.Union))
+		for i, alt := range t.Union {
+			parts[i] = c.typeFromSyntax(alt).String()
+		}
+		return Type{Text: strings.Join(parts, " | ")}
+	default:
+		if len(t.Args) == 0 {
+			if tp := c.typeParams[t.Name]; tp != nil {
+				return ParamType(tp.Name, tp.Bounds)
+			}
+			return Type{Text: t.Name}
+		}
+		args := make([]string, len(t.Args))
+		for i, a := range t.Args {
+			args[i] = c.typeFromSyntax(a).String()
+		}
+		open, close := "<", ">"
+		if t.Style == syntax.ArgsParen {
+			open, close = "(", ")"
+		}
+		return Type{Text: t.Name + open + strings.Join(args, ", ") + close}
+	}
+}
+
+// unify is the bound-aware Unify. A type parameter accepts a concrete type only
+// when the concrete type satisfies every bound (declared impls via the M18a
+// table); a type parameter value flows into another position only when the
+// position names the same parameter. Unknown still unifies freely.
+func (c *checker) unify(got, want Type) bool {
+	if got.Unknown || want.Unknown {
+		return true
+	}
+	if want.Param != nil {
+		if got.Param != nil {
+			return got.Param.Name == want.Param.Name
+		}
+		for _, b := range want.Param.Bounds {
+			if !c.auth.Satisfies(got, Type{Text: b}) {
+				return false
+			}
+		}
+		return true
+	}
+	if got.Param != nil {
+		return want.Text == got.Param.Name
+	}
+	return Unify(got, want)
+}
+
+// flow is the bound-aware Flow used at body boundaries. Non-parameter types
+// keep the M8 taint/flow rule; a parameter on either side is a unify check.
+func (c *checker) flow(got, want Type) FlowKind {
+	if got.Param != nil || want.Param != nil {
+		if c.unify(got, want) {
+			return FlowOK
+		}
+		return FlowMismatch
+	}
+	return Flow(got, want)
 }
 
 func (c *checker) add(e *belayerr.Err) {
@@ -328,19 +431,26 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 }
 
 // checkFunction checks one signature and its body, recording a summary whether
-// or not the body is complete.
-func (c *checker) checkFunction(name, kind string, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite, bs syntax.BlockSite, haveBody bool) {
+// or not the body is complete. typeParams is non-empty for a generic fn (M20):
+// each parameter becomes an abstract-but-bounded type in scope, and the body is
+// checked ONCE with those parameters abstract (the Dafny model — one check
+// covers every instantiation).
+func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite, bs syntax.BlockSite, haveBody bool) {
+	c.typeParams = make(map[string]*TypeParam, len(typeParams))
+	for _, tp := range typeParams {
+		c.typeParams[tp.Name] = &TypeParam{Name: tp.Name, Bounds: append([]string(nil), tp.Bounds...)}
+	}
 	fs := FunctionSummary{
 		Name:   name,
 		Kind:   kind,
-		Return: FromSyntax(ret),
+		Return: c.typeFromSyntax(ret),
 		Line:   site.Line,
 		Col:    site.Col,
 	}
 	c.add(c.checkResultSignature(name, ret, site))
 	scope := NewScope(nil)
 	for _, p := range params {
-		typ := FromSyntax(p.Type)
+		typ := c.typeFromSyntax(p.Type)
 		sym := Symbol{Name: p.Name, Type: typ, Kind: SymParam, Line: site.Line, Col: site.Col}
 		if c.auth.IsAuthority(typ) {
 			sym.Kind = SymCapability
@@ -389,7 +499,7 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 			expected := UnknownType()
 			where := "let binding `" + st.Name + "`"
 			if st.Ann != nil {
-				expected = FromSyntax(st.Ann)
+				expected = c.typeFromSyntax(st.Ann)
 				where = "let binding `" + st.Name + "`, annotated `" + expected.String() + "`"
 			}
 			got := c.checkExpr(fs, scope, st.Value, expected, where)
@@ -697,8 +807,26 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 		c.expectType(scope, x.Op, x.Right, rt, StringType(), rule)
 		return StringType()
 	case "<", "<=":
-		c.expectType(scope, x.Op, x.Left, lt, IntType(), "ordering `"+x.Op+"` is defined over Int")
-		c.expectType(scope, x.Op, x.Right, rt, IntType(), "ordering `"+x.Op+"` is defined over Int")
+		// M20: ordering is defined over Int and, by byte order, over String.
+		// A String is a UTF-8 byte sequence (session-44 decision 4), so
+		// `a < b` is a lexicographic comparison of the encoded bytes — the
+		// same semantics the Base `impl Ordered for String` states.
+		if isStringType(lt) && isStringType(rt) {
+			return BoolType()
+		}
+		// A generic type parameter bounded by Ordered uses the bound's
+		// `less`: `<` on an Ordered T means the impl's less. Both operands
+		// must be the SAME parameter; comparing T with another U is a type
+		// error even when both are ordered.
+		if lt.Param != nil && rt.Param != nil && lt.Param.Name == rt.Param.Name && lt.HasBound("Ordered") {
+			return BoolType()
+		}
+		rule := "ordering `" + x.Op + "` is defined over Int or String (byte order)"
+		if lt.Param != nil || rt.Param != nil {
+			rule = "ordering `" + x.Op + "` on a type parameter needs the bound `Ordered` and two values of the same parameter"
+		}
+		c.expectType(scope, x.Op, x.Left, lt, IntType(), rule)
+		c.expectType(scope, x.Op, x.Right, rt, IntType(), rule)
 		return BoolType()
 	case "==", "!=":
 		// Comparison is not a sink: a tainted value may be compared with its
@@ -805,7 +933,7 @@ func (c *checker) checkUnary(fs *FunctionSummary, scope *Scope, x *syntax.UnaryE
 // Unknown unifies freely: a capability result stays acceptable until stdlib
 // signatures exist.
 func (c *checker) expectType(scope *Scope, op string, e syntax.BodyExpr, got, want Type, rule string) {
-	switch Flow(got, want) {
+	switch c.flow(got, want) {
 	case FlowOK:
 		return
 	case FlowTainted:
@@ -825,7 +953,7 @@ func (c *checker) expectType(scope *Scope, op string, e syntax.BodyExpr, got, wa
 // source and the sink. FlowMismatch keeps the existing E_TYPE shape, using the
 // declaration position that supplied the expectation.
 func (c *checker) checkFlowAt(scope *Scope, e syntax.BodyExpr, got, want Type, wantLine, wantCol int, where string) bool {
-	switch Flow(got, want) {
+	switch c.flow(got, want) {
 	case FlowOK:
 		return true
 	case FlowTainted:
@@ -1389,6 +1517,15 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// type error twice for the same argument.
 	capCall := c.authorityCall(scope, x.Callee)
 
+	// M20: a generic callee needs its type arguments inferred from the actual
+	// arguments before any flow check, because its declared parameter types
+	// mention the abstract parameters. Bounds are then checked against the
+	// inferred concrete types, and the instantiation is recorded for
+	// monomorphization.
+	if sig != nil && len(sig.TypeParams) > 0 && !capCall {
+		return c.checkGenericCall(fs, scope, x, sig, callee)
+	}
+
 	for i, arg := range x.Args {
 		if capCall {
 			break
@@ -1478,6 +1615,78 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
 		return UnknownType()
 	}
+}
+
+// checkGenericCall checks a call to a generic function (M20). It infers the
+// type arguments structurally from the actual argument types, checks every bound
+// against the inferred concrete type (declared impls via Satisfies), records the
+// instantiation for the C monomorphizer, and returns the substituted return
+// type. Arguments are checked once, against an open expectation, so an abstract
+// parameter type never produces a spurious flow error.
+func (c *checker) checkGenericCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sig *FuncSignature, callee string) Type {
+	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+
+	argTypes := make([]Type, len(x.Args))
+	for i, arg := range x.Args {
+		argTypes[i] = c.checkExpr(fs, scope, arg, UnknownType(), "call argument to `"+callee+"`")
+	}
+
+	tvars := make(map[string]bool, len(sig.TypeParams))
+	for _, tp := range sig.TypeParams {
+		tvars[tp.Name] = true
+	}
+	bindings := make(map[string]string, len(sig.TypeParams))
+	for i := range x.Args {
+		if i >= len(sig.Params) {
+			break
+		}
+		conc := argTypes[i].String()
+		if conc == "Unknown" {
+			// An opaque value cannot prove or refute a bound; leave the
+			// parameter unbound rather than guessing.
+			continue
+		}
+		if !matchTypeVars(sig.Params[i].String(), conc, tvars, bindings) {
+			c.add(belayerr.TypeMismatch(x.Line, x.Col, conc, sig.Params[i].String(), sig.Line, sig.Col))
+			return sig.Return
+		}
+	}
+
+	complete := true
+	for _, tp := range sig.TypeParams {
+		conc, ok := bindings[tp.Name]
+		if !ok {
+			// A parameter that no argument mentions cannot be inferred. That
+			// is an error only when it carries a bound the caller must
+			// discharge; an unbounded one stays abstract (v1 has no
+			// expected-type-directed generic inference).
+			if len(tp.Bounds) > 0 {
+				c.add(belayerr.CannotInferTypeArg(x.Line, x.Col, tp.Name, callee))
+				complete = false
+			}
+			continue
+		}
+		for _, bound := range tp.Bounds {
+			if !c.auth.Satisfies(Type{Text: conc}, Type{Text: bound}) {
+				c.add(belayerr.BoundUnsatisfied(x.Line, x.Col, conc, bound))
+				complete = false
+			}
+		}
+	}
+	if complete {
+		args := make([]string, len(sig.TypeParams))
+		for i, tp := range sig.TypeParams {
+			args[i] = bindings[tp.Name]
+		}
+		c.instantiations = append(c.instantiations, Instantiation{
+			Function: sig.Name,
+			Caller:   fs.Name,
+			Line:     x.Line,
+			Col:      x.Col,
+			TypeArgs: args,
+		})
+	}
+	return Type{Text: substituteTypeVars(sig.Return.String(), bindings)}
 }
 
 // authorityCall reports whether callee is a dotted capability-method call whose

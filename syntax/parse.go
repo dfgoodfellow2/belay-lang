@@ -1200,6 +1200,22 @@ func (p *parser) parseContracts() []Contract {
 			return contracts
 		}
 		p.next()
+		// M20: a contract line that starts with `!` is a compound Boolean
+		// claim (e.g. `ensures !less(b, a)`) and is parsed with the claim
+		// grammar. Every other line keeps the M1-M19 verb-citation shape.
+		//
+		// Limitation: a POSITIVE compound claim (one that does not start with
+		// `!`) is still written as multiple citation lines; the claim grammar
+		// here is entered only by `!`. This keeps named contract arguments
+		// (`by: p`) and every existing source byte-identical.
+		if p.peek().Kind == TokBang {
+			claim := p.parseExpr()
+			if claim == nil || p.err != nil {
+				return contracts
+			}
+			contracts = append(contracts, Contract{Kind: kind, Claim: claim})
+			continue
+		}
 		v := p.parseVerbInstance()
 		if v == nil {
 			return contracts
@@ -1222,7 +1238,7 @@ func sortContracts(contracts []Contract) {
 		if ri != rj {
 			return ri < rj
 		}
-		return contracts[i].Verb.Canonical() < contracts[j].Verb.Canonical()
+		return contracts[i].Canonical() < contracts[j].Canonical()
 	})
 }
 

@@ -269,6 +269,28 @@ func TypeMismatch(line, col int, got, want string, wantLine, wantCol int) *Err {
 	return newErr(EType, line, col, "type mismatch: got "+got+", want "+want, hints)
 }
 
+// BoundUnsatisfied builds an E_TYPE diagnostic for a generic call whose inferred
+// concrete type does not satisfy one of the type parameter's bounds (M20). The
+// message is the plain contract sentence: "`Foo` does not satisfy `Ordered`".
+func BoundUnsatisfied(line, col int, typ, bound string) *Err {
+	return newErr(EType, line, col,
+		"`"+typ+"` does not satisfy `"+bound+"`", []string{
+			"a generic call must supply a concrete type that satisfies every bound of its type parameter",
+			"satisfaction is declared, never inferred: add `impl " + bound + " for " + typ + " { ... }`",
+			"`Int` and `String` already satisfy `Ordered` in Base",
+		})
+}
+
+// CannotInferTypeArg builds an E_TYPE diagnostic for a generic call whose type
+// argument is not determined by any actual argument and carries a bound (M20).
+func CannotInferTypeArg(line, col int, name, callee string) *Err {
+	return newErr(EType, line, col,
+		"cannot infer type argument `"+name+"` for `"+callee+"`", []string{
+			"v1 generic calls are inferred from argument TYPES; there is no expected-type-directed generic inference yet",
+			"use the parameter in a value parameter so the argument determines it",
+		})
+}
+
 // Hole builds an E_HOLE diagnostic for a typed hole. expected is the type the
 // surrounding context demands ("Unknown" when the context is open, such as a
 // call argument), where names the position kind, and candidates are in-scope

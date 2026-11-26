@@ -531,13 +531,14 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 			info.kind = "fn"
 			info.name = x.Name
 			info.fn = &FnLike{
-				Name:      x.Name,
-				Kind:      "fn",
-				Params:    x.Params,
-				Contracts: x.Contracts,
-				Body:      takeBody(&bi, blocks),
-				Line:      site.Line,
-				Col:       site.Col,
+				Name:       x.Name,
+				Kind:       "fn",
+				TypeParams: x.TypeParams,
+				Params:     x.Params,
+				Contracts:  x.Contracts,
+				Body:       takeBody(&bi, blocks),
+				Line:       site.Line,
+				Col:        site.Col,
 			}
 		case *syntax.RouteDecl:
 			name := syntax.EffectiveRouteName(x)
@@ -617,4 +618,253 @@ func RenderClaim(r ClaimResult) string {
 		where = "program"
 	}
 	return fmt.Sprintf("%-9s %s %s %s", r.Verdict.Kind.String(), where, r.Kind, r.Claim)
+}
+
+// ProveImplLaws discharges the compound interface laws of each impl (M20).
+//
+// An interface law such as Ordered's `!less(a, a)` is a statement about the
+// method PREDICATE, not about its result value. To prove it for a concrete
+// implementor, the impl method's body is inlined as the definition of the
+// predicate: `impl Ordered for Int` has `less(a, b) { a < b }`, so the law
+// becomes `!(a < a)` over Int, which is linear arithmetic and PROVEN.
+//
+// This is deliberately a separate seam from Prove's ordinary impl obligations:
+// the ordinary path proves `requires => ensures` about a method's result, while
+// these laws quantify over the method's arguments. Base impls are included when
+// the caller passes syntax.BaseImpls().
+//
+// Honesty boundary: a law whose inlined body leaves the Int fragment (String's
+// byte-order `<`, for example) is reported UNKNOWN, not assumed. Byte-order
+// axioms are future work; the runtime parity test covers the semantics.
+func ProveImplLaws(solver Solver, opts ProofOptions, impls []*syntax.ImplDecl) []ClaimResult {
+	if solver == nil {
+		solver = NewZ3(0)
+	}
+	auth := newAuthorityTable()
+	var out []ClaimResult
+	for _, impl := range impls {
+		if impl == nil {
+			continue
+		}
+		for i := range impl.Methods {
+			m := &impl.Methods[i]
+			im, ok := auth.Method(impl.Interface, m.Name)
+			if !ok {
+				continue
+			}
+			body := implMethodBody(m)
+			if body == nil || !body.HasResult {
+				continue
+			}
+			bodyExpr, ok := bodyToClaim(body.Result)
+			if !ok {
+				continue
+			}
+			for _, ct := range im.Contracts {
+				if ct.Claim == nil {
+					continue
+				}
+				closed, ok := inlineMethodCalls(ct.Claim, m.Name, bodyExpr, m.Params)
+				if !ok {
+					continue
+				}
+				vc := implLawVC(impl, m, closed, modeInt)
+				if opts.Bitblast {
+					vc.bv = implLawVC(impl, m, closed, modeBV)
+				}
+				out = append(out, evaluate(vc, solver, opts.Bitblast))
+			}
+		}
+	}
+	return out
+}
+
+// implMethodBody returns the parsed body of an impl method. A project impl
+// carries a parsed body; a Base impl carries canonical source text and is
+// re-parsed at a neutral position (Base has no source coordinates).
+func implMethodBody(m *syntax.ImplMethod) *syntax.Body {
+	if m == nil {
+		return nil
+	}
+	if m.BodyParsed != nil {
+		return m.BodyParsed
+	}
+	if m.Body == "" {
+		return nil
+	}
+	body, err := syntax.ParseBody(m.Body, 1, 1)
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
+// declareClaimVars declares a constant for every free bare name in a claim that
+// the context does not already bind, using sort for each. It is how an
+// interface law's extra quantified variables (c in transitivity) become fresh
+// constants of the self type.
+func declareClaimVars(e syntax.Expr, c *vcContext, sort sortKind) {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		if _, ok := c.symbols[x.Name]; !ok {
+			c.declareConst(x.Name, x.Name, sort)
+		}
+	case *syntax.CallExpr:
+		for _, a := range x.Args {
+			declareClaimVars(a, c, sort)
+		}
+	case *syntax.BinaryExpr:
+		declareClaimVars(x.Left, c, sort)
+		declareClaimVars(x.Right, c, sort)
+	case *syntax.NotExpr:
+		declareClaimVars(x.Operand, c, sort)
+	case *syntax.NegExpr:
+		declareClaimVars(x.Operand, c, sort)
+	}
+}
+
+// bodyToClaim converts a body expression into the claim grammar when the body
+// uses only the shared fragment (symbols, literals, operators). A method call
+// or another body-only form is not convertible, and the law is left unproven.
+func bodyToClaim(e syntax.BodyExpr) (syntax.Expr, bool) {
+	switch x := e.(type) {
+	case *syntax.ParenBodyExpr:
+		return bodyToClaim(x.Inner)
+	case *syntax.SymExpr:
+		return &syntax.NameExpr{Name: x.Name}, true
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitString {
+			return &syntax.LitExpr{Kind: syntax.LitString, Text: x.Text}, true
+		}
+		return &syntax.LitExpr{Kind: syntax.LitInt, Text: x.Text}, true
+	case *syntax.UnaryExpr:
+		operand, ok := bodyToClaim(x.Operand)
+		if !ok || x.Op != "-" {
+			return nil, false
+		}
+		return &syntax.NegExpr{Operand: operand}, true
+	case *syntax.BinExpr:
+		left, lok := bodyToClaim(x.Left)
+		right, rok := bodyToClaim(x.Right)
+		if !lok || !rok {
+			return nil, false
+		}
+		return &syntax.BinaryExpr{Op: x.Op, Left: left, Right: right}, true
+	}
+	return nil, false
+}
+
+// inlineMethodCalls rewrites every call to method inside the claim to the
+// method body, substituting the method's parameters with the call's arguments.
+func inlineMethodCalls(claim syntax.Expr, method string, body syntax.Expr, params []syntax.Param) (syntax.Expr, bool) {
+	switch x := claim.(type) {
+	case *syntax.CallExpr:
+		if x.Callee == method {
+			if len(x.Args) != len(params) {
+				return nil, false
+			}
+			sub := make(map[string]syntax.Expr, len(params))
+			for i, p := range params {
+				sub[p.Name] = x.Args[i]
+			}
+			return substClaim(body, sub), true
+		}
+		args := make([]syntax.Expr, len(x.Args))
+		for i, a := range x.Args {
+			in, ok := inlineMethodCalls(a, method, body, params)
+			if !ok {
+				return nil, false
+			}
+			args[i] = in
+		}
+		return &syntax.CallExpr{Callee: x.Callee, Args: args}, true
+	case *syntax.BinaryExpr:
+		left, lok := inlineMethodCalls(x.Left, method, body, params)
+		right, rok := inlineMethodCalls(x.Right, method, body, params)
+		if !lok || !rok {
+			return nil, false
+		}
+		return &syntax.BinaryExpr{Op: x.Op, Left: left, Right: right}, true
+	case *syntax.NotExpr:
+		operand, ok := inlineMethodCalls(x.Operand, method, body, params)
+		if !ok {
+			return nil, false
+		}
+		return &syntax.NotExpr{Operand: operand}, true
+	case *syntax.NegExpr:
+		operand, ok := inlineMethodCalls(x.Operand, method, body, params)
+		if !ok {
+			return nil, false
+		}
+		return &syntax.NegExpr{Operand: operand}, true
+	}
+	return claim, true
+}
+
+// substClaim replaces bare names with expressions, copying the tree.
+func substClaim(e syntax.Expr, sub map[string]syntax.Expr) syntax.Expr {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		if v, ok := sub[x.Name]; ok {
+			return v
+		}
+		return x
+	case *syntax.LitExpr:
+		return x
+	case *syntax.CallExpr:
+		args := make([]syntax.Expr, len(x.Args))
+		for i, a := range x.Args {
+			args[i] = substClaim(a, sub)
+		}
+		return &syntax.CallExpr{Callee: x.Callee, Args: args}
+	case *syntax.BinaryExpr:
+		return &syntax.BinaryExpr{Op: x.Op, Left: substClaim(x.Left, sub), Right: substClaim(x.Right, sub)}
+	case *syntax.NotExpr:
+		return &syntax.NotExpr{Operand: substClaim(x.Operand, sub)}
+	case *syntax.NegExpr:
+		return &syntax.NegExpr{Operand: substClaim(x.Operand, sub)}
+	}
+	return e
+}
+
+// implLawVC builds the verification condition for one inlined interface law:
+// the impl method's parameters are fresh constants, and the law is the goal.
+func implLawVC(impl *syntax.ImplDecl, m *syntax.ImplMethod, claim syntax.Expr, mode smtMode) *VC {
+	c := newVCContextMode(mode)
+	for _, p := range m.Params {
+		c.declareConst(p.Name, p.Name, sortOfType(p.Type))
+	}
+	// An interface law may quantify over more values than the method has
+	// parameters (transitivity uses a, b, c while `less` takes two). Those
+	// free names are values of the SELF type, so declare each at the method's
+	// first parameter sort. For Int that makes the transitive law linear
+	// arithmetic; for String it stays an opaque U value and is honestly
+	// unencodable.
+	if len(m.Params) > 0 {
+		declareClaimVars(claim, c, sortOfType(m.Params[0].Type))
+	}
+	vc := &VC{
+		Function: "impl " + impl.Interface + " for " + impl.For + "." + m.Name,
+		Kind:     "impl",
+		Claim:    "ensures " + syntax.RenderClaim(claim),
+		Bitblast: mode == modeBV,
+	}
+	goal, ok, reason := c.translateClaim(claim, c.lookup)
+	if !ok {
+		vc.Unencodable = "interface law is outside the M3 decidable fragment for " + impl.For + ": " + reason
+		vc.Opaque = true
+		c.skip(vc.Claim, reason)
+		vc.Skips = c.skips
+		return vc
+	}
+	assumptions := append([]string(nil), c.divGuards...)
+	c.assumptions = nil
+	vc.Decls = c.decls
+	vc.Assumptions = assumptions
+	vc.Goal = goal.smt
+	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+	vc.uSort = c.uSort
+	vc.Display = c.display
+	vc.Skips = c.skips
+	return vc
 }

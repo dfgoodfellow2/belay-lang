@@ -147,6 +147,54 @@ func TestGenericTypeParamCommaRule(t *testing.T) {
 	}
 }
 
+// TestCompoundContractClaim pins the M20 contract grammar: a line that starts
+// with `!` parses as a compound Boolean claim (Contract.Claim), while an
+// ordinary line keeps the verb-citation shape.
+func TestCompoundContractClaim(t *testing.T) {
+	src := `fn promised<T: Ordered>(a: T, b: T) -> T
+  requires less(a, b)
+  ensures !less(b, a)
+{
+  a
+}
+`
+	f, err := syntax.Parse("contract.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fn := f.Decls[0].(*syntax.FnDecl)
+	if len(fn.Contracts) != 2 {
+		t.Fatalf("contracts = %d, want 2", len(fn.Contracts))
+	}
+	var ensures *syntax.Contract
+	for i := range fn.Contracts {
+		c := &fn.Contracts[i]
+		switch c.Kind {
+		case syntax.ContractRequires:
+			if c.Claim != nil {
+				t.Errorf("requires should stay a verb citation, got Claim %T", c.Claim)
+			}
+			if c.Verb.Name != "less" {
+				t.Errorf("requires verb = %q, want less", c.Verb.Name)
+			}
+		case syntax.ContractEnsures:
+			ensures = c
+		}
+	}
+	if ensures == nil {
+		t.Fatal("missing ensures contract")
+	}
+	if ensures.Claim == nil {
+		t.Fatal("ensures !less(b, a) should be a compound Claim")
+	}
+	if _, ok := ensures.Claim.(*syntax.NotExpr); !ok {
+		t.Errorf("claim is %T, want *NotExpr", ensures.Claim)
+	}
+	if got, want := ensures.Canonical(), "!less(b, a)"; got != want {
+		t.Errorf("canonical = %q, want %q", got, want)
+	}
+}
+
 // TestNotExprInLawClaim pins the M20 claim-tier `!`. It is a benign widening:
 // the body tier still spells inequality `!=`.
 func TestNotExprInLawClaim(t *testing.T) {
@@ -220,7 +268,7 @@ func TestBaseOrderedInterface(t *testing.T) {
 	want := []string{
 		"!less(a, a)",
 		"less(a, b) and less(b, c) implies less(a, c)",
-		"less(a, b) implies a != b",
+		"less(a, b) implies !less(b, a)",
 	}
 	for i, c := range m.Contracts {
 		if c.Kind != syntax.ContractEnsures {

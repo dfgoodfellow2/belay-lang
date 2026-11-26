@@ -1377,13 +1377,40 @@ bel_val bel_neg(bel_gym *g, bel_val a, int line, int col) {
     return bel_int((int64_t)(UINT64_C(0) - (uint64_t)a.i));
 }
 
+/* bel_lt/bel_le implement ordering for Int and String (M20). String ordering
+ * is BYTE order: a Belay string is a UTF-8 byte sequence, so memcmp over the
+ * full literal bytes is exactly the interpreter's Go string comparison (Go
+ * compares strings byte-wise lexicographically). A mixed or non-orderable pair
+ * is a structured E_RUNTIME via bel_want_int, matching the old diagnostic. */
+static int bel_str_cmp(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    size_t n = la < lb ? la : lb;
+    int c = memcmp(a, b, n);
+    if (c != 0) {
+        return c;
+    }
+    if (la < lb) {
+        return -1;
+    }
+    if (la > lb) {
+        return 1;
+    }
+    return 0;
+}
+
 bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
+        return bel_bool(bel_str_cmp(a.s, b.s) < 0);
+    }
     bel_want_int(g, a, "<", line, col);
     bel_want_int(g, b, "<", line, col);
     return bel_bool(a.i < b.i);
 }
 
 bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
+        return bel_bool(bel_str_cmp(a.s, b.s) <= 0);
+    }
     bel_want_int(g, a, "<=", line, col);
     bel_want_int(g, b, "<=", line, col);
     return bel_bool(a.i <= b.i);

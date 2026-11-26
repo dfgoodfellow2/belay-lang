@@ -1222,11 +1222,16 @@ func (p *Project) implFn(x *syntax.ImplDecl, i int, sites []syntax.ImplMethodSit
 	if !ok {
 		return nil
 	}
+	// M20: an interface law stated as a compound claim (Ordered's three laws)
+	// is not an ordinary ensures about the method's result; it is a law about
+	// the method PREDICATE, discharged per implementor by ProveImplLaws with
+	// the impl body inlined. Drop those from the ordinary contract block so
+	// they are not mis-proved against an unconstrained predicate.
 	fn := &FnLike{
 		Name:      "impl " + x.Interface + " for " + x.For + "." + m.Name,
 		Kind:      "impl",
 		Params:    m.Params,
-		Contracts: mergeContracts(wm.Contracts, m.Contracts),
+		Contracts: mergeContracts(verbContracts(wm.Contracts), m.Contracts),
 	}
 	if i < len(sites) {
 		bs := sites[i].Body
@@ -1238,6 +1243,19 @@ func (p *Project) implFn(x *syntax.ImplDecl, i int, sites []syntax.ImplMethodSit
 		fn.Body = m.BodyParsed
 	}
 	return fn
+}
+
+// verbContracts returns the plain-citation contracts of a block, dropping
+// compound claims (M20 interface laws).
+func verbContracts(in []syntax.Contract) []syntax.Contract {
+	out := make([]syntax.Contract, 0, len(in))
+	for _, c := range in {
+		if c.Claim != nil {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // mergeContracts concatenates two contract blocks, keeping the first occurrence

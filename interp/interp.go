@@ -267,13 +267,27 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 			return IntValue(int64(li) % int64(ri)), nil
 		}
 	case "<", "<=":
+		// M20: ordering is defined over Int and, by BYTE order, over String.
+		// A Belay string is a UTF-8 byte sequence, so Go's `<` on strings
+		// (byte-wise lexicographic) is exactly the intended comparison; the C
+		// runtime uses memcmp and the differential suite pins parity.
+		if ls, ok := l.(StringValue); ok {
+			rs, ok := r.(StringValue)
+			if !ok {
+				return nil, in.opTypeError(x.Line, x.Col, x.Op, "String", r)
+			}
+			if x.Op == "<" {
+				return BoolValue(string(ls) < string(rs)), nil
+			}
+			return BoolValue(string(ls) <= string(rs)), nil
+		}
 		li, ok := l.(IntValue)
 		if !ok {
-			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", l)
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int or String", l)
 		}
 		ri, ok := r.(IntValue)
 		if !ok {
-			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", r)
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int or String", r)
 		}
 		if x.Op == "<" {
 			return BoolValue(li < ri), nil

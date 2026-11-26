@@ -1,0 +1,21 @@
+# strings_order.belay — M20 differential fixture: String ordering is
+# BYTE-lexicographic in both the interpreter and the compiled C runtime.
+# A case where length order and lexicographic order differ (`"z"` vs `"aa"`)
+# pins that this is byte order, not length order. The non-ASCII pair checks the
+# UTF-8 bytes themselves ("é" begins 0xC3, after ASCII "z" 0x7A).
+
+fn main(out: PrintCapability) -> Bool
+{
+  let a = "apple"
+  let b = "banana"
+  let short = "z"
+  let longer = "aa"
+  let _ = out.print(a < b)
+  let _ = out.print(b < a)
+  let _ = out.print("app" < a)
+  let _ = out.print(short < longer)
+  let _ = out.print(longer < short)
+  let _ = out.print(a <= a)
+  let _ = out.print("é" < "z")
+  a < b
+}

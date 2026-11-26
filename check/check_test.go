@@ -454,10 +454,12 @@ func TestOperatorTyping(t *testing.T) {
 			hints:   []string{"unary `-` is defined over Int"},
 		},
 		{
-			name:    "ordering over string",
-			src:     "fn f(s: String) -> Bool\n{\n  s < s\n}\n",
+			// M20: String ordering is now defined (byte order), so the
+			// non-orderable case is Bool.
+			name:    "ordering over bool",
+			src:     "fn f(s: Bool) -> Bool\n{\n  s < s\n}\n",
 			wantErr: 2,
-			hints:   []string{"ordering `<` is defined over Int"},
+			hints:   []string{"ordering `<` is defined over Int or String"},
 		},
 		{
 			name:    "condition not bool",

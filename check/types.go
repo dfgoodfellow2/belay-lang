@@ -23,9 +23,54 @@ import (
 // one sentinel: Unknown. Unknown is the opaque result of a capability (or other
 // unresolved) method call; it unifies with every type, so an unknown result
 // never produces a false type error before stdlib signatures exist.
+//
+// M20 adds a third kind: Param. A Param is an abstract-but-bounded generic type
+// parameter (`T: Ordered`). It is an EXPLICIT kind (the Param field), not a
+// naming convention on Text: Text still holds the parameter's name so display
+// and canonical rendering stay unchanged, but every equality/unification site
+// can ask IsParam and apply the bound rule. A plain `Type{Text: "T"}` is NOT a
+// Param; it is an ordinary (usually unknown) nominal type named T.
 type Type struct {
-	Text    string // canonical rendering, e.g. `Report<Private>`
-	Unknown bool   // opaque: unifies with everything
+	Text    string     // canonical rendering, e.g. `Report<Private>`
+	Unknown bool       // opaque: unifies with everything
+	Param   *TypeParam // non-nil when this is a generic type parameter
+}
+
+// TypeParam is one abstract-but-bounded type parameter in the checker's
+// environment (M20). Bounds are interface names: a concrete type may flow into
+// the parameter only when it satisfies every bound.
+type TypeParam struct {
+	Name   string
+	Bounds []string
+}
+
+// ParamType builds the abstract type for a type parameter.
+func ParamType(name string, bounds []string) Type {
+	return Type{Text: name, Param: &TypeParam{Name: name, Bounds: append([]string(nil), bounds...)}}
+}
+
+// IsParam reports whether the type is a generic type parameter.
+func (t Type) IsParam() bool { return t.Param != nil }
+
+// ParamName returns the parameter name when t is a Param.
+func (t Type) ParamName() string {
+	if t.Param == nil {
+		return ""
+	}
+	return t.Param.Name
+}
+
+// HasBound reports whether the type parameter is bounded by iface.
+func (t Type) HasBound(iface string) bool {
+	if t.Param == nil {
+		return false
+	}
+	for _, b := range t.Param.Bounds {
+		if b == iface {
+			return true
+		}
+	}
+	return false
 }
 
 // UnknownType returns the opaque type sentinel.
@@ -199,9 +244,22 @@ func (t Type) IsCapability() bool {
 // Unify reports whether a value of type got is acceptable where want is
 // expected. Unknown on either side succeeds. Concrete equality succeeds, and a
 // concrete got satisfies a union want when it equals one alternative.
+//
+// M20 type-parameter rule (the package-level half): a type parameter unifies
+// with itself (same name) and with Unknown; it does NOT unify with a concrete
+// type here, because deciding that requires the impl table. The checker uses
+// (*checker).unify, which consults Satisfies for the bound-aware half. Keeping
+// this function conservative means a stray package-level caller can never infer
+// a satisfaction nobody declared.
 func Unify(got, want Type) bool {
 	if got.Unknown || want.Unknown {
 		return true
+	}
+	if got.Param != nil || want.Param != nil {
+		if got.Param != nil && want.Param != nil {
+			return got.Param.Name == want.Param.Name
+		}
+		return false
 	}
 	if got.Text == want.Text {
 		return true
@@ -212,6 +270,78 @@ func Unify(got, want Type) bool {
 		}
 	}
 	return false
+}
+
+// substituteTypeVars replaces whole-token type-parameter names in a canonical
+// type text with their inferred concrete types. `List<T>` with T=Int becomes
+// `List<Int>`; a name that merely contains `T` is left alone.
+func substituteTypeVars(text string, bindings map[string]string) string {
+	if len(bindings) == 0 || text == "" {
+		return text
+	}
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		c := text[i]
+		if isIdentByte(c) {
+			j := i
+			for j < len(text) && isIdentByte(text[j]) {
+				j++
+			}
+			word := text[i:j]
+			if v, ok := bindings[word]; ok {
+				b.WriteString(v)
+			} else {
+				b.WriteString(word)
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// matchTypeVars structurally matches a declared parameter type pattern against a
+// concrete argument type, binding type-parameter names. Both sides are
+// canonical type texts. A bare type-parameter pattern matches any concrete type
+// (binding it); a repeated parameter must bind the same type twice. A head and
+// its argument list must agree structurally. Unknown matches without binding.
+func matchTypeVars(pattern, concrete string, tvars map[string]bool, bindings map[string]string) bool {
+	pattern = strings.TrimSpace(pattern)
+	concrete = strings.TrimSpace(concrete)
+	if pattern == "" || concrete == "" {
+		return true
+	}
+	if tvars[pattern] {
+		if concrete == "Unknown" {
+			return true
+		}
+		if prev, ok := bindings[pattern]; ok {
+			return prev == concrete
+		}
+		bindings[pattern] = concrete
+		return true
+	}
+	ph, pargs := splitTypeApp(pattern)
+	ch, cargs := splitTypeApp(concrete)
+	if ph != ch {
+		return false
+	}
+	pa := splitTypeArgs(pargs)
+	ca := splitTypeArgs(cargs)
+	if len(pa) == 0 && len(ca) == 0 {
+		return pattern == concrete
+	}
+	if len(pa) != len(ca) {
+		return false
+	}
+	for i := range pa {
+		if !matchTypeVars(pa[i], ca[i], tvars, bindings) {
+			return false
+		}
+	}
+	return true
 }
 
 // CapabilityCompatible reports whether an actual capability type satisfies a

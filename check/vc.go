@@ -671,6 +671,30 @@ var interpretedVerbs = map[string]struct {
 	"smt.ge": {">=", 2},
 }
 
+// orderedAxioms returns the Ordered interface's three laws as universally
+// quantified SMT assumptions and registers the uninterpreted `less` predicate.
+// This is the M20 translation-level rule for a generic proof: T is a fresh
+// uninterpreted constant, and the bound's contracts are assumed for ALL values
+// of that sort. The claim then follows from the laws alone — for every T that
+// satisfies the bound — which is exactly "proven once, generically".
+//
+// `less` is declared as `(U U) Bool`; the axioms are the strict-order laws:
+// irreflexivity, asymmetry, and transitivity. They match the Base interface's
+// contracts, now stated over the predicate alone so no concrete equality over T
+// is needed.
+func (c *vcContext) orderedAxioms() []string {
+	c.uSort = true
+	if _, ok := c.funs["less(U,U)"]; !ok {
+		c.funs["less(U,U)"] = "less"
+		c.decls = append(c.decls, "(declare-fun less (U U) Bool)")
+	}
+	return []string{
+		"(forall ((ox U)) (not (less ox ox)))",
+		"(forall ((ox U) (oy U)) (=> (less ox oy) (not (less oy ox))))",
+		"(forall ((ox U) (oy U) (oz U)) (=> (and (less ox oy) (less oy oz)) (less ox oz)))",
+	}
+}
+
 // translateArg translates one contract argument.
 func (c *vcContext) translateArg(a syntax.Arg, lookup lookupFunc) (term, bool) {
 	switch a.Kind {
@@ -1579,38 +1603,46 @@ func firstReason(reason, fallback string) string {
 
 // FnLike is the declaration surface shared by fn and route for proof purposes.
 type FnLike struct {
-	Name      string
-	Kind      string
-	Params    []syntax.Param
-	Contracts []syntax.Contract
-	Body      *syntax.Body // position-bearing parse, when the body parsed
-	Line      int
-	Col       int
+	Name       string
+	Kind       string
+	TypeParams []syntax.TypeParam // M20: non-empty for a generic fn
+	Params     []syntax.Param
+	Contracts  []syntax.Contract
+	Body       *syntax.Body // position-bearing parse, when the body parsed
+	Line       int
+	Col        int
 }
 
 // fnEnv is the proof environment of one function: its parameters, local
 // bindings, return expression, and contract block. A fresh vcContext is built
 // from it for every claim so declarations never leak between claims.
 type fnEnv struct {
-	name      string
-	kind      string
-	params    []syntax.Param
-	locals    []syntax.Stmt
-	hasResult bool
-	result    syntax.BodyExpr
-	requires  []syntax.VerbInstance
-	ensures   []syntax.VerbInstance
-	line      int
-	col       int
+	name       string
+	kind       string
+	typeParams []syntax.TypeParam
+	params     []syntax.Param
+	locals     []syntax.Stmt
+	hasResult  bool
+	result     syntax.BodyExpr
+	requires   []syntax.VerbInstance
+	ensures    []syntax.VerbInstance
+	// requiresClaims and ensuresClaims are the compound Boolean contract lines
+	// (M20). They are translated through the claim grammar, with type
+	// parameters as fresh constants and the bounds' laws as assumptions.
+	requiresClaims []syntax.Expr
+	ensuresClaims  []syntax.Expr
+	line           int
+	col            int
 }
 
 func newFnEnv(fn *FnLike) *fnEnv {
 	env := &fnEnv{
-		name:   fn.Name,
-		kind:   fn.Kind,
-		params: fn.Params,
-		line:   fn.Line,
-		col:    fn.Col,
+		name:       fn.Name,
+		kind:       fn.Kind,
+		typeParams: fn.TypeParams,
+		params:     fn.Params,
+		line:       fn.Line,
+		col:        fn.Col,
 	}
 	if fn.Body != nil {
 		env.locals = fn.Body.Stmts
@@ -1618,6 +1650,16 @@ func newFnEnv(fn *FnLike) *fnEnv {
 		env.result = fn.Body.Result
 	}
 	for _, c := range fn.Contracts {
+		// A compound claim is not a single citation; route it to the claim
+		// path so the assumption/goal keeps its Boolean structure.
+		if c.Claim != nil {
+			if c.Kind == syntax.ContractRequires {
+				env.requiresClaims = append(env.requiresClaims, c.Claim)
+			} else {
+				env.ensuresClaims = append(env.ensuresClaims, c.Claim)
+			}
+			continue
+		}
 		if c.Kind == syntax.ContractRequires {
 			env.requires = append(env.requires, c.Verb)
 		} else {
@@ -1625,6 +1667,20 @@ func newFnEnv(fn *FnLike) *fnEnv {
 		}
 	}
 	return env
+}
+
+// hasOrderedBound reports whether any type parameter is bounded by Ordered.
+// Those functions receive the Ordered laws as SMT assumptions, which is what
+// makes a claim about an abstract T provable.
+func (e *fnEnv) hasOrderedBound() bool {
+	for _, tp := range e.typeParams {
+		for _, b := range tp.Bounds {
+			if b == "Ordered" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // branchAssume is one when-condition fact in scope on a path. Negated records
@@ -1977,6 +2033,19 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 		}
 		assumptions = append(assumptions, t.smt)
 	}
+	for _, rc := range e.requiresClaims {
+		claim := "requires " + syntax.RenderClaim(rc)
+		t, ok, reason := c.translateClaim(rc, c.lookup)
+		if !ok {
+			c.incomplete = true
+			c.skip(claim, reason)
+			continue
+		}
+		assumptions = append(assumptions, t.smt)
+	}
+	if e.hasOrderedBound() {
+		assumptions = append(assumptions, c.orderedAxioms()...)
+	}
 	for _, a := range path.assumes {
 		claim := "when " + a.Cond.Canonical()
 		if a.Negated {
@@ -2121,6 +2190,41 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 			}
 			assumptions = append(assumptions, c.divGuards...)
 			c.assumptions = nil // assumptions are rendered separately
+			vc.Decls = c.decls
+			vc.Assumptions = assumptions
+			vc.Goal = goal.smt
+			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.uSort = c.uSort
+			vc.Display = c.display
+			vc.Skips = c.skips
+			out = append(out, vc)
+		}
+	}
+	// M20: compound ensures claims (e.g. `ensures !less(b, a)`) go through the
+	// claim grammar. For a generic fn, T is a fresh constant and the bound's
+	// laws are assumptions, so the claim is proven once for all T.
+	for _, claimExpr := range e.ensuresClaims {
+		claim := "ensures " + syntax.RenderClaim(claimExpr)
+		for _, path := range paths {
+			c, assumptions := e.newContextPathMode(path, mode)
+			vc := &VC{
+				Function: e.name,
+				Kind:     "ensures",
+				Claim:    claim,
+				Line:     e.line,
+				Col:      e.col,
+				Bitblast: mode == modeBV,
+			}
+			goal, ok, reason := c.translateClaim(claimExpr, c.lookup)
+			if !ok {
+				vc.Unencodable = "ensures is outside the M3 decidable fragment: " + reason
+				c.skip(claim, reason)
+				vc.Skips = c.skips
+				out = append(out, vc)
+				continue
+			}
+			assumptions = append(assumptions, c.divGuards...)
+			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
 			vc.Goal = goal.smt

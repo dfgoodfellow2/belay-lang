@@ -204,7 +204,14 @@ func BaseInterfaces() []*InterfaceDecl {
 //
 //  1. irreflexive        `!less(a, a)`
 //  2. transitive         `less(a, b) and less(b, c) implies less(a, c)`
-//  3. consistent with == `less(a, b) implies a != b`
+//  3. asymmetric         `less(a, b) implies !less(b, a)`
+//
+// Asymmetry is the equality-consistency law (with irreflexivity, it says `less`
+// never relates a value to itself, so `a < b` and `b < a` cannot both hold).
+// It is stated over `less` alone, not over `==`, because a generic proof has T
+// abstract: `a != b` over an uninterpreted T would need concrete equality,
+// while asymmetry stays in the Boolean fragment and composes with the other
+// two laws.
 //
 // The Verb field of each Contract is the line's primary citation, so a
 // pre-M20 consumer that reads only Verb still sees a `less` citation; the Claim
@@ -239,16 +246,16 @@ func orderedContracts() []Contract {
 			Right: call("a", "c"),
 		},
 	}
-	strict := Contract{
+	asymmetric := Contract{
 		Kind: ContractEnsures,
 		Verb: citation("a", "b"),
 		Claim: &BinaryExpr{
 			Op:    "implies",
 			Left:  call("a", "b"),
-			Right: &BinaryExpr{Op: "!=", Left: &NameExpr{Name: "a"}, Right: &NameExpr{Name: "b"}},
+			Right: &NotExpr{Operand: call("b", "a")},
 		},
 	}
-	return []Contract{irreflexive, transitive, strict}
+	return []Contract{irreflexive, transitive, asymmetric}
 }
 
 // BaseImpls returns the Base `impl` declarations: the concrete types that ship
