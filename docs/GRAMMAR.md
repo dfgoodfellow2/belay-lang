@@ -1,6 +1,6 @@
-# Belay grammar (M17 surface syntax)
+# Belay grammar (M18a surface syntax)
 
-Status: **M17**. The parser and checker accept the whole surface below; the
+Status: **M18a**. The parser and checker accept the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -29,18 +29,29 @@ surface** (`split`, `join`, `trim`, `replace`, `starts_with`, `ends_with`,
 differential-pinned against the C runtime. A literal dollar is `\$`, and
 `belay migrate` rewrites pre-interpolation source.
 The `belay migrate` tool also rewrites legacy if/else source.
+M18a adds **capability interfaces**: `interface` declarations with method
+contracts, explicit `impl Iface for T` satisfaction, and `capability Name: A,
+B` heads bound to their interface sets. Declared authority gives capability
+methods precise return types, makes `E_NO_CAP` name the missing interface, and
+replaces the M4 GET-safety name heuristic with a structural read-closure rule.
 
 The normative one-page production set:
 
 ```ebnf
 File      := Decl*
 Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl | TypeDecl | EnumDecl
+           | InterfaceDecl | ImplDecl | CapabilityDecl
 FnDecl    := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
 RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
 ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
 VerbDecl  := "verb" NAME "(" Params? ")" ":" ENSURES+
 LawDecl   := "law" NAME ":" ("for" Quantified)* Claim+
 ScopeDecl := "scope" NAME "(" Param ")"
+InterfaceDecl := "interface" NAME ["read"] ["extends" NAME ("," NAME)*] "{" InterfaceMethod* "}"
+InterfaceMethod := "fn" NAME "(" Params? ")" "->" Type CONTRACTS?   # no body
+ImplDecl  := "impl" NAME "for" NAME "{" ImplMethod* "}"
+ImplMethod := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
+CapabilityDecl := "capability" NAME ":" NAME ("," NAME)*
 CONTRACTS := REQUIRES* ENSURES*            # sections in this order, lines canonically sorted
 REQUIRES  := "requires" VerbInstance
 ENSURES   := "ensures" VerbInstance
@@ -773,6 +784,127 @@ its meaning, and reports the count.
 **Deferred.** Interpolation and escapes inside multi-line literals; format specs
 (`{x:>10}`); raw strings (`r"..."`); UTF-8 case mapping; Unicode-aware
 `split`/`trim`.
+
+## M18a capability interfaces
+
+Capability interfaces are the authority vocabulary: an `interface` declares a
+method set, an explicit `impl` says which concrete type supplies it, and a
+`capability` binds a head to its authority set. Satisfaction is **declared,
+never inferred** (the ocap rule): having a method of the right name does not
+grant authority; an `impl` grants it.
+
+```ebnf
+InterfaceDecl  := "interface" NAME ["read"] ["extends" NAME ("," NAME)*] "{" InterfaceMethod* "}"
+InterfaceMethod := "fn" NAME "(" Params? ")" "->" Type CONTRACTS?   # signature only, no body
+ImplDecl       := "impl" NAME "for" NAME "{" ImplMethod* "}"
+ImplMethod     := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
+CapabilityDecl := "capability" NAME ":" NAME ("," NAME)*
+```
+
+Rules:
+
+1. **Shapes and modifiers.** `read` is an identifier, not a keyword (like
+   `trusted` on a foreign), so existing programs may still use `read` as a
+   name; it is accepted at most once. `extends A, B` names the interfaces
+   whose method sets this interface composes; duplicates are rejected and the
+   graph must be acyclic (a cycle is `E_INTERFACE`). Interface methods are
+   signatures with optional contract blocks and **no body**; every impl
+   supplies one.
+2. **Declared authority and closure.** The **closure** of an interface is its
+   transitive `extends` set including itself. The closure of a capability head
+   is the union of its declared interfaces' closures. The closure is the
+   capability's authority and its callable method surface. A parameter may be
+   typed with an interface name, a capability head, or a legacy
+   `*Capability` head; all three are authority-shaped. An interface or head
+   declared in one file is visible in every file of a project.
+3. **Contract obligations at impls.** An interface method's `requires` /
+   `ensures` lines are the implementation's obligations and the caller's
+   guarantees — assume-guarantee reasoning at the type level. For each impl
+   method the proof gate merges the interface method's contracts with the
+   impl's own written contracts (interface claims first, exact duplicates
+   dropped), assumes the `requires` set, and checks the `ensures` set exactly
+   as it does for an `fn`. `belay proof` therefore reports obligations named
+   `impl <Iface> for <Type>.<method>`, and a broken implementation produces a
+   counterexample at the impl method's position.
+4. **Impl shape.** An impl's `for` type must be a declared concrete type, not
+   an interface or capability; the method set must be exactly the interface's
+   closure set (missing, extra, or duplicate methods are `E_INTERFACE`), and
+   each signature must match canonically — arity, parameter types, and return
+   type; parameter names are documentation because calls are positional. Each
+   impl body is checked like an `fn` body, so typing, holes, and effects are
+   identical. A duplicate `(interface, type)` pair across files is
+   `E_COLLISION`.
+5. **Precise capability typing.** A method call on declared authority resolves
+   through the closure to the declared signature, so its **return type is
+   known**. `Unknown` is retired for declared heads: `db.row(1)` on a
+   `DbRead`-shaped value is a `Row`, and returning it where `String` is
+   declared is `E_TYPE`. An undeclared `*Capability` head has no declaration to
+   trust, so its methods stay honestly opaque (`Unknown`). An undeclared method
+   on declared authority is `E_TYPE` with the declared method list as a hint.
+6. **Precise `E_NO_CAP`.** Capability compatibility is declared. A required
+   **interface** is satisfied when the provided authority's closure includes
+   the required interface's whole closure (transitively). A required
+   **capability head** keeps the head-and-arguments rule, and an undeclared
+   head keeps the legacy M2 rule. A miss names the **missing interface** in
+   the hint (`missing interface: DbWrite`) instead of describing an opaque
+   head match. An `Unknown` or non-authority provided type never satisfies a
+   requirement.
+7. **Deny-by-default read classification (structural GET-safety).** An
+   interface is read-authority **only when it declares `read`**; a new
+   interface is write-class by default. A type is read-safe when every
+   interface in its closure — declared or merely referenced — is declared
+   `read`, and the closure is non-empty. An undeclared head is write-class by
+   default. This replaces the M4 name heuristic (`Read`, `read`, a standalone
+   `ro`) structurally: a head named `FalseReadCapability` that declares
+   `DbWrite` is refused, while a `DbRead`-typed parameter passes for the
+   declaration, not the spelling. A `GET` route taking a non-read authority
+   parameter is `E_GET_SAFETY` at declaration time, naming the write-class
+   interfaces in the closure.
+8. **Base tables.** These ship in the Base position (no declaration needed);
+   their names are reserved in the same namespace as Base types and enums, so a
+   user `interface`, `capability`, `type`, or `enum` reusing one is
+   `E_COLLISION`.
+
+   | Base interface | Read | Methods |
+   |---|---|---|
+   | `Audit` | yes | `count() -> Int`; `entries() -> List<AuditEntry>`; `record(event: Atom \| String) -> AuditEntry` |
+   | `Clock` | yes | `iso() -> String`; `now() -> Int` |
+   | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Row`; `rows() -> List<Row>` |
+   | `DbWrite` | no | extends `DbRead`; `delete(id: Int) -> Bool` |
+   | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> String` |
+   | `FsWrite` | no | extends `FsRead`; `delete(path: String) -> Unit`; `write(path: String, content: String) -> FsNode` |
+   | `NetSend` | no | `send(url: String, body: String) -> Bool` |
+   | `Print` | yes | `print(value: String) -> Unit`; `write(value: String) -> Unit` |
+   | `Random` | yes | `int(max: Int) -> Int`; `next() -> Int` |
+
+   | Base capability head | Declared interface set |
+   |---|---|
+   | `AuditCapability` | `Audit` |
+   | `ClockCapability` | `Clock` |
+   | `DbCapability` | `DbRead`, `DbWrite` |
+   | `FsCapability` | `FsRead`, `FsWrite` |
+   | `NetCapability` | `NetSend` |
+   | `PrintCapability` | `Print` |
+   | `RandomCapability` | `Random` |
+
+   Composition follows the Go rule: a write interface extends its read half,
+   so `DbWrite` carries `DbRead`'s methods and authority.
+9. **Print value-position v0 boundary.** Capability-method **arity** is checked
+   against the declared signature. Argument **types** are not rejected yet: the
+   demo surface has value-polymorphic methods (`Print.print` accepts any
+   displayable value) and Belay has no value-position "any" type, so the
+   declared Parameter is `String` as an honest v0 spelling. Arguments are still
+   checked for symbol resolution and effects. Exact argument typing is part of
+   M18b, where declared runtime tables drive both the checker and the runtime.
+10. **Runtime boundary.** M18a's declarations govern the checker: typing,
+    capability compatibility, impl obligations, and GET-safety. The
+    interpreter and C backend still dispatch capabilities by the type-head name
+    mapping. Worlds and runtime dispatch over the declared tables are M18b.
+11. **Errors.** `E_INTERFACE` covers malformed declarations and impls: unknown
+    `extends` target, inheritance cycle, conflicting method in a composed set,
+    unknown capability interface, missing/extra/duplicate impl methods, and
+    signature mismatch. Unknown interface names carry did-you-mean candidates
+    over the declared set.
 
 ## Operator precedence (pinned)
 

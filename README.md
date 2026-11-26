@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M17.5 implementation**: the surface
+This repository is the compiler. It is the **M18a implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -189,6 +189,43 @@ emitter and to `vc.SMT()`; the length laws prove (8 in the module, plus the 3
 quantified laws), including a new multi-hole interpolation law the readable
 form made natural to state.
 
+M18a adds **capability interfaces**, the authority vocabulary the capability
+model has been reaching for. An `interface` declares a method set whose
+signatures carry the same contracts `fn` declarations do, and an explicit
+`impl Interface for Type` says which concrete type supplies that authority —
+satisfaction is never inferred, so merely having a method of the right name
+does not grant power. An implementation must provide exactly the interface's
+method set with canonical signatures, and **the interface's contracts become
+the impl's obligations**: `belay proof` decides them, which is assume-guarantee
+reasoning at the type level. A `capability Name: A, B` declaration binds a
+head to its interface set, and that set is both the capability's authority and
+its typed method surface: `db.row(1)` is a `Row` because `DbRead.row` declares
+it, so the M2-era opaque `Unknown` result is **retired for declared heads** (an
+undeclared `*Capability` head stays honestly opaque — there is no declaration
+to trust). `E_NO_CAP` now names the **missing interface**, not an opaque head.
+Read authority is declared too: an interface opts in with `read`, and
+**GET-safety is structural** — every interface in a GET parameter's closure
+must be declared `read`, deny by default. The M4 name heuristic (`Read`/`read`/
+a standalone `ro` in the spelling) is **retired**: a head named
+`FalseReadCapability` that declares `DbWrite` is `E_GET_SAFETY`, while a
+`DbRead`-typed parameter passes because of the declaration, not the name. The
+declared surface is deliberately v0: capability-method **arity** is checked but
+argument **types** are not yet, because `Print.print` is value-polymorphic and
+the language has no value-position `any` type; M18b closes that with declared
+runtime tables and worlds.
+
+M18a's design is a synthesis of five prior models. From **Dafny** it takes
+contracts attached to interface methods, so an implementation inherits the
+specification it must meet. From **Go** it takes small interfaces composed by
+need (`DbWrite extends DbRead`, `FsWrite extends FsRead`) rather than deep
+hierarchies. From **WASI worlds** it takes the preview of a capability as a
+named set of imports: a `capability` head is the world and its interface set
+is the import surface. From **Erlang behaviours** it takes explicit
+registration: an `impl` is a `-behaviour` declaration, and the checker verifies
+the callback set and signatures. From **Pony** it takes authority-on-the-type:
+capabilities are ordinary types, and what a value may do is visible in its type
+rather than in ambient runtime permission.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -214,7 +251,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M17.5
+## Status: M18a
 
 | Piece | State |
 |---|---|
@@ -287,8 +324,17 @@ base kept small and machine-checked.
 | `belay migrate` escapes `$` in ordinary literals (string-aware, idempotent) (M17) | done |
 | Self-hosted emitter readable via interpolation + `"""` + `List<SmtRow>`/`join`; no recursion ceiling (M17.5) | done |
 | Differential + z3 + law gates re-run on the rewritten emitter; byte-identical (M17.5) | done |
+| `interface NAME [read] [extends A, B]`: declared method sets with contracts (M18a) | done |
+| `impl Iface for T`: explicit satisfaction, exact method set, canonical signatures (M18a) | done |
+| Interface contracts are impl obligations; `belay proof` decides them (M18a) | done |
+| `capability NAME: A, B`: a head bound to its authority set (M18a) | done |
+| Precise capability typing: declared method returns are known; Unknown retired for declared heads (M18a) | done |
+| `E_NO_CAP` precision: names the missing interface, not an opaque head (M18a) | done |
+| Structural GET-safety: declared read closures, deny by default, name heuristic retired (M18a) | done |
+| Base interface/capability tables; interfaces, capabilities, types, enums share reserved names (M18a) | done |
+| Print value-position v0 boundary: capability-method arity checked, argument types not yet (M18b) | documented |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -314,9 +360,9 @@ base kept small and machine-checked.
 | VERBS registry: `vSEMVER`, duplicates, append-only use-before-define | done |
 | Multi-file project loading, shared symbol table, cross-file `E_COLLISION` | done |
 | Cross-file call resolution: fn, foreign (bounds/risks), external | done |
-| Capability requirements at call sites (`E_NO_CAP`) | done |
+| Capability requirements at call sites (`E_NO_CAP`; precise missing-interface hint, M18a) | done |
 | Cross-file `requires` obligations composed as caller VCs | done |
-| GET-safety enforcement (`E_GET_SAFETY`, heuristic-v1 classification) | done |
+| GET-safety enforcement (`E_GET_SAFETY`, structural read-interface classification) | done (M18a) |
 | Taint tracking: `Tainted<T>` flow rule, `Tainted`/`Validated` wrappers (`E_TAINT`) | done |
 | Foreign results `Tainted` by default; trusted-tier results clean | done |
 | Taint through `let` bindings and `when`/`dispatch` branch joins; no runtime cost | done |
@@ -443,13 +489,29 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   and calls infer against the declared return type and `let` annotations.
   Unknown symbols are `E_UNMATCHED_WORD` with candidates from the environment;
   known-vs-known mismatches are `E_TYPE` with both positions.
-- Capability parameters (any type head containing `Capability`) grant their
-  method calls. Every such call is recorded as an effect in the per-file
-  summary; its result is an opaque `Unknown` type that unifies with anything,
-  because stdlib and foreign interfaces do not exist yet.
+- Capability authority is **declared** (M18a). An `interface` declares a
+  method set with contracts, an explicit `impl Interface for T` supplies it,
+  and `capability Name: A, B` binds a head to its interface set. A parameter
+  typed with a capability, a declared interface, or a legacy `*Capability`
+  head grants exactly the declared closure: every call is recorded as an
+  effect, and its result is the interface method's declared return type, so
+  `Unknown` is retired for declared heads. An undeclared `*Capability` head
+  keeps the honest M2 opaque rule. Capability-method **arity** is checked;
+  argument **types** are the M18b boundary (the `Print` value-position gap).
+- Interfaces are checked structurally. `interface NAME [read] [extends A, B]`
+  composes acyclic method sets; an unknown extends target, an inheritance
+  cycle, or a composed method declared twice with different signatures is
+  `E_INTERFACE`. `impl Iface for T` requires a declared concrete type, exactly
+  the interface's method set, and canonically equal signatures; a duplicate
+  `(interface, type)` pair across files is `E_COLLISION`. Each impl body is
+  checked exactly like an `fn` body, and its interface contracts become proof
+  obligations.
 - Typed holes (`...`) report `E_HOLE` with the expected type from context
   (return position, `let` annotation, or call argument) and the in-scope
-  symbols whose types fit. Holes are never filled automatically.
+  symbols whose types fit. With M18a precise typing, a declared capability
+  result is a candidate only when its declared type fits; the retired opaque
+  `row: Unknown` candidate is therefore excluded honestly. Holes are never
+  filled automatically.
 - Taint is a wrapper property of types: `Tainted<T>` and `Validated<T>` use the
   existing type-application syntax, and no built-in registry is needed — any
   type named `Tainted<...>` carries the property. `E_TAINT` names the source
@@ -593,11 +655,18 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   (`E_COUNTEREXAMPLE`, exit 2); obligations the solver cannot decide (opaque
   verbs, capability-method claims, compound arguments) are UNKNOWN and reported
   by `belay proof` (exit 3), never silently treated as proven.
-- **GET-safety.** A `GET` route may not take a write-class capability parameter.
-  The M4 classifier is heuristic v1: read-only iff the capability type name or
-  one of its type arguments carries a `Read`/`read` marker or a standalone `ro`
-  token (so `DbCapability<Read>` is safe and `DbCapability` is not).
-  Violations are `E_GET_SAFETY` at declaration time.
+- **GET-safety is structural (M18a).** A `GET` route may only take
+  read-authority parameters. The classification is declared: an interface opts
+  in with `read`, and a parameter is safe only when **every interface in its
+  closure** — an interface's transitive `extends` set, or the union of a
+  capability head's declared interfaces — is declared `read`. The closure rule
+  is deny-by-default: an undeclared `*Capability` head has no declared set, so
+  it cannot be proven read-authority and is refused. The M4 name heuristic is
+  retired; a head named `FalseReadCapability` that declares `DbWrite` is
+  `E_GET_SAFETY`, while a `DbRead`-typed parameter passes because of the
+  declaration. Violations are reported at declaration time, before any body
+  check, and the diagnostic names the interfaces that make the parameter
+  write-class.
 - The interpreted `smt.` pack (`smt.eq`, `smt.ne`, `smt.lt`, `smt.le`,
   `smt.gt`, `smt.ge`) is the M3 escape hatch for integer relations in
   contracts. Every other verb is encoded as an uninterpreted predicate: an
@@ -648,9 +717,12 @@ permissions"). It is selected by capability type head:
 | anything else | not provided: the first call names the gap |
 | foreign | out of process through the harness when `--foreign NAME=path` maps it; otherwise `E_FOREIGN` |
 
-The mapping is name-based (`FsCapability`, `DbCapability`, `PrintCapability`,
-...). Capability declarations are not a first-class stdlib yet, so the
-substring is the honest v0 stand-in, not a type-system derivation.
+The runtime mapping is still name-based (`FsCapability`, `DbCapability`,
+`PrintCapability`, ...). M18a ships the **declared** half — Base capability
+heads bound to Base interface sets (see the tables in `docs/GRAMMAR.md`) — but
+the interpreter and C runtime have not yet switched to those declarations for
+value construction and dispatch, so the substring remains the honest v0 stand-in
+on the execution side. M18b worlds replace it with declared runtime tables.
 
 **Reproducibility.** `--seed` (default 1) drives the ScratchDb rows and the
 random stream. The clock is logical, not wall-clock: it starts at a fixed
@@ -848,7 +920,13 @@ A violation outranks an unknown when a file contains both. `E_UNKNOWN` is a
 deliberate third state: the gate refuses to call an undecided claim proven.
 `belay proof` prints a `cross-file obligations:` section when a project has
 call obligations whose callee lives in another file, with each resolved call
-site and its verdict.
+site and its verdict. It also decides **impl obligations** (M18a): each
+`impl` method is checked against the interface method's contracts merged with
+the impl's own written contracts (deduplicated, interface claims first), with
+`requires` assumed and `ensures` claimed exactly as for an `fn`. A proof
+report therefore names obligations such as
+`impl Counter for ScratchCounter.count`, and a broken implementation is a
+counterexample at the impl method's position.
 
 ### What does not exist yet
 
@@ -875,8 +953,10 @@ real-data bindings in v1. The foreign harness is out of process and
 enforces net absence and `cwd` scoping, but it does not yet map a virtual file
 tree into the sandbox (absolute paths are not confined), does not enforce
 per-endpoint net grants, and has no in-process trusted tier. Capability
-read/write classification for GET-safety is a name/token heuristic, not a
-declared property of a capability type. Collections (M15) ship lists and maps;
+read/write classification for GET-safety is no longer a name/token heuristic:
+M18a retired it structurally, so a GET route is judged by the declared read
+status of every interface in the parameter's closure, deny by default.
+Collections (M15) ship lists and maps;
 **sets are deferred**. Bounds are provable statically only for a literal index
 against a list of statically known length (the division precedent); a symbolic
 index is a runtime `E_RUNTIME` check, and no interval prover is wired into the
@@ -961,7 +1041,9 @@ belay/
   syntax/lex.go              # hand-rolled lexer with line/column tracking
   syntax/ast.go              # AST; body expressions; law claim term nodes (M12)
   syntax/ops.go              # pinned operator precedence table (M7.1/M10/M13)
-  syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; reserved names
+  syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; M18a Base
+                             #   interfaces (read/write halves) and capability heads;
+                             #   one reserved namespace for types, enums, interfaces, caps
   syntax/parse.go            # table-free recursive descent + route-name checks;
                              #   law claim terms share the body operator table (M12)
   syntax/body.go             # body parser, canonical body rendering, block sites
@@ -977,7 +1059,11 @@ belay/
   check/fieldclaim.go        # M14a field-claim prover: intervals over linear terms
   check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
-                             #   capability requirements, GET-safety, project proof
+                             #   capability requirements, structural GET-safety (M18a),
+                             #   impl collisions/obligations, project proof
+  check/interfaces.go        # M18a authority table: interface/impl/capability declarations,
+                             #   closures, precise method typing, E_NO_CAP precision,
+                             #   structural read classification, impl shape checks
   check/vc.go                # verification conditions and SMT-LIB2 translation;
                              #   law terms: arithmetic, len, ++ rewrite (M12);
                              #   SMTRows()/SMTPrefix/SMTSuffix are the M11 seam
@@ -1024,6 +1110,9 @@ belay/
   testdata/project/contracts/        # cross-file callee/caller obligations
   testdata/project/caps/             # capability pass/miss at a call site
   testdata/project/get/              # GET-safety safe/unsafe routes
+  testdata/interfaces/               # M18a: interface/impl/contract fixtures (store,
+                                     #   precise, no_cap, get_safe, false-read name,
+                                     #   violated impl contract)
   testdata/project/collide/          # cross-file top-level name collision
   testdata/project/foreign/          # foreign call resolution (bounds/risks)
   testdata/project/external.belay    # an external call is recorded, not an error
@@ -1175,10 +1264,11 @@ Lean-formalizable kernel behind it is not built yet.
   a callee `requires` claim that mentions a capability method is an opaque
   predicate in the VC; an `unsat` result can still PROVE it, but a satisfiable
   model is UNKNOWN, surfaced by `belay proof` (exit 3), never by `belay check`
-  as a violation. GET-safety classification is heuristic v1: read-only is a
-  name/token check (`Read`, `read`, or a standalone `ro`), not a declared
-  property of a capability type, so `DbCapability<Read>` is safe and bare
-  `DbCapability` is not.
+  as a violation. GET-safety classification is structural as of M18a: an
+  interface is read-authority only when it declares `read`, and a GET
+  parameter is safe only when every interface in its closure is read. The M4
+  name/token heuristic (`Read`, `read`, a standalone `ro`) is retired; an
+  undeclared head is denied by default.
 - Taint tracking is static and conservative in five stated ways. First, taint
   is a wrapper property that composes **element-wise** through collections
   (M15): `List<Tainted<X>>` may not flow into `List<X>`, and a tainted element
