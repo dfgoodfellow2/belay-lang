@@ -1359,6 +1359,78 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
     examples always have one), and canonical output always prints the
     parentheses, including `()` when the route takes no parameters.
 
+## M22 the soundness arc
+
+M22 fixes the red-team panel's root-caused criticals and turns every attacker
+fixture into a regression test (`testdata/redteam/`). The surface changes:
+
+1. **Taint propagates through access.** `Tainted<R>` field access yields
+   `Tainted<FieldType>`; a method call on a tainted receiver (or with a tainted
+   argument) yields `Tainted<Unknown>`; capability-method arguments are
+   flow-checked against the declared interface parameter types (`fs.write(path,
+   content: String)` rejects `Tainted<String>`); interpolating a record or enum
+   that carries a `taint` field is `E_TAINT`. `Print` remains value-polymorphic
+   at run time (its declared `String` parameter is a v0 stand-in for "any
+   displayable value"), but it is still a taint sink.
+
+2. **Overflow guards on the fast Int path.** `modeInt` arithmetic (`+ - *`)
+   records a range guard; a claim is PROVEN only when the guard is entailed by
+   the assumptions (a merely assumed guard would certify a claim where the
+   runtime wraps). `successor(n) ensures result > n` is honestly UNKNOWN;
+   `belay proof`'s BV64 tier remains the complete-for-wrapping backstop. A
+   map-literal `len` is exact only when every key is a distinct static literal or
+   atom; duplicate or symbolic keys leave the length uninterpreted.
+
+3. **The audited-foreigns gate.** `foreign trusted` requires the canonical name
+   in a human-owned `.belay-audit` file in the project root:
+
+   ```text
+   # .belay-audit — human-owned; agents must not edit this file
+   trusted go.clean_attack   # auditor: alice  date: 2026-11-26  hash: abc123
+   ```
+
+   Only the `trusted <name>` pair is read; the trailing fields are the human
+   record. Without a grant, `belay check` reports
+   `E_FOREIGN: foreign `X` is trusted but has no audit grant`. The deliberate
+   escape is `--allow-unaudited-trusted` (on `check`, `run`, `proof`). Source
+   alone cannot confer trust.
+
+4. **`fs.read` / `db.row` return `Result`.** The Base signatures are now
+   `FsRead.read(path: String) -> Result<String, LookupError>` and
+   `DbRead.row(id: Int) -> Result<Row, LookupError>`. A missing file or row is
+   `Result.err(LookupError.missing)` — an expected data-dependent failure is a
+   value, not an `E_RUNTIME` crash. The remaining `E_RUNTIME` set is exactly the
+   law-breakage set: div-by-zero, field-claim violations, and branch/dispatch
+   fallthrough.
+
+   `dispatch` is a statement, not an expression, so a caller uses the payload
+   inside the branch (the recorded M16-deferred limitation):
+
+   ```belay
+   let r = db.row(1)
+   dispatch r on Result {
+     when ok(row) { let _ = out.print(row.name) }
+     when err(e)  { let _ = out.print(e) }
+   }
+   ```
+
+5. **`belay check` runs the z3-free decidable fragment.** After body checking,
+   a conservative interval prover decides linear contract claims over parameters
+   using the `requires` bounds. The results are advisory, structured, non-fatal
+   items in the check summary:
+
+   ```json
+   {"file":"x.belay","decls":2,"ok":true,
+    "claims":[{"function":"f","claim":"ensures is_negative(n)",
+               "line":4,"col":1,"status":"violated"}]}
+   ```
+
+   `status` is `proven`, `violated`, or `unproven`; an overflow-possible or
+   opaque claim is `unproven` (honest), and none of them changes the exit code.
+   The design decision: **check teaches, proof enforces** — `belay proof` is the
+   z3 gate, and the documented agent loop runs both. A provably false contract
+   is no longer silently green.
+
 ## M14a user-defined types and field claims
 
 ```ebnf

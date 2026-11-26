@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M20 implementation**: the surface
+This repository is the compiler. It is the **M22 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -293,6 +293,30 @@ concrete name, and an unused combination emits nothing — the C model, with no
 runtime tables. The interpreter erases the type at run time (values are tagged)
 and the checker's generic proof covers the behavior.
 
+M22 is the **soundness arc**: the red-team panel's five root-caused criticals
+are fixed, and every attacker fixture is a regression test. The fixes are
+structural, not cosmetic. **Taint propagates through access**: a field or method
+read on a `Tainted<T>` is itself tainted (`Tainted<FieldType>` /
+`Tainted<Unknown>`), capability arguments are flow-checked against their
+declared interface parameter types, and interpolating a record with a `taint`
+field is `E_TAINT` — `input.trim()` and `fs.write(tainted)` then `fs.read` can
+no longer launder. **The fast Int proof path is conditional on no overflow**: every
+`+ - *` that can wrap adds a range guard, and a claim is PROVEN only when the
+guard is entailed by the assumptions (`successor(n) ensures result > n` is now
+honestly UNKNOWN, while the bitblast tier remains the complete-for-wrapping
+backstop); the field-claim interval prover likewise refuses overflow-possible
+terms and records a runtime `FieldCheck`. **`foreign trusted` requires a
+human-owned audit grant** (`.belay-audit`, project root); source alone cannot
+confer trust, and `--allow-unaudited-trusted` is the documented escape.
+**`len` on a map literal with duplicate keys is honest** (uninterpreted, never
+the entry count). And **`belay check` runs the z3-free decidable fragment**:
+a conservative interval prover decides linear contract claims (proven / violated
+/ unproven as structured, non-fatal items), so a provably false contract is no
+longer silently green — `check` teaches, `proof` enforces. `fs.read` and
+`db.row` return `Result<_, LookupError>` instead of crashing, narrowing the
+remaining `E_RUNTIME` set to the law-breakage set (div-by-zero, field-claim
+violation, dispatch fallthrough).
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -318,7 +342,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M20
+## Status: M22
 
 | Piece | State |
 |---|---|
@@ -429,6 +453,17 @@ base kept small and machine-checked.
 | Compound contract claims (`ensures !less(b, a)`) via the claim grammar (M20) | done |
 | Interpreter erases type parameters (tagged values); the checker's generic proof covers runtime (M20) | documented |
 | Generic cross-module calls and expected-type-directed generic inference are future work (M20) | documented |
+| Taint propagates through field access on `Tainted<R>` (`Tainted<FieldType>`) and opaque method receivers (`Tainted<Unknown>`) (M22) | done |
+| Capability-method arguments are flow-checked against declared param types (`Print` stays value-polymorphic but rejects taint) (M22) | done |
+| Interpolating a record/enum that carries a `taint` field (or nested `Tainted<...>`) is `E_TAINT` (M22) | done |
+| Fast Int-path arithmetic carries no-overflow range guards; a claim is PROVEN only if the guard is entailed (M22) | done |
+| Bitblast BV64 tier remains the complete-for-wrapping backstop; overflow does not promote UNKNOWN to VIOLATED (M22) | done |
+| Field-claim interval prover refuses overflow-possible terms and records a runtime `FieldCheck` (M22) | done |
+| `foreign trusted` requires a human-owned `.belay-audit` grant; `--allow-unaudited-trusted` is the escape (M22) | done |
+| Map-literal `len` is exact only for distinct static keys; duplicate/opaque keys leave it uninterpreted (M22) | done |
+| `belay check` runs a z3-free contract prover: proven/violated/unproven as structured non-fatal items (M22) | done |
+| `fs.read` / `db.row` return `Result<_, LookupError>`; the `E_RUNTIME` set is the law-breakage set (M22) | done |
+| Every red-team bypass fixture is a regression test in `testdata/redteam/` (M22) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -1179,6 +1214,9 @@ belay/
   check/summary.go           # effects/calls summary (the proof-gate seam)
   check/decltypes.go         # user-defined type table: struct fields/claims, enum cases
   check/fieldclaim.go        # M14a field-claim prover: intervals over linear terms
+  check/contractclaim.go     # M22 z3-free contract-claim prover: proven/violated/
+                             #   unproven advisory items surfaced by `belay check`
+  check/audit.go             # M22 .belay-audit parser + audited-foreigns gate
   check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
@@ -1221,6 +1259,7 @@ belay/
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
   testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
+  testdata/redteam/          # M22 soundness regressions: every attacker bypass
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites
