@@ -1035,6 +1035,8 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 			return t, true, ""
 		}
 		return c.stringLit(x.Text), true, ""
+	case *syntax.InterpStringExpr:
+		return c.interpTerm(x)
 	case *syntax.SymExpr:
 		if strings.Contains(x.Name, ".") {
 			return term{}, false, "field selection `" + x.Name + "` is opaque"
@@ -1074,6 +1076,74 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 		return c.whenTerm(x)
 	}
 	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and other methods stay opaque)"
+}
+
+// interpTerm translates an interpolated literal as the `++` chain it denotes
+// (M17b). Each part contributes a String term whose byte length is known or
+// carried: a literal run is a string constant with its exact length, a
+// String-sorted expression keeps its own length term, and every other part —
+// an Int, a Bool, a record, or anything outside the fragment — becomes an
+// OPAQUE rendered string constant with an uninterpreted length.
+//
+// That last rule is the sort-confusion guard: an Int term must never be merged
+// as if it were the string it renders to, because `len(n)` and `len("42")` are
+// unrelated (a two-digit Int renders to two bytes; a five-digit one does not).
+// Only the rendered constant's (unknown) length enters, so no false claim is
+// provable.
+//
+// The merge is concatTerm, so the value carries
+// `len(interp) = sum of part lengths` by construction — the interpolation
+// length-provability result, the same lemma `++` uses. The string VALUE stays
+// opaque; a skip records that only its byte length is provable.
+func (c *vcContext) interpTerm(x *syntax.InterpStringExpr) (term, bool, string) {
+	var acc term
+	have := false
+	for _, seg := range x.Segs {
+		var part term
+		if seg.Kind == syntax.InterpLit {
+			part = c.stringLit(seg.Lit)
+		} else {
+			t, ok, _ := c.bodyTerm(seg.Expr)
+			if ok && t.sort == sortString && !t.boolean {
+				part = t
+			} else {
+				// The part renders to text whose length is unrelated to any
+				// value term: keep it opaque, with no known length.
+				part = c.renderedStringConst(syntax.RenderBodyExpr(seg.Expr))
+				c.skip("interpolation part "+syntax.RenderBodyExpr(seg.Expr),
+					"a non-String interpolation part is rendered at run time; its byte length is not provable")
+			}
+		}
+		if !have {
+			acc, have = part, true
+			continue
+		}
+		merged, ok := c.concatTerm(acc, part)
+		if !ok {
+			return term{}, false, "string interpolation parts must be String terms"
+		}
+		acc = merged
+	}
+	if !have {
+		acc = c.stringLit("")
+	}
+	c.skip(syntax.RenderBodyExpr(x),
+		"interpolation is opaque; only its byte length is provable (len-concat lemma)")
+	return acc, true, ""
+}
+
+// renderedStringConst declares the opaque String constant standing for a
+// non-String interpolation part's rendered text. Equal part renderings share
+// one constant. Its length is deliberately unknown: only the uninterpreted
+// `len` function applies.
+func (c *vcContext) renderedStringConst(display string) term {
+	key := "interp:" + display
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	t := c.declareConst(key, display, sortString)
+	c.markOpaque(t.smt)
+	return t
 }
 
 // methodTerm translates the provable built-in method calls: `.len()` on a
@@ -1455,7 +1525,8 @@ func isConstInt(e syntax.BodyExpr) bool {
 func operatorRoot(e syntax.BodyExpr) bool {
 	switch unparen(e).(type) {
 	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr, *syntax.WhenExpr,
-		*syntax.ListExpr, *syntax.MapExpr, *syntax.ComprehensionExpr:
+		*syntax.ListExpr, *syntax.MapExpr, *syntax.ComprehensionExpr,
+		*syntax.InterpStringExpr:
 		return true
 	case *syntax.CallBodyExpr:
 		c := unparen(e).(*syntax.CallBodyExpr)
@@ -1932,6 +2003,9 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 		if x.Kind == syntax.LitInt {
 			return sortInt
 		}
+		return sortString
+	case *syntax.InterpStringExpr:
+		// An interpolated literal is a String by construction (M17b).
 		return sortString
 	case *syntax.SymExpr:
 		if s, ok := sorts[x.Name]; ok {

@@ -400,3 +400,92 @@ func TestSMTGoldenLawArithmetic(t *testing.T) {
 		t.Error("linear law arithmetic must be fully interpreted")
 	}
 }
+
+// TestSMTGoldenInterp pins the interpolation translation: `"$a$b"` is the
+// opaque concat of the two String parameters, and the binding's length is the
+// len-concat sum. The string values stay opaque (no SMT string theory); only
+// their byte lengths are interpreted. The skip trail records both the opaque
+// concat and the opaque whole.
+func TestSMTGoldenInterp(t *testing.T) {
+	res := proveTranslations(t, `fn join(a: String, b: String) -> String
+  ensures smt.eq(n, s)
+{
+  let out = "$a$b"
+  let n = out.len()
+  let s = a.len() + b.len()
+  out
+}
+`)
+	c := claimByText(t, res, "ensures smt.eq(n, s)")
+	want := `(set-logic ALL)
+(declare-sort U 0)
+(declare-const a U)
+(declare-const b U)
+(declare-fun len (U) Int)
+(declare-fun concat (U U) U)
+(declare-const result U)
+(assert (= result (concat a b)))
+(assert (not (= (+ (len a) (len b)) (+ (len a) (len b)))))
+(check-sat)
+(get-model)
+`
+	if got := c.VC.SMT(); got != want {
+		t.Fatalf("SMT mismatch:\n--- got ---\n%s--- want ---\n%s", got, want)
+	}
+	joined := ""
+	for _, s := range c.VC.Skips {
+		joined += s.Reason + "\n"
+	}
+	if !strings.Contains(joined, "interpolation is opaque") {
+		t.Errorf("skips missing the interpolation note:\n%s", joined)
+	}
+}
+
+// TestSMTInterpLiteralLengths pins the exact literal lengths around a hole:
+// `"Hi $a!"` contributes 3 and 1, so the binding's length is
+// `(+ (+ 3 (len a)) 1)`.
+func TestSMTInterpLiteralLengths(t *testing.T) {
+	res := proveTranslations(t, `fn wrap(a: String) -> String
+  ensures smt.eq(n, s)
+{
+  let out = "Hi $a!"
+  let n = out.len()
+  let s = a.len() + 4
+  out
+}
+`)
+	c := claimByText(t, res, "ensures smt.eq(n, s)")
+	goal := c.VC.Goal
+	if !strings.Contains(goal, "(len a)") {
+		t.Fatalf("goal = %q, want the len(a) term", goal)
+	}
+	// The exact constant lengths must appear: 3 for "Hi " and 1 for "!".
+	if !strings.Contains(goal, "3") || !strings.Contains(goal, "1") {
+		t.Fatalf("goal = %q, want the literal run lengths 3 and 1", goal)
+	}
+}
+
+// TestSMTInterpNonStringPartIsOpaqueTerm pins the sort-confusion guard at the
+// translation level: a non-String part becomes an opaque String constant with
+// an UNINTERPRETED length, so the claim cannot be closed.
+func TestSMTInterpNonStringPartIsOpaqueTerm(t *testing.T) {
+	res := proveTranslations(t, `fn show(n: Int) -> String
+  ensures smt.eq(m, n)
+{
+  let out = "n=$n"
+  let m = out.len()
+  out
+}
+`)
+	c := claimByText(t, res, "ensures smt.eq(m, n)")
+	if !c.VC.Opaque {
+		t.Error("a rendered non-String part must make the claim opaque")
+	}
+	joined := ""
+	for _, s := range c.VC.Skips {
+		joined += s.Reason + "\n"
+	}
+	if !strings.Contains(joined, "rendered at run time") {
+		t.Errorf("skips missing the rendered-part reason:\n%s", joined)
+	}
+}

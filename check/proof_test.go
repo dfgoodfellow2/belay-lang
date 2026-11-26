@@ -271,3 +271,55 @@ func TestProveLenConcatParamsLanding(t *testing.T) {
 		t.Errorf("goal = %q, want the rewritten `(+ (len a) (len b))`", goal)
 	}
 }
+
+// TestProveInterpLen is the M17b headline: interpolation is the `++` chain it
+// denotes, so a length claim over `"$a$b"` is PROVEN by the len-concat lemma
+// carried by construction — the same structural rewrite `++` uses, with no SMT
+// string theory and no quantified axiom.
+func TestProveInterpLen(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_interp_len.belay", z3Solver())
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1", len(res.Claims))
+	}
+	if res.Proven != 1 || res.Violated != 0 || res.Unknown != 0 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 1/0/0 (reason: %s)",
+			res.Proven, res.Violated, res.Unknown, res.Claims[0].Verdict.Reason)
+	}
+	goal := res.Claims[0].VC.Goal
+	if !strings.Contains(goal, "(+ (len a) (len b))") {
+		t.Errorf("goal = %q, want the interpolation len-concat sum `(+ (len a) (len b))`", goal)
+	}
+}
+
+// TestProveInterpLenLiteral pins the literal-around-hole case: `"Hi $a!"`
+// carries `3 + len(a) + 1`, so a claim of `len(a) + 4` is PROVEN.
+func TestProveInterpLenLiteral(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_interp_len_literal.belay", z3Solver())
+	if res.Proven != 1 || res.Unknown != 0 || res.Violated != 0 {
+		t.Fatalf("counts = proven %d, unknown %d, violated %d; want 1/0/0 (reason: %s)",
+			res.Proven, res.Unknown, res.Violated, res.Claims[0].Verdict.Reason)
+	}
+}
+
+// TestProveInterpNonStringPartIsOpaque pins the sort-confusion guard: a
+// non-String part renders at run time, so its length is NOT the value's, and
+// the claim stays honestly UNKNOWN with a skip naming the reason. A false
+// proof here would be a soundness hole, so the test asserts UNKNOWN, not just
+// `not violated`.
+func TestProveInterpNonStringPartIsOpaque(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_interp_len_opaque.belay", z3Solver())
+	if res.Unknown != 1 || res.Proven != 0 {
+		t.Fatalf("counts = proven %d, unknown %d; want 0/1 (a non-String part's length is not provable)",
+			res.Proven, res.Unknown)
+	}
+	joined := ""
+	for _, s := range res.Claims[0].VC.Skips {
+		joined += s.Reason + "\n"
+	}
+	if !strings.Contains(joined, "rendered at run time") {
+		t.Errorf("skips missing the non-String-part reason:\n%s", joined)
+	}
+}

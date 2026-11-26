@@ -347,11 +347,10 @@ fn main(out: PrintCapability) -> Int
 	}
 }
 
-// TestEmitInterpolationIsPending pins the M17a backend guard: an interpolated
-// literal parses, checks, and emits, but lowering lands in M17b, so the built
-// program must fail loudly with E_RUNTIME naming the gap rather than print a
-// wrong string.
-func TestEmitInterpolationIsPending(t *testing.T) {
+// TestEmitInterpolationLowers pins the M17b lowering end to end: an
+// interpolated literal becomes bel_interp parts folded with bel_concat, and the
+// compiled program prints exactly what the interpreter prints.
+func TestEmitInterpolationLowers(t *testing.T) {
 	requireCC(t)
 	src := `fn main() -> String
 {
@@ -359,31 +358,12 @@ func TestEmitInterpolationIsPending(t *testing.T) {
   "count=$n"
 }
 `
-	f := parseFile(t, src)
-	res := check.CheckWithExternals([]byte(src), f, nil)
-	if len(res.Errors) > 0 {
-		t.Fatalf("check: %v", res.Errors)
+	got := runCompiled(t, src, 1)
+	want := "\"count=7\"\n"
+	if got != want {
+		t.Fatalf("compiled output = %q, want %q", got, want)
 	}
-	csrc, err := EmitWithObligations([]byte(src), f, 1, obligationsFromResult(res))
-	if err != nil {
-		t.Fatalf("Emit: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "prog")
-	if err := Build(csrc, out); err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	cmd := exec.Command(out)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	if runErr == nil {
-		t.Fatalf("program exited 0; want the pending-interpolation error\nstdout: %s", stdout.String())
-	}
-	if !strings.Contains(stderr.String(), "M17b") {
-		t.Fatalf("stderr missing the M17b gap:\n%s", stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "E_RUNTIME") {
-		t.Fatalf("stderr missing E_RUNTIME:\n%s", stderr.String())
+	if interpreted := runInterpreted(t, src, 1); interpreted != got {
+		t.Fatalf("interp/compiled diverged: %q vs %q", interpreted, got)
 	}
 }

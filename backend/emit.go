@@ -546,12 +546,7 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		}
 		return "bel_int(INT64_C(" + x.Text + "))"
 	case *syntax.InterpStringExpr:
-		// M17a: interpolation is parsed and typed but not lowered; M17b emits
-		// the bel_concat chain. Failing loudly keeps a build honest.
-		t := fe.temp()
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_interp_pending(g, %d, %d);\n",
-			t, x.Line, x.Col)
-		return t
+		return fe.interp(x)
 	case *syntax.AtomExpr:
 		return "bel_atom(" + cString(x.Name) + ")"
 	case *syntax.ParenBodyExpr:
@@ -819,6 +814,38 @@ func conditionArgExpr(a syntax.Arg, line, col int) syntax.BodyExpr {
 	default:
 		return &syntax.SymExpr{Name: a.Value, Line: line, Col: col}
 	}
+}
+
+// interp lowers an interpolated literal to the `++` chain it denotes (M17b).
+// Each part goes through bel_interp — identity for a String, canonical Render
+// form otherwise — and the parts fold with bel_concat, so the shape the VC
+// reasons about (a length sum by construction) is the shape the runtime builds.
+func (fe *fnEmitter) interp(x *syntax.InterpStringExpr) string {
+	var acc string
+	for _, seg := range x.Segs {
+		var part string
+		if seg.Kind == syntax.InterpLit {
+			part = "bel_string(" + cString(seg.Lit) + ")"
+		} else {
+			v := fe.expr(seg.Expr)
+			t := fe.temp()
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_interp(g, %s, %d, %d);\n",
+				t, v, x.Line, x.Col)
+			part = t
+		}
+		if acc == "" {
+			acc = part
+			continue
+		}
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_concat(g, %s, %s, %d, %d);\n",
+			t, acc, part, x.Line, x.Col)
+		acc = t
+	}
+	if acc == "" {
+		return `bel_string("")`
+	}
+	return acc
 }
 
 // opFunc maps a pinned operator to its runtime helper.

@@ -154,6 +154,33 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			copy(out, list)
 			out = append(out, args[0])
 			return out, nil
+		case "join":
+			// M17b: `List<String>.join(sep)`. The checker proved the element
+			// type; a runtime mismatch means the check was bypassed, so it is
+			// reported with the offending index.
+			sep, ok := args[0].(StringValue)
+			if !ok {
+				return nil, belayerr.Runtime(line, col,
+					"`join` expects a String separator, got "+TypeName(args[0]),
+					"signature: `List.join(sep: String) -> String`")
+			}
+			var b strings.Builder
+			for i, v := range list {
+				s, ok := v.(StringValue)
+				if !ok {
+					return nil, belayerr.Runtime(line, col,
+						"`join` requires a List<String>; element "+strconv.Itoa(i)+
+							" is "+TypeName(v), []string{
+							"`join(sep)` concatenates String elements",
+							"map the elements to String first, e.g. `[x.to_str() for x in xs]`",
+						}...)
+				}
+				if i > 0 {
+					b.WriteString(string(sep))
+				}
+				b.WriteString(string(s))
+			}
+			return StringValue(b.String()), nil
 		case "get":
 			idx, ok := args[0].(IntValue)
 			if !ok {

@@ -1,0 +1,14 @@
+# testdata/proof_interp_len.belay — the M17b headline: interpolation is the
+# `++` chain it denotes, so a length claim over an interpolated string is
+# decided by the SAME len-concat lemma, by construction. `"$a$b"` carries
+# `len(a) + len(b)`, so the claim comparing it with that sum is PROVEN with no
+# axiom and no SMT string theory (the values stay opaque).
+
+fn interp_join(a: String, b: String) -> String
+  ensures smt.eq(n, s)
+{
+  let out = "$a$b"
+  let n = out.len()
+  let s = a.len() + b.len()
+  out
+}

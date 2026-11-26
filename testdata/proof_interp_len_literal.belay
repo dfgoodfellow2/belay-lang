@@ -1,0 +1,12 @@
+# testdata/proof_interp_len_literal.belay — the same lemma with literal text
+# around the hole: `"Hi $a!"` is `"Hi " ++ a ++ "!"`, so its byte length is the
+# exact constant 3 + 1 = 4 plus len(a), decided by linear arithmetic: PROVEN.
+
+fn interp_wrap(a: String) -> String
+  ensures smt.eq(n, s)
+{
+  let out = "Hi $a!"
+  let n = out.len()
+  let s = a.len() + 4
+  out
+}

@@ -445,6 +445,63 @@ static char *bel_quote_string(const char *s) {
     return out;
 }
 
+/* bel_buf is a growable byte buffer. It exists so the canonical renderer has
+ * ONE implementation (bel_render_buf): bel_render_value copies the buffer to a
+ * stream and bel_interp copies it into a String. Two independent renderers
+ * would drift, and the parity contract is byte-identical output with
+ * interp.Render (M17b). */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} bel_buf;
+
+static void bel_buf_init(bel_buf *b) {
+    b->cap = 64;
+    b->len = 0;
+    b->data = bel_xmalloc(b->cap);
+    b->data[0] = '\0';
+}
+
+static void bel_buf_add(bel_buf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        while (b->cap < b->len + n + 1) {
+            b->cap *= 2;
+        }
+        b->data = bel_xrealloc(b->data, b->cap);
+    }
+    if (n > 0) {
+        memcpy(b->data + b->len, s, n);
+    }
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void bel_buf_puts(bel_buf *b, const char *s) {
+    const char *t = s == NULL ? "" : s;
+    bel_buf_add(b, t, strlen(t));
+}
+
+static void bel_buf_putc(bel_buf *b, char c) { bel_buf_add(b, &c, 1); }
+
+static void bel_buf_int(bel_buf *b, int64_t n) {
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%" PRId64, n);
+    bel_buf_puts(b, tmp);
+}
+
+static void bel_buf_size(bel_buf *b, size_t n) {
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%zu", n);
+    bel_buf_puts(b, tmp);
+}
+
+static void bel_quote_buf(bel_buf *b, const char *s) {
+    char *q = bel_quote_string(s);
+    bel_buf_puts(b, q);
+    free(q);
+}
+
 static void bel_quote(FILE *out, const char *s) {
     char *q = bel_quote_string(s);
     fputs(q, out);
@@ -457,31 +514,33 @@ static int bel_field_ptr_cmp(const void *pa, const void *pb) {
     return strcmp(a->name, b->name);
 }
 
-static void bel_render_event(FILE *out, bel_tag tag, const char *s) {
+static void bel_render_event_buf(bel_buf *b, bel_tag tag, const char *s) {
     if (tag == BEL_STRING) {
-        bel_quote(out, s);
+        bel_quote_buf(b, s);
     } else {
-        fputs(s == NULL ? "" : s, out);
+        bel_buf_puts(b, s);
     }
 }
 
-void bel_render_value(FILE *out, bel_val v) {
+/* bel_render_buf writes the canonical form of v (interp.Render). It is the
+ * single renderer: every branch below mirrors Render's text exactly. */
+static void bel_render_buf(bel_buf *b, bel_val v) {
     int i;
     switch (v.tag) {
     case BEL_UNIT:
-        fputs("()", out);
+        bel_buf_puts(b, "()");
         break;
     case BEL_INT:
-        fprintf(out, "%" PRId64, v.i);
+        bel_buf_int(b, v.i);
         break;
     case BEL_STRING:
-        bel_quote(out, v.s);
+        bel_quote_buf(b, v.s);
         break;
     case BEL_ATOM:
-        fputs(v.s == NULL ? "" : v.s, out);
+        bel_buf_puts(b, v.s);
         break;
     case BEL_BOOL:
-        fputs(v.b ? "true" : "false", out);
+        bel_buf_puts(b, v.b ? "true" : "false");
         break;
     case BEL_ROW: {
         bel_field **sorted = bel_xcalloc((size_t)v.nfields, sizeof *sorted);
@@ -489,86 +548,117 @@ void bel_render_value(FILE *out, bel_val v) {
             sorted[i] = &v.fields[i];
         }
         qsort(sorted, (size_t)v.nfields, sizeof *sorted, bel_field_ptr_cmp);
-        fputs("Row{", out);
+        bel_buf_puts(b, "Row{");
         for (i = 0; i < v.nfields; i++) {
             if (i > 0) {
-                fputs(", ", out);
+                bel_buf_puts(b, ", ");
             }
-            fputs(sorted[i]->name, out);
-            fputs(": ", out);
-            bel_render_value(out, *sorted[i]->val);
+            bel_buf_puts(b, sorted[i]->name);
+            bel_buf_puts(b, ": ");
+            bel_render_buf(b, *sorted[i]->val);
         }
-        fputc('}', out);
+        bel_buf_putc(b, '}');
         free(sorted);
         break;
     }
     case BEL_RECORD:
-        fputs(v.type_name == NULL ? "" : v.type_name, out);
-        fputc('{', out);
+        bel_buf_puts(b, v.type_name);
+        bel_buf_putc(b, '{');
         for (i = 0; i < v.nfields; i++) {
             if (i > 0) {
-                fputs(", ", out);
+                bel_buf_puts(b, ", ");
             }
-            fputs(v.fields[i].name, out);
-            fputs(": ", out);
-            bel_render_value(out, *v.fields[i].val);
+            bel_buf_puts(b, v.fields[i].name);
+            bel_buf_puts(b, ": ");
+            bel_render_buf(b, *v.fields[i].val);
         }
-        fputc('}', out);
+        bel_buf_putc(b, '}');
         break;
     case BEL_ENUM:
-        fputs(v.type_name == NULL ? "" : v.type_name, out);
-        fputc('.', out);
-        fputs(v.case_name == NULL ? "" : v.case_name, out);
+        bel_buf_puts(b, v.type_name);
+        bel_buf_putc(b, '.');
+        bel_buf_puts(b, v.case_name);
         if (v.nitems > 0) {
-            fputc('(', out);
-            bel_render_value(out, v.items[0]);
-            fputc(')', out);
+            bel_buf_putc(b, '(');
+            bel_render_buf(b, v.items[0]);
+            bel_buf_putc(b, ')');
         }
         break;
     case BEL_FSNODE:
-        fputs("FsNode{path: ", out);        bel_quote(out, v.path);
-        fprintf(out, ", bytes: %zu}", strlen(v.content == NULL ? "" : v.content));
+        bel_buf_puts(b, "FsNode{path: ");
+        bel_quote_buf(b, v.path);
+        bel_buf_puts(b, ", bytes: ");
+        bel_buf_size(b, strlen(v.content == NULL ? "" : v.content));
+        bel_buf_putc(b, '}');
         break;
     case BEL_AUDIT:
-        fprintf(out, "AuditEntry{seq: %" PRId64 ", event: ", v.seq);
-        bel_render_event(out, v.evtag, v.evs);
-        fputc('}', out);
+        bel_buf_puts(b, "AuditEntry{seq: ");
+        bel_buf_int(b, v.seq);
+        bel_buf_puts(b, ", event: ");
+        bel_render_event_buf(b, v.evtag, v.evs);
+        bel_buf_putc(b, '}');
         break;
     case BEL_LIST:
-        fputc('[', out);
+        bel_buf_putc(b, '[');
         for (i = 0; i < v.nitems; i++) {
             if (i > 0) {
-                fputs(", ", out);
+                bel_buf_puts(b, ", ");
             }
-            bel_render_value(out, v.items[i]);
+            bel_render_buf(b, v.items[i]);
         }
-        fputc(']', out);
+        bel_buf_putc(b, ']');
         break;
     case BEL_MAP:
         if (v.nmap == 0) {
-            fputs("[:]", out);
+            bel_buf_puts(b, "[:]");
             break;
         }
-        fputc('[', out);
+        bel_buf_putc(b, '[');
         for (i = 0; i < v.nmap; i++) {
             if (i > 0) {
-                fputs(", ", out);
+                bel_buf_puts(b, ", ");
             }
-            bel_render_value(out, v.keys[i]);
-            fputs(": ", out);
-            bel_render_value(out, v.values[i]);
+            bel_render_buf(b, v.keys[i]);
+            bel_buf_puts(b, ": ");
+            bel_render_buf(b, v.values[i]);
         }
-        fputc(']', out);
+        bel_buf_putc(b, ']');
         break;
     case BEL_CAP:
-        fputs("<capability ", out);
-        fputs(v.s == NULL ? "" : v.s, out);
-        fputc('>', out);
+        bel_buf_puts(b, "<capability ");
+        bel_buf_puts(b, v.s);
+        bel_buf_putc(b, '>');
         break;
     default:
-        fputs("<value>", out);
+        bel_buf_puts(b, "<value>");
         break;
     }
+}
+
+void bel_render_value(FILE *out, bel_val v) {
+    bel_buf b;
+    bel_buf_init(&b);
+    bel_render_buf(&b, v);
+    fwrite(b.data, 1, b.len, out);
+    free(b.data);
+}
+
+/* bel_interp renders one interpolation part (interp.Display): a String passes
+ * through unchanged, every other value uses its canonical Render form. */
+bel_val bel_interp(bel_gym *g, bel_val v, int line, int col) {
+    bel_buf b;
+    bel_val out;
+    (void)g;
+    (void)line;
+    (void)col;
+    if (v.tag == BEL_STRING) {
+        return v;
+    }
+    bel_buf_init(&b);
+    bel_render_buf(&b, v);
+    out = bel_string(bel_xstrndup(b.data, b.len));
+    free(b.data);
+    return out;
 }
 
 static void bel_display(FILE *out, bel_val v) {
@@ -1128,20 +1218,6 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col) {
     return bel_unit();
 }
 
-/* M17a: an interpolated literal is parsed and typed as a String, but the
- * lowering (a bel_concat chain over bel_interp parts) lands in M17b. Until
- * then a build must fail loudly rather than silently produce a wrong value;
- * the interpreter reports the same gap. */
-bel_val bel_rt_interp_pending(bel_gym *g, int line, int col) {
-    const char *hints[2];
-    hints[0] = "the literal is parsed and typed as String; the C lowering lands in M17b";
-    hints[1] = "for now, build the string with `++` and `Int.to_str`";
-    bel_die("E_RUNTIME", line, col,
-            "string interpolation is not executable yet (M17b)", hints, 2);
-    (void)g;
-    return bel_unit();
-}
-
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
                      int col) {
     char msg[256];
@@ -1433,6 +1509,17 @@ static const char *bel_builtin_sig(bel_tag tag, const char *method) {
         if (strcmp(method, "contains") == 0)
             return "String.contains(sub: String) -> Bool";
         if (strcmp(method, "quote") == 0) return "String.quote() -> String";
+        if (strcmp(method, "split") == 0)
+            return "String.split(sep: String) -> List<String>";
+        if (strcmp(method, "trim") == 0) return "String.trim() -> String";
+        if (strcmp(method, "replace") == 0)
+            return "String.replace(from: String, to: String) -> String";
+        if (strcmp(method, "starts_with") == 0)
+            return "String.starts_with(p: String) -> Bool";
+        if (strcmp(method, "ends_with") == 0)
+            return "String.ends_with(p: String) -> Bool";
+        if (strcmp(method, "upper") == 0) return "String.upper() -> String";
+        if (strcmp(method, "lower") == 0) return "String.lower() -> String";
     } else if (tag == BEL_INT) {
         if (strcmp(method, "to_str") == 0) return "Int.to_str() -> String";
     }
@@ -1450,8 +1537,9 @@ static void bel_no_method(bel_gym *g, bel_val v, const char *method, int line,
         snprintf(hint, sizeof hint, "available methods on `Int`: to_str");
     } else {
         snprintf(hint, sizeof hint,
-                 "available methods on `String`: contains, len, prefix, "
-                 "quote, suffix");
+                 "available methods on `String`: contains, ends_with, len, "
+                 "lower, prefix, quote, replace, split, starts_with, suffix, "
+                 "trim, upper");
     }
     hints[0] = hint;
     hints[1] = "built-in methods resolve on the receiver's type";
@@ -1612,6 +1700,232 @@ bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col) {
     (void)g;
     (void)line;
     (void)col;
+    return v;
+}
+
+/* The ASCII whitespace set `trim` cuts (M17b). It is deliberately ASCII-only:
+ * Unicode whitespace is locale-dependent and deferred. */
+static int bel_trim_byte(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+bel_val bel_str_trim(bel_gym *g, bel_val s, int line, int col) {
+    const char *src;
+    size_t start = 0, end;
+    bel_want_string_recv(g, s, "trim", line, col);
+    src = s.s == NULL ? "" : s.s;
+    end = strlen(src);
+    while (start < end && bel_trim_byte(src[start])) {
+        start++;
+    }
+    while (end > start && bel_trim_byte(src[end - 1])) {
+        end--;
+    }
+    return bel_string(bel_xstrndup(src + start, end - start));
+}
+
+/* bel_str_split is the byte-level split (M17b), matching interp.splitStringValue:
+ * a non-empty separator splits on every non-overlapping occurrence (an empty
+ * receiver yields one empty piece), and an empty separator yields one element
+ * per BYTE (an empty receiver yields the empty list). */
+bel_val bel_str_split(bel_gym *g, bel_val s, bel_val sep, int line, int col) {
+    const char *src, *sepstr;
+    size_t n, m, count = 0, cap = 0, i, start;
+    bel_val *items = NULL;
+    bel_val out;
+    bel_want_string_recv(g, s, "split", line, col);
+    bel_method_arg(g, BEL_STRING, "split", "String", BEL_STRING, sep, 1, line,
+                   col);
+    src = s.s == NULL ? "" : s.s;
+    sepstr = sep.s == NULL ? "" : sep.s;
+    n = strlen(src);
+    m = strlen(sepstr);
+#define BEL_SPLIT_PUSH(v)                                                    \
+    do {                                                                     \
+        if (count == cap) {                                                  \
+            cap = cap == 0 ? 8 : cap * 2;                                    \
+            items = bel_xrealloc(items, cap * sizeof *items);                \
+        }                                                                    \
+        items[count++] = (v);                                                \
+    } while (0)
+    if (m == 0) {
+        for (i = 0; i < n; i++) {
+            BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + i, 1)));
+        }
+    } else {
+        start = 0;
+        for (;;) {
+            size_t p;
+            int hit = 0;
+            for (p = start; p + m <= n; p++) {
+                if (memcmp(src + p, sepstr, m) == 0) {
+                    hit = 1;
+                    break;
+                }
+            }
+            if (!hit) {
+                BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + start, n - start)));
+                break;
+            }
+            BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + start, p - start)));
+            start = p + m;
+        }
+    }
+#undef BEL_SPLIT_PUSH
+    out = bel_list(items, (int)count);
+    free(items);
+    return out;
+}
+
+/* bel_str_replace replaces every non-overlapping occurrence of `from` with
+ * `to`, left to right. An empty `from` returns the receiver unchanged, matching
+ * interp.replaceString (Go's ReplaceAll would insert `to` at every boundary). */
+bel_val bel_str_replace(bel_gym *g, bel_val s, bel_val from, bel_val to,
+                        int line, int col) {
+    const char *src, *needle, *repl;
+    size_t n, m, r, i, hits = 0, at = 0;
+    char *out;
+    bel_val v;
+    bel_want_string_recv(g, s, "replace", line, col);
+    bel_method_arg(g, BEL_STRING, "replace", "String", BEL_STRING, from, 1,
+                   line, col);
+    bel_method_arg(g, BEL_STRING, "replace", "String", BEL_STRING, to, 2, line,
+                   col);
+    src = s.s == NULL ? "" : s.s;
+    needle = from.s == NULL ? "" : from.s;
+    repl = to.s == NULL ? "" : to.s;
+    n = strlen(src);
+    m = strlen(needle);
+    r = strlen(repl);
+    if (m == 0) {
+        return bel_string(src);
+    }
+    for (i = 0; i + m <= n;) {
+        if (memcmp(src + i, needle, m) == 0) {
+            hits++;
+            i += m;
+        } else {
+            i++;
+        }
+    }
+    out = bel_xmalloc(n + hits * r + 1);
+    i = 0;
+    while (i < n) {
+        if (i + m <= n && memcmp(src + i, needle, m) == 0) {
+            memcpy(out + at, repl, r);
+            at += r;
+            i += m;
+        } else {
+            out[at++] = src[i++];
+        }
+    }
+    out[at] = '\0';
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_STRING;
+    v.s = out;
+    return v;
+}
+
+bel_val bel_str_starts_with(bel_gym *g, bel_val s, bel_val p, int line,
+                            int col) {
+    const char *src, *prefix;
+    size_t n, m;
+    bel_want_string_recv(g, s, "starts_with", line, col);
+    bel_method_arg(g, BEL_STRING, "starts_with", "String", BEL_STRING, p, 1,
+                   line, col);
+    src = s.s == NULL ? "" : s.s;
+    prefix = p.s == NULL ? "" : p.s;
+    n = strlen(src);
+    m = strlen(prefix);
+    return bel_bool(m <= n && memcmp(src, prefix, m) == 0);
+}
+
+bel_val bel_str_ends_with(bel_gym *g, bel_val s, bel_val p, int line, int col) {
+    const char *src, *suffix;
+    size_t n, m;
+    bel_want_string_recv(g, s, "ends_with", line, col);
+    bel_method_arg(g, BEL_STRING, "ends_with", "String", BEL_STRING, p, 1,
+                   line, col);
+    src = s.s == NULL ? "" : s.s;
+    suffix = p.s == NULL ? "" : p.s;
+    n = strlen(src);
+    m = strlen(suffix);
+    return bel_bool(m <= n && memcmp(src + n - m, suffix, m) == 0);
+}
+
+/* bel_ascii_case upper/lower-cases ASCII letters only, matching interp.mapASCII:
+ * non-ASCII bytes pass through (UTF-8 case mapping is deferred). */
+static bel_val bel_ascii_case(bel_gym *g, bel_val s, int upper, int line,
+                              int col) {
+    const char *src;
+    char *out;
+    size_t i, n;
+    bel_val v;
+    bel_want_string_recv(g, s, upper ? "upper" : "lower", line, col);
+    src = s.s == NULL ? "" : s.s;
+    n = strlen(src);
+    out = bel_xmalloc(n + 1);
+    for (i = 0; i < n; i++) {
+        char c = src[i];
+        if (upper && c >= 'a' && c <= 'z') {
+            c = (char)(c - ('a' - 'A'));
+        } else if (!upper && c >= 'A' && c <= 'Z') {
+            c = (char)(c + ('a' - 'A'));
+        }
+        out[i] = c;
+    }
+    out[n] = '\0';
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_STRING;
+    v.s = out;
+    (void)g;
+    return v;
+}
+
+bel_val bel_str_upper(bel_gym *g, bel_val s, int line, int col) {
+    return bel_ascii_case(g, s, 1, line, col);
+}
+
+bel_val bel_str_lower(bel_gym *g, bel_val s, int line, int col) {
+    return bel_ascii_case(g, s, 0, line, col);
+}
+
+/* bel_list_join concatenates a List<String> with a separator (M17b). The
+ * checker proves the element type; a mismatch here means the check was
+ * bypassed, so it names the offending index. */
+bel_val bel_list_join(bel_gym *g, bel_val list, bel_val sep, int line, int col) {
+    bel_buf b;
+    int i;
+    bel_val v;
+    char msg[256];
+    const char *hints[2];
+    if (sep.tag != BEL_STRING) {
+        snprintf(msg, sizeof msg,
+                 "argument 1 to `join` must be String, got %s",
+                 bel_type_name(sep));
+        hints[0] = "signature: `List.join(sep: String) -> String`";
+        hints[1] = "built-in method calls are positional";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    bel_buf_init(&b);
+    for (i = 0; i < list.nitems; i++) {
+        bel_val item = list.items[i];
+        if (item.tag != BEL_STRING) {
+            snprintf(msg, sizeof msg,
+                     "`join` requires a List<String>; element %d is %s", i,
+                     bel_type_name(item));
+            hints[0] = "`join(sep)` concatenates String elements";
+            hints[1] = "map the elements to String first, e.g. `[x.to_str() for x in xs]`";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        if (i > 0) {
+            bel_buf_puts(&b, sep.s);
+        }
+        bel_buf_puts(&b, item.s);
+    }
+    v = bel_string(bel_xstrndup(b.data, b.len));
+    free(b.data);
+    (void)g;
     return v;
 }
 
@@ -1915,10 +2229,17 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
             }
             return bel_list_sum(g, recv, line, col);
         }
+        if (strcmp(method, "join") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`join` takes exactly one argument", NULL, 0);
+            }
+            return bel_list_join(g, recv, args[0], line, col);
+        }
         snprintf(msg, sizeof msg,
                  "value of type List has no method `%s`", method);
         snprintf(hint, sizeof hint,
-                 "available methods on `List`: count, first, get, len, push, sum");
+                 "available methods on `List`: count, first, get, join, len, push, sum");
         hints[0] = hint;
         hints[1] = "collection methods resolve on the receiver's type";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);
@@ -1995,6 +2316,34 @@ static bel_val bel_builtin_call(bel_gym *g, bel_val recv, const char *method,
         if (strcmp(method, "quote") == 0) {
             bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
             return bel_str_quote(g, recv, line, col);
+        }
+        if (strcmp(method, "split") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_split(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "trim") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_trim(g, recv, line, col);
+        }
+        if (strcmp(method, "replace") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 2, line, col);
+            return bel_str_replace(g, recv, args[0], args[1], line, col);
+        }
+        if (strcmp(method, "starts_with") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_starts_with(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "ends_with") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_ends_with(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "upper") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_upper(g, recv, line, col);
+        }
+        if (strcmp(method, "lower") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_lower(g, recv, line, col);
         }
         bel_no_method(g, recv, method, line, col);
     } else if (recv.tag == BEL_INT) {

@@ -589,6 +589,71 @@ func isStringType(t Type) bool {
 	return !t.Unknown && t.Text == builtins.String
 }
 
+// checkInterp types an interpolated literal (M17b). It is checked as the `++`
+// concat chain it denotes, so the result is String and every part must have a
+// canonical text form (see displayable). Interpolation is a SINK: a
+// `Tainted<T>` part is E_TAINT, because splicing an untrusted value into a
+// string is exactly the injection path taint tracking exists to close. A
+// `Validated<T>` part is clean and is checked through to its payload.
+func (c *checker) checkInterp(fs *FunctionSummary, scope *Scope, x *syntax.InterpStringExpr) Type {
+	for _, seg := range x.Segs {
+		if seg.Expr == nil {
+			continue
+		}
+		t := c.checkExpr(fs, scope, seg.Expr, UnknownType(), "interpolation segment")
+		line, col := exprPos(seg.Expr)
+		if t.IsTainted() {
+			srcLine, srcCol := c.taintSource(scope, seg.Expr)
+			e := belayerr.TaintedFlow(line, col, t.String(), builtins.String, srcLine, srcCol)
+			e.Hints = append(e.Hints,
+				"interpolation is a sink: a tainted value spliced into a string is the injection path",
+				"sanitize it first, then interpolate the clean value")
+			c.add(e)
+			continue
+		}
+		if c.displayable(t) {
+			continue
+		}
+		e := belayerr.TypeMismatch(line, col, t.String(), "a displayable value", line, col)
+		e.Hints = append(e.Hints,
+			"interpolated values render as text: Int, String, Atom, Bool, a declared record, or a declared enum",
+			"collections and capabilities have no canonical text form in a string",
+			"convert explicitly first (`n.to_str()`), or build the string with `++`")
+		c.add(e)
+	}
+	return StringType()
+}
+
+// displayable reports whether a value of type t has a canonical text form for
+// interpolation. The set is the runtime's Render domain plus the declared
+// aggregates: Int, String, Atom, Bool, and any declared record or enum (Base
+// enums included). Unknown stays allowed — the checker makes no claim it cannot
+// refute, and the render path is total at run time. A Validated<T> is checked
+// through to its payload; a Tainted<T> is handled by the caller (E_TAINT).
+func (c *checker) displayable(t Type) bool {
+	if t.Unknown {
+		return true
+	}
+	if inner, ok := t.ValidatedInner(); ok {
+		return c.displayable(inner)
+	}
+	switch t.Text {
+	case builtins.String, builtins.Int, builtins.Bool, "Atom":
+		return true
+	case "Unit":
+		return false
+	}
+	if t.IsList() || t.IsMap() || t.IsCapability() {
+		return false
+	}
+	head := t.Text
+	if i := strings.IndexAny(head, "<(["); i >= 0 {
+		head = strings.TrimSpace(head[:i])
+	}
+	_, declared := c.types[head]
+	return declared
+}
+
 // checkUnary types a prefix operator. v1 has exactly unary `-` over Int.
 func (c *checker) checkUnary(fs *FunctionSummary, scope *Scope, x *syntax.UnaryExpr) Type {
 	ot := c.checkExpr(fs, scope, x.Operand, IntType(), "operand of unary `"+x.Op+"`")
@@ -674,16 +739,7 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		}
 		return Type{Text: "Int"}
 	case *syntax.InterpStringExpr:
-		// M17a: interpolation parses and types as String. Segment expressions
-		// are checked so an unknown symbol is still reported. Displayability
-		// (Int/String/Atom/Bool/record/enum, and the taint rule) lands in
-		// M17b with the `++`-chain typing and the len-concat rewrite.
-		for _, seg := range x.Segs {
-			if seg.Expr != nil {
-				c.checkExpr(fs, scope, seg.Expr, UnknownType(), "interpolation segment")
-			}
-		}
-		return StringType()
+		return c.checkInterp(fs, scope, x)
 	case *syntax.AtomExpr:
 		return Type{Text: "Atom"}
 	case *syntax.ParenBodyExpr:
@@ -1096,6 +1152,17 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 					e.Hints = append(e.Hints, "`first()` on an empty list returns `Result.err(LookupError.empty)` at run time")
 					c.add(e)
 				}
+			}
+		case "join":
+			// M17b: join concatenates a `List<String>`. The parametric table
+			// cannot express the element constraint, so it is checked here.
+			if !elem.IsUnknown() && elem.Text != builtins.String {
+				line, col := exprPos(x.Callee)
+				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<String>", line, col)
+				e.Hints = append(e.Hints,
+					"`join(sep)` concatenates a `List<String>`",
+					"map the elements to String first (`[x.to_str() for x in xs]`), or use `sum()` for Int totals")
+				c.add(e)
 			}
 		case "get":
 			if hasRecv && len(x.Args) == 1 {

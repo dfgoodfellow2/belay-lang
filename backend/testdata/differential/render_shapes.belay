@@ -1,0 +1,40 @@
+# render_shapes.belay — the canonical-render parity fixture (M17b). Every value
+# shape the renderer knows prints through `out.print` (canonical form for a
+# non-String; `.quote()` for a String), so the compiled binary's
+# bel_render_buf must match interp.Render byte-for-byte.
+#
+# The literal `\$` and the UTF-8 bytes pin the quoting rule.
+
+type Point {
+  x: Int
+  y: Int
+}
+
+enum Shape {
+  dot
+  circle(r: Int)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let xs: List<Int> = [1, 2, 3]
+  let _ = out.print(xs)
+  let empty: Map<String, Int> = [:]
+  let _ = out.print(empty)
+  let m: Map<String, Int> = ["a": 1, "b": 2]
+  let _ = out.print(m)
+  let p = Point(x: 1, y: -2)
+  let _ = out.print(p)
+  let _ = out.print(Shape.circle(3))
+  let _ = out.print(Shape.dot)
+  let _ = out.print(.report_read)
+  let _ = out.print(1 < 2)
+  let _ = out.print("a\"b\\c\nd\te\$f")
+  let _ = out.print("héllo")
+  let _ = out.print("héllo".quote())
+  let nested: List<List<Int>> = [[1], [2, 3]]
+  let _ = out.print(nested)
+  let maps: List<Map<String, String>> = [["k": "v"]]
+  let _ = out.print(maps)
+  0
+}

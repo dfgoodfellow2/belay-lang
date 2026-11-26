@@ -70,6 +70,21 @@ func (in *Interp) callBuiltin(recv Value, method string, args []Value, line, col
 		return BoolValue(strings.Contains(string(recv.(StringValue)), string(args[0].(StringValue)))), nil
 	case "String.quote":
 		return StringValue(Quote(string(recv.(StringValue)))), nil
+	case "String.split":
+		return splitStringValue(string(recv.(StringValue)), string(args[0].(StringValue))), nil
+	case "String.trim":
+		return StringValue(trimString(string(recv.(StringValue)))), nil
+	case "String.replace":
+		return StringValue(replaceString(string(recv.(StringValue)),
+			string(args[0].(StringValue)), string(args[1].(StringValue)))), nil
+	case "String.starts_with":
+		return BoolValue(strings.HasPrefix(string(recv.(StringValue)), string(args[0].(StringValue)))), nil
+	case "String.ends_with":
+		return BoolValue(strings.HasSuffix(string(recv.(StringValue)), string(args[0].(StringValue)))), nil
+	case "String.upper":
+		return StringValue(mapASCII(string(recv.(StringValue)), true)), nil
+	case "String.lower":
+		return StringValue(mapASCII(string(recv.(StringValue)), false)), nil
 	case "Int.to_str":
 		return StringValue(strconv.FormatInt(int64(recv.(IntValue)), 10)), nil
 	}
@@ -115,4 +130,64 @@ func clampSuffix(s string, n int64) string {
 		return s
 	}
 	return s[int64(len(s))-n:]
+}
+
+// splitStringValue is `s.split(sep)`, byte-level (M17b). The pinned edge rules
+// match the C runtime exactly:
+//
+//   - a non-empty separator splits on every non-overlapping occurrence, so an
+//     empty receiver yields one empty piece (`""` -> `[""]`);
+//   - an empty separator yields one element per BYTE (`"ab"` -> `["a","b"]`),
+//     and an empty receiver yields the empty list.
+//
+// Working per byte keeps UTF-8 opaque: a multi-byte character splits into its
+// component bytes under the empty separator, exactly as `len` counts them.
+func splitStringValue(s, sep string) ListValue {
+	if sep == "" {
+		out := make(ListValue, len(s))
+		for i := 0; i < len(s); i++ {
+			out[i] = StringValue(s[i : i+1])
+		}
+		return out
+	}
+	parts := strings.Split(s, sep)
+	out := make(ListValue, len(parts))
+	for i, p := range parts {
+		out[i] = StringValue(p)
+	}
+	return out
+}
+
+// trimString cuts the ASCII whitespace set ` `, `\t`, `\n`, `\r` from both ends.
+// It is ASCII-only by rule (M17b): Unicode whitespace and case mapping are
+// locale-dependent and deferred.
+func trimString(s string) string {
+	return strings.Trim(s, " \t\n\r")
+}
+
+// replaceString replaces every non-overlapping occurrence of from with to,
+// left to right. An empty `from` returns the receiver unchanged, which pins the
+// one degenerate case the C runtime must match (Go's ReplaceAll would insert
+// `to` at every byte boundary instead).
+func replaceString(s, from, to string) string {
+	if from == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, from, to)
+}
+
+// mapASCII upper/lower-cases ASCII letters only (M17b). Non-ASCII bytes pass
+// through unchanged: UTF-8 case mapping is locale-dependent and deferred.
+func mapASCII(s string, upper bool) string {
+	b := []byte(s)
+	for i, c := range b {
+		if upper {
+			if c >= 'a' && c <= 'z' {
+				b[i] = c - ('a' - 'A')
+			}
+		} else if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }

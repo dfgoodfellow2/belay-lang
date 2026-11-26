@@ -528,9 +528,9 @@ func TestStringOperatorAndMethodTyping(t *testing.T) {
 		},
 		{
 			name:    "unknown method on string",
-			src:     "fn f(s: String) -> String\n{\n  s.upper()\n}\n",
+			src:     "fn f(s: String) -> String\n{\n  s.reverse()\n}\n",
 			wantErr: 1,
-			hints:   []string{"available methods on `String`", "contains, len, prefix, quote, suffix"},
+			hints:   []string{"available methods on `String`", "trim, upper"},
 		},
 		{
 			name:    "unknown method on int",
@@ -576,5 +576,100 @@ func TestStringOperatorAndMethodTyping(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestInterpolationDisplayability pins the M17b display rule: Int, String,
+// Bool, Atom, a declared record, a declared enum, and a Validated<String> are
+// displayable; a collection and a capability are not (E_TYPE). Unknown stays
+// allowed — the checker never refutes what it cannot see.
+func TestInterpolationDisplayability(t *testing.T) {
+	head := `type Point {
+  x: Int
+}
+
+enum Shape {
+  dot
+  circle(r: Int)
+}
+
+`
+	cases := []struct {
+		name    string
+		params  string
+		expr    string
+		wantErr int
+		hint    string
+	}{
+		{"int", "n: Int", `"n=$n"`, 0, ""},
+		{"string", "s: String", `"s=$s"`, 0, ""},
+		{"bool", "b: Bool", `"b=$b"`, 0, ""},
+		{"atom", "s: String", `"${.tag}"`, 0, ""},
+		{"record", "p: Point", `"p=$p"`, 0, ""},
+		{"enum", "st: Shape", `"st=$st"`, 0, ""},
+		{"validated string is clean", "v: Validated<String>", `"v=$v"`, 0, ""},
+		{"list is not displayable", "xs: List<Int>", `"xs=$xs"`, 1, "no canonical text form"},
+		{"map is not displayable", "m: Map<String, Int>", `"m=$m"`, 1, "no canonical text form"},
+		{"capability is not displayable", "db: DbCapability", `"db=$db"`, 1, "no canonical text form"},
+		{"nested hole is checked too", "xs: List<Int>", `"${xs.len()}"`, 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := head + "fn f(" + tc.params + ") -> String\n{\n  " + tc.expr + "\n}\n"
+			res := checkSource(t, src)
+			if len(res.Errors) != tc.wantErr {
+				t.Fatalf("errors = %d, want %d: %v", len(res.Errors), tc.wantErr, res.Errors)
+			}
+			if tc.hint != "" && !strings.Contains(strings.Join(res.Errors[0].Hints, "\n"), tc.hint) {
+				t.Errorf("hints missing %q: %v", tc.hint, res.Errors[0].Hints)
+			}
+		})
+	}
+}
+
+// TestInterpolationIsATaintSink pins the security rule: a Tainted<T> part is
+// E_TAINT, because splicing untrusted data into a string is the injection path
+// taint exists to close. A sanitized (Validated) value is clean and allowed.
+func TestInterpolationIsATaintSink(t *testing.T) {
+	src := `fn f(s: Tainted<String>) -> String
+{
+  "user=$s"
+}
+`
+	res := checkSource(t, src)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %d, want 1: %v", len(res.Errors), res.Errors)
+	}
+	if res.Errors[0].Code != belayerr.ETaint {
+		t.Fatalf("code = %s, want E_TAINT", res.Errors[0].Code)
+	}
+	if !strings.Contains(strings.Join(res.Errors[0].Hints, "\n"), "interpolation is a sink") {
+		t.Errorf("hints missing the sink rule: %v", res.Errors[0].Hints)
+	}
+}
+
+// TestListJoinRequiresStringElements pins the M17b element constraint the
+// parametric method table cannot express.
+func TestListJoinRequiresStringElements(t *testing.T) {
+	res := checkSource(t, `fn f(xs: List<Int>) -> String
+{
+  xs.join(",")
+}
+`)
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %d, want 1: %v", len(res.Errors), res.Errors)
+	}
+	joined := strings.Join(res.Errors[0].Hints, "\n")
+	if !strings.Contains(joined, "List<String>") || !strings.Contains(joined, "map the elements to String") {
+		t.Errorf("hints missing the List<String> repair: %v", res.Errors[0].Hints)
+	}
+	// The String case is accepted.
+	ok := checkSource(t, `fn f(xs: List<String>) -> String
+{
+  xs.join(",")
+}
+`)
+	if len(ok.Errors) != 0 {
+		t.Fatalf("List<String>.join rejected: %v", ok.Errors)
 	}
 }

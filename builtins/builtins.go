@@ -58,10 +58,17 @@ type Method struct {
 // then name: diagnostics list methods in table order.
 var Methods = []Method{
 	{Recv: String, Name: "contains", Params: []string{String}, Return: Bool},
+	{Recv: String, Name: "ends_with", Params: []string{String}, Return: Bool},
 	{Recv: String, Name: "len", Return: Int},
+	{Recv: String, Name: "lower", Return: String},
 	{Recv: String, Name: "prefix", Params: []string{Int}, Return: String},
 	{Recv: String, Name: "quote", Return: String},
+	{Recv: String, Name: "replace", Params: []string{String, String}, Return: String},
+	{Recv: String, Name: "split", Params: []string{String}, Return: List + "<" + String + ">"},
+	{Recv: String, Name: "starts_with", Params: []string{String}, Return: Bool},
 	{Recv: String, Name: "suffix", Params: []string{Int}, Return: String},
+	{Recv: String, Name: "trim", Return: String},
+	{Recv: String, Name: "upper", Return: String},
 	{Recv: Int, Name: "to_str", Return: String},
 
 	// List<T>. `push` is immutable: it returns a new list. `get`/`first` are
@@ -72,6 +79,7 @@ var Methods = []Method{
 	{Recv: List, Name: "count", Return: Int},
 	{Recv: List, Name: "first", Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "get", Params: []string{Int}, Return: ResultOf(TmplElem, LookupError)},
+	{Recv: List, Name: "join", Params: []string{String}, Return: String},
 	{Recv: List, Name: "len", Return: Int},
 	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
 	{Recv: List, Name: "sum", Return: Int},
@@ -282,6 +290,16 @@ func paramName(m Method, i int) string {
 		return "n"
 	case m.Recv == String && m.Name == "contains" && i == 0:
 		return "sub"
+	case m.Recv == String && m.Name == "split" && i == 0:
+		return "sep"
+	case m.Recv == String && m.Name == "replace" && i == 0:
+		return "from"
+	case m.Recv == String && m.Name == "replace" && i == 1:
+		return "to"
+	case m.Recv == String && (m.Name == "starts_with" || m.Name == "ends_with") && i == 0:
+		return "p"
+	case m.Recv == List && m.Name == "join" && i == 0:
+		return "sep"
 	case m.Recv == List && m.Name == "get" && i == 0:
 		return "index"
 	case m.Recv == List && m.Name == "push" && i == 0:

@@ -985,7 +985,7 @@ func renderBodyAt(b *Body, indent int) string {
 	for _, st := range b.Stmts {
 		switch st.Kind {
 		case StmtExpr:
-			lines = append(lines, pad+RenderBodyExpr(st.Value))
+			lines = append(lines, pad+indentContinuation(RenderBodyExpr(st.Value), pad))
 		case StmtIf:
 			lines = append(lines, renderIfAt(st.If, indent))
 		case StmtWhen:
@@ -997,7 +997,7 @@ func renderBodyAt(b *Body, indent int) string {
 			if st.Ann != nil {
 				s += ": " + st.Ann.String()
 			}
-			s += " = " + RenderBodyExpr(st.Value)
+			s += " = " + indentContinuation(RenderBodyExpr(st.Value), pad)
 			lines = append(lines, s)
 		}
 	}
@@ -1008,8 +1008,29 @@ func renderBodyAt(b *Body, indent int) string {
 		case *WhenExpr:
 			lines = append(lines, renderWhenAt(x, indent))
 		default:
-			lines = append(lines, pad+RenderBodyExpr(b.Result))
+			lines = append(lines, pad+indentContinuation(RenderBodyExpr(b.Result), pad))
 		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// indentContinuation re-indents the continuation lines of a rendered expression
+// to the statement's indentation. An expression can span lines only through a
+// multi-line literal or a when-expression; in both cases the inner lines are
+// self-delimiting content, and aligning them with the opening token keeps the
+// canonical form readable AND keeps the closing delimiter's indentation (the
+// multi-line stripping baseline) equal to the opening delimiter's, so the value
+// round-trips.
+func indentContinuation(rendered, pad string) string {
+	if !strings.Contains(rendered, "\n") {
+		return rendered
+	}
+	lines := strings.Split(rendered, "\n")
+	for i := 1; i < len(lines); i++ {
+		if lines[i] == "" {
+			continue
+		}
+		lines[i] = pad + lines[i]
 	}
 	return strings.Join(lines, "\n")
 }

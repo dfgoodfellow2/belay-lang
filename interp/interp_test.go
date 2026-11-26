@@ -959,7 +959,7 @@ func TestBuiltinMethodRuntimeErrors(t *testing.T) {
 		want string
 	}{
 		{`let s = "abc"
-  s.upper()`, "value of type String has no method `upper`"},
+  s.reverse()`, "value of type String has no method `reverse`"},
 		{`let s = "abc"
   s.prefix("x")`, "argument 1 to `prefix` must be Int, got String"},
 		{`let n = 3
@@ -974,5 +974,80 @@ func TestBuiltinMethodRuntimeErrors(t *testing.T) {
 		if !strings.Contains(res.err.Msg, tt.want) {
 			t.Errorf("err = %v, want %q", res.err, tt.want)
 		}
+	}
+}
+
+// TestEvalInterpolation pins the M17b evaluation rule: a literal run is bytes,
+// a String part contributes its raw content, every other part its canonical
+// Render form, and the parts concatenate in source order. A `\$` is a plain
+// dollar.
+func TestEvalInterpolation(t *testing.T) {
+	src := `type Point {
+  x: Int
+}
+
+fn main() -> String
+{
+  let n = 7
+  let s = "ada"
+  let p = Point(x: 1)
+  "n=$n s=$s b=${1 < 2} p=$p atom=${.tag} up=${s.upper()} ld=\$5 ${s}${n}"
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	want := "n=7 s=ada b=true p=Point{x: 1} atom=.tag up=ADA ld=$5 ada7"
+	if got := string(res.val.(StringValue)); got != want {
+		t.Fatalf("value = %q, want %q", got, want)
+	}
+}
+
+// TestStringMethodSurface pins the M17b interpreter methods, including the
+// pinned degenerate rules: an empty split separator is per BYTE, an empty
+// replace `from` leaves the receiver unchanged, and case mapping is ASCII-only.
+func TestStringMethodSurface(t *testing.T) {
+	src := `fn main() -> String
+{
+  let parts: List<String> = "a,b,,c".split(",")
+  let joined = parts.join("|")
+  let bytes: List<String> = "é".split("")
+  let _ = bytes.len().to_str()
+  let empty: List<String> = "".split("")
+  let one: List<String> = "".split(",")
+  "j=" ++ joined ++ " n=" ++ parts.len().to_str() ++ " b=" ++ bytes.len().to_str() ++
+    " e=" ++ empty.len().to_str() ++ " o=" ++ one.len().to_str() ++
+    " t=" ++ "  x  ".trim() ++ " r=" ++ "abc".replace("", "X") ++
+    " c=" ++ "Hé".upper() ++ " l=" ++ "Hé".lower() ++
+    " s=${"Hello".starts_with("He")}"
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	want := "j=a|b||c n=4 b=2 e=0 o=1 t=x r=abc c=Hé l=hé s=true"
+	if got := string(res.val.(StringValue)); got != want {
+		t.Fatalf("value = %q, want %q", got, want)
+	}
+}
+
+// TestListJoinRuntimeError pins the bypassed-check element error: the checker
+// rejects List<Int>.join, so reaching it means the check was skipped and the
+// runtime names the offending index.
+func TestListJoinRuntimeError(t *testing.T) {
+	src := `fn main() -> String
+{
+  let xs: List<Int> = [1, 2]
+  xs.join(",")
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err == nil {
+		t.Fatal("expected a runtime error")
+	}
+	if !strings.Contains(res.err.Msg, "element 0") {
+		t.Fatalf("error = %q, want the offending index", res.err.Msg)
 	}
 }

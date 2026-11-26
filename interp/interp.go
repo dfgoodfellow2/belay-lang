@@ -181,13 +181,7 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 	case *syntax.LitBodyExpr:
 		return literal(x)
 	case *syntax.InterpStringExpr:
-		// M17a parses and types interpolation; executing it is M17b's concat
-		// chain. Report the gap instead of guessing a value.
-		return nil, belayerr.Runtime(x.Line, x.Col,
-			"string interpolation is not executable yet (M17b)", []string{
-				"the literal is parsed and typed as String, but the runtime lowering lands in M17b",
-				"for now, build the string with `++` and `Int.to_str`",
-			}...)
+		return in.evalInterp(env, x)
 	case *syntax.AtomExpr:
 		return AtomValue(x.Name), nil
 	case *syntax.ParenBodyExpr:
@@ -969,6 +963,26 @@ func (in *Interp) tick(line, col int) *belayerr.Err {
 		return belayerr.Fuel(line, col, in.fuel)
 	}
 	return nil
+}
+
+// evalInterp builds an interpolated string (M17b). Each part renders with the
+// Display rule — a String contributes its raw bytes, every other value its
+// canonical Render form — and the parts concatenate in source order. Working on
+// []byte-equivalent bytes keeps the interpreter and the C backend byte-identical.
+func (in *Interp) evalInterp(env *Env, x *syntax.InterpStringExpr) (Value, *belayerr.Err) {
+	var b strings.Builder
+	for _, seg := range x.Segs {
+		if seg.Kind == syntax.InterpLit {
+			b.WriteString(seg.Lit)
+			continue
+		}
+		v, err := in.eval(env, seg.Expr)
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString(Display(v))
+	}
+	return StringValue(b.String()), nil
 }
 
 func literal(x *syntax.LitBodyExpr) (Value, *belayerr.Err) {

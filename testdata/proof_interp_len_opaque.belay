@@ -1,0 +1,14 @@
+# testdata/proof_interp_len_opaque.belay — the honest limit of the rewrite. A
+# NON-String part renders at run time, so its byte length is unrelated to any
+# value term (`len(7)` is not `len("7")`, and the rendered width varies). The
+# part becomes an opaque String constant with an uninterpreted length, so a
+# claim equating the interpolated length with the Int is UNKNOWN — never
+# falsely proven — and the skip trail says exactly why.
+
+fn interp_int(n: Int) -> String
+  ensures smt.eq(m, n)
+{
+  let out = "n=$n"
+  let m = out.len()
+  out
+}

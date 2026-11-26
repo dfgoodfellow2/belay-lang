@@ -381,3 +381,55 @@ func TestInterpolationFormatPreservesAuthoredShape(t *testing.T) {
 		t.Fatalf("not a fixed point:\n%s\n%s", got, again)
 	}
 }
+
+// TestNestedMultiLineAlignment pins the M17b polish: a multi-line literal in a
+// nested block is indented with the statement, so the opening delimiter, the
+// content, and the closing delimiter all share the block's indentation. The
+// closing delimiter's indent IS the stripping baseline, so this alignment also
+// preserves the value on the next parse.
+func TestNestedMultiLineAlignment(t *testing.T) {
+	src := `fn f(ok: Bool) -> String
+{
+  when ok {
+    when ok {
+      """
+      a
+        b
+      """
+    } else {
+      "y"
+    }
+  } else {
+    "x"
+  }
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("nested multi-line literal not aligned:\n%s", got)
+	}
+	// The value survives: `a` then two spaces then `b`.
+	f, err := syntax.Parse("t.belay", []byte(got))
+	if err != nil {
+		t.Fatalf("reparse: %v", err)
+	}
+	fn := f.Decls[0].(*syntax.FnDecl)
+	outer, ok := fn.BodyParsed.Result.(*syntax.WhenExpr)
+	if !ok {
+		t.Fatalf("result = %#v", fn.BodyParsed.Result)
+	}
+	inner, ok := outer.Then.Result.(*syntax.WhenExpr)
+	if !ok {
+		t.Fatalf("inner = %#v", outer.Then.Result)
+	}
+	lit, ok := inner.Then.Result.(*syntax.LitBodyExpr)
+	if !ok {
+		t.Fatalf("literal = %#v", inner.Then.Result)
+	}
+	if want := "a\n  b"; lit.Text != want {
+		t.Fatalf("value = %q, want %q", lit.Text, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("not a fixed point:\n%s", again)
+	}
+}

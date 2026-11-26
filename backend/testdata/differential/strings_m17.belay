@@ -1,0 +1,40 @@
+# strings_m17.belay — M17 differential fixture: interpolation (bare and braced,
+# a literal `\$`, a nested-string hole), multi-line literals with indentation
+# stripping, the method surface (split/join/trim/replace/starts_with/ends_with/
+# upper/lower), and UTF-8 byte behavior. `belay run` and the compiled binary
+# must produce byte-identical stdout.
+
+fn label(name: String, n: Int) -> String
+{
+  "user $name (${n})"
+}
+
+fn main(out: PrintCapability) -> String
+{
+  let name = "ada"
+  let n = 3
+  let _ = out.print(label(name, n))
+  let _ = out.print("${1 + 2} and ${name.upper()} and \${not a hole}")
+  let _ = out.print("cost \$5")
+  let _ = out.print("${name.replace("d", "D")}")
+  let block = """
+  line one
+    indented
+
+  """
+  let _ = out.print(block.quote())
+  let parts: List<String> = "a,b,,c".split(",")
+  let _ = out.print(parts.len())
+  let _ = out.print(parts.join("|"))
+  let _ = out.print("  pad  ".trim().quote())
+  let _ = out.print("Hello".replace("l", "L"))
+  let _ = out.print("Hello".starts_with("He"))
+  let _ = out.print("Hello".ends_with("lo"))
+  let _ = out.print("hé".upper().quote())
+  let _ = out.print("".split(",").len())
+  let _ = out.print("abc".replace("", "X"))
+  let bytes: List<String> = "é".split("")
+  let _ = out.print(bytes.len())
+  let _ = out.print(bytes.join("-").quote())
+  out.print(label("bob", 42))
+}

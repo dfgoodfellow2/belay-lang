@@ -152,9 +152,33 @@ dispatch/unwrap are **deferred** (pending gym data), recorded as the next
 ergonomic step; a Result is handled at a boundary by dispatching, or propagated
 outward as a value.
 
-M17a adds **string interpolation** `$name`/`${expr}` and `"""` **multi-line
-literals** to the surface — parsed, canonically rendered, and covered by the
-`\$` migration rewrite; execution and the len-concat typing land in M17b.
+M17 makes the strings section **ergonomic and provable**. **Interpolation**
+(`"Hi $name, n=${n + 1}"`) parses into segments — not desugared, so canonical
+form keeps the authored shape — and **evaluates as the `++` chain it denotes**:
+a literal run contributes its exact byte length, a String part its own, and the
+parts fold exactly as `++` does. The consequence is the headline: **lengths of
+interpolated strings are proven by construction**, so
+`let out = "$a$b"` satisfies `len(out) == a.len() + b.len()` and `"Hi $a!"`
+satisfies `len(out) == a.len() + 4` — **PROVEN** by the same len-concat lemma,
+with no axiom and no SMT string theory (the string values stay opaque). The one
+honest limit: a **non-String** part renders at run time, and a rendered width is
+unrelated to the value (`len(7)` is not `len("7")`), so such a part becomes an
+opaque string with an uninterpreted length and a claim comparing it to the `Int`
+is **UNKNOWN**, never falsely proven. Interpolation is typed as a concat chain:
+a part must be displayable (Int, String, Bool, Atom, a declared record or enum;
+`Validated<T>` passes through) and interpolation is a **taint sink** — a
+`Tainted<T>` part is `E_TAINT`, because splicing untrusted data into a string is
+exactly the injection path taint exists to close. **Multi-line literals**
+(`"""` with Swift-style indentation stripping, no escapes or interpolation
+inside in v1) serve structured text. The **method surface** extends the M10
+type-directed table: `split(sep) -> List<String>`, `List<String>.join(sep) ->
+String`, `trim()`, `replace(from, to)`, `starts_with(p)`, `ends_with(p)`, and
+`upper()`/`lower()` (**ASCII-only**; UTF-8 case mapping is locale-dependent and
+deferred). All of it is byte-level and **differential-pinned byte-identical**
+against the C runtime, including UTF-8 bytes and `\$`. A literal dollar is
+`\$`, and `belay migrate` escapes pre-interpolation literals mechanically.
+**M17.5** is the follow-up demonstration: interpolation plus multi-line literals
+make the self-hosted SMT emitter rewritable readably.
 
 ## The pitch
 
@@ -181,7 +205,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M16
+## Status: M17
 
 | Piece | State |
 |---|---|
@@ -242,6 +266,15 @@ base kept small and machine-checked.
 | Nullary enum case values (`AuthError.denied`); user-raised `Result.err` (M16) | done |
 | Dispatch over `Result` binds payloads at their substituted types (M16) | done |
 | Differential Result fixture byte-identical interp vs C (M16) | done |
+| Interpolation `$name`/`${expr}`: segments kept, authored canonical shape (M17) | done |
+| Interpolation evaluates as its `++` chain; display rule shared by interp and C (M17) | done |
+| Interpolation displayability checked; `Tainted<T>` part is `E_TAINT` (sink) (M17) | done |
+| Interpolation length claim PROVEN by construction (len-concat); non-String part UNKNOWN (M17) | done |
+| Multi-line `"""` literals with Swift-style indentation stripping (M17) | done |
+| Methods: String split/trim/replace/starts_with/ends_with/upper/lower; List<String>.join (M17) | done |
+| ASCII-only case mapping documented; split/replace edge rules pinned (M17) | done |
+| Differential M17 fixture byte-identical interp vs C (interp, multi-line, methods, UTF-8, `\$`) (M17) | done |
+| `belay migrate` escapes `$` in ordinary literals (string-aware, idempotent) (M17) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_RESULT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -889,7 +922,8 @@ belay/
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
   backend/runtime_embed.go   # go:embed of the C runtime
   backend/runtime/belay_rt.h # bel_val tagged union, bel_gym, generated-code API
-  backend/runtime/runtime.c  # gym in C: fs, splitmix64 db, clock, PCG, print, audit
+  backend/runtime/runtime.c  # gym in C: fs, splitmix64 db, clock, PCG, print, audit,
+                             #   bel_buf/bel_render_buf canonical renderer, bel_interp (M17)
   backend/testdata/          # differential fixtures and golden C emission
   cmd/foreign-demo/main.go   # fixture foreign binary: ping, try_net, read_file
   builtins/builtins.go       # shared table of type-directed methods on builtins
@@ -970,6 +1004,9 @@ belay/
   testdata/proof_len_concat.belay         # len-concat over literals: PROVEN (M10)
   testdata/proof_len_concat_params.belay  # len-concat over params: PROVEN (M10)
   testdata/proof_len_append.belay         # len-append push rewrite: PROVEN (M15)
+  testdata/proof_interp_len.belay          # interpolation len-concat: PROVEN (M17)
+  testdata/proof_interp_len_literal.belay  # interpolation + literal runs: PROVEN (M17)
+  testdata/proof_interp_len_opaque.belay   # non-String part: UNKNOWN, honestly (M17)
   testdata/proof_law_len_concat.belay     # len_concat central law: PROVEN by
                                           #   construction, no function binding (M12)
   testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
@@ -980,6 +1017,9 @@ belay/
   backend/testdata/differential/records_runtime_check.belay # guard insertion parity
   backend/testdata/differential/collections.belay # M15 lists/maps/comprehensions parity
   backend/testdata/differential/result.belay # M16 Result/LookupError/typed-error parity
+  backend/testdata/differential/strings_m17.belay # M17 interp/multi-line/methods parity
+  backend/testdata/differential/render_shapes.belay # canonical-render parity, every shape
+  backend/testdata/golden/interp.belay     # golden C for the interpolation lowering (M17)
   backend/testdata/golden/strings.c       # golden C: bel_concat + builtin dispatch
 ```
 

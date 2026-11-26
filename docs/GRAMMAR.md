@@ -1,6 +1,6 @@
-# Belay grammar (M16 + M17a surface syntax)
+# Belay grammar (M17 surface syntax)
 
-Status: **M16 + M17a**. This grammar is the surface accepted by the parser, checker,
+Status: **M17**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
@@ -17,11 +17,15 @@ comprehensions: `[a, b]` is a list, `[k: v]` is a map, `[:]` is the empty map,
 and `[expr for x in xs where cond]` filters and maps in one pass. M16 adds the
 Base `Result<T, E>` and `LookupError` enums, expected-type-directed generic
 enum checking, typed error enums in signatures, and the crash/Result boundary.
-M17a adds **string interpolation** (`$name`, `${expr}`) and **multi-line
-literals** (`"""` with Swift-style indentation stripping) to the surface, with
-the `\$` escape and the `belay migrate` escape rewrite; their execution and
-proof lowering land in M17b.
-The `belay migrate` tool rewrites legacy if/else source.
+M17 adds **string ergonomics** and keeps it provable: **interpolation**
+(`$name`, `${expr}`) that evaluates as the `++` chain it denotes, so a length
+claim over an interpolated string is proven by the len-concat rewrite; **multi-line
+literals** (`"""` with Swift-style indentation stripping); and a **method
+surface** (`split`, `join`, `trim`, `replace`, `starts_with`, `ends_with`,
+`upper`, `lower`) on the M10 type-directed mechanism, byte-level and
+differential-pinned against the C runtime. A literal dollar is `\$`, and
+`belay migrate` rewrites pre-interpolation source.
+The `belay migrate` tool also rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -600,14 +604,13 @@ Rules:
    `TestCrashSetIsLawBreakage` pins the interpreter set; a `belay check` pass
    that lists every remaining crash path is future work.
 
-## M17a string interpolation and multi-line literals
+## M17 string interpolation, multi-line literals, and the method surface
 
-M17a is the syntactic half of M17 string ergonomics: the lexer, parser, canonical
-renderer, and migration tool understand interpolated and multi-line literals.
-Execution and proof lowering land in M17b, so a body containing interpolation
-type-checks as `String` but is a clear `E_RUNTIME` ("not executable yet") in
-both runtimes until then. Multi-line literals are plain `String` values and
-already execute.
+M17 makes the strings section ergonomic **and** keeps it provable. M17a landed
+the surface (lexer, parser, canonical renderer, migrate escape rewrite); M17b
+lands the semantics: interpolation evaluates as the `++` chain it denotes, both
+runtimes agree byte-for-byte, and a length claim over an interpolated string is
+proven by the len-concat rewrite, by construction.
 
 ```ebnf
 # Inside a single-line string literal (one lexed unit):
@@ -671,10 +674,80 @@ preserved), and reports the count (`N dollar escape(s)`). It runs before the
 if/else rewrite and is idempotent. It escapes *every* `$`, so `${...}` intended
 as interpolation must be authored after migrating.
 
-**Deferred to M17b/later.** Interpolation lowering and the `++`-chain typing
-with the len-concat rewrite; displayability and the taint rule for interpolated
-expressions; interpolation and escapes inside multi-line literals; format specs
-(`{x:>10}`); raw strings (`r"..."`).
+8. **Semantics: interpolation is the `++` chain (M17b).** A part renders with
+   the **display rule**: a `String` contributes its raw bytes, every other
+   value its canonical `Render` form (`Int` digits, `true`/`false`, an atom
+   with its dot, `Type{field: ...}`, `Type.case(payload)`). The parts
+   concatenate in source order. The interpreter (`evalInterp`) and the C
+   backend (`bel_interp` per part, folded with `bel_concat`) implement exactly
+   that rule, and the differential suite pins them byte-identical, including
+   UTF-8 bytes and `\$`.
+9. **Displayability is checked.** An interpolated part must be `Int`,
+   `String`, `Bool`, `Atom`, `Unknown`, or a declared record/enum (Base enums
+   included); a `Validated<T>` is checked through to its payload. A `List`,
+   `Map`, capability, or `Unit` part is `E_TYPE` with the render-set hint.
+10. **Interpolation is a TAINT SINK.** A `Tainted<T>` part is `E_TAINT`:
+    splicing untrusted data into a string is the injection path taint exists to
+    close. Sanitize first (`Validated<T>`) and interpolate the clean value.
+11. **Lengths stay provable (the headline).** The VC translates an
+    interpolated literal as the `++` chain: a literal run is a string constant
+    with its exact byte length, a `String` part keeps its own length term, and
+    the fold is `concatTerm`, so the value carries
+    `len(interp) = sum of part lengths` by construction. A claim such as
+    `"$a$b"` with `len == a.len() + b.len()`, or `"Hi $a!"` with
+    `len == a.len() + 4`, is **PROVEN** with no axiom and no SMT string theory
+    (the string VALUES stay opaque). Skip trail: `interpolation is opaque; only
+    its byte length is provable (len-concat lemma)`.
+12. **Non-String parts are opaque, never sort-confused.** A part whose value is
+    not a `String` renders at run time, and the rendered width is unrelated to
+    the value (`len(7)` is not `len("7")`). Such a part becomes an **opaque
+    String constant with an uninterpreted length**, so a claim equating the
+    interpolated length with the `Int` is honestly **UNKNOWN** — never falsely
+    proven — and the skip says `a non-String interpolation part is rendered at
+    run time; its byte length is not provable`.
+
+## M17b method surface
+
+Extends the M10 type-directed table. All operations are **byte-level** and the
+interpreter and C runtime implement the same rules (differential-pinned).
+
+| Receiver | Method | Signature |
+|---|---|---|
+| `String` | `split` | `split(sep: String) -> List<String>` |
+| `List<String>` | `join` | `join(sep: String) -> String` |
+| `String` | `trim` | `trim() -> String` |
+| `String` | `replace` | `replace(from: String, to: String) -> String` |
+| `String` | `starts_with` | `starts_with(p: String) -> Bool` |
+| `String` | `ends_with` | `ends_with(p: String) -> Bool` |
+| `String` | `upper` | `upper() -> String` |
+| `String` | `lower` | `lower() -> String` |
+
+Pinned edge rules:
+
+1. **`split`.** A non-empty separator splits on every non-overlapping
+   occurrence, so `"a,b,,c".split(",")` has 4 elements and `"".split(",")` is
+   `[""]`. An **empty** separator yields one element per **byte**
+   (`"ab".split("")` is `["a","b"]`, `"é".split("")` is two byte strings), and
+   `"".split("")` is the empty list.
+2. **`join`** requires a `List<String>`: the parametric table cannot express the
+   element constraint, so the checker rejects `List<Int>.join` (`E_TYPE`, "map
+   the elements to String first") and the runtime names the offending index if
+   the check was bypassed.
+3. **`trim`** cuts the ASCII whitespace set space, `\t`, `\n`, `\r` from both
+   ends only.
+4. **`replace`** replaces every non-overlapping occurrence, left to right. An
+   **empty `from` returns the receiver unchanged** (pinned: Go's `ReplaceAll`
+   would instead insert at every byte boundary).
+5. **`upper`/`lower` are ASCII-only.** Non-ASCII bytes pass through unchanged.
+   UTF-8 case mapping is locale-dependent and **deferred**.
+
+**Migration.** `belay migrate` escapes every `$` in an ordinary single-line
+string to `\$` (string-aware and idempotent) so pre-interpolation source keeps
+its meaning, and reports the count.
+
+**Deferred.** Interpolation and escapes inside multi-line literals; format specs
+(`{x:>10}`); raw strings (`r"..."`); UTF-8 case mapping; Unicode-aware
+`split`/`trim`.
 
 ## Operator precedence (pinned)
 

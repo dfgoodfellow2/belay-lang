@@ -471,29 +471,52 @@ func literalText(segs []StringSeg) string {
 // `"${f("}")}"` captures `f("}")` correctly. A newline is an error because the
 // enclosing literal is single-line.
 func (l *Lexer) scanInterpExpr(line, col int) (string, bool) {
-	start := l.off
+	var b strings.Builder
 	depth := 1
 	for l.off < len(l.src) {
 		switch l.cur() {
 		case '{':
 			depth++
+			b.WriteByte('{')
 			l.advance()
 		case '}':
 			depth--
 			if depth == 0 {
-				text := string(l.src[start:l.off])
 				l.advance()
-				return text, true
+				return b.String(), true
 			}
+			b.WriteByte('}')
 			l.advance()
 		case '"':
+			// A nested string inside the hole is written with plain quotes
+			// (`"${f("}")}"`); the hole scanner consumes it whole, so the
+			// enclosing literal never sees it. The captured text keeps the
+			// nested source verbatim.
+			start := l.off
 			l.skipQuoted()
+			b.WriteString(string(l.src[start:l.off]))
+		case '\\':
+			// A backslash escape inside the hole stands for the byte that
+			// follows it in the ENCLOSED expression: `\"` is a quote and
+			// `\\` a backslash, so the sub-parser receives ordinary source.
+			l.advance()
+			if l.off < len(l.src) {
+				switch e := l.cur(); e {
+				case '"', '\\':
+					b.WriteByte(e)
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(e)
+				}
+				l.advance()
+			}
 		case '\n':
 			l.setErr(line, col, "unterminated interpolation: `${` is not closed before the end of the line",
 				"close the hole with `}` on the same line",
 				"a `${...}` hole is single-line")
 			return "", false
 		default:
+			b.WriteByte(l.cur())
 			l.advance()
 		}
 	}
@@ -713,6 +736,11 @@ func (l *Lexer) skipBraces() {
 			}
 		case '"':
 			l.skipQuoted()
+		case '\\':
+			l.advance()
+			if l.off < len(l.src) {
+				l.advance()
+			}
 		default:
 			l.advance()
 		}

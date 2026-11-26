@@ -134,7 +134,6 @@ bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col);
 bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col);
 bel_val bel_rt_hole(bel_gym *g, int line, int col);
-bel_val bel_rt_interp_pending(bel_gym *g, int line, int col);
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);
@@ -173,6 +172,17 @@ bel_val bel_str_prefix(bel_gym *g, bel_val s, bel_val n, int line, int col);
 bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col);
 bel_val bel_str_contains(bel_gym *g, bel_val s, bel_val sub, int line, int col);
 bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_str_split(bel_gym *g, bel_val s, bel_val sep, int line, int col);
+bel_val bel_str_trim(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_str_replace(bel_gym *g, bel_val s, bel_val from, bel_val to,
+                        int line, int col);
+bel_val bel_str_starts_with(bel_gym *g, bel_val s, bel_val p, int line,
+                            int col);
+bel_val bel_str_ends_with(bel_gym *g, bel_val s, bel_val p, int line, int col);
+bel_val bel_str_upper(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_str_lower(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_list_join(bel_gym *g, bel_val list, bel_val sep, int line, int col);
+bel_val bel_interp(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
 
 /* Collections (M15). Lists are ordered sequences; maps are insertion-ordered
