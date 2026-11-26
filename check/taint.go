@@ -143,6 +143,27 @@ func Flow(got, want Type) FlowKind {
 	if got.Unknown || want.Unknown {
 		return FlowOK
 	}
+	// Collections compose element-wise (M15). `List<Tainted<X>>` may not flow
+	// into `List<X>`: the tainted element reaches the clean element position,
+	// so the outcome is FlowTainted. Map keys and values are both checked.
+	if ge, ok := got.ListElem(); ok {
+		if we, ok := want.ListElem(); ok {
+			return Flow(ge, we)
+		}
+	}
+	if gk, gv, ok := got.MapKeyVal(); ok {
+		if wk, wv, ok := want.MapKeyVal(); ok {
+			kf := Flow(gk, wk)
+			vf := Flow(gv, wv)
+			if kf == FlowTainted || vf == FlowTainted {
+				return FlowTainted
+			}
+			if kf == FlowMismatch || vf == FlowMismatch {
+				return FlowMismatch
+			}
+			return FlowOK
+		}
+	}
 	if got.IsTainted() {
 		if want.IsTainted() {
 			gi, _ := got.taintInner()

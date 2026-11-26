@@ -1,5 +1,5 @@
 // Package builtins is the single source of truth for the type-directed methods
-// on Belay's built-in values (M10, session-44 decision 2).
+// on Belay's built-in values (M10, session-44 decision 2; M15 collections).
 //
 // A method call `recv.name(args)` whose receiver has a built-in type resolves
 // through this table rather than through capabilities, foreigns, or declared
@@ -12,7 +12,10 @@
 // The set is deliberately tiny. String operations are byte-level (a Belay
 // string is a UTF-8 byte sequence and `len` is byte length; session-44
 // decision 4), and `Int.to_str` exists so a Belay-written SMT-LIB2 emitter can
-// render integers without a capability.
+// render integers without a capability. M15 adds List<T> and Map<K, V>. Their
+// signatures are parametric: the receiver's type arguments are substituted for
+// the templates `$E` (list element), `$K` (map key), and `$V` (map value) in
+// Lookup, so `List<Int>.push` is `push(arg1: Int) -> List<Int>`.
 package builtins
 
 import (
@@ -21,16 +24,28 @@ import (
 )
 
 // Built-in receiver type names. These are canonical spellings: `Tainted<String>`
-// is a different type and does not resolve here.
+// is a different type and does not resolve here. `List` and `Map` are heads:
+// `List<Int>` and `Map<String, Int>` resolve through head matching.
 const (
 	String = "String"
 	Int    = "Int"
 	Bool   = "Bool"
+	List   = "List"
+	Map    = "Map"
 )
 
-// Method is one type-directed method signature.
+// Type-parameter templates used by the parametric collection signatures.
+const (
+	TmplElem  = "$E"
+	TmplKey   = "$K"
+	TmplValue = "$V"
+)
+
+// Method is one type-directed method signature. A parametric collection method
+// stores `$E`/`$K`/`$V` in Params and Return; Lookup substitutes them from the
+// receiver's type arguments.
 type Method struct {
-	Recv   string   // receiver type: String or Int
+	Recv   string   // receiver type: String, Int, List, or Map
 	Name   string   // method name
 	Params []string // parameter types, in order
 	Return string   // result type
@@ -45,21 +60,157 @@ var Methods = []Method{
 	{Recv: String, Name: "quote", Return: String},
 	{Recv: String, Name: "suffix", Params: []string{Int}, Return: String},
 	{Recv: Int, Name: "to_str", Return: String},
+
+	// List<T>. `push` is immutable: it returns a new list. `get` is
+	// bounds-checked; `first` is the empty-list-checked head; `sum` aggregates
+	// Int elements; `count` is the aggregation spelling of len.
+	{Recv: List, Name: "count", Return: Int},
+	{Recv: List, Name: "first", Return: TmplElem},
+	{Recv: List, Name: "get", Params: []string{Int}, Return: TmplElem},
+	{Recv: List, Name: "len", Return: Int},
+	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
+	{Recv: List, Name: "sum", Return: Int},
+
+	// Map<K, V>, insertion-ordered. `set` returns a new map; `get` is the
+	// key-not-found-checked lookup; keys/values preserve insertion order.
+	{Recv: Map, Name: "get", Params: []string{TmplKey}, Return: TmplValue},
+	{Recv: Map, Name: "keys", Return: List + "<" + TmplKey + ">"},
+	{Recv: Map, Name: "len", Return: Int},
+	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
+	{Recv: Map, Name: "values", Return: List + "<" + TmplValue + ">"},
 }
 
-// Lookup returns the method with the given receiver type and name.
+// Lookup returns the method with the given receiver type and name. The receiver
+// may be an exact built-in (`String`, `Int`) or a parametric application
+// (`List<Int>`, `Map<String, Int>`); the latter is matched by head and the
+// templates are substituted from its type arguments.
 func Lookup(recv, name string) (Method, bool) {
 	for _, m := range Methods {
-		if m.Recv == recv && m.Name == name {
+		if m.Name != name {
+			continue
+		}
+		if m.Recv == recv {
 			return m, true
+		}
+		if head, args := splitTypeApp(recv); head == m.Recv && (head == List || head == Map) {
+			return Substitute(m, head, args), true
 		}
 	}
 	return Method{}, false
 }
 
-// IsRecv reports whether recv names a built-in receiver type.
+// Substitute expands the collection templates in m from the receiver head and
+// its canonical argument text. Missing arguments substitute as Unknown, which
+// the checker never produces for a typed collection but keeps the table total.
+func Substitute(m Method, head, args string) Method {
+	subs := map[string]string{TmplElem: "Unknown", TmplKey: "Unknown", TmplValue: "Unknown"}
+	parts := splitArgs(args)
+	switch head {
+	case List:
+		if len(parts) >= 1 && parts[0] != "" {
+			subs[TmplElem] = parts[0]
+		}
+	case Map:
+		if len(parts) >= 1 && parts[0] != "" {
+			subs[TmplKey] = parts[0]
+		}
+		if len(parts) >= 2 && parts[1] != "" {
+			subs[TmplValue] = parts[1]
+		}
+	}
+	out := Method{Recv: m.Recv, Name: m.Name, Return: expand(subs, m.Return)}
+	out.Params = make([]string, len(m.Params))
+	for i, p := range m.Params {
+		out.Params[i] = expand(subs, p)
+	}
+	return out
+}
+
+func expand(subs map[string]string, s string) string {
+	for tmpl, v := range subs {
+		s = strings.ReplaceAll(s, tmpl, v)
+	}
+	return s
+}
+
+// splitTypeApp splits a canonical type application into its head and the text
+// inside the outer delimiters, respecting nested groups and string literals.
+// `Map<String, Int>` becomes ("Map", "String, Int").
+func splitTypeApp(s string) (head, args string) {
+	s = strings.TrimSpace(s)
+	i := strings.IndexAny(s, "<([")
+	if i < 0 {
+		return s, ""
+	}
+	depth := 0
+	inString := false
+	for j := i; j < len(s); j++ {
+		c := s[j]
+		if inString {
+			if c == '\\' {
+				j++
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1 : j])
+			}
+		}
+	}
+	return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:])
+}
+
+// splitArgs splits canonical type-argument text on top-level commas.
+func splitArgs(s string) []string {
+	var out []string
+	depth := 0
+	inString := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, strings.TrimSpace(s[start:]))
+	return out
+}
+
+// IsRecv reports whether recv names a built-in receiver type, including a
+// parametric List/Map application.
 func IsRecv(recv string) bool {
-	return recv == String || recv == Int
+	if recv == String || recv == Int {
+		return true
+	}
+	head, _ := splitTypeApp(recv)
+	return head == List || head == Map
 }
 
 // IsMethodName reports whether name is a built-in method name on any receiver.
@@ -75,11 +226,16 @@ func IsMethodName(name string) bool {
 	return false
 }
 
-// Names returns the method names available on recv, sorted.
+// Names returns the method names available on recv, sorted. A parametric
+// collection application lists its head's methods.
 func Names(recv string) []string {
+	head, _ := splitTypeApp(recv)
+	if head != List && head != Map {
+		head = recv
+	}
 	var out []string
 	for _, m := range Methods {
-		if m.Recv == recv {
+		if m.Recv == head {
 			out = append(out, m.Name)
 		}
 	}
@@ -117,6 +273,16 @@ func paramName(m Method, i int) string {
 		return "n"
 	case m.Recv == String && m.Name == "contains" && i == 0:
 		return "sub"
+	case m.Recv == List && m.Name == "get" && i == 0:
+		return "index"
+	case m.Recv == List && m.Name == "push" && i == 0:
+		return "value"
+	case m.Recv == Map && m.Name == "get" && i == 0:
+		return "key"
+	case m.Recv == Map && m.Name == "set" && i == 0:
+		return "key"
+	case m.Recv == Map && m.Name == "set" && i == 1:
+		return "value"
 	}
 	return "arg" + string(rune('1'+i))
 }

@@ -32,6 +32,7 @@ typedef enum {
     BEL_FSNODE,
     BEL_AUDIT,
     BEL_LIST,
+    BEL_MAP,
     BEL_RECORD,
     BEL_ENUM,
     BEL_CAP
@@ -54,6 +55,9 @@ struct bel_val {
     int nfields;
     bel_val *items;     /* List items; enum payload is items[0] */
     int nitems;
+    bel_val *keys;      /* Map keys, in insertion order */
+    bel_val *values;    /* Map values, parallel to keys */
+    int nmap;
     char *type_name;    /* Record/Enum declared type */
     char *case_name;    /* Enum case */
     int64_t seq;        /* AuditEntry sequence number */
@@ -169,6 +173,26 @@ bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col);
 bel_val bel_str_contains(bel_gym *g, bel_val s, bel_val sub, int line, int col);
 bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col);
 bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
+
+/* Collections (M15). Lists are ordered sequences; maps are insertion-ordered
+ * (parallel key/value arrays), so `keys()`/`values()` and rendering agree with
+ * the interpreter without a hash order. `push` and `set` are immutable: they
+ * return a new collection. malloc-never-free applies as everywhere. */
+bel_val bel_list(bel_val *items, int n);
+bel_val bel_list_empty(void);
+bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col);
+bel_val bel_map(bel_val *keys, bel_val *values, int n);
+bel_val bel_list_len(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col);
+bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col);
+bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col);
+bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col);
+bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col);
+bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col);
+bel_val bel_map_values(bel_gym *g, bel_val m, int line, int col);
+bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col);
 
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal

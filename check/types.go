@@ -48,6 +48,14 @@ func StringType() Type { return Type{Text: "String"} }
 // without an expression, and effect calls).
 func UnitType() Type { return Type{Text: "Unit"} }
 
+// ListType returns the canonical `List<E>` type.
+func ListType(elem Type) Type { return Type{Text: "List<" + elem.String() + ">"} }
+
+// MapType returns the canonical `Map<K, V>` type.
+func MapType(key, val Type) Type {
+	return Type{Text: "Map<" + key.String() + ", " + val.String() + ">"}
+}
+
 // String renders the type. The Unknown sentinel prints as "Unknown".
 func (t Type) String() string {
 	if t.Unknown {
@@ -67,6 +75,97 @@ func FromSyntax(t *syntax.Type) Type {
 
 // IsUnknown reports whether the type is the opaque sentinel.
 func (t Type) IsUnknown() bool { return t.Unknown }
+
+// IsList reports whether the type is a single `List<...>` application.
+func (t Type) IsList() bool {
+	if t.Unknown {
+		return false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return false
+	}
+	head, _ := splitTypeApp(alts[0])
+	return head == "List"
+}
+
+// ListElem returns the element type of a single `List<T>`. ok is false when the
+// type is not a list or the argument is missing.
+func (t Type) ListElem() (Type, bool) {
+	if !t.IsList() {
+		return Type{}, false
+	}
+	_, args := splitTypeApp(splitUnion(t.Text)[0])
+	parts := splitTypeArgs(args)
+	if len(parts) != 1 || parts[0] == "" {
+		return Type{}, false
+	}
+	return typeFromCanonical(parts[0]), true
+}
+
+// IsMap reports whether the type is a single `Map<K, V>` application.
+func (t Type) IsMap() bool {
+	if t.Unknown {
+		return false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return false
+	}
+	head, _ := splitTypeApp(alts[0])
+	return head == "Map"
+}
+
+// MapKeyVal returns the key and value types of a single `Map<K, V>`. ok is false
+// when the type is not a map or either argument is missing.
+func (t Type) MapKeyVal() (key, val Type, ok bool) {
+	if !t.IsMap() {
+		return Type{}, Type{}, false
+	}
+	_, args := splitTypeApp(splitUnion(t.Text)[0])
+	parts := splitTypeArgs(args)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return Type{}, Type{}, false
+	}
+	return typeFromCanonical(parts[0]), typeFromCanonical(parts[1]), true
+}
+
+// splitTypeArgs splits canonical type-argument text on top-level commas,
+// respecting nested angle/paren/bracket groups and string literals.
+func splitTypeArgs(s string) []string {
+	var out []string
+	depth := 0
+	inString := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, strings.TrimSpace(s[start:]))
+	return out
+}
 
 // IsCapability reports whether the type's head names a capability, at the top
 // level or as any union alternative. `DbCapability<School("apsis")>`,

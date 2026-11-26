@@ -492,6 +492,43 @@ type DispatchCase struct {
 	Line, Col         int
 }
 
+// ListExpr is a list literal: `[expr, ...]` or the empty list `[]`. M15 gives
+// collection literals no self-inferred type; the checker requires an expected
+// type from the binding annotation, parameter, or return type.
+type ListExpr struct {
+	Elems     []BodyExpr
+	Line, Col int
+}
+
+// MapEntry is one `key: value` pair in a map literal. Keys and values are full
+// body expressions.
+type MapEntry struct {
+	Key, Value BodyExpr
+	Line, Col  int
+}
+
+// MapExpr is a map literal: `[key: value, ...]` or the empty map `[:]`. A
+// literal is a map exactly when colon-separated pairs appear; a bare sequence of
+// expressions is a list. Maps are insertion-ordered: the runtime preserves the
+// order written here.
+type MapExpr struct {
+	Entries   []MapEntry
+	Line, Col int
+}
+
+// ComprehensionExpr is `[body for x in source where cond]`: the filter-and-map
+// form that avoids higher-order functions. Body and Where are full expressions
+// (M7 operators). Where is nil when the comprehension has no filter. Unlike a
+// bare collection literal, a comprehension HAS a self-inferred type
+// (`List<body type>`), because its source supplies the element type.
+type ComprehensionExpr struct {
+	Body      BodyExpr
+	Var       string
+	Source    BodyExpr
+	Where     BodyExpr // nil when absent
+	Line, Col int
+}
+
 // UpdateField is one `field = value` assignment in a record update.
 type UpdateField struct {
 	Name      string
@@ -520,16 +557,19 @@ type ParenBodyExpr struct {
 	Inner BodyExpr
 }
 
-func (*SymExpr) bodyExpr()       {}
-func (*AtomExpr) bodyExpr()      {}
-func (*LitBodyExpr) bodyExpr()   {}
-func (*CallBodyExpr) bodyExpr()  {}
-func (*FieldBodyExpr) bodyExpr() {}
-func (*NamedArgExpr) bodyExpr()  {}
-func (*BinExpr) bodyExpr()       {}
-func (*UnaryExpr) bodyExpr()     {}
-func (*IfExpr) bodyExpr()        {}
-func (*WhenExpr) bodyExpr()      {}
-func (*HoleExpr) bodyExpr()      {}
-func (*UpdateExpr) bodyExpr()    {}
-func (*ParenBodyExpr) bodyExpr() {}
+func (*SymExpr) bodyExpr()           {}
+func (*AtomExpr) bodyExpr()          {}
+func (*LitBodyExpr) bodyExpr()       {}
+func (*CallBodyExpr) bodyExpr()      {}
+func (*FieldBodyExpr) bodyExpr()     {}
+func (*NamedArgExpr) bodyExpr()      {}
+func (*BinExpr) bodyExpr()           {}
+func (*UnaryExpr) bodyExpr()         {}
+func (*IfExpr) bodyExpr()            {}
+func (*WhenExpr) bodyExpr()          {}
+func (*HoleExpr) bodyExpr()          {}
+func (*UpdateExpr) bodyExpr()        {}
+func (*ListExpr) bodyExpr()          {}
+func (*MapExpr) bodyExpr()           {}
+func (*ComprehensionExpr) bodyExpr() {}
+func (*ParenBodyExpr) bodyExpr()     {}

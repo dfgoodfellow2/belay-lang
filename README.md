@@ -95,6 +95,36 @@ name the enum as its label (`dispatch s on SessionState`); exhaustiveness is the
 declaration, and a fallthrough is `E_RUNTIME "dispatch fell through — enum
 violated?"`.
 
+M15 adds **collections as values**: `List<T>` and `Map<K, V>` are first-class
+types, written with the bracket family while braces stay blocks-only.
+`[1, 2, 3]` is a list and `["apsis": 1]` is a map (a colon per pair is the
+shape disambiguator; `[:]` is the empty map, `[]` the empty list). Collection
+literals have **no self-inferred type**: the definition must supply one
+(`let m: Map<String, Int> = ["apsis": 1]`), and a bare literal is `E_TYPE` with
+the hint "collection literal requires a type — annotate the binding". Values in
+literals are full expressions, so M7 operators compose inside them. The method
+table grows parametrically: lists have `len/push/get/first/sum/count`, maps
+have `get/set/len/keys/values`; `push` and `set` are **immutable** (they return
+a new collection, like records), and bounds/lookup follow the division
+precedent — rejected statically when a literal index against a known length
+proves it wrong, otherwise an `E_RUNTIME` ("index out of bounds" / "key not
+found"). **Maps are insertion-ordered** (parallel key/value arrays, not a hash),
+so iteration and rendering are deterministic — the design's determinism pillar.
+**Comprehensions** `[expr for x in xs where cond]` are the transformation syntax
+that avoids higher-order functions: the `where` filter is a Bool **expression**
+(M7 operators allowed; `<`/`<=` are the comparison surface — `>`/`>=` remain
+absent), which is **data filtering, not control flow**, unlike a `when` branch
+whose condition is a citation. A comprehension is the one collection expression
+with a self-inferred type (`List<body type>`), because its source supplies the
+element type. **Taint composes element-wise**: `List<Tainted<X>>` may not flow
+into `List<X>`, a tainted element read is `Tainted<X>`, and the rule is
+static-only — runtime collections carry no tags. The proof side gains the
+**len-append rewrite**: `(xs.push(x)).len()` translates to
+`(+ (len xs) 1)` by construction, the list mirror of len-concat, so
+`testdata/proof_len_append.belay` is **PROVEN** with no axiom; a list/map
+literal has its exact entry count, and non-length collection claims stay
+honestly opaque/UNKNOWN.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -120,7 +150,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M14b
+## Status: M15
 
 | Piece | State |
 |---|---|
@@ -163,6 +193,15 @@ base kept small and machine-checked.
 | Enum construction, enum dispatch with payload binding at run time (M14b) | done |
 | Derived structural equality for records and enums (M14b) | done |
 | Differential fixtures pin records/enums/update/guards byte-identical interp vs C (M14b) | done |
+| `List<T>` / `Map<K, V>` as first-class types; bracket literals `[...]`, `[:]` (M15) | done |
+| Collection literals require an expected type; bare literal -> `E_TYPE` annotate hint (M15) | done |
+| Parametric methods: List len/push/get/first/sum/count; Map get/set/len/keys/values (M15) | done |
+| Static bounds on literal index/known length; otherwise `E_RUNTIME` index/key checks (M15) | done |
+| Insertion-ordered maps (parallel key/value arrays); deterministic iteration/rendering (M15) | done |
+| Comprehensions `[expr for x in xs where cond]`: Bool filter expression, `List<U>` result (M15) | done |
+| Element-wise taint composition through List/Map wrappers (M15) | done |
+| len-append rewrite `xs.push(x).len() == xs.len() + 1` proven by construction (M15) | done |
+| Differential collections fixture byte-identical interp vs C; immutable push/set (M15) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_TAINT`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build` | done |
@@ -224,14 +263,16 @@ What stays in Go — and what the milestone deliberately does not claim:
   declaration text into SMT-LIB2 is still `check/vc.go`. The intermediate input
   is the row list (`VC.SMTRows()`), which is the seam: Go renders rows, Belay
   assembles text.
-- **The row list is not a Belay value.** Belay v1 has no list or row literals
-  and its entry points take capability parameters only, so the harness encodes
-  rows as generated constant-returning accessors (`row_count`, `row_kind`,
-  `row_text`) spliced into a marked block. Recursion depth is the row count,
-  bounded by the interpreter's call-depth guard (256), so ~250 rows is the
-  documented ceiling of this encoding.
+- **The row list is now expressible (M15 upgrade available).** The M11 harness
+  encodes rows as generated constant-returning accessors (`row_count`,
+  `row_kind`, `row_text`) spliced into a marked block, because Belay v1 then had
+  no list literals. M15 removes that limitation: a real `List<Row>` (or a
+  `List<String>` of pre-rendered lines) is now a first-class value, so the
+  accessor workaround can be replaced by a genuine list, with the same recursion
+  over it. The upgrade is a follow-up (M15.5), not part of M15's landed surface.
 - **Type inference and the parser** remain Go. Both need data structures the
-  body fragment does not have.
+  body fragment does not have; M15 supplies lists and maps, so a Belay-written
+  parser/inference kernel becomes buildable, but neither is implemented.
 
 **Resolved in M12: the law form states length sums.** A quantified law claim's
 term operands now share the body grammar, so `len(out) == len(a) + len(b)` is
@@ -732,7 +773,14 @@ enforces net absence and `cwd` scoping, but it does not yet map a virtual file
 tree into the sandbox (absolute paths are not confined), does not enforce
 per-endpoint net grants, and has no in-process trusted tier. Capability
 read/write classification for GET-safety is a name/token heuristic, not a
-declared property of a capability type.
+declared property of a capability type. Collections (M15) ship lists and maps;
+**sets are deferred**. Bounds are provable statically only for a literal index
+against a list of statically known length (the division precedent); a symbolic
+index is a runtime `E_RUNTIME` check, and no interval prover is wired into the
+body VC path for it. A comprehension's filter uses the body operator surface,
+so `>`/`>=` remain absent (`1 < x`, not `x > 1`). Collection equality is defined
+for lists element-wise and for maps by key association; map keys are restricted
+to scalar keys at runtime.
 
 ## Quickstart
 
@@ -758,6 +806,8 @@ go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/colli
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run backend/testdata/differential/strings.belay  # M10 strings: concat, byte len, quote
 go run ./cmd/belay proof testdata/proof_len_concat.belay # len-concat rewrite: PROVEN
+go run ./cmd/belay proof testdata/proof_len_append.belay # len-append push rewrite: PROVEN
+go run ./cmd/belay run backend/testdata/differential/collections.belay # lists/maps/comprehensions
 go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: PROVEN by construction
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
@@ -795,6 +845,7 @@ belay/
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit
   backend/records.go         # M14b C lowering: records, update, enums, guards
+  backend/collections.go     # M15 C lowering: list/map literals, comprehensions
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
   backend/runtime_embed.go   # go:embed of the C runtime
   backend/runtime/belay_rt.h # bel_val tagged union, bel_gym, generated-code API
@@ -831,6 +882,7 @@ belay/
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
   interp/records.go          # M14b runtime: construction, update, enums, guards
+  interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions
   interp/types.go            # runtime type table and field-check obligations
   interp/strmethods.go       # String/Int builtin methods: byte len, prefix/suffix, quote
   interp/value.go            # runtime values, canonical rendering, shared Quote
@@ -875,6 +927,7 @@ belay/
   testdata/migrate/expected_ifelse.belay # tool-generated expected when-form
   testdata/proof_len_concat.belay         # len-concat over literals: PROVEN (M10)
   testdata/proof_len_concat_params.belay  # len-concat over params: PROVEN (M10)
+  testdata/proof_len_append.belay         # len-append push rewrite: PROVEN (M15)
   testdata/proof_law_len_concat.belay     # len_concat central law: PROVEN by
                                           #   construction, no function binding (M12)
   testdata/selfhost/emitter.belay         # SMT-LIB2 emitter written in Belay (M11)
@@ -883,6 +936,7 @@ belay/
   backend/testdata/differential/strings.belay # interp vs C byte parity with UTF-8
   backend/testdata/differential/records.belay # M14b records/enums/update/equality parity
   backend/testdata/differential/records_runtime_check.belay # guard insertion parity
+  backend/testdata/differential/collections.belay # M15 lists/maps/comprehensions parity
   backend/testdata/golden/strings.c       # golden C: bel_concat + builtin dispatch
 ```
 

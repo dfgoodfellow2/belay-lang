@@ -260,6 +260,21 @@ func collectExprNamespaces(e syntax.BodyExpr, env map[string]bool, seen map[stri
 		collectIfNamespaces(x, env, seen)
 	case *syntax.WhenExpr:
 		collectWhenNamespaces(x, env, seen)
+	case *syntax.ListExpr:
+		for _, e := range x.Elems {
+			collectExprNamespaces(e, env, seen)
+		}
+	case *syntax.MapExpr:
+		for _, e := range x.Entries {
+			collectExprNamespaces(e.Key, env, seen)
+			collectExprNamespaces(e.Value, env, seen)
+		}
+	case *syntax.ComprehensionExpr:
+		collectExprNamespaces(x.Source, env, seen)
+		inner := cloneNames(env)
+		inner[x.Var] = true
+		collectExprNamespaces(x.Body, inner, seen)
+		collectExprNamespaces(x.Where, inner, seen)
 	}
 }
 
@@ -361,6 +376,29 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 		return findHoleIf(x)
 	case *syntax.WhenExpr:
 		return findHoleWhen(x)
+	case *syntax.ListExpr:
+		for _, e := range x.Elems {
+			if h := findHoleExpr(e); h != nil {
+				return h
+			}
+		}
+	case *syntax.MapExpr:
+		for _, e := range x.Entries {
+			if h := findHoleExpr(e.Key); h != nil {
+				return h
+			}
+			if h := findHoleExpr(e.Value); h != nil {
+				return h
+			}
+		}
+	case *syntax.ComprehensionExpr:
+		if h := findHoleExpr(x.Body); h != nil {
+			return h
+		}
+		if h := findHoleExpr(x.Source); h != nil {
+			return h
+		}
+		return findHoleExpr(x.Where)
 	}
 	return nil
 }
@@ -523,6 +561,12 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		return fe.call(x)
 	case *syntax.UpdateExpr:
 		return fe.update(x)
+	case *syntax.ListExpr:
+		return fe.listLiteral(x)
+	case *syntax.MapExpr:
+		return fe.mapLiteral(x)
+	case *syntax.ComprehensionExpr:
+		return fe.comprehension(x)
 	case *syntax.BinExpr:
 		return fe.binary(x)
 	case *syntax.UnaryExpr:
@@ -1074,6 +1118,12 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.NamedArgExpr:
 		return x.Line, x.Col
 	case *syntax.UpdateExpr:
+		return x.Line, x.Col
+	case *syntax.ListExpr:
+		return x.Line, x.Col
+	case *syntax.MapExpr:
+		return x.Line, x.Col
+	case *syntax.ComprehensionExpr:
 		return x.Line, x.Col
 	case *syntax.HoleExpr:
 		return x.Line, x.Col

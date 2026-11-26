@@ -1,0 +1,277 @@
+package interp
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/belay-lang/belay/builtins"
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// This file is M15's runtime half for collections: list and map literals,
+// comprehensions, and the type-directed collection methods. The interpreter and
+// the C runtime implement exactly these rules, which the differential suite
+// pins byte-identical.
+//
+// Collections are values with no runtime taint tag: element taint is a static
+// property of `List<Tainted<T>>` / `Map<K, Tainted<V>>` and is erased at run
+// time, exactly as for scalar taint. `push` and `set` are immutable: they
+// return a NEW collection and leave the receiver untouched, matching records.
+
+// evalList evaluates a list literal left to right.
+func (in *Interp) evalList(env *Env, x *syntax.ListExpr) (Value, *belayerr.Err) {
+	items := make(ListValue, len(x.Elems))
+	for i, e := range x.Elems {
+		v, err := in.eval(env, e)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = v
+	}
+	return items, nil
+}
+
+// evalMap evaluates a map literal pair by pair, key before value, in source
+// order. A duplicate literal key is last-wins but keeps the first position: the
+// result is one entry per distinct key, in insertion order.
+func (in *Interp) evalMap(env *Env, x *syntax.MapExpr) (Value, *belayerr.Err) {
+	m := make(MapValue, 0, len(x.Entries))
+	for _, e := range x.Entries {
+		k, err := in.eval(env, e.Key)
+		if err != nil {
+			return nil, err
+		}
+		v, err := in.eval(env, e.Value)
+		if err != nil {
+			return nil, err
+		}
+		m = mapSetValue(m, k, v)
+	}
+	if m == nil {
+		m = MapValue{}
+	}
+	return m, nil
+}
+
+// evalComprehension evaluates `[body for x in source where cond]` in one pass:
+// for each source element, define x, run the filter (when present), and, if it
+// holds, evaluate the body and append it. The filter is an ordinary Bool body
+// expression (M7 operators allowed) — DATA FILTERING, not control flow: a
+// comprehension produces a value and never branches control. This is the
+// deliberate distinction from `when`, whose condition is a citation.
+//
+// Every element charges one fuel tick at the comprehension's position, in
+// addition to the filter/body expression ticks, matching the C loop.
+func (in *Interp) evalComprehension(env *Env, x *syntax.ComprehensionExpr) (Value, *belayerr.Err) {
+	src, err := in.eval(env, x.Source)
+	if err != nil {
+		return nil, err
+	}
+	list, ok := src.(ListValue)
+	if !ok {
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"comprehension source must be a List, got "+TypeName(src),
+			"a comprehension is `[expr for x in xs where cond]`",
+			"xs must be a List<T>; bind it as `let xs: List<Int> = [...]` first")
+	}
+	child := NewEnv(env)
+	out := make(ListValue, 0, len(list))
+	for _, item := range list {
+		if err := in.tick(x.Line, x.Col); err != nil {
+			return nil, err
+		}
+		child.Define(x.Var, item)
+		if x.Where != nil {
+			w, err := in.eval(child, x.Where)
+			if err != nil {
+				return nil, err
+			}
+			b, ok := w.(BoolValue)
+			if !ok {
+				return nil, belayerr.Runtime(x.Line, x.Col,
+					"comprehension filter must be Bool, got "+TypeName(w),
+					"the `where` clause filters data: `[x for x in xs where is_positive(x)]`",
+					"combine filters with `and`, `or`, and `implies`")
+			}
+			if !bool(b) {
+				continue
+			}
+		}
+		v, err := in.eval(child, x.Body)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// collectionReceiver names a value's collection receiver type, if it has one.
+func collectionReceiver(v Value) (string, bool) {
+	switch v.(type) {
+	case ListValue:
+		return builtins.List, true
+	case MapValue:
+		return builtins.Map, true
+	}
+	return "", false
+}
+
+// callCollection applies one type-directed collection method. Dispatch is by
+// the receiver's runtime tag, exactly as the checker's static view and the C
+// runtime's bel_collection_call. A wrong name, arity, argument type, index, or
+// key is a structured E_RUNTIME.
+func (in *Interp) callCollection(recv Value, kind, method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	m, ok := builtins.Lookup(kind, method)
+	if !ok {
+		return nil, belayerr.Runtime(line, col,
+			"value of type "+kind+" has no method `"+method+"`", []string{
+				"available methods on `" + kind + "`: " + strings.Join(builtins.Names(kind), ", "),
+				"collection methods resolve on the receiver's type",
+			}...)
+	}
+	if len(args) != len(m.Params) {
+		return nil, belayerr.Runtime(line, col,
+			"`"+m.Signature()+"` expects "+strconv.Itoa(len(m.Params))+
+				" argument(s), got "+strconv.Itoa(len(args)), []string{
+				"signature: `" + m.Signature() + "`",
+				"collection method calls are positional",
+			}...)
+	}
+
+	switch kind {
+	case builtins.List:
+		list := recv.(ListValue)
+		switch method {
+		case "len", "count":
+			return IntValue(len(list)), nil
+		case "push":
+			out := make(ListValue, len(list), len(list)+1)
+			copy(out, list)
+			out = append(out, args[0])
+			return out, nil
+		case "get":
+			idx, ok := args[0].(IntValue)
+			if !ok {
+				return nil, belayerr.Runtime(line, col,
+					"`get` expects an Int index, got "+TypeName(args[0]),
+					"signature: `List.get(index: Int)`")
+			}
+			i := int64(idx)
+			if i < 0 || i >= int64(len(list)) {
+				return nil, belayerr.Runtime(line, col,
+					"index out of bounds", []string{
+						"index " + strconv.FormatInt(i, 10) + " is outside 0.." + strconv.Itoa(len(list)-1),
+						"list length: " + strconv.Itoa(len(list)),
+					}...)
+			}
+			return list[i], nil
+		case "first":
+			if len(list) == 0 {
+				return nil, belayerr.Runtime(line, col,
+					"cannot take `first()` of an empty list", []string{
+						"the list is empty; `first()` requires at least one element",
+						"guard with a length check or use `get(0)` after proving non-emptiness",
+					}...)
+			}
+			return list[0], nil
+		case "sum":
+			var total int64
+			for i, v := range list {
+				n, ok := v.(IntValue)
+				if !ok {
+					return nil, belayerr.Runtime(line, col,
+						"sum requires Int elements, got "+TypeName(v)+" at index "+strconv.Itoa(i), []string{
+							"`sum()` aggregates `List<Int>`",
+							"map the elements to Int first, or use `count()` for cardinality",
+						}...)
+				}
+				total = int64(uint64(total) + uint64(n))
+			}
+			return IntValue(total), nil
+		}
+	case builtins.Map:
+		mv := recv.(MapValue)
+		switch method {
+		case "len":
+			return IntValue(len(mv)), nil
+		case "get":
+			i := mapKeyIndex(mv, args[0])
+			if i < 0 {
+				return nil, belayerr.Runtime(line, col,
+					"key not found", []string{
+						"no entry for key " + Render(args[0]),
+						"`Map.get(key)` requires the key to be present; check `keys()` or provide the key",
+					}...)
+			}
+			return mv[i].Value, nil
+		case "set":
+			return mapSetValue(mv, args[0], args[1]), nil
+		case "keys":
+			out := make(ListValue, len(mv))
+			for i, e := range mv {
+				out[i] = e.Key
+			}
+			return out, nil
+		case "values":
+			out := make(ListValue, len(mv))
+			for i, e := range mv {
+				out[i] = e.Value
+			}
+			return out, nil
+		}
+	}
+	// The shared table and this switch must stay in step; reaching here is a
+	// compiler bug, reported rather than guessed.
+	return nil, belayerr.Runtime(line, col,
+		"collection method `"+method+"` has no interpreter implementation",
+		"this is a compiler bug: the method table and the interpreter disagree")
+}
+
+// mapKeyIndex returns the position of key in m, or -1. Keys are compared by
+// scalar equality: Int, String, Atom, Bool, and Unit. Aggregate keys are not
+// supported, which keeps the order deterministic and avoids a hash.
+func mapKeyIndex(m MapValue, key Value) int {
+	for i, e := range m {
+		if keyEqual(e.Key, key) {
+			return i
+		}
+	}
+	return -1
+}
+
+// mapSetValue returns a new map with key mapped to val. An existing key keeps
+// its insertion position; a new key is appended.
+func mapSetValue(m MapValue, key, val Value) MapValue {
+	out := make(MapValue, len(m), len(m)+1)
+	copy(out, m)
+	if i := mapKeyIndex(out, key); i >= 0 {
+		out[i].Value = val
+		return out
+	}
+	return append(out, MapEntryValue{Key: key, Value: val})
+}
+
+// keyEqual compares two map keys. It is deliberately narrower than
+// equalValues: only scalar keys are supported.
+func keyEqual(a, b Value) bool {
+	switch av := a.(type) {
+	case IntValue:
+		bv, ok := b.(IntValue)
+		return ok && av == bv
+	case StringValue:
+		bv, ok := b.(StringValue)
+		return ok && av == bv
+	case AtomValue:
+		bv, ok := b.(AtomValue)
+		return ok && av == bv
+	case BoolValue:
+		bv, ok := b.(BoolValue)
+		return ok && av == bv
+	case UnitValue:
+		_, ok := b.(UnitValue)
+		return ok
+	}
+	return false
+}

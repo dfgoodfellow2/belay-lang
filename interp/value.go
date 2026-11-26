@@ -86,6 +86,18 @@ type AuditEntryValue struct {
 // one; it renders as `[...]`.
 type ListValue []Value
 
+// MapEntryValue is one key/value pair of a MapValue.
+type MapEntryValue struct {
+	Key   Value
+	Value Value
+}
+
+// MapValue is an insertion-ordered map (M15). The slice IS the order: a literal
+// stores pairs in source order, `set` updates a key in place or appends a new
+// one, and `keys()`/`values()` return the same order. Deterministic iteration is
+// a design pillar, so there is no hashing order to disagree with the C runtime.
+type MapValue []MapEntryValue
+
 // RecordValue is an instance of a user-declared struct (M14b). Order preserves
 // declaration order for canonical rendering; Fields is the memberwise value
 // table. Struct values are immutable: an update produces a new RecordValue.
@@ -121,6 +133,7 @@ func (EnumValue) isValue()       {}
 func (FsNodeValue) isValue()     {}
 func (AuditEntryValue) isValue() {}
 func (ListValue) isValue()       {}
+func (MapValue) isValue()        {}
 func (CapValue) isValue()        {}
 
 // Capability is one gym-provided capability object. Methods returns the
@@ -171,6 +184,15 @@ func Render(v Value) string {
 		parts := make([]string, len(x))
 		for i, item := range x {
 			parts[i] = Render(item)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case MapValue:
+		if len(x) == 0 {
+			return "[:]"
+		}
+		parts := make([]string, len(x))
+		for i, e := range x {
+			parts[i] = Render(e.Key) + ": " + Render(e.Value)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case CapValue:
@@ -271,6 +293,8 @@ func TypeName(v Value) string {
 		return "AuditEntry"
 	case ListValue:
 		return "List"
+	case MapValue:
+		return "Map"
 	case CapValue:
 		return "Capability"
 	default:

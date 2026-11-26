@@ -645,6 +645,12 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return UnknownType()
 	case *syntax.UpdateExpr:
 		return c.checkUpdate(fs, scope, x)
+	case *syntax.ListExpr:
+		return c.checkList(fs, scope, x, expected)
+	case *syntax.MapExpr:
+		return c.checkMap(fs, scope, x, expected)
+	case *syntax.ComprehensionExpr:
+		return c.checkComprehension(fs, scope, x, expected)
 	case *syntax.CallBodyExpr:
 		return c.checkCall(fs, scope, x)
 	case *syntax.BinExpr:
@@ -657,6 +663,130 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return c.checkWhen(fs, scope, x)
 	}
 	return UnknownType()
+}
+
+// collectionNeedsType is E_TYPE for a bare collection literal with no expected
+// type. M15 decision 2: a collection literal has NO self-inferred type, so the
+// definition must supply one (a `let` annotation, a parameter, or a return
+// type). The hint is the fixed repair an agent keys off.
+func collectionNeedsType(line, col int) *belayerr.Err {
+	e := belayerr.TypeMismatch(line, col,
+		"collection literal", "an annotated `List<T>` or `Map<K, V>`", line, col)
+	e.Hints = []string{
+		"collection literal requires a type — annotate the binding",
+		"e.g. `let xs: List<Int> = [1, 2, 3]`",
+		"or `let m: Map<String, Int> = [\"apsis\": 1]`",
+		"comprehensions are the exception: their source list supplies the element type",
+	}
+	return e
+}
+
+// collectionMismatch reports a collection literal used where a non-collection
+// type is expected.
+func collectionMismatch(line, col int, got string, want Type) *belayerr.Err {
+	e := belayerr.TypeMismatch(line, col, got, want.String(), line, col)
+	e.Hints = append(e.Hints, "a collection literal produces a `List<...>` or `Map<...>` value")
+	return e
+}
+
+// checkList checks a list literal against the expected type. Every element is a
+// full body expression (M7 operators), checked against the expected element
+// type; a mixed literal is therefore an element-wise E_TYPE. With no expected
+// type the literal is E_TYPE with the annotate hint.
+func (c *checker) checkList(fs *FunctionSummary, scope *Scope, x *syntax.ListExpr, expected Type) Type {
+	want, ok := expected.ListElem()
+	if !ok {
+		if expected.Unknown {
+			c.add(collectionNeedsType(x.Line, x.Col))
+		} else {
+			c.add(collectionMismatch(x.Line, x.Col, "List<...>", expected))
+		}
+		for _, e := range x.Elems {
+			c.checkExpr(fs, scope, e, UnknownType(), "list element")
+		}
+		return UnknownType()
+	}
+	for _, e := range x.Elems {
+		got := c.checkExpr(fs, scope, e, want, "list element of `"+expected.String()+"`")
+		c.checkFlowAt(scope, e, got, want, x.Line, x.Col, "list element")
+	}
+	return expected
+}
+
+// checkMap checks a map literal against the expected type. Keys and values are
+// full body expressions; a mixed key or value type is an element-wise E_TYPE.
+// Insertion order is preserved by the runtime, so the literal is deterministic
+// data. With no expected type the literal is E_TYPE with the annotate hint.
+func (c *checker) checkMap(fs *FunctionSummary, scope *Scope, x *syntax.MapExpr, expected Type) Type {
+	wk, wv, ok := expected.MapKeyVal()
+	if !ok {
+		if expected.Unknown {
+			c.add(collectionNeedsType(x.Line, x.Col))
+		} else {
+			c.add(collectionMismatch(x.Line, x.Col, "Map<...>", expected))
+		}
+		for _, e := range x.Entries {
+			c.checkExpr(fs, scope, e.Key, UnknownType(), "map key")
+			c.checkExpr(fs, scope, e.Value, UnknownType(), "map value")
+		}
+		return UnknownType()
+	}
+	for _, e := range x.Entries {
+		gk := c.checkExpr(fs, scope, e.Key, wk, "map key of `"+expected.String()+"`")
+		c.checkFlowAt(scope, e.Key, gk, wk, x.Line, x.Col, "map key")
+		gv := c.checkExpr(fs, scope, e.Value, wv, "map value of `"+expected.String()+"`")
+		c.checkFlowAt(scope, e.Value, gv, wv, x.Line, x.Col, "map value")
+	}
+	return expected
+}
+
+// checkComprehension checks `[body for x in source where cond]`. The source
+// must be a List<T>; x binds as T in a child scope, and the filter is a Bool
+// body expression (M7 operators allowed). This is data-filtering, not control
+// flow: a comprehension produces a value, unlike a `when` branch, which is a
+// control-flow citation. The result is List<U> where U is the body's type.
+//
+// Comprehensions are the ONE collection expression with a self-inferred type:
+// the source supplies the element type, so no binding annotation is required.
+// If a List<T> expectation exists, the body is also checked against T so the
+// diagnostic points at the element.
+func (c *checker) checkComprehension(fs *FunctionSummary, scope *Scope, x *syntax.ComprehensionExpr, expected Type) Type {
+	srcT := c.checkExpr(fs, scope, x.Source, UnknownType(), "source of comprehension")
+	elemT := UnknownType()
+	if e, ok := srcT.ListElem(); ok {
+		elemT = e
+	} else if !srcT.Unknown {
+		line, col := exprPos(x.Source)
+		e := belayerr.TypeMismatch(line, col, srcT.String(), "List<T>", line, col)
+		e.Hints = append(e.Hints,
+			"a comprehension iterates a `List<T>`",
+			"bind the source as `let xs: List<Int> = [...]` first if its type is open")
+		c.add(e)
+	}
+
+	child := NewScope(scope)
+	child.Define(Symbol{Name: x.Var, Type: elemT, Kind: SymLocal, Line: x.Line, Col: x.Col})
+
+	if x.Where != nil {
+		wt := c.checkExpr(fs, child, x.Where, BoolType(), "filter of comprehension")
+		c.expectType(child, "where", x.Where, wt, BoolType(),
+			"a comprehension `where` is a Bool expression (data filtering, not a `when` citation)")
+	}
+
+	bodyExpected := UnknownType()
+	if we, ok := expected.ListElem(); ok {
+		bodyExpected = we
+	}
+	bodyT := c.checkExpr(fs, child, x.Body, bodyExpected, "body of comprehension")
+	if we, ok := expected.ListElem(); ok {
+		c.checkFlowAt(child, x.Body, bodyT, we, x.Line, x.Col, "comprehension element")
+		return expected
+	}
+	if !expected.Unknown && !expected.IsList() {
+		c.add(collectionMismatch(x.Line, x.Col, "List<...>", expected))
+		return UnknownType()
+	}
+	return ListType(bodyT)
 }
 
 // checkSym resolves a value symbol. The lexer merges dotted names, so a symbol
@@ -854,6 +984,50 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 		return Type{Text: m.Return}, true
 	}
 
+	// Collection-specific checks that the parametric table alone cannot
+	// express: sum aggregates Int elements, and a literal index against a
+	// list of statically known length is decided now (the division
+	// precedent: static when provable, runtime check otherwise).
+	recvExpr, hasRecv := builtinReceiverExpr(x.Callee)
+	if recvType.IsList() {
+		elem, _ := recvType.ListElem()
+		switch method {
+		case "sum":
+			if !elem.IsUnknown() && elem.Text != builtins.Int {
+				line, col := exprPos(x.Callee)
+				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<Int>", line, col)
+				e.Hints = append(e.Hints,
+					"`sum()` aggregates Int elements",
+					"map to Int first, or use `count()` for cardinality")
+				c.add(e)
+			}
+		case "first":
+			if hasRecv {
+				if n, ok := listLiteralLen(scope, recvExpr); ok && n == 0 {
+					line, col := exprPos(x.Callee)
+					e := belayerr.TypeMismatch(line, col, "index 0", "a non-empty list", line, col)
+					e.Hints = append(e.Hints, "`first()` on an empty list is a runtime error")
+					c.add(e)
+				}
+			}
+		case "get":
+			if hasRecv && len(x.Args) == 1 {
+				if idx, ok := intLiteralValue(x.Args[0]); ok {
+					if n, known := listLiteralLen(scope, recvExpr); known && (idx < 0 || idx >= int64(n)) {
+						line, col := exprPos(x.Args[0])
+						e := belayerr.TypeMismatch(line, col,
+							"index "+strconv.FormatInt(idx, 10),
+							"a valid index 0.."+strconv.Itoa(n-1), line, col)
+						e.Hints = append(e.Hints,
+							"index out of bounds: the list length is known to be "+strconv.Itoa(n),
+							"a symbolic index is a runtime E_RUNTIME check instead")
+						c.add(e)
+					}
+				}
+			}
+		}
+	}
+
 	for i, arg := range x.Args {
 		want := Type{Text: m.Params[i]}
 		where := "argument " + strconv.Itoa(i+1) + " to `" + m.Signature() + "`"
@@ -861,6 +1035,54 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 		c.expectType(scope, m.Name, arg, got, want, "signature: `"+m.Signature()+"`")
 	}
 	return Type{Text: m.Return}, true
+}
+
+// builtinReceiverExpr returns the receiver expression of a built-in method
+// callee, when it is directly available (a dotted symbol's head, or a field
+// callee's receiver). It is used for the static bounds check on literal lists.
+func builtinReceiverExpr(callee syntax.BodyExpr) (syntax.BodyExpr, bool) {
+	switch x := callee.(type) {
+	case *syntax.SymExpr:
+		head, rest, tail := splitHead(x.Name)
+		if !tail || strings.Contains(rest, ".") {
+			return nil, false
+		}
+		return &syntax.SymExpr{Name: head, Line: x.Line, Col: x.Col}, true
+	case *syntax.FieldBodyExpr:
+		return x.Recv, true
+	}
+	return nil, false
+}
+
+// listLiteralLen returns the length of a list literal, following a single
+// same-scope `let` binding to its initializer. ok is false when the length is
+// not statically known; the runtime check is then the honest fallback.
+func listLiteralLen(scope *Scope, e syntax.BodyExpr) (int, bool) {
+	switch x := unparen(e).(type) {
+	case *syntax.ListExpr:
+		return len(x.Elems), true
+	case *syntax.SymExpr:
+		if strings.Contains(x.Name, ".") {
+			return 0, false
+		}
+		if sym, ok := scope.Lookup(x.Name); ok && sym.Value != nil {
+			return listLiteralLen(scope, sym.Value)
+		}
+	}
+	return 0, false
+}
+
+// intLiteralValue reads an integer literal body expression.
+func intLiteralValue(e syntax.BodyExpr) (int64, bool) {
+	lit, ok := unparen(e).(*syntax.LitBodyExpr)
+	if !ok || lit.Kind != syntax.LitInt {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(lit.Text, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // builtinCallee classifies a callee as a built-in method call. A dotted symbol

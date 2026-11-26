@@ -92,6 +92,7 @@ func TestProveFixtures(t *testing.T) {
 		{"proof_calls.belay", 0, 1, 0, 0},
 		{"proof_calls_ok.belay", 1, 0, 0, 0},
 		{"proof_law_len_concat.belay", 1, 0, 0, 0},
+		{"proof_len_append.belay", 1, 0, 0, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
@@ -208,6 +209,26 @@ func TestProveMonotoneProvability(t *testing.T) {
 	if !strings.Contains(nonlinear.Verdict.Reason, "opaque terms") {
 		t.Errorf("nonlinear unknown reason = %q, want the opaque-terms honesty reason",
 			nonlinear.Verdict.Reason)
+	}
+}
+
+// TestProveLenAppendLanding pins the len-append rewrite: `xs.push(x)` carries
+// `len(xs) + 1` by construction, so a claim comparing the pushed list's length
+// with the same sum is PROVEN. This is the list mirror of len-concat, and the
+// goal assertion catches a silent regression to UNKNOWN.
+func TestProveLenAppendLanding(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_len_append.belay", z3Solver())
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1", len(res.Claims))
+	}
+	if res.Proven != 1 || res.Violated != 0 || res.Unknown != 0 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 1/0/0 (reason: %s)",
+			res.Proven, res.Violated, res.Unknown, res.Claims[0].Verdict.Reason)
+	}
+	goal := res.Claims[0].VC.Goal
+	if !strings.Contains(goal, "(+ (len xs) 1)") {
+		t.Errorf("goal = %q, want the len-append sum `(+ (len xs) 1)`", goal)
 	}
 }
 

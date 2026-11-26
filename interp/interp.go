@@ -196,6 +196,12 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.evalCall(env, x)
 	case *syntax.UpdateExpr:
 		return in.evalUpdate(env, x)
+	case *syntax.ListExpr:
+		return in.evalList(env, x)
+	case *syntax.MapExpr:
+		return in.evalMap(env, x)
+	case *syntax.ComprehensionExpr:
+		return in.evalComprehension(env, x)
 	case *syntax.BinExpr:
 		return in.evalBin(env, x)
 	case *syntax.UnaryExpr:
@@ -678,10 +684,42 @@ func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 			return true, nil
 		}
 		return equalValues(lv.Payload, rv.Payload, line, col)
+	case ListValue:
+		// Lists compare element-wise in index order.
+		rv, ok := r.(ListValue)
+		if !ok || len(lv) != len(rv) {
+			return false, nil
+		}
+		for i := range lv {
+			eq, err := equalValues(lv[i], rv[i], line, col)
+			if err != nil || !eq {
+				return eq, err
+			}
+		}
+		return true, nil
+	case MapValue:
+		// Maps compare by key association, not insertion order: two maps with
+		// the same keys mapped to equal values are equal. Insertion order stays
+		// observable through keys()/values() and rendering.
+		rv, ok := r.(MapValue)
+		if !ok || len(lv) != len(rv) {
+			return false, nil
+		}
+		for _, le := range lv {
+			ri := mapKeyIndex(rv, le.Key)
+			if ri < 0 {
+				return false, nil
+			}
+			eq, err := equalValues(le.Value, rv[ri].Value, line, col)
+			if err != nil || !eq {
+				return eq, err
+			}
+		}
+		return true, nil
 	default:
 		return false, belayerr.Runtime(line, col,
 			"equality is not defined over "+TypeName(l),
-			"`==` compares Int, String, Atom, Bool, and Unit values",
+			"`==` compares Int, String, Atom, Bool, Unit, records, enums, lists, and maps",
 			"compare an Int field instead, or keep the value as data")
 	}
 }
@@ -837,6 +875,15 @@ func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.Call
 
 // dispatch evaluates call arguments and invokes a capability method.
 func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err) {
+	// Collections first (M15): List/Map are their own receivers. Only then do
+	// builtin scalar receivers (String/Int) apply.
+	if kind, ok := collectionReceiver(recv); ok {
+		args, err := in.evalArgs(env, argExprs)
+		if err != nil {
+			return nil, err
+		}
+		return in.callCollection(recv, kind, method, args, line, col)
+	}
 	if _, ok := builtinReceiver(recv); ok {
 		args, err := in.evalArgs(env, argExprs)
 		if err != nil {

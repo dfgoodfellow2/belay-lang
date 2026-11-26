@@ -1,0 +1,15 @@
+# testdata/proof_len_append.belay — the len-append rewrite at work.
+#
+# `ys` is `xs.push(x)`. Its length is `len(xs) + 1` BY CONSTRUCTION (the
+# len-append lemma, the list mirror of len-concat), so both `n` and `s` inline
+# to the same linear term and the claim is decided by arithmetic: PROVEN. The
+# list VALUES stay opaque; only lengths are interpreted.
+
+fn append(xs: List<Int>, x: Int) -> List<Int>
+  ensures smt.eq(n, s)
+{
+  let ys = xs.push(x)
+  let n = ys.len()
+  let s = xs.len() + 1
+  ys
+}

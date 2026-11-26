@@ -60,6 +60,15 @@ static char *bel_xstrndup(const char *s, size_t n) {
     return p;
 }
 
+static void *bel_xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n == 0 ? 1 : n);
+    if (q == NULL) {
+        fputs("belay runtime: out of memory\n", stderr);
+        exit(1);
+    }
+    return q;
+}
+
 static bel_val *bel_val_new(bel_val v) {
     bel_val *p = bel_xmalloc(sizeof *p);
     *p = v;
@@ -535,6 +544,22 @@ void bel_render_value(FILE *out, bel_val v) {
         }
         fputc(']', out);
         break;
+    case BEL_MAP:
+        if (v.nmap == 0) {
+            fputs("[:]", out);
+            break;
+        }
+        fputc('[', out);
+        for (i = 0; i < v.nmap; i++) {
+            if (i > 0) {
+                fputs(", ", out);
+            }
+            bel_render_value(out, v.keys[i]);
+            fputs(": ", out);
+            bel_render_value(out, v.values[i]);
+        }
+        fputc(']', out);
+        break;
     case BEL_CAP:
         fputs("<capability ", out);
         fputs(v.s == NULL ? "" : v.s, out);
@@ -574,6 +599,8 @@ static const char *bel_type_name(bel_val v) {
         return "AuditEntry";
     case BEL_LIST:
         return "List";
+    case BEL_MAP:
+        return "Map";
     case BEL_RECORD:
     case BEL_ENUM:
         return v.type_name == NULL ? "value" : v.type_name;
@@ -1583,6 +1610,355 @@ bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col) {
     return bel_string(buf);
 }
 
+/* ------------------------------------------------------------------ */
+/* Collections (M15)                                                   */
+/* ------------------------------------------------------------------ */
+
+bel_val bel_list(bel_val *items, int n) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_LIST;
+    v.nitems = n;
+    if (n > 0) {
+        v.items = bel_xcalloc((size_t)n, sizeof *v.items);
+        memcpy(v.items, items, (size_t)n * sizeof *v.items);
+    }
+    return v;
+}
+
+bel_val bel_list_empty(void) { return bel_list(NULL, 0); }
+
+bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) {
+    bel_val out = list;
+    (void)g;
+    (void)line;
+    (void)col;
+    out.items = bel_xrealloc(out.items,
+                             (size_t)(out.nitems + 1) * sizeof *out.items);
+    out.items[out.nitems] = v;
+    out.nitems++;
+    return out;
+}
+
+bel_val bel_map(bel_val *keys, bel_val *values, int n) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_MAP;
+    v.nmap = n;
+    if (n > 0) {
+        v.keys = bel_xcalloc((size_t)n, sizeof *v.keys);
+        v.values = bel_xcalloc((size_t)n, sizeof *v.values);
+        memcpy(v.keys, keys, (size_t)n * sizeof *v.keys);
+        memcpy(v.values, values, (size_t)n * sizeof *v.values);
+    }
+    return v;
+}
+
+/* bel_key_eq compares map keys by scalar equality. Aggregate keys are not
+ * supported, mirroring interp.keyEqual. */
+static int bel_key_eq(bel_val a, bel_val b) {
+    if (a.tag != b.tag) {
+        return 0;
+    }
+    switch (a.tag) {
+    case BEL_INT:
+        return a.i == b.i;
+    case BEL_STRING:
+    case BEL_ATOM:
+        return strcmp(a.s == NULL ? "" : a.s, b.s == NULL ? "" : b.s) == 0;
+    case BEL_BOOL:
+        return a.b == b.b;
+    case BEL_UNIT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int bel_map_index(bel_val m, bel_val k) {
+    int i;
+    for (i = 0; i < m.nmap; i++) {
+        if (bel_key_eq(m.keys[i], k)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bel_val bel_list_len(bel_gym *g, bel_val v, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_int((int64_t)v.nitems);
+}
+
+bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col) {
+    bel_val out;
+    (void)g;
+    (void)line;
+    (void)col;
+    out = v;
+    out.items = bel_xcalloc((size_t)(v.nitems + 1), sizeof *out.items);
+    if (v.nitems > 0) {
+        memcpy(out.items, v.items, (size_t)v.nitems * sizeof *out.items);
+    }
+    out.items[v.nitems] = x;
+    out.nitems = v.nitems + 1;
+    return out;
+}
+
+bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
+    char h1[128];
+    char h2[64];
+    const char *hints[2];
+    int64_t idx;
+    (void)g;
+    if (i.tag != BEL_INT) {
+        char msg[160];
+        snprintf(msg, sizeof msg,
+                 "`get` expects an Int index, got %s", bel_type_name(i));
+        hints[0] = "signature: `List.get(index: Int)`";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    idx = i.i;
+    if (idx < 0 || idx >= (int64_t)v.nitems) {
+        snprintf(h1, sizeof h1,
+                 "index %" PRId64 " is outside 0..%d", idx, v.nitems - 1);
+        snprintf(h2, sizeof h2, "list length: %d", v.nitems);
+        hints[0] = h1;
+        hints[1] = h2;
+        bel_die("E_RUNTIME", line, col, "index out of bounds", hints, 2);
+    }
+    return v.items[idx];
+}
+
+bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col) {
+    const char *hints[2];
+    (void)g;
+    if (v.nitems == 0) {
+        hints[0] = "the list is empty; `first()` requires at least one element";
+        hints[1] = "guard with a length check or use `get(0)` after proving non-emptiness";
+        bel_die("E_RUNTIME", line, col,
+                "cannot take `first()` of an empty list", hints, 2);
+    }
+    return v.items[0];
+}
+
+bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {
+    char msg[192];
+    const char *hints[2];
+    uint64_t total = 0;
+    int i;
+    (void)g;
+    for (i = 0; i < v.nitems; i++) {
+        if (v.items[i].tag != BEL_INT) {
+            snprintf(msg, sizeof msg,
+                     "sum requires Int elements, got %s at index %d",
+                     bel_type_name(v.items[i]), i);
+            hints[0] = "`sum()` aggregates `List<Int>`";
+            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        total += (uint64_t)v.items[i].i;
+    }
+    return bel_int((int64_t)total);
+}
+
+bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_int((int64_t)m.nmap);
+}
+
+bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
+    const char *hints[2];
+    int i;
+    (void)g;
+    i = bel_map_index(m, k);
+    if (i < 0) {
+        hints[0] = "`Map.get(key)` requires the key to be present";
+        hints[1] = "check `keys()` or provide the key";
+        bel_die("E_RUNTIME", line, col, "key not found", hints, 2);
+    }
+    return m.values[i];
+}
+
+bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col) {
+    bel_val out = m;
+    int i;
+    (void)g;
+    (void)line;
+    (void)col;
+    i = bel_map_index(m, k);
+    if (i >= 0) {
+        out.values = bel_xcalloc((size_t)out.nmap, sizeof *out.values);
+        memcpy(out.values, m.values, (size_t)m.nmap * sizeof *out.values);
+        out.values[i] = v;
+        out.keys = bel_xcalloc((size_t)out.nmap, sizeof *out.keys);
+        memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
+        return out;
+    }
+    out.keys = bel_xcalloc((size_t)(m.nmap + 1), sizeof *out.keys);
+    out.values = bel_xcalloc((size_t)(m.nmap + 1), sizeof *out.values);
+    if (m.nmap > 0) {
+        memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
+        memcpy(out.values, m.values, (size_t)m.nmap * sizeof *out.values);
+    }
+    out.keys[m.nmap] = k;
+    out.values[m.nmap] = v;
+    out.nmap = m.nmap + 1;
+    return out;
+}
+
+bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col) {
+    bel_val out;
+    int i;
+    (void)g;
+    (void)line;
+    (void)col;
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_LIST;
+    out.nitems = m.nmap;
+    if (m.nmap > 0) {
+        out.items = bel_xcalloc((size_t)m.nmap, sizeof *out.items);
+        for (i = 0; i < m.nmap; i++) {
+            out.items[i] = m.keys[i];
+        }
+    }
+    return out;
+}
+
+bel_val bel_map_values(bel_gym *g, bel_val m, int line, int col) {
+    bel_val out;
+    int i;
+    (void)g;
+    (void)line;
+    (void)col;
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_LIST;
+    out.nitems = m.nmap;
+    if (m.nmap > 0) {
+        out.items = bel_xcalloc((size_t)m.nmap, sizeof *out.items);
+        for (i = 0; i < m.nmap; i++) {
+            out.items[i] = m.values[i];
+        }
+    }
+    return out;
+}
+
+bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col) {
+    char msg[160];
+    const char *hints[2];
+    (void)g;
+    if (v.tag != BEL_LIST) {
+        snprintf(msg, sizeof msg,
+                 "comprehension source must be a List, got %s",
+                 bel_type_name(v));
+        hints[0] = "a comprehension is `[expr for x in xs where cond]`";
+        hints[1] = "xs must be a List<T>; bind it as `let xs: List<Int> = [...]` first";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    return v;
+}
+
+/* bel_collection_call dispatches a collection method by the receiver's runtime
+ * tag. This mirrors interp.callCollection exactly: same method set, same
+ * immutable push/set, same E_RUNTIME wording for bounds and missing keys. */
+static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
+                                   bel_val *args, int nargs, int line, int col) {
+    char msg[256];
+    char hint[256];
+    const char *hints[2];
+    if (recv.tag == BEL_LIST) {
+        if (strcmp(method, "len") == 0 || strcmp(method, "count") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col, "`len` takes no arguments", NULL, 0);
+            }
+            return bel_list_len(g, recv, line, col);
+        }
+        if (strcmp(method, "push") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`push` takes exactly one argument", NULL, 0);
+            }
+            return bel_list_push(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "get") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`get` takes exactly one argument", NULL, 0);
+            }
+            return bel_list_get(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "first") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`first` takes no arguments", NULL, 0);
+            }
+            return bel_list_first(g, recv, line, col);
+        }
+        if (strcmp(method, "sum") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`sum` takes no arguments", NULL, 0);
+            }
+            return bel_list_sum(g, recv, line, col);
+        }
+        snprintf(msg, sizeof msg,
+                 "value of type List has no method `%s`", method);
+        snprintf(hint, sizeof hint,
+                 "available methods on `List`: count, first, get, len, push, sum");
+        hints[0] = hint;
+        hints[1] = "collection methods resolve on the receiver's type";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    if (recv.tag == BEL_MAP) {
+        if (strcmp(method, "len") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col, "`len` takes no arguments", NULL, 0);
+            }
+            return bel_map_len(g, recv, line, col);
+        }
+        if (strcmp(method, "get") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`get` takes exactly one argument", NULL, 0);
+            }
+            return bel_map_get(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "set") == 0) {
+            if (nargs != 2) {
+                bel_die("E_RUNTIME", line, col,
+                        "`set` takes exactly two arguments", NULL, 0);
+            }
+            return bel_map_set(g, recv, args[0], args[1], line, col);
+        }
+        if (strcmp(method, "keys") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`keys` takes no arguments", NULL, 0);
+            }
+            return bel_map_keys(g, recv, line, col);
+        }
+        if (strcmp(method, "values") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`values` takes no arguments", NULL, 0);
+            }
+            return bel_map_values(g, recv, line, col);
+        }
+        snprintf(msg, sizeof msg,
+                 "value of type Map has no method `%s`", method);
+        snprintf(hint, sizeof hint,
+                 "available methods on `Map`: get, keys, len, set, values");
+        hints[0] = hint;
+        hints[1] = "collection methods resolve on the receiver's type";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    return bel_unit();
+}
+
 /* bel_builtin_call dispatches a type-directed method by the receiver's runtime
  * tag. This mirrors interp.callBuiltin: no static type is needed, so the C
  * backend and the interpreter agree even when a value's type was Unknown at
@@ -1876,7 +2252,10 @@ bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
     const char *hints[3];
 
     /* Type-directed built-in methods resolve by runtime tag, exactly as
-     * interp.dispatch does (M10). */
+     * interp.dispatch does (M10). Collections are routed first (M15). */
+    if (recv.tag == BEL_LIST || recv.tag == BEL_MAP) {
+        return bel_collection_call(g, recv, method, args, nargs, line, col);
+    }
     if (recv.tag == BEL_STRING || recv.tag == BEL_INT) {
         return bel_builtin_call(g, recv, method, args, nargs, line, col);
     }

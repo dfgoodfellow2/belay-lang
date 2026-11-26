@@ -151,6 +151,8 @@ type sortKind int
 const (
 	sortInt sortKind = iota
 	sortString
+	sortList
+	sortMap
 	sortOpaque
 )
 
@@ -260,6 +262,15 @@ func (c *vcContext) zero() string {
 		return "(_ bv0 64)"
 	}
 	return "0"
+}
+
+// one is the multiplicative identity in the current mode, used by the
+// len-append rewrite's `+ 1`.
+func (c *vcContext) one() string {
+	if c.mode == modeBV {
+		return "(_ bv1 64)"
+	}
+	return "1"
 }
 
 // arithSMT applies an arithmetic operator in the current mode. The Int branch
@@ -483,11 +494,16 @@ func (c *vcContext) lenFunction() string {
 	return c.lenFn
 }
 
-// lenOf returns the SMT Int term for a string term's byte length. A known
-// length (a literal, or a concat whose parts are known) is reused directly;
-// otherwise the uninterpreted len function is applied.
+// lenOf returns the SMT Int term for a string/list/map term's length. A known
+// length (a literal, a concat sum, a pushed list, or a literal collection) is
+// reused directly; otherwise the uninterpreted len function is applied.
 func (c *vcContext) lenOf(t term) (string, bool) {
-	if t.sort != sortString || t.boolean {
+	switch t.sort {
+	case sortString, sortList, sortMap:
+	default:
+		return "", false
+	}
+	if t.boolean {
 		return "", false
 	}
 	if t.lenSmt != "" {
@@ -530,6 +546,82 @@ func (c *vcContext) concatTerm(l, r term) (term, bool) {
 		sort:   sortString,
 		lenSmt: c.arithSMT("+", ll, rl),
 	}, true
+}
+
+// listFunction declares one shared uninterpreted `(U U) -> U` function. It backs
+// `push`: the list VALUE is opaque, but its length is carried by construction.
+func (c *vcContext) listFunction(name string) string {
+	key := "listfun:" + name
+	if fn, ok := c.strFuns[key]; ok {
+		return fn
+	}
+	fn := c.unique(sanitize(name))
+	c.strFuns[key] = fn
+	c.decls = append(c.decls, "(declare-fun "+fn+" (U U) U)")
+	return fn
+}
+
+// pushTerm builds the term for `xs.push(x)`: an opaque U value carrying the
+// len-append lemma by construction, `len(xs.push(x)) = len(xs) + 1`. This is
+// the list mirror of the len-concat rewrite, so a length claim about an append
+// needs no axiom and no search.
+func (c *vcContext) pushTerm(recv, elem term) (term, bool) {
+	if recv.sort != sortList || recv.boolean {
+		return term{}, false
+	}
+	ll, ok := c.lenOf(recv)
+	if !ok {
+		return term{}, false
+	}
+	name := c.listFunction("push")
+	return term{
+		smt:    "(" + name + " " + recv.smt + " " + elem.smt + ")",
+		sort:   sortList,
+		lenSmt: c.arithSMT("+", ll, c.one()),
+	}, true
+}
+
+// listLitTerm declares an opaque list constant for a literal, carrying its exact
+// length (the element count). Equal literal renderings share one constant.
+func (c *vcContext) listLitTerm(x *syntax.ListExpr) term {
+	display := syntax.RenderBodyExpr(x)
+	key := "listlit:" + display
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	t := c.declareConst(key, display, sortList)
+	t.lenSmt = c.lengthLiteral(len(x.Elems))
+	c.symbols[key] = t
+	return t
+}
+
+// mapLitTerm declares an opaque map constant for a literal, carrying its length
+// (the entry count). Insertion order is a runtime property; only the count is
+// interpreted here.
+func (c *vcContext) mapLitTerm(x *syntax.MapExpr) term {
+	display := syntax.RenderBodyExpr(x)
+	key := "maplit:" + display
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	t := c.declareConst(key, display, sortMap)
+	t.lenSmt = c.lengthLiteral(len(x.Entries))
+	c.symbols[key] = t
+	return t
+}
+
+// comprehensionTerm declares an opaque list constant for a comprehension. Its
+// length depends on the filter, so no exact length is claimed; `len()` over it
+// uses the uninterpreted len function.
+func (c *vcContext) comprehensionTerm(x *syntax.ComprehensionExpr) term {
+	display := syntax.RenderBodyExpr(x)
+	key := "comp:" + display
+	if t, ok := c.symbols[key]; ok {
+		return t
+	}
+	t := c.declareConst(key, display, sortList)
+	c.symbols[key] = t
+	return t
 }
 
 // opaqueFun applies an uninterpreted Boolean function. The symbol is keyed by
@@ -765,14 +857,10 @@ func (c *vcContext) lawLen(x *syntax.CallExpr, lookup lookupFunc) (term, bool, s
 	if !ok {
 		return term{}, false, reason
 	}
-	if inner.sort != sortString || inner.boolean {
-		return term{}, false, "`len` is defined over String terms"
+	if ls, ok := c.lenOf(inner); ok {
+		return intTerm(ls), true, ""
 	}
-	ls, ok := c.lenOf(inner)
-	if !ok {
-		return term{}, false, "`len` argument has no provable byte length"
-	}
-	return intTerm(ls), true, ""
+	return term{}, false, "`len` is defined over String, List, and Map terms"
 }
 
 // lawBin translates a law claim's term arithmetic (M12):
@@ -903,12 +991,20 @@ func sortOfType(t *syntax.Type) sortKind {
 	if t == nil {
 		return sortOpaque
 	}
-	if t.Kind == syntax.TypeName && len(t.Args) == 0 {
+	if t.Kind == syntax.TypeName {
 		switch t.Name {
 		case "Int":
-			return sortInt
+			if len(t.Args) == 0 {
+				return sortInt
+			}
 		case "String":
-			return sortString
+			if len(t.Args) == 0 {
+				return sortString
+			}
+		case "List":
+			return sortList
+		case "Map":
+			return sortMap
 		}
 	}
 	return sortOpaque
@@ -966,6 +1062,12 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 		return c.binTerm(x)
 	case *syntax.CallBodyExpr:
 		return c.methodTerm(x)
+	case *syntax.ListExpr:
+		return c.listLitTerm(x), true, ""
+	case *syntax.MapExpr:
+		return c.mapLitTerm(x), true, ""
+	case *syntax.ComprehensionExpr:
+		return c.comprehensionTerm(x), true, ""
 	case *syntax.IfExpr:
 		return c.ifTerm(x)
 	case *syntax.WhenExpr:
@@ -974,31 +1076,48 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and other methods stay opaque)"
 }
 
-// methodTerm translates the one provable built-in method call: `.len()` on a
-// String receiver. The receiver's term carries its length (a literal length, a
-// concat sum, or the uninterpreted len function), so the result is an SMT Int.
-// Every other built-in method (prefix, suffix, contains, quote, to_str) is
-// opaque: the claim language has no string theory to decide it.
+// methodTerm translates the provable built-in method calls: `.len()` on a
+// String, List, or Map receiver, and `.push(...)` on a List. A receiver's term
+// carries its length (a literal count, a concat sum, or a pushed list's
+// `len + 1`), so a length question is SMT Int arithmetic. Every other method
+// (prefix, suffix, contains, quote, to_str, get, first, sum, set, keys,
+// values) is opaque: the claim language has no theory to decide it.
 func (c *vcContext) methodTerm(x *syntax.CallBodyExpr) (term, bool, string) {
 	method, recvExpr, ok := methodReceiver(x.Callee)
 	if !ok {
 		return term{}, false, "call `" + syntax.RenderBodyExpr(x) + "` is outside the provable body fragment"
 	}
-	if method != "len" || len(x.Args) != 0 {
-		return term{}, false, "method `" + method + "` on a String is opaque; only `len` is provable"
-	}
 	recv, ok, reason := c.bodyTerm(recvExpr)
 	if !ok {
 		return term{}, false, reason
 	}
-	if recv.sort != sortString {
-		return term{}, false, "`len` is defined over String receivers"
+	switch method {
+	case "len":
+		if len(x.Args) != 0 {
+			return term{}, false, "`len` takes no arguments"
+		}
+		ls, ok := c.lenOf(recv)
+		if !ok {
+			return term{}, false, "`len` is defined over String, List, and Map receivers"
+		}
+		return term{smt: ls, sort: sortInt}, true, ""
+	case "push":
+		if len(x.Args) != 1 {
+			return term{}, false, "`push` takes exactly one argument"
+		}
+		// The pushed value's identity does not affect the length, and its
+		// term may have any sort (Int, String, another list). Represent it as
+		// an opaque U constant so the push function keeps one fixed SMT
+		// signature while the len-append rewrite still applies.
+		elem := c.literalConst("pushelem", syntax.RenderBodyExpr(x.Args[0]))
+		t, ok := c.pushTerm(recv, elem)
+		if !ok {
+			return term{}, false, "`push` is defined over List receivers"
+		}
+		c.skip(syntax.RenderBodyExpr(x), "list push is opaque; only its length is provable (len-append lemma)")
+		return t, true, ""
 	}
-	ls, ok := c.lenOf(recv)
-	if !ok {
-		return term{}, false, "receiver has no provable byte length"
-	}
-	return term{smt: ls, sort: sortInt}, true, ""
+	return term{}, false, "method `" + method + "` on a collection is opaque; only `len` and `push` lengths are provable"
 }
 
 // methodReceiver splits a method callee into its method name and receiver
@@ -1331,13 +1450,16 @@ func isConstInt(e syntax.BodyExpr) bool {
 }
 
 // operatorRoot reports whether a binding's value is an operator, if/else,
-// when, or provable-length expression, the values that need let-inlining.
+// when, collection literal/comprehension, or provable-length expression, the
+// values that need let-inlining.
 func operatorRoot(e syntax.BodyExpr) bool {
 	switch unparen(e).(type) {
-	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr, *syntax.WhenExpr:
+	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr, *syntax.WhenExpr,
+		*syntax.ListExpr, *syntax.MapExpr, *syntax.ComprehensionExpr:
 		return true
 	case *syntax.CallBodyExpr:
-		return isLenMethodCall(unparen(e).(*syntax.CallBodyExpr))
+		c := unparen(e).(*syntax.CallBodyExpr)
+		return isLenMethodCall(c) || isPushMethodCall(c)
 	}
 	return false
 }
@@ -1350,6 +1472,16 @@ func isLenMethodCall(x *syntax.CallBodyExpr) bool {
 	}
 	method, _, ok := methodReceiver(x.Callee)
 	return ok && method == "len"
+}
+
+// isPushMethodCall reports whether e is a one-argument `.push(...)` call, whose
+// length is provable by the len-append rewrite.
+func isPushMethodCall(x *syntax.CallBodyExpr) bool {
+	if len(x.Args) != 1 {
+		return false
+	}
+	method, _, ok := methodReceiver(x.Callee)
+	return ok && method == "push"
 }
 
 // firstReason returns reason when non-empty, else fallback.
@@ -1624,6 +1756,17 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 				c.inline[st.Name] = t
 				c.symbols[st.Name] = t
 				sorts[st.Name] = sortString
+			case ok && t.sort == sortList && s == sortList:
+				// A list literal or a push is opaque as a value, but carries a
+				// provable length (literal count, or `len(xs) + 1`), so the
+				// len-append rewrite inlines through the binding.
+				c.inline[st.Name] = t
+				c.symbols[st.Name] = t
+				sorts[st.Name] = sortList
+			case ok && t.sort == sortMap && s == sortMap:
+				c.inline[st.Name] = t
+				c.symbols[st.Name] = t
+				sorts[st.Name] = sortMap
 			default:
 				ot := c.declareConst(st.Name, st.Name, s)
 				sorts[st.Name] = s
@@ -1691,6 +1834,14 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 				c.inline["result"] = t
 				c.symbols["result"] = t
 				sorts["result"] = sortString
+			} else if ok && t.sort == sortList && s == sortList {
+				c.inline["result"] = t
+				c.symbols["result"] = t
+				sorts["result"] = sortList
+			} else if ok && t.sort == sortMap && s == sortMap {
+				c.inline["result"] = t
+				c.symbols["result"] = t
+				sorts["result"] = sortMap
 			} else {
 				rt := c.declareConst("result", "result", s)
 				sorts["result"] = s
@@ -1798,14 +1949,25 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 		}
 		return sortOpaque
 	case *syntax.CallBodyExpr:
-		// `len()` is the one built-in method with an SMT Int result; the
-		// others (prefix, suffix, contains, quote, to_str) stay opaque.
-		if m, recv, ok := methodReceiver(x.Callee); ok && m == "len" {
-			if rs := sortOfValue(recv, sorts); rs == sortString {
+		// `len()` is the one built-in method with an SMT Int result;
+		// `push` returns a list whose length is `len + 1`. Other methods stay
+		// opaque.
+		if m, recv, ok := methodReceiver(x.Callee); ok {
+			rs := sortOfValue(recv, sorts)
+			switch {
+			case m == "len" && (rs == sortString || rs == sortList || rs == sortMap):
 				return sortInt
+			case m == "push" && rs == sortList:
+				return sortList
 			}
 		}
 		return sortOpaque
+	case *syntax.ListExpr:
+		return sortList
+	case *syntax.MapExpr:
+		return sortMap
+	case *syntax.ComprehensionExpr:
+		return sortList
 	case *syntax.IfExpr:
 		ts := branchSort(x.Then, sorts)
 		es := branchSort(x.Else, sorts)

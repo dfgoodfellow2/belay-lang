@@ -312,6 +312,8 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		return p.parseWhen()
 	case TokLBrace:
 		return p.parseUpdate()
+	case TokLBracket:
+		return p.parseBracketLiteral()
 	case TokIf, TokElse:
 		p.legacyIfElse(t)
 		return nil
@@ -330,6 +332,149 @@ func (p *parser) parseBodyAtom() BodyExpr {
 			"found "+describeToken(t))
 		return nil
 	}
+}
+
+// parseBracketLiteral parses the whole bracket family in expression position:
+// `[a, b]` (list), `[k: v, ...]` (map), `[:]` (empty map), `[]` (empty list),
+// and `[body for x in source where cond]` (comprehension). Braces remain blocks
+// and record updates only; the bracket is the collection shape. The
+// disambiguator is a colon per pair: a first expression followed by `:` is a
+// map, a first expression followed by `for` is a comprehension, anything else
+// is a list.
+func (p *parser) parseBracketLiteral() BodyExpr {
+	open := p.next() // [
+	p.skipNewlines()
+
+	if p.peek().Kind == TokColon {
+		// `[:]` is the empty map.
+		p.next()
+		p.skipNewlines()
+		if !p.want(TokRBracket, "`]` closing the empty map `[:]`",
+			"the empty map literal is written `[:]`; the empty list is `[]`") {
+			return nil
+		}
+		return &MapExpr{Line: open.Line, Col: open.Col}
+	}
+	if p.peek().Kind == TokRBracket {
+		p.next()
+		return &ListExpr{Line: open.Line, Col: open.Col}
+	}
+
+	first := p.parseBodyExpr()
+	if p.err != nil {
+		return nil
+	}
+	p.skipNewlines()
+
+	if p.peek().Kind == TokFor {
+		return p.parseComprehension(open, first)
+	}
+	if p.peek().Kind == TokColon {
+		return p.parseMapEntries(open, first)
+	}
+	return p.parseListElems(open, first)
+}
+
+// parseListElems continues a list literal after its first element.
+func (p *parser) parseListElems(open Token, first BodyExpr) BodyExpr {
+	elems := []BodyExpr{first}
+	for {
+		p.skipNewlines()
+		if p.accept(TokRBracket) {
+			return &ListExpr{Elems: elems, Line: open.Line, Col: open.Col}
+		}
+		if !p.want(TokComma, "`,` or `]` after a list element",
+			"a list literal is `[expr, ...]`; a map literal pairs each key with `: value`") {
+			return nil
+		}
+		p.skipNewlines()
+		if p.accept(TokRBracket) {
+			return &ListExpr{Elems: elems, Line: open.Line, Col: open.Col}
+		}
+		e := p.parseBodyExpr()
+		if p.err != nil {
+			return nil
+		}
+		elems = append(elems, e)
+	}
+}
+
+// parseMapEntries continues a map literal after its first key expression, which
+// is followed by `:`. Keys and values are full body expressions.
+func (p *parser) parseMapEntries(open Token, firstKey BodyExpr) BodyExpr {
+	m := &MapExpr{Line: open.Line, Col: open.Col}
+	key := firstKey
+	for {
+		if !p.want(TokColon, "`:` after a map key",
+			"a map literal is `[key: value, ...]`; a list literal has no colons") {
+			return nil
+		}
+		p.skipNewlines()
+		value := p.parseBodyExpr()
+		if p.err != nil {
+			return nil
+		}
+		line, col := bodyExprPos(key)
+		m.Entries = append(m.Entries, MapEntry{Key: key, Value: value, Line: line, Col: col})
+		p.skipNewlines()
+		if p.accept(TokRBracket) {
+			return m
+		}
+		if !p.want(TokComma, "`,` or `]` after a map entry",
+			"a map literal is `[key: value, ...]`") {
+			return nil
+		}
+		p.skipNewlines()
+		if p.accept(TokRBracket) {
+			return m
+		}
+		key = p.parseBodyExpr()
+		if p.err != nil {
+			return nil
+		}
+		p.skipNewlines()
+	}
+}
+
+// parseComprehension parses `[body for x in source where cond]` after the body
+// expression and the `for` keyword. The filter is optional; when present it is
+// a Bool body expression (data filtering, not control flow).
+func (p *parser) parseComprehension(open Token, body BodyExpr) BodyExpr {
+	p.next() // for
+	name := p.expectIdent("comprehension variable name")
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokIn, "`in` and a list expression after the comprehension variable",
+		"a comprehension is `[expr for x in xs where cond]`") {
+		return nil
+	}
+	p.skipNewlines()
+	source := p.parseBodyExpr()
+	if p.err != nil {
+		return nil
+	}
+	c := &ComprehensionExpr{
+		Body:   body,
+		Var:    name,
+		Source: source,
+		Line:   open.Line,
+		Col:    open.Col,
+	}
+	p.skipNewlines()
+	if p.accept(TokWhere) {
+		p.skipNewlines()
+		c.Where = p.parseBodyExpr()
+		if p.err != nil {
+			return nil
+		}
+		p.skipNewlines()
+	}
+	if !p.want(TokRBracket, "`]` closing the comprehension",
+		"a comprehension is `[expr for x in xs where cond]`") {
+		return nil
+	}
+	return c
 }
 
 // parseUpdate parses `{ recv | field = value, ... }` in expression position.
@@ -670,6 +815,19 @@ func (p *parser) requireValue(e BodyExpr) {
 		for _, f := range x.Fields {
 			p.requireValue(f.Value)
 		}
+	case *ListExpr:
+		for _, e := range x.Elems {
+			p.requireValue(e)
+		}
+	case *MapExpr:
+		for _, e := range x.Entries {
+			p.requireValue(e.Key)
+			p.requireValue(e.Value)
+		}
+	case *ComprehensionExpr:
+		p.requireValue(x.Body)
+		p.requireValue(x.Source)
+		p.requireValue(x.Where)
 	case *ParenBodyExpr:
 		p.requireValue(x.Inner)
 	}
@@ -722,6 +880,12 @@ func bodyExprPos(e BodyExpr) (int, int) {
 	case *NamedArgExpr:
 		return x.Line, x.Col
 	case *UpdateExpr:
+		return x.Line, x.Col
+	case *ListExpr:
+		return x.Line, x.Col
+	case *MapExpr:
+		return x.Line, x.Col
+	case *ComprehensionExpr:
 		return x.Line, x.Col
 	case *BinExpr:
 		return x.Line, x.Col
@@ -946,6 +1110,28 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 			fields[i] = f.Name + " = " + renderExprPrec(f.Value, PrecIfExpr)
 		}
 		return "{ " + renderExprPrec(x.Recv, PrecIfExpr) + " | " + strings.Join(fields, ", ") + " }"
+	case *ListExpr:
+		elems := make([]string, len(x.Elems))
+		for i, e := range x.Elems {
+			elems[i] = renderExprPrec(e, PrecIfExpr)
+		}
+		return "[" + strings.Join(elems, ", ") + "]"
+	case *MapExpr:
+		if len(x.Entries) == 0 {
+			return "[:]"
+		}
+		entries := make([]string, len(x.Entries))
+		for i, e := range x.Entries {
+			entries[i] = renderExprPrec(e.Key, PrecIfExpr) + ": " + renderExprPrec(e.Value, PrecIfExpr)
+		}
+		return "[" + strings.Join(entries, ", ") + "]"
+	case *ComprehensionExpr:
+		s := "[" + renderExprPrec(x.Body, PrecIfExpr) + " for " + x.Var + " in " +
+			renderExprPrec(x.Source, PrecIfExpr)
+		if x.Where != nil {
+			s += " where " + renderExprPrec(x.Where, PrecIfExpr)
+		}
+		return s + "]"
 	}
 	return ""
 }
@@ -1044,6 +1230,27 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 			out.Fields = append(out.Fields, UpdateField{Name: f.Name, Value: stripBodyExpr(f.Value)})
 		}
 		return out
+	case *ListExpr:
+		out := &ListExpr{}
+		for _, e := range x.Elems {
+			out.Elems = append(out.Elems, stripBodyExpr(e))
+		}
+		return out
+	case *MapExpr:
+		out := &MapExpr{}
+		for _, e := range x.Entries {
+			out.Entries = append(out.Entries, MapEntry{
+				Key: stripBodyExpr(e.Key), Value: stripBodyExpr(e.Value),
+			})
+		}
+		return out
+	case *ComprehensionExpr:
+		return &ComprehensionExpr{
+			Body:   stripBodyExpr(x.Body),
+			Var:    x.Var,
+			Source: stripBodyExpr(x.Source),
+			Where:  stripBodyExpr(x.Where),
+		}
 	case *BinExpr:
 		return &BinExpr{Op: x.Op, Left: stripBodyExpr(x.Left), Right: stripBodyExpr(x.Right)}
 	case *UnaryExpr:

@@ -1,6 +1,6 @@
-# Belay grammar (M14b surface syntax)
+# Belay grammar (M15 surface syntax)
 
-Status: **M14b**. This grammar is the surface accepted by the parser, checker,
+Status: **M15**. This grammar is the surface accepted by the parser, checker,
 interpreter, and C backend. It covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
@@ -12,8 +12,10 @@ sequences. M12 widens law claim operands to carry the body term grammar
 (arithmetic, `len(term)`, and `++` in length positions), so a central law can
 state a length sum. M13 adds `/` and `%` at the multiplicative tier, pinned to
 Go truncation everywhere, plus the `divisible_by` Base condition and the
-bitblast-retry proof tier over BV64. The `belay migrate` tool rewrites legacy
-if/else source.
+bitblast-retry proof tier over BV64. M15 adds collection literals and
+comprehensions: `[a, b]` is a list, `[k: v]` is a map, `[:]` is the empty map,
+and `[expr for x in xs where cond]` filters and maps in one pass. The `belay
+migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -62,7 +64,6 @@ Comparison   := Term [ ("==" | "!=" | "<" | "<=" | "in") Term ]
 Term         := Postfix (("+" | "-" | "++" | "*") Term)*   # additive tier and below
 Postfix      := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
 Atom         := STRING | INT | NAME | "(" Claim ")"
-
 Type         := TypeAtom ("|" TypeAtom)*
 TypeAtom     := NAME [ TypeArgs ]
 TypeArgs     := "<" Type ("," Type)* [","] ">"
@@ -138,7 +139,14 @@ Expr       := Binary
 Binary     := Unary (binop Unary)*         # precedence climbing, see the table
 Unary      := "-" Unary | Postfix
 Postfix    := Atom ( "(" Args? ")" | "." ident )*
-Atom       := sym | string | int | atom | "(" Expr ")" | WhenExpr | "..."
+Atom       := sym | string | int | atom | "(" Expr ")" | WhenExpr | "..." |
+              ListLit | MapLit | Comprehension          # M15 collection family
+WhenExpr   := "when" Citation "{" Body "}"
+              ("else" (WhenExpr | "{" Body "}"))?
+ListLit    := "[" [ Expr ("," Expr)* [","] ] "]"
+MapLit     := "[" ":" "]"                            # empty map
+            | "[" Expr ":" Expr ("," Expr ":" Expr)* [","] "]"
+Comprehension := "[" Expr "for" ident "in" Expr ("where" Expr)? "]"
 WhenExpr   := "when" Citation "{" Body "}"
               ("else" (WhenExpr | "{" Body "}"))?
 Citation   := NAME ("(" CondArgs ")")?     # Bool verb or Bool symbol
@@ -417,6 +425,93 @@ Rules:
    is PROVEN with no function binding: both sides rewrite to the same length
    sum, a reflexive identity for the solver.
 
+## M15 collections and comprehensions
+
+```ebnf
+ListLit       := "[" [ Expr ("," Expr)* [","] ] "]"
+MapLit        := "[" ":" "]"                        # empty map
+               | "[" Expr ":" Expr ("," Expr ":" Expr)* [","] "]"
+Comprehension := "[" Expr "for" ident "in" Expr ("where" Expr)? "]"
+```
+
+Rules:
+
+1. **The bracket family; braces stay blocks-only.** A list is `[a, b]`; a map
+   is `[k: v, ...]`; the empty map is `[:]` and the empty list is `[]`. Braces
+   remain blocks and record updates; no collection ever uses them. Shape
+   disambiguation is one rule: **a colon per pair means a map**. A first
+   expression followed by `:` is a map; followed by `for` it is a
+   comprehension; anything else is a list. Elements, keys, and values are full
+   body expressions, so M7 operators (`+ - * / % ++`, comparisons,
+   `and/or/implies`, calls, fields, `when`) compose inside literals.
+2. **No self-inferred literal type.** A collection literal must be typed by its
+   context — a `let` annotation, a parameter type, a return type, or a call
+   argument. A bare literal is `E_TYPE` with the hint
+   `collection literal requires a type — annotate the binding`:
+   `let m: Map<String, Int> = ["apsis": 1]`. Element types are homogeneous: a
+   mixed literal is an element-wise `E_TYPE`.
+3. **Types.** `List<T>` and `Map<K, V>` are ordinary parametric type
+   applications (the same `Name<Args>` grammar as capability types), parsed by
+   the existing type parser. They are first-class: parameters, return types,
+   fields, and bindings.
+4. **Methods (parametric).** The builtin table gains collection receivers and
+   substitutes the receiver's type arguments into `$E`/`$K`/`$V` templates:
+
+   | Receiver | Method | Signature |
+   |----------|--------|-----------|
+   | `List<T>` | `len` | `len() -> Int` |
+   | `List<T>` | `count` | `count() -> Int` |
+   | `List<T>` | `push` | `push(value: T) -> List<T>` |
+   | `List<T>` | `get` | `get(index: Int) -> T` |
+   | `List<T>` | `first` | `first() -> T` |
+   | `List<T>` | `sum` | `sum() -> Int` (requires `List<Int>`) |
+   | `Map<K, V>` | `get` | `get(key: K) -> V` |
+   | `Map<K, V>` | `set` | `set(key: K, value: V) -> Map<K, V>` |
+   | `Map<K, V>` | `len` | `len() -> Int` |
+   | `Map<K, V>` | `keys` | `keys() -> List<K>` |
+   | `Map<K, V>` | `values` | `values() -> List<V>` |
+
+   `push` and `set` are **immutable**: they return a new collection and leave
+   the receiver unchanged, matching record update. Bounds and lookup follow the
+   division precedent: a literal index against a list of statically known
+   length that is out of range is rejected at check time (and `first()` on a
+   known-empty list too); every other case is an `E_RUNTIME` check
+   (`index out of bounds`, `key not found`, `first()` on an empty list,
+   `sum requires Int elements`). No symbolic interval prover is wired into the
+   body VC path for bounds.
+5. **Deterministic iteration.** A map is insertion-ordered: the runtime stores
+   parallel key/value arrays in insertion order, `set` updates a key in place
+   (keeping its position) or appends a new one, and `keys()`/`values()` and
+   canonical rendering follow that order. There is no hash order to disagree
+   between the interpreter and C. Duplicate literal keys are last-wins at the
+   first position. Map equality is by key association; list equality is
+   element-wise.
+6. **Comprehensions.** `[expr for x in xs where cond]` iterates `xs` (which
+   must be `List<T>`), binds `x: T`, optionally filters with `cond`, and
+   produces `List<U>` where `U` is `expr`'s type. The `where` filter is a Bool
+   **expression** (M7 operators allowed; the comparison surface is `<`/`<=`
+   because `>`/`>=` are absent). This is **data filtering, not control flow**:
+   unlike a `when` branch, whose condition is a citation, a comprehension
+   produces a value and never branches program control. A comprehension is the
+   one collection expression with a self-inferred type, because the source
+   supplies the element type; an expected `List<T>` additionally checks the
+   body against `T`. Each element charges one fuel tick in both runtimes.
+7. **Taint composes element-wise.** `List<Tainted<X>>` may not flow into
+   `List<X>` (the element is tainted); a tainted element read is
+   `Tainted<X>`; `Map<K, Tainted<V>>` behaves the same for values and keys. The
+   property is static-only: runtime collections carry no tags.
+8. **Proofs: len-append.** `.len()` on a list or map is an SMT Int when its
+   length is known: a literal carries its entry count, and `xs.push(x)` carries
+   `(+ (len xs) 1)` **by construction** — the len-append rewrite, the list
+   mirror of len-concat. `testdata/proof_len_append.belay` is PROVEN with no
+   axiom. The pushed element is represented as an opaque `U` constant
+   (`pushelem`), so the push function keeps one `(U U) U` SMT signature and the
+   element's sort never leaks into the length term. Non-length collection
+   claims (contents, membership, ordering) stay opaque/UNKNOWN honestly; a
+   comprehension's length is unknown because the filter decides it.
+9. **Sets are deferred.** The roadmap names sets; M15 implements lists and maps
+   only, and no set literal or method exists.
+
 ## Operator precedence (pinned)
 
 The table below is the single source of truth (`syntax.BinaryOperators` in
@@ -509,7 +604,10 @@ There is exactly one formatted form. Everything below is enforced by
   `let name: Type = expr` (annotation preserved only when written).
 - **Body expressions:** minimal parentheses from the pinned precedence table,
   single spaces around every binary operator, no space after unary `-`, and
-  calls/field selections printed as written (`f(x)`, `x.f`). Parentheses are
+  calls/field selections printed as written (`f(x)`, `x.f`). Collection
+  literals print `[a, b]`, `[k: v]`, `[:]`, and
+  `[expr for x in xs where cond]` (no trailing comma; one space after `,` and
+  around `:`). Parentheses are
   emitted only when grouping or associativity demands them:
   - `a + b * c` stays bare; `(a + b) * c` keeps its parentheses.
   - `a implies b implies c` is right-associative and prints without inner

@@ -1,0 +1,45 @@
+# M15 differential: collections as values. Pins list and map literals, the
+# method table (len/count/first/get/sum/push; get/set/len/keys/values), the
+# immutable push/set semantics, insertion-ordered maps, and comprehensions with
+# and without a `where` filter. No taint is involved; taint is static-only.
+
+fn main(out: PrintCapability) -> Int
+{
+  let empty: List<Int> = []
+  let empty_map: Map<String, Int> = [:]
+  let _ = out.print(empty)
+  let _ = out.print(empty_map)
+
+  let xs: List<Int> = [3, 1, 4, 1, 5]
+  let _ = out.print(xs)
+  let _ = out.print(xs.len())
+  let _ = out.print(xs.count())
+  let _ = out.print(xs.first())
+  let _ = out.print(xs.get(2))
+  let _ = out.print(xs.sum())
+
+  let ys = xs.push(9)
+  let _ = out.print(xs)
+  let _ = out.print(ys)
+  let _ = out.print(ys.len())
+
+  let m: Map<String, Int> = ["apsis": 1, "gemini": 2]
+  let _ = out.print(m)
+  let _ = out.print(m.len())
+  let _ = out.print(m.get("gemini"))
+  let _ = out.print(m.keys())
+  let _ = out.print(m.values())
+
+  let m2 = m.set("aurora", 3)
+  let _ = out.print(m2)
+  let m3 = m2.set("apsis", 7)
+  let _ = out.print(m3)
+
+  let doubled = [x * 2 for x in xs where 1 < x]
+  let _ = out.print(doubled)
+  let grown = [x + 10 for x in xs]
+  let _ = out.print(grown)
+  let names = [s for s in m.keys() where s.contains("i")]
+  let _ = out.print(names)
+  0
+}
