@@ -18,8 +18,12 @@ import (
 // The law does double duty: it is the totality claim (proved by the normal
 // proof gate) and the dispatch declaration (its verb set is the case set).
 type Partition struct {
-	Name  string
-	Var   string
+	Name string
+	Var  string
+	// Type is the quantifier's declared type (canonical text). A dispatch's
+	// subject type must match it (M26): a String partition dispatched on an
+	// Int has no valid target and is not a total partition of the Int domain.
+	Type  string
 	Verbs []string
 }
 
@@ -64,7 +68,11 @@ func PartitionOf(law *syntax.LawDecl) (*Partition, bool) {
 		}
 		seen[v] = true
 	}
-	return &Partition{Name: law.Name, Var: variable, Verbs: verbs}, true
+	quantType := ""
+	if law.For[0].Type != nil {
+		quantType = law.For[0].Type.String()
+	}
+	return &Partition{Name: law.Name, Var: variable, Type: quantType, Verbs: verbs}, true
 }
 
 // collectPartitions indexes the partition laws declared in a file.
@@ -193,7 +201,41 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 		c.add(e)
 		return
 	}
-	_ = subjectType // resolved so an unknown dispatch subject is E_UNMATCHED_WORD
+	// M26: the subject's type must equal the law's quantifier type. Before
+	// M26 only the verb-name sets were compared, so a String partition
+	// dispatched on an Int was accepted, proved VACUOUS, and fell through at
+	// run time (Kimi #2). A mismatched subject cannot be a total partition.
+	if part.Type != "" && !subjectType.Unknown && subjectType.Text != part.Type {
+		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
+			"dispatch subject `"+d.Subject+"` has type `"+subjectType.String()+"`, but partition `"+d.Partition+"` quantifies over `"+part.Type+"`",
+			"the subject's type must equal the partition law's quantifier type",
+			"declare the law over the subject's type, or dispatch a value of the quantified type"))
+		return
+	}
+	// A partition verb is a predicate over the quantified value. When it is a
+	// Base condition verb with a declared argument sort, that sort must accept
+	// the quantifier type; otherwise the law is not a partition of its own
+	// domain.
+	if part.Type != "" {
+		for _, v := range part.Verbs {
+			base, ok := syntax.LookupBaseConditionVerb(v)
+			if !ok || len(base.Args) == 0 {
+				continue
+			}
+			want := ""
+			switch base.Args[0] {
+			case syntax.CondInt:
+				want = "Int"
+			case syntax.CondString:
+				want = "String"
+			}
+			if want != "" && want != part.Type {
+				c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
+					"partition verb `"+v+"` applies to `"+want+"`, but law `"+d.Partition+"` quantifies over `"+part.Type+"`",
+					"a partition's verbs must be predicates over the quantified type"))
+			}
+		}
+	}
 
 	seen := make(map[string]bool, len(part.Verbs))
 	inPartition := make(map[string]bool, len(part.Verbs))

@@ -297,6 +297,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
 		case *syntax.VerbDecl:
 			c.checkSignatureTypes(x.Params, nil, x.TypeParams, site, "verb `"+x.Name+"`")
+		case *syntax.LawDecl:
+			// M26: program-scoped laws join the z3-free advisory prover, so
+			// `belay check` never reports a false law as silently green
+			// (DeepSeek wave-2 #1). The claim is advisory; `belay proof`
+			// remains the enforcing gate.
+			c.auditLaw(x, site)
 		}
 	}
 	return &Result{Errors: c.errs, Summary: c.summary, Claims: c.contractClaims, Instantiations: c.instantiations}

@@ -73,6 +73,49 @@ func (c *checker) auditContracts(name string, params []syntax.Param, contracts [
 	}
 }
 
+// auditLaw runs the conservative z3-free prover over one program-scoped `law`
+// declaration (M26). A law is a claim universally quantified over its `for`
+// bindings; the bindings are the claimant's parameters. The interval prover
+// decides what it can and records everything else as an unproven obligation:
+// the requirement is that no law is ever silently green on the default command,
+// not that every law is decided without a solver.
+//
+// `law nonnegative: for n: Int; 0 <= n` is the motivating case: it is false
+// (n = -1), and with n unbounded the interval prover cannot refute it, so the
+// claim is reported `unproven` rather than omitted. `belay proof` still refutes
+// it with z3.
+func (c *checker) auditLaw(law *syntax.LawDecl, site syntax.DeclSite) {
+	if law == nil {
+		return
+	}
+	scope := NewScope(nil)
+	for _, q := range law.For {
+		scope.Define(Symbol{Name: q.Name, Type: FromSyntax(q.Type), Kind: SymParam})
+	}
+	p := newClaimant(c, scope)
+	for _, claim := range law.Claims {
+		tri := p.decide(claim, nil)
+		status := ClaimUnproven
+		reason := "outside the z3-free Boolean/linear fragment (opaque term, unbounded relation, or overflow-possible arithmetic)"
+		switch tri {
+		case claimTrue:
+			status = ClaimProven
+			reason = ""
+		case claimFalse:
+			status = ClaimViolated
+			reason = "the z3-free prover refuted the law"
+		}
+		c.contractClaims = append(c.contractClaims, ContractClaim{
+			Function: "law " + law.Name,
+			Claim:    "law " + law.Name + ": " + syntax.RenderClaim(claim),
+			Line:     site.Line,
+			Col:      site.Col,
+			Status:   status,
+			Reason:   reason,
+		})
+	}
+}
+
 // addContractAssume records a requires clause as interval bounds. Base condition
 // verbs and the `smt.` comparison pack both linearize; anything else is dropped
 // conservatively (dropping a fact can only make a later proof weaker).

@@ -29,6 +29,23 @@ func dispatchErrors(res *check.Result) belayerr.List {
 	return out
 }
 
+// TestDispatchSubjectTypeMismatch pins Kimi #2 (M26): a partition law over
+// String dispatched on an Int subject is E_DISPATCH at check time, not a
+// check-green program that falls through at run time.
+func TestDispatchSubjectTypeMismatch(t *testing.T) {
+	res := checkFixture(t, "redteam/w2_kimi_partition_type.belay")
+	errs := dispatchErrors(res)
+	if len(errs) == 0 {
+		t.Fatalf("want E_DISPATCH for a String partition dispatched on Int, got none (all: %v)", res.Errors)
+	}
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{"Int", "String", "quantifier"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+}
+
 // TestDispatchExactPartitionClean: a case set equal to the law's verb set
 // checks clean.
 func TestDispatchExactPartitionClean(t *testing.T) {

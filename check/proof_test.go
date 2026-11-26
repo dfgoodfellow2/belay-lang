@@ -11,6 +11,29 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
+// TestUnaryNegOverflowConditional pins Kimi #1 (M26): unary negation joins the
+// Int overflow-guard set, so `requires n < 0; ensures -n > 0` is UNKNOWN
+// (conditional on the range guard) rather than falsely PROVEN at INT64_MIN.
+func TestUnaryNegOverflowConditional(t *testing.T) {
+	requireZ3(t)
+	res := checkProjectFixture(t, "redteam/w2_kimi_unary_neg.belay").Prove(z3Solver(), check.ProofOptions{})
+	var ensures *check.ClaimResult
+	for i := range res.Claims {
+		if strings.Contains(res.Claims[i].Claim, "smt.gt(result, 0)") {
+			ensures = &res.Claims[i]
+		}
+	}
+	if ensures == nil {
+		t.Fatalf("no ensures claim for `negate`: %v", res.Claims)
+	}
+	if ensures.Verdict.Kind == check.VerdictProven {
+		t.Fatalf("unary negation overflow must not be PROVEN: %#v", *ensures)
+	}
+	if ensures.Verdict.Kind != check.VerdictUnknown {
+		t.Errorf("verdict = %v, want UNKNOWN (conditional on the int64 guard)", ensures.Verdict.Kind)
+	}
+}
+
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "testdata", name))

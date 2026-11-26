@@ -71,3 +71,30 @@ func TestCheckContractClaimOpaqueUnproven(t *testing.T) {
 		t.Fatalf("status = %s, want unproven", res.Claims[0].Status)
 	}
 }
+
+// TestCheckLawClaimNotSilentGreen pins DeepSeek wave-2 #1 (M26): a
+// program-scoped `law` declaration enters the z3-free advisory prover, so
+// `belay check` reports a claim item for it. A false law is never silently
+// green; the interval prover may honestly report `unproven` for an unbounded
+// relation, which is acceptable — the requirement is that a claim exists.
+func TestCheckLawClaimNotSilentGreen(t *testing.T) {
+	res := checkFixture(t, "proof_violation.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (the law claim is advisory)", res.Errors)
+	}
+	var found *check.ContractClaim
+	for i := range res.Claims {
+		if res.Claims[i].Function == "law nonnegative" {
+			found = &res.Claims[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("no claim for `law nonnegative`; the law is silently green: %#v", res.Claims)
+	}
+	if found.Status == check.ClaimProven {
+		t.Fatalf("false law `0 <= n` must never be reported proven: %#v", *found)
+	}
+	if !strings.Contains(found.Claim, "0 <= n") {
+		t.Errorf("claim = %q, want the law's claim text", found.Claim)
+	}
+}

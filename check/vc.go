@@ -380,6 +380,20 @@ func (c *vcContext) checkedArith(op, l, r string) string {
 	return e
 }
 
+// checkedNeg renders unary integer negation and, on the fast Int path, records
+// the same no-overflow range guard checkedArith records for binary arithmetic.
+// `-INT64_MIN` wraps to INT64_MIN at run time while SMT integers are
+// unbounded, so without the guard `requires n < 0; ensures -n > 0` was falsely
+// PROVEN at n = INT64_MIN (Kimi #1). BV64 uses bvneg, which wraps by
+// construction and needs no guard.
+func (c *vcContext) checkedNeg(t string) string {
+	e := c.negSMT(t)
+	if c.mode == modeInt {
+		c.addGuard(e, arithRangeGuard(e))
+	}
+	return e
+}
+
 // guardedGoal makes a claim conditional on its relevant side conditions: the
 // goal becomes `(=> (and guards...) claim)`. A guard is relevant when it is
 // always-on (a divisor) or when its arithmetic subterm appears in the goal or
@@ -1030,7 +1044,7 @@ func (c *vcContext) translateValue(e syntax.Expr, lookup lookupFunc) (term, bool
 		if !isIntTerm(inner) {
 			return term{}, false, "unary `-` is defined over Int terms"
 		}
-		return term{smt: c.negSMT(inner.smt), sort: sortInt}, true, ""
+		return term{smt: c.checkedNeg(inner.smt), sort: sortInt}, true, ""
 	default:
 		return term{}, false, "nested expression in value position is outside the M3 fragment"
 	}
@@ -1259,7 +1273,7 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 		if !isIntTerm(inner) {
 			return term{}, false, "unary `-` is defined over Int"
 		}
-		return term{smt: "(- " + inner.smt + ")", sort: sortInt}, true, ""
+		return term{smt: c.checkedNeg(inner.smt), sort: sortInt}, true, ""
 	case *syntax.BinExpr:
 		return c.binTerm(x)
 	case *syntax.CallBodyExpr:

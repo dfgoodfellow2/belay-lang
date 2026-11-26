@@ -430,9 +430,11 @@ func requireZ3CLI(t *testing.T) {
 
 func TestRunProofOK(t *testing.T) {
 	requireZ3CLI(t)
-	code, stdout, stderr := runCLI(t, "", "proof", fixture("proof_ok.belay"))
+	// proof_ok.belay contains a vacuous law; a vacuous law is not a proof, so
+	// the caller must opt in explicitly (M26).
+	code, stdout, stderr := runCLI(t, "", "proof", "--allow-vacuous", fixture("proof_ok.belay"))
 	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+		t.Fatalf("exit = %d, want 0 with --allow-vacuous (stderr %q)", code, stderr)
 	}
 	for _, want := range []string{"PROVEN", "int_refl", "VACUOUS", "vacuous_route"} {
 		if !strings.Contains(stdout, want) {
@@ -441,6 +443,19 @@ func TestRunProofOK(t *testing.T) {
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+// TestRunProofVacuousExitsNonzero pins M26/Kimi #2: a vacuous law is not
+// silently a success. Without --allow-vacuous the proof gate exits 3.
+func TestRunProofVacuousExitsNonzero(t *testing.T) {
+	requireZ3CLI(t)
+	code, stdout, _ := runCLI(t, "", "proof", fixture("proof_ok.belay"))
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 for a vacuous law (stdout %q)", code, stdout)
+	}
+	if !strings.Contains(stdout, "VACUOUS") {
+		t.Errorf("stdout missing VACUOUS:\n%s", stdout)
 	}
 }
 
@@ -564,9 +579,9 @@ func TestRunCheckNeverBitblasts(t *testing.T) {
 func TestRunProofVerdictFlag(t *testing.T) {
 	requireZ3CLI(t)
 	spec := writeTemp(t, "kernel.lean", "-- reserved kernel spec\n")
-	code, _, stderr := runCLI(t, "", "proof", "--verdict", spec, fixture("proof_ok.belay"))
+	code, _, stderr := runCLI(t, "", "proof", "--allow-vacuous", "--verdict", spec, fixture("proof_ok.belay"))
 	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+		t.Fatalf("exit = %d, want 0 with --allow-vacuous (stderr %q)", code, stderr)
 	}
 }
 

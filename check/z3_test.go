@@ -160,8 +160,12 @@ fn abs_symbol(n: Int) -> Int
 }
 `
 	res := check.Prove([]byte(src), parse(t, src), z3Solver(), check.ProofOptions{})
-	if res.Proven != 4 || res.Violated != 0 || res.Unknown != 0 {
-		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 4/0/0\nclaims: %#v",
+	// The then paths return `-n`; since M26 unary negation carries the int64
+	// range guard, `is_negative(n)`/`n < 0` alone does not exclude n =
+	// INT64_MIN, so those two paths are honestly UNKNOWN (conditional). The
+	// else paths (`n` under n >= 0) remain PROVEN by the branch assumption.
+	if res.Proven != 2 || res.Violated != 0 || res.Unknown != 2 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 2/0/2 (then paths are conditional on the int64 negation guard)\nclaims: %#v",
 			res.Proven, res.Violated, res.Unknown, res.Claims)
 	}
 }

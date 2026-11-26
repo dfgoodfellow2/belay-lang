@@ -375,16 +375,19 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // central laws, and decides each with z3. Proven claims and vacuous laws are
 // one-line records on stdout; a cross-file section renders the resolved call
 // sites. Violations emit E_COUNTEREXAMPLE and unknowns emit E_UNKNOWN as
-// structured JSON on stderr. Exit codes are 0 (all proven or vacuous), 2 (any
-// violation), and 3 (any unknown, with no violation).
+// structured JSON on stderr. Exit codes are 0 (all proven, or vacuous with
+// --allow-vacuous), 2 (any violation), and 3 (any unknown or vacuous law, with
+// no violation). A vacuous law is true by lack of subjects, not a proof, so it
+// is not silent success (M26; Kimi #2 / DeepSeek wave-1 #8).
 func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	timeout := fs.Duration("timeout", 5*time.Second, "per-claim solver timeout")
 	verdict := fs.String("verdict", "", "path to a kernel spec (reserved; M3 records it but does not consume it)")
 	bitblast := fs.Bool("bitblast", true, "retry nonlinear/div UNKNOWNs over BV64 (slow; the deliberate proof gate)")
+	allowVacuous := fs.Bool("allow-vacuous", false, "treat a vacuous law as success (default: vacuous is not proved, exit 3)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -476,7 +479,9 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch {
 	case res.Violated > 0:
 		code = mergeProofCode(code, 2)
-	case res.Unknown > 0 || (!solver.Available() && res.TotalClaims() > 0):
+	case res.Unknown > 0 || (!solver.Available() && res.TotalClaims() > 0) || (res.Vacuous > 0 && !*allowVacuous):
+		// A vacuous law has no function subject: it is not a proof of the
+		// claim, so it joins the UNKNOWN family unless explicitly allowed.
 		code = mergeProofCode(code, 3)
 	}
 	return code
