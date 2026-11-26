@@ -208,6 +208,36 @@ type CapabilityDecl struct {
 	Interfaces []string
 }
 
+// WorldDecl is a named capability profile (M18b, WASI-inspired):
+//
+//	world apsis {
+//	  capability DbCapability: DbRead, DbWrite
+//	  capability NetCapability: NetSend
+//	}
+//
+// A world names which capabilities EXIST in a deployment and the authority each
+// one provides there. The declaration is a profile, not a new type: a head must
+// already be declared (Base or a `capability` declaration), and a world entry
+// may NARROW that head's interface set, never widen it. Signatures keep asking
+// for the interface they need; the world decides whether the authority is
+// supplied.
+//
+// The Base world `demo` is the gym profile: it provides the read-only ScratchDb,
+// the virtual filesystem, clock, random, print, and audit, and no network. The
+// demo realm's older slogan ("same world, less permissions") becomes literal:
+// the SAME interface declarations, implementations that are provably safer.
+type WorldDecl struct {
+	Name         string
+	Capabilities []WorldCapability
+}
+
+// WorldCapability is one capability provided by a world: the head and the
+// interface set that is actually available there.
+type WorldCapability struct {
+	Name       string
+	Interfaces []string
+}
+
 func (*FnDecl) declNode()         {}
 func (*RouteDecl) declNode()      {}
 func (*ForeignDecl) declNode()    {}
@@ -219,6 +249,7 @@ func (*EnumDecl) declNode()       {}
 func (*InterfaceDecl) declNode()  {}
 func (*ImplDecl) declNode()       {}
 func (*CapabilityDecl) declNode() {}
+func (*WorldDecl) declNode()      {}
 
 // Param is a named, typed parameter: `p: Principal<Student>`.
 type Param struct {

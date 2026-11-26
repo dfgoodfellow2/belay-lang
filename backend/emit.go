@@ -79,7 +79,7 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 
 	caps := make([]capParam, len(entry.Params))
 	for i, p := range entry.Params {
-		kind, ok := interp.CapabilityKind(p.Type)
+		kind, ok := prog.CapabilityKind(p.Type)
 		if !ok {
 			return "", belayerr.Build(entry.Line, entry.Col,
 				fmt.Sprintf("cannot build `%s`: parameter `%s` has type `%s`",

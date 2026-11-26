@@ -808,3 +808,75 @@ func TestRunProofOperatorsProvenAndUnknown(t *testing.T) {
 		t.Errorf("unknown diagnostic = %q, want the nonlinear claim", list[0].Msg)
 	}
 }
+
+// TestRunCheckWorldSelection pins M18b world selection: the same program is
+// E_WORLD under the default demo profile and clean under `--world apsis`.
+func TestRunCheckWorldSelection(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "check", fixture("worlds/net.belay"))
+	if code != 2 {
+		t.Fatalf("demo check exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EWorld {
+		t.Fatalf("diagnostics = %v, want one E_WORLD", list)
+	}
+	joined := strings.Join(list[0].Hints, "\n")
+	if !strings.Contains(list[0].Msg, "NetCapability") || !strings.Contains(list[0].Msg, "demo") {
+		t.Errorf("message = %q, want the capability and world named", list[0].Msg)
+	}
+	if !strings.Contains(joined, "DbCapability") {
+		t.Errorf("hints should list the demo capabilities:\n%s", joined)
+	}
+
+	code, stdout, stderr := runCLI(t, "", "check", "--world", "apsis", fixture("worlds/net.belay"))
+	if code != 0 {
+		t.Fatalf("--world apsis exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if s := decodeSummary(t, strings.TrimSpace(stdout)); !s.OK {
+		t.Errorf("summary = %#v, want ok", s)
+	}
+}
+
+// TestRunNonDemoWorldRefused pins that only `demo` has a runtime: a
+// project-declared world is check-time only.
+func TestRunNonDemoWorldRefused(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "run", "--world", "apsis", fixture("worlds/net.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EWorld {
+		t.Fatalf("diagnostics = %v, want one E_WORLD", list)
+	}
+	if !strings.Contains(list[0].Msg, "no runtime in the gym") {
+		t.Errorf("message = %q", list[0].Msg)
+	}
+}
+
+// TestRunCapabilityNotInWorld pins the run-time world gate: a capability the
+// demo world does not provide is refused before any body runs.
+func TestRunCapabilityNotInWorld(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "run", fixture("worlds/net.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	list := decodeErrList(t, stderr)
+	if len(list) != 1 || list[0].Code != belayerr.EWorld {
+		t.Fatalf("diagnostics = %v, want one E_WORLD", list)
+	}
+	if !strings.Contains(list[0].Msg, "NetCapability") {
+		t.Errorf("message = %q, want the capability named", list[0].Msg)
+	}
+}
+
+// TestRunInterfaceTypedEntry pins that an interface-typed entry parameter binds
+// through the demo world's declared tables.
+func TestRunInterfaceTypedEntry(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "run", fixture("worlds/dbread_entry.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if strings.TrimSpace(stdout) != "10" {
+		t.Errorf("stdout = %q, want the ScratchDb count 10", stdout)
+	}
+}

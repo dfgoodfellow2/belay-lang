@@ -62,8 +62,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable)")
 	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns (degraded mode, recorded in the run output)")
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
+	world := fs.String("world", "demo", "capability world to run in (M18b); only `demo` has a gym runtime today")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -116,12 +117,23 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	res := check.CheckWithExternals(src, f, foreignNames)
 	errs = append(errs, res.Errors...)
+	// M18b: the target world decides which capability parameters are legal. A
+	// parameter the world does not provide is refused before the body runs, so
+	// "less permissions" is a declaration-time fact, not a runtime surprise.
+	errs = append(errs, check.WorldCheck(src, f, *world)...)
+	if *world != "demo" {
+		errs = append(errs, belayerr.WorldDefect(1, 1,
+			"world `"+*world+"` has no runtime in the gym",
+			"only the `demo` world has an implementation today",
+			"check a production world with `belay check --world "+*world+"`",
+			"the runtime dispatch tables land with the world's implementation"))
+	}
 	if len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
 
-	prog, lerr := interp.Load(src, f)
+	prog, lerr := interp.LoadInWorld(src, f, *world)
 	if lerr != nil {
 		writeDiagnostics(stderr, lerr)
 		return 2
@@ -137,7 +149,11 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	gym := interp.NewGym(*seed, stdout)
+	gym := interp.NewGymInWorld(*seed, stdout, *world)
+	if werr := gym.VerifyWorld(prog); werr != nil {
+		writeDiagnostics(stderr, werr)
+		return 2
+	}
 	harness := &interp.Harness{
 		Binaries: map[string]string(foreigns),
 		Enforce:  !*noEnforce,

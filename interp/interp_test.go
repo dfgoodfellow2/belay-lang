@@ -291,7 +291,7 @@ func TestRunMissingCapability(t *testing.T) {
 	if res.err.Code != belayerr.ERuntime {
 		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
 	}
-	if !strings.Contains(res.err.Msg, "not part of the gym profile") {
+	if !strings.Contains(res.err.Msg, "is not provided by world `demo`") {
 		t.Fatalf("message = %q", res.err.Msg)
 	}
 }

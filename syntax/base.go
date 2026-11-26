@@ -188,7 +188,7 @@ func IsBaseInterface(name string) bool {
 // Base interface, or a Base capability. Base names share one reserved
 // namespace because all three appear in type position.
 func IsBaseName(name string) bool {
-	return IsBaseType(name) || IsBaseInterface(name) || IsBaseCapability(name)
+	return IsBaseType(name) || IsBaseInterface(name) || IsBaseCapability(name) || IsBaseWorld(name)
 }
 
 // BaseCapabilityDecls returns the Base capability declarations: the gym's
@@ -218,6 +218,55 @@ func BaseCapabilityNames() []string {
 // IsBaseCapability reports whether name is a reserved Base capability name.
 func IsBaseCapability(name string) bool {
 	for _, n := range BaseCapabilityNames() {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Base world: the demo capability profile (M18b). It ships in the Base
+// position and is the default world: `belay run` and `belay check` with no
+// `--world` target it. Every program sees it without declaring it.
+//
+// The demo world is the gym's profile, described as authority rather than as
+// code: the virtual filesystem (read and write), the seeded read-only ScratchDb,
+// the logical clock, the seeded random source, print, and audit. `NetCapability`
+// is deliberately ABSENT: there is no network in the demo world.
+//
+// The db entry is a deliberate NARROWING of the Base capability type
+// (`DbCapability` is declared `DbRead, DbWrite`): the demo database can be read
+// but not written. This is the demo realm restated literally — the same
+// interface declarations, safer implementations — and the runtime enforces the
+// narrowed set (a write method is E_RUNTIME in the demo world).
+func BaseWorlds() []*WorldDecl {
+	return []*WorldDecl{
+		{
+			Name: "demo",
+			Capabilities: []WorldCapability{
+				{Name: "AuditCapability", Interfaces: []string{"Audit"}},
+				{Name: "ClockCapability", Interfaces: []string{"Clock"}},
+				{Name: "DbCapability", Interfaces: []string{"DbRead"}},
+				{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
+				{Name: "PrintCapability", Interfaces: []string{"Print"}},
+				{Name: "RandomCapability", Interfaces: []string{"Random"}},
+			},
+		},
+	}
+}
+
+// BaseWorldNames returns the reserved Base world names, sorted.
+func BaseWorldNames() []string {
+	out := make([]string, 0, len(BaseWorlds()))
+	for _, d := range BaseWorlds() {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// IsBaseWorld reports whether name is a reserved Base world name.
+func IsBaseWorld(name string) bool {
+	for _, n := range BaseWorldNames() {
 		if n == name {
 			return true
 		}

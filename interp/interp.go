@@ -43,6 +43,9 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = DefaultMaxDepth
 	}
+	if gym != nil && prog != nil {
+		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods)
+	}
 	return &Interp{prog: prog, gym: gym, fuel: opts.Fuel, maxDepth: opts.MaxDepth}
 }
 
@@ -59,7 +62,7 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 	}
 	args := make([]Value, len(fn.Params))
 	for i, p := range fn.Params {
-		if _, ok := capabilityHead(p.Type); !ok {
+		if !in.gym.Bindable(p.Type) {
 			return nil, belayerr.Runtime(fn.Line, fn.Col,
 				"cannot run `"+fn.Name+"`: parameter `"+p.Name+"` has type `"+typeLabel(p.Type)+"`",
 				"the gym can bind capability parameters only",

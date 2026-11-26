@@ -1,0 +1,11 @@
+# testdata/worlds/unknown_iface.belay — a world entry naming an undeclared
+# interface is E_INTERFACE.
+
+world broken {
+  capability DbCapability: NotAnInterface
+}
+
+fn main() -> Int
+{
+  0
+}

@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M18a implementation**: the surface
+This repository is the compiler. It is the **M18b implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -226,6 +226,32 @@ the callback set and signatures. From **Pony** it takes authority-on-the-type:
 capabilities are ordinary types, and what a value may do is visible in its type
 rather than in ambient runtime permission.
 
+M18b adds **worlds**: named capability profiles, the WASI idea made concrete.
+A `world NAME { capability Head: Iface, ... }` declaration says which
+capabilities exist in a deployment and what authority each one provides there.
+The **same interface declarations** are shared by every world, and a world may
+only **narrow** a capability's declared interface set, never widen it — so
+"same world, less permissions" becomes literal: the same interfaces, safer
+implementations. `demo` is the Base world and the default: the gym's profile,
+where `DbCapability` provides only `DbRead` (the ScratchDb is read-only), the
+virtual filesystem provides both halves, and `NetCapability` **does not exist**.
+A production world such as `apsis` is declared by the project and selected with
+`--world apsis` on `belay check`; `belay run --world apsis` is refused because
+only `demo` has a runtime. A capability or interface a signature needs but the
+target world does not provide is `E_WORLD` at the parameter, so "no network in
+the demo realm" is a declaration-time fact rather than a runtime surprise.
+
+Worlds govern **declared** authority. An undeclared `*Capability` head remains
+the M18a legacy boundary: it stays honestly opaque and name-dispatched, because
+there is no declaration for a world to profile. Dispatch itself moves to the
+declared tables: a capability's gym family comes from the interfaces it
+declares (`DbRead` -> the db family), so an interface-typed parameter
+(`fn main(db: DbRead)`) binds and runs, and the interpreter, the C backend, and
+the checker read the same tables. `Gym.VerifyWorld` machine-checks the demo
+world's conformance claim: every method the declared interfaces require must
+exist in the family that backs the capability, so the ScratchDb's read surface
+is checked, not asserted.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -251,7 +277,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M18a
+## Status: M18b
 
 | Piece | State |
 |---|---|
@@ -333,6 +359,14 @@ base kept small and machine-checked.
 | Structural GET-safety: declared read closures, deny by default, name heuristic retired (M18a) | done |
 | Base interface/capability tables; interfaces, capabilities, types, enums share reserved names (M18a) | done |
 | Print value-position v0 boundary: capability-method arity checked, argument types not yet (M18b) | documented |
+| `world NAME { capability ... }`: named capability profiles (M18b) | done |
+| Base world `demo` = the gym profile; `DbCapability` provides read-only `DbRead`, no network (M18b) | done |
+| Worlds narrow, never widen: a world entry is a subset of the capability's declared set (M18b) | done |
+| `--world NAME` on `check`; the default is `demo`; only `demo` has a runtime (M18b) | done |
+| `E_WORLD`: a declared capability/interface the target world does not provide (M18b) | done |
+| Dispatch via declared tables: interface-typed params bind and run; C backend matches (M18b) | done |
+| `Gym.VerifyWorld`: the runtime must implement every method a world's interfaces require (M18b) | done |
+| Undeclared `*Capability` heads are not governed by worlds (legacy opaque boundary) (M18b) | documented |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -675,8 +709,9 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
 - **C backend (`belay build`).** The backend lowers each Belay `fn` to one C
   function over a tagged-union `bel_val` runtime, with sequential temporaries
   so evaluation order matches the interpreter. Capability parameters become
-  runtime handles; capability methods dispatch by the same name-based mapping;
-  same-file calls become direct C calls; `Type.method(...)` namespace calls
+  runtime handles; capability methods dispatch through the same declared world
+  tables as the interpreter (M18b), with the name-based mapping only as the
+  undeclared-head fallback; same-file calls become direct C calls; `Type.method(...)` namespace calls
   become C functions by convention (and keep the interpreter's "not available
   in the gym" behavior). It probes `cc`, `gcc`, then `clang`; a missing
   compiler is an environment failure (exit 1), never a fabricated program
@@ -708,21 +743,25 @@ permissions"). It is selected by capability type head:
 | Capability | Gym grant |
 |---|---|
 | `FsCapability` | an in-memory scratch tree, read/write/list/exists/delete, scoped under `/` |
-| `DbCapability` | `ScratchDb`: 10 deterministic rows with generic v0 fields (`id`, `name`, `tag`, `value`) |
+| `DbCapability` | `ScratchDb`: 10 deterministic rows with generic v0 fields (`id`, `name`, `tag`, `value`); the demo world provides only `DbRead` |
 | `ClockCapability` | a logical clock: fixed 2026-01-01T00:00:00Z epoch, +1s per observation |
 | `RandomCapability` | a seeded PCG stream (`next`, `int(max)`) |
 | `PrintCapability` | `print` (newline) and `write` (no newline) to the run's stdout |
 | `AuditCapability` | an append-only demo audit log (`record`, `count`, `entries`) |
-| `NetCapability` | NONE: every call reports `no network in the gym` |
+| `NetCapability` | NONE: not provided by the demo world (`E_WORLD` at check/run); a direct interpreter use reports `no network in the gym` |
 | anything else | not provided: the first call names the gap |
 | foreign | out of process through the harness when `--foreign NAME=path` maps it; otherwise `E_FOREIGN` |
 
-The runtime mapping is still name-based (`FsCapability`, `DbCapability`,
-`PrintCapability`, ...). M18a ships the **declared** half — Base capability
-heads bound to Base interface sets (see the tables in `docs/GRAMMAR.md`) — but
-the interpreter and C runtime have not yet switched to those declarations for
-value construction and dispatch, so the substring remains the honest v0 stand-in
-on the execution side. M18b worlds replace it with declared runtime tables.
+Dispatch reads the **declared tables** (M18b). A capability head resolves to a
+gym family through the interfaces its world provides: `DbRead` is the db
+family, `FsRead`/`FsWrite` the fs family, and so on. An interface-typed
+parameter binds to the demonstrated capability that provides it, so
+`fn main(db: DbRead)` runs against the ScratchDb. The name-based mapping remains
+only as the honest fallback for an undeclared `*Capability` head, which worlds
+do not govern. `Gym.VerifyWorld` checks at startup that every declared method of
+the demo world's provided capabilities exists in the backing family, and the
+world's narrowed method set is enforced at the call (`db.delete` is refused
+because the demo world provides only `DbRead`).
 
 **Reproducibility.** `--seed` (default 1) drives the ScratchDb rows and the
 random stream. The clock is logical, not wall-clock: it starts at a fixed
@@ -946,8 +985,10 @@ fragment: integer claims and the `smt.` pack are decided; opaque verbs and
 collection membership are UNKNOWN. Composite definition satisfiability, lemma
 generalization, and the Lean-formalizable `--verdict` kernel are reserved for
 later milestones. The gym has no net and no real-data bindings, generic (not
-schema-derived) ScratchDb rows, and a name-based capability mapping; routes
-are not runnable entry points yet. The C backend targets the same fragment and
+schema-derived) ScratchDb rows; capability dispatch reads the declared world
+tables with a name-based fallback for undeclared heads; only the `demo` world
+has a runtime, so a project-declared world is check-time only; routes are not
+runnable entry points yet. The C backend targets the same fragment and
 the same limits: no foreigns, no net, no routes as entry points, and no
 real-data bindings in v1. The foreign harness is out of process and
 enforces net absence and `cwd` scoping, but it does not yet map a virtual file
@@ -1061,6 +1102,7 @@ belay/
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   impl collisions/obligations, project proof
+  check/worlds.go            # M18b world table: profiles, narrowing, E_WORLD checks
   check/interfaces.go        # M18a authority table: interface/impl/capability declarations,
                              #   closures, precise method typing, E_NO_CAP precision,
                              #   structural read classification, impl shape checks
@@ -1113,6 +1155,8 @@ belay/
   testdata/interfaces/               # M18a: interface/impl/contract fixtures (store,
                                      #   precise, no_cap, get_safe, false-read name,
                                      #   violated impl contract)
+  testdata/worlds/                   # M18b: production profile (net), widening,
+                                     #   unknown interface, reserved demo, DbRead entry
   testdata/project/collide/          # cross-file top-level name collision
   testdata/project/foreign/          # foreign call resolution (bounds/risks)
   testdata/project/external.belay    # an external call is recorded, not an error
@@ -1223,10 +1267,12 @@ Lean-formalizable kernel behind it is not built yet.
   clean can still fail at run time: an unknown capability method, a namespace
   call such as `Report.render`, or a field that a v0 row does not have. The
   interpreter's errors are the M2 opacity becoming visible, not a checker bug.
-- Capability-to-gym mapping is name-based (type head contains `Fs`, `Db`,
-  `Clock`, `Random`, `Print`, `Audit`, or `Net`). Capability declarations are
-  not first-class yet, so this is a stand-in. A capability outside the profile
-  is bound as a stub whose first call names the gap.
+- Capability-to-gym mapping reads the declared world tables (M18b): a head's
+  family comes from the interfaces it provides, and the name-based mapping
+  (type head contains `Fs`, `Db`, ...) survives only for an undeclared
+  `*Capability` head. A capability the `demo` world does not provide is
+  `E_WORLD` at check/run; a capability outside the profile is bound as a stub
+  whose first call names the gap.
 - ScratchDb rows are generic v0 columns (`id`, `name`, `tag`, `value`), not
   schema-derived. Session 35's name corpus, in-range ids, and field-shaped
   generators are a later refinement; the rows are deterministic and seeded

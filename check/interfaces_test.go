@@ -15,6 +15,12 @@ import (
 // project.
 func interfacesProject(t *testing.T, names ...string) *check.Project {
 	t.Helper()
+	return interfacesProjectInWorld(t, "demo", names...)
+}
+
+// interfacesProjectInWorld loads interfaces fixtures targeting one world.
+func interfacesProjectInWorld(t *testing.T, world string, names ...string) *check.Project {
+	t.Helper()
 	sources := make([]check.Source, 0, len(names))
 	for _, name := range names {
 		path := filepath.Join("..", "testdata", "interfaces", name)
@@ -24,7 +30,7 @@ func interfacesProject(t *testing.T, names ...string) *check.Project {
 		}
 		sources = append(sources, check.Source{Name: path, Src: src})
 	}
-	return check.LoadProject(sources)
+	return check.LoadProjectInWorld(sources, world)
 }
 
 // requireCode asserts that list contains exactly want occurrences of code.
@@ -110,7 +116,7 @@ func TestInterfaceReservedNames(t *testing.T) {
 		if !strings.Contains(errs[0].Msg, "reserved Base name") {
 			t.Errorf("src %q: message = %q, want the reservation", src, errs[0].Msg)
 		}
-		if !strings.Contains(strings.Join(errs[0].Hints, "\n"), "Base interfaces and capabilities") {
+		if !strings.Contains(strings.Join(errs[0].Hints, "\n"), "Base types, interfaces, capabilities, and worlds") {
 			t.Errorf("src %q: hints = %v, want the Base reservation hint", src, errs[0].Hints)
 		}
 	}
@@ -297,11 +303,16 @@ impl Reader for Mock {
 }
 
 func TestInterfacesFixtureChecksClean(t *testing.T) {
-	for _, name := range []string{"store.belay", "precise.belay", "get_safe.belay"} {
+	for _, name := range []string{"store.belay", "get_safe.belay"} {
 		p := interfacesProject(t, name)
 		if errs := p.AllErrors(); len(errs) != 0 {
 			t.Errorf("%s: errors = %v, want none", name, errs)
 		}
+	}
+	// precise.belay declares a project world (`local`) for its own interface.
+	p := interfacesProjectInWorld(t, "local", "precise.belay")
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Errorf("precise.belay (world local): errors = %v, want none", errs)
 	}
 }
 
@@ -309,7 +320,7 @@ func TestInterfacesFixtureChecksClean(t *testing.T) {
 // fixture: `src.row(1)` is a `Row`, so returning it as `Row` is clean and
 // returning it as `String` is E_TYPE.
 func TestPreciseTypingResolvesDeclaredReturns(t *testing.T) {
-	p := interfacesProject(t, "precise.belay")
+	p := interfacesProjectInWorld(t, "local", "precise.belay")
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("precise.belay errors = %v, want none", errs)
 	}

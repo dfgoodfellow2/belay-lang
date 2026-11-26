@@ -95,6 +95,10 @@ func (p *parser) parseFile() *File {
 			if d := p.parseCapabilityDecl(); d != nil {
 				f.Decls = append(f.Decls, d)
 			}
+		case TokWorld:
+			if d := p.parseWorldDecl(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
 		case TokRegistry:
 			p.fail(p.peek(), "`registry` may appear only once, at the top of the file",
 				"move the registry header above all declarations")
@@ -599,6 +603,61 @@ func (p *parser) parseImplMethods(iface, typ string) []ImplMethod {
 			"every interface method must be implemented")
 	}
 	return methods
+}
+
+// parseWorldDecl parses `world NAME { capability Head: Iface, ... }` (M18b).
+// The body is re-lexed in declaration mode; each entry starts with the
+// `capability` keyword, so entries need no separator.
+func (p *parser) parseWorldDecl() *WorldDecl {
+	p.next() // world
+	d := &WorldDecl{Name: p.expectIdent("world name")}
+	if p.err != nil {
+		return nil
+	}
+	text, line, col, ok := p.parseDeclBody("world body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
+	d.Capabilities = sub.parseWorldCapabilities(d.Name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return d
+}
+
+// parseWorldCapabilities parses the capability entries of a world body.
+func (p *parser) parseWorldCapabilities(world string) []WorldCapability {
+	var caps []WorldCapability
+	for p.err == nil && p.peek().Kind == TokCapability {
+		p.next()
+		c := WorldCapability{Name: p.expectIdent("capability name in world `" + world + "`")}
+		if p.err != nil {
+			return caps
+		}
+		if !p.want(TokColon, "`:` and the interface set provided in world `"+world+"`",
+			"a world entry is `capability Name: Interface, ...`") {
+			return caps
+		}
+		for {
+			c.Interfaces = append(c.Interfaces, p.expectIdent("interface name in world `"+world+"`"))
+			if p.err != nil {
+				return caps
+			}
+			if p.accept(TokComma) {
+				continue
+			}
+			break
+		}
+		caps = append(caps, c)
+	}
+	if p.err == nil && p.peek().Kind != TokEOF {
+		p.fail(p.peek(), "expected a capability entry in world `"+world+"`",
+			"a world body is a list of `capability Name: Interface, ...` entries",
+			"only declared capabilities can be provided by a world")
+	}
+	return caps
 }
 
 // parseCapabilityDecl parses `capability Name: Interface, Interface`.

@@ -1,12 +1,22 @@
 # testdata/interfaces/precise.belay — the Unknown-retirement. `src.row(1)`
 # resolves through `RowSource`'s declared signature to `Row`, so it satisfies
 # `-> Row` and would NOT satisfy `-> String`. Before M18a both unified freely.
+#
+# The `local` world provides a capability for the project interface, so this
+# file demonstrates a project-declared world as well: the world decides whether
+# the authority exists in the deployment.
 
 interface RowSource read {
   fn row(id: Int) -> Row
 }
 
-fn first_row(src: RowSource) -> Row
+capability RowStore: RowSource
+
+world local {
+  capability RowStore: RowSource
+}
+
+fn first_row(src: RowStore) -> Row
 {
   src.row(1)
 }

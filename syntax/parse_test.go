@@ -681,3 +681,49 @@ func TestBaseAuthorityTables(t *testing.T) {
 		}
 	}
 }
+
+// TestParseWorldDecl pins the M18b world shape and the Base world table: a
+// world is a named profile of declared capabilities, and `demo` is the gym's
+// profile with a deliberately read-only ScratchDb and no network.
+func TestParseWorldDecl(t *testing.T) {
+	src := []byte(`world apsis {
+  capability DbCapability: DbRead, DbWrite
+  capability NetCapability: NetSend
+}
+`)
+	f, err := syntax.Parse("test.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 1 {
+		t.Fatalf("decls = %d, want 1", len(f.Decls))
+	}
+	w, ok := f.Decls[0].(*syntax.WorldDecl)
+	if !ok {
+		t.Fatalf("decl = %T, want *WorldDecl", f.Decls[0])
+	}
+	if w.Name != "apsis" || len(w.Capabilities) != 2 {
+		t.Fatalf("world = %#v, want apsis with two capabilities", w)
+	}
+	if !reflect.DeepEqual(w.Capabilities[0].Interfaces, []string{"DbRead", "DbWrite"}) {
+		t.Errorf("DbCapability set = %v", w.Capabilities[0].Interfaces)
+	}
+
+	base := syntax.BaseWorlds()
+	if len(base) != 1 || base[0].Name != "demo" {
+		t.Fatalf("Base worlds = %v, want [demo]", syntax.BaseWorldNames())
+	}
+	sets := map[string][]string{}
+	for _, c := range base[0].Capabilities {
+		sets[c.Name] = c.Interfaces
+	}
+	if !reflect.DeepEqual(sets["DbCapability"], []string{"DbRead"}) {
+		t.Errorf("demo DbCapability set = %v, want the read-only narrowing", sets["DbCapability"])
+	}
+	if _, hasNet := sets["NetCapability"]; hasNet {
+		t.Error("demo must not provide NetCapability")
+	}
+	if !syntax.IsBaseWorld("demo") || !syntax.IsBaseName("demo") {
+		t.Error("demo must be a reserved Base name")
+	}
+}

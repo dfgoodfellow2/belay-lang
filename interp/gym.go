@@ -36,13 +36,35 @@ type Gym struct {
 	rng     *rand.Rand
 	clockAt int64    // number of clock observations so far
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
+
+	// world is the capability profile this gym implements (M18b). The gym is
+	// the `demo` world's runtime; any other name is refused before a body runs.
+	world string
+	// caps maps a provided capability head to the interface set provided in
+	// this world; kinds maps an authority name to its gym family; methods maps
+	// an authority name to the method names its interfaces declare. These are
+	// the DECLARED tables runtime dispatch reads, replacing the name scan
+	// wherever a declaration exists.
+	caps    map[string][]string
+	kinds   map[string]string
+	methods map[string][]string
 }
 
 // NewGym builds a run's demo capability profile. stdout receives print output;
 // a nil writer discards it.
 func NewGym(seed int64, stdout io.Writer) *Gym {
+	return NewGymInWorld(seed, stdout, "demo")
+}
+
+// NewGymInWorld builds the runtime for one capability world. Today the gym
+// implements `demo`; a project-declared world has no runtime yet and `belay run`
+// refuses it before this point.
+func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 	if stdout == nil {
 		stdout = io.Discard
+	}
+	if world == "" {
+		world = "demo"
 	}
 	return &Gym{
 		seed:   seed,
@@ -50,7 +72,18 @@ func NewGym(seed int64, stdout io.Writer) *Gym {
 		db:     NewScratchDB(seed),
 		fs:     make(map[string]string),
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
+		world:  world,
 	}
+}
+
+// World returns the capability profile this gym implements.
+func (g *Gym) World() string { return g.world }
+
+// SetCapabilityTables installs the program's declared world tables. They are
+// the source of runtime dispatch: a head's gym family and allowed method set
+// come from the interfaces it declares, not from its spelling.
+func (g *Gym) SetCapabilityTables(caps map[string][]string, kinds map[string]string, methods map[string][]string) {
+	g.caps, g.kinds, g.methods = caps, kinds, methods
 }
 
 // SetForeignHarness installs the out-of-process foreign harness. Without one,
@@ -73,15 +106,87 @@ func GymCapabilities() []string {
 // that never uses it still runs. A type with no capability head is bound as a
 // stub too; the entry binder rejects it before the body runs.
 func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
-	head, ok := capabilityHead(t)
+	head, ok := AuthorityHead(t)
 	if !ok {
-		return CapValue{Cap: &missingCap{label: typeLabel(t), param: param}}
+		return CapValue{Cap: &missingCap{label: typeLabel(t), param: param, world: g.world}}
 	}
-	kind := capabilityKind(head)
+	kind := g.kindFor(head)
 	if kind == "" {
-		return CapValue{Cap: &missingCap{label: head, param: param}}
+		return CapValue{Cap: &missingCap{label: head, param: param, world: g.world}}
 	}
-	return CapValue{Cap: &gymCap{g: g, kind: kind}}
+	return CapValue{Cap: &gymCap{g: g, kind: kind, head: head, allowed: g.allowedMethods(head)}}
+}
+
+// Bindable reports whether the gym can bind a parameter of this type: a
+// capability head the selected world provides, an interface the world provides,
+// or an undeclared `*Capability` head (bound to a missing stub, as M2 did).
+func (g *Gym) Bindable(t *syntax.Type) bool {
+	head, ok := AuthorityHead(t)
+	if !ok {
+		return false
+	}
+	if _, ok := g.kinds[head]; ok {
+		return true
+	}
+	return strings.Contains(head, "Capability")
+}
+
+// kindFor resolves an authority head to its gym family. The declared tables win
+// (M18b); the name-based mapping is the honest fallback for an undeclared head.
+func (g *Gym) kindFor(head string) string {
+	if k, ok := g.kinds[head]; ok && k != "" {
+		return k
+	}
+	return capabilityKind(head)
+}
+
+// allowedMethods returns the method set a world's capability provides, or nil
+// when no declaration narrows it (the gym family's full surface applies).
+func (g *Gym) allowedMethods(head string) map[string]bool {
+	names, ok := g.methods[head]
+	if !ok || len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	return set
+}
+
+// VerifyWorld checks the world's conformance claim: every method the declared
+// interfaces require of a provided capability must exist in the gym family that
+// backs it. This is what makes "same interfaces, safer implementations" a
+// machine check rather than a slogan — the demo ScratchDb must provide exactly
+// the read surface its world declares.
+func (g *Gym) VerifyWorld(p *Program) *belayerr.Err {
+	if p == nil {
+		return nil
+	}
+	heads := make([]string, 0, len(p.Capabilities))
+	for head := range p.Capabilities {
+		heads = append(heads, head)
+	}
+	sort.Strings(heads)
+	for _, head := range heads {
+		kind := p.Kinds[head]
+		if kind == "" {
+			return belayerr.WorldDefect(1, 1,
+				"world `"+g.world+"` provides `"+head+"`, but no runtime implements it",
+				"a world capability must resolve to an implementation family",
+				"declare the interface it provides with a Base family (DbRead, FsWrite, Print, ...)")
+		}
+		have := capabilityMethods(kind)
+		for _, method := range p.Methods[head] {
+			if !containsString(have, method) {
+				return belayerr.WorldDefect(1, 1,
+					"world `"+g.world+"` declares `"+head+"."+method+"`, but the `"+kind+"` runtime has no such method",
+					"the runtime must implement every method of the interfaces a world provides",
+					"implemented by `"+kind+"`: "+strings.Join(have, ", "))
+			}
+		}
+	}
+	return nil
 }
 
 // capabilityHead returns the first union alternative whose head contains
@@ -206,6 +311,10 @@ func methodSignature(kind, method string) string {
 type gymCap struct {
 	g    *Gym
 	kind string
+	// head is the declared capability type the value was bound as, and allowed
+	// is the world's provided method set for it (nil = no narrowing declared).
+	head    string
+	allowed map[string]bool
 }
 
 func (c *gymCap) Name() string      { return c.kind }
@@ -230,6 +339,20 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 		}
 		return nil, belayerr.Runtime(line, col,
 			"capability `"+c.kind+"` has no method `"+method+"`", hints...)
+	}
+
+	if c.allowed != nil && !c.allowed[method] {
+		hints := []string{
+			"world `" + c.g.world + "` provides `" + c.head + "` with a narrowed interface set",
+			"the implementation is deliberately safer than the full capability type",
+		}
+		if c.head != "" {
+			if names, ok := c.g.methods[c.head]; ok && len(names) > 0 {
+				hints = append(hints, "provided methods: "+strings.Join(names, ", "))
+			}
+		}
+		return nil, belayerr.Runtime(line, col,
+			"capability `"+c.head+"` does not provide `"+method+"` in world `"+c.g.world+"`", hints...)
 	}
 
 	switch c.kind {
@@ -464,20 +587,25 @@ func (c *gymCap) callAudit(method string, args []Value, line, col int) (Value, *
 type missingCap struct {
 	label string
 	param string
+	world string
 }
 
 func (m *missingCap) Name() string      { return m.label }
 func (m *missingCap) Methods() []string { return nil }
 
 func (m *missingCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
-	msg := "capability `" + m.label + "` is not part of the gym profile"
+	world := m.world
+	if world == "" {
+		world = "demo"
+	}
+	msg := "capability `" + m.label + "` is not provided by world `" + world + "`"
 	if m.param != "" {
-		msg = "capability `" + m.label + "` (parameter `" + m.param + "`) is not part of the gym profile"
+		msg = "capability `" + m.label + "` (parameter `" + m.param + "`) is not provided by world `" + world + "`"
 	}
 	return nil, belayerr.Runtime(line, col, msg, []string{
-		"the gym grants fs, db, clock, random, print, and audit; net is NONE",
+		"world `" + world + "` grants fs, db, clock, random, print, and audit; net is NONE",
 		"capability method results are not modeled for this type",
-		"remove the call, or declare the demo capability that should back it",
+		"remove the call, or declare a world that provides it (`belay check --world ...`)",
 	}...)
 }
 

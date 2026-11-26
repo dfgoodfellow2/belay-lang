@@ -130,6 +130,13 @@ const (
 	// match the interface. Interfaces are the authority vocabulary (M18a), so
 	// their defects are their own code rather than E_TYPE.
 	EInterface Code = "E_INTERFACE"
+
+	// EWorld reports a capability-world defect (M18b): a capability a signature
+	// needs is not provided by the target world, a world declaration names an
+	// undeclared capability or interface, a world widens a capability's declared
+	// authority, or a selected world is unknown or has no runtime. Worlds are
+	// the deployment profile, so their defects are their own code.
+	EWorld Code = "E_WORLD"
 )
 
 // Err is one structured diagnostic.
@@ -556,12 +563,35 @@ func InterfaceDefect(line, col int, msg string, hints ...string) *Err {
 	return newErr(EInterface, line, col, msg, hints)
 }
 
+// WorldMissingCapability builds an E_WORLD diagnostic for a capability or
+// interface a signature needs but the target world does not provide. needed is
+// the authority the parameter asks for (a capability head or an interface);
+// provided lists the world's capability heads for the repair hint.
+func WorldMissingCapability(line, col int, world, where, needed string, provided []string) *Err {
+	hints := []string{
+		"the target world decides which authority exists: a signature can only use what the world provides",
+		"declare it in the world (`world " + world + " { capability " + needed + ": ... }`)",
+		"or take a capability the world does provide",
+	}
+	if len(provided) > 0 {
+		hints = append(hints, "capabilities in world `"+world+"`: "+joinComma(provided))
+	}
+	return newErr(EWorld, line, col,
+		"`"+needed+"` is not provided by world `"+world+"` (required by "+where+")", hints)
+}
+
+// WorldDefect builds an E_WORLD diagnostic for a malformed world declaration or
+// an unusable world selection. msg names the defect; hints carry the repair.
+func WorldDefect(line, col int, msg string, hints ...string) *Err {
+	return newErr(EWorld, line, col, msg, hints)
+}
+
 // ReservedName builds an E_COLLISION diagnostic for a user declaration that
 // reuses a reserved Base name (a Base interface or Base capability).
 func ReservedName(line, col int, name, kind string) *Err {
 	return newErr(ECollision, line, col,
 		"`"+name+"` is a reserved Base name", []string{
-			"Base interfaces and capabilities ship with the language and may not be redefined",
+			"Base types, interfaces, capabilities, and worlds ship with the language and may not be redefined",
 			"rename the " + kind + " `" + name + "`",
 			"declare a distinct " + kind + ", e.g. `" + kind + " My" + name + " { ... }`",
 		})

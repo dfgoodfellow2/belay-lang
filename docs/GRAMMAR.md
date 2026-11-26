@@ -1,6 +1,6 @@
-# Belay grammar (M18a surface syntax)
+# Belay grammar (M18b surface syntax)
 
-Status: **M18a**. The parser and checker accept the whole surface below; the
+Status: **M18b**. The parser and checker accept the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -34,13 +34,18 @@ contracts, explicit `impl Iface for T` satisfaction, and `capability Name: A,
 B` heads bound to their interface sets. Declared authority gives capability
 methods precise return types, makes `E_NO_CAP` name the missing interface, and
 replaces the M4 GET-safety name heuristic with a structural read-closure rule.
+M18b adds **capability worlds**: named profiles selected with `--world`
+(default `demo`, the gym's profile), with declaration-time `E_WORLD` when a
+signature needs authority the world does not provide, and runtime dispatch over
+the declared tables.
 
 The normative one-page production set:
 
 ```ebnf
 File      := Decl*
-Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl | TypeDecl | EnumDecl
-           | InterfaceDecl | ImplDecl | CapabilityDecl
+Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
+           | TypeDecl | EnumDecl | InterfaceDecl | ImplDecl | CapabilityDecl | WorldDecl
+WorldDecl := "world" NAME "{" ("capability" NAME ":" NAME ("," NAME)*)* "}"   # M18b
 FnDecl    := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
 RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
 ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
@@ -897,14 +902,79 @@ Rules:
    checked for symbol resolution and effects. Exact argument typing is part of
    M18b, where declared runtime tables drive both the checker and the runtime.
 10. **Runtime boundary.** M18a's declarations govern the checker: typing,
-    capability compatibility, impl obligations, and GET-safety. The
-    interpreter and C backend still dispatch capabilities by the type-head name
-    mapping. Worlds and runtime dispatch over the declared tables are M18b.
+    capability compatibility, impl obligations, and GET-safety. M18b extends the
+    same tables to the runtime (see the M18b section): capability dispatch
+    reads the declared interface sets, with the type-head name mapping only as
+    the fallback for an undeclared `*Capability` head.
 11. **Errors.** `E_INTERFACE` covers malformed declarations and impls: unknown
     `extends` target, inheritance cycle, conflicting method in a composed set,
     unknown capability interface, missing/extra/duplicate impl methods, and
     signature mismatch. Unknown interface names carry did-you-mean candidates
     over the declared set.
+
+## M18b capability worlds
+
+A **world** is a named capability profile: it says which capabilities exist in
+a deployment and what authority each one provides there. Worlds are the
+WASI-inspired half of the capability model. The **same interface declarations**
+are shared by every world, and a world may only **narrow** a capability's
+declared interface set — never widen it — so "same world, less permissions"
+becomes literal: the same interfaces, safer implementations.
+
+```ebnf
+WorldDecl       := "world" NAME "{" WorldEntry* "}"
+WorldEntry      := "capability" NAME ":" NAME ("," NAME)*
+```
+
+Rules:
+
+1. **Shape and canonical form.** A world body is a list of entries, each
+   starting with the `capability` keyword, so no separator is needed. The
+   canonical form sorts entries by capability name, one entry per line. A world
+   declaration has no body other than its entries.
+2. **Selection.** A project targets one world per invocation: `belay check
+   --world NAME` and `belay run --world NAME`. The default is `demo`, the Base
+   world and the gym's profile. Only `demo` has a runtime; `belay run --world
+   <other>` is `E_WORLD` before any body runs, because no implementation backs
+   it yet. `belay proof` and `belay build` use the default world.
+3. **Narrowing only.** An entry's capability head must be a declared
+   capability (Base or `capability NAME: ...`), and its interface set must be a
+   subset of the head's declared set. Widening is `E_WORLD`. The demo world is
+   the worked example: the Base capability type `DbCapability` is declared
+   `DbRead, DbWrite`, while the demo world provides `DbCapability: DbRead`
+   because the ScratchDb is read-only. The runtime enforces the narrowed set: a
+   method outside it is refused even if the backing family has it.
+4. **World checking.** Every authority parameter of every `fn` and `route`
+   must be provided by the target world. A declared capability head must appear
+   in the world's provided heads; an interface-typed parameter must have its
+   whole closure inside the union of the world's provided interface closures. A
+   parameter the world does not provide is `E_WORLD`, reported at the
+   declaration, naming the missing authority and listing what the world does
+   provide.
+5. **The legacy boundary (relaxation).** Worlds govern **declared** authority.
+   An undeclared `*Capability` head is not governed by worlds: there is no
+   declaration to profile, so it keeps M18a's honest opaque, name-dispatched
+   behavior. This preserves the semantics of pre-world programs and keeps the
+   boundary explicit.
+6. **Runtime dispatch via declared tables.** A capability head resolves to a
+   gym family through the interfaces its world provides (`DbRead`/`DbWrite` ->
+   db, `FsRead`/`FsWrite` -> fs, `NetSend` -> net, `Clock`, `Random`, `Print`,
+   `Audit`). An interface-typed parameter binds to the demonstrated capability
+   that provides it, so `fn main(db: DbRead)` runs against the ScratchDb. The
+   type-head name mapping remains only as the fallback for an undeclared head.
+   `Gym.VerifyWorld` checks at startup that every method the world's declared
+   interfaces require exists in the backing family, so the conformance claim is
+   machine-checked.
+7. **Reserved names and duplicates.** `demo` is a reserved Base world name; a
+   user `world demo` is `E_COLLISION`. Two declarations of one world name are
+   `E_COLLISION`. Worlds live in a namespace of their own, separate from
+   functions, types, interfaces, and capabilities.
+8. **Errors.** `E_WORLD` covers an unknown selected world, a missing declared
+   capability or interface, a world that widens a capability, a world providing
+   an undeclared capability, and a runtime without an implementation. An
+   unknown interface inside an entry is `E_INTERFACE` (reported once; widening
+   is not repeated for it).
+
 
 ## Operator precedence (pinned)
 

@@ -1,0 +1,186 @@
+package check_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/belay-lang/belay/check"
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// worldProject loads inline sources targeting one world.
+func worldProject(world string, srcs ...string) *check.Project {
+	sources := make([]check.Source, 0, len(srcs))
+	for i, src := range srcs {
+		sources = append(sources, check.Source{Name: "f" + string(rune('a'+i)) + ".belay", Src: []byte(src)})
+	}
+	return check.LoadProjectInWorld(sources, world)
+}
+
+const apsisWorld = `world apsis {
+  capability DbCapability: DbRead, DbWrite
+  capability NetCapability: NetSend
+  capability PrintCapability: Print
+}
+`
+
+func TestWorldRegistration(t *testing.T) {
+	p := worldProject("apsis", apsisWorld+`
+fn main(net: NetCapability) -> Int
+{
+  0
+}
+`)
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("world registration errors = %v, want none", errs)
+	}
+	if p.World != "apsis" {
+		t.Errorf("project world = %q, want apsis", p.World)
+	}
+	if got := p.Worlds.Provided("apsis"); len(got) != 3 {
+		t.Errorf("provided = %v, want three capabilities", got)
+	}
+}
+
+// TestWorldDemoIsDefault pins the default profile: the gym's demo world
+// provides the read-only ScratchDb and no network.
+func TestWorldDemoIsDefault(t *testing.T) {
+	if errs := worldProject("demo", `fn main(db: DbCapability) -> Int
+{
+  db.count()
+}
+`).AllErrors(); len(errs) != 0 {
+		t.Fatalf("demo db errors = %v, want none", errs)
+	}
+
+	p := worldProject("demo", `fn main(net: NetCapability) -> Int
+{
+  0
+}
+`)
+	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{"NetCapability", "demo", "DbCapability"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+
+	// The same source is clean under the production profile.
+	if errs := worldProject("apsis", apsisWorld+`fn main(net: NetCapability) -> Int
+{
+  0
+}
+`).AllErrors(); len(errs) != 0 {
+		t.Fatalf("apsis net errors = %v, want none", errs)
+	}
+}
+
+// TestWorldMissingDeclaredCapability pins that a declared capability the world
+// does not provide is refused, while an UNDECLARED head is the legacy boundary
+// and is not governed by worlds.
+func TestWorldMissingDeclaredCapability(t *testing.T) {
+	p := worldProject("demo", `capability Vault: DbRead
+
+fn open(v: Vault) -> Int
+{
+  v.count()
+}
+`)
+	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+	if !strings.Contains(errs[0].Msg, "Vault") {
+		t.Errorf("message = %q, want the missing capability named", errs[0].Msg)
+	}
+
+	legacy := worldProject("demo", `fn open(v: AuthCapability) -> Int
+{
+  0
+}
+`)
+	if errs := legacy.AllErrors(); len(errs) != 0 {
+		t.Fatalf("undeclared capability head errors = %v, want none (legacy boundary)", errs)
+	}
+}
+
+// TestWorldInterfaceClosure pins interface-typed parameters: the world's union
+// closure must include the interface the parameter asks for.
+func TestWorldInterfaceClosure(t *testing.T) {
+	if errs := worldProject("demo", `fn main(db: DbRead) -> Int
+{
+  db.count()
+}
+`).AllErrors(); len(errs) != 0 {
+		t.Fatalf("DbRead in demo errors = %v, want none", errs)
+	}
+
+	p := worldProject("demo", `fn main(send: NetSend) -> Int
+{
+  0
+}
+`)
+	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+	if !strings.Contains(errs[0].Msg, "NetSend") {
+		t.Errorf("message = %q, want the missing interface named", errs[0].Msg)
+	}
+}
+
+func TestWorldReservedAndDuplicate(t *testing.T) {
+	reserved := worldProject("demo", `world demo {
+  capability DbCapability: DbRead
+}
+`)
+	errs := requireCode(t, reserved.AllErrors(), belayerr.ECollision, 1)
+	if !strings.Contains(errs[0].Msg, "reserved Base name") {
+		t.Errorf("message = %q, want the reservation", errs[0].Msg)
+	}
+
+	dup := worldProject("x", `world staging {
+  capability DbCapability: DbRead
+}
+
+world staging {
+  capability FsCapability: FsRead
+}
+`)
+	errs = requireCode(t, dup.AllErrors(), belayerr.ECollision, 1)
+	if !strings.Contains(errs[0].Msg, "world `staging`") {
+		t.Errorf("message = %q, want the duplicate world", errs[0].Msg)
+	}
+}
+
+func TestWorldWideningRejected(t *testing.T) {
+	p := worldProject("careless", `world careless {
+  capability DbCapability: DbRead, DbWrite, NetSend
+}
+`)
+	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{"widens", "NetSend", "DbRead, DbWrite"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestWorldUnknownInterface(t *testing.T) {
+	p := worldProject("broken", `world broken {
+  capability DbCapability: NotAnInterface
+}
+`)
+	requireCode(t, p.AllErrors(), belayerr.EInterface, 1)
+	// The unknown interface is reported once; widening must not repeat it.
+	requireCode(t, p.AllErrors(), belayerr.EWorld, 0)
+}
+
+func TestWorldUnknownSelection(t *testing.T) {
+	p := worldProject("nowhere", `fn main() -> Int
+{
+  0
+}
+`)
+	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	if !strings.Contains(joined, "unknown world `nowhere`") || !strings.Contains(joined, "demo") {
+		t.Errorf("diagnostic = %q / %v, want the unknown world and the declared list", errs[0].Msg, errs[0].Hints)
+	}
+}

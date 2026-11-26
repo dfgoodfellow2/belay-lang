@@ -1584,7 +1584,7 @@ func BlockSites(src []byte) []BlockSite {
 			return sites
 		}
 		switch t.Kind {
-		case TokType, TokEnum, TokInterface, TokImpl:
+		case TokType, TokEnum, TokInterface, TokImpl, TokWorld:
 			// These declarations capture a body of their own; it is not a
 			// statement body, so callers pairing blocks with fn/route stay
 			// aligned. `capability` has NO body and must not set this flag.
@@ -1618,7 +1618,7 @@ func DeclSites(src []byte) []DeclSite {
 		}
 		switch t.Kind {
 		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokType, TokEnum,
-			TokInterface, TokImpl, TokCapability:
+			TokInterface, TokImpl, TokCapability, TokWorld:
 			sites = append(sites, DeclSite{Kind: t.Kind, Line: t.Line, Col: t.Col})
 		}
 	}

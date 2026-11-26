@@ -1,0 +1,10 @@
+# testdata/worlds/demo_reserved.belay — the Base world `demo` is reserved.
+
+world demo {
+  capability DbCapability: DbRead
+}
+
+fn main() -> Int
+{
+  0
+}

@@ -283,7 +283,10 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// call site when the program actually runs.
 	foreigns := foreignFlag{}
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable; accepted for `run` symmetry)")
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay check [--foreign NAME=path]... [file ...]\n") }
+	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--foreign NAME=path]... [file ...]\n")
+	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -308,7 +311,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		sources = append(sources, check.Source{Name: name, Src: src})
 	}
 
-	project := check.LoadProject(sources)
+	project := check.LoadProjectInWorld(sources, *world)
 
 	// Call requirements are consumed from the per-function summary. Only a
 	// definite violation is a check error: an obligation the solver cannot

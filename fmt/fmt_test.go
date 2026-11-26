@@ -501,3 +501,25 @@ func TestInterfaceReadModifierOrderCanonicalizes(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// TestWorldLayoutCanonical pins the M18b world layout: a named profile with
+// entries sorted by capability name, and a fixed point after formatting.
+func TestWorldLayoutCanonical(t *testing.T) {
+	src := `world apsis {
+  capability NetCapability: NetSend
+  capability DbCapability: DbRead, DbWrite
+}
+`
+	want := `world apsis {
+  capability DbCapability: DbRead, DbWrite
+  capability NetCapability: NetSend
+}
+`
+	got := formatSource(t, src)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}

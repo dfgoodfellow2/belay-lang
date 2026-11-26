@@ -2,6 +2,7 @@ package interp
 
 import (
 	"sort"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -29,6 +30,23 @@ type Program struct {
 	// checks. A statically proven claim has no entry, so no guard is inserted
 	// for it.
 	FieldObligations map[string]bool
+
+	// World is the capability profile this program targets (M18b). The gym
+	// implements the `demo` world; a project-declared world is check-time only
+	// until a runtime backs it.
+	World string
+	// Capabilities maps each capability head provided by World to the
+	// interface set provided there (a narrowing of the head's declared set).
+	// It is the declared table that replaces the name-based dispatch.
+	Capabilities map[string][]string
+	// Kinds maps an authority name (a capability head or an interface) to the
+	// gym family that implements it in World, derived from the declared
+	// interface sets. An absent entry means no declared family; the name-based
+	// fallback applies only then.
+	Kinds map[string]string
+	// Methods maps an authority name to the method names its declared
+	// interfaces require. The gym enforces a world's narrowed set with it.
+	Methods map[string][]string
 }
 
 // Load re-parses every function body from src at its real source position.
@@ -38,11 +56,24 @@ type Program struct {
 // should have rejected it before interpretation, but the interpreter refuses
 // to guess.
 func Load(src []byte, f *syntax.File) (*Program, *belayerr.Err) {
+	return LoadInWorld(src, f, "demo")
+}
+
+// LoadInWorld loads a program targeting one capability world (M18b). The gym
+// implements `demo`; the tables still describe a project-declared world
+// honestly, so a caller can refuse an unimplemented world with a precise
+// diagnostic instead of guessing.
+func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.Err) {
+	if world == "" {
+		world = "demo"
+	}
 	p := &Program{
 		Fns:      make(map[string]*Func),
 		Foreigns: make(map[string]*syntax.ForeignDecl),
 		Types:    buildTypeInfo(f.Decls),
+		World:    world,
 	}
+	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(f.Decls, world)
 	blocks := syntax.BlockSites(src)
 	bi := 0
 	for _, d := range f.Decls {
@@ -115,4 +146,179 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 	bs := blocks[*i]
 	(*i)++
 	return bs, true
+}
+
+// interfaceKinds maps a Base interface to the gym family that implements it.
+// The mapping is data, not a name scan: a capability's family comes from the
+// interfaces it declares, so dispatch follows the declared tables (M18b).
+var interfaceKinds = map[string]string{
+	"Audit":   "audit",
+	"Clock":   "clock",
+	"DbRead":  "db",
+	"DbWrite": "db",
+	"FsRead":  "fs",
+	"FsWrite": "fs",
+	"NetSend": "net",
+	"Print":   "print",
+	"Random":  "random",
+}
+
+// buildWorldTables derives the runtime capability tables from the declarations:
+// which capabilities the world provides, the interface set of each, the method
+// names those interfaces require, and the gym family each authority resolves to.
+func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]string, kinds map[string]string, methods map[string][]string) {
+	caps = make(map[string][]string)
+	kinds = make(map[string]string)
+	methods = make(map[string][]string)
+
+	// Interface declarations: Base first, then the project's own. Extends is
+	// resolved below so a project interface can inherit a Base family.
+	ifaces := make(map[string]*syntax.InterfaceDecl)
+	for _, d := range syntax.BaseInterfaces() {
+		ifaces[d.Name] = d
+	}
+	for _, d := range decls {
+		if x, ok := d.(*syntax.InterfaceDecl); ok {
+			if _, exists := ifaces[x.Name]; !exists {
+				ifaces[x.Name] = x
+			}
+		}
+	}
+	var methodNames func(string, map[string]bool) []string
+	methodNames = func(name string, seen map[string]bool) []string {
+		if seen[name] {
+			return nil
+		}
+		seen[name] = true
+		info := ifaces[name]
+		if info == nil {
+			return nil
+		}
+		out := make([]string, 0, len(info.Methods))
+		for _, m := range info.Methods {
+			out = append(out, m.Name)
+		}
+		for _, e := range info.Extends {
+			out = append(out, methodNames(e, seen)...)
+		}
+		return out
+	}
+	var kindOfIface func(string, map[string]bool) string
+	kindOfIface = func(name string, seen map[string]bool) string {
+		if seen[name] {
+			return ""
+		}
+		seen[name] = true
+		if k := interfaceKinds[name]; k != "" {
+			return k
+		}
+		info := ifaces[name]
+		if info == nil {
+			return ""
+		}
+		for _, e := range info.Extends {
+			if k := kindOfIface(e, seen); k != "" {
+				return k
+			}
+		}
+		return ""
+	}
+
+	for name := range ifaces {
+		methods[name] = dedupe(methodNames(name, make(map[string]bool)))
+		if k := kindOfIface(name, make(map[string]bool)); k != "" {
+			kinds[name] = k
+		}
+	}
+
+	// The world's provided capabilities: Base world first, then project worlds
+	// with the same name (a project may refine the profile).
+	for _, d := range syntax.BaseWorlds() {
+		if d.Name != world {
+			continue
+		}
+		for _, c := range d.Capabilities {
+			caps[c.Name] = append([]string(nil), c.Interfaces...)
+		}
+	}
+	for _, d := range decls {
+		w, ok := d.(*syntax.WorldDecl)
+		if !ok || w.Name != world {
+			continue
+		}
+		for _, c := range w.Capabilities {
+			caps[c.Name] = append([]string(nil), c.Interfaces...)
+		}
+	}
+
+	for head, set := range caps {
+		kind := ""
+		ambiguous := false
+		var required []string
+		for _, iface := range set {
+			required = append(required, methods[iface]...)
+			if k := kindOfIface(iface, make(map[string]bool)); k != "" {
+				if kind == "" {
+					kind = k
+				} else if kind != k {
+					ambiguous = true
+				}
+			}
+		}
+		methods[head] = dedupe(required)
+		if kind != "" && !ambiguous {
+			kinds[head] = kind
+		}
+	}
+	return caps, kinds, methods
+}
+
+func dedupe(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// CapabilityKind resolves a parameter type to its gym family through the
+// program's declared tables. It is the M18b replacement for the name scan: an
+// interface-typed parameter (`db: DbRead`) resolves to the family of the
+// capability that provides it. Only an undeclared `*Capability` head falls back
+// to the name-based mapping, honestly.
+func AuthorityHead(t *syntax.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if h, ok := AuthorityHead(alt); ok {
+				return h, true
+			}
+		}
+		return "", false
+	}
+	if t.Kind == syntax.TypeName {
+		return t.Name, true
+	}
+	return "", false
+}
+
+func (p *Program) CapabilityKind(t *syntax.Type) (kind string, ok bool) {
+	head, ok := AuthorityHead(t)
+	if !ok {
+		return "", false
+	}
+	if k, found := p.Kinds[head]; found && k != "" {
+		return k, true
+	}
+	if strings.Contains(head, "Capability") {
+		return capabilityKind(head), true
+	}
+	return "", false
 }

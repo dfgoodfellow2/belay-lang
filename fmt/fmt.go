@@ -69,6 +69,8 @@ func formatDecl(d syntax.Decl) string {
 		return formatImplDecl(x)
 	case *syntax.CapabilityDecl:
 		return formatCapabilityDecl(x)
+	case *syntax.WorldDecl:
+		return formatWorldDecl(x)
 	default:
 		return ""
 	}
@@ -226,6 +228,21 @@ func formatImplDecl(d *syntax.ImplDecl) string {
 // formatCapabilityDecl renders a capability's interface set on one line.
 func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 	return "capability " + d.Name + ": " + strings.Join(d.Interfaces, ", ")
+}
+
+// formatWorldDecl renders a named capability profile: entries sorted by
+// capability name, each one line. A world is a set, not a sequence, so sorting
+// is the canonical order.
+func formatWorldDecl(d *syntax.WorldDecl) string {
+	lines := []string{"world " + d.Name + " {"}
+	entries := make([]string, len(d.Capabilities))
+	for i, c := range d.Capabilities {
+		entries[i] = "  capability " + c.Name + ": " + strings.Join(c.Interfaces, ", ")
+	}
+	sort.Strings(entries)
+	lines = append(lines, entries...)
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
 }
 
 // indentLines prefixes every non-empty line with n spaces.

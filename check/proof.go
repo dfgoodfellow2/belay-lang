@@ -587,6 +587,9 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 				info.implSites = implSites[ii]
 			}
 			ii++
+		case *syntax.WorldDecl:
+			info.kind = "world"
+			info.name = x.Name
 		}
 		out = append(out, info)
 	}

@@ -42,6 +42,12 @@ type Project struct {
 	// (M18a). It is the source of truth for precise capability typing,
 	// capability compatibility, and structural GET-safety.
 	Auth *AuthorityTable
+	// Worlds is the project-wide capability profile table (M18b): the Base
+	// `demo` world plus the project's declared worlds.
+	Worlds *WorldTable
+	// World is the selected capability profile for this check. Empty means
+	// `demo`, the gym's profile and the default world.
+	World string
 }
 
 // ProjectFunction is one resolved function or route in the shared table. The
@@ -142,15 +148,25 @@ func (p *Project) Function(name string) (*ProjectFunction, bool) {
 	return fn, ok
 }
 
-// LoadProject parses and checks N files as one project. Parsing failures are
-// per-file errors; files that parsed still participate in the shared symbol
-// table. The returned project always carries per-file diagnostics, even when
-// the whole load failed.
+// LoadProject parses and checks N files as one project in the default world
+// (`demo`, the gym's profile).
 func LoadProject(sources []Source) *Project {
+	return LoadProjectInWorld(sources, "demo")
+}
+
+// LoadProjectInWorld loads a project targeting one capability world (M18b).
+// Parsing failures are per-file errors; files that parsed still participate in
+// the shared symbol table. The returned project always carries per-file
+// diagnostics, even when the whole load failed.
+func LoadProjectInWorld(sources []Source, world string) *Project {
+	if world == "" {
+		world = "demo"
+	}
 	p := &Project{
 		Funcs:   make(map[string]*ProjectFunction),
 		Foreign: make(map[string]*syntax.ForeignDecl),
 		Summary: &ProjectSummary{},
+		World:   world,
 	}
 	// Pass 1: parse every file so the foreign table is available to body
 	// checking in every other file.
@@ -237,6 +253,16 @@ func LoadProject(sources []Source) *Project {
 		mergeAuthority(auth, authorityFor(pf.AST.Decls, syntax.DeclSites(pf.Src)))
 	}
 	p.Auth = auth
+	// M18b: capability worlds are project-wide too. Base ships `demo`; the
+	// project may declare production profiles that `--world` can select.
+	worlds := newWorldTable()
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		mergeWorlds(worlds, worldsFor(pf.AST.Decls, syntax.DeclSites(pf.Src)))
+	}
+	p.Worlds = worlds
 
 	// Pass 2: declaration checks and body checking for each parsed file.
 	for _, pf := range p.Files {
@@ -266,6 +292,9 @@ func LoadProject(sources []Source) *Project {
 	// on the declaration's own file, so a project check never repeats them per
 	// file.
 	p.reportAuthorityDiagnostics()
+	p.checkWorldDeclCollisions()
+	p.checkWorldDecls()
+	p.checkWorld()
 	p.checkGetSafety()
 	p.checkImplDecls()
 	p.indexFunctions()
@@ -317,6 +346,11 @@ func (p *Project) checkNames() {
 	for _, pf := range p.Files {
 		for _, d := range pf.decls {
 			if d.name == "" {
+				continue
+			}
+			// Worlds are a separate namespace; checkWorldDeclCollisions owns
+			// their duplicates and reserved names.
+			if d.kind == "world" {
 				continue
 			}
 			// M16/M18a: Base names are reserved across all type-like

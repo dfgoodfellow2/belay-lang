@@ -250,7 +250,7 @@ func TestReservedBaseType(t *testing.T) {
 	if !hasCode(enumReserved.Errors, belayerr.ECollision) {
 		t.Fatalf("enum Result errors = %v, want E_COLLISION", enumReserved.Errors)
 	}
-	if !hasHint(enumReserved.Errors[0], "Base interfaces and capabilities ship with the language and may not be redefined") {
+	if !hasHint(enumReserved.Errors[0], "Base types, interfaces, capabilities, and worlds ship with the language and may not be redefined") {
 		t.Fatalf("hints = %v, want the Base reservation hint", enumReserved.Errors[0].Hints)
 	}
 
