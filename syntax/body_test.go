@@ -567,3 +567,60 @@ func TestDispatchNeedsCase(t *testing.T) {
 		t.Fatalf("err = %v, want E_PARSE for an empty dispatch", err)
 	}
 }
+
+// TestConcatPrecedence pins `++` at the additive tier: left-associative,
+// tighter than comparison, looser than `*`.
+func TestConcatPrecedence(t *testing.T) {
+	t.Run("left-assoc", func(t *testing.T) {
+		e := parseBodyResult(t, "a ++ b ++ c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "++" {
+			t.Fatalf("root = %#v, want ++", e)
+		}
+		if left, ok := bin.Left.(*syntax.BinExpr); !ok || left.Op != "++" {
+			t.Fatalf("left = %#v, want nested ++", bin.Left)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a ++ b ++ c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("tighter-than-comparison", func(t *testing.T) {
+		e := parseBodyResult(t, "a ++ b == c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "==" {
+			t.Fatalf("root = %#v, want ==", e)
+		}
+		if left, ok := bin.Left.(*syntax.BinExpr); !ok || left.Op != "++" {
+			t.Fatalf("left = %#v, want ++", bin.Left)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a ++ b == c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("looser-than-mul", func(t *testing.T) {
+		e := parseBodyResult(t, "a ++ b * c")
+		bin, ok := e.(*syntax.BinExpr)
+		if !ok || bin.Op != "++" {
+			t.Fatalf("root = %#v, want ++", e)
+		}
+		if right, ok := bin.Right.(*syntax.BinExpr); !ok || right.Op != "*" {
+			t.Fatalf("right = %#v, want *", bin.Right)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a ++ b * c" {
+			t.Errorf("render = %q", got)
+		}
+	})
+
+	t.Run("parens-preserved-by-shape", func(t *testing.T) {
+		e := parseBodyResult(t, "a ++ (b ++ c)")
+		bin := e.(*syntax.BinExpr)
+		if right, ok := bin.Right.(*syntax.BinExpr); !ok || right.Op != "++" {
+			t.Fatalf("right = %#v, want nested ++", bin.Right)
+		}
+		if got := syntax.RenderBodyExpr(e); got != "a ++ (b ++ c)" {
+			t.Errorf("render = %q", got)
+		}
+	})
+}

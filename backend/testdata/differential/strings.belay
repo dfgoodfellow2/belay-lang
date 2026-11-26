@@ -1,0 +1,20 @@
+# strings.belay — M10 differential fixture: byte concat, byte length, to_str,
+# quote over non-ASCII bytes, and clamped prefix/suffix. `belay run` and the
+# compiled binary must produce byte-identical stdout.
+
+fn main(out: PrintCapability) -> String
+{
+  let head = "héllo"
+  let body = ", "
+  let tail = "wörld"
+  let text = head ++ body ++ tail
+  let n = -7
+  let _ = out.print(text)
+  let _ = out.print(text.len())
+  let _ = out.print(n.to_str())
+  let _ = out.print(text.quote())
+  let _ = out.print(text.prefix(3))
+  let _ = out.print(text.suffix(5))
+  let _ = out.print(text.contains("örl"))
+  text
+}

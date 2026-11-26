@@ -136,6 +136,19 @@ bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col);
 int bel_cond(bel_gym *g, bel_val v, int line, int col);
 
+/* Strings (M10). A Belay string is a UTF-8 byte sequence: concatenation and
+ * the type-directed String methods are byte-level, `len` is byte length, and
+ * prefix/suffix clamp (n <= 0 is "", n >= len is the whole string). The
+ * interpreter implements exactly these rules; the differential suite pins
+ * byte-identical output. */
+bel_val bel_concat(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_str_len(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_str_prefix(bel_gym *g, bel_val s, bel_val n, int line, int col);
+bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col);
+bel_val bel_str_contains(bel_gym *g, bel_val s, bel_val sub, int line, int col);
+bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
+
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
  * to print. */

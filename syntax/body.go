@@ -29,8 +29,7 @@ import (
 //
 // A newline ends a statement unless the line ends with a binary operator or an
 // open paren, or the next line begins with a binary operator or a closing
-// paren (the Python-shaped continuation rule, pinned in docs/GRAMMAR.md).
-//
+// paren (the Python-shaped continuation rule, pinned in docs/GRAMMAR.md).//
 // A body with statements and no final expression is rejected: the last
 // expression is the implicit return, so leaving it out would silently discard
 // the work of the bindings. The exception is an empty body.
@@ -195,6 +194,8 @@ func binaryOpFor(k TokenKind) (OpSpec, bool) {
 		op = "<="
 	case TokPlus:
 		op = "+"
+	case TokConcat:
+		op = "++"
 	case TokMinus:
 		op = "-"
 	case TokStar:

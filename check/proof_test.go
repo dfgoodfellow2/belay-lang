@@ -209,3 +209,43 @@ func TestProveMonotoneProvability(t *testing.T) {
 			nonlinear.Verdict.Reason)
 	}
 }
+
+// TestProveLenConcatLiteralLanding pins the len-concat rewrite on literals: a
+// concatenation of string literals has an exact byte length, so the claim is
+// pure linear arithmetic after inlining and comes back PROVEN. The goal text
+// is asserted too, so a regression that stops rewriting (and would silently
+// degrade the claim to UNKNOWN) fails here rather than passing by accident.
+func TestProveLenConcatLiteralLanding(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_len_concat.belay", z3Solver())
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1", len(res.Claims))
+	}
+	if res.Proven != 1 || res.Violated != 0 || res.Unknown != 0 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 1/0/0 (reason: %s)",
+			res.Proven, res.Violated, res.Unknown, res.Claims[0].Verdict.Reason)
+	}
+	goal := res.Claims[0].VC.Goal
+	if !strings.Contains(goal, "(+ (+ 2 2) 2)") {
+		t.Errorf("goal = %q, want the len-concat sum `(+ (+ 2 2) 2)`", goal)
+	}
+}
+
+// TestProveLenConcatParamsLanding pins the len-concat lemma over parameters:
+// `out.len()` on `a ++ b` becomes `len(a) + len(b)`, so the claim comparing it
+// with the same sum computed from the parts is PROVEN by linear arithmetic.
+func TestProveLenConcatParamsLanding(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_len_concat_params.belay", z3Solver())
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1", len(res.Claims))
+	}
+	if res.Proven != 1 || res.Violated != 0 || res.Unknown != 0 {
+		t.Fatalf("counts = proven %d, violated %d, unknown %d; want 1/0/0 (reason: %s)",
+			res.Proven, res.Violated, res.Unknown, res.Claims[0].Verdict.Reason)
+	}
+	goal := res.Claims[0].VC.Goal
+	if !strings.Contains(goal, "(+ (len a) (len b))") {
+		t.Errorf("goal = %q, want the rewritten `(+ (len a) (len b))`", goal)
+	}
+}

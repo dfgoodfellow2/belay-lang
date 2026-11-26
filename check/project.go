@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/belay-lang/belay/builtins"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -507,9 +508,18 @@ func inferExprType(e syntax.BodyExpr, env map[string]Type) Type {
 		switch x.Op {
 		case "+", "-", "*":
 			return IntType()
+		case "++":
+			return StringType()
 		default:
 			return BoolType()
 		}
+	case *syntax.CallBodyExpr:
+		// A built-in `len` call on a String receiver is an Int; every other
+		// call keeps the safe Unknown answer.
+		if m, rt, ok := builtinCalleeNames(x.Callee, env); ok && m == "len" && rt == builtins.String {
+			return IntType()
+		}
+		return UnknownType()
 	case *syntax.IfExpr:
 		if x.Else == nil {
 			return UnitType()
@@ -532,6 +542,25 @@ func inferExprType(e syntax.BodyExpr, env map[string]Type) Type {
 		return UnknownType()
 	}
 	return UnknownType()
+}
+
+// builtinCalleeNames classifies a callee against a plain type environment. It
+// is the capability-compatibility view of the built-in method mechanism: a
+// dotted symbol whose head is a String or Int local.
+func builtinCalleeNames(callee syntax.BodyExpr, env map[string]Type) (method, recv string, ok bool) {
+	sym, isSym := callee.(*syntax.SymExpr)
+	if !isSym {
+		return "", "", false
+	}
+	head, rest, tail := splitHead(sym.Name)
+	if !tail || strings.Contains(rest, ".") {
+		return "", "", false
+	}
+	t, found := env[head]
+	if !found {
+		return "", "", false
+	}
+	return rest, t.Text, true
 }
 
 // inferBranchType infers a branch body's value type. A branch with statements

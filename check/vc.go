@@ -78,13 +78,16 @@ func (vc *VC) SMT() string {
 	return b.String()
 }
 
-// sortKind is the translator's sort classification. M3 has exactly two sorts:
-// Int, and an uninterpreted U for strings, atoms, capabilities, and every other
-// type. A comparison is translated only when both sides are Int.
+// sortKind is the translator's sort classification. M3 has exactly two SMT
+// sorts: Int, and an uninterpreted U for strings, atoms, capabilities, and
+// every other type. A comparison is translated only when both sides are Int.
+// sortString is the same U sort, distinguished so the len-concat rewrite can
+// ask "is this term a string?" without guessing (M10).
 type sortKind int
 
 const (
 	sortInt sortKind = iota
+	sortString
 	sortOpaque
 )
 
@@ -100,6 +103,10 @@ type term struct {
 	smt     string
 	sort    sortKind
 	boolean bool
+	// lenSmt is an SMT Int term for a string-sorted term's byte length. It is
+	// the len-concat lemma applied by construction: `a ++ b` carries
+	// `(+ (len a) (len b))` so length claims need no quantified axiom.
+	lenSmt string
 }
 
 func intTerm(v string) term { return term{smt: v, sort: sortInt} }
@@ -118,10 +125,12 @@ type vcContext struct {
 	decls       []string
 	funs        map[string]string
 	funDecls    map[string]string
+	strFuns     map[string]string
 	assumptions []string
 	skips       []Skip
 	incomplete  bool     // an assumption could not be encoded
 	opaqueNames []string // uninterpreted constants/functions, by SMT name
+	lenFn       string   // the uninterpreted byte-length function, once declared
 	uSort       bool
 	display     []DisplayName
 }
@@ -133,6 +142,7 @@ func newVCContext() *vcContext {
 		used:     make(map[string]bool),
 		funs:     make(map[string]string),
 		funDecls: make(map[string]string),
+		strFuns:  make(map[string]string),
 	}
 }
 
@@ -209,7 +219,7 @@ func (c *vcContext) declareConst(key, display string, sort sortKind) term {
 	if t, ok := c.symbols[key]; ok {
 		return t
 	}
-	if sort == sortOpaque {
+	if sort != sortInt {
 		c.uSort = true
 	}
 	name := c.unique(sanitize(key))
@@ -240,6 +250,89 @@ func (c *vcContext) declareBoolConst(key, display string) term {
 func (c *vcContext) literalConst(prefix, display string) term {
 	key := prefix + ":" + display
 	return c.declareConst(key, display, sortOpaque)
+}
+
+// stringLit declares (or reuses) the U constant for a string literal and
+// records its byte length. A literal's length is known exactly, so a claim
+// about it is pure arithmetic after the rewrite.
+func (c *vcContext) stringLit(s string) term {
+	key := "str:" + strconv.Quote(s)
+	if t, ok := c.symbols[key]; ok {
+		// A contract argument may have declared the same literal first (as
+		// an opaque U constant); upgrade this use to a string term.
+		t.sort = sortString
+		if t.lenSmt == "" {
+			t.lenSmt = strconv.Itoa(len(s))
+		}
+		c.symbols[key] = t
+		return t
+	}
+	t := c.declareConst(key, strconv.Quote(s), sortString)
+	t.lenSmt = strconv.Itoa(len(s))
+	c.symbols[key] = t
+	return t
+}
+
+// lenFunction declares, once, the uninterpreted byte-length function
+// `len : U -> Int` (M10, session-44 decision 3). Lengths are provable through
+// the len-concat rewrite; the string VALUE stays opaque, so no SMT string
+// theory enters the fragment.
+func (c *vcContext) lenFunction() string {
+	if c.lenFn != "" {
+		return c.lenFn
+	}
+	c.lenFn = c.unique("len")
+	c.decls = append(c.decls, "(declare-fun "+c.lenFn+" (U) Int)")
+	return c.lenFn
+}
+
+// lenOf returns the SMT Int term for a string term's byte length. A known
+// length (a literal, or a concat whose parts are known) is reused directly;
+// otherwise the uninterpreted len function is applied.
+func (c *vcContext) lenOf(t term) (string, bool) {
+	if t.sort != sortString || t.boolean {
+		return "", false
+	}
+	if t.lenSmt != "" {
+		return t.lenSmt, true
+	}
+	return "(" + c.lenFunction() + " " + t.smt + ")", true
+}
+
+// stringFunction declares one shared uninterpreted `(U U) -> U` function. It
+// is used for concatenation: the value is opaque, but its length is the sum of
+// its parts' lengths, recorded on the term.
+func (c *vcContext) stringFunction(name string) string {
+	key := "stringfun:" + name
+	if fn, ok := c.strFuns[key]; ok {
+		return fn
+	}
+	fn := c.unique(sanitize(name))
+	c.strFuns[key] = fn
+	c.decls = append(c.decls, "(declare-fun "+fn+" (U U) U)")
+	return fn
+}
+
+// concatTerm builds the term for `a ++ b`: an opaque U value carrying the
+// len-concat lemma, `len(a ++ b) = len(a) + len(b)`, by construction.
+func (c *vcContext) concatTerm(l, r term) (term, bool) {
+	if l.sort != sortString || r.sort != sortString || l.boolean || r.boolean {
+		return term{}, false
+	}
+	ll, ok := c.lenOf(l)
+	if !ok {
+		return term{}, false
+	}
+	rl, ok := c.lenOf(r)
+	if !ok {
+		return term{}, false
+	}
+	name := c.stringFunction("concat")
+	return term{
+		smt:    "(" + name + " " + l.smt + " " + r.smt + ")",
+		sort:   sortString,
+		lenSmt: "(+ " + ll + " " + rl + ")",
+	}, true
 }
 
 // opaqueFun applies an uninterpreted Boolean function. The symbol is keyed by
@@ -452,14 +545,20 @@ func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, 
 }
 
 // sortOfType classifies a declared type. Only the exact Int type has an
-// integer interpretation; unions, strings, capabilities, and unknowns are all
-// uninterpreted.
+// integer interpretation, and the exact String type is the string sort (also
+// SMT U, but carrying the len-concat length discipline). Unions, capabilities,
+// and unknowns are all uninterpreted.
 func sortOfType(t *syntax.Type) sortKind {
 	if t == nil {
 		return sortOpaque
 	}
-	if t.Kind == syntax.TypeName && t.Name == "Int" && len(t.Args) == 0 {
-		return sortInt
+	if t.Kind == syntax.TypeName && len(t.Args) == 0 {
+		switch t.Name {
+		case "Int":
+			return sortInt
+		case "String":
+			return sortString
+		}
 	}
 	return sortOpaque
 }
@@ -468,20 +567,23 @@ func sortOfType(t *syntax.Type) sortKind {
 // M7.2 bridge between body operators and the unchanged claims language:
 //
 //	Int + - *          -> SMT Int arithmetic (`*` linear-only)
+//	String ++          -> opaque U value with a provable byte length
+//	<str>.len()        -> SMT Int length (`len` uninterpreted; concat rewrites)
 //	unary -            -> SMT negation
 //	== != < <=         -> SMT relations
 //	and or implies     -> SMT Boolean connectives
 //	if/else            -> ite
 //
-// Everything else (calls, fields, atoms, strings) is refused with a reason so
-// the caller can record an honest per-claim UNKNOWN instead of guessing.
+// Everything else (calls, fields, atoms, other methods) is refused with a
+// reason so the caller can record an honest per-claim UNKNOWN instead of
+// guessing.
 func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 	switch x := unparen(e).(type) {
 	case *syntax.LitBodyExpr:
 		if x.Kind == syntax.LitInt {
 			return intTerm(x.Text), true, ""
 		}
-		return term{}, false, "string literals have no integer interpretation"
+		return c.stringLit(x.Text), true, ""
 	case *syntax.SymExpr:
 		if strings.Contains(x.Name, ".") {
 			return term{}, false, "field selection `" + x.Name + "` is opaque"
@@ -507,12 +609,58 @@ func (c *vcContext) bodyTerm(e syntax.BodyExpr) (term, bool, string) {
 		return term{smt: "(- " + inner.smt + ")", sort: sortInt}, true, ""
 	case *syntax.BinExpr:
 		return c.binTerm(x)
+	case *syntax.CallBodyExpr:
+		return c.methodTerm(x)
 	case *syntax.IfExpr:
 		return c.ifTerm(x)
 	case *syntax.WhenExpr:
 		return c.whenTerm(x)
 	}
-	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and strings stay opaque)"
+	return term{}, false, "expression is outside the provable body fragment (calls, fields, atoms, and other methods stay opaque)"
+}
+
+// methodTerm translates the one provable built-in method call: `.len()` on a
+// String receiver. The receiver's term carries its length (a literal length, a
+// concat sum, or the uninterpreted len function), so the result is an SMT Int.
+// Every other built-in method (prefix, suffix, contains, quote, to_str) is
+// opaque: the claim language has no string theory to decide it.
+func (c *vcContext) methodTerm(x *syntax.CallBodyExpr) (term, bool, string) {
+	method, recvExpr, ok := methodReceiver(x.Callee)
+	if !ok {
+		return term{}, false, "call `" + syntax.RenderBodyExpr(x) + "` is outside the provable body fragment"
+	}
+	if method != "len" || len(x.Args) != 0 {
+		return term{}, false, "method `" + method + "` on a String is opaque; only `len` is provable"
+	}
+	recv, ok, reason := c.bodyTerm(recvExpr)
+	if !ok {
+		return term{}, false, reason
+	}
+	if recv.sort != sortString {
+		return term{}, false, "`len` is defined over String receivers"
+	}
+	ls, ok := c.lenOf(recv)
+	if !ok {
+		return term{}, false, "receiver has no provable byte length"
+	}
+	return term{smt: ls, sort: sortInt}, true, ""
+}
+
+// methodReceiver splits a method callee into its method name and receiver
+// expression. A dotted symbol `out.len` is one lexer token; the head is the
+// receiver and the single tail segment is the method.
+func methodReceiver(callee syntax.BodyExpr) (string, syntax.BodyExpr, bool) {
+	switch x := unparen(callee).(type) {
+	case *syntax.SymExpr:
+		head, rest, tail := splitHead(x.Name)
+		if !tail || strings.Contains(rest, ".") {
+			return "", nil, false
+		}
+		return rest, &syntax.SymExpr{Name: head, Line: x.Line, Col: x.Col}, true
+	case *syntax.FieldBodyExpr:
+		return x.Name, x.Recv, true
+	}
+	return "", nil, false
 }
 
 // binTerm translates one infix body operator application.
@@ -535,6 +683,24 @@ func (c *vcContext) binTerm(x *syntax.BinExpr) (term, bool, string) {
 				"`: only `const * value` is in the provable fragment"
 		}
 		return term{smt: "(" + x.Op + " " + l.smt + " " + r.smt + ")", sort: sortInt}, true, ""
+	case "++":
+		l, lok, lreason := c.bodyTerm(x.Left)
+		if !lok {
+			return term{}, false, lreason
+		}
+		r, rok, rreason := c.bodyTerm(x.Right)
+		if !rok {
+			return term{}, false, rreason
+		}
+		t, ok := c.concatTerm(l, r)
+		if !ok {
+			return term{}, false, "`++` concatenates String values"
+		}
+		// The string value itself is opaque. Recording the skip keeps the
+		// honesty trail visible: only the byte length is provable, via the
+		// len-concat lemma applied by construction.
+		c.skip(syntax.RenderBodyExpr(x), "string concat is opaque; only its byte length is provable (len-concat lemma)")
+		return t, true, ""
 	case "==", "!=", "<", "<=":
 		l, lok, lreason := c.bodyTerm(x.Left)
 		if !lok {
@@ -783,14 +949,26 @@ func isConstInt(e syntax.BodyExpr) bool {
 	return false
 }
 
-// operatorRoot reports whether a binding's value is an operator, if/else, or
-// when expression, the values that need let-inlining.
+// operatorRoot reports whether a binding's value is an operator, if/else,
+// when, or provable-length expression, the values that need let-inlining.
 func operatorRoot(e syntax.BodyExpr) bool {
 	switch unparen(e).(type) {
 	case *syntax.BinExpr, *syntax.UnaryExpr, *syntax.IfExpr, *syntax.WhenExpr:
 		return true
+	case *syntax.CallBodyExpr:
+		return isLenMethodCall(unparen(e).(*syntax.CallBodyExpr))
 	}
 	return false
+}
+
+// isLenMethodCall reports whether e is a zero-argument `.len()` call, the one
+// built-in method whose result is an SMT Int.
+func isLenMethodCall(x *syntax.CallBodyExpr) bool {
+	if len(x.Args) != 0 {
+		return false
+	}
+	method, _, ok := methodReceiver(x.Callee)
+	return ok && method == "len"
 }
 
 // firstReason returns reason when non-empty, else fallback.
@@ -1050,6 +1228,13 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 				c.inline[st.Name] = t
 				c.symbols[st.Name] = t
 				sorts[st.Name] = sortInt
+			case ok && t.sort == sortString && s == sortString:
+				// A concatenation (or any String-valued expression) has an
+				// opaque VALUE but a provable byte length: the term carries
+				// the len-concat sum, so length claims inline through it.
+				c.inline[st.Name] = t
+				c.symbols[st.Name] = t
+				sorts[st.Name] = sortString
 			default:
 				ot := c.declareConst(st.Name, st.Name, s)
 				sorts[st.Name] = s
@@ -1072,6 +1257,22 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 			}
 			c.markOpaque(t.smt)
 			c.skip("let "+st.Name, "binding value is outside the integer fragment")
+		case s == sortString:
+			// A string binding is an opaque U constant, but a literal's
+			// length is exact, so record it for the len-concat rewrite.
+			if lit, ok := unparen(st.Value).(*syntax.LitBodyExpr); ok && lit.Kind == syntax.LitString {
+				t.lenSmt = strconv.Itoa(len(lit.Text))
+				c.symbols[st.Name] = t
+				continue
+			}
+			if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
+				if vt, ok := c.lookup(sym.Name); ok && vt.sort == sortString {
+					c.assumptions = append(c.assumptions, "(= "+t.smt+" "+vt.smt+")")
+					continue
+				}
+			}
+			c.markOpaque(t.smt)
+			c.skip("let "+st.Name, "binding string value is opaque; only its byte length is provable")
 		default:
 			if sym, ok := unparen(st.Value).(*syntax.SymExpr); ok {
 				if vt, ok := c.lookup(sym.Name); ok && vt.sort == s {
@@ -1092,6 +1293,10 @@ func (e *fnEnv) newContextPath(path fnPath) (*vcContext, []string) {
 				c.inline["result"] = t
 				c.symbols["result"] = t
 				sorts["result"] = sortInt
+			} else if ok && t.sort == sortString && s == sortString {
+				c.inline["result"] = t
+				c.symbols["result"] = t
+				sorts["result"] = sortString
 			} else {
 				rt := c.declareConst("result", "result", s)
 				sorts["result"] = s
@@ -1177,7 +1382,7 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 		if x.Kind == syntax.LitInt {
 			return sortInt
 		}
-		return sortOpaque
+		return sortString
 	case *syntax.SymExpr:
 		if s, ok := sorts[x.Name]; ok {
 			return s
@@ -1189,6 +1394,17 @@ func sortOfValue(e syntax.BodyExpr, sorts map[string]sortKind) sortKind {
 		switch x.Op {
 		case "+", "-", "*":
 			return sortInt
+		case "++":
+			return sortString
+		}
+		return sortOpaque
+	case *syntax.CallBodyExpr:
+		// `len()` is the one built-in method with an SMT Int result; the
+		// others (prefix, suffix, contains, quote, to_str) stay opaque.
+		if m, recv, ok := methodReceiver(x.Callee); ok && m == "len" {
+			if rs := sortOfValue(recv, sorts); rs == sortString {
+				return sortInt
+			}
 		}
 		return sortOpaque
 	case *syntax.IfExpr:

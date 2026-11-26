@@ -2,8 +2,10 @@ package check
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/belay-lang/belay/builtins"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -449,6 +451,7 @@ func operatorTypeError(line, col int, got Type, want, rule string) *belayerr.Err
 // checkBin types an infix operator application:
 //
 //   - - *               Int × Int -> Int
+//     ++                  String × String -> String
 //     < <=                Int × Int -> Bool
 //     == !=               a × a     -> Bool (operands must unify)
 //     and or implies      Bool × Bool -> Bool
@@ -458,9 +461,20 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 
 	switch x.Op {
 	case "+", "-", "*":
-		c.expectType(scope, x.Op, x.Left, lt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
-		c.expectType(scope, x.Op, x.Right, rt, IntType(), "arithmetic `"+x.Op+"` is defined over Int")
+		rule := "arithmetic `" + x.Op + "` is defined over Int"
+		if x.Op == "+" && (isStringType(lt) || isStringType(rt)) {
+			// `+` stays Int-only. Point at the deliberate spelling rather
+			// than letting an agent guess at a coercion (M10).
+			rule += "; use `++` for string concatenation"
+		}
+		c.expectType(scope, x.Op, x.Left, lt, IntType(), rule)
+		c.expectType(scope, x.Op, x.Right, rt, IntType(), rule)
 		return IntType()
+	case "++":
+		rule := "`++` concatenates String values; use `+` for Int arithmetic"
+		c.expectType(scope, x.Op, x.Left, lt, StringType(), rule)
+		c.expectType(scope, x.Op, x.Right, rt, StringType(), rule)
+		return StringType()
 	case "<", "<=":
 		c.expectType(scope, x.Op, x.Left, lt, IntType(), "ordering `"+x.Op+"` is defined over Int")
 		c.expectType(scope, x.Op, x.Right, rt, IntType(), "ordering `"+x.Op+"` is defined over Int")
@@ -484,6 +498,13 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 	// The parser only produces pinned operators; an unknown op is not a
 	// body expression the checker can assign a type to.
 	return UnknownType()
+}
+
+// isStringType reports whether t is exactly the built-in String type. A
+// `Tainted<String>` is not a String: taint keeps its wrapper property, so a
+// tainted value never silently resolves built-in receiver methods.
+func isStringType(t Type) bool {
+	return !t.Unknown && t.Text == builtins.String
 }
 
 // checkUnary types a prefix operator. v1 has exactly unary `-` over Int.
@@ -625,6 +646,13 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
 
+	// Type-directed built-in methods (M10): `s.len()`, `n.to_str()`. The
+	// receiver's inferred type decides; an Unknown receiver keeps the M2 rule
+	// and falls through to the opaque paths below.
+	if typ, ok := c.checkBuiltinCall(fs, scope, x, callee); ok {
+		return typ
+	}
+
 	// Resolve a signature before checking arguments so each argument is
 	// checked against its declared parameter type. This lookup is silent:
 	// diagnostics keep their original order (arguments first, callee
@@ -722,6 +750,127 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
 		return UnknownType()
 	}
+}
+
+// checkBuiltinCall resolves a method call whose receiver is a built-in value
+// (String or Int) through the shared builtins table. It returns the call's
+// type and true when the callee is a built-in method call on a built-in-typed
+// receiver; false means the caller must resolve it as a capability, foreign,
+// namespace, or function call, unchanged.
+//
+// Receiver typing here is side-effect free: a bare symbol resolves through the
+// scope (its inferred or annotated type), and a compound receiver is classified
+// structurally (a string literal, a `++` or arithmetic expression, a nested
+// builtin call). Anything else is Unknown, which never claims the call, so an
+// opaque capability result stays opaque.
+func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, callee string) (Type, bool) {
+	method, recvType, ok := builtinCallee(scope, x.Callee)
+	if !ok || !builtins.IsRecv(recvType.Text) {
+		return UnknownType(), false
+	}
+	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+
+	m, found := builtins.Lookup(recvType.Text, method)
+	if !found {
+		line, col := exprPos(x.Callee)
+		e := belayerr.TypeMismatch(line, col,
+			recvType.Text+"."+method,
+			"a built-in method of "+recvType.Text, line, col)
+		e.Hints = append(e.Hints,
+			"available methods on `"+recvType.Text+"`: "+strings.Join(builtins.Names(recvType.Text), ", "),
+			"built-in methods resolve on the receiver's type (`"+recvType.Text+"`), not on a capability")
+		c.add(e)
+		return UnknownType(), true
+	}
+
+	if len(x.Args) != len(m.Params) {
+		line, col := exprPos(x.Callee)
+		e := belayerr.TypeMismatch(line, col,
+			strconv.Itoa(len(x.Args))+" argument(s)",
+			strconv.Itoa(len(m.Params))+" argument(s)", line, col)
+		e.Hints = append(e.Hints,
+			"signature: `"+m.Signature()+"`",
+			"built-in method calls are positional")
+		c.add(e)
+		return Type{Text: m.Return}, true
+	}
+
+	for i, arg := range x.Args {
+		want := Type{Text: m.Params[i]}
+		where := "argument " + strconv.Itoa(i+1) + " to `" + m.Signature() + "`"
+		got := c.checkExpr(fs, scope, arg, want, where)
+		c.expectType(scope, m.Name, arg, got, want, "signature: `"+m.Signature()+"`")
+	}
+	return Type{Text: m.Return}, true
+}
+
+// builtinCallee classifies a callee as a built-in method call. A dotted symbol
+// `out.len` is one lexer token: the head resolves in the scope and the tail is
+// the method. An explicit field callee `(a ++ b).len` carries its receiver as
+// an expression, classified structurally by peekBuiltinType.
+func builtinCallee(scope *Scope, callee syntax.BodyExpr) (method string, recv Type, ok bool) {
+	switch x := callee.(type) {
+	case *syntax.SymExpr:
+		head, rest, tail := splitHead(x.Name)
+		if !tail || strings.Contains(rest, ".") {
+			return "", Type{}, false
+		}
+		sym, found := scope.Lookup(head)
+		if !found {
+			return "", Type{}, false
+		}
+		return rest, sym.Type, true
+	case *syntax.FieldBodyExpr:
+		rt := peekBuiltinType(scope, x.Recv)
+		if rt.Unknown {
+			return "", Type{}, false
+		}
+		return x.Name, rt, true
+	}
+	return "", Type{}, false
+}
+
+// peekBuiltinType infers the type of a receiver expression without emitting
+// diagnostics or recording effects. It recognizes exactly the shapes the
+// built-in method mechanism needs and answers Unknown for everything else.
+func peekBuiltinType(scope *Scope, e syntax.BodyExpr) Type {
+	switch x := e.(type) {
+	case *syntax.ParenBodyExpr:
+		return peekBuiltinType(scope, x.Inner)
+	case *syntax.SymExpr:
+		if strings.Contains(x.Name, ".") {
+			return UnknownType()
+		}
+		if sym, ok := scope.Lookup(x.Name); ok {
+			return sym.Type
+		}
+		return UnknownType()
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitString {
+			return StringType()
+		}
+		return IntType()
+	case *syntax.UnaryExpr:
+		return IntType()
+	case *syntax.BinExpr:
+		switch x.Op {
+		case "++":
+			return StringType()
+		case "+", "-", "*":
+			return IntType()
+		case "<", "<=", "==", "!=", "and", "or", "implies":
+			return BoolType()
+		}
+		return UnknownType()
+	case *syntax.CallBodyExpr:
+		if m, rt, ok := builtinCallee(scope, x.Callee); ok && builtins.IsRecv(rt.Text) {
+			if bm, ok := builtins.Lookup(rt.Text, m); ok {
+				return Type{Text: bm.Return}
+			}
+		}
+		return UnknownType()
+	}
+	return UnknownType()
 }
 
 // reportHole emits E_HOLE with the expected type and every in-scope symbol

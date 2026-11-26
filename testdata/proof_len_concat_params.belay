@@ -1,0 +1,15 @@
+# testdata/proof_len_concat_params.belay — the len-concat lemma over params.
+#
+# `out.len()` on a concatenation rewrites to `len(a) + len(b)`, and the claim
+# states the same sum computed from the parts. The string VALUES are opaque U
+# terms; only the lengths are interpreted, so this is a linear-arithmetic
+# proof: PROVEN.
+
+fn join(a: String, b: String) -> String
+  ensures smt.eq(n, s)
+{
+  let out = a ++ b
+  let n = out.len()
+  let s = a.len() + b.len()
+  out
+}

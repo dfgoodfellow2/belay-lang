@@ -3,8 +3,9 @@
 //
 // The interpreter evaluates the typed body fragment the checker accepts: `let`
 // bindings, symbols, string and integer literals, atoms, field selection, calls,
-// parentheses, holes, the infix operators `+ - *`, comparisons, `and or
-// implies`, unary `-`, and `if`/`else`. Bodies compose work through calls: a
+// parentheses, holes, the infix operators `+ - *` and `++` (String
+// concatenation), comparisons, `and or implies`, unary `-`, and `when`.
+// Bodies compose work through calls: a
 // capability method (`student_db.row(id)`) or another function in the same
 // file. Claims have the same operator vocabulary but a separate, unchanged
 // grammar; operators in bodies exist because a self-hosted kernel needs
@@ -122,7 +123,7 @@ func Render(v Value) string {
 	case IntValue:
 		return strconv.FormatInt(int64(x), 10)
 	case StringValue:
-		return strconv.Quote(string(x))
+		return Quote(string(x))
 	case AtomValue:
 		return string(x)
 	case BoolValue:
@@ -135,7 +136,7 @@ func Render(v Value) string {
 	case *RowValue:
 		return renderRow(x)
 	case FsNodeValue:
-		return "FsNode{path: " + strconv.Quote(x.Path) + ", bytes: " +
+		return "FsNode{path: " + Quote(x.Path) + ", bytes: " +
 			strconv.Itoa(len(x.Content)) + "}"
 	case AuditEntryValue:
 		return "AuditEntry{seq: " + strconv.FormatInt(x.Seq, 10) +
@@ -164,6 +165,56 @@ func Display(v Value) string {
 		return string(s)
 	}
 	return Render(v)
+}
+
+// Quote renders a string as a Belay/C string literal. It is the single quoting
+// rule shared by the interpreter and the C runtime (`bel_quote` in
+// backend/runtime/runtime.c): printable ASCII passes through, the common
+// controls use short escapes, and every other BYTE becomes `\xNN`.
+//
+// Working byte by byte is deliberate (M10, session-44 decision 4): a Belay
+// string is a UTF-8 byte sequence, so a multi-byte character escapes as its
+// component bytes (`é` becomes `\xc3\xa9`) instead of a code-point escape.
+// That keeps the interpreter and C output byte-identical, which is the parity
+// contract the differential suite enforces.
+func Quote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\a':
+			b.WriteString(`\a`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\v':
+			b.WriteString(`\v`)
+		default:
+			if c >= 0x20 && c < 0x7f {
+				b.WriteByte(c)
+			} else {
+				const hex = "0123456789abcdef"
+				b.WriteString(`\x`)
+				b.WriteByte(hex[c>>4])
+				b.WriteByte(hex[c&0xf])
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // TypeName names a value's runtime type for diagnostics.

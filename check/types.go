@@ -38,6 +38,12 @@ func IntType() Type { return Type{Text: "Int"} }
 // BoolType is the condition type.
 func BoolType() Type { return Type{Text: "Bool"} }
 
+// StringType is the UTF-8 byte-sequence type. `++` concatenates Strings and
+// the builtin String methods (len, prefix, suffix, contains, quote) are typed
+// against exactly this canonical spelling. A `Tainted<String>` is not a
+// String for method resolution: taint keeps its wrapper property.
+func StringType() Type { return Type{Text: "String"} }
+
 // UnitType is the type of a body that produces no value (a branch that ends
 // without an expression, and effect calls).
 func UnitType() Type { return Type{Text: "Unit"} }

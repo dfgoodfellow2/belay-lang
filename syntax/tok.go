@@ -41,6 +41,7 @@ const (
 	TokLE    // <=
 	TokAssign
 	TokPlus     // +
+	TokConcat   // ++ (String concatenation, body mode)
 	TokMinus    // - (unary and binary, body mode)
 	TokStar     // *
 	TokNewline  // significant newline (body mode only)
@@ -175,6 +176,8 @@ func (k TokenKind) String() string {
 		return "`=`"
 	case TokPlus:
 		return "`+`"
+	case TokConcat:
+		return "`++`"
 	case TokMinus:
 		return "`-`"
 	case TokStar:

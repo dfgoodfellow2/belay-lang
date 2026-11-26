@@ -8,8 +8,9 @@
 //
 // The fragment is `let` bindings, discarded call/`if` statements, an implicit
 // return, and expressions built from symbols, literals, atoms, field
-// selections, calls, parentheses, `+ - *`, comparisons, `and or implies`,
-// unary `-`, and `if`/`else`. Operators lower to runtime helpers whose
+// selections, calls, parentheses, `+ - *`, `++`, comparisons,
+// `and or implies`, unary `-`, and `if`/`else`. Operators lower to runtime
+// helpers whose
 // semantics mirror interp.evalBin (operands strict and left to right, 64-bit
 // wrapping arithmetic); an `if` lowers to a C `if` statement that assigns an
 // outer temporary, so only the taken branch is evaluated and charged.
@@ -724,6 +725,8 @@ func opFunc(op string) string {
 	switch op {
 	case "+":
 		return "bel_add"
+	case "++":
+		return "bel_concat"
 	case "-":
 		return "bel_sub"
 	case "*":

@@ -21,6 +21,7 @@ var differentialFixtures = []string{
 	"arithmetic_branches.belay",
 	"branches_statements.belay",
 	"dispatch_partition.belay",
+	"strings.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,
@@ -77,7 +78,7 @@ func TestScratchDBParity(t *testing.T) {
 
 // goldenCases are small programs with byte-exact expected C output. The C is
 // intentionally readable: it is the audit surface for the lowering.
-var goldenCases = []string{"hello", "fields", "arithmetic"}
+var goldenCases = []string{"hello", "fields", "arithmetic", "strings"}
 
 func TestGoldenC(t *testing.T) {
 	for _, name := range goldenCases {

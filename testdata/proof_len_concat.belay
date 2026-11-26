@@ -1,0 +1,17 @@
+# testdata/proof_len_concat.belay — the len-concat rewrite at work.
+#
+# `out` is a concatenation of three string literals. Its byte length is known
+# exactly, so `out_len` inlines to `(+ (+ 2 2) 2)` and the claim is decided by
+# linear arithmetic: PROVEN. No SMT string theory is involved; the string
+# values stay opaque and only lengths are interpreted.
+
+fn build() -> String
+  ensures smt.eq(out_len, 6)
+{
+  let header = "ab"
+  let body = "cd"
+  let footer = "ef"
+  let out = header ++ body ++ footer
+  let out_len = out.len()
+  out
+}

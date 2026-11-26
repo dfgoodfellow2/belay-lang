@@ -242,50 +242,74 @@ bel_val bel_cap(const char *kind, const char *label) {
 /* Canonical rendering (interp.Render)                                 */
 /* ------------------------------------------------------------------ */
 
-static void bel_quote(FILE *out, const char *s) {
-    const unsigned char *p;
-    fputc('"', out);
-    if (s != NULL) {
-        for (p = (const unsigned char *)s; *p != '\0'; p++) {
-            unsigned char c = *p;
-            switch (c) {
-            case '"':
-                fputs("\\\"", out);
-                break;
-            case '\\':
-                fputs("\\\\", out);
-                break;
-            case '\n':
-                fputs("\\n", out);
-                break;
-            case '\t':
-                fputs("\\t", out);
-                break;
-            case '\r':
-                fputs("\\r", out);
-                break;
-            case '\a':
-                fputs("\\a", out);
-                break;
-            case '\b':
-                fputs("\\b", out);
-                break;
-            case '\f':
-                fputs("\\f", out);
-                break;
-            case '\v':
-                fputs("\\v", out);
-                break;
-            default:
-                if (c >= 0x20 && c < 0x7f) {
-                    fputc((int)c, out);
-                } else {
-                    fprintf(out, "\\x%02x", (unsigned)c);
-                }
-            }
+/* bel_quote_string returns a malloc'd Belay string literal for s. It is the
+ * single quoting rule, shared with interp.Quote (M10): printable ASCII passes
+ * through, the common controls use short escapes, and every other BYTE becomes
+ * `\xNN`. Byte-level quoting is what makes UTF-8 render as its component bytes
+ * and keeps the interpreter and C output byte-identical. */
+static char *bel_quote_string(const char *s) {
+    const unsigned char *p = (const unsigned char *)(s == NULL ? "" : s);
+    size_t n = strlen((const char *)p);
+    char *out = bel_xmalloc(n * 4 + 3);
+    size_t at = 0;
+    out[at++] = '"';
+    for (; *p != '\0'; p++) {
+        unsigned char c = *p;
+        const char *esc = NULL;
+        switch (c) {
+        case '"':
+            esc = "\\\"";
+            break;
+        case '\\':
+            esc = "\\\\";
+            break;
+        case '\n':
+            esc = "\\n";
+            break;
+        case '\t':
+            esc = "\\t";
+            break;
+        case '\r':
+            esc = "\\r";
+            break;
+        case '\a':
+            esc = "\\a";
+            break;
+        case '\b':
+            esc = "\\b";
+            break;
+        case '\f':
+            esc = "\\f";
+            break;
+        case '\v':
+            esc = "\\v";
+            break;
+        default:
+            break;
+        }
+        if (esc != NULL) {
+            size_t el = strlen(esc);
+            memcpy(out + at, esc, el);
+            at += el;
+        } else if (c >= 0x20 && c < 0x7f) {
+            out[at++] = (char)c;
+        } else {
+            static const char hex[] = "0123456789abcdef";
+            out[at++] = '\\';
+            out[at++] = 'x';
+            out[at++] = hex[c >> 4];
+            out[at++] = hex[c & 0xf];
         }
     }
-    fputc('"', out);
+    out[at++] = '"';
+    out[at] = '\0';
+    return out;
+}
+
+static void bel_quote(FILE *out, const char *s) {
+    char *q = bel_quote_string(s);
+    fputs(q, out);
+    free(q);
 }
 
 static int bel_field_ptr_cmp(const void *pa, const void *pb) {
@@ -1113,6 +1137,254 @@ int bel_cond(bel_gym *g, bel_val v, int line, int col) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Strings (M10)                                                       */
+/* ------------------------------------------------------------------ */
+
+/* bel_builtin_sig names a built-in method for diagnostics. It mirrors
+ * builtins.Method.Signature() in Go. */
+static const char *bel_builtin_sig(bel_tag tag, const char *method) {
+    if (tag == BEL_STRING) {
+        if (strcmp(method, "len") == 0) return "String.len() -> Int";
+        if (strcmp(method, "prefix") == 0)
+            return "String.prefix(n: Int) -> String";
+        if (strcmp(method, "suffix") == 0)
+            return "String.suffix(n: Int) -> String";
+        if (strcmp(method, "contains") == 0)
+            return "String.contains(sub: String) -> Bool";
+        if (strcmp(method, "quote") == 0) return "String.quote() -> String";
+    } else if (tag == BEL_INT) {
+        if (strcmp(method, "to_str") == 0) return "Int.to_str() -> String";
+    }
+    return "";
+}
+
+static void bel_no_method(bel_gym *g, bel_val v, const char *method, int line,
+                          int col) {
+    char msg[256];
+    char hint[160];
+    const char *hints[2];
+    snprintf(msg, sizeof msg, "value of type %s has no method `%s`",
+             bel_type_name(v), method);
+    if (v.tag == BEL_INT) {
+        snprintf(hint, sizeof hint, "available methods on `Int`: to_str");
+    } else {
+        snprintf(hint, sizeof hint,
+                 "available methods on `String`: contains, len, prefix, "
+                 "quote, suffix");
+    }
+    hints[0] = hint;
+    hints[1] = "built-in methods resolve on the receiver's type";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+}
+
+static void bel_want_string_recv(bel_gym *g, bel_val v, const char *method,
+                                 int line, int col) {
+    if (v.tag == BEL_STRING) {
+        return;
+    }
+    bel_no_method(g, v, method, line, col);
+}
+
+static void bel_builtin_arity(bel_gym *g, bel_tag tag, const char *method,
+                              int nargs, int want, int line, int col) {
+    char msg[256];
+    char hint[192];
+    const char *hints[2];
+    const char *sig;
+    if (nargs == want) {
+        return;
+    }
+    sig = bel_builtin_sig(tag, method);
+    snprintf(msg, sizeof msg, "`%s` expects %d argument(s), got %d", sig, want,
+             nargs);
+    snprintf(hint, sizeof hint, "signature: `%s`", sig);
+    hints[0] = hint;
+    hints[1] = "built-in method calls are positional";
+    bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    (void)g;
+}
+
+static void bel_method_arg(bel_gym *g, bel_tag tag, const char *method,
+                           const char *want_name, bel_tag want, bel_val v,
+                           int idx, int line, int col) {
+    char msg[256];
+    char hint[192];
+    const char *hints[1];
+    if (v.tag == want) {
+        return;
+    }
+    snprintf(msg, sizeof msg, "argument %d to `%s` must be %s, got %s", idx,
+             method, want_name, bel_type_name(v));
+    snprintf(hint, sizeof hint, "signature: `%s`", bel_builtin_sig(tag, method));
+    hints[0] = hint;
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+}
+
+bel_val bel_concat(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    char msg[256];
+    const char *hints[2];
+    size_t na, nb;
+    char *s;
+    bel_val v;
+    if (a.tag != BEL_STRING) {
+        snprintf(msg, sizeof msg,
+                 "operator `++` expects String operands, got %s",
+                 bel_type_name(a));
+        hints[0] = "`++` concatenates String values; use `+` for Int arithmetic";
+        hints[1] = "bind the value or compute over Int before applying an operator";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    if (b.tag != BEL_STRING) {
+        snprintf(msg, sizeof msg,
+                 "operator `++` expects String operands, got %s",
+                 bel_type_name(b));
+        hints[0] = "`++` concatenates String values; use `+` for Int arithmetic";
+        hints[1] = "bind the value or compute over Int before applying an operator";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    na = strlen(a.s == NULL ? "" : a.s);
+    nb = strlen(b.s == NULL ? "" : b.s);
+    s = bel_xmalloc(na + nb + 1);
+    memcpy(s, a.s == NULL ? "" : a.s, na);
+    memcpy(s + na, b.s == NULL ? "" : b.s, nb);
+    s[na + nb] = '\0';
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_STRING;
+    v.s = s;
+    (void)g;
+    return v;
+}
+
+bel_val bel_str_len(bel_gym *g, bel_val s, int line, int col) {
+    bel_want_string_recv(g, s, "len", line, col);
+    return bel_int((int64_t)strlen(s.s == NULL ? "" : s.s));
+}
+
+bel_val bel_str_prefix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
+    int64_t k;
+    size_t len;
+    bel_want_string_recv(g, s, "prefix", line, col);
+    bel_method_arg(g, BEL_STRING, "prefix", "Int", BEL_INT, n, 1, line, col);
+    k = n.i;
+    len = strlen(s.s == NULL ? "" : s.s);
+    if (k <= 0) {
+        return bel_string("");
+    }
+    if ((uint64_t)k >= (uint64_t)len) {
+        return bel_string(s.s);
+    }
+    return bel_string(bel_xstrndup(s.s, (size_t)k));
+}
+
+bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
+    int64_t k;
+    size_t len;
+    bel_want_string_recv(g, s, "suffix", line, col);
+    bel_method_arg(g, BEL_STRING, "suffix", "Int", BEL_INT, n, 1, line, col);
+    k = n.i;
+    len = strlen(s.s == NULL ? "" : s.s);
+    if (k <= 0) {
+        return bel_string("");
+    }
+    if ((uint64_t)k >= (uint64_t)len) {
+        return bel_string(s.s);
+    }
+    return bel_string(bel_xstrndup(s.s + (len - (size_t)k), (size_t)k));
+}
+
+/* bel_bytes_contains is a plain byte search: a Belay string is bytes, so
+ * substring search needs no decoding and cannot produce an invalid result. */
+static int bel_bytes_contains(const char *hay, const char *needle) {
+    size_t nh = strlen(hay == NULL ? "" : hay);
+    size_t nn = strlen(needle == NULL ? "" : needle);
+    size_t i;
+    if (nn == 0) {
+        return 1;
+    }
+    if (nn > nh) {
+        return 0;
+    }
+    for (i = 0; i + nn <= nh; i++) {
+        if (memcmp(hay + i, needle, nn) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+bel_val bel_str_contains(bel_gym *g, bel_val s, bel_val sub, int line, int col) {
+    bel_want_string_recv(g, s, "contains", line, col);
+    bel_method_arg(g, BEL_STRING, "contains", "String", BEL_STRING, sub, 1,
+                   line, col);
+    return bel_bool(bel_bytes_contains(s.s, sub.s));
+}
+
+bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col) {
+    char *q;
+    bel_val v;
+    bel_want_string_recv(g, s, "quote", line, col);
+    q = bel_quote_string(s.s);
+    v = bel_string(q);
+    free(q);
+    (void)g;
+    (void)line;
+    (void)col;
+    return v;
+}
+
+bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col) {
+    char buf[32];
+    if (n.tag != BEL_INT) {
+        bel_no_method(g, n, "to_str", line, col);
+    }
+    snprintf(buf, sizeof buf, "%" PRId64, n.i);
+    return bel_string(buf);
+}
+
+/* bel_builtin_call dispatches a type-directed method by the receiver's runtime
+ * tag. This mirrors interp.callBuiltin: no static type is needed, so the C
+ * backend and the interpreter agree even when a value's type was Unknown at
+ * check time. */
+static bel_val bel_builtin_call(bel_gym *g, bel_val recv, const char *method,
+                                bel_val *args, int nargs, int line, int col) {
+    if (recv.tag == BEL_STRING) {
+        if (strcmp(method, "len") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_len(g, recv, line, col);
+        }
+        if (strcmp(method, "prefix") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_prefix(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "suffix") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_suffix(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "contains") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 1, line, col);
+            return bel_str_contains(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "quote") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_quote(g, recv, line, col);
+        }
+        bel_no_method(g, recv, method, line, col);
+    } else if (recv.tag == BEL_INT) {
+        if (strcmp(method, "to_str") == 0) {
+            bel_builtin_arity(g, BEL_INT, method, nargs, 0, line, col);
+            return bel_int_to_str(g, recv, line, col);
+        }
+        bel_no_method(g, recv, method, line, col);
+    }
+    bel_no_method(g, recv, method, line, col);
+    (void)args;
+    (void)nargs;
+    return bel_unit();
+}
+
+/* ------------------------------------------------------------------ */
 /* Capability methods                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -1363,6 +1635,11 @@ bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
     char hint[256];
     const char *hints[3];
 
+    /* Type-directed built-in methods resolve by runtime tag, exactly as
+     * interp.dispatch does (M10). */
+    if (recv.tag == BEL_STRING || recv.tag == BEL_INT) {
+        return bel_builtin_call(g, recv, method, args, nargs, line, col);
+    }
     if (recv.tag != BEL_CAP) {
         snprintf(msg, sizeof msg, "value of type %s is not callable",
                  bel_type_name(recv));

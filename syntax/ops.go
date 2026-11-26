@@ -36,6 +36,11 @@ type OpSpec struct {
 // first. Comparisons share one level and are left-associative; chained
 // comparisons are therefore `(a < b) < c`, which M7.2's checker will reject
 // on type grounds rather than by making the grammar non-associative.
+//
+// `++` is String concatenation and sits at the additive tier, so
+// `a ++ b ++ c` groups left like `a + b + c` (M10, session 44). It is a
+// distinct operator from `+`: `+` stays Int-only, which keeps operator
+// diagnostics sharp.
 var BinaryOperators = []OpSpec{
 	{Op: "implies", Prec: PrecImplies, RightAssoc: true},
 	{Op: "or", Prec: PrecOr},
@@ -45,6 +50,7 @@ var BinaryOperators = []OpSpec{
 	{Op: "<", Prec: PrecCompare},
 	{Op: "<=", Prec: PrecCompare},
 	{Op: "+", Prec: PrecAdd},
+	{Op: "++", Prec: PrecAdd},
 	{Op: "-", Prec: PrecAdd},
 	{Op: "*", Prec: PrecMul},
 }

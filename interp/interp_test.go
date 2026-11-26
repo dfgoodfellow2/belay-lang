@@ -851,3 +851,128 @@ func TestRunDispatchFallthroughIsRuntimeError(t *testing.T) {
 		t.Fatalf("message = %q, want the dispatch fallthrough diagnostic", res.err.Msg)
 	}
 }
+
+// TestRunStringOperations exercises M10's String surface end to end in the
+// interpreter: byte concatenation, byte-length `len` over UTF-8, clamped
+// prefix/suffix edges, byte `contains`, `to_str` on a negative Int, and
+// `quote` over non-ASCII bytes.
+func TestRunStringOperations(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> String
+{
+  let a = "héllo"
+  let b = "wörld"
+  let c = a ++ " " ++ b
+  let n = -42
+  let _ = out.print(c.len())
+  let _ = out.print(c)
+  let _ = out.print("abc".prefix(0))
+  let _ = out.print("abc".prefix(9))
+  let _ = out.print("abc".prefix(-2))
+  let _ = out.print("abc".suffix(2))
+  let _ = out.print("abc".suffix(0))
+  let _ = out.print("abc".suffix(9))
+  let _ = out.print(a.contains("él"))
+  let _ = out.print(a.contains("zz"))
+  let _ = out.print(n.to_str())
+  let _ = out.print("é".quote())
+  c
+}`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	want := strings.Join([]string{
+		"13", // h(1)é(2)l l o + space + w ö(2) r l d = 13 bytes
+		"héllo wörld",
+		"",           // prefix(0)
+		"abc",        // prefix(>len) clamps to the whole string
+		"",           // prefix(negative) clamps to empty
+		"bc",         // suffix(2)
+		"",           // suffix(0)
+		"abc",        // suffix(>len)
+		"true",       // contains a multi-byte substring
+		"false",      // contains a missing substring
+		"-42",        // Int.to_str keeps the minus sign
+		`"\xc3\xa9"`, // quote escapes non-ASCII per byte
+	}, "\n") + "\n"
+	if res.out != want {
+		t.Fatalf("stdout =\n%q\nwant\n%q", res.out, want)
+	}
+	if s, ok := res.val.(StringValue); !ok || string(s) != "héllo wörld" {
+		t.Fatalf("value = %s, want the concatenated string", Render(res.val))
+	}
+}
+
+// TestQuoteMatchesCByteEscapes pins the shared quoting rule: printable ASCII
+// passes through, controls use short escapes, and every other byte is \xNN.
+func TestQuoteMatchesCByteEscapes(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"abc", `"abc"`},
+		{"a\"b", `"a\"b"`},
+		{"a\\b", `"a\\b"`},
+		{"a\nb\tc\rd", `"a\nb\tc\rd"`},
+		{"\a\b\f\v", `"\a\b\f\v"`},
+		{"é", `"\xc3\xa9"`},
+		{"\x00\x7f", `"\x00\x7f"`},
+	}
+	for _, tt := range tests {
+		if got := Quote(tt.in); got != tt.want {
+			t.Errorf("Quote(%q) = %s, want %s", tt.in, got, tt.want)
+		}
+	}
+	if got := Render(StringValue("é")); got != `"é"` && got != `"\xc3\xa9"` {
+		t.Errorf("Render(StringValue(é)) = %s", got)
+	}
+	if got := Render(StringValue("é")); got != `"\xc3\xa9"` {
+		t.Errorf("Render must use the byte-level quote rule, got %s", got)
+	}
+}
+
+// TestStringOperatorRuntimeMismatch pins the interpreter's E_RUNTIME mirrors
+// of the checker: `+` on strings and `++` on ints both stop with a structured
+// error instead of coercing.
+func TestStringOperatorRuntimeMismatch(t *testing.T) {
+	cases := []struct {
+		expr string
+		want string
+	}{
+		{`"a" + "b"`, "operator `+` expects Int operands, got String"},
+		{"1 ++ 2", "operator `++` expects String operands, got Int"},
+	}
+	for _, tt := range cases {
+		src := "fn main() -> Int\n{\n  let x = " + tt.expr + "\n  0\n}\n"
+		res := runSource(t, src, 1, Options{})
+		if res.err == nil {
+			t.Fatalf("%s: expected a runtime error", tt.expr)
+		}
+		if res.err.Code != belayerr.ERuntime || !strings.Contains(res.err.Msg, tt.want) {
+			t.Errorf("%s: err = %v, want %q", tt.expr, res.err, tt.want)
+		}
+	}
+}
+
+// TestBuiltinMethodRuntimeErrors pins the runtime diagnostics for a method the
+// receiver does not have and a wrong argument type.
+func TestBuiltinMethodRuntimeErrors(t *testing.T) {
+	cases := []struct {
+		expr string
+		want string
+	}{
+		{`let s = "abc"
+  s.upper()`, "value of type String has no method `upper`"},
+		{`let s = "abc"
+  s.prefix("x")`, "argument 1 to `prefix` must be Int, got String"},
+		{`let n = 3
+  n.len()`, "value of type Int has no method `len`"},
+	}
+	for _, tt := range cases {
+		src := "fn main() -> String\n{\n  " + tt.expr + "\n  \"\"\n}\n"
+		res := runSource(t, src, 1, Options{})
+		if res.err == nil {
+			t.Fatalf("%s: expected a runtime error", tt.expr)
+		}
+		if !strings.Contains(res.err.Msg, tt.want) {
+			t.Errorf("err = %v, want %q", res.err, tt.want)
+		}
+	}
+}

@@ -13,9 +13,9 @@ import (
 //
 // A second mode re-lexes that captured text as a body (NewBodyLexerAt). Body
 // mode is where newlines become significant (TokNewline), where `{` and `}`
-// are ordinary block delimiters rather than a capture, and where `+ - *` are
-// operators. The outer lexer is unchanged: out-of-grammar body text still
-// round-trips as an opaque token.
+// are ordinary block delimiters rather than a capture, and where `+ - *` and
+// `++` (String concatenation) are operators. The outer lexer is unchanged:
+// out-of-grammar body text still round-trips as an opaque token.
 type Lexer struct {
 	src      []byte
 	off      int
@@ -174,7 +174,15 @@ func (l *Lexer) Next() (tok Token) {
 		return l.invalid(startLine, startCol, startPos, "unexpected `-` (did you mean `->`?)")
 	case '+':
 		if l.bodyMode {
+			if l.cur() == '+' {
+				l.advance()
+				return l.token(TokConcat, "++", startLine, startCol, startPos)
+			}
 			return l.token(TokPlus, "+", startLine, startCol, startPos)
+		}
+		if l.cur() == '+' {
+			l.advance()
+			return l.invalid(startLine, startCol, startPos, "unexpected `++`")
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `+`")
 	case '*':
@@ -212,7 +220,7 @@ func (l *Lexer) Next() (tok Token) {
 // closing paren.
 func (l *Lexer) continuesLine() bool {
 	switch l.lastKind {
-	case TokPlus, TokMinus, TokStar, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
+	case TokPlus, TokConcat, TokMinus, TokStar, TokEQ, TokNEQ, TokLT, TokLE, TokAnd, TokOr, TokImplies, TokLParen:
 		return true
 	}
 	return l.nextLineContinues()

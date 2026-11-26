@@ -321,8 +321,9 @@ type Stmt struct {
 	Line, Col       int           // position of the statement
 }
 
-// BodyExpr is an expression in a body. v1 operators are `+ - *`, unary `-`,
-// comparisons, and `and or implies`; branches are if/else expressions.
+// BodyExpr is an expression in a body. The operators are `+ - *`, `++`
+// (String concatenation), unary `-`, comparisons, and `and or implies`;
+// branches are `when` expressions.
 type BodyExpr interface{ bodyExpr() }
 
 // SymExpr is a symbol used as a value. The lexer merges dotted names, so Name

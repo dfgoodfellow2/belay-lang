@@ -1,11 +1,12 @@
-# Belay grammar (M9b surface syntax)
+# Belay grammar (M10 surface syntax)
 
-Status: **M9b**. This grammar is the surface accepted by the M9a parser,
-checker, interpreter, and C backend. It covers declarations, signatures,
-contract blocks, law claims, and parsed bodies (statements plus an
-implicit-return expression with operators and `when`). `when` replaces the M7
-`if`/`else` form, and `dispatch` covers a law-declared partition. The
-`belay migrate` tool rewrites legacy if/else source.
+Status: **M10**. This grammar is the surface accepted by the parser, checker,
+interpreter, and C backend. It covers declarations, signatures, contract
+blocks, law claims, and parsed bodies (statements plus an implicit-return
+expression with operators and `when`). `when` replaces the M7 `if`/`else` form,
+and `dispatch` covers a law-declared partition. M10 adds the String-only `++`
+operator and type-directed methods on built-in values; strings are UTF-8 byte
+sequences. The `belay migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -92,6 +93,11 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   too. All three share the internal `PATH` token kind; the parser classifies
   by prefix.
 - **Strings.** Double-quoted, with `\n`, `\t`, `\r`, `\"`, and `\\` escapes.
+  A string is a UTF-8 byte sequence; `len` is byte length (see "M10 strings
+  and builtin methods").
+- **Operators.** `+ - *` and `++` lex only inside a body. `++` is a single
+  concatenation token; `+ +` stays two additive tokens, and `+++` is `++`
+  followed by `+`. At the top level `++` is a lexical error.
 - **Integers.** Decimal digits.
 - **Bodies.** A body is a statement list plus an optional final expression
   (see "M7 body grammar"). An empty body is legal. The lexer captures each
@@ -283,6 +289,64 @@ the source text (it cannot use the main parser, which rejects the old form).
 - Default mode prints a unified diff; `-w` rewrites in place. Migrating
   migrated code is a no-op (idempotent).
 
+## M10 strings and builtin methods
+
+```ebnf
+Expr       := Binary
+Binary     := Unary (binop Unary)*         # `++` shares the additive tier
+Postfix    := Atom ( "(" Args? ")" | "." ident )*
+```
+
+Rules:
+
+1. **`++` is String concatenation.** It is a distinct operator from `+`,
+   slots at the additive tier (same binding power as `+ -`, left-associative),
+   and is String-only: `String ++ String -> String`. `+` stays Int-only, so
+   `s + t` is `E_TYPE` with the hint to use `++`. The lexer emits one
+   `TokConcat` token for `++`; `+ +` remains two additive tokens, and `++` is
+   only legal inside a body (top level is a lexical error). A trailing `++`
+   continues a line, exactly like `+`.
+2. **Type-directed methods on built-in values.** A method call
+   `recv.method(args)` whose receiver's inferred type is a built-in resolves
+   through a fixed table:
+
+   | Receiver | Method       | Signature                              |
+   |----------|--------------|----------------------------------------|
+   | `String` | `len`        | `len() -> Int`                         |
+   | `String` | `prefix`     | `prefix(n: Int) -> String`             |
+   | `String` | `suffix`     | `suffix(n: Int) -> String`             |
+   | `String` | `contains`   | `contains(sub: String) -> Bool`        |
+   | `String` | `quote`      | `quote() -> String`                    |
+   | `Int`    | `to_str`     | `to_str() -> String`                   |
+
+   The receiver must be exactly the builtin type: a `Tainted<String>` is not a
+   `String`, so method resolution does not launder taint. An `Unknown` receiver
+   (a capability result) keeps the M2 rule and the call stays opaque. A method
+   that is not in the table, a wrong arity, or a wrong argument type is
+   `E_TYPE` naming the signature. Non-builtin receivers resolve as before
+   (capability method, foreign, namespace, or function call).
+3. **Byte semantics.** A Belay string is a UTF-8 byte sequence. `len` is the
+   number of BYTES (not code points); `prefix`/`suffix` count bytes and clamp:
+   `n <= 0` yields `""`, `n >= len` yields the whole string. `contains` is a
+   byte-substring search. Bytes are never re-encoded, so every operation has
+   the same result in the interpreter and the C runtime (differential-tested).
+4. **Quoting.** `s.quote()` returns the string's literal rendering: printable
+   ASCII passes through, `"` `\` and the common controls use short escapes,
+   and every other byte is `\xNN`. `"é"` quotes as `"\xc3\xa9"`. The same
+   rule renders a String value canonically (`Render` in Go, `bel_quote` in C).
+5. **Proofs.** String VALUES are opaque: there is no SMT string theory, and a
+   claim that inspects contents stays UNKNOWN (honest). Lengths are the
+   provable projection: `len` is an uninterpreted `U -> Int` function and the
+   **len-concat rewrite** emits `len(a ++ b)` as `len(a) + len(b)`, with a
+   literal's length known exactly. Length arithmetic over concatenations is
+   therefore decided by linear arithmetic:
+   `ensures smt.eq(out_len, 6)` over a concatenation of literals is PROVEN.
+   Let-inlining substitutes the rewritten length term at claim use sites, so
+   the claims language itself is unchanged (monotone, per rule 8).
+6. **Emitter rationale.** `++`, `to_str`, and `quote` are the surface an
+   SMT-LIB2 emitter written in Belay needs: terse string building without
+   verb chains, integer rendering, and correct escaping.
+
 ## Operator precedence (pinned)
 
 The table below is the single source of truth (`syntax.BinaryOperators` in
@@ -296,7 +360,7 @@ except `implies`, which is right-associative.
 | 2     | `or`                   | left          |                                |
 | 3     | `and`                  | left          |                                |
 | 4     | `== != < <=`           | left          | comparisons share one level    |
-| 5     | `+ -`                  | left          |                                |
+| 5     | `+ - ++`               | left          | `+` Int; `++` String concat    |
 | 6     | `*`                    | left          |                                |
 | 7     | unary `-`              | prefix        | binds tighter than `*`         |
 | 8     | calls, field access,   | postfix       | binds tightest                |

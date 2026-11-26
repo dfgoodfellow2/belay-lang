@@ -1,0 +1,15 @@
+# strings.belay — golden C for the M10 string surface: `++` lowers to
+# bel_concat; builtin methods dispatch by runtime tag through bel_dispatch.
+
+fn total(s: String, n: Int) -> String
+{
+  let size = s.len()
+  let tagged = s ++ n.to_str()
+  let keep = size + 1
+  tagged
+}
+
+fn main() -> String
+{
+  total("hé", 41)
+}

@@ -247,6 +247,18 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 			return BoolValue(li < ri), nil
 		}
 		return BoolValue(li <= ri), nil
+	case "++":
+		ls, ok := l.(StringValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "String", l)
+		}
+		rs, ok := r.(StringValue)
+		if !ok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "String", r)
+		}
+		// Bytes are bytes: concatenating UTF-8 byte sequences is exactly
+		// string concatenation, with no re-encoding step to disagree about.
+		return StringValue(string(ls) + string(rs)), nil
 	case "==", "!=":
 		eq, err := equalValues(l, r, x.Line, x.Col)
 		if err != nil {
@@ -555,7 +567,7 @@ func (in *Interp) evalBaseCondition(name string, args []Value, line, col int) (V
 func (in *Interp) opTypeError(line, col int, op, want string, got Value) *belayerr.Err {
 	return belayerr.Runtime(line, col,
 		"operator `"+op+"` expects "+want+" operands, got "+TypeName(got),
-		"body operators are typed: Int arithmetic and comparisons, Bool conditions",
+		"body operators are typed: Int arithmetic and comparisons, Bool conditions, String concatenation with `++`",
 		"bind the value or compute over Int before applying an operator")
 }
 
@@ -728,6 +740,13 @@ func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.Call
 
 // dispatch evaluates call arguments and invokes a capability method.
 func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err) {
+	if _, ok := builtinReceiver(recv); ok {
+		args, err := in.evalArgs(env, argExprs)
+		if err != nil {
+			return nil, err
+		}
+		return in.callBuiltin(recv, method, args, line, col)
+	}
 	capv, ok := recv.(CapValue)
 	if !ok {
 		return nil, belayerr.Runtime(line, col,

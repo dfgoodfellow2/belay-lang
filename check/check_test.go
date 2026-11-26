@@ -466,3 +466,115 @@ func TestOperatorTyping(t *testing.T) {
 		})
 	}
 }
+
+// TestStringOperatorAndMethodTyping pins M10's static surface: `++` is
+// String-only at the additive tier, `+` rejects String with the deliberate
+// hint, and builtin method calls type from the receiver while Unknown
+// receivers keep the M2 opaque rule.
+func TestStringOperatorAndMethodTyping(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		wantErr int
+		hints   []string
+	}{
+		{
+			name: "concat ok",
+			src: `fn f(a: String, b: String) -> String
+{
+  a ++ b
+}
+`,
+		},
+		{
+			name:    "concat with int operand",
+			src:     "fn f(a: String, n: Int) -> String\n{\n  a ++ n\n}\n",
+			wantErr: 1,
+			hints:   []string{"`++` concatenates String values", "got `Int`"},
+		},
+		{
+			name:    "plus on strings points at concat",
+			src:     "fn f(s: String, t: String) -> Int\n{\n  s + t\n}\n",
+			wantErr: 2,
+			hints:   []string{"arithmetic `+` is defined over Int", "use `++` for string concatenation"},
+		},
+		{
+			name: "builtin methods type from receiver",
+			src: `fn f(s: String, n: Int) -> String
+{
+  let size = s.len()
+  let pre = s.prefix(n)
+  let suf = s.suffix(1)
+  let has = s.contains(pre)
+  let q = s.quote()
+  let t = n.to_str()
+  let keep: Bool = has
+  let total = size + n
+  q ++ t ++ suf
+}
+`,
+		},
+		{
+			name:    "method arity names the signature",
+			src:     "fn f(s: String) -> String\n{\n  s.prefix()\n}\n",
+			wantErr: 1,
+			hints:   []string{"signature: `String.prefix(n: Int) -> String`", "0 argument(s)"},
+		},
+		{
+			name:    "method argument type names the signature",
+			src:     "fn f(s: String) -> String\n{\n  s.prefix(\"x\")\n}\n",
+			wantErr: 1,
+			hints:   []string{"signature: `String.prefix(n: Int) -> String`", "got `String`"},
+		},
+		{
+			name:    "unknown method on string",
+			src:     "fn f(s: String) -> String\n{\n  s.upper()\n}\n",
+			wantErr: 1,
+			hints:   []string{"available methods on `String`", "contains, len, prefix, quote, suffix"},
+		},
+		{
+			name:    "unknown method on int",
+			src:     "fn f(n: Int) -> Int\n{\n  n.len()\n}\n",
+			wantErr: 1,
+			hints:   []string{"available methods on `Int`", "to_str"},
+		},
+		{
+			name: "unknown receiver keeps the opaque rule",
+			src: `fn f(db: DbCapability) -> Int
+{
+  let x = db.lens()
+  0
+}
+`,
+		},
+		{
+			name: "tainted receiver is not a builtin receiver",
+			src: `fn f(s: Tainted<String>) -> Int
+{
+  let n = s.len()
+  0
+}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := checkSource(t, tt.src)
+			if len(res.Errors) != tt.wantErr {
+				t.Fatalf("errors = %d, want %d: %v", len(res.Errors), tt.wantErr, res.Errors)
+			}
+			for _, want := range tt.hints {
+				found := false
+				for _, e := range res.Errors {
+					if strings.Contains(strings.Join(e.Hints, "\n"), want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("no diagnostic hint contains %q; errors: %v", want, res.Errors)
+				}
+			}
+		})
+	}
+}

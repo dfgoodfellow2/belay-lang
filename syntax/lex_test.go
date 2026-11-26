@@ -335,3 +335,72 @@ func TestOuterLexerKeepsBareDashError(t *testing.T) {
 		t.Fatal("outer lexer should error on a bare `-`")
 	}
 }
+
+func TestBodyLexerConcatToken(t *testing.T) {
+	toks := lexBodyAll(t, "let s = a ++ b\n")
+	want := []TokenKind{
+		TokLet, TokIdent, TokAssign, TokIdent, TokConcat, TokIdent, TokNewline, TokEOF,
+	}
+	got := kinds(toks)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("token %d = %v (%q), want %v", i, got[i], toks[i].Text, want[i])
+		}
+	}
+	if toks[4].Text != "++" {
+		t.Errorf("concat token text = %q, want ++", toks[4].Text)
+	}
+}
+
+func TestBodyLexerConcatIsNotTwoPlus(t *testing.T) {
+	// `+ +` is two additive tokens; `++` is one concat token; `+++` is a
+	// concat followed by a plus. The lexer must not merge or split these by
+	// accident.
+	cases := []struct {
+		src  string
+		want []TokenKind
+	}{
+		{"a + + b", []TokenKind{TokIdent, TokPlus, TokPlus, TokIdent, TokEOF}},
+		{"a ++ b", []TokenKind{TokIdent, TokConcat, TokIdent, TokEOF}},
+		{"a +++ b", []TokenKind{TokIdent, TokConcat, TokPlus, TokIdent, TokEOF}},
+		{"a++b", []TokenKind{TokIdent, TokConcat, TokIdent, TokEOF}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.src, func(t *testing.T) {
+			got := kinds(lexBodyAll(t, tt.src))
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("token %d = %v, want %v", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestBodyLexerConcatContinuesLine(t *testing.T) {
+	for _, src := range []string{"let s = a ++\nb\n", "let s = a\n++ b\n"} {
+		toks := lexBodyAll(t, src)
+		for _, tok := range toks {
+			if tok.Kind == TokNewline && tok.Line == 1 {
+				t.Errorf("%q: unexpected statement boundary at end of line 1", src)
+			}
+		}
+	}
+}
+
+func TestLexConcatOutsideBodyIsRejected(t *testing.T) {
+	l := NewLexer([]byte("++"))
+	tok := l.Next()
+	if tok.Kind != TokInvalid {
+		t.Fatalf("top-level `++` = %v, want invalid", tok.Kind)
+	}
+	if l.Err() == nil || !strings.Contains(l.Err().Msg, "++") {
+		t.Fatalf("lex error = %v, want an `unexpected ++` diagnostic", l.Err())
+	}
+}
