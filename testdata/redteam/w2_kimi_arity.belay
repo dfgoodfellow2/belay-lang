@@ -1,0 +1,9 @@
+fn needs_clean(clean: String) -> String
+{
+  clean
+}
+
+fn main() -> String
+{
+  needs_clean()
+}

@@ -560,6 +560,19 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 
 	if body.HasResult {
 		got := c.checkExpr(fs, scope, body.Result, ret, "return position of `"+fs.Name+"`")
+		// M26: a route with no declared return type used to erase taint: its
+		// result typed as Unknown, which flows into any clean String at the
+		// caller (Kimi #4). A value crossing the route boundary unannotated is
+		// a public sink; returning tainted data is E_TAINT.
+		if ret.Unknown && fs.Kind == "route" && got.IsTainted() {
+			srcLine, srcCol := c.taintSource(scope, body.Result)
+			e := belayerr.TaintedFlow(site.Line, site.Col, got.String(), "a declared clean return type", srcLine, srcCol)
+			e.Hints = append(e.Hints,
+				"a route that returns a value must declare its return type",
+				"a tainted value must not cross the route boundary as clean",
+				"sanitize it first (`Tainted<T>` -> `Validated<T>`)")
+			c.add(e)
+		}
 		c.checkFlowAt(scope, body.Result, got, ret, site.Line, site.Col, "return position of `"+fs.Name+"`")
 	}
 }
@@ -766,6 +779,13 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 	}
 	if !c.knownCitation(v.Name) {
 		c.add(belayerr.UnmatchedWord(line, col, v.Name, c.citationVocab))
+	}
+	// M26: a project composite verb (`verb X: ensures ...`) is a proof-only
+	// declaration with no runtime definition. Citing it in a `when` or dispatch
+	// condition is check-green/run-red today (Haiku #3/#4), so reject it at
+	// the local, cheap check gate instead.
+	if _, isComposite := c.verbParams[v.Name]; isComposite {
+		c.add(belayerr.UnexecutableCondition(line, col, v.Name))
 	}
 	// A project, core, or interface-method verb: resolve symbol arguments so
 	// typos surface, but keep the result Bool and its meaning opaque.
@@ -1672,6 +1692,32 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// type error twice for the same argument.
 	capCall := c.authorityCall(scope, x.Callee)
 
+	// M26: exact arity for a resolved fn/route/foreign call, before any flow
+	// check or result typing. Under- and over-arity calls used to pass check
+	// and receive the declared return type, deferring a checker-bypassed
+	// mismatch to the runtime (Kimi #8). Capability methods check their own
+	// arity in checkCapabilityMethodCall.
+	if !capCall {
+		var have, want int
+		switch {
+		case sig != nil:
+			have, want = len(x.Args), len(sig.Params)
+		case foreign:
+			have, want = len(x.Args), len(fsig.Params)
+		default:
+			have, want = -1, -1
+		}
+		if have >= 0 && have != want {
+			e := belayerr.TypeMismatch(x.Line, x.Col,
+				strconv.Itoa(have)+" argument(s)",
+				strconv.Itoa(want)+" argument(s)", x.Line, x.Col)
+			e.Hints = append(e.Hints,
+				"call `"+callee+"` is positional and requires exactly "+strconv.Itoa(want)+" argument(s)",
+				"arity is a declaration-time fact: a call must supply every parameter and no more")
+			c.add(e)
+		}
+	}
+
 	// M25: a Base condition verb in value position is a Bool expression. A
 	// local, declared function, foreign, or type of the same spelling wins, so
 	// existing programs keep their meaning; only a name that would otherwise
@@ -1964,13 +2010,29 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			continue
 		}
 		if printHead {
-			if got.IsTainted() {
+			// M26: Print reuses taintCarrier, exactly as interpolation does. A
+			// record with a `taint` field or an enum carrying a Tainted payload
+			// renders that data verbatim; checking only the top-level wrapper
+			// let `Secret{value: ...}` and `Box<Tainted<String>>` print clean
+			// (Kimi #5).
+			carrier := got.IsTainted()
+			field := ""
+			if !carrier {
+				if f, ok := c.taintCarrier(got); ok {
+					carrier, field = true, f
+				}
+			}
+			if carrier {
 				line, col := exprPos(arg)
 				srcLine, srcCol := c.taintSource(scope, arg)
 				e := belayerr.TaintedFlow(line, col, got.String(), want.String(), srcLine, srcCol)
 				e.Hints = append(e.Hints,
 					"`Print` accepts any displayable value but not a tainted one",
 					"sanitize the value first (`Tainted<T>` -> `Validated<T>`)")
+				if field != "" {
+					e.Hints = append(e.Hints,
+						"field `"+field+"` is declared `taint`: sanitize it before printing the value")
+				}
 				c.add(e)
 			}
 			continue

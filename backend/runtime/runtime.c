@@ -1486,6 +1486,13 @@ bel_val bel_ne(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     return bel_bool(!bel_scalar_eq(g, a, b, line, col));
 }
 
+bel_val bel_not(bel_gym *g, bel_val a, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_bool(a.tag == BEL_BOOL && !a.b);
+}
+
 bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_bool(g, a, "and", line, col);
     bel_want_bool(g, b, "and", line, col);

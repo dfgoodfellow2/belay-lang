@@ -8,9 +8,9 @@ verb is_n_under_0(n: Int):
 
 fn classify(n: Int) -> Int
 {
-  when is_n_under_0(n) {
+  when is_less_than(n, 0) {
     -1
-  } else when is_n_equal_0(n) {
+  } else when is_equal(n, 0) {
     0
   } else {
     1

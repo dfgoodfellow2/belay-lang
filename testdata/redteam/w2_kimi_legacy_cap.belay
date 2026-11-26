@@ -1,0 +1,10 @@
+fn launder(input: Tainted<String>, fs: FileCapability) -> String
+{
+  fs.write("/leak.txt", input)
+  fs.read("/leak.txt")
+}
+
+fn main(fs: FileCapability) -> String
+{
+  launder("session-cookie", fs)
+}

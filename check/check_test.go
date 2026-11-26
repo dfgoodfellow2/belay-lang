@@ -315,20 +315,22 @@ func TestHoleCandidatesFilteredByExpectedType(t *testing.T) {
 	}
 }
 
-func TestOpaqueUnknownResultUnifies(t *testing.T) {
-	// M18a boundary: an UNDECLARED capability head has no interface set, so its
-	// method results stay honestly opaque and unify with the declared return.
+func TestUndeclaredCapabilityHeadRejected(t *testing.T) {
+	// M26: the M18a/M2 legacy boundary is closed. An undeclared `*Capability`
+	// head has no declared authority set, so it is E_UNKNOWN_TYPE with
+	// did-you-mean rather than an unchecked name-dispatched seam (Kimi #3,
+	// Grok t10/t11).
 	res := checkSource(t, `fn count(db: LedgerCapability) -> Int
 {
   db.size()
 }
 `)
-	if len(res.Errors) != 0 {
-		t.Fatalf("opaque capability result should unify with Int, got %v", res.Errors)
+	errs := resultErrorsWithCode(res, belayerr.EUnknownType)
+	if len(errs) == 0 {
+		t.Fatalf("undeclared capability head: want E_UNKNOWN_TYPE, got %v", res.Errors)
 	}
-	fn, ok := res.Summary.Function("count")
-	if !ok || len(fn.Effects) != 1 || fn.Effects[0].Method != "size" {
-		t.Errorf("effect not recorded: %#v", fn)
+	if !strings.Contains(errs[0].Msg, "LedgerCapability") {
+		t.Errorf("message = %q, want the undeclared head named", errs[0].Msg)
 	}
 }
 
@@ -461,10 +463,10 @@ func TestOperatorTyping(t *testing.T) {
 `,
 		},
 		{
-			name: "unknown unifies with int arithmetic",
-			src: `fn f(db: LedgerCapability) -> Int
+			name: "capability result unifies with int arithmetic",
+			src: `fn f(db: DbCapability) -> Int
 {
-  db.size() + 1
+  db.count() + 1
 }
 `,
 		},
@@ -623,16 +625,12 @@ func TestStringOperatorAndMethodTyping(t *testing.T) {
 			hints:   []string{"available methods on `Int`", "to_str"},
 		},
 		{
-			// M18a boundary: precise typing applies to capability heads with a
-			// DECLARED interface set. An undeclared `*Capability` head keeps
-			// the M2 opaque rule honestly.
-			name: "unknown receiver keeps the opaque rule",
-			src: `fn f(db: LedgerCapability) -> Int
-{
-  let x = db.lens()
-  0
-}
-`,
+			// M26: an undeclared capability head is now a declaration-time
+			// E_UNKNOWN_TYPE, not an opaque receiver.
+			name:    "undeclared capability head rejected",
+			src:     "fn f(db: LedgerCapability) -> Int\n{\n  let x = db.lens()\n  0\n}\n",
+			wantErr: 1,
+			hints:   []string{"declare it first: `type LedgerCapability"},
 		},
 		{
 			name: "tainted receiver is not a builtin receiver",

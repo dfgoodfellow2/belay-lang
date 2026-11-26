@@ -1,0 +1,9 @@
+type NonZero {
+  n: Int where !(n == 0)
+}
+
+fn main(out: PrintCapability) -> Unit
+{
+  let bad = NonZero(n: 0)
+  out.print(bad)
+}

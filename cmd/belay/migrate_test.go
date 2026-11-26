@@ -29,7 +29,7 @@ func TestMigrateCLIDryRunPrintsDiff(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "+  when is_n_under_0(n) {") {
+	if !strings.Contains(stdout.String(), "+  when is_less_than(n, 0) {") {
 		t.Fatalf("diff missing the rewritten when:\n%s", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), "1 if/else rewritten") {
@@ -59,7 +59,7 @@ func TestMigrateCLIWriteIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(first), "when is_n_under_0(n)") {
+	if !strings.Contains(string(first), "when is_less_than(n, 0)") {
 		t.Fatalf("migrated file missing when-form:\n%s", first)
 	}
 	// The migrated file checks clean.

@@ -298,6 +298,20 @@ func TypeMismatch(line, col int, got, want string, wantLine, wantCol int) *Err {
 	return newErr(EType, line, col, "type mismatch: got "+got+", want "+want, hints)
 }
 
+// UnexecutableCondition builds an E_TYPE diagnostic for a `when`/dispatch
+// citation of a declared project composite verb. A composite has a proof
+// meaning but no runtime definition, so a condition that cites one can only
+// crash at run time (M26, Haiku #3/#4).
+func UnexecutableCondition(line, col int, verb string) *Err {
+	return newErr(EType, line, col,
+		"condition verb `"+verb+"` has no runtime definition",
+		[]string{
+			"`" + verb + "` is a project composite (`verb ...`): the proof gate can use it, but the gym cannot execute it",
+			"state the property as a `law`, or use a Base condition verb (is_positive, is_less_than, ...)",
+			"or express the test as ordinary control flow",
+		})
+}
+
 // BoundUnsatisfied builds an E_TYPE diagnostic for a generic call whose inferred
 // concrete type does not satisfy one of the type parameter's bounds (M20). The
 // message is the plain contract sentence: "`Foo` does not satisfy `Ordered`".

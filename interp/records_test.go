@@ -211,3 +211,50 @@ fn main(out: PrintCapability) -> String
 		t.Errorf("runtime type = %s, want String (taint is static)", TypeName(res.val))
 	}
 }
+
+// TestRecordUpdateSiblingClaimGuard pins Kimi #6 / Grok (M26): updating one
+// field re-checks a sibling-dependent claim on an unchanged field and fails
+// closed at run time instead of returning a silently-broken value.
+func TestRecordUpdateSiblingClaimGuard(t *testing.T) {
+	res := runSource(t, `type Bounded {
+  low: Int
+  high: Int where high >= low
+}
+
+fn main() -> Int {
+  let original = Bounded(low: 0, high: 1)
+  let broken = { original | low = 2 }
+  0
+}`, 1, Options{})
+	if res.err == nil {
+		t.Fatal("expected E_RUNTIME for the broken sibling invariant")
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want E_RUNTIME", res.err.Code)
+	}
+	if !strings.Contains(res.err.Msg, "high >= low") {
+		t.Fatalf("message = %q, want the sibling claim named", res.err.Msg)
+	}
+}
+
+// TestNegatedFieldClaimGuard pins Kimi #7 (M26): `!(n == 0)` is evaluated at run
+// time, not silently skipped.
+func TestNegatedFieldClaimGuard(t *testing.T) {
+	res := runSource(t, `type NonZero {
+  n: Int where !(n == 0)
+}
+
+fn main() -> Int {
+  let bad = NonZero(n: 0)
+  0
+}`, 1, Options{})
+	if res.err == nil {
+		t.Fatal("expected E_RUNTIME for the violated negated claim")
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want E_RUNTIME", res.err.Code)
+	}
+	if !strings.Contains(res.err.Msg, "!(n == 0)") {
+		t.Fatalf("message = %q, want the negated claim named", res.err.Msg)
+	}
+}

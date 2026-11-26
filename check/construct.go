@@ -122,9 +122,19 @@ func (c *checker) applyFieldClaim(fs *FunctionSummary, scope *Scope, td *TypeDec
 	if f.Claim == nil {
 		return
 	}
-	tri := c.decideFieldClaim(scope, f, bind)
 	line, col := exprPos(value)
 	line, col = claimPos(value, line, col)
+	c.applyFieldClaimAt(fs, scope, td, f, bind, line, col)
+}
+
+// applyFieldClaimAt is the position-explicit form used by sibling-dependent
+// update checks, where the obligation is keyed at the update expression rather
+// than at a field value.
+func (c *checker) applyFieldClaimAt(fs *FunctionSummary, scope *Scope, td *TypeDeclInfo, f *FieldInfo, bind map[string]syntax.BodyExpr, line, col int) {
+	if f.Claim == nil {
+		return
+	}
+	tri := c.decideFieldClaim(scope, f, bind)
 	switch tri {
 	case claimTrue:
 		// Statically verified: the value's type is trusted downstream and no
@@ -221,7 +231,45 @@ func (c *checker) checkUpdate(fs *FunctionSummary, scope *Scope, x *syntax.Updat
 		}
 		c.applyFieldClaim(fs, scope, td, f, bind, value)
 	}
+
+	// M26: an unchanged field's claim may mention a changed sibling
+	// (`high: Int where high >= low` when only `low` changes). Such a claim is
+	// re-decided with the new bindings; if unprovable it records a runtime
+	// guard keyed at the update expression, which the interpreter and C backend
+	// reproduce. Claims whose fields do not intersect the changed set keep
+	// their construction-time decision.
+	for i := range td.Fields {
+		f := &td.Fields[i]
+		if f.Claim == nil || changed[f.Name] {
+			continue
+		}
+		if !claimReferencesAny(f.Claim, changed) {
+			continue
+		}
+		c.applyFieldClaimAt(fs, scope, td, f, bind, x.Line, x.Col)
+	}
 	return Type{Text: td.Name}
+}
+
+// claimReferencesAny reports whether the claim mentions any name in set.
+func claimReferencesAny(e syntax.Expr, set map[string]bool) bool {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		return set[x.Name]
+	case *syntax.CallExpr:
+		for _, a := range x.Args {
+			if claimReferencesAny(a, set) {
+				return true
+			}
+		}
+	case *syntax.BinaryExpr:
+		return claimReferencesAny(x.Left, set) || claimReferencesAny(x.Right, set)
+	case *syntax.NotExpr:
+		return claimReferencesAny(x.Operand, set)
+	case *syntax.NegExpr:
+		return claimReferencesAny(x.Operand, set)
+	}
+	return false
 }
 
 // decideFieldClaim runs the claim prover with the current branch assumptions

@@ -113,13 +113,15 @@ fn open(v: Vault) -> Int
 		t.Errorf("message = %q, want the missing capability named", errs[0].Msg)
 	}
 
+	// M26: an undeclared capability head is no longer a world-exempt legacy
+	// boundary; it is a declaration-time E_UNKNOWN_TYPE.
 	legacy := worldProject("demo", `fn open(v: AuthCapability) -> Int
 {
   0
 }
 `)
-	if errs := legacy.AllErrors(); len(errs) != 0 {
-		t.Fatalf("undeclared capability head errors = %v, want none (legacy boundary)", errs)
+	if errs := errorsWithCode(legacy.AllErrors(), belayerr.EUnknownType); len(errs) == 0 {
+		t.Fatalf("undeclared capability head: want E_UNKNOWN_TYPE, got %v", legacy.AllErrors())
 	}
 }
 

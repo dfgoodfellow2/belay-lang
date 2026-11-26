@@ -34,6 +34,17 @@ func claimViolation(line, col int, claim string) *belayerr.Err {
 	}...)
 }
 
+// claimNotCheckable is the fail-closed guard (M26): a recorded runtime
+// obligation whose claim shape the evaluator cannot decide is an error, never a
+// silent skip. A declared invariant must be either proven or enforced.
+func claimNotCheckable(line, col int, claim string) *belayerr.Err {
+	return belayerr.Runtime(line, col, "field claim not runtime-checkable: "+claim, []string{
+		"the checker recorded this claim as a runtime obligation but the evaluator does not support its shape",
+		"declared invariants must be proven or enforced, never silently skipped",
+		"reduce the claim to integer comparisons and + - *, or prove it at check time",
+	}...)
+}
+
 // evalConstruction evaluates a memberwise struct construction.
 func (in *Interp) evalConstruction(env *Env, x *syntax.CallBodyExpr, t *TypeInfo) (Value, *belayerr.Err) {
 	vals := make(map[string]Value, len(t.Fields))
@@ -74,7 +85,11 @@ func (in *Interp) evalConstruction(env *Env, x *syntax.CallBodyExpr, t *TypeInfo
 		if !in.needsFieldCheck(t.Name, f.Name, line, col) {
 			continue
 		}
-		if ok, supported := evalFieldClaim(f.Claim, vals); supported && !ok {
+		ok, supported := evalFieldClaim(f.Claim, vals)
+		if !supported {
+			return nil, claimNotCheckable(line, col, f.ClaimText)
+		}
+		if !ok {
 			return nil, claimViolation(line, col, f.ClaimText)
 		}
 	}
@@ -128,7 +143,9 @@ func (in *Interp) evalUpdate(env *Env, x *syntax.UpdateExpr) (Value, *belayerr.E
 		changed = append(changed, changedField{info: f, value: ch.Value})
 	}
 	rec := &RecordValue{Type: rv.Type, Order: rv.Order, Fields: fields}
+	changedSet := make(map[string]bool, len(changed))
 	for _, ch := range changed {
+		changedSet[ch.info.Name] = true
 		if ch.info.Claim == nil {
 			continue
 		}
@@ -136,11 +153,57 @@ func (in *Interp) evalUpdate(env *Env, x *syntax.UpdateExpr) (Value, *belayerr.E
 		if !in.needsFieldCheck(t.Name, ch.info.Name, line, col) {
 			continue
 		}
-		if ok, supported := evalFieldClaim(ch.info.Claim, fields); supported && !ok {
+		ok, supported := evalFieldClaim(ch.info.Claim, fields)
+		if !supported {
+			return nil, claimNotCheckable(line, col, ch.info.ClaimText)
+		}
+		if !ok {
 			return nil, claimViolation(line, col, ch.info.ClaimText)
 		}
 	}
+	// M26: re-check claims on unchanged fields that mention a changed field
+	// (`high >= low` when only `low` changes). The obligation is keyed at the
+	// update expression, mirroring checkUpdate and the C emitter.
+	for _, f := range t.Fields {
+		if f.Claim == nil || changedSet[f.Name] {
+			continue
+		}
+		if !claimReferencesAny(f.Claim, changedSet) {
+			continue
+		}
+		if !in.needsFieldCheck(t.Name, f.Name, x.Line, x.Col) {
+			continue
+		}
+		ok, supported := evalFieldClaim(f.Claim, fields)
+		if !supported {
+			return nil, claimNotCheckable(x.Line, x.Col, f.ClaimText)
+		}
+		if !ok {
+			return nil, claimViolation(x.Line, x.Col, f.ClaimText)
+		}
+	}
 	return rec, nil
+}
+
+// claimReferencesAny reports whether the claim mentions any name in set.
+func claimReferencesAny(e syntax.Expr, set map[string]bool) bool {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		return set[x.Name]
+	case *syntax.CallExpr:
+		for _, a := range x.Args {
+			if claimReferencesAny(a, set) {
+				return true
+			}
+		}
+	case *syntax.BinaryExpr:
+		return claimReferencesAny(x.Left, set) || claimReferencesAny(x.Right, set)
+	case *syntax.NotExpr:
+		return claimReferencesAny(x.Operand, set)
+	case *syntax.NegExpr:
+		return claimReferencesAny(x.Operand, set)
+	}
+	return false
 }
 
 // nullaryEnumValue resolves a dotted nullary enum case used as a value:
@@ -224,6 +287,14 @@ func evalFieldClaim(e syntax.Expr, vals map[string]Value) (bool, bool) {
 
 func evalClaimBool(e syntax.Expr, vals map[string]Value) (bool, bool) {
 	switch x := e.(type) {
+	case *syntax.NotExpr:
+		// M26: negation is part of the claim shape the checker records (for
+		// example `!(n == 0)`). It used to be silently skipped at run time.
+		v, ok := evalClaimBool(x.Operand, vals)
+		if !ok {
+			return false, false
+		}
+		return !v, true
 	case *syntax.BinaryExpr:
 		if isCompareExpr(x.Op) {
 			l, ok1 := evalClaimInt(x.Left, vals)

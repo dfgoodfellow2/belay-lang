@@ -1,0 +1,10 @@
+route GET /leak
+  (input: Tainted<String>)
+{
+  input
+}
+
+fn launder(input: Tainted<String>) -> String
+{
+  leak(input)
+}

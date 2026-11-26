@@ -2,7 +2,6 @@ package check
 
 import (
 	"sort"
-	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -117,8 +116,13 @@ func (c *checker) boundCandidates() []string {
 //     `Tainted`, `Validated`, a declared enum) still has its arguments
 //     resolved, so `List<Ghost>` is an error.
 //
-// An unapplied `*Capability` head is also accepted: an undeclared head is the
-// documented M18a/M18b legacy boundary, not a typo.
+// M26: an unapplied `*Capability` head is NOT exempt. The old M2/M18a legacy
+// boundary let an undeclared head (`FileCapability`, `AuditLogCapability`)
+// bypass declared-signature flow checks while the gym still bound it to a real
+// family by name — executable taint laundering and audit forgery (Kimi #3,
+// Grok t10/t11). An undeclared capability head is now a typo-style
+// E_UNKNOWN_TYPE with did-you-mean; declare it (`capability ...`) or use a Base
+// capability.
 func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidates []string, site syntax.DeclSite, where string) {
 	if t == nil {
 		return
@@ -135,7 +139,7 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	if t.Name == "" {
 		return
 	}
-	resolved := known[t.Name] || isLegacyCapabilityHead(t.Name)
+	resolved := known[t.Name]
 	if !resolved && len(t.Args) == 0 {
 		e := belayerr.UnknownTypeName(site.Line, site.Col, t.Name, candidates)
 		e.Msg += " in " + where
@@ -150,11 +154,4 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	for _, arg := range t.Args {
 		c.checkTypeName(arg, known, candidates, site, where)
 	}
-}
-
-// isLegacyCapabilityHead reports whether name is an undeclared capability head
-// (`AuthCapability`). Worlds and precise typing explicitly relax for these, so
-// they are parameter types even with no declaration.
-func isLegacyCapabilityHead(name string) bool {
-	return strings.HasSuffix(name, "Capability")
 }

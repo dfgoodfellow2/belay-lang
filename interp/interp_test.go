@@ -292,6 +292,8 @@ func TestRunNetIsNoneInGym(t *testing.T) {
 }
 
 func TestRunMissingCapability(t *testing.T) {
+	// M26: an undeclared `*Capability` head no longer binds by name; it has no
+	// declared family, so entry cannot bind it.
 	res := runSource(t, `fn main(auth: AuthCapability) -> Bool
 {
   auth.check()
@@ -302,8 +304,8 @@ func TestRunMissingCapability(t *testing.T) {
 	if res.err.Code != belayerr.ERuntime {
 		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
 	}
-	if !strings.Contains(res.err.Msg, "is not provided by world `demo`") {
-		t.Fatalf("message = %q", res.err.Msg)
+	if !strings.Contains(res.err.Msg, "AuthCapability") {
+		t.Fatalf("message = %q, want the unbindable head named", res.err.Msg)
 	}
 }
 

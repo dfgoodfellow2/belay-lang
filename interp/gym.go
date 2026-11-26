@@ -118,8 +118,11 @@ func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
 }
 
 // Bindable reports whether the gym can bind a parameter of this type: a
-// capability head the selected world provides, an interface the world provides,
-// or an undeclared `*Capability` head (bound to a missing stub, as M2 did).
+// capability head or interface the selected world provides. M26: an undeclared
+// `*Capability` head is NOT bindable. The old M2 fallback bound it by name
+// (FileCapability -> the fs family, AuditLogCapability -> audit) while the
+// checker left its methods unchecked, an executable taint-laundering and
+// audit-forgery path (Kimi #3, Grok t10/t11).
 func (g *Gym) Bindable(t *syntax.Type) bool {
 	head, ok := AuthorityHead(t)
 	if !ok {
@@ -128,16 +131,25 @@ func (g *Gym) Bindable(t *syntax.Type) bool {
 	if _, ok := g.kinds[head]; ok {
 		return true
 	}
-	return strings.Contains(head, "Capability")
+	// A Base-declared head keeps its shipped family even without a program
+	// table (a bare gym, or a world-absent Base head whose runtime then
+	// reports the missing authority). An UNDECLARED head is not bindable.
+	return syntax.IsBaseCapability(head) || syntax.IsBaseInterface(head)
 }
 
-// kindFor resolves an authority head to its gym family. The declared tables win
-// (M18b); the name-based mapping is the honest fallback for an undeclared head.
+// kindFor resolves an authority head to its gym family. The program/world
+// tables win (M18b); a Base-declared head falls back to the shipped family
+// mapping. An UNDECLARED head has no family and therefore no authority: the
+// name-based dispatch that bound it is closed along with the checker seam that
+// left those heads unchecked (M26).
 func (g *Gym) kindFor(head string) string {
 	if k, ok := g.kinds[head]; ok && k != "" {
 		return k
 	}
-	return capabilityKind(head)
+	if syntax.IsBaseCapability(head) || syntax.IsBaseInterface(head) {
+		return capabilityKind(head)
+	}
+	return ""
 }
 
 // allowedMethods returns the method set a world's capability provides, or nil

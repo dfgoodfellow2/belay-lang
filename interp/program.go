@@ -2,7 +2,6 @@ package interp
 
 import (
 	"sort"
-	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -352,7 +351,9 @@ func (p *Program) CapabilityKind(t *syntax.Type) (kind string, ok bool) {
 	if k, found := p.Kinds[head]; found && k != "" {
 		return k, true
 	}
-	if strings.Contains(head, "Capability") {
+	// M26: a Base-declared head keeps its shipped family; an undeclared
+	// capability head has no declared family and grants no runtime authority.
+	if syntax.IsBaseCapability(head) || syntax.IsBaseInterface(head) {
 		return capabilityKind(head), true
 	}
 	return "", false

@@ -43,7 +43,11 @@ import (
 type Proposal struct {
 	Name   string
 	Params []string
-	Guard  string
+	// ParamTypes is parallel to Params: the declared parameter types inferred
+	// from the operands (M26: never hard-code Int). Empty entries default to
+	// "Int" for legacy Int-shaped comparisons.
+	ParamTypes []string
+	Guard      string
 	// Placeholder marks a generic proposal whose Guard is a REVIEW stub rather
 	// than the original condition. The stub never cites the proposed verb: the
 	// contract DAG forbids self-citation, so the verb is admitted and a human
@@ -213,6 +217,7 @@ func startsInterpolation(c byte) bool {
 
 // rewriteSource rewrites each captured body, preserving all non-body bytes.
 func rewriteSource(src []byte) ([]byte, []Proposal, int) {
+	sorts := declaredSorts(src)
 	lx := syntax.NewLexer(src)
 	var out []byte
 	var proposals []Proposal
@@ -228,7 +233,7 @@ func rewriteSource(src []byte) ([]byte, []Proposal, int) {
 			continue
 		}
 		out = append(out, src[last:t.Pos]...)
-		body, props, n := rewriteBody(t.Text, t.Line, t.Col, namer)
+		body, props, n := rewriteBody(t.Text, t.Line, t.Col, namer, sorts)
 		proposals = append(proposals, props...)
 		count += n
 		out = append(out, body...)
@@ -240,7 +245,7 @@ func rewriteSource(src []byte) ([]byte, []Proposal, int) {
 
 // rewriteBody rewrites one block body's text. line/col are the absolute
 // position of its first byte, used for body diagnostics.
-func rewriteBody(text string, line, col int, namer *namer) (string, []Proposal, int) {
+func rewriteBody(text string, line, col int, namer *namer, sorts map[string]string) (string, []Proposal, int) {
 	lx := syntax.NewBodyLexerAt([]byte(text), line, col)
 	var toks []syntax.Token
 	for {
@@ -263,7 +268,7 @@ func rewriteBody(text string, line, col int, namer *namer) (string, []Proposal, 
 			continue
 		}
 		out.WriteString(text[start:t.Pos])
-		repl, props, n, end := rewriteIf(toks, match, text, i, namer)
+		repl, props, n, end := rewriteIf(toks, match, text, i, namer, sorts)
 		proposals = append(proposals, props...)
 		count += n
 		out.WriteString(repl)
@@ -298,7 +303,7 @@ func braceMatches(toks []syntax.Token) map[int]int {
 // rewriteIf rewrites the if construct starting at token index i. It returns the
 // replacement text, any proposals, the construct count, and the byte offset just
 // past the construct.
-func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer *namer) (string, []Proposal, int, int) {
+func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer *namer, sorts map[string]string) (string, []Proposal, int, int) {
 	open := -1
 	depth := 0
 	for j := i + 1; j < len(toks); j++ {
@@ -325,9 +330,9 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer
 	if !ok {
 		return text[toks[i].Pos:], nil, 0, len(text)
 	}
-	citation, props := citationFor(toks[i+1:open], namer)
+	citation, props := citationFor(toks[i+1:open], namer, sorts)
 
-	thenText, thenProps, thenCount := rewriteBody(text[toks[open].Pos+1:toks[close].Pos], toks[open].Line, toks[open].Col+1, namer)
+	thenText, thenProps, thenCount := rewriteBody(text[toks[open].Pos+1:toks[close].Pos], toks[open].Line, toks[open].Col+1, namer, sorts)
 	props = append(props, thenProps...)
 	count := 1 + thenCount
 
@@ -343,7 +348,7 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer
 			next++
 		}
 		if next < len(toks) && toks[next].Kind == syntax.TokIf {
-			nested, nestedProps, nestedCount, end := rewriteIf(toks, match, text, next, namer)
+			nested, nestedProps, nestedCount, end := rewriteIf(toks, match, text, next, namer, sorts)
 			props = append(props, nestedProps...)
 			count += nestedCount
 			repl += " else " + nested
@@ -352,7 +357,7 @@ func rewriteIf(toks []syntax.Token, match map[int]int, text string, i int, namer
 		if next < len(toks) && toks[next].Kind == syntax.TokLBrace {
 			ec, ok := match[next]
 			if ok {
-				elseText, elseProps, elseCount := rewriteBody(text[toks[next].Pos+1:toks[ec].Pos], toks[next].Line, toks[next].Col+1, namer)
+				elseText, elseProps, elseCount := rewriteBody(text[toks[next].Pos+1:toks[ec].Pos], toks[next].Line, toks[next].Col+1, namer, sorts)
 				props = append(props, elseProps...)
 				count += elseCount
 				repl += " else {" + elseText + "}"
@@ -451,7 +456,16 @@ func (n *namer) unique(base, guard string) string {
 }
 
 // citationFor builds the when citation and any proposal from condition tokens.
-func citationFor(cond []syntax.Token, namer *namer) (string, []Proposal) {
+//
+// M26: a simple comparison over Int operands is cited with the executable Base
+// verb (`when is_less_than(a, b)`), not the proposed composite. A project
+// composite has no runtime definition, so citing one in a `when` is now a
+// check-time error; the named proposal is still emitted as the documented
+// record of what was migrated. A comparison whose operands are not Int (for
+// example two Strings) has no executable Base comparison verb, so it becomes
+// the generic REVIEW stub with honest parameter types — never an Int-typed
+// verb guarding String operands (GLM #2).
+func citationFor(cond []syntax.Token, namer *namer, sorts map[string]string) (string, []Proposal) {
 	cond = trimNewlines(cond)
 	if len(cond) == 0 {
 		return "false", nil
@@ -462,11 +476,17 @@ func citationFor(cond []syntax.Token, namer *namer) (string, []Proposal) {
 		}
 	}
 	if len(cond) == 3 && simpleOperand(cond[0]) && simpleOperand(cond[2]) {
-		if baseName, guard, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
+		if base, baseName, guard, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
 			ops := operandsFor(cond)
-			name := namer.unique(baseName, guard)
-			return name + "(" + strings.Join(operandExprs(ops), ", ") + ")",
-				[]Proposal{{Name: name, Params: operandParams(ops), Guard: guard}}
+			types := operandTypes(ops, sorts)
+			if intComparison(cond, sorts) {
+				name := namer.unique(baseName, guard)
+				// The Base citation takes both original operands, including a
+				// literal the proposal list intentionally omits as a parameter.
+				return base + "(" + cond[0].Text + ", " + cond[2].Text + ")",
+					[]Proposal{{Name: name, Params: operandParams(ops), ParamTypes: types, Guard: guard}}
+			}
+			return reviewStub(ops, types, namer)
 		}
 	}
 	// Arithmetic or any other expression: propose a deterministic generic verb.
@@ -475,6 +495,15 @@ func citationFor(cond []syntax.Token, namer *namer) (string, []Proposal) {
 	// cite the proposed verb (the contract DAG forbids self-citation); a human
 	// replaces it with the real definition.
 	ops := operandsFor(cond)
+	return reviewStub(ops, operandTypes(ops, sorts), namer)
+}
+
+// reviewStub builds the generic `is_condition_*` proposal and its citation. The
+// stub is honest by construction: its guard is `is_equal(0, 0)`, it never
+// cites itself, and its parameters carry the operand types. The migration gate
+// reports the stub as unexecutable at check time, telling the human to supply a
+// real Base verb or a law.
+func reviewStub(ops []operand, types []string, namer *namer) (string, []Proposal) {
 	params := operandParams(ops)
 	baseName := "is_condition"
 	if len(params) > 0 {
@@ -483,29 +512,105 @@ func citationFor(cond []syntax.Token, namer *namer) (string, []Proposal) {
 	guard := "is_equal(0, 0)"
 	name := namer.unique(baseName, guard)
 	return name + "(" + strings.Join(operandExprs(ops), ", ") + ")",
-		[]Proposal{{Name: name, Params: params, Guard: guard, Placeholder: true}}
+		[]Proposal{{Name: name, Params: params, ParamTypes: types, Guard: guard, Placeholder: true}}
 }
 
-// comparisonVerb maps a comparison token to the proposed verb name and the Base
-// guard citation. The naming rule is is_<lhs>_<relation>_<rhs>.
-func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (string, string, bool) {
-	var rel, guard string
+// comparisonVerb maps a comparison token to the executable Base verb, the
+// proposed verb name, and the Base guard citation. The naming rule is
+// is_<lhs>_<relation>_<rhs>.
+func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (base, name, guard string, ok bool) {
+	var rel string
 	switch kind {
 	case syntax.TokLT:
-		rel, guard = "under", "is_less_than"
+		rel, base = "under", "is_less_than"
 	case syntax.TokLE:
-		rel, guard = "at_most", "is_at_most"
+		rel, base = "at_most", "is_at_most"
 	case syntax.TokEQ:
-		rel, guard = "equal", "is_equal"
+		rel, base = "equal", "is_equal"
 	case syntax.TokNEQ:
-		rel, guard = "not_equal", "is_not_equal"
+		rel, base = "not_equal", "is_not_equal"
 	case syntax.TokGT:
-		rel, guard = "over", "is_greater_than"
+		rel, base = "over", "is_greater_than"
 	default:
-		return "", "", false
+		return "", "", "", false
 	}
-	name := "is_" + slug(lhs) + "_" + rel + "_" + slug(rhs)
-	return name, guard + "(" + lhs + ", " + rhs + ")", true
+	name = "is_" + slug(lhs) + "_" + rel + "_" + slug(rhs)
+	guard = base + "(" + lhs + ", " + rhs + ")"
+	return base, name, guard, true
+}
+
+// intComparison reports whether both operands of a simple comparison are
+// Int-shaped: an integer literal, an identifier declared Int, or an operand
+// whose declared type is unknown (dotted paths; legacy Int comparisons are the
+// common case). A known non-Int operand (String, Bool, ...) makes the
+// comparison non-Int, so migration must not emit an Int-typed verb.
+func intComparison(cond []syntax.Token, sorts map[string]string) bool {
+	return intOperand(cond[0], sorts) && intOperand(cond[2], sorts)
+}
+
+func intOperand(t syntax.Token, sorts map[string]string) bool {
+	switch t.Kind {
+	case syntax.TokInt:
+		return true
+	case syntax.TokString:
+		return false
+	case syntax.TokIdent:
+		return sorts[t.Text] == "" || sorts[t.Text] == "Int"
+	case syntax.TokPath:
+		name := t.Text
+		if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		return sorts[name] == "" || sorts[name] == "Int"
+	}
+	return true
+}
+
+// operandTypes returns the declared type of each operand (default Int for an
+// unknown or literal-only operand).
+func operandTypes(ops []operand, sorts map[string]string) []string {
+	out := make([]string, len(ops))
+	for i, o := range ops {
+		out[i] = operandType(o, sorts)
+	}
+	return out
+}
+
+func operandType(o operand, sorts map[string]string) string {
+	name := o.Expr
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		name = name[i+1:]
+	}
+	if s := sorts[o.Expr]; s != "" {
+		return s
+	}
+	if s := sorts[name]; s != "" {
+		return s
+	}
+	return "Int"
+}
+
+// declaredSorts scans the declaration-level source (outside bodies) for
+// `name: Type` annotations and returns name -> type. It is a heuristic for
+// migration only: parameter and field declarations are all it needs to tell an
+// Int comparison from a String one.
+func declaredSorts(src []byte) map[string]string {
+	out := make(map[string]string)
+	lx := syntax.NewLexer(src)
+	var toks []syntax.Token
+	for {
+		t := lx.Next()
+		if t.Kind == syntax.TokEOF {
+			break
+		}
+		toks = append(toks, t)
+	}
+	for i := 0; i+2 < len(toks); i++ {
+		if toks[i].Kind == syntax.TokIdent && toks[i+1].Kind == syntax.TokColon && toks[i+2].Kind == syntax.TokIdent {
+			out[toks[i].Text] = toks[i+2].Text
+		}
+	}
+	return out
 }
 
 func simpleOperand(t syntax.Token) bool {
@@ -594,7 +699,11 @@ func renderProposals(proposals []Proposal) string {
 		}
 		params := make([]string, len(p.Params))
 		for i, name := range p.Params {
-			params[i] = name + ": Int"
+			typ := "Int"
+			if i < len(p.ParamTypes) && p.ParamTypes[i] != "" {
+				typ = p.ParamTypes[i]
+			}
+			params[i] = name + ": " + typ
 		}
 		fmt.Fprintf(&b, "verb %s(%s):\n  ensures %s\n\n", p.Name, strings.Join(params, ", "), p.Guard)
 	}

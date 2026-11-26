@@ -80,7 +80,7 @@ func TestMigrateNamingRule(t *testing.T) {
 	if len(res.Proposals) != 1 || res.Proposals[0].Name != "is_a_under_b" {
 		t.Fatalf("proposals = %#v, want is_a_under_b", res.Proposals)
 	}
-	if !strings.Contains(string(res.Source), "when is_a_under_b(a, b)") {
+	if !strings.Contains(string(res.Source), "when is_less_than(a, b)") {
 		t.Fatalf("output missing the proposed citation:\n%s", res.Source)
 	}
 	if !strings.Contains(string(res.Source), "ensures is_less_than(a, b)") {
@@ -124,7 +124,7 @@ func TestMigrateBoolSymbolAndElseIf(t *testing.T) {
 	if !strings.Contains(out, "when ok {") {
 		t.Errorf("Bool-symbol condition not rewritten:\n%s", out)
 	}
-	if !strings.Contains(out, "} else when is_n_under_0(n) {") {
+	if !strings.Contains(out, "} else when is_less_than(n, 0) {") {
 		t.Errorf("else-if chain not rewritten as else-when:\n%s", out)
 	}
 }
@@ -307,7 +307,7 @@ func TestMigrateDottedOperand(t *testing.T) {
 	if !strings.Contains(out, "verb is_r_balance_under_n(r_balance: Int, n: Int):") {
 		t.Errorf("dotted operand not sanitized into the parameter list:\n%s", out)
 	}
-	if !strings.Contains(out, "when is_r_balance_under_n(r.balance, n)") {
+	if !strings.Contains(out, "when is_less_than(r.balance, n)") {
 		t.Errorf("call site lost the dotted path:\n%s", out)
 	}
 	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
@@ -434,25 +434,28 @@ func TestMigrateReviewPlaceholder(t *testing.T) {
 	}
 }
 
-// TestMigratedOutputChecks is the round trip the tool promises: migrate output
-// parses AND passes the registry/checker, with no self-citation error and no
-// silent review hole beyond the documented REVIEW stub.
+// TestMigratedOutputChecks is the round trip the tool promises: an Int
+// comparison migrates to an executable Base verb citation, so the output parses
+// AND passes the checker. An arithmetic/other condition is the documented
+// REVIEW stub: it parses, and the checker reports the stub as unexecutable
+// until a human supplies a real definition (M26).
 func TestMigratedOutputChecks(t *testing.T) {
 	cases := []struct {
 		name string
 		src  []byte
+		stub bool
 	}{
-		{"legacy_ifelse.belay", readFixture(t, "legacy_ifelse.belay")},
+		{"legacy_ifelse.belay", readFixture(t, "legacy_ifelse.belay"), false},
 		{"generic.belay", []byte(`fn f(a: Int, b: Int) -> Int
 {
   if a + b > 0 { 1 } else { 0 }
 }
-`)},
+`), true},
 		{"dotted.belay", []byte(`fn classify(r: Row, n: Int) -> Int
 {
   if r.balance < n { -1 } else { n }
 }
-`)},
+`), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -465,9 +468,52 @@ func TestMigratedOutputChecks(t *testing.T) {
 				t.Fatalf("migrated source does not parse: %v", err)
 			}
 			cres := check.Check(res.Source, f)
-			if len(cres.Errors) != 0 {
-				t.Fatalf("migrated source does not check: %v\n%s", cres.Errors, res.Source)
+			if !tc.stub {
+				if len(cres.Errors) != 0 {
+					t.Fatalf("migrated source does not check: %v\n%s", cres.Errors, res.Source)
+				}
+				return
+			}
+			// The REVIEW stub is a project composite, which has no runtime
+			// definition. The check gate says so instead of the program
+			// crashing at run time.
+			found := false
+			for _, e := range cres.Errors {
+				if strings.Contains(e.Msg, "no runtime definition") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("stub output should report an unexecutable condition, got %v\n%s", cres.Errors, res.Source)
 			}
 		})
+	}
+}
+
+// TestMigrateStringComparisonIsReviewStub pins GLM #2 (M26): a comparison over
+// String operands never becomes an Int-typed comparison verb. It becomes the
+// honest REVIEW stub with String parameters.
+func TestMigrateStringComparisonIsReviewStub(t *testing.T) {
+	src := []byte(`fn pick(s: String, t: String) -> String
+{
+  if s < t { s } else { t }
+}
+`)
+	res, err := migrate.Migrate("pick.belay", src)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(res.Proposals) != 1 || !res.Proposals[0].Placeholder {
+		t.Fatalf("proposals = %#v, want one REVIEW stub", res.Proposals)
+	}
+	out := string(res.Source)
+	if strings.Contains(out, "is_s_under_t") || strings.Contains(out, "is_less_than(s, t)") {
+		t.Fatalf("String comparison became an Int-typed comparison:\n%s", out)
+	}
+	if !strings.Contains(out, "s: String") || !strings.Contains(out, "t: String") {
+		t.Errorf("stub parameters should carry the String operand types:\n%s", out)
+	}
+	if !strings.Contains(out, "# REVIEW: migrate proposed this verb") {
+		t.Errorf("stub REVIEW comment missing:\n%s", out)
 	}
 }

@@ -60,7 +60,9 @@ func (fe *fnEmitter) construction(x *syntax.CallBodyExpr, t *interp.TypeInfo) st
 		}
 		cond := fe.claimCond(f.Claim, vals, line, col)
 		if cond == "" {
-			continue
+			// Fail closed (M26): a recorded obligation the emitter cannot
+			// express must never become a silent no-op.
+			cond = "bel_bool(0)"
 		}
 		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
 			cond, cString(f.ClaimText), line, col)
@@ -130,12 +132,56 @@ func (fe *fnEmitter) update(x *syntax.UpdateExpr) string {
 		}
 		cond := fe.claimCond(f.Claim, bind, line, col)
 		if cond == "" {
-			continue
+			cond = "bel_bool(0)"
 		}
 		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
 			cond, cString(f.ClaimText), line, col)
 	}
+	// M26: sibling-dependent claims on unchanged fields, keyed at the update
+	// expression, mirroring checkUpdate and interp.evalUpdate.
+	changedSet := make(map[string]bool, len(order))
+	for _, n := range order {
+		changedSet[n] = true
+	}
+	for _, f := range t.Fields {
+		if f.Claim == nil || changedSet[f.Name] {
+			continue
+		}
+		if !backendClaimReferencesAny(f.Claim, changedSet) {
+			continue
+		}
+		if !fe.needs(t.Name, f.Name, x.Line, x.Col) {
+			continue
+		}
+		cond := fe.claimCond(f.Claim, bind, x.Line, x.Col)
+		if cond == "" {
+			cond = "bel_bool(0)"
+		}
+		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
+			cond, cString(f.ClaimText), x.Line, x.Col)
+	}
 	return rec
+}
+
+// backendClaimReferencesAny reports whether the claim mentions any name in set.
+func backendClaimReferencesAny(e syntax.Expr, set map[string]bool) bool {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		return set[x.Name]
+	case *syntax.CallExpr:
+		for _, a := range x.Args {
+			if backendClaimReferencesAny(a, set) {
+				return true
+			}
+		}
+	case *syntax.BinaryExpr:
+		return backendClaimReferencesAny(x.Left, set) || backendClaimReferencesAny(x.Right, set)
+	case *syntax.NotExpr:
+		return backendClaimReferencesAny(x.Operand, set)
+	case *syntax.NegExpr:
+		return backendClaimReferencesAny(x.Operand, set)
+	}
+	return false
 }
 
 // enumConstruction lowers `SessionState.authed(p)`.
@@ -191,6 +237,12 @@ func (fe *fnEmitter) enumDispatchChain(d *syntax.DispatchStmt, t *interp.TypeInf
 // claimCond renders a field claim as a C Bool bel_val expression.
 func (fe *fnEmitter) claimCond(e syntax.Expr, vals map[string]string, line, col int) string {
 	switch x := e.(type) {
+	case *syntax.NotExpr:
+		inner := fe.claimCond(x.Operand, vals, line, col)
+		if inner == "" {
+			return ""
+		}
+		return fmt.Sprintf("bel_not(g, %s, %d, %d)", inner, line, col)
 	case *syntax.BinaryExpr:
 		l := fe.claimTerm(x.Left, vals)
 		r := fe.claimTerm(x.Right, vals)

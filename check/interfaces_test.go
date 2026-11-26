@@ -475,17 +475,17 @@ func TestInterfaceTypeInParameterPosition(t *testing.T) {
 	}
 }
 
-// TestUndeclaredCapabilityStaysOpaque pins the honest boundary: a capability
-// head with no declaration has no method table, so its result stays Unknown and
-// an undeclared method is not an error.
-func TestUndeclaredCapabilityStaysOpaque(t *testing.T) {
+// TestUndeclaredCapabilityRejected pins M26: the legacy undeclared-head
+// boundary is closed. `LedgerCapability` names nothing, so it is
+// E_UNKNOWN_TYPE at declaration (Kimi #3, Grok t10/t11).
+func TestUndeclaredCapabilityRejected(t *testing.T) {
 	res := checkSource(t, `fn f(store: LedgerCapability) -> String
 {
   store.reconcile()
 }
 `)
-	if len(res.Errors) != 0 {
-		t.Fatalf("undeclared capability errors = %v, want none (opaque is honest)", res.Errors)
+	if errs := resultErrorsWithCode(res, belayerr.EUnknownType); len(errs) == 0 {
+		t.Fatalf("undeclared capability head: want E_UNKNOWN_TYPE, got %v", res.Errors)
 	}
 }
 

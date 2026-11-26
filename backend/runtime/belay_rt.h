@@ -156,6 +156,7 @@ bel_val bel_eq(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_ne(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_not(bel_gym *g, bel_val a, int line, int col);
 bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col);
