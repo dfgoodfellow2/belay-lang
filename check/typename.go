@@ -64,6 +64,20 @@ func (c *checker) checkSignatureTypes(params []syntax.Param, ret *syntax.Type, t
 	for _, n := range known {
 		set[n] = true
 	}
+	for _, tp := range typeParams {
+		for _, bound := range tp.Bounds {
+			if c.auth != nil && c.auth.IsInterface(bound) {
+				continue
+			}
+			// A bound names an interface, not an arbitrary type. An unknown
+			// bound used to defer to the first call site (or never surface for
+			// an uncalled generic); it is a declaration-time error here (M24).
+			e := belayerr.UnknownTypeName(site.Line, site.Col, bound, c.boundCandidates())
+			e.Msg += " in the bound of type parameter `" + tp.Name + "`"
+			e.Hints = append([]string{"declare it first: `interface " + bound + " { ... }`"}, e.Hints...)
+			c.add(e)
+		}
+	}
 	for _, p := range params {
 		c.checkTypeName(p.Type, set, known, site, where+" parameter `"+p.Name+"`")
 	}
@@ -77,6 +91,17 @@ func (c *checker) checkSignatureTypes(params []syntax.Param, ret *syntax.Type, t
 			c.checkTypeName(ret, set, known, site, where+" return")
 		}
 	}
+}
+
+// boundCandidates returns the declared interface names for a bound
+// diagnostic's did-you-mean list.
+func (c *checker) boundCandidates() []string {
+	if c.auth == nil {
+		return nil
+	}
+	names := c.auth.InterfaceNames()
+	sort.Strings(names)
+	return names
 }
 
 // checkTypeName resolves a type annotation. The rule is deliberately

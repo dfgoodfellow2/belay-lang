@@ -69,6 +69,33 @@ func TestUnknownTypeArgumentDiagnosed(t *testing.T) {
 	}
 }
 
+// TestBoundNamesResolvedAtDeclaration pins GLM #9: a type-parameter bound must
+// name a declared interface at the declaration site, not only at the first
+// call site (an uncalled generic used to keep a meaningless bound silently).
+func TestBoundNamesResolvedAtDeclaration(t *testing.T) {
+	bad := checkSource(t, `fn id<T: A>(x: T) -> T
+{
+  x
+}
+`)
+	errs := resultErrorsWithCode(bad, belayerr.EUnknownType)
+	if len(errs) == 0 {
+		t.Fatalf("unknown bound errors = %v, want E_UNKNOWN_TYPE", bad.Errors)
+	}
+	if !strings.Contains(errs[0].Msg, "bound of type parameter `T`") {
+		t.Errorf("message = %q, want the bound context", errs[0].Msg)
+	}
+
+	ok := checkSource(t, `fn id<T: Ordered>(x: T) -> T
+{
+  x
+}
+`)
+	if len(ok.Errors) != 0 {
+		t.Fatalf("Ordered bound errors = %v, want none", ok.Errors)
+	}
+}
+
 // TestBaseTypeNameReserved pins that the new Base value types are reserved:
 // a user `type Unit` is E_COLLISION, exactly like `type Result`.
 func TestBaseTypeNameReserved(t *testing.T) {

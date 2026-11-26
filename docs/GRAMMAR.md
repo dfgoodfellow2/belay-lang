@@ -62,11 +62,13 @@ UseDecl   := "use" NAME ("as" NAME)?                                        # M1
 Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
            | TypeDecl | EnumDecl | InterfaceDecl | ImplDecl | CapabilityDecl | WorldDecl
 WorldDecl := "world" NAME "{" ("capability" NAME ":" NAME ("," NAME)*)* "}"   # M18b
-FnDecl    := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
+FnDecl    := "fn" NAME TypeParams? "(" Params? ")" "->" Type CONTRACTS? Block
 RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
 ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
-VerbDecl  := "verb" NAME "(" Params? ")" ":" ENSURES+
+VerbDecl  := "verb" NAME TypeParams? "(" Params? ")" ":" ENSURES+
 LawDecl   := "law" NAME ":" ("for" Quantified)* Claim+
+TypeParams := "<" TypeParam ("," TypeParam)* ">"              # fn/verb only (M20)
+TypeParam := ident (":" NAME ("," NAME)*)?                    # bounds are interfaces
 ScopeDecl := "scope" NAME "(" Param ")"
 InterfaceDecl := "interface" NAME ["read"] ["extends" NAME ("," NAME)*] "{" InterfaceMethod* "}"
 InterfaceMethod := "fn" NAME "(" Params? ")" "->" Type CONTRACTS?   # no body
@@ -74,15 +76,17 @@ ImplDecl  := "impl" NAME "for" NAME "{" ImplMethod* "}"
 ImplMethod := "fn" NAME "(" Params? ")" "->" Type CONTRACTS? Block
 CapabilityDecl := "capability" NAME ":" NAME ("," NAME)*
 CONTRACTS := REQUIRES* ENSURES*            # sections in this order, lines canonically sorted
-REQUIRES  := "requires" VerbInstance
-ENSURES   := "ensures" VerbInstance
+REQUIRES  := "requires" (VerbInstance | CompoundClaim)
+ENSURES   := "ensures" (VerbInstance | CompoundClaim)
+CompoundClaim := "!" Claim                 # M20; the claim grammar is entered by `!`
 VerbInstance := NAME ( "(" ARGS ")" )?
 ARGS := positional for arity ≤ 2; named (`name: value`) for arity ≥ 3 (canonical)
         # a label must match a declared parameter name, else E_NAMED_ARG (M24)
 NAME := ident | pack.ident                 # core verbs + project composites unqualified; packs qualified
 CLAIM := comparison over terms and verb results (ops: == != < <= in and or implies)
 Term := arithmetic over values: + - * / % unary -, len(term), and ++ (M12/M13)
-Type := ident | ident"["Type"]" | union of those ("|")
+Type := TypeAtom ("|" TypeAtom)*
+TypeAtom := ident | ident "<" Type ("," Type)* ">"
 ```
 
 ## Supplemental productions
@@ -349,8 +353,15 @@ M2-legal body parses identically except that newlines now separate statements.
 ```ebnf
 Stmt       := ... | DispatchStmt
 DispatchStmt := "dispatch" ident "on" NAME "{" DispatchCase+ "}"
-DispatchCase := "when" Citation "{" Body "}"
+DispatchCase := "when" CasePattern "{" Body "}"
+CasePattern  := Citation | NAME "(" ident ")"   # payload binder (M14a/M16)
 ```
+
+A `CasePattern` is normally a citation (`when is_active(u)`). For an enum or
+`Result` subject it is a case name with a **fresh payload binder**
+(`when ok(v) { ... }`, `when authed(p) { p }`): the binder's type is
+substituted from the subject's declared payload, and it is in scope only in
+that case body (M14a rule 9, M16 rule 5).
 
 Rules:
 
@@ -881,7 +892,10 @@ Rules:
 
 1. **Shapes and modifiers.** `read` is an identifier, not a keyword (like
    `trusted` on a foreign), so existing programs may still use `read` as a
-   name; it is accepted at most once. `extends A, B` names the interfaces
+   name; it is accepted at most once. It may appear **before or after**
+   `extends` (`interface Foo read extends Bar` and
+   `interface Foo extends Bar read` both parse); the canonical form places
+   `read` before `extends`. `extends A, B` names the interfaces
    whose method sets this interface composes; duplicates are rejected and the
    graph must be acyclic (a cycle is `E_INTERFACE`). Interface methods are
    signatures with optional contract blocks and **no body**; every impl
@@ -1150,6 +1164,11 @@ TypeParams  := "<" TypeParam ("," TypeParam)* ">"
 TypeParam   := NAME (":" NAME ("," NAME)*)?
 ```
 
+Bounds are accepted on `fn` and `verb` type parameters only. An `enum`'s type
+parameters use the separate unbounded `EnumTypeParams` form
+(`enum Box<T> { ... }`), because enum payload substitution does not consult
+interface satisfaction.
+
 Examples:
 
 ```walden
@@ -1175,10 +1194,13 @@ Rules:
    Dafny model); one check covers every instantiation. An unbounded T may be
    passed and stored but has no operations; an `Ordered` T admits `<` and `<=`
    (which mean the implementor's `less`).
-4. **Bound satisfaction at call sites.** A call infers the type arguments
-   structurally from the actual argument types, then requires each concrete type
-   to satisfy every bound through a declared impl (the M18a `Satisfies` rule).
-   A failure is `E_TYPE`: "`Foo` does not satisfy `Ordered`". There is no
+4. **Bound resolution and satisfaction.** A bound must name a declared
+   interface (Base or project) **at the declaration site**; an unknown bound is
+   `E_UNKNOWN_TYPE` with did-you-mean candidates, so an uncalled generic cannot
+   carry a meaningless bound (M24). At a call site, the type arguments are
+   inferred structurally from the actual argument types, then each concrete
+   type must satisfy every bound through a declared impl (the M18a `Satisfies`
+   rule). A failure is `E_TYPE`: "`Foo` does not satisfy `Ordered`". There is no
    expected-type-directed generic inference in M20 (an uninferable, bounded
    parameter is an error).
 5. **Generic proofs.** A generic fn's contracts generate VCs with T as a fresh
@@ -1343,7 +1365,11 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
    generic fn a negative postcondition. Composite *bodies* may use expressions;
    contract *lines* may not (beyond that `!` form).
 2. **One dictionary, three roles.** The same verb vocabulary powers contracts
-   (attached to signatures) and central laws (program-scoped claims).
+   (attached to signatures), central laws (program-scoped claims), and **Base
+   condition verbs cited in `when` conditions** (`when is_positive(n)`), where
+   the citation is executable at run time and, for the Int verbs, decidable in
+   the proof fragment. A contract word, a law word, and a condition word are
+   the same dictionary entry viewed from three positions.
 3. **No `for` at function level.** "All calls" is the implicit quantifier.
    `for` appears only in central laws.
 4. **Canonical order everywhere.** Fixed section order and alphabetical lines
@@ -1575,8 +1601,8 @@ writing files the compiler rejects.
 ```ebnf
 TypeDecl   := "type" NAME "{" Field+ "}"
 Field      := ["taint"] ident ":" Type ["where" FieldClaim]
-EnumDecl   := "enum" NAME TypeParams? "{" EnumCase ("," EnumCase)* [","] "}"
-TypeParams := "<" ident ("," ident)* ">"
+EnumDecl   := "enum" NAME EnumTypeParams? "{" EnumCase ("," EnumCase)* [","] "}"
+EnumTypeParams := "<" ident ("," ident)* ">"   # unbounded; bounds are fn/verb only
 EnumCase   := ident ["(" ident ":" Type ")"]
 
 FieldClaim := FieldImplies
