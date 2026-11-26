@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/check"
+	"github.com/belay-lang/belay/syntax"
 )
 
 // TestBitblastRingIdentities is the M13 headline: wrapping int64 arithmetic is
@@ -182,5 +183,85 @@ func TestDivGuardIsEntailedNotAssumed(t *testing.T) {
 	if res2.Proven != 1 || res2.Unknown != 0 || res2.Violated != 0 {
 		t.Fatalf("require-nonzero counts = proven %d, unknown %d, violated %d; want 1/0/0\nreasons: %v",
 			res2.Proven, res2.Unknown, res2.Violated, reasons(res2))
+	}
+}
+
+// TestOverflowGuardConditional pins M22's fast-path overflow guard. The Int path
+// models mathematical integers, but the runtime wraps at 64 bits, so
+// `successor(n) ensures result > n` used to be PROVEN while the runtime returned
+// INT64_MIN. The claim is now conditional on a no-overflow guard that the
+// assumptions do not establish, so it is UNKNOWN. Crucially the overflow reason
+// must NOT trigger the bitblast retry: asking the BV64 tier would turn the
+// honest UNKNOWN into a VIOLATED (a genuine wrap counterexample), and the
+// regression requires UNKNOWN with no bitblast promotion.
+func TestOverflowGuardConditional(t *testing.T) {
+	requireZ3(t)
+	const src = `fn successor(n: Int) -> Int
+  ensures smt.gt(result, n)
+{
+  n + 1
+}
+`
+	for _, bitblast := range []bool{false, true} {
+		f, err := syntax.Parse("successor.belay", []byte(src))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		res := check.Prove([]byte(src), f, z3Solver(), check.ProofOptions{Bitblast: bitblast})
+		if res.Proven != 0 || res.Unknown != 1 || res.Violated != 0 {
+			t.Fatalf("bitblast=%v counts = proven %d, unknown %d, violated %d; want 0/1/0 (the overflow guard is not entailed)\nreasons: %v",
+				bitblast, res.Proven, res.Unknown, res.Violated, reasons(res))
+		}
+		if !strings.Contains(res.Claims[0].Verdict.Reason, "conditional on a guard") {
+			t.Errorf("bitblast=%v reason = %q, want the guard-not-entailed reason",
+				bitblast, res.Claims[0].Verdict.Reason)
+		}
+	}
+}
+
+// TestOverflowGuardLenAxiomsKeepConcatProven pins that the length range axioms
+// (0 <= len(x) <= MaxInt64/4) discharge the overflow guard on the len-concat
+// sum. Without the axioms `len(a) + len(b)` is unbounded, its guard is not
+// entailed, and this M10/M12 length proof would regress to UNKNOWN.
+func TestOverflowGuardLenAxiomsKeepConcatProven(t *testing.T) {
+	requireZ3(t)
+	res := proveFixture(t, "proof_len_concat_params.belay", z3Solver())
+	if res.Proven != 1 || res.Unknown != 0 || res.Violated != 0 {
+		t.Fatalf("counts = proven %d, unknown %d, violated %d; want 1/0/0 (len axioms must discharge the concat overflow guard)\nreasons: %v",
+			res.Proven, res.Unknown, res.Violated, reasons(res))
+	}
+}
+
+// TestFieldClaimOverflowRefusal pins the M14 prover's overflow refusal. The
+// saturating interval prover used to treat `INT64_MAX + 1` as an unbounded-but-
+// positive value, so `NonNegative(value: 9223372036854775807 + 1)` proved
+// `value >= 0` while the runtime wraps to INT64_MIN. The prover now flags the
+// overflow-possible term and records a runtime FieldCheck instead of a proof.
+func TestFieldClaimOverflowRefusal(t *testing.T) {
+	src := []byte(`type NonNegative {
+  value: Int where value >= 0
+}
+
+fn make_overflow() -> NonNegative {
+  NonNegative(value: 9223372036854775807 + 1)
+}
+`)
+	f, err := syntax.Parse("overflow.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	res := check.Check(src, f)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (an unprovable claim is a FieldCheck obligation, not an error)", res.Errors)
+	}
+	got := fieldChecks(res)
+	if len(got) != 1 {
+		t.Fatalf("field checks = %v, want exactly one runtime obligation (no false proof)", got)
+	}
+	if got[0].Construction != "NonNegative" || got[0].Field != "value" {
+		t.Errorf("obligation = %+v, want NonNegative.value", got[0])
+	}
+	if !strings.Contains(got[0].Claim, "value >= 0") {
+		t.Errorf("obligation claim = %q, want `value >= 0`", got[0].Claim)
 	}
 }

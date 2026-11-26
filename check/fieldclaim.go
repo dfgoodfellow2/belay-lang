@@ -124,16 +124,27 @@ func floorDiv(a, b int64) int64 {
 func ceilDiv(a, b int64) int64 { return -floorDiv(-a, b) }
 
 // linTerm is a linear integer form: sum(coeff[v] * v) + c. ok=false means the
-// expression is outside the fragment.
+// expression is outside the fragment. arith marks a term built from runtime
+// `+ - *` (which wrap at int64); ovf marks a term whose construction saturated,
+// i.e. a coefficient or constant that does not fit int64. Either makes a proof
+// about the term unsafe unless the interval bounds keep it in range, which
+// boundEnv.mayOverflow decides (M22 overflow refusal).
 type linTerm struct {
 	coeff map[string]int64
 	c     int64
 	ok    bool
+	arith bool
+	ovf   bool
 }
 
 func constTerm(c int64) linTerm { return linTerm{coeff: map[string]int64{}, c: c, ok: true} }
 
 func varTerm(name string) linTerm { return linTerm{coeff: map[string]int64{name: 1}, ok: true} }
+
+// saturated reports whether v is one of the saturation sentinels used by the
+// prover's arithmetic. Reaching a sentinel from a finite input means the exact
+// value did not fit and the term may overflow int64 at run time.
+func saturated(v int64) bool { return v == posInf || v == negInf }
 
 func (t linTerm) isConst() bool { return t.ok && len(t.coeff) == 0 }
 
@@ -141,7 +152,8 @@ func (t linTerm) neg() linTerm {
 	if !t.ok {
 		return t
 	}
-	out := linTerm{coeff: make(map[string]int64, len(t.coeff)), c: -t.c, ok: true}
+	out := linTerm{coeff: make(map[string]int64, len(t.coeff)), c: satSub(0, t.c), ok: true, arith: t.arith}
+	out.ovf = t.ovf || (saturated(out.c) && !saturated(t.c))
 	for v, k := range t.coeff {
 		out.coeff[v] = -k
 	}
@@ -152,12 +164,25 @@ func (t linTerm) add(o linTerm) linTerm {
 	if !t.ok || !o.ok {
 		return linTerm{}
 	}
-	out := linTerm{coeff: make(map[string]int64, len(t.coeff)+len(o.coeff)), c: satAdd(t.c, o.c), ok: true}
+	out := linTerm{
+		coeff: make(map[string]int64, len(t.coeff)+len(o.coeff)),
+		c:     satAdd(t.c, o.c),
+		ok:    true,
+		arith: t.arith || o.arith,
+		ovf:   t.ovf || o.ovf,
+	}
+	if saturated(out.c) && !saturated(t.c) && !saturated(o.c) {
+		out.ovf = true
+	}
 	for v, k := range t.coeff {
 		out.coeff[v] = k
 	}
 	for v, k := range o.coeff {
-		out.coeff[v] = satAdd(out.coeff[v], k)
+		sum := satAdd(out.coeff[v], k)
+		if saturated(sum) && !saturated(out.coeff[v]) && !saturated(k) {
+			out.ovf = true
+		}
+		out.coeff[v] = sum
 	}
 	for v, k := range out.coeff {
 		if k == 0 {
@@ -173,9 +198,16 @@ func (t linTerm) mulConst(k int64) linTerm {
 	if !t.ok {
 		return t
 	}
-	out := linTerm{coeff: make(map[string]int64, len(t.coeff)), c: satMul(t.c, k), ok: true}
+	out := linTerm{coeff: make(map[string]int64, len(t.coeff)), c: satMul(t.c, k), ok: true, arith: t.arith, ovf: t.ovf}
+	if saturated(out.c) && !saturated(t.c) {
+		out.ovf = true
+	}
 	for v, c := range t.coeff {
-		out.coeff[v] = satMul(c, k)
+		nv := satMul(c, k)
+		if saturated(nv) && !saturated(c) {
+			out.ovf = true
+		}
+		out.coeff[v] = nv
 	}
 	return out
 }
@@ -308,9 +340,87 @@ func (b *boundEnv) interval(t linTerm) (lo, hi int64) {
 	return lo, hi
 }
 
+// mulFits multiplies two int64 values with an overflow check.
+func mulFits(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if (a == math.MinInt64 && b == -1) || (b == math.MinInt64 && a == -1) {
+		return 0, false
+	}
+	r := a * b
+	if r/b != a {
+		return 0, false
+	}
+	return r, true
+}
+
+// addFits adds two int64 values with an overflow check.
+func addFits(a, b int64) (int64, bool) {
+	if b > 0 && a > math.MaxInt64-b {
+		return 0, false
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+// mayOverflow reports whether the runtime value of t is not guaranteed to fit
+// in int64 for every assignment the current bounds admit. Only terms built from
+// runtime arithmetic are considered (a bare variable is an exact int64 value).
+// A term that saturated during construction, that references a variable with no
+// bound on a side that can grow, or whose finite contributions exceed int64, is
+// overflow-possible. The prover then declines to decide, and the construction
+// records a runtime FieldCheck instead of a false proof.
+func (b *boundEnv) mayOverflow(t linTerm) bool {
+	if !t.ok || !t.arith {
+		return false
+	}
+	if t.ovf {
+		return true
+	}
+	lo, hi := t.c, t.c
+	for v, k := range t.coeff {
+		x := b.bound(v)
+		if !x.hasLo || !x.hasHi {
+			// An unbounded side lets the term grow past int64.
+			return true
+		}
+		var vlo, vhi int64
+		if k >= 0 {
+			vlo, vhi = x.lo, x.hi
+		} else {
+			vlo, vhi = x.hi, x.lo
+		}
+		clo, ok := mulFits(k, vlo)
+		if !ok {
+			return true
+		}
+		chi, ok := mulFits(k, vhi)
+		if !ok {
+			return true
+		}
+		if lo, ok = addFits(lo, clo); !ok {
+			return true
+		}
+		if hi, ok = addFits(hi, chi); !ok {
+			return true
+		}
+	}
+	return lo < math.MinInt64 || hi > math.MaxInt64
+}
+
 // evalCompare decides a comparison by interval containment.
 func (b *boundEnv) evalCompare(op string, l, r linTerm) claimTri {
 	if !l.ok || !r.ok {
+		return claimUnknown
+	}
+	// An arithmetic operand that can wrap at int64 makes interval reasoning
+	// unsound: the interval prover assumes monotone mathematical integers. When
+	// either side can exceed the int64 range, refuse to decide; the caller then
+	// records the runtime FieldCheck, which evaluates the wrapped value (M22).
+	if b.mayOverflow(l) || b.mayOverflow(r) {
 		return claimUnknown
 	}
 	d := l.sub(r)
@@ -435,21 +545,21 @@ func (p *claimant) linBody(e syntax.BodyExpr) linTerm {
 		if x.Op != "-" {
 			return linTerm{}
 		}
-		return p.linBody(x.Operand).neg()
+		return markArith(p.linBody(x.Operand).neg())
 	case *syntax.BinExpr:
 		l := p.linBody(x.Left)
 		r := p.linBody(x.Right)
 		switch x.Op {
 		case "+":
-			return l.add(r)
+			return markArith(l.add(r))
 		case "-":
-			return l.sub(r)
+			return markArith(l.sub(r))
 		case "*":
 			if l.isConst() {
-				return r.mulConst(l.c)
+				return markArith(r.mulConst(l.c))
 			}
 			if r.isConst() {
-				return l.mulConst(r.c)
+				return markArith(l.mulConst(r.c))
 			}
 			return linTerm{}
 		}
@@ -480,25 +590,32 @@ func (p *claimant) linClaim(e syntax.Expr, bind map[string]syntax.BodyExpr) linT
 		}
 		return linTerm{}
 	case *syntax.NegExpr:
-		return p.linClaim(x.Operand, bind).neg()
+		return markArith(p.linClaim(x.Operand, bind).neg())
 	case *syntax.BinaryExpr:
 		l := p.linClaim(x.Left, bind)
 		r := p.linClaim(x.Right, bind)
 		switch x.Op {
 		case "+":
-			return l.add(r)
+			return markArith(l.add(r))
 		case "-":
-			return l.sub(r)
+			return markArith(l.sub(r))
 		case "*":
 			if l.isConst() {
-				return r.mulConst(l.c)
+				return markArith(r.mulConst(l.c))
 			}
 			if r.isConst() {
-				return l.mulConst(r.c)
+				return markArith(l.mulConst(r.c))
 			}
 		}
 	}
 	return linTerm{}
+}
+
+// markArith records that a linear form was built from a runtime arithmetic
+// operation, so mayOverflow treats its value as wrap-prone.
+func markArith(t linTerm) linTerm {
+	t.arith = true
+	return t
 }
 
 // addFieldInvariant attaches a self-referential field claim when path names a

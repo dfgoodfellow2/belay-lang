@@ -198,7 +198,7 @@ func TestSMTGoldenLetInlining(t *testing.T) {
 (declare-const b Int)
 (declare-const result Int)
 (assert (= result (+ a b)))
-(assert (not (<= (+ a b) 10)))
+(assert (not (=> (and (<= (- 9223372036854775808) (+ a b)) (<= (+ a b) 9223372036854775807)) (<= (+ a b) 10))))
 (check-sat)
 (get-model)
 `
@@ -222,7 +222,7 @@ func TestSMTChainedLetInlining(t *testing.T) {
 }
 `)
 	c := claimByText(t, res, "ensures smt.le(y, 100)")
-	if got, want := c.VC.Goal, "(<= (* (+ a 1) 2) 100)"; got != want {
+	if got, want := c.VC.Goal, "(=> (and (and (<= (- 9223372036854775808) (+ a 1)) (<= (+ a 1) 9223372036854775807)) (and (<= (- 9223372036854775808) (* (+ a 1) 2)) (<= (* (+ a 1) 2) 9223372036854775807))) (<= (* (+ a 1) 2) 100))"; got != want {
 		t.Fatalf("goal = %q, want %q", got, want)
 	}
 	if c.VC.Opaque {
@@ -369,7 +369,9 @@ func TestSMTGoldenLawLenConcat(t *testing.T) {
 (declare-const b U)
 (declare-fun len (U) Int)
 (declare-fun concat (U U) U)
-(assert (not (= (+ (len a) (len b)) (+ (len a) (len b)))))
+(assert (forall ((x U)) (>= (len x) 0)))
+(assert (forall ((x U)) (<= (len x) 2305843009213693951)))
+(assert (not (=> (and (<= (- 9223372036854775808) (+ (len a) (len b))) (<= (+ (len a) (len b)) 9223372036854775807)) (= (+ (len a) (len b)) (+ (len a) (len b))))))
 (check-sat)
 (get-model)
 `
@@ -393,7 +395,7 @@ func TestSMTGoldenLawArithmetic(t *testing.T) {
   n + 2 * 3 == 7
 `)
 	c := claimByText(t, res, "arith: n + 2 * 3 == 7")
-	if got, want := c.VC.Goal, "(= (+ n (* 2 3)) 7)"; got != want {
+	if got, want := c.VC.Goal, "(=> (and (and (<= (- 9223372036854775808) (* 2 3)) (<= (* 2 3) 9223372036854775807)) (and (<= (- 9223372036854775808) (+ n (* 2 3))) (<= (+ n (* 2 3)) 9223372036854775807))) (= (+ n (* 2 3)) 7))"; got != want {
 		t.Fatalf("goal = %q, want %q", got, want)
 	}
 	if c.VC.Opaque {
@@ -425,7 +427,9 @@ func TestSMTGoldenInterp(t *testing.T) {
 (declare-fun concat (U U) U)
 (declare-const result U)
 (assert (= result (concat a b)))
-(assert (not (= (+ (len a) (len b)) (+ (len a) (len b)))))
+(assert (forall ((x U)) (>= (len x) 0)))
+(assert (forall ((x U)) (<= (len x) 2305843009213693951)))
+(assert (not (=> (and (<= (- 9223372036854775808) (+ (len a) (len b))) (<= (+ (len a) (len b)) 9223372036854775807)) (= (+ (len a) (len b)) (+ (len a) (len b))))))
 (check-sat)
 (get-model)
 `

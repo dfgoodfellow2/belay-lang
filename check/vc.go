@@ -224,8 +224,22 @@ type vcContext struct {
 	// facts for integer arithmetic. guardedGoal turns them into the antecedent
 	// of the claim, and they are copied to VC.Guards so the evaluator can
 	// require each to be entailed before a PROVEN verdict.
-	guards    []string
+	guards    []pendingGuard
 	guardSeen map[string]bool
+	// lenAxioms are the range axioms for the uninterpreted `len` function,
+	// declared once when `len` is first used. They keep length arithmetic in the
+	// linear int64 range so concat/push guards are entailed.
+	lenAxioms []string
+}
+
+// pendingGuard is a side condition collected during translation. expr is the
+// arithmetic subterm the guard protects; it is empty for div guards, which are
+// always relevant to the claim. text is the SMT guard itself. Only guards whose
+// subterm actually appears in the finished claim (or its assumptions) are
+// surfaced, so an unused let binding cannot force an honest claim to UNKNOWN.
+type pendingGuard struct {
+	expr string
+	text string
 }
 
 func newVCContext() *vcContext { return newVCContextMode(modeInt) }
@@ -330,29 +344,65 @@ func (c *vcContext) relSMT(op, l, r string) string {
 
 // addGuard records a side condition once, in canonical text form. The same
 // guard is never added twice, so a repeated division or arithmetic subterm
-// contributes one assumption.
-func (c *vcContext) addGuard(guard string) {
+// contributes one guard. An empty expr marks an always-relevant guard (a
+// nonzero divisor); otherwise expr is the protected arithmetic subterm, used to
+// drop guards for values the claim never mentions.
+func (c *vcContext) addGuard(expr, guard string) {
 	if c.guardSeen[guard] {
 		return
 	}
 	c.guardSeen[guard] = true
-	c.guards = append(c.guards, guard)
+	c.guards = append(c.guards, pendingGuard{expr: expr, text: guard})
 }
 
-// guardedGoal makes a claim conditional on its side conditions: the goal
-// becomes `(=> (and guards...) claim)`. The guards are deliberately NOT
-// assumptions; evaluate() separately requires each guard to be entailed by the
-// surrounding assumptions before a PROVEN verdict stands. Negating the
-// implication still yields a genuine counterexample (guards hold, claim false).
-func (c *vcContext) guardedGoal(goal string) string {
-	if len(c.guards) == 0 {
-		return goal
+// int64MinSMT and int64MaxSMT are the signed 64-bit bounds, rendered so z3
+// parses the negative minimum as a numeral application.
+const (
+	int64MinSMT = "(- 9223372036854775808)"
+	int64MaxSMT = "9223372036854775807"
+)
+
+// arithRangeGuard is the side condition that the arithmetic term e is
+// representable as a runtime int64. In modeInt, SMT integers are mathematical
+// and unbounded; a term outside this range is exactly where the runtime wraps.
+func arithRangeGuard(e string) string {
+	return "(and (<= " + int64MinSMT + " " + e + ") (<= " + e + " " + int64MaxSMT + "))"
+}
+
+// checkedArith renders an arithmetic operator and, on the fast Int path,
+// records the no-overflow range guard for the result. BV64 wraps by
+// construction, so it needs no range guard.
+func (c *vcContext) checkedArith(op, l, r string) string {
+	e := c.arithSMT(op, l, r)
+	if c.mode == modeInt {
+		c.addGuard(e, arithRangeGuard(e))
 	}
-	conj := c.guards[0]
-	if len(c.guards) > 1 {
-		conj = "(and " + strings.Join(c.guards, " ") + ")"
+	return e
+}
+
+// guardedGoal makes a claim conditional on its relevant side conditions: the
+// goal becomes `(=> (and guards...) claim)`. A guard is relevant when it is
+// always-on (a divisor) or when its arithmetic subterm appears in the goal or
+// assumptions. The guards are deliberately NOT assumptions; evaluate()
+// separately requires each to be entailed by the surrounding assumptions before
+// a PROVEN verdict stands. Negating the implication still yields a genuine
+// counterexample (guards hold, claim false).
+func (c *vcContext) guardedGoal(goal string, assumptions []string) (string, []string) {
+	scope := goal + "\n" + strings.Join(assumptions, "\n")
+	var guards []string
+	for _, g := range c.guards {
+		if g.expr == "" || mentions(scope, g.expr) {
+			guards = append(guards, g.text)
+		}
 	}
-	return "(=> " + conj + " " + goal + ")"
+	if len(guards) == 0 {
+		return goal, nil
+	}
+	conj := guards[0]
+	if len(guards) > 1 {
+		conj = "(and " + strings.Join(guards, " ") + ")"
+	}
+	return "(=> " + conj + " " + goal + ")", guards
 }
 
 // guardDivisor records the honest side condition `divisor != 0` for a
@@ -362,7 +412,7 @@ func (c *vcContext) guardDivisor(divisor string) {
 	if c.mode != modeBV {
 		return
 	}
-	c.addGuard("(distinct " + divisor + " " + c.zero() + ")")
+	c.addGuard("", "(distinct "+divisor+" "+c.zero()+")")
 }
 
 // divisibleByTerm encodes `divisible_by(x, n)` in the bitblast tier as
@@ -522,6 +572,25 @@ func (c *vcContext) lenFunction() string {
 	}
 	c.lenFn = c.unique("len")
 	c.decls = append(c.decls, "(declare-fun "+c.lenFn+" (U) "+c.sortSMT(sortInt)+")")
+	// Range axioms: a byte length is a non-negative int64, and bounding it at
+	// MaxInt64/4 keeps a sum of a few lengths (concat chains, push counts) inside
+	// the linear int64 range. Without them the no-overflow guard on length
+	// arithmetic would be genuinely unprovable and honest length proofs would
+	// regress to UNKNOWN. The bound is a proof-side fact about lengths, not a
+	// runtime restriction (no real value approaches it).
+	fn := c.lenFn
+	const lenMax = 2305843009213693951 // floor(MaxInt64/4)
+	if c.mode == modeInt {
+		c.lenAxioms = []string{
+			"(forall ((x U)) (>= (" + fn + " x) 0))",
+			"(forall ((x U)) (<= (" + fn + " x) " + strconv.Itoa(lenMax) + "))",
+		}
+	} else {
+		c.lenAxioms = []string{
+			"(forall ((x U)) (bvsge (" + fn + " x) (_ bv0 64)))",
+			"(forall ((x U)) (bvsle (" + fn + " x) (_ bv" + strconv.Itoa(lenMax) + " 64)))",
+		}
+	}
 	return c.lenFn
 }
 
@@ -575,7 +644,7 @@ func (c *vcContext) concatTerm(l, r term) (term, bool) {
 	return term{
 		smt:    "(" + name + " " + l.smt + " " + r.smt + ")",
 		sort:   sortString,
-		lenSmt: c.arithSMT("+", ll, rl),
+		lenSmt: c.checkedArith("+", ll, rl),
 	}, true
 }
 
@@ -608,7 +677,7 @@ func (c *vcContext) pushTerm(recv, elem term) (term, bool) {
 	return term{
 		smt:    "(" + name + " " + recv.smt + " " + elem.smt + ")",
 		sort:   sortList,
-		lenSmt: c.arithSMT("+", ll, c.one()),
+		lenSmt: c.checkedArith("+", ll, c.one()),
 	}, true
 }
 
@@ -1014,7 +1083,7 @@ func (c *vcContext) lawBin(x *syntax.BinaryExpr, lookup lookupFunc) (term, bool,
 			return term{}, false, "nonlinear multiplication `" + renderExpr(x) +
 				"`: only `const * value` is in the provable fragment"
 		}
-		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
+		return term{smt: c.checkedArith(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
 	case "/", "%":
 		l, lok, lreason := c.translateValue(x.Left, lookup)
 		if !lok {
@@ -1349,7 +1418,7 @@ func (c *vcContext) binTerm(x *syntax.BinExpr) (term, bool, string) {
 			return term{}, false, "nonlinear multiplication `" + syntax.RenderBodyExpr(x) +
 				"`: only `const * value` is in the provable fragment"
 		}
-		return term{smt: c.arithSMT(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
+		return term{smt: c.checkedArith(x.Op, l.smt, r.smt), sort: sortInt}, true, ""
 	case "/", "%":
 		l, lok, lreason := c.bodyTerm(x.Left)
 		if !lok {
@@ -2273,11 +2342,11 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 				out = append(out, vc)
 				continue
 			}
-			vc.Guards = append([]string(nil), c.guards...)
+			assumptions = append(assumptions, c.lenAxioms...)
 			c.assumptions = nil // assumptions are rendered separately
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = c.guardedGoal(goal.smt)
+			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display
@@ -2308,11 +2377,11 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 				out = append(out, vc)
 				continue
 			}
-			vc.Guards = append([]string(nil), c.guards...)
+			assumptions = append(assumptions, c.lenAxioms...)
 			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = c.guardedGoal(goal.smt)
+			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display
@@ -2428,11 +2497,11 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 				out = append(out, vc)
 				continue
 			}
-			vc.Guards = append([]string(nil), c.guards...)
+			assumptions = append(assumptions, c.lenAxioms...)
 			c.assumptions = nil
 			vc.Decls = c.decls
 			vc.Assumptions = assumptions
-			vc.Goal = c.guardedGoal(goal.smt)
+			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 			vc.uSort = c.uSort
 			vc.Display = c.display

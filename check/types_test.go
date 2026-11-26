@@ -98,18 +98,18 @@ func TestFieldClaimPropagation(t *testing.T) {
   balance: Int where balance >= 0
 }
 
-fn add(a: Account, d: Int) -> Account
+fn rewrap(a: Account) -> Account
 {
-  when is_positive(d) {
-    Account(balance: a.balance + d)
-  } else {
-    Account(balance: a.balance)
-  }
+  Account(balance: a.balance)
 }
 `)
 	if len(res.Errors) != 0 {
 		t.Fatalf("errors = %v, want none", res.Errors)
 	}
+	// The invariant on `a.balance` is attached at the read, so the new
+	// construction's claim is PROVEN without a runtime check. (M22: adding to
+	// an unbounded field would instead be overflow-possible and record a
+	// FieldCheck — see TestFieldClaimOverflowRefusal.)
 	if got := fieldChecks(res); len(got) != 0 {
 		t.Fatalf("field checks = %v, want none (the invariant propagates through a.balance)", got)
 	}

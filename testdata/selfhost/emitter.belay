@@ -173,6 +173,12 @@ fn emit_vc() -> String
 # is the sum of the prefix, the rows, and the suffix. It is the length model the
 # M3 gate proves; `frame` is the same law with its fixed constants folded in.
 fn emitted_length(prefix_len: Int, rows_len: Int, suffix_len: Int) -> Int
+  requires smt.le(0, prefix_len)
+  requires smt.le(0, rows_len)
+  requires smt.le(0, suffix_len)
+  requires smt.le(prefix_len, 2305843009213693951)
+  requires smt.le(rows_len, 2305843009213693951)
+  requires smt.le(suffix_len, 2305843009213693951)
   ensures smt.eq(n, want)
 {
   let n = prefix_len + rows_len + suffix_len

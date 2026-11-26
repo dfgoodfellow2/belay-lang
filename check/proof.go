@@ -511,10 +511,10 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 		vc.Skips = c.skips
 		return vc
 	}
-	vc.Guards = append([]string(nil), c.guards...)
+	assumptions = append(assumptions, c.lenAxioms...)
 	vc.Decls = c.decls
 	vc.Assumptions = assumptions
-	vc.Goal = c.guardedGoal(goal.smt)
+	vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
 	vc.uSort = c.uSort
 	vc.Display = c.display
@@ -898,12 +898,11 @@ func implLawVC(impl *syntax.ImplDecl, m *syntax.ImplMethod, claim syntax.Expr, m
 		vc.Skips = c.skips
 		return vc
 	}
-	vc.Guards = append([]string(nil), c.guards...)
 	c.assumptions = nil
 	vc.Decls = c.decls
-	vc.Assumptions = nil
-	vc.Goal = c.guardedGoal(goal.smt)
-	vc.Opaque = c.usesOpaque(nil, vc.Goal)
+	vc.Assumptions = append([]string(nil), c.lenAxioms...)
+	vc.Goal, vc.Guards = c.guardedGoal(goal.smt, vc.Assumptions)
+	vc.Opaque = c.usesOpaque(vc.Assumptions, vc.Goal)
 	vc.uSort = c.uSort
 	vc.Display = c.display
 	vc.Skips = c.skips
