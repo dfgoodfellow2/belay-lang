@@ -1185,10 +1185,10 @@ Rules:
 
 The table below is the single source of truth (`syntax.BinaryOperators` in
 `syntax/ops.go`), lowest binding power first. Everything is left-associative
-except `implies`, which is right-associative in the table. (`parseImplies`
-currently builds a left-associative chain; that parser/doc mismatch is tracked
-separately.) The `in` row is **claim-tier only** and has no `BinaryOperators`
-entry.
+except `implies`, which is right-associative in both the table and the parsers
+(law/field claims and bodies): `a implies b implies c` is
+`a implies (b implies c)`. The `in` row is **claim-tier only** and has no
+`BinaryOperators` entry.
 
 | Level | Operators              | Associativity | Notes                          |
 |-------|------------------------|---------------|--------------------------------|

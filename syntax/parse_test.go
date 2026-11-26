@@ -218,6 +218,74 @@ func TestLawsFormatsToExpected(t *testing.T) {
 	}
 }
 
+// TestClaimImpliesRightAssoc pins the claim parser to the pinned table:
+// `a implies b implies c` is `a implies (b implies c)`, in both the parsed AST
+// and the formatter's re-parse. The pre-M24 parser built a left-associative
+// loop, so `belay fmt` dropped the parentheses from a right-nested claim and
+// the re-parsed claim changed meaning (and its proof verdict).
+func TestClaimImpliesRightAssoc(t *testing.T) {
+	parse := func(t *testing.T, src string) *syntax.File {
+		t.Helper()
+		f, err := syntax.Parse("implies.belay", []byte(src))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		return f
+	}
+	claims := func(t *testing.T, f *syntax.File) []syntax.Expr {
+		t.Helper()
+		if len(f.Decls) != 1 {
+			t.Fatalf("decls = %d, want 1", len(f.Decls))
+		}
+		law, ok := f.Decls[0].(*syntax.LawDecl)
+		if !ok {
+			t.Fatalf("decl = %#v", f.Decls[0])
+		}
+		return law.Claims
+	}
+
+	const rightNested = `law t:
+  for n: Int
+  is_positive(n) implies (is_zero(n) implies is_negative(n))
+`
+	first := parse(t, rightNested)
+	root, ok := claims(t, first)[0].(*syntax.BinaryExpr)
+	if !ok || root.Op != "implies" {
+		t.Fatalf("claim = %#v, want implies", claims(t, first)[0])
+	}
+	if _, ok := root.Right.(*syntax.BinaryExpr); !ok {
+		t.Fatalf("right of implies = %#v, want a nested implies (right-assoc)", root.Right)
+	}
+
+	formatted := belayfmt.Format(first)
+	second := parse(t, string(formatted))
+	if got := claims(t, second)[0]; !reflect.DeepEqual(claims(t, first)[0], got) {
+		t.Fatalf("AST changed after format round trip\n--- formatted ---\n%s\n--- got ---\n%#v\n--- want ---\n%#v",
+			formatted, got, claims(t, first)[0])
+	}
+
+	const leftNested = `law t:
+  for n: Int
+  (is_positive(n) implies is_zero(n)) implies is_negative(n)
+`
+	left := parse(t, leftNested)
+	lroot, ok := claims(t, left)[0].(*syntax.BinaryExpr)
+	if !ok {
+		t.Fatalf("claim = %#v", claims(t, left)[0])
+	}
+	if _, ok := lroot.Left.(*syntax.BinaryExpr); !ok {
+		t.Fatalf("left of implies = %#v, want a nested implies (explicit parens)", lroot.Left)
+	}
+	leftFormatted := belayfmt.Format(left)
+	if !strings.Contains(string(leftFormatted), "(is_positive(n) implies is_zero(n)) implies is_negative(n)") {
+		t.Fatalf("left-nested claim lost its parentheses:\n%s", leftFormatted)
+	}
+	leftAgain := parse(t, string(leftFormatted))
+	if !reflect.DeepEqual(claims(t, left)[0], claims(t, leftAgain)[0]) {
+		t.Fatal("left-nested claim did not round-trip AST-equal")
+	}
+}
+
 func TestParseRouteWithAlias(t *testing.T) {
 	src := `route GET /student/:id/report as student_report_view
   (p: Principal<Student> | Principal<Teacher>, id: S) -> Report<Private>

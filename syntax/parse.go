@@ -1000,13 +1000,17 @@ func (p *parser) parseFieldClaim() Expr { return p.parseFieldImplies() }
 
 func (p *parser) parseFieldImplies() Expr {
 	left := p.parseFieldOr()
-	for left != nil && p.peek().Kind == TokImplies {
+	if left == nil {
+		return nil
+	}
+	if p.peek().Kind == TokImplies {
 		p.next()
-		right := p.parseFieldOr()
+		// Right-associative, matching the pinned table and RenderClaim.
+		right := p.parseFieldImplies()
 		if right == nil {
 			return left
 		}
-		left = &BinaryExpr{Op: "implies", Left: left, Right: right}
+		return &BinaryExpr{Op: "implies", Left: left, Right: right}
 	}
 	return left
 }
@@ -1410,13 +1414,19 @@ func (p *parser) parseExpr() Expr { return p.parseImplies() }
 
 func (p *parser) parseImplies() Expr {
 	left := p.parseOr()
-	for left != nil && (p.peek().Kind == TokImplies || p.peek().Kind == TokArrow) {
+	if left == nil {
+		return nil
+	}
+	if p.peek().Kind == TokImplies || p.peek().Kind == TokArrow {
 		p.next()
-		right := p.parseOr()
+		// `implies` is right-associative per the pinned table: `a implies b
+		// implies c` is `a implies (b implies c)`. Recurse at the same tier
+		// rather than looping, so the tree matches RenderClaim's grouping.
+		right := p.parseImplies()
 		if right == nil {
 			return left
 		}
-		left = &BinaryExpr{Op: "implies", Left: left, Right: right}
+		return &BinaryExpr{Op: "implies", Left: left, Right: right}
 	}
 	return left
 }
