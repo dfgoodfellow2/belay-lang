@@ -70,6 +70,35 @@ impl Ordered for Foo {
 	}
 }
 
+// TestSelfTypeOnlyBaseInterfaces pins M24's scoping: the implicit `T`
+// substitution is a Base convention. A USER interface that mentions a declared
+// type named T must match it literally; the impl's `for` type is not
+// substituted into it.
+func TestSelfTypeOnlyBaseInterfaces(t *testing.T) {
+	src := `type T {
+  n: Int
+}
+
+type Foo {
+  n: Int
+}
+
+interface Box {
+  fn get(a: T) -> T
+}
+
+impl Box for Foo {
+  fn get(a: T) -> T {
+    a
+  }
+}
+`
+	res := checkSource(t, src)
+	if len(res.Errors) != 0 {
+		t.Fatalf("user interface T should not self-substitute, errors = %v", res.Errors)
+	}
+}
+
 // TestBaseOrderedSatisfactionRegistered pins that the AuthorityTable ships the
 // Base implementations: no project declaration is needed for Int or String to
 // satisfy Ordered, while an unimpl'd type does not.

@@ -775,7 +775,7 @@ func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 				"an impl implements exactly the interface's method set"))
 			continue
 		}
-		if reason := signatureMismatch(wm, m, x.For); reason != "" {
+		if reason := signatureMismatch(wm, m, x.For, syntax.IsBaseInterface(x.Interface)); reason != "" {
 			c.add(implError(msite, x, reason,
 				"interface signature: `"+wm.String(x.Interface)+"`"))
 		}
@@ -799,19 +799,29 @@ func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 // M20), so every `T` in the declared signature is substituted with self before
 // comparison. `impl Ordered for Int` therefore matches `less(a: T, b: T)`,
 // while `impl Ordered for String` matches the same declaration with T = String.
-func signatureMismatch(wm InterfaceMethodInfo, m *syntax.ImplMethod, self string) string {
+// baseIface scopes the implicit self-type convention (M24): only a Base
+// interface may spell the implementing type as `T`. A user interface has no
+// type-parameter list, so its `T` is an ordinary type named T and must be
+// matched literally.
+func signatureMismatch(wm InterfaceMethodInfo, m *syntax.ImplMethod, self string, baseIface bool) string {
+	wantText := func(t Type) string {
+		if !baseIface {
+			return t.String()
+		}
+		return substituteSelf(t.String(), self)
+	}
 	if len(m.Params) != len(wm.Params) {
 		return "method `" + m.Name + "` takes " + itoa(len(m.Params)) + " parameter(s), the interface declares " + itoa(len(wm.Params))
 	}
 	for i, p := range m.Params {
 		got := FromSyntax(p.Type)
-		want := substituteSelf(wm.Params[i].Type.String(), self)
+		want := wantText(wm.Params[i].Type)
 		if got.String() != want {
 			return "parameter " + itoa(i+1) + " of `" + m.Name + "` is `" + got.String() + "`, the interface declares `" + want + "`"
 		}
 	}
 	gotRet := FromSyntax(m.Return)
-	wantRet := substituteSelf(wm.Return.String(), self)
+	wantRet := wantText(wm.Return)
 	if gotRet.String() != wantRet {
 		return "`" + m.Name + "` returns `" + gotRet.String() + "`, the interface declares `" + wantRet + "`"
 	}

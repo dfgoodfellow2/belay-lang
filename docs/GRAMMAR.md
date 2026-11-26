@@ -908,7 +908,11 @@ Rules:
    type; parameter names are documentation because calls are positional. Each
    impl body is checked like an `fn` body, so typing, holes, and effects are
    identical. A duplicate `(interface, type)` pair across files is
-   `E_COLLISION`.
+   `E_COLLISION`. **The implicit self-type `T` is Base-only (M24):** a Base
+   interface (today only `Ordered`) may spell the implementing type as `T`,
+   and an impl substitutes its `for` type for every `T`; a user interface has
+   no type-parameter list, so its `T` is an ordinary type named `T` and must
+   be matched literally.
 5. **Precise capability typing.** A method call on declared authority resolves
    through the closure to the declared signature, so its **return type is
    known**. `Unknown` is retired for declared heads: `db.row(1)` on a
