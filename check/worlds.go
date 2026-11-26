@@ -196,7 +196,14 @@ func (p *Project) checkWorldDecls() {
 				// repeat the same names.
 				continue
 			}
-			if widened := notProvided(c.Interfaces, decl.Interfaces); len(widened) > 0 {
+			// Narrowing is structural, not nominal: a world entry provides a
+			// SET of interfaces, and the set it really grants is the union of
+			// the entries' closures. `DbRead` therefore narrows `DbWrite`
+			// (DbRead is inside DbWrite's closure) even though the names
+			// differ, matching the Go-style extends rule used everywhere else.
+			provided := closureUnion(c.Interfaces, p.Auth)
+			declared := closureUnion(decl.Interfaces, p.Auth)
+			if widened := notProvided(provided, declared); len(widened) > 0 {
 				pf.Errors = append(pf.Errors, belayerr.WorldDefect(info.Line, info.Col,
 					"world `"+info.Name+"` widens capability `"+c.Name+"`",
 					"declared authority: "+joinOr(decl.Interfaces, "(none)"),
@@ -321,6 +328,24 @@ func WorldCheck(src []byte, f *syntax.File, world string) belayerr.List {
 	p.checkWorldDecls()
 	p.checkWorld()
 	return p.Files[0].Errors
+}
+
+// closureUnion returns the sorted union of the interface closures of names.
+// It is the set a capability entry actually grants, so narrowing compares
+// grants (closures), never the literal spellings in the two declarations.
+func closureUnion(names []string, auth *AuthorityTable) []string {
+	set := make(map[string]bool)
+	for _, name := range names {
+		for _, n := range auth.ClosureOf(name) {
+			set[n] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // notProvided returns the interfaces in want that are absent from have, sorted.

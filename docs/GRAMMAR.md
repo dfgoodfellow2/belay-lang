@@ -1005,8 +1005,12 @@ Rules:
    <other>` is `E_WORLD` before any body runs, because no implementation backs
    it yet. `belay proof` and `belay build` use the default world.
 3. **Narrowing only.** An entry's capability head must be a declared
-   capability (Base or `capability NAME: ...`), and its interface set must be a
-   subset of the head's declared set. Widening is `E_WORLD`. The demo world is
+   capability (Base or `capability NAME: ...`), and the set it grants — the
+   union of its interfaces' **closures** — must be a subset of the closure of
+   the head's declared set. Narrowing is therefore structural, not nominal:
+   `capability Store: DbWrite` may be provided as `Store: DbRead`, because
+   `DbRead` is inside `DbWrite`'s closure. Widening (or an unrelated interface)
+   is `E_WORLD`. The demo world is
    the worked example: the Base capability type `DbCapability` is declared
    `DbRead, DbWrite`, while the demo world provides `DbCapability: DbRead`
    because the ScratchDb is read-only. The runtime enforces the narrowed set: a

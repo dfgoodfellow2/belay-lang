@@ -183,6 +183,43 @@ func TestWorldWideningRejected(t *testing.T) {
 	}
 }
 
+// TestWorldNarrowingByClosure pins structural narrowing: a world may provide
+// a SUB-interface of a capability's declared set. `DbRead` is inside
+// `DbWrite`'s closure (DbWrite extends DbRead), so `Store: DbWrite` narrowed
+// to `Store: DbRead` is legal even though the names differ. A genuine
+// widening (or an unrelated interface) is still E_WORLD.
+func TestWorldNarrowingByClosure(t *testing.T) {
+	p := worldProject("narrow", `capability Store: DbWrite
+
+world narrow {
+  capability Store: DbRead
+}
+`)
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("subinterface narrowing errors = %v, want none", errs)
+	}
+
+	widening := worldProject("wide", `capability Store: DbRead
+
+world wide {
+  capability Store: DbWrite
+}
+`)
+	errs := requireCode(t, widening.AllErrors(), belayerr.EWorld, 1)
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	if !strings.Contains(joined, "widens") || !strings.Contains(joined, "DbWrite") {
+		t.Errorf("widening diagnostic missing DbWrite:\n%s", joined)
+	}
+
+	unrelated := worldProject("odd", `capability Store: DbRead
+
+world odd {
+  capability Store: FsRead
+}
+`)
+	requireCode(t, unrelated.AllErrors(), belayerr.EWorld, 1)
+}
+
 func TestWorldUnknownInterface(t *testing.T) {
 	p := worldProject("broken", `world broken {
   capability DbCapability: NotAnInterface
