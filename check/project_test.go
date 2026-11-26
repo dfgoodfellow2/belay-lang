@@ -129,8 +129,8 @@ func TestProjectMissingCapabilityIsNoCap(t *testing.T) {
 		t.Fatalf("E_NO_CAP diagnostics = %d, want 1: %v", len(errs), p.AllErrors())
 	}
 	e := errs[0]
-	if e.Line != 7 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 7:3", e.Line, e.Col)
+	if e.Line != 11 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 11:3", e.Line, e.Col)
 	}
 	for _, want := range []string{"DbCapability", "FsCapability", "report"} {
 		if !strings.Contains(e.Msg, want) {
@@ -160,8 +160,8 @@ func TestProjectMissingCapabilityNothingProvided(t *testing.T) {
 	if !strings.Contains(errs[0].Msg, "provides nothing") {
 		t.Errorf("message = %q, want `provides nothing`", errs[0].Msg)
 	}
-	if errs[0].Line != 6 || errs[0].Col != 3 {
-		t.Errorf("position = %d:%d, want 6:3", errs[0].Line, errs[0].Col)
+	if errs[0].Line != 10 || errs[0].Col != 3 {
+		t.Errorf("position = %d:%d, want 10:3", errs[0].Line, errs[0].Col)
 	}
 }
 
@@ -195,8 +195,8 @@ func TestProjectCrossFileObligationViolatedAtCallSite(t *testing.T) {
 	if c.Verdict.Kind != check.VerdictViolated {
 		t.Fatalf("verdict = %s (%s), want VIOLATED", c.Verdict.Kind, c.Verdict.Reason)
 	}
-	if c.Line != 6 || c.Col != 3 {
-		t.Errorf("call position = %d:%d, want 6:3", c.Line, c.Col)
+	if c.Line != 10 || c.Col != 3 {
+		t.Errorf("call position = %d:%d, want 10:3", c.Line, c.Col)
 	}
 	e := c.Err()
 	if e == nil || e.Code != belayerr.ECounterexample {
@@ -215,8 +215,8 @@ func TestProjectGetSafety(t *testing.T) {
 		t.Fatalf("E_GET_SAFETY diagnostics = %d, want 1: %v", len(errs), unsafe.AllErrors())
 	}
 	e := errs[0]
-	if e.Line != 4 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 4:1", e.Line, e.Col)
+	if e.Line != 6 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 6:1", e.Line, e.Col)
 	}
 	for _, want := range []string{"reports", "db", "DbCapability"} {
 		if !strings.Contains(e.Msg, want) {
@@ -237,11 +237,11 @@ func TestProjectCrossFileCollision(t *testing.T) {
 		t.Fatalf("E_COLLISION diagnostics = %d, want 1: %v", len(errs), p.AllErrors())
 	}
 	e := errs[0]
-	if e.Line != 4 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want second declaration 4:1", e.Line, e.Col)
+	if e.Line != 6 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want second declaration 6:1", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{"a.belay:4:1", "different files"} {
+	for _, want := range []string{"a.belay:6:1", "different files"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hints missing %q:\n%s", want, joined)
 		}

@@ -1,6 +1,6 @@
-# Belay grammar (M18b surface syntax)
+# Belay grammar (M19 surface syntax)
 
-Status: **M18b**. The parser and checker accept the whole surface below; the
+Status: **M19**. The parser and checker accept the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -38,11 +38,17 @@ M18b adds **capability worlds**: named profiles selected with `--world`
 (default `demo`, the gym's profile), with declaration-time `E_WORLD` when a
 signature needs authority the world does not provide, and runtime dispatch over
 the declared tables.
+M19 adds **modules and visibility**: an explicit `module NAME exposing (...)`
+header, `use NAME [as ALIAS]` imports, and qualified cross-module access with
+two-state visibility (exposed vs file-private). A file without a header is an
+implicit legacy module exposing everything.
 
 The normative one-page production set:
 
 ```ebnf
-File      := Decl*
+File      := ModuleHeader? UseDecl* Decl*                                  # M19
+ModuleHeader := "module" NAME "exposing" "(" (NAME ("," NAME)*)? ")"       # M19
+UseDecl   := "use" NAME ("as" NAME)?                                        # M19
 Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
            | TypeDecl | EnumDecl | InterfaceDecl | ImplDecl | CapabilityDecl | WorldDecl
 WorldDecl := "world" NAME "{" ("capability" NAME ":" NAME ("," NAME)*)* "}"   # M18b
@@ -975,6 +981,79 @@ Rules:
    unknown interface inside an entry is `E_INTERFACE` (reported once; widening
    is not repeated for it).
 
+
+## M19 modules and visibility
+
+A **module** is one file's namespace. An explicit header names it and lists what
+other modules may cite; an import brings a module's exposed names into scope
+under a qualifier. The file is the namespace, so the module name must match the
+file basename.
+
+```ebnf
+File         := ModuleHeader? UseDecl* Decl*
+ModuleHeader := "module" NAME "exposing" "(" (NAME ("," NAME)*)? ")"
+UseDecl      := "use" NAME ("as" NAME)?
+```
+
+Rules:
+
+1. **Header shape and canonical form.** The module header is the first
+   declaration in a file (an optional `registry` pragma may precede it). It is
+   written on one line: `module users exposing (balance_of, Account)`. The
+   expose list keeps **authored order**; growth appends. `exposing ()` is a
+   module that exposes nothing (routes, foreigns, laws, verbs, and worlds are
+   legal declarations that are not module items). Imports follow, one per line,
+   then the declarations; the formatter emits that header block.
+2. **The file is the namespace.** `users.belay` must declare `module users`; a
+   mismatch is `E_PARSE` with the rename hint. The rule applies to `.belay`
+   files; a display name such as `<stdin>` has no basename to match. Duplicate
+   `module NAME` across two files is `E_COLLISION`.
+3. **Imports and qualification.** A cross-module reference must be qualified:
+   `users.balance_of(...)` after `use users`, or `u.balance_of(...)` after
+   `use users as u`. A known module that is not imported is `E_UNMATCHED_WORD`
+   ("module `users` is not imported"); an unknown import is
+   `E_UNMATCHED_WORD` with module candidates. One import qualifier may be bound
+   once per file. An unqualified reference between two **explicit** modules is
+   `E_PRIVATE` ("`balance_of` is declared in module `users`") with the
+   qualified spelling as the repair.
+4. **Two-state visibility.** An item is **exposed** (named in the header) or
+   **private** (file-visible only). Exposure is enforced **cross-module only**:
+   inside its own module every declaration is reachable, qualified or not — so a
+   module may self-qualify a private call (`users.secret(...)` inside
+   `users.belay`). A qualified private reference from another module is
+   `E_PRIVATE`: "`users.secret` is not exposed by module `users`" with "expose
+   it in the module header".
+5. **Monotone exposure.** Appending a name to the expose list is free and makes
+   it newly citable; removing one narrows visibility and is a reviewed
+   expose-list diff. The compiler records the list but does not gate the
+   narrowing: review sees the diff.
+6. **Non-exposable kinds.** Only `fn`, `type`, and `enum` names may appear in an
+   expose list. Routes are HTTP entry points; foreigns are project-scoped seams;
+   laws are project-scoped claims; verbs are registry-level; worlds are
+   project-level profiles; interfaces and capabilities are project-wide (M18).
+   Exposing one is `E_UNMATCHED_WORD` with the kind's rationale; a qualified
+   reference to one is `E_PRIVATE` with the same rationale.
+7. **The implicit legacy boundary.** A file with no module header is an
+   implicit module named by its basename that **exposes everything**. It keeps
+   the pre-M19 unqualified cross-file call and is exempt from qualification
+   enforcement; enforcement applies only between two explicit modules. This is
+   the M1–M19 back-compat boundary, mirroring the undeclared-capability
+   relaxation. The explicit header is the idiom; implicit is legacy.
+8. **One dictionary.** Modules add visibility and provenance, not a second
+   declaration dictionary: the project keeps one shared top-level name table,
+   so a duplicate item name across modules remains `E_COLLISION`. `use` changes
+   how a name is reached, not which declaration owns it.
+9. **Type-reference limitation.** Qualified type and enum construction
+   (`users.Account(...)`, `users.State.case`) is supported and exposure-checked,
+   but an unqualified cross-module **type reference** in a signature or `let`
+   annotation remains allowed in M19 (the pre-M19 global type table). The
+   intentional narrowing is deferred; function and route calls enforce
+   qualification.
+10. **Runtime boundary.** The interpreter and C backend run one file, so they
+    resolve a **self-qualified** call or construction against that file's own
+    declarations; true cross-file runtime resolution is out of scope (there is
+    no multi-file runtime). The checker's project table owns cross-module
+    visibility.
 
 ## Operator precedence (pinned)
 

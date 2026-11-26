@@ -1,7 +1,11 @@
+module caller_ok exposing (make_report)
+
+use callee
+
 # testdata/project/caps/caller_ok.belay — passes a compatible DbCapability, so
 # the requirement is satisfied and recorded on the caller's summary.
 
 fn make_report(db: DbCapability) -> Int
 {
-  report(db)
+  callee.report(db)
 }

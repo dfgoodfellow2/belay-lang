@@ -1,7 +1,11 @@
+module caller_bad exposing (caller)
+
+use callee
+
 # testdata/project/contracts/caller_bad.belay — the caller does not establish
-# `0 <= n`, so the cross-file call obligation has a counterexample at 6:3.
+# `0 <= n`, so the cross-file call obligation has a counterexample at 10:3.
 
 fn caller(n: Int) -> Int
 {
-  guarded(n)
+  callee.guarded(n)
 }

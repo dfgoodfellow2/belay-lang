@@ -888,6 +888,19 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := fe.env[head]
 	if !ok {
+		// M19: a module file may qualify its own enum case value.
+		if fe.prog.IsSelfQualifier(head) {
+			if item, caseName, hasCase := splitSymbol(rest); hasCase {
+				if t := fe.types[item]; t != nil && t.Enum {
+					if cs := t.Case(caseName); cs != nil && !cs.HasPayload {
+						tmp := fe.temp()
+						fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+							tmp, cString(t.Name), cString(cs.Name))
+						return tmp
+					}
+				}
+			}
+		}
 		// M16: a dotted nullary enum case is a value (`AuthError.denied`).
 		if t := fe.types[head]; t != nil && t.Enum && tail && !strings.Contains(rest, ".") {
 			if cs := t.Case(rest); cs != nil && !cs.HasPayload {
@@ -945,22 +958,23 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 				t, recv, cString(rest), arr, n, x.Line, x.Col)
 			return t
 		}
+		// M19: resolve a self-qualified call (`users.balance_of(...)`) against
+		// this file's own declarations. Cross-file runtime resolution is out of
+		// scope: the backend lowers one file, and the checker owns the project.
+		if tail && fe.prog.IsSelfQualifier(head) {
+			if item, caseName, hasCase := splitSymbol(rest); hasCase {
+				if t := fe.types[item]; t != nil && t.Enum {
+					return fe.enumConstruction(x, t, caseName)
+				}
+			} else if t := fe.types[rest]; t != nil && !t.Enum {
+				return fe.construction(x, t)
+			}
+			if t, ok := fe.directCall(x, rest); ok {
+				return t
+			}
+		}
 		if !tail {
-			if fn, ok := fe.prog.Fns[head]; ok {
-				args := fe.args(x.Args)
-				if len(args) != len(fn.Params) {
-					t := fe.temp()
-					fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
-						t, cString(head), len(fn.Params), len(args), x.Line, x.Col)
-					return t
-				}
-				t := fe.temp()
-				extra := ""
-				if len(args) > 0 {
-					extra = ", " + strings.Join(args, ", ")
-				}
-				fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %d, %d%s);\n",
-					t, fnCName(head), x.Line, x.Col, extra)
+			if t, ok := fe.directCall(x, head); ok {
 				return t
 			}
 			t := fe.temp()
@@ -999,6 +1013,31 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 			t, x.Line, x.Col)
 		return t
 	}
+}
+
+// directCall lowers a call to a same-file function by name. It is shared by the
+// bare path and the M19 self-qualified path so both preserve the interpreter's
+// order (arguments first, then the arity check).
+func (fe *fnEmitter) directCall(x *syntax.CallBodyExpr, name string) (string, bool) {
+	fn, ok := fe.prog.Fns[name]
+	if !ok {
+		return "", false
+	}
+	args := fe.args(x.Args)
+	if len(args) != len(fn.Params) {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString(name), len(fn.Params), len(args), x.Line, x.Col)
+		return t, true
+	}
+	t := fe.temp()
+	extra := ""
+	if len(args) > 0 {
+		extra = ", " + strings.Join(args, ", ")
+	}
+	fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %d, %d%s);\n",
+		t, fnCName(name), x.Line, x.Col, extra)
+	return t, true
 }
 
 // args evaluates arguments left to right and returns their C temp names.

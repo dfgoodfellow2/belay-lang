@@ -661,8 +661,8 @@ func TestRunCheckProjectMissingCapability(t *testing.T) {
 		t.Fatalf("diagnostics = %v, want one E_NO_CAP", list)
 	}
 	e := list[0]
-	if e.Line != 7 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 7:3", e.Line, e.Col)
+	if e.Line != 11 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 11:3", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
 	if !strings.Contains(joined, "did you mean capability `db_capability`?") {
@@ -679,8 +679,8 @@ func TestRunCheckProjectGetSafety(t *testing.T) {
 	if len(list) != 1 || list[0].Code != belayerr.EGetSafety {
 		t.Fatalf("diagnostics = %v, want one E_GET_SAFETY", list)
 	}
-	if list[0].Line != 4 || list[0].Col != 1 {
-		t.Errorf("position = %d:%d, want 4:1", list[0].Line, list[0].Col)
+	if list[0].Line != 6 || list[0].Col != 1 {
+		t.Errorf("position = %d:%d, want 6:1", list[0].Line, list[0].Col)
 	}
 }
 
@@ -694,7 +694,7 @@ func TestRunCheckProjectCrossFileCollision(t *testing.T) {
 		t.Fatalf("diagnostics = %v, want one E_COLLISION", list)
 	}
 	joined := strings.Join(list[0].Hints, "\n")
-	if !strings.Contains(joined, "a.belay:4:1") || !strings.Contains(joined, "different files") {
+	if !strings.Contains(joined, "a.belay:6:1") || !strings.Contains(joined, "different files") {
 		t.Errorf("hints should name both files and positions:\n%s", joined)
 	}
 }
@@ -709,8 +709,8 @@ func TestRunCheckProjectObligationViolation(t *testing.T) {
 	if len(list) != 1 || list[0].Code != belayerr.ECounterexample {
 		t.Fatalf("diagnostics = %v, want one E_COUNTEREXAMPLE", list)
 	}
-	if list[0].Line != 6 || list[0].Col != 3 {
-		t.Errorf("position = %d:%d, want cross-file call site 6:3", list[0].Line, list[0].Col)
+	if list[0].Line != 10 || list[0].Col != 3 {
+		t.Errorf("position = %d:%d, want cross-file call site 10:3", list[0].Line, list[0].Col)
 	}
 }
 
@@ -740,8 +740,8 @@ func TestRunProofProjectCrossFileViolation(t *testing.T) {
 	if len(list) != 1 || list[0].Code != belayerr.ECounterexample {
 		t.Fatalf("diagnostics = %v, want one E_COUNTEREXAMPLE", list)
 	}
-	if list[0].Line != 6 || list[0].Col != 3 {
-		t.Errorf("position = %d:%d, want 6:3", list[0].Line, list[0].Col)
+	if list[0].Line != 10 || list[0].Col != 3 {
+		t.Errorf("position = %d:%d, want 10:3", list[0].Line, list[0].Col)
 	}
 	if !strings.Contains(stdout, "cross-file obligations:") {
 		t.Errorf("stdout missing cross-file section:\n%s", stdout)

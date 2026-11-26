@@ -823,7 +823,12 @@ func (p *Project) resolveCallTarget(pf *ProjectFile, call Call) (string, bool) {
 	if mod == nil && pf.Module != nil && pf.Module.Name == head {
 		mod = pf.Module
 	}
-	if mod == nil || !mod.ExposesItem(rest) {
+	if mod == nil {
+		return bare, false
+	}
+	// Inside its own module every item is file-visible (M19 visibility is
+	// cross-module only); another module sees the expose list.
+	if !mod.ExposesItem(rest) && !(pf.Module != nil && pf.Module.Name == mod.Name) {
 		return bare, false
 	}
 	return rest, true

@@ -1,5 +1,7 @@
+module b exposing (shared)
+
 # testdata/project/collide/b.belay — a cross-file duplicate of `shared` from
-# a.belay. `belay check` reports both positions.
+# a.belay. `belay check` reports both positions (6:1 here, 6:1 there).
 
 fn shared() -> Int
 {

@@ -1,3 +1,5 @@
+module callee exposing (report)
+
 # testdata/project/caps/callee.belay — the callee requires a database
 # capability. A caller must pass a capability with the same head.
 

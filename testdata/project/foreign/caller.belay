@@ -1,7 +1,11 @@
+module caller exposing (fetch)
+
 # testdata/project/foreign/caller.belay — the call resolves to the project's
 # foreign declaration (`seam.belay`) rather than an unknown symbol. The foreign
 # is untrusted, so its result is Tainted by default (M8); the caller declares
-# that honestly rather than pretending the raw result is clean.
+# that honestly rather than pretending the raw result is clean. A foreign is a
+# project-scoped seam, so it is cited by its declared name, not through the
+# declaring module.
 
 fn fetch() -> Tainted<Int>
 {

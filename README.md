@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M18b implementation**: the surface
+This repository is the compiler. It is the **M19 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -252,6 +252,27 @@ world's conformance claim: every method the declared interfaces require must
 exist in the family that backs the capability, so the ScratchDb's read surface
 is checked, not asserted.
 
+M19 adds **modules and visibility**. A file may begin with
+`module NAME exposing (item, ...)`, which names the file's namespace and the
+items other modules may cite; `use NAME` (or `use NAME as ALIAS`) imports a
+module, and a cross-module reference carries its provenance in the name:
+`users.balance_of(...)`. Visibility has two states — **exposed** and
+**private** — and the rule is monotone: appending a name to the expose list is
+free, while narrowing it is a reviewed diff (the review sees the expose-list
+change; the compiler does not gate it). Exposure is enforced **cross-module
+only**: inside its own module every declaration is file-visible, so a module
+may even self-qualify a private call. A file without a header is an **implicit
+legacy module** named by its basename that exposes everything — the M1–M19
+back-compat boundary, exactly like the undeclared-capability relaxation.
+Qualification is Go-style and requires an import; foreigns, routes, laws,
+verbs, and worlds are not module items (routes are entry points, foreigns are
+project-scoped seams, the rest are project-level vocabulary). Modules add
+**visibility and provenance, not a second declaration dictionary**: the project
+keeps one shared name table, so a duplicate item name across modules is still
+`E_COLLISION`. Unqualified cross-module type references also remain allowed in
+M19 (the type-reference limitation; qualified type and enum construction is
+supported).
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -277,7 +298,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M18b
+## Status: M19
 
 | Piece | State |
 |---|---|
@@ -367,8 +388,16 @@ base kept small and machine-checked.
 | Dispatch via declared tables: interface-typed params bind and run; C backend matches (M18b) | done |
 | `Gym.VerifyWorld`: the runtime must implement every method a world's interfaces require (M18b) | done |
 | Undeclared `*Capability` heads are not governed by worlds (legacy opaque boundary) (M18b) | documented |
+| `module NAME exposing (item, ...)`: explicit module header, name = file basename (M19) | done |
+| `use NAME` / `use NAME as ALIAS`: namespace imports; qualified access `module.item` (M19) | done |
+| Expose lists: fn/type/enum only; routes, foreigns, laws, verbs, worlds are project-scoped (M19) | done |
+| Two-state visibility: exposed vs file-private; cross-module enforcement, E_PRIVATE + hint (M19) | done |
+| Monotone exposure: append is free; narrowing is a reviewed expose-list diff (not compile-gated) (M19) | documented |
+| Implicit legacy modules (no header) expose everything; pre-M19 cross-file calls stay valid (M19) | documented |
+| One dictionary: duplicate item names across modules remain E_COLLISION (M19) | documented |
+| Qualified cross-module calls type and prove via `Call.Target`; self-qualified calls run in interp and C (M19) | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -1086,7 +1115,10 @@ belay/
                              #   interfaces (read/write halves) and capability heads;
                              #   one reserved namespace for types, enums, interfaces, caps
   syntax/parse.go            # table-free recursive descent + route-name checks;
-                             #   law claim terms share the body operator table (M12)
+                             #   law claim terms share the body operator table (M12);
+                             #   module headers, use imports, expose lists (M19)
+  syntax/module_test.go      # M19: header parse/canonical form, filename match,
+                             #   duplicate expose/import qualifiers
   syntax/body.go             # body parser, canonical body rendering, block sites
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
   syntax/registry.go         # VERBS append-only and duplicate-name checks
@@ -1101,7 +1133,10 @@ belay/
   check/construct.go         # construction checking, field access typing, path assumptions
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
+                             #   module table/expose validation/qualified calls (M19),
                              #   impl collisions/obligations, project proof
+  check/modules_test.go      # M19: qualified access, E_PRIVATE, aliasing, implicit
+                             #   legacy, module collisions, exposure growth
   check/worlds.go            # M18b world table: profiles, narrowing, E_WORLD checks
   check/interfaces.go        # M18a authority table: interface/impl/capability declarations,
                              #   closures, precise method typing, E_NO_CAP precision,
@@ -1149,7 +1184,8 @@ belay/
   testdata/proof_calls_ok.belay  # discharged call requirement (exit 0)
   testdata/registry_use_before.belay # append-only use-before-define
   testdata/invalid/registry_bad_version.belay # non-vSEMVER version
-  testdata/project/contracts/        # cross-file callee/caller obligations
+  testdata/project/contracts/        # cross-file callee/caller obligations; M19
+                                     #   explicit modules + qualified calls (the idiom)
   testdata/project/caps/             # capability pass/miss at a call site
   testdata/project/get/              # GET-safety safe/unsafe routes
   testdata/interfaces/               # M18a: interface/impl/contract fixtures (store,

@@ -1,6 +1,9 @@
+module seam exposing ()
+
 # testdata/project/foreign/seam.belay — a quarantined foreign declared in the
 # project. M4 records its bounds and accepted risk; the body stays outside the
-# language until the M5 sandbox harness.
+# language until the M5 sandbox harness. Foreigns are project-scoped seams, not
+# module items, so the expose list is empty.
 
 foreign net.to
   bounds net.allow(.gemini_api)

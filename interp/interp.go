@@ -736,6 +736,16 @@ func (in *Interp) evalSym(env *Env, x *syntax.SymExpr) (Value, *belayerr.Err) {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := env.Lookup(head)
 	if !ok {
+		// M19: a module file may qualify its own enum case value
+		// (`users.State.ok`). Resolve the self-qualifier to the same-file
+		// declaration; true cross-file runtime resolution is out of scope.
+		if in.prog.IsSelfQualifier(head) {
+			if item, caseName, hasCase := splitSymbol(rest); hasCase {
+				if ev, ok := in.nullaryEnumValue(item + "." + caseName); ok {
+					return ev, nil
+				}
+			}
+		}
 		// M16: a dotted nullary enum case is a value (`AuthError.denied`).
 		if ev, ok := in.nullaryEnumValue(x.Name); ok {
 			return ev, nil
@@ -798,6 +808,18 @@ func (in *Interp) getField(v Value, name string, line, col int) (Value, *belayer
 func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
 	switch callee := x.Callee.(type) {
 	case *syntax.SymExpr:
+		// M19: a module file may qualify its own items. Resolve the self-
+		// qualifier before the ordinary type/namespace rules; cross-file
+		// runtime resolution is out of scope (one file per run).
+		if head, rest, tail := splitSymbol(callee.Name); tail && in.prog.IsSelfQualifier(head) {
+			if item, caseName, hasCase := splitSymbol(rest); hasCase {
+				if t := in.prog.Types[item]; t != nil && t.Enum {
+					return in.evalEnumConstruction(env, x, t, caseName)
+				}
+			} else if t := in.prog.Types[rest]; t != nil && !t.Enum {
+				return in.evalConstruction(env, x, t)
+			}
+		}
 		// M14b: a call whose callee names a declared type is construction.
 		if !strings.Contains(callee.Name, ".") {
 			if t := in.prog.Types[callee.Name]; t != nil && !t.Enum {
@@ -821,6 +843,15 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 					}...)
 			}
 			return in.dispatch(recv, rest, env, x.Args, x.Line, x.Col)
+		}
+		if tail && in.prog.IsSelfQualifier(head) && !strings.Contains(rest, ".") {
+			if fn, ok := in.prog.Fns[rest]; ok {
+				args, err := in.evalArgs(env, x.Args)
+				if err != nil {
+					return nil, err
+				}
+				return in.invoke(fn, args, x.Line, x.Col)
+			}
 		}
 		if !tail {
 			if fn, ok := in.prog.Fns[head]; ok {

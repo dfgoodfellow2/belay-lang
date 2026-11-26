@@ -1146,7 +1146,9 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 			c.add(belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item))
 			return true, UnknownType()
 		}
-		if !mod.ExposesItem(item) {
+		// Visibility is cross-module only: inside its own module every item
+		// is file-visible, so a self-qualified private call is legal.
+		if !mod.ExposesItem(item) && mod.Name != c.module.Current {
 			e := belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item)
 			c.add(e)
 			return true, UnknownType()
@@ -1173,7 +1175,7 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 		c.add(nonExposedDiagnostic(sym.Line, sym.Col, head, mod.Name, rest, kind))
 		return true, UnknownType()
 	}
-	if !mod.ExposesItem(rest) {
+	if !mod.ExposesItem(rest) && mod.Name != c.module.Current {
 		c.add(belayerr.Private(sym.Line, sym.Col, head+"."+rest, mod.Name, rest))
 		return true, UnknownType()
 	}
@@ -1222,7 +1224,7 @@ func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *sy
 			c.add(belayerr.UnknownModuleItem(x.Line, x.Col, mod.Name, item, mod.ExposableItems()))
 			return UnknownType(), true
 		}
-		if kind != "enum" || !mod.ExposesItem(item) {
+		if kind != "enum" || (!mod.ExposesItem(item) && mod.Name != c.module.Current) {
 			if kind == "enum" {
 				c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+item, mod.Name, item))
 			} else {
@@ -1264,7 +1266,7 @@ func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *sy
 		c.add(nonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, rest, kind))
 		return UnknownType(), true
 	}
-	if !mod.ExposesItem(rest) {
+	if !mod.ExposesItem(rest) && mod.Name != c.module.Current {
 		c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+rest, mod.Name, rest))
 		return UnknownType(), true
 	}

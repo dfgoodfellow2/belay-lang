@@ -47,6 +47,15 @@ type Program struct {
 	// Methods maps an authority name to the method names its declared
 	// interfaces require. The gym enforces a world's narrowed set with it.
 	Methods map[string][]string
+
+	// Module is this file's explicit module name (M19). Qualifiers holds the
+	// names that resolve to this file: the module name itself and any
+	// self-import alias. They let a module file that self-qualifies a call
+	// (`users.balance_of(...)`) resolve. True cross-file runtime resolution is
+	// out of scope: the interpreter runs one file, and the checker owns the
+	// project-wide module table.
+	Module     string
+	Qualifiers map[string]bool
 }
 
 // Load re-parses every function body from src at its real source position.
@@ -74,6 +83,24 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 		World:    world,
 	}
 	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(f.Decls, world)
+	// M19: a module file may qualify a reference to its own items. Record the
+	// name and any self-import alias; a call through them resolves to the
+	// same-file function. Cross-file runtime resolution does not exist because
+	// the interpreter loads exactly one file.
+	if f.Module != nil {
+		p.Module = f.Module.Name
+		p.Qualifiers = map[string]bool{p.Module: true}
+		for _, u := range f.Uses {
+			if u.Name != p.Module {
+				continue
+			}
+			qual := u.Name
+			if u.Alias != "" {
+				qual = u.Alias
+			}
+			p.Qualifiers[qual] = true
+		}
+	}
 	blocks := syntax.BlockSites(src)
 	bi := 0
 	for _, d := range f.Decls {
@@ -137,6 +164,12 @@ func (p *Program) FunctionNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// IsSelfQualifier reports whether name is this file's module name (or a
+// self-import alias). It is the runtime's one-file view of M19 qualification.
+func (p *Program) IsSelfQualifier(name string) bool {
+	return p != nil && p.Qualifiers[name]
 }
 
 func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {

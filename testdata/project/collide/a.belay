@@ -1,3 +1,5 @@
+module a exposing (shared)
+
 # testdata/project/collide/a.belay — first declaration of `shared`. The second
 # file's declaration is the E_COLLISION site.
 

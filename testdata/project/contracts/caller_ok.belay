@@ -1,8 +1,13 @@
+module caller_ok exposing (caller)
+
+use callee
+
 # testdata/project/contracts/caller_ok.belay — the caller states the callee's
-# requirement, so the cross-file call obligation is PROVEN.
+# requirement, so the cross-file call obligation is PROVEN. The callee is
+# reached through its module: `callee.guarded(n)`.
 
 fn caller(n: Int) -> Int
   requires smt.le(0, n)
 {
-  guarded(n)
+  callee.guarded(n)
 }
