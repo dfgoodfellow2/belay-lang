@@ -303,19 +303,22 @@ const (
 	StmtIf
 	// StmtWhen is a `when` used for control flow; a branch value is discarded.
 	StmtWhen
+	// StmtDispatch is a `dispatch` over a law-declared partition.
+	StmtDispatch
 )
 
 // Stmt is one body statement. `let` bindings use Name/Ann/Value; a discarded
-// call uses Value; a `when` statement uses When.
+// call uses Value; a `when` statement uses When; a `dispatch` uses Dispatch.
 type Stmt struct {
 	Kind            StmtKind
 	Name            string
 	Ann             *Type // nil when the binding is inferred
 	AnnLine, AnnCol int   // position of the annotation type, when present
 	Value           BodyExpr
-	If              *IfExpr   // retired; always nil from the M9 parser
-	When            *WhenExpr // set for StmtWhen
-	Line, Col       int       // position of the statement
+	If              *IfExpr       // retired; always nil from the M9 parser
+	When            *WhenExpr     // set for StmtWhen
+	Dispatch        *DispatchStmt // set for StmtDispatch
+	Line, Col       int           // position of the statement
 }
 
 // BodyExpr is an expression in a body. v1 operators are `+ - *`, unary `-`,
@@ -394,6 +397,26 @@ type WhenExpr struct {
 	CondLine, CondCol int
 	Then              *Body
 	Else              *Body
+	Line, Col         int
+}
+
+// DispatchStmt is `dispatch <subject> on <partition> { when ... }`. The
+// partition names a law whose single claim is an exhaustive disjunction of
+// Bool verbs over the subject; the case set must match that verb set exactly.
+type DispatchStmt struct {
+	Subject       string
+	Partition     string
+	PartitionLine int
+	PartitionCol  int
+	Cases         []DispatchCase
+	Line, Col     int
+}
+
+// DispatchCase is one `when <citation> { ... }` arm of a dispatch.
+type DispatchCase struct {
+	Cond              VerbInstance
+	CondLine, CondCol int
+	Body              *Body
 	Line, Col         int
 }
 

@@ -9,6 +9,7 @@
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
 //	belay build [flags] [file]  lower to C and compile a native binary
+//	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
 //
 // Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
@@ -54,6 +55,8 @@ Commands:
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
+  migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
+                        diff by default, rewrites with -w
   build [--seed N] [file] -o out  parse, check, lower to C, and compile a
                         native binary with cc/gcc/clang; the binary's output
                         is byte-identical to ` + "`belay run --seed N`" + ` for the
@@ -95,6 +98,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRun(args[1:], stdin, stdout, stderr)
 	case "build":
 		return runBuild(args[1:], stdin, stdout, stderr)
+	case "migrate":
+		return runMigrate(args[1:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

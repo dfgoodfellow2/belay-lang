@@ -1,0 +1,25 @@
+verb is_n_equal_0(n: Int):
+  ensures is_equal(n, 0)
+
+verb is_n_under_0(n: Int):
+  ensures is_less_than(n, 0)
+
+fn classify(n: Int) -> Int
+{
+  when is_n_under_0(n) {
+    -1
+  } else when is_n_equal_0(n) {
+    0
+  } else {
+    1
+  }
+}
+
+fn gate(ok: Bool) -> Int
+{
+  when ok {
+    1
+  } else {
+    2
+  }
+}

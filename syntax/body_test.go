@@ -526,3 +526,44 @@ func TestWhenCanonicalRenderRoundTrip(t *testing.T) {
 		t.Fatal("when render did not round-trip")
 	}
 }
+
+// TestDispatchParseAndRender pins the dispatch statement form and its
+// canonical rendering, including an empty case body.
+func TestDispatchParseAndRender(t *testing.T) {
+	src := `dispatch u on account {
+  when is_active(u) {
+    let x = 1
+  }
+  when is_locked(u) {}
+}
+0`
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtDispatch {
+		t.Fatalf("stmts = %#v, want one dispatch statement", b.Stmts)
+	}
+	if !b.HasResult {
+		t.Fatal("body should end with its result expression")
+	}
+	d := b.Stmts[0].Dispatch
+	if d.Subject != "u" || d.Partition != "account" {
+		t.Fatalf("dispatch = %s on %s, want u on account", d.Subject, d.Partition)
+	}
+	if len(d.Cases) != 2 {
+		t.Fatalf("cases = %d, want 2", len(d.Cases))
+	}
+	if got := syntax.RenderBody(b); got != src {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, src)
+	}
+	again := mustParseBody(t, syntax.RenderBody(b), 1, 1)
+	if !reflect.DeepEqual(b, again) {
+		t.Fatal("dispatch render did not round-trip")
+	}
+}
+
+// TestDispatchNeedsCase checks the empty-dispatch parse error.
+func TestDispatchNeedsCase(t *testing.T) {
+	_, err := syntax.ParseBody("dispatch u on account {\n}", 1, 1)
+	if err == nil || err.Code != belayerr.EParse {
+		t.Fatalf("err = %v, want E_PARSE for an empty dispatch", err)
+	}
+}

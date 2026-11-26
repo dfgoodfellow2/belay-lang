@@ -798,3 +798,56 @@ func TestRunBaseConditionVerbs(t *testing.T) {
 		}
 	}
 }
+
+// TestRunDispatchFirstTrue runs a partition dispatch: cases are tried in order
+// and the first true one's body executes.
+func TestRunDispatchFirstTrue(t *testing.T) {
+	res := runSource(t, `fn main(out: PrintCapability) -> Int
+{
+  let n = 0 - 3
+  dispatch n on sign {
+    when is_negative(n) {
+      let _ = out.print("negative")
+    }
+    when is_zero(n) {
+      let _ = out.print("zero")
+    }
+    when is_positive(n) {
+      let _ = out.print("positive")
+    }
+  }
+  9
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.val != IntValue(9) || res.out != "negative\n" {
+		t.Fatalf("value/out = %s/%q, want 9/negative", Render(res.val), res.out)
+	}
+}
+
+// TestRunDispatchFallthroughIsRuntimeError pins the honest failure: no true case
+// means the partition law was violated at runtime or the checker was bypassed.
+func TestRunDispatchFallthroughIsRuntimeError(t *testing.T) {
+	res := runSource(t, `fn main() -> Int
+{
+  let n = 5
+  dispatch n on sign {
+    when is_negative(n) {
+      let _ = n
+    }
+  }
+  0
+}
+`, 1, Options{})
+	if res.err == nil {
+		t.Fatal("expected E_RUNTIME for a dispatch with no true case")
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
+	}
+	if !strings.Contains(res.err.Msg, "dispatch fell through") {
+		t.Fatalf("message = %q, want the dispatch fallthrough diagnostic", res.err.Msg)
+	}
+}

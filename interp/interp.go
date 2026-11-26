@@ -141,6 +141,13 @@ func (in *Interp) evalStmts(env *Env, stmts []syntax.Stmt) *belayerr.Err {
 			if _, err := in.eval(env, st.When); err != nil {
 				return err
 			}
+		case syntax.StmtDispatch:
+			if st.Dispatch == nil {
+				continue
+			}
+			if _, err := in.evalDispatch(env, st.Dispatch); err != nil {
+				return err
+			}
 		default: // StmtLet
 			if err := in.tick(st.Line, st.Col); err != nil {
 				return err
@@ -340,6 +347,38 @@ func (in *Interp) evalWhen(env *Env, x *syntax.WhenExpr) (Value, *belayerr.Err) 
 			}...)
 	}
 	return in.evalBodyValue(NewEnv(env), x.Else)
+}
+
+// evalDispatch evaluates a partition dispatch: each case condition is tried in
+// order and the first true case's body runs. No true case means the partition
+// law was violated at runtime (or the checker was bypassed); that is an honest
+// E_RUNTIME, never a silent no-op.
+func (in *Interp) evalDispatch(env *Env, d *syntax.DispatchStmt) (Value, *belayerr.Err) {
+	if err := in.tick(d.Line, d.Col); err != nil {
+		return nil, err
+	}
+	for _, cs := range d.Cases {
+		cond, err := in.evalCondition(env, cs.Cond, cs.CondLine, cs.CondCol)
+		if err != nil {
+			return nil, err
+		}
+		b, ok := cond.(BoolValue)
+		if !ok {
+			return nil, belayerr.Runtime(cs.CondLine, cs.CondCol,
+				"dispatch case condition must be Bool, got "+TypeName(cond), []string{
+					"each case cites a Bool partition verb over the dispatched symbol",
+				}...)
+		}
+		if bool(b) {
+			return in.evalBodyValue(NewEnv(env), cs.Body)
+		}
+	}
+	return nil, belayerr.Runtime(d.Line, d.Col,
+		"dispatch fell through — partition violated?", []string{
+			"no case of `dispatch " + d.Subject + " on " + d.Partition + "` held",
+			"the partition law is exhaustive in the checker; reaching here means it was violated at runtime",
+			"check the partition law's definitions and the dispatched value",
+		}...)
 }
 
 // evalCondition evaluates one condition citation. The citation charges one

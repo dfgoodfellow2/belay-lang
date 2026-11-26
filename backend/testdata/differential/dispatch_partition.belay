@@ -1,0 +1,31 @@
+# M9b differential fixture: dispatch over a law-declared partition. Each case
+# cites a partition verb; the first true case runs. Interpreted and compiled
+# output must match for the same seed.
+
+law sign_partition:
+  for n: Int
+  is_negative(n) or is_zero(n) or is_positive(n)
+
+fn classify(out: PrintCapability, n: Int) -> Int
+{
+  dispatch n on sign_partition {
+    when is_negative(n) {
+      let _ = out.print("negative")
+    }
+    when is_zero(n) {
+      let _ = out.print("zero")
+    }
+    when is_positive(n) {
+      let _ = out.print("positive")
+    }
+  }
+  n * 2
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = classify(out, 0 - 3)
+  let b = classify(out, 0)
+  let c = classify(out, 4)
+  a + b + c
+}

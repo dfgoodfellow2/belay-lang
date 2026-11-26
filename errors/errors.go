@@ -96,6 +96,11 @@ const (
 	// sanitizing call whose declared result is Validated<T> or clean.
 	ETaint Code = "E_TAINT"
 
+	// EDispatch reports a `dispatch` that cannot resolve or cover its
+	// partition law: the law is missing, is not a partition (a disjunction of
+	// Bool verbs), or the case set does not match the partition's verb set.
+	EDispatch Code = "E_DISPATCH"
+
 	// EBuild reports a failure in the C backend: an unsupported construct
 	// (a foreign declaration in C v1), a non-capability entry parameter, or
 	// a compiler invocation that failed. The compiler's stderr is attached
@@ -303,6 +308,12 @@ func Fuel(line, col, limit int) *Err {
 // msg names the failure and hints carry the next moves.
 func Runtime(line, col int, msg string, hints ...string) *Err {
 	return newErr(ERuntime, line, col, msg, hints)
+}
+
+// Dispatch builds an E_DISPATCH diagnostic for a dispatch whose partition law
+// is missing/invalid or whose case set does not cover the partition.
+func Dispatch(line, col int, msg string, hints ...string) *Err {
+	return newErr(EDispatch, line, col, msg, hints)
 }
 
 // Build builds an E_BUILD diagnostic for a C-backend failure. It is a program

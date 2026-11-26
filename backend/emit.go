@@ -162,6 +162,8 @@ func collectBodyNamespaces(b *syntax.Body, env map[string]bool, seen map[string]
 			collectIfNamespaces(st.If, env, seen)
 		case syntax.StmtWhen:
 			collectWhenNamespaces(st.When, env, seen)
+		case syntax.StmtDispatch:
+			collectDispatchNamespaces(st.Dispatch, env, seen)
 		default: // StmtLet
 			collectExprNamespaces(st.Value, env, seen)
 			env[st.Name] = true
@@ -187,6 +189,15 @@ func collectWhenNamespaces(x *syntax.WhenExpr, env map[string]bool, seen map[str
 	}
 	collectBodyNamespaces(x.Then, cloneNames(env), seen)
 	collectBodyNamespaces(x.Else, cloneNames(env), seen)
+}
+
+func collectDispatchNamespaces(d *syntax.DispatchStmt, env map[string]bool, seen map[string]namespace) {
+	if d == nil {
+		return
+	}
+	for _, cs := range d.Cases {
+		collectBodyNamespaces(cs.Body, cloneNames(env), seen)
+	}
 }
 
 func cloneNames(env map[string]bool) map[string]bool {
@@ -249,6 +260,10 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 			if h := findHoleWhen(st.When); h != nil {
 				return h
 			}
+		case syntax.StmtDispatch:
+			if h := findHoleDispatch(st.Dispatch); h != nil {
+				return h
+			}
 		default: // StmtLet
 			if h := findHoleExpr(st.Value); h != nil {
 				return h
@@ -282,6 +297,18 @@ func findHoleWhen(x *syntax.WhenExpr) *syntax.HoleExpr {
 		return h
 	}
 	return findHole(x.Else)
+}
+
+func findHoleDispatch(d *syntax.DispatchStmt) *syntax.HoleExpr {
+	if d == nil {
+		return nil
+	}
+	for _, cs := range d.Cases {
+		if h := findHole(cs.Body); h != nil {
+			return h
+		}
+	}
+	return nil
 }
 
 func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
@@ -393,6 +420,12 @@ func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
 				continue
 			}
 			v := fe.expr(st.When)
+			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+		case syntax.StmtDispatch:
+			if st.Dispatch == nil {
+				continue
+			}
+			v := fe.dispatchStmt(st.Dispatch)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
 		default: // StmtLet
 			fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
@@ -551,6 +584,41 @@ func (fe *fnEmitter) whenExpr(x *syntax.WhenExpr) string {
 	}
 	fmt.Fprintf(fe.w, "  }\n")
 	return t
+}
+
+// dispatchStmt lowers a partition dispatch to a C if / else-if chain: each case
+// condition is evaluated in order and the first true case body runs. The final
+// else calls the runtime fallthrough helper, matching interp.evalDispatch: a
+// no-case-true dispatch means the partition law was violated at runtime.
+func (fe *fnEmitter) dispatchStmt(d *syntax.DispatchStmt) string {
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s;\n", t)
+	fe.dispatchChain(d, 0, t)
+	return t
+}
+
+// dispatchChain emits one nested `if/else` per case so each condition's
+// statement temporaries stay in scope and only the taken branch is evaluated,
+// matching interp.evalDispatch's first-true order.
+func (fe *fnEmitter) dispatchChain(d *syntax.DispatchStmt, i int, t string) {
+	if i >= len(d.Cases) {
+		fmt.Fprintf(fe.w, "  %s = bel_rt_dispatch_fallthrough(g, %d, %d);\n", t, d.Line, d.Col)
+		return
+	}
+	cs := d.Cases[i]
+	cond := fe.condition(cs.Cond, cs.CondLine, cs.CondCol)
+	fmt.Fprintf(fe.w, "  if (bel_cond(g, %s, %d, %d)) {\n", cond, cs.Line, cs.Col)
+	fe.withScope(func() {
+		fe.stmts(cs.Body.Stmts)
+		if cs.Body.HasResult {
+			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(cs.Body.Result))
+		} else {
+			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+		}
+	})
+	fmt.Fprintf(fe.w, "  } else {\n")
+	fe.dispatchChain(d, i+1, t)
+	fmt.Fprintf(fe.w, "  }\n")
 }
 
 // condition emits the statements that evaluate a condition citation and returns

@@ -79,8 +79,11 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 			p.legacyIfElse(p.peek())
 			return b
 		case TokDispatch:
-			p.dispatchPending(p.peek())
-			return b
+			if d := p.parseDispatchStmt(); d != nil {
+				b.Stmts = append(b.Stmts, Stmt{Kind: StmtDispatch, Dispatch: d, Line: d.Line, Col: d.Col})
+			} else {
+				return b
+			}
 		default:
 			e := p.parseBodyExpr()
 			if e == nil || p.err != nil {
@@ -284,7 +287,9 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		p.legacyIfElse(t)
 		return nil
 	case TokDispatch:
-		p.dispatchPending(t)
+		p.fail(t, "`dispatch` is a statement, not an expression",
+			"a dispatch covers a partition with `when` cases and discards branch values",
+			"put it before the body's final expression")
 		return nil
 	case TokLet:
 		p.fail(t, "expected an expression",
@@ -438,11 +443,73 @@ func (p *parser) legacyIfElse(t Token) {
 		"cite a Bool verb (e.g. `is_positive(n)`) or a Bool symbol")
 }
 
-// dispatchPending rejects a dispatch until M9b lands the partition checker.
-func (p *parser) dispatchPending(t Token) {
-	p.fail(t, "`dispatch` is not implemented yet (M9b)",
-		"use `when` for single-condition branches now",
-		"dispatch needs a declared partition law; it lands in M9b")
+// parseDispatchStmt parses `dispatch <subject> on <partition> { case* }`.
+// Each case is `when <citation> { body }`; a case has no else, because the
+// partition law is the totality claim.
+func (p *parser) parseDispatchStmt() *DispatchStmt {
+	t := p.next() // dispatch
+	subject := p.expectQualified("dispatch subject")
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokOn, "`on` and a partition name after the dispatch subject",
+		"a dispatch is `dispatch x on <partition> { when v(x) { ... } ... }`") {
+		return nil
+	}
+	pt := p.peek()
+	partition := p.expectQualified("partition name")
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokLBrace, "`{` opening the dispatch cases",
+		"write `dispatch x on <partition> { when v(x) { ... } }`") {
+		return nil
+	}
+	d := &DispatchStmt{
+		Subject:       subject,
+		Partition:     partition,
+		PartitionLine: pt.Line,
+		PartitionCol:  pt.Col,
+		Line:          t.Line,
+		Col:           t.Col,
+	}
+	for p.err == nil {
+		p.skipNewlines()
+		if p.accept(TokRBrace) {
+			if len(d.Cases) == 0 {
+				p.fail(t, "a dispatch needs at least one `when` case",
+					"cite each verb of the partition law once")
+				return nil
+			}
+			return d
+		}
+		if p.peek().Kind != TokWhen {
+			p.fail(p.peek(), "expected a `when` case in the dispatch",
+				"each case is `when <partition-verb>(subject) { ... }`",
+				"found "+describeToken(p.peek()))
+			return nil
+		}
+		wt := p.next() // when
+		cond, condLine, condCol, ok := p.parseCitation()
+		if !ok || p.err != nil {
+			return nil
+		}
+		if !p.want(TokLBrace, "`{` after the dispatch case condition") {
+			return nil
+		}
+		body := p.parseStmtList(TokRBrace, "dispatch case")
+		if p.err != nil {
+			return nil
+		}
+		if !p.want(TokRBrace, "`}` closing the dispatch case") {
+			return nil
+		}
+		d.Cases = append(d.Cases, DispatchCase{
+			Cond: cond, CondLine: condLine, CondCol: condCol,
+			Body: body, Line: wt.Line, Col: wt.Col,
+		})
+	}
+	return nil
 }
 
 func (p *parser) parseBodyArgs() []BodyExpr {
@@ -593,6 +660,8 @@ func renderBodyAt(b *Body, indent int) string {
 			lines = append(lines, renderIfAt(st.If, indent))
 		case StmtWhen:
 			lines = append(lines, renderWhenAt(st.When, indent))
+		case StmtDispatch:
+			lines = append(lines, renderDispatchAt(st.Dispatch, indent))
 		default:
 			s := pad + "let " + st.Name
 			if st.Ann != nil {
@@ -631,6 +700,23 @@ func renderWhenAt(we *WhenExpr, indent int) string {
 		}
 	}
 	return s
+}
+
+// renderDispatchAt renders a dispatch at the given indentation: the header,
+// one indented `when` case per line, then the closing brace.
+func renderDispatchAt(d *DispatchStmt, indent int) string {
+	if d == nil {
+		return ""
+	}
+	pad := strings.Repeat(" ", indent)
+	casePad := strings.Repeat(" ", indent+2)
+	var b strings.Builder
+	b.WriteString(pad + "dispatch " + d.Subject + " on " + d.Partition + " {")
+	for _, c := range d.Cases {
+		b.WriteString("\n" + casePad + "when " + c.Cond.Canonical() + " " + blockText(c.Body, indent+2))
+	}
+	b.WriteString("\n" + pad + "}")
+	return b.String()
 }
 
 // elseWhen reports whether an else body is exactly one nested when expression,
@@ -777,12 +863,13 @@ func stripBody(b *Body) *Body {
 		out.Stmts = make([]Stmt, len(b.Stmts))
 		for i, st := range b.Stmts {
 			out.Stmts[i] = Stmt{
-				Kind:  st.Kind,
-				Name:  st.Name,
-				Ann:   st.Ann,
-				Value: stripBodyExpr(st.Value),
-				If:    stripIf(st.If),
-				When:  stripWhen(st.When),
+				Kind:     st.Kind,
+				Name:     st.Name,
+				Ann:      st.Ann,
+				Value:    stripBodyExpr(st.Value),
+				If:       stripIf(st.If),
+				When:     stripWhen(st.When),
+				Dispatch: stripDispatch(st.Dispatch),
 			}
 		}
 	}
@@ -812,6 +899,18 @@ func stripWhen(x *WhenExpr) *WhenExpr {
 		Then: stripBody(x.Then),
 		Else: stripBody(x.Else),
 	}
+}
+
+func stripDispatch(d *DispatchStmt) *DispatchStmt {
+	if d == nil {
+		return nil
+	}
+	out := &DispatchStmt{Subject: d.Subject, Partition: d.Partition}
+	out.Cases = make([]DispatchCase, len(d.Cases))
+	for i, c := range d.Cases {
+		out.Cases[i] = DispatchCase{Cond: c.Cond, Body: stripBody(c.Body)}
+	}
+	return out
 }
 
 func stripBodyExpr(e BodyExpr) BodyExpr {

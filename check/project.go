@@ -199,6 +199,19 @@ func LoadProject(sources []Source) *Project {
 	for name, fd := range p.Foreign {
 		foreignSigs[name] = foreignSigOf(fd)
 	}
+	// Partition laws are project-wide: a dispatch may cite a law declared in
+	// another file, so index every file's laws before body checking.
+	partitions := make(map[string]*Partition)
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		for name, part := range collectPartitions(pf.AST.Decls) {
+			if _, exists := partitions[name]; !exists {
+				partitions[name] = part
+			}
+		}
+	}
 
 	// Pass 2: declaration checks and body checking for each parsed file.
 	for _, pf := range p.Files {
@@ -215,6 +228,7 @@ func LoadProject(sources []Source) *Project {
 			Foreigns:    foreignNames,
 			ForeignSigs: foreignSigs,
 			Signatures:  sigs,
+			Partitions:  partitions,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)

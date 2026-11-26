@@ -31,6 +31,10 @@ type CheckOptions struct {
 	// is built from f alone; a project check passes the shared table so
 	// cross-file calls type correctly.
 	Signatures map[string]*FuncSignature
+	// Partitions indexes the project's partition laws by name. A nil map is
+	// built from f alone; a project check passes the shared table so a
+	// dispatch can cite a law declared in another file.
+	Partitions map[string]*Partition
 }
 
 // Check checks every function and route body in f. src must be the source that
@@ -72,11 +76,16 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	for name := range fsigs {
 		foreigns[name] = true
 	}
+	partitions := opts.Partitions
+	if partitions == nil {
+		partitions = collectPartitions(f.Decls)
+	}
 	c := &checker{
 		summary:     &Summary{},
 		foreigns:    foreigns,
 		foreignSigs: fsigs,
 		sigs:        sigs,
+		partitions:  partitions,
 	}
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
@@ -106,6 +115,7 @@ type checker struct {
 	foreigns    map[string]bool
 	foreignSigs map[string]ForeignSig
 	sigs        map[string]*FuncSignature
+	partitions  map[string]*Partition
 }
 
 func (c *checker) add(e *belayerr.Err) {
@@ -208,6 +218,10 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 		case syntax.StmtWhen:
 			if st.When != nil {
 				c.checkWhenStatement(fs, scope, st.When)
+			}
+		case syntax.StmtDispatch:
+			if st.Dispatch != nil {
+				c.checkDispatch(fs, scope, st.Dispatch)
 			}
 		}
 	}

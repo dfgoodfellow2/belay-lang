@@ -1,11 +1,11 @@
-# Belay grammar (M9a surface syntax)
+# Belay grammar (M9b surface syntax)
 
-Status: **M9a**. This grammar is the surface accepted by the M9a parser,
+Status: **M9b**. This grammar is the surface accepted by the M9a parser,
 checker, interpreter, and C backend. It covers declarations, signatures,
 contract blocks, law claims, and parsed bodies (statements plus an
 implicit-return expression with operators and `when`). `when` replaces the M7
-`if`/`else` form; `dispatch` over a declared partition and the `belay migrate`
-tool are M9b.
+`if`/`else` form, and `dispatch` covers a law-declared partition. The
+`belay migrate` tool rewrites legacy if/else source.
 
 The normative one-page production set:
 
@@ -225,6 +225,63 @@ nested blocks opaque) is **superseded**. Those rules are kept only as history:
 the operator-free fragment is now a strict subset of the M7 grammar, and every
 M2-legal body parses identically except that newlines now separate statements.
 `match` remains outside the grammar and stays opaque for formatting.
+
+## M9b dispatch and migration
+
+```ebnf
+Stmt       := ... | DispatchStmt
+DispatchStmt := "dispatch" ident "on" NAME "{" DispatchCase+ "}"
+DispatchCase := "when" Citation "{" Body "}"
+```
+
+Rules:
+
+1. **Partition law shape.** The partition name resolves to a `law` with exactly
+   one quantifier and exactly one claim that is a flat `or` chain of
+   single-argument Bool verb applications over that quantifier:
+
+   ```belay
+   law account:
+     for u: Account
+     is_active(u) or is_locked(u) or is_closed(u)
+   ```
+
+   The law does double duty: its claim is the totality obligation (checked by
+   the proof gate) and its verb set is the dispatch's case set.
+2. **Set equality is exhaustiveness.** Each case cites a partition verb with
+   the dispatched symbol as its only argument. The case set must equal the
+   law's verb set: a missing verb, a verb not in the partition, or a duplicate
+   is `E_DISPATCH`, and the diagnostic names the offending verb(s). A partition
+   name that does not resolve to such a law is `E_DISPATCH` with "declare the
+   partition law first". Partition laws are project-wide, so a dispatch may
+   cite a law declared in another file. A z3 cover check (case conditions
+   implying the law claim) is a future refinement.
+3. **Statement form only.** `dispatch` is a statement; branch values are
+   discarded. Cases are tried in order and the first true case runs. No true
+   case is a runtime error (`E_RUNTIME`, "dispatch fell through — partition
+   violated?"): it means the law was violated at runtime or the checker was
+   bypassed.
+4. **Branch assumptions.** Each case's condition is an assumption in that
+   case's VCs, exactly as for `when`.
+5. **`match` is subsumed.** Type predicates are Bool verbs with partition
+   exhaustiveness, so there is no separate `match`-over-sums production.
+
+### `belay migrate`
+
+The parser rejects `if`/`else` with a migration hint; `belay migrate` rewrites
+the source text (it cannot use the main parser, which rejects the old form).
+
+- A Bool-symbol condition becomes `when ok`.
+- A comparison `a < b` becomes a proposed condition verb cited as
+  `when is_a_under_b(a, b)`, with a `verb` declaration emitted in the file:
+  `verb is_a_under_b(a: Int, b: Int): ensures is_less_than(a, b)`.
+  Naming rule: `is_<lhs>_<relation>_<rhs>` where relation is `under` (`<`),
+  `at_most` (`<=`), `equal` (`==`), `not_equal` (`!=`), or `over` (`>`).
+- Arithmetic and other conditions get a generic `is_condition_<params>`
+  proposal whose body is a self-citation placeholder for human review.
+- `else if` chains become `else when` chains; a plain `else` is preserved.
+- Default mode prints a unified diff; `-w` rewrites in place. Migrating
+  migrated code is a no-op (idempotent).
 
 ## Operator precedence (pinned)
 

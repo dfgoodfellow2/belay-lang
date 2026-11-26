@@ -913,6 +913,17 @@ func (e *fnEnv) expandStmts(stmts []syntax.Stmt, locals []syntax.Stmt, assumes [
 			out = append(out, restK(locals, addAssume(assumes, w.Cond, true))...)
 		}
 		return out
+	case syntax.StmtDispatch:
+		d := st.Dispatch
+		if d == nil {
+			return restK(locals, assumes)
+		}
+		var out []fnPath
+		for _, cs := range d.Cases {
+			out = append(out, e.expandBranch(cs.Body, locals, addAssume(assumes, cs.Cond, false), restK)...)
+		}
+		// The partition is exhaustive, so there is no fallthrough proof path.
+		return out
 	default:
 		// A discarded expression statement has no proof effect.
 		return restK(locals, assumes)
@@ -1417,6 +1428,11 @@ func findCall(body *syntax.Body, line, col int) *syntax.CallBodyExpr {
 				return found
 			}
 			continue
+		case syntax.StmtDispatch:
+			if found := findCallDispatch(st.Dispatch, line, col); found != nil {
+				return found
+			}
+			continue
 		}
 		if found := findCallExpr(st.Value, line, col); found != nil {
 			return found
@@ -1452,6 +1468,19 @@ func findCallWhen(x *syntax.WhenExpr, line, col int) *syntax.CallBodyExpr {
 		return found
 	}
 	return findCall(x.Else, line, col)
+}
+
+// findCallDispatch searches every dispatch case body for a call.
+func findCallDispatch(d *syntax.DispatchStmt, line, col int) *syntax.CallBodyExpr {
+	if d == nil {
+		return nil
+	}
+	for _, cs := range d.Cases {
+		if found := findCall(cs.Body, line, col); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 func findCallExpr(e syntax.BodyExpr, line, col int) *syntax.CallBodyExpr {

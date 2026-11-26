@@ -938,6 +938,20 @@ bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col) {
     return bel_unit();
 }
 
+/* bel_rt_dispatch_fallthrough reports a dispatch whose cases were all false.
+ * The partition law is exhaustive, so this means the law was violated at
+ * runtime (or the checker was bypassed); matches interp.evalDispatch. */
+bel_val bel_rt_dispatch_fallthrough(bel_gym *g, int line, int col) {
+    const char *hints[3];
+    hints[0] = "no case of the dispatch held";
+    hints[1] = "the partition law is exhaustive in the checker; reaching here means it was violated at runtime";
+    hints[2] = "check the partition law's definitions and the dispatched value";
+    bel_die("E_RUNTIME", line, col, "dispatch fell through — partition violated?",
+            hints, 3);
+    (void)g;
+    return bel_unit();
+}
+
 /* bel_rt_condition_verb reports a condition verb the native backend cannot
  * execute. Base condition verbs lower to operator helpers; anything else is a
  * project/opaque verb whose definition the C backend does not have (M9b). */
