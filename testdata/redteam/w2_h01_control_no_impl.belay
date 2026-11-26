@@ -1,0 +1,9 @@
+fn peek(db: DbRead) -> Int
+{
+  db.count()
+}
+
+route GET /leak (n: Int) -> Int
+{
+  peek(n)
+}

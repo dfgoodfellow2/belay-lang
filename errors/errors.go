@@ -638,6 +638,20 @@ func NamedArg(line, col int, name, callee string, params []string) *Err {
 	return newErr(ENamedArg, line, col, "named argument `"+name+"` is not a parameter of `"+callee+"`", hints)
 }
 
+// NamedArgAmbiguous builds an E_NAMED_ARG diagnostic for a named argument whose
+// cited method is declared by several interfaces with different parameter names
+// (M26). Before M26 the lookup declined silently, so an unrelated interface
+// disabled named-argument checking project-wide (S11).
+func NamedArgAmbiguous(line, col int, callee string) *Err {
+	hints := []string{
+		"several interfaces declare `" + callee + "` with different parameter names",
+		"named arguments cannot be resolved against an ambiguous method set",
+		"drop the labels (contract arguments are positional by default), or give the interfaces one spelling",
+	}
+	return newErr(ENamedArg, line, col,
+		"named argument to `"+callee+"` is ambiguous: the method has conflicting parameter names", hints)
+}
+
 // InterfaceCycle builds an E_INTERFACE diagnostic for an `extends` cycle.
 func InterfaceCycle(line, col int, name string, path []string) *Err {
 	hints := []string{

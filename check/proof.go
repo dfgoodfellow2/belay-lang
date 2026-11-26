@@ -661,7 +661,17 @@ func RenderClaim(r ClaimResult) string {
 	return fmt.Sprintf("%-9s %s %s %s", r.Verdict.Kind.String(), where, r.Kind, r.Claim)
 }
 
-// ProveImplLaws discharges the compound interface laws of each impl (M20).
+// ProveImplLaws discharges the compound interface laws of each impl (M20)
+// against the Base authority table. It is the stable entry point for callers
+// that prove the shipped Base implementations (Ordered for Int/String); a
+// project proves its own impls through ProveImplLawsWithAuth, which resolves
+// against the project-wide table.
+func ProveImplLaws(solver Solver, opts ProofOptions, impls []*syntax.ImplDecl) []ClaimResult {
+	return ProveImplLawsWithAuth(solver, opts, newAuthorityTable(), impls)
+}
+
+// ProveImplLawsWithAuth discharges the compound interface laws of each impl
+// (M20) against a supplied authority table (M26).
 //
 // An interface law such as Ordered's `!less(a, a)` is a statement about the
 // method PREDICATE, not about its result value. To prove it for a concrete
@@ -669,19 +679,23 @@ func RenderClaim(r ClaimResult) string {
 // predicate: `impl Ordered for Int` has `less(a, b) { a < b }`, so the law
 // becomes `!(a < a)` over Int, which is linear arithmetic and PROVEN.
 //
-// This is deliberately a separate seam from Prove's ordinary impl obligations:
-// the ordinary path proves `requires => ensures` about a method's result, while
-// these laws quantify over the method's arguments. Base impls are included when
-// the caller passes syntax.BaseImpls().
+// The authority table must be the PROJECT table for a user interface: before
+// M26 this function built `newAuthorityTable()` (Base only), so
+// `auth.Method(impl.Interface, ...)` returned !ok for a project-declared
+// interface and the impl's law was skipped entirely (S2). The contracts come
+// from MethodContracts, the union over the composed set, so a law declared by
+// any interface in the closure is discharged.
 //
 // Honesty boundary: a law whose inlined body leaves the Int fragment (String's
 // byte-order `<`, for example) is reported UNKNOWN, not assumed. Byte-order
 // axioms are future work; the runtime parity test covers the semantics.
-func ProveImplLaws(solver Solver, opts ProofOptions, impls []*syntax.ImplDecl) []ClaimResult {
+func ProveImplLawsWithAuth(solver Solver, opts ProofOptions, auth *AuthorityTable, impls []*syntax.ImplDecl) []ClaimResult {
 	if solver == nil {
 		solver = NewZ3(0)
 	}
-	auth := newAuthorityTable()
+	if auth == nil {
+		auth = newAuthorityTable()
+	}
 	var out []ClaimResult
 	for _, impl := range impls {
 		if impl == nil {
@@ -689,8 +703,8 @@ func ProveImplLaws(solver Solver, opts ProofOptions, impls []*syntax.ImplDecl) [
 		}
 		for i := range impl.Methods {
 			m := &impl.Methods[i]
-			im, ok := auth.Method(impl.Interface, m.Name)
-			if !ok {
+			contracts := auth.MethodContracts(impl.Interface, m.Name)
+			if len(contracts) == 0 {
 				continue
 			}
 			body := implMethodBody(m)
@@ -701,7 +715,7 @@ func ProveImplLaws(solver Solver, opts ProofOptions, impls []*syntax.ImplDecl) [
 			if !ok {
 				continue
 			}
-			for _, ct := range im.Contracts {
+			for _, ct := range contracts {
 				if ct.Claim == nil {
 					continue
 				}
@@ -791,6 +805,24 @@ func bodyToClaim(e syntax.BodyExpr) (syntax.Expr, bool) {
 			return nil, false
 		}
 		return &syntax.BinaryExpr{Op: x.Op, Left: left, Right: right}, true
+	case *syntax.CallBodyExpr:
+		// M26: a method predicate body may be a Base condition verb call
+		// (`fn ok(x: Int) -> Bool { is_positive(x) }`). A bare-symbol callee
+		// converts to a claim call so the inlined interface law is decidable;
+		// any other callee shape stays outside the fragment.
+		callee, ok := x.Callee.(*syntax.SymExpr)
+		if !ok {
+			return nil, false
+		}
+		args := make([]syntax.Expr, len(x.Args))
+		for i, a := range x.Args {
+			in, ok := bodyToClaim(a)
+			if !ok {
+				return nil, false
+			}
+			args[i] = in
+		}
+		return &syntax.CallExpr{Callee: callee.Name, Args: args}, true
 	}
 	return nil, false
 }

@@ -1236,6 +1236,27 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		}
 	}
 
+	// M26: compound interface laws (M20 `ensures !pred(...)`) are not ordinary
+	// result contracts; they quantify over the method PREDICATE. Discharge them
+	// per implementor with the impl body inlined, resolving the interface
+	// against the PROJECT authority table. Before M26 this used a Base-only
+	// table, so a user interface's law was unreachable and reported no claim at
+	// all (S2).
+	var userImpls []*syntax.ImplDecl
+	for _, pf := range p.Files {
+		if pf.Result == nil {
+			continue
+		}
+		for _, d := range pf.decls {
+			if d.impl != nil {
+				userImpls = append(userImpls, d.impl)
+			}
+		}
+	}
+	if len(userImpls) > 0 {
+		res.Claims = append(res.Claims, ProveImplLawsWithAuth(solver, opts, p.Auth, userImpls)...)
+	}
+
 	for _, pf := range p.Files {
 		if pf.Result == nil {
 			continue
@@ -1277,20 +1298,29 @@ func (p *Project) implFn(x *syntax.ImplDecl, i int, sites []syntax.ImplMethodSit
 		return nil
 	}
 	m := &x.Methods[i]
-	wm, ok := p.Auth.Method(x.Interface, m.Name)
-	if !ok {
+	if _, ok := p.Auth.Method(x.Interface, m.Name); !ok {
 		return nil
 	}
-	// M20: an interface law stated as a compound claim (Ordered's three laws)
-	// is not an ordinary ensures about the method's result; it is a law about
-	// the method PREDICATE, discharged per implementor by ProveImplLaws with
-	// the impl body inlined. Drop those from the ordinary contract block so
-	// they are not mis-proved against an unconstrained predicate.
+	// M26: the obligation is the UNION of every contract declared by any
+	// interface in the composed set that declares this method, child-first.
+	// Before M26 the first declaration in alphabetical closure order won, so
+	// `interface Beta extends Alpha` proved Alpha's promise and dropped Beta's
+	// (S1). Compound claims (M20 interface laws) are part of the set: they are
+	// also discharged per implementor by ProveImplLawsWithAuth, which inlines
+	// the method predicate; keeping them here means a user interface's law is
+	// never silently dropped (S2).
 	fn := &FnLike{
-		Name:      "impl " + x.Interface + " for " + x.For + "." + m.Name,
-		Kind:      "impl",
-		Params:    m.Params,
-		Contracts: mergeContracts(verbContracts(wm.Contracts), m.Contracts),
+		Name:   "impl " + x.Interface + " for " + x.For + "." + m.Name,
+		Kind:   "impl",
+		Params: m.Params,
+		// Compound interface laws (M20 `ensures !pred(...)`) are about the
+		// method PREDICATE, not the result value: ProveImplLawsWithAuth
+		// discharges them with the impl body inlined. Keep them out of the
+		// ordinary result-contract block so each mechanism reports exactly one
+		// claim and a law never appears as a duplicate UNKNOWN (M26).
+		Contracts: mergeContracts(
+			plainContracts(p.Auth.MethodContracts(x.Interface, m.Name)),
+			plainContracts(m.Contracts)),
 	}
 	if i < len(sites) {
 		bs := sites[i].Body
@@ -1304,9 +1334,12 @@ func (p *Project) implFn(x *syntax.ImplDecl, i int, sites []syntax.ImplMethodSit
 	return fn
 }
 
-// verbContracts returns the plain-citation contracts of a block, dropping
-// compound claims (M20 interface laws).
-func verbContracts(in []syntax.Contract) []syntax.Contract {
+// plainContracts returns the ordinary citation contracts of a block, excluding
+// M20 compound claims. Compound claims are interface laws about a method
+// predicate; the ordinary impl obligation path (contractVCs) would prove them
+// against the result value and report a spurious UNKNOWN. ProveImplLawsWithAuth
+// is their one proof seam (M26).
+func plainContracts(in []syntax.Contract) []syntax.Contract {
 	out := make([]syntax.Contract, 0, len(in))
 	for _, c := range in {
 		if c.Claim != nil {

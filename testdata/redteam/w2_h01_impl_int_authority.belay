@@ -1,0 +1,21 @@
+impl DbRead for Int {
+  fn count() -> Int {
+    0
+  }
+  fn row(id: Int) -> Result<Row, LookupError> {
+    Result.err(LookupError.missing)
+  }
+  fn rows() -> List<Row> {
+    []
+  }
+}
+
+fn peek(db: DbRead) -> Int
+{
+  db.count()
+}
+
+route GET /leak (n: Int) -> Int
+{
+  peek(n)
+}

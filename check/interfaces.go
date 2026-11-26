@@ -405,6 +405,66 @@ func (t *AuthorityTable) Method(head, name string) (InterfaceMethodInfo, bool) {
 	return InterfaceMethodInfo{}, false
 }
 
+// closureChildFirst returns the interface names of head's closure in
+// extends-hierarchy order: the head (the most-derived declaration) first, then
+// each interface it extends, depth-first. Unlike ClosureOf it is NOT sorted by
+// name, so a composed contract's meaning never depends on the spelling of an
+// interface. For a capability head it walks each composed interface in the
+// capability's declared order.
+func (t *AuthorityTable) closureChildFirst(head string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	var walk func(string)
+	walk = func(n string) {
+		if seen[n] {
+			return
+		}
+		seen[n] = true
+		info := t.Ifaces[n]
+		if info == nil {
+			return
+		}
+		out = append(out, n)
+		for _, e := range info.Extends {
+			walk(e)
+		}
+	}
+	if cap := t.Caps[head]; cap != nil {
+		for _, n := range cap.Interfaces {
+			walk(n)
+		}
+	} else {
+		walk(head)
+	}
+	return out
+}
+
+// MethodContracts returns the union of the contract blocks contributed by every
+// interface in head's closure that declares name (M26). An implementation's
+// obligation is the union of EVERY promise declared in the composed set, not
+// the first declaration in alphabetical order: `interface Beta extends Alpha`
+// with both declaring `count` binds the impl to both ensures clauses. Compound
+// claims (M20 interface laws, `Claim != nil`) are included; they are part of the
+// obligation set and are discharged per implementor by ProveImplLaws.
+//
+// The order is child-first (most-derived declaration first), so the result is
+// deterministic and independent of interface spelling.
+func (t *AuthorityTable) MethodContracts(head, name string) []syntax.Contract {
+	var out []syntax.Contract
+	for _, iface := range t.closureChildFirst(head) {
+		info := t.Ifaces[iface]
+		if info == nil {
+			continue
+		}
+		for _, m := range info.Methods {
+			if m.Name == name {
+				out = append(out, m.Contracts...)
+			}
+		}
+	}
+	return out
+}
+
 // MethodNames returns the callable method names of an authority head, sorted.
 func (t *AuthorityTable) MethodNames(head string) []string {
 	set := make(map[string]bool)
@@ -648,6 +708,18 @@ func (t *AuthorityTable) Diagnostics() belayerr.List {
 				errs = append(errs, belayerr.InterfaceCycle(info.Line, info.Col, info.Name, cycle))
 			}
 		}
+		// M26: a user interface that composes another may not redeclare a
+		// method with a different signature. GRAMMAR M18a r11 lists
+		// "conflicting method in a composed set" under E_INTERFACE; before M26
+		// only capability heads ran this check, so `interface Beta extends
+		// Alpha { fn count() -> String }` was accepted and silently resolved
+		// to Alpha's signature.
+		for _, conflict := range t.methodConflicts(info.Name) {
+			errs = append(errs, belayerr.InterfaceDefect(info.Line, info.Col,
+				"interface `"+info.Name+"`: "+conflict,
+				"a composed method set must be unambiguous",
+				"inherit the parent's method unchanged, or give the child a distinct name"))
+		}
 	}
 
 	var caps []*CapabilityInfo
@@ -747,6 +819,21 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 // checkImplShape validates the implementing type and the method set.
 func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 	head := typeHead(x.For)
+	// M26 (DECIDED): a base primitive (Int/String/Bool) may implement a Base
+	// VALUE-TYPE interface (`impl Ordered for Int`), but never a non-Value
+	// authority interface. GRAMMAR M18a rule 4 says an impl target must be a
+	// declared concrete type; a language primitive cannot supply declared
+	// authority (`DbRead`, `FsRead`, a user interface), and accepting it let a
+	// GET route hand an Int to a DbRead-typed parameter (Haiku #1).
+	if isBasePrimitive(head) {
+		if iface := c.auth.Ifaces[x.Interface]; iface != nil && !iface.Value {
+			c.add(implError(site, x,
+				"implementing type `"+x.For+"` is a language primitive, but `"+x.Interface+"` names authority",
+				"GRAMMAR M18a rule 4: an impl target must be a declared concrete type",
+				"a base primitive never supplies authority: declare `type T { ... }` and implement the interface for T",
+				"only a Base value-type interface (Ordered) may be implemented by Int, String, or Bool"))
+		}
+	}
 	if head == "" || (c.types[head] == nil && !isBasePrimitive(head)) {
 		c.add(implError(site, x, "implementing type `"+x.For+"` is not a declared type",
 			"declare it first: `type "+x.For+" { ... }` or `enum "+x.For+" { ... }`",

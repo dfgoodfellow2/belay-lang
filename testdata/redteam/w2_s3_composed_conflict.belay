@@ -1,0 +1,13 @@
+interface Alpha read {
+  fn count() -> Int
+}
+
+interface Beta extends Alpha {
+  fn count() -> String
+}
+
+type C { rows: Int }
+
+impl Beta for C {
+  fn count() -> Int { 0 }
+}

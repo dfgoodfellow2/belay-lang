@@ -32,21 +32,21 @@ func collectVerbParams(decls []syntax.Decl) map[string][]string {
 
 // namedParamNames returns the declared parameter names for a cited verb, if the
 // vocabulary declares any: a Base condition verb, a composite verb, or an
-// interface method. The bool is false for opaque citations (core verbs,
-// `smt.*`, interface names), which are exempt.
-func (c *checker) namedParamNames(callee string) ([]string, bool) {
+// interface method. ok is false for opaque citations (core verbs, `smt.*`,
+// interface names), which are exempt. ambiguous is true when an interface
+// method is declared with conflicting parameter names: the caller must report
+// that rather than silently skipping the check (S11).
+func (c *checker) namedParamNames(callee string) (names []string, ok, ambiguous bool) {
 	if base, ok := syntax.LookupBaseConditionVerb(callee); ok {
-		return base.ArgName, true
+		return base.ArgName, true, false
 	}
 	if names, ok := c.verbParams[callee]; ok {
-		return names, true
+		return names, true, false
 	}
 	if c.auth != nil {
-		if names, ok := c.auth.MethodParamNames(callee); ok {
-			return names, true
-		}
+		return c.auth.methodParamNames(callee)
 	}
-	return nil, false
+	return nil, false, false
 }
 
 // checkNamedArgs enforces every named argument in v against the callee's
@@ -63,7 +63,14 @@ func (c *checker) checkNamedArgs(v syntax.VerbInstance, line, col int) {
 	if !named {
 		return
 	}
-	names, ok := c.namedParamNames(v.Name)
+	names, ok, ambiguous := c.namedParamNames(v.Name)
+	if ambiguous {
+		// M26: a genuinely ambiguous method (two interfaces, different
+		// parameter names) is a diagnostic, not a silent escape. An unrelated
+		// interface must never disable named-argument checking project-wide.
+		c.add(belayerr.NamedArgAmbiguous(line, col, v.Name))
+		return
+	}
 	if !ok {
 		return
 	}
@@ -82,18 +89,31 @@ func (c *checker) checkNamedArgs(v syntax.VerbInstance, line, col int) {
 // MethodParamNames returns the parameter names a declared interface method
 // uses. When several interfaces declare a method with conflicting parameter
 // names the lookup is ambiguous, so it declines (false) rather than guessing.
+// Use methodParamNames when the ambiguity itself must be diagnosed.
 func (t *AuthorityTable) MethodParamNames(method string) ([]string, bool) {
+	names, ok, _ := t.methodParamNames(method)
+	return names, ok
+}
+
+// methodParamNames resolves a cited method's parameter names (M26). User-
+// declared interfaces take precedence over Base declarations: a project
+// interface `fn count(value: Int)` must not be shadowed by the Base
+// `Audit.count`/`DbRead.count` declarations, whose parameter lists are empty.
+// Among the selected tier, identical parameter lists resolve; conflicting ones
+// return ambiguous=true so named-argument checking can report E_NAMED_ARG
+// instead of silently declining.
+func (t *AuthorityTable) methodParamNames(method string) (names []string, ok, ambiguous bool) {
 	if t == nil {
-		return nil, false
+		return nil, false, false
 	}
-	names := make([]string, 0, len(t.Ifaces))
+	ifaceNames := make([]string, 0, len(t.Ifaces))
 	for name := range t.Ifaces {
-		names = append(names, name)
+		ifaceNames = append(ifaceNames, name)
 	}
-	sort.Strings(names)
-	var found []string
-	seen := false
-	for _, iface := range names {
+	sort.Strings(ifaceNames)
+
+	var userSets, baseSets [][]string
+	for _, iface := range ifaceNames {
 		info := t.Ifaces[iface]
 		if info == nil {
 			continue
@@ -106,16 +126,27 @@ func (t *AuthorityTable) MethodParamNames(method string) ([]string, bool) {
 			for i, p := range m.Params {
 				params[i] = p.Name
 			}
-			if !seen {
-				found, seen = params, true
-				continue
-			}
-			if !sameStrings(found, params) {
-				return nil, false
+			if info.Line > 0 {
+				userSets = append(userSets, params)
+			} else {
+				baseSets = append(baseSets, params)
 			}
 		}
 	}
-	return found, seen
+	sets := userSets
+	if len(sets) == 0 {
+		sets = baseSets
+	}
+	if len(sets) == 0 {
+		return nil, false, false
+	}
+	first := sets[0]
+	for _, params := range sets[1:] {
+		if !sameStrings(first, params) {
+			return nil, false, true
+		}
+	}
+	return first, true, false
 }
 
 func sameStrings(a, b []string) bool {

@@ -1172,6 +1172,14 @@ func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, 
 		}
 		return term{smt: c.relSMT(sig.op, args[0].smt, args[1].smt), boolean: true}, true, ""
 	}
+	// M26: a claim call may name a Base condition verb. It means the same thing
+	// it does in a VerbInstance contract (`ensures is_at_least(result, 0)`) and
+	// in a `when` citation, so an inlined interface law such as
+	// `ensures !ok(x)` with `ok(x) { is_positive(x) }` is decidable rather than
+	// opaque. Non-Int or wrong-arity uses fall through to the opaque path.
+	if t, ok := c.baseConditionTerm(x.Callee, args); ok {
+		return t, true, ""
+	}
 	return c.opaqueFun(x.Callee, args), true, ""
 }
 

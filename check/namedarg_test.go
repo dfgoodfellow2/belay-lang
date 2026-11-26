@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"strings"
 	"testing"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -73,6 +74,31 @@ fn f(n: Int) -> Int
 	errs := resultErrorsWithCode(bad, belayerr.ENamedArg)
 	if len(errs) != 1 {
 		t.Fatalf("composite E_NAMED_ARG = %v, want exactly one (all: %v)", errs, bad.Errors)
+	}
+}
+
+// TestNamedArgUserInterface pins S11 (M26): a label on a user-interface method
+// citation is checked. A Base interface sharing the method name (Audit.count,
+// DbRead.count, whose parameter lists are empty) must not shadow the user
+// declaration, and two user interfaces with different names is an explicit
+// ambiguity diagnostic rather than a silent skip.
+func TestNamedArgUserInterface(t *testing.T) {
+	bad := checkFixture(t, "redteam/w2_s11_namedarg_control.belay")
+	errs := resultErrorsWithCode(bad, belayerr.ENamedArg)
+	if len(errs) != 1 {
+		t.Fatalf("E_NAMED_ARG = %v, want exactly one (all: %v)", errs, bad.Errors)
+	}
+	if !hasHint(errs[0], "did you mean `value`?") {
+		t.Errorf("hints = %v, want the `value` suggestion", errs[0].Hints)
+	}
+
+	ambiguous := checkFixture(t, "redteam/w2_s11_namedarg_escape.belay")
+	aerrs := resultErrorsWithCode(ambiguous, belayerr.ENamedArg)
+	if len(aerrs) != 1 {
+		t.Fatalf("ambiguous E_NAMED_ARG = %v, want exactly one (all: %v)", aerrs, ambiguous.Errors)
+	}
+	if !strings.Contains(aerrs[0].Msg, "ambiguous") {
+		t.Errorf("message = %q, want an ambiguity diagnostic", aerrs[0].Msg)
 	}
 }
 

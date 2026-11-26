@@ -489,6 +489,81 @@ func TestUndeclaredCapabilityStaysOpaque(t *testing.T) {
 	}
 }
 
+// TestComposedImplObligationsAreUnion pins S1 (M26): an implementation of an
+// interface in a composed set must discharge the union of every contract
+// declared by any interface in the closure, and the verdict must not depend on
+// the interface names' alphabetical order.
+func TestComposedImplObligationsAreUnion(t *testing.T) {
+	requireZ3(t)
+	for _, name := range []string{
+		"redteam/w2_s1_contract_order.belay",
+		"redteam/w2_s1_contract_order_zeta.belay",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := checkProjectFixture(t, name).Prove(z3Solver(), check.ProofOptions{})
+			if res.Violated != 1 {
+				t.Fatalf("%s proof = %d proven, %d unknown, %d violated; want the child's >=10 obligation violated: %v",
+					name, res.Proven, res.Unknown, res.Violated, res.Claims)
+			}
+			found := false
+			for _, c := range res.Claims {
+				if strings.Contains(c.Claim, "is_at_least(result, 10)") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s: claims missing the child's >=10 obligation: %v", name, res.Claims)
+			}
+		})
+	}
+}
+
+// TestUserInterfaceLawDischarged pins S2 (M26): a compound interface law on a
+// project-declared interface is discharged exactly once (counterexampled here),
+// never silently dropped by a Base-only authority table.
+func TestUserInterfaceLawDischarged(t *testing.T) {
+	requireZ3(t)
+	res := checkProjectFixture(t, "redteam/w2_s2_user_iface_law.belay").Prove(z3Solver(), check.ProofOptions{})
+	if len(res.Claims) == 0 {
+		t.Fatal("user interface law produced no claim; the law was silently dropped")
+	}
+	if res.Violated != 1 || res.Unknown != 0 {
+		t.Fatalf("S2 proof = %d proven, %d unknown, %d violated; want the law counterexampled once: %v",
+			res.Proven, res.Unknown, res.Violated, res.Claims)
+	}
+	if len(res.Claims) != 1 {
+		t.Errorf("S2 claims = %d, want one (no duplicate ordinary-path UNKNOWN): %v", len(res.Claims), res.Claims)
+	}
+}
+
+// TestComposedMethodConflictIsInterfaceError pins S3 (M26): a child interface
+// may not redeclare an inherited method with a different signature.
+func TestComposedMethodConflictIsInterfaceError(t *testing.T) {
+	res := checkFixture(t, "redteam/w2_s3_composed_conflict.belay")
+	errs := requireCode(t, res.Errors, belayerr.EInterface, 1)
+	if !strings.Contains(errs[0].Msg, "count") || !strings.Contains(errs[0].Msg, "different signatures") {
+		t.Errorf("diagnostic = %q, want the conflicting `count`", errs[0].Msg)
+	}
+}
+
+// TestAuthorityImplRejectsBasePrimitive pins Haiku #1 (M26): a base primitive
+// may not implement a non-Value authority interface. The control (no impl)
+// still fails the call site with E_NO_CAP.
+func TestAuthorityImplRejectsBasePrimitive(t *testing.T) {
+	res := checkProjectFixture(t, "redteam/w2_h01_impl_int_authority.belay")
+	errs := requireCode(t, res.AllErrors(), belayerr.EInterface, 1)
+	if !strings.Contains(errs[0].Msg, "language primitive") || !strings.Contains(errs[0].Msg, "DbRead") {
+		t.Errorf("diagnostic = %q, want the primitive/authority rejection", errs[0].Msg)
+	}
+
+	// The call-site requirement (E_NO_CAP) is a project-level check, so the
+	// no-impl control is loaded as a project.
+	control := checkProjectFixture(t, "redteam/w2_h01_control_no_impl.belay")
+	if cerrs := errorsWithCode(control.AllErrors(), belayerr.ENoCap); len(cerrs) == 0 {
+		t.Fatalf("control without impl: want E_NO_CAP, got none (all: %v)", control.AllErrors())
+	}
+}
+
 // TestSyntaxParseOfFixtures ensures every M18a fixture parses.
 func TestSyntaxParseOfFixtures(t *testing.T) {
 	dir := filepath.Join("..", "testdata", "interfaces")
