@@ -78,7 +78,7 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	cSource, berr := backend.EmitWithObligations(src, f, *seed, fieldObligations(res))
+	cSource, berr := backend.EmitWithInstantiations(src, f, *seed, fieldObligations(res), backendInstantiations(res))
 	if berr != nil {
 		writeDiagnostics(stderr, berr)
 		return 2
@@ -97,6 +97,26 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 0
+}
+
+// backendInstantiations converts the checker's recorded generic instantiations
+// into the backend's monomorphization plan (M20). The two types are mirrors so
+// the backend does not import the checker.
+func backendInstantiations(res *check.Result) []backend.Instantiation {
+	if res == nil || len(res.Instantiations) == 0 {
+		return nil
+	}
+	out := make([]backend.Instantiation, len(res.Instantiations))
+	for i, in := range res.Instantiations {
+		out[i] = backend.Instantiation{
+			Function: in.Function,
+			Caller:   in.Caller,
+			Line:     in.Line,
+			Col:      in.Col,
+			TypeArgs: append([]string(nil), in.TypeArgs...),
+		}
+	}
+	return out
 }
 
 // defaultBinaryName derives an output name from the input path, mirroring a

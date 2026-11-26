@@ -1,6 +1,6 @@
-# Belay grammar (M19 surface syntax)
+# Belay grammar (M20 surface syntax)
 
-Status: **M19**. The parser and checker accept the whole surface below; the
+Status: **M20**. The parser and checker accept the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -42,6 +42,12 @@ M19 adds **modules and visibility**: an explicit `module NAME exposing (...)`
 header, `use NAME [as ALIAS]` imports, and qualified cross-module access with
 two-state visibility (exposed vs file-private). A file without a header is an
 implicit legacy module exposing everything.
+M20 adds **parametric verbs and functions**: inline `<T: Bound>` type
+parameters, checked once with T abstract; call-site bound satisfaction through
+declared impls; generic contracts proven for all T satisfying the bound; and C
+monomorphization (one C function per used type combination). `Ordered` is the
+first Base value-type interface, and `<`/`<=` are defined over String (byte
+order).
 
 The normative one-page production set:
 
@@ -1055,6 +1061,80 @@ Rules:
     no multi-file runtime). The checker's project table owns cross-module
     visibility.
 
+## M20 parametric verbs and functions
+
+A `fn` or `verb` may declare inline type parameters with bounds. Bounds are
+interface names; the bound system IS the interface system (there is no second
+constraint language).
+
+```ebnf
+FnDecl      := "fn" NAME TypeParams? "(" Params? ")" "->" Type Contracts? Body
+VerbDecl    := "verb" NAME TypeParams? "(" Params? ")" ":" Ensures+
+TypeParams  := "<" TypeParam ("," TypeParam)* ">"
+TypeParam   := NAME (":" NAME ("," NAME)*)?
+```
+
+Examples:
+
+```walden
+fn sort<T: Ordered>(xs: List<T>) -> List<T>
+fn identity<T>(x: T) -> T
+fn pair<K, V>(k: K, v: V) -> Pair<K, V>
+verb sorted<T: Ordered>(xs: List<T>):
+  ensures ordered(xs)
+```
+
+Rules:
+
+1. **Comma-rule limitation.** A comma after a bound is ambiguous between
+   "another bound" and "the next parameter". The parser looks ahead: a comma
+   followed by an identifier that is itself followed by `:` starts a NEW
+   parameter; otherwise the identifier is another bound. So `<T: A, B>` gives T
+   the bounds A and B, `<T: A, U: B>` introduces T and U, and an unbounded
+   parameter must come first (`<T, U: A>`). A trailing comma is accepted.
+2. **Type parameters are abstract-but-bounded.** `T` is an explicit type kind,
+   not `Unknown`: `Unknown` unifies freely, while a `Param` unifies with itself
+   or (at a flow boundary) with a concrete type that satisfies ALL its bounds.
+3. **Check once, generically.** The body is checked ONCE with T abstract (the
+   Dafny model); one check covers every instantiation. An unbounded T may be
+   passed and stored but has no operations; an `Ordered` T admits `<` and `<=`
+   (which mean the implementor's `less`).
+4. **Bound satisfaction at call sites.** A call infers the type arguments
+   structurally from the actual argument types, then requires each concrete type
+   to satisfy every bound through a declared impl (the M18a `Satisfies` rule).
+   A failure is `E_TYPE`: "`Foo` does not satisfy `Ordered`". There is no
+   expected-type-directed generic inference in M20 (an uninferable, bounded
+   parameter is an error).
+5. **Generic proofs.** A generic fn's contracts generate VCs with T as a fresh
+   uninterpreted constant and the bound's interface contracts as quantified
+   assumptions, so a claim is PROVEN once for all T satisfying the bound.
+   Nonlinear generic claims stay UNKNOWN (bitblasting needs a concrete width).
+6. **The Ordered interface.** `Ordered` is the first Base value-type interface.
+   `<` on an `Ordered T` means the impl's `less`. Every implementor proves the
+   three strict-order laws at its impl sites: irreflexivity (`!less(a, a)`),
+   transitivity (`less(a, b) and less(b, c) implies less(a, c)`), and asymmetry
+   (`less(a, b) implies !less(b, a)`). Asymmetry is stated over `less` alone so
+   it stays in the Boolean fragment for an abstract T. Base ships
+   `impl Ordered for Int` (int64 order) and `impl Ordered for String` (byte
+   order); Int's three laws are PROVEN, String's byte-order laws are honestly
+   UNKNOWN in the Int SMT fragment.
+7. **String ordering.** `<` and `<=` are defined over `String` by BYTE order
+   (lexicographic over the UTF-8 bytes), identical in the interpreter and the C
+   runtime. Ordering over any other non-Int type is `E_TYPE`.
+8. **Monomorphization (C backend).** Each USED type combination of a generic
+   function becomes its own C function (`fn_sort__Int`, `fn_sort__String`);
+   call sites are rewritten to the concrete name, and an unused combination
+   emits nothing. The interpreter erases the type at run time (values are
+   tagged) and the checker's generic proof covers the behavior. A generic `main`
+   is `E_BUILD` (no concrete instantiation).
+9. **Compound contract claims.** A contract line that starts with `!` is parsed
+   with the claim grammar into a compound Boolean claim (`Contract.Claim`),
+   e.g. `ensures !less(b, a)`. Every other line keeps the M1–M19 single-citation
+   shape (so named arguments and existing source are unchanged). This is how an
+   interface states a law and how a generic fn states a negative postcondition;
+   `!` is claim-tier logical negation (the body tier still spells inequality
+   `!=`).
+
 ## Operator precedence (pinned)
 
 The table below is the single source of truth (`syntax.BinaryOperators` in
@@ -1098,7 +1178,8 @@ There is exactly one formatted form. Everything below is enforced by
 - **Indent** is two spaces; a file ends with exactly one trailing newline.
 - **Declarations stay in source order.** Order is semantics: registry
   declaration order is dependency order, and law order is review order.
-- **`fn`** prints the signature on one line, then the contract block, then the
+- **`fn`** prints the signature on one line (type parameters, when present,
+  print inline as `<T: Ordered>`), then the contract block, then the
   body:
 
   ```belay
@@ -1132,8 +1213,8 @@ There is exactly one formatted form. Everything below is enforced by
     accepted_risk: cost, latency
   ```
 
-- **`verb`** prints one `ensures` constituent per line; constituents are
-  sorted.
+- **`verb`** prints its inline type parameters (when present) after the name,
+  then one `ensures` constituent per line; constituents are sorted.
 - **`law`** prints `for` bindings in source order, then one claim per line.
   Claim order is preserved because implication order is semantic.
 - **Contracts:** `requires` lines before `ensures` lines, and each section is
@@ -1173,10 +1254,13 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
 
 ## Contract rules (from the design record)
 
-1. **Symbol citation only.** A contract line is exactly one verb instance. An
-   argument is a symbol, an atom, or a literal. There is no expression
-   sub-language in contracts. Composite *bodies* may use expressions; contract
-   *lines* may not.
+1. **Symbol citation only (M20 exception: leading `!`).** A contract line is
+   exactly one verb instance. An argument is a symbol, an atom, or a literal.
+   There is no general expression sub-language in contracts. M20 admits one
+   compound form: a line that STARTS with `!` is parsed with the claim grammar
+   (`ensures !less(b, a)`), so an interface can state a negative law and a
+   generic fn a negative postcondition. Composite *bodies* may use expressions;
+   contract *lines* may not (beyond that `!` form).
 2. **One dictionary, three roles.** The same verb vocabulary powers contracts
    (attached to signatures) and central laws (program-scoped claims).
 3. **No `for` at function level.** "All calls" is the implicit quantifier.

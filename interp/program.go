@@ -11,11 +11,12 @@ import (
 // Func is one runnable function: its signature, its body as a positioned
 // statement/expression tree, and its declaration position for diagnostics.
 type Func struct {
-	Name      string
-	Params    []syntax.Param
-	Return    *syntax.Type
-	Body      *syntax.Body
-	Line, Col int
+	Name       string
+	TypeParams []syntax.TypeParam // M20: non-empty for a generic fn
+	Params     []syntax.Param
+	Return     *syntax.Type
+	Body       *syntax.Body
+	Line, Col  int
 }
 
 // Program is a file prepared for interpretation: runnable functions plus the
@@ -115,12 +116,13 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 				return nil, err
 			}
 			fn := &Func{
-				Name:   x.Name,
-				Params: x.Params,
-				Return: x.Return,
-				Body:   body,
-				Line:   bs.Line,
-				Col:    bs.Col,
+				Name:       x.Name,
+				TypeParams: x.TypeParams,
+				Params:     x.Params,
+				Return:     x.Return,
+				Body:       body,
+				Line:       bs.Line,
+				Col:        bs.Col,
 			}
 			if _, seen := p.Fns[x.Name]; !seen {
 				p.Order = append(p.Order, fn)

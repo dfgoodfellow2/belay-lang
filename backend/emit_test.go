@@ -47,7 +47,7 @@ func runCompiled(t *testing.T, src string, seed int64) string {
 	requireCC(t)
 	f := parseFile(t, src)
 	res := check.CheckWithExternals([]byte(src), f, nil)
-	csrc, err := EmitWithObligations([]byte(src), f, seed, obligationsFromResult(res))
+	csrc, err := EmitWithInstantiations([]byte(src), f, seed, obligationsFromResult(res), instantiationsFromResult(res))
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
@@ -68,6 +68,80 @@ func runCompiled(t *testing.T, src string, seed int64) string {
 // obligationsFromResult converts a checker summary into the runtime-check set
 // shared by the interpreter and the C backend. A statically proven claim has no
 // record, so neither runtime inserts a guard for it.
+// TestMonomorphization pins the M20 C model: one C function per USED type
+// combination, named by the concrete arguments; an unused generic emits
+// nothing; call sites rewrite to the monomorphized name.
+func TestMonomorphization(t *testing.T) {
+	src := `fn same<T>(x: T) -> T
+{
+  x
+}
+
+fn unused<T>(x: T) -> T
+{
+  x
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = same(1)
+  let s = same("x")
+  let _ = out.print(s)
+  a
+}
+`
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	if len(res.Errors) != 0 {
+		t.Fatalf("check errors = %v", res.Errors)
+	}
+	if len(res.Instantiations) != 2 {
+		t.Fatalf("instantiations = %+v, want two", res.Instantiations)
+	}
+	out, err := EmitWithInstantiations([]byte(src), f, 1, obligationsFromResult(res), instantiationsFromResult(res))
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for _, want := range []string{
+		"static bel_val fn_same__Int(bel_gym",
+		"static bel_val fn_same__String(bel_gym",
+		"fn_same__Int(g,",
+		"fn_same__String(g,",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("emitted C missing %q", want)
+		}
+	}
+	if strings.Contains(out, "fn_unused") {
+		t.Error("an unused generic function must emit nothing")
+	}
+	if strings.Contains(out, "fn_same(bel_gym") {
+		t.Error("a generic function must have no un-instantiated base copy")
+	}
+	if strings.Contains(out, "fn_same__Bool") {
+		t.Error("an unused type combination must emit nothing")
+	}
+}
+
+// instantiationsFromResult mirrors the checker's recorded generic
+// instantiations into the backend's monomorphization plan (M20).
+func instantiationsFromResult(res *check.Result) []Instantiation {
+	if res == nil || len(res.Instantiations) == 0 {
+		return nil
+	}
+	out := make([]Instantiation, len(res.Instantiations))
+	for i, in := range res.Instantiations {
+		out[i] = Instantiation{
+			Function: in.Function,
+			Caller:   in.Caller,
+			Line:     in.Line,
+			Col:      in.Col,
+			TypeArgs: append([]string(nil), in.TypeArgs...),
+		}
+	}
+	return out
+}
+
 func obligationsFromResult(res *check.Result) []interp.FieldObligation {
 	if res == nil || res.Summary == nil {
 		return nil

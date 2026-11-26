@@ -1,0 +1,28 @@
+# generics.belay — M20 differential fixture: one generic fn used at Int AND at
+# String, and one bounded generic using `<` at both. The C backend emits
+# fn_same__Int / fn_same__String and fn_smaller__Int / fn_smaller__String and
+# rewrites each call site to its combination; `belay run` erases the types and
+# dispatches dynamically. Output must be byte-identical.
+
+fn same<T>(x: T) -> T
+{
+  x
+}
+
+fn smaller<T: Ordered>(a: T, b: T) -> Bool
+{
+  a < b
+}
+
+fn main(out: PrintCapability) -> String
+{
+  let n = same(41) + 1
+  let s = same("hello") ++ "!"
+  let _ = out.print(n)
+  let _ = out.print(s)
+  let _ = out.print(smaller(1, 2))
+  let _ = out.print(smaller(2, 1))
+  let _ = out.print(smaller("apple", "banana"))
+  let _ = out.print(smaller("z", "aa"))
+  s
+}

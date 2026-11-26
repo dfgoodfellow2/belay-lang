@@ -40,7 +40,7 @@ import (
 // still refuses incomplete or out-of-fragment programs on its own so the
 // backend API cannot silently emit something that does not mean what it says.
 func Emit(src []byte, f *syntax.File, seed int64) (string, error) {
-	return emit(src, f, seed, nil, false)
+	return emit(src, f, seed, nil, false, nil)
 }
 
 // EmitWithObligations is Emit plus the checker's required runtime field-claim
@@ -49,10 +49,35 @@ func Emit(src []byte, f *syntax.File, seed int64) (string, error) {
 // entry, so no runtime check is inserted. Emit passes the unknown summary
 // (check every claim).
 func EmitWithObligations(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation) (string, error) {
-	return emit(src, f, seed, obs, true)
+	return emit(src, f, seed, obs, true, nil)
 }
 
-func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, summaryKnown bool) (string, error) {
+// Instantiation is one used type combination of a generic function (M20). The
+// checker records these at call sites; the emitter generates exactly one C
+// function per distinct (Function, TypeArgs) pair. This is the C model: no
+// runtime tables, no boxing — a concrete function per combination, and nothing
+// for a combination the program never uses.
+//
+// It is a backend-local mirror of check.Instantiation so the backend does not
+// depend on the checker package; cmd/belay/build.go converts between them.
+type Instantiation struct {
+	Function string
+	Caller   string
+	Line     int
+	Col      int
+	TypeArgs []string
+}
+
+// EmitWithInstantiations is EmitWithObligations plus the checker's recorded
+// generic-call instantiations. Each distinct (Function, TypeArgs) combination is
+// emitted as a monomorphized C function (`fn_sort__Int`), and the matching call
+// site is rewritten to it. A generic function with no recorded combination emits
+// nothing.
+func EmitWithInstantiations(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, insts []Instantiation) (string, error) {
+	return emit(src, f, seed, obs, true, insts)
+}
+
+func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation) (string, error) {
 	prog, lerr := interp.Load(src, f)
 	if lerr != nil {
 		return "", lerr
@@ -76,6 +101,13 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 	if eerr != nil {
 		return "", eerr
 	}
+	if len(entry.TypeParams) > 0 {
+		return "", belayerr.Build(entry.Line, entry.Col,
+			"the entry point cannot be generic",
+			"a monomorphized function needs a concrete instantiation, and the entry has none",
+			"make `main` a monomorphic fn that calls the generic helper",
+			"or run the program with `belay run`")
+	}
 
 	caps := make([]capParam, len(entry.Params))
 	for i, p := range entry.Params {
@@ -89,6 +121,8 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 		}
 		caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 	}
+
+	mono, copies := planMonomorphization(prog, insts)
 
 	wrappers := collectNamespaces(prog.Order)
 	checks := make(map[string]bool, len(obs))
@@ -105,8 +139,17 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 	fmt.Fprintf(&b, "/* seed: %d */\n", seed)
 	b.WriteString("#include \"belay_rt.h\"\n\n")
 
-	// Forward declarations: same-file calls may be mutually recursive.
+	// Forward declarations: same-file calls may be mutually recursive. A
+	// generic fn declares one C function per used combination; an unused
+	// generic fn declares nothing.
 	for _, fn := range prog.Order {
+		if len(fn.TypeParams) > 0 {
+			for _, c := range copies[fn.Name] {
+				fmt.Fprintf(&b, "static bel_val %s(bel_gym *g, int line, int col%s);\n",
+					c.cname, paramDecls(len(fn.Params)))
+			}
+			continue
+		}
 		fmt.Fprintf(&b, "static bel_val %s(bel_gym *g, int line, int col%s);\n",
 			fnCName(fn.Name), paramDecls(len(fn.Params)))
 	}
@@ -120,7 +163,13 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 	b.WriteString("\n")
 
 	for _, fn := range prog.Order {
-		emitFn(&b, prog, fn, checkSet)
+		if len(fn.TypeParams) > 0 {
+			for _, c := range copies[fn.Name] {
+				emitFn(&b, prog, fn, c.cname, mono, checkSet)
+			}
+			continue
+		}
+		emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet)
 	}
 
 	for _, ns := range wrappers {
@@ -415,9 +464,9 @@ func foreignNames(prog *interp.Program) []string {
 // emitFn lowers one Belay function. Every subexpression is materialized into a
 // fresh C local so evaluation order is C-order independent and matches the
 // interpreter: callee/receiver first, then arguments left to right.
-func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, checks map[string]bool) {
+func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname string, mono map[callSite]string, checks map[string]bool) {
 	fe := &fnEmitter{w: w, prog: prog, env: make(map[string]string, len(fn.Params)),
-		tenv: make(map[string]string), checks: checks, fn: fn.Name, types: prog.Types}
+		tenv: make(map[string]string), checks: checks, fn: fn.Name, mono: mono, types: prog.Types}
 	if len(fn.Params) > 0 {
 		for i, p := range fn.Params {
 			fe.env[p.Name] = fmt.Sprintf("p%d", i)
@@ -427,7 +476,7 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, checks ma
 		}
 	}
 	fmt.Fprintf(w, "static bel_val %s(bel_gym *g, int line, int col%s) {\n",
-		fnCName(fn.Name), paramDefs(fn.Params))
+		cname, paramDefs(fn.Params))
 	w.WriteString("  bel_enter(g, line, col);\n")
 
 	fe.stmts(fn.Body.Stmts)
@@ -451,9 +500,12 @@ type fnEmitter struct {
 	types  map[string]*interp.TypeInfo
 	checks map[string]bool // nil means "check every claim"
 	fn     string
-	tmps   int
-	loops  int
-	arrs   int
+	// mono maps a call site inside a generic caller to the monomorphized C
+	// function name chosen for its recorded type arguments (M20).
+	mono  map[callSite]string
+	tmps  int
+	loops int
+	arrs  int
 }
 
 func (fe *fnEmitter) temp() string {
@@ -1030,13 +1082,29 @@ func (fe *fnEmitter) directCall(x *syntax.CallBodyExpr, name string) (string, bo
 			t, cString(name), len(fn.Params), len(args), x.Line, x.Col)
 		return t, true
 	}
+	callee := fnCName(name)
+	if len(fn.TypeParams) > 0 {
+		// M20: a generic callee resolves to the monomorphized C function
+		// selected for this call site's recorded type arguments. A site with
+		// no record means the checker could not infer a concrete combination
+		// (an opaque argument); keep the interpreter's honest refusal rather
+		// than calling a function that was never emitted.
+		c, ok := fe.mono[callSite{caller: fe.fn, line: x.Line, col: x.Col}]
+		if !ok {
+			t := fe.temp()
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_unknown_call(g, %s, %d, %d);\n",
+				t, cString(name), x.Line, x.Col)
+			return t, true
+		}
+		callee = c
+	}
 	t := fe.temp()
 	extra := ""
 	if len(args) > 0 {
 		extra = ", " + strings.Join(args, ", ")
 	}
 	fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %d, %d%s);\n",
-		t, fnCName(name), x.Line, x.Col, extra)
+		t, callee, x.Line, x.Col, extra)
 	return t, true
 }
 
@@ -1108,6 +1176,81 @@ func paramDefs(params []syntax.Param) string {
 		parts[i] = fmt.Sprintf(", bel_val p%d", i)
 	}
 	return strings.Join(parts, "")
+}
+
+// callSite identifies one call inside one declared caller. Generic call sites
+// are keyed this way because the checker records instantiations per position.
+type callSite struct {
+	caller    string
+	line, col int
+}
+
+// monoCopy is one monomorphized C function to emit.
+type monoCopy struct {
+	cname string
+	fn    *interp.Func
+}
+
+// planMonomorphization turns the checker's recorded instantiations into (a) a
+// call-site -> C-name map for rewriting calls and (b) the set of copies to emit,
+// grouped by declared function. Duplicate combinations collapse to one copy;
+// combinations the program never uses produce nothing. Ordering is the order the
+// checker recorded, which is source order, so emission is deterministic.
+func planMonomorphization(prog *interp.Program, insts []Instantiation) (map[callSite]string, map[string][]monoCopy) {
+	sites := make(map[callSite]string, len(insts))
+	copies := make(map[string][]monoCopy)
+	seen := make(map[string]bool, len(insts))
+	for _, in := range insts {
+		fn := prog.Fns[in.Function]
+		if fn == nil || len(fn.TypeParams) == 0 {
+			// A non-generic callee needs no copy; ignore a stray record.
+			continue
+		}
+		cname := monoCName(fn.Name, in.TypeArgs)
+		key := in.Function + "\x00" + strings.Join(in.TypeArgs, "\x00")
+		if !seen[key] {
+			seen[key] = true
+			copies[in.Function] = append(copies[in.Function], monoCopy{cname: cname, fn: fn})
+		}
+		sites[callSite{caller: in.Caller, line: in.Line, col: in.Col}] = cname
+	}
+	return sites, copies
+}
+
+// monoCName names one monomorphized function: `fn_choose__Int`,
+// `fn_sort__String`. Type arguments join with `_`; characters C identifiers
+// cannot carry are folded to `_`.
+func monoCName(name string, typeArgs []string) string {
+	parts := make([]string, len(typeArgs))
+	for i, a := range typeArgs {
+		parts[i] = monoTypeIdent(a)
+	}
+	return fnCName(name) + "__" + strings.Join(parts, "_")
+}
+
+// monoTypeIdent renders one concrete type text as a C-identifier fragment:
+// `Int` -> Int, `List<Int>` -> List_Int, `School("a b")` -> School_a_b.
+// Underscores are collapsed so the suffix stays readable.
+func monoTypeIdent(s string) string {
+	var b strings.Builder
+	lastUnderscore := true // suppress a leading underscore
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			lastUnderscore = false
+			continue
+		}
+		if !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	out := strings.TrimSuffix(b.String(), "_")
+	if out == "" {
+		return "T"
+	}
+	return out
 }
 
 func fnCName(name string) string { return "fn_" + cIdent(name) }

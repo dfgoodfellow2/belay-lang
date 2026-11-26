@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M19 implementation**: the surface
+This repository is the compiler. It is the **M20 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -273,6 +273,26 @@ keeps one shared name table, so a duplicate item name across modules is still
 M19 (the type-reference limitation; qualified type and enum construction is
 supported).
 
+M20 adds **parametric verbs and functions**. A `fn` or `verb` may declare
+inline type parameters with bounds: `fn sort<T: Ordered>(xs: List<T>) ->
+List<T>`. Bounds are **the interface system**, not a second constraint
+language: a type parameter is an abstract-but-bounded type, and a call site
+must supply a concrete type with an explicit `impl` of every bound
+(`Satisfies` from M18a). The body is checked **once** with the parameter
+abstract — the Dafny model, where one check covers every instantiation — and
+its contracts are proven once **for every T that satisfies the bound**, using
+the interface's own contracts as quantified assumptions. `Ordered` is the first
+Base **value-type** interface: it pins what `<` means (`<` on an `Ordered T` is
+the implementor's `less`) and states the three strict-order laws that every
+implementor proves at its impl sites (`!less(a,a)`, transitivity, and
+asymmetry). Base ships `impl Ordered for Int` (int64 order) and
+`impl Ordered for String` (byte order), and `<`/`<=` are defined over both.
+The **C backend monomorphizes**: each used type combination becomes its own C
+function (`fn_sort__Int`, `fn_sort__String`), call sites are rewritten to the
+concrete name, and an unused combination emits nothing — the C model, with no
+runtime tables. The interpreter erases the type at run time (values are tagged)
+and the checker's generic proof covers the behavior.
+
 ## The pitch
 
 Agents now write most of the world's new code, and the results are read by
@@ -298,7 +318,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M19
+## Status: M20
 
 | Piece | State |
 |---|---|
@@ -396,6 +416,19 @@ base kept small and machine-checked.
 | Implicit legacy modules (no header) expose everything; pre-M19 cross-file calls stay valid (M19) | documented |
 | One dictionary: duplicate item names across modules remain E_COLLISION (M19) | documented |
 | Qualified cross-module calls type and prove via `Call.Target`; self-qualified calls run in interp and C (M19) | done |
+| `fn f<T: Bound>(...)` / `verb v<T: Bound>(...)`: inline type parameters with interface bounds (M20) | done |
+| Type parameters are an explicit abstract-but-bounded type kind; unknown still unifies freely (M20) | done |
+| Generic bodies checked ONCE with T abstract (the Dafny model); `<` admitted for an Ordered T (M20) | done |
+| Bound satisfaction at call sites via declared impls; `E_TYPE` "`Foo` does not satisfy `Ordered`" (M20) | done |
+| Generic contracts PROVEN once for all T satisfying the bound, with the bound's laws as quantified assumptions (M20) | done |
+| `Ordered`: the first Base value-type interface, with irreflexivity, transitivity, and asymmetry laws (M20) | done |
+| Base `impl Ordered for Int` (int64 order) and `impl Ordered for String` (byte order) (M20) | done |
+| Per-impl Ordered laws: Int 3/3 PROVEN; String byte-order laws honestly UNKNOWN (M20) | done |
+| `<`/`<=` over String (byte-lexicographic), identical in interp and C (M20) | done |
+| C monomorphization: one function per USED type combination, calls rewritten, unused emits nothing (M20) | done |
+| Compound contract claims (`ensures !less(b, a)`) via the claim grammar (M20) | done |
+| Interpreter erases type parameters (tagged values); the checker's generic proof covers runtime (M20) | documented |
+| Generic cross-module calls and expected-type-directed generic inference are future work (M20) | documented |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -1096,7 +1129,9 @@ belay/
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
-  backend/emit.go            # Belay body fragment -> one C translation unit
+  backend/emit.go            # Belay body fragment -> one C translation unit;
+                             #   M20 monomorphization: one C fn per used type
+                             #   combination, call sites rewritten, unused omitted
   backend/records.go         # M14b C lowering: records, update, enums, guards
   backend/collections.go     # M15 C lowering: list/map literals, comprehensions
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
@@ -1109,22 +1144,36 @@ belay/
   builtins/builtins.go       # shared table of type-directed methods on builtins
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
-  syntax/ast.go              # AST; body expressions; law claim term nodes (M12)
+  syntax/ast.go              # AST; body expressions; law claim term nodes (M12);
+                             #   type params, NotExpr, Contract.Claim for interface laws (M20)
   syntax/ops.go              # pinned operator precedence table (M7.1/M10/M13)
   syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; M18a Base
                              #   interfaces (read/write halves) and capability heads;
-                             #   one reserved namespace for types, enums, interfaces, caps
+                             #   M20 `Ordered` value-type interface + its three laws,
+                             #   Base impls for Int/String; one reserved namespace
   syntax/parse.go            # table-free recursive descent + route-name checks;
                              #   law claim terms share the body operator table (M12);
-                             #   module headers, use imports, expose lists (M19)
+                             #   module headers, use imports, expose lists (M19);
+                             #   inline `<T: Bound>` type params and `!` compound
+                             #   contract claims (M20)
   syntax/module_test.go      # M19: header parse/canonical form, filename match,
                              #   duplicate expose/import qualifiers
+  syntax/generics_test.go    # M20: generic fn/verb parse+canonical, comma rule,
+                             #   Ordered laws, Base impls, `!` in laws/field claims
   syntax/body.go             # body parser, canonical body rendering, block sites
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
   syntax/registry.go         # VERBS append-only and duplicate-name checks
   syntax/claim.go             # canonical claim rendering (field claims reuse it)
-  check/check.go             # bidirectional body checker
-  check/types.go             # semantic types, Unknown sentinel, unification
+  check/check.go             # bidirectional body checker; M20 generic type-param
+                             #   environment, structural inference + bound checks
+                             #   at generic call sites, Instantiation recording
+  check/types.go             # semantic types, Unknown sentinel, unification;
+                             #   M20 explicit Param kind (abstract-but-bounded
+                             #   unification, structural type-var matching)
+  check/generics_test.go     # M20: check-once bodies, bound E_TYPE, inference +
+                             #   instantiations, generic-proof-once, impl laws
+  check/baseimpl_test.go     # M20: Base primitive impls, self-type substitution,
+                             #   satisfaction registration
   check/taint.go             # Tainted/Validated flow rule, call/foreign signatures
   check/env.go               # lexical scopes, symbols, candidates
   check/summary.go           # effects/calls summary (the proof-gate seam)
@@ -1143,12 +1192,16 @@ belay/
                              #   structural read classification, impl shape checks
   check/vc.go                # verification conditions and SMT-LIB2 translation;
                              #   law terms: arithmetic, len, ++ rewrite (M12);
+                             #   compound-claim VCs + Ordered quantified axioms
+                             #   for abstract-T proofs (M20);
                              #   SMTRows()/SMTPrefix/SMTSuffix are the M11 seam
   check/z3.go                # Solver interface, z3 subprocess, model parser;
                              #   CheckSMT() feeds an alternative renderer's text
   check/selfhost_test.go     # M11 differential harness: Belay emitter bytes == vc.SMT()
                              #   (M17.5: splices a List<SmtRow> rows() body)
-  check/proof.go             # proof orchestration, laws, call obligations
+  check/proof.go             # proof orchestration, laws, call obligations;
+                             #   M20 ProveImplLaws (interface laws with the impl
+                             #   body inlined as the predicate)
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH)
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
   interp/records.go          # M14b runtime: construction, update, enums, guards
