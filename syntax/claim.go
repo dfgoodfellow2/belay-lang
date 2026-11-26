@@ -35,6 +35,12 @@ func renderClaimPrec(e Expr, minPrec int) string {
 			return "(" + s + ")"
 		}
 		return s
+	case *NotExpr:
+		s := "!" + renderClaimPrec(x.Operand, PrecUnary)
+		if PrecUnary < minPrec {
+			return "(" + s + ")"
+		}
+		return s
 	case *NameExpr:
 		return x.Name
 	case *LitExpr:

@@ -56,6 +56,7 @@ type Decl interface{ declNode() }
 // back to the canonical text).
 type FnDecl struct {
 	Name       string
+	TypeParams []TypeParam
 	Params     []Param
 	Return     *Type
 	Contracts  []Contract
@@ -89,9 +90,10 @@ type ForeignDecl struct {
 
 // VerbDecl is a project-scoped composite verb definition (VERBS.belay).
 type VerbDecl struct {
-	Name    string
-	Params  []Param
-	Ensures []VerbInstance
+	Name       string
+	TypeParams []TypeParam
+	Params     []Param
+	Ensures    []VerbInstance
 }
 
 // LawDecl is a program-scoped, universally quantified claim in the central,
@@ -286,6 +288,43 @@ type Param struct {
 	Type *Type
 }
 
+// TypeParam is one inline type parameter of a generic `fn` or `verb` (M20):
+//
+//	fn sort<T: Ordered>(xs: List<T>) -> List<T>
+//
+// Bounds names the interfaces the parameter must satisfy. The bound is the
+// interface system: a call site must supply a concrete type that has an
+// explicit `impl` of every bound (M18a satisfaction), and the generic body is
+// checked once with the parameter abstract and the bound's contracts assumed.
+//
+// An empty Bounds list means the parameter is unbounded: the body may pass it
+// around and store it, but cannot call anything on it.
+type TypeParam struct {
+	Name   string
+	Bounds []string
+}
+
+// Canonical renders one type parameter: `T` or `T: Ordered, Comparable`.
+func (tp TypeParam) Canonical() string {
+	if len(tp.Bounds) == 0 {
+		return tp.Name
+	}
+	return tp.Name + ": " + strings.Join(tp.Bounds, ", ")
+}
+
+// TypeParamListCanonical renders a parameter list including the angle brackets:
+// `<T: Ordered, U>`; an empty list renders as the empty string.
+func TypeParamListCanonical(tps []TypeParam) string {
+	if len(tps) == 0 {
+		return ""
+	}
+	parts := make([]string, len(tps))
+	for i, tp := range tps {
+		parts[i] = tp.Canonical()
+	}
+	return "<" + strings.Join(parts, ", ") + ">"
+}
+
 // Quantifier is one `for id: Type` binding in a central law.
 type Quantifier struct {
 	Name string
@@ -308,11 +347,30 @@ func (k ContractKind) String() string {
 	return "ensures"
 }
 
-// Contract is one line of a contract block: a keyword and exactly one verb
-// instance (a symbol citation).
+// Contract is one line of a contract block: a keyword and a claim. M1-M19
+// contracts were exactly one verb instance (a symbol citation). M20 widens the
+// representation so an interface method can state a LAW about its own values
+// (the Ordered interface: `ensures !less(a, a)` and the transitivity claim).
+//
+// Verb stays populated whenever the claim is a single citation, so every
+// pre-M20 consumer (call summaries, dispatch partitions, field claims, the VC
+// term translator) keeps reading the same shape. Claim is the full expression
+// when the line is a compound claim; it is nil for a plain citation, in which
+// case Verb is authoritative. Canonical renders whichever is richer.
 type Contract struct {
-	Kind ContractKind
-	Verb VerbInstance
+	Kind  ContractKind
+	Verb  VerbInstance
+	Claim Expr
+}
+
+// Canonical renders the contract's claim in canonical form. A plain citation
+// renders through VerbInstance.Canonical (unchanged from M1-M19); a compound
+// claim renders through RenderClaim.
+func (c Contract) Canonical() string {
+	if c.Claim != nil {
+		return RenderClaim(c.Claim)
+	}
+	return c.Verb.Canonical()
 }
 
 // VerbInstance is a citation of a named, proven symbol with optional
@@ -479,11 +537,20 @@ type NegExpr struct {
 	Operand Expr
 }
 
+// NotExpr is logical negation of a Boolean claim (M20). It exists so an
+// interface method can state a negative law such as
+// `ensures !less(a, a)` (Ordered irreflexivity). `!` is the claim-tier
+// operator only; the body tier keeps `!=`.
+type NotExpr struct {
+	Operand Expr
+}
+
 func (*NameExpr) exprNode()   {}
 func (*LitExpr) exprNode()    {}
 func (*CallExpr) exprNode()   {}
 func (*BinaryExpr) exprNode() {}
 func (*NegExpr) exprNode()    {}
+func (*NotExpr) exprNode()    {}
 
 // Body is a parsed function or route body: a statement list and, when the
 // block ends in a value, one implicit-return expression. An empty body is

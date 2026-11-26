@@ -1247,7 +1247,7 @@ func mergeContracts(a, b []syntax.Contract) []syntax.Contract {
 	seen := make(map[string]bool, len(a)+len(b))
 	for _, group := range [][]syntax.Contract{a, b} {
 		for _, c := range group {
-			key := c.Kind.String() + " " + c.Verb.Canonical()
+			key := c.Kind.String() + " " + c.Canonical()
 			if seen[key] {
 				continue
 			}

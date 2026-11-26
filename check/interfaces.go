@@ -72,6 +72,13 @@ type CapabilityInfo struct {
 type AuthorityTable struct {
 	Ifaces map[string]*InterfaceInfo
 	Caps   map[string]*CapabilityInfo
+	// Impls records explicit satisfaction declarations (M20): interface name
+	// -> implementing type text -> true. Base seeds it with the shipped
+	// `impl Ordered for Int` / `impl Ordered for String`; a project's own
+	// impls are added as their files are indexed. Satisfaction is declared,
+	// never inferred (the ocap rule), so this table is the only source of
+	// "type X satisfies interface I" for an ordinary (non-authority) type.
+	Impls map[string]map[string]bool
 }
 
 // newAuthorityTable returns a table containing the Base interfaces and Base
@@ -81,6 +88,7 @@ func newAuthorityTable() *AuthorityTable {
 	t := &AuthorityTable{
 		Ifaces: make(map[string]*InterfaceInfo),
 		Caps:   make(map[string]*CapabilityInfo),
+		Impls:  make(map[string]map[string]bool),
 	}
 	for _, d := range syntax.BaseInterfaces() {
 		t.Ifaces[d.Name] = interfaceInfoOf(d, 0, 0)
@@ -91,7 +99,38 @@ func newAuthorityTable() *AuthorityTable {
 			Interfaces: append([]string(nil), d.Interfaces...),
 		}
 	}
+	for _, d := range syntax.BaseImpls() {
+		t.registerImpl(d.Interface, d.For)
+	}
 	return t
+}
+
+// registerImpl records that typ explicitly implements iface. It is idempotent.
+func (t *AuthorityTable) registerImpl(iface, typ string) {
+	if t.Impls == nil {
+		t.Impls = make(map[string]map[string]bool)
+	}
+	m := t.Impls[iface]
+	if m == nil {
+		m = make(map[string]bool)
+		t.Impls[iface] = m
+	}
+	m[typ] = true
+}
+
+// Implemented reports whether an explicit `impl iface for typ` declaration
+// exists. Satisfaction is declared, never inferred, so a type satisfies an
+// ordinary interface only through this table. The lookup is exact: `Ordered`
+// for `Int` does not make `List<Int>` Ordered unless an impl says so.
+func (t *AuthorityTable) Implemented(iface, typ string) bool {
+	if t == nil {
+		return false
+	}
+	m := t.Impls[iface]
+	if m == nil {
+		return false
+	}
+	return m[typ]
 }
 
 // authorityFor indexes Base plus one file's declarations. sites, when present,
@@ -122,6 +161,11 @@ func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 				Line:       site.Line,
 				Col:        site.Col,
 			}
+		case *syntax.ImplDecl:
+			// M20: an ordinary type satisfies an interface through an
+			// explicit impl. Register it here so a bound check at a call site
+			// can decide `Satisfies(Int, Ordered)`.
+			t.registerImpl(x.Interface, x.For)
 		}
 	}
 	return t
@@ -138,6 +182,11 @@ func mergeAuthority(dst, other *AuthorityTable) {
 	for name, info := range other.Caps {
 		if _, exists := dst.Caps[name]; !exists {
 			dst.Caps[name] = info
+		}
+	}
+	for iface, types := range other.Impls {
+		for typ := range types {
+			dst.registerImpl(iface, typ)
 		}
 	}
 }
@@ -489,16 +538,24 @@ func (t *AuthorityTable) Satisfies(provided, required Type) bool {
 		return false
 	}
 	if reqIface, ok := t.interfaceHeadOf(required); ok {
-		providedRefs, ok := t.TypeRefs(provided)
-		if !ok {
-			return false
-		}
-		for _, n := range t.ClosureOf(reqIface) {
-			if !providedRefs[n] {
-				return false
+		if providedRefs, ok := t.TypeRefs(provided); ok {
+			satisfied := true
+			for _, n := range t.ClosureOf(reqIface) {
+				if !providedRefs[n] {
+					satisfied = false
+					break
+				}
+			}
+			if satisfied {
+				return true
 			}
 		}
-		return true
+		// M20: an ordinary (non-authority) type satisfies an interface only
+		// through an explicit impl. `Int` and `String` ship with Base impls
+		// of `Ordered`; a user type satisfies it only if the project declares
+		// `impl Ordered for Foo`. This is the same declared-not-inferred rule
+		// the capability side already follows.
+		return t.Implemented(reqIface, provided.String())
 	}
 	return CapabilityCompatible(provided, required)
 }
@@ -670,9 +727,10 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 // checkImplShape validates the implementing type and the method set.
 func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 	head := typeHead(x.For)
-	if head == "" || c.types[head] == nil {
+	if head == "" || (c.types[head] == nil && !isBasePrimitive(head)) {
 		c.add(implError(site, x, "implementing type `"+x.For+"` is not a declared type",
 			"declare it first: `type "+x.For+" { ... }` or `enum "+x.For+" { ... }`",
+			"`Int`, `String`, and `Bool` are declared by the language and may be implemented directly",
 			"an interface names authority; an impl says which concrete type supplies it"))
 	} else if c.auth.Declared(head) {
 		c.add(implError(site, x, "implementing type `"+x.For+"` is itself an interface or capability",
@@ -697,7 +755,7 @@ func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 				"an impl implements exactly the interface's method set"))
 			continue
 		}
-		if reason := signatureMismatch(wm, m); reason != "" {
+		if reason := signatureMismatch(wm, m, x.For); reason != "" {
 			c.add(implError(msite, x, reason,
 				"interface signature: `"+wm.String(x.Interface)+"`"))
 		}
@@ -715,22 +773,80 @@ func (c *checker) checkImplShape(x *syntax.ImplDecl, site syntax.DeclSite) {
 // signature, or a human-readable reason. Parameter names are documentation
 // (calls are positional); arity, parameter types, and the return type must
 // match exactly.
-func signatureMismatch(wm InterfaceMethodInfo, m *syntax.ImplMethod) string {
+//
+// self is the impl's `for` type. A Base interface may spell its implementing
+// type as `T` (the implicit self type; InterfaceDecl has no type parameters in
+// M20), so every `T` in the declared signature is substituted with self before
+// comparison. `impl Ordered for Int` therefore matches `less(a: T, b: T)`,
+// while `impl Ordered for String` matches the same declaration with T = String.
+func signatureMismatch(wm InterfaceMethodInfo, m *syntax.ImplMethod, self string) string {
 	if len(m.Params) != len(wm.Params) {
 		return "method `" + m.Name + "` takes " + itoa(len(m.Params)) + " parameter(s), the interface declares " + itoa(len(wm.Params))
 	}
 	for i, p := range m.Params {
 		got := FromSyntax(p.Type)
-		if got.String() != wm.Params[i].Type.String() {
-			return "parameter " + itoa(i+1) + " of `" + m.Name + "` is `" + got.String() + "`, the interface declares `" + wm.Params[i].Type.String() + "`"
+		want := substituteSelf(wm.Params[i].Type.String(), self)
+		if got.String() != want {
+			return "parameter " + itoa(i+1) + " of `" + m.Name + "` is `" + got.String() + "`, the interface declares `" + want + "`"
 		}
 	}
 	gotRet := FromSyntax(m.Return)
-	if gotRet.String() != wm.Return.String() {
-		return "`" + m.Name + "` returns `" + gotRet.String() + "`, the interface declares `" + wm.Return.String() + "`"
+	wantRet := substituteSelf(wm.Return.String(), self)
+	if gotRet.String() != wantRet {
+		return "`" + m.Name + "` returns `" + gotRet.String() + "`, the interface declares `" + wantRet + "`"
 	}
 	return ""
 }
+
+// substituteSelf replaces the implicit self-type `T` in a canonical type text
+// with the implementing type. It rewrites whole identifier tokens only, so
+// `List<T>` becomes `List<Int>` and a name that merely contains `T` is left
+// alone.
+func substituteSelf(text, self string) string {
+	if text == "" || self == "" {
+		return text
+	}
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		c := text[i]
+		if isIdentByte(c) {
+			j := i
+			for j < len(text) && isIdentByte(text[j]) {
+				j++
+			}
+			if text[i:j] == "T" {
+				b.WriteString(self)
+			} else {
+				b.WriteString(text[i:j])
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// isIdentByte reports whether c can appear in a type-name identifier. Type
+// names are ASCII in v1; this is deliberately narrower than Unicode so the
+// self substitution never rewrites inside a literal.
+func isIdentByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// basePrimitiveTypes are the types declared by the language itself rather than
+// by a `type`/`enum` declaration. They are legitimate `impl` targets (M20 ships
+// `impl Ordered for Int` and `impl Ordered for String`). This is the documented
+// allowlist; a user struct or enum still has to be declared.
+var basePrimitiveTypes = map[string]bool{
+	"Int":    true,
+	"String": true,
+	"Bool":   true,
+}
+
+// isBasePrimitive reports whether name is a language-declared primitive type.
+func isBasePrimitive(name string) bool { return basePrimitiveTypes[name] }
 
 // implError builds an E_INTERFACE diagnostic at site for impl problem msg.
 func implError(site syntax.DeclSite, x *syntax.ImplDecl, msg string, hints ...string) *belayerr.Err {

@@ -88,6 +88,39 @@ func typeName(name string) *Type {
 func BaseInterfaces() []*InterfaceDecl {
 	return []*InterfaceDecl{
 		{
+			// Ordered is the first Base VALUE-TYPE interface (M20). Unlike
+			// the capability interfaces below, it grants no authority; it
+			// pins what `<` means for a type so a generic function can be
+			// checked once over an abstract T.
+			//
+			// `T` here is the implicit SELF TYPE. InterfaceDecl has no
+			// type-parameter list (M20 keeps the interface grammar fixed), so
+			// a Base interface may spell the implementing type as `T`; an
+			// impl substitutes its `for` type for every `T` when the checker
+			// compares signatures. This is the one self-type convention, and
+			// it is documented friction: a user interface cannot introduce a
+			// type parameter, so Ordered is written in Base where the
+			// convention is trusted.
+			//
+			// The three contracts are the strict-weak-order laws. Every
+			// implementor PROVES them at its impl sites (the M18a
+			// impl-obligation machinery). A generic function may then assume
+			// them for an abstract T, which is what makes a generic ordering
+			// claim provable: the generic proof uses the interface contracts
+			// as assumptions, and the per-impl proofs discharge them once per
+			// concrete type.
+			Name: "Ordered",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{
+					Name:      "less",
+					Params:    []Param{{Name: "a", Type: typeName("T")}, {Name: "b", Type: typeName("T")}},
+					Return:    typeName("Bool"),
+					Contracts: orderedContracts(),
+				},
+			},
+		},
+		{
 			Name: "Audit",
 			Read: true,
 			Methods: []InterfaceMethod{
@@ -163,6 +196,111 @@ func BaseInterfaces() []*InterfaceDecl {
 			},
 		},
 	}
+}
+
+// orderedContracts builds the Ordered interface's three law lines from the
+// claim grammar (M20). `less` is the interface method; the laws say it is a
+// strict weak order:
+//
+//  1. irreflexive        `!less(a, a)`
+//  2. transitive         `less(a, b) and less(b, c) implies less(a, c)`
+//  3. consistent with == `less(a, b) implies a != b`
+//
+// The Verb field of each Contract is the line's primary citation, so a
+// pre-M20 consumer that reads only Verb still sees a `less` citation; the Claim
+// carries the full Boolean law. A per-impl proof discharges these lines once
+// per concrete type, and a generic body assumes them for an abstract T.
+func orderedContracts() []Contract {
+	call := func(x, y string) Expr {
+		return &CallExpr{Callee: "less", Args: []Expr{&NameExpr{Name: x}, &NameExpr{Name: y}}}
+	}
+	citation := func(x, y string) VerbInstance {
+		return VerbInstance{
+			Name:    "less",
+			HasArgs: true,
+			Args:    []Arg{{Kind: ArgSym, Value: x}, {Kind: ArgSym, Value: y}},
+		}
+	}
+	irreflexive := Contract{
+		Kind:  ContractEnsures,
+		Verb:  citation("a", "a"),
+		Claim: &NotExpr{Operand: call("a", "a")},
+	}
+	transitive := Contract{
+		Kind: ContractEnsures,
+		Verb: citation("a", "c"),
+		Claim: &BinaryExpr{
+			Op: "implies",
+			Left: &BinaryExpr{
+				Op:    "and",
+				Left:  call("a", "b"),
+				Right: call("b", "c"),
+			},
+			Right: call("a", "c"),
+		},
+	}
+	strict := Contract{
+		Kind: ContractEnsures,
+		Verb: citation("a", "b"),
+		Claim: &BinaryExpr{
+			Op:    "implies",
+			Left:  call("a", "b"),
+			Right: &BinaryExpr{Op: "!=", Left: &NameExpr{Name: "a"}, Right: &NameExpr{Name: "b"}},
+		},
+	}
+	return []Contract{irreflexive, transitive, strict}
+}
+
+// BaseImpls returns the Base `impl` declarations: the concrete types that ship
+// already satisfying a Base interface (M20).
+//
+// `Ordered` needs at least two implementors for a generic sort to be useful,
+// so Base ships `impl Ordered for Int` and `impl Ordered for String`. Int uses
+// the language's 64-bit `<`. String uses BYTE ordering: a Belay string is a
+// UTF-8 byte sequence, so `less(a, b)` is a lexicographic comparison of the
+// encoded bytes. That is the intended v1 semantics (session-44 decision 4 made
+// string operations byte-level); the runtime comparison is wired with the
+// monomorphized backend in the M20 landing, and the impl bodies here are the
+// reviewed statement of the contract.
+//
+// Base impls are TRUSTED like Base interfaces (they carry no source position
+// and are skipped by registration diagnostics). A user program cannot
+// re-declare one: the impl-uniqueness check sees a duplicate `impl Ordered for
+// Int` against the Base entry once slice 2 registers Base impls in the project
+// table.
+func BaseImpls() []*ImplDecl {
+	return []*ImplDecl{
+		{
+			Interface: "Ordered",
+			For:       "Int",
+			Methods: []ImplMethod{{
+				Name:   "less",
+				Params: []Param{{Name: "a", Type: typeName("Int")}, {Name: "b", Type: typeName("Int")}},
+				Return: typeName("Bool"),
+				Body:   "a < b",
+			}},
+		},
+		{
+			Interface: "Ordered",
+			For:       "String",
+			Methods: []ImplMethod{{
+				Name:   "less",
+				Params: []Param{{Name: "a", Type: typeName("String")}, {Name: "b", Type: typeName("String")}},
+				Return: typeName("Bool"),
+				Body:   "a < b",
+			}},
+		},
+	}
+}
+
+// BaseImplNames returns the `Interface for Type` spellings of the Base impls,
+// sorted. It is the candidate list for duplicate-impl diagnostics.
+func BaseImplNames() []string {
+	out := make([]string, 0, len(BaseImpls()))
+	for _, d := range BaseImpls() {
+		out = append(out, d.Interface+" for "+d.For)
+	}
+	return out
 }
 
 // BaseInterfaceNames returns the reserved Base interface names, sorted.

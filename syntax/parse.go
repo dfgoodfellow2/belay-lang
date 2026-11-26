@@ -291,6 +291,10 @@ func ValidRegistryVersion(v string) bool {
 func (p *parser) parseFn() *FnDecl {
 	p.next() // fn
 	name := p.expectIdent("function name")
+	typeParams := p.parseTypeParams()
+	if p.err != nil {
+		return nil
+	}
 	if !p.want(TokLParen, "`(` after the function name",
 		"parameters are declared as `(name: Type, ...)`") {
 		return nil
@@ -306,7 +310,7 @@ func (p *parser) parseFn() *FnDecl {
 	if p.err != nil {
 		return nil
 	}
-	return &FnDecl{Name: name, Params: params, Return: ret, Contracts: contracts, Body: body, BodyParsed: parsed}
+	return &FnDecl{Name: name, TypeParams: typeParams, Params: params, Return: ret, Contracts: contracts, Body: body, BodyParsed: parsed}
 }
 
 func (p *parser) parseRoute() *RouteDecl {
@@ -427,6 +431,10 @@ func (p *parser) parseForeign() *ForeignDecl {
 func (p *parser) parseVerb() *VerbDecl {
 	p.next() // verb
 	name := p.expectIdent("verb name")
+	typeParams := p.parseTypeParams()
+	if p.err != nil {
+		return nil
+	}
 	if !p.want(TokLParen, "`(` after the verb name") {
 		return nil
 	}
@@ -456,7 +464,7 @@ func (p *parser) parseVerb() *VerbDecl {
 	sort.SliceStable(ensures, func(i, j int) bool {
 		return ensures[i].Canonical() < ensures[j].Canonical()
 	})
-	return &VerbDecl{Name: name, Params: params, Ensures: ensures}
+	return &VerbDecl{Name: name, TypeParams: typeParams, Params: params, Ensures: ensures}
 }
 
 func (p *parser) parseLaw() *LawDecl {
@@ -835,6 +843,67 @@ func (p *parser) parseTypeParamNames() []string {
 			return names
 		}
 		return names
+	}
+}
+
+// parseTypeParams parses the inline `<T: Bound, ...>` header of a generic fn or
+// verb (M20). Bounds are interface names.
+//
+// Comma-rule limitation: a comma after a bound is ambiguous between "another
+// bound of this parameter" and "the next type parameter". The parser resolves
+// it by lookahead: a comma followed by an identifier that is itself followed by
+// `:` starts a NEW parameter; otherwise the identifier is another bound. So
+// `fn f<T: A, B>` gives T the bounds A and B, and `fn f<T: A, U: B>` gives T
+// the bound A and introduces U. An unbounded parameter must therefore come
+// first (`<T, U: A>`), or the ambiguity resolves as a bound. This is a
+// deliberate, documented restriction on a tiny grammar: a generic declaration
+// with one bounded parameter and one unbounded parameter is rare, and a clear
+// parse beats an over-clever one.
+func (p *parser) parseTypeParams() []TypeParam {
+	if p.peek().Kind != TokLT {
+		return nil
+	}
+	p.next()
+	var params []TypeParam
+	for {
+		name := p.expectIdent("type parameter name")
+		if p.err != nil {
+			return params
+		}
+		tp := TypeParam{Name: name}
+		if p.accept(TokColon) {
+			for {
+				bound := p.expectIdent("bound interface name")
+				if p.err != nil {
+					return params
+				}
+				tp.Bounds = append(tp.Bounds, bound)
+				if p.peek().Kind != TokComma {
+					break
+				}
+				// Comma lookahead: a new parameter begins when the name
+				// after the comma is followed by `:`.
+				if p.peekN(1).Kind == TokIdent && p.peekN(2).Kind == TokColon {
+					break
+				}
+				if p.peekN(1).Kind == TokGT {
+					break
+				}
+				p.next() // consume the comma, take another bound
+			}
+		}
+		params = append(params, tp)
+		if p.accept(TokComma) {
+			if p.peek().Kind == TokGT {
+				p.next()
+				return params
+			}
+			continue
+		}
+		if !p.want(TokGT, "`>` closing the type parameters") {
+			return params
+		}
+		return params
 	}
 }
 
@@ -1452,6 +1521,15 @@ func (p *parser) parseTermUnary() Expr {
 			return nil
 		}
 		return &NegExpr{Operand: operand}
+	}
+	// M20: logical negation of a Boolean claim, e.g. `!less(a, a)`.
+	if p.peek().Kind == TokBang {
+		p.next()
+		operand := p.parseTermUnary()
+		if operand == nil || p.err != nil {
+			return nil
+		}
+		return &NotExpr{Operand: operand}
 	}
 	return p.parseClaimAtom()
 }

@@ -99,7 +99,7 @@ func formatDecl(d syntax.Decl) string {
 }
 
 func formatFn(d *syntax.FnDecl) string {
-	lines := []string{"fn " + d.Name + "(" + formatParams(d.Params) + ") -> " + formatType(d.Return)}
+	lines := []string{"fn " + d.Name + syntax.TypeParamListCanonical(d.TypeParams) + "(" + formatParams(d.Params) + ") -> " + formatType(d.Return)}
 	lines = append(lines, contractLines(d.Contracts)...)
 	lines = append(lines, bodyLines(bodyText(d.Body, d.BodyParsed), 0)...)
 	return strings.Join(lines, "\n")
@@ -147,7 +147,7 @@ func formatForeign(d *syntax.ForeignDecl) string {
 }
 
 func formatVerb(d *syntax.VerbDecl) string {
-	lines := []string{"verb " + d.Name + "(" + formatParams(d.Params) + "):"}
+	lines := []string{"verb " + d.Name + syntax.TypeParamListCanonical(d.TypeParams) + "(" + formatParams(d.Params) + "):"}
 	ensures := make([]string, len(d.Ensures))
 	for i, e := range d.Ensures {
 		ensures[i] = e.Canonical()
@@ -306,7 +306,7 @@ func contractLines(contracts []syntax.Contract) []string {
 	requires := make([]string, 0, len(contracts))
 	ensures := make([]string, 0, len(contracts))
 	for _, c := range contracts {
-		line := c.Verb.Canonical()
+		line := c.Canonical()
 		if c.Kind == syntax.ContractRequires {
 			requires = append(requires, line)
 		} else {
@@ -390,6 +390,12 @@ func formatExpr(e syntax.Expr, minPrec int) string {
 		return s
 	case *syntax.NegExpr:
 		s := "-" + formatExpr(x.Operand, syntax.PrecUnary)
+		if syntax.PrecUnary < minPrec {
+			return "(" + s + ")"
+		}
+		return s
+	case *syntax.NotExpr:
+		s := "!" + formatExpr(x.Operand, syntax.PrecUnary)
 		if syntax.PrecUnary < minPrec {
 			return "(" + s + ")"
 		}

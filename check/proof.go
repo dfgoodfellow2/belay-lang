@@ -434,7 +434,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 			t, ok, reason := c.translateVerb(ct.Verb, c.lookup)
 			if !ok {
 				c.incomplete = true
-				c.skip("requires "+ct.Verb.Canonical(), reason)
+				c.skip("requires "+ct.Canonical(), reason)
 				continue
 			}
 			assumptions = append(assumptions, t.smt)

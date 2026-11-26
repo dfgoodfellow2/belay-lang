@@ -797,6 +797,12 @@ func (c *vcContext) translateClaim(e syntax.Expr, lookup lookupFunc) (term, bool
 		} else {
 			return term{}, false, reason
 		}
+	case *syntax.NotExpr:
+		t, ok, reason := c.translateClaim(x.Operand, lookup)
+		if !ok {
+			return term{}, false, reason
+		}
+		return term{smt: "(not " + t.smt + ")", boolean: true}, true, ""
 	case *syntax.NameExpr:
 		if lookup != nil {
 			if t, ok := lookup(x.Name); ok {

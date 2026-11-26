@@ -226,7 +226,9 @@ func (l *Lexer) Next() (tok Token) {
 			l.advance()
 			return l.token(TokNEQ, "!=", startLine, startCol, startPos)
 		}
-		return l.invalid(startLine, startCol, startPos, "unexpected `!` (did you mean `!=`?)")
+		// M20: `!` is claim-tier logical negation (an interface law such as
+		// `ensures !less(a, a)`). The body tier still spells inequality `!=`.
+		return l.token(TokBang, "!", startLine, startCol, startPos)
 	}
 
 	return l.invalid(startLine, startCol, startPos, "unexpected character "+quoteByte(c))

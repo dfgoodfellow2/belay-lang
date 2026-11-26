@@ -763,6 +763,8 @@ func selfOnlyClaim(e syntax.Expr, fieldName string) bool {
 			}
 		case *syntax.NegExpr:
 			walk(x.Operand)
+		case *syntax.NotExpr:
+			walk(x.Operand)
 		case *syntax.BinaryExpr:
 			walk(x.Left)
 			walk(x.Right)

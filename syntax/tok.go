@@ -39,6 +39,7 @@ const (
 	TokGE    // >= (field claims only)
 	TokEQ    // ==
 	TokNEQ   // !=
+	TokBang  // ! (claim-tier logical negation, M20)
 	TokLE    // <=
 	TokAssign
 	TokPlus     // +
@@ -209,6 +210,8 @@ func (k TokenKind) String() string {
 		return "`==`"
 	case TokNEQ:
 		return "`!=`"
+	case TokBang:
+		return "`!`"
 	case TokLE:
 		return "`<=`"
 	case TokAssign:

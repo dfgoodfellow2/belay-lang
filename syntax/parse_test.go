@@ -638,7 +638,7 @@ capability Store: DbRead, DbWrite
 // gym's capability families and the reserved-name set.
 func TestBaseAuthorityTables(t *testing.T) {
 	names := syntax.BaseInterfaceNames()
-	want := []string{"Audit", "Clock", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random"}
+	want := []string{"Ordered", "Audit", "Clock", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("Base interfaces = %v, want %v", names, want)
 	}
