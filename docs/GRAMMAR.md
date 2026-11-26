@@ -1,6 +1,6 @@
-# Belay grammar (M20 surface syntax)
+# Belay grammar (M23 surface syntax)
 
-Status: **M20**. The parser and checker accept the whole surface below; the
+Status: **M23**. The parser and checker accept the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
 foreigns and does not emit routes as entry points) and share the value,
 rendering, branch, collection, record/enum, and interpolation semantics. It
@@ -47,7 +47,11 @@ parameters, checked once with T abstract; call-site bound satisfaction through
 declared impls; generic contracts proven for all T satisfying the bound; and C
 monomorphization (one C function per used type combination). `Ordered` is the
 first Base value-type interface, and `<`/`<=` are defined over String (byte
-order).
+order). M22 is the **soundness arc** (overflow guards, taint through access,
+audited foreigns, `Result` for fs/db misses, the z3-free default check), and
+M23 is the **tooling arc** (contract and `when` citations resolve against one
+vocabulary, so a typo is `E_UNMATCHED_WORD`; `belay migrate` handles modern
+file shapes and preserves comments).
 
 The normative one-page production set:
 
@@ -102,7 +106,10 @@ Implies      := OrExpr ("implies" OrExpr)*
 OrExpr       := AndExpr ("or" AndExpr)*
 AndExpr      := Comparison ("and" Comparison)*
 Comparison   := Term [ ("==" | "!=" | "<" | "<=" | "in") Term ]
-Term         := Postfix (("+" | "-" | "++" | "*" | "/" | "%") Term)*   # additive tier and below
+Term         := Additive
+Additive     := Multiplicative (("+" | "-" | "++") Multiplicative)*
+Multiplicative := Unary (("*" | "/" | "%") Unary)*
+Unary        := "-" Unary | Postfix
 Postfix      := Atom ("(" [ Claim ("," Claim)* [","] ] ")")*
 Atom         := STRING | INT | NAME | "(" Claim ")"
 Type         := TypeAtom ("|" TypeAtom)*
@@ -116,6 +123,15 @@ Bound        := NAME "(" Arguments ")"
 AcceptedRisk := "accepted_risk" ":" ident ("," ident)*
 Block        := "{" Body? "}"
 ```
+
+`Term` is **precedence-climbing**, not right-recursive: `a - b - c` parses
+left-associatively as `(a - b) - c`, `*`/`/`/`%` bind tighter than
+`+`/`-`/`++`, and prefix `-` binds between the two. This mirrors
+`parseTermPrec` (which reads the pinned table in `syntax/ops.go`); an earlier
+flat production that grouped to the right was wrong. `in` is a **claim-tier**
+comparison only: `parseComparison` accepts it in a law claim, and it is
+deliberately absent from `syntax.BinaryOperators` because it is not a body
+operator.
 
 Two file-level extensions sit outside `Decl` because they are pragmas, not
 declarations:
@@ -163,11 +179,22 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   read contextually as the trusted-tier modifier; elsewhere it is an ordinary
   identifier.
 
-Reserved words: `fn route foreign verb law scope requires ensures bounds
-accepted_risk for all in and or implies as let when dispatch on type enum taint
-where GET POST PUT DELETE registry`. `if` and `else` remain lexically reserved only so the parser
-can reject them with the M9a migration diagnostic; they are not part of the
-grammar.
+Reserved words (the lexer's entire table, `syntax/tok.go`): `fn route foreign
+verb law scope requires ensures bounds accepted_risk for all in and or implies
+as let when dispatch on type enum taint where GET POST PUT DELETE registry
+interface impl extends capability world module exposing use`. `if` and `else`
+remain lexically reserved only so the parser can reject them with the M9a
+migration diagnostic; they are not part of the grammar. `read` (interface
+modifier) and `trusted` (foreign modifier) are contextual identifiers, not
+reserved words.
+
+The last two groups are later breaking reservations: `interface`, `impl`,
+`extends`, and `capability` arrived with M18a; `world` with M18b; and `module`,
+`exposing`, and `use` with M19. A pre-M18 program that used one of these as an
+identifier (for example `let world = 1`) now stops at `E_PARSE`; the repair is
+to rename the binding (`let realm = 1`). The reservation is deliberate: each
+word heads a declaration form, so leaving it usable as a name would make the
+header ambiguous.
 
 ## M9a body grammar
 
@@ -907,7 +934,7 @@ Rules:
    | `Clock` | yes | `iso() -> String`; `now() -> Int` |
    | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Row`; `rows() -> List<Row>` |
    | `DbWrite` | no | extends `DbRead`; `delete(id: Int) -> Bool` |
-   | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> String` |
+   | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> Result<String, LookupError>` |
    | `FsWrite` | no | extends `FsRead`; `delete(path: String) -> Unit`; `write(path: String, content: String) -> FsNode` |
    | `NetSend` | no | `send(url: String, body: String) -> Bool` |
    | `Print` | yes | `print(value: String) -> Unit`; `write(value: String) -> Unit` |
@@ -1158,7 +1185,10 @@ Rules:
 
 The table below is the single source of truth (`syntax.BinaryOperators` in
 `syntax/ops.go`), lowest binding power first. Everything is left-associative
-except `implies`, which is right-associative.
+except `implies`, which is right-associative in the table. (`parseImplies`
+currently builds a left-associative chain; that parser/doc mismatch is tracked
+separately.) The `in` row is **claim-tier only** and has no `BinaryOperators`
+entry.
 
 | Level | Operators              | Associativity | Notes                          |
 |-------|------------------------|---------------|--------------------------------|
@@ -1167,6 +1197,8 @@ except `implies`, which is right-associative.
 | 2     | `or`                   | left          |                                |
 | 3     | `and`                  | left          |                                |
 | 4     | `== != < <=`           | left          | comparisons share one level    |
+| 4     | `in`                   | claim only    | membership in a law claim; not |
+|       |                        |               | a body operator (no table row) |
 | 5     | `+ - ++`               | left          | `+` Int; `++` String concat    |
 | 6     | `* / %`                | left          | `* / %` are Int; Go truncation |
 | 7     | unary `-`              | prefix        | binds tighter than `*`         |
@@ -1307,13 +1339,17 @@ Round-trip invariant: `Format(Parse(x))` is a fixed point, and
   override wins. Collisions between derived names are `E_COLLISION` errors
   unless one route takes the override.
 - **GET-safety.** `GET` is safe: a GET route may not take write-class
-  capability parameters. M1 parses and records the method and parameters; M2
-  checks bodies and records the capability effects a signature grants; **M4
-  enforces the declaration-time write-class prohibition as `E_GET_SAFETY`**
-  using heuristic-v1 classification (read-only iff the capability type name or
-  one of its type arguments carries a `Read`/`read` marker or a standalone `ro`
-  token). M14 named a declared read/write classification as the successor to
-  the heuristic; it is not part of M14 and remains a follow-up.
+  capability parameters. The prohibition is a declaration-time `E_GET_SAFETY`
+  (M4, re-specified structurally at M18a). **The M4 name heuristic is
+  retired:** whether a parameter is read-safe is decided from the *declared*
+  interface closure, not from `Read`/`read`/`ro` in the type name. An
+  interface has read authority only when it declares `read`; a GET parameter
+  is safe only when every interface in its closure is declared `read` and the
+  closure is non-empty (deny by default; see M18a rule 7). A head named
+  `FalseReadCapability` that declares `DbWrite` is refused, and a `DbRead`
+  parameter passes by declaration. From M22 the data-dependent misses beneath
+  a read capability are values (`Result.err(LookupError.missing)`), so a safe
+  GET has neither write authority nor an expected-failure crash.
 
 ## Ambiguities resolved while implementing M1 surface syntax
 

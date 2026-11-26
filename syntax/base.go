@@ -283,10 +283,10 @@ func orderedContracts() []Contract {
 // reviewed statement of the contract.
 //
 // Base impls are TRUSTED like Base interfaces (they carry no source position
-// and are skipped by registration diagnostics). A user program cannot
-// re-declare one: the impl-uniqueness check sees a duplicate `impl Ordered for
-// Int` against the Base entry once slice 2 registers Base impls in the project
-// table.
+// and are skipped by registration diagnostics). The checker seeds them into
+// the AuthorityTable when it is built (newAuthorityTable), so a project's
+// `impl Ordered for Int` is seen as a duplicate of the Base entry by the
+// impl-uniqueness check.
 func BaseImpls() []*ImplDecl {
 	return []*ImplDecl{
 		{

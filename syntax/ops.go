@@ -9,9 +9,11 @@ package syntax
 // except `implies`, which is right-associative so `a implies b implies c`
 // reads as `a implies (b implies c)` (matching the claims language).
 
-// Precedence levels. PrecIfExpr is below every infix operator: an if is an
-// expression atom for grouping purposes, but it must be parenthesized when it
-// appears as an operand. PrecPostfix covers calls and field selection.
+// Precedence levels. PrecIfExpr is the lowest sentinel, below every infix
+// operator. It no longer names a construct: `if` was retired at M9a, and the
+// constant survives because it is the natural "no minimum precedence" argument
+// for parseBodyExpr/renderExprPrec and the fallback for unknown operators.
+// PrecPostfix covers calls and field selection.
 const (
 	PrecIfExpr  = 0
 	PrecImplies = 1
