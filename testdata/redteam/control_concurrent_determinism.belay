@@ -1,0 +1,24 @@
+# control_concurrent_determinism.belay — M29's concurrency control for the
+# corpus. Two spawned tasks print; the scheduler's pick order is seeded, so the
+# same seed must reproduce the same interleaving byte for byte. `belay test`
+# runs this fixture twice at the pinned seed and fails on any divergence.
+fn a(out: PrintCapability) -> Int
+{
+  let u: Unit = out.print("a")
+  1
+}
+
+fn b(out: PrintCapability) -> Int
+{
+  let u: Unit = out.print("b")
+  2
+}
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let ta: task = spawner.spawn("a", out)
+  let tb: task = spawner.spawn("b", out)
+  let sa: TaskStatus = spawner.poll(ta)
+  let sb: TaskStatus = spawner.poll(tb)
+  0
+}

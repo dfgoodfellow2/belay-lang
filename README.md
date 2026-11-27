@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M28b implementation**: the surface
+This repository is the compiler. It is the **M29 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -16,6 +16,9 @@ as a subprocess, and reports either a proof or a concrete counterexample, a
 ScratchDb, a logical clock, seeded randomness, print, an audit log, typed
 channels, a deterministic task scheduler, and (M28b) a **real-filesystem tier
 confined to a world's declared `fs_root`s** — a
+**claim runner** (`belay test`, M29) that evaluates laws against deterministic
+concrete samples, replays the red-team corpus against pinned expectations, and
+emits one structured verdict per test, a
 **sandboxed foreign harness** that runs foreign binaries out of process with
 OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
 directory, a per-call timeout), a **C backend** (`belay build`) that lowers the
@@ -589,8 +592,72 @@ real host I/O that is structurally confined to them.
   ("real-fs worlds are interpreter-only at M28b"): the C runtime's fs is not
   root-confined, so emitting it would widen the program's authority.
 
-What remains after M28b: real threads and the OS-backed production boundary,
-**M29 `belay test`**, and wave-3 hardening.
+What remains after M28b: real threads and the OS-backed production boundary
+and wave-3 hardening.
+
+## M29 `belay test`: laws as tests, the corpus runner
+
+M29 closes the CI story. The project already had two gates — `belay check`
+(fast, z3-free) and `belay proof` (sound, solver-backed) — but no single command
+that executes the claims and the security corpus and reports one machine
+readable result. `belay test` is that command.
+
+- **Three test kinds, one outcome shape.** Every record is
+  `{name, kind, verdict, reason}` with `kind` in `law | claim | corpus` and
+  `verdict` in `pass | fail | unproven | unsampleable`. The summary is one JSON
+  document on stdout: `{seed, tests: [...], counts: {pass, fail, unproven,
+  unsampleable, total}}`. Exit 0 means no `fail`; exit 1 means at least one.
+  `unproven` and `unsampleable` are explicit outcomes, not failures: they say
+  what the gate cannot decide rather than hiding it (rule 10).
+- **Laws are executed against concrete inputs.** For each central law,
+  `belay test` binds the quantifier variables to a small deterministic domain
+  (`-2..2` plus the int64 boundaries `MinInt64`, `MinInt64+1`,
+  `MaxInt64-1`, `MaxInt64`) and evaluates the claim with the interpreter's own
+  evaluator — the same `+ - *`/comparison/`and or implies not` fragment the
+  runtime field guards use. A sample that falsifies the claim is a genuine
+  counterexample and fails the test. Boundary values are deliberate: `a - 1 <
+  a` fails at `MinInt64` under wrapping, which a small-numbers sampler misses.
+  Multiple quantifiers use the full Cartesian product when it fits the
+  256-sample budget; beyond that, a boundary sweep per variable plus a
+  seed-derived deterministic fill stays bounded and reproducible.
+- **The limitation is stated, not papered over.** Sampling can refute a
+  universal law (sound) but a passing sample is **evidence, not a proof**. A
+  law outside the honest fragment — a non-Int quantifier (`Route<StudentData>`,
+  `AuditEvent`, `String`) or a claim that calls a predicate (`divisible_by`,
+  `requires_identity_binding`) — is recorded `unsampleable` with the reason.
+  `belay proof` remains the enforcing gate.
+- **Contract claims reuse `check`'s semantics.** `ensures` and law claims from
+  the z3-free prover become tests: `proven` → `pass`, `violated` → `fail`,
+  `unproven` → `unproven` (non-fatal). This is the same advisory boundary
+  `belay check` already documents: the fast gate teaches, the proof gate
+  enforces.
+- **The corpus is content-anchored.** Each fixture in `testdata/redteam/` has a
+  sidecar `name.belay.expect` with `{"tool": "check|proof|run", "expect":
+  "ok|E_CODE"}` (rule 11: the expectation is explicit content, not a naming
+  convention). The runner executes the chosen gate in-process, extracts the
+  first diagnostic code, and compares it. A missing or orphaned sidecar is a
+  failure, not a skip. For `run` entries the fixture is executed twice at the
+  pinned seed and any divergence is a determinism failure — which is how the
+  concurrency control fixture pins M28a's scheduler.
+- **`--seed`** defaults to the fixed value `1` so CI is reproducible;
+  `--seed N` explores a different sample slice and scheduler interleaving. The
+  seed is printed in the summary, so a failing run can be replayed exactly.
+- **A generation-pass finding: `check` and `run` disagree.** Generating the
+  corpus surfaced `w2_h01_control_no_impl.belay`, which `belay check` rejects
+  with `E_NO_CAP` (the route passes an `Int` where `DbRead` is required) while
+  `belay run` exits 0. `run` performs the body check but does not consume the
+  same-file call-requirement obligations that `check` does. The corpus pins the
+  check behavior (`E_NO_CAP`); the divergence is recorded here honestly and is
+  a candidate for a later hardening pass, not silently blessed.
+
+**Real vs deferred.** Real: the runner, the sampler domain and evaluator reuse,
+the three test kinds, the sidecar corpus and its generation pass, the
+determinism check, and structured verdicts with nonzero exit. Deferred:
+sampling *as proof* (never — `belay proof` is the proof gate), non-Int sampled
+domains (strings/records/routes), and property-based input generation beyond
+the bounded deterministic domain.
+
+What remains after M29: wave-3 hardening (six subagent runs).
 
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
@@ -616,7 +683,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M28b
+## Status: M29
 
 | Piece | State |
 |---|---|
@@ -774,9 +841,17 @@ base kept small and machine-checked.
 | Confined read misses are `Result` values; write/delete denials are `E_FS_CONFINE` (M28b) | done |
 | Sandbox and real tiers produce the same value shapes for the same program (M28b) | done |
 | Real-fs worlds are interpreter-only: `belay build` refuses with `E_BUILD` (M28b) | done |
+| `belay test`: laws evaluated over a bounded deterministic Int domain (`-2..2` + int64 boundaries), seeded (M29) | done |
+| Law sampler reuses the runtime evaluator; a false sample is a counterexample, a pass is evidence not proof (M29) | done |
+| Non-Int or call-shaped laws are `unsampleable` with a reason, never silently skipped (M29) | done |
+| Contract claims as tests: violated fails, unproven is non-fatal (matching `check`) (M29) | done |
+| Red-team corpus sidecars `{tool, expect}`; missing and orphaned sidecars both fail (M29) | done |
+| Corpus `run` entries execute twice per seed; divergence is a determinism failure (M29) | done |
+| `belay test` emits `{seed, tests, counts}`, exits 1 on any fail; `--seed` default 1 (M29) | done |
+| Generation pass verified all 46 corpus sidecars; the `check`/`run` divergence is recorded (M29) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_FS_CONFINE`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
-| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
+| CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `test`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
 | Capability parameters and effect recording (opaque results) | done |
@@ -1461,6 +1536,10 @@ go run ./cmd/belay proof testdata/proof_len_append.belay # len-append push rewri
 go run ./cmd/belay run backend/testdata/differential/collections.belay # lists/maps/comprehensions
 go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: PROVEN by construction
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
+go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
+go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
+go run ./cmd/belay test                               # the red-team corpus: 46 pinned verdicts
+go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
 /tmp/run_demo                                    # byte-identical to `run --seed 42`
@@ -1490,7 +1569,9 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, build, migrate
+  cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, test, build, migrate
+  cmd/belay/test.go          # M29 `test`: law sampling, contract claims, corpus runner,
+                             #   structured verdicts, seeded determinism, exit 1 on failure
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
@@ -1639,6 +1720,8 @@ belay/
                              #   E_FS_CONFINE vs lookup-value split
   interp/real_fs_test.go     # M28b: confinement table, symlink escape, parity,
                              #   root content-check, sandbox-default pin
+  interp/lawsample.go        # M29 concrete law sampler: bounded Int domain, boundary sweep,
+                             #   seeded fill, honest unsampleable verdicts
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
@@ -1651,7 +1734,8 @@ belay/
   testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
   testdata/chan_roundtrip.belay # M27 channel contract: PROVEN value law
                              #   (delivery is runtime-tested, not proof-modeled)
-  testdata/redteam/          # M22 soundness regressions: every attacker bypass
+  testdata/redteam/          # M22 soundness regressions: every attacker bypass,
+                             #   plus M29 `.belay.expect` sidecars `{tool, expect}`
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

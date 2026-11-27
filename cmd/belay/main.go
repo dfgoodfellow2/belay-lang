@@ -1,24 +1,25 @@
 // Command belay is the Belay compiler driver.
 //
-// M5b wires the syntax, fmt, errors, check, proof, interpreter, backend, and
-// foreign harness libraries into six subcommands:
+// The driver wires the syntax, fmt, errors, check, proof, interpreter, backend,
+// and foreign harness libraries into these subcommands:
 //
 //	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
 //	belay parse [file ...]      parse and print a JSON summary per file
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
+//	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
 //	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
 //
 // Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
-// The exit codes are 0 for success, 1 for I/O failures, 2 for program errors
-// (parse errors, name collisions, type mismatches, unknown symbols, typed
-// holes, a violated claim with a counterexample, an unsupported C-backend
-// construct, or a failing C compiler), 3 for a proof the M3 gate cannot decide,
-// and 4 for a runtime failure in the gym (E_FUEL, a runtime E_HOLE, E_FOREIGN,
-// E_NO_MAIN, or E_RUNTIME). Unknown is not a proof: exit 3 is deliberately
+// The exit codes are 0 for success, 1 for I/O failures or any failing `belay
+// test` record, 2 for program errors (parse errors, name collisions, type
+// mismatches, unknown symbols, typed holes, a violated claim with a
+// counterexample, an unsupported C-backend construct, or a failing C
+// compiler), 3 for a proof the M3 gate cannot decide, and 4 for a runtime
+// failure in the gym (E_FUEL, a runtime E_HOLE, E_FOREIGN, E_NO_MAIN, or E_RUNTIME). Unknown is not a proof: exit 3 is deliberately
 // distinct from exit 2. A stopped program is not a wrong program: exit 4 is
 // deliberately distinct from exit 2.
 package main
@@ -57,6 +58,10 @@ Commands:
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
+  test [--seed N] [--corpus DIR] [file ...]  run laws-as-tests (bounded,
+                        deterministic concrete sampling), contract claims, and
+                        the red-team corpus; structured JSON verdicts on stdout,
+                        exit 1 on any failure
   migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
   build [--seed N] [file] -o out  parse, check, lower to C, and compile a
@@ -98,6 +103,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProof(args[1:], stdin, stdout, stderr)
 	case "run":
 		return runRun(args[1:], stdin, stdout, stderr)
+	case "test":
+		return runTest(args[1:], stdin, stdout, stderr)
 	case "build":
 		return runBuild(args[1:], stdin, stdout, stderr)
 	case "migrate":

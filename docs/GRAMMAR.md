@@ -2179,8 +2179,75 @@ Real: the declaration syntax, load-time content checking, the primary-root
 model, the real/sandbox split, structural path confinement (absolute, relative,
 `..`, symlinks), the value/`E_FS_CONFINE` split, and the sandbox-parity tests.
 Deferred: multiple-root search semantics beyond "primary + host-absolute" (the
-first root owns relative paths), race-proof enforcement, an OS sandbox, and
-**M29 `belay test`**.
+first root owns relative paths), race-proof enforcement, and an OS sandbox.
+M29 lands `belay test`; see the next section.
+
+## M29 `belay test`
+
+```ebnf
+TestCommand := "test" ["--seed" INT] ["--corpus" PATH] [FILE ...]
+Sidecar     := "{" "tool" ":" ("check" | "proof" | "run")
+               "," "expect" ":" ("ok" | DIAG_CODE) "}"
+TestRecord  := "{" "name" ":" STRING "," "kind" ":" KIND
+               "," "verdict" ":" VERDICT ["," "reason" ":" STRING] "}"
+KIND        := "law" | "claim" | "corpus"
+VERDICT     := "pass" | "fail" | "unproven" | "unsampleable"
+Summary     := "{" "seed" ":" INT "," "tests" ":" "[" TestRecord* "]"
+               "," "counts" ":" Counts "}"
+Counts      := "{" "pass" ":" INT "," "fail" ":" INT
+               "," "unproven" ":" INT "," "unsampleable" ":" INT
+               "," "total" ":" INT "}"
+```
+
+1. **Laws are executed, not read.** For every central `law`, the runner binds
+   each quantifier to a concrete `Int` from a fixed domain: `-2..2` plus
+   `INT64_MIN`, `INT64_MIN+1`, `INT64_MAX-1`, `INT64_MAX`. It evaluates every
+   claim with the interpreter's runtime claim evaluator (arithmetic `+ - *`,
+   comparisons, `and`/`or`/`implies`, `not`). A sample that falsifies a claim is
+   a genuine counterexample and the record is `fail` with the sample in the
+   reason.
+2. **Sampling is bounded, deterministic, boundary-inclusive — and not a
+   proof.** With several quantifiers the full Cartesian product is used when it
+   fits the 256-sample budget; beyond that the runner keeps a one-variable
+   boundary sweep (the other variables at zero) and fills the rest from a
+   stream seeded by `--seed`. The default seed is the fixed value `1`, so CI is
+   reproducible. A passing sample is recorded `pass` with reason text saying it
+   is evidence, not proof. The enforcing gate remains `belay proof`.
+3. **Unsampleable is an outcome.** A law whose quantifier is not `Int`
+   (`String`, `Route<StudentData>`, `AuditEvent`, ...) or whose claim calls a
+   predicate (a citation such as `divisible_by` or
+   `requires_identity_binding`) is recorded `unsampleable` with the reason. It
+   is never silently skipped or counted as a pass (rule 10).
+4. **Contract claims reuse `check`.** The z3-free prover's `ensures` and law
+   records become `claim` tests: `proven` -> `pass`, `violated` -> `fail`,
+   `unproven` -> `unproven` (non-fatal). This mirrors the existing boundary:
+   `belay check` teaches, `belay proof` enforces.
+5. **The corpus expectation is content, not a name (rule 11).** Every
+   `testdata/redteam/name.belay` has a sidecar `name.belay.expect`:
+   `{"tool": "check|proof|run", "expect": "ok|E_CODE"}`. The runner executes
+   that gate in-process, extracts the first diagnostic code from stderr, and
+   compares. `ok` means exit 0; `E_CODE` means nonzero with that first code.
+   A missing sidecar, an undecodable sidecar, an empty `expect`, and an orphaned
+   sidecar (no matching fixture) are all `fail` records.
+6. **`run` entries are determinism tests.** A corpus `run` entry executes twice
+   at the pinned seed; differing output, diagnostics, or exit code fails the
+   record. This is how M28a's scheduler is pinned from the CLI
+   (`control_concurrent_determinism.belay`).
+7. **Exit codes.** `belay test` writes one JSON summary to stdout. Exit `0`
+   means no record has verdict `fail`; exit `1` means at least one does.
+   `unproven` and `unsampleable` do not fail: they are explicit statements of
+   what was not decided.
+8. **Selection.** Named files contribute law and claim tests. With no files,
+   the runner uses the default corpus `testdata/redteam`. With files, the
+   corpus is included only when `--corpus` is given explicitly.
+9. **Generation pass.** The committed sidecars were produced by
+   `BELAY_UPDATE_EXPECT=1 go test ./cmd/belay -run TestTestCorpusExpectations`:
+   the human-chosen `tool` is preserved and only `expect` is refreshed from
+   actual behavior. Generation surfaced a real divergence: `belay check`
+   rejects `w2_h01_control_no_impl.belay` with `E_NO_CAP` while `belay run`
+   exits 0, because `run` does not consume same-file call-requirement
+   obligations. The corpus pins the `check` verdict; the divergence is recorded
+   and left for a later hardening pass.
 
 ## M14a user-defined types and field claims
 
