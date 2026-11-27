@@ -288,13 +288,16 @@ func isMarker(t *syntax.Type, name string) bool {
 func (c *checker) setPrincipalContext(params []syntax.Param) {
 	c.hasPrincipal = false
 	c.principalRoles = nil
+	c.principalParam = ""
 	c.principalWrite = false
+	c.scopeDerived = false
 	for _, p := range params {
 		info := principalTypeInfo(FromSyntax(p.Type).String())
 		if !info.OK {
 			continue
 		}
 		c.hasPrincipal = true
+		c.principalParam = p.Name
 		c.principalRoles = append(c.principalRoles, info.Roles...)
 		c.principalWrite = c.principalWrite || info.Write
 		return
@@ -337,6 +340,7 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		if !ok {
 			return UnknownType(), true
 		}
+		c.scopeDerived = true
 		scopeText, missing := c.scopeForRoles(info.Roles)
 		if len(missing) > 0 {
 			c.add(belayerr.Scope(x.Line, x.Col,
@@ -564,7 +568,265 @@ func (c *checker) checkScopeKey(fs *FunctionSummary, scope *Scope, x *syntax.Cal
 	c.checkExpr(fs, scope, x.Args[idx], UnknownType(), "row key of `"+method+"`")
 }
 
-// --- widening and escapes ------------------------------------------------
+// --- R7: the world blanket and route policy ------------------------------
+
+// routeIdentityInfo summarizes a route's principal parameters.
+func routeIdentityInfo(params []syntax.Param) (has, write bool) {
+	for _, p := range params {
+		info := principalTypeInfo(FromSyntax(p.Type).String())
+		if !info.OK {
+			continue
+		}
+		has = true
+		write = write || info.Write
+	}
+	return has, write
+}
+
+// hasSessionParam reports whether a route carries a Session in any position.
+func hasSessionParam(params []syntax.Param) bool {
+	for _, p := range params {
+		if containsHead(p.Type, "Session") {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyGuestSessions reports whether every Session parameter is the pre-login
+// `Session<Guest>` state. The login route is the one public route allowed to
+// carry it.
+func onlyGuestSessions(params []syntax.Param) bool {
+	found := false
+	for _, p := range params {
+		if !containsHead(p.Type, "Session") {
+			continue
+		}
+		found = true
+		if !sessionIsGuest(p.Type) {
+			return false
+		}
+	}
+	return found
+}
+
+// sessionIsGuest reports whether a Session type names the Guest state at every
+// union alternative.
+func sessionIsGuest(t *syntax.Type) bool {
+	if t == nil {
+		return false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if !sessionIsGuest(alt) {
+				return false
+			}
+		}
+		return true
+	}
+	if t.Kind != syntax.TypeName || t.Name != "Session" {
+		return false
+	}
+	if len(t.Args) == 0 {
+		return true
+	}
+	state := t.Args[0]
+	return state.Kind == syntax.TypeName && state.Name == "Guest"
+}
+
+// hasIdentitySource reports whether a route parameter is an Identity
+// capability/interface.
+func (c *checker) hasIdentitySource(params []syntax.Param) bool {
+	for _, p := range params {
+		typ := FromSyntax(p.Type)
+		if !c.auth.IsAuthority(typ) {
+			continue
+		}
+		head, ok := c.auth.HeadOf(typ)
+		if !ok {
+			continue
+		}
+		for _, name := range c.auth.closureNames(head) {
+			if name == "Identity" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLoginRoute recognizes the login template: `public`, a state-changing
+// method, the pre-login Guest session, and the Identity source. Its only state
+// change is the session mint inside the audited core, so it is the documented
+// `public` write exception.
+func (c *checker) isLoginRoute(x *syntax.RouteDecl) bool {
+	return x.Public && x.Method != "GET" && onlyGuestSessions(x.Params) && c.hasIdentitySource(x.Params)
+}
+
+// hasAtMost reports whether the declaration declares the `at_most` policy
+// clause `public_write` requires.
+func hasAtMost(contracts []syntax.Contract) bool {
+	for _, ct := range contracts {
+		if ct.Verb.Name == "at_most" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRoutePolicy applies R7 and the M36b session typestate to one route.
+// Every route is identity-required by default; `public` (read-only anonymous)
+// and `public_write` (a named anonymous write) are the only exceptions, and
+// both are enumerated by the derived route law.
+func (c *checker) checkRoutePolicy(x *syntax.RouteDecl, site syntax.DeclSite) {
+	hasP, writeP := routeIdentityInfo(x.Params)
+	routeName := x.Path
+	anonymous := x.Public || x.PublicWrite
+
+	// 1. Identity is the default. A route with no Principal must say why.
+	if !hasP {
+		if param, typ, boundBy, ok := c.boundParam(x.Params); ok {
+			if anonymous {
+				c.add(belayerr.SessionErr(site.Line, site.Col,
+					"`"+x.Method+" "+routeName+"` is anonymous but takes identity-bound `"+param+": "+typ+"` (R7)",
+					"a public/public_write route cannot carry an identity-bound capability",
+					"remove `"+param+"`, or add `p: Principal<Role>` and drop the public mark",
+					"the bound interface is `"+boundBy+"`"))
+			} else {
+				role := "Role"
+				if roles := c.roleNames(); len(roles) > 0 {
+					role = roles[0]
+				}
+				c.add(belayerr.NoIdentity(site.Line, site.Col,
+					"route `"+routeName+"`", param, typ, boundBy,
+					"add `p: Principal<"+role+">` (the identity enters at a parameter)",
+					"or mark the route `public` if it serves no per-user data",
+					"`binds_identity` is declared on `"+boundBy+"`: the capability alone is not authority to read rows"))
+			}
+		} else if !anonymous {
+			hints := []string{}
+			if roles := c.roleNames(); len(roles) > 0 {
+				hints = append(hints, "declared roles: "+strings.Join(roles, ", "))
+			}
+			c.add(belayerr.NoIdentityRoute(site.Line, site.Col, x.Method+" "+routeName, hints...))
+		}
+	}
+
+	// 2. A public route is genuinely anonymous.
+	if x.Public && hasP {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"route `"+routeName+"` is marked `public` but declares a Principal",
+			"a public route cannot require identity: remove one",
+			"`public` means read-only anonymous; per-user data takes a Principal"))
+	}
+	if anonymous && hasSessionParam(x.Params) {
+		// The login template is the one allowed anonymous Session: it carries
+		// the pre-login Guest state and mints the authenticated session inside
+		// the audited core. Any other anonymous Session is E_SESSION.
+		login := x.Public && onlyGuestSessions(x.Params) && c.hasIdentitySource(x.Params)
+		if !login {
+			c.add(belayerr.SessionErr(site.Line, site.Col,
+				"anonymous route `"+routeName+"` takes a `Session` (R7)",
+				"a public/public_write route may not read a session: E_SESSION",
+				"the login route is `public` and mints its session inside the audited core",
+				"signup/reset is `public_write` with Tainted inputs and Identity"))
+		}
+	}
+
+	// 3. The CSRF write bit is the state-changing route's authority.
+	if x.Method == "GET" && hasP && writeP {
+		c.add(belayerr.SessionErr(site.Line, site.Col,
+			"GET route `"+routeName+"` declares a write principal (E_SESSION)",
+			"a GET must be safe: use `Principal<Role>`",
+			"a write needs a non-GET method and `identity.verify_csrf`"))
+	}
+	if x.Method != "GET" && hasP && !writeP {
+		c.add(belayerr.SessionErr(site.Line, site.Col,
+			"state-changing route `"+routeName+"` declares a read principal (E_SESSION)",
+			"use `p: Principal<Role, Write>`; the harness mints it only from a CSRF-verified session",
+			"the login template calls `identity.verify_csrf(session, token)` for unsafe methods"))
+	}
+
+	// 4. `public_write` is a recognized declaration, never an ambient default.
+	// The login template is the documented `public` write exception: its only
+	// state change is the session mint inside the audited core.
+	if x.Public && x.Method != "GET" && !c.isLoginRoute(x) {
+		c.add(belayerr.SessionErr(site.Line, site.Col,
+			"state-changing route `"+routeName+"` is marked only `public` (E_SESSION)",
+			"mark it `public_write` and name its write authority",
+			"`public` is read-only anonymous; an anonymous write is a visible declaration"))
+	}
+	if x.PublicWrite {
+		if x.Method == "GET" {
+			c.add(belayerr.SessionErr(site.Line, site.Col,
+				"`public_write` route `"+routeName+"` is a GET (E_SESSION)",
+				"an anonymous write needs a non-GET method",
+				"a safe anonymous read is `public`"))
+		}
+		if !hasAtMost(x.Contracts) {
+			c.add(belayerr.SessionErr(site.Line, site.Col,
+				"`public_write` route `"+routeName+"` declares no rate policy (E_SESSION)",
+				"add `requires at_most(N, subject)` so the anonymous write is bounded",
+				"an anonymous write must carry its rate limit and audit"))
+		}
+		for _, p := range x.Params {
+			typ := FromSyntax(p.Type)
+			if typ.Unknown || c.auth.IsAuthority(typ) || containsHead(p.Type, "Session") || containsHead(p.Type, "Principal") {
+				continue
+			}
+			if !typ.IsTainted() && typ.Text == "String" {
+				c.add(belayerr.SessionErr(site.Line, site.Col,
+					"`public_write` route `"+routeName+"` takes a clean `String` (`"+p.Name+"`, E_SESSION)",
+					"anonymous inputs are untrusted: declare them `Tainted<String>`",
+					"the audited core validates the credential, not the route"))
+			}
+		}
+	}
+}
+
+// RouteLaw renders the derived central law: the route enumeration itself is the
+// proof that no route is unaccounted. It is computed from declarations, never
+// authored, so it cannot be forgotten or weakened.
+func RouteLaw(files ...*syntax.File) string {
+	var total, public, publicWrite int
+	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			r, ok := d.(*syntax.RouteDecl)
+			if !ok {
+				continue
+			}
+			total++
+			if r.Public {
+				public++
+			}
+			if r.PublicWrite {
+				publicWrite++
+			}
+		}
+	}
+	return fmt.Sprintf("no_route_without_identity: %d routes, %d public, %d public_write, all accounted",
+		total, public, publicWrite)
+}
+
+// recordScopeProvenance records a `scoped_to` contract as discharged BY SCOPE
+// when the body derived a scope from a Principal. This is the M36b provenance
+// elaboration: the claim no longer becomes an unproven obligation. The
+// provider's filter correctness remains the audited boundary.
+func (c *checker) recordScopeProvenance(contracts []syntax.Contract) {
+	if !c.scopeDerived || len(c.summary.Functions) == 0 {
+		return
+	}
+	fs := &c.summary.Functions[len(c.summary.Functions)-1]
+	for _, ct := range contracts {
+		if ct.Verb.Name != "scoped_to" && !strings.Contains(ct.Canonical(), "scoped_to") {
+			continue
+		}
+		fs.ScopeProven = append(fs.ScopeProven, ct.Canonical())
+	}
+}
 
 // checkScopeWiden reports R6 widening/escape when a DbScope value flows into a
 // position that is not the same scope (or a narrowed read view of it).

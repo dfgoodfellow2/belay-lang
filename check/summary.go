@@ -104,13 +104,35 @@ type FunctionSummary struct {
 	// a caller-guaranteed fact, so every call site must PROVE that fact; the
 	// gate treats an undecided call obligation to this callee as an error.
 	RequiresDischarge bool
-	Line              int
-	Col               int
+	// ScopeProven lists `scoped_to` contract lines discharged by a scoped read
+	// in the body (M36b provenance elaboration). They do not become unproven
+	// obligations; the provider's predicate is still the audited boundary.
+	ScopeProven []string
+	// LiveObligations records the runtime `live(p)` checks this declaration
+	// requires. Time is not statically decidable, so each entry is an honest
+	// runtime obligation (kind: runtime, reason: time-dependent), never a
+	// silent skip.
+	LiveObligations []LiveObligation
+	Line            int
+	Col             int
+}
+
+// LiveObligation is one runtime session-liveness check. The harness re-checks
+// expiry at the declaration's identity boundary; failure is a Result value
+// (AuthError.expired) or a fail-closed abort of a Unit effect.
+type LiveObligation struct {
+	Principal string
+	Role      string
+	Line      int
+	Col       int
 }
 
 // Summary is the per-file result of body checking.
 type Summary struct {
 	Functions []FunctionSummary
+	// RouteLaw is the derived central law (M36b): the route enumeration is the
+	// proof that every route is identity-accounted.
+	RouteLaw string
 }
 
 // Function returns the summary for name, if present.

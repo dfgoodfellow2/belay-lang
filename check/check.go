@@ -311,19 +311,20 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkIdentityParams("fn `"+x.Name+"`", x.Params, site, false)
 			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
+			c.recordScopeProvenance(x.Contracts)
 			c.requires = nil
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
 			c.auditContractsBody(x.Name, x.Params, x.Contracts, x.BodyParsed, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
-			// M36a R3: the route form gets no exemption from the identity
-			// rule. The `public`/`public_write` mark changes the hint, not
-			// the structural requirement: an anonymous route cannot carry
-			// identity-bound authority.
-			c.checkIdentityParams("route `"+x.Path+"`", x.Params, site, x.Public || x.PublicWrite)
+			// M36b R7: every route is identity-required by default; public and
+			// public_write are the enumerated exceptions, and the session write
+			// bit is CSRF-relevant by type.
+			c.checkRoutePolicy(x, site)
 			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
+			c.recordScopeProvenance(x.Contracts)
 			c.requires = nil
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
@@ -378,6 +379,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.auditLaw(x, site)
 		}
 	}
+	c.summary.RouteLaw = RouteLaw(f)
 	return &Result{Errors: c.errs, Summary: c.summary, Claims: c.contractClaims, Instantiations: c.instantiations}
 }
 
@@ -405,8 +407,12 @@ type checker struct {
 	// unscoped row verb in a handler that has identity.
 	hasPrincipal   bool
 	principalRoles []string
+	principalParam string
 	principalWrite bool
-	module         *ModuleContext
+	// scopeDerived records whether the current body derived a scope from its
+	// Principal; it turns a `scoped_to` contract into a discharge.
+	scopeDerived bool
+	module       *ModuleContext
 	// verbParams indexes composite verbs by declared parameter names (M24).
 	verbParams map[string][]string
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
@@ -635,6 +641,17 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 		Return: c.typeFromSyntax(ret),
 		Line:   site.Line,
 		Col:    site.Col,
+	}
+	// M36b: every declaration with a Principal carries a runtime `live(p)`
+	// obligation. Expiry is time-dependent, so the obligation is recorded, not
+	// silently assumed; the harness fails closed at the identity boundary.
+	if c.hasPrincipal {
+		fs.LiveObligations = append(fs.LiveObligations, LiveObligation{
+			Principal: c.principalParam,
+			Role:      strings.Join(c.principalRoles, " | "),
+			Line:      site.Line,
+			Col:       site.Col,
+		})
 	}
 	c.add(c.checkResultSignature(name, ret, site))
 	c.checkSignatureTypes(params, ret, typeParams, site, kind+" `"+name+"`")

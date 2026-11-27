@@ -224,3 +224,186 @@ fn leak(p: Principal<Student>, db: DbRead) -> Int
 		t.Fatalf("scope-to-authority call = %v, want E_SCOPE", p.AllErrors())
 	}
 }
+
+// --- M36b batch 2: the blanket, CSRF-by-type, live obligations --------------
+
+func TestRouteBlanketRequiresPublicOrPrincipal(t *testing.T) {
+	res := checkSource(t, `route GET /health () -> String
+{
+  "ok"
+}
+`)
+	errs := errorsWithCode(res.Errors, belayerr.ENoIdentity)
+	if len(errs) != 1 {
+		t.Fatalf("blanket E_NO_IDENTITY = %d, want 1: %v", len(errs), res.Errors)
+	}
+	if !strings.Contains(strings.Join(errs[0].Hints, "\n"), "public") {
+		t.Errorf("hints should name the public escape: %v", errs[0].Hints)
+	}
+}
+
+func TestPublicRouteCannotRequireIdentity(t *testing.T) {
+	res := checkSource(t, `role Student
+route GET /x public (p: Principal<Student>) -> Int
+{
+  0
+}
+`)
+	if errs := errorsWithCode(res.Errors, belayerr.EType); len(errs) != 1 {
+		t.Fatalf("public+Principal = %v, want one E_TYPE", res.Errors)
+	}
+}
+
+func TestStateChangingRouteNeedsWritePrincipal(t *testing.T) {
+	res := checkSource(t, `role Student
+route POST /note (p: Principal<Student>) -> Int
+{
+  0
+}
+`)
+	if errs := errorsWithCode(res.Errors, belayerr.ESession); len(errs) != 1 {
+		t.Fatalf("POST read principal = %v, want one E_SESSION", res.Errors)
+	}
+}
+
+func TestGetRouteCannotUseWritePrincipal(t *testing.T) {
+	res := checkSource(t, `role Student
+route GET /note (p: Principal<Student, Write>) -> Int
+{
+  0
+}
+`)
+	if errs := errorsWithCode(res.Errors, belayerr.ESession); len(errs) != 1 {
+		t.Fatalf("GET write principal = %v, want one E_SESSION", res.Errors)
+	}
+}
+
+func TestAnonymousRouteCannotTakeSession(t *testing.T) {
+	res := checkSource(t, `role Student
+route GET /me public (session: Session<Student>) -> Int
+{
+  0
+}
+`)
+	if errs := errorsWithCode(res.Errors, belayerr.ESession); len(errs) == 0 {
+		t.Fatalf("public Session = %v, want E_SESSION", res.Errors)
+	}
+}
+
+func TestPublicWriteNeedsAtMost(t *testing.T) {
+	missing := checkSource(t, `route POST /signup public_write
+  (email: Tainted<String>, identity: IdentityCapability, id: Int) -> Int
+{
+  0
+}
+`)
+	if errs := errorsWithCode(missing.Errors, belayerr.ESession); len(errs) != 1 {
+		t.Fatalf("public_write without at_most = %v, want one E_SESSION", missing.Errors)
+	}
+
+	clean := checkSource(t, `route POST /signup public_write
+  (email: Tainted<String>, identity: IdentityCapability, id: Int) -> Int
+  requires at_most(10, id)
+{
+  0
+}
+`)
+	if len(clean.Errors) != 0 {
+		t.Fatalf("public_write with at_most = %v, want none", clean.Errors)
+	}
+}
+
+func TestLoginTemplateStaysPublic(t *testing.T) {
+	res := checkFixture(t, "identity/login_gym.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("login template errors = %v, want none", res.Errors)
+	}
+}
+
+func TestRouteLawIsDerived(t *testing.T) {
+	p := check.LoadProject([]check.Source{{Name: "r.belay", Src: []byte(`role Student
+route GET /health public () -> Int
+{
+  0
+}
+
+route POST /signup public_write
+  (email: Tainted<String>, identity: IdentityCapability, id: Int) -> Int
+  requires at_most(10, id)
+{
+  0
+}
+
+route GET /me (p: Principal<Student>) -> Int
+{
+  0
+}
+`)}})
+	want := "no_route_without_identity: 3 routes, 1 public, 1 public_write, all accounted"
+	if p.RouteLaw != want {
+		t.Fatalf("route law = %q, want %q", p.RouteLaw, want)
+	}
+}
+
+func TestLiveObligationIsRecorded(t *testing.T) {
+	res := checkSource(t, `role Student
+scope Student(id: Int) for Student
+
+fn peek(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", res.Errors)
+	}
+	var live int
+	for _, fn := range res.Summary.Functions {
+		live += len(fn.LiveObligations)
+	}
+	if live != 1 {
+		t.Fatalf("live obligations = %d, want 1", live)
+	}
+	obs := check.ObligationsForFile("x.belay", res)
+	found := false
+	for _, o := range obs {
+		if o.Kind == check.ObligationRuntime && strings.Contains(o.Claim, "live(") {
+			found = true
+			if !strings.Contains(o.Reason, "time-dependent") {
+				t.Errorf("runtime obligation reason = %q", o.Reason)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("obligations = %v, want a runtime live entry", obs)
+	}
+}
+
+func TestScopedToIsDischargedByScope(t *testing.T) {
+	res := checkSource(t, `role Student
+scope Student(id: Int) for Student
+
+fn peek(p: Principal<Student>, db: DbRead, id: Int) -> Int
+  requires scoped_to(p, id)
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", res.Errors)
+	}
+	var proven int
+	for _, fn := range res.Summary.Functions {
+		proven += len(fn.ScopeProven)
+	}
+	if proven != 1 {
+		t.Fatalf("scoped_to discharges = %d, want 1", proven)
+	}
+	for _, o := range check.ObligationsForFile("x.belay", res) {
+		if strings.Contains(o.Claim, "scoped_to") {
+			t.Fatalf("scoped_to leaked as an obligation: %+v", o)
+		}
+	}
+}

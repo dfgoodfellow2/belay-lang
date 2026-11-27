@@ -1,4 +1,4 @@
-route GET /leak
+route GET /leak public
   (input: Tainted<String>)
 {
   input

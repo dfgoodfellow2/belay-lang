@@ -107,6 +107,10 @@ type Project struct {
 	// World is the selected capability profile for this check. Empty means
 	// `demo`, the gym's profile and the default world.
 	World string
+	// RouteLaw is the derived M36b blanket law over every project route:
+	// `no_route_without_identity: N routes, M public, K public_write, all
+	// accounted`. It is computed, never authored.
+	RouteLaw string
 	// Modules maps a module name to its registration (M19). Every parsed file
 	// contributes one module; duplicates are E_COLLISION.
 	Modules map[string]*Module
@@ -467,8 +471,21 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	p.checkImplDecls()
 	p.indexFunctions()
 	p.resolveCalls()
+	p.RouteLaw = projectRouteLaw(p.Files)
 
 	return p
+}
+
+// projectRouteLaw renders the derived blanket law over every parsed project
+// file.
+func projectRouteLaw(files []*ProjectFile) string {
+	asts := make([]*syntax.File, 0, len(files))
+	for _, pf := range files {
+		if pf.AST != nil {
+			asts = append(asts, pf.AST)
+		}
+	}
+	return RouteLaw(asts...)
 }
 
 // registerModules builds the M19 module table. Each parsed file contributes one

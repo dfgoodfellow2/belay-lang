@@ -36,6 +36,10 @@ const (
 	ObligationContract   = "contract"
 	ObligationLaw        = "law"
 	ObligationFieldGuard = "field-claim-guard"
+	// ObligationRuntime is a check the runtime must perform because the
+	// property is not statically decidable. M36b's `live(p)` (session expiry)
+	// is the first entry: it is recorded so it is never silently skipped.
+	ObligationRuntime = "runtime"
 )
 
 // ObligationsForFile projects one checked file's advisory records into the
@@ -51,8 +55,22 @@ func ObligationsForFile(name string, res *Result) []Obligation {
 		return nil
 	}
 	out := make([]Obligation, 0, len(res.Claims))
+	// A `scoped_to` claim is discharged BY SCOPE when the body derived a scope
+	// from the Principal (M36b provenance elaboration). Suppress exactly that
+	// obligation; the provider's filter correctness remains the audit boundary.
+	scopeProven := make(map[string]bool)
+	if res.Summary != nil {
+		for _, fn := range res.Summary.Functions {
+			if len(fn.ScopeProven) > 0 {
+				scopeProven[fn.Name] = true
+			}
+		}
+	}
 	for _, c := range res.Claims {
 		if c.Status != ClaimUnproven {
+			continue
+		}
+		if scopeProven[c.Function] && strings.Contains(c.Claim, "scoped_to") {
 			continue
 		}
 		kind := ObligationContract
@@ -71,6 +89,15 @@ func ObligationsForFile(name string, res *Result) []Obligation {
 		return out
 	}
 	for _, fn := range res.Summary.Functions {
+		for _, live := range fn.LiveObligations {
+			out = append(out, Obligation{
+				Surface: surface(name, live.Line, live.Col),
+				Kind:    ObligationRuntime,
+				Claim:   "live(" + live.Principal + ": Principal<" + live.Role + ">)",
+				Reason:  "time-dependent: session expiry is not statically decidable",
+				Decide:  "the harness re-checks expiry at every identity-bound call; failure is AuthError.expired or a fail-closed abort",
+			})
+		}
 		for _, fc := range fn.FieldChecks {
 			out = append(out, Obligation{
 				Surface: surface(name, fc.Line, fc.Col),

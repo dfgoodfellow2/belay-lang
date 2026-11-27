@@ -131,6 +131,7 @@ type summary struct {
 	File        string                `json:"file"`
 	Decls       int                   `json:"decls"`
 	OK          bool                  `json:"ok"`
+	RouteLaw    string                `json:"route_law,omitempty"`
 	FieldChecks []check.FieldCheck    `json:"field_checks,omitempty"`
 	Claims      []check.ContractClaim `json:"claims,omitempty"`
 }
@@ -371,7 +372,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(pf.Errors) > 0 {
 			continue
 		}
-		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, FieldChecks: allFieldChecks(pf.Result), Claims: contractClaims(pf.Result)}); err != nil {
+		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, RouteLaw: project.RouteLaw, FieldChecks: allFieldChecks(pf.Result), Claims: contractClaims(pf.Result)}); err != nil {
 			fmt.Fprintf(stderr, "belay check: write summary: %v\n", err)
 			code = atLeast(code, 1)
 		}

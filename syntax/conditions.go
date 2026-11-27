@@ -75,6 +75,7 @@ var BaseConditionVerbs = map[string]ConditionVerb{
 // These names are deliberately unqualified, matching the design's "core verbs
 // and project composites are unqualified; imported packs are qualified" rule.
 var CoreContractVerbs = []string{
+	"at_most",
 	"live",
 	"pins",
 	"precedes",

@@ -927,6 +927,21 @@ func NoIdentity(line, col int, where, param, typ, boundBy string, hints ...strin
 	return newErr(ENoIdentity, line, col, msg, hints)
 }
 
+// NoIdentityRoute builds the M36b world-blanket E_NO_IDENTITY diagnostic: a
+// route with no Principal must be marked `public` (read-only anonymous) or
+// `public_write` (a named anonymous write). It is the route-table form of the
+// forgotten-login hole: nothing is unaccounted by default.
+func NoIdentityRoute(line, col int, route string, hints ...string) *Err {
+	hs := append([]string{
+		"add `p: Principal<Role>` if the route serves per-user data",
+		"or mark it `public` if it is read-only anonymous (health, login, static)",
+		"or mark it `public_write` with its write authority if it is signup/reset",
+		"the blanket is proved by enumeration: every route is accounted",
+	}, hints...)
+	return newErr(ENoIdentity, line, col,
+		"route `"+route+"` declares no Principal and is not `public`/`public_write`", hs)
+}
+
 // IdentityForge builds an E_IDENTITY_FORGE diagnostic. msg states the forged
 // path; hints name the single legal door (`identity.login` / `identity.bind` /
 // `db.scoped`) and why the type is sealed.

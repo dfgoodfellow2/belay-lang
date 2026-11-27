@@ -913,6 +913,7 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 		}
 		c.requires = requiresOnly(union)
 		c.checkFunction(name, "impl", nil, m.Params, m.Return, msite, bs, haveBody)
+		c.recordScopeProvenance(union)
 		c.requires = nil
 		c.checkContractWords(m.Contracts, msite)
 		// Audit the union with the impl body available, so `result` binds to
