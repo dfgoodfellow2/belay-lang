@@ -523,3 +523,27 @@ func TestWorldLayoutCanonical(t *testing.T) {
 		t.Fatalf("format is not a fixed point:\n%s", again)
 	}
 }
+
+// TestWorldLayoutFSRoots pins the M28b canonical world body: roots and
+// capability entries sorted together as one set, and a fixed point.
+func TestWorldLayoutFSRoots(t *testing.T) {
+	src := `world local {
+  capability FsCapability: FsWrite, FsRead
+  fs_root: "./zeta"
+  fs_root: "./data"
+}
+`
+	want := `world local {
+  capability FsCapability: FsWrite, FsRead
+  fs_root: "./data"
+  fs_root: "./zeta"
+}
+`
+	got := formatSource(t, src)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}

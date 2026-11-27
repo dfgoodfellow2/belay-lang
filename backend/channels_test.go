@@ -135,3 +135,38 @@ fn main() -> Int
 		t.Errorf("diagnostic does not name the helper:\n%s", strings.Join(be.Hints, "\n"))
 	}
 }
+
+// TestEmitRejectsRealFSWorld pins the M28b backend boundary. A world that
+// declares fs_root promises root-confined filesystem authority; the C runtime
+// has no such confinement, so Emit refuses rather than emitting C with wider
+// authority than `belay run --fs-real`.
+func TestEmitRejectsRealFSWorld(t *testing.T) {
+	src := `world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead
+}
+
+fn main(fs: FsRead) -> Bool
+{
+  fs.exists("/x")
+}
+`
+	f := parseFile(t, src)
+	_, err := Emit([]byte(src), f, 1)
+	if err == nil {
+		t.Fatal("Emit accepted an fs_root world, want E_BUILD")
+	}
+	be, ok := err.(*belayerr.Err)
+	if !ok {
+		t.Fatalf("error type = %T, want *errors.Err", err)
+	}
+	if be.Code != belayerr.EBuild {
+		t.Fatalf("code = %s, want E_BUILD", be.Code)
+	}
+	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
+	for _, want := range []string{"interpreter-only", "fs_root", "M28b", "`belay run`"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+}

@@ -107,6 +107,19 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 			"run the program with `belay run`, or remove the task use")
 	}
 
+	// M28b: declared-root real-fs worlds are interpreter-only. The C runtime's
+	// fs is not confined to declared roots (it is the M22-era unconfined fs), so
+	// emitting C for a world that promises root confinement would silently
+	// widen the program's authority.
+	if where, ok := fsRootUse(f); ok {
+		return "", belayerr.Build(1, 1,
+			"real-fs worlds are interpreter-only at M28b",
+			"the C backend does not confine fs I/O to declared roots",
+			"world use: "+where+" (declares `fs_root`)",
+			"refusing to emit C whose filesystem authority would differ from `belay run`",
+			"run the program with `belay run --fs-real`, or remove the fs_root declaration")
+	}
+
 	if names := foreignNames(prog); len(names) > 0 {
 		return "", belayerr.Build(1, 1,
 			"foreign declarations are not supported by the C backend",

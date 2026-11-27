@@ -795,3 +795,63 @@ func TestParseWorldDecl(t *testing.T) {
 		t.Error("demo must be a reserved Base name")
 	}
 }
+
+// TestParseWorldFSRoots pins the M28b world extension: a world body may carry
+// `fs_root: "path"` entries alongside capability entries, and the root strings
+// are kept verbatim with their declaration positions.
+func TestParseWorldFSRoots(t *testing.T) {
+	src := []byte(`world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  fs_root: "../fixtures"
+}
+`)
+	f, err := syntax.Parse("test.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 1 {
+		t.Fatalf("decls = %d, want 1", len(f.Decls))
+	}
+	w, ok := f.Decls[0].(*syntax.WorldDecl)
+	if !ok {
+		t.Fatalf("decl = %T, want *WorldDecl", f.Decls[0])
+	}
+	if w.Name != "local" {
+		t.Errorf("name = %q, want local", w.Name)
+	}
+	if len(w.FSRoots) != 2 {
+		t.Fatalf("roots = %#v, want 2", w.FSRoots)
+	}
+	if w.FSRoots[0].Path != "./data" || w.FSRoots[0].Line != 2 {
+		t.Errorf("root[0] = %#v, want ./data at line 2", w.FSRoots[0])
+	}
+	if w.FSRoots[1].Path != "../fixtures" || w.FSRoots[1].Line != 4 {
+		t.Errorf("root[1] = %#v, want ../fixtures at line 4", w.FSRoots[1])
+	}
+	if len(w.Capabilities) != 1 || w.Capabilities[0].Name != "FsCapability" {
+		t.Errorf("capabilities = %#v, want FsCapability", w.Capabilities)
+	}
+}
+
+// TestParseWorldFSRootRejections pins the two declaration defects a root cannot
+// have: an empty path and an interpolated path (a root is reviewed content, not
+// a computed runtime value).
+func TestParseWorldFSRootRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		root string
+	}{
+		{"empty", `fs_root: ""`},
+		{"interpolated", `fs_root: "${dir}/data"`},
+		{"not a string", `fs_root: 42`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := []byte("world local {\n  " + tc.root + "\n}\n")
+			_, err := syntax.Parse("test.belay", src)
+			if err == nil {
+				t.Fatalf("parse accepted %q, want a parse error", tc.root)
+			}
+		})
+	}
+}

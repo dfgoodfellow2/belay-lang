@@ -1,7 +1,7 @@
-# Belay grammar (M28a surface syntax)
+# Belay grammar (M28b surface syntax)
 
-Status: **M28a**. Surface as of the M28a landing (the deterministic task
-scheduler). The parser and
+Status: **M28b**. Surface as of the M28b landing (declared-root real-fs
+worlds). The parser and
 checker accept
 the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
@@ -65,7 +65,7 @@ ModuleHeader := "module" NAME "exposing" "(" (NAME ("," NAME)*)? ")"       # M19
 UseDecl   := "use" NAME ("as" NAME)?                                        # M19
 Decl      := FnDecl | RouteDecl | ForeignDecl | VerbDecl | LawDecl | ScopeDecl
            | TypeDecl | EnumDecl | InterfaceDecl | ImplDecl | CapabilityDecl | WorldDecl
-WorldDecl := "world" NAME "{" ("capability" NAME ":" NAME ("," NAME)*)* "}"   # M18b
+WorldDecl := "world" NAME "{" ("fs_root" ":" STRING | "capability" NAME ":" NAME ("," NAME)*)* "}"   # M18b; fs_root M28b
 FnDecl    := "fn" NAME TypeParams? "(" Params? ")" "->" Type CONTRACTS? Block
 RouteDecl := "route" HTTPVERB PATH Params? ("->" Type)? CONTRACTS? Block
 ForeignDecl := "foreign" NAME BOUNDS? Params "->" Type AcceptedRisk*
@@ -1038,19 +1038,27 @@ becomes literal: the same interfaces, safer implementations.
 ```ebnf
 WorldDecl       := "world" NAME "{" WorldEntry* "}"
 WorldEntry      := "capability" NAME ":" NAME ("," NAME)*
+                 | "fs_root" ":" STRING                       # M28b
 ```
 
 Rules:
 
 1. **Shape and canonical form.** A world body is a list of entries, each
-   starting with the `capability` keyword, so no separator is needed. The
-   canonical form sorts entries by capability name, one entry per line. A world
-   declaration has no body other than its entries.
+   starting with the `capability` keyword or the `fs_root` pseudo-keyword, so
+   no separator is needed. The canonical form sorts entries by their rendered
+   line, one entry per line. Roots are plain string literals: an empty or
+   interpolated root is a parse error, because a root is reviewed deployment
+   content, not a computed runtime value. A world declaration has no body other
+   than its entries.
 2. **Selection.** A project targets one world per invocation: `belay check
    --world NAME` and `belay run --world NAME`. The default is `demo`, the Base
-   world and the gym's profile. Only `demo` has a runtime; `belay run --world
-   <other>` is `E_WORLD` before any body runs, because no implementation backs
-   it yet. `belay proof` and `belay build` use the default world.
+   world and the gym's profile. `demo` always has a runtime. A project world
+   runs when it declares at least one `fs_root` (M28b): the same gym backs its
+   sandbox tier (the virtual filesystem) and its real tier
+   (`belay run --fs-real`). A world with no roots stays check-time only, so
+   `belay run --world <other>` is `E_WORLD` before any body runs. `belay proof`
+   and `belay build` use the default world; `belay build` refuses a
+   root-declaring program (`E_BUILD`) because the C fs is not root-confined.
 3. **Narrowing only.** An entry's capability head must be a declared
    capability (Base or `capability NAME: ...`), and the set it grants — the
    union of its interfaces' **closures** — must be a subset of the closure of
@@ -1091,7 +1099,8 @@ Rules:
    capability or interface, a world that widens a capability, a world providing
    an undeclared capability, and a runtime without an implementation. An
    unknown interface inside an entry is `E_INTERFACE` (reported once; widening
-   is not repeated for it).
+   is not repeated for it). An `fs_root` that does not exist, is not a
+   directory, or cannot be resolved is `E_WORLD` at load time (M28b).
 
 
 ## M19 modules and visibility
@@ -1531,9 +1540,13 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    **Honesty note (M26).** The sandboxed foreign tier isolates the network, but
    its filesystem confinement is the *working directory only*: an absolute path
    can still read or write the host. The `fs=scratch` audit line means "cwd set
-   to a fresh scratch directory", not "hermetic". Virtual-tree confinement is
-   future work; hash-pinning plus the human-owned grant are the mechanical trust
-   boundary today.
+   to a fresh scratch directory", not "hermetic". Virtual-tree confinement of
+   the foreign process is future work; hash-pinning plus the human-owned grant
+   are the mechanical trust boundary today. (M28b scopes this note to
+   **foreigns only**: the gym's capability fs tier is now confined to a world's
+   declared `fs_root`s, and an absolute path there is either inside a root or
+   rebased into one. The foreign harness itself is unchanged and still
+   cwd-only.)
 
 4. **`fs.read` / `db.row` return `Result`.** The Base signatures are now
    `FsRead.read(path: String) -> Result<String, LookupError>` and
@@ -1777,7 +1790,9 @@ syntax; it tightens the rules the existing surface is checked against.
     not match the declaration is denied; auditing one declaration does not trust
     another. `--allow-unaudited-trusted` remains the explicit escape. The
     sandboxed tier's filesystem confinement is cwd-only (absolute paths are not
-    confined), stated honestly.
+    confined), stated honestly. (M28b: that sentence describes the **foreign**
+    sandbox; the gym's capability fs tier is declared-root-confined, and the
+    `--fs-real` grant is its human anchor.)
 
 ## M27 typed channels
 
@@ -2063,10 +2078,109 @@ contract is not weakened; the delivery claim is simply not overclaimed.
 
 Real: the types, the verbs, the checker's structural typing, the scheduler, the
 rendezvous, `E_DEADLOCK`, the fail-closed crash audit, the shared fuel, and the
-`chan_roundtrip` value proof. Deferred: real threads and an OS-backed
-production world — **M28b** lands real-fs worlds with declared-root confinement
-and the audit gate. `belay build` refuses task programs with `E_BUILD` ("tasks
-are interpreter-only at M28a"), exactly as it refuses channel programs.
+`chan_roundtrip` value proof. Deferred: real threads; **M28b** lands the
+real-fs tier (declared-root confinement and the `--fs-real` grant). `belay
+build` refuses task programs with `E_BUILD` ("tasks are interpreter-only at
+M28a"), exactly as it refuses channel programs.
+
+## M28b real-fs worlds: declared roots
+
+M28b adds the first **real-filesystem tier**. The virtual scratch filesystem
+stays the default, byte for byte: a program that never declares a root, or runs
+without the grant, behaves exactly as at M28a. A world that declares roots is
+runtime-backed by the same gym, and the run may be granted real host I/O —
+confined, structurally, to those roots.
+
+### The declaration
+
+```ebnf
+WorldEntry := "capability" NAME ":" NAME ("," NAME)*
+            | "fs_root" ":" STRING
+```
+
+```belay
+world local {
+  fs_root: "./data"
+  fs_root: "../fixtures"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+```
+
+Roots are **content-checked at load** (rule 11): each declaration is resolved
+relative to the source file's directory, symlink-resolved, and must name an
+existing directory. Duplicates collapse in declaration order. A bad root is
+`E_WORLD`, in both tiers — the declaration is a claim about the deployment, not
+a comment. The first surviving root is the **primary** root.
+
+### The real/sandbox split
+
+- **Sandbox (default).** `belay run --world local prog.belay` uses the virtual
+  scratch filesystem. Roots are still resolved and checked, but nothing on the
+  host is read or written. This is the tier a test suite or a CI job uses.
+- **Real (`--fs-real`).** `belay run --world local --fs-real prog.belay` is the
+  human grant: the same fs verbs now hit the host filesystem, confined to the
+  declared roots. The flag is the grant and the roots are the content anchor;
+  there is no self-service widening from source. `--fs-real` without a
+  root-declaring world is `E_WORLD` before the body runs.
+
+The same program produces the same value shapes in both tiers, which is what
+makes the sandbox a faithful rehearsal.
+
+### Structural confinement
+
+Path resolution is the boundary, not a cwd:
+
+1. A **relative** path resolves against the primary root, and the cleaned result
+   must stay inside it. `..` traversal that would leave the root is denied.
+2. An **absolute** path already inside a declared root is used as the host path
+   (`absolute-in-root works`).
+3. Any other **absolute** path is the sandbox's virtual `/...` path and is
+   rebased into the primary root: `/notes/report.txt` means
+   `<primary>/notes/report.txt`, and `/etc/passwd` means
+   `<primary>/etc/passwd`. It can never name the host's `/etc/passwd`.
+4. **Symlinks are resolved** and the resolved target must stay inside a declared
+   root. A link inside a root that points outside is a denial, not a door.
+   Writes resolve the deepest existing ancestor before creating missing parent
+   directories, then re-check the parent, so a symlink cannot be used to escape
+   during `MkdirAll`.
+
+This closes the absolute-path hole for capability fs I/O: an absolute path is
+either inside a declared root or is interpreted as a virtual path inside one.
+Nothing a program spells reaches outside the declaration.
+
+The foreign harness is a **separate** boundary and is unchanged: its sandboxed
+tier still confines only the working directory, and an absolute path in a
+foreign remains unconfined (see the M26 honesty note). M28b closes the
+interpreter's fs tier; it does not claim the foreign tier is hermetic. The
+confinement checks are also resolution-time, not race-proof: the gym is a
+single-process interpreter and the roots are a reviewed deployment declaration,
+not a kernel sandbox.
+
+### Failure model
+
+The M16/M22 value/diagnostic split applies:
+
+- `fs.read` on a confined or missing path is
+  `Result.err(LookupError.missing)` — a lookup value.
+- `fs.exists` is `false`; `fs.list` is the empty list.
+- `fs.write` and `fs.delete` return no `Result`, so a denied path is
+  `E_FS_CONFINE` — a distinct program-visible authority diagnostic, not an
+  `E_RUNTIME` law violation. A missing in-root delete stays `E_RUNTIME`, like
+  the sandbox's "no such file".
+
+`belay build` refuses any program that declares an `fs_root` world with
+`E_BUILD` ("real-fs worlds are interpreter-only at M28b"): the C runtime's fs is
+not root-confined, so emitting it would widen the program's authority.
+
+### What is real, what is deferred
+
+Real: the declaration syntax, load-time content checking, the primary-root
+model, the real/sandbox split, structural path confinement (absolute, relative,
+`..`, symlinks), the value/`E_FS_CONFINE` split, and the sandbox-parity tests.
+Deferred: multiple-root search semantics beyond "primary + host-absolute" (the
+first root owns relative paths), race-proof enforcement, an OS sandbox, and
+**M29 `belay test`**.
 
 ## M14a user-defined types and field claims
 

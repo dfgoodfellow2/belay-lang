@@ -64,9 +64,10 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns (degraded mode, recorded in the run output)")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
-	world := fs.String("world", "demo", "capability world to run in (M18b); only `demo` has a gym runtime today")
+	world := fs.String("world", "demo", "capability world to run in (M18b); `demo` always runs, a project world runs when it declares fs roots")
+	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -129,13 +130,6 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// parameter the world does not provide is refused before the body runs, so
 	// "less permissions" is a declaration-time fact, not a runtime surprise.
 	errs = append(errs, check.WorldCheck(src, f, *world)...)
-	if *world != "demo" {
-		errs = append(errs, belayerr.WorldDefect(1, 1,
-			"world `"+*world+"` has no runtime in the gym",
-			"only the `demo` world has an implementation today",
-			"check a production world with `belay check --world "+*world+"`",
-			"the runtime dispatch tables land with the world's implementation"))
-	}
 	if len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
@@ -148,6 +142,33 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	prog.SetFieldObligations(fieldObligations(res))
 
+	// M28b: a world that declares fs roots is runtime-backed by the gym (its
+	// sandbox tier is the M18b virtual filesystem). A world with no roots stays
+	// check-time only, exactly as before, so `--world apsis` still refuses to
+	// run. The roots are content-checked here, in BOTH tiers: a declared
+	// deployment root that does not exist is a configuration defect.
+	if *world != "demo" && len(prog.FSRoots) == 0 {
+		writeDiagnostics(stderr, belayerr.List{belayerr.WorldDefect(1, 1,
+			"world `"+*world+"` has no runtime in the gym",
+			"a project world runs when it declares at least one `fs_root` (M28b)",
+			"check a production world with `belay check --world "+*world+"`",
+			"the demo world and declared-root worlds are the runtime-backed profiles")})
+		return 2
+	}
+	roots, rerr := prog.ResolveFSRoots(filepath.Dir(path))
+	if rerr != nil {
+		writeDiagnostics(stderr, rerr)
+		return 2
+	}
+	if *fsReal && len(roots) == 0 {
+		writeDiagnostics(stderr, belayerr.WorldDefect(1, 1,
+			"`--fs-real` needs a world that declares `fs_root`",
+			"the flag is the human grant; the world's declared roots are the confinement",
+			"declare a root: `world local { fs_root: \"./data\" ... }`",
+			"or run without `--fs-real` to use the virtual scratch filesystem"))
+		return 2
+	}
+
 	// A mapping for an undeclared foreign is a typo, not a plan: reject it
 	// before the run instead of silently ignoring it.
 	for _, mapped := range sortedKeys(foreigns) {
@@ -158,6 +179,8 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	gym := interp.NewGymInWorld(*seed, stdout, *world)
+	gym.SetFSRoots(roots)
+	gym.SetRealFS(*fsReal)
 	if werr := gym.VerifyWorld(prog); werr != nil {
 		writeDiagnostics(stderr, werr)
 		return 2

@@ -90,6 +90,22 @@ func channelUse(f *syntax.File) (string, bool) { return substrateUse(f, channelH
 // spawnUse reports the first declaration that mentions the task substrate.
 func spawnUse(f *syntax.File) (string, bool) { return substrateUse(f, spawnHeads) }
 
+// fsRootUse reports the first world declaration that carries an fs_root
+// (M28b), with a label for the diagnostic. A world with declared roots is a
+// real-fs profile; the C runtime's fs is not root-confined, so emitting it
+// would silently widen the program's authority.
+func fsRootUse(f *syntax.File) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	for _, d := range f.Decls {
+		if w, ok := d.(*syntax.WorldDecl); ok && len(w.FSRoots) > 0 {
+			return "world `" + w.Name + "`", true
+		}
+	}
+	return "", false
+}
+
 // substrateUse walks every declaration kind and reports the first use of a
 // head in heads, with a human label naming the declaration.
 func substrateUse(f *syntax.File, heads map[string]bool) (string, bool) {

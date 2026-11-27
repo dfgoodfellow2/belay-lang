@@ -738,9 +738,16 @@ func (p *parser) parseImplMethods(iface, typ string) []ImplMethod {
 	return methods
 }
 
-// parseWorldDecl parses `world NAME { capability Head: Iface, ... }` (M18b).
+// parseWorldDecl parses a world body (M18b, roots added by M28b):
+//
+//	world NAME {
+//	  fs_root: "./data"
+//	  capability Head: Iface, ...
+//	}
+//
 // The body is re-lexed in declaration mode; each entry starts with the
-// `capability` keyword, so entries need no separator.
+// `capability` keyword or the `fs_root` pseudo-keyword, so entries need no
+// separator.
 func (p *parser) parseWorldDecl() *WorldDecl {
 	p.next() // world
 	d := &WorldDecl{Name: p.expectIdent("world name")}
@@ -752,7 +759,7 @@ func (p *parser) parseWorldDecl() *WorldDecl {
 		return nil
 	}
 	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
-	d.Capabilities = sub.parseWorldCapabilities(d.Name)
+	d.FSRoots, d.Capabilities = sub.parseWorldBody(d.Name)
 	if sub.err != nil {
 		p.err = sub.err
 		return nil
@@ -760,37 +767,90 @@ func (p *parser) parseWorldDecl() *WorldDecl {
 	return d
 }
 
-// parseWorldCapabilities parses the capability entries of a world body.
-func (p *parser) parseWorldCapabilities(world string) []WorldCapability {
+// parseWorldBody parses the entries of a world body: `fs_root: "PATH"` and
+// `capability NAME: Interface, ...` (M28b). Roots are returned in declaration
+// order; capabilities in declaration order (the formatter canonicalizes both).
+func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability) {
+	var roots []FSRoot
 	var caps []WorldCapability
-	for p.err == nil && p.peek().Kind == TokCapability {
-		p.next()
-		c := WorldCapability{Name: p.expectIdent("capability name in world `" + world + "`")}
+	for p.err == nil {
+		switch {
+		case p.peek().Kind == TokCapability:
+			c, ok := p.parseWorldCapability(world)
+			if !ok {
+				return roots, caps
+			}
+			caps = append(caps, c)
+		case p.peek().Kind == TokIdent && p.peek().Text == "fs_root":
+			root, ok := p.parseWorldFSRoot(world)
+			if !ok {
+				return roots, caps
+			}
+			roots = append(roots, root)
+		case p.peek().Kind == TokEOF:
+			return roots, caps
+		default:
+			p.fail(p.peek(), "expected a `capability` or `fs_root` entry in world `"+world+"`",
+				"a world body is a list of `capability Name: Interface, ...` entries",
+				"and `fs_root: \"path\"` entries for real-fs worlds")
+			return roots, caps
+		}
+	}
+	return roots, caps
+}
+
+// parseWorldCapability parses `capability NAME: Interface, Interface`.
+func (p *parser) parseWorldCapability(world string) (WorldCapability, bool) {
+	p.next() // capability
+	c := WorldCapability{Name: p.expectIdent("capability name in world `" + world + "`")}
+	if p.err != nil {
+		return c, false
+	}
+	if !p.want(TokColon, "`:` and the interface set provided in world `"+world+"`",
+		"a world entry is `capability Name: Interface, ...`") {
+		return c, false
+	}
+	for {
+		c.Interfaces = append(c.Interfaces, p.expectIdent("interface name in world `"+world+"`"))
 		if p.err != nil {
-			return caps
+			return c, false
 		}
-		if !p.want(TokColon, "`:` and the interface set provided in world `"+world+"`",
-			"a world entry is `capability Name: Interface, ...`") {
-			return caps
+		if p.accept(TokComma) {
+			continue
 		}
-		for {
-			c.Interfaces = append(c.Interfaces, p.expectIdent("interface name in world `"+world+"`"))
-			if p.err != nil {
-				return caps
-			}
-			if p.accept(TokComma) {
-				continue
-			}
-			break
-		}
-		caps = append(caps, c)
+		return c, true
 	}
-	if p.err == nil && p.peek().Kind != TokEOF {
-		p.fail(p.peek(), "expected a capability entry in world `"+world+"`",
-			"a world body is a list of `capability Name: Interface, ...` entries",
-			"only declared capabilities can be provided by a world")
+}
+
+// parseWorldFSRoot parses `fs_root: "path"` (M28b). The path must be a plain
+// string literal: interpolation would make the deployment root a runtime value,
+// and a root is a reviewed, human-written declaration.
+func (p *parser) parseWorldFSRoot(world string) (FSRoot, bool) {
+	p.next() // fs_root
+	var root FSRoot
+	if !p.want(TokColon, "`:` after `fs_root` in world `"+world+"`",
+		"a root entry is `fs_root: \"./data\"`") {
+		return root, false
 	}
-	return caps
+	tok := p.peek()
+	if tok.Kind != TokString {
+		p.fail(tok, "expected a string literal path after `fs_root:` in world `"+world+"`",
+			"a root entry is `fs_root: \"./data\"`")
+		return root, false
+	}
+	p.next()
+	if len(tok.Segs) > 0 {
+		p.fail(tok, "an fs_root path must be a plain string literal",
+			"a root is a reviewed deployment declaration, not a computed value")
+		return root, false
+	}
+	if tok.Text == "" {
+		p.fail(tok, "an fs_root path must not be empty",
+			"try `fs_root: \"./data\"`")
+		return root, false
+	}
+	root = FSRoot{Path: tok.Text, Line: tok.Line, Col: tok.Col}
+	return root, true
 }
 
 // parseCapabilityDecl parses `capability Name: Interface, Interface`.

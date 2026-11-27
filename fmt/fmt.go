@@ -252,14 +252,17 @@ func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 	return "capability " + d.Name + ": " + strings.Join(d.Interfaces, ", ")
 }
 
-// formatWorldDecl renders a named capability profile: entries sorted by
-// capability name, each one line. A world is a set, not a sequence, so sorting
-// is the canonical order.
+// formatWorldDecl renders a named capability profile: entries sorted by their
+// canonical line text. A world is a set, not a sequence, so sorting is the
+// canonical order. M28b roots render as `fs_root: "path"` entries.
 func formatWorldDecl(d *syntax.WorldDecl) string {
 	lines := []string{"world " + d.Name + " {"}
-	entries := make([]string, len(d.Capabilities))
-	for i, c := range d.Capabilities {
-		entries[i] = "  capability " + c.Name + ": " + strings.Join(c.Interfaces, ", ")
+	entries := make([]string, 0, len(d.FSRoots)+len(d.Capabilities))
+	for _, r := range d.FSRoots {
+		entries = append(entries, "  fs_root: "+syntax.QuoteString(r.Path))
+	}
+	for _, c := range d.Capabilities {
+		entries = append(entries, "  capability "+c.Name+": "+strings.Join(c.Interfaces, ", "))
 	}
 	sort.Strings(entries)
 	lines = append(lines, entries...)

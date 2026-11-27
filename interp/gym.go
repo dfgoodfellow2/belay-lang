@@ -37,6 +37,13 @@ type Gym struct {
 	clockAt int64    // number of clock observations so far
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 
+	// M28b: the real-filesystem tier. fsRoots are the world's declared roots,
+	// resolved and content-checked at load; fsReal selects the real host
+	// filesystem (confined to those roots) instead of the virtual scratch map.
+	// Both are inert defaults: an unconfigured gym is exactly the M28a sandbox.
+	fsRoots []string
+	fsReal  bool
+
 	// chans is the M27 channel store, keyed by channel identity. Each channel
 	// is a bounded FIFO of values. Identity is a monotonic integer handed out
 	// by chanNext, so a channel value is cheap to copy and two channels are
@@ -448,6 +455,12 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 }
 
 func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	// M28b: the real-fs tier shares the fs vocabulary but not the storage.
+	// Without the grant (fsReal false) this branch is never taken, so the
+	// sandbox behavior below is exactly M22's.
+	if c.g.fsReal {
+		return c.callFSReal(method, args, line, col)
+	}
 	switch method {
 	case "write":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {

@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M28a implementation**: the surface
+This repository is the compiler. It is the **M28b implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -14,7 +14,8 @@ as a subprocess, and reports either a proof or a concrete counterexample, a
 **tree-walking interpreter** (`belay run`) that executes bodies against the
 **gym** — the demo capability profile with a virtual filesystem, a seeded
 ScratchDb, a logical clock, seeded randomness, print, an audit log, typed
-channels, and a deterministic task scheduler — a
+channels, a deterministic task scheduler, and (M28b) a **real-filesystem tier
+confined to a world's declared `fs_root`s** — a
 **sandboxed foreign harness** that runs foreign binaries out of process with
 OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
 directory, a per-call timeout), a **C backend** (`belay build`) that lowers the
@@ -417,9 +418,12 @@ M22–M25. It lands in four batches:
 - **Trust and docs.** `.belay-audit` grants now pin the audited declaration's
   **content hash** (SHA-256 of its canonical text), not just its name, so
   auditing one declaration does not trust another; `--allow-unaudited-trusted`
-  remains the explicit escape. The foreign sandbox's cwd-only filesystem
-  confinement and absolute-path gap are stated honestly. A ten-item doc-drift
-  sweep reconciles GRAMMAR, `builtins`, and README with the code.
+  remains the explicit escape. The **foreign** sandbox's cwd-only filesystem
+  confinement and absolute-path gap are stated honestly. (The gym's capability
+  fs tier is a separate boundary: M28b makes it declared-root-confined, so the
+  interpreter no longer has the absolute-path hole even though the foreign
+  process still does.) A ten-item doc-drift sweep reconciles GRAMMAR,
+  `builtins`, and README with the code.
 
 ## M27 typed channels
 
@@ -533,10 +537,60 @@ real-concurrency work.
 
 **Real vs deferred.** What is real: the types, the verbs, the scheduler, the
 rendezvous, the status values, and the proofs that exist. What is deferred: real
-threads and an OS-backed production world — M28b lands real-fs worlds with
-declared-root confinement and the audit gate. `belay build` refuses task
-programs with `E_BUILD` ("tasks are interpreter-only at M28a"), exactly as it
-refuses channels.
+threads; **M28b** lands the real-fs tier (declared-root confinement and the
+`--fs-real` grant). `belay build` refuses task programs with `E_BUILD` ("tasks
+are interpreter-only at M28a"), exactly as it refuses channels.
+
+## M28b real-fs worlds: declared-root confinement
+
+M28b adds the first **real-filesystem tier** without changing the default. The
+gym's virtual scratch filesystem is still what every existing program gets, byte
+for byte. A world can now declare filesystem **roots**, and a run can be granted
+real host I/O that is structurally confined to them.
+
+- **The declaration.** A world body accepts `fs_root: "path"` entries beside its
+  `capability` entries:
+
+  ```belay
+  world local {
+    fs_root: "./data"
+    capability FsCapability: FsRead, FsWrite
+  }
+  ```
+
+  Roots are **content-checked at load** (rule 11): resolved relative to the
+  source file, symlink-resolved, and required to be an existing directory. A bad
+  root is `E_WORLD` in both tiers. The first root is the **primary** root.
+- **The two tiers.** `belay run --world local prog.belay` runs the world in the
+  sandbox: roots are checked, but all fs I/O stays virtual. Adding `--fs-real`
+  is the **human grant**: the same fs verbs hit the host, confined to the
+  declared roots. `--fs-real` without a root-declaring world is `E_WORLD`; a
+  project world with no roots is still check-time only (`apsis` keeps its
+  refusal). The same program produces the same values in both tiers.
+- **Structural confinement.** Relative paths resolve against the primary root
+  and may not climb out with `..`. An absolute path already inside a declared
+  root is used as a host path. Any other absolute path is the sandbox's virtual
+  `/...` form and is rebased into the primary root, so `/notes/r.txt` becomes
+  `<root>/notes/r.txt` and `/etc/passwd` becomes `<root>/etc/passwd` — it can
+  never name the host's `/etc/passwd`. Symlinks are resolved and must land
+  inside a root; writes resolve the deepest existing ancestor before creating
+  parents, then re-check.
+- **The wave-2 hole, closed for the gym.** The absolute-path escape that the
+  wave-2 audit found is gone from the capability fs tier: an absolute path is
+  either inside a declared root or is interpreted inside one. This is a
+  **different boundary** from the foreign harness, which still confines only
+  its working directory; the docs state both honestly rather than generalizing
+  one into the other.
+- **Failure model.** Reads are lookups: a confined or missing path is
+  `Result.err(LookupError.missing)`, `exists` is `false`, `list` is empty.
+  Writes and deletes have no `Result` return, so a denied path is a new
+  `E_FS_CONFINE` diagnostic (a missing in-root delete stays `E_RUNTIME`).
+- **Interpreter-only.** `belay build` refuses an `fs_root` world with `E_BUILD`
+  ("real-fs worlds are interpreter-only at M28b"): the C runtime's fs is not
+  root-confined, so emitting it would widen the program's authority.
+
+What remains after M28b: real threads and the OS-backed production boundary,
+**M29 `belay test`**, and wave-3 hardening.
 
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
@@ -562,7 +616,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M28a
+## Status: M28b
 
 | Piece | State |
 |---|---|
@@ -714,8 +768,14 @@ base kept small and machine-checked.
 | Deadlock is `E_DEADLOCK`; an unpolled crash fails the run closed; fuel is shared across tasks (M28a) | done |
 | Task programs are interpreter-only: `belay build` refuses with `E_BUILD` (M28a) | done |
 | Channel-aware VC (delivery axioms) deferred; the value contract stays PROVEN (M28a) | done (deferred) |
+| `world` bodies accept `fs_root: "path"`; roots content-checked at load (`E_WORLD`) (M28b) | done |
+| `belay run --fs-real` is the human grant; root-declaring worlds also run sandboxed (M28b) | done |
+| Structural confinement: relative/absolute/`..`/symlink paths stay inside declared roots (M28b) | done |
+| Confined read misses are `Result` values; write/delete denials are `E_FS_CONFINE` (M28b) | done |
+| Sandbox and real tiers produce the same value shapes for the same program (M28b) | done |
+| Real-fs worlds are interpreter-only: `belay build` refuses with `E_BUILD` (M28b) | done |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_FS_CONFINE`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -1439,8 +1499,9 @@ belay/
                              #   combination, call sites rewritten, unused omitted;
                              #   M27 refuses channel programs (E_BUILD)
   backend/channels.go        # M27/M28a substrate boundary: declaration walk over the
-                             #   `chan` and `task` heads and their capability heads
-  backend/channels_test.go   # M27/M28a: E_BUILD for a channel or task program / helper
+                             #   `chan` and `task` heads and their capability heads;
+                             #   M28b: refuses fs_root worlds (the C fs is unconfined)
+  backend/channels_test.go   # M27/M28a/M28b: E_BUILD for channel, task, or real-fs worlds
   backend/records.go         # M14b C lowering: records, update, enums, guards
   backend/collections.go     # M15 C lowering: list/map literals, comprehensions
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
@@ -1570,7 +1631,14 @@ belay/
   interp/program.go          # positioned body loading and entry selection
   interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub;
                              #   M27 channel store + verbs; M28a rendezvous waiters,
-                             #   task table, scheduler stream, Spawn capability
+                             #   task table, scheduler stream, Spawn capability;
+                             #   M28b fs tier switch (real vs virtual) + root fields
+  interp/fsreal.go           # M28b real-fs tier: ResolveFSRoots content check,
+                             #   structural path confinement (absolute/relative/`..`/
+                             #   symlink), real read/write/exists/list/delete,
+                             #   E_FS_CONFINE vs lookup-value split
+  interp/real_fs_test.go     # M28b: confinement table, symlink escape, parity,
+                             #   root content-check, sandbox-default pin
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows

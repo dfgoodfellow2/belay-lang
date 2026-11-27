@@ -249,6 +249,7 @@ type CapabilityDecl struct {
 // WorldDecl is a named capability profile (M18b, WASI-inspired):
 //
 //	world apsis {
+//	  fs_root: "./data"
 //	  capability DbCapability: DbRead, DbWrite
 //	  capability NetCapability: NetSend
 //	}
@@ -264,9 +265,27 @@ type CapabilityDecl struct {
 // the virtual filesystem, clock, random, print, and audit, and no network. The
 // demo realm's older slogan ("same world, less permissions") becomes literal:
 // the SAME interface declarations, implementations that are provably safer.
+//
+// M28b: a world may also declare filesystem ROOTS. A root is the deployment
+// anchor for real-fs I/O: when the run is granted `--fs-real`, the gym's fs
+// verbs resolve every path inside one of these roots and can reach nothing
+// else. A world that declares a root is runtime-backed by the gym (its sandbox
+// tier is today's virtual filesystem); a world with no roots stays check-time
+// only unless it is `demo`. The root strings are content-checked at load time
+// (existence, directory-ness, symlink resolution), not trusted as spelling.
 type WorldDecl struct {
 	Name         string
+	FSRoots      []FSRoot
 	Capabilities []WorldCapability
+}
+
+// FSRoot is one `fs_root: "path"` entry in a world body (M28b). Path is the
+// declared root as written; it is resolved relative to the source file's
+// directory and content-checked when the run starts. Line and Col locate the
+// declaration for diagnostics.
+type FSRoot struct {
+	Path      string
+	Line, Col int
 }
 
 // WorldCapability is one capability provided by a world: the head and the

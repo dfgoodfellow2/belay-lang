@@ -48,6 +48,12 @@ type Program struct {
 	// interfaces require. The gym enforces a world's narrowed set with it.
 	Methods map[string][]string
 
+	// FSRoots is the selected world's declared real-fs roots (M28b), as
+	// written in the declaration. ResolveFSRoots turns them into absolute,
+	// symlink-resolved, content-checked paths when the run starts; the gym
+	// stores those and confines every real-fs verb to them.
+	FSRoots []syntax.FSRoot
+
 	// Module is this file's explicit module name (M19). Qualifiers holds the
 	// names that resolve to this file: the module name itself and any
 	// self-import alias. They let a module file that self-qualifies a call
@@ -83,6 +89,7 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 		World:    world,
 	}
 	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(f.Decls, world)
+	p.FSRoots = worldFSRoots(f.Decls, world)
 	// M19: a module file may qualify a reference to its own items. Record the
 	// name and any self-import alias; a call through them resolves to the
 	// same-file function. Cross-file runtime resolution does not exist because
@@ -310,6 +317,25 @@ func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]stri
 		}
 	}
 	return caps, kinds, methods
+}
+
+// worldFSRoots returns the declared fs roots of the selected world (M28b). A
+// project declaration is authoritative for a name; Base worlds ship no roots
+// today, but the fallback keeps a future Base profile with roots honest.
+func worldFSRoots(decls []syntax.Decl, world string) []syntax.FSRoot {
+	for _, d := range decls {
+		w, ok := d.(*syntax.WorldDecl)
+		if !ok || w.Name != world {
+			continue
+		}
+		return append([]syntax.FSRoot(nil), w.FSRoots...)
+	}
+	for _, w := range syntax.BaseWorlds() {
+		if w.Name == world {
+			return append([]syntax.FSRoot(nil), w.FSRoots...)
+		}
+	}
+	return nil
 }
 
 func dedupe(in []string) []string {

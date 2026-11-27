@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -153,5 +156,77 @@ func TestRunStdin(t *testing.T) {
 	}
 	if stdout != "5\n" {
 		t.Fatalf("stdout = %q, want \"5\\n\"", stdout)
+	}
+}
+
+// TestRunRealFSWorld pins the M28b split end to end: the same program runs in
+// the sandbox and the real tier with identical stdout, the real tier writes the
+// declared root, and the sandbox never touches the host.
+func TestRunRealFSWorld(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "data")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := fmt.Sprintf(`world local {
+  fs_root: %q
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Bool
+{
+  let w = fs.write("notes/report.txt", "hello")
+  let r = fs.read("notes/report.txt")
+  out.print(r)
+  let m = fs.read("/etc/passwd")
+  out.print(m)
+  fs.exists("notes/report.txt")
+}
+`, root)
+	prog := filepath.Join(tmp, "real_fs.belay")
+	if err := os.WriteFile(prog, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	written := filepath.Join(root, "notes", "report.txt")
+
+	// Sandbox (the default): virtual fs, no host writes.
+	code, sandboxOut, sandboxErr := runCLI(t, "", "run", "--world", "local", prog)
+	if code != 0 {
+		t.Fatalf("sandbox exit = %d, want 0 (stderr %q)", code, sandboxErr)
+	}
+	if _, err := os.Stat(written); !os.IsNotExist(err) {
+		t.Fatalf("sandbox run touched the host: stat = %v", err)
+	}
+
+	// Real tier: the same program, the same values, real files confined to root.
+	code, realOut, realErr := runCLI(t, "", "run", "--world", "local", "--fs-real", prog)
+	if code != 0 {
+		t.Fatalf("real exit = %d, want 0 (stderr %q)", code, realErr)
+	}
+	if realOut != sandboxOut {
+		t.Fatalf("tiers diverged:\nsandbox:\n%s\nreal:\n%s", sandboxOut, realOut)
+	}
+	want := "Result.ok(\"hello\")\nResult.err(LookupError.missing)\ntrue\n"
+	if realOut != want {
+		t.Fatalf("stdout = %q, want %q", realOut, want)
+	}
+	data, err := os.ReadFile(written)
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("real file = %q, %v; want hello", data, err)
+	}
+}
+
+// TestRunRealFSGrantNeedsRoots pins that --fs-real is a grant over a declared
+// confinement: without a world that declares a root, there is nothing to be
+// granted and the run is refused.
+func TestRunRealFSGrantNeedsRoots(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "run", "--fs-real", fixture("run_demo.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	e := decodeErr(t, stderr)
+	if e.Code != belayerr.EWorld || !strings.Contains(e.Msg, "--fs-real") {
+		t.Fatalf("diagnostic = %#v, want E_WORLD naming --fs-real", e)
 	}
 }

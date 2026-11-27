@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -164,6 +165,21 @@ const (
 	// blocking task did nothing wrong, the program's concurrency shape did
 	// (M28a).
 	EDeadlock Code = "E_DEADLOCK"
+
+	// EFSConfine reports a real-filesystem operation whose path resolves
+	// outside every root the target world declared (M28b). The declared roots
+	// are the capability's structural boundary: an absolute path, a `..`
+	// traversal, or a symlink that lands outside them is not a missing file,
+	// it is an authority denial. The code is distinct from E_RUNTIME because
+	// the program did not break a law; it asked for authority the world does
+	// not grant, and a driver may want to surface that differently.
+	//
+	// The read/write asymmetry is deliberate (rule 10's value-vs-diagnostic
+	// split): fs.read/fs.exists/fs.list are lookups, so a confined miss is an
+	// ordinary Result.err(LookupError.missing) / false / empty list; fs.write
+	// and fs.delete return no Result, so a denial is this diagnostic instead of
+	// silently changing their signatures.
+	EFSConfine Code = "E_FS_CONFINE"
 )
 
 // Err is one structured diagnostic.
@@ -425,6 +441,23 @@ func Runtime(line, col int, msg string, hints ...string) *Err {
 // scheduler has no runnable task and no future event can unblock one.
 func Deadlock(line, col int, msg string, hints ...string) *Err {
 	return newErr(EDeadlock, line, col, msg, hints)
+}
+
+// Confined builds an E_FS_CONFINE diagnostic for a real-fs write or delete
+// whose path resolves outside every declared root (M28b). Read-side lookups
+// report a confined miss as a value instead; see EFSConfine.
+func Confined(line, col int, method, path string, roots []string, hints ...string) *Err {
+	h := []string{
+		"real-fs I/O is confined to the world's declared fs_root directories",
+		"a path is resolved inside a root: relative paths use the primary root, and an absolute path is used as-is only when it is already inside a root",
+		"`..` traversal and symlinks that leave a root are denied",
+	}
+	if len(roots) > 0 {
+		h = append(h, "declared roots: "+strings.Join(roots, ", "))
+	}
+	h = append(h, hints...)
+	return newErr(EFSConfine, line, col,
+		"fs."+method+" is confined: "+strconv.Quote(path)+" is outside the declared fs roots", h)
 }
 
 // Dispatch builds an E_DISPATCH diagnostic for a dispatch whose partition law
