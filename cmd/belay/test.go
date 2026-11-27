@@ -207,7 +207,7 @@ func testOneFile(path string, seed int64) []testRecord {
 	}
 	name := path
 	project := gateProject([]check.Source{{Name: name, Src: src}}, "demo", check.ProjectOptions{
-		AuditDir: filepath.Dir(path),
+		AuditAnchor: path,
 	})
 	pf := project.Files[0]
 

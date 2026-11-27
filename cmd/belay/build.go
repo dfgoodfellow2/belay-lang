@@ -71,7 +71,15 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			foreignNames[fd.Name] = true
 		}
 	}
-	res := check.CheckWithExternals(src, f, foreignNames)
+	// The C backend takes no foreigns at all (E_BUILD below), so the audit
+	// trust gate is moot for build: accept any trust tier here and let the
+	// backend's foreign refusal be the single, honest diagnostic. This keeps
+	// build from emitting an audit hint advertising a flag it does not accept
+	// (M30).
+	res := check.CheckWithOptions(src, f, check.CheckOptions{
+		Foreigns:              foreignNames,
+		AllowUnauditedTrusted: true,
+	})
 	errs = append(errs, res.Errors...)
 	if len(errs) > 0 {
 		writeDiagnostics(stderr, errs)

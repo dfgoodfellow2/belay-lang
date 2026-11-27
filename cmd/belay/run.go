@@ -104,9 +104,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// gate (declaration collisions, GET-safety, reserved worlds, call and
 	// spawn requirements, refuted contracts).
 	project := gateProject([]check.Source{{Name: name, Src: src}}, *world, check.ProjectOptions{
-		// M22: `foreign trusted` needs a human-owned audit grant, read from
-		// the source file's directory (the project root for a single file).
-		AuditDir:              filepath.Dir(path),
+		// M30: resolve the canonical, human-owned `.belay-audit` upward from
+		// the source file, not from the caller's working directory.
+		AuditAnchor:           path,
 		AllowUnauditedTrusted: *allowUnaudited,
 	})
 	if errs := project.AllErrors(); len(errs) > 0 {

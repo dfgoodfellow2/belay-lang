@@ -120,6 +120,8 @@ type Project struct {
 	// E_FOREIGN.
 	auditGrants           map[string]string
 	allowUnauditedTrusted bool
+	// auditHint explains a refused sibling grant on an E_FOREIGN diagnostic.
+	auditHint string
 }
 
 // ProjectFunction is one resolved function or route in the shared table. The
@@ -227,16 +229,22 @@ func LoadProject(sources []Source) *Project {
 }
 
 // ProjectOptions carries project-wide check settings. The audited-foreigns gate
-// (M22) reads `.belay-audit` from AuditDir (the project root; empty means the
-// current directory) unless explicit AuditGrants are supplied.
+// (M22, trust-rooted M30) resolves `.belay-audit` from the canonical root above
+// the sources unless explicit AuditGrants are supplied.
 type ProjectOptions struct {
-	// AuditDir is the directory containing `.belay-audit`. Empty means ".".
+	// AuditDir is the directory containing `.belay-audit` for the legacy
+	// explicit lookup. AuditAnchor supersedes it for command-line callers.
 	AuditDir string
+	// AuditAnchor is the source path used to resolve the canonical grant root
+	// UPWARD to the repo root (M30). A grant in the source's own directory is
+	// refused as agent-writable territory unless AllowUnauditedTrusted is set.
+	// Empty means no automatic lookup (tests supply AuditGrants directly).
+	AuditAnchor string
 	// AuditGrants overrides the file lookup (tests, embedded callers). A nil
-	// map still loads from AuditDir.
+	// map still loads from AuditAnchor/AuditDir.
 	AuditGrants map[string]string
 	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
-	// without a grant; documented and used only with the CLI flag.
+	// without a grant; it also permits a sibling (agent-writable) grant file.
 	AllowUnauditedTrusted bool
 }
 
@@ -260,8 +268,19 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		world = "demo"
 	}
 	grants := opts.AuditGrants
+	var auditDiags belayerr.List
+	auditHint := ""
 	if grants == nil {
-		grants = LoadAuditGrants(opts.AuditDir)
+		switch {
+		case opts.AuditAnchor != "":
+			// M30: one canonical, upward-resolved root for every subcommand.
+			cfg := ResolveAuditConfig(opts.AuditAnchor, opts.AllowUnauditedTrusted)
+			grants = cfg.Grants
+			auditDiags = cfg.Diagnostics
+			auditHint = cfg.RefusalHint()
+		default:
+			grants = LoadAuditGrants(opts.AuditDir)
+		}
 	}
 	p := &Project{
 		Funcs:                 make(map[string]*ProjectFunction),
@@ -272,6 +291,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		World:                 world,
 		auditGrants:           grants,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
+		auditHint:             auditHint,
 	}
 	// Pass 1: parse every file so the foreign table is available to body
 	// checking in every other file.
@@ -414,9 +434,15 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			// M22 audited-foreigns gate.
 			AuditedForeigns:       p.auditGrants,
 			AllowUnauditedTrusted: p.allowUnauditedTrusted,
+			AuditHint:             p.auditHint,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)
 		pf.decls = collectDecls(pf.Src, pf.AST)
+	}
+	// M30: a duplicate human grant line is an ambiguity in the trust root
+	// itself, not a per-body defect. Report it once, on the first file.
+	if len(auditDiags) > 0 && len(p.Files) > 0 {
+		p.Files[0].Errors = append(p.Files[0].Errors, auditDiags...)
 	}
 
 	p.checkNames()

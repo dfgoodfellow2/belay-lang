@@ -330,7 +330,14 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		sources = append(sources, check.Source{Name: name, Src: src})
 	}
 
-	project := gateProject(sources, *world, check.ProjectOptions{AllowUnauditedTrusted: *allowUnaudited})
+	anchor := ""
+	if len(sources) > 0 {
+		anchor = sources[0].Name
+	}
+	project := gateProject(sources, *world, check.ProjectOptions{
+		AuditAnchor:           anchor,
+		AllowUnauditedTrusted: *allowUnaudited,
+	})
 
 	if errs := project.AllErrors(); len(errs) > 0 {
 		// A single parse failure keeps the pre-project shape (one JSON
@@ -374,8 +381,9 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	verdict := fs.String("verdict", "", "path to a kernel spec (reserved; M3 records it but does not consume it)")
 	bitblast := fs.Bool("bitblast", true, "retry nonlinear/div UNKNOWNs over BV64 (slow; the deliberate proof gate)")
 	allowVacuous := fs.Bool("allow-vacuous", false, "treat a vacuous law as success (default: vacuous is not proved, exit 3)")
+	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -408,7 +416,10 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	project := check.LoadProject(sources)
+	project := check.LoadProjectInWorldWithOptions(sources, "demo", check.ProjectOptions{
+		AuditAnchor:           sources[0].Name,
+		AllowUnauditedTrusted: *allowUnaudited,
+	})
 	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return mergeProofCode(code, 2)

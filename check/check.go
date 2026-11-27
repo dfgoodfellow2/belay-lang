@@ -78,6 +78,10 @@ type CheckOptions struct {
 	// accepts `foreign trusted` even without a grant. It exists for a
 	// trusted-but-unaudited seam chosen with eyes open, never as the default.
 	AllowUnauditedTrusted bool
+	// AuditHint, when non-empty, is appended to every ForeignUnaudited hint.
+	// The canonical audit-root resolver uses it to explain why a sibling grant
+	// in agent-writable territory was refused (M30).
+	AuditHint string
 }
 
 // ModuleContext is the checker's per-file view of M19 modules. Visibility is
@@ -255,6 +259,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
+		auditHint:             opts.AuditHint,
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
@@ -340,6 +345,8 @@ type checker struct {
 	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
 	auditedForeigns       map[string]string
 	allowUnauditedTrusted bool
+	// auditHint explains a refused sibling grant on a ForeignUnaudited error.
+	auditHint string
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
@@ -472,7 +479,11 @@ func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite)
 	}
 	grant, ok := c.auditedForeigns[d.Name]
 	if !ok {
-		c.add(belayerr.ForeignUnaudited(site.Line, site.Col, d.Name))
+		e := belayerr.ForeignUnaudited(site.Line, site.Col, d.Name)
+		if c.auditHint != "" {
+			e.Hints = append(e.Hints, c.auditHint)
+		}
+		c.add(e)
 		return
 	}
 	// M26: the grant binds the audited declaration's content hash, not merely
