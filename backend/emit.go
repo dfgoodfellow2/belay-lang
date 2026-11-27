@@ -95,6 +95,18 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 			"run the program with `belay run`, or remove the channel use")
 	}
 
+	// M28a: the task scheduler is interpreter-only too, for the same reason.
+	// The deterministic model (the seeded pick, the pump, the rendezvous) has
+	// no C counterpart, so C for a spawn program would mean something else.
+	if where, ok := spawnUse(f); ok {
+		return "", belayerr.Build(1, 1,
+			"tasks are interpreter-only at M28a",
+			"the C backend does not implement the deterministic task scheduler",
+			"task use: "+where,
+			"refusing to emit C whose concurrency semantics would differ from `belay run`",
+			"run the program with `belay run`, or remove the task use")
+	}
+
 	if names := foreignNames(prog); len(names) > 0 {
 		return "", belayerr.Build(1, 1,
 			"foreign declarations are not supported by the C backend",
@@ -136,6 +148,12 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 				"channels are interpreter-only at M27",
 				fmt.Sprintf("entry parameter `%s` binds the channel capability `%s`", p.Name, typeLabel(p.Type)),
 				"the C backend does not implement channels; run the program with `belay run`")
+		}
+		if kind == "spawn" {
+			return "", belayerr.Build(entry.Line, entry.Col,
+				"tasks are interpreter-only at M28a",
+				fmt.Sprintf("entry parameter `%s` binds the task capability `%s`", p.Name, typeLabel(p.Type)),
+				"the C backend does not implement the deterministic task scheduler; run the program with `belay run`")
 		}
 		caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 	}

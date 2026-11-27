@@ -131,6 +131,14 @@ type ChanValue struct {
 	ID int64
 }
 
+// TaskValue is a spawned-task handle (M28a). Like a channel handle it carries
+// only an identity: the task's lifecycle and its blocked/resumable state live
+// in the run's scheduler table, keyed by ID. Copying the handle aliases the
+// same task, which is the intended semantics of a join handle.
+type TaskValue struct {
+	ID int64
+}
+
 func (IntValue) isValue()        {}
 func (StringValue) isValue()     {}
 func (AtomValue) isValue()       {}
@@ -145,6 +153,7 @@ func (ListValue) isValue()       {}
 func (MapValue) isValue()        {}
 func (CapValue) isValue()        {}
 func (ChanValue) isValue()       {}
+func (TaskValue) isValue()       {}
 
 // Capability is one gym-provided capability object. Methods returns the
 // canonical method list for unknown-method diagnostics; Call dispatches one
@@ -212,6 +221,8 @@ func Render(v Value) string {
 		return "<capability " + x.Cap.Name() + ">"
 	case ChanValue:
 		return "<chan #" + strconv.FormatInt(x.ID, 10) + ">"
+	case TaskValue:
+		return "<task #" + strconv.FormatInt(x.ID, 10) + ">"
 	default:
 		return "<value>"
 	}
@@ -311,6 +322,8 @@ func TypeName(v Value) string {
 		return "Capability"
 	case ChanValue:
 		return "chan"
+	case TaskValue:
+		return "task"
 	default:
 		return "value"
 	}

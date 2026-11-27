@@ -157,6 +157,26 @@ func (t Type) IsChan() bool {
 	return head == "chan"
 }
 
+// TaskType returns the M28a task-handle type. A task handle is identity, not a
+// container: it has no element type and no union unpacking.
+func TaskType() Type { return Type{Text: "task"} }
+
+// TaskStatusType returns the M28a Base lifecycle enum type.
+func TaskStatusType() Type { return Type{Text: "TaskStatus"} }
+
+// IsTask reports whether the type is a task handle.
+func (t Type) IsTask() bool {
+	if t.Unknown {
+		return false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return false
+	}
+	head, _ := splitTypeApp(alts[0])
+	return head == "task"
+}
+
 // String renders the type. The Unknown sentinel prints as "Unknown".
 func (t Type) String() string {
 	if t.Unknown {

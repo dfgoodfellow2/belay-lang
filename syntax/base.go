@@ -63,6 +63,24 @@ func BaseEnums() []*EnumDecl {
 				{Name: "empty"},
 			},
 		},
+		{
+			// TaskStatus is the Base lifecycle enum for a spawned task (M28a).
+			// A spawned task's outcome is a VALUE observed by `poll`, never
+			// interpreter death (rule 10): `running` while the task can still
+			// make progress, `ok` when it returned, and `crashed(reason)` when
+			// its body failed. The reason is the task's diagnostic message, so
+			// a crash is inspectable data, not a lost failure.
+			//
+			// A task does not carry a return value in the status: a task that
+			// computes something communicates it over a channel. The status is
+			// the lifecycle, the channel is the payload.
+			Name: "TaskStatus",
+			Cases: []EnumCase{
+				{Name: "running"},
+				{Name: "ok"},
+				{Name: "crashed", Payload: &Param{Name: "reason", Type: typeName("String")}},
+			},
+		},
 	}
 }
 
@@ -79,8 +97,12 @@ func BaseEnums() []*EnumDecl {
 // argument and errors (rule 10) instead of staying an opaque scheme. A bare
 // `chan` (no argument) is the element-unresolved form channel creation
 // returns; it is legal only where an annotation fixes the element type.
+//
+// `task` is the M28a handle a spawn returns, and `TaskStatus` is the enum its
+// `poll` reports. Both are opaque to the type system: a task handle carries
+// identity, not values, exactly like a channel handle.
 func BaseTypeNames() []string {
-	return []string{"AuditEntry", "ChanError", "FsNode", "LookupError", "Result", "Row", "Unit", "chan"}
+	return []string{"AuditEntry", "ChanError", "FsNode", "LookupError", "Result", "Row", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -292,6 +314,35 @@ func BaseInterfaces() []*InterfaceDecl {
 					Return: resultChanOf("Unit")},
 			},
 		},
+		{
+			// The M28a task substrate. `Spawn` is the capability vocabulary a
+			// world grants to start a task and observe its lifecycle.
+			//
+			// `spawn` is the SECOND structurally-typed verb family, for the
+			// same reason the channel verbs are structural: `InterfaceDecl`
+			// has no type parameters, so a spawn that forwards an arbitrary
+			// argument list to an arbitrary task signature cannot be declared.
+			// The declared `spawn(name: String) -> task` is DOCUMENTATION-
+			// shaped; the checker resolves the literal name to a same-file fn
+			// and types every remaining argument positionally against that
+			// fn's declared parameters (see check.checkSpawnMethod). A task
+			// therefore receives exactly what its declaration says — including
+			// a `ChanCapability` or a `chan<Int>`, which is how a task gets a
+			// channel to communicate on.
+			//
+			// `poll` is the lifecycle read AND the deterministic join: it runs
+			// ready tasks until the polled task settles, then reports
+			// `TaskStatus`. A crash is a status value, never interpreter death.
+			Name: "Spawn",
+			Methods: []InterfaceMethod{
+				{Name: "spawn",
+					Params: []Param{{Name: "name", Type: typeName("String")}},
+					Return: typeName("task")},
+				{Name: "poll",
+					Params: []Param{{Name: "task", Type: typeName("task")}},
+					Return: typeName("TaskStatus")},
+			},
+		},
 	}
 }
 
@@ -446,6 +497,7 @@ func BaseCapabilityDecls() []*CapabilityDecl {
 		{Name: "NetCapability", Interfaces: []string{"NetSend"}},
 		{Name: "PrintCapability", Interfaces: []string{"Print"}},
 		{Name: "RandomCapability", Interfaces: []string{"Random"}},
+		{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},
 	}
 }
 
@@ -475,8 +527,8 @@ func IsBaseCapability(name string) bool {
 // The demo world is the gym's profile, described as authority rather than as
 // code: the virtual filesystem (read and write), the seeded read-only ScratchDb,
 // the logical clock, the seeded random source, print, and audit, plus the M27
-// in-process channel substrate. `NetCapability` is deliberately ABSENT: there
-// is no network in the demo world.
+// in-process channel substrate and the M28a deterministic task scheduler.
+// `NetCapability` is deliberately ABSENT: there is no network in the demo world.
 //
 // The db entry is a deliberate NARROWING of the Base capability type
 // (`DbCapability` is declared `DbRead, DbWrite`): the demo database can be read
@@ -495,6 +547,7 @@ func BaseWorlds() []*WorldDecl {
 				{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
 				{Name: "PrintCapability", Interfaces: []string{"Print"}},
 				{Name: "RandomCapability", Interfaces: []string{"Random"}},
+				{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},
 			},
 		},
 	}

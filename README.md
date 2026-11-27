@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M27 implementation**: the surface
+This repository is the compiler. It is the **M28a implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -13,7 +13,8 @@ and central laws into verification conditions, sends SMT-LIB2 to the `z3` CLI
 as a subprocess, and reports either a proof or a concrete counterexample, a
 **tree-walking interpreter** (`belay run`) that executes bodies against the
 **gym** — the demo capability profile with a virtual filesystem, a seeded
-ScratchDb, a logical clock, seeded randomness, print, and an audit log — a
+ScratchDb, a logical clock, seeded randomness, print, an audit log, typed
+channels, and a deterministic task scheduler — a
 **sandboxed foreign harness** that runs foreign binaries out of process with
 OS-enforced bounds (`unshare -r -n` network namespaces, a scratch working
 directory, a per-call timeout), a **C backend** (`belay build`) that lowers the
@@ -450,8 +451,8 @@ law, with real concurrency deferred to M28.
   after close; `recv` drains buffered values first, then reports `closed` (this
   is the no-lost-messages guarantee) or `empty` on a live empty channel.
   `close` is **idempotent** (`Result.ok(Unit)`), because a cleanup retry is not
-  a data-loss event. `new(capacity)` with `capacity <= 0` is `E_RUNTIME`: an
-  unbuffered rendezvous needs a scheduler.
+  a data-loss event. `new(capacity)` with `capacity < 0` is `E_RUNTIME`;
+  `capacity == 0` became the unbuffered rendezvous in M28a.
 - **Taint through channels.** `send` checks the value against the channel's
   element by the M26 flow rule: a `Tainted<String>` into a `chan<String>` is
   `E_TAINT` at the capability sink. `chan<Tainted<String>>` is an honest type:
@@ -465,14 +466,77 @@ law, with real concurrency deferred to M28.
   outcomes are runtime-tested. The fixture says so; it is not dressed up as a
   delivery proof.
 
-**Three deliberate v1 constraints.** (1) **Spawn is deferred to M28**: there is
-no closure/task substrate yet, so channels are sequential buffered FIFOs (send
-and recv never interleave). (2) **C is boundary-rejected**: `belay build`
-returns `E_BUILD` "channels are interpreter-only at M27" rather than emitting C
-with different semantics. (3) **An explicit annotation is required**: `new`
-returns an element-unresolved `chan`, and a send/recv on it fails closed with
-the annotate repair, so the element type (and therefore taint) is never
-inferred away.
+**Three deliberate v1 constraints.** (1) **Spawn landed in M28a**: a buffered
+channel remains a sequential FIFO whose `full`/`empty` outcomes are values,
+while the rendezvous (`capacity 0`) suspends and resumes tasks (see the M28a
+section). (2) **C is boundary-rejected**: `belay build` returns `E_BUILD`
+"channels are interpreter-only at M27" rather than emitting C with different
+semantics. (3) **An explicit annotation is required**: `new` returns an
+element-unresolved `chan`, and a send/recv on it fails closed with the annotate
+repair, so the element type (and therefore taint) is never inferred away.
+
+## M28a deterministic concurrency: the seeded scheduler
+
+M28a turns the M27 channel substrate into a **concurrency model**. The gym is
+still a single-threaded Go program: concurrency is simulated, and simulated
+concurrency is what makes it testable. The same program and the same seed
+always produce the same execution, byte for byte.
+
+- **Tasks are named, not closures.** v1 has no fn values, so the honest shape is
+  `spawn("worker", args...)`: the first argument is a **string literal** naming
+  a same-file `fn`, and the remaining arguments are bound positionally to that
+  function's declared parameters. The checker resolves the literal's *content*
+  to the declaration and type-checks every argument against it (rule 11:
+  content, not spelling, earns the dispatch) — which is how a task can receive
+  a `ChanCapability` or a `chan<Int>`, and therefore how it gets a channel
+  without global state. A computed name, an unknown name, a route, a generic
+  task, or a cross-file task is `E_TYPE` at check time; there is no dynamic
+  spawn.
+- **The scheduler: run to completion, except at a rendezvous.** A started task
+  runs until it returns, fails, or blocks on an **unbuffered** channel
+  operation. It is never preempted at an arbitrary step. When it blocks, its Go
+  call stack stays alive and it **pumps** ready tasks until its rendezvous can
+  complete; suspension is that nesting, not a saved continuation.
+- **The determinism rule.** `spawn` appends the task to a FIFO ready queue and
+  does not preempt. With one ready task the scheduler takes it; with several it
+  draws an index from a scheduler stream seeded from the run seed (a *separate*
+  PCG stream from `random`, so scheduling and program randomness never perturb
+  each other). Pick order is the only seeded choice, so the same program+seed
+  reproduces exactly and different seeds may interleave differently.
+- **Unbuffered rendezvous.** `channels.new(0)` is legal now: `send` hands the
+  value to a parked receiver, or parks and pumps; `recv` takes a parked
+  sender's value, or parks and pumps. Waiters are FIFO per channel and
+  direction; a blocked task resumes **after** the pump that satisfied it
+  unwinds; `close` wakes every waiter with `ChanError.closed`, so a close is
+  never a silent drop. Buffered channels keep M27's value-shaped outcomes:
+  `full` and `empty` are results, not suspensions.
+- **A crash is a value; a hidden crash is not.** `poll(t) -> TaskStatus` is both
+  the lifecycle read and the deterministic **join**: it runs ready tasks until
+  the target settles. `TaskStatus` is `running`, `ok`, or
+  `crashed(reason: String)`. A task failure is never interpreter death. But a
+  crash nobody polled would be a silently lost failure, so the end of a run
+  fails closed with `E_RUNTIME` naming the task and its reason. A run with
+  nothing runnable and everything blocked is `E_DEADLOCK`, not a hang.
+- **Fuel is shared.** Ticks are charged across tasks against one budget; fuel
+  exhaustion is a run failure, not a task crash value.
+- **After `main` returns, the run drains.** Every spawned task runs to
+  completion before the run reports the main task's value.
+
+**Proof status (honest).** `chan_roundtrip` remains PROVEN as a value contract.
+A channel-aware VC is **deferred**: the proof fragment translates claim
+expressions, not executed body effects, and has no sequence theory, so
+"recv(send(x)) == x" cannot be derived there today. The delivery axioms are
+declared, not encoded: **a send appends to the channel's abstract sequence, a
+recv pops its head, and a delivered value is never lost**. They are pinned by
+the interpreter tests; encoding them in SMT is deferred with the
+real-concurrency work.
+
+**Real vs deferred.** What is real: the types, the verbs, the scheduler, the
+rendezvous, the status values, and the proofs that exist. What is deferred: real
+threads and an OS-backed production world — M28b lands real-fs worlds with
+declared-root confinement and the audit gate. `belay build` refuses task
+programs with `E_BUILD` ("tasks are interpreter-only at M28a"), exactly as it
+refuses channels.
 
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
@@ -498,7 +562,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M27
+## Status: M28a
 
 | Piece | State |
 |---|---|
@@ -643,8 +707,15 @@ base kept small and machine-checked.
 | Taint through channels: `Tainted<String>` -> `chan<String>` is `E_TAINT`; `chan<Tainted<String>>` is honest (M27) | done |
 | `chan_roundtrip` contract PROVEN (value contract; delivery runtime-tested) (M27) | done |
 | Channels are interpreter-only: `belay build` refuses with `E_BUILD` (M27) | done |
+| `spawn("name", args...)` spawns a same-file fn; args typed positionally, taint-preserving (M28a) | done |
+| `poll(t) -> TaskStatus` (running/ok/crashed(reason)); a task crash is a value (M28a) | done |
+| Deterministic scheduler: FIFO ready queue, seed-derived pick, same program+seed identical (M28a) | done |
+| Unbuffered rendezvous (`new(0)`): send/recv suspend; FIFO waiters; close wakes with `closed` (M28a) | done |
+| Deadlock is `E_DEADLOCK`; an unpolled crash fails the run closed; fuel is shared across tasks (M28a) | done |
+| Task programs are interpreter-only: `belay build` refuses with `E_BUILD` (M28a) | done |
+| Channel-aware VC (delivery axioms) deferred; the value contract stays PROVEN (M28a) | done (deferred) |
 | Canonical formatter with round-trip guarantee | done |
-| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
+| Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
 | Route-name collision detection (`E_COLLISION`) | done |
 | Bidirectional body checking: env, literals, `let`, symbols, calls | done |
@@ -1367,9 +1438,9 @@ belay/
                              #   M20 monomorphization: one C fn per used type
                              #   combination, call sites rewritten, unused omitted;
                              #   M27 refuses channel programs (E_BUILD)
-  backend/channels.go        # M27 channel boundary: declaration walk over the
-                             #   `chan` head and channel capability/interface heads
-  backend/channels_test.go   # M27: E_BUILD for a channel program / helper
+  backend/channels.go        # M27/M28a substrate boundary: declaration walk over the
+                             #   `chan` and `task` heads and their capability heads
+  backend/channels_test.go   # M27/M28a: E_BUILD for a channel or task program / helper
   backend/records.go         # M14b C lowering: records, update, enums, guards
   backend/collections.go     # M15 C lowering: list/map literals, comprehensions
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
@@ -1385,7 +1456,8 @@ belay/
   syntax/ast.go              # AST; body expressions; law claim term nodes (M12);
                              #   type params, NotExpr, Contract.Claim for interface laws (M20)
   syntax/ops.go              # pinned operator precedence table (M7.1/M10/M13)
-  syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; M18a Base
+  syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; M28a
+                             #   TaskStatus + `task`; M18a Base
                              #   interfaces (read/write halves) and capability heads;
                              #   M20 `Ordered` value-type interface + its three laws,
                              #   Base impls for Int/String; M27 `chan<T>` head,
@@ -1410,11 +1482,15 @@ belay/
   check/check.go             # bidirectional body checker; M20 generic type-param
                              #   environment, structural inference + bound checks
                              #   at generic call sites, Instantiation recording;
-                             #   M27 structural channel verbs (send/recv/new/close)
+                             #   M27 structural channel verbs (send/recv/new/close);
+                             #   M28a structural spawn/poll (literal task name
+                             #   resolved to a same-file fn, positional args)
   check/types.go             # semantic types, Unknown sentinel, unification;
                              #   M20 explicit Param kind (abstract-but-bounded
                              #   unification, structural type-var matching);
-                             #   M27 ChanElem/ChanType
+                             #   M27 ChanElem/ChanType; M28a TaskType/IsTask
+  check/spawn_test.go        # M28a: spawn/poll typing, literal-name resolution,
+                             #   positional arity/args, taint, generic/cross-file refusals
   check/chan_test.go         # M27: chan head rules, structural verbs, element
                              #   mismatch, taint both directions, bare-channel
                              #   fail-closed, the PROVEN round-trip contract
@@ -1472,7 +1548,8 @@ belay/
                              #   M26 subject/quantifier type equality
   check/redteam_wave2_test.go # M26 wave-2 regressions: undeclared heads, deep
                              #   print taint, route taint, arity, opaque `when`
-  interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
+  interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch;
+                             #   M28a RunEntry runs the main task then drains + audits
   interp/records.go          # M14b runtime: construction, update, enums, guards
   interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions
   interp/outcome.go          # M16 Result values: resultOK/resultErr (Base enums);
@@ -1480,13 +1557,20 @@ belay/
   interp/types.go            # runtime type table and field-check obligations
   interp/strmethods.go       # String/Int builtin methods: byte len, prefix/suffix, quote
   interp/value.go            # runtime values, canonical rendering, shared Quote;
-                             #   M27 ChanValue (identity handle)
+                             #   M27 ChanValue, M28a TaskValue (identity handles)
+  interp/sched.go            # M28a deterministic scheduler: task table, seeded pick,
+                             #   pump-based suspension, spawn/poll join, drain,
+                             #   deadlock + unobserved-crash fail-closed
+  interp/sched_test.go       # M28a: determinism, run-to-completion, crash-as-value,
+                             #   both rendezvous orders, close-wakes, deadlock, fuel
   interp/chan_test.go        # M27: FIFO ordering, full/empty/closed, idempotent
-                             #   close, deterministic round-trip, forged-handle guard
+                             #   close, deterministic round-trip, forged-handle guard;
+                             #   M28a capacity-0 rendezvous boundary
   interp/env.go              # lexical runtime environments
   interp/program.go          # positioned body loading and entry selection
   interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub;
-                             #   M27 buffered channel store + chan verbs
+                             #   M27 channel store + verbs; M28a rendezvous waiters,
+                             #   task table, scheduler stream, Spawn capability
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows

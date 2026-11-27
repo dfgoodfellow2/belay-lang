@@ -199,6 +199,7 @@ var interfaceKinds = map[string]string{
 	"NetSend":   "net",
 	"Print":     "print",
 	"Random":    "random",
+	"Spawn":     "spawn",
 }
 
 // buildWorldTables derives the runtime capability tables from the declarations:

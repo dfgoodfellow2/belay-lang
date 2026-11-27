@@ -2,6 +2,7 @@ package check
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -2001,6 +2002,16 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		return c.checkChanMethod(fs, scope, x, head, method, expected)
 	}
 
+	// M28a: `spawn` and `poll` are typed STRUCTURALLY for the same reason as
+	// the channel verbs: the declared `spawn(name: String) -> task` cannot
+	// express forwarding an arbitrary argument list to the named task's own
+	// signature. The literal name's CONTENT is resolved to a same-file fn and
+	// the remaining arguments are checked positionally against it (rule 11:
+	// content, not spelling, is what earns trust).
+	if c.isSpawnHead(head) && isSpawnVerb(method) {
+		return c.checkSpawnMethod(fs, scope, x, head, method, expected)
+	}
+
 	if len(x.Args) != len(m.Params) {
 		e := belayerr.TypeMismatch(x.Line, x.Col,
 			strconv.Itoa(len(x.Args))+" argument(s)",
@@ -2226,6 +2237,232 @@ func chanValueMismatch(t Type, arg syntax.BodyExpr, head, verb string) *belayerr
 	e.Hints = append(e.Hints,
 		"`"+head+"."+verb+"` takes a channel created by `"+head+".new(capacity)`",
 		"bind it first so its element type is declared: `let ch: chan<Int> = ...`")
+	return e
+}
+
+// isSpawnVerb reports whether method is one of the M28a task verbs the checker
+// types structurally: `spawn` forwards arguments to a named task, `poll` joins
+// one.
+func isSpawnVerb(method string) bool { return method == "spawn" || method == "poll" }
+
+// isSpawnHead reports whether a capability head's interface closure declares
+// the M28a Spawn interface.
+func (c *checker) isSpawnHead(head string) bool {
+	for _, name := range c.auth.closureNames(head) {
+		if name == "Spawn" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkSpawnMethod types the M28a task verbs.
+//
+//	spawn("task", args...) -> task      the args are the named fn's params
+//	poll(t: task)          -> TaskStatus
+//
+// `spawn` is the second structurally-typed verb family (the channel verbs are
+// the first). The declared `spawn(name: String) -> task` cannot express a
+// variadic forward to an arbitrary signature, so the checker:
+//
+//  1. requires a STRING LITERAL name — the signature must be resolvable at
+//     check time, and there are no fn values in v1;
+//  2. resolves that literal's CONTENT to a same-file `fn` (rule 11: the
+//     content earns the dispatch, not the spelling);
+//  3. rejects a generic task (a task is one concrete function) and a
+//     cross-file task (the interpreter runs one file);
+//  4. checks arity, then flow-checks every argument positionally against the
+//     task's declared parameter types. That is what lets a task receive a
+//     `ChanCapability` or a `chan<Int>` — its channel, without globals — and
+//     what preserves taint checking at the task boundary.
+//
+// Every failure is E_TYPE and fails closed: a spawn whose signature cannot be
+// resolved is rejected at check time, never deferred to a runtime surprise.
+func (c *checker) checkSpawnMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, head, method string, expected Type) Type {
+	switch method {
+	case "poll":
+		if len(x.Args) != 1 {
+			c.add(spawnArityErr(x, head, method, 1))
+			for _, a := range x.Args {
+				c.checkExpr(fs, scope, a, UnknownType(), "argument to `"+head+".poll`")
+			}
+			return TaskStatusType()
+		}
+		got := c.checkExpr(fs, scope, x.Args[0], TaskType(), "task argument to `"+head+".poll`")
+		if !got.Unknown && !got.IsTask() {
+			line, col := exprPos(x.Args[0])
+			e := belayerr.TypeMismatch(line, col, got.String(), "a task handle", line, col)
+			e.Hints = append(e.Hints,
+				"`"+head+".poll` takes a handle returned by `spawn(name, args...)`",
+				"bind it first: `let t: task = "+head+".spawn(\"worker\", ...)`")
+			c.add(e)
+		}
+		return TaskStatusType()
+	case "spawn":
+		return c.checkSpawnCall(fs, scope, x, head)
+	}
+	return UnknownType()
+}
+
+// checkSpawnCall types one `spawn(name, args...)` call.
+func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, head string) Type {
+	checkRest := func() {
+		for _, a := range x.Args[1:] {
+			c.checkExpr(fs, scope, a, UnknownType(), "argument to `"+head+".spawn`")
+		}
+	}
+	if len(x.Args) == 0 {
+		c.add(spawnArityErr(x, head, "spawn", 1))
+		return TaskType()
+	}
+	name, ok := spawnNameLiteral(x.Args[0])
+	if !ok {
+		line, col := exprPos(x.Args[0])
+		e := belayerr.TypeMismatch(line, col, "a computed task name", "a string literal naming a fn", line, col)
+		e.Hints = []string{
+			"spawn resolves the task's signature statically, so the name must be a literal",
+			"v1 has no fn values: `spawn(\"worker\", args...)` names a same-file function",
+			"dynamic spawn needs first-class fn references, which are deferred",
+		}
+		c.add(e)
+		checkRest()
+		return TaskType()
+	}
+	sig, found := c.sigs[name]
+	if !found || sig.Kind != "fn" {
+		line, col := exprPos(x.Args[0])
+		kind := "an undeclared function"
+		if found {
+			kind = "a route, not a fn"
+		}
+		e := belayerr.TypeMismatch(line, col, "the task name `"+name+"`", "a same-file fn", line, col)
+		e.Hints = []string{"the name resolves to " + kind}
+		cands := c.spawnCandidates()
+		for _, cand := range belayerr.DidYouMean(name, cands) {
+			e.Hints = append(e.Hints, "did you mean `"+cand+"`?")
+		}
+		e.Hints = append(e.Hints,
+			"available tasks: "+strings.Join(cands, ", "),
+			"a task is a same-file `fn` (`fn worker(...) -> ...`)")
+		c.add(e)
+		checkRest()
+		return TaskType()
+	}
+	if !c.spawnSameFile(name) {
+		line, col := exprPos(x.Args[0])
+		e := belayerr.TypeMismatch(line, col, "the task name `"+name+"`", "a same-file fn", line, col)
+		e.Hints = append(e.Hints,
+			"`belay run` interprets one file, so a task must be declared in it",
+			"move the task into this file, or call it directly",
+			"cross-file spawn is deferred with the multi-file runtime")
+		c.add(e)
+		checkRest()
+		return TaskType()
+	}
+	if len(sig.TypeParams) > 0 {
+		line, col := exprPos(x.Args[0])
+		e := belayerr.TypeMismatch(line, col, "a generic task `"+name+"`", "a monomorphic fn", line, col)
+		e.Hints = append(e.Hints,
+			"a spawned task is one concrete function, so it has no type arguments to infer",
+			"wrap the generic call in a monomorphic fn and spawn that")
+		c.add(e)
+		checkRest()
+		return TaskType()
+	}
+
+	args := x.Args[1:]
+	if len(args) != len(sig.Params) {
+		line, col := exprPos(x.Args[0])
+		e := belayerr.TypeMismatch(line, col,
+			strconv.Itoa(len(args))+" argument(s) for task `"+name+"`",
+			strconv.Itoa(len(sig.Params))+" argument(s)", line, col)
+		e.Hints = append(e.Hints,
+			"task `"+name+"` declares: `"+funcSigText(sig)+"`",
+			"arguments after the task name are bound positionally")
+		c.add(e)
+		for i, a := range args {
+			want := UnknownType()
+			if i < len(sig.Params) {
+				want = sig.Params[i]
+			}
+			c.checkExpr(fs, scope, a, want, "argument to task `"+name+"`")
+		}
+		return TaskType()
+	}
+	for i, a := range args {
+		want := sig.Params[i]
+		where := "argument " + strconv.Itoa(i+1) + " to task `" + name + "`"
+		got := c.checkExpr(fs, scope, a, want, where)
+		if want.IsUnknown() {
+			continue
+		}
+		c.checkFlowAt(scope, a, got, want, x.Line, x.Col, where)
+	}
+	return TaskType()
+}
+
+// spawnNameLiteral extracts the literal task name. A literal is the only
+// accepted form: the checker needs the signature before it can type the
+// arguments, and a computed name would leave them unchecked (rule 10).
+func spawnNameLiteral(e syntax.BodyExpr) (string, bool) {
+	lit, ok := unparen(e).(*syntax.LitBodyExpr)
+	if !ok || lit.Kind != syntax.LitString {
+		return "", false
+	}
+	return lit.Text, true
+}
+
+// spawnCandidates lists the same-file fn names, sorted, for a did-you-mean and
+// the "available tasks" hint.
+func (c *checker) spawnCandidates() []string {
+	out := make([]string, 0, len(c.sigs))
+	for name, sig := range c.sigs {
+		if sig.Kind != "fn" {
+			continue
+		}
+		if !c.spawnSameFile(name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// spawnSameFile reports whether the task name resolves to a declaration in
+// this file. A nil module context is the legacy single-file boundary, where
+// every signature already comes from this file.
+func (c *checker) spawnSameFile(name string) bool {
+	if c.module == nil {
+		return true
+	}
+	owner := c.module.owner(name)
+	return owner == "" || owner == c.module.Current
+}
+
+// funcSigText renders a function signature for a spawn diagnostic.
+func funcSigText(sig *FuncSignature) string {
+	if sig == nil {
+		return ""
+	}
+	parts := make([]string, len(sig.Params))
+	for i, p := range sig.Params {
+		parts[i] = p.String()
+	}
+	out := sig.Name + "(" + strings.Join(parts, ", ") + ")"
+	if sig.Kind != "" || !sig.Return.IsUnknown() {
+		out += " -> " + sig.Return.String()
+	}
+	return out
+}
+
+// spawnArityErr reports a wrong argument count for a task verb.
+func spawnArityErr(x *syntax.CallBodyExpr, head, method string, want int) *belayerr.Err {
+	e := belayerr.TypeMismatch(x.Line, x.Col,
+		strconv.Itoa(len(x.Args))+" argument(s)", strconv.Itoa(want)+" argument(s)", x.Line, x.Col)
+	e.Hints = append(e.Hints,
+		"`"+head+"."+method+"` is positional",
+		"`spawn(name, args...)` needs the task name first; `poll(t)` takes one handle")
 	return e
 }
 

@@ -41,10 +41,28 @@ type Gym struct {
 	// is a bounded FIFO of values. Identity is a monotonic integer handed out
 	// by chanNext, so a channel value is cheap to copy and two channels are
 	// never confused. The store is per-Gym (per-run), which is what keeps
-	// channel behavior deterministic and seedable: there is no scheduler and
-	// therefore no interleaving to randomize.
+	// channel behavior deterministic and seedable.
 	chans    map[int64]*chanState
 	chanNext int64
+
+	// M28a: the deterministic scheduler's data. prog is the run's program, so
+	// `spawn` can resolve a task name to its function; in is the interpreter
+	// whose pump runs tasks (the same package, split as "state in the gym,
+	// control in the interpreter"). tasks is the task table in creation order
+	// (tasks[0] is the main task once RunEntry starts; a task id is index+1),
+	// ready is the FIFO of UNSTARTED task ids, and sched is the scheduler's
+	// own seeded stream.
+	//
+	// sched is deliberately a SEPARATE rand from g.rng: the program's
+	// `random.next` observations must not shift the schedule, and scheduling
+	// must not shift the program's random stream. Same program + same seed
+	// therefore always picks the same task order, and the same seed also fixes
+	// what the program sees from `random`.
+	prog  *Program
+	in    *Interp
+	tasks []*taskState
+	ready []int64
+	sched *rand.Rand
 
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
@@ -83,6 +101,10 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 		world:  world,
 		chans:  make(map[int64]*chanState),
+		// The scheduler's stream: a different PCG stream from g.rng (same
+		// seed, different increment), so task scheduling and the program's
+		// `random` capability never perturb each other.
+		sched: rand.New(rand.NewPCG(uint64(seed), 0x5bf03635d3d9f4e3)),
 	}
 }
 
@@ -100,13 +122,22 @@ func (g *Gym) SetCapabilityTables(caps map[string][]string, kinds map[string]str
 // a foreign call keeps its E_FOREIGN "not available in the gym" diagnostic.
 func (g *Gym) SetForeignHarness(h *Harness) { g.foreign = h }
 
+// SetProgram installs the run's program. `spawn` resolves a task name through
+// it, so a gym without a program can still bind capabilities but cannot spawn.
+func (g *Gym) SetProgram(p *Program) { g.prog = p }
+
+// SetInterp installs the interpreter whose pump runs spawned tasks and whose
+// fuel counter every task charges. One Gym belongs to one run; the back-pointer
+// is how a capability method suspends the running task and resumes it.
+func (g *Gym) SetInterp(in *Interp) { g.in = in }
+
 // ForeignHarness returns the installed harness, or nil.
 func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.
 func GymCapabilities() []string {
-	return []string{"fs", "db", "clock", "random", "print", "audit", "chan"}
+	return []string{"fs", "db", "clock", "random", "print", "audit", "chan", "spawn"}
 }
 
 // CapabilityFor binds one declared capability-typed parameter to a gym object.
@@ -254,6 +285,8 @@ func capabilityKind(head string) string {
 		return "net"
 	case strings.Contains(h, "chan"):
 		return "chan"
+	case strings.Contains(h, "spawn"):
+		return "spawn"
 	}
 	return ""
 }
@@ -305,6 +338,8 @@ func capabilityMethods(kind string) []string {
 		return []string{"count", "entries", "record"}
 	case "chan":
 		return []string{"close", "new", "recv", "send"}
+	case "spawn":
+		return []string{"poll", "spawn"}
 	default:
 		return nil
 	}
@@ -333,6 +368,11 @@ func methodSignature(kind, method string) string {
 		"chan.send":     "send(ch: chan<T>, value: T) -> Result<Unit, ChanError>",
 		"chan.recv":     "recv(ch: chan<T>) -> Result<T, ChanError>",
 		"chan.close":    "close(ch: chan<T>) -> Result<Unit, ChanError>",
+		// spawn is structurally typed: the declared `name` parameter is
+		// documentation-shaped and the remaining arguments are checked
+		// positionally against the named task's own signature.
+		"spawn.spawn": "spawn(name: String, args...) -> task",
+		"spawn.poll":  "poll(t: task) -> TaskStatus",
 	}
 	return sigs[kind+"."+method]
 }
@@ -353,7 +393,7 @@ func (c *gymCap) Methods() []string { return capabilityMethods(c.kind) }
 func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if c.kind == "net" {
 		return nil, belayerr.Runtime(line, col, "no network in the gym", []string{
-			"the gym profile grants fs, db, clock, random, print, audit, and channels; net is NONE in v0",
+			"the gym profile grants fs, db, clock, random, print, audit, channels, and tasks; net is NONE in v0",
 			"a demo that needs the network is a demo of the wrong thing",
 			"remove the call, or run it outside the gym",
 		}...)
@@ -400,6 +440,8 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 		return c.callAudit(method, args, line, col)
 	case "chan":
 		return c.callChan(method, args, line, col)
+	case "spawn":
+		return c.callSpawn(method, args, line, col)
 	}
 	// Unreachable: capabilityKind only maps to the families above.
 	return nil, belayerr.Runtime(line, col, "capability `"+c.kind+"` has no runtime")
@@ -609,34 +651,72 @@ func (c *gymCap) callAudit(method string, args []Value, line, col int) (Value, *
 }
 
 // chanState is one channel in the gym: a bounded FIFO of values plus the
-// closed flag. It is deliberately a plain buffer with no goroutine and no
-// scheduler: M27 is the substrate (type, verbs, laws, errors), not concurrency.
-// Send appends at the tail, recv pops from the head, so ordering is exactly
-// FIFO and a run of the same program is reproducible.
+// closed flag.
+//
+// M28a: capacity 0 is the UNBUFFERED rendezvous. Such a channel has no buffer;
+// it hands a value from a sender to a receiver directly, and the side that
+// arrives first parks. Only an unbuffered channel parks a task: a buffered
+// channel keeps M27's value-shaped outcomes (full, empty, closed) and never
+// suspends one. Send appends at the tail, recv pops from the head, so buffered
+// ordering is exactly FIFO and a run of the same program is reproducible.
 type chanState struct {
 	capacity int
 	buf      []Value
 	closed   bool
+
+	// senders and recvs are the FIFO queues of parked halves of an unfinished
+	// rendezvous. An entry is removed by whoever resolves it (the matching
+	// verb) or by close, which marks every entry closed. The parked TASK is not
+	// queued here: it stays on the Go stack inside its pump, so no wakeup is
+	// needed — the pump stops when the entry's flag flips and the task resumes
+	// where it blocked.
+	senders []*parkedSend
+	recvs   []*parkedRecv
 }
 
-// callChan implements the M27 channel family. Every operation is sequential in
-// the running body: there is no interleaving, so ordering is deterministic by
-// construction and the seed has nothing to randomize here.
+// parkedSend is one suspended send on an unbuffered channel.
+type parkedSend struct {
+	value  Value
+	taken  bool // a recv consumed the value
+	closed bool // the channel closed while the sender waited
+	task   int64
+}
+
+// parkedRecv is one suspended recv on an unbuffered channel. A parked receiver
+// has nowhere to put a value handed over by a send, so the handover writes
+// value/got here.
+type parkedRecv struct {
+	value  Value
+	got    bool // a send handed over a value
+	closed bool // the channel closed while the receiver waited
+	task   int64
+}
+
+// callChan implements the M27 channel family plus the M28a rendezvous.
 //
 // The failure model is runtime-honest and value-shaped (the M16 error
 // philosophy):
 //
-//   - new(capacity) with capacity <= 0 is a program error (E_RUNTIME): an
-//     unbuffered rendezvous needs a scheduler, deferred to M28.
-//   - send on a full channel is Result.err(ChanError.full); send on a closed
-//     channel is Result.err(ChanError.closed). A send never silently drops.
-//   - recv drains the buffer first, then reports Result.err(ChanError.closed)
-//     on a closed channel or Result.err(ChanError.empty) on a live empty one.
-//     Draining before reporting closed is what makes "no lost messages" true:
-//     a value sent before close is still observable after close.
+//   - new(capacity) with capacity < 0 is a program error (E_RUNTIME).
+//     capacity == 0 is the unbuffered rendezvous, legal once a scheduler
+//     exists (M28a); capacity >= 1 is a bounded buffer.
+//   - Buffered: send on a full channel is Result.err(ChanError.full); recv on
+//     a live empty one is Result.err(ChanError.empty). A send never silently
+//     drops.
+//   - Unbuffered: send and recv SUSPEND the task instead of reporting
+//     full/empty. The value is handed over directly when the peer is already
+//     parked; otherwise the task parks and the scheduler runs ready tasks until
+//     the rendezvous completes (see sched.go for the pump, the seeded pick, and
+//     the resume ordering). A rendezvous that can never complete is
+//     E_DEADLOCK, not a hang.
+//   - send on a closed channel is Result.err(ChanError.closed) for both kinds;
+//     a task parked on a channel that is closed wakes with `closed` (the value
+//     is never silently lost: the sender is told).
+//   - recv drains the buffer first, then reports closed. Draining before
+//     reporting closed is what makes "no lost messages" true: a value sent
+//     before close is still observable after close.
 //   - close is IDEMPOTENT and returns Result.ok(Unit): closing twice is a
-//     cleanup retry, not a data-loss event. (send/recv on the closed channel
-//     still report `closed`, which is where the closed outcome is observable.)
+//     cleanup retry, not a data-loss event.
 func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "new":
@@ -647,12 +727,13 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 		if err != nil {
 			return nil, err
 		}
-		if capacity <= 0 {
+		if capacity < 0 {
 			return nil, belayerr.Runtime(line, col,
-				"chan.new requires a positive capacity", []string{
+				"chan.new requires a non-negative capacity", []string{
 					fmt.Sprintf("got %d", capacity),
-					"M27 channels are buffered only; an unbuffered rendezvous needs a scheduler (M28)",
-					"try `let ch: chan<Int> = channels.new(1)`",
+					"`0` is the unbuffered rendezvous: send and recv wait for a peer (M28a)",
+					"a positive capacity is a bounded buffer; a full or empty buffer is a value",
+					"try `let ch: chan<Int> = channels.new(0)`",
 				}...)
 		}
 		c.g.chanNext++
@@ -669,6 +750,9 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 		}
 		if ch.closed {
 			return resultErrChan("closed"), nil
+		}
+		if ch.capacity == 0 {
+			return c.rendezvousSend(ch, args[1], line, col)
 		}
 		if len(ch.buf) >= ch.capacity {
 			return resultErrChan("full"), nil
@@ -688,6 +772,9 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 			ch.buf = ch.buf[1:]
 			return resultOK(v), nil
 		}
+		if ch.capacity == 0 {
+			return c.rendezvousRecv(ch, line, col)
+		}
 		if ch.closed {
 			return resultErrChan("closed"), nil
 		}
@@ -700,10 +787,124 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 		if err != nil {
 			return nil, err
 		}
-		ch.closed = true
+		// Closing wakes every parked half with `closed`. The waiters' pumps
+		// then stop and their calls return ChanError.closed; the sender is
+		// told the value was not delivered, so a close is never a silent drop.
+		if !ch.closed {
+			ch.closed = true
+			for _, s := range ch.senders {
+				s.closed = true
+			}
+			for _, r := range ch.recvs {
+				r.closed = true
+			}
+			ch.senders, ch.recvs = nil, nil
+		}
 		return resultOK(UnitValue{}), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `chan` has no method `"+method+"`")
+}
+
+// rendezvousSend is the unbuffered send: hand the value to a parked receiver,
+// or park and pump until one arrives. The rendezvous is FIFO: the oldest parked
+// receiver takes this value.
+func (c *gymCap) rendezvousSend(ch *chanState, v Value, line, col int) (Value, *belayerr.Err) {
+	in := c.g.in
+	if in == nil {
+		return nil, belayerr.Runtime(line, col,
+			"an unbuffered channel needs the running scheduler", []string{
+				"chan.new(0) is the rendezvous form; it suspends a task until a peer arrives",
+				"this gym call has no scheduler attached, so no task can be suspended",
+			}...)
+	}
+	if len(ch.recvs) > 0 {
+		r := ch.recvs[0]
+		ch.recvs = ch.recvs[1:]
+		r.value, r.got = v, true
+		return resultOK(UnitValue{}), nil
+	}
+	ps := &parkedSend{value: v, task: in.taskID()}
+	ch.senders = append(ch.senders, ps)
+	if err := in.pumpUntil(func() bool { return ps.taken || ps.closed },
+		"send on an unbuffered channel", line, col); err != nil {
+		return nil, err
+	}
+	if ps.closed && !ps.taken {
+		return resultErrChan("closed"), nil
+	}
+	return resultOK(UnitValue{}), nil
+}
+
+// rendezvousRecv is the unbuffered recv: take the oldest parked sender's value,
+// or park and pump until a send arrives. Closing while parked reports
+// ChanError.closed, never an empty value.
+func (c *gymCap) rendezvousRecv(ch *chanState, line, col int) (Value, *belayerr.Err) {
+	in := c.g.in
+	if in == nil {
+		return nil, belayerr.Runtime(line, col,
+			"an unbuffered channel needs the running scheduler", []string{
+				"chan.new(0) is the rendezvous form; it suspends a task until a peer arrives",
+				"this gym call has no scheduler attached, so no task can be suspended",
+			}...)
+	}
+	if len(ch.senders) > 0 {
+		s := ch.senders[0]
+		ch.senders = ch.senders[1:]
+		s.taken = true
+		return resultOK(s.value), nil
+	}
+	if ch.closed {
+		return resultErrChan("closed"), nil
+	}
+	pr := &parkedRecv{task: in.taskID()}
+	ch.recvs = append(ch.recvs, pr)
+	if err := in.pumpUntil(func() bool { return pr.got || pr.closed },
+		"recv on an unbuffered channel", line, col); err != nil {
+		return nil, err
+	}
+	if pr.closed && !pr.got {
+		return resultErrChan("closed"), nil
+	}
+	return resultOK(pr.value), nil
+}
+
+// callSpawn implements the M28a task family. `spawn` is structurally typed: the
+// declared `name` parameter is documentation-shaped, and the remaining
+// arguments are the already-evaluated bindings for the named task. `poll` is
+// the lifecycle read and the deterministic join (see pollTask).
+func (c *gymCap) callSpawn(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "spawn":
+		if len(args) < 1 {
+			hints := []string{}
+			if sig := methodSignature(c.kind, method); sig != "" {
+				hints = append(hints, "signature: `"+sig+"`")
+			}
+			hints = append(hints, "the first argument is the task's function name, bound by a string literal")
+			return nil, belayerr.Runtime(line, col,
+				"`spawn.spawn` expects a task name and its arguments", hints...)
+		}
+		name, err := argString(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if c.g.in == nil || c.g.prog == nil {
+			return nil, belayerr.Runtime(line, col,
+				"`spawn` needs a running program", []string{
+					"a task is a named function plus its arguments; there is no program to resolve the name in",
+				}...)
+		}
+		return c.g.in.spawnTask(name, args[1:], line, col)
+	case "poll":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		if c.g.in == nil {
+			return nil, belayerr.Runtime(line, col, "`poll` needs the running scheduler")
+		}
+		return c.g.in.pollTask(args[0], line, col)
+	}
+	return nil, belayerr.Runtime(line, col, "capability `spawn` has no method `"+method+"`")
 }
 
 // chanArg resolves one argument to its channel state. A non-channel argument
@@ -746,7 +947,7 @@ func (m *missingCap) Call(method string, args []Value, line, col int) (Value, *b
 		msg = "capability `" + m.label + "` (parameter `" + m.param + "`) is not provided by world `" + world + "`"
 	}
 	return nil, belayerr.Runtime(line, col, msg, []string{
-		"world `" + world + "` grants fs, db, clock, random, print, audit, and channels; net is NONE",
+		"world `" + world + "` grants fs, db, clock, random, print, audit, channels, and tasks; net is NONE",
 		"capability method results are not modeled for this type",
 		"remove the call, or declare a world that provides it (`belay check --world ...`)",
 	}...)

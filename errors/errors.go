@@ -156,6 +156,14 @@ const (
 	// default; a label is a claim about the callee's parameter names, so a
 	// miss is loud instead of silently accepted (M24).
 	ENamedArg Code = "E_NAMED_ARG"
+
+	// EDeadlock reports that every task is blocked: the deterministic
+	// scheduler has no runnable task and the blocked operations can never be
+	// satisfied. A deterministic model must not hang, so this is a runtime
+	// failure of the whole run rather than a per-task crash value — the
+	// blocking task did nothing wrong, the program's concurrency shape did
+	// (M28a).
+	EDeadlock Code = "E_DEADLOCK"
 )
 
 // Err is one structured diagnostic.
@@ -409,6 +417,14 @@ func Fuel(line, col, limit int) *Err {
 // msg names the failure and hints carry the next moves.
 func Runtime(line, col int, msg string, hints ...string) *Err {
 	return newErr(ERuntime, line, col, msg, hints)
+}
+
+// Deadlock builds an E_DEADLOCK diagnostic for a run whose every task is
+// blocked. msg names the innermost blocked operation; hints list the next
+// moves. A deadlock is a run-level failure, never a task crash value: the
+// scheduler has no runnable task and no future event can unblock one.
+func Deadlock(line, col int, msg string, hints ...string) *Err {
+	return newErr(EDeadlock, line, col, msg, hints)
 }
 
 // Dispatch builds an E_DISPATCH diagnostic for a dispatch whose partition law

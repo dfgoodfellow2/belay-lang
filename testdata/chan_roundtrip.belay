@@ -2,8 +2,8 @@
 #
 # `chan_roundtrip` sends a value into a buffered channel and receives it back.
 # Its contract is the value the helper keeps: given a positive capacity (the
-# interpreter's `new` rejects capacity <= 0), the helper returns the value it
-# round-tripped. The channel operations are real (the helper creates, sends on,
+# interpreter's `new` rejects capacity < 0; capacity 0 is the M28a unbuffered
+# rendezvous), the helper returns the value it round-tripped. The channel operations are real (the helper creates, sends on,
 # and receives from a `chan<Int>`), and the runtime behavior — FIFO ordering,
 # `full`/`empty`/`closed` as values, drain-before-closed — is exercised by the
 # interpreter's channel tests.

@@ -69,3 +69,69 @@ fn main(channels: ChanCapability) -> Int
 		t.Fatalf("error = %v, want E_BUILD", err)
 	}
 }
+
+// spawnProgram is a checked, runnable task program: it spawns a named task and
+// joins it. `belay run` executes it; `belay build` must refuse it.
+const spawnProgram = `fn worker(n: Int) -> Int
+{
+  n
+}
+
+fn main(spawner: SpawnCapability) -> TaskStatus
+{
+  let t: task = spawner.spawn("worker", 21)
+  spawner.poll(t)
+}
+`
+
+// TestEmitRejectsTasks pins the M28a backend boundary. The deterministic task
+// scheduler has no C counterpart, so Emit refuses the program rather than
+// emitting C whose concurrency semantics would diverge from `belay run`.
+func TestEmitRejectsTasks(t *testing.T) {
+	f := parseFile(t, spawnProgram)
+	_, err := Emit([]byte(spawnProgram), f, 1)
+	if err == nil {
+		t.Fatal("Emit accepted a task program, want E_BUILD")
+	}
+	be, ok := err.(*belayerr.Err)
+	if !ok {
+		t.Fatalf("error type = %T, want *errors.Err", err)
+	}
+	if be.Code != belayerr.EBuild {
+		t.Fatalf("code = %s, want E_BUILD", be.Code)
+	}
+	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
+	for _, want := range []string{"interpreter-only", "task use", "`belay run`", "M28a"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestEmitRejectsTaskHelper pins that a task mentioned only in a helper is still
+// refused: the walk covers every declaration kind, so the boundary cannot be
+// slipped by moving the task out of `main`.
+func TestEmitRejectsTaskHelper(t *testing.T) {
+	src := `fn helper(t: task) -> Int
+{
+  0
+}
+
+fn main() -> Int
+{
+  0
+}
+`
+	f := parseFile(t, src)
+	_, err := Emit([]byte(src), f, 1)
+	if err == nil {
+		t.Fatal("Emit accepted a program with a task-typed helper, want E_BUILD")
+	}
+	be, ok := err.(*belayerr.Err)
+	if !ok || be.Code != belayerr.EBuild {
+		t.Fatalf("error = %v, want E_BUILD", err)
+	}
+	if !strings.Contains(strings.Join(be.Hints, "\n"), "helper") {
+		t.Errorf("diagnostic does not name the helper:\n%s", strings.Join(be.Hints, "\n"))
+	}
+}

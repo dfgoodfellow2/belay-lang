@@ -32,10 +32,17 @@ type Interp struct {
 	steps    int
 	depth    int
 	fnName   string // current function, for runtime field-check lookup
+	// current is the task whose body is executing on this frame (M28a). The
+	// main body is task #1; a spawned task becomes current while the scheduler
+	// runs it. Channel rendezvous and poll read it for the parked-task identity
+	// and the deadlock diagnostic.
+	current *taskState
 }
 
 // New builds an interpreter. The gym supplies capability values and the print
-// sink; the interpreter supplies evaluation and the fuel counter.
+// sink; the interpreter supplies evaluation, the fuel counter, and the task
+// scheduler. The gym receives the program and a back-pointer so `spawn` can
+// resolve a task name and an unbuffered channel operation can pump.
 func New(prog *Program, gym *Gym, opts Options) *Interp {
 	if opts.Fuel <= 0 {
 		opts.Fuel = DefaultFuel
@@ -43,10 +50,13 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = DefaultMaxDepth
 	}
+	in := &Interp{prog: prog, gym: gym, fuel: opts.Fuel, maxDepth: opts.MaxDepth}
 	if gym != nil && prog != nil {
 		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods)
+		gym.SetProgram(prog)
+		gym.SetInterp(in)
 	}
-	return &Interp{prog: prog, gym: gym, fuel: opts.Fuel, maxDepth: opts.MaxDepth}
+	return in
 }
 
 // Steps reports how many evaluation steps the run consumed.
@@ -55,6 +65,11 @@ func (in *Interp) Steps() int { return in.steps }
 // RunEntry selects the entry point and runs it with gym-bound capability
 // parameters. A non-capability entry parameter is an error: the gym has no
 // way to synthesize one, and inventing a value would be a lie.
+//
+// M28a: the entry body is the run's MAIN task (task #1). When it returns, the
+// scheduler drains every ready spawned task and then refuses to hide a crash
+// nobody polled (see sched.go). The run's value is the main task's value; a
+// spawned task's result is communicated over a channel, not returned.
 func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 	fn, err := in.prog.Entry()
 	if err != nil {
@@ -70,7 +85,26 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 		}
 		args[i] = in.gym.CapabilityFor(p.Type, p.Name)
 	}
-	return in.invoke(fn, args, fn.Line, fn.Col)
+	main := in.gym.newTask(fn.Name, fn, args, fn.Line, fn.Col)
+	main.started = true
+	in.current = main
+	v, rerr := in.invoke(fn, args, fn.Line, fn.Col)
+	in.current = nil
+	if rerr != nil {
+		// The main task's failure is the run's failure; it is not a crash
+		// value because there is no handle to poll.
+		main.status = taskCrashed
+		main.reason = rerr.Msg
+		return nil, rerr
+	}
+	main.status = taskOK
+	if derr := in.drainTasks(); derr != nil {
+		return nil, derr
+	}
+	if cerr := in.unobservedCrash(); cerr != nil {
+		return nil, cerr
+	}
+	return v, nil
 }
 
 // invoke calls fn with already-evaluated arguments. Every call gets a fresh

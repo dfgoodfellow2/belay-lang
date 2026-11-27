@@ -79,23 +79,25 @@ func TestChanClosedOutcomes(t *testing.T) {
 	}
 }
 
-// TestChanNewRejectsNonPositive pins the honest v1 boundary: an unbuffered
-// rendezvous needs a scheduler, so capacity 0 (and negative) is a runtime
-// error, not a channel that can never send.
-func TestChanNewRejectsNonPositive(t *testing.T) {
+// TestChanNewRejectsNegative pins the capacity boundary. M28a made capacity 0
+// legal (the unbuffered rendezvous), so the only remaining bad capacity is a
+// negative one: a negative buffer cannot mean anything.
+func TestChanNewRejectsNegative(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	c := newChanCap(t, g)
-	for _, capacity := range []int64{0, -1} {
-		_, err := c.Call("new", []Value{IntValue(capacity)}, 1, 1)
-		if err == nil {
-			t.Fatalf("new(%d) succeeded, want E_RUNTIME", capacity)
-		}
-		if err.Code != belayerr.ERuntime {
-			t.Fatalf("new(%d) code = %s, want E_RUNTIME", capacity, err.Code)
-		}
-		if !strings.Contains(err.Msg, "positive capacity") {
-			t.Errorf("new(%d) message = %q", capacity, err.Msg)
-		}
+	// M28a: 0 is the rendezvous form and must be accepted.
+	if _, err := c.Call("new", []Value{IntValue(0)}, 1, 1); err != nil {
+		t.Fatalf("new(0) = %s, want an unbuffered channel", err.Error())
+	}
+	_, err := c.Call("new", []Value{IntValue(-1)}, 1, 1)
+	if err == nil {
+		t.Fatal("new(-1) succeeded, want E_RUNTIME")
+	}
+	if err.Code != belayerr.ERuntime {
+		t.Fatalf("new(-1) code = %s, want E_RUNTIME", err.Code)
+	}
+	if !strings.Contains(err.Msg, "non-negative capacity") {
+		t.Errorf("new(-1) message = %q", err.Msg)
 	}
 }
 

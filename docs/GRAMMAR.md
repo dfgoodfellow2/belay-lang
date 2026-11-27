@@ -1,6 +1,7 @@
-# Belay grammar (M27 surface syntax)
+# Belay grammar (M28a surface syntax)
 
-Status: **M27**. Surface as of the M27 landing (channels). The parser and
+Status: **M28a**. Surface as of the M28a landing (the deterministic task
+scheduler). The parser and
 checker accept
 the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
@@ -1867,9 +1868,9 @@ Channel failures are **values**, not crashes (the M16 error philosophy):
 - `close` is **idempotent** and returns `Result.ok(Unit)`; closing twice is a
   cleanup retry, not a data-loss event. `closed` is observable through
   `send`/`recv`.
-- `new(capacity)` with `capacity <= 0` is `E_RUNTIME`. M27 channels are
-  **buffered only**; an unbuffered rendezvous needs a scheduler, deferred to
-  M28.
+- `new(capacity)` with `capacity < 0` is `E_RUNTIME`. `capacity == 0` is the
+  **unbuffered rendezvous** from M28a (see the M28a section): send and recv
+  suspend the task instead of reporting `full`/`empty`.
 
 ### Taint through channels
 
@@ -1894,14 +1895,14 @@ recv), but the M27 proof fragment has **no channel theory**: the proof covers
 the helper's *value contract*, not “the received value equals the sent value”
 derived from delivery semantics. FIFO ordering and the `full`/`empty`/`closed`
 outcomes are pinned by the interpreter tests. This is stated in the fixture and
-the README rather than dressed up as a delivery proof; a channel-aware VC is
-deferred with real concurrency (M28).
+the README rather than dressed up as a delivery proof; the channel-aware VC is
+deferred, now with a declared axiom list (M28a).
 
 ### The three deliberate v1 constraints
 
-1. **Spawn is deferred to M28.** There is no closure/task substrate, so channels
-   are sequential buffered FIFOs: send and recv never interleave. Unbuffered
-   rendezvous is `E_RUNTIME` at M27.
+1. **Spawn was deferred at M27.** The task substrate landed in M28a
+   (`spawn`/`poll`, unbuffered rendezvous); a buffered channel is still a
+   sequential FIFO whose `full`/`empty` outcomes are values.
 2. **C is boundary-rejected.** `belay build` returns `E_BUILD` “channels are
    interpreter-only at M27” rather than emitting C with different semantics.
    The differential harness therefore carries no channel fixtures (there is no
@@ -1909,6 +1910,163 @@ deferred with real concurrency (M28).
 3. **An explicit `chan<E>` annotation is required at creation.** `new` returns a
    bare `chan`; a `send`/`recv` on it is `E_TYPE` with the annotate repair. The
    type system refuses to infer the element, which keeps the taint sink exact.
+
+## M28a deterministic concurrency
+
+M28a adds the scheduler that makes the M27 substrate concurrent. The model is
+deliberately single-threaded and deterministic: the same program and seed
+produce the same execution, byte for byte. Real threads and an OS-backed
+production world are deferred to M28b.
+
+### The types
+
+```ebnf
+TaskType     := "task"                  # opaque handle returned by `spawn`
+TaskStatus   := "TaskStatus"            # Base enum, below
+```
+
+`task` and `TaskStatus` are Base type names (reserved). `TaskStatus` is a Base
+enum:
+
+```belay
+enum TaskStatus {
+  running
+  ok
+  crashed(reason: String)
+}
+```
+
+A task does **not** carry a payload in its status. A task that computes a value
+communicates it over a channel; the status is the lifecycle, the channel is the
+payload. That keeps the status monomorphic and the data path explicit.
+
+### The verbs
+
+```belay
+interface Spawn {
+  fn spawn(name: String) -> task            # documentation-shaped: args are structural
+  fn poll(t: task) -> TaskStatus
+}
+```
+
+`SpawnCapability` names the capability and the `demo` world provides it.
+
+`spawn` is the **second structurally-typed verb family** (the channel verbs are
+the first), for the same reason: `InterfaceDecl` has no type parameters, so a
+variadic forward to an arbitrary task signature cannot be declared. The checker
+resolves the **string literal** name to a same-file `fn` and types the remaining
+arguments positionally against that fn's declared parameter types (see
+`check.checkSpawnMethod`). This is a rule-11 dispatch: the literal's *content*
+is resolved and type-checked, not trusted by spelling. A computed name, an
+unknown name, a route, a generic task, or a cross-file task is `E_TYPE`; there
+is no dynamic spawn in v1 (no fn values exist).
+
+Because a task receives ordinary typed arguments, it can receive a
+`ChanCapability` or a `chan<Int>` — which is how a task gets a channel without
+global state:
+
+```belay
+fn producer(channels: ChanCapability, ch: chan<Int>, n: Int) -> Unit
+{
+  let s: Result<Unit, ChanError> = channels.send(ch, n)
+}
+
+fn main(channels: ChanCapability, spawner: SpawnCapability) -> Result<Int, ChanError>
+{
+  let ch: chan<Int> = channels.new(0)
+  let t: task = spawner.spawn("producer", channels, ch, 42)
+  channels.recv(ch)
+}
+```
+
+Arity and each argument's type are checked against `producer`'s declaration, so
+taint is preserved at the task boundary: a `Tainted<String>` argument cannot be
+laundered through a task's clean parameter, and a task declared to take
+`Tainted<String>` is honest.
+
+### The scheduler model
+
+Four rules define the execution, and all four are documented in
+`interp/sched.go`:
+
+1. **Run to completion, except at a rendezvous.** A started task runs until it
+   returns, fails, or blocks on an **unbuffered** channel operation. It is never
+   preempted at an arbitrary step, so its effects between blocking points are
+   atomic with respect to other tasks.
+2. **The pump.** A blocked task keeps its Go call stack and runs ready tasks
+   until its rendezvous can complete; suspension is that nesting, not a saved
+   continuation. Nested blocking nests pumps, bounded by the call-depth guard.
+3. **The seeded pick.** `spawn` appends to a FIFO ready queue and does not
+   preempt. With one ready task the scheduler takes it; with several it draws an
+   index from a scheduler stream seeded from the run seed. That stream is
+   **separate** from `random`, so scheduling never perturbs `random` and vice
+   versa. Pick order is the model's only seeded choice: same program + seed is
+   identical; different seeds may interleave differently.
+4. **The drain.** After the main task returns, the run runs every ready task to
+   completion before reporting the main task's value.
+
+`poll(t)` is both the lifecycle read and the deterministic **join**: it runs
+ready tasks until the target settles, then reports `TaskStatus`. A task cannot
+poll itself (that join never terminates).
+
+### A crash is a value; a hidden crash is not
+
+A failure inside a spawned task is `TaskStatus.crashed(reason)` — data the
+poller observes, never interpreter death (rule 10). Reporting a terminal status
+marks the crash observed. At the end of the run, a crashed task that was **never
+polled** fails the run closed with `E_RUNTIME` naming the task and its reason:
+a crash is a value, but a value nobody looked at is a lost failure. An `ok`
+task needs no observation.
+
+A run with no ready task and everything blocked is `E_DEADLOCK` (a new code),
+not a hang. Fuel is shared: ticks are charged across tasks, and exhaustion is a
+run failure (`E_FUEL`), not a task crash value.
+
+### Unbuffered rendezvous (capacity 0)
+
+`channels.new(0)` is legal. On an unbuffered channel:
+
+- `send` hands the value to a parked receiver if one is waiting; otherwise it
+  **parks** the sender and pumps until a receiver takes the value.
+- `recv` takes the oldest parked sender's value if one is waiting; otherwise it
+  **parks** the receiver and pumps until a send arrives.
+- Waiters are FIFO per channel and direction. A parked task **resumes after the
+  pump that satisfied it unwinds**, i.e. after the satisfying task finishes or
+  blocks; the resume order is therefore fully determined.
+- `close` wakes every parked waiter with `ChanError.closed` (a send never
+  silently loses its value: the sender is told), and is idempotent.
+- A rendezvous that can never complete is `E_DEADLOCK`.
+
+Buffered channels (capacity ≥ 1) keep M27's semantics exactly: `full` and
+`empty` are results, and no task parks.
+
+### The channel ordering axiom (declared, not yet encoded)
+
+The decided add is a channel-aware proof: a channel is an abstract sequence,
+and delivery obeys these **declared axioms**:
+
+1. **Send appends.** A send on a live channel appends its value to the
+   channel's abstract sequence.
+2. **Recv pops the head.** A recv removes and returns the sequence's head.
+3. **No lost messages.** A value delivered to a channel is either received or
+   the send reports an error; it is never silently dropped.
+
+**Decision: deferred, honestly.** The existing SMT fragment translates *claim
+expressions*; it does not symbolically execute a body's effects, and it has no
+sequence theory. Deriving `recv(send(x)) == x` would need both (body-state
+reasoning plus a sequence encoding), which is more than this landing's budget.
+So `chan_roundtrip` stays PROVEN as a **value contract**, and the axioms above
+are pinned by the interpreter tests rather than by the solver. The value
+contract is not weakened; the delivery claim is simply not overclaimed.
+
+### What is real, what is deferred
+
+Real: the types, the verbs, the checker's structural typing, the scheduler, the
+rendezvous, `E_DEADLOCK`, the fail-closed crash audit, the shared fuel, and the
+`chan_roundtrip` value proof. Deferred: real threads and an OS-backed
+production world — **M28b** lands real-fs worlds with declared-root confinement
+and the audit gate. `belay build` refuses task programs with `E_BUILD` ("tasks
+are interpreter-only at M28a"), exactly as it refuses channel programs.
 
 ## M14a user-defined types and field claims
 
