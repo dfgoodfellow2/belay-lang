@@ -64,6 +64,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
 	world := fs.String("world", "demo", "capability world to run in (M18b); `demo` always runs, a project world runs when it declares fs roots")
+	as := fs.String("as", "", "test-harness identity: student|teacher|admin; demo world only, loudly printed and audited")
 	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
@@ -81,6 +82,26 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *foreignTimeout <= 0 {
 		fmt.Fprintln(stderr, "belay run: --foreign-timeout must be positive")
 		return 2
+	}
+	// M36a: `--as` is a TEST HARNESS affordance. It records the delegation and
+	// is refused outside the demo world, so a production profile can never
+	// quietly inherit a fake identity.
+	asRole, asUser := "", ""
+	if *as != "" {
+		if *world != "demo" {
+			writeDiagnostics(stderr, belayerr.List{belayerr.WorldDefect(1, 1,
+				"`--as` is a demo test-harness identity, not a production login",
+				"the flag is E_WORLD outside the demo world",
+				"run in `--world demo`, or log in through the Identity capability")})
+			return 2
+		}
+		role, ok := interp.RoleForAs(*as)
+		if !ok {
+			fmt.Fprintf(stderr, "belay run: --as %s: want student, teacher, or admin\n", *as)
+			return 2
+		}
+		user, _ := interp.SeededUserForRole(role)
+		asRole, asUser = role, user.ID
 	}
 	paths := fs.Args()
 	if len(paths) > 1 {
@@ -162,6 +183,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	gym := interp.NewGymInWorld(*seed, stdout, *world)
 	gym.SetFSRoots(roots)
 	gym.SetRealFS(*fsReal)
+	gym.SetAsRole(asRole, asUser)
 	if werr := gym.VerifyWorld(prog); werr != nil {
 		writeDiagnostics(stderr, werr)
 		return 2
@@ -184,6 +206,14 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if asRole != "" {
+		// The loud identity banner: the demo is never ambiguous about who is
+		// running, and the value names the role and scope, never a token.
+		if _, werr := fmt.Fprintln(stdout, gym.IdentityBanner(asRole)); werr != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", werr)
+			return 1
+		}
+	}
 	in := interp.New(prog, gym, interp.Options{Fuel: *fuel})
 	value, rerr := in.RunEntry()
 	if rerr != nil {

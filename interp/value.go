@@ -164,6 +164,20 @@ type PrincipalValue struct {
 	Role string
 }
 
+// SessionValue is the M36a session typestate value. `State` is the role name
+// (`Guest` before login) and `ID` is the gym's server-side handle. The token is
+// never carried in the value: the store owns it, exactly as the audited core
+// owns a cookie in production. The full write bit and CSRF transition land in
+// M36b.
+type SessionValue struct {
+	ID    int64
+	State string
+	Role  string
+	User  string
+}
+
+func (SessionValue) isValue() {}
+
 // Capability is one gym-provided capability object. Methods returns the
 // canonical method list for unknown-method diagnostics; Call dispatches one
 // method invocation and reports a structured runtime error at the call site.
@@ -237,6 +251,8 @@ func Render(v Value) string {
 		// banner may print the role, but Render never leaks a token because
 		// the value does not carry one.
 		return "<principal " + x.Role + ">"
+	case SessionValue:
+		return "<session " + x.State + ">"
 	default:
 		return "<value>"
 	}
@@ -340,6 +356,8 @@ func TypeName(v Value) string {
 		return "task"
 	case PrincipalValue:
 		return "Principal"
+	case SessionValue:
+		return "Session"
 	default:
 		return "value"
 	}

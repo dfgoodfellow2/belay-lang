@@ -1079,7 +1079,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M36a batch 2 (identity types)
+## Status: M36a batch 3 (identity types + gym users)
 
 | Piece | State |
 |---|---|
@@ -1091,16 +1091,35 @@ base kept small and machine-checked.
 | `E_IDENTITY_FORGE` on `Principal(...)` / `Principal<Role>(...)` construction and on a foreign `Principal` return | done |
 | `Identity` Base interface + `IdentityCapability`; `E_WORLD` when identity-required routes lack an identity source | done |
 | Minimal harness Principal binder in `RunEntry` (role from the annotation) | done (batch-2 deviation) |
-| Seeded users, `--as`, login/logout/current, session store, CSRF, `live(p)` | batch 3 |
+| Gym `SeededIdentity`: fixed users, constant-time login, `principal`/current, idempotent `logout`, minimal `verify_csrf` | done (batch 3) |
+| `--as student|teacher|admin`: seeded Principal, loud banner, audit `delegated_by: .test_harness`, `E_WORLD` outside demo | done (batch 3) |
+| Server-side session store with deterministic monotonic ids; `AuthError` failures are values | done (batch 3) |
+| CSRF write bit, session typestate, `live(p)` obligations | M36b |
 | `E_SCOPE` and `E_SESSION` are stable codes and message constructors only — **reserved for M36b**; no R5/R6 or session rule is enforced yet | reserved |
 | C backend refuses a `Principal` entry parameter with `E_BUILD` (identity is interpreter-only; an honest coverage loss until M36c) | done |
 
+The gym's fixed users (test credentials, not secrets):
+
+| id | email | secret | role | scope |
+|---|---|---|---|---|
+| `s1` | `student@demo.belay` | `demo-student` | `Student` | `Student(s1)` |
+| `s2` | `other@demo.belay` | `demo-other` | `Student` | `Student(s2)` |
+| `t1` | `teacher@demo.belay` | `demo-teacher` | `Teacher` | `School(sch1)` |
+| `t2` | `teacher2@demo.belay` | `demo-teacher2` | `Teacher` | `School(sch2)` |
+| `a1` | `admin@demo.belay` | `demo-admin` | `Admin` | `All` |
+
+`identity.login` compares every table entry in constant time, so an unknown user
+and a wrong secret both return `Result.err(AuthError.denied)` (no oracle).
+`logout` is idempotent and always returns `Result.ok(Unit)`. `belay run --as
+student` prints `identity: s1 (Student, scope Student(s1))`, records the
+delegation in the audit log, and is `E_WORLD` outside the demo world.
+
 The batch-2 deviation, stated plainly: R3 applies to `main`, so the minimal
 Principal binder landed early (the role comes from the parameter annotation).
-The seeded user table, `--as`, login/logout/current, and the CSRF/session
-typestate remain M36a batch 3. The C backend cannot bind identity and refuses
-it; the differential matrix excludes identity-bound db fixtures until the
-interpreter-only limitation is lifted.
+Batch 3 supersedes it with the seeded users and `--as`; the annotation remains
+the fallback. The CSRF/session-write typestate is M36b. The C backend cannot
+bind identity and refuses it; the differential matrix excludes identity-bound db
+fixtures until the interpreter-only limitation is lifted (M36c).
 
 ## Status: M34
 

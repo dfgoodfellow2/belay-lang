@@ -71,6 +71,15 @@ type Gym struct {
 	ready []int64
 	sched *rand.Rand
 
+	// M36a identity state. sessions is the server-side store keyed by a
+	// monotonic id (the raw token/cookie never reaches app code); sessionNext
+	// makes ids deterministic per run. asRole is the test-harness identity
+	// selected by `belay run --as`; empty means "use the annotation's role".
+	sessions    map[int64]SessionValue
+	sessionNext int64
+	asRole      string
+	asUser      string
+
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
 	world string
@@ -108,6 +117,9 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 		world:  world,
 		chans:  make(map[int64]*chanState),
+		// M36a: one session store per run. A fresh Guest session is bound at
+		// the harness boundary; login mints a new authenticated id.
+		sessions: make(map[int64]SessionValue),
 		// The scheduler's stream: a different PCG stream from g.rng (same
 		// seed, different increment), so task scheduling and the program's
 		// `random` capability never perturb each other.
@@ -359,7 +371,7 @@ func capabilityMethods(kind string) []string {
 	case "identity":
 		// M36a batch 2 declares the surface; batch 3 seeds the users and
 		// wires the deterministic login flow.
-		return []string{"bind", "login", "principal", "verify_csrf"}
+		return []string{"bind", "login", "logout", "principal", "verify_csrf"}
 	default:
 		return nil
 	}
@@ -400,6 +412,7 @@ func methodSignature(kind, method string) string {
 		"identity.bind":        "bind(evidence) -> Result<Principal<R>, AuthError>",
 		"identity.principal":   "principal(session) -> Result<Principal<R>, AuthError>",
 		"identity.verify_csrf": "verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>",
+		"identity.logout":      "logout(session) -> Result<Unit, AuthError>",
 	}
 	return sigs[kind+"."+method]
 }
@@ -940,24 +953,6 @@ func (c *gymCap) callSpawn(method string, args []Value, line, col int) (Value, *
 		return c.g.in.pollTask(args[0], line, col)
 	}
 	return nil, belayerr.Runtime(line, col, "capability `spawn` has no method `"+method+"`")
-}
-
-// callIdentity is the M36a identity declaration surface's runtime. The checker
-// and the world profile accept the interface now; the deterministic seeded
-// users, login, session, and CSRF flow land in batch 3. Until then a call
-// fails with the exact boundary rather than a silent mock: a fake identity
-// would be worse than an honest gap.
-func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value, *belayerr.Err) {
-	hints := []string{
-		"the identity declaration surface landed in M36a batch 2",
-		"the gym's deterministic users and login flow land in batch 3",
-		"until then, bind a seeded principal with `belay run --as` (batch 3)",
-	}
-	if sig := methodSignature(c.kind, method); sig != "" {
-		hints = append(hints, "signature: `"+sig+"`")
-	}
-	return nil, belayerr.Runtime(line, col,
-		"the identity runtime lands in M36a batch 3: `identity."+method+"` is not implemented yet", hints...)
 }
 
 // chanArg resolves one argument to its channel state. A non-channel argument

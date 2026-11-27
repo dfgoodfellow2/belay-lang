@@ -232,3 +232,64 @@ func TestRunRealFSGrantNeedsRoots(t *testing.T) {
 		t.Fatalf("diagnostic = %#v, want E_WORLD naming --fs-real", e)
 	}
 }
+
+// TestRunAsBannerAndDelegation pins the M36a harness identity at the CLI:
+// `--as student` prints the loud banner, binds the seeded Principal, and the
+// delegation is visible to the program as an audit event.
+func TestRunAsBannerAndDelegation(t *testing.T) {
+	path := writeTemp(t, "as.belay", `role Student
+
+fn main(p: Principal<Student>, out: PrintCapability, log: AuditCapability) -> Int
+{
+  let _ = out.print(p)
+  let entries = log.entries()
+  let _ = out.print(entries)
+  0
+}
+`)
+	code, stdout, stderr := runCLI(t, "", "run", "--as", "student", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "identity: s1 (Student, scope Student(s1))") {
+		t.Errorf("stdout missing the identity banner:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "<principal Student>") {
+		t.Errorf("stdout missing the bound Principal:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "delegated_by: .test_harness") {
+		t.Errorf("stdout missing the audit delegation:\n%s", stdout)
+	}
+}
+
+// TestRunAsRejectsUnknownSelector pins the usage error: an unknown --as value
+// is not silently ignored.
+func TestRunAsRejectsUnknownSelector(t *testing.T) {
+	path := writeTemp(t, "as.belay", `role Student
+
+fn main(p: Principal<Student>) -> Int { 0 }
+`)
+	code, _, stderr := runCLI(t, "", "run", "--as", "wizard", path)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stderr, "want student, teacher, or admin") {
+		t.Errorf("stderr = %q, want the selector usage error", stderr)
+	}
+}
+
+// TestRunAsOutsideDemoIsEWorld pins the harness boundary: --as is a demo
+// affordance and cannot be inherited by a production world.
+func TestRunAsOutsideDemoIsEWorld(t *testing.T) {
+	path := writeTemp(t, "as.belay", `role Student
+
+fn main(p: Principal<Student>) -> Int { 0 }
+`)
+	code, _, stderr := runCLI(t, "", "run", "--as", "student", "--world", "apsis", path)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_WORLD") || !strings.Contains(stderr, "test-harness identity") {
+		t.Errorf("stderr = %q, want E_WORLD naming the harness boundary", stderr)
+	}
+}

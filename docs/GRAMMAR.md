@@ -1841,7 +1841,8 @@ ChanType := "chan" "<" Type ">"        # `chan[Type]` is accepted and canonicali
 `chan<T>` follows the `Result<T, E>` / `List<T>` applied-head pattern. `chan` is
 a **known** Base head (registered in `BaseTypeNames`), so its argument is
 resolved: `chan<Ghost>` is `E_UNKNOWN_TYPE`. An applied scheme with no
-declaration (`Principal<Student>`) remains opaque, exactly as before.
+declaration (`Report<Private>`) remains opaque, exactly as before. M36a makes
+`Principal` a **known sealed head**; see the M36a section below.
 
 A bare `chan` (no argument) is the **element-unresolved** form a `new` call
 returns. It is legal in a signature or a `let` only as that creation output; a
@@ -2798,3 +2799,126 @@ it where one did.
 
 The parser round-trips every fixture in `testdata/`; `fmt` is a fixed point on
 all of them.
+
+## M36a identity types
+
+The identity surface turns "serve this route without an identity" into a
+compile error. It is deliberately small: one sealed type, one modifier, one
+checker rule, and four diagnostics. Scoped row authority (`DbScope`, R5/R6) and
+the CSRF write bit are M36b.
+
+### Declarations
+
+```belay
+role Student                    # a nominal role: no values, fields, or ctor
+role Teacher
+role Admin
+role Guest                      # Base pre-login marker; never a Principal
+
+scope Student(id: Int) for Student   # role -> data-view mapping (M36b verbs)
+scope Legacy(id: SchoolId)           # legacy contract scope, no `for` clause
+
+interface DbRead read binds_identity {
+  fn count() -> Int
+}
+
+capability DbCapability: DbRead, DbWrite binds_identity
+```
+
+- `role` is a **contextual** keyword, not reserved: `fn role(role: Int)` still
+  parses. At top level it is recognized only where a declaration can begin.
+- `scope ... for ROLE` is the M36a addition; the `for` clause is optional so
+  every pre-M36 contract scope keeps its meaning.
+- `binds_identity` is a contextual modifier on an interface or capability. It
+  is transitive through `extends` and through a capability's interface set; a
+  world narrowing the set cannot remove it. Base `DbRead` and `DbWrite` carry
+  the mark, so the row/IDOR class is bound immediately.
+- `public` / `public_write` are contextual route modifiers after the path.
+  M36a parses and records them; the world blanket that consumes them is M36b.
+
+### The sealed type
+
+```belay
+Principal<Student>              # read authority: identity proved
+Principal<Student | Teacher>    # a union: the value is one alternative
+Principal                       # E_TYPE: the role argument is required
+Principal<Student, Write>       # E_TYPE in M36a: the write bit is M36b
+Principal<Guest>                # E_TYPE: a guest is not an identity
+```
+
+`Principal`, `DbScope`, and `Session` are reserved Base type names, so a user
+declaration cannot shadow the seal. The only legal door is the audited
+`Identity` capability (`login`/`bind`); there is no constructor, literal,
+cast, or foreign return of a Principal. `DbScope` and `Session` are accepted as
+sealed opaque heads in M36a; their argument semantics land in M36b.
+
+### R3: `E_NO_IDENTITY`
+
+For every declaration with parameters (`fn`, `route`, `impl` method, `foreign`)
+including `main`:
+
+> If a parameter's type is a raw identity-bound capability/interface, the
+> declaration must also declare a top-level `Principal<...>` parameter.
+
+A `DbScope<S>` is a **carrier**, not a requirement: it is self-identifying
+because only `db.scoped(p)` produces one (M36b). The exemption is already
+encoded in the checker's predicate. A `public` route cannot take identity-bound
+authority; the hint says so instead of suggesting a Principal.
+
+### Diagnostics
+
+| Code | Trigger | Teaching hint |
+|---|---|---|
+| `E_NO_IDENTITY` | Raw bound capability/interface with no Principal (R3); foreign with a bound parameter; identity-required route in a world without identity | Add `p: Principal<Role>`; or mark the route `public`; a foreign returns evidence |
+| `E_IDENTITY_FORGE` | `Principal(...)` / `Principal<Role>(...)`; a foreign naming Principal in its return | Use `identity.login`/`identity.bind`; identity does not cross the seam |
+| `E_SCOPE` | **Reserved (M36b)**: unscoped row verb, scope widening/escape, role with no scope | Use `scoped(p)` / `row_for(p, id)`; keep the scope local |
+| `E_SESSION` | **Reserved (M36b)**: read principal on a state-changing route, GET with write principal, public route with Session | Add the write bit + `verify_csrf`; remove the session |
+
+`E_WORLD` is the existing world code; M36a adds the identity case: a
+world with identity-required routes but no capability whose closure includes
+`Identity`.
+
+### The gym tier (deterministic users)
+
+The `demo` world provides `IdentityCapability: Identity`. Its implementation is
+a **fixed** user table (not seed-derived, so tests are stable):
+
+| id | email | secret (public test credential) | role | scope |
+|---|---|---|---|---|
+| `s1` | `student@demo.belay` | `demo-student` | `Student` | `Student(s1)` |
+| `s2` | `other@demo.belay` | `demo-other` | `Student` | `Student(s2)` |
+| `t1` | `teacher@demo.belay` | `demo-teacher` | `Teacher` | `School(sch1)` |
+| `t2` | `teacher2@demo.belay` | `demo-teacher2` | `Teacher` | `School(sch2)` |
+| `a1` | `admin@demo.belay` | `demo-admin` | `Admin` | `All` |
+
+`login` compares the email and secret against **every** entry in constant time
+(no early return), so an unknown user and a wrong secret share one result:
+`Result.err(AuthError.denied)` — a value, never a crash and never an
+account-existence oracle. Success rotates to a fresh server-side session id.
+`principal(session)` reads the current identity from the live store;
+`logout(session)` deletes it and is **idempotent** (always `Result.ok(())`);
+`verify_csrf` is a minimal placeholder whose real synchronizer-token rule is
+M36b.
+
+`belay run --as student|teacher|admin` is a **test-harness** identity: it binds
+the seeded Principal, prints a loud banner (`identity: s1 (Student, scope
+Student(s1))`), records `delegated_by: .test_harness` in the audit log, and is
+`E_WORLD` outside the demo world. The annotation's role is the fallback when
+`--as` is absent.
+
+### Batch-2 deviation, stated
+
+R3 applies to `main`, so the **minimal Principal binder landed in batch 2**
+(the role came from the parameter annotation). Batch 3 replaces it with the
+seeded users and the full `--as` selection. The C backend cannot bind identity
+and refuses a `Principal` entry parameter with `E_BUILD`; identity-bound
+programs are interpreter-only until the production core (M36c). That coverage
+loss is deliberate and visible in the differential matrix.
+
+### Extension note: `logout`
+
+The design's `Identity` interface (`login`/`bind`/`principal`/`verify_csrf`)
+omitted `logout`, while §2.9 and the gym milestone require it. `logout` was
+added deliberately: it is idempotent and always returns
+`Result.ok(Unit)`, because logging out a session that is already gone is a
+cleanup retry, not a failure.

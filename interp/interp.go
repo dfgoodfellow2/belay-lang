@@ -82,7 +82,20 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 		// R3 rule forces onto `main`; the seeded users, login, and session
 		// flow (batch 3) replace the annotation-derived role with `--as`.
 		if _, ok := principalRole(p.Type); ok {
-			args[i] = in.gym.PrincipalFor(p.Type, p.Name)
+			// `--as` is the test harness's explicit identity and wins over the
+			// annotation; without it the annotation's role is the demo default.
+			if in.gym.asRole != "" {
+				args[i] = PrincipalValue{Role: in.gym.asRole}
+			} else {
+				args[i] = in.gym.PrincipalFor(p.Type, p.Name)
+			}
+			continue
+		}
+		if state, ok := sessionState(p.Type); ok {
+			// The harness supplies the pre-login session cookie: a Guest
+			// state with no server-side record. A non-Guest annotation still
+			// starts anonymous; only login mints an authenticated session.
+			args[i] = SessionValue{State: state}
 			continue
 		}
 		if !in.gym.Bindable(p.Type) {

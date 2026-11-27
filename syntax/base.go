@@ -295,6 +295,9 @@ func BaseInterfaces() []*InterfaceDecl {
 						{Name: "token", Type: taintedOf("String")},
 					},
 					Return: resultOfType(sessionOfType("R", "Write"), "AuthError")},
+				{Name: "logout",
+					Params: []Param{{Name: "session", Type: sessionOf("R")}},
+					Return: resultOfType(typeName("Unit"), "AuthError")},
 			},
 		},
 		{

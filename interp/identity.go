@@ -1,0 +1,268 @@
+package interp
+
+import (
+	"crypto/subtle"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// The M36a gym identity tier. It implements the Identity interface with a
+// FIXED, documented user table. The secrets are test credentials, not secrets:
+// the point is the flow (login -> session -> Principal -> scope), not the
+// crypto, which is the production tier's audited foreign (M36c).
+//
+// Determinism: the table is constant (not seed-derived), and session ids come
+// from a per-run monotonic counter, so two runs of the same program with the
+// same seed observe the same identities and the same session handles. `--seed`
+// changes the database rows and the random stream, never the user table.
+
+// SeedUser is one fixed demo account.
+type SeedUser struct {
+	ID     string
+	Email  string
+	Secret string
+	Role   string
+	Scope  string
+}
+
+// SeededUsers returns the fixed demo user table in declaration order. The
+// returned slice is a fresh copy so a caller cannot mutate the gym's table.
+func SeededUsers() []SeedUser {
+	return []SeedUser{
+		{ID: "s1", Email: "student@demo.belay", Secret: "demo-student", Role: "Student", Scope: "Student(s1)"},
+		{ID: "s2", Email: "other@demo.belay", Secret: "demo-other", Role: "Student", Scope: "Student(s2)"},
+		{ID: "t1", Email: "teacher@demo.belay", Secret: "demo-teacher", Role: "Teacher", Scope: "School(sch1)"},
+		{ID: "t2", Email: "teacher2@demo.belay", Secret: "demo-teacher2", Role: "Teacher", Scope: "School(sch2)"},
+		{ID: "a1", Email: "admin@demo.belay", Secret: "demo-admin", Role: "Admin", Scope: "All"},
+	}
+}
+
+// SeededUserForRole returns the first seeded user with the requested role.
+func SeededUserForRole(role string) (SeedUser, bool) {
+	for _, u := range SeededUsers() {
+		if u.Role == role {
+			return u, true
+		}
+	}
+	return SeedUser{}, false
+}
+
+// RoleForAs maps the `--as` selector to a declared role. The selector is a
+// lowercase convenience; the role is the language name.
+func RoleForAs(as string) (string, bool) {
+	switch strings.ToLower(as) {
+	case "student":
+		return "Student", true
+	case "teacher":
+		return "Teacher", true
+	case "admin":
+		return "Admin", true
+	}
+	return "", false
+}
+
+// SetAsRole installs the test-harness identity selected by `--as`. The role is
+// recorded as delegated to the harness in the audit log, so a demo run can
+// never be confused with a real login. Empty means "no harness override".
+func (g *Gym) SetAsRole(role, user string) {
+	g.asRole = role
+	g.asUser = user
+	if role == "" {
+		return
+	}
+	// The audit event is the provenance: delegation carries its origin and
+	// dies with the harness (the vault's test-as model).
+	g.audit = append(g.audit, AuditEntryValue{
+		Seq:   int64(len(g.audit)) + 1,
+		Event: StringValue("identity.as: " + role + " delegated_by: .test_harness"),
+	})
+}
+
+// AsRole returns the harness-selected role, or "".
+func (g *Gym) AsRole() string { return g.asRole }
+
+// AuditEntries returns the audit log (a copy) for tests and callers.
+func (g *Gym) AuditEntries() []AuditEntryValue {
+	return append([]AuditEntryValue(nil), g.audit...)
+}
+
+// IdentityBanner renders the loud run preamble line. It is the demo's answer
+// to "which identity am I?". It names the role and scope, never a token.
+func (g *Gym) IdentityBanner(role string) string {
+	if role == "" {
+		role = g.asRole
+	}
+	user, ok := SeededUserForRole(role)
+	if !ok {
+		return "identity: none"
+	}
+	return "identity: " + user.ID + " (" + user.Role + ", scope " + user.Scope + ")"
+}
+
+// callIdentity dispatches one Identity capability method. Failures are
+// AuthError VALUES (rule 10); only a bypassed checker or a corrupted session
+// handle is a runtime diagnostic.
+func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	g := c.g
+	switch method {
+	case "login":
+		if err := wantArgs(c.kind, method, args, 3, line, col); err != nil {
+			return nil, err
+		}
+		session, err := argSession(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		email, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		secret, err := argString(c.kind, method, args, 2, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return g.login(session, email, secret), nil
+	case "bind":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		evidence, err := argString(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return g.bind(evidence), nil
+	case "principal":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		session, err := argSession(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return g.principal(session), nil
+	case "logout":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		session, err := argSession(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		delete(g.sessions, session.ID)
+		return resultOK(UnitValue{}), nil
+	case "verify_csrf":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		session, err := argSession(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		token, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if token != "demo-csrf-"+session.User {
+			return resultErrAuth("csrf"), nil
+		}
+		session.State = session.Role
+		return resultOK(session), nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `identity` has no method `"+method+"`")
+}
+
+// login verifies a credential with a table-wide constant-time compare. The
+// email and secret are both compared against EVERY entry (no early return), so
+// an unknown user and a wrong secret take the same path and share the same
+// `AuthError.denied` result. On success a fresh server-side session id is
+// minted (rotation) and the session carries the resolved role.
+func (g *Gym) login(_ SessionValue, email, secret string) Value {
+	match := -1
+	for i, u := range SeededUsers() {
+		eqEmail := subtle.ConstantTimeCompare([]byte(email), []byte(u.Email))
+		eqSecret := subtle.ConstantTimeCompare([]byte(secret), []byte(u.Secret))
+		if eqEmail&eqSecret == 1 {
+			match = i
+		}
+	}
+	if match < 0 {
+		return resultErrAuth("denied")
+	}
+	u := SeededUsers()[match]
+	g.sessionNext++
+	s := SessionValue{ID: g.sessionNext, State: u.Role, Role: u.Role, User: u.ID}
+	g.sessions[s.ID] = s
+	return resultOK(s)
+}
+
+// principal is the current-identity read: a live session id yields its
+// Principal, a missing/expired/logged-out id yields AuthError.denied.
+func (g *Gym) principal(session SessionValue) Value {
+	s, ok := g.sessions[session.ID]
+	if !ok || s.Role == "" {
+		return resultErrAuth("denied")
+	}
+	return resultOK(PrincipalValue{Role: s.Role})
+}
+
+// bind resolves evidence to a Principal. The gym's evidence is a seeded email
+// (a test harness affordance); production evidence is the audited core's.
+func (g *Gym) bind(evidence string) Value {
+	match := -1
+	for i, u := range SeededUsers() {
+		if subtle.ConstantTimeCompare([]byte(evidence), []byte(u.Email)) == 1 {
+			match = i
+		}
+	}
+	if match < 0 {
+		return resultErrAuth("denied")
+	}
+	return resultOK(PrincipalValue{Role: SeededUsers()[match].Role})
+}
+
+// resultErrAuth builds `Result.err(AuthError.<case>)`.
+func resultErrAuth(caseName string) Value {
+	return EnumValue{
+		Type: baseResultType,
+		Case: "err",
+		Payload: EnumValue{
+			Type: "AuthError",
+			Case: caseName,
+		},
+	}
+}
+
+// argSession resolves one argument to a SessionValue. A non-session argument is
+// a checker bypass.
+func argSession(kind, method string, args []Value, idx, line, col int) (SessionValue, *belayerr.Err) {
+	s, ok := args[idx].(SessionValue)
+	if !ok {
+		return SessionValue{}, argTypeErr(kind, method, idx, args[idx], "Session", line, col)
+	}
+	return s, nil
+}
+
+// sessionState extracts the state argument of a `Session<State>` parameter. A
+// bare Session (no state) is Guest.
+func sessionState(t *syntax.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if state, ok := sessionState(alt); ok {
+				return state, true
+			}
+		}
+		return "", false
+	}
+	if t.Kind != syntax.TypeName || t.Name != "Session" {
+		return "", false
+	}
+	if len(t.Args) == 0 || t.Args[0].Kind != syntax.TypeName {
+		return "Guest", true
+	}
+	return t.Args[0].Name, true
+}
