@@ -282,7 +282,9 @@ fn classify(n: Int) -> Int
 }
 
 // TestMigrateDottedOperand pins dotted-operand support: `r.balance` becomes the
-// legal parameter `r_balance`, while the call site keeps the path.
+// legal parameter `r_balance` in BOTH the parameter list and the proposed verb's
+// ensures, while the call site keeps the path. Before M30 the guard cited the
+// unbound `r.balance`, which the checker now rejects (F-01).
 func TestMigrateDottedOperand(t *testing.T) {
 	src := []byte(`fn classify(r: Row, n: Int) -> Int
 {
@@ -303,9 +305,18 @@ func TestMigrateDottedOperand(t *testing.T) {
 	if strings.Join(p.Params, ",") != "r_balance,n" {
 		t.Errorf("params = %v, want [r_balance n]", p.Params)
 	}
+	if p.Guard != "is_less_than(r_balance, n)" {
+		t.Errorf("guard = %q, want the sanitized parameter spelling", p.Guard)
+	}
 	out := string(res.Source)
 	if !strings.Contains(out, "verb is_r_balance_under_n(r_balance: Int, n: Int):") {
 		t.Errorf("dotted operand not sanitized into the parameter list:\n%s", out)
+	}
+	if !strings.Contains(out, "ensures is_less_than(r_balance, n)") {
+		t.Errorf("guard does not cite the declared parameter `r_balance`:\n%s", out)
+	}
+	if strings.Contains(out, "ensures is_less_than(r.balance") {
+		t.Errorf("guard cites the unbound source path `r.balance`:\n%s", out)
 	}
 	if !strings.Contains(out, "when is_less_than(r.balance, n)") {
 		t.Errorf("call site lost the dotted path:\n%s", out)
@@ -368,10 +379,13 @@ func TestMigrateKeepsPostM17Interpolation(t *testing.T) {
 	}
 }
 
-// TestMigrateSlugCollisionKeepsBothGuards pins dedupe on (name, guard): two
-// distinct conditions that slug to the same base name get distinct verbs, so
-// neither guard is silently dropped.
-func TestMigrateSlugCollisionKeepsBothGuards(t *testing.T) {
+// TestMigrateSlugCollisionMergesIdenticalClaims pins the M30 dedupe rule: two
+// source conditions that sanitize to the SAME proposed parameter list and guard
+// (`rec.b < c` and `rec_b < c` both become `is_less_than(rec_b, c)`) are the
+// same claim about the same sanitized terms, so they merge into one proposal.
+// Emitting two identical verbs would be noise, not preservation. Genuinely
+// different guards still get distinct verbs (see the dotted-operand test).
+func TestMigrateSlugCollisionMergesIdenticalClaims(t *testing.T) {
 	src := []byte(`fn f(rec: Row, c: Int) -> Int
 {
   if rec.b < c { 1 } else { 0 }
@@ -386,16 +400,23 @@ fn g(rec_b: Int, c: Int) -> Int
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if len(res.Proposals) != 2 {
-		t.Fatalf("proposals = %#v, want both guards preserved", res.Proposals)
+	if len(res.Proposals) != 1 {
+		t.Fatalf("proposals = %#v, want one merged proposal (identical sanitized claim)", res.Proposals)
+	}
+	if res.Proposals[0].Guard != "is_less_than(rec_b, c)" {
+		t.Errorf("guard = %q, want the sanitized condition", res.Proposals[0].Guard)
 	}
 	out := string(res.Source)
+	if strings.Count(out, "ensures is_less_than(rec_b, c)") != 1 {
+		t.Errorf("want exactly one emitted guard:\n%s", out)
+	}
+	// Both call sites keep their original operand spelling.
 	for _, want := range []string{
-		"ensures is_less_than(rec.b, c)",
-		"ensures is_less_than(rec_b, c)",
+		"when is_less_than(rec.b, c)",
+		"when is_less_than(rec_b, c)",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("output missing guard %q:\n%s", want, out)
+			t.Errorf("output missing call site %q:\n%s", want, out)
 		}
 	}
 	if _, err := syntax.Parse("x.belay", res.Source); err != nil {
@@ -438,7 +459,9 @@ func TestMigrateReviewPlaceholder(t *testing.T) {
 // comparison migrates to an executable Base verb citation, so the output parses
 // AND passes the checker. An arithmetic/other condition is the documented
 // REVIEW stub: it parses, and the checker reports the stub as unexecutable
-// until a human supplies a real definition (M26).
+// until a human supplies a real definition (M26). Since M30 the checker resolves
+// contract operands, so the dotted case fails here if the guard cites an unbound
+// path — the assertion is now meaningful, not vacuous.
 func TestMigratedOutputChecks(t *testing.T) {
 	cases := []struct {
 		name string

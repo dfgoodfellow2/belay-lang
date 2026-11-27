@@ -30,13 +30,23 @@ func TestCheckContractClaimProven(t *testing.T) {
 	}
 }
 
-// TestCheckContractClaimD02Violated pins the DeepSeek finding's fix: a provably
-// false contract is no longer silently green. `belay check` reports the violated
-// claim as a structured, non-fatal item.
+// TestCheckContractClaimD02Violated pins the M22 boundary as refined by M30: a
+// provably false contract is not merely reported, it is REFUTED. The claim is
+// surfaced as `violated` AND adds an E_COUNTEREXAMPLE error (undecided teaches,
+// refuted rejects). `belay check` therefore exits 2 on this fixture.
 func TestCheckContractClaimD02Violated(t *testing.T) {
 	res := checkFixture(t, "redteam/d02_check_false_claim.belay")
-	if len(res.Errors) != 0 {
-		t.Fatalf("errors = %v, want none (a violated contract is a warning, not an error)", res.Errors)
+	if len(res.Errors) == 0 {
+		t.Fatalf("errors = none, want an E_COUNTEREXAMPLE (a refuted contract is fatal)")
+	}
+	fatal := false
+	for _, e := range res.Errors {
+		if e.Code == "E_COUNTEREXAMPLE" && strings.Contains(e.Msg, "is_negative") {
+			fatal = true
+		}
+	}
+	if !fatal {
+		t.Fatalf("errors = %v, want an E_COUNTEREXAMPLE for is_negative", res.Errors)
 	}
 	var found *check.ContractClaim
 	for i := range res.Claims {

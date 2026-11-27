@@ -476,9 +476,14 @@ func citationFor(cond []syntax.Token, namer *namer, sorts map[string]string) (st
 		}
 	}
 	if len(cond) == 3 && simpleOperand(cond[0]) && simpleOperand(cond[2]) {
-		if base, baseName, guard, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
+		if base, baseName, ok := comparisonVerb(cond[1].Kind, cond[0].Text, cond[2].Text); ok {
 			ops := operandsFor(cond)
 			types := operandTypes(ops, sorts)
+			// M30: the proposed verb's ensures cites the DECLARED parameter
+			// spellings, so a dotted operand is `r_balance` there even though
+			// the call site keeps `r.balance`. Before M30 the guard reused the
+			// source path and cited an unbound `r`.
+			guard := base + "(" + guardOperand(cond[0].Text, ops) + ", " + guardOperand(cond[2].Text, ops) + ")"
 			if intComparison(cond, sorts) {
 				name := namer.unique(baseName, guard)
 				// The Base citation takes both original operands, including a
@@ -515,10 +520,22 @@ func reviewStub(ops []operand, types []string, namer *namer) (string, []Proposal
 		[]Proposal{{Name: name, Params: params, ParamTypes: types, Guard: guard, Placeholder: true}}
 }
 
-// comparisonVerb maps a comparison token to the executable Base verb, the
-// proposed verb name, and the Base guard citation. The naming rule is
-// is_<lhs>_<relation>_<rhs>.
-func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (base, name, guard string, ok bool) {
+// guardOperand rewrites one condition operand to the spelling the proposed verb
+// declares: a free identifier/path becomes its sanitized parameter name, while a
+// literal stays exactly as written. The guard must cite what the verb declares.
+func guardOperand(expr string, ops []operand) string {
+	for _, o := range ops {
+		if o.Expr == expr {
+			return o.Param
+		}
+	}
+	return expr
+}
+
+// comparisonVerb maps a comparison token to the executable Base verb and the
+// proposed verb name. The naming rule is is_<lhs>_<relation>_<rhs>; the guard is
+// assembled by the caller from the sanitized parameter spellings.
+func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (base, name string, ok bool) {
 	var rel string
 	switch kind {
 	case syntax.TokLT:
@@ -533,11 +550,10 @@ func comparisonVerb(kind syntax.TokenKind, lhs, rhs string) (base, name, guard s
 	// claims), so the migrator never sees a `>` comparison. The old `over`
 	// relation was dead and advertised a capability the language does not have.
 	default:
-		return "", "", "", false
+		return "", "", false
 	}
 	name = "is_" + slug(lhs) + "_" + rel + "_" + slug(rhs)
-	guard = base + "(" + lhs + ", " + rhs + ")"
-	return base, name, guard, true
+	return base, name, true
 }
 
 // intComparison reports whether both operands of a simple comparison are

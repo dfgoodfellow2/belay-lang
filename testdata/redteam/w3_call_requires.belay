@@ -1,0 +1,11 @@
+# `check` surfaces the definite call-requirement violation; `run` never runs
+# Project.CallObligations (documented open item) and executes anyway.
+fn guarded(x: Int) -> Int
+  requires smt.le(0, x)
+{
+  x
+}
+
+fn main() -> Int {
+  guarded(0 - 5)
+}

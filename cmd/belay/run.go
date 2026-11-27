@@ -11,7 +11,6 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // foreignFlag collects repeatable `--foreign NAME=path` mappings. A mapping
@@ -99,48 +98,30 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	f, perr := syntax.Parse(name, src)
-	if perr != nil {
-		writeDiagnostics(stderr, perr)
-		return 2
-	}
-	var errs belayerr.List
-	if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
-		errs = append(errs, collisions...)
-	}
-	if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
-		errs = append(errs, registry...)
-	}
-	// A declared foreign must check as a known callee, not an unknown symbol.
-	foreignNames := make(map[string]bool)
-	for _, d := range f.Decls {
-		if fd, ok := d.(*syntax.ForeignDecl); ok {
-			foreignNames[fd.Name] = true
-		}
-	}
-	res := check.CheckWithOptions(src, f, check.CheckOptions{
-		Foreigns: foreignNames,
+	// M30: `run` consumes the SAME obligation surface as `check` before it
+	// executes. A program `check` rejects exits 2 here and never reaches
+	// LoadInWorld, so the execute surface cannot be weaker than the static
+	// gate (declaration collisions, GET-safety, reserved worlds, call and
+	// spawn requirements, refuted contracts).
+	project := gateProject([]check.Source{{Name: name, Src: src}}, *world, check.ProjectOptions{
 		// M22: `foreign trusted` needs a human-owned audit grant, read from
 		// the source file's directory (the project root for a single file).
-		AuditedForeigns:       check.LoadAuditGrants(filepath.Dir(path)),
+		AuditDir:              filepath.Dir(path),
 		AllowUnauditedTrusted: *allowUnaudited,
 	})
-	errs = append(errs, res.Errors...)
-	// M18b: the target world decides which capability parameters are legal. A
-	// parameter the world does not provide is refused before the body runs, so
-	// "less permissions" is a declaration-time fact, not a runtime surprise.
-	errs = append(errs, check.WorldCheck(src, f, *world)...)
-	if len(errs) > 0 {
+	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
+	pf := project.Files[0]
+	f := pf.AST
 
 	prog, lerr := interp.LoadInWorld(src, f, *world)
 	if lerr != nil {
 		writeDiagnostics(stderr, lerr)
 		return 2
 	}
-	prog.SetFieldObligations(fieldObligations(res))
+	prog.SetFieldObligations(fieldObligations(pf.Result))
 
 	// M28b: a world that declares fs roots is runtime-backed by the gym (its
 	// sandbox tier is the M18b virtual filesystem). A world with no roots stays

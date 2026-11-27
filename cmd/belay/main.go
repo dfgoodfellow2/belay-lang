@@ -330,26 +330,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		sources = append(sources, check.Source{Name: name, Src: src})
 	}
 
-	project := check.LoadProjectInWorldWithOptions(sources, *world, check.ProjectOptions{AllowUnauditedTrusted: *allowUnaudited})
-
-	// Call requirements are consumed from the per-function summary. Only a
-	// definite violation is a check error: an obligation the solver cannot
-	// decide is reported by `belay proof` as unknown, not silently treated as
-	// proven. A file that already failed body checking is not proved further.
-	clean := make(map[string]bool)
-	for _, pf := range project.Files {
-		if len(pf.Errors) == 0 {
-			clean[pf.Name] = true
-		}
-	}
-	for _, c := range project.CallObligations(check.NewZ3(2 * time.Second)) {
-		if c.Verdict.Kind != check.VerdictViolated || !clean[c.File] {
-			continue
-		}
-		if pf, ok := project.File(c.File); ok {
-			pf.Errors = append(pf.Errors, c.Err())
-		}
-	}
+	project := gateProject(sources, *world, check.ProjectOptions{AllowUnauditedTrusted: *allowUnaudited})
 
 	if errs := project.AllErrors(); len(errs) > 0 {
 		// A single parse failure keeps the pre-project shape (one JSON

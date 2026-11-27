@@ -190,9 +190,11 @@ func countTests(tests []testRecord) testCounts {
 }
 
 // testOneFile parses one file, records its check claims, and samples every
-// central law. A parse or check failure is an explicit failing record; the
-// law samples still run when parsing succeeded, because each law is an
-// independent test.
+// central law. It runs the SAME project gate as `belay check`/`belay run`
+// (M30), so a program the static gate rejects is a failing test record — not a
+// green one produced by a weaker checker configuration. A parse or check
+// failure is an explicit failing record; the law samples still run when parsing
+// succeeded, because each law is an independent test.
 func testOneFile(path string, seed int64) []testRecord {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -204,72 +206,73 @@ func testOneFile(path string, seed int64) []testRecord {
 		}}
 	}
 	name := path
-	f, perr := syntax.Parse(name, src)
-	if perr != nil {
-		return []testRecord{{
-			Name:    name,
-			Kind:    testClaim,
-			Verdict: testFail,
-			Reason:  "parse: " + perr.Error(),
-		}}
-	}
+	project := gateProject([]check.Source{{Name: name, Src: src}}, "demo", check.ProjectOptions{
+		AuditDir: filepath.Dir(path),
+	})
+	pf := project.Files[0]
 
 	var tests []testRecord
-	res := check.Check(src, f)
-	if len(res.Errors) > 0 {
+	if len(pf.Errors) > 0 {
+		reason := "check: " + renderErrorCodes(pf.Errors)
+		if pf.AST == nil && len(pf.Errors) == 1 {
+			reason = "parse: " + pf.Errors[0].Msg
+		}
 		tests = append(tests, testRecord{
 			Name:    name,
 			Kind:    testClaim,
 			Verdict: testFail,
-			Reason:  "check: " + renderErrorCodes(res.Errors),
+			Reason:  reason,
 		})
 	}
-
-	for _, c := range res.Claims {
-		name := c.Function + " " + c.Claim
-		if strings.HasPrefix(c.Function, "law ") {
-			name = c.Claim
-		}
-		rec := testRecord{
-			Name:   name,
-			Kind:   testClaim,
-			Reason: c.Reason,
-		}
-		switch c.Status {
-		case check.ClaimProven:
-			rec.Verdict = testPass
-			rec.Reason = "proven by the z3-free prover"
-		case check.ClaimViolated:
-			rec.Verdict = testFail
-		default:
-			rec.Verdict = testUnproven
-			if rec.Reason == "" {
-				rec.Reason = "outside the z3-free fragment; `belay proof` is the enforcing gate"
+	if pf.Result != nil {
+		for _, c := range pf.Result.Claims {
+			claimName := c.Function + " " + c.Claim
+			if strings.HasPrefix(c.Function, "law ") {
+				claimName = c.Claim
 			}
+			rec := testRecord{
+				Name:   claimName,
+				Kind:   testClaim,
+				Reason: c.Reason,
+			}
+			switch c.Status {
+			case check.ClaimProven:
+				rec.Verdict = testPass
+				rec.Reason = "proven by the z3-free prover"
+			case check.ClaimViolated:
+				rec.Verdict = testFail
+			default:
+				rec.Verdict = testUnproven
+				if rec.Reason == "" {
+					rec.Reason = "outside the z3-free fragment; `belay proof` is the enforcing gate"
+				}
+			}
+			tests = append(tests, rec)
 		}
-		tests = append(tests, rec)
 	}
 
-	for _, d := range f.Decls {
-		law, ok := d.(*syntax.LawDecl)
-		if !ok {
-			continue
+	if pf.AST != nil {
+		for _, d := range pf.AST.Decls {
+			law, ok := d.(*syntax.LawDecl)
+			if !ok {
+				continue
+			}
+			sample := interp.SampleLaw(law, seed, interp.DefaultLawSamples)
+			rec := testRecord{
+				Name:   law.Name,
+				Kind:   testLaw,
+				Reason: sample.Reason,
+			}
+			switch sample.Verdict {
+			case interp.LawViolated:
+				rec.Verdict = testFail
+			case interp.LawSampled:
+				rec.Verdict = testPass
+			default:
+				rec.Verdict = testUnsampleable
+			}
+			tests = append(tests, rec)
 		}
-		sample := interp.SampleLaw(law, seed, interp.DefaultLawSamples)
-		rec := testRecord{
-			Name:   law.Name,
-			Kind:   testLaw,
-			Reason: sample.Reason,
-		}
-		switch sample.Verdict {
-		case interp.LawViolated:
-			rec.Verdict = testFail
-		case interp.LawSampled:
-			rec.Verdict = testPass
-		default:
-			rec.Verdict = testUnsampleable
-		}
-		tests = append(tests, rec)
 	}
 
 	if len(tests) == 0 {

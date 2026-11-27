@@ -1,6 +1,12 @@
 package check
 
-import "github.com/belay-lang/belay/syntax"
+import (
+	"sort"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
 
 // ContractClaimStatus is the z3-free prover's verdict for one contract claim.
 // These are advisory records, not diagnostics: `belay check` surfaces them so
@@ -37,11 +43,30 @@ type ContractClaim struct {
 // contract claims. Requires supply the interval bounds; each ensures is decided
 // as a linear comparison over parameters and integer literals. Everything the
 // fragment cannot decide is recorded as an unproven obligation, never guessed.
-// The result never adds an error: the fast gate stays fast.
+//
+// M30 refined the M22 boundary: an UNPROVEN claim teaches (advisory, non-fatal),
+// but a DECIDED `violated` claim is a refutation and adds an E_COUNTEREXAMPLE
+// error. The same `violated` record is still surfaced in Claims, so the teaching
+// surface and the exit code agree.
 func (c *checker) auditContracts(name string, params []syntax.Param, contracts []syntax.Contract, site syntax.DeclSite) {
+	c.auditContractsBody(name, params, contracts, nil, site)
+}
+
+// auditContractsBody is auditContracts with an optional declaring body. When the
+// body is available (an impl method), `result` binds to the body's value, so an
+// ensures over a cheaply-decidable return (a literal or a simple arithmetic
+// expression) is decided against what the method actually returns. Without a
+// body the audit stays signature-only and records unproven.
+func (c *checker) auditContractsBody(name string, params []syntax.Param, contracts []syntax.Contract, body *syntax.Body, site syntax.DeclSite) {
 	scope := NewScope(nil)
 	for _, p := range params {
 		scope.Define(Symbol{Name: p.Name, Type: FromSyntax(p.Type), Kind: SymParam})
+	}
+	if body != nil && body.HasResult && body.Result != nil {
+		// Bind `result` to the body's value. The claimant inlines symbolic
+		// values, so a literal return decides the claim and an opaque return
+		// stays unproven (never guessed).
+		scope.Define(Symbol{Name: "result", Type: IntType(), Kind: SymLocal, Value: body.Result})
 	}
 	p := newClaimant(c, scope)
 	for _, ct := range contracts {
@@ -70,6 +95,99 @@ func (c *checker) auditContracts(name string, params []syntax.Param, contracts [
 			Status:   status,
 			Reason:   reason,
 		})
+		if tri == claimFalse {
+			c.add(refutedClaimError(site, "ensures "+ct.Canonical()))
+		}
+	}
+}
+
+// refutedClaimError renders a decided violation as an enforcing diagnostic. The
+// z3-free prover has no model, so the hint names the refutation source rather
+// than fabricating a counterexample value.
+func refutedClaimError(site syntax.DeclSite, claim string) *belayerr.Err {
+	e := belayerr.Counterexample(site.Line, site.Col, claim, nil)
+	e.Hints = append([]string{"the z3-free prover refuted this claim over every admitted input"}, e.Hints...)
+	return e
+}
+
+// contractOperandNames returns the identifiers a contract citation operand may
+// bind to: the declaration's parameters, its body's `let` locals (a contract may
+// name a computed local, e.g. `ensures smt.le(prod, 100)`), and the contract
+// keyword `result` (M30). Sorted for stable did-you-mean candidates.
+func contractOperandNames(params []syntax.Param, body *syntax.Body) []string {
+	names := make([]string, 0, len(params)+1)
+	for _, p := range params {
+		names = append(names, p.Name)
+	}
+	if body != nil {
+		for _, st := range body.Stmts {
+			if st.Kind == syntax.StmtLet && st.Name != "" {
+				names = append(names, st.Name)
+			}
+		}
+	}
+	names = append(names, "result")
+	sort.Strings(names)
+	return names
+}
+
+// checkContractOperands resolves every symbol operand of a contract citation
+// against the enclosing declaration's declared parameters (M30). The cited WORD
+// was already exact-match checked (M23); its OPERANDS were not, so an unbound
+// identifier such as `zzz` or the stale head of `r.balance` was silently
+// admitted. A miss is the same E_UNMATCHED_WORD family as a word miss, naming
+// the operand and offering did-you-mean candidates. Compound claims bind their
+// own variables, so only plain citations are walked.
+func (c *checker) checkContractOperands(contracts []syntax.Contract, params []syntax.Param, site syntax.DeclSite) {
+	c.checkContractOperandsBody(contracts, params, nil, site)
+}
+
+// checkContractOperandsBody is checkContractOperands with the declaring body, so
+// a contract may legitimately name a body `let` local.
+func (c *checker) checkContractOperandsBody(contracts []syntax.Contract, params []syntax.Param, body *syntax.Body, site syntax.DeclSite) {
+	names := contractOperandNames(params, body)
+	known := make(map[string]bool, len(names))
+	for _, n := range names {
+		known[n] = true
+	}
+	for _, ct := range contracts {
+		if ct.Claim != nil {
+			continue
+		}
+		c.checkVerbOperands(ct.Verb, known, names, site)
+	}
+}
+
+// checkVerbOperandList resolves the operands of a composite verb's ensures
+// citations (a VerbDecl has no Contract wrapper) against its parameters.
+func (c *checker) checkVerbOperandList(verbs []syntax.VerbInstance, params []syntax.Param, site syntax.DeclSite) {
+	names := contractOperandNames(params, nil)
+	known := make(map[string]bool, len(names))
+	for _, n := range names {
+		known[n] = true
+	}
+	for _, v := range verbs {
+		c.checkVerbOperands(v, known, names, site)
+	}
+}
+
+// checkVerbOperands walks one citation's arguments. Only symbol operands are
+// resolved; literals and atoms are self-contained. For a dotted operand the
+// HEAD is the binding (`r.balance` binds through `r`), so that is what the miss
+// names.
+func (c *checker) checkVerbOperands(v syntax.VerbInstance, known map[string]bool, names []string, site syntax.DeclSite) {
+	for _, a := range v.Args {
+		if a.Kind != syntax.ArgSym {
+			continue
+		}
+		head := a.Value
+		if i := strings.IndexByte(head, '.'); i >= 0 {
+			head = head[:i]
+		}
+		if head == "" || known[head] {
+			continue
+		}
+		c.add(belayerr.UnmatchedWord(site.Line, site.Col, head, names))
 	}
 }
 
@@ -113,6 +231,9 @@ func (c *checker) auditLaw(law *syntax.LawDecl, site syntax.DeclSite) {
 			Status:   status,
 			Reason:   reason,
 		})
+		if tri == claimFalse {
+			c.add(refutedClaimError(site, "law "+law.Name+": "+syntax.RenderClaim(claim)))
+		}
 	}
 }
 

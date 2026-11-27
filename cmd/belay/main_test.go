@@ -902,24 +902,24 @@ func TestRunInterfaceTypedEntry(t *testing.T) {
 	}
 }
 
-// TestRunCheckReportsContractClaims pins the M22 Fix 2 output: `belay check`
-// reports the z3-free prover's contract verdicts as structured, non-fatal items.
-// The d02 false contract must appear as violated while the command still exits 0
-// (check teaches; `belay proof` enforces).
+// TestRunCheckReportsContractClaims pins the M22 boundary as refined by M30: a
+// DECIDED-VIOLATED contract is a refutation, so `belay check` exits 2 with an
+// E_COUNTEREXAMPLE instead of teaching-and-exiting-0. UNPROVEN claims remain
+// advisory (see the opaque-unproven tests); only a refutation is fatal.
 func TestRunCheckReportsContractClaims(t *testing.T) {
 	path := filepath.Join("..", "..", "testdata", "redteam", "d02_check_false_claim.belay")
 	code, stdout, stderr := runCLI(t, "", "check", path)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (a violated contract is a warning, not an error): %s", code, stderr)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (a refuted contract is fatal): stdout %q stderr %q", code, stdout, stderr)
 	}
-	s := decodeSummary(t, strings.TrimSpace(stdout))
-	var found bool
-	for _, c := range s.Claims {
-		if c.Function == "misclassify" && string(c.Status) == "violated" {
+	list := decodeErrList(t, stderr)
+	found := false
+	for _, e := range list {
+		if e.Code == belayerr.ECounterexample && strings.Contains(e.Msg, "is_negative") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("claims = %#v, want a violated misclassify claim", s.Claims)
+		t.Fatalf("diagnostics = %v, want an E_COUNTEREXAMPLE for is_negative", list)
 	}
 }

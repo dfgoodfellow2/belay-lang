@@ -1,0 +1,15 @@
+verb is_r_balance_under_n(r_balance: Int, n: Int):
+  ensures is_less_than(r_balance, n)
+
+type Rec {
+  balance: Int
+}
+
+fn f(r: Rec, n: Int) -> Int
+{
+  when is_less_than(r.balance, n) {
+    1
+  } else {
+    0
+  }
+}

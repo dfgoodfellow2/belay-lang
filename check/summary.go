@@ -22,8 +22,13 @@ type Call struct {
 	// resolves to (M19), e.g. `balance_of` for `users.balance_of`. It is ""
 	// for an unqualified callee, where Callee is already the dictionary key.
 	Target string
-	Line   int
-	Col    int
+	// ArgOffset is the index of the first call argument that binds the
+	// callee's declared parameters. It is 0 for an ordinary call and 1 for a
+	// structural `spawn(name, args...)`, whose first argument is the task-name
+	// literal (M30).
+	ArgOffset int
+	Line      int
+	Col       int
 }
 
 // ParamSummary is one parameter as the checker saw it.

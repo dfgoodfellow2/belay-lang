@@ -1,0 +1,11 @@
+# Redeclaring reserved `demo` with a root: WorldCheck (run) picks Base demo's
+# capabilities but worldFSRoots picks THIS declaration's fs_root, so the
+# DEFAULT world silently becomes real-fs-backed. `check` rejects the file.
+world demo {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+}
+
+fn main(fs: FsCapability) -> FsNode {
+  fs.write("/demo-root-write.txt", "written under a reserved world name")
+}

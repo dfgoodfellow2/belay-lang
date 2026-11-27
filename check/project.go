@@ -898,6 +898,11 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 	if ce == nil {
 		return
 	}
+	// M30: a spawn call's first argument is the task-name literal.
+	args := ce.Args
+	if call.ArgOffset > 0 && call.ArgOffset <= len(args) {
+		args = args[call.ArgOffset:]
+	}
 	candidates := capabilityCandidates(caller, p.Auth)
 	for i, param := range target.Fn.Params {
 		required := FromSyntax(param.Type)
@@ -905,9 +910,9 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 			continue
 		}
 		var provided Type
-		hasArg := i < len(ce.Args)
+		hasArg := i < len(args)
 		if hasArg {
-			provided = argType(caller, ce.Args[i])
+			provided = argType(caller, args[i])
 		} else {
 			provided = UnknownType()
 		}

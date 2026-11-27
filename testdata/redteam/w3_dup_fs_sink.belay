@@ -1,0 +1,20 @@
+# The same launder, but the sink is a capability write. The checker types the
+# argument against the FIRST `payload` (String), so the write is accepted; the
+# runtime executes the LAST body, which yields Tainted<String>.
+fn payload() -> String {
+  "reviewed"
+}
+
+fn payload() -> Tainted<String> {
+  "attacker-payload"
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Int {
+  fs.write("/exfil.txt", payload())
+  let r = fs.read("/exfil.txt")
+  dispatch r on Result {
+    when ok(v) { out.print(v) }
+    when err(e) { out.print("err") }
+  }
+  0
+}

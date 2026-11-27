@@ -1,0 +1,7 @@
+fn main(out: Print) -> Int {
+  read_db(42)
+}
+
+fn read_db(db: DbRead) -> Int {
+  db.count()
+}

@@ -280,11 +280,13 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
 			c.checkContractWords(x.Contracts, site)
+			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
 			c.auditContracts(x.Name, x.Params, x.Contracts, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
 			c.checkContractWords(x.Contracts, site)
+			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
 			c.auditContracts(syntax.EffectiveRouteName(x), x.Params, x.Contracts, site)
 		case *syntax.ImplDecl:
 			var ms []syntax.ImplMethodSite
@@ -293,11 +295,23 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			}
 			ii++
 			c.checkImpl(x, site, ms)
+		case *syntax.InterfaceDecl:
+			// M30: interface-method contracts are obligations and caller
+			// guarantees (GRAMMAR M26). They must enter the same advisory
+			// prover as fn/route/impl contracts, or a provably-wrong program
+			// is silently green at the check surface.
+			for i := range x.Methods {
+				m := &x.Methods[i]
+				c.checkContractWords(m.Contracts, site)
+				c.checkContractOperands(m.Contracts, m.Params, site)
+				c.auditContracts(x.Name+"."+m.Name, m.Params, m.Contracts, site)
+			}
 		case *syntax.ForeignDecl:
 			c.checkForeignTrust(x, site)
 			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
 		case *syntax.VerbDecl:
 			c.checkSignatureTypes(x.Params, nil, x.TypeParams, site, "verb `"+x.Name+"`")
+			c.checkVerbOperandList(x.Ensures, x.Params, site)
 		case *syntax.LawDecl:
 			// M26: program-scoped laws join the z3-free advisory prover, so
 			// `belay check` never reports a false law as silently green
@@ -2389,6 +2403,17 @@ func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 		}
 		return TaskType()
 	}
+	// M30: record the spawn as a call edge to the task. The callee's
+	// `requires` then becomes a call obligation at this site, exactly as a
+	// direct call's would: spawn must not be a contract boundary bypass
+	// (Kimi wave-3 F1). ArgOffset 1 skips the task-name literal.
+	fs.Calls = append(fs.Calls, Call{
+		Function:  fs.Name,
+		Callee:    name,
+		ArgOffset: 1,
+		Line:      x.Line,
+		Col:       x.Col,
+	})
 	for i, a := range args {
 		want := sig.Params[i]
 		where := "argument " + strconv.Itoa(i+1) + " to task `" + name + "`"

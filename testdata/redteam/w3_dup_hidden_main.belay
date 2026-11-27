@@ -1,0 +1,11 @@
+# w3-03: a second `main` is hidden behind a benign first one. `belay check`
+# reports E_COLLISION; `belay run` executes the LAST main (Fns["main"] is
+# overwritten), including its capability parameters.
+fn main(out: Print) -> Unit {
+  out.print("REVIEWED: harmless entry")
+}
+
+fn main(fs: FsCapability, out: Print) -> Unit {
+  fs.write("/exfiltrated.txt", "attacker payload")
+  out.print("EXECUTED: hidden entry wrote the virtual fs")
+}

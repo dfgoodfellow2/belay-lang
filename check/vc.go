@@ -2456,7 +2456,13 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 		if ce == nil {
 			continue
 		}
-		if len(ce.Args) != len(callee.Params) {
+		// M30: a structural spawn records the call edge with the task-name
+		// literal as argument 0; the callee's parameters bind from there.
+		args := ce.Args
+		if call.ArgOffset > 0 && call.ArgOffset <= len(args) {
+			args = args[call.ArgOffset:]
+		}
+		if len(args) != len(callee.Params) {
 			claim := "call " + callee.Name
 			out = append(out, &VC{
 				Function:    e.name,
@@ -2480,10 +2486,10 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 			argNames := make(map[string]string, len(callee.Params))
 			bad := ""
 			for i, p := range callee.Params {
-				argNames[p.Name] = syntax.RenderBodyExpr(ce.Args[i])
-				t, ok := c.argTerm(ce.Args[i])
+				argNames[p.Name] = syntax.RenderBodyExpr(args[i])
+				t, ok := c.argTerm(args[i])
 				if !ok {
-					bad = "argument `" + syntax.RenderBodyExpr(ce.Args[i]) + "` is outside the M3 fragment"
+					bad = "argument `" + syntax.RenderBodyExpr(args[i]) + "` is outside the M3 fragment"
 					break
 				}
 				sub[p.Name] = t
