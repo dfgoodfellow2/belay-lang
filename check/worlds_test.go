@@ -49,7 +49,7 @@ func TestWorldDemoIsDefault(t *testing.T) {
 
 fn main(p: Principal<Student>, db: DbCapability) -> Int
 {
-  db.count()
+  db.count_for(p)
 }
 `).AllErrors(); len(errs) != 0 {
 		t.Fatalf("demo db errors = %v, want none", errs)
@@ -134,7 +134,7 @@ func TestWorldInterfaceClosure(t *testing.T) {
 
 fn main(p: Principal<Student>, db: DbRead) -> Int
 {
-  db.count()
+  db.count_for(p)
 }
 `).AllErrors(); len(errs) != 0 {
 		t.Fatalf("DbRead in demo errors = %v, want none", errs)

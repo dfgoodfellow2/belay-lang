@@ -22,7 +22,7 @@ fn main(p: Principal<Teacher>,
          clock: ClockCapability,
          dice: RandomCapability) -> Int
 {
-  let row_result = student_db.row(1)
+  let row_result = student_db.row_for(p, 1)
   dispatch row_result on Result {
     when ok(row) {
       let note = scratch.write("/scratch/row.txt", row.name)
@@ -43,6 +43,6 @@ fn main(p: Principal<Teacher>,
       let _ = out.print(e)
     }
   }
-  let total: Int = student_db.count()
+  let total: Int = student_db.count_for(p)
   total
 }

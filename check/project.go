@@ -383,6 +383,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	// body checking. Duplicate names are reported by checkNames below.
 	types := make(map[string]*TypeDeclInfo)
 	roles := make(map[string]bool)
+	scopes := make(map[string]*ScopeInfo)
 	for _, pf := range p.Files {
 		if pf.AST == nil {
 			continue
@@ -390,6 +391,9 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		mergeTypes(types, collectTypes(pf.AST.Decls))
 		// M36a: roles are a project-wide nominal namespace, like types.
 		mergeRoles(roles, collectRoles(pf.AST.Decls))
+		// M36b: scopes are project-wide too; the role -> scope map is derived
+		// from the shared table.
+		mergeScopes(scopes, collectScopes(pf.AST.Decls))
 	}
 	// M18a: capability interfaces and capability declarations are project-wide
 	// too. Build the authority table before body checking so a capability
@@ -432,6 +436,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			Types:       types,
 			Authority:   auth,
 			Roles:       roles,
+			Scopes:      scopes,
 			Module:      p.moduleContext(pf),
 			Verbs:       projectVerbs,
 			VerbParams:  projectVerbParams,
@@ -1005,6 +1010,17 @@ func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *
 		summary.Requirements = append(summary.Requirements, req)
 		rc.Requirements = append(rc.Requirements, req)
 		if satisfied {
+			continue
+		}
+		// M36b R6: a DbScope is not authority, and it never widens into one.
+		// Name the exact rule rather than the generic capability miss.
+		if dbScopeTypeInfo(provided.String()).OK {
+			pf.Errors = append(pf.Errors, belayerr.Scope(
+				call.Line, call.Col,
+				"a `"+provided.String()+"` cannot be passed as `"+required.String()+"` (R6 rule 2)",
+				"a DbScope is not a DbRead/DbCapability: there is no subtyping",
+				"pass the scope to a callee whose parameter is the same `DbScope<S>`",
+				"or pass a row value, not the scope"))
 			continue
 		}
 		providedText := ""

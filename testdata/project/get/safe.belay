@@ -8,5 +8,5 @@ role Student
 
 route GET /reports (p: Principal<Student>, db: DbRead) -> Int
 {
-  db.count()
+  db.count_for(p)
 }

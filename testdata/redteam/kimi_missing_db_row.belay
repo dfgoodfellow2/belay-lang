@@ -4,5 +4,5 @@
 role Student
 
 fn main(p: Principal<Student>, db: DbRead) -> Result<Row, LookupError> {
-  db.row(999999)
+  db.row_for(p, 999999)
 }

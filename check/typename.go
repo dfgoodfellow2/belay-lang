@@ -144,11 +144,22 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 		c.checkPrincipalType(t, site, where)
 		return
 	}
-	// Session and DbScope are sealed heads too (M36b). They are reserved so
-	// user code cannot shadow them, but their argument semantics (the session
-	// typestate and the scope map) land with M36b: for M36a the arguments are
-	// accepted as part of the sealed type, not resolved as ordinary types.
-	if t.Name == "Session" || t.Name == "DbScope" {
+	// Session and DbScope are sealed heads with checked arguments (M36b).
+	if t.Name == "Session" {
+		c.checkSessionType(t, site, where)
+		return
+	}
+	if t.Name == "DbScope" {
+		c.checkDbScopeType(t, site, where)
+		return
+	}
+	// Read and Write are sealed Base markers: they are legal only as the
+	// second argument of Principal, DbScope, and Session.
+	if t.Name == "Read" || t.Name == "Write" {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+t.Name+"` is a sealed marker, not a value type",
+			"`Read` and `Write` are legal only as the second argument of `Principal`, `DbScope`, or `Session`",
+			"write `Principal<Student, "+t.Name+">` or `DbScope<Student, "+t.Name+">`"))
 		return
 	}
 	resolved := known[t.Name]
@@ -194,11 +205,18 @@ func (c *checker) checkPrincipalType(t *syntax.Type, site syntax.DeclSite, where
 			"a bare `Principal` is not a weaker identity, it is an unanswerable one"))
 		return
 	}
-	if len(t.Args) > 1 {
+	if len(t.Args) > 2 {
 		c.add(belayerr.IdentityType(site.Line, site.Col,
-			"`"+t.String()+"` carries a second argument; M36a is read authority only",
-			"the CSRF write bit (`Principal<R, Write>`) lands in M36b with `verify_csrf`",
-			"write `Principal<"+t.Args[0].String()+">` for a read principal today"))
+			"`"+t.String()+"` carries more than two arguments",
+			"`Principal<Role>` is read authority; `Principal<Role, Write>` adds the CSRF write bit",
+			"no other argument is meaningful"))
+		return
+	}
+	if len(t.Args) == 2 && !isMarker(t.Args[1], "Read") && !isMarker(t.Args[1], "Write") {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Principal` second argument must be `Read` or `Write`, got `"+t.Args[1].String()+"`",
+			"`Principal<Student, Write>` is the state-changing authority",
+			"`Principal<Student, Read>` is the explicit read synonym"))
 		return
 	}
 	role := t.Args[0]
@@ -209,6 +227,109 @@ func (c *checker) checkPrincipalType(t *syntax.Type, site syntax.DeclSite, where
 		return
 	}
 	c.checkPrincipalRole(role, site, where)
+}
+
+// checkSessionType validates the sealed `Session<State[, Mode]>` typestate
+// (M36b). State is `Guest`, a declared role, or the documentation placeholder
+// `R` used by the Identity interface; Mode is the optional write bit.
+func (c *checker) checkSessionType(t *syntax.Type, site syntax.DeclSite, where string) {
+	if len(t.Args) == 0 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Session` requires a state — e.g. `Session<Guest>` or `Session<Student>`",
+			"`Session<Guest>` is the pre-login state; `Session<Role>` is authenticated",
+			"`Session<Role, Write>` is authenticated and CSRF-verified"))
+		return
+	}
+	if len(t.Args) > 2 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+t.String()+"` carries more than two arguments",
+			"`Session<State>` or `Session<State, Write>`"))
+		return
+	}
+	if len(t.Args) == 2 && !isMarker(t.Args[1], "Read") && !isMarker(t.Args[1], "Write") {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Session` second argument must be `Read` or `Write`, got `"+t.Args[1].String()+"`",
+			"the write bit is minted only by `identity.verify_csrf`"))
+		return
+	}
+	state := t.Args[0]
+	alts := []*syntax.Type{state}
+	if state.Kind == syntax.TypeUnion {
+		alts = state.Union
+	}
+	for _, alt := range alts {
+		if alt == nil || alt.Kind != syntax.TypeName || len(alt.Args) > 0 {
+			c.add(belayerr.IdentityType(site.Line, site.Col,
+				"`Session` state must be `Guest`, a declared role, or a union of roles",
+				"e.g. `Session<Guest>` or `Session<Student> | Session<Teacher>`"))
+			continue
+		}
+		if alt.Name == "Guest" || alt.Name == "R" {
+			continue
+		}
+		if c.roles == nil || !c.roles[alt.Name] {
+			c.add(belayerr.IdentityType(site.Line, site.Col,
+				"`"+alt.Name+"` is not a declared session state or role in "+where,
+				"declare `role "+alt.Name+"` first",
+				"`Guest` is the pre-login state"))
+		}
+	}
+}
+
+// checkDbScopeType validates the sealed `DbScope<S[, Mode]>` capability
+// (M36b). S must be a declared scope; Mode is the optional write bit.
+func (c *checker) checkDbScopeType(t *syntax.Type, site syntax.DeclSite, where string) {
+	if len(t.Args) == 0 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`DbScope` requires a scope — e.g. `DbScope<Student>`",
+			"the scope comes from a declared `scope ... for Role` declaration",
+			"the only producer is `db.scoped(p)`"))
+		return
+	}
+	if len(t.Args) > 2 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+t.String()+"` carries more than two arguments",
+			"`DbScope<Scope>` is read authority; `DbScope<Scope, Write>` adds the write bit"))
+		return
+	}
+	if len(t.Args) == 2 && !isMarker(t.Args[1], "Read") && !isMarker(t.Args[1], "Write") {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`DbScope` second argument must be `Read` or `Write`, got `"+t.Args[1].String()+"`",
+			"`DbScope<Student, Write>` is the write view"))
+		return
+	}
+	scopeArg := t.Args[0]
+	alts := []*syntax.Type{scopeArg}
+	if scopeArg.Kind == syntax.TypeUnion {
+		alts = scopeArg.Union
+	}
+	for _, alt := range alts {
+		if alt == nil || alt.Kind != syntax.TypeName || len(alt.Args) > 0 {
+			c.add(belayerr.IdentityType(site.Line, site.Col,
+				"`DbScope` takes a declared scope, got `"+alt.String()+"` in "+where,
+				"declare `scope Name(id: Int) for Role` first",
+				"a scope is nominal: it names the data view, not a row type"))
+			continue
+		}
+		if alt.Name == "R" {
+			// The Identity interface's documentation placeholder resolves at
+			// the call site; it is not a concrete scope.
+			continue
+		}
+		if _, ok := c.scopes[alt.Name]; !ok {
+			known := c.scopeNames()
+			hints := make([]string, 0, len(known)+2)
+			for _, cand := range belayerr.DidYouMean(alt.Name, known) {
+				hints = append(hints, "did you mean `"+cand+"`?")
+			}
+			if len(known) > 0 {
+				hints = append(hints, "declared scopes: "+strings.Join(known, ", "))
+			}
+			hints = append(hints, "declare it first: `scope "+alt.Name+"(id: Int) for Role`")
+			c.add(belayerr.IdentityType(site.Line, site.Col,
+				"`"+alt.Name+"` is not a declared scope in "+where, hints...))
+		}
+	}
 }
 
 // checkPrincipalRole validates one role argument of a Principal.

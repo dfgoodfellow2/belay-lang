@@ -4,5 +4,5 @@ role Student
 
 fn main(p: Principal<Student>, db: DbRead) -> Int
 {
-  db.count()
+  db.count_for(p)
 }

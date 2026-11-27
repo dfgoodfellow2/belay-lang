@@ -37,8 +37,10 @@ func TestRunDemoHappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "/scratch/row.txt") {
 		t.Fatalf("stdout = %q, want the fs effect", stdout)
 	}
-	if !strings.HasSuffix(stdout, "\n10\n") {
-		t.Fatalf("stdout = %q, want the rendered final value 10", stdout)
+	// M36b: the teacher scope sees the 8 rows in school sch1; `count_for(p)`
+	// is scoped, so the demo's final value is 8 rather than the unscoped 10.
+	if !strings.HasSuffix(stdout, "\n8\n") {
+		t.Fatalf("stdout = %q, want the rendered final value 8", stdout)
 	}
 	if got := strings.Count(strings.TrimSuffix(stdout, "\n"), "\n"); got != 7 {
 		t.Fatalf("effect lines = %d, want 7\nstdout = %q", got, stdout)

@@ -83,6 +83,20 @@ func BaseEnums() []*EnumDecl {
 			},
 		},
 		{
+			// DbError is the Base error enum for scoped database writes (M36b).
+			// Reads use LookupError.missing so an out-of-scope id is
+			// indistinguishable from a missing row (the anti-oracle rule);
+			// writes may report a denial only after the read path established
+			// scope, and a conflict/stale write is an expected value, never a
+			// crash (rule 10).
+			Name: "DbError",
+			Cases: []EnumCase{
+				{Name: "denied"},
+				{Name: "conflict"},
+				{Name: "stale"},
+			},
+		},
+		{
 			// TaskStatus is the Base lifecycle enum for a spawned task (M28a).
 			// A spawned task's outcome is a VALUE observed by `poll`, never
 			// interpreter death (rule 10): `running` while the task can still
@@ -125,7 +139,7 @@ func BaseTypeNames() []string {
 	// they are reserved so a user declaration cannot shadow the seal. A type
 	// named `Principal` would make the unforgeable token forgeable by naming,
 	// which is exactly the property the type exists to deny.
-	return []string{"AuditEntry", "AuthError", "ChanError", "DbScope", "FsNode", "LookupError", "Principal", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	return []string{"AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -188,6 +202,18 @@ func principalOf(role string, mode ...string) *Type {
 		args = append(args, typeName(m))
 	}
 	return &Type{Kind: TypeName, Name: "Principal", Args: args}
+}
+
+// dbScopeOf builds `DbScope<Scope[, Mode]>`, the sealed derived row view
+// (M36b). Its only producer is `db.scoped(p)`; `Scope` here is the role or
+// scope name the declaration documents (the checker resolves the concrete
+// scope from the principal argument at the call site).
+func dbScopeOf(name string, mode ...string) *Type {
+	args := []*Type{typeName(name)}
+	for _, m := range mode {
+		args = append(args, typeName(m))
+	}
+	return &Type{Kind: TypeName, Name: "DbScope", Args: args}
 }
 
 // taintedOf builds `Tainted<String>`: credentials enter as tainted data and

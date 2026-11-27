@@ -155,13 +155,32 @@ func (CapValue) isValue()        {}
 func (ChanValue) isValue()       {}
 func (TaskValue) isValue()       {}
 func (PrincipalValue) isValue()  {}
+func (ScopeValue) isValue()      {}
 
-// PrincipalValue is the M36a proof value bound to a `Principal<Role>`
-// parameter. The gym mints it only at the harness boundary (entry binding and,
-// from batch 3, login); app code has no constructor. It carries the role and
-// nothing else: the raw token/cookie is the audited core's, never app data.
+// PrincipalValue is the M36a/M36b proof value bound to a `Principal<Role>`
+// parameter. The gym mints it only at the harness boundary and the Identity
+// capability; app code has no constructor. It carries the role, the seeded user
+// id, the user's school (for a teacher scope), the CSRF write bit, and the
+// session expiry the runtime checks at every identity-bound call.
 type PrincipalValue struct {
-	Role string
+	Role      string
+	User      string
+	School    string
+	Write     bool
+	ExpiresAt int64
+}
+
+// ScopeValue is the M36b derived row view. It is produced only by
+// `db.scoped(p)` and is request-scoped: it is not a capability, not storable,
+// and not returnable. It carries the filter inputs (owner/school) from the
+// principal, never from the request.
+type ScopeValue struct {
+	Scope     string
+	Role      string
+	User      string
+	School    string
+	Write     bool
+	ExpiresAt int64
 }
 
 // SessionValue is the M36a session typestate value. `State` is the role name
@@ -170,10 +189,12 @@ type PrincipalValue struct {
 // owns a cookie in production. The full write bit and CSRF transition land in
 // M36b.
 type SessionValue struct {
-	ID    int64
-	State string
-	Role  string
-	User  string
+	ID        int64
+	State     string
+	Role      string
+	User      string
+	Write     bool
+	ExpiresAt int64
 }
 
 func (SessionValue) isValue() {}
@@ -251,6 +272,11 @@ func Render(v Value) string {
 		// banner may print the role, but Render never leaks a token because
 		// the value does not carry one.
 		return "<principal " + x.Role + ">"
+	case ScopeValue:
+		if x.User == "" {
+			return "<scope " + x.Scope + ">"
+		}
+		return "<scope " + x.Scope + "(" + x.User + ")>"
 	case SessionValue:
 		return "<session " + x.State + ">"
 	default:
@@ -356,6 +382,8 @@ func TypeName(v Value) string {
 		return "task"
 	case PrincipalValue:
 		return "Principal"
+	case ScopeValue:
+		return "DbScope"
 	case SessionValue:
 		return "Session"
 	default:

@@ -5,6 +5,6 @@ role Student
 
 fn draft_report(p: Principal<Student>, student_db: DbCapability<School("apsis")>, id: Int) -> Report<Private>
 {
-  let row = student_db.row(...)
+  let row = student_db.row_for(p, ...)
   ...
 }

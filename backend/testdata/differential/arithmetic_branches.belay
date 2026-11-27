@@ -7,7 +7,7 @@ fn double(n: Int) -> Int
 
 fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int
 {
-  let n = db.count()
+  let n = db.count_for(p)
   let doubled = double(n) + 1
   let capped = when is_less_than(doubled, 20) { doubled } else { 20 }
   let negated = -capped

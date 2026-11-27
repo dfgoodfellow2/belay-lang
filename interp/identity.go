@@ -167,8 +167,17 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		if token != "demo-csrf-"+session.User {
 			return resultErrAuth("csrf"), nil
 		}
-		session.State = session.Role
-		return resultOK(session), nil
+		s, ok := g.sessions[session.ID]
+		if !ok {
+			return resultErrAuth("denied"), nil
+		}
+		if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
+			return resultErrAuth("expired"), nil
+		}
+		s.State = s.Role
+		s.Write = true
+		g.sessions[s.ID] = s
+		return resultOK(s), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `identity` has no method `"+method+"`")
 }
@@ -192,19 +201,31 @@ func (g *Gym) login(_ SessionValue, email, secret string) Value {
 	}
 	u := SeededUsers()[match]
 	g.sessionNext++
-	s := SessionValue{ID: g.sessionNext, State: u.Role, Role: u.Role, User: u.ID}
+	s := SessionValue{
+		ID:        g.sessionNext,
+		State:     u.Role,
+		Role:      u.Role,
+		User:      u.ID,
+		ExpiresAt: g.nowMillis() + g.sessionTTLMillis,
+	}
 	g.sessions[s.ID] = s
 	return resultOK(s)
 }
 
 // principal is the current-identity read: a live session id yields its
-// Principal, a missing/expired/logged-out id yields AuthError.denied.
+// Principal, a missing/expired/logged-out id yields AuthError.denied/expired.
 func (g *Gym) principal(session SessionValue) Value {
 	s, ok := g.sessions[session.ID]
 	if !ok || s.Role == "" {
 		return resultErrAuth("denied")
 	}
-	return resultOK(PrincipalValue{Role: s.Role})
+	if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
+		return resultErrAuth("expired")
+	}
+	p := g.principalForRole(s.Role, s.Write)
+	p.User = s.User
+	p.ExpiresAt = s.ExpiresAt
+	return resultOK(p)
 }
 
 // bind resolves evidence to a Principal. The gym's evidence is a seeded email
@@ -219,7 +240,12 @@ func (g *Gym) bind(evidence string) Value {
 	if match < 0 {
 		return resultErrAuth("denied")
 	}
-	return resultOK(PrincipalValue{Role: SeededUsers()[match].Role})
+	u := SeededUsers()[match]
+	return resultOK(PrincipalValue{
+		Role:   u.Role,
+		User:   u.ID,
+		School: schoolForUser(u),
+	})
 }
 
 // resultErrAuth builds `Result.err(AuthError.<case>)`.
@@ -242,6 +268,16 @@ func argSession(kind, method string, args []Value, idx, line, col int) (SessionV
 		return SessionValue{}, argTypeErr(kind, method, idx, args[idx], "Session", line, col)
 	}
 	return s, nil
+}
+
+// argPrincipal resolves one argument to a PrincipalValue. A non-principal
+// argument is a checker bypass (app code cannot construct one).
+func argPrincipal(kind, method string, args []Value, idx, line, col int) (PrincipalValue, *belayerr.Err) {
+	p, ok := args[idx].(PrincipalValue)
+	if !ok {
+		return PrincipalValue{}, argTypeErr(kind, method, idx, args[idx], "Principal", line, col)
+	}
+	return p, nil
 }
 
 // sessionState extracts the state argument of a `Session<State>` parameter. A

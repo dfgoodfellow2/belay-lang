@@ -77,8 +77,11 @@ type Gym struct {
 	// selected by `belay run --as`; empty means "use the annotation's role".
 	sessions    map[int64]SessionValue
 	sessionNext int64
-	asRole      string
-	asUser      string
+	// sessionTTLMillis is the absolute session lifetime in the gym's logical
+	// clock. It is a policy knob, not a language constant (M36b).
+	sessionTTLMillis int64
+	asRole           string
+	asUser           string
 
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
@@ -120,6 +123,10 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		// M36a: one session store per run. A fresh Guest session is bound at
 		// the harness boundary; login mints a new authenticated id.
 		sessions: make(map[int64]SessionValue),
+		// M36b: the session policy's absolute lifetime. The gym's logical clock
+		// advances one second per observation, so tests can shrink this knob to
+		// exercise expiry deterministically. The default is the design's 12 h.
+		sessionTTLMillis: DefaultSessionTTLMillis,
 		// The scheduler's stream: a different PCG stream from g.rng (same
 		// seed, different increment), so task scheduling and the program's
 		// `random` capability never perturb each other.
@@ -178,12 +185,114 @@ func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
 }
 
 // PrincipalFor mints the harness-bound identity proof for a `Principal<Role>`
-// parameter (M36a). The role comes from the annotation; the seeded users and
-// `--as` selection arrive with the login runtime in batch 3. A call here is
-// only ever the harness boundary: app code has no Principal constructor.
+// parameter (M36a/M36b). The role comes from the annotation and the user from
+// the fixed seed table; `--as` overrides both at the entry binder. The write
+// bit comes from the annotation's second argument.
 func (g *Gym) PrincipalFor(t *syntax.Type, param string) Value {
 	role, _ := principalRole(t)
-	return PrincipalValue{Role: role}
+	return g.principalForRole(role, principalWriteFlag(t))
+}
+
+// principalForRole builds a PrincipalValue for a role, using the fixed seeded
+// user as the scope input. A role with no seeded user still gets a principal
+// (the login/bind path is the real source); its scope has no rows.
+func (g *Gym) principalForRole(role string, write bool) PrincipalValue {
+	user, ok := SeededUserForRole(role)
+	if !ok {
+		return PrincipalValue{Role: role, Write: write}
+	}
+	return PrincipalValue{
+		Role:   role,
+		User:   user.ID,
+		School: schoolForUser(user),
+		Write:  write,
+	}
+}
+
+// schoolForUser extracts the school id from a seeded teacher's scope spelling
+// (`School(sch1)`). A student/admin has no school; an admin sees all rows.
+func schoolForUser(u SeedUser) string {
+	if u.Role != "Teacher" {
+		return ""
+	}
+	if i := strings.Index(u.Scope, "("); i >= 0 && strings.HasSuffix(u.Scope, ")") {
+		return u.Scope[i+1 : len(u.Scope)-1]
+	}
+	return ""
+}
+
+// scopeNameForRole maps a role to its declared scope name. A role with no scope
+// (or an unknown role) gets an empty name and no rows.
+func scopeNameForRole(role string) string {
+	switch role {
+	case "Student":
+		return "Student"
+	case "Teacher":
+		return "School"
+	case "Admin":
+		return "Admin"
+	case "System":
+		return "System"
+	}
+	return ""
+}
+
+// DefaultSessionTTLMillis is the design's absolute session lifetime (12 h).
+// The gym's logical clock advances one second per observation; a test shrinks
+// the knob to exercise expiry deterministically.
+const DefaultSessionTTLMillis int64 = 12 * 60 * 60 * 1000
+
+// SetSessionTTL installs a session lifetime for tests and for a demo policy.
+func (g *Gym) SetSessionTTL(ms int64) {
+	if ms > 0 {
+		g.sessionTTLMillis = ms
+	}
+}
+
+// nowMillis is the gym's logical clock reading. It does not advance the clock;
+// only a Clock capability observation does.
+func (g *Gym) nowMillis() int64 {
+	return demoEpoch.UnixMilli() + g.clockAt*clockStepMillis
+}
+
+// principalFromValue returns the identity and scope a Principal implies, for
+// the db scoped surface.
+func (g *Gym) scopeFromPrincipal(p PrincipalValue) ScopeValue {
+	school := p.School
+	if school == "" {
+		if u, ok := SeededUserForRole(p.Role); ok {
+			school = schoolForUser(u)
+		}
+	}
+	return ScopeValue{
+		Scope:     scopeNameForRole(p.Role),
+		Role:      p.Role,
+		User:      p.User,
+		School:    school,
+		Write:     p.Write,
+		ExpiresAt: p.ExpiresAt,
+	}
+}
+
+// principalWriteFlag reports whether a `Principal<..., Write>` annotation
+// carries the CSRF write bit.
+func principalWriteFlag(t *syntax.Type) bool {
+	if t == nil {
+		return false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if principalWriteFlag(alt) {
+				return true
+			}
+		}
+		return false
+	}
+	if t.Kind != syntax.TypeName || t.Name != "Principal" || len(t.Args) < 2 {
+		return false
+	}
+	mode := t.Args[1]
+	return mode.Kind == syntax.TypeName && mode.Name == "Write"
 }
 
 // Bindable reports whether the gym can bind a parameter of this type: a
@@ -228,9 +337,16 @@ func (g *Gym) allowedMethods(head string) map[string]bool {
 	if !ok || len(names) == 0 {
 		return nil
 	}
-	set := make(map[string]bool, len(names))
+	set := make(map[string]bool, len(names)+len(dbScopedVerbs))
 	for _, n := range names {
 		set[n] = true
+	}
+	// M36b: the scoped verbs are structural on every db head, including a
+	// narrowed interface-typed parameter such as `db: DbRead`.
+	if g.kindFor(head) == "db" {
+		for _, n := range dbScopedVerbs {
+			set[n] = true
+		}
 	}
 	return set
 }
@@ -355,7 +471,7 @@ func capabilityMethods(kind string) []string {
 	case "fs":
 		return []string{"delete", "exists", "list", "read", "write"}
 	case "db":
-		return []string{"count", "row", "rows"}
+		return append([]string{"count", "row", "rows"}, dbScopedVerbs...)
 	case "clock":
 		return []string{"iso", "now"}
 	case "random":
@@ -377,6 +493,11 @@ func capabilityMethods(kind string) []string {
 	}
 }
 
+// dbScopedVerbs is the structural scoped surface the db family implements. It
+// is not declared by the Base interfaces (the interface grammar has no type
+// parameters), so the world table adds it for every db head.
+var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "update_for", "delete_for"}
+
 func methodSignature(kind, method string) string {
 	sigs := map[string]string{
 		"fs.read":       "read(path: String) -> String",
@@ -387,6 +508,12 @@ func methodSignature(kind, method string) string {
 		"db.row":        "row(id: Int) -> Row",
 		"db.count":      "count() -> Int",
 		"db.rows":       "rows() -> List<Row>",
+		"db.scoped":     "scoped(p: Principal<R>) -> DbScope<R>",
+		"db.rows_for":   "rows_for(p: Principal<R>) -> List<Row>",
+		"db.row_for":    "row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>",
+		"db.count_for":  "count_for(p: Principal<R>) -> Int",
+		"db.update_for": "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
+		"db.delete_for": "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
 		"clock.now":     "now() -> Int",
 		"clock.iso":     "iso() -> String",
 		"random.next":   "next() -> Int",
@@ -604,6 +731,114 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 			out[i] = r
 		}
 		return out, nil
+	case "scoped":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return c.g.scopeFromPrincipal(p), nil
+	case "rows_for":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		if c.g.scopeExpired(sv) {
+			return ListValue{}, nil
+		}
+		rows := c.g.scopeRows(sv)
+		out := make(ListValue, len(rows))
+		for i, r := range rows {
+			out[i] = r
+		}
+		return out, nil
+	case "count_for":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		if c.g.scopeExpired(sv) {
+			return IntValue(0), nil
+		}
+		return IntValue(len(c.g.scopeRows(sv))), nil
+	case "row_for":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		id, err := argInt(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		row, ok := c.g.scopeRow(c.g.scopeFromPrincipal(p), id)
+		if !ok {
+			return resultErr("missing"), nil
+		}
+		return resultOK(row), nil
+	case "update_for":
+		if err := wantArgs(c.kind, method, args, 3, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		id, err := argInt(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		row, ok := args[2].(*RowValue)
+		if !ok {
+			return nil, argTypeErr(c.kind, method, 2, args[2], "Row", line, col)
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		if !sv.Write || c.g.scopeExpired(sv) {
+			return resultErrDb("denied"), nil
+		}
+		if _, inScope := c.g.scopeRow(sv, id); !inScope {
+			return resultErrDb("denied"), nil
+		}
+		updated, ok := c.g.db.Update(id, row)
+		if !ok {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(updated), nil
+	case "delete_for":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		id, err := argInt(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		if !sv.Write || c.g.scopeExpired(sv) {
+			return resultErrDb("denied"), nil
+		}
+		if _, inScope := c.g.scopeRow(sv, id); !inScope {
+			return resultErrDb("denied"), nil
+		}
+		if !c.g.db.Delete(id) {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(UnitValue{}), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `db` has no method `"+method+"`")
 }

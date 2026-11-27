@@ -319,6 +319,12 @@ func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]stri
 		if kind != "" && !ambiguous {
 			kinds[head] = kind
 		}
+		// M36b: the db family's scoped verbs are structural, not declared by
+		// the Base interfaces. A world that narrows to DbRead still gets them,
+		// because they are the only row surface app code can use.
+		if kinds[head] == "db" {
+			methods[head] = dedupe(append(methods[head], dbScopedVerbs...))
+		}
 	}
 	return caps, kinds, methods
 }

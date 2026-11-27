@@ -463,7 +463,7 @@ func TestInterfaceTypeInParameterPosition(t *testing.T) {
 
 fn count(p: Principal<Student>, db: DbRead) -> Int
 {
-  db.count()
+  db.count_for(p)
 }
 `)
 	if len(res.Errors) != 0 {
@@ -476,8 +476,8 @@ fn count(p: Principal<Student>, db: DbRead) -> Int
 	if len(fn.Capabilities) != 1 || fn.Capabilities[0] != "db" {
 		t.Errorf("capabilities = %v, want [db]", fn.Capabilities)
 	}
-	if len(fn.Effects) != 1 || fn.Effects[0].Method != "count" {
-		t.Errorf("effects = %v, want one count effect", fn.Effects)
+	if len(fn.Effects) != 1 || fn.Effects[0].Method != "count_for" {
+		t.Errorf("effects = %v, want one count_for effect", fn.Effects)
 	}
 }
 

@@ -5,5 +5,5 @@ fn main(p: Principal<Student>, out: Print) -> Int {
 }
 
 fn read_db(p: Principal<Student>, db: DbRead) -> Int {
-  db.count()
+  db.count_for(p)
 }

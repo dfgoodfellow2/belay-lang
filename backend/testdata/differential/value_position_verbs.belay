@@ -2,7 +2,7 @@ role Student
 # capability methods in value position.
 #
 # `is_positive(...)` is a Bool expression here, evaluated through the same Base
-# condition table and semantics as a citation. `db.row(2)` binds its declared
+# condition table and semantics as a citation. `db.row_for(p, 2)` binds its declared
 # `Result<Row, LookupError>` and crosses a dispatch boundary as an argument.
 # Branch extraction itself remains dispatch-statement: dispatch was never an
 # expression, and M25 does not change that.
@@ -23,7 +23,7 @@ fn classify(n: Int) -> Bool
 
 fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Bool
 {
-  let n = db.count()
+  let n = db.count_for(p)
   let positive = is_positive(n)
   let bounded = in_range(1, n, 100)
   let sentinel = is_equal(n, 10)
@@ -34,7 +34,7 @@ fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Bool
   let _ = out.print(sentinel)
   let _ = out.print(both)
   let _ = out.print(empty)
-  let _ = show(db.row(2), out)
+  let _ = show(db.row_for(p, 2), out)
   let label = "n=$n"
   let _ = out.print(label)
   classify(n) and both

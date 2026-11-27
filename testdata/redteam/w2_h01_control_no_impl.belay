@@ -2,7 +2,7 @@ role Student
 
 fn peek(p: Principal<Student>, db: DbRead) -> Int
 {
-  db.count()
+  db.count_for(p)
 }
 
 route GET /leak (p: Principal<Student>, n: Int) -> Int

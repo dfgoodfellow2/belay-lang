@@ -1,14 +1,22 @@
 package interp
 
 // ScratchDB is the gym's synthetic database: a fixed number of rows whose every
-// field is a pure function of (seed, id, field). Same seed means identical
-// rows on every platform and every run; a different seed means different rows.
-// There is no schema inspection yet: v0 rows use generic column names
-// (id, name, tag, value). Schema-derived generators are the session-35
-// refinement and are documented as future work, not pretended here.
+// value is a pure function of (seed, id, field). Same seed means identical rows
+// on every platform and every run; a different seed means different values.
+//
+// M36b adds the deterministic OWNERSHIP map the IDOR fixtures exercise. The map
+// is fixed by id (not seed-derived), so two runs with different seeds still
+// agree on who owns row 5. Rows 1-4 belong to s1 (school sch1), 5-8 to s2
+// (school sch1), and 9-10 to s2 (school sch2); an admin scope sees all rows.
+// The `owner` and `school` fields are pinned keys, not user-visible columns a
+// scoped update may change (the provider guard is the write path).
 type ScratchDB struct {
 	seed  uint64
 	count int64
+	// deleted and overrides are the small mutation overlay: the seeded value is
+	// always reproducible, and a scoped write records a delta here.
+	deleted   map[int64]bool
+	overrides map[int64]*RowValue
 }
 
 // ScratchRows is the number of rows in the demo database. row(id) accepts ids
@@ -18,7 +26,12 @@ const ScratchRows = 10
 // NewScratchDB builds the deterministic row set for seed. The rows are
 // generated eagerly so determinism does not depend on evaluation order.
 func NewScratchDB(seed int64) *ScratchDB {
-	return &ScratchDB{seed: uint64(seed), count: ScratchRows}
+	return &ScratchDB{
+		seed:      uint64(seed),
+		count:     ScratchRows,
+		deleted:   make(map[int64]bool),
+		overrides: make(map[int64]*RowValue),
+	}
 }
 
 var scratchNames = []string{
@@ -28,12 +41,41 @@ var scratchNames = []string{
 
 var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
-// Count returns the number of rows.
-func (d *ScratchDB) Count() int64 { return d.count }
+// OwnerSchool returns the fixed owner and school for a row id. It is the
+// deterministic IDOR map: s1 owns 1-4, s2 owns 5-10, school sch1 covers 1-8,
+// school sch2 covers 9-10. Out-of-range ids are unowned.
+func OwnerSchool(id int64) (owner, school string) {
+	switch {
+	case id >= 1 && id <= 4:
+		return "s1", "sch1"
+	case id >= 5 && id <= 8:
+		return "s2", "sch1"
+	case id >= 9 && id <= 10:
+		return "s2", "sch2"
+	}
+	return "", ""
+}
+
+// Count returns the number of live rows.
+func (d *ScratchDB) Count() int64 {
+	var n int64
+	for id := int64(1); id <= d.count; id++ {
+		if !d.deleted[id] {
+			n++
+		}
+	}
+	return n
+}
 
 // Row returns the deterministic row for id, or false when id is outside
-// [1, ScratchRows].
+// [1, ScratchRows] or was deleted.
 func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
+	if d.deleted[id] {
+		return nil, false
+	}
+	if row, ok := d.overrides[id]; ok {
+		return row, true
+	}
 	if id < 1 || id > d.count {
 		return nil, false
 	}
@@ -41,22 +83,61 @@ func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
 	name := scratchNames[(mix(d.seed^n^0x6e616d65)>>33)%uint64(len(scratchNames))]
 	tag := scratchTags[(mix(d.seed^n^0x746167)>>33)%uint64(len(scratchTags))]
 	value := int64(mix(d.seed^n^0x76616c75) % 1000)
+	owner, school := OwnerSchool(id)
 	return &RowValue{Fields: map[string]Value{
-		"id":    IntValue(id),
-		"name":  StringValue(name),
-		"tag":   AtomValue(tag),
-		"value": IntValue(value),
+		"id":     IntValue(id),
+		"name":   StringValue(name),
+		"tag":    AtomValue(tag),
+		"value":  IntValue(value),
+		"owner":  AtomValue("." + owner),
+		"school": AtomValue("." + school),
 	}}, true
 }
 
-// Rows returns every row in id order.
+// Rows returns every live row in id order.
 func (d *ScratchDB) Rows() []*RowValue {
 	out := make([]*RowValue, 0, d.count)
 	for id := int64(1); id <= d.count; id++ {
-		row, _ := d.Row(id)
+		row, ok := d.Row(id)
+		if !ok {
+			continue
+		}
 		out = append(out, row)
 	}
 	return out
+}
+
+// Update replaces a row's fields in the delta overlay. It returns the stored
+// row. The provider pins the identity columns: an update that tries to change
+// `owner` or `school` reports denied at the call site.
+func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
+	if id < 1 || id > d.count || d.deleted[id] {
+		return nil, false
+	}
+	owner, school := OwnerSchool(id)
+	for _, key := range []string{"owner", "school"} {
+		if got, ok := row.Fields[key]; ok {
+			want := AtomValue("." + owner)
+			if key == "school" {
+				want = AtomValue("." + school)
+			}
+			if got != want {
+				return nil, false
+			}
+		}
+	}
+	d.overrides[id] = row
+	return row, true
+}
+
+// Delete removes a row from the live set.
+func (d *ScratchDB) Delete(id int64) bool {
+	if id < 1 || id > d.count || d.deleted[id] {
+		return false
+	}
+	d.deleted[id] = true
+	delete(d.overrides, id)
+	return true
 }
 
 // mix is the splitmix64 finalizer. It is a fixed integer permutation, so row

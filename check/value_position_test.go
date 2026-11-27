@@ -116,7 +116,7 @@ func TestEnumFieldAccessIsRejected(t *testing.T) {
 
 fn main(p: Principal<Student>, db: DbCapability) -> String
 {
-  let r = db.row(2)
+  let r = db.row_for(p, 2)
   r.name
 }
 `)
@@ -164,8 +164,8 @@ func TestCapabilityCallsInValuePositionRecordEffects(t *testing.T) {
 
 fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int
 {
-  let c = db.count()
-  let r = db.row(2)
+  let c = db.count_for(p)
+  let r = db.row_for(p, 2)
   let _ = out.print(r)
   c
 }
@@ -181,7 +181,7 @@ fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int
 	for _, e := range fn.Effects {
 		seen[e.Capability+"."+e.Method] = true
 	}
-	for _, want := range []string{"db.count", "db.row", "out.print"} {
+	for _, want := range []string{"db.count_for", "db.row_for", "out.print"} {
 		if !seen[want] {
 			t.Errorf("effect %s not recorded; effects = %v", want, fn.Effects)
 		}

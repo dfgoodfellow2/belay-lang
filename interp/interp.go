@@ -84,8 +84,9 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 		if _, ok := principalRole(p.Type); ok {
 			// `--as` is the test harness's explicit identity and wins over the
 			// annotation; without it the annotation's role is the demo default.
+			write := principalWriteFlag(p.Type)
 			if in.gym.asRole != "" {
-				args[i] = PrincipalValue{Role: in.gym.asRole}
+				args[i] = in.gym.principalForRole(in.gym.asRole, write)
 			} else {
 				args[i] = in.gym.PrincipalFor(p.Type, p.Name)
 			}
@@ -1033,6 +1034,14 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 	}
 	capv, ok := recv.(CapValue)
 	if !ok {
+		// M36b: a derived DbScope is a local value with its own row verbs.
+		if sv, isScope := recv.(ScopeValue); isScope {
+			args, err := in.evalArgs(env, argExprs)
+			if err != nil {
+				return nil, err
+			}
+			return in.dispatchScope(sv, method, args, line, col)
+		}
 		return nil, belayerr.Runtime(line, col,
 			"value of type "+TypeName(recv)+" is not callable", []string{
 				"capabilities are called as `cap.method(args)`",

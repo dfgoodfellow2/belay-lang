@@ -9,7 +9,7 @@ role Student
 
 fn first_row(p: Principal<Student>, db: DbCapability) -> Result<Row, LookupError>
 {
-  db.row(1)
+  db.row_for(p, 1)
 }
 
 fn row_name(row: Row) -> String

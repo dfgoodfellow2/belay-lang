@@ -172,7 +172,7 @@ func TestCheckReportFixtureSummary(t *testing.T) {
 		t.Fatalf("effects = %#v, want one capability call", fn.Effects)
 	}
 	eff := fn.Effects[0]
-	if eff.Function != "student_report" || eff.Capability != "student_db" || eff.Method != "row" {
+	if eff.Function != "student_report" || eff.Capability != "student_db" || eff.Method != "row_for" {
 		t.Errorf("effect = %#v", eff)
 	}
 	if eff.Line == 0 || eff.Col == 0 {
@@ -267,7 +267,7 @@ func TestHolesFixture(t *testing.T) {
 	if argHole.Code != belayerr.EHole || retHole.Code != belayerr.EHole {
 		t.Fatalf("codes = %s, %s; want two %s", argHole.Code, retHole.Code, belayerr.EHole)
 	}
-	if argHole.Line != 8 || argHole.Col != 28 {
+	if argHole.Line != 8 || argHole.Col != 35 {
 		t.Errorf("call-argument hole at %d:%d, want 8:28", argHole.Line, argHole.Col)
 	}
 	if !strings.Contains(argHole.Msg, "Int") {
@@ -344,7 +344,7 @@ capability Store: DbRead
 
 fn count(p: Principal<Student>, store: Store) -> Int
 {
-  store.count()
+  store.count_for(p)
 }
 `)
 	if len(res.Errors) != 0 {
@@ -359,7 +359,7 @@ capability Store: DbRead
 
 fn label(p: Principal<Student>, store: Store) -> String
 {
-  store.count()
+  store.count_for(p)
 }
 `)
 	if len(mismatch.Errors) != 1 || mismatch.Errors[0].Code != belayerr.EType {
@@ -474,7 +474,7 @@ func TestOperatorTyping(t *testing.T) {
 
 fn f(p: Principal<Student>, db: DbCapability) -> Int
 {
-  db.count() + 1
+  db.count_for(p) + 1
 }
 `,
 		},

@@ -7,5 +7,5 @@ capability FalseReadCapability: DbWrite
 
 route GET /interfaces/false-read (p: Principal<Student>, db: FalseReadCapability) -> Int
 {
-  db.count()
+  db.count_for(p)
 }

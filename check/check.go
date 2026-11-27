@@ -87,6 +87,10 @@ type CheckOptions struct {
 	// resolves its own roles; a project passes the shared table so a role
 	// declared in one file types a Principal in another.
 	Roles map[string]bool
+	// Scopes is the project-wide scope table (M36b). A nil map makes the
+	// checker collect f's own `scope ... for` declarations; a project passes
+	// the shared table so a scope declared in one file resolves in another.
+	Scopes map[string]*ScopeInfo
 }
 
 // ModuleContext is the checker's per-file view of M19 modules. Visibility is
@@ -247,6 +251,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if roles == nil {
 		roles = collectRoles(f.Decls)
 	}
+	scopes := opts.Scopes
+	if scopes == nil {
+		scopes = collectScopes(f.Decls)
+	}
 	mod := opts.Module
 	if mod == nil {
 		mod = standaloneModuleContext(f)
@@ -264,6 +272,8 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		types:       types,
 		auth:        auth,
 		roles:       roles,
+		scopes:      scopes,
+		roleScope:   buildRoleScope(scopes),
 		module:      mod,
 		verbParams:  verbParams,
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
@@ -282,6 +292,8 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	c.buildCitationVocabulary(f, opts.Verbs)
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
+	// M36b: validate the role -> scope map declarations before any body check.
+	c.checkScopeDecls(f, decls)
 	implMethodSites := syntax.ImplMethodSites(src, f)
 	bi, di, ii := 0, 0, 0
 	for _, d := range f.Decls {
@@ -383,8 +395,18 @@ type checker struct {
 	// a sealed `Principal<R>` and supplies the suggestions on E_TYPE /
 	// E_NO_IDENTITY. A project passes one shared table; a standalone check
 	// collects the file's own declarations.
-	roles  map[string]bool
-	module *ModuleContext
+	roles map[string]bool
+	// scopes is the declared scope table (M36b) and roleScope its derived
+	// role -> scope map. The map is the only source of `db.scoped(p)`'s type.
+	scopes    map[string]*ScopeInfo
+	roleScope map[string]string
+	// hasPrincipal, principalRoles, and principalWrite describe the
+	// declaration currently being checked. R5 reads them to refuse an
+	// unscoped row verb in a handler that has identity.
+	hasPrincipal   bool
+	principalRoles []string
+	principalWrite bool
+	module         *ModuleContext
 	// verbParams indexes composite verbs by declared parameter names (M24).
 	verbParams map[string][]string
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
@@ -603,6 +625,7 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite, bs syntax.BlockSite, haveBody bool) {
 	c.typeParams = make(map[string]*TypeParam, len(typeParams))
 	c.requiresDischarged = false
+	c.setPrincipalContext(params)
 	for _, tp := range typeParams {
 		c.typeParams[tp.Name] = &TypeParam{Name: tp.Name, Bounds: append([]string(nil), tp.Bounds...)}
 	}
@@ -615,6 +638,7 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 	}
 	c.add(c.checkResultSignature(name, ret, site))
 	c.checkSignatureTypes(params, ret, typeParams, site, kind+" `"+name+"`")
+	c.checkScopeEscape(ret, site, kind+" `"+name+"`")
 	scope := NewScope(nil)
 	for _, p := range params {
 		typ := c.typeFromSyntax(p.Type)
@@ -1229,6 +1253,11 @@ func (c *checker) expectType(scope *Scope, op string, e syntax.BodyExpr, got, wa
 // source and the sink. FlowMismatch keeps the existing E_TYPE shape, using the
 // declaration position that supplied the expectation.
 func (c *checker) checkFlowAt(scope *Scope, e syntax.BodyExpr, got, want Type, wantLine, wantCol int, where string) bool {
+	// M36b R6: a DbScope never widens or escapes. The narrow direction is the
+	// explicit `narrow()` method, not assignment.
+	if line, col := exprPos(e); c.checkScopeWiden(line, col, got, want, where) {
+		return false
+	}
 	switch c.flow(got, want) {
 	case FlowOK:
 		return true
@@ -1824,6 +1853,18 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// signature-bearing hint. Handling it there avoids reporting a hole or
 	// type error twice for the same argument.
 	capCall := c.authorityCall(scope, x.Callee)
+	// M36b: a DbScope receiver owns its scoped verbs and their argument
+	// checking, exactly like a capability method. argumentOwnedByCallee.
+	if !capCall {
+		if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+			head, _, tail := splitHead(sym.Name)
+			if tail {
+				if s, found := scope.Lookup(head); found && dbScopeTypeInfo(s.Type.String()).OK {
+					capCall = true
+				}
+			}
+		}
+	}
 
 	// M26: exact arity for a resolved fn/route/foreign call, before any flow
 	// check or result typing. Under- and over-arity calls used to pass check
@@ -1937,6 +1978,13 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			}
 			c.add(belayerr.UnmatchedSymbol(calleeExpr.Line, calleeExpr.Col, head, scope.Names()))
 			return UnknownType()
+		}
+		// M36b: a DbScope is a local value with its own scoped verbs. The
+		// receiver is not authority, so it is typed before the capability
+		// branch (and its arguments were already claimed by capCall above).
+		if info := dbScopeTypeInfo(sym.Type.String()); info.OK {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkScopeMethod(fs, scope, x, info, method)
 		}
 		if sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
 			fs.Effects = append(fs.Effects, Effect{
@@ -2110,6 +2158,15 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+method+"`")
 		}
 		return UnknownType()
+	}
+	// M36b: the scoped db surface is typed structurally, because the concrete
+	// scope follows the principal argument's role and the interface grammar
+	// has no type parameters. R5 (unscoped verbs with a Principal) is emitted
+	// here and then falls through so the declared return type is preserved.
+	if c.isDbHead(head) {
+		if typ, handled := c.checkDbScopedMethod(fs, scope, x, head, method); handled {
+			return typ
+		}
 	}
 	m, found := c.auth.Method(head, method)
 	if !found {

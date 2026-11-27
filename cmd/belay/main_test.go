@@ -345,7 +345,7 @@ func TestRunCheckHoles(t *testing.T) {
 			t.Errorf("diagnostic %d code = %s, want %s", i, e.Code, belayerr.EHole)
 		}
 	}
-	if list[0].Line != 8 || list[0].Col != 28 {
+	if list[0].Line != 8 || list[0].Col != 35 {
 		t.Errorf("call-argument hole at %d:%d, want 8:28", list[0].Line, list[0].Col)
 	}
 	if list[1].Line != 9 || list[1].Col != 3 {
@@ -897,8 +897,10 @@ func TestRunInterfaceTypedEntry(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
-	if strings.TrimSpace(stdout) != "10" {
-		t.Errorf("stdout = %q, want the ScratchDb count 10", stdout)
+	// M36b: the student scope sees 4 rows (s1 owns 1-4); the scoped count is
+	// the honest result, not a regression from the unscoped 10.
+	if strings.TrimSpace(stdout) != "4" {
+		t.Errorf("stdout = %q, want the student scoped count 4", stdout)
 	}
 }
 

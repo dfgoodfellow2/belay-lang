@@ -13,7 +13,7 @@ fn main(p: Principal<Teacher>,
          clock: ClockCapability,
          dice: RandomCapability) -> Int
 {
-  let row = student_db.row(3)
+  let row = student_db.row_for(p, 3)
   let note = scratch.write("/scratch/row.txt", "hello, belay")
   let opened = scratch.read("/scratch/row.txt")
   let present = scratch.exists("/scratch/row.txt")
@@ -23,7 +23,7 @@ fn main(p: Principal<Teacher>,
   let iso = clock.iso()
   let roll = dice.int(100)
   let next = dice.next()
-  let total: Int = student_db.count()
+  let total: Int = student_db.count_for(p)
   let _ = out.print(row)
   let _ = out.print(note)
   let _ = out.print(opened)

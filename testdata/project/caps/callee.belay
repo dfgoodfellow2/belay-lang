@@ -6,5 +6,5 @@ role Student
 
 fn report(p: Principal<Student>, store: DbCapability) -> Int
 {
-  store.count()
+  store.count_for(p)
 }
