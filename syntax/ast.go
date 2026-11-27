@@ -748,6 +748,12 @@ type WhenExpr struct {
 // DispatchStmt is `dispatch <subject> on <partition> { when ... }`. The
 // partition names a law whose single claim is an exhaustive disjunction of
 // Bool verbs over the subject; the case set must match that verb set exactly.
+//
+// M31: the same node is both the statement form and the value form. In
+// statement position its branch values are discarded; in expression position
+// (a `let` value, an argument, an interpolation hole, or a body's trailing
+// dispatch at top level) the taken branch's value is the dispatch's value and
+// every branch must agree on its type.
 type DispatchStmt struct {
 	Subject       string
 	Partition     string
@@ -847,3 +853,4 @@ func (*ListExpr) bodyExpr()          {}
 func (*MapExpr) bodyExpr()           {}
 func (*ComprehensionExpr) bodyExpr() {}
 func (*ParenBodyExpr) bodyExpr()     {}
+func (*DispatchStmt) bodyExpr()      {}

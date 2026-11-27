@@ -166,6 +166,49 @@ func TestFormatSourcePropagatesErrors(t *testing.T) {
 	}
 }
 
+// TestDispatchExpressionRoundTrip pins both M31 dispatch positions through the
+// formatter: the let-bound atom and the top-level trailing result each
+// round-trip to the authored canonical form, and formatting is idempotent.
+func TestDispatchExpressionRoundTrip(t *testing.T) {
+	src := `law account:
+  for u: Account
+  is_active(u) or is_locked(u) or is_closed(u)
+
+fn f(u: Account) -> Int
+{
+  let x = dispatch u on account {
+    when is_active(u) {
+      1
+    }
+    when is_locked(u) {
+      2
+    }
+    when is_closed(u) {
+      3
+    }
+  }
+  dispatch u on account {
+    when is_active(u) {
+      1
+    }
+    when is_locked(u) {
+      2
+    }
+    when is_closed(u) {
+      3
+    }
+  }
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("format:\n%s\nwant:\n%s", got, src)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not idempotent:\n%s\nwant:\n%s", again, got)
+	}
+}
+
 // TestFormatAllTestdataFixtures pins the round-trip property on every fixture:
 // parse -> format -> parse yields an equal AST, and the formatter is a fixed
 // point. Globbing means new fixtures are covered automatically.

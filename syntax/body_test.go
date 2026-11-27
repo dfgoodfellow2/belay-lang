@@ -569,6 +569,150 @@ func TestDispatchNeedsCase(t *testing.T) {
 	}
 }
 
+// TestDispatchExprLetAndRender pins the M31 value form: a dispatch is an atom,
+// so it can be a `let` value, and canonical rendering round-trips.
+func TestDispatchExprLetAndRender(t *testing.T) {
+	src := `let x = dispatch u on account {
+  when is_active(u) {
+    1
+  }
+  when is_locked(u) {
+    2
+  }
+  when is_closed(u) {
+    3
+  }
+}
+x`
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtLet {
+		t.Fatalf("stmts = %#v, want one let binding", b.Stmts)
+	}
+	d, ok := b.Stmts[0].Value.(*syntax.DispatchStmt)
+	if !ok {
+		t.Fatalf("let value = %#v, want a dispatch expression", b.Stmts[0].Value)
+	}
+	if d.Subject != "u" || d.Partition != "account" || len(d.Cases) != 3 {
+		t.Fatalf("dispatch = %s on %s with %d cases", d.Subject, d.Partition, len(d.Cases))
+	}
+	if !b.HasResult {
+		t.Fatal("body should end with the bound value")
+	}
+	if got := syntax.RenderBody(b); got != src {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, src)
+	}
+	again := mustParseBody(t, syntax.RenderBody(b), 1, 1)
+	if !reflect.DeepEqual(b, again) {
+		t.Fatal("dispatch expression render did not round-trip")
+	}
+}
+
+// TestDispatchTopLevelTrailingIsResult pins the M31 result rule: a dispatch
+// that ends a top-level body is that body's value, with no sentinel return.
+func TestDispatchTopLevelTrailingIsResult(t *testing.T) {
+	src := `dispatch u on account {
+  when is_active(u) {
+    1
+  }
+  when is_locked(u) {
+    2
+  }
+  when is_closed(u) {
+    3
+  }
+}`
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 0 {
+		t.Fatalf("stmts = %#v, want none (the dispatch is the value)", b.Stmts)
+	}
+	if !b.HasResult {
+		t.Fatal("body should have a result")
+	}
+	if _, ok := b.Result.(*syntax.DispatchStmt); !ok {
+		t.Fatalf("result = %#v, want a dispatch expression", b.Result)
+	}
+	if got := syntax.RenderBody(b); got != src {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, src)
+	}
+}
+
+// TestDispatchBranchTrailingStaysStatement pins the M31 back-compat rule: a
+// dispatch that ends a NESTED branch keeps statement semantics, so a pre-M31
+// branch that discarded its dispatch value is unchanged.
+func TestDispatchBranchTrailingStaysStatement(t *testing.T) {
+	src := `when is_active(u) {
+  dispatch u on account {
+    when is_active(u) {
+      1
+    }
+    when is_locked(u) {
+      2
+    }
+    when is_closed(u) {
+      3
+    }
+  }
+}
+0`
+	b := mustParseBody(t, src, 1, 1)
+	if len(b.Stmts) != 1 || b.Stmts[0].Kind != syntax.StmtWhen {
+		t.Fatalf("stmts = %#v, want one when statement", b.Stmts)
+	}
+	then := b.Stmts[0].When.Then
+	if then.HasResult {
+		t.Fatal("a trailing dispatch in a nested branch must stay a statement")
+	}
+	if len(then.Stmts) != 1 || then.Stmts[0].Kind != syntax.StmtDispatch {
+		t.Fatalf("branch stmts = %#v, want one dispatch statement", then.Stmts)
+	}
+}
+
+// TestDispatchParenthesized pins `(dispatch ...)` as an expression atom.
+func TestDispatchParenthesized(t *testing.T) {
+	src := `(dispatch u on account {
+  when is_active(u) {
+    1
+  }
+  when is_locked(u) {
+    2
+  }
+  when is_closed(u) {
+    3
+  }
+})`
+	b := mustParseBody(t, src, 1, 1)
+	if _, ok := b.Result.(*syntax.DispatchStmt); !ok {
+		t.Fatalf("result = %#v, want a dispatch expression", b.Result)
+	}
+	// Parens are encoded in tree shape; the canonical form drops them and
+	// must still re-parse to the same rendered form. (Positions shift with the
+	// removed paren, so compare the canonical text, not the position-bearing
+	// trees.)
+	want := src[1 : len(src)-1]
+	if got := syntax.RenderBody(b); got != want {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, want)
+	}
+	again := mustParseBody(t, syntax.RenderBody(b), 1, 1)
+	if got := syntax.RenderBody(again); got != want {
+		t.Fatalf("round-trip render:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestDispatchInterpolationRejected pins the M31 grammar decision: a dispatch
+// cannot appear inside a single-line `${...}` hole (its canonical form is a
+// multi-line block), and the diagnostic names the reviewed repair.
+func TestDispatchInterpolationRejected(t *testing.T) {
+	src := `"v=${dispatch u on account { when is_active(u) { 1 } }}"`
+	_, err := syntax.ParseBody(src, 1, 1)
+	if err == nil || err.Code != belayerr.EParse {
+		t.Fatalf("err = %v, want E_PARSE for a dispatch in an interpolation hole", err)
+	}
+	joined := err.Msg + "\n" + strings.Join(err.Hints, "\n")
+	if !strings.Contains(joined, "bind it first") {
+		t.Errorf("hint missing the reviewed repair:\n%s", joined)
+	}
+}
+
 // TestConcatPrecedence pins `++` at the additive tier: left-associative,
 // tighter than comparison, looser than `*`.
 func TestConcatPrecedence(t *testing.T) {

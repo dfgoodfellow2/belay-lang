@@ -448,3 +448,109 @@ func TestEmitInterpolationLowers(t *testing.T) {
 		t.Fatalf("interp/compiled diverged: %q vs %q", interpreted, got)
 	}
 }
+
+// TestDispatchExpressionTickParity pins the M31 statement/value tick model.
+// A value-position dispatch charges the expression node plus the dispatch op
+// (2 ticks at the dispatch); the statement position charges only the dispatch
+// op (1). The interpreter and the C backend must agree, including the extra
+// `let` tick that only the value form pays.
+func TestDispatchExpressionTickParity(t *testing.T) {
+	const partition = `law sign_partition:
+  for n: Int
+  is_negative(n) or is_zero(n) or is_positive(n)
+
+`
+	const dispatchBlock = `dispatch n on sign_partition {
+    when is_negative(n) {
+      0 - 1
+    }
+    when is_zero(n) {
+      0
+    }
+    when is_positive(n) {
+      1
+    }
+  }`
+	stmtBody := "  " + dispatchBlock + "\n  n\n"
+	exprBody := "  let x = " + dispatchBlock + "\n  x\n"
+	program := func(body string) string {
+		return partition + `fn pick(n: Int) -> Int
+{
+` + body + `}
+
+fn main(out: PrintCapability) -> Int
+{
+  let v = pick(0 - 2)
+  out.print(v)
+  v
+}
+`
+	}
+	stmtSrc, exprSrc := program(stmtBody), program(exprBody)
+
+	stmtSteps := interpSteps(t, stmtSrc)
+	exprSteps := interpSteps(t, exprSrc)
+	if d := exprSteps - stmtSteps; d != 2 {
+		t.Fatalf("interp steps: value form - statement form = %d, want 2 (expression node + `let`)", d)
+	}
+
+	stmtSrcPos, _ := sourcePos(t, stmtSrc, "dispatch n on sign_partition")
+	exprSrcPos, _ := sourcePos(t, exprSrc, "dispatch n on sign_partition")
+	stmtC := emitProgram(t, stmtSrc, 1)
+	exprC := emitProgram(t, exprSrc, 1)
+	stmtTicks := strings.Count(stmtC, fmt.Sprintf("bel_tick(g, %d, %d);", stmtSrcPos.line, stmtSrcPos.col))
+	exprTicks := strings.Count(exprC, fmt.Sprintf("bel_tick(g, %d, %d);", exprSrcPos.line, exprSrcPos.col))
+	if stmtTicks != 1 {
+		t.Errorf("statement dispatch ticks = %d, want 1", stmtTicks)
+	}
+	if exprTicks != 2 {
+		t.Errorf("value dispatch ticks = %d, want 2 (expression node + dispatch op)", exprTicks)
+	}
+
+	// The C line total also includes the `let` tick, so its delta must equal
+	// the interpreter's step delta: the two runtimes charge the same work.
+	stmtLine := strings.Count(stmtC, fmt.Sprintf("bel_tick(g, %d, ", stmtSrcPos.line))
+	exprLine := strings.Count(exprC, fmt.Sprintf("bel_tick(g, %d, ", exprSrcPos.line))
+	if d := exprLine - stmtLine; d != exprSteps-stmtSteps {
+		t.Fatalf("C ticks on the dispatch line: delta = %d, interp step delta = %d; the runtimes disagree",
+			d, exprSteps-stmtSteps)
+	}
+}
+
+// interpSteps runs src through the same pipeline as `belay run` and reports the
+// interpreter's fuel charge.
+func interpSteps(t *testing.T, src string) int {
+	t.Helper()
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, map[string]bool{})
+	if len(res.Errors) != 0 {
+		t.Fatalf("check: %v", res.Errors)
+	}
+	prog, lerr := interp.Load([]byte(src), f)
+	if lerr != nil {
+		t.Fatalf("load: %v", lerr)
+	}
+	var out bytes.Buffer
+	gym := interp.NewGym(1, &out)
+	in := interp.New(prog, gym, interp.Options{})
+	if _, rerr := in.RunEntry(); rerr != nil {
+		t.Fatalf("run: %v", rerr)
+	}
+	return in.Steps()
+}
+
+type srcPos struct {
+	line, col int
+}
+
+// sourcePos returns the 1-based position of the first occurrence of needle.
+func sourcePos(t *testing.T, src, needle string) (srcPos, bool) {
+	t.Helper()
+	i := strings.Index(src, needle)
+	if i < 0 {
+		t.Fatalf("needle %q not found", needle)
+	}
+	line := 1 + strings.Count(src[:i], "\n")
+	col := i - strings.LastIndex(src[:i], "\n")
+	return srcPos{line: line, col: col}, true
+}

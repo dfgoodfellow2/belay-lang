@@ -1,0 +1,53 @@
+# M31 differential fixture: dispatch in value position. `classify` returns a
+# top-level trailing dispatch; `label` binds one with `let` and interpolates
+# its own state. Interpreted and compiled output must be byte-identical.
+
+law sign_partition:
+  for n: Int
+  is_negative(n) or is_zero(n) or is_positive(n)
+
+fn classify(n: Int) -> Int
+{
+  dispatch n on sign_partition {
+    when is_negative(n) {
+      0 - 1
+    }
+    when is_zero(n) {
+      0
+    }
+    when is_positive(n) {
+      1
+    }
+  }
+}
+
+fn label(out: PrintCapability, n: Int) -> Int
+{
+  let k = dispatch n on sign_partition {
+    when is_negative(n) {
+      100
+    }
+    when is_zero(n) {
+      200
+    }
+    when is_positive(n) {
+      300
+    }
+  }
+  out.print(k)
+  k
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = classify(0 - 3)
+  let b = classify(0)
+  let c = classify(4)
+  let d = label(out, 0 - 1)
+  let e = label(out, 0)
+  let f = label(out, 1)
+  out.print(a)
+  out.print(b)
+  out.print(c)
+  a + b + c + d + e + f
+}

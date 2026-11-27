@@ -92,13 +92,25 @@ func collectPartitions(decls []syntax.Decl) map[string]*Partition {
 	return out
 }
 
+// dispatchBranch is one checked case body: its inferred value type and the
+// position to name when branch types disagree (M31 value-mode dispatch).
+type dispatchBranch struct {
+	Type      Type
+	Line, Col int
+	What      string
+}
+
 // checkEnumDispatch checks `dispatch x on <label> { when case ... }` for an
 // enum-typed subject. The label must name the declared enum (M14b; this keeps
 // runtime dispatch keyed by the type declaration). Exhaustiveness is the enum's
 // case set: the case set must equal it exactly. A payload case names a binding
 // in its `when` citation (`when authed(p) { ... }`) and that binding is in
 // scope with the declared payload type in the case body.
-func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo, subjectType Type) {
+//
+// It returns every case's checked body value so value-mode dispatch (M31) can
+// agree the branch types. Statement mode ignores the result.
+func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, td *TypeDeclInfo, subjectType Type, expected Type) []dispatchBranch {
+	var branches []dispatchBranch
 	if d.Partition != td.Name {
 		c.add(belayerr.Dispatch(d.PartitionLine, d.PartitionCol,
 			"dispatch on an enum requires the enum name as the label",
@@ -140,7 +152,9 @@ func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax
 				"nullary case `"+name+"` takes no payload",
 				"write `when "+name+" { ... }`"))
 		}
-		c.checkBranchIn(fs, child, cs.Body, "dispatch case")
+		t := c.checkBranchInAs(fs, child, cs.Body, "dispatch case", expected)
+		bline, bcol := branchPos(cs.Body, cs.Line, cs.Col)
+		branches = append(branches, dispatchBranch{Type: t, Line: bline, Col: bcol, What: "case `" + name + "`"})
 	}
 
 	var missing []string
@@ -170,25 +184,42 @@ func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax
 			"duplicated: "+strings.Join(duplicates, ", "),
 			"cite each case exactly once"))
 	}
+	return branches
 }
 
-// checkDispatch checks a dispatch against its partition law: the law must
-// exist, each case must cite a verb of the partition over the dispatched
-// symbol, every partition verb must be cited exactly once, and no extra verb
-// may appear. Set equality is the M9b exhaustiveness check; the law's own
-// proof gate proves the claim itself.
+// checkDispatch is the statement form: it runs the same exhaustiveness check
+// as value mode (M31) and discards the branch value types.
 func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt) {
+	c.checkDispatchMode(fs, scope, d, UnknownType(), false)
+}
+
+// checkDispatchValue is the M31 expression form. It runs the identical
+// exhaustiveness check first (a returned dispatch must never skip it), then
+// agrees the case body types; the agreed type is the dispatch expression's
+// type. A disagreement is E_TYPE naming the two branches, never a silent pick.
+func (c *checker) checkDispatchValue(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, expected Type) Type {
+	return c.checkDispatchMode(fs, scope, d, expected, true)
+}
+
+// checkDispatchMode is one dispatch checked in either position. `value` only
+// changes what happens after the shared exhaustiveness check: statement mode
+// discards the branch types, value mode agrees them.
+func (c *checker) checkDispatchMode(fs *FunctionSummary, scope *Scope, d *syntax.DispatchStmt, expected Type, value bool) Type {
 	if d == nil {
-		return
+		return UnitType()
 	}
 	subjectType := c.checkSym(scope, &syntax.SymExpr{Name: d.Subject, Line: d.Line, Col: d.Col})
 
+	var branches []dispatchBranch
 	// M14a: an enum-typed subject takes exhaustiveness from the declaration.
 	// No partition law is required; the case set must equal the enum's case
 	// set, and a payload case binds its payload in the case body.
 	if td := c.types[typeHead(subjectType.Text)]; td != nil && td.Kind == "enum" {
-		c.checkEnumDispatch(fs, scope, d, td, subjectType)
-		return
+		branches = c.checkEnumDispatch(fs, scope, d, td, subjectType, expected)
+		if !value {
+			return UnitType()
+		}
+		return c.joinDispatchBranches(d, branches)
 	}
 
 	part, ok := c.partitions[d.Partition]
@@ -199,7 +230,7 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 			"a partition is a law with one claim: `law "+d.Partition+": for x: T` then `v1(x) or v2(x) or ...`",
 			"the law's verb set is the dispatch's case set")
 		c.add(e)
-		return
+		return UnknownType()
 	}
 	// M26: the subject's type must equal the law's quantifier type. Before
 	// M26 only the verb-name sets were compared, so a String partition
@@ -210,7 +241,7 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 			"dispatch subject `"+d.Subject+"` has type `"+subjectType.String()+"`, but partition `"+d.Partition+"` quantifies over `"+part.Type+"`",
 			"the subject's type must equal the partition law's quantifier type",
 			"declare the law over the subject's type, or dispatch a value of the quantified type"))
-		return
+		return UnknownType()
 	}
 	// A partition verb is a predicate over the quantified value. When it is a
 	// Base condition verb with a declared argument sort, that sort must accept
@@ -265,8 +296,13 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 		seen[name] = true
 		c.checkCondition(scope, cs.Cond, cs.CondLine, cs.CondCol)
 		c.pushAssume(cs.Cond, cs.CondLine, cs.CondCol, false)
-		c.checkBranch(fs, scope, cs.Body, "dispatch case")
+		t := c.checkBranchAs(fs, scope, cs.Body, "dispatch case", expected)
 		c.popAssume()
+		bline, bcol := branchPos(cs.Body, cs.Line, cs.Col)
+		branches = append(branches, dispatchBranch{
+			Type: t, Line: bline, Col: bcol,
+			What: "case `" + name + "(" + d.Subject + ")`",
+		})
 	}
 
 	var missing []string
@@ -296,4 +332,36 @@ func (c *checker) checkDispatch(fs *FunctionSummary, scope *Scope, d *syntax.Dis
 			"duplicated: "+strings.Join(duplicates, ", "),
 			"cite each partition verb exactly once"))
 	}
+	if !value {
+		return UnitType()
+	}
+	return c.joinDispatchBranches(d, branches)
+}
+
+// joinDispatchBranches agrees every case's value type (M31). Two branches agree
+// exactly when the ordinary branch join does (the same mechanism `when` uses);
+// anything else is an honest E_TYPE naming both disagreeing branches. An
+// effect-only branch is Unit, so a dispatch whose cases all end in effects is a
+// legal Unit value.
+func (c *checker) joinDispatchBranches(d *syntax.DispatchStmt, branches []dispatchBranch) Type {
+	if len(branches) == 0 {
+		return UnknownType()
+	}
+	out := branches[0]
+	for _, b := range branches[1:] {
+		if joined, ok := joinIfBranches(out.Type, b.Type); ok {
+			out = dispatchBranch{Type: joined, Line: b.Line, Col: b.Col, What: out.What + " and " + b.What}
+			continue
+		}
+		e := belayerr.TypeMismatch(b.Line, b.Col, b.Type.String(), out.Type.String(), out.Line, out.Col)
+		e.Hints = append([]string{
+			"a dispatch expression's branches must produce the same type",
+			"branches disagree: " + out.What + " yields `" + out.Type.String() + "`, " + b.What + " yields `" + b.Type.String() + "`",
+			"an effect-only branch yields Unit; return a value of the dispatch's type in every branch",
+			"or keep the dispatch as a statement before the body's final expression",
+		}, e.Hints...)
+		c.add(e)
+		out = dispatchBranch{Type: UnknownType(), Line: b.Line, Col: b.Col, What: out.What + " and " + b.What}
+	}
+	return out.Type
 }

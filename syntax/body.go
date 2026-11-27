@@ -13,14 +13,20 @@ import (
 //
 // The M9 body grammar is newline-sensitive:
 //
-//	Body     := Stmt* (Expr | WhenExpr)?
-//	Stmt      := LetStmt | CallStmt | WhenStmt
+//	Body     := Stmt* (Expr | WhenExpr | DispatchExpr)?
+//	Stmt      := LetStmt | CallStmt | WhenStmt | DispatchStmt
 //	LetStmt   := "let" NAME (":" Type)? "=" Expr
 //	CallStmt  := Postfix                      # value discarded, must be a call
 //	WhenStmt  := WhenExpr                     # value discarded
 //	Expr      := Binary precedence climbing over Unary/Postfix/Atom
 //	WhenExpr  := "when" Citation "{" Body "}" ("else" (WhenExpr | "{" Body "}"))?
 //	Citation  := NAME ("(" ConditionArgs ")")?  # Bool verb or Bool symbol
+//	DispatchExpr := DispatchStmt               # M31: value position
+//	DispatchStmt := "dispatch" NAME "on" NAME "{" WhenCase* "}"
+//
+// M31: a dispatch is legal in expression position (an atom). Its top-level
+// trailing form is the body's value; a dispatch at the end of a nested branch
+// stays a statement, so the pre-M31 statement semantics are unchanged.
 //
 // `if`/`else` are retired. The lexer still emits TokIf/TokElse so this parser
 // can reject them with the migration diagnostic instead of treating the old
@@ -77,11 +83,20 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 			p.legacyIfElse(p.peek())
 			return b
 		case TokDispatch:
-			if d := p.parseDispatchStmt(); d != nil {
-				b.Stmts = append(b.Stmts, Stmt{Kind: StmtDispatch, Dispatch: d, Line: d.Line, Col: d.Col})
-			} else {
+			d := p.parseDispatchStmt()
+			if d == nil || p.err != nil {
 				return b
 			}
+			// M31: a dispatch that ends a TOP-LEVEL body is that body's value.
+			// In a nested branch (term == TokRBrace) a trailing dispatch stays
+			// a statement, so every pre-M31 program keeps its meaning.
+			p.skipNewlines()
+			if term == TokEOF && p.peek().Kind == TokEOF {
+				b.Result = d
+				b.HasResult = true
+				return b
+			}
+			b.Stmts = append(b.Stmts, Stmt{Kind: StmtDispatch, Dispatch: d, Line: d.Line, Col: d.Col})
 		default:
 			e := p.parseBodyExpr()
 			if e == nil || p.err != nil {
@@ -320,10 +335,10 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		p.legacyIfElse(t)
 		return nil
 	case TokDispatch:
-		p.fail(t, "`dispatch` is a statement, not an expression",
-			"a dispatch covers a partition with `when` cases and discards branch values",
-			"put it before the body's final expression")
-		return nil
+		// M31: dispatch is an atom in expression position. The same node
+		// carries its partition and cases; value-mode typing is the checker's
+		// job, so the parser only has to preserve the tree.
+		return p.parseDispatchStmt()
 	case TokLet:
 		p.fail(t, "expected an expression",
 			"`let` starts a binding; a return expression cannot be a binding")
@@ -391,6 +406,15 @@ func parseSegmentExpr(text string, line, col int) (BodyExpr, *belayerr.Err) {
 	}
 	if lexErr := sub.lx.Err(); lexErr != nil {
 		return nil, lexErr
+	}
+	// M31: a dispatch renders as a multi-line block, so it cannot round-trip
+	// inside a single-line `${...}` hole. Keep the grammar small: the reviewed
+	// path is to bind the value first.
+	if _, isDispatch := e.(*DispatchStmt); isDispatch {
+		return nil, belayerr.Parse(line, col,
+			"a `dispatch` cannot appear inside a `${...}` interpolation hole",
+			"bind it first: `let x = dispatch ...`",
+			"then interpolate `$x`")
 	}
 	return e, nil
 }
@@ -895,6 +919,12 @@ func (p *parser) requireValue(e BodyExpr) {
 		}
 	case *ParenBodyExpr:
 		p.requireValue(x.Inner)
+	case *DispatchStmt:
+		// M31: a dispatch is always value-capable. In value position each
+		// branch that produces a value contributes it, and a branch that ends
+		// in effects yields Unit; branch-type agreement is the checker's E_TYPE
+		// (value mode), not a parse rule. An effect-only dispatch is a legal
+		// Unit value.
 	}
 }
 
@@ -964,6 +994,8 @@ func bodyExprPos(e BodyExpr) (int, int) {
 		return x.Line, x.Col
 	case *HoleExpr:
 		return x.Line, x.Col
+	case *DispatchStmt:
+		return x.Line, x.Col
 	case *ParenBodyExpr:
 		return bodyExprPos(x.Inner)
 	}
@@ -1007,6 +1039,8 @@ func renderBodyAt(b *Body, indent int) string {
 			lines = append(lines, renderIfAt(x, indent))
 		case *WhenExpr:
 			lines = append(lines, renderWhenAt(x, indent))
+		case *DispatchStmt:
+			lines = append(lines, renderDispatchAt(x, indent))
 		default:
 			lines = append(lines, pad+indentContinuation(RenderBodyExpr(b.Result), pad))
 		}
@@ -1175,6 +1209,10 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 			return "(" + s + ")"
 		}
 		return s
+	case *DispatchStmt:
+		// Self-delimiting braces and an atom-strength head: a dispatch never
+		// needs parentheses in expression position.
+		return renderDispatchAt(x, 0)
 	case *CallBodyExpr:
 		callee := renderExprPrec(x.Callee, PrecPostfix)
 		args := make([]string, len(x.Args))
@@ -1449,6 +1487,8 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 		return stripIf(x)
 	case *WhenExpr:
 		return stripWhen(x)
+	case *DispatchStmt:
+		return stripDispatch(x)
 	case *HoleExpr:
 		return &HoleExpr{}
 	case *ParenBodyExpr:

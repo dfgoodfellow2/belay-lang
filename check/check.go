@@ -664,9 +664,15 @@ func (c *checker) checkBranch(fs *FunctionSummary, scope *Scope, body *syntax.Bo
 // checkBranchIn checks a branch body in exactly the scope supplied. Enum
 // dispatch uses it to bind a payload variable in the case scope.
 func (c *checker) checkBranchIn(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string) Type {
+	return c.checkBranchInAs(fs, scope, body, where, UnknownType())
+}
+
+// checkBranchInAs checks a branch body in exactly the scope supplied, with an
+// expected type that directs expected-type values (M31 value-mode dispatch).
+func (c *checker) checkBranchInAs(fs *FunctionSummary, scope *Scope, body *syntax.Body, where string, expected Type) Type {
 	c.checkBodyStmts(fs, scope, body.Stmts)
 	if body.HasResult {
-		return c.checkExpr(fs, scope, body.Result, UnknownType(), where)
+		return c.checkExpr(fs, scope, body.Result, expected, where)
 	}
 	return UnitType()
 }
@@ -1252,6 +1258,8 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		return c.checkIf(fs, scope, x)
 	case *syntax.WhenExpr:
 		return c.checkWhen(fs, scope, x, expected)
+	case *syntax.DispatchStmt:
+		return c.checkDispatchValue(fs, scope, x, expected)
 	}
 	return UnknownType()
 }
@@ -2793,6 +2801,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.WhenExpr:
+		return x.Line, x.Col
+	case *syntax.DispatchStmt:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

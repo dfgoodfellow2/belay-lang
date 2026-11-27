@@ -249,6 +249,10 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.evalIf(env, x)
 	case *syntax.WhenExpr:
 		return in.evalWhen(env, x)
+	case *syntax.DispatchStmt:
+		// M31: the dispatch atom yields the taken branch's value. evalDispatch
+		// already returns it; the statement path simply discards it.
+		return in.evalDispatch(env, x)
 	}
 	return nil, belayerr.Runtime(line, col, "unsupported expression in a body")
 }
@@ -1149,6 +1153,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.WhenExpr:
+		return x.Line, x.Col
+	case *syntax.DispatchStmt:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return exprPos(x.Inner)

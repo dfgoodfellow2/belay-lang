@@ -21,6 +21,7 @@ var differentialFixtures = []string{
 	"arithmetic_branches.belay",
 	"branches_statements.belay",
 	"dispatch_partition.belay",
+	"dispatch_expr.belay",
 	"strings.belay",
 	"strings_order.belay",
 	"generics.belay",

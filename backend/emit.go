@@ -358,6 +358,8 @@ func collectExprNamespaces(e syntax.BodyExpr, env map[string]bool, seen map[stri
 		collectIfNamespaces(x, env, seen)
 	case *syntax.WhenExpr:
 		collectWhenNamespaces(x, env, seen)
+	case *syntax.DispatchStmt:
+		collectDispatchNamespaces(x, env, seen)
 	case *syntax.ListExpr:
 		for _, e := range x.Elems {
 			collectExprNamespaces(e, env, seen)
@@ -474,6 +476,8 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 		return findHoleIf(x)
 	case *syntax.WhenExpr:
 		return findHoleWhen(x)
+	case *syntax.DispatchStmt:
+		return findHoleDispatch(x)
 	case *syntax.ListExpr:
 		for _, e := range x.Elems {
 			if h := findHoleExpr(e); h != nil {
@@ -678,6 +682,12 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		return fe.ifExpr(x)
 	case *syntax.WhenExpr:
 		return fe.whenExpr(x)
+	case *syntax.DispatchStmt:
+		// M31: value-mode dispatch. fe.expr already charged the expression
+		// tick; dispatchStmt charges the dispatch tick, matching interp.eval +
+		// evalDispatch exactly (two steps in value position, one as a
+		// statement).
+		return fe.dispatchStmt(x)
 	}
 	return "bel_unit()"
 }
@@ -1441,6 +1451,8 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 	case *syntax.IfExpr:
 		return x.Line, x.Col
 	case *syntax.WhenExpr:
+		return x.Line, x.Col
+	case *syntax.DispatchStmt:
 		return x.Line, x.Col
 	case *syntax.ParenBodyExpr:
 		return bodyExprPos(x.Inner)
