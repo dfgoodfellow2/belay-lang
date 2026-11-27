@@ -1,0 +1,12 @@
+# Attack A01: a parenthesized integer literal as a function result, with an
+# ensures claim so the VC context is built.
+# Hypothesis: check/vc.go's result-binding path does
+#     literalInt(path.result) -> true            (unparens)
+#     path.result.(*syntax.LitBodyExpr).Text     (does NOT unparen)
+# so a parenthesized literal reaches an unchecked type assertion and panics.
+
+fn paren_result() -> Int
+  ensures smt.eq(result, 5)
+{
+  (5)
+}

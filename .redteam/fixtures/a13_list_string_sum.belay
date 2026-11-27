@@ -1,0 +1,10 @@
+# Attack A13: `sum` is declared on every List<T> by builtins/builtins.go.
+#
+# {Recv: List, Name: "sum", Return: Int} -- so `List<String>.sum()` type-checks
+# as -> Int. The runtime then has to add strings.
+
+fn main() -> Int
+{
+  let xs: List<String> = ["a", "b"]
+  xs.sum()
+}

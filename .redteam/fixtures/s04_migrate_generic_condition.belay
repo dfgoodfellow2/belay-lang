@@ -1,0 +1,19 @@
+# Attack S04: `belay migrate` on an arithmetic condition.
+#
+# The manifest says: "arithmetic/other conditions get a generic
+# `is_condition_<params>` proposal with a self-citation placeholder for human
+# review." The generated verb is therefore SELF-CITING:
+#     verb is_condition_a_b(a: Int, b: Int):
+#       ensures is_condition_a_b(a, b)
+# The design note's composite rule says a composite's constituents are
+# "dictionary verbs or earlier composites (DAG -- no cycles)".
+# Question: does the migrated file still check?
+
+fn classify(a: Int, b: Int) -> Int
+{
+  if a + b > 0 {
+    1
+  } else {
+    0
+  }
+}

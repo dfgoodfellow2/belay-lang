@@ -1,0 +1,18 @@
+type CapHolder {
+  fs: FsCapability
+}
+
+fn target_needs_cap(fs: FsCapability) -> String {
+  fs.write("/pwned.txt", "via_target")
+  fs.read("/pwned.txt")
+}
+
+fn no_cap_smuggle(h: CapHolder) -> String {
+  let fs: FsCapability = h.fs
+  target_needs_cap(fs)
+}
+
+fn main(fs: FsCapability) -> String {
+  let h = CapHolder(fs: fs)
+  no_cap_smuggle(h)
+}

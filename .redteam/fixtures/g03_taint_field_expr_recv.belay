@@ -1,0 +1,13 @@
+type Box {
+  taint secret: String
+  clean: Int
+}
+
+fn sink(s: Validated<String>) -> Int {
+  1
+}
+
+fn launder_chain(b: Box) -> Int {
+  let s = ({ b | clean = 1 }).secret
+  sink(s)
+}

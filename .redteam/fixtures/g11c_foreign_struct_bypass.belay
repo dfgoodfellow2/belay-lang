@@ -1,0 +1,16 @@
+type Account {
+  balance: Int where balance >= 0
+}
+
+foreign trusted go.ping(x: Int) -> Account
+
+fn take_positive(n: Int) -> Int
+  requires is_at_least(n, 0)
+{
+  n
+}
+
+fn main() -> Account {
+  let a: Account = go.ping(1)
+  a
+}

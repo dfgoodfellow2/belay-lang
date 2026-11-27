@@ -1,0 +1,16 @@
+type FakePositive {
+  x: Int where x >= 1
+}
+
+type Wallet {
+  balance: Int where balance >= 100
+}
+
+fn exploit_bad_env(f: FakePositive, n: Int) -> Wallet {
+  when is_negative(n) {
+    let dummy = f.x - 10
+    Wallet(balance: n)
+  } else {
+    Wallet(balance: 100)
+  }
+}

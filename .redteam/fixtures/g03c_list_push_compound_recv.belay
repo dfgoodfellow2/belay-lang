@@ -1,0 +1,10 @@
+fn sink(s: Validated<String>) -> Int {
+  1
+}
+
+fn launder_list(input: Tainted<String>) -> Int {
+  let xs: List<Tainted<String>> = [input]
+  let ys = [x for x in xs]
+  let r = (ys.push(input)).first()
+  sink(r)
+}

@@ -1,0 +1,7 @@
+world readonly_fs {
+  capability FsCapability: FsRead
+}
+
+fn try_write(fs: FsCapability) -> FsNode {
+  fs.write("/test.txt", "data")
+}

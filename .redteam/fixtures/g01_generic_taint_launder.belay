@@ -1,0 +1,7 @@
+fn identity<T>(x: T) -> T {
+  x
+}
+
+fn launder(input: Tainted<String>) -> String {
+  identity(input)
+}

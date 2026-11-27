@@ -1,0 +1,9 @@
+# Attack A11b: the mistyped foreign result used in Int arithmetic.
+
+foreign ping() -> Int
+
+fn main() -> Tainted<Int>
+{
+  let x = ping()
+  x + 1
+}

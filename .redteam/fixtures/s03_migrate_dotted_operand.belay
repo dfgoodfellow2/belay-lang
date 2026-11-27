@@ -1,0 +1,14 @@
+# Attack S03: `belay migrate` on a condition whose operand is a dotted path.
+#
+# migrate.freeIdents keeps the whole path token ("x.foo"), and
+# insertProposedVerbs renders it as a parameter: `x.foo: Int`.
+# GRAMMAR: Param := ident ":" Type -- `x.foo` is a PATH token, not an ident.
+
+fn classify(r: Row, n: Int) -> Int
+{
+  if r.balance < n {
+    -1
+  } else {
+    n
+  }
+}

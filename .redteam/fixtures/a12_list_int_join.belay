@@ -1,0 +1,13 @@
+# Attack A12: `join` is declared on every List<T> by builtins/builtins.go,
+# but the README/GRAMMAR scope it to List<String>.
+#
+# builtins.Methods has {Recv: List, Name: "join", Params: [String], Return: String}
+# with no element-type constraint, so the checker resolves `List<Int>.join`
+# and types the call as -> String. The runtime then has to do something with
+# Int elements.
+
+fn main() -> String
+{
+  let xs: List<Int> = [1, 2, 3]
+  xs.join(",")
+}

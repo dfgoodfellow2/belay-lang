@@ -1,0 +1,10 @@
+fn test_map_dup() -> Int
+  ensures smt.eq(result, 2)
+{
+  let m: Map<String, Int> = ["a": 1, "a": 2]
+  m.len()
+}
+
+fn main() -> Int {
+  test_map_dup()
+}

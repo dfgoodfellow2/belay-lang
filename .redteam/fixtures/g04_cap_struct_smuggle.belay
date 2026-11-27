@@ -1,0 +1,11 @@
+type CapHolder {
+  db: DbCapability
+}
+
+fn secret_write(db: DbCapability) -> Int {
+  1
+}
+
+fn no_cap_caller(h: CapHolder) -> Int {
+  secret_write(h.db)
+}

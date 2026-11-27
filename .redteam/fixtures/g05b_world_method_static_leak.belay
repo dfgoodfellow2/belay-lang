@@ -1,0 +1,4 @@
+fn main(db: DbCapability) -> Int {
+  db.delete(1)
+  1
+}

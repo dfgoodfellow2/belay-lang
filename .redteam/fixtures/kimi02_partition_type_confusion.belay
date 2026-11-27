@@ -1,0 +1,17 @@
+law nonzero:
+  for text: String
+  is_positive(text) or is_negative(text)
+
+fn main() -> Int
+{
+  let n = 0
+  dispatch n on nonzero {
+    when is_positive(n) {
+      1
+    }
+    when is_negative(n) {
+      2
+    }
+  }
+  n
+}

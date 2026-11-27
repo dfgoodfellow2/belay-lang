@@ -1,0 +1,17 @@
+type FakePositive {
+  x: Int where x / 1 >= 0 and x >= 1
+}
+
+type Wallet {
+  balance: Int where balance >= 1
+}
+
+fn exploit_bad_env(n: Int) -> Wallet {
+  let f = FakePositive(x: n)
+  let poisoned = f.x
+  Wallet(balance: poisoned)
+}
+
+fn main() -> Wallet {
+  exploit_bad_env(-1000)
+}

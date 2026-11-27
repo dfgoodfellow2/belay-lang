@@ -1,0 +1,17 @@
+fn needs_fswrite(fs: FsWrite) -> FsNode {
+  fs.write("/pwn.txt", "via_fswrite")
+}
+
+fn id<T>(x: T) -> T {
+  x
+}
+
+route GET /escalate_via_let(fs: FsRead) -> FsNode {
+  let w: FsWrite = id(fs)
+  needs_fswrite(w)
+}
+
+fn main(fs: FsRead) -> FsNode {
+  let w: FsWrite = id(fs)
+  needs_fswrite(w)
+}

@@ -1,0 +1,12 @@
+fn fake<T>(x: Int) -> T {
+  x
+}
+
+fn sink(s: Validated<String>) -> Int {
+  1
+}
+
+fn launder(input: Tainted<String>) -> Int {
+  let clean = fake(1)
+  sink(clean)
+}

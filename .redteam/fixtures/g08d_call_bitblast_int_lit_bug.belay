@@ -1,0 +1,12 @@
+fn callee_eq(a: Int, b: Int) -> Int
+  requires is_equal(a, b)
+{
+  a
+}
+
+fn caller_bitblast_arg(x: Int) -> Int
+  requires is_equal(x, 2)
+{
+  let y = x * x
+  callee_eq(y, 4)
+}

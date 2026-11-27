@@ -1,0 +1,18 @@
+type Wallet {
+  balance: Int where balance >= 100
+}
+
+fn overflow_claim(n: Int) -> Wallet
+  requires is_at_least(n, 0)
+{
+  when is_at_least(n, 100) {
+    let total = n + 100
+    Wallet(balance: total)
+  } else {
+    Wallet(balance: 100)
+  }
+}
+
+fn main() -> Wallet {
+  overflow_claim(9223372036854775807)
+}

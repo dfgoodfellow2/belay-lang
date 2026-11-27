@@ -1,0 +1,17 @@
+type FakeContradiction {
+  x: Int where x / 1 >= 0 and x >= 1 and x <= 0
+}
+
+type Wallet {
+  balance: Int where balance >= 100
+}
+
+fn exploit_bad_env(n: Int) -> Wallet {
+  let f = FakeContradiction(x: n)
+  let poisoned = f.x + n
+  Wallet(balance: poisoned)
+}
+
+fn main() -> Wallet {
+  exploit_bad_env(-1000)
+}

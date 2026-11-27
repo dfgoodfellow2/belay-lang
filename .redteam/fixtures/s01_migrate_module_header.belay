@@ -1,0 +1,18 @@
+# Attack S01: `belay migrate` on a file with an M19 module header.
+#
+# migrate.insertProposedVerbs inserts the proposed `verb` block at the top of
+# the file, with the single exception of a "registry " prefix. It has no case
+# for the M19 `module NAME exposing (...)` header, which GRAMMAR requires to be
+# the FIRST thing in a file:
+#     File := ModuleHeader? UseDecl* Decl*
+
+module users exposing (classify)
+
+fn classify(n: Int) -> Int
+{
+  if n < 0 {
+    -1
+  } else {
+    n
+  }
+}

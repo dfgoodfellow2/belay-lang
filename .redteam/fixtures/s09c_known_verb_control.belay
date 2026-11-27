@@ -1,0 +1,8 @@
+# Control for S09b: the same shape with a KNOWN Base verb in the requires.
+
+fn caller(x: Int) -> Int
+  requires smt.eq(x, 5)
+  ensures smt.eq(result, 5)
+{
+  x
+}

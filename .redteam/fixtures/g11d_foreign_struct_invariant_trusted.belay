@@ -1,0 +1,13 @@
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Wallet {
+  balance: Int where balance >= 0
+}
+
+foreign trusted go.ping(x: Int) -> Account
+
+fn upgrade(a: Account) -> Wallet {
+  Wallet(balance: a.balance)
+}

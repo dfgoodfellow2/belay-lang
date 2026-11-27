@@ -1,0 +1,22 @@
+law fake_partition:
+  for n: Int
+  is_positive(n) or is_negative(n)
+
+fn test_dispatch(n: Int) -> Int
+  ensures smt.gt(result, 0)
+{
+  let out = 1
+  dispatch n on fake_partition {
+    when is_positive(n) {
+      let x = 1
+    }
+    when is_negative(n) {
+      let x = 2
+    }
+  }
+  out
+}
+
+fn main() -> Int {
+  test_dispatch(0)
+}

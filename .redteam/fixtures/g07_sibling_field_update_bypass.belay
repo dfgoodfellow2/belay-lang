@@ -1,0 +1,13 @@
+type RangeAccount {
+  lo: Int
+  hi: Int where hi >= lo
+}
+
+fn break_invariant(a: RangeAccount) -> RangeAccount {
+  { a | lo = 1000 }
+}
+
+fn main() -> RangeAccount {
+  let a = RangeAccount(lo: 0, hi: 10)
+  break_invariant(a)
+}

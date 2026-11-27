@@ -1,0 +1,15 @@
+# Attack S10: `Ordered` IS a Base interface (M20), so its name is reserved --
+# but docs/GRAMMAR.md's "Base tables" table (M18a rule 8) lists only nine Base
+# interfaces and omits `Ordered`.
+#
+# The code's Base interface table has ten: Ordered, Audit, Clock, DbRead,
+# DbWrite, FsRead, FsWrite, NetSend, Print, Random.
+
+interface Ordered {
+  fn less(a: Int, b: Int) -> Bool
+}
+
+fn main() -> Int
+{
+  0
+}

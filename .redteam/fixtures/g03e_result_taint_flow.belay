@@ -1,0 +1,8 @@
+enum BadError {
+  none
+}
+
+fn launder_result(input: Tainted<String>) -> Result<String, BadError> {
+  let r: Result<Tainted<String>, BadError> = Result.ok(input)
+  r
+}

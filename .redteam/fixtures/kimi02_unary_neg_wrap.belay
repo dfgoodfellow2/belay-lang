@@ -1,0 +1,12 @@
+fn negate(n: Int) -> Int
+  requires smt.lt(n, 0)
+  ensures smt.gt(result, 0)
+{
+  -n
+}
+
+fn main() -> Int
+{
+  let min = -9223372036854775807 - 1
+  negate(min)
+}

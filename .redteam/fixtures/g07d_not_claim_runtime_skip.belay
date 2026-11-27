@@ -1,0 +1,11 @@
+type Account {
+  balance: Int where !(balance < 0)
+}
+
+fn make_acct(n: Int) -> Account {
+  Account(balance: n)
+}
+
+fn main() -> Account {
+  make_acct(-100)
+}

@@ -1,0 +1,4 @@
+fn launder_nested(input: Tainted<String>) -> List<String> {
+  let xs: List<Tainted<String>> = [input]
+  xs
+}

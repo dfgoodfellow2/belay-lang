@@ -1,0 +1,20 @@
+# The migrated output of .redteam/fixtures/s04_migrate_generic_condition.belay
+# (as `belay migrate` produced it). The manifest says migration output must
+# stay checkable: "The proposed verbs are real `verb` declarations, so a second
+# migration pass is stable and the file stays checkable."
+#
+# The proposal is SELF-CITING: `ensures is_condition_a_b(a, b)` cites the verb
+# being declared. The design note's composite rule says constituents are
+# "dictionary verbs or earlier composites (DAG -- no cycles)".
+
+verb is_condition_a_b(a: Int, b: Int):
+  ensures is_condition_a_b(a, b)
+
+fn classify(a: Int, b: Int) -> Int
+{
+  when is_condition_a_b(a, b) {
+    1
+  } else {
+    0
+  }
+}

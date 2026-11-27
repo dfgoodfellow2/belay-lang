@@ -1,0 +1,9 @@
+fn only_positive(n: Int) -> Int
+  requires is_positive(n)
+{
+  n
+}
+
+fn bypass_requires(input: Tainted<String>) -> Int {
+  only_positive(-5, input)
+}

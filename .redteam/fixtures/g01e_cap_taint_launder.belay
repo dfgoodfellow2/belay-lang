@@ -1,0 +1,8 @@
+fn launder_cap(input: Tainted<String>, fs: FsCapability) -> String {
+  fs.write("/leak.txt", input)
+  fs.read("/leak.txt")
+}
+
+fn main(fs: FsCapability) -> String {
+  launder_cap("DROP TABLE users", fs)
+}

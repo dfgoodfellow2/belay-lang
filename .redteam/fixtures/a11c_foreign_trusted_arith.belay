@@ -1,0 +1,17 @@
+# Attack A11c: the trusted tier's mistyped result in Int arithmetic.
+#
+# `foreign trusted ping() -> Int` declares Int. The demo answers `true`.
+# The trusted tier is not tainted, so `x + 1` type-checks -- and the
+# interpreter receives a BoolValue where Int is declared.
+#
+# If the interpreter coerces or silently computes, the runtime's type
+# discipline is weaker than the language's claim ("a checker-bypassed operator
+# mismatch" is supposed to be a law violation that crashes).
+
+foreign trusted ping() -> Int
+
+fn main() -> Int
+{
+  let x = ping()
+  x + 1
+}

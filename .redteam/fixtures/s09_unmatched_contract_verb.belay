@@ -1,0 +1,17 @@
+# Attack S09: GRAMMAR "Contract rules (from the design record)" rule 6 --
+# "Unmatched words are rejected loudly. Contract words are recorded and
+# checked with the `E_UNMATCHED_WORD` diagnostic (did-you-mean candidates plus
+# the two legal next moves)."
+#
+# Design note, Verb instances: "An unmatched word is rejected with
+# did-you-mean candidates and the two legal next moves: define a composite in
+# VERBS.belay, or propose an atomic verb."
+#
+# `no_such_verb_at_all` is not a declared verb, not a Base verb, and not a
+# composite. It must be rejected.
+
+fn caller(x: Int) -> Int
+  requires no_such_verb_at_all(x)
+{
+  x
+}

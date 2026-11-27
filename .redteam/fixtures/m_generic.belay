@@ -1,0 +1,5 @@
+module m_generic exposing (id)
+
+fn id<T: Ordered>(x: T) -> T {
+  x
+}

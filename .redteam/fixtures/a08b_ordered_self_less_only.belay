@@ -1,0 +1,10 @@
+# Attack A08b: the SAME postcondition WITHOUT the contradictory `requires`.
+# This is the control: `ensures less(b, b)` alone is refuted by irreflexivity.
+#
+# Expected (honest) result: VIOLATED (or UNKNOWN if the predicate is opaque).
+
+fn self_less_only<T: Ordered>(a: T, b: T) -> T
+  ensures less(b, b)
+{
+  a
+}

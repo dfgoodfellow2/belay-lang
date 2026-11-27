@@ -1,0 +1,13 @@
+# Attack A10: a foreign whose parameter is a user-declared record.
+#
+# Same shape as A09: the checker accepts the signature, the runtime cannot
+# marshal the value.
+
+type Point { x: Int, y: Int }
+
+foreign take_point(p: Point) -> Int
+
+fn main() -> Tainted<Int>
+{
+  take_point(Point(x: 1, y: 2))
+}

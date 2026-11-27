@@ -1,0 +1,7 @@
+fn len_wrap_soundness(s: String) -> Int
+  ensures smt.gt(result, 0)
+{
+  let a = s.len() * 1
+  let b = s ++ "x"
+  b.len()
+}

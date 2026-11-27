@@ -1,0 +1,16 @@
+# Attack A09: a foreign whose parameter is a Map.
+#
+# The checker accepts `Map<String, Int>` as a foreign parameter type (the
+# seam signature is a normal Type), but interp/foreign.go's
+# marshalForeignValue has no case for MapValue, so the call fails at run time
+# with "Map has no JSON representation".
+#
+# The seam's own doc comment says "JSON scalars, arrays, and objects cross the
+# seam" -- a Map IS an object-like value, but it is rejected.
+
+foreign ingest(m: Map<String, Int>) -> Int
+
+fn main() -> Tainted<Int>
+{
+  ingest(["a": 1])
+}

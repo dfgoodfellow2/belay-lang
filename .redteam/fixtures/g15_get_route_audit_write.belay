@@ -1,0 +1,3 @@
+route GET /forge_audit(audit: AuditCapability) -> AuditEntry {
+  audit.record(.pwned_event)
+}

@@ -1,0 +1,15 @@
+# Attack S09b: an unmatched contract word's effect on the proof gate.
+#
+# Control (S09c): a KNOWN Base verb as the requires -> the ensures is PROVEN.
+# S09b: the same shape with an INVENTED verb -> the requires becomes an opaque
+# predicate, so the VC is opaque and the ensures degrades to UNKNOWN.
+#
+# The agent sees "cannot decide" and no explanation that the cause is a verb
+# name that does not exist.
+
+fn caller(x: Int) -> Int
+  requires no_such_verb_at_all(x)
+  ensures smt.eq(result, 5)
+{
+  x
+}

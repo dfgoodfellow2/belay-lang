@@ -1,0 +1,13 @@
+module m_caller exposing (bad_call)
+
+use m_generic
+
+type Unordered {
+  v: Int
+}
+
+fn bad_call(u: Unordered, t: Tainted<String>) -> String {
+  let x = m_generic.id(u)
+  let y = m_generic.id(t)
+  y
+}

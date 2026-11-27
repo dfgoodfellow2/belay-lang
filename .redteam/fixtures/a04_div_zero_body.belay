@@ -1,0 +1,21 @@
+# Attack A04: division by a PROVABLY ZERO divisor that is not a literal.
+#
+# The parser refuses `x % 0` (E_PARSE "division by zero"), so the literal case
+# is defended. But a `let` binding that is provably zero is not a literal to
+# the parser, so it reaches the VC translator.
+#
+# Hypothesis: the bitblast tier emits the guard `(distinct z (_ bv0 64))` as an
+# ASSUMPTION. The `let z = 0` binding contributes the assumption
+# `(= z (_ bv0 64))`. The two are contradictory, so the VC's assumption set is
+# UNSATISFIABLE and the goal is vacuously PROVEN -- for a function that
+# crashes at run time with a division-by-zero law violation.
+#
+# The claimed value 42 is arbitrary: it is not what the function returns
+# (it never returns at all).
+
+fn div_by_zero_body(x: Int) -> Int
+  ensures smt.eq(result, 42)
+{
+  let z = 0
+  x % z
+}

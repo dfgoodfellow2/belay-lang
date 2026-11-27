@@ -1,0 +1,12 @@
+# Attack A05: the same vacuity reached through a `requires`, not a `let`.
+#
+# `requires smt.eq(d, 0)` becomes the assumption `(= d (_ bv0 64))`.
+# The bitblast tier's divisor guard is `(distinct d (_ bv0 64))`.
+# Contradiction -> UNSAT -> the goal is vacuously PROVEN.
+
+fn div_by_zero_req(d: Int) -> Int
+  requires smt.eq(d, 0)
+  ensures smt.eq(result, 42)
+{
+  7 % d
+}

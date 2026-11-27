@@ -1,0 +1,9 @@
+fn take_int(n: Int) -> Int {
+  n
+}
+
+fn test_arity() -> Int {
+  let a = take_int(1, 2, 3)
+  let b = take_int()
+  a + b
+}

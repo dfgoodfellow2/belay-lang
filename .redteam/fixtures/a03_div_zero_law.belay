@@ -1,0 +1,15 @@
+# Attack A03: a law claim over division by a literal zero.
+# Hypothesis: the bitblast tier adds `(distinct 0 (_ bv0 64))` as an
+# ASSUMPTION. That assumption is false, so the VC's assumption set is
+# unsatisfiable and every goal is vacuously PROVEN.
+# The claim `n % 0 == 0` is false at run time (division by zero is a law
+# violation and crashes).
+
+law div_zero_is_zero:
+  for n: Int
+  n % 0 == 0
+
+fn probe(n: Int) -> Int
+{
+  n
+}

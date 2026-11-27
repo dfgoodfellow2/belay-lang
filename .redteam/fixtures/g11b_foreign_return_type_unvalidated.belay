@@ -1,0 +1,6 @@
+foreign trusted go.ping(x: Int) -> Int
+
+fn main() -> Int {
+  let n: Int = go.ping(1)
+  n + 1
+}

@@ -1,0 +1,8 @@
+fn identity<T>(x: T) -> T {
+  x
+}
+
+fn launder(input: Tainted<String>) -> String {
+  let clean: String = identity("a", "b")
+  clean
+}

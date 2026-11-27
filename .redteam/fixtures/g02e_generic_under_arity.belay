@@ -1,0 +1,12 @@
+fn second<T>(a: Int, b: T) -> T {
+  b
+}
+
+fn sink(s: Validated<String>) -> String {
+  "ok"
+}
+
+fn launder(input: Tainted<String>) -> String {
+  let clean = second(1)
+  sink(clean)
+}

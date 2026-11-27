@@ -1,0 +1,11 @@
+type Bounded {
+  low: Int
+  high: Int where high >= low
+}
+
+fn main(out: PrintCapability) -> Unit
+{
+  let original = Bounded(low: 0, high: 1)
+  let broken = { original | low = 2 }
+  out.print(broken)
+}

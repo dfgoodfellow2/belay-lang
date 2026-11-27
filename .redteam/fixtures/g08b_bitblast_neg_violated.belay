@@ -1,0 +1,7 @@
+fn bitblast_neg_violated(n: Int) -> Int
+  ensures smt.eq(result, 1)
+{
+  let a = n * n
+  let b = -a
+  a + b
+}

@@ -1,0 +1,12 @@
+fn take_tainted<T>(x: Tainted<T>, y: T) -> T {
+  y
+}
+
+fn sink(s: Validated<String>) -> String {
+  "ok"
+}
+
+fn launder_generic(input: Tainted<String>) -> String {
+  let out = take_tainted(input, input)
+  sink(out)
+}

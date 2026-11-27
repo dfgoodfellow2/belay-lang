@@ -1,0 +1,24 @@
+# Attack S05b: the design note's composite rule (2) -- satisfiability.
+#
+# `impossible` is UNSAT (is_less_than(1, 0) is false), so per the design note
+# the composite must be rejected as logically impossible. The checker accepts
+# it (S05).
+#
+# Consequence: `impossible` is an AXIOM (the "one dictionary, two roles" rule:
+# attached to a signature it is an axiom a caller may assume). A caller that
+# assumes it discharges its obligation VACUOUSLY.
+#
+# fn caller(x: Int) -> Int
+#   requires impossible()
+#   ensures smt.eq(result, 42)
+# { x }
+
+verb impossible():
+  ensures is_less_than(1, 0)
+
+fn caller(x: Int) -> Int
+  requires impossible()
+  ensures smt.eq(result, 42)
+{
+  x
+}

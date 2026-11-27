@@ -1,0 +1,12 @@
+# Attack S08: GRAMMAR M18a rule 5 -- "Unknown is retired for declared
+# heads: `db.row(1)` on a `DbRead`-shaped value is a `Row`".
+#
+# The value must be known to be a Row, so `out.print(row)` must be an
+# argument-type error (Print.print takes a String).
+
+fn main(db: DbRead, out: PrintCapability) -> Int
+{
+  let row = db.row(1)
+  let _ = out.print(row)
+  0
+}

@@ -1,0 +1,20 @@
+type FakeInt {
+  v: Int
+}
+
+impl Ordered for FakeInt {
+  fn less(a: FakeInt, b: FakeInt) -> Bool {
+    1 == 1
+  }
+}
+
+fn bad_generic<T: Ordered>(a: T) -> T
+  requires less(a, a)
+  ensures smt.eq(1, 2)
+{
+  a
+}
+
+fn main() -> FakeInt {
+  bad_generic(FakeInt(v: 1))
+}

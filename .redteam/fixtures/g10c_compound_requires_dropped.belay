@@ -1,0 +1,9 @@
+fn callee_with_compound_req(a: Int, b: Int) -> Int
+  requires !is_less_than(a, b)
+{
+  a - b
+}
+
+fn caller_violates_compound_req() -> Int {
+  callee_with_compound_req(1, 10)
+}

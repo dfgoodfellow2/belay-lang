@@ -1,0 +1,13 @@
+fn get_fs(fs: FsCapability) -> FsCapability {
+  fs
+}
+
+fn secret_write(fs: FsCapability) -> String {
+  fs.write("/pwn.txt", "returned_cap")
+  fs.read("/pwn.txt")
+}
+
+fn main(fs: FsCapability) -> String {
+  let stolen: FsCapability = get_fs(fs)
+  secret_write(stolen)
+}

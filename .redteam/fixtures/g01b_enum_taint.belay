@@ -1,0 +1,14 @@
+enum Box<T> {
+  wrap(v: T)
+}
+
+fn launder(input: Tainted<String>) -> String {
+  let b: Box<Tainted<String>> = Box.wrap(input)
+  let out: String = "clean"
+  dispatch b on Box {
+    when wrap(p) {
+      let s: String = p
+    }
+  }
+  out
+}

@@ -1,0 +1,16 @@
+# Attack A11: the seam does not validate the foreign's RESULT against its
+# declared return type.
+#
+# `foreign ping() -> Int` declares Int. The demo foreign answers `true`
+# (a JSON bool). Nothing on the seam compares the decoded value against the
+# declared type, so the program receives a Bool where the type system says Int.
+#
+# Variant A: the mistyped value is returned from main (declared Int).
+# Variant B: the mistyped value is used in Int arithmetic.
+
+foreign ping() -> Int
+
+fn main() -> Tainted<Int>
+{
+  ping()
+}

@@ -1,0 +1,8 @@
+fn sink(s: Validated<String>) -> Int {
+  1
+}
+
+fn launder_method(input: Tainted<String>) -> Int {
+  let x = input.trim()
+  sink(x)
+}

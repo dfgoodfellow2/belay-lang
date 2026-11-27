@@ -1,0 +1,12 @@
+# Attack S06b: design-note composite rule (3): "no collision with core verb
+# names". `is_equal` is a Base condition verb; a composite may not reuse the
+# name. (S06 hit the self-citation rule first; this fixture cites a DIFFERENT
+# verb so the collision rule is the one under test.)
+
+verb is_equal(x: Int, y: Int):
+  ensures is_less_than(x, y)
+
+fn main() -> Int
+{
+  0
+}

@@ -1,0 +1,7 @@
+fn do_write(db: DbWrite) -> Int {
+  1
+}
+
+fn leak_write_in_demo(db: DbCapability) -> Int {
+  do_write(db)
+}

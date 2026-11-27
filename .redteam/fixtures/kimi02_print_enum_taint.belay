@@ -1,0 +1,9 @@
+enum Box<T> {
+  wrap(value: T)
+}
+
+fn main(out: PrintCapability) -> Unit
+{
+  let b: Box<Tainted<String>> = Box.wrap("session-cookie")
+  out.print(b)
+}

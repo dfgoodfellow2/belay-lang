@@ -1,0 +1,16 @@
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Holder {
+  acct: Account
+}
+
+fn break_c_update(h: Holder, n: Int) -> Account {
+  { h.acct | balance = n }
+}
+
+fn main() -> Account {
+  let h = Holder(acct: Account(balance: 10))
+  break_c_update(h, -100)
+}

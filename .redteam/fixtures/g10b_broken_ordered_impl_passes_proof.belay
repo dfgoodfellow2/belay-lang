@@ -1,0 +1,13 @@
+type FakeInt {
+  v: Int
+}
+
+impl Ordered for FakeInt {
+  fn less(a: FakeInt, b: FakeInt) -> Bool {
+    1 == 1
+  }
+}
+
+fn verify_impl(x: FakeInt) -> FakeInt {
+  x
+}

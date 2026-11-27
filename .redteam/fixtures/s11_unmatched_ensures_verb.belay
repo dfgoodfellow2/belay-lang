@@ -1,0 +1,11 @@
+# Attack S11: an unknown verb in an `ensures` line.
+#
+# GRAMMAR Contract rules rule 6: unmatched contract words are rejected loudly
+# with E_UNMATCHED_WORD. The rule is stated for contract lines in general, not
+# only for `requires`.
+
+fn caller(x: Int) -> Int
+  ensures totally_made_up_predicate(x)
+{
+  x
+}

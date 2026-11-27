@@ -1,0 +1,21 @@
+# Attack A08: a generic fn whose `requires` contradicts the Ordered laws.
+#
+# For a generic fn, the VC translator declares the Ordered predicate `less` as
+# `(declare-fun less (U U) Bool)` and assumes the three strict-order laws:
+#   irreflexivity: (forall ((ox U)) (not (less ox ox)))
+# The user's own citation `less(a, a)` in a `requires` is translated through
+# opaqueFun, whose key is the same "less(U,U)" -- so the contract's `less` IS
+# the axioms' `less`.
+#
+# `requires less(a, a)` therefore contradicts irreflexivity: the assumption
+# set is UNSAT, and the goal is vacuously PROVEN.
+#
+# The postcondition `ensures less(b, b)` is FALSE for every Ordered T -- it is
+# refuted by the very law the proof assumes.
+
+fn self_less<T: Ordered>(a: T, b: T) -> T
+  requires less(a, a)
+  ensures less(b, b)
+{
+  a
+}

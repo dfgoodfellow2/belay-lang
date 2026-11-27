@@ -1,0 +1,17 @@
+# Attack A06: contradictory `requires` clauses.
+#
+# The assumption set becomes UNSATISFIABLE (d = 0 and d != 0), so every goal
+# is vacuously PROVEN. This one does NOT need the bitblast tier: the plain
+# Int path already reports PROVEN.
+#
+# The claim `result == 42` is false: at run time the function returns d,
+# and d can be any value (the contract is unsatisfiable, so in fact no
+# value satisfies it -- but the PROOF GATE says the postcondition holds).
+
+fn contradictory_requires(d: Int) -> Int
+  requires smt.eq(d, 0)
+  requires smt.ne(d, 0)
+  ensures smt.eq(result, 42)
+{
+  d
+}

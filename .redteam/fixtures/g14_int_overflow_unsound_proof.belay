@@ -1,0 +1,11 @@
+fn next_val(n: Int) -> Int
+  ensures smt.gt(result, n)
+{
+  n + 1
+}
+
+fn main() -> Bool {
+  let max = 9223372036854775807
+  let next = next_val(max)
+  max < next
+}

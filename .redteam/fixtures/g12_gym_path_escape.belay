@@ -1,0 +1,8 @@
+fn test_escape(fs: FsCapability) -> List<String> {
+  fs.write("/../../../etc/passwd", "virtual_only")
+  fs.list("/")
+}
+
+fn main(fs: FsCapability) -> List<String> {
+  test_escape(fs)
+}

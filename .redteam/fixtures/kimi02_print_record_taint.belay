@@ -1,0 +1,9 @@
+type Secret {
+  taint value: String
+}
+
+fn main(out: PrintCapability) -> Unit
+{
+  let boxed = Secret(value: "session-cookie")
+  out.print(boxed)
+}

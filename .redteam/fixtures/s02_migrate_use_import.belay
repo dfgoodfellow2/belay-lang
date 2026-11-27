@@ -1,0 +1,17 @@
+# Attack S02: `belay migrate` on a file with an M19 `use` import.
+#
+# GRAMMAR: File := ModuleHeader? UseDecl* Decl*
+# The proposed verb block is prepended, so it lands BEFORE the `use` line.
+
+module app exposing (classify)
+
+use users
+
+fn classify(n: Int) -> Int
+{
+  if n < 0 {
+    -1
+  } else {
+    n
+  }
+}

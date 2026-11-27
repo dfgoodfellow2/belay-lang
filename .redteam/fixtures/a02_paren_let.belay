@@ -1,0 +1,12 @@
+# Attack A02: a parenthesized integer literal in a let binding, with an
+# ensures claim so the VC context is built.
+# Same unchecked assertion in check/vc.go's local-binding path:
+#     literalInt(st.Value) -> true
+#     st.Value.(*syntax.LitBodyExpr).Text
+
+fn paren_let() -> Int
+  ensures smt.eq(result, 5)
+{
+  let y = (5)
+  y
+}

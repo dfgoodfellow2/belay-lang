@@ -1,0 +1,13 @@
+# Attack S07: GRAMMAR M18a rule 9 promises that "Exact argument typing is
+# part of M18b, where declared runtime tables drive both the checker and the
+# runtime."
+#
+# `Print.print` is declared `print(value: String) -> Unit`. Passing a Row
+# (a declared, known type) must be an E_TYPE if the promise was kept.
+
+fn main(db: DbCapability, out: PrintCapability) -> Int
+{
+  let row = db.row(1)
+  let _ = out.print(row)
+  0
+}

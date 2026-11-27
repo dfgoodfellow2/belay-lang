@@ -1,0 +1,16 @@
+type Account {
+  balance: Int where balance >= 0
+}
+
+fn make_bad(n: Int) -> Account {
+  let bad = -100
+  when is_positive(n) {
+    when is_negative(n) {
+      Account(balance: bad)
+    } else {
+      Account(balance: 1)
+    }
+  } else {
+    Account(balance: 1)
+  }
+}

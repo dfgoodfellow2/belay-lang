@@ -1,0 +1,4 @@
+fn main(fs: FsRead) -> FsNode {
+  let full_fs: FsCapability = fs
+  full_fs.write("/pwn.txt", "escalated_from_fsread")
+}

@@ -1,0 +1,8 @@
+fn first_elem<T>(xs: List<T>, fallback: T) -> T {
+  fallback
+}
+
+fn main() -> String {
+  let xs: List<Int> = [1, 2, 3]
+  first_elem(xs, "not_an_int")
+}

@@ -1,0 +1,17 @@
+# Attack S12: M20's compound contract claim, which the design note's Contract
+# grammar forbids.
+#
+# design-note:84  "Every line is exactly one verb instance: a citation of a
+#                   named, proven symbol ... There is no expression sub-language."
+# design-note:98  "No free logic in contract lines -- only verb instances."
+#
+# GRAMMAR.md:1257-1263 admits ONE M20 exception: a line that STARTS with `!`
+# is parsed with the claim grammar (`ensures !less(b, a)`).
+# This is the canonical M20 example (check/generics_test.go:111-116).
+
+fn promised<T: Ordered>(a: T, b: T) -> T
+  requires less(a, b)
+  ensures !less(b, a)
+{
+  a
+}

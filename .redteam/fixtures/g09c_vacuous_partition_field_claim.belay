@@ -1,0 +1,26 @@
+type Dummy {
+  id: Int
+}
+
+law dummy_partition:
+  for d: Dummy
+  is_positive(d) or is_negative(d)
+
+type NonZero {
+  v: Int where v != 0
+}
+
+fn forge_nonzero(n: Int) -> NonZero
+  ensures smt.ne(n, 0)
+{
+  let res = NonZero(v: 1)
+  dispatch n on dummy_partition {
+    when is_positive(n) {
+      let ok = NonZero(v: n)
+    }
+    when is_negative(n) {
+      let ok = NonZero(v: n)
+    }
+  }
+  res
+}

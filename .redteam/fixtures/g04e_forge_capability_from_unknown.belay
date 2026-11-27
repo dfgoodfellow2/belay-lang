@@ -1,0 +1,11 @@
+fn read_row(db: DbRead) -> Row {
+  db.row(1)
+}
+
+fn forge_authority(db: DbRead) -> Int {
+  let r = read_row(db)
+  let fake_fs: FsCapability = r.secret
+  let fake_net: NetCapability = r.net
+  fake_fs.write("/pwn.txt", "forged")
+  1
+}

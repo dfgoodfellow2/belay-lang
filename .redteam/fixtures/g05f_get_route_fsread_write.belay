@@ -1,0 +1,3 @@
+route GET /read_only_escape(fs: FsRead) -> FsNode {
+  (fs).write("/pwn.txt", "get_route_write")
+}

@@ -1,0 +1,16 @@
+# Attack A07: contradictory `requires` on a call obligation.
+# The caller must satisfy the callee's requirement; if the caller asserts
+# something contradictory, the call obligation is vacuously discharged.
+
+fn callee_ne(d: Int) -> Int
+  requires smt.ne(d, 0)
+{
+  d
+}
+
+fn caller_contradictory(d: Int) -> Int
+  requires smt.eq(d, 0)
+  ensures smt.eq(result, 42)
+{
+  callee_ne(d)
+}

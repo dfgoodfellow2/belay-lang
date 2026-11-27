@@ -1,0 +1,13 @@
+type Account {
+  balance: Int where balance >= 0
+}
+
+fn break_c_update(a: Account) -> Account {
+  let b = { (a) | balance = -100 }
+  b
+}
+
+fn main() -> Account {
+  let a = Account(balance: 10)
+  break_c_update(a)
+}

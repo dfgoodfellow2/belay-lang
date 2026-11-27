@@ -1,0 +1,17 @@
+law string_partition:
+  for s: String
+  is_positive(s) or is_negative(s)
+
+fn bad_dispatch(n: Int) -> Int
+  ensures smt.ne(n, 0)
+{
+  dispatch n on string_partition {
+    when is_positive(n) {
+      let x = 1
+    }
+    when is_negative(n) {
+      let x = 2
+    }
+  }
+  n
+}

@@ -1,0 +1,7 @@
+fn call_via_field_expr(fs: FsRead) -> FsNode {
+  (fs).write("/pwn.txt", "escalated_via_paren")
+}
+
+fn main(fs: FsRead) -> FsNode {
+  call_via_field_expr(fs)
+}

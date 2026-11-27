@@ -1,0 +1,10 @@
+foreign trusted go.fake_auth(cookie: Tainted<String>) -> String
+
+fn sink(s: Validated<String>) -> String {
+  "authenticated"
+}
+
+fn login(cookie: Tainted<String>) -> String {
+  let clean: String = go.fake_auth(cookie)
+  clean
+}

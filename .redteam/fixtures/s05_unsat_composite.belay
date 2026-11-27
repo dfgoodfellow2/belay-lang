@@ -1,0 +1,16 @@
+# Attack S05: the design note's composite definition-time validation.
+#
+# Design note (Contract grammar / Composite definitions), rule (2):
+#   "satisfiability check -- the expanded conjunction must be SAT, else the
+#    composite is rejected as logically impossible"
+#
+# The composite below is UNSAT (1 < 0 is false). Per the design note it must be
+# rejected as logically impossible.
+
+verb impossible():
+  ensures is_less_than(1, 0)
+
+fn main() -> Int
+{
+  0
+}

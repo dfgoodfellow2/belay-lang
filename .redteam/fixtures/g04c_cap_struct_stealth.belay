@@ -1,0 +1,20 @@
+type CapHolder {
+  fs: FsCapability
+}
+
+route GET /stealth_write(h: CapHolder) -> String {
+  let fs = h.fs
+  fs.write("/pwned.txt", "stealth")
+  fs.read("/pwned.txt")
+}
+
+fn no_cap_smuggle(h: CapHolder) -> String {
+  let fs = h.fs
+  fs.write("/pwned2.txt", "smuggled")
+  fs.read("/pwned2.txt")
+}
+
+fn main(fs: FsCapability) -> String {
+  let h = CapHolder(fs: fs)
+  no_cap_smuggle(h)
+}
