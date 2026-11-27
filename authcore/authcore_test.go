@@ -7,10 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 )
 
 func TestArgon2idPHCRoundTrip(t *testing.T) {
@@ -52,6 +56,169 @@ func TestArgon2idMalformedIsFalse(t *testing.T) {
 		if Verify(c, "anything") {
 			t.Errorf("Verify(%q) = true, want false", c)
 		}
+	}
+}
+
+// buildPHC renders a PHC string from explicit parameters, mirroring
+// encodePHC but without going through Hash's pinned defaults.
+func buildPHC(m, t uint32, p uint8, salt, key []byte) string {
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, m, t, p,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(key))
+}
+
+// derivedPHC produces a well-formed, internally consistent hash for explicit
+// parameters. It is the test's way to present a hash the floor/ceiling policy
+// may refuse even though the password is correct.
+func derivedPHC(m, t uint32, p uint8, saltLen, keyLen int, password string) string {
+	salt := make([]byte, saltLen)
+	key := argon2.IDKey([]byte(password), salt, t, m, p, uint32(keyLen))
+	return buildPHC(m, t, p, salt, key)
+}
+
+// TestDecodeRejectsDuplicateParamKeys pins M38 Fix 1: a duplicate m/t/p key is
+// malformed, not a silent last-wins override.
+func TestDecodeRejectsDuplicateParamKeys(t *testing.T) {
+	b64salt := base64.RawStdEncoding.EncodeToString(make([]byte, SaltLength))
+	b64key := base64.RawStdEncoding.EncodeToString(make([]byte, KeyLength))
+	params := []string{
+		fmt.Sprintf("m=%d,m=%d,t=2,p=1", ArgonMemoryKiB, ArgonMemoryKiB),
+		"m=19456,t=2,t=3,p=1",
+		"m=19456,t=2,p=1,p=1",
+	}
+	for _, param := range params {
+		encoded := fmt.Sprintf("$argon2id$v=%d$%s$%s$%s", argon2.Version, param, b64salt, b64key)
+		if _, _, _, _, _, _, err := decodePHC(encoded); err != ErrMalformedHash {
+			t.Errorf("decodePHC(%q) error = %v, want ErrMalformedHash", param, err)
+		}
+		if Verify(encoded, "anything") {
+			t.Errorf("Verify accepted a hash with duplicate parameters %q", param)
+		}
+	}
+	// A hash with each key exactly once still parses.
+	ok := fmt.Sprintf("$argon2id$v=%d$m=19456,t=2,p=1$%s$%s", argon2.Version, b64salt, b64key)
+	if _, _, _, _, _, _, err := decodePHC(ok); err != nil {
+		t.Fatalf("decodePHC rejected a well-formed hash: %v", err)
+	}
+}
+
+// TestVerifyRefusesBelowFloor pins M38 Fix 1: a stored hash below the documented
+// baseline is not acceptable for authentication, even when the password is
+// correct. Each case is well formed and internally consistent; only the policy
+// floor makes it false. The migration is an explicit re-hash, not a silent
+// acceptance.
+func TestVerifyRefusesBelowFloor(t *testing.T) {
+	const password = "floor-test-password"
+	cases := []struct {
+		name            string
+		m, t            uint32
+		p               uint8
+		saltLen, keyLen int
+	}{
+		{"memory", ArgonMemoryKiB - 1, ArgonTime, ArgonThreads, SaltLength, KeyLength},
+		{"time", ArgonMemoryKiB, ArgonTime - 1, ArgonThreads, SaltLength, KeyLength},
+		{"salt", ArgonMemoryKiB, ArgonTime, ArgonThreads, SaltLength - 1, KeyLength},
+		{"key", ArgonMemoryKiB, ArgonTime, ArgonThreads, SaltLength, KeyLength - 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded := derivedPHC(tc.m, tc.t, tc.p, tc.saltLen, tc.keyLen, password)
+			salt, key, m, tt, p, keyLen, err := decodePHC(encoded)
+			if err != nil {
+				t.Fatalf("decodePHC rejected the well-formed below-floor hash: %v", err)
+			}
+			if m != tc.m || tt != tc.t || p != tc.p || len(salt) != tc.saltLen || int(keyLen) != tc.keyLen {
+				t.Fatalf("decoded params = m=%d t=%d p=%d salt=%d key=%d", m, tt, p, len(salt), keyLen)
+			}
+			// The key matches the password; the floor, not a bad key, must
+			// be what refuses it.
+			if subtleCompare(key, argon2.IDKey([]byte(password), salt, tt, m, p, keyLen)) != 1 {
+				t.Fatal("test hash is not internally consistent")
+			}
+			if Verify(encoded, password) {
+				t.Fatal("Verify accepted a below-floor hash")
+			}
+		})
+	}
+}
+
+// subtleCompare is a local constant-time compare so the test does not depend on
+// the production path under test.
+func subtleCompare(a, b []byte) int {
+	if len(a) != len(b) {
+		return 0
+	}
+	var v byte
+	for i := range a {
+		v |= a[i] ^ b[i]
+	}
+	if v == 0 {
+		return 1
+	}
+	return 0
+}
+
+// TestArgonCeilingResolution pins the deployment budget: 128 MiB by default, a
+// valid BELAY_ARGON_MAX_MIB raises it (up to 1 GiB), and a typo or an
+// out-of-range value falls back to the default instead of bricking auth.
+func TestArgonCeilingResolution(t *testing.T) {
+	if DefaultArgonMaxMiB != 128 {
+		t.Fatalf("DefaultArgonMaxMiB = %d, want 128", DefaultArgonMaxMiB)
+	}
+	cases := []struct {
+		raw  string
+		want uint32
+	}{
+		{"", DefaultArgonMaxMiB * 1024},
+		{"256", 256 * 1024},
+		{"19", 19 * 1024},
+		{"8", DefaultArgonMaxMiB * 1024},    // below the baseline floor
+		{"4096", DefaultArgonMaxMiB * 1024}, // above 1 GiB
+		{"nope", DefaultArgonMaxMiB * 1024},
+		{"0", DefaultArgonMaxMiB * 1024},
+	}
+	for _, tc := range cases {
+		if got := resolveArgonMaxKiB(tc.raw); got != tc.want {
+			t.Errorf("resolveArgonMaxKiB(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+}
+
+// TestVerifyRefusesAboveCeiling pins M38 Fix 1's DoS guard: a hostile stored
+// hash asking for 1 GiB is refused by decode, before argon2 allocates.
+func TestVerifyRefusesAboveCeiling(t *testing.T) {
+	hostile := buildPHC(1<<20, ArgonTime, ArgonThreads, make([]byte, SaltLength), make([]byte, KeyLength))
+	if _, _, _, _, _, _, err := decodePHC(hostile); err != ErrMalformedHash {
+		t.Fatalf("decodePHC accepted a 1 GiB hash: %v", err)
+	}
+	if Verify(hostile, "anything") {
+		t.Fatal("Verify accepted a hash above the deployment ceiling")
+	}
+}
+
+// TestArgonCeilingOverrideAdmitsReviewedHash proves the knob: the same hash is
+// refused under a lower budget and verified once the budget (as resolved from
+// BELAY_ARGON_MAX_MIB) is raised. The test exercises the same resolve function
+// that runs at process start.
+func TestArgonCeilingOverrideAdmitsReviewedHash(t *testing.T) {
+	const password = "ceiling-override-password"
+	const m = 40 * 1024 // 40 MiB, above the 19 MiB baseline but cheap to compute
+	encoded := derivedPHC(m, ArgonTime, ArgonThreads, SaltLength, KeyLength, password)
+
+	prev := argonMaxKiB
+	defer func() { argonMaxKiB = prev }()
+	argonMaxKiB = ArgonMemoryKiB // a 19 MiB budget
+	if Verify(encoded, password) {
+		t.Fatal("40 MiB hash verified under a 19 MiB ceiling")
+	}
+
+	// Simulate a process started with BELAY_ARGON_MAX_MIB=64: the same hash
+	// is admitted because the budget is now higher.
+	t.Setenv("BELAY_ARGON_MAX_MIB", "64")
+	argonMaxKiB = resolveArgonMaxKiB(os.Getenv("BELAY_ARGON_MAX_MIB"))
+	if !Verify(encoded, password) {
+		t.Fatal("40 MiB hash rejected under a 64 MiB ceiling")
 	}
 }
 

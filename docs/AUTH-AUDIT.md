@@ -42,32 +42,41 @@ core answers. Capabilities never cross the seam.
 
 ### Passwords
 
-- [x] **Algorithm and parameters.** Argon2id only. The default profile is
+- [x] **Algorithm and parameters.** Argon2id only. The baseline profile is
       `m = 19 MiB (19456 KiB), t = 2, p = 1`, 16-byte random salt, 32-byte
       output (`authcore.ArgonMemoryKiB`, `ArgonTime`, `ArgonThreads`,
-      `SaltLength`, `KeyLength`). A stored hash's parameters are honored, but
-      `decodePHC` rejects out-of-range values (`m < 8` or `> 1<<20`, `t < 1`
-      or `> 64`, `p < 1` or `> 255`) so a hostile stored hash cannot ask for
-      absurd memory.
+      `SaltLength`, `KeyLength`). A stored hash's parameters are honored only
+      within policy: `Verify` refuses a stored hash below the baseline
+      (`m < 19456`, `t < 2`, salt `< 16`, key `< 32`) even when the password is
+      correct — a legacy hash needs an explicit re-hash migration, never silent
+      acceptance. `decodePHC` rejects duplicate `m`/`t`/`p` keys (last-wins is
+      malformed), `t > 64`, `p < 1` or `> 255`, and an `m` above the deployment
+      budget: **128 MiB by default**, `BELAY_ARGON_MAX_MIB` read at process
+      start, hard-capped at 1 GiB. A hostile stored hash therefore cannot force
+      a 1 GiB × 64-pass allocation. (M38)
 - [x] **Algorithm downgrade.** `argon2i`, `argon2d`, a wrong version, or a
       malformed PHC string returns `false`; the login path never falls back to
       a different scheme.
 - [x] **Salt.** Fresh `crypto/rand` salt on every `Hash` call; two hashes of the
-      same password differ. Salts are 16 bytes.
+      same password differ. Salts are 16 bytes; `Verify` refuses a shorter
+      stored salt, so a legacy short-salt record is a re-hash, not a login.
 - [x] **Comparison.** `subtle.ConstantTimeCompare` over the derived keys.
 - [x] **No enumeration/timing oracle.** An unknown email calls `DummyVerify`,
       which runs a full Argon2id verification against a fixed dummy hash, then
       returns `AuthError.denied`. A wrong password returns the same value. The
       email lookup itself compares against every table entry in constant time
-      (`findUser`).
+      (`findUser`). The boundary and the residual are named in "Constraints on
+      the Verify boundary" below.
 - [x] **Provisioning.** `BELAY_AUTH_USERS` is a JSON array of
       `id/email/role/scope/hash`; the `hash` is a PHC string, never a
       plaintext secret. The email → role/scope map is the authorization
       authority and is configuration, not runtime-editable.
-- [x] **Legacy bcrypt.** Not implemented in this slice. If a deployment needs
-      legacy hashes, add bcrypt with cost ≥ 10 and refuse/flag passwords over
-      72 bytes (the truncation trap) **before** trusting it; re-hash to
-      Argon2id on successful login. Noted as a follow-up, not silently claimed.
+- [x] **Legacy hashes.** Not implemented in this slice. A stored hash below the
+      M38 floor is refused by `Verify`. A deployment that needs legacy hashes
+      must add an explicit, reviewed verification path (for bcrypt: cost ≥ 10,
+      refuse/flag passwords over 72 bytes — the truncation trap) **before**
+      trusting it, and re-hash to Argon2id on successful login. Lowering the
+      floor is not a migration.
 - [x] **No password in logs/errors.** No function returns a password, a
       password hash, or a key in an error; errors are coarse sentinels
       (`denied`/`expired`).
@@ -151,6 +160,34 @@ core answers. Capabilities never cross the seam.
       harness caps stdout/stderr.
 - [x] Audit records, if a deployment adds them, may carry `claims_digest` (a
       non-secret fingerprint) but never the token or credential.
+
+## Constraints on the Verify boundary (M38)
+
+The external review's timing observation is now an explicit constraint rather
+than an implicit assumption:
+
+- **Never call `Verify` on an attacker-controlled hash string.** Stored hashes
+  are deployment configuration (`BELAY_AUTH_USERS`, or a database column the
+  application does not let users write). `Verify`'s malformed, duplicate-key,
+  floor, and ceiling fast-fails return before the KDF, which would be a timing
+  signal if a client could choose the stored hash. The code is safe only
+  *behind* that boundary; putting a user-supplied PHC string into `Verify` would
+  turn the fast-fail into an oracle. Validating the provisioning input is the
+  deployment's job, not the login request's.
+- **One dummy hash, not one per user.** `DummyVerify` uses a single fixed,
+  process-wide dummy hash (computed once via `sync.OnceValue`). That is what
+  makes an unknown email and a wrong password take the same KDF path. It does
+  not, and cannot, make the KDF cost depend on the *stored* hash's parameters:
+  if a deployment provisions hashes at mixed costs, login timing varies by
+  account. Keep one profile per deployment (the baseline) and treat a
+  mixed-cost table as a configuration error.
+- **Argon2 memory is a Go heap allocation.** `argon2.IDKey` allocates its
+  memory matrix on the heap and does not zero it on return; the Go collector
+  may retain that memory until reuse. This is standard Go, and it is why the
+  memory budget (128 MiB default) also bounds the process's transient heap. It
+  is not by itself a secret-exfiltration vector, but a deployment with a memory
+  cap must size `BELAY_ARGON_MAX_MIB` below it, and must not assume the KDF
+  buffers are scrubbed.
 
 ## The hash procedure
 
@@ -282,6 +319,23 @@ The MEDIUM is **closed**. Remaining: the human sign-off below, on this fixed
 code.
 
 
+## The external review verdicts (M38)
+
+An external review raised four findings against the auth core. They are graded
+here, not swallowed: two were valid and fixed, one is a documented residual,
+and one was partially accepted as a documentation correction.
+
+| # | Finding | Verdict | Resolution |
+|---|---|---|---|
+| 1 | `decodePHC` accepts duplicate `m`/`t`/`p` keys and silently takes the last value | **Accepted — fixed** | Each key must appear exactly once; a duplicate is `ErrMalformedHash`. `TestDecodeRejectsDuplicateParamKeys`. |
+| 2 | No enforced minimum Argon2id profile, and the 1 GiB decode ceiling lets a hostile stored hash request a 1 GiB × 64-pass allocation | **Accepted — fixed** | `Verify` applies the baseline floor (m/t/salt/key); `decodePHC` enforces a 128 MiB default budget overridable by `BELAY_ARGON_MAX_MIB` (hard cap 1 GiB) and refuses above it before any allocation. `TestVerifyRefusesBelowFloor`, `TestVerifyRefusesAboveCeiling`, `TestArgonCeilingOverrideAdmitsReviewedHash`. |
+| 3 | Fast-fail on malformed hashes creates a timing oracle | **Declined — documented residual** | `Verify` must never receive an attacker-controlled hash string; stored hashes are deployment config. Recorded as the explicit constraint above. No code change pretends to make fast-fail constant-time. |
+| 4 | Package/audit-scope ambiguity (session logic outside the reviewed file), plus dummy-hash reuse and heap-allocation caveats | **Partially accepted — doc fix** | The package comment now states the audit surface is the whole `authcore/` package (including `session.go`), and the single-dummy-hash and heap notes above are explicit. No behavioral claim was added. |
+
+The pattern: an external review is input to the audit, not a verdict by itself.
+Each finding gets a disposition and evidence; "declined" means a named residual
+with a constraint, not an unexamined dismissal.
+
 ## What the type system does and does not prove
 
 Proved by Belay (checker/type system):
@@ -307,6 +361,9 @@ Proved by Belay (checker/type system):
 I reviewed the foreign source at commit `<sha>` and confirm:
 
 - [ ] Argon2id `m=19456, t=2, p=1`, 16-byte salt, 32-byte key; no downgrade.
+- [ ] Every stored hash meets the policy floor, and `BELAY_ARGON_MAX_MIB` is
+      sized to the deployment's real memory budget (128 MiB default). No
+      client-supplied hash string reaches `Verify`.
 - [ ] Unknown users and wrong passwords share `denied` and a dummy KDF.
 - [ ] `BELAY_AUTH_KEY` is ≥ 32 bytes, per-deployment, delivered only via the
       `--foreign-env` allowlist, never hardcoded or logged.

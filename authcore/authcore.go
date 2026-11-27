@@ -8,16 +8,34 @@
 // system cannot make, so they live outside the language in a hash-pinned
 // foreign (design §2.10, rule 11 — no pretending).
 //
-// Audit surface (see docs/AUTH-AUDIT.md):
-//   - Hash/Verify: Argon2id, m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte
-//     key, PHC string encoding, constant-time comparison.
-//   - DummyVerify: a fixed dummy hash is computed for unknown users so an
-//     unknown email and a wrong password take the same KDF path.
-//   - Session tokens are HMAC-SHA256 over a versioned base64url payload with a
-//     per-deployment key from BELAY_AUTH_KEY. The key is never logged and has
-//     no default.
-//   - No function in this package writes a password, secret, token, or key to
-//     stdout, stderr, or an error string.
+// Audit surface (see docs/AUTH-AUDIT.md) is the WHOLE authcore/ package, not
+// one file:
+//   - authcore.go: Argon2id Hash/Verify, PHC encode/decode, the dummy hash.
+//   - session.go: HMAC-SHA256 session mint/validate/destroy, CSRF derivation,
+//     and file-backed revocation.
+//   - evidence.go: the AuthEvidence wire record and the login/validate/destroy
+//     operations built on the two files above.
+//   - oidc.go: optional RS256 ID-token verification against a pinned JWKS.
+//   - cmd/auth-core/main.go: the harness-protocol wrapper for go.auth_core.
+//
+// Session cryptography lives in session.go. It is the same package as the
+// password code and is audited together with it; a review that stops at
+// authcore.go has not seen the trust boundary.
+//
+// Hash/Verify is Argon2id at the OWASP 19 MiB / t=2 / p=1 profile with a fresh
+// 16-byte salt and a 32-byte key. A stored hash below that profile's floors is
+// refused, so a legacy hash needs an explicit re-hash migration and is never
+// silently accepted. A stored hash above the deployment's memory budget is
+// refused before any KDF allocation, so a hostile stored value cannot force an
+// unbounded allocation.
+//
+// DummyVerify computes one fixed dummy hash for unknown users so an unknown
+// email and a wrong password take the same KDF path.
+//
+// Session tokens are HMAC-SHA256 over a versioned base64url payload with a
+// per-deployment key from BELAY_AUTH_KEY. The key is never logged and has no
+// default. No function in this package writes a password, secret, token, or key
+// to stdout, stderr, or an error string.
 package authcore
 
 import (
@@ -26,6 +44,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,13 +55,49 @@ import (
 // Argon2id parameters. These are the OWASP-recommended 19 MiB / t=2 / p=1
 // profile (design §2.10). They are exported so the audit doc and tests can
 // pin the exact numbers and a deployment cannot silently weaken them.
+//
+// They are also the policy floor: Hash always produces at least these values,
+// and Verify refuses a stored hash that is below any of them (see Verify).
 const (
 	ArgonMemoryKiB = 19 * 1024
 	ArgonTime      = 2
 	ArgonThreads   = 1
 	SaltLength     = 16
 	KeyLength      = 32
+
+	// DefaultArgonMaxMiB is the default deployment budget for a stored hash's
+	// memory parameter. It replaces the former 1 GiB decode ceiling: 1 GiB per
+	// verification is an attacker-controlled denial-of-service, not a
+	// legitimate profile. A deployment whose reviewed profile needs more sets
+	// BELAY_ARGON_MAX_MIB at process start; anything above 1 GiB is still
+	// refused, and anything below the 19 MiB floor falls back to this default.
+	DefaultArgonMaxMiB = 128
 )
+
+// argonMaxKiB is the memory ceiling resolved once at package initialization
+// (process start) from BELAY_ARGON_MAX_MIB. It is a var only so authcore's own
+// tests can exercise the knob; production never mutates it.
+var argonMaxKiB = resolveArgonMaxKiB(os.Getenv("BELAY_ARGON_MAX_MIB"))
+
+// resolveArgonMaxKiB turns BELAY_ARGON_MAX_MIB into a KiB ceiling. An empty,
+// unparseable, below-floor, or above-1-GiB value falls back to the 128 MiB
+// default rather than weakening or bricking authentication: a typo must not
+// choose the budget.
+func resolveArgonMaxKiB(raw string) uint32 {
+	const (
+		minMiB = (ArgonMemoryKiB + 1023) / 1024 // 19 MiB, the baseline floor
+		maxMiB = 1 << 10                        // 1 GiB, the former hard ceiling
+	)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultArgonMaxMiB * 1024
+	}
+	n, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || n < minMiB || n > maxMiB {
+		return DefaultArgonMaxMiB * 1024
+	}
+	return uint32(n) * 1024
+}
 
 // ErrMalformedHash is returned when a stored PHC string cannot be parsed. It
 // deliberately carries no password or hash material.
@@ -62,11 +117,28 @@ func Hash(password string) (string, error) {
 
 // Verify reports whether password matches the PHC-encoded Argon2id hash. It
 // recomputes the key with the parameters encoded in the hash and compares in
-// constant time. A malformed hash is false, never an error that could leak
+// constant time. A malformed hash, a hash below the policy floor, or a hash
+// above the deployment memory budget is false, never an error that could leak
 // whether the account exists.
+//
+// The policy floor is the documented baseline: m >= ArgonMemoryKiB,
+// t >= ArgonTime, salt >= SaltLength, key >= KeyLength. A legacy hash below the
+// floor (for example the older 46 MiB / t=1 or a short-salt record) is not
+// accepted for authentication. The migration path is explicit: verify the
+// password against the legacy scheme with a dedicated, reviewed code path, then
+// Hash and store the new PHC string on successful login. Never lower the floor
+// to make a legacy record work.
+//
+// Verify must be called only with a stored hash from deployment configuration,
+// never with a hash string supplied by a client. The ceiling, duplicate-key,
+// and malformed checks are a fast-fail safety net behind that boundary, not a
+// substitute for it (docs/AUTH-AUDIT.md).
 func Verify(encoded, password string) bool {
 	salt, want, memory, timeCost, threads, keyLen, err := decodePHC(encoded)
 	if err != nil {
+		return false
+	}
+	if memory < ArgonMemoryKiB || timeCost < ArgonTime || len(salt) < SaltLength || keyLen < KeyLength {
 		return false
 	}
 	got := argon2.IDKey([]byte(password), salt, timeCost, memory, threads, keyLen)
@@ -106,9 +178,13 @@ func encodePHC(salt, key []byte) string {
 
 // decodePHC parses an Argon2id PHC string. Only v=19 (the current version) and
 // the argon2id variant are accepted; argon2i/argon2d are rejected so a stored
-// hash cannot downgrade the algorithm. Parameters are read from the string (a
-// deployment may choose the 46 MiB/t=1 profile); bounds keep a hostile stored
-// value from asking for absurd memory.
+// hash cannot downgrade the algorithm. Each of m, t, and p must appear exactly
+// once: a duplicate parameter is malformed, not last-wins. Parameters are read
+// from the string, but m is bounded by the deployment budget resolved from
+// BELAY_ARGON_MAX_MIB (128 MiB by default) so a hostile stored value cannot
+// ask for an expensive allocation. The 8-64 byte salt / 16-64 byte key ranges
+// here are the parser's absolute bounds; Verify applies the stricter policy
+// floor (16 / 32).
 func decodePHC(encoded string) (salt, key []byte, memory, timeCost uint32, threads uint8, keyLen uint32, err error) {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
@@ -117,8 +193,8 @@ func decodePHC(encoded string) (salt, key []byte, memory, timeCost uint32, threa
 	if parts[2] != "v="+strconv.Itoa(argon2.Version) {
 		return nil, nil, 0, 0, 0, 0, ErrMalformedHash
 	}
-	var m, t uint64
-	var p uint64
+	var m, t, p uint64
+	var seenM, seenT, seenP bool
 	for _, field := range strings.Split(parts[3], ",") {
 		k, v, ok := strings.Cut(field, "=")
 		if !ok {
@@ -130,16 +206,31 @@ func decodePHC(encoded string) (salt, key []byte, memory, timeCost uint32, threa
 		}
 		switch k {
 		case "m":
+			if seenM {
+				return nil, nil, 0, 0, 0, 0, ErrMalformedHash
+			}
+			seenM = true
 			m = n
 		case "t":
+			if seenT {
+				return nil, nil, 0, 0, 0, 0, ErrMalformedHash
+			}
+			seenT = true
 			t = n
 		case "p":
+			if seenP {
+				return nil, nil, 0, 0, 0, 0, ErrMalformedHash
+			}
+			seenP = true
 			p = n
 		default:
 			return nil, nil, 0, 0, 0, 0, ErrMalformedHash
 		}
 	}
-	if m < 8 || m > 1<<20 || t < 1 || t > 64 || p < 1 || p > 255 {
+	if !seenM || !seenT || !seenP {
+		return nil, nil, 0, 0, 0, 0, ErrMalformedHash
+	}
+	if m < 8 || m > uint64(argonMaxKiB) || t < 1 || t > 64 || p < 1 || p > 255 {
 		return nil, nil, 0, 0, 0, 0, ErrMalformedHash
 	}
 	salt, err = base64.RawStdEncoding.DecodeString(parts[4])
