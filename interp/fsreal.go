@@ -28,18 +28,28 @@ package interp
 // program-visible diagnostic, not a silent signature change and not an
 // E_RUNTIME law violation (rule 10's diagnostic side).
 //
-// Honesty: the containment checks are resolution-time, not race-proof. The gym
-// is a single-process interpreter, and the declared roots are a reviewed
-// deployment declaration, not a kernel sandbox. The foreign harness keeps its
-// own cwd-only confinement; M28b does not change it.
+// Honesty: the user-space containment checks are resolution-time. M32 layers
+// two OS mechanisms underneath them. Every real-fs open is now performed with
+// openat2(2) and RESOLVE_IN_ROOT against a declared root directory fd, so `..`
+// is clamped at the root, absolute symlinks are reinterpreted inside it, and
+// magic links are refused; a resolution race can no longer escape. After each
+// open, fstat applies the two policies a path check cannot see: a FIFO, socket,
+// or device node is E_FS_CONFINE (a read could block forever outside fuel), and
+// a multiply-linked regular file is E_FS_CONFINE (an in-root hard link can
+// share its inode with a name outside the root, and no path check can prove
+// otherwise). On a kernel without openat2 the user-space checks remain and the
+// special-node/hard-link post-checks still run; only race-proof resolution is
+// lost. The foreign harness has its own Landlock sandbox (M32).
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
@@ -48,6 +58,27 @@ import (
 // never returned to a program: write/delete map it to E_FS_CONFINE, and
 // read/exists/list map it to their value-shaped miss.
 var errFSConfined = errors.New("path is outside the declared fs roots")
+
+// confineDenial is an E_FS_CONFINE cause with a program-facing reason. It
+// matches errFSConfined so the existing errors.Is mapping keeps working while
+// the diagnostic can say why the OS layer refused (a FIFO, a device, a hard
+// link, a cross-device node).
+type confineDenial struct{ reason string }
+
+func (d *confineDenial) Error() string { return d.reason }
+
+func (d *confineDenial) Is(target error) bool { return target == errFSConfined }
+
+func denyConfined(reason string) error { return &confineDenial{reason: reason} }
+
+// confineReason extracts the program-facing denial reason for E_FS_CONFINE.
+func confineReason(err error) string {
+	var d *confineDenial
+	if errors.As(err, &d) {
+		return d.reason
+	}
+	return "the path is outside the declared fs roots"
+}
 
 // ResolveFSRoots content-checks and absolutizes the selected world's declared
 // roots (rule 11: content, not spelling). Relative declarations are resolved
@@ -315,11 +346,36 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 			return nil, belayerr.Runtime(line, col,
 				"fs.write "+strconv.Quote(raw)+": "+derr.Error())
 		}
-		if werr := os.WriteFile(target, []byte(content), 0o644); werr != nil {
+		root := g.rootFor(target)
+		if root == "" {
+			return nil, belayerr.Confined(line, col, method, raw, g.fsRoots)
+		}
+		// Open without O_TRUNC: a multiply-linked target must be rejected
+		// before its inode is touched. Truncation happens only after the
+		// post-open verification passes.
+		fd, oerr := openConfined(root, target, syscall.O_WRONLY|syscall.O_CREAT, 0o644, false)
+		if oerr != nil {
+			if errors.Is(oerr, errFSConfined) {
+				return nil, belayerr.ConfinedBy(line, col, method, raw, confineReason(oerr), g.fsRoots)
+			}
+			return nil, belayerr.Runtime(line, col,
+				"fs.write "+strconv.Quote(raw)+": "+oerr.Error())
+		}
+		f := os.NewFile(uintptr(fd), target)
+		if terr := f.Truncate(0); terr != nil {
+			f.Close()
+			return nil, belayerr.Runtime(line, col,
+				"fs.write "+strconv.Quote(raw)+": "+terr.Error())
+		}
+		if _, werr := f.Write([]byte(content)); werr != nil {
+			f.Close()
 			return nil, belayerr.Runtime(line, col,
 				"fs.write "+strconv.Quote(raw)+": "+werr.Error())
 		}
-		root := g.rootFor(target)
+		if cerr := f.Close(); cerr != nil {
+			return nil, belayerr.Runtime(line, col,
+				"fs.write "+strconv.Quote(raw)+": "+cerr.Error())
+		}
 		return FsNodeValue{Path: virtualFSName(root, target), Content: content}, nil
 	case "read":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
@@ -334,7 +390,23 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 			// M22/M28b: a confined miss is an expected lookup failure, a value.
 			return resultErr("missing"), nil
 		}
-		data, rerr := os.ReadFile(addr.resolved)
+		fd, oerr := openConfined(addr.root, addr.resolved, syscall.O_RDONLY, 0, false)
+		if oerr != nil {
+			switch {
+			case errors.Is(oerr, errFSConfined):
+				// M32: a node the OS layer cannot confine (FIFO, device,
+				// socket, hard link) fails closed. It is not a missing value.
+				return nil, belayerr.ConfinedBy(line, col, method, raw, confineReason(oerr), g.fsRoots)
+			case errors.Is(oerr, syscall.ENOENT), os.IsNotExist(oerr):
+				return resultErr("missing"), nil
+			default:
+				return nil, belayerr.Runtime(line, col,
+					"fs.read "+strconv.Quote(raw)+": "+oerr.Error())
+			}
+		}
+		f := os.NewFile(uintptr(fd), addr.resolved)
+		data, rerr := io.ReadAll(f)
+		f.Close()
 		if rerr != nil {
 			if os.IsNotExist(rerr) {
 				return resultErr("missing"), nil
@@ -373,6 +445,17 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 		if !info.IsDir() {
 			return ListValue{StringValue(virtualFSName(addr.root, addr.resolved))}, nil
 		}
+		// Structurally confine the directory before walking it. The walk itself
+		// stays on the resolved, in-root tree and never follows symlinks.
+		dfd, oerr := openConfined(addr.root, addr.resolved, syscall.O_RDONLY|syscall.O_DIRECTORY, 0, true)
+		if oerr != nil {
+			if errors.Is(oerr, errFSConfined) {
+				return nil, belayerr.ConfinedBy(line, col, method, raw, confineReason(oerr), g.fsRoots)
+			}
+			return nil, belayerr.Runtime(line, col,
+				"fs.list "+strconv.Quote(raw)+": "+oerr.Error())
+		}
+		syscall.Close(dfd)
 		var names []string
 		walkErr := filepath.Walk(addr.resolved, func(p string, fi os.FileInfo, werr error) error {
 			if werr != nil {
@@ -404,7 +487,7 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 		if err != nil {
 			return nil, err
 		}
-		req, _, ok := confineRealPath(raw, g.fsRoots)
+		req, root, ok := confineRealPath(raw, g.fsRoots)
 		if !ok {
 			return nil, belayerr.Confined(line, col, method, raw, g.fsRoots)
 		}
@@ -424,7 +507,10 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 			// root. That is authority denial, not a missing file.
 			return nil, belayerr.Confined(line, col, method, raw, g.fsRoots)
 		}
-		if derr := os.Remove(req); derr != nil {
+		if derr := removeConfined(root, req); derr != nil {
+			if errors.Is(derr, errFSConfined) {
+				return nil, belayerr.Confined(line, col, method, raw, g.fsRoots)
+			}
 			return nil, belayerr.Runtime(line, col,
 				"fs.delete "+strconv.Quote(raw)+": "+derr.Error())
 		}

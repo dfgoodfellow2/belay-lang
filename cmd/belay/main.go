@@ -81,6 +81,12 @@ A missing C compiler makes ` + "`belay build`" + ` exit 1, not 2.
 `
 
 func main() {
+	// M32: the foreign filesystem sandbox re-execs this binary as a shim. The
+	// shim applies Landlock to itself and execs the foreign, so the long-lived
+	// interpreter never confines itself. Dispatch before any CLI parsing.
+	if len(os.Args) >= 2 && os.Args[1] == interp.ForeignSandboxArg {
+		os.Exit(interp.RunForeignSandbox(os.Args[2:]))
+	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 

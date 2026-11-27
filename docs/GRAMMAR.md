@@ -1560,16 +1560,20 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    escape is `--allow-unaudited-trusted` (on `check`, `run`, `proof`). Source
    alone cannot confer trust.
 
-   **Honesty note (M26).** The sandboxed foreign tier isolates the network, but
-   its filesystem confinement is the *working directory only*: an absolute path
-   can still read or write the host. The `fs=scratch` audit line means "cwd set
-   to a fresh scratch directory", not "hermetic". Virtual-tree confinement of
-   the foreign process is future work; hash-pinning plus the human-owned grant
-   are the mechanical trust boundary today. (M28b scopes this note to
-   **foreigns only**: the gym's capability fs tier is now confined to a world's
-   declared `fs_root`s, and an absolute path there is either inside a root or
-   rebased into one. The foreign harness itself is unchanged and still
-   cwd-only.)
+   **Honesty note (M26, updated by M32).** The sandboxed foreign tier isolates
+   the network (`unshare -r -n`) and, since M32, confines the filesystem with a
+   kernel Landlock ruleset: read/write only beneath the call's fresh scratch
+   directory, read/execute only the foreign binary and the system runtime
+   (loader, shared libraries, public TLS trust, `/dev/null`). Absolute host
+   paths such as `/etc/hostname` are denied. The audit line is
+   `fs=landlock (scratch-only)`; a kernel without Landlock reports the loud
+   `fs confinement: cwd-only (landlock unavailable)` fallback and keeps the old
+   cwd-only behavior. Virtual-tree mapping of the scratch (so a foreign can use
+   portable absolute paths) remains future work. Hash-pinning plus the
+   human-owned grant are still the trust boundary; Landlock is the mechanical
+   containment boundary. (M28b/M32 scope the gym's capability fs separately: it
+   is declared-root-confined, openat2-resolved, and fails closed on hard links
+   and special nodes.)
 
 4. **`fs.read` / `db.row` return `Result`.** The Base signatures are now
    `FsRead.read(path: String) -> Result<String, LookupError>` and
@@ -1814,11 +1818,12 @@ syntax; it tightens the rules the existing surface is checked against.
 10. **Trust binds content.** `.belay-audit` grants require `hash <sha256>`, the
     SHA-256 of the foreign declaration's canonical text. A grant whose hash does
     not match the declaration is denied; auditing one declaration does not trust
-    another. `--allow-unaudited-trusted` remains the explicit escape. The
-    sandboxed tier's filesystem confinement is cwd-only (absolute paths are not
-    confined), stated honestly. (M28b: that sentence describes the **foreign**
-    sandbox; the gym's capability fs tier is declared-root-confined, and the
-    `--fs-real` grant is its human anchor.)
+    another. `--allow-unaudited-trusted` remains the explicit escape. Since M32
+    the sandboxed foreign tier's filesystem is OS-confined by Landlock to the
+    scratch directory (the preamble says `fs=landlock (scratch-only)`, or the
+    loud cwd-only fallback when the kernel lacks Landlock). The gym's capability
+    fs tier is declared-root-confined and openat2-resolved, and the `--fs-real`
+    grant is its human anchor.
 
 ## M27 typed channels
 
@@ -2416,6 +2421,95 @@ literals, and Unit bodies with the honesty check. Deferred: `?` (still pending
 gym data), a single-line dispatch rendering for interpolation holes (the
 restriction is the reviewed path), and onboarding-oriented work beyond the
 language surface.
+
+## M32 OS-level confinement: Landlock foreigns and openat2 real fs
+
+M32 replaces two honest limits with kernel enforcement. It adds no language
+syntax; it changes what the two host-facing tiers actually guarantee and what
+the audit preamble may claim.
+
+### The foreign tier: Landlock, applied by a re-exec shim
+
+The sandboxed foreign tier already removed the network (`unshare -r -n`). Since
+M32 it also confines the filesystem with a Landlock ruleset (Linux 5.13+).
+
+- **The ruleset.** Handled access includes the filesystem rights the kernel ABI
+  supports (execute, read/write file, read dir, remove, make, refer, truncate).
+  Granted: every handled right beneath the call's fresh scratch directory;
+  read+execute the foreign binary; read/execute the system runtime — `/usr`,
+  `/bin`, `/sbin`, `/lib*`, `/etc/ld.so.{cache,conf}`, `/etc/ld.so.conf.d`,
+  `/etc/localtime`, the public TLS trust dirs, and `/dev/{null,urandom,random,zero}`.
+  `/etc` as a tree is deliberately **not** granted. A hostile foreign reading
+  `cat /etc/hostname` or an absolute secret under `/tmp` gets EACCES.
+- **The shim, not the parent.** Landlock restrictions are irreversible and
+  thread-scoped. The interpreter is long-lived: restricting the parent would
+  forfeit the interpreter's own host I/O for the rest of the run, including the
+  next foreign call's scratch setup. The harness therefore re-execs the
+  interpreter binary with the hidden `__belay-fs-sandbox` argument; that fresh
+  process creates the ruleset, sets `no_new_privs`, calls
+  `landlock_restrict_self`, and then `exec`s the foreign from the restricted
+  thread. The restriction inherits across that exec (and across the earlier
+  `unshare` exec). The parent is untouched; the child is confined. The docs say
+  this explicitly because "the parent self-restricts" is the usual Landlock
+  pattern and this implementation deliberately does not do it.
+- **The guarantee.** After the shim applies the ruleset, the shim and every
+  process it execs may read/write only beneath the scratch dir, read/execute
+  the foreign binary, and read/execute the listed runtime; every other path is
+  denied by the kernel. The preamble line is `fs=landlock (scratch-only)`.
+- **Fallback.** A kernel without Landlock (pre-5.13, disabled, or an
+  architecture whose syscall numbers the runtime does not pin) keeps the
+  M31 behavior: out of process, scratch cwd, no OS filesystem boundary. The
+  preamble then says `fs=cwd-only` and appends the loud
+  `harness: fs confinement: cwd-only (landlock unavailable)`. The harness never
+  prints `fs=landlock` unless the ruleset was applied. `--no-enforce` disables
+  both dimensions and says so.
+
+### The real-fs tier: openat2 RESOLVE_IN_ROOT and the inode boundary
+
+M28b's `confineRealPath` checks remain the first line (they produce the
+diagnostics and keep path mapping deterministic). M32 adds the OS layer:
+
+- **Every open goes through `openat2`** (Linux 5.6+) relative to a declared
+  root directory fd, with `RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS`. `..` is
+  clamped at the root, absolute symlinks are reinterpreted inside it, symlink
+  loops cannot leave, and `/proc`-style magic links are refused. Resolution
+  races therefore cannot escape even though the user-space checks are not
+  race-proof on their own.
+- **Hard links fail closed: `st_nlink > 1`.** openat2 confines paths, not
+  inodes. An in-root name hard-linked to an out-of-root inode is
+  indistinguishable by path resolution. After every open, `fstat` rejects a
+  multiply-linked regular file with `E_FS_CONFINE`. This also rejects a
+  legitimately in-root hard link; that conservatism is the precise guarantee —
+  the runtime cannot prove where the other names are, so it does not open the
+  file. The **write path opens without `O_TRUNC`** and truncates only after the
+  check, so a denied write cannot destroy outside content.
+- **Special nodes fail closed.** A FIFO can block a read forever outside the
+  fuel budget; sockets and device nodes act outside the filesystem abstraction.
+  The runtime classifies the node with `O_PATH` (no I/O, so a FIFO cannot
+  block) and returns `E_FS_CONFINE` naming the node type. Opens use
+  `O_NONBLOCK` so a race that lands on a FIFO still cannot wedge the call.
+  Deletion is allowed (unlinking a planted special node or one hard-link name
+  is safe); it unlinks through an openat2-resolved parent.
+- **Fallback.** Without openat2 the user-space checks and the
+  special-node/hard-link post-checks still run; only race-proof resolution is
+  lost. The docs state that rather than implying parity.
+
+### Diagnostics and tests
+
+The read/write asymmetry is unchanged: a missing or lexically confined lookup
+is a value (`Result.err(LookupError.missing)`, `false`, `[]`), while an
+authority denial — including a FIFO, device, socket, or hard link — is
+`E_FS_CONFINE`. `errors.ConfinedBy` carries the reason clause
+("a FIFO cannot be confined", "a multiply-linked file cannot be confined to the
+root") so the diagnostic names the actual boundary. Regressions pin the w3-01
+hostile-foreign absolute read (secret absent, scratch read/write still works,
+preamble states the tier), the w3-02 hard-link read/write (outside content
+untouched), the non-blocking FIFO denial, and the cwd-only fallback preamble.
+
+**Real vs deferred.** Real: the Landlock shim and both preamble tiers, openat2
+resolution with `RESOLVE_IN_ROOT`, hard-link and special-node denial, and the
+degraded fallbacks. Deferred: a per-endpoint net grant (M5a's coarsening still
+stands) and a virtual-tree view of the scratch dir for portable foreign paths.
 
 ## M14a user-defined types and field claims
 

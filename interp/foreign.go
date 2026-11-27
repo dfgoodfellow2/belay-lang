@@ -49,21 +49,29 @@ type foreignResponse struct {
 //
 // The sandboxed tier is enforced, not declared: a foreign whose bounds exclude
 // net runs inside a fresh user+network namespace (`unshare -r -n`), so no
-// network exists to reach. Filesystem access is confined by working directory:
-// every call runs with cwd set to a fresh, empty scratch directory. That is a
-// real confinement for relative paths and no confinement at all for absolute
-// paths; virtual-tree mapping is future work and the README says so.
+// network exists to reach. Since M32 its filesystem is sandboxed at the OS
+// level too: a dedicated exec shim applies a Landlock ruleset (Linux 5.13+)
+// that grants read/write only beneath the call's fresh scratch directory and
+// read/execute only the foreign binary and the system runtime (loader, shared
+// libraries, public TLS trust). Absolute paths outside the scratch tree are
+// denied by the kernel, not by cwd. The shim self-restricts and then execs the
+// foreign; the parent interpreter deliberately does not confine itself, because
+// Landlock restrictions are irreversible.
 //
 // The trusted tier is declared, not enforced: the same out-of-process protocol
-// and scratch cwd, but no namespace wrapper. Its bounds are an audit artifact
-// that rests on the human review. Generic in-process trusted foreigns (linking
-// arbitrary Go into the interpreter) are future work.
+// and scratch cwd, but no namespace wrapper and no Landlock ruleset. Its bounds
+// are an audit artifact that rests on the human review. Generic in-process
+// trusted foreigns (linking arbitrary Go into the interpreter) are future work.
 //
 // Enforcement degrades honestly. If `unshare` is unavailable, or the caller
 // passes --no-enforce, a sandboxed foreign still runs out of process and still
-// gets a scratch cwd, but network isolation is absent and the run records a
-// warning. A declared net bound is coarsened to full network in M5a: the
-// endpoint argument (`.gemini_api`) is not enforced yet, and the run says so.
+// gets a scratch cwd, but that dimension is absent and the run records a
+// warning. If the kernel lacks Landlock (older than 5.13, disabled, or an
+// unpinned architecture), the harness records the loud preamble line
+// "fs confinement: cwd-only (landlock unavailable)" and keeps the M31 cwd-only
+// behavior — honest degradation, never a silent claim of hermeticity. A
+// declared net bound is coarsened to full network in M5a: the endpoint argument
+// (`.gemini_api`) is not enforced yet, and the run says so.
 type Harness struct {
 	// Binaries maps a declared foreign name to its executable path.
 	Binaries map[string]string
@@ -76,6 +84,9 @@ type Harness struct {
 	// probe isolates the unshare availability check for tests. Nil uses the
 	// process-wide probe.
 	probe func() bool
+	// landlockProbe isolates the Landlock availability check for tests. Nil
+	// uses the process-wide kernel probe.
+	landlockProbe func() bool
 }
 
 // Has reports whether a binary mapping exists for a foreign name.
@@ -97,33 +108,50 @@ type Enforcement struct {
 	// NetGranted is true when the declaration includes a net bound. M5a
 	// grants the whole network; endpoint scoping is future work.
 	NetGranted bool
+	// FSIsolated is true when the foreign will run under a Landlock ruleset
+	// confined to its scratch directory (M32).
+	FSIsolated bool
+	// FSReason is non-empty when a sandboxed foreign runs without OS
+	// filesystem confinement. It names why, for the recorded preamble.
+	FSReason string
 	// Reason is non-empty when a sandboxed foreign runs without network
 	// isolation. It names why, for the recorded warning.
 	Reason string
 }
 
 // Enforcement reports the isolation plan for one declaration. Trusted
-// foreigns are declared, not enforced, so they never report NetIsolated.
+// foreigns are declared, not enforced, so they never report NetIsolated or
+// FSIsolated.
 func (h *Harness) Enforcement(decl *syntax.ForeignDecl) Enforcement {
 	if decl == nil {
 		return Enforcement{}
 	}
 	if decl.Trusted {
-		return Enforcement{NetGranted: boundsGrantNet(decl)}
-	}
-	if boundsGrantNet(decl) {
 		return Enforcement{
-			NetGranted: true,
-			Reason:     "declared net bounds coarsen to full network in M5a; per-endpoint enforcement is future work",
+			NetGranted: boundsGrantNet(decl),
+			FSReason:   "trusted tier is declared, not enforced",
 		}
 	}
-	if !h.Enforce {
-		return Enforcement{Reason: "enforcement disabled (--no-enforce)"}
+	var e Enforcement
+	if boundsGrantNet(decl) {
+		e.NetGranted = true
+		e.Reason = "declared net bounds coarsen to full network in M5a; per-endpoint enforcement is future work"
+	} else if !h.Enforce {
+		e.Reason = "enforcement disabled (--no-enforce)"
+	} else if !h.unshareAvailable() {
+		e.Reason = "unshare unavailable; network is not isolated"
+	} else {
+		e.NetIsolated = true
 	}
-	if !h.unshareAvailable() {
-		return Enforcement{Reason: "unshare unavailable; network is not isolated"}
+	switch {
+	case !h.Enforce:
+		e.FSReason = "enforcement disabled (--no-enforce)"
+	case !h.landlockAvailable():
+		e.FSReason = "landlock unavailable"
+	default:
+		e.FSIsolated = true
 	}
-	return Enforcement{NetIsolated: true}
+	return e
 }
 
 // Records renders the harness's audit-facing lines for one foreign. They are
@@ -147,10 +175,19 @@ func (h *Harness) Records(decl *syntax.ForeignDecl) []string {
 	case decl.Trusted:
 		net = "declared"
 	}
+	fs := "cwd-only"
+	if e.FSIsolated {
+		fs = "landlock (scratch-only)"
+	}
 	lines := []string{fmt.Sprintf(
-		"harness: foreign %s tier=%s net=%s fs=scratch timeout=%s",
-		decl.Name, tier, net, h.timeout(),
+		"harness: foreign %s tier=%s net=%s fs=%s timeout=%s",
+		decl.Name, tier, net, fs, h.timeout(),
 	)}
+	// The fallback is loud on purpose: a sandboxed tier that cannot apply the
+	// OS sandbox must say so in the audit preamble, naming the actual tier.
+	if !decl.Trusted && h.Enforce && !e.FSIsolated {
+		lines = append(lines, "harness: fs confinement: cwd-only (landlock unavailable)")
+	}
 	for _, b := range decl.Bounds {
 		lines = append(lines, fmt.Sprintf("harness: bound %s: %s", decl.Name, b.Canonical()))
 	}
@@ -212,6 +249,20 @@ func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (V
 
 	e := h.Enforcement(decl)
 	argv := []string{path}
+	if e.FSIsolated {
+		// The shim is this same executable with a hidden argument. It applies
+		// Landlock to itself and execs the foreign; the parent stays
+		// unrestricted. os.Executable is the interpreter binary (belay) in
+		// production and the test binary under `go test`; both dispatch the
+		// hidden argument in main/TestMain.
+		self, exeErr := os.Executable()
+		if exeErr != nil {
+			return nil, belayerr.ForeignFailure(line, col, decl.Name,
+				"filesystem confinement was planned but the interpreter executable cannot be located: "+exeErr.Error(),
+				"the Landlock shim re-execs this binary to confine the child without confining the parent")
+		}
+		argv = []string{self, ForeignSandboxArg, scratch, path}
+	}
 	if e.NetIsolated {
 		unshare, lookErr := exec.LookPath("unshare")
 		if lookErr != nil {
@@ -219,7 +270,10 @@ func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (V
 				"network isolation was planned but `unshare` is not on PATH",
 				"install util-linux, or pass --no-enforce to run in degraded mode")
 		}
-		argv = []string{unshare, "-r", "-n", path}
+		// unshare sets up the namespaces and execs the shim; the shim applies
+		// Landlock and execs the foreign, so the kernel restrictions inherit
+		// across the last exec and no /proc write happens after confinement.
+		argv = append([]string{unshare, "-r", "-n"}, argv...)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), h.timeout())
@@ -305,6 +359,13 @@ func (h *Harness) unshareAvailable() bool {
 		return h.probe()
 	}
 	return UnshareAvailable()
+}
+
+func (h *Harness) landlockAvailable() bool {
+	if h != nil && h.landlockProbe != nil {
+		return h.landlockProbe()
+	}
+	return landlockAvailable()
 }
 
 // boundsGrantNet reports whether a declaration asks for any network bound. M5a

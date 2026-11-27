@@ -477,6 +477,24 @@ func Confined(line, col int, method, path string, roots []string, hints ...strin
 		"fs."+method+" is confined: "+strconv.Quote(path)+" is outside the declared fs roots", h)
 }
 
+// ConfinedBy builds an E_FS_CONFINE diagnostic for a real-fs operation denied
+// by the M32 OS confinement layer rather than by lexical path mapping: a FIFO,
+// socket, device node, cross-device file, or multiply-linked file that cannot be
+// proven to live inside a declared root. reason is the program-facing clause
+// ("a FIFO cannot be confined", ...).
+func ConfinedBy(line, col int, method, path, reason string, roots []string) *Err {
+	h := []string{
+		"real-fs I/O is structurally confined to the world's declared fs_root directories (openat2 + RESOLVE_IN_ROOT)",
+		"after open, fstat rejects nodes that cannot be confined: FIFOs, sockets, devices, and multiply-linked files (hard link escapes)",
+		"these nodes can block indefinitely outside fuel or share an inode with a name outside the root; fail closed rather than open them",
+	}
+	if len(roots) > 0 {
+		h = append(h, "declared roots: "+strings.Join(roots, ", "))
+	}
+	return newErr(EFSConfine, line, col,
+		"fs."+method+" is confined: "+reason+": "+strconv.Quote(path), h)
+}
+
 // Dispatch builds an E_DISPATCH diagnostic for a dispatch whose partition law
 // is missing/invalid or whose case set does not cover the partition.
 func Dispatch(line, col int, msg string, hints ...string) *Err {

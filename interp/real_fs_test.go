@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
@@ -299,5 +301,86 @@ fn main() -> Int
 	if _, err := prog.ResolveFSRoots(base); err == nil || err.Code != belayerr.EWorld ||
 		!strings.Contains(err.Msg, "not a directory") {
 		t.Fatalf("file root = %v, want E_WORLD not-a-directory", err)
+	}
+}
+
+// TestRealFSRejectsHardLink closes the w3-02 F2 finding: an in-root hard link
+// to an out-of-root inode is indistinguishable from an in-root name by path
+// resolution, so M32 fails closed on any multiply-linked file (st_nlink > 1).
+// The write case must deny BEFORE truncation, leaving the outside content
+// untouched.
+func TestRealFSRejectsHardLink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("OUTSIDE-SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias.txt")
+	if err := os.Link(secret, alias); err != nil {
+		t.Skipf("hard links are unavailable on this filesystem: %v", err)
+	}
+
+	_, fs := realGym(t, root)
+	_, rerr := fs.Call("read", []Value{StringValue("alias.txt")}, 1, 1)
+	if rerr == nil || rerr.Code != belayerr.EFSConfine {
+		t.Fatalf("read through hard link = %v, want E_FS_CONFINE", rerr)
+	}
+	if !strings.Contains(rerr.Msg, "hard link") {
+		t.Fatalf("read denial message = %q, want it to name the hard link", rerr.Msg)
+	}
+
+	if _, werr := fs.Call("write", []Value{StringValue("alias.txt"), StringValue("PWNED")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
+		t.Fatalf("write through hard link = %v, want E_FS_CONFINE", werr)
+	}
+	if data, err := os.ReadFile(secret); err != nil || string(data) != "OUTSIDE-SECRET" {
+		t.Fatalf("outside file = %q, %v; want it untouched", data, err)
+	}
+	// A hard link created entirely inside the root is also denied: path checks
+	// cannot prove the other name is in-root, so the rule is deliberately
+	// conservative (fail closed).
+	inner := filepath.Join(root, "inner.txt")
+	if err := os.WriteFile(inner, []byte("in"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(inner, filepath.Join(root, "inner2.txt")); err != nil {
+		t.Skipf("hard links are unavailable on this filesystem: %v", err)
+	}
+	if _, ierr := fs.Call("read", []Value{StringValue("inner2.txt")}, 1, 1); ierr == nil || ierr.Code != belayerr.EFSConfine {
+		t.Fatalf("read of an in-root hard link = %v, want E_FS_CONFINE (documented conservatism)", ierr)
+	}
+}
+
+// TestRealFSRejectsFIFO closes the w3-02 F3 finding: a FIFO under a root would
+// block os.ReadFile forever, outside the fuel budget. M32 classifies the node
+// with O_PATH before any I/O and returns E_FS_CONFINE. The timeout is the
+// regression: a hang fails the test instead of wedging the suite.
+func TestRealFSRejectsFIFO(t *testing.T) {
+	root := t.TempDir()
+	pipe := filepath.Join(root, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skipf("mkfifo is unavailable: %v", err)
+	}
+	_, fs := realGym(t, root)
+
+	called := make(chan *belayerr.Err, 1)
+	go func() {
+		_, rerr := fs.Call("read", []Value{StringValue("pipe")}, 1, 1)
+		called <- rerr
+	}()
+	select {
+	case rerr := <-called:
+		if rerr == nil || rerr.Code != belayerr.EFSConfine {
+			t.Fatalf("read of a FIFO = %v, want E_FS_CONFINE", rerr)
+		}
+		if !strings.Contains(rerr.Msg, "FIFO") {
+			t.Fatalf("denial message = %q, want it to name the FIFO", rerr.Msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fs.read of a FIFO blocked; the confinement check did not run before I/O")
+	}
+
+	if _, werr := fs.Call("write", []Value{StringValue("pipe"), StringValue("x")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
+		t.Fatalf("write to a FIFO = %v, want E_FS_CONFINE", werr)
 	}
 }
