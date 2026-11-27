@@ -206,7 +206,7 @@ reasoning at the type level. A `capability Name: A, B` declaration binds a
 head to its interface set, and that set is both the capability's authority and
 its typed method surface: `db.row(1)` is a `Result<Row, LookupError>` because
 `DbRead.row` declares it, so the M2-era opaque `Unknown` result is **retired for
-declared heads** (M26 closes the undeclared `*Capability` seam: an unknown head
+declared heads** (M26 closes the undeclared `Capability`-suffixed seam: an unknown head
 is `E_UNKNOWN_TYPE`, not an unchecked name-dispatched authority).
 `E_NO_CAP` now names the **missing interface**, not an opaque head.
 Read authority is declared too: an interface opts in with `read`, and
@@ -247,7 +247,7 @@ only `demo` has a runtime. A capability or interface a signature needs but the
 target world does not provide is `E_WORLD` at the parameter, so "no network in
 the demo realm" is a declaration-time fact rather than a runtime surprise.
 
-Worlds govern **declared** authority. M26 closes the undeclared `*Capability`
+Worlds govern **declared** authority. M26 closes the undeclared `Capability`-suffixed
 legacy boundary: an unknown head is `E_UNKNOWN_TYPE` at declaration and is not
 name-dispatched, because there is no declaration for a world to profile or for
 the gym to bind. Dispatch itself moves to the declared tables: a capability's
@@ -409,7 +409,7 @@ M22–M25. It lands in four batches:
   UNKNOWN, never falsely PROVEN at `INT64_MIN`). `belay proof` exits `3` for a
   vacuous law unless `--allow-vacuous`. A dispatch subject's type must equal the
   law's quantifier type (`E_DISPATCH`), and a partition verb must accept it.
-- **Taint, capability, and crash.** Undeclared `*Capability` heads are
+- **Taint, capability, and crash.** Undeclared `Capability`-suffixed heads are
   `E_UNKNOWN_TYPE` and the gym binds only declared heads; `Print` reuses the
   deep `taintCarrier` check, so records with taint fields and enums carrying
   `Tainted` payloads are `E_TAINT`; an unannotated route may not launder taint
@@ -772,7 +772,7 @@ base kept small and machine-checked.
 | `E_WORLD`: a declared capability/interface the target world does not provide (M18b) | done |
 | Dispatch via declared tables: interface-typed params bind and run; C backend matches (M18b) | done |
 | `Gym.VerifyWorld`: the runtime must implement every method a world's interfaces require (M18b) | done |
-| Undeclared `*Capability` heads are not governed by worlds (legacy opaque boundary) (M18b) | documented |
+| Undeclared `Capability`-suffixed heads are `E_UNKNOWN_TYPE`; no legacy opaque boundary remains (M26) | done |
 | `module NAME exposing (item, ...)`: explicit module header, name = file basename (M19) | done |
 | `use NAME` / `use NAME as ALIAS`: namespace imports; qualified access `module.item` (M19) | done |
 | Expose lists: fn/type/enum only; routes, foreigns, laws, verbs, worlds are project-scoped (M19) | done |
@@ -817,7 +817,7 @@ base kept small and machine-checked.
 | `impl <authority> for Int/String/Bool` is `E_INTERFACE`; composed signature conflicts diagnosed (M26) | done |
 | Program-scoped `law`s enter the z3-free `check` prover (never silently green) (M26) | done |
 | Unary negation carries the int64 range guard; vacuous proof exits 3 unless `--allow-vacuous` (M26) | done |
-| Undeclared `*Capability` heads are `E_UNKNOWN_TYPE`; gym binds declared heads only (M26) | done |
+| Undeclared `Capability`-suffixed heads are `E_UNKNOWN_TYPE`; gym binds declared heads only (M26) | done |
 | Deep Print taint, route return taint, sibling update claims, fail-closed `NotExpr` guards, static arity, opaque `when` rejection (M26) | done |
 | `.belay-audit` grants pin the foreign declaration's SHA-256, not just its name (M26) | done |
 | `chan<T>` is an applied Base type head; `chan<Ghost>` is `E_UNKNOWN_TYPE` (M27) | done |
@@ -1010,12 +1010,12 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
 - Capability authority is **declared** (M18a). An `interface` declares a
   method set with contracts, an explicit `impl Interface for T` supplies it,
   and `capability Name: A, B` binds a head to its interface set. A parameter
-  typed with a capability, a declared interface, or a legacy `*Capability`
-  head grants exactly the declared closure: every call is recorded as an
+  typed with a capability or a declared interface grants exactly the declared
+  closure: every call is recorded as an
   effect, and its result is the interface method's declared return type, so
   `Unknown` is retired for declared heads. M26 rejects an undeclared
-  `*Capability` head at declaration (`E_UNKNOWN_TYPE`) instead of leaving it
-  name-dispatched. Capability-method **arity** is checked;
+  `Capability`-suffixed head at declaration (`E_UNKNOWN_TYPE`): the historical
+  `*` prefix was never part of the grammar, so there is no live legacy surface. Capability-method **arity** is checked;
   argument **types** are the M18b boundary (the `Print` value-position gap).
 - Interfaces are checked structurally. `interface NAME [read] [extends A, B]`
   composes acyclic method sets; an unknown extends target, an inheritance
@@ -1187,8 +1187,9 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   in with `read`, and a parameter is safe only when **every interface in its
   closure** — an interface's transitive `extends` set, or the union of a
   capability head's declared interfaces — is declared `read`. The closure rule
-  is deny-by-default: an undeclared `*Capability` head has no declared set, so
-  it cannot be proven read-authority and is refused. The M4 name heuristic is
+  is deny-by-default: an undeclared `Capability`-suffixed head is
+  `E_UNKNOWN_TYPE` at declaration, so it can never be proven read-authority and
+  never reaches a route. The M4 name heuristic is
   retired; a head named `FalseReadCapability` that declares `DbWrite` is
   `E_GET_SAFETY`, while a `DbRead`-typed parameter passes because of the
   declaration. Violations are reported at declaration time, before any body
@@ -1249,8 +1250,8 @@ Dispatch reads the **declared tables** (M18b). A capability head resolves to a
 gym family through the interfaces its world provides: `DbRead` is the db
 family, `FsRead`/`FsWrite` the fs family, and so on. An interface-typed
 parameter binds to the demonstrated capability that provides it, so
-`fn main(db: DbRead)` runs against the ScratchDb. M26 removes the name-based
-fallback for an undeclared `*Capability` head: only declared heads bind, and a
+`fn main(db: DbRead)` runs against the ScratchDb. M26 removed the name-based
+fallback: only declared heads bind, and a
 Base-declared head keeps its shipped family. `Gym.VerifyWorld` checks at startup that every declared method of
 the demo world's provided capabilities exists in the backing family, and the
 world's narrowed method set is enforced at the call (`db.delete` is refused
@@ -1653,7 +1654,7 @@ belay/
   check/typename.go          # M24 signature type-name resolution (E_UNKNOWN_TYPE,
                              #   two-tier: unapplied unknown heads error, applied
                              #   heads are opaque schemes; Base type declarations);
-                             #   M26: an undeclared `*Capability` head is an error
+                             #   M26: an undeclared `Capability`-suffixed head is an error
   check/namedarg.go          # M24 named-argument enforcement (E_NAMED_ARG) against
                              #   Base/composite/interface parameter names; M26
                              #   user-interface names (Base-collision fix) + ambiguity
@@ -1872,9 +1873,8 @@ Lean-formalizable kernel behind it is not built yet.
   call such as `Report.render`, or a field that a v0 row does not have. The
   interpreter's errors are the M2 opacity becoming visible, not a checker bug.
 - Capability-to-gym mapping reads the declared world tables (M18b): a head's
-  family comes from the interfaces it provides, and the name-based mapping
-  (type head contains `Fs`, `Db`, ...) survives only for an undeclared
-  `*Capability` head. A capability the `demo` world does not provide is
+  family comes from the interfaces it provides; an undeclared head is
+  `E_UNKNOWN_TYPE`, so no name-based fallback is reachable. A capability the `demo` world does not provide is
   `E_WORLD` at check/run; a capability outside the profile is bound as a stub
   whose first call names the gap.
 - ScratchDb rows are generic v0 columns (`id`, `name`, `tag`, `value`), not

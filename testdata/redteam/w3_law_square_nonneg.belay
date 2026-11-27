@@ -1,0 +1,6 @@
+# Natural-looking false invariant: "a square is non-negative" is false under
+# wraparound (e.g. n = 3037000500 -> n*n wraps negative), but is it true on the
+# sampler's exact 9-value domain?
+law square_nonneg:
+  for n: Int
+  0 <= n * n

@@ -152,7 +152,9 @@ heads. The rule is two-tier: an **unapplied** unknown head is
 a legal **opaque type scheme** (`Principal<Student>`, `Report<Private>`) whose
 arguments are part of the opaque type and are not resolved separately; a
 **known** head resolves its arguments, so `List<Ghost>` is still an error. An
-unapplied `*Capability` head remains the legacy boundary, not a typo.
+unapplied `Capability`-suffixed head is `E_UNKNOWN_TYPE` with did-you-mean
+candidates (M26); the historical `*` prefix was never part of the grammar, so
+this is neither a typo nor an open legacy seam.
 
 Two file-level extensions sit outside `Decl` because they are pragmas, not
 declarations:
@@ -266,7 +268,7 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
    then branch's VCs and its negation in the else branch's VCs. Branches only
    add assumptions, so provability is monotone.
 5. **Base condition verbs.** `is_positive`, `is_zero`, `is_negative`,
-   `is_empty`, `nonempty`, `in_range(lo, x, hi)`, `expired(now, t)`,
+   `is_empty`, `nonempty`, `in_range(value, lo, hi)`, `expired(now, t)`,
    `is_less_than`, `is_at_most`, `is_equal`, `is_not_equal`,
    `is_greater_than`, `is_at_least`, `divisible_by(x, n)`. Int-shaped verbs
    have fragment-decidable SMT encodings (`is_negative(n)` is `(< n 0)`);
@@ -920,8 +922,8 @@ Rules:
    transitive `extends` set including itself. The closure of a capability head
    is the union of its declared interfaces' closures. The closure is the
    capability's authority and its callable method surface. A parameter may be
-   typed with an interface name, a capability head, or a legacy
-   `*Capability` head; all three are authority-shaped. An interface or head
+   typed with an interface name or a declared capability head; both are
+   authority-shaped. An interface or head
    declared in one file is visible in every file of a project.
 3. **Contract obligations at impls.** An interface method's `requires` /
    `ensures` lines are the implementation's obligations and the caller's
@@ -948,8 +950,9 @@ Rules:
    through the closure to the declared signature, so its **return type is
    known**. `Unknown` is retired for declared heads: `db.row(1)` on a
    `DbRead`-shaped value is a `Row`, and returning it where `String` is
-   declared is `E_TYPE`. An undeclared `*Capability` head has no declaration to
-   trust, so its methods stay honestly opaque (`Unknown`). An undeclared method
+   declared is `E_TYPE`. An undeclared `Capability`-suffixed head is
+   `E_UNKNOWN_TYPE` (M26), so no unnamed authority surface remains to keep
+   opaque. An undeclared method
    on declared authority is `E_TYPE` with the declared method list as a hint.
 6. **Precise `E_NO_CAP`.** Capability compatibility is declared. A required
    **interface** is satisfied when the provided authority's closure includes
@@ -1019,7 +1022,7 @@ Rules:
     capability compatibility, impl obligations, and GET-safety. M18b extends the
     same tables to the runtime (see the M18b section): capability dispatch
     reads the declared interface sets, with the type-head name mapping only as
-    the fallback for an undeclared `*Capability` head.
+    the fallback for a declared head; an undeclared head is `E_UNKNOWN_TYPE`.
 11. **Errors.** `E_INTERFACE` covers malformed declarations and impls: unknown
     `extends` target, inheritance cycle, conflicting method in a composed set,
     unknown capability interface, missing/extra/duplicate impl methods, and
@@ -1077,11 +1080,11 @@ Rules:
    parameter the world does not provide is `E_WORLD`, reported at the
    declaration, naming the missing authority and listing what the world does
    provide.
-5. **The legacy boundary (relaxation).** Worlds govern **declared** authority.
-   An undeclared `*Capability` head is not governed by worlds: there is no
-   declaration to profile, so it keeps M18a's honest opaque, name-dispatched
-   behavior. This preserves the semantics of pre-world programs and keeps the
-   boundary explicit.
+5. **The legacy boundary (closed by M26).** Worlds govern **declared**
+   authority. An undeclared `Capability`-suffixed head is `E_UNKNOWN_TYPE`, so
+   no name-dispatched opaque surface reaches the world machinery; declared
+   heads are governed, and pre-world programs that spelled a declared head keep
+   their semantics.
 6. **Runtime dispatch via declared tables.** A capability head resolves to a
    gym family through the interfaces its world provides (`DbRead`/`DbWrite` ->
    db, `FsRead`/`FsWrite` -> fs, `NetSend` -> net, `Clock`, `Random`, `Print`,
@@ -1695,15 +1698,16 @@ M25 closes the M9a limitation. A Base condition verb is no longer
 citation-only: it is also a **Bool-valued call expression**, so
 `let ok = is_positive(n)` types and executes like any other Bool expression.
 
-1. **Value position is a call.** `is_positive(n)`, `in_range(lo, x, hi)`,
+1. **Value position is a call.** `is_positive(n)`, `in_range(value, lo, hi)`,
    `divisible_by(x, n)`, `is_empty(s)`, and the rest of
    `syntax.BaseConditionVerbs` type as `Bool` wherever an `Expr` is expected
    (a `let` initializer, a call argument, an operand, the final expression).
    Arity and the declared argument sorts are `E_TYPE`. Labels follow the M24
    rule **positionally**: the label at argument `i` must equal the verb's
    declared parameter name at `i`, exactly as in a citation
-   (`is_positive(value: n)` is accepted; `in_range(lo: 0, n, hi: 3)` is
-   `E_NAMED_ARG` because `lo` is not position 0's name). The arguments are
+   (`is_positive(value: n)` is accepted; `in_range(lo: 0, value: n, hi: 3)` is
+   accepted, while `in_range(lo: 0, n, hi: 3)` is `E_NAMED_ARG` because `lo` is
+   not position 0's name `value`). The arguments are
    full expressions, so they may evaluate effects, which are recorded
    normally.
 2. **One semantics.** The interpreter and the C backend lower a value call
@@ -1768,7 +1772,7 @@ syntax; it tightens the rules the existing surface is checked against.
 6. **Dispatch typing.** A dispatch subject's type must equal the partition
    law's quantifier type, and a Base-verb partition member must accept that
    type; a mismatch is `E_DISPATCH` at check time.
-7. **The undeclared capability seam is closed.** An unapplied `*Capability`
+7. **The undeclared capability seam is closed.** An unapplied `Capability`-suffixed
    type name that is not declared is `E_UNKNOWN_TYPE` with did-you-mean. The
    gym binds only declared heads (Base-declared heads keep their shipped
    family); the old name-based dispatch of an unchecked head is gone.

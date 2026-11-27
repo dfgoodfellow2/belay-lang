@@ -31,20 +31,27 @@ func collectVerbParams(decls []syntax.Decl) map[string][]string {
 }
 
 // namedParamNames returns the declared parameter names for a cited verb, if the
-// vocabulary declares any: a Base condition verb, a composite verb, or an
-// interface method. ok is false for opaque citations (core verbs, `smt.*`,
+// vocabulary declares any: a user-interface method, a composite verb, or a Base
+// condition verb. ok is false for opaque citations (core verbs, `smt.*`,
 // interface names), which are exempt. ambiguous is true when an interface
 // method is declared with conflicting parameter names: the caller must report
 // that rather than silently skipping the check (S11).
+//
+// M30 (F-03): a USER declaration takes precedence over a same-named Base
+// condition verb. Before M30 a user interface method named `is_equal` was
+// shadowed by the Base verb's argument names, so a mislabeled citation checked
+// green — the silent skip M26 rule 3 exists to eliminate.
 func (c *checker) namedParamNames(callee string) (names []string, ok, ambiguous bool) {
-	if base, ok := syntax.LookupBaseConditionVerb(callee); ok {
-		return base.ArgName, true, false
+	if c.auth != nil {
+		if names, ok, ambiguous := c.auth.methodParamNames(callee); ok || ambiguous {
+			return names, ok, ambiguous
+		}
 	}
 	if names, ok := c.verbParams[callee]; ok {
 		return names, true, false
 	}
-	if c.auth != nil {
-		return c.auth.methodParamNames(callee)
+	if base, ok := syntax.LookupBaseConditionVerb(callee); ok {
+		return base.ArgName, true, false
 	}
 	return nil, false, false
 }

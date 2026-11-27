@@ -136,7 +136,7 @@ func TestTestCorpusPass(t *testing.T) {
 	if sum.Counts.Fail != 0 {
 		t.Fatalf("counts = %+v, want no failures\n%s", sum.Counts, stdout)
 	}
-	if sum.Counts.Total != sum.Counts.Pass+sum.Counts.Unproven+sum.Counts.Unsampleable {
+	if sum.Counts.Total != sum.Counts.Pass+sum.Counts.Fail+sum.Counts.Sampled+sum.Counts.Unproven+sum.Counts.Unsampleable {
 		t.Fatalf("counts do not add up: %+v", sum.Counts)
 	}
 }

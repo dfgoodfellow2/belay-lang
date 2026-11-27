@@ -46,12 +46,15 @@ const defaultCorpusDir = "testdata/redteam"
 // testVerdict is one structured test outcome. The vocabulary deliberately
 // mirrors the proof verdicts: pass is a decided success, fail is a decided
 // failure, unproven is an honest "the gate could not decide", and unsampleable
-// is an honest "the concrete sampler cannot stand in for this claim".
+// is an honest "the concrete sampler cannot stand in for this claim". sampled
+// (M30) is evidence: the law held on every concrete input the bounded sampler
+// tried, which is NOT a proof and must never be counted as `pass`.
 type testVerdict string
 
 const (
 	testPass         testVerdict = "pass"
 	testFail         testVerdict = "fail"
+	testSampled      testVerdict = "sampled"
 	testUnproven     testVerdict = "unproven"
 	testUnsampleable testVerdict = "unsampleable"
 )
@@ -73,10 +76,13 @@ type testRecord struct {
 	Reason  string      `json:"reason,omitempty"`
 }
 
-// testCounts summarizes a run. Total counts every record.
+// testCounts summarizes a run. Total counts every record. pass and sampled are
+// separate counts: a sampled-only law is evidence, not a decision, so it never
+// satisfies an all-pass CI bar (M30).
 type testCounts struct {
 	Pass         int `json:"pass"`
 	Fail         int `json:"fail"`
+	Sampled      int `json:"sampled"`
 	Unproven     int `json:"unproven"`
 	Unsampleable int `json:"unsampleable"`
 	Total        int `json:"total"`
@@ -180,6 +186,8 @@ func countTests(tests []testRecord) testCounts {
 			c.Pass++
 		case testFail:
 			c.Fail++
+		case testSampled:
+			c.Sampled++
 		case testUnproven:
 			c.Unproven++
 		case testUnsampleable:
@@ -267,7 +275,10 @@ func testOneFile(path string, seed int64) []testRecord {
 			case interp.LawViolated:
 				rec.Verdict = testFail
 			case interp.LawSampled:
-				rec.Verdict = testPass
+				// M30: passing samples are evidence, not proof. The verdict is
+				// `sampled`, visibly distinct from `pass`, so a sampled-only law
+				// never satisfies an all-pass CI bar.
+				rec.Verdict = testSampled
 			default:
 				rec.Verdict = testUnsampleable
 			}
@@ -276,11 +287,14 @@ func testOneFile(path string, seed int64) []testRecord {
 	}
 
 	if len(tests) == 0 {
+		// A named file with no law and no contract claim tested nothing. Say so
+		// honestly (rule 10): a synthetic `pass` would hide an empty or
+		// accidentally filtered suite (Kimi wave-3 F4).
 		tests = append(tests, testRecord{
 			Name:    name,
 			Kind:    testClaim,
-			Verdict: testPass,
-			Reason:  "no laws or contract claims",
+			Verdict: testUnsampleable,
+			Reason:  "no laws or contract claims were selected",
 		})
 	}
 	return tests
@@ -296,42 +310,53 @@ func renderErrorCodes(errs belayerr.List) string {
 	return strings.Join(codes, ", ")
 }
 
-// runCorpus executes every fixture in dir with its sidecar expectation. The
-// fixture set and sidecars are both enumerated so a missing or orphaned
-// expectation is a visible failure, not a silent skip.
+// runCorpus executes every fixture under dir with its sidecar expectation,
+// walking subdirectories recursively (M30). A nested fixture is executed, not
+// silently skipped: a missing sidecar or an orphaned sidecar at any depth is an
+// explicit fail record (rule 10). Display names are relative to dir so nested
+// entries stay unambiguous.
 func runCorpus(dir string, seed int64) []testRecord {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	type fixture struct {
+		path string
+		rel  string
+	}
+	var fixtures []fixture
+	sidecars := make(map[string]bool)
+	walkErr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(dir, path)
+		if rerr != nil {
+			rel = d.Name()
+		}
+		name := d.Name()
+		switch {
+		case strings.HasSuffix(name, ".belay.expect"):
+			sidecars[rel] = true
+		case strings.HasSuffix(name, ".belay"):
+			fixtures = append(fixtures, fixture{path: path, rel: rel})
+		}
+		return nil
+	})
+	if walkErr != nil {
 		return []testRecord{{
 			Name:    "corpus " + dir,
 			Kind:    testCorpus,
 			Verdict: testFail,
-			Reason:  "read corpus: " + err.Error(),
+			Reason:  "read corpus: " + walkErr.Error(),
 		}}
 	}
-
-	fixtures := make([]string, 0, len(entries))
-	sidecars := make(map[string]bool)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if strings.HasSuffix(name, ".belay") {
-			fixtures = append(fixtures, filepath.Join(dir, name))
-		}
-		if strings.HasSuffix(name, ".belay.expect") {
-			sidecars[name] = true
-		}
-	}
-	sort.Strings(fixtures)
+	sort.Slice(fixtures, func(i, j int) bool { return fixtures[i].rel < fixtures[j].rel })
 
 	var tests []testRecord
 	seen := make(map[string]bool, len(fixtures))
-	for _, path := range fixtures {
-		base := filepath.Base(path)
-		seen[base+".expect"] = true
-		tests = append(tests, runCorpusEntry(path, seed))
+	for _, f := range fixtures {
+		seen[f.rel+".expect"] = true
+		tests = append(tests, runCorpusEntry(f.path, f.rel, seed))
 	}
 
 	// Orphaned sidecars would otherwise accumulate silently after a rename.
@@ -353,33 +378,34 @@ func runCorpus(dir string, seed int64) []testRecord {
 	return tests
 }
 
-// runCorpusEntry reads one fixture's sidecar and executes the chosen gate.
-func runCorpusEntry(path string, seed int64) testRecord {
-	base := filepath.Base(path)
+// runCorpusEntry reads one fixture's sidecar and executes the chosen gate. name
+// is the fixture's path relative to the corpus root (used in records and
+// reasons); path is the filesystem path (used to read the fixture and sidecar).
+func runCorpusEntry(path, name string, seed int64) testRecord {
 	sidecarPath := path + ".expect"
-	rec := testRecord{Name: base, Kind: testCorpus}
+	rec := testRecord{Name: name, Kind: testCorpus}
 	data, err := os.ReadFile(sidecarPath)
 	if err != nil {
 		rec.Verdict = testFail
-		rec.Reason = "missing expectation sidecar " + base + ".expect"
+		rec.Reason = "missing expectation sidecar " + name + ".expect"
 		return rec
 	}
 	var exp corpusExpectation
 	if err := json.Unmarshal(data, &exp); err != nil {
 		rec.Verdict = testFail
-		rec.Reason = "decode " + base + ".expect: " + err.Error()
+		rec.Reason = "decode " + name + ".expect: " + err.Error()
 		return rec
 	}
 	if exp.Expect == "" {
 		rec.Verdict = testFail
-		rec.Reason = base + ".expect has no `expect` value"
+		rec.Reason = name + ".expect has no `expect` value"
 		return rec
 	}
 
 	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed)
 	if !ok {
 		rec.Verdict = testFail
-		rec.Reason = "unknown tool in " + base + ".expect: " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
+		rec.Reason = "unknown tool in " + name + ".expect: " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
 		return rec
 	}
 

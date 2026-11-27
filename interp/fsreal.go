@@ -408,6 +408,12 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 		if !ok {
 			return nil, belayerr.Confined(line, col, method, raw, g.fsRoots)
 		}
+		// The delete denial model (M30, documented): a path that lexically
+		// escapes the roots is E_FS_CONFINE; a path whose symlink resolution
+		// fails (a dangling link or a missing target) is E_RUNTIME
+		// "no such file in the confined fs"; a path that resolves through a
+		// link to outside every root is E_FS_CONFINE again. Missing-in-root is
+		// a value-shaped absence, while an escape is an authority denial.
 		resolved, rerr := filepath.EvalSymlinks(req)
 		if rerr != nil {
 			return nil, belayerr.Runtime(line, col,
