@@ -516,7 +516,7 @@ Rules:
    therefore decided by linear arithmetic:
    `ensures smt.eq(out_len, 6)` over a concatenation of literals is PROVEN.
    Let-inlining substitutes the rewritten length term at claim use sites, so
-   the claims language itself is unchanged in M10 (monotone, per rule 8); M12
+   the claims language itself is unchanged in M10 (monotone, per P3); M12
    later widens claim term positions to state the same sums inside a law.
 6. **Emitter rationale.** `++`, `to_str`, and `quote` are the surface an
    SMT-LIB2 emitter written in Belay needs: terse string building without
@@ -1403,6 +1403,27 @@ There is exactly one formatted form. Everything below is enforced by
 Round-trip invariant: `Format(Parse(x))` is a fixed point, and
 `Parse(Format(Parse(x)))` equals `Parse(x)` as an AST.
 
+## Design rules (the distilled book)
+
+Canonical as of session 88 (2026-11-27). The eleven-rule book is retired; design
+rules are cited by pillar+letter. The full text lives in the design note
+(`## Design rules (the distilled book)`); this is the citation key.
+
+- **PROVABLE** — **P1** the signature is the review surface; **P2** undecided
+  teaches, refuted rejects; **P3** provability only grows (a named soundness
+  retraction is the one permitted regression); **P4** policies are provable,
+  mechanisms are auditable.
+- **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
+  (including the executing artifact); **S3** scoping is total.
+- **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
+  next move; **A2** knobs are declared, not ambient.
+
+**The `.belay-policy` pattern (S2) — DECIDED, NOT LANDED.** Dangerous-operation
+flags (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`) will
+only *select* among grants pre-authorized in a human-owned `.belay-policy` file;
+an agent-created policy is refused. Until it lands, the flags remain the trusted
+surface exactly as documented below. This is a named follow-up, not a claim.
+
 ## Contract rules (from the design record)
 
 1. **Symbol citation only (M20 exception: leading `!`).** A contract line is
@@ -1558,7 +1579,8 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    `belay check` reports
    `E_FOREIGN: foreign `X` is trusted but has no audit grant`. The deliberate
    escape is `--allow-unaudited-trusted` (on `check`, `run`, `proof`). Source
-   alone cannot confer trust.
+   alone cannot confer trust. (Decided, not landed: this flag will only select a
+   grant pre-authorized in a human-owned `.belay-policy` file — S2, session 88.)
 
    **Honesty note (M26, updated by M32).** The sandboxed foreign tier isolates
    the network (`unshare -r -n`) and, since M32, confines the filesystem with a
@@ -2003,7 +2025,7 @@ the first), for the same reason: `InterfaceDecl` has no type parameters, so a
 variadic forward to an arbitrary task signature cannot be declared. The checker
 resolves the **string literal** name to a same-file `fn` and types the remaining
 arguments positionally against that fn's declared parameter types (see
-`check.checkSpawnMethod`). This is a rule-11 dispatch: the literal's *content*
+`check.checkSpawnMethod`). This is an S2 dispatch: the literal's *content*
 is resolved and type-checked, not trusted by spelling. A computed name, an
 unknown name, a route, a generic task, or a cross-file task is `E_TYPE`; there
 is no dynamic spawn in v1 (no fn values exist).
@@ -2059,7 +2081,7 @@ poll itself (that join never terminates).
 ### A crash is a value; a hidden crash is not
 
 A failure inside a spawned task is `TaskStatus.crashed(reason)` — data the
-poller observes, never interpreter death (rule 10). Reporting a terminal status
+poller observes, never interpreter death (S1). Reporting a terminal status
 marks the crash observed. At the end of the run, a crashed task that was **never
 polled** fails the run closed with `E_RUNTIME` naming the task and its reason:
 a crash is a value, but a value nobody looked at is a lost failure. An `ok`
@@ -2139,7 +2161,7 @@ world local {
 }
 ```
 
-Roots are **content-checked at load** (rule 11): each declaration is resolved
+Roots are **content-checked at load** (S2): each declaration is resolved
 relative to the source file's directory, symlink-resolved, and must name an
 existing directory. Duplicates collapse in declaration order. A bad root is
 `E_WORLD`, in both tiers — the declaration is a claim about the deployment, not
@@ -2251,12 +2273,12 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    (`String`, `Route<StudentData>`, `AuditEvent`, ...) or whose claim calls a
    predicate (a citation such as `divisible_by` or
    `requires_identity_binding`) is recorded `unsampleable` with the reason. It
-   is never silently skipped or counted as a pass (rule 10).
+   is never silently skipped or counted as a pass (S1).
 4. **Contract claims reuse `check`.** The z3-free prover's `ensures` and law
    records become `claim` tests: `proven` -> `pass`, `violated` -> `fail`,
    `unproven` -> `unproven` (non-fatal). This mirrors the existing boundary:
    `belay check` teaches, `belay proof` enforces.
-5. **The corpus expectation is content, not a name (rule 11).** Every
+5. **The corpus expectation is content, not a name (S2).** Every
    `testdata/redteam/name.belay` has a sidecar `name.belay.expect`:
    `{"tool": "check|proof|run", "expect": "ok|E_CODE"}`. The runner executes
    that gate in-process, extracts the first diagnostic code from stderr, and
@@ -2330,7 +2352,7 @@ SourceGrant := ".belay-audit"                       # human-owned, ABOVE the sou
    `check`, `proof`, `run`, `test`, and `build` share the resolver, so the
    verdict on identical bytes cannot depend on the caller's working directory.
    A NAME granted on more than one line grants nothing and is an explicit
-   `E_FOREIGN` ambiguity: the human line must be unique (rule 10). The
+   `E_FOREIGN` ambiguity: the human line must be unique (S1). The
    content-hash pin still binds the audited declaration (M26).
 7. **Named-argument precedence.** A user interface method declaration takes
    precedence over a same-named Base condition verb, so a citation label is
@@ -3120,7 +3142,7 @@ constructor for them; writing an impl body would require inventing the
 constructor the seal exists to deny. The production implementation is the
 audited foreign plus the interpreter backend, and the Belay-side authority
 surface is the foreign declaration and its hash pin. This is a stated fragment
-limit, not a silent gap (rule 11).
+limit, not a silent gap (S2).
 
 ### Selection and the audit gate
 

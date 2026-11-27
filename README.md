@@ -316,7 +316,9 @@ honestly UNKNOWN, while the bitblast tier remains the complete-for-wrapping
 backstop); the field-claim interval prover likewise refuses overflow-possible
 terms and records a runtime `FieldCheck`. **`foreign trusted` requires a
 human-owned audit grant** (`.belay-audit`, project root); source alone cannot
-confer trust, and `--allow-unaudited-trusted` is the documented escape.
+confer trust, and `--allow-unaudited-trusted` is the documented escape (decided,
+not yet landed: the flag will only select a grant pre-authorized in a
+human-owned `.belay-policy` file — S2, session 88).
 **`len` on a map literal with duplicate keys is honest** (uninterpreted, never
 the entry count). And **`belay check` runs the z3-free decidable fragment**:
 a conservative interval prover decides linear contract claims (proven / violated
@@ -444,7 +446,7 @@ law, with real concurrency deferred to M28.
 
 - **The type.** `chan<T>` is an applied Base type constructor, following the
   `Result<T, E>` / `List<T>` pattern. Because `chan` is a *known* Base head,
-  `chan<Ghost>` resolves its argument and is `E_UNKNOWN_TYPE` (rule 10);
+  `chan<Ghost>` resolves its argument and is `E_UNKNOWN_TYPE` (S1);
   an unknown applied scheme (`Principal<Student>`) stays opaque as before. A
   bare `chan` is the element-unresolved form a `new` call returns.
 - **The verbs.** Four Base capability interfaces ship in the Base position and
@@ -500,7 +502,7 @@ always produce the same execution, byte for byte.
   `spawn("worker", args...)`: the first argument is a **string literal** naming
   a same-file `fn`, and the remaining arguments are bound positionally to that
   function's declared parameters. The checker resolves the literal's *content*
-  to the declaration and type-checks every argument against it (rule 11:
+  to the declaration and type-checks every argument against it (S2:
   content, not spelling, earns the dispatch) — which is how a task can receive
   a `ChanCapability` or a `chan<Int>`, and therefore how it gets a channel
   without global state. A computed name, an unknown name, a route, a generic
@@ -568,7 +570,7 @@ real host I/O that is structurally confined to them.
   }
   ```
 
-  Roots are **content-checked at load** (rule 11): resolved relative to the
+  Roots are **content-checked at load** (S2): resolved relative to the
   source file, symlink-resolved, and required to be an existing directory. A bad
   root is `E_WORLD` in both tiers. The first root is the **primary** root.
 - **The two tiers.** `belay run --world local prog.belay` runs the world in the
@@ -619,7 +621,7 @@ readable result. `belay test` is that command.
   unproven, unsampleable, total}}`. Exit 0 means no `fail`; exit 1 means at
   least one.
   `unproven` and `unsampleable` are explicit outcomes, not failures: they say
-  what the gate cannot decide rather than hiding it (rule 10).
+  what the gate cannot decide rather than hiding it (S1).
 - **Laws are executed against concrete inputs.** For each central law,
   `belay test` binds the quantifier variables to a small deterministic domain
   (`-2..2` plus the int64 boundaries `MinInt64`, `MinInt64+1`,
@@ -646,7 +648,7 @@ readable result. `belay test` is that command.
   enforces.
 - **The corpus is content-anchored.** Each fixture in `testdata/redteam/` has a
   sidecar `name.belay.expect` with `{"tool": "check|proof|run", "expect":
-  "ok|E_CODE"}` (rule 11: the expectation is explicit content, not a naming
+  "ok|E_CODE"}` (S2: the expectation is explicit content, not a naming
   convention). The runner executes the chosen gate in-process, extracts the
   first diagnostic code, and compares it. A missing or orphaned sidecar is a
   failure, not a skip. For `run` entries the fixture is executed twice at the
@@ -723,7 +725,7 @@ directory.
   `run`, `test`, and `build` share the resolver, so the same bytes get the same
   verdict from any working directory (the old CWD-vs-source divergence is
   gone). A name granted on more than one line grants nothing and is an explicit
-  `E_FOREIGN` ambiguity: the human line must be unique (rule 10). The
+  `E_FOREIGN` ambiguity: the human line must be unique (S1). The
   `ForeignHashMismatch` hint labels the current declaration and the pinned hash
   correctly; `proof` accepts `--allow-unaudited-trusted`; `build` accepts any
   trust tier and lets the C backend's foreign refusal (`E_BUILD`) be the single
@@ -762,7 +764,7 @@ fs closed.
 ## M31 the ergonomic slice: the compiler teaches at the moment of need
 
 M31 acts on the session-74 retrospective, the first evidence base for the
-"ergonomics are agent-relative" rule: an interview with the agent that wrote
+agent-first ergonomics principle (A1): an interview with the agent that wrote
 most of the codebase. Two arcs, both user-decided.
 
 - **Batch 1 — dispatch as an expression (the statement/value seam closed).**
@@ -1853,7 +1855,7 @@ loop syntax. A real program today is therefore a pipeline of capability calls,
 field reads, same-file function calls, builtin-method calls, and recursion
 guarded by `when` (the M11 emitter is the first real customer). Operators do not
 change the claim language: claims keep their own tier, and body arithmetic only
-enters proofs as terms via let-inlining (the monotone-provability rule).
+enters proofs as terms via let-inlining (the monotone-provability rule, P3).
 
 ### `belay build` and the C backend (M5b)
 
@@ -2457,6 +2459,29 @@ record, including the worked examples that `testdata/` encodes.
 - Design note:
   `~/vault-redacted/Brain/topics/programming/security-first-agent-first-language-design.md`
 - Grammar (this repo): [`docs/GRAMMAR.md`](docs/GRAMMAR.md)
+
+### Design rules (the distilled book)
+
+Design rules are cited by pillar+letter as of session 88 (2026-11-27), when the
+eleven-rule book was distilled to **nine rules under three pillars**. The
+canonical text lives in the design note (section `## Design rules (the distilled
+book)`); this is the citation key:
+
+- **PROVABLE** — **P1** the signature is the review surface; **P2** undecided
+  teaches, refuted rejects; **P3** provability only grows (a named soundness
+  retraction is the one permitted regression); **P4** policies are provable,
+  mechanisms are auditable.
+- **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
+  (including the executing artifact); **S3** scoping is total.
+- **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
+  next move; **A2** knobs are declared, not ambient.
+
+**`.belay-policy` — DECIDED, NOT LANDED (S2).** Dangerous-operation flags
+(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`) will only
+*select* among grants pre-authorized in a human-owned `.belay-policy` file; an
+agent-created policy is refused. Until the implementation lands, the flags remain
+the trusted surface exactly as documented in the sections above. This is a named
+follow-up, not a claim.
 
 The compiler follows its own rules: kernel-adjacent code is human-reviewed
 from commit one, and a `--verdict` path is reserved from the start. The flag
