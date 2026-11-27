@@ -150,12 +150,14 @@ bounds, `m.get(k)` missing, and `xs.first()` on an empty list now return
 `Result.err(LookupError.out_of_bounds | missing_key | empty)` in **both**
 runtimes, where they previously crashed. `LookupError` is a Base error enum;
 user errors are declared enums, and a nullary case is a value
-(`AuthError.denied`). The one handling idiom is **enum dispatch**:
-`dispatch r on Result { when ok(v) { ... } when err(e) { ... } }` binds the
-payload at its substituted type. The `?` operator and expression-position
-dispatch/unwrap are **deferred** (pending gym data), recorded as the next
-ergonomic step; a Result is handled at a boundary by dispatching, or propagated
-outward as a value.
+(`AuthError.denied`). The one handling idiom is **dispatch**, in both
+positions: statement dispatch
+(`dispatch r on Result { when ok(v) { ... } when err(e) { ... } }` binds the
+payload at its substituted type) and, since **M31**, the value form
+`let label = dispatch kind on partition { ... }` / a trailing dispatch that is
+the body's value. The **`?` operator** remains deferred (pending gym data);
+with value-position dispatch a Result is either handled at a boundary or
+propagated outward as a value, with no sentinel return.
 
 M17 makes the strings section **ergonomic and provable**. **Interpolation**
 (`"Hi $name, n=${n + 1}"`) parses into segments — not desugared, so canonical
@@ -381,9 +383,11 @@ verification rather than a new mechanism: **capability methods already work in
 value position** — a let-bound `Result`, a call argument, an interpolated
 part, and a returned capability call all keep the interface's declared return
 type and still record their effect — so M25 pins that behavior across check,
-run, and C instead of changing it. **Branch extraction remains
-dispatch-statement**: dispatch was never an expression, and M25 does not make
-it one. The one precision gap the recon found is closed too: a field read on a
+run, and C instead of changing it. Branch extraction was
+**dispatch-statement** at M25; **M31 adds the value form** (dispatch is an
+atom, and a returned/let-bound dispatch yields the taken branch's value), while
+the statement form keeps discarding branch values. The one precision gap the
+recon found is closed too: a field read on a
 known enum (`db.row(2).name`) is now a check-time `E_TYPE` with a dispatch
 hint, instead of a green check followed by a run-time surprise.
 
@@ -748,6 +752,66 @@ documentation sweep. Deferred: OS-level filesystem sandboxing for the foreign
 harness (still cwd-only) and hard-link/FIFO real-fs exposure — recorded as the
 wave-3 residuals, not silently closed.
 
+## M31 the ergonomic slice: the compiler teaches at the moment of need
+
+M31 acts on the session-74 retrospective, the first evidence base for the
+"ergonomics are agent-relative" rule: an interview with the agent that wrote
+most of the codebase. Two arcs, both user-decided.
+
+- **Batch 1 — dispatch as an expression (the statement/value seam closed).**
+  `dispatch` is now a body atom: `let label = dispatch kind on partition { ... }`
+  and a top-level trailing dispatch both yield the taken branch's value. The
+  exhaustiveness check is identical in both positions (value position does not
+  skip it — that is pinned by a regression), and value mode agrees the branch
+  types with the ordinary branch join (`E_TYPE` naming both disagreeing
+  branches). The statement form is unchanged, including a trailing dispatch in
+  a nested branch, which keeps statement semantics so every pre-M31 program
+  means what it meant. An effect-only dispatch is a legal Unit value, so
+  handlers no longer need sentinel returns. The interpreter charges the value
+  form two ticks (expression node + dispatch) and the statement form one; the C
+  backend matches, and a tick-parity test pins it. The **M16-deferred
+  limitation is retired**; `?` remains deferred, as the retrospective asked
+  (expression dispatch first, so the failure path is never hidden).
+  One grammar decision keeps the form small: a dispatch inside a single-line
+  `${...}` hole is `E_PARSE` with "bind it first: `let x = dispatch ...`",
+  because its canonical form is a multi-line block.
+- **Batch 2 — the teaching bundle.**
+  - **Body-aware proving at check.** The z3-free prover now binds `result` to
+    the declared body's value for `fn`/`route` (impl methods already did), and
+    a reflexive comparison over the SAME linear term is decided even under
+    int64 wrapping (both sides are the same deterministic computation). The
+    retrospective's trivial identity `ensures smt.eq(result, n)` with body `n`
+    is therefore **PROVEN at `belay check`**, not an alarming "unproven";
+    genuinely unbounded relations stay honestly unproven.
+  - **Proving-context hint.** A construction-site field claim that records a
+    runtime guard now carries a `hint` in the INFO `field_checks` JSON:
+    "this claim is a runtime guard; it is provable inside a `when` branch that
+    establishes it (and by the caller's `requires`)".
+  - **Opaque-vocabulary wording.** `E_UNKNOWN` for an intentionally-opaque
+    verb citation says "this claim is opaque by design; `belay proof` will not
+    decide it" and never suggests rewriting the claim (`VC.OpaqueCitation`
+    distinguishes a cited seam from an untranslatable claim).
+  - **Citation-only `when` hint.** `when a < b` teaches the reviewed repair:
+    "name the predicate so it can be reviewed: `let a_first = a < b`".
+  - **Bool literals.** `true`/`false` are reserved body atoms with real Bool
+    values, so `fn f() -> Bool { true }` checks green and interpolation renders
+    `true`.
+  - **Unit bodies + the honesty check.** A body whose final statement is an
+    effect (`print`/`send`/a trailing `when` with no else) ends implicitly in
+    Unit, so no sentinel return is needed. The checker now requires the
+    declared return type to accept Unit: the previously check-green/run-red
+    hole (`fn f() -> Int {}`) is `E_TYPE "got Unit, want Int"`. One existing
+    route fixture was corrected to declare `-> Unit` rather than weakening the
+    check.
+
+**Real vs deferred.** Real: value-position dispatch (both forms, both
+runtimes), the branch-type agreement, tick parity, the body-aware check
+decision, all four teaching diagnostics, Bool literals, and Unit bodies with
+the honesty check. Deferred: `?` (still pending gym data), a single-line
+dispatch rendering for interpolation holes (the restriction is the reviewed
+path), and the retrospective's broader onboarding items (proof literacy,
+C-backend fragment breadth), which are not language-surface fixes.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
@@ -772,7 +836,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M30
+## Status: M31
 
 | Piece | State |
 |---|---|
@@ -946,6 +1010,15 @@ base kept small and machine-checked.
 | Sampled-only law verdict is `sampled` with its own count, never `pass`; a claim-free file is `unsampleable` (M30) | done |
 | Recursive corpus discovery (nested fixtures/sidecars explicit); named-arg user precedence over Base verbs (M30) | done |
 | M22 refined: an undecided claim teaches, a decided-violated claim is a fatal `E_COUNTEREXAMPLE` (M30) | done |
+| Dispatch in value position: `let x = dispatch ...` and a top-level trailing dispatch yield the taken branch's value; statement form unchanged (M31) | done |
+| Value-mode dispatch agrees every branch type (`E_TYPE` naming both), and exhaustiveness is checked identically in both positions (M31) | done |
+| Dispatch-expression tick parity: interp and C charge 2 (value) / 1 (statement); a `${...}` hole rejects dispatch with "bind it first" (M31) | done |
+| Body-aware check proving: fn/route `result` binds to the body, reflexive linear terms decide under wrapping; unbounded claims stay unproven (M31) | done |
+| INFO `field_checks` carry the proving-context hint (`when` branch + caller `requires`) (M31) | done |
+| `E_UNKNOWN` for an opaque verb citation says "opaque by design", never a rewrite suggestion (M31) | done |
+| Operator `when` conditions teach "name the predicate: `let a_first = a < b`" (M31) | done |
+| `true`/`false` are reserved Bool body atoms; they check, run, compile, and interpolate (M31) | done |
+| Unit bodies: a trailing effect (call / `when` without else) implies Unit; a non-Unit declared return is `E_TYPE "got Unit"` (M31) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_FS_CONFINE`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `test`, `build`, `migrate` (`-w`) | done |
@@ -1717,7 +1790,8 @@ belay/
                              #   duplicate expose/import qualifiers
   syntax/generics_test.go    # M20: generic fn/verb parse+canonical, comma rule,
                              #   Ordered laws, Base impls, `!` in laws/field claims
-  syntax/body.go             # body parser, canonical body rendering, block sites
+  syntax/body.go             # body parser, canonical body rendering, block sites;
+                             #   M31: dispatch atoms, Bool literals, Unit bodies
   syntax/conditions.go       # Base condition-verb table (is_positive, in_range, ...)
                              #   and the M23 core opaque contract vocabulary
   syntax/registry.go         # VERBS append-only and duplicate-name checks
@@ -1792,7 +1866,8 @@ belay/
                              #   body inlined as the predicate); M26
                              #   ProveImplLawsWithAuth resolves the project table
   check/dispatch.go          # partition-law extraction and dispatch coverage (E_DISPATCH);
-                             #   M26 subject/quantifier type equality
+                             #   M26 subject/quantifier type equality; M31 value-mode
+                             #   branch-type agreement (checkDispatchValue)
   check/redteam_wave2_test.go # M26 wave-2 regressions: undeclared heads, deep
                              #   print taint, route taint, arity, opaque `when`
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch;
@@ -1850,6 +1925,9 @@ belay/
   testdata/laws.expected.belay
   testdata/collision.belay   # two routes deriving student_report (E_COLLISION)
   testdata/types/            # M14a: field claims, taint fields, enum dispatch fixtures
+  testdata/types/open_account.belay # M31: construction guard hint in field_checks
+  testdata/unit_body.belay   # M31: effect-ending Unit body (no sentinel return)
+  testdata/opaque_claim.belay # M31: opaque citation, E_UNKNOWN "opaque by design"
   testdata/holes.belay       # two typed holes: call argument and return (E_HOLE)
   testdata/type_mismatch.belay # String returned where Int is declared (E_TYPE)
   testdata/proof_ok.belay    # one PROVEN law + one VACUOUS law
@@ -1900,6 +1978,7 @@ belay/
   backend/testdata/differential/arithmetic_branches.belay # M7.2 operators + `when` parity
   backend/testdata/differential/branches_statements.belay # statement-form branch parity
   backend/testdata/differential/dispatch_partition.belay # partition dispatch parity (M9b)
+  backend/testdata/differential/dispatch_expr.belay # M31 value-position dispatch parity
   backend/testdata/differential/full_gym.belay # every gym capability, one run
   backend/testdata/differential/functions_and_lists.belay # calls + collections compose
   backend/testdata/differential/unit_and_audit.belay # Unit values and the audit log

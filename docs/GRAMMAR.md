@@ -222,8 +222,8 @@ header ambiguous.
 ## M9a body grammar
 
 ```ebnf
-Body       := Stmt* (Expr | WhenExpr)?
-Stmt       := LetStmt | CallStmt | WhenStmt
+Body       := Stmt* (Expr | WhenExpr | DispatchExpr)?
+Stmt       := LetStmt | CallStmt | WhenStmt | DispatchStmt
 LetStmt    := "let" ident (":" Type)? "=" Expr
 CallStmt   := Postfix                      # bare call used for its effect
 WhenStmt   := WhenExpr                     # branch values discarded
@@ -231,10 +231,13 @@ Expr       := Binary
 Binary     := Unary (binop Unary)*         # precedence climbing, see the table
 Unary      := "-" Unary | Postfix
 Postfix    := Atom ( "(" Args? ")" | "." ident )*
-Atom       := sym | string | int | atom | "(" Expr ")" | WhenExpr | "..." |
+Atom       := sym | string | int | bool | atom | "(" Expr ")" | WhenExpr |
+              DispatchExpr | "..." |
               ListLit | MapLit | Comprehension          # M15 collection family
+bool       := "true" | "false"                        # M31 reserved atoms
 WhenExpr   := "when" Citation "{" Body "}"
               ("else" (WhenExpr | "{" Body "}"))?
+DispatchExpr := DispatchStmt                          # M31 value form
 ListLit    := "[" [ Expr ("," Expr)* [","] ] "]"
 MapLit     := "[" ":" "]"                            # empty map
             | "[" Expr ":" Expr ("," Expr ":" Expr)* [","] "]"
@@ -264,6 +267,14 @@ atom       := "." ident ("." ident)*        # atom literal, e.g. .report_read
    branch must end in a value. In statement position `else` is optional; a
    false condition with no `else` is a runtime error (`E_RUNTIME`: "when fell
    through — add an else branch"), never a silent skip.
+
+   **M31 unit bodies.** A body whose final statement is an effect ends
+   implicitly in Unit: a trailing bare call, or a trailing `when` **with no
+   `else`** (the audit_label pattern), which is therefore a statement, not a
+   value. A body ending in a `let` still requires a return expression. The
+   checker requires the declared return type to accept Unit; a non-Unit
+   declared return is `E_TYPE` ("got `Unit`, want `T`"), so the relaxation
+   never reintroduces a check-green/run-red body.
 4. **Branch assumptions (provability boost).** The condition is assumed in the
    then branch's VCs and its negation in the else branch's VCs. Branches only
    add assumptions, so provability is monotone.
@@ -392,11 +403,18 @@ Rules:
    partition law first". Partition laws are project-wide, so a dispatch may
    cite a law declared in another file. A z3 cover check (case conditions
    implying the law claim) is a future refinement.
-3. **Statement form only.** `dispatch` is a statement; branch values are
-   discarded. Cases are tried in order and the first true case runs. No true
-   case is a runtime error (`E_RUNTIME`, "dispatch fell through — partition
-   violated?"): it means the law was violated at runtime or the checker was
-   bypassed.
+3. **Statement form and value form (M31).** In statement position `dispatch`
+   discards its branch values. Since M31 it is also a body atom in value
+   position (`let x = dispatch ...`, a call argument, a top-level trailing
+   dispatch): the taken branch's value is the dispatch's value, and every
+   branch must agree on its type (`E_TYPE` naming both disagreeing branches; an
+   effect-only branch is Unit). Exhaustiveness is the same check in both
+   positions — value position never skips it. A dispatch that ends a **nested**
+   branch stays a statement (back-compat), and at top level a trailing dispatch
+   is the body's value. Cases are tried in order and the first true case runs.
+   No true case is a runtime error (`E_RUNTIME`, "dispatch fell through —
+   partition violated?"): it means the law was violated at runtime or the
+   checker was bypassed.
 4. **Branch assumptions.** Each case's condition is an assumption in that
    case's VCs, exactly as for `when`.
 5. **`match` is subsumed.** Type predicates are Bool verbs with partition
@@ -708,11 +726,13 @@ Rules:
    The label must be the enum name (`Result`); the case set is exhaustive by the
    declaration, and payload bindings are substituted from the subject's type
    arguments (`Result<Report, AuthError>` binds `v: Report`, `e: AuthError`).
-   Dispatch branch values are discarded in statement position. The **`?`
-   operator and expression-position dispatch / an unwrap operator are
-   deferred** (pending gym data); a Result is either handled at a boundary by
-   dispatching or propagated outward as a value. A branch body may bind lets and
-   perform effects; it may not yield a value to the surrounding expression.
+   Dispatch branch values are discarded in statement position; since **M31**
+   expression-position dispatch is real (see M31 below), so the same case set
+   can yield a value (`let label = dispatch ...`). Only the **`?` operator and
+   an unwrap operator remain deferred** (pending gym data); a Result is either
+   handled at a boundary by dispatching or propagated outward as a value. A
+   branch body may bind lets and perform effects; the value form requires every
+   branch to agree on a type.
 6. **The crash/Result boundary (the philosophy, per operation).**
 
    | Situation | Outcome |
@@ -1559,11 +1579,12 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    law-breakage set: div-by-zero, field-claim violations, and branch/dispatch
    fallthrough.
 
-   `dispatch` is a statement, not an expression, so a caller uses the payload
-   inside the branch. Value-position capability calls themselves work (M25):
-   `let r = db.row(1)` binds the `Result`, and the value may be passed to
-   another function or dispatch. What remains statement-only is **payload
-   extraction** (the M16-deferred boundary, re-scoped by M25):
+   At M22 a `dispatch` was a statement, so a caller used the payload inside
+   the branch. (M31 changed this: dispatch is an expression atom now, so
+   `let ok = dispatch ...` yields the branch value — see M31. The historical
+   example below still works, with its statement semantics.) Value-position
+   capability calls themselves work (M25): `let r = db.row(1)` binds the
+   `Result`, and the value may be passed to another function or dispatch.
 
    ```belay
    let r = db.row(1)
@@ -1726,11 +1747,12 @@ citation-only: it is also a **Bool-valued call expression**, so
    effect. M25 pins this behavior across check, run, and C; it adds no new
    capability mechanism. A `Result` is a value and may be passed to a
    dispatch boundary.
-5. **Dispatch stays statement-only.** Branch extraction is unchanged:
-   `dispatch` is a statement, never an expression, and M25 does not make it
-   one. The M16-deferred limitation is therefore **re-scoped**, not lifted: a
-   caller can bind and pass a `Result`, but a payload is extracted in a `when`
-   branch.
+5. **Dispatch was statement-only at M25 (superseded by M31).** M25 kept
+   `dispatch` a statement and re-scoped the M16-deferred limitation rather than
+   lifting it. **M31 closes that limitation**: dispatch is now a body atom in
+   value position too, while the statement form and nested-branch trailing
+   dispatches are unchanged. The M25 text is retained as history; see M31 for
+   the current rule.
 6. **Enum field reads are rejected at check time.** A field read on a known
    enum is `E_TYPE` ("`Result` is an enum and has no field `name`") with the
    dispatch repair, closing the `db.row(2).name` check-green/run-red gap. A
@@ -2322,6 +2344,78 @@ SourceGrant := ".belay-audit"                       # human-owned, ABOVE the sou
     before executing, `test` exit 1. Positive controls (`w3_impl_provable`, a
     correctly migrated `w3_mig_dotted`) pass `check` and `test`, so the gate
     does not over-reject.
+
+## M31 the ergonomic slice
+
+M31 acts on the session-74 retrospective (the first evidence base for
+"ergonomics are agent-relative"). It adds the one highly-requested expression
+form and a teaching bundle. No existing program changes meaning.
+
+```ebnf
+Atom         := ... | DispatchExpr | bool          # M31 additions
+DispatchExpr := DispatchStmt                       # value position
+bool         := "true" | "false"                   # reserved atoms
+Body         := Stmt* (Expr | WhenExpr | DispatchExpr)?
+```
+
+Rules:
+
+1. **Dispatch is an atom in expression position.** `let x = dispatch s on P
+   { ... }`, a call argument, a parenthesized `(dispatch ...)`, and a
+   top-level trailing dispatch all yield the taken branch's value. The
+   partition/enum exhaustiveness check is identical in both positions and is
+   never skipped in value position.
+2. **Branch-type agreement.** In value mode every case body must agree on a
+   type (the ordinary branch join). A disagreement is `E_TYPE` naming both
+   branches; an effect-only branch yields Unit, so an all-effects dispatch is a
+   legal Unit value. This is how handlers stop needing sentinel returns.
+3. **The statement form is unchanged.** A `dispatch` in statement position
+   still discards branch values (mixed effect/value cases are legal there). A
+   dispatch that ends a **nested** branch stays a statement, so every pre-M31
+   program means what it meant. Only a top-level trailing dispatch became the
+   body's value.
+4. **Interpolation restriction.** A dispatch inside a single-line `${...}`
+   hole is `E_PARSE` — its canonical form is a multi-line block and cannot
+   round-trip inside a string literal. The hint is the reviewed path:
+   "bind it first: `let x = dispatch ...`", then interpolate `$x`.
+5. **Tick parity.** Value-position dispatch charges two steps (the expression
+   node plus the dispatch) and the statement form one, in both the interpreter
+   and the C backend. `TestDispatchExpressionTickParity` pins the counts and
+   their source positions.
+6. **Body-aware proving at check.** The z3-free prover binds `result` to the
+   declared body's value for `fn` and `route` (impl methods already did). A
+   reflexive comparison over the SAME linear term is decided even when the term
+   can wrap at int64 (both sides are the same deterministic computation), so
+   `ensures smt.eq(result, n)` with body `n` is PROVEN at `check`; genuinely
+   unbounded or non-identical terms remain honestly `unproven`.
+7. **Proving-context hint.** A construction-site field claim that records a
+   required runtime check carries a `hint` in the INFO `field_checks` record:
+   "this claim is a runtime guard; it is provable inside a `when` branch that
+   establishes it (and by the caller's `requires`)".
+8. **Opaque vocabulary is opaque by design.** `E_UNKNOWN` for an intentionally
+   opaque verb citation says "this claim is opaque by design; `belay proof`
+   will not decide it" and never suggests rewriting the claim. `VC.OpaqueCitation`
+   marks the cited-seam case; an untranslatable claim keeps the generic hint.
+9. **Citation-only `when` conditions teach the naming repair.** `when a < b`
+   stays `E_PARSE` but its hints include "name the predicate so it can be
+   reviewed: `let a_first = a < b`".
+10. **Bool literals.** `true` and `false` are reserved words and body atoms
+    with real Bool values; `fn f() -> Bool { true }` checks green, renders as
+    its source spelling, and interpolates as `true`/`false`.
+11. **Unit bodies and the honesty check.** A body whose final statement is an
+    effect — a bare call, or a trailing `when` with no `else` — yields Unit
+    implicitly; no sentinel return is needed. The checker requires the declared
+    return type to accept Unit: a non-Unit declared return with no result is
+    `E_TYPE` "got `Unit`, want `T`", closing the pre-M31 check-green/run-red
+    hole (`fn f() -> Int {}`). A body ending in a `let` still needs a return
+    expression.
+
+**Real vs deferred.** Real: the value form in both runtimes, branch agreement,
+tick parity, the body-aware decision, the four teaching diagnostics, Bool
+literals, and Unit bodies with the honesty check. Deferred: `?` (still pending
+gym data), a single-line dispatch rendering for interpolation holes (the
+restriction is the reviewed path), and onboarding-oriented work beyond the
+language surface.
 
 ## M14a user-defined types and field claims
 
