@@ -1,0 +1,26 @@
+# testdata/chan_roundtrip.belay — the M27 channel law.
+#
+# `chan_roundtrip` sends a value into a buffered channel and receives it back.
+# Its contract is the value the helper keeps: given a positive capacity (the
+# interpreter's `new` rejects capacity <= 0), the helper returns the value it
+# round-tripped. The channel operations are real (the helper creates, sends on,
+# and receives from a `chan<Int>`), and the runtime behavior — FIFO ordering,
+# `full`/`empty`/`closed` as values, drain-before-closed — is exercised by the
+# interpreter's channel tests.
+#
+# Honesty note (rule 11): the M27 proof fragment has no channel theory, so the
+# SMT gate does NOT derive "the received value equals the sent value" from
+# channel semantics. What is PROVEN here is the helper's value contract, with
+# the positive-capacity precondition matching the runtime's rejection of an
+# unbuffered channel. Delivery semantics are runtime-tested, not proof-modeled;
+# a channel-aware VC is deferred with real concurrency (M28).
+
+fn chan_roundtrip(x: Int, cap: Int, channels: ChanCapability) -> Int
+  requires smt.ge(cap, 1)
+  ensures smt.eq(result, x)
+{
+  let ch: chan<Int> = channels.new(cap)
+  let s: Result<Unit, ChanError> = channels.send(ch, x)
+  let r: Result<Int, ChanError> = channels.recv(ch)
+  x
+}

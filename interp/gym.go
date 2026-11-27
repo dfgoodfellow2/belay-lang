@@ -37,6 +37,15 @@ type Gym struct {
 	clockAt int64    // number of clock observations so far
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 
+	// chans is the M27 channel store, keyed by channel identity. Each channel
+	// is a bounded FIFO of values. Identity is a monotonic integer handed out
+	// by chanNext, so a channel value is cheap to copy and two channels are
+	// never confused. The store is per-Gym (per-run), which is what keeps
+	// channel behavior deterministic and seedable: there is no scheduler and
+	// therefore no interleaving to randomize.
+	chans    map[int64]*chanState
+	chanNext int64
+
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
 	world string
@@ -73,6 +82,7 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		fs:     make(map[string]string),
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 		world:  world,
+		chans:  make(map[int64]*chanState),
 	}
 }
 
@@ -96,7 +106,7 @@ func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.
 func GymCapabilities() []string {
-	return []string{"fs", "db", "clock", "random", "print", "audit"}
+	return []string{"fs", "db", "clock", "random", "print", "audit", "chan"}
 }
 
 // CapabilityFor binds one declared capability-typed parameter to a gym object.
@@ -242,6 +252,8 @@ func capabilityKind(head string) string {
 		return "db"
 	case strings.Contains(h, "net"), strings.Contains(h, "network"):
 		return "net"
+	case strings.Contains(h, "chan"):
+		return "chan"
 	}
 	return ""
 }
@@ -291,6 +303,8 @@ func capabilityMethods(kind string) []string {
 		return []string{"print", "write"}
 	case "audit":
 		return []string{"count", "entries", "record"}
+	case "chan":
+		return []string{"close", "new", "recv", "send"}
 	default:
 		return nil
 	}
@@ -315,6 +329,10 @@ func methodSignature(kind, method string) string {
 		"audit.record":  "record(event: Atom | String) -> AuditEntry",
 		"audit.count":   "count() -> Int",
 		"audit.entries": "entries() -> List<AuditEntry>",
+		"chan.new":      "new(capacity: Int) -> chan<T>",
+		"chan.send":     "send(ch: chan<T>, value: T) -> Result<Unit, ChanError>",
+		"chan.recv":     "recv(ch: chan<T>) -> Result<T, ChanError>",
+		"chan.close":    "close(ch: chan<T>) -> Result<Unit, ChanError>",
 	}
 	return sigs[kind+"."+method]
 }
@@ -335,7 +353,7 @@ func (c *gymCap) Methods() []string { return capabilityMethods(c.kind) }
 func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if c.kind == "net" {
 		return nil, belayerr.Runtime(line, col, "no network in the gym", []string{
-			"the gym profile grants fs, db, clock, random, print, and audit; net is NONE in v0",
+			"the gym profile grants fs, db, clock, random, print, audit, and channels; net is NONE in v0",
 			"a demo that needs the network is a demo of the wrong thing",
 			"remove the call, or run it outside the gym",
 		}...)
@@ -380,6 +398,8 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 		return c.callPrint(method, args, line, col)
 	case "audit":
 		return c.callAudit(method, args, line, col)
+	case "chan":
+		return c.callChan(method, args, line, col)
 	}
 	// Unreachable: capabilityKind only maps to the families above.
 	return nil, belayerr.Runtime(line, col, "capability `"+c.kind+"` has no runtime")
@@ -588,6 +608,123 @@ func (c *gymCap) callAudit(method string, args []Value, line, col int) (Value, *
 	return nil, belayerr.Runtime(line, col, "capability `audit` has no method `"+method+"`")
 }
 
+// chanState is one channel in the gym: a bounded FIFO of values plus the
+// closed flag. It is deliberately a plain buffer with no goroutine and no
+// scheduler: M27 is the substrate (type, verbs, laws, errors), not concurrency.
+// Send appends at the tail, recv pops from the head, so ordering is exactly
+// FIFO and a run of the same program is reproducible.
+type chanState struct {
+	capacity int
+	buf      []Value
+	closed   bool
+}
+
+// callChan implements the M27 channel family. Every operation is sequential in
+// the running body: there is no interleaving, so ordering is deterministic by
+// construction and the seed has nothing to randomize here.
+//
+// The failure model is runtime-honest and value-shaped (the M16 error
+// philosophy):
+//
+//   - new(capacity) with capacity <= 0 is a program error (E_RUNTIME): an
+//     unbuffered rendezvous needs a scheduler, deferred to M28.
+//   - send on a full channel is Result.err(ChanError.full); send on a closed
+//     channel is Result.err(ChanError.closed). A send never silently drops.
+//   - recv drains the buffer first, then reports Result.err(ChanError.closed)
+//     on a closed channel or Result.err(ChanError.empty) on a live empty one.
+//     Draining before reporting closed is what makes "no lost messages" true:
+//     a value sent before close is still observable after close.
+//   - close is IDEMPOTENT and returns Result.ok(Unit): closing twice is a
+//     cleanup retry, not a data-loss event. (send/recv on the closed channel
+//     still report `closed`, which is where the closed outcome is observable.)
+func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	switch method {
+	case "new":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		capacity, err := argInt(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if capacity <= 0 {
+			return nil, belayerr.Runtime(line, col,
+				"chan.new requires a positive capacity", []string{
+					fmt.Sprintf("got %d", capacity),
+					"M27 channels are buffered only; an unbuffered rendezvous needs a scheduler (M28)",
+					"try `let ch: chan<Int> = channels.new(1)`",
+				}...)
+		}
+		c.g.chanNext++
+		id := c.g.chanNext
+		c.g.chans[id] = &chanState{capacity: int(capacity)}
+		return ChanValue{ID: id}, nil
+	case "send":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		ch, err := c.chanArg(method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if ch.closed {
+			return resultErrChan("closed"), nil
+		}
+		if len(ch.buf) >= ch.capacity {
+			return resultErrChan("full"), nil
+		}
+		ch.buf = append(ch.buf, args[1])
+		return resultOK(UnitValue{}), nil
+	case "recv":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		ch, err := c.chanArg(method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if len(ch.buf) > 0 {
+			v := ch.buf[0]
+			ch.buf = ch.buf[1:]
+			return resultOK(v), nil
+		}
+		if ch.closed {
+			return resultErrChan("closed"), nil
+		}
+		return resultErrChan("empty"), nil
+	case "close":
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		ch, err := c.chanArg(method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		ch.closed = true
+		return resultOK(UnitValue{}), nil
+	}
+	return nil, belayerr.Runtime(line, col, "capability `chan` has no method `"+method+"`")
+}
+
+// chanArg resolves one argument to its channel state. A non-channel argument
+// and a channel id the gym never issued are both runtime errors: the first is
+// a checker bypass, the second a corrupted handle.
+func (c *gymCap) chanArg(method string, args []Value, idx, line, col int) (*chanState, *belayerr.Err) {
+	ch, ok := args[idx].(ChanValue)
+	if !ok {
+		return nil, argTypeErr(c.kind, method, idx, args[idx], "chan", line, col)
+	}
+	state := c.g.chans[ch.ID]
+	if state == nil {
+		return nil, belayerr.Runtime(line, col,
+			fmt.Sprintf("channel handle #%d is not live in this run", ch.ID), []string{
+				"a channel is created by `channels.new(capacity)`",
+				"channel values cannot be forged; an id the run never issued is a runtime error",
+			}...)
+	}
+	return state, nil
+}
+
 // missingCap is a capability the gym profile does not provide. It exists so a
 // program that never calls it still runs; the first call names the gap.
 type missingCap struct {
@@ -609,7 +746,7 @@ func (m *missingCap) Call(method string, args []Value, line, col int) (Value, *b
 		msg = "capability `" + m.label + "` (parameter `" + m.param + "`) is not provided by world `" + world + "`"
 	}
 	return nil, belayerr.Runtime(line, col, msg, []string{
-		"world `" + world + "` grants fs, db, clock, random, print, and audit; net is NONE",
+		"world `" + world + "` grants fs, db, clock, random, print, audit, and channels; net is NONE",
 		"capability method results are not modeled for this type",
 		"remove the call, or declare a world that provides it (`belay check --world ...`)",
 	}...)

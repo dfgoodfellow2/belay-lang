@@ -1,0 +1,141 @@
+package interp
+
+import (
+	"io"
+	"strings"
+	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// newChanCap returns the gym's channel capability for direct runtime tests.
+func newChanCap(t *testing.T, g *Gym) Capability {
+	t.Helper()
+	return capOf(t, g, "ChanCapability")
+}
+
+// callChanM runs one channel method and fails on a runtime error.
+func callChanM(t *testing.T, c Capability, method string, args ...Value) Value {
+	t.Helper()
+	v, err := c.Call(method, args, 1, 1)
+	if err != nil {
+		t.Fatalf("chan.%s: %s", method, err.Error())
+	}
+	return v
+}
+
+// TestChanFIFOOrdering pins the ordering claim: values come out in the order
+// they went in. This is the law the substrate must keep even before real
+// concurrency exists (M28), because ordering is what a channel MEANS.
+func TestChanFIFOOrdering(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	c := newChanCap(t, g)
+	ch := callChanM(t, c, "new", IntValue(3))
+
+	for _, n := range []int64{1, 2, 3} {
+		got := Render(callChanM(t, c, "send", ch, IntValue(n)))
+		if got != "Result.ok(())" {
+			t.Fatalf("send(%d) = %s, want Result.ok(())", n, got)
+		}
+	}
+	// Full: a fourth send has no room and must not drop the value silently.
+	if got := Render(callChanM(t, c, "send", ch, IntValue(4))); got != "Result.err(ChanError.full)" {
+		t.Fatalf("send on full = %s, want Result.err(ChanError.full)", got)
+	}
+	for _, want := range []string{"Result.ok(1)", "Result.ok(2)", "Result.ok(3)"} {
+		if got := Render(callChanM(t, c, "recv", ch)); got != want {
+			t.Fatalf("recv = %s, want %s", got, want)
+		}
+	}
+	if got := Render(callChanM(t, c, "recv", ch)); got != "Result.err(ChanError.empty)" {
+		t.Fatalf("recv on empty = %s, want Result.err(ChanError.empty)", got)
+	}
+}
+
+// TestChanClosedOutcomes pins the closed protocol: close is idempotent, send
+// after close is ChanError.closed, and recv DRAINS remaining buffered values
+// before reporting closed. Draining is the no-lost-messages guarantee.
+func TestChanClosedOutcomes(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	c := newChanCap(t, g)
+	ch := callChanM(t, c, "new", IntValue(2))
+	callChanM(t, c, "send", ch, IntValue(7))
+
+	if got := Render(callChanM(t, c, "close", ch)); got != "Result.ok(())" {
+		t.Fatalf("close = %s, want Result.ok(())", got)
+	}
+	// Idempotent close: a cleanup retry is not a failure.
+	if got := Render(callChanM(t, c, "close", ch)); got != "Result.ok(())" {
+		t.Fatalf("second close = %s, want Result.ok(())", got)
+	}
+	if got := Render(callChanM(t, c, "send", ch, IntValue(8))); got != "Result.err(ChanError.closed)" {
+		t.Fatalf("send after close = %s, want Result.err(ChanError.closed)", got)
+	}
+	if got := Render(callChanM(t, c, "recv", ch)); got != "Result.ok(7)" {
+		t.Fatalf("recv after close = %s, want the buffered value ok(7)", got)
+	}
+	if got := Render(callChanM(t, c, "recv", ch)); got != "Result.err(ChanError.closed)" {
+		t.Fatalf("recv on drained closed = %s, want Result.err(ChanError.closed)", got)
+	}
+}
+
+// TestChanNewRejectsNonPositive pins the honest v1 boundary: an unbuffered
+// rendezvous needs a scheduler, so capacity 0 (and negative) is a runtime
+// error, not a channel that can never send.
+func TestChanNewRejectsNonPositive(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	c := newChanCap(t, g)
+	for _, capacity := range []int64{0, -1} {
+		_, err := c.Call("new", []Value{IntValue(capacity)}, 1, 1)
+		if err == nil {
+			t.Fatalf("new(%d) succeeded, want E_RUNTIME", capacity)
+		}
+		if err.Code != belayerr.ERuntime {
+			t.Fatalf("new(%d) code = %s, want E_RUNTIME", capacity, err.Code)
+		}
+		if !strings.Contains(err.Msg, "positive capacity") {
+			t.Errorf("new(%d) message = %q", capacity, err.Msg)
+		}
+	}
+}
+
+// TestChanHandleNotLive pins fail-closed identity: a channel id the gym never
+// issued is a runtime error, not a silent no-op.
+func TestChanHandleNotLive(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	c := newChanCap(t, g)
+	_, err := c.Call("send", []Value{ChanValue{ID: 99}, IntValue(1)}, 1, 1)
+	if err == nil {
+		t.Fatal("send on a forged handle succeeded")
+	}
+	if !strings.Contains(err.Msg, "not live") {
+		t.Errorf("message = %q, want a not-live diagnostic", err.Msg)
+	}
+}
+
+// TestChanRoundtripProgram pins the end-to-end substrate: a body creates a
+// channel, sends three values, receives them in order, and returns the last
+// receive. The run is deterministic, so the same source and seed render the
+// same final value.
+func TestChanRoundtripProgram(t *testing.T) {
+	src := `fn main(channels: ChanCapability) -> Result<Int, ChanError>
+{
+  let ch: chan<Int> = channels.new(3)
+  let a: Result<Unit, ChanError> = channels.send(ch, 1)
+  let b: Result<Unit, ChanError> = channels.send(ch, 2)
+  let c: Result<Unit, ChanError> = channels.send(ch, 3)
+  let d: Result<Int, ChanError> = channels.recv(ch)
+  let e: Result<Int, ChanError> = channels.recv(ch)
+  channels.recv(ch)
+}
+`
+	for i := 0; i < 2; i++ {
+		res := runSource(t, src, 7, Options{})
+		if res.err != nil {
+			t.Fatalf("run %d: %s", i, res.err.Error())
+		}
+		if got := Render(res.val); got != "Result.ok(3)" {
+			t.Fatalf("run %d final = %s, want Result.ok(3)", i, got)
+		}
+	}
+}

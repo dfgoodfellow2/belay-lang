@@ -122,6 +122,15 @@ type CapValue struct {
 	Cap Capability
 }
 
+// ChanValue is a channel handle (M27). It carries only an identity: the
+// buffered values live in the owning Gym's channel store, keyed by ID. Copying
+// a channel value therefore aliases the same channel, which is the intended
+// semantics (a channel is a shared rendezvous point, not a value snapshot).
+// Rendering shows the identity so a diagnostic can name which channel failed.
+type ChanValue struct {
+	ID int64
+}
+
 func (IntValue) isValue()        {}
 func (StringValue) isValue()     {}
 func (AtomValue) isValue()       {}
@@ -135,6 +144,7 @@ func (AuditEntryValue) isValue() {}
 func (ListValue) isValue()       {}
 func (MapValue) isValue()        {}
 func (CapValue) isValue()        {}
+func (ChanValue) isValue()       {}
 
 // Capability is one gym-provided capability object. Methods returns the
 // canonical method list for unknown-method diagnostics; Call dispatches one
@@ -200,6 +210,8 @@ func Render(v Value) string {
 			return "<capability>"
 		}
 		return "<capability " + x.Cap.Name() + ">"
+	case ChanValue:
+		return "<chan #" + strconv.FormatInt(x.ID, 10) + ">"
 	default:
 		return "<value>"
 	}
@@ -297,6 +309,8 @@ func TypeName(v Value) string {
 		return "Map"
 	case CapValue:
 		return "Capability"
+	case ChanValue:
+		return "chan"
 	default:
 		return "value"
 	}

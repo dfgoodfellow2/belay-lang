@@ -110,6 +110,53 @@ func MapType(key, val Type) Type {
 	return Type{Text: "Map<" + key.String() + ", " + val.String() + ">"}
 }
 
+// ChanType returns the canonical `chan<E>` type (M27).
+func ChanType(elem Type) Type {
+	return Type{Text: "chan<" + elem.String() + ">"}
+}
+
+// ChanElem returns the declared element type of a single `chan<E>`. A bare
+// `chan` (the element-unresolved form a `new` call returns before an
+// annotation) has no element and reports false; so does any non-channel type.
+// A union is not unpacked: channel verbs need one element type.
+func (t Type) ChanElem() (Type, bool) {
+	if t.Unknown {
+		return Type{}, false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return Type{}, false
+	}
+	head, args := splitTypeApp(alts[0])
+	if head != "chan" || args == "" {
+		return Type{}, false
+	}
+	parts := splitTypeArgs(args)
+	if len(parts) != 1 || strings.TrimSpace(parts[0]) == "" {
+		return Type{}, false
+	}
+	elem := typeFromCanonical(parts[0])
+	if elem.Unknown {
+		return Type{}, false
+	}
+	return elem, true
+}
+
+// IsChan reports whether the type is any channel spelling (`chan` or
+// `chan<E>`). It lets a diagnostic distinguish "not a channel" from "a channel
+// whose element type is still unresolved".
+func (t Type) IsChan() bool {
+	if t.Unknown {
+		return false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return false
+	}
+	head, _ := splitTypeApp(alts[0])
+	return head == "chan"
+}
+
 // String renders the type. The Unknown sentinel prints as "Unknown".
 func (t Type) String() string {
 	if t.Unknown {

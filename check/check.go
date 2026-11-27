@@ -1821,7 +1821,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				Col:        x.Col,
 			})
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
-			return c.checkCapabilityMethodCall(fs, scope, x, sym.Type, method)
+			return c.checkCapabilityMethodCall(fs, scope, x, sym.Type, method, expected)
 		}
 		// A non-authority local receiver: not a callable method surface. Its
 		// result is opaque, but opacity must not launder taint: a tainted
@@ -1961,7 +1961,7 @@ func (c *checker) authorityCall(scope *Scope, callee syntax.BodyExpr) bool {
 // type yet. Arguments are still checked (symbols resolve, effects record). Exact
 // argument typing is part of worlds/runtime dispatch (M18b), where declared
 // tables drive the runtime as well.
-func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv Type, method string) Type {
+func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv Type, method string, expected Type) Type {
 	head, ok := c.auth.HeadOf(recv)
 	if !ok {
 		for _, arg := range x.Args {
@@ -1989,6 +1989,16 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+method+"`")
 		}
 		return UnknownType()
+	}
+
+	// M27: the channel verbs are typed STRUCTURALLY, not from the declared
+	// interface signatures. `InterfaceDecl` has no type parameters, so a
+	// generic `send(ch: chan<T>, value: T)` cannot be declared; instead the
+	// receiver's `chan<Element>` text supplies the exact element type, which is
+	// what makes the taint sink and recv result precise. This is the one
+	// deliberate exception to the declared-signature rule.
+	if c.isChanHead(head) && isChanVerb(method) {
+		return c.checkChanMethod(fs, scope, x, head, method, expected)
 	}
 
 	if len(x.Args) != len(m.Params) {
@@ -2060,6 +2070,163 @@ func (c *checker) isPrintHead(head string) bool {
 		}
 	}
 	return false
+}
+
+// chanErrorType is the Base channel error enum.
+func chanErrorType() Type { return Type{Text: "ChanError"} }
+
+// isChanVerb reports whether method is one of the four M27 channel verbs.
+// Structural typing applies to these only: a user capability that composes a
+// channel interface keeps declared-signature typing for its other methods.
+func isChanVerb(method string) bool {
+	switch method {
+	case "new", "send", "recv", "close":
+		return true
+	}
+	return false
+}
+
+// isChanHead reports whether a capability head's interface closure declares any
+// of the M27 channel interfaces. The channel verbs are then typed structurally
+// (see checkChanMethod) rather than from their declared, non-generic
+// signatures.
+func (c *checker) isChanHead(head string) bool {
+	for _, name := range c.auth.closureNames(head) {
+		switch name {
+		case "ChanMake", "ChanSend", "ChanRecv", "ChanClose":
+			return true
+		}
+	}
+	return false
+}
+
+// checkChanMethod types the M27 channel verbs from the receiver's channel
+// argument. The rules are the ones the declared interfaces document:
+//
+//	send(ch: chan<E>, value: E) -> Result<Unit, ChanError>
+//	recv(ch: chan<E>)           -> Result<E, ChanError>
+//	close(ch: chan<E>)          -> Result<Unit, ChanError>
+//	new(capacity: Int)          -> chan<E'>   (E' from the expected type)
+//
+// `new` is the ONE place the checker reads the expected type: a channel's
+// element cannot be inferred from a capacity, so the annotation (or parameter
+// or return type) supplies it. Everywhere else the language has no
+// expected-type-directed inference and this verb does not add any beyond its
+// own element slot.
+//
+// A bare `chan` (a `new` call without an annotation) is unusable by send/recv:
+// fail closed and tell the author to annotate. close needs no element, so a
+// bare channel may be closed (that is a cleanup action, not a data path).
+func (c *checker) checkChanMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, head, method string, expected Type) Type {
+	chanErr := chanErrorType()
+	unitResult := ResultType(UnitType(), chanErr)
+
+	arity := func(want int, fallback Type) (bool, Type) {
+		if len(x.Args) == want {
+			return true, fallback
+		}
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			strconv.Itoa(len(x.Args))+" argument(s)", strconv.Itoa(want)+" argument(s)", x.Line, x.Col)
+		if m, ok := c.auth.Method(head, method); ok {
+			e.Hints = append(e.Hints, "signature: `"+m.String(head)+"`")
+		}
+		e.Hints = append(e.Hints,
+			"channel method calls are positional",
+			"the channel verbs are `new(capacity)`, `send(ch, value)`, `recv(ch)`, `close(ch)`")
+		c.add(e)
+		for _, arg := range x.Args {
+			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `"+head+"."+method+"`")
+		}
+		return false, fallback
+	}
+
+	switch method {
+	case "new":
+		if ok, _ := arity(1, UnknownType()); !ok {
+			if elem, hasElem := expected.ChanElem(); hasElem {
+				return ChanType(elem)
+			}
+			return Type{Text: "chan"}
+		}
+		got := c.checkExpr(fs, scope, x.Args[0], IntType(), "capacity of `"+head+".new`")
+		c.checkFlowAt(scope, x.Args[0], got, IntType(), x.Line, x.Col, "the capacity of `"+head+".new`")
+		// The element comes from the expected type when one names a channel.
+		// A non-channel expectation leaves the channel element-unresolved; the
+		// binding/return boundary then reports the mismatch, and a later
+		// send/recv reports the annotate hint.
+		if elem, ok := expected.ChanElem(); ok {
+			return ChanType(elem)
+		}
+		return Type{Text: "chan"}
+	case "send":
+		if ok, _ := arity(2, unitResult); !ok {
+			return unitResult
+		}
+		gotCh := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "channel argument to `"+head+".send`")
+		elem, ok := c.chanElementOf(gotCh, x.Args[0], head, "send")
+		if !ok {
+			c.checkExpr(fs, scope, x.Args[1], UnknownType(), "value argument to `"+head+".send`")
+			return unitResult
+		}
+		got := c.checkExpr(fs, scope, x.Args[1], elem, "value argument to `"+head+".send`")
+		c.checkFlowAt(scope, x.Args[1], got, elem, x.Line, x.Col,
+			"the element sink of `chan<"+elem.String()+">`")
+		return unitResult
+	case "recv":
+		if ok, _ := arity(1, UnknownType()); !ok {
+			return ResultType(UnknownType(), chanErr)
+		}
+		gotCh := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "channel argument to `"+head+".recv`")
+		elem, ok := c.chanElementOf(gotCh, x.Args[0], head, "recv")
+		if !ok {
+			return ResultType(UnknownType(), chanErr)
+		}
+		return ResultType(elem, chanErr)
+	case "close":
+		if ok, _ := arity(1, unitResult); !ok {
+			return unitResult
+		}
+		gotCh := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "channel argument to `"+head+".close`")
+		if !gotCh.IsChan() {
+			c.add(chanValueMismatch(gotCh, x.Args[0], head, "close"))
+		}
+		return unitResult
+	}
+	return UnknownType()
+}
+
+// chanElementOf resolves the element type a channel verb needs. Bare `chan`
+// (element-unresolved) gets the annotation repair; any non-channel type gets
+// the channel-value diagnostic. A hole is left to reportHole alone.
+func (c *checker) chanElementOf(t Type, arg syntax.BodyExpr, head, verb string) (Type, bool) {
+	if elem, ok := t.ChanElem(); ok {
+		return elem, true
+	}
+	if _, isHole := arg.(*syntax.HoleExpr); isHole {
+		return UnknownType(), false
+	}
+	line, col := exprPos(arg)
+	if t.IsChan() {
+		e := belayerr.TypeMismatch(line, col, t.String(), "an element-typed channel `chan<Element>`", line, col)
+		e.Hints = append(e.Hints,
+			"annotate the channel: `let ch: chan<Int> = channels.new(8)`",
+			"channel creation returns an element-unresolved `chan`; the annotation fixes its element type",
+			"`"+head+"."+verb+"` needs the element type to type its value")
+		c.add(e)
+		return UnknownType(), false
+	}
+	c.add(chanValueMismatch(t, arg, head, verb))
+	return UnknownType(), false
+}
+
+// chanValueMismatch reports a non-channel value passed to a channel verb.
+func chanValueMismatch(t Type, arg syntax.BodyExpr, head, verb string) *belayerr.Err {
+	line, col := exprPos(arg)
+	e := belayerr.TypeMismatch(line, col, t.String(), "a channel value `chan<Element>`", line, col)
+	e.Hints = append(e.Hints,
+		"`"+head+"."+verb+"` takes a channel created by `"+head+".new(capacity)`",
+		"bind it first so its element type is declared: `let ch: chan<Int> = ...`")
+	return e
 }
 
 // checkBuiltinCall resolves a method call whose receiver is a built-in value

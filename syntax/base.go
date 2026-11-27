@@ -50,6 +50,19 @@ func BaseEnums() []*EnumDecl {
 				{Name: "missing"},
 			},
 		},
+		{
+			// ChanError is the Base error enum for channel operations (M27).
+			// Channels are the concurrency substrate; their failures are
+			// EXPECTED (a full buffer, an empty buffer, a closed channel), so
+			// they are values, not crashes — the M16 error philosophy applied
+			// to the third Base subsystem.
+			Name: "ChanError",
+			Cases: []EnumCase{
+				{Name: "closed"},
+				{Name: "full"},
+				{Name: "empty"},
+			},
+		},
 	}
 }
 
@@ -60,8 +73,14 @@ func BaseEnums() []*EnumDecl {
 // declared by the language exactly like `Result` and `LookupError`, so a user
 // declaration reusing one is E_COLLISION and a signature may name them
 // without a project declaration.
+//
+// `chan` is the one Base type CONSTRUCTOR (M27): `chan<T>` is the channel of
+// T. Registering it here makes it a KNOWN head, so `chan<Ghost>` resolves its
+// argument and errors (rule 10) instead of staying an opaque scheme. A bare
+// `chan` (no argument) is the element-unresolved form channel creation
+// returns; it is legal only where an annotation fixes the element type.
 func BaseTypeNames() []string {
-	return []string{"AuditEntry", "FsNode", "LookupError", "Result", "Row", "Unit"}
+	return []string{"AuditEntry", "ChanError", "FsNode", "LookupError", "Result", "Row", "Unit", "chan"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -85,6 +104,17 @@ func resultOf(okType string) *Type {
 		Kind: TypeName,
 		Name: "Result",
 		Args: []*Type{typeName(okType), typeName("LookupError")},
+	}
+}
+
+// resultChanOf builds `Result<okType, ChanError>`, the M27 outcome type for
+// channel operations. Channel failures are expected (full, empty, closed), so
+// they are Base error values exactly like a collection lookup miss.
+func resultChanOf(okType string) *Type {
+	return &Type{
+		Kind: TypeName,
+		Name: "Result",
+		Args: []*Type{typeName(okType), typeName("ChanError")},
 	}
 }
 
@@ -212,6 +242,54 @@ func BaseInterfaces() []*InterfaceDecl {
 			Methods: []InterfaceMethod{
 				{Name: "int", Params: []Param{{Name: "max", Type: typeName("Int")}}, Return: typeName("Int")},
 				{Name: "next", Return: typeName("Int")},
+			},
+		},
+		{
+			// The M27 channel substrate. Channels are the concurrency
+			// primitive; these four interfaces are the capability vocabulary
+			// a world grants to create, send on, receive from, and close a
+			// channel.
+			//
+			// The declared types are DOCUMENTATION-shaped, not the enforced
+			// types. `InterfaceDecl` has no type parameters (M20 keeps the
+			// interface grammar fixed), so `T` here cannot be a real generic
+			// parameter; the checker resolves channel methods structurally
+			// from the receiver's `chan<Element>` type instead. This is the
+			// smallest shape that type-checks end-to-end and keeps the exact
+			// element type (and therefore taint) at every call site.
+			//
+			// `chan` (bare, no argument) is the element-unresolved channel a
+			// `new` call returns; an annotation (`let ch: chan<Int> = ...`)
+			// fixes the element type. `Result<Unit, ChanError>` and
+			// `Result<T, ChanError>` are the runtime-honest outcomes: full,
+			// empty, and closed are VALUES, not crashes.
+			Name: "ChanMake",
+			Methods: []InterfaceMethod{
+				{Name: "new", Params: []Param{{Name: "capacity", Type: typeName("Int")}}, Return: typeName("chan")},
+			},
+		},
+		{
+			Name: "ChanSend",
+			Methods: []InterfaceMethod{
+				{Name: "send",
+					Params: []Param{{Name: "ch", Type: typeName("chan")}, {Name: "value", Type: typeName("T")}},
+					Return: resultChanOf("Unit")},
+			},
+		},
+		{
+			Name: "ChanRecv",
+			Methods: []InterfaceMethod{
+				{Name: "recv",
+					Params: []Param{{Name: "ch", Type: typeName("chan")}},
+					Return: resultChanOf("T")},
+			},
+		},
+		{
+			Name: "ChanClose",
+			Methods: []InterfaceMethod{
+				{Name: "close",
+					Params: []Param{{Name: "ch", Type: typeName("chan")}},
+					Return: resultChanOf("Unit")},
 			},
 		},
 	}
@@ -361,6 +439,7 @@ func IsBaseName(name string) bool {
 func BaseCapabilityDecls() []*CapabilityDecl {
 	return []*CapabilityDecl{
 		{Name: "AuditCapability", Interfaces: []string{"Audit"}},
+		{Name: "ChanCapability", Interfaces: []string{"ChanMake", "ChanSend", "ChanRecv", "ChanClose"}},
 		{Name: "ClockCapability", Interfaces: []string{"Clock"}},
 		{Name: "DbCapability", Interfaces: []string{"DbRead", "DbWrite"}},
 		{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
@@ -395,8 +474,9 @@ func IsBaseCapability(name string) bool {
 //
 // The demo world is the gym's profile, described as authority rather than as
 // code: the virtual filesystem (read and write), the seeded read-only ScratchDb,
-// the logical clock, the seeded random source, print, and audit. `NetCapability`
-// is deliberately ABSENT: there is no network in the demo world.
+// the logical clock, the seeded random source, print, and audit, plus the M27
+// in-process channel substrate. `NetCapability` is deliberately ABSENT: there
+// is no network in the demo world.
 //
 // The db entry is a deliberate NARROWING of the Base capability type
 // (`DbCapability` is declared `DbRead, DbWrite`): the demo database can be read
@@ -409,6 +489,7 @@ func BaseWorlds() []*WorldDecl {
 			Name: "demo",
 			Capabilities: []WorldCapability{
 				{Name: "AuditCapability", Interfaces: []string{"Audit"}},
+				{Name: "ChanCapability", Interfaces: []string{"ChanMake", "ChanSend", "ChanRecv", "ChanClose"}},
 				{Name: "ClockCapability", Interfaces: []string{"Clock"}},
 				{Name: "DbCapability", Interfaces: []string{"DbRead"}},
 				{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},

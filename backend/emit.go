@@ -83,6 +83,18 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 		return "", lerr
 	}
 
+	// M27: channels are interpreter-only. The C backend has no channel
+	// runtime, and emitting C with different semantics (or a stub) would break
+	// the differential contract. Refuse the program before any lowering.
+	if where, ok := channelUse(f); ok {
+		return "", belayerr.Build(1, 1,
+			"channels are interpreter-only at M27",
+			"the C backend does not implement the channel substrate",
+			"channel use: "+where,
+			"refusing to emit C whose channel semantics would differ from `belay run`",
+			"run the program with `belay run`, or remove the channel use")
+	}
+
 	if names := foreignNames(prog); len(names) > 0 {
 		return "", belayerr.Build(1, 1,
 			"foreign declarations are not supported by the C backend",
@@ -118,6 +130,12 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 					entry.Name, p.Name, typeLabel(p.Type)),
 				"the gym can bind capability parameters only",
 				"declare the entry point with capability parameters, or run the program with `belay run`")
+		}
+		if kind == "chan" {
+			return "", belayerr.Build(entry.Line, entry.Col,
+				"channels are interpreter-only at M27",
+				fmt.Sprintf("entry parameter `%s` binds the channel capability `%s`", p.Name, typeLabel(p.Type)),
+				"the C backend does not implement channels; run the program with `belay run`")
 		}
 		caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 	}

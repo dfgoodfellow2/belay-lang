@@ -124,3 +124,31 @@ func TestBuildMissingCCExitsOne(t *testing.T) {
 		t.Fatalf("stderr = %q, want the missing-compiler message", stderr)
 	}
 }
+
+// TestBuildChannelsInterpreterOnly pins the M27 C boundary through the real
+// driver: a checked channel program is refused before lowering with E_BUILD.
+// No C compiler is required because the rejection happens before compilation.
+func TestBuildChannelsInterpreterOnly(t *testing.T) {
+	path := writeTemp(t, "chan.belay", `fn main(channels: ChanCapability) -> Result<Int, ChanError>
+{
+  let ch: chan<Int> = channels.new(2)
+  let s: Result<Unit, ChanError> = channels.send(ch, 1)
+  channels.recv(ch)
+}
+`)
+	out := filepath.Join(t.TempDir(), "prog")
+	code, stdout, stderr := runCLI(t, "", "build", path, "-o", out)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	e := decodeErr(t, stderr)
+	if e.Code != "E_BUILD" {
+		t.Fatalf("code = %s, want E_BUILD (stderr %q)", e.Code, stderr)
+	}
+	if !strings.Contains(e.Msg+"\n"+strings.Join(e.Hints, "\n"), "interpreter-only") {
+		t.Fatalf("diagnostic missing the interpreter-only boundary: %s %v", e.Msg, e.Hints)
+	}
+}

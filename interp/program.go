@@ -186,15 +186,19 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 // The mapping is data, not a name scan: a capability's family comes from the
 // interfaces it declares, so dispatch follows the declared tables (M18b).
 var interfaceKinds = map[string]string{
-	"Audit":   "audit",
-	"Clock":   "clock",
-	"DbRead":  "db",
-	"DbWrite": "db",
-	"FsRead":  "fs",
-	"FsWrite": "fs",
-	"NetSend": "net",
-	"Print":   "print",
-	"Random":  "random",
+	"Audit":     "audit",
+	"ChanClose": "chan",
+	"ChanMake":  "chan",
+	"ChanRecv":  "chan",
+	"ChanSend":  "chan",
+	"Clock":     "clock",
+	"DbRead":    "db",
+	"DbWrite":   "db",
+	"FsRead":    "fs",
+	"FsWrite":   "fs",
+	"NetSend":   "net",
+	"Print":     "print",
+	"Random":    "random",
 }
 
 // buildWorldTables derives the runtime capability tables from the declarations:

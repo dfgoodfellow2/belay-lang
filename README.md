@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M26 implementation**: the surface
+This repository is the compiler. It is the **M27 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -420,8 +420,61 @@ M22–M25. It lands in four batches:
   confinement and absolute-path gap are stated honestly. A ten-item doc-drift
   sweep reconciles GRAMMAR, `builtins`, and README with the code.
 
-## The pitch
+## M27 typed channels
 
+M27 is the first slice of the **concurrency substrate** (Tier 3): a typed
+channel and the capability verbs that operate on it. It is deliberately the
+substrate, not OTP — type, verbs, runtime behavior, error values, and a proven
+law, with real concurrency deferred to M28.
+
+- **The type.** `chan<T>` is an applied Base type constructor, following the
+  `Result<T, E>` / `List<T>` pattern. Because `chan` is a *known* Base head,
+  `chan<Ghost>` resolves its argument and is `E_UNKNOWN_TYPE` (rule 10);
+  an unknown applied scheme (`Principal<Student>`) stays opaque as before. A
+  bare `chan` is the element-unresolved form a `new` call returns.
+- **The verbs.** Four Base capability interfaces ship in the Base position and
+  bind to the `chan` runtime family: `ChanMake.new(capacity: Int) -> chan`,
+  `ChanSend.send(ch, value) -> Result<Unit, ChanError>`,
+  `ChanRecv.recv(ch) -> Result<T, ChanError>`, and
+  `ChanClose.close(ch) -> Result<Unit, ChanError>`. `ChanCapability` names the
+  composed set, and the `demo` world provides it.
+- **Structural typing (the v1 exception).** `InterfaceDecl` has no type
+  parameters, so a truly generic `send(ch: chan<T>, value: T)` cannot be
+  declared. The checker types the four channel verbs from the *receiver's*
+  `chan<Element>` text instead. This gives the exact element type at every
+  callsite — which is what makes the taint sink precise — without adding
+  general inference. `new` is the one expected-type-directed rule: the
+  annotation (or parameter/return type) supplies the element.
+- **Errors are values.** `ChanError` is a Base enum with `closed`, `full`, and
+  `empty`. `send` reports `full` when the buffer is at capacity and `closed`
+  after close; `recv` drains buffered values first, then reports `closed` (this
+  is the no-lost-messages guarantee) or `empty` on a live empty channel.
+  `close` is **idempotent** (`Result.ok(Unit)`), because a cleanup retry is not
+  a data-loss event. `new(capacity)` with `capacity <= 0` is `E_RUNTIME`: an
+  unbuffered rendezvous needs a scheduler.
+- **Taint through channels.** `send` checks the value against the channel's
+  element by the M26 flow rule: a `Tainted<String>` into a `chan<String>` is
+  `E_TAINT` at the capability sink. `chan<Tainted<String>>` is an honest type:
+  a tainted value is accepted and `recv` returns the tainted wrapper, so the
+  sanitizer rules still apply.
+- **The law.** `testdata/chan_roundtrip.belay` states
+  `chan_roundtrip(x, cap, channels) requires cap >= 1 ensures result == x` and
+  is **PROVEN** by the gate. The channel operations are real (create, send,
+  recv), but the M27 proof fragment has no channel theory: the proof covers the
+  helper's value contract, while FIFO ordering and the `full`/`empty`/`closed`
+  outcomes are runtime-tested. The fixture says so; it is not dressed up as a
+  delivery proof.
+
+**Three deliberate v1 constraints.** (1) **Spawn is deferred to M28**: there is
+no closure/task substrate yet, so channels are sequential buffered FIFOs (send
+and recv never interleave). (2) **C is boundary-rejected**: `belay build`
+returns `E_BUILD` "channels are interpreter-only at M27" rather than emitting C
+with different semantics. (3) **An explicit annotation is required**: `new`
+returns an element-unresolved `chan`, and a send/recv on it fails closed with
+the annotate repair, so the element type (and therefore taint) is never
+inferred away.
+
+## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
 code confidently and humans can trust it without reading it.
@@ -445,7 +498,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M26
+## Status: M27
 
 | Piece | State |
 |---|---|
@@ -582,6 +635,14 @@ base kept small and machine-checked.
 | Undeclared `*Capability` heads are `E_UNKNOWN_TYPE`; gym binds declared heads only (M26) | done |
 | Deep Print taint, route return taint, sibling update claims, fail-closed `NotExpr` guards, static arity, opaque `when` rejection (M26) | done |
 | `.belay-audit` grants pin the foreign declaration's SHA-256, not just its name (M26) | done |
+| `chan<T>` is an applied Base type head; `chan<Ghost>` is `E_UNKNOWN_TYPE` (M27) | done |
+| Base channel vocabulary: `ChanMake`/`ChanSend`/`ChanRecv`/`ChanClose` + `ChanCapability` in the demo world (M27) | done |
+| Channel verbs typed structurally from `chan<E>`; `send` flow-checks the element and `recv` returns `Result<E, ChanError>` (M27) | done |
+| `ChanError` closed/full/empty are values; drain-before-closed and idempotent close (M27) | done |
+| Channel creation takes its element from the annotation; a bare `chan` fails closed at send/recv (M27) | done |
+| Taint through channels: `Tainted<String>` -> `chan<String>` is `E_TAINT`; `chan<Tainted<String>>` is honest (M27) | done |
+| `chan_roundtrip` contract PROVEN (value contract; delivery runtime-tested) (M27) | done |
+| Channels are interpreter-only: `belay build` refuses with `E_BUILD` (M27) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `build`, `migrate` (`-w`) | done |
@@ -1048,12 +1109,14 @@ output, and the same `uint64n` reduction) so `next()` and `int(max)` agree
 element for element. The test suite compares the two implementations directly.
 
 **C v1 limits, stated plainly:** foreigns are rejected (`E_BUILD`, pointing at
-the sandboxed harness); `NetCapability` compiles but any call reports "no
-network", exactly as the gym; routes are not runnable entry points yet (the
-interpreter does not run them either); allocation is malloc-and-never-free for a
-short-lived, fuel-bounded process; and string rendering is byte-level and shared
-with the interpreter (M10 retired the old ASCII-only `strconv.Quote` limit).
-Real-data C runs and a virtual-tree mapping into the sandbox are future work.
+the sandboxed harness); channels are rejected too (`E_BUILD` "channels are
+interpreter-only at M27") because there is no C channel runtime; `NetCapability`
+compiles but any call reports "no network", exactly as the gym; routes are not
+runnable entry points yet (the interpreter does not run them either);
+allocation is malloc-and-never-free for a short-lived, fuel-bounded process;
+and string rendering is byte-level and shared with the interpreter (M10 retired
+the old ASCII-only `strconv.Quote` limit). Real-data C runs and a virtual-tree
+mapping into the sandbox are future work.
 
 ### The sandboxed foreign harness (M5a)
 
@@ -1215,9 +1278,15 @@ later milestones. The gym has no net and no real-data bindings, generic (not
 schema-derived) ScratchDb rows; capability dispatch reads the declared world
 tables with a name-based fallback for undeclared heads; only the `demo` world
 has a runtime, so a project-declared world is check-time only; routes are not
-runnable entry points yet. The C backend targets the same fragment and
-the same limits: no foreigns, no net, no routes as entry points, and no
-real-data bindings in v1. The foreign harness is out of process and
+runnable entry points yet. **Channels (M27) are the substrate, not
+concurrency**: there is no `spawn` or closure/task substrate yet, so a channel
+is a sequential buffered FIFO, and an unbuffered rendezvous is `E_RUNTIME`
+until a scheduler lands in M28. The proof fragment has no channel theory, so
+the round-trip law proves the helper's value contract while FIFO ordering and
+the `full`/`empty`/`closed` outcomes are runtime-tested. The C backend targets
+the same fragment and
+the same limits: no foreigns, no net, no channels, no routes as entry points,
+and no real-data bindings in v1. The foreign harness is out of process and
 enforces net absence and `cwd` scoping, but it does not yet map a virtual file
 tree into the sandbox (absolute paths are not confined), does not enforce
 per-endpoint net grants, and has no in-process trusted tier. Capability
@@ -1296,7 +1365,11 @@ belay/
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit;
                              #   M20 monomorphization: one C fn per used type
-                             #   combination, call sites rewritten, unused omitted
+                             #   combination, call sites rewritten, unused omitted;
+                             #   M27 refuses channel programs (E_BUILD)
+  backend/channels.go        # M27 channel boundary: declaration walk over the
+                             #   `chan` head and channel capability/interface heads
+  backend/channels_test.go   # M27: E_BUILD for a channel program / helper
   backend/records.go         # M14b C lowering: records, update, enums, guards
   backend/collections.go     # M15 C lowering: list/map literals, comprehensions
   backend/cc.go              # compiler probe (cc/gcc/clang), E_BUILD on failure
@@ -1315,7 +1388,11 @@ belay/
   syntax/base.go             # M16 Base enums: Result<T, E>, LookupError; M18a Base
                              #   interfaces (read/write halves) and capability heads;
                              #   M20 `Ordered` value-type interface + its three laws,
-                             #   Base impls for Int/String; one reserved namespace
+                             #   Base impls for Int/String; M27 `chan<T>` head,
+                             #   ChanError, ChanMake/Send/Recv/Close + ChanCapability;
+                             #   one reserved namespace
+  syntax/chan_test.go        # M27: chan<T> parse/canonical form, bare chan, the
+                             #   Base channel surface
   syntax/parse.go            # table-free recursive descent + route-name checks;
                              #   law claim terms share the body operator table (M12);
                              #   module headers, use imports, expose lists (M19);
@@ -1332,10 +1409,15 @@ belay/
   syntax/claim.go             # canonical claim rendering (field claims reuse it)
   check/check.go             # bidirectional body checker; M20 generic type-param
                              #   environment, structural inference + bound checks
-                             #   at generic call sites, Instantiation recording
+                             #   at generic call sites, Instantiation recording;
+                             #   M27 structural channel verbs (send/recv/new/close)
   check/types.go             # semantic types, Unknown sentinel, unification;
                              #   M20 explicit Param kind (abstract-but-bounded
-                             #   unification, structural type-var matching)
+                             #   unification, structural type-var matching);
+                             #   M27 ChanElem/ChanType
+  check/chan_test.go         # M27: chan head rules, structural verbs, element
+                             #   mismatch, taint both directions, bare-channel
+                             #   fail-closed, the PROVEN round-trip contract
   check/generics_test.go     # M20: check-once bodies, bound E_TYPE, inference +
                              #   instantiations, generic-proof-once, impl laws
   check/baseimpl_test.go     # M20: Base primitive impls, self-type substitution,
@@ -1393,13 +1475,18 @@ belay/
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch
   interp/records.go          # M14b runtime: construction, update, enums, guards
   interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions
-  interp/outcome.go          # M16 Result values: resultOK/resultErr (Base enums)
+  interp/outcome.go          # M16 Result values: resultOK/resultErr (Base enums);
+                             #   M27 resultErrChan (ChanError values)
   interp/types.go            # runtime type table and field-check obligations
   interp/strmethods.go       # String/Int builtin methods: byte len, prefix/suffix, quote
-  interp/value.go            # runtime values, canonical rendering, shared Quote
+  interp/value.go            # runtime values, canonical rendering, shared Quote;
+                             #   M27 ChanValue (identity handle)
+  interp/chan_test.go        # M27: FIFO ordering, full/empty/closed, idempotent
+                             #   close, deterministic round-trip, forged-handle guard
   interp/env.go              # lexical runtime environments
   interp/program.go          # positioned body loading and entry selection
-  interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub
+  interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub;
+                             #   M27 buffered channel store + chan verbs
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
@@ -1410,6 +1497,8 @@ belay/
   errors/errors.go           # structured errors, JSON, did-you-mean
   testdata/report.belay      # worked example 1: Apsis student report
   testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
+  testdata/chan_roundtrip.belay # M27 channel contract: PROVEN value law
+                             #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
@@ -1572,13 +1661,21 @@ Lean-formalizable kernel behind it is not built yet.
   source for `Int` or `String` entry parameters yet. Routes are not runnable
   entry points; `fn` only.
 - The C backend has the same entry restriction and the same fragment. Foreigns
-  are rejected at build time (`E_BUILD`), `NetCapability` compiles but its
-  first call reports "no network", routes are not emitted as entry points,
-  allocated values are never freed (the process is short-lived and
+  are rejected at build time (`E_BUILD`), channels are rejected too
+  (`E_BUILD` "channels are interpreter-only at M27"), `NetCapability` compiles
+  but its first call reports "no network", routes are not emitted as entry
+  points, allocated values are never freed (the process is short-lived and
   fuel-bounded), and string rendering is ASCII-faithful `strconv.Quote`
   (non-ASCII bytes are escaped bytewise). Real-data C runs and the virtual
   tree mapping are future work. A missing C compiler makes `belay build` exit
   1, not 2.
+- Channels (M27) are sequential and buffered. There is no `spawn`, closure,
+  scheduler, or goroutine substrate yet, so send and recv never interleave and
+  an unbuffered rendezvous is `E_RUNTIME`. Ordering, capacity, and the
+  `full`/`empty`/`closed` outcomes are deterministic and runtime-tested, but
+  the proof fragment does not model delivery contents; the round-trip law
+  proves the helper's value contract only. Real concurrency and supervision
+  are M28.
 - Cross-file capability requirements are enforced at the call site, with three
   deliberate conservatisms. First, an arity mismatch is not a separate error:
   a missing capability argument is `E_NO_CAP`, while other argument mismatches

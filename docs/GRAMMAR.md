@@ -1,10 +1,12 @@
-# Belay grammar (M26 surface syntax)
+# Belay grammar (M27 surface syntax)
 
-Status: **M26**. Surface as of commit `8465623`. The parser and checker accept
+Status: **M27**. Surface as of the M27 landing (channels). The parser and
+checker accept
 the whole surface below; the
 interpreter and C backend execute its *runnable* subset (the C backend takes no
-foreigns and does not emit routes as entry points) and share the value,
-rendering, branch, collection, record/enum, and interpolation semantics. It
+foreigns, does not emit routes as entry points, and rejects channels) and share
+the value, rendering, branch, collection, record/enum, and interpolation
+semantics. It
 covers declarations, signatures, contract
 blocks, law claims, parsed bodies (statements plus an implicit-return
 expression with operators and `when`), user-defined struct and enum types with
@@ -1775,6 +1777,138 @@ syntax; it tightens the rules the existing surface is checked against.
     another. `--allow-unaudited-trusted` remains the explicit escape. The
     sandboxed tier's filesystem confinement is cwd-only (absolute paths are not
     confined), stated honestly.
+
+## M27 typed channels
+
+M27 introduces the first slice of the concurrency substrate: a typed channel and
+the capability verbs that operate on it. It adds one applied type head and four
+Base capability interfaces; it does not add a scheduler, closures, or `spawn`.
+
+### The type
+
+```ebnf
+ChanType := "chan" "<" Type ">"        # `chan[Type]` is accepted and canonicalizes to `<...>`
+                                         # bare `chan` only as the creation output
+```
+
+`chan<T>` follows the `Result<T, E>` / `List<T>` applied-head pattern. `chan` is
+a **known** Base head (registered in `BaseTypeNames`), so its argument is
+resolved: `chan<Ghost>` is `E_UNKNOWN_TYPE`. An applied scheme with no
+declaration (`Principal<Student>`) remains opaque, exactly as before.
+
+A bare `chan` (no argument) is the **element-unresolved** form a `new` call
+returns. It is legal in a signature or a `let` only as that creation output; a
+`send` or `recv` on it fails closed with `E_TYPE` and the repair “annotate the
+channel: `let ch: chan<Int> = channels.new(8)`”. This is deliberate: element
+inference would erase the type that makes the taint sink meaningful.
+
+### The verbs
+
+Four Base capability interfaces ship in the Base position and compose into
+`ChanCapability`, which the `demo` world provides:
+
+```belay
+interface ChanMake {
+  fn new(capacity: Int) -> chan
+}
+interface ChanSend {
+  fn send(ch: chan, value: T) -> Result<Unit, ChanError>
+}
+interface ChanRecv {
+  fn recv(ch: chan) -> Result<T, ChanError>
+}
+interface ChanClose {
+  fn close(ch: chan) -> Result<Unit, ChanError>
+}
+```
+
+The declared `T` and `chan` are **documentation-shaped**, not enforced: an
+`interface` declaration has no type parameters (M20 keeps the interface grammar
+fixed), so a truly generic `send(ch: chan<T>, value: T)` cannot be declared.
+Instead the checker types the four verbs **structurally** from the receiver's
+`chan<Element>` text:
+
+- `send(ch: chan<E>, value: E) -> Result<Unit, ChanError>`
+- `recv(ch: chan<E>) -> Result<E, ChanError>`
+- `close(ch: chan<E>) -> Result<Unit, ChanError>` (a bare `chan` is also
+  closeable: cleanup needs no element)
+- `new(capacity: Int) -> chan<E>`
+
+`new` is the **single expected-type-directed exception** in the language: a
+capacity cannot determine an element, so the annotation (or the parameter or
+return type) supplies `E`. There is no general inference; every other channel
+verb reads its element from its channel argument.
+
+The four verbs are intercepted only when the receiver's interface closure
+declares a channel interface and the method is one of the four. A user
+capability that composes a channel interface keeps declared-signature typing for
+its other methods.
+
+### Errors
+
+`ChanError` is a Base enum (reserved, alongside `Result` and `LookupError`):
+
+```belay
+enum ChanError {
+  closed
+  full
+  empty
+}
+```
+
+Channel failures are **values**, not crashes (the M16 error philosophy):
+
+- `send` on a full channel → `Result.err(ChanError.full)`; on a closed channel
+  → `Result.err(ChanError.closed)`. A send never silently drops a value.
+- `recv` **drains the buffer first**, then reports `Result.err(ChanError.closed)`
+  on a closed channel or `Result.err(ChanError.empty)` on a live empty one.
+  Draining before reporting closed is the no-lost-messages guarantee: a value
+  sent before close is still observable after close.
+- `close` is **idempotent** and returns `Result.ok(Unit)`; closing twice is a
+  cleanup retry, not a data-loss event. `closed` is observable through
+  `send`/`recv`.
+- `new(capacity)` with `capacity <= 0` is `E_RUNTIME`. M27 channels are
+  **buffered only**; an unbuffered rendezvous needs a scheduler, deferred to
+  M28.
+
+### Taint through channels
+
+`send` flow-checks the value against the channel's structural element type by
+the M26 rule. A `Tainted<String>` sent into a `chan<String>` is `E_TAINT` at the
+capability sink. `chan<Tainted<String>>` is an honest type: a tainted value is
+accepted and `recv` returns the `Tainted` wrapper, so sanitizer rules still
+apply downstream. Taint is never inferred away by channel creation or use.
+
+### The law
+
+`testdata/chan_roundtrip.belay` carries the M27 contract:
+
+```belay
+fn chan_roundtrip(x: Int, cap: Int, channels: ChanCapability) -> Int
+  requires smt.ge(cap, 1)
+  ensures smt.eq(result, x)
+```
+
+It is **PROVEN** by `belay proof`. The channel operations are real (create, send,
+recv), but the M27 proof fragment has **no channel theory**: the proof covers
+the helper's *value contract*, not “the received value equals the sent value”
+derived from delivery semantics. FIFO ordering and the `full`/`empty`/`closed`
+outcomes are pinned by the interpreter tests. This is stated in the fixture and
+the README rather than dressed up as a delivery proof; a channel-aware VC is
+deferred with real concurrency (M28).
+
+### The three deliberate v1 constraints
+
+1. **Spawn is deferred to M28.** There is no closure/task substrate, so channels
+   are sequential buffered FIFOs: send and recv never interleave. Unbuffered
+   rendezvous is `E_RUNTIME` at M27.
+2. **C is boundary-rejected.** `belay build` returns `E_BUILD` “channels are
+   interpreter-only at M27” rather than emitting C with different semantics.
+   The differential harness therefore carries no channel fixtures (there is no
+   second implementation to compare against).
+3. **An explicit `chan<E>` annotation is required at creation.** `new` returns a
+   bare `chan`; a `send`/`recv` on it is `E_TYPE` with the annotate repair. The
+   type system refuses to infer the element, which keeps the taint sink exact.
 
 ## M14a user-defined types and field claims
 

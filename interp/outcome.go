@@ -42,3 +42,21 @@ func resultErr(caseName string) Value {
 		},
 	}
 }
+
+// baseChanErrorType is the Base ChanError enum name (M27). The alternatives are
+// the three runtime-honest channel outcomes: closed, full, empty.
+const baseChanErrorType = "ChanError"
+
+// resultErrChan builds `Result.err(ChanError.<caseName>)`. Channel failures are
+// expected data-dependent outcomes, so they are values, never E_RUNTIME; the
+// C backend does not implement channels, so there is no C twin to keep in step.
+func resultErrChan(caseName string) Value {
+	return EnumValue{
+		Type: baseResultType,
+		Case: "err",
+		Payload: EnumValue{
+			Type: baseChanErrorType,
+			Case: caseName,
+		},
+	}
+}
