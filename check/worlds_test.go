@@ -45,7 +45,9 @@ fn main(net: NetCapability) -> Int
 // TestWorldDemoIsDefault pins the default profile: the gym's demo world
 // provides the read-only ScratchDb and no network.
 func TestWorldDemoIsDefault(t *testing.T) {
-	if errs := worldProject("demo", `fn main(db: DbCapability) -> Int
+	if errs := worldProject("demo", `role Student
+
+fn main(p: Principal<Student>, db: DbCapability) -> Int
 {
   db.count()
 }
@@ -128,7 +130,9 @@ fn open(v: Vault) -> Int
 // TestWorldInterfaceClosure pins interface-typed parameters: the world's union
 // closure must include the interface the parameter asks for.
 func TestWorldInterfaceClosure(t *testing.T) {
-	if errs := worldProject("demo", `fn main(db: DbRead) -> Int
+	if errs := worldProject("demo", `role Student
+
+fn main(p: Principal<Student>, db: DbRead) -> Int
 {
   db.count()
 }

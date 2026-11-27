@@ -2,7 +2,6 @@ module caller_unknown exposing (caller)
 
 use unknown_callee
 
-# testdata/project/contracts/caller_unknown.belay — `live` is opaque, so the
 # seam cannot be proven or refuted. `belay proof` reports UNKNOWN (exit 3);
 # `belay check` stays silent because it surfaces only definite violations.
 

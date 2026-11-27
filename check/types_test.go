@@ -138,16 +138,16 @@ func TestTaintFieldFlow(t *testing.T) {
 // TestEnumDispatchPayloadBinding: an enum-typed dispatch needs no partition
 // law, and the payload binding is in scope with its declared type.
 func TestEnumDispatchPayloadBinding(t *testing.T) {
-	res := checkSource(t, `type Principal {
+	res := checkSource(t, `type Credential {
   id: Int
 }
 
 enum SessionState {
   guest
-  authed(p: Principal)
+  authed(p: Credential)
 }
 
-fn record(p: Principal) -> Int
+fn record(p: Credential) -> Int
 {
   0
 }
@@ -166,7 +166,7 @@ fn describe(s: SessionState) -> Int
 }
 `)
 	if len(res.Errors) != 0 {
-		t.Fatalf("errors = %v, want none (payload `p` must be bound as Principal)", res.Errors)
+		t.Fatalf("errors = %v, want none (payload `p` must be bound as Credential)", res.Errors)
 	}
 }
 
@@ -186,16 +186,16 @@ func TestEnumDispatchCaseSetMismatch(t *testing.T) {
 // TestEnumConstruction: `SessionState.authed(p)` is memberwise case
 // construction; the payload is type-checked.
 func TestEnumConstruction(t *testing.T) {
-	clean := checkSource(t, `type Principal {
+	clean := checkSource(t, `type Credential {
   id: Int
 }
 
 enum SessionState {
   guest
-  authed(p: Principal)
+  authed(p: Credential)
 }
 
-fn login(p: Principal) -> SessionState
+fn login(p: Credential) -> SessionState
 {
   SessionState.authed(p)
 }
@@ -203,13 +203,13 @@ fn login(p: Principal) -> SessionState
 	if len(clean.Errors) != 0 {
 		t.Fatalf("clean enum construction errors = %v", clean.Errors)
 	}
-	bad := checkSource(t, `type Principal {
+	bad := checkSource(t, `type Credential {
   id: Int
 }
 
 enum SessionState {
   guest
-  authed(p: Principal)
+  authed(p: Credential)
 }
 
 fn login(n: Int) -> SessionState
@@ -268,13 +268,13 @@ type Account {
 // TestEnumDispatchLabelMustNameEnum: the pinned M14b rule. An enum-typed
 // subject requires the enum name as the dispatch label.
 func TestEnumDispatchLabelMustNameEnum(t *testing.T) {
-	res := checkSource(t, `type Principal {
+	res := checkSource(t, `type Credential {
   id: Int
 }
 
 enum SessionState {
   guest
-  authed(p: Principal)
+  authed(p: Credential)
 }
 
 fn f(s: SessionState) -> Int

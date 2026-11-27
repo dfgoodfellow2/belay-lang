@@ -338,9 +338,11 @@ func TestUndeclaredCapabilityHeadRejected(t *testing.T) {
 // capability whose head declares an interface set resolves the interface's
 // declared return type, so Unknown is retired for declared authority.
 func TestDeclaredCapabilityPreciseTyping(t *testing.T) {
-	res := checkSource(t, `capability Store: DbRead
+	res := checkSource(t, `role Student
 
-fn count(store: Store) -> Int
+capability Store: DbRead
+
+fn count(p: Principal<Student>, store: Store) -> Int
 {
   store.count()
 }
@@ -351,9 +353,11 @@ fn count(store: Store) -> Int
 
 	// The precise return type makes a String return an E_TYPE at the return
 	// boundary; with the M2 opaque rule this body would have been accepted.
-	mismatch := checkSource(t, `capability Store: DbRead
+	mismatch := checkSource(t, `role Student
 
-fn label(store: Store) -> String
+capability Store: DbRead
+
+fn label(p: Principal<Student>, store: Store) -> String
 {
   store.count()
 }
@@ -367,9 +371,11 @@ fn label(store: Store) -> String
 
 	// An undeclared method on declared authority is rejected: the interface set
 	// IS the capability's callable surface.
-	unknown := checkSource(t, `capability Store: DbRead
+	unknown := checkSource(t, `role Student
 
-fn size(store: Store) -> Int
+capability Store: DbRead
+
+fn size(p: Principal<Student>, store: Store) -> Int
 {
   store.size()
 }
@@ -464,7 +470,9 @@ func TestOperatorTyping(t *testing.T) {
 		},
 		{
 			name: "capability result unifies with int arithmetic",
-			src: `fn f(db: DbCapability) -> Int
+			src: `role Student
+
+fn f(p: Principal<Student>, db: DbCapability) -> Int
 {
   db.count() + 1
 }
@@ -669,7 +677,9 @@ func TestStringOperatorAndMethodTyping(t *testing.T) {
 // displayable; a collection and a capability are not (E_TYPE). Unknown stays
 // allowed — the checker never refutes what it cannot see.
 func TestInterpolationDisplayability(t *testing.T) {
-	head := `type Point {
+	head := `role Student
+
+type Point {
   x: Int
 }
 
@@ -695,7 +705,7 @@ enum Shape {
 		{"validated string is clean", "v: Validated<String>", `"v=$v"`, 0, ""},
 		{"list is not displayable", "xs: List<Int>", `"xs=$xs"`, 1, "no canonical text form"},
 		{"map is not displayable", "m: Map<String, Int>", `"m=$m"`, 1, "no canonical text form"},
-		{"capability is not displayable", "db: DbCapability", `"db=$db"`, 1, "no canonical text form"},
+		{"capability is not displayable", "p: Principal<Student>, db: DbCapability", `"db=$db"`, 1, "no canonical text form"},
 		{"nested hole is checked too", "xs: List<Int>", `"${xs.len()}"`, 0, ""},
 	}
 	for _, tc := range cases {
@@ -809,7 +819,9 @@ func TestWhenTypoIsUnmatchedWord(t *testing.T) {
 // vocabulary (live, precedes, ...) resolves, so it is not an error. Its meaning
 // stays opaque to the proof fragment, which is the seam's design.
 func TestCoreContractWordStaysOpaque(t *testing.T) {
-	res := checkSource(t, `fn f(p: Principal<Student>) -> Int
+	res := checkSource(t, `role Student
+
+fn f(p: Principal<Student>) -> Int
   requires live(p)
 {
   0

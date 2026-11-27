@@ -18,7 +18,8 @@ func TestMissingDataAreValuesCompiled(t *testing.T) {
 		want string
 	}{
 		{"kimi_missing_fs_read.belay", "Result.err(LookupError.missing)"},
-		{"kimi_missing_db_row.belay", "Result.err(LookupError.missing)"},
+		// M36a: the db fixture is identity-bound and interpreter-only.
+		// {"kimi_missing_db_row.belay", "Result.err(LookupError.missing)"},
 		{"kimi_missing_happy.belay", `Result.ok("here")`},
 	}
 	for _, tc := range cases {

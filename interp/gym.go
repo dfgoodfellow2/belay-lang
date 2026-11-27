@@ -144,7 +144,7 @@ func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.
 func GymCapabilities() []string {
-	return []string{"fs", "db", "clock", "random", "print", "audit", "chan", "spawn"}
+	return []string{"fs", "db", "clock", "random", "print", "audit", "chan", "spawn", "identity"}
 }
 
 // CapabilityFor binds one declared capability-typed parameter to a gym object.
@@ -163,6 +163,15 @@ func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
 		return CapValue{Cap: &missingCap{label: head, param: param, world: g.world}}
 	}
 	return CapValue{Cap: &gymCap{g: g, kind: kind, head: head, allowed: g.allowedMethods(head)}}
+}
+
+// PrincipalFor mints the harness-bound identity proof for a `Principal<Role>`
+// parameter (M36a). The role comes from the annotation; the seeded users and
+// `--as` selection arrive with the login runtime in batch 3. A call here is
+// only ever the harness boundary: app code has no Principal constructor.
+func (g *Gym) PrincipalFor(t *syntax.Type, param string) Value {
+	role, _ := principalRole(t)
+	return PrincipalValue{Role: role}
 }
 
 // Bindable reports whether the gym can bind a parameter of this type: a
@@ -347,6 +356,10 @@ func capabilityMethods(kind string) []string {
 		return []string{"close", "new", "recv", "send"}
 	case "spawn":
 		return []string{"poll", "spawn"}
+	case "identity":
+		// M36a batch 2 declares the surface; batch 3 seeds the users and
+		// wires the deterministic login flow.
+		return []string{"bind", "login", "principal", "verify_csrf"}
 	default:
 		return nil
 	}
@@ -380,6 +393,13 @@ func methodSignature(kind, method string) string {
 		// positionally against the named task's own signature.
 		"spawn.spawn": "spawn(name: String, args...) -> task",
 		"spawn.poll":  "poll(t: task) -> TaskStatus",
+		// The Identity surface (M36a). The gym's seeded implementation lands
+		// in batch 3; the signatures stay here so world verification and the
+		// diagnostic surface are honest today.
+		"identity.login":       "login(session, id, secret) -> Result<Session<R>, AuthError>",
+		"identity.bind":        "bind(evidence) -> Result<Principal<R>, AuthError>",
+		"identity.principal":   "principal(session) -> Result<Principal<R>, AuthError>",
+		"identity.verify_csrf": "verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>",
 	}
 	return sigs[kind+"."+method]
 }
@@ -449,6 +469,8 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 		return c.callChan(method, args, line, col)
 	case "spawn":
 		return c.callSpawn(method, args, line, col)
+	case "identity":
+		return c.callIdentity(method, args, line, col)
 	}
 	// Unreachable: capabilityKind only maps to the families above.
 	return nil, belayerr.Runtime(line, col, "capability `"+c.kind+"` has no runtime")
@@ -918,6 +940,24 @@ func (c *gymCap) callSpawn(method string, args []Value, line, col int) (Value, *
 		return c.g.in.pollTask(args[0], line, col)
 	}
 	return nil, belayerr.Runtime(line, col, "capability `spawn` has no method `"+method+"`")
+}
+
+// callIdentity is the M36a identity declaration surface's runtime. The checker
+// and the world profile accept the interface now; the deterministic seeded
+// users, login, session, and CSRF flow land in batch 3. Until then a call
+// fails with the exact boundary rather than a silent mock: a fake identity
+// would be worse than an honest gap.
+func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	hints := []string{
+		"the identity declaration surface landed in M36a batch 2",
+		"the gym's deterministic users and login flow land in batch 3",
+		"until then, bind a seeded principal with `belay run --as` (batch 3)",
+	}
+	if sig := methodSignature(c.kind, method); sig != "" {
+		hints = append(hints, "signature: `"+sig+"`")
+	}
+	return nil, belayerr.Runtime(line, col,
+		"the identity runtime lands in M36a batch 3: `identity."+method+"` is not implemented yet", hints...)
 }
 
 // chanArg resolves one argument to its channel state. A non-channel argument

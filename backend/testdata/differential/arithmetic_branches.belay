@@ -1,11 +1,11 @@
-# M7.2 differential fixture, migrated in M9a: arithmetic, comparisons, when,
+role Student
 # and 64-bit wrap.
 fn double(n: Int) -> Int
 {
   n * 2
 }
 
-fn main(db: DbCapability, out: PrintCapability) -> Int
+fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int
 {
   let n = db.count()
   let doubled = double(n) + 1

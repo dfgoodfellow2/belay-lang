@@ -20,10 +20,14 @@ type InterfaceInfo struct {
 	// ordinary values, not capability authority. IsAuthority and HeadOf skip
 	// it, so a parameter typed Ordered is not world-governed, records no
 	// effect, and is not GET-authority.
-	Value     bool
-	Extends   []string
-	Methods   []InterfaceMethodInfo
-	Line, Col int
+	Value bool
+	// BindsIdentity marks identity-bound authority (M36a). The mark is
+	// transitive: a declaration using an interface whose closure contains a
+	// marked interface must also take a Principal (R3).
+	BindsIdentity bool
+	Extends       []string
+	Methods       []InterfaceMethodInfo
+	Line, Col     int
 }
 
 // ParamInfo is one declared parameter of an interface method.
@@ -67,7 +71,11 @@ func (m InterfaceMethodInfo) canonical() string {
 type CapabilityInfo struct {
 	Name       string
 	Interfaces []string
-	Line, Col  int
+	// BindsIdentity is the capability-level opt-in (M36a). It is documentary
+	// when the closure already carries the mark and checked when the
+	// capability composes only unmarked interfaces.
+	BindsIdentity bool
+	Line, Col     int
 }
 
 // AuthorityTable is the project-wide registry of capability interfaces and
@@ -100,8 +108,9 @@ func newAuthorityTable() *AuthorityTable {
 	}
 	for _, d := range syntax.BaseCapabilityDecls() {
 		t.Caps[d.Name] = &CapabilityInfo{
-			Name:       d.Name,
-			Interfaces: append([]string(nil), d.Interfaces...),
+			Name:          d.Name,
+			Interfaces:    append([]string(nil), d.Interfaces...),
+			BindsIdentity: d.BindsIdentity,
 		}
 	}
 	for _, d := range syntax.BaseImpls() {
@@ -161,10 +170,11 @@ func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 				continue
 			}
 			t.Caps[x.Name] = &CapabilityInfo{
-				Name:       x.Name,
-				Interfaces: append([]string(nil), x.Interfaces...),
-				Line:       site.Line,
-				Col:        site.Col,
+				Name:          x.Name,
+				Interfaces:    append([]string(nil), x.Interfaces...),
+				BindsIdentity: x.BindsIdentity,
+				Line:          site.Line,
+				Col:           site.Col,
 			}
 		case *syntax.ImplDecl:
 			// M20: an ordinary type satisfies an interface through an
@@ -199,12 +209,13 @@ func mergeAuthority(dst, other *AuthorityTable) {
 // interfaceInfoOf converts one interface declaration.
 func interfaceInfoOf(d *syntax.InterfaceDecl, line, col int) *InterfaceInfo {
 	info := &InterfaceInfo{
-		Name:    d.Name,
-		Read:    d.Read,
-		Value:   d.Value,
-		Extends: append([]string(nil), d.Extends...),
-		Line:    line,
-		Col:     col,
+		Name:          d.Name,
+		Read:          d.Read,
+		Value:         d.Value,
+		BindsIdentity: d.BindsIdentity,
+		Extends:       append([]string(nil), d.Extends...),
+		Line:          line,
+		Col:           col,
 	}
 	for _, m := range d.Methods {
 		mi := InterfaceMethodInfo{
@@ -329,6 +340,83 @@ func (t *AuthorityTable) ClosureOf(name string) []string {
 	walk(name)
 	sort.Strings(out)
 	return out
+}
+
+// InterfaceBound reports whether iface's transitive closure contains a
+// `binds_identity` interface (M36a). The second result names the marked
+// interface that carries the property, for the diagnostic; it is "" when
+// unbound. `extends` is the transitivity edge: a capability that composes only
+// unmarked interfaces stays unbound unless it opts in itself.
+func (t *AuthorityTable) InterfaceBound(iface string) (bool, string) {
+	for _, name := range t.ClosureOf(iface) {
+		if info := t.Ifaces[name]; info != nil && info.BindsIdentity {
+			return true, name
+		}
+	}
+	return false, ""
+}
+
+// CapabilityBound reports whether a capability head's authority closure is
+// identity-bound. A capability's own `binds_identity` opts in even when its
+// composed interfaces are unmarked. A world narrowing the interface set cannot
+// remove the mark: the predicate reads the DECLARED capability, not the
+// selected world's entry (monotonicity).
+func (t *AuthorityTable) CapabilityBound(head string) (bool, string) {
+	cap := t.Caps[head]
+	if cap == nil {
+		return false, ""
+	}
+	for _, iface := range cap.Interfaces {
+		if bound, by := t.InterfaceBound(iface); bound {
+			return true, by
+		}
+	}
+	if cap.BindsIdentity {
+		return true, head
+	}
+	return false, ""
+}
+
+// RawBound reports whether typ is a raw identity-bound authority type (M36a):
+// a capability or interface whose closure carries `binds_identity`. A union is
+// bound when any alternative is. Two things are deliberately NOT raw-bound:
+//
+//   - a scope carrier (`DbScope<S>`), which is self-identifying because the
+//     only way to obtain one is from a Principal. The predicate is shaped to
+//     accept the M36b scope exemption now, even though the scope verbs do not
+//     exist yet;
+//   - an undeclared legacy `*Capability` head, which has no declaration and
+//     therefore no mark (the M18a/M26 rule: no declaration, no authority).
+//
+// The second result names the marked interface (or the opting-in capability)
+// for the diagnostic.
+func (t *AuthorityTable) RawBound(typ Type) (bool, string) {
+	if typ.Unknown {
+		return false, ""
+	}
+	for _, alt := range splitUnion(typ.Text) {
+		head, _ := splitTypeApp(alt)
+		if head == "" {
+			continue
+		}
+		// R4: a scope is a carrier, not a requirement. Accepting the head
+		// here keeps the M36b scope work additive.
+		if head == "DbScope" {
+			continue
+		}
+		if t.IsCapability(head) {
+			if bound, by := t.CapabilityBound(head); bound {
+				return true, by
+			}
+			continue
+		}
+		if t.IsInterface(head) {
+			if bound, by := t.InterfaceBound(head); bound {
+				return true, by
+			}
+		}
+	}
+	return false, ""
 }
 
 // Cycle returns the extends cycle reachable from name as a path ending at the
@@ -811,6 +899,10 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 			haveBody = true
 		}
 		name := x.Interface + "." + m.Name + " for " + x.For
+		// M36a R3: an impl method is a declaration with a body, so it follows
+		// the same identity rule as a fn. An implementation of an
+		// identity-bound interface therefore declares its Principal.
+		c.checkIdentityParams("impl method `"+name+"`", m.Params, msite, false)
 		// M30: an impl's obligation is the union of the interface method's
 		// contracts and the impl's own (M26 rule 1). Compute the union before
 		// the body check so M33's caller-context discharge sees every

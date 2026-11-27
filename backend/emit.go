@@ -148,6 +148,16 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 
 	caps := make([]capParam, len(entry.Params))
 	for i, p := range entry.Params {
+		// M36a: the C backend has no identity core, so it cannot mint the
+		// Principal an identity-bound entry requires. Refuse honestly rather
+		// than compile a program that silently lacks its identity.
+		if _, isPrincipal := interp.PrincipalRole(p.Type); isPrincipal {
+			return "", belayerr.Build(entry.Line, entry.Col,
+				"the C backend cannot bind a Principal",
+				fmt.Sprintf("entry parameter `%s` has type `%s`", p.Name, typeLabel(p.Type)),
+				"identity requires the interpreter's audited Auth/Identity core",
+				"run the program with `belay run`")
+		}
 		kind, ok := prog.CapabilityKind(p.Type)
 		if !ok {
 			return "", belayerr.Build(entry.Line, entry.Col,

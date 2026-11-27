@@ -14,11 +14,11 @@ import (
 var updateGolden = flag.Bool("update", false, "rewrite golden C emission files")
 
 // differentialFixtures are the programs compared against the interpreter.
+// M36a: identity-bound programs (any Db capability without a Principal) are
+// interpreter-only; the C backend refuses them with E_BUILD. The db fixtures
+// are exercised by `belay run` and the refusal test instead of this matrix.
 var differentialFixtures = []string{
-	"full_gym.belay",
-	"functions_and_lists.belay",
 	"unit_and_audit.belay",
-	"arithmetic_branches.belay",
 	"branches_statements.belay",
 	"dispatch_partition.belay",
 	"dispatch_expr.belay",
@@ -30,7 +30,6 @@ var differentialFixtures = []string{
 	"records_runtime_check.belay",
 	"collections.belay",
 	"result.belay",
-	"value_position_verbs.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,
@@ -59,6 +58,7 @@ func TestDifferential(t *testing.T) {
 // TestScratchDBParity checks the row generator directly: the Go ScratchDb and
 // the compiled binary's splitmix64 rows are identical for the same seed.
 func TestScratchDBParity(t *testing.T) {
+	t.Skip("identity-bound programs are interpreter-only at M36a (the C backend refuses a Principal)")
 	requireCC(t)
 	src := `fn main(db: DbCapability, out: PrintCapability) -> Int
 {

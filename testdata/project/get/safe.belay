@@ -1,12 +1,12 @@
 module safe exposing ()
 
-# testdata/project/get/safe.belay — a GET route takes a structurally
+role Student
 # read-authority parameter. `DbRead` is an interface declared `read`, and the
 # demo world provides it through DbCapability; the M4 name heuristic is retired,
 # so this passes because of the declarations, not because a name contains
 # `Read`. Routes are entry points, so the module exposes nothing.
 
-route GET /reports (db: DbRead) -> Int
+route GET /reports (p: Principal<Student>, db: DbRead) -> Int
 {
   db.count()
 }

@@ -202,14 +202,14 @@ func TestBlockAndDeclSites(t *testing.T) {
 	}
 
 	sites := syntax.DeclSites(src)
-	if len(sites) != 3 {
-		t.Fatalf("decl sites = %d, want 3", len(sites))
+	if len(sites) != 5 {
+		t.Fatalf("decl sites = %d, want 5", len(sites))
 	}
-	if sites[0].Kind != syntax.TokScope || sites[2].Kind != syntax.TokFn {
-		t.Errorf("decl kinds = %v, %v, %v", sites[0].Kind, sites[1].Kind, sites[2].Kind)
+	if sites[0].Kind != syntax.TokIdent || sites[2].Kind != syntax.TokScope || sites[4].Kind != syntax.TokFn {
+		t.Errorf("decl kinds = %v, %v, %v, %v, %v", sites[0].Kind, sites[1].Kind, sites[2].Kind, sites[3].Kind, sites[4].Kind)
 	}
-	if sites[2].Line != 9 || sites[2].Col != 1 {
-		t.Errorf("fn site = %d:%d, want 9:1", sites[2].Line, sites[2].Col)
+	if sites[4].Line != 9 || sites[4].Col != 1 {
+		t.Errorf("fn site = %d:%d, want 9:1", sites[4].Line, sites[4].Col)
 	}
 }
 

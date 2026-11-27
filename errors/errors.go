@@ -180,6 +180,31 @@ const (
 	// and fs.delete return no Result, so a denial is this diagnostic instead of
 	// silently changing their signatures.
 	EFSConfine Code = "E_FS_CONFINE"
+
+	// ENoIdentity reports a declaration that uses identity-bound authority
+	// (a capability/interface whose closure carries `binds_identity`) without
+	// declaring a `Principal` parameter (M36a, rule R3). The misconfiguration
+	// — serving per-user data with no identity — is unrepresentable rather
+	// than merely discouraged: the repair is one parameter (or an explicit
+	// `public` mark on a route that serves no per-user data).
+	ENoIdentity Code = "E_NO_IDENTITY"
+
+	// EIdentityForge reports an attempt to construct a sealed identity value
+	// (`Principal<...>(...)`, and later `DbScope`/`Session`) or to return one
+	// from a foreign seam. Identity is minted only by the audited Identity
+	// capability; no app-code path constructs it (M36a).
+	EIdentityForge Code = "E_IDENTITY_FORGE"
+
+	// EScope reports an unscoped row verb, a scope widening/escape, or a role
+	// with no declared scope (M36b, rule R5/R6). M36a ships the stable code
+	// and message surface only; the rule lands with scoped authority.
+	EScope Code = "E_SCOPE"
+
+	// ESession reports a session typestate violation: a state-changing route
+	// with a read principal, a GET with a write principal, a public route
+	// carrying a session or identity-bound capability, or a write on a read
+	// scope (M36b). M36a ships the stable code and message surface only.
+	ESession Code = "E_SESSION"
 )
 
 // Err is one structured diagnostic.
@@ -881,6 +906,44 @@ func WorldMissingCapability(line, col int, world, where, needed string, provided
 // an unusable world selection. msg names the defect; hints carry the repair.
 func WorldDefect(line, col int, msg string, hints ...string) *Err {
 	return newErr(EWorld, line, col, msg, hints)
+}
+
+// IdentityType builds an E_TYPE diagnostic for a malformed sealed identity type
+// (`Principal` with no role, an undeclared role, or `Guest` used as a
+// Principal). The type is a declaration-time claim, so a malformed one is a
+// type error with the exact spelling to write instead.
+func IdentityType(line, col int, msg string, hints ...string) *Err {
+	return newErr(EType, line, col, msg, hints)
+}
+
+// NoIdentity builds an E_NO_IDENTITY diagnostic for a declaration that uses an
+// identity-bound capability/interface without a Principal parameter (M36a R3).
+// where names the declaration ("route `/student/:id/report`"), param/typ name
+// the offending parameter, and boundBy names the interface that carries
+// `binds_identity`. Additional hints carry the role suggestions and the public
+// escape.
+func NoIdentity(line, col int, where, param, typ, boundBy string, hints ...string) *Err {
+	msg := "`" + param + ": " + typ + "` is identity-bound (`" + boundBy + "`), but " + where + " declares no Principal"
+	return newErr(ENoIdentity, line, col, msg, hints)
+}
+
+// IdentityForge builds an E_IDENTITY_FORGE diagnostic. msg states the forged
+// path; hints name the single legal door (`identity.login` / `identity.bind` /
+// `db.scoped`) and why the type is sealed.
+func IdentityForge(line, col int, msg string, hints ...string) *Err {
+	return newErr(EIdentityForge, line, col, msg, hints)
+}
+
+// Scope builds an E_SCOPE diagnostic. M36a reserves the code and message
+// surface; the R5/R6 rules that emit it land with scoped authority (M36b).
+func Scope(line, col int, msg string, hints ...string) *Err {
+	return newErr(EScope, line, col, msg, hints)
+}
+
+// SessionErr builds an E_SESSION diagnostic. M36a reserves the code and
+// message surface; the session typestate that emits it lands in M36b.
+func SessionErr(line, col int, msg string, hints ...string) *Err {
+	return newErr(ESession, line, col, msg, hints)
 }
 
 // Private builds an E_PRIVATE diagnostic for a qualified reference to an item

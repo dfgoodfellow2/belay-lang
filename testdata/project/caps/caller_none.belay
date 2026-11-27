@@ -5,7 +5,7 @@ use callee
 # testdata/project/caps/caller_none.belay — supplies no argument at all:
 # E_NO_CAP reports that the caller provides nothing.
 
-fn make_report() -> Int
+fn make_report(p: Principal<Student>) -> Int
 {
   callee.report()
 }

@@ -1,9 +1,11 @@
-fn peek(db: DbRead) -> Int
+role Student
+
+fn peek(p: Principal<Student>, db: DbRead) -> Int
 {
   db.count()
 }
 
-route GET /leak (n: Int) -> Int
+route GET /leak (p: Principal<Student>, n: Int) -> Int
 {
-  peek(n)
+  peek(p, n)
 }

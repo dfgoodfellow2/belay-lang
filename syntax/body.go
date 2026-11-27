@@ -290,6 +290,22 @@ func (p *parser) parsePostfix() BodyExpr {
 	if e == nil || p.err != nil {
 		return nil
 	}
+	// M36a: the design's forge spelling is `Principal<Student>(...)`. The body
+	// grammar has no general explicit type-argument application, but the
+	// sealed identity heads must reach the checker as a claim, not die as a
+	// parse error. Accept `<...>` only immediately after a sealed head and
+	// only when a call follows; otherwise restore the token position and let
+	// `<` be the comparison operator it always was.
+	var typeArgs []*Type
+	if sym, ok := e.(*SymExpr); ok && isSealedIdentityHead(sym.Name) && p.peek().Kind == TokLT {
+		save := p.pos
+		if tas, ok := p.parseSealedTypeArgs(); ok && p.peek().Kind == TokLParen {
+			typeArgs = tas
+		} else {
+			p.pos = save
+			p.err = nil
+		}
+	}
 	for {
 		switch {
 		case p.peek().Kind == TokLParen:
@@ -299,7 +315,8 @@ func (p *parser) parsePostfix() BodyExpr {
 				return nil
 			}
 			line, col := bodyExprPos(e)
-			e = &CallBodyExpr{Callee: e, Args: args, Line: line, Col: col}
+			e = &CallBodyExpr{Callee: e, Args: args, TypeArgs: typeArgs, Line: line, Col: col}
+			typeArgs = nil
 		case p.peek().Kind == TokPath && strings.HasPrefix(p.peek().Text, "."):
 			t := p.next()
 			e = &FieldBodyExpr{
@@ -311,6 +328,44 @@ func (p *parser) parsePostfix() BodyExpr {
 		default:
 			return e
 		}
+	}
+}
+
+// isSealedIdentityHead reports whether name is one of the sealed identity type
+// heads whose construction is a forge. Only these heads may carry explicit
+// type arguments in a body expression (see parsePostfix).
+func isSealedIdentityHead(name string) bool {
+	switch name {
+	case "Principal", "DbScope", "Session":
+		return true
+	}
+	return false
+}
+
+// parseSealedTypeArgs parses `<T, ...>` for a sealed identity head. On any
+// failure it returns false and the caller rewinds; the `<` is then the ordinary
+// comparison operator. Positions in the type arguments are not used by the
+// diagnostic (the forge is decided from the call), so the small grammar keeps
+// the declaration-mode type parser.
+func (p *parser) parseSealedTypeArgs() ([]*Type, bool) {
+	if p.peek().Kind != TokLT {
+		return nil, false
+	}
+	p.next()
+	var args []*Type
+	for {
+		t := p.parseType()
+		if t == nil || p.err != nil {
+			return nil, false
+		}
+		args = append(args, t)
+		if p.accept(TokComma) {
+			continue
+		}
+		if !p.accept(TokGT) {
+			return nil, false
+		}
+		return args, true
 	}
 }
 
@@ -1251,6 +1306,13 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 		return renderDispatchAt(x, 0)
 	case *CallBodyExpr:
 		callee := renderExprPrec(x.Callee, PrecPostfix)
+		if len(x.TypeArgs) > 0 {
+			parts := make([]string, len(x.TypeArgs))
+			for i, t := range x.TypeArgs {
+				parts[i] = t.String()
+			}
+			callee += "<" + strings.Join(parts, ", ") + ">"
+		}
 		args := make([]string, len(x.Args))
 		for i, a := range x.Args {
 			args[i] = renderExprPrec(a, PrecIfExpr)
@@ -1483,7 +1545,7 @@ func stripBodyExpr(e BodyExpr) BodyExpr {
 		for i, a := range x.Args {
 			args[i] = stripBodyExpr(a)
 		}
-		return &CallBodyExpr{Callee: stripBodyExpr(x.Callee), Args: args}
+		return &CallBodyExpr{Callee: stripBodyExpr(x.Callee), Args: args, TypeArgs: x.TypeArgs}
 	case *FieldBodyExpr:
 		return &FieldBodyExpr{Recv: stripBodyExpr(x.Recv), Name: x.Name}
 	case *NamedArgExpr:

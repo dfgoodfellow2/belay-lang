@@ -1,4 +1,4 @@
-# testdata/collision.belay — two routes expand to the same function name.
+role Student
 # `/student/:id/report` and `/student/report/:id` both derive `student_report`.
 # `belay check` reports E_COLLISION at the second declaration (M31: Unit bodies).
 

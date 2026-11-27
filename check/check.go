@@ -82,6 +82,11 @@ type CheckOptions struct {
 	// The canonical audit-root resolver uses it to explain why a sibling grant
 	// in agent-writable territory was refused (M30).
 	AuditHint string
+	// Roles is the project-wide set of declared role names (M36a). A nil set
+	// makes the checker collect the roles declared in f, so a standalone file
+	// resolves its own roles; a project passes the shared table so a role
+	// declared in one file types a Principal in another.
+	Roles map[string]bool
 }
 
 // ModuleContext is the checker's per-file view of M19 modules. Visibility is
@@ -238,6 +243,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if standaloneAuthority {
 		auth = authorityFor(f.Decls, syntax.DeclSites(src))
 	}
+	roles := opts.Roles
+	if roles == nil {
+		roles = collectRoles(f.Decls)
+	}
 	mod := opts.Module
 	if mod == nil {
 		mod = standaloneModuleContext(f)
@@ -254,6 +263,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		partitions:  partitions,
 		types:       types,
 		auth:        auth,
+		roles:       roles,
 		module:      mod,
 		verbParams:  verbParams,
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
@@ -283,6 +293,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		switch x := d.(type) {
 		case *syntax.FnDecl:
 			bs, ok := takeBlock(blocks, &bi)
+			// M36a R3: a fn (including `main`) that uses identity-bound
+			// authority must name the Principal. There is no `public`
+			// escape for a fn: only a route has that world-level mark.
+			c.checkIdentityParams("fn `"+x.Name+"`", x.Params, site, false)
 			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
 			c.requires = nil
@@ -291,6 +305,11 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.auditContractsBody(x.Name, x.Params, x.Contracts, x.BodyParsed, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
+			// M36a R3: the route form gets no exemption from the identity
+			// rule. The `public`/`public_write` mark changes the hint, not
+			// the structural requirement: an anonymous route cannot carry
+			// identity-bound authority.
+			c.checkIdentityParams("route `"+x.Path+"`", x.Params, site, x.Public || x.PublicWrite)
 			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
 			c.requires = nil
@@ -318,6 +337,24 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		case *syntax.ForeignDecl:
 			c.checkForeignTrust(x, site)
 			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
+			// M36a: identity does not cross the seam. A foreign returns
+			// EVIDENCE (a plain record); the audited core's Belay-side impl
+			// binds it to a Principal. Returning the sealed token would let
+			// an untrusted binary mint identity.
+			if containsPrincipalType(x.Return) {
+				c.add(belayerr.IdentityForge(site.Line, site.Col,
+					"foreign `"+x.Name+"` names `Principal` in its return type",
+					"identity does not cross the seam: return evidence (a plain record), not a Principal",
+					"the audited core binds evidence in its Belay-side `impl Identity`",
+					"`Principal` is minted only by `identity.login` / `identity.bind`"))
+			}
+			// A foreign is a seam, not a handler: it never receives identity.
+			if param, typ, boundBy, ok := c.boundParam(x.Params); ok {
+				c.add(belayerr.NoIdentity(site.Line, site.Col,
+					"foreign `"+x.Name+"`", param, typ, boundBy,
+					"foreigns do not receive identity: return evidence and bind in the audited core",
+					"`binds_identity` is an app-code rule; a foreign's parameter is a seam boundary"))
+			}
 		case *syntax.VerbDecl:
 			c.checkSignatureTypes(x.Params, nil, x.TypeParams, site, "verb `"+x.Name+"`")
 			c.checkVerbOperandList(x.Ensures, x.Params, site)
@@ -342,7 +379,12 @@ type checker struct {
 	partitions  map[string]*Partition
 	types       map[string]*TypeDeclInfo
 	auth        *AuthorityTable
-	module      *ModuleContext
+	// roles is the declared role namespace (M36a). It resolves the argument of
+	// a sealed `Principal<R>` and supplies the suggestions on E_TYPE /
+	// E_NO_IDENTITY. A project passes one shared table; a standalone check
+	// collects the file's own declarations.
+	roles  map[string]bool
+	module *ModuleContext
 	// verbParams indexes composite verbs by declared parameter names (M24).
 	verbParams map[string][]string
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
@@ -1704,6 +1746,20 @@ func firstCaseName(td *TypeDeclInfo) string {
 // Unknown, unchanged from M2.
 func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, expected Type) Type {
 	callee := syntax.RenderBodyExpr(x.Callee)
+
+	// M36a: sealed identity values have no constructor. `Principal<Student>(id)`
+	// (the parser accepts the explicit type-argument spelling for exactly these
+	// heads) and the bare `Principal(...)` are both forges, not calls. The
+	// single legal door is the audited Identity capability, so the diagnostic
+	// names it and returns Unknown to avoid a cascade.
+	if name, ok := sealedIdentityCtor(x.Callee); ok {
+		c.add(belayerr.IdentityForge(x.Line, x.Col,
+			"`"+name+"` cannot be constructed; it is minted only by `identity.login` / `identity.bind`",
+			"the login route calls `identity.login(session, id, secret)` and receives a Session/Principal",
+			"a handler receives `p: Principal<Role>` from the harness; it never mints one",
+			"`Principal` is an unforgeable token: there is no constructor, literal, or cast"))
+		return UnknownType()
+	}
 
 	// M19: a qualified call (`users.balance_of(...)` or `u.balance_of(...)`)
 	// resolves through the import table and the target module's expose list.

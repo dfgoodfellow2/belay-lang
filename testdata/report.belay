@@ -1,5 +1,5 @@
-# testdata/report.belay — Worked example 1: the Apsis student-report function.
-# Exercises scopes, union principals, a capability parameter, generic type
+role Student
+role Teacher
 # arguments with a literal ("apsis"), symbol-citation contracts, and a body
 # that also checks clean: the M22 Result binds and passes as a value (M25).
 

@@ -1,6 +1,6 @@
 module unknown_callee exposing (gate)
 
-# testdata/project/contracts/unknown_callee.belay — the callee's requirement is
+role Student
 # an opaque predicate, so a cross-file obligation over it is honestly UNKNOWN.
 
 fn gate(p: Principal<Student>) -> Int

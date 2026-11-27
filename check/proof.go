@@ -611,6 +611,12 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 			info.kind = "verb"
 			info.name = x.Name
 			info.verb = x
+		case *syntax.RoleDecl:
+			// M36a: a role is a nominal declaration in the shared namespace.
+			// A role and a scope may share a name (two declarations of one
+			// concept); two roles or two scopes may not.
+			info.kind = "role"
+			info.name = x.Name
 		case *syntax.ScopeDecl:
 			info.kind = "scope"
 			info.name = x.Name

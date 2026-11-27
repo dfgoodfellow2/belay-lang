@@ -78,7 +78,9 @@ func TestRunFuelExitsFour(t *testing.T) {
   spin(n)
 }
 
-fn main(db: DbCapability<Int>) -> Int
+role Student
+
+fn main(p: Principal<Student>, db: DbCapability<Int>) -> Int
 {
   spin(1)
 }

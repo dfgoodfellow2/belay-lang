@@ -1,6 +1,8 @@
 # Kimi K3.1 Pro #6: a missing ScratchDb row is expected, data-dependent
 # absence. It is a `Result.err(LookupError.missing)` value, never an E_RUNTIME
 # crash (M22).
-fn main(db: DbRead) -> Result<Row, LookupError> {
+role Student
+
+fn main(p: Principal<Student>, db: DbRead) -> Result<Row, LookupError> {
   db.row(999999)
 }

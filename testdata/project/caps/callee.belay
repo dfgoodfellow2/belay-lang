@@ -1,9 +1,10 @@
 module callee exposing (report)
 
 # testdata/project/caps/callee.belay — the callee requires a database
+role Student
 # capability. A caller must pass a capability with the same head.
 
-fn report(store: DbCapability) -> Int
+fn report(p: Principal<Student>, store: DbCapability) -> Int
 {
   store.count()
 }

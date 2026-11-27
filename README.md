@@ -1079,6 +1079,29 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
+## Status: M36a batch 2 (identity types)
+
+| Piece | State |
+|---|---|
+| `role` declarations; `scope ... for ROLE` mapping; role+scope may share a name, duplicates are `E_COLLISION` | done |
+| Sealed `Principal<Role>`: known head, declared-role argument, `Guest` rejected, bare/multi-arg `E_TYPE` | done |
+| `Principal`, `DbScope`, `Session` are reserved Base type names (a user declaration cannot shadow the seal) | done |
+| `binds_identity` on interfaces/capabilities; transitive through `extends` and capability composition | done |
+| Base `DbRead`/`DbWrite` marked; `E_NO_IDENTITY` (R3) for fn/route/impl/foreign/`main` without a Principal | done |
+| `E_IDENTITY_FORGE` on `Principal(...)` / `Principal<Role>(...)` construction and on a foreign `Principal` return | done |
+| `Identity` Base interface + `IdentityCapability`; `E_WORLD` when identity-required routes lack an identity source | done |
+| Minimal harness Principal binder in `RunEntry` (role from the annotation) | done (batch-2 deviation) |
+| Seeded users, `--as`, login/logout/current, session store, CSRF, `live(p)` | batch 3 |
+| `E_SCOPE` and `E_SESSION` are stable codes and message constructors only — **reserved for M36b**; no R5/R6 or session rule is enforced yet | reserved |
+| C backend refuses a `Principal` entry parameter with `E_BUILD` (identity is interpreter-only; an honest coverage loss until M36c) | done |
+
+The batch-2 deviation, stated plainly: R3 applies to `main`, so the minimal
+Principal binder landed early (the role comes from the parameter annotation).
+The seeded user table, `--as`, login/logout/current, and the CSRF/session
+typestate remain M36a batch 3. The C backend cannot bind identity and refuses
+it; the differential matrix excludes identity-bound db fixtures until the
+interpreter-only limitation is lifted.
+
 ## Status: M34
 
 | Piece | State |

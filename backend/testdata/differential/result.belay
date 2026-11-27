@@ -3,7 +3,7 @@
 # collection lookups (a miss is a value, not a crash), typed user errors, and
 # byte-identical interp/C behavior.
 
-enum AuthError {
+enum LoginError {
   denied
   expired
 }
@@ -12,13 +12,13 @@ type Report {
   title: String
 }
 
-fn load(n: Int) -> Result<Report, AuthError>
+fn load(n: Int) -> Result<Report, LoginError>
 {
   let r = Report(title: "q3")
   when is_positive(n) {
     Result.ok(r)
   } else {
-    Result.err(AuthError.denied)
+    Result.err(LoginError.denied)
   }
 }
 

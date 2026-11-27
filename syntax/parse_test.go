@@ -36,22 +36,22 @@ func TestParseReportFixture(t *testing.T) {
 	if f.Registry != nil {
 		t.Fatalf("report fixture should not have a registry header")
 	}
-	if len(f.Decls) != 3 {
-		t.Fatalf("got %d declarations, want 3", len(f.Decls))
+	if len(f.Decls) != 5 {
+		t.Fatalf("got %d declarations, want 5", len(f.Decls))
 	}
 
-	sc0, ok := f.Decls[0].(*syntax.ScopeDecl)
+	sc0, ok := f.Decls[2].(*syntax.ScopeDecl)
 	if !ok || sc0.Name != "School" || sc0.Param.Name != "id" || sc0.Param.Type.Name != "SchoolId" {
-		t.Fatalf("unexpected first scope: %#v", f.Decls[0])
+		t.Fatalf("unexpected first scope: %#v", f.Decls[2])
 	}
-	sc1, ok := f.Decls[1].(*syntax.ScopeDecl)
+	sc1, ok := f.Decls[3].(*syntax.ScopeDecl)
 	if !ok || sc1.Name != "Student" || sc1.Param.Type.Name != "S" {
-		t.Fatalf("unexpected second scope: %#v", f.Decls[1])
+		t.Fatalf("unexpected second scope: %#v", f.Decls[3])
 	}
 
-	fn, ok := f.Decls[2].(*syntax.FnDecl)
+	fn, ok := f.Decls[4].(*syntax.FnDecl)
 	if !ok || fn.Name != "student_report" {
-		t.Fatalf("unexpected function decl: %#v", f.Decls[2])
+		t.Fatalf("unexpected function decl: %#v", f.Decls[4])
 	}
 	if len(fn.Params) != 3 {
 		t.Fatalf("got %d params, want 3", len(fn.Params))
@@ -706,7 +706,7 @@ capability Store: DbRead, DbWrite
 // gym's capability families and the reserved-name set.
 func TestBaseAuthorityTables(t *testing.T) {
 	names := syntax.BaseInterfaceNames()
-	want := []string{"Ordered", "Audit", "Clock", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random", "ChanMake", "ChanSend", "ChanRecv", "ChanClose", "Spawn"}
+	want := []string{"Ordered", "Audit", "Clock", "Identity", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random", "ChanMake", "ChanSend", "ChanRecv", "ChanClose", "Spawn"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("Base interfaces = %v, want %v", names, want)
 	}

@@ -1,7 +1,9 @@
-fn main(out: Print) -> Int {
-  read_db(42)
+role Student
+
+fn main(p: Principal<Student>, out: Print) -> Int {
+  read_db(p, 42)
 }
 
-fn read_db(db: DbRead) -> Int {
+fn read_db(p: Principal<Student>, db: DbRead) -> Int {
   db.count()
 }

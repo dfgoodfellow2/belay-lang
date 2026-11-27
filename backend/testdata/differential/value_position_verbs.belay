@@ -1,4 +1,4 @@
-# M25 differential fixture: Base condition verbs in value position and
+role Student
 # capability methods in value position.
 #
 # `is_positive(...)` is a Bool expression here, evaluated through the same Base
@@ -21,7 +21,7 @@ fn classify(n: Int) -> Bool
   is_positive(n) and in_range(0, n, 100)
 }
 
-fn main(db: DbCapability, out: PrintCapability) -> Bool
+fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Bool
 {
   let n = db.count()
   let positive = is_positive(n)

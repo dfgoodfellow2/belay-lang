@@ -46,15 +46,18 @@ func TestChanTypeHeadKnown(t *testing.T) {
 
 // TestAppliedOpaqueHeadStillAccepted pins that the two-tier rule is intact:
 // registering `chan` as a known head does not make the illustrative applied
-// schemes resolve. `Principal<Student>` names no declaration and stays opaque.
+// schemes resolve. `Report<Private>` stays opaque. `Principal<Student>` is the
+// M36a exception: it is a KNOWN sealed head with a declared-role argument.
 func TestAppliedOpaqueHeadStillAccepted(t *testing.T) {
-	res := checkSource(t, `fn f(p: Principal<Student>) -> Principal<Student>
+	res := checkSource(t, `role Student
+
+fn f(p: Principal<Student>, r: Report<Private>) -> Principal<Student>
 {
   p
 }
 `)
 	if len(res.Errors) != 0 {
-		t.Fatalf("opaque applied head errors = %v, want none", res.Errors)
+		t.Fatalf("applied head errors = %v, want none", res.Errors)
 	}
 }
 

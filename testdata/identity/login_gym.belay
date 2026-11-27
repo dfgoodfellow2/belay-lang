@@ -1,0 +1,19 @@
+# testdata/identity/login_gym.belay — the positive control for the M36a
+# identity surface. The login route is `public` (no Principal), takes the
+# pre-login `Session<Guest>`, tainted credentials, and the Identity capability;
+# it returns the authenticated session. `belay check` is green.
+#
+# BATCH-3 BOUNDARY: the gym's seeded users, `--as`, login/logout/current, the
+# session store, and CSRF verification land in M36a batch 3. Until then this
+# fixture is check-only: `belay run` does not execute route handlers, and a
+# direct call to `identity.login` fails honestly ("the identity runtime lands
+# in M36a batch 3") rather than returning a mock identity.
+
+role Student
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}

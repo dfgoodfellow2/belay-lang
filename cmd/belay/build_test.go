@@ -29,10 +29,6 @@ func backendFixture(parts ...string) string {
 func TestBuildCLIDifferential(t *testing.T) {
 	requireCCCLI(t)
 	programs := []string{
-		fixture("run_demo.belay"),
-		backendFixture("differential", "full_gym.belay"),
-		backendFixture("differential", "functions_and_lists.belay"),
-		backendFixture("differential", "arithmetic_branches.belay"),
 		backendFixture("differential", "branches_statements.belay"),
 	}
 	for _, program := range programs {

@@ -12,7 +12,7 @@ import (
 // success half is free, and the whole successfully type-checks end to end with
 // expected-type-directed construction inside `when` branches.
 func TestResultSignatureTypedError(t *testing.T) {
-	ok := checkSource(t, `enum AuthError {
+	ok := checkSource(t, `enum LoginError {
   denied
   expired
 }
@@ -21,13 +21,13 @@ type Report {
   title: String
 }
 
-fn load(ok: Bool) -> Result<Report, AuthError>
+fn load(ok: Bool) -> Result<Report, LoginError>
 {
   let r = Report(title: "q3")
   when ok {
     Result.ok(r)
   } else {
-    Result.err(AuthError.denied)
+    Result.err(LoginError.denied)
   }
 }
 `)
@@ -47,11 +47,11 @@ fn load(ok: Bool) -> Result<Report, AuthError>
 		t.Fatalf("hints = %v, want the reviewed-signature hint", undeclared.Errors[0].Hints)
 	}
 
-	notEnum := checkSource(t, `type AuthError {
+	notEnum := checkSource(t, `type LoginError {
   code: Int
 }
 
-fn load() -> Result<Int, AuthError>
+fn load() -> Result<Int, LoginError>
 {
   Result.ok(1)
 }
@@ -126,9 +126,9 @@ func TestResultConstructionExpectedType(t *testing.T) {
 // TestResultDispatchPayloadBinding pins the one handling idiom: enum dispatch
 // over a Result substitutes the subject's type arguments into each bound
 // payload, so `when ok(v)` binds v: Report and `when err(e)` binds e:
-// AuthError. A payload used at the wrong type is E_TYPE.
+// LoginError. A payload used at the wrong type is E_TYPE.
 func TestResultDispatchPayloadBinding(t *testing.T) {
-	ok := checkSource(t, `enum AuthError {
+	ok := checkSource(t, `enum LoginError {
   denied
 }
 
@@ -136,7 +136,7 @@ type Report {
   title: String
 }
 
-fn handle(r: Result<Report, AuthError>) -> Int
+fn handle(r: Result<Report, LoginError>) -> Int
 {
   dispatch r on Result {
     when ok(v) {
@@ -144,7 +144,7 @@ fn handle(r: Result<Report, AuthError>) -> Int
       let _ = t
     }
     when err(e) {
-      let x: AuthError = e
+      let x: LoginError = e
       let _ = x
     }
   }
@@ -155,7 +155,7 @@ fn handle(r: Result<Report, AuthError>) -> Int
 		t.Fatalf("Result dispatch: %v", ok.Errors)
 	}
 
-	wrong := checkSource(t, `enum AuthError {
+	wrong := checkSource(t, `enum LoginError {
   denied
 }
 
@@ -163,7 +163,7 @@ type Report {
   title: String
 }
 
-fn handle(r: Result<Report, AuthError>) -> Int
+fn handle(r: Result<Report, LoginError>) -> Int
 {
   dispatch r on Result {
     when ok(v) {
@@ -181,11 +181,11 @@ fn handle(r: Result<Report, AuthError>) -> Int
 		t.Fatalf("Report payload into Int errors = %v, want E_TYPE", wrong.Errors)
 	}
 
-	wrongLabel := checkSource(t, `enum AuthError {
+	wrongLabel := checkSource(t, `enum LoginError {
   denied
 }
 
-fn handle(r: Result<Int, AuthError>) -> Int
+fn handle(r: Result<Int, LoginError>) -> Int
 {
   dispatch r on auth {
     when ok(v) {
@@ -203,31 +203,31 @@ fn handle(r: Result<Int, AuthError>) -> Int
 	}
 }
 
-// TestResultUserRaisedError pins `Result.err(AuthError.denied)`: a nullary
+// TestResultUserRaisedError pins `Result.err(LoginError.denied)`: a nullary
 // enum case is a value (M16 adds the dotted-case form), and an undeclared case
 // is still a construction error.
 func TestResultUserRaisedError(t *testing.T) {
-	ok := checkSource(t, `enum AuthError {
+	ok := checkSource(t, `enum LoginError {
   denied
   expired
 }
 
-fn fail() -> Result<Int, AuthError>
+fn fail() -> Result<Int, LoginError>
 {
-  Result.err(AuthError.denied)
+  Result.err(LoginError.denied)
 }
 `)
 	if len(ok.Errors) != 0 {
 		t.Fatalf("user-raised err: %v", ok.Errors)
 	}
 
-	unknown := checkSource(t, `enum AuthError {
+	unknown := checkSource(t, `enum LoginError {
   denied
 }
 
-fn fail() -> Result<Int, AuthError>
+fn fail() -> Result<Int, LoginError>
 {
-  Result.err(AuthError.locked)
+  Result.err(LoginError.locked)
 }
 `)
 	if !hasCode(unknown.Errors, belayerr.EType) {

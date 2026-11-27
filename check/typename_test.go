@@ -42,7 +42,9 @@ func TestUnknownTypeDiagnosed(t *testing.T) {
 // collection applications, generic type parameters, taint wrappers, and the
 // applied opaque type scheme (`Principal<Student>`) all check clean.
 func TestKnownAndOpaqueTypeNamesAccepted(t *testing.T) {
-	res := checkSource(t, `fn ok<T: Ordered>(r: Row, u: Unit, xs: List<Int>, t: T, s: Tainted<String>, p: Principal<Student>) -> Int
+	res := checkSource(t, `role Student
+
+fn ok<T: Ordered>(r: Row, u: Unit, xs: List<Int>, t: T, s: Tainted<String>, p: Principal<Student>) -> Int
 {
   0
 }

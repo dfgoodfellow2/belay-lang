@@ -5,6 +5,7 @@
 # expression statements; the flow is `let` bindings (effects bind to `_`) and
 # one final expression.
 #
+role Teacher
 # M22: `db.row` and `fs.read` return `Result<_, LookupError>` (expected failure
 # is a value). Value-position capability calls work (M25): the Result binds,
 # passes, and crosses a dispatch boundary as an ordinary value. Payload
@@ -13,7 +14,8 @@
 
 scope School(id: SchoolId)
 
-fn main(student_db: DbCapability<School("apsis")>,
+fn main(p: Principal<Teacher>,
+         student_db: DbCapability<School("apsis")>,
          scratch: FsCapability,
          log: AuditCapability,
          out: PrintCapability,

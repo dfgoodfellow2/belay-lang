@@ -64,6 +64,25 @@ func BaseEnums() []*EnumDecl {
 			},
 		},
 		{
+			// AuthError is the Base error enum for the identity subsystem
+			// (M36a). Authentication failures are VALUES, never crashes (rule
+			// 10): a denied credential, an expired session, a CSRF mismatch,
+			// a locked account, a missing user, and an unavailable verifier
+			// are all distinctions the audited core reports and the app
+			// dispatches on. `denied` deliberately covers both an unknown
+			// user and a wrong secret, so the enum does not become an
+			// account-existence oracle.
+			Name: "AuthError",
+			Cases: []EnumCase{
+				{Name: "denied"},
+				{Name: "expired"},
+				{Name: "csrf"},
+				{Name: "locked"},
+				{Name: "missing"},
+				{Name: "unavailable"},
+			},
+		},
+		{
 			// TaskStatus is the Base lifecycle enum for a spawned task (M28a).
 			// A spawned task's outcome is a VALUE observed by `poll`, never
 			// interpreter death (rule 10): `running` while the task can still
@@ -102,7 +121,11 @@ func BaseEnums() []*EnumDecl {
 // `poll` reports. Both are opaque to the type system: a task handle carries
 // identity, not values, exactly like a channel handle.
 func BaseTypeNames() []string {
-	return []string{"AuditEntry", "ChanError", "FsNode", "LookupError", "Result", "Row", "TaskStatus", "Unit", "chan", "task"}
+	// Principal, DbScope, and Session are SEALED identity types (M36a/M36b):
+	// they are reserved so a user declaration cannot shadow the seal. A type
+	// named `Principal` would make the unforgeable token forgeable by naming,
+	// which is exactly the property the type exists to deny.
+	return []string{"AuditEntry", "AuthError", "ChanError", "DbScope", "FsNode", "LookupError", "Principal", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -138,6 +161,39 @@ func resultChanOf(okType string) *Type {
 		Name: "Result",
 		Args: []*Type{typeName(okType), typeName("ChanError")},
 	}
+}
+
+// resultOfType builds `Result<ok, err>` for the identity surface, whose error
+// half is AuthError rather than the lookup or channel enums.
+func resultOfType(ok *Type, err string) *Type {
+	return &Type{Kind: TypeName, Name: "Result", Args: []*Type{ok, typeName(err)}}
+}
+
+// sessionOf builds `Session<State>` for the Identity interface's declared
+// surface. `Session` is a SEALED Base type (M36b): the declaration is the
+// reviewed vocabulary here, and no app-code constructor exists.
+func sessionOf(state string) *Type {
+	return &Type{Kind: TypeName, Name: "Session", Args: []*Type{typeName(state)}}
+}
+
+// sessionOfType builds `Session<State, Mode>` (the CSRF write bit).
+func sessionOfType(state, mode string) *Type {
+	return &Type{Kind: TypeName, Name: "Session", Args: []*Type{typeName(state), typeName(mode)}}
+}
+
+// principalOf builds `Principal<Role[, Mode]>`, the sealed identity token.
+func principalOf(role string, mode ...string) *Type {
+	args := []*Type{typeName(role)}
+	for _, m := range mode {
+		args = append(args, typeName(m))
+	}
+	return &Type{Kind: TypeName, Name: "Principal", Args: args}
+}
+
+// taintedOf builds `Tainted<String>`: credentials enter as tainted data and
+// only the audited core consumes them.
+func taintedOf(name string) *Type {
+	return &Type{Kind: TypeName, Name: "Tainted", Args: []*Type{typeName(name)}}
 }
 
 // Base capability interfaces (M18a). They ship in the Base position exactly as
@@ -209,8 +265,47 @@ func BaseInterfaces() []*InterfaceDecl {
 			},
 		},
 		{
-			Name: "DbRead",
-			Read: true,
+			// Identity is the sole door to a Principal (M36a). It is
+			// deliberately NOT `binds_identity`: the login route must hold
+			// it before any Principal exists, and the audited core is the
+			// SOURCE of identity, not a consumer. The gym implements the
+			// same interface with seeded users; the production tier is the
+			// audited foreign behind the audit gate (M36c). The `R` spelling
+			// is documentation of the resolved role, exactly like Ordered's
+			// implicit self type: no construction is legal in app code, so
+			// the runtime core, not the checker, supplies the value.
+			Name: "Identity",
+			Methods: []InterfaceMethod{
+				{Name: "login",
+					Params: []Param{
+						{Name: "session", Type: sessionOf("Guest")},
+						{Name: "id", Type: taintedOf("String")},
+						{Name: "secret", Type: taintedOf("String")},
+					},
+					Return: resultOfType(sessionOf("R"), "AuthError")},
+				{Name: "bind",
+					Params: []Param{{Name: "evidence", Type: taintedOf("String")}},
+					Return: resultOfType(principalOf("R", "Read"), "AuthError")},
+				{Name: "principal",
+					Params: []Param{{Name: "session", Type: sessionOf("R")}},
+					Return: resultOfType(principalOf("R", "Read"), "AuthError")},
+				{Name: "verify_csrf",
+					Params: []Param{
+						{Name: "session", Type: sessionOf("R")},
+						{Name: "token", Type: taintedOf("String")},
+					},
+					Return: resultOfType(sessionOfType("R", "Write"), "AuthError")},
+			},
+		},
+		{
+			// DbRead is identity-bound (M36a): rows are tenant data, so the
+			// forgotten-Principal misconfiguration (CWE-306 / the Apsis hole)
+			// must be unwritable. DbWrite inherits the mark through `extends`;
+			// the explicit mark below is documentary and keeps the intent
+			// visible at the declaration.
+			Name:          "DbRead",
+			Read:          true,
+			BindsIdentity: true,
 			Methods: []InterfaceMethod{
 				{Name: "count", Return: typeName("Int")},
 				{Name: "row", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: resultOf("Row")},
@@ -218,8 +313,9 @@ func BaseInterfaces() []*InterfaceDecl {
 			},
 		},
 		{
-			Name:    "DbWrite",
-			Extends: []string{"DbRead"},
+			Name:          "DbWrite",
+			Extends:       []string{"DbRead"},
+			BindsIdentity: true,
 			Methods: []InterfaceMethod{
 				{Name: "delete", Params: []Param{{Name: "id", Type: typeName("Int")}}, Return: typeName("Bool")},
 			},
@@ -494,6 +590,7 @@ func BaseCapabilityDecls() []*CapabilityDecl {
 		{Name: "ClockCapability", Interfaces: []string{"Clock"}},
 		{Name: "DbCapability", Interfaces: []string{"DbRead", "DbWrite"}},
 		{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
+		{Name: "IdentityCapability", Interfaces: []string{"Identity"}},
 		{Name: "NetCapability", Interfaces: []string{"NetSend"}},
 		{Name: "PrintCapability", Interfaces: []string{"Print"}},
 		{Name: "RandomCapability", Interfaces: []string{"Random"}},
@@ -545,6 +642,11 @@ func BaseWorlds() []*WorldDecl {
 				{Name: "ClockCapability", Interfaces: []string{"Clock"}},
 				{Name: "DbCapability", Interfaces: []string{"DbRead"}},
 				{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
+				// The gym's identity source (M36a): seeded users and the
+				// test-credential flow. Its runtime lands in batch 3; the
+				// declaration makes an identity-required route checkable in
+				// the demo world today.
+				{Name: "IdentityCapability", Interfaces: []string{"Identity"}},
 				{Name: "PrintCapability", Interfaces: []string{"Print"}},
 				{Name: "RandomCapability", Interfaces: []string{"Random"}},
 				{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},

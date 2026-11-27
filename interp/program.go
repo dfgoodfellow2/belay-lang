@@ -203,10 +203,14 @@ var interfaceKinds = map[string]string{
 	"DbWrite":   "db",
 	"FsRead":    "fs",
 	"FsWrite":   "fs",
-	"NetSend":   "net",
-	"Print":     "print",
-	"Random":    "random",
-	"Spawn":     "spawn",
+	// M36a: the identity family. The declaration surface lands in batch 2;
+	// the seeded runtime (login/logout/current) lands in batch 3, so the stub
+	// below reports the gap honestly rather than binding a missing capability.
+	"Identity": "identity",
+	"NetSend":  "net",
+	"Print":    "print",
+	"Random":   "random",
+	"Spawn":    "spawn",
 }
 
 // buildWorldTables derives the runtime capability tables from the declarations:
@@ -350,6 +354,35 @@ func dedupe(in []string) []string {
 	}
 	return out
 }
+
+// principalRole extracts the declared role from a `Principal<Role>` type. A
+// union takes its first Principal alternative, matching the checker's
+// "identity enters at a parameter" rule. A bare Principal (already E_TYPE at
+// check time) has no role and reports false.
+func principalRole(t *syntax.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if role, ok := principalRole(alt); ok {
+				return role, true
+			}
+		}
+		return "", false
+	}
+	if t.Kind != syntax.TypeName || t.Name != "Principal" || len(t.Args) == 0 {
+		return "", false
+	}
+	role := t.Args[0]
+	if role.Kind != syntax.TypeName {
+		return "", false
+	}
+	return role.Name, true
+}
+
+// PrincipalRole is the exported form of principalRole for the build gate.
+func PrincipalRole(t *syntax.Type) (string, bool) { return principalRole(t) }
 
 // CapabilityKind resolves a parameter type to its gym family through the
 // program's declared tables. It is the M18b replacement for the name scan: an

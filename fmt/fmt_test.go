@@ -668,3 +668,25 @@ func TestIdentityModifierOrderCanonicalizes(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// TestSealedPrincipalConstructionRoundTrip pins the narrow parser exception:
+// the design's forge spelling `Principal<Student>(id)` parses, preserves its
+// explicit type argument through formatting, and is a fixed point. The checker
+// rejects it as E_IDENTITY_FORGE; the formatter must not mangle it.
+func TestSealedPrincipalConstructionRoundTrip(t *testing.T) {
+	src := `role Student
+
+fn f(id: Int) -> Int
+{
+  let p = Principal<Student>(id)
+  0
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, src)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}

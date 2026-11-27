@@ -1,0 +1,13 @@
+# testdata/identity/no_auth.belay — the Apsis no-auth hole, made a compile
+# error. The route reads tenant rows through `DbRead` (identity-bound) but
+# declares no Principal, so `belay check` reports E_NO_IDENTITY at the route
+# declaration. This is the rule-10 pin: the rule cannot be silently skipped,
+# and no exit-0 default survives.
+
+role Student
+
+route GET /student/:id/report
+  (db: DbRead, id: Int) -> Int
+{
+  db.count()
+}

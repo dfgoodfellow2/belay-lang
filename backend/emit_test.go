@@ -202,27 +202,17 @@ func runInterpreted(t *testing.T, src string, seed int64) string {
 // TestEmitSmokeOneFunction is the first end-to-end check: a single function
 // binding capabilities from the emitted main, compiled against the runtime.
 func TestEmitSmokeOneFunction(t *testing.T) {
-	src := `fn main(db: DbCapability, out: PrintCapability) -> Int
+	src := `fn main(out: PrintCapability) -> Int
 {
-  let r = db.row(2)
-  dispatch r on Result {
-    when ok(row) {
-      let _ = out.print(row.name)
-    }
-    when err(e) {
-      let _ = out.print(e)
-    }
-  }
-  db.count()
+  let _ = out.print("smoke")
+  10
 }
 `
 	csrc := emitProgram(t, src, 7)
 	for _, want := range []string{
 		"#include \"belay_rt.h\"",
-		"static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0, bel_val p1)",
+		"static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0)",
 		"bel_enter(g, line, col);",
-		"bel_dispatch(g, p0, \"row\"",
-		"bel_cap(\"db\", \"DbCapability\")",
 		"bel_cap(\"print\", \"PrintCapability\")",
 	} {
 		if !strings.Contains(csrc, want) {
@@ -630,4 +620,30 @@ func sourcePos(t *testing.T, src, needle string) (srcPos, bool) {
 	line := 1 + strings.Count(src[:i], "\n")
 	col := i - strings.LastIndex(src[:i], "\n")
 	return srcPos{line: line, col: col}, true
+}
+
+// TestEmitRefusesPrincipalEntry pins the M36a C-backend boundary: identity is
+// interpreter-only, because the backend has no audited Auth/Identity core to
+// mint a Principal. A build fails with E_BUILD rather than compiling a program
+// whose identity silently does not exist.
+func TestEmitRefusesPrincipalEntry(t *testing.T) {
+	src := `role Student
+
+fn main(p: Principal<Student>, db: DbCapability) -> Int
+{
+  db.count()
+}
+`
+	f := parseFile(t, src)
+	_, err := Emit([]byte(src), f, 1)
+	if err == nil {
+		t.Fatal("Emit accepted a Principal entry parameter, want E_BUILD")
+	}
+	e, ok := err.(*belayerr.Err)
+	if !ok || e.Code != belayerr.EBuild {
+		t.Fatalf("error = %v, want E_BUILD", err)
+	}
+	if !strings.Contains(e.Msg, "cannot bind a Principal") {
+		t.Errorf("message = %q, want the identity refusal", e.Msg)
+	}
 }

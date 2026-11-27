@@ -1,4 +1,4 @@
-# testdata/differential/functions_and_lists.belay — same-file calls, a
+role Student
 # capability passed as an argument, field chains, list values, and lexical
 # shadowing. Differential fixture.
 #
@@ -7,7 +7,7 @@
 # capability calls work (M25): binding and passing the Result are ordinary
 # expressions; only payload extraction across the branch is dispatch-statement.
 
-fn first_row(db: DbCapability) -> Result<Row, LookupError>
+fn first_row(p: Principal<Student>, db: DbCapability) -> Result<Row, LookupError>
 {
   db.row(1)
 }
@@ -22,9 +22,9 @@ fn announce(out: PrintCapability, text: String) -> Unit
   out.print(text)
 }
 
-fn main(db: DbCapability, out: PrintCapability, scratch: FsCapability) -> String
+fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability, scratch: FsCapability) -> String
 {
-  let first = first_row(db)
+  let first = first_row(p, db)
   dispatch first on Result {
     when ok(row) {
       let name = row_name(row)

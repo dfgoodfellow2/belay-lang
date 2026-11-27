@@ -382,11 +382,14 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	// in one file constructs and types in every other, so index them before
 	// body checking. Duplicate names are reported by checkNames below.
 	types := make(map[string]*TypeDeclInfo)
+	roles := make(map[string]bool)
 	for _, pf := range p.Files {
 		if pf.AST == nil {
 			continue
 		}
 		mergeTypes(types, collectTypes(pf.AST.Decls))
+		// M36a: roles are a project-wide nominal namespace, like types.
+		mergeRoles(roles, collectRoles(pf.AST.Decls))
 	}
 	// M18a: capability interfaces and capability declarations are project-wide
 	// too. Build the authority table before body checking so a capability
@@ -428,6 +431,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			Partitions:  partitions,
 			Types:       types,
 			Authority:   auth,
+			Roles:       roles,
 			Module:      p.moduleContext(pf),
 			Verbs:       projectVerbs,
 			VerbParams:  projectVerbParams,
@@ -453,6 +457,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	p.checkWorldDeclCollisions()
 	p.checkWorldDecls()
 	p.checkWorld()
+	p.checkIdentityWorld()
 	p.checkGetSafety()
 	p.checkImplDecls()
 	p.indexFunctions()
@@ -686,6 +691,17 @@ func (p *Project) checkNames() {
 		site syntax.DeclSite
 	}
 	seen := make(map[string]first)
+	// M36a: roles and scopes share one concept but are two declarations, so a
+	// role and a scope MAY share a name while two roles or two scopes may not.
+	// identitySeen is keyed by kind+name for that duplicate rule; the generic
+	// `seen` map still catches a role/scope colliding with a fn, type, etc.
+	identitySeen := make(map[string]first)
+	report := func(pf *ProjectFile, d declInfo, prev first) {
+		pf.Errors = append(pf.Errors, belayerr.NameCollision(
+			d.site.Line, d.site.Col, d.name, d.kind,
+			pf.Name, prev.file, prev.site.Line, prev.site.Col,
+		))
+	}
 	for _, pf := range p.Files {
 		for _, d := range pf.decls {
 			if d.name == "" {
@@ -694,6 +710,40 @@ func (p *Project) checkNames() {
 			// Worlds are a separate namespace; checkWorldDeclCollisions owns
 			// their duplicates and reserved names.
 			if d.kind == "world" {
+				continue
+			}
+			if d.kind == "role" || d.kind == "scope" {
+				key := d.kind + "\x00" + d.name
+				if prev, ok := identitySeen[key]; ok {
+					report(pf, d, prev)
+					continue
+				}
+				if prev, ok := seen[d.name]; ok {
+					report(pf, d, prev)
+					continue
+				}
+				identitySeen[key] = first{file: pf.Name, kind: d.kind, site: d.site}
+				continue
+			}
+			// A non-identity declaration collides with either half of a
+			// role/scope pair; either message is the same repair.
+			if prev, ok := seen[d.name]; ok {
+				if prev.file == pf.Name && prev.kind == d.kind && (d.kind == "route" || d.kind == "verb") {
+					continue
+				}
+				report(pf, d, prev)
+				continue
+			}
+			for _, kind := range []string{"role", "scope"} {
+				if prev, ok := identitySeen[kind+"\x00"+d.name]; ok {
+					report(pf, d, prev)
+					break
+				}
+			}
+			if _, ok := identitySeen["role\x00"+d.name]; ok {
+				continue
+			}
+			if _, ok := identitySeen["scope\x00"+d.name]; ok {
 				continue
 			}
 			// M16/M18a: Base names are reserved across all type-like

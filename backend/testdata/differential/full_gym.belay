@@ -1,11 +1,12 @@
-# testdata/differential/full_gym.belay — every gym capability in one run.
+role Teacher
 # This is a differential fixture: `belay run --seed N` and the compiled C
 # binary must agree byte for byte, including print order, audit order, clock
 # readings, ScratchDb rows, and the final Render line.
 
 scope School(id: SchoolId)
 
-fn main(student_db: DbCapability<School("apsis")>,
+fn main(p: Principal<Teacher>,
+         student_db: DbCapability<School("apsis")>,
          scratch: FsCapability,
          log: AuditCapability,
          out: PrintCapability,

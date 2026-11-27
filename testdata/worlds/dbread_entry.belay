@@ -1,8 +1,8 @@
-# testdata/worlds/dbread_entry.belay — an interface-typed entry point runs.
+role Student
 # `db: DbRead` resolves through the demo world's declared table to the gym's db
 # family; the world provides exactly the read surface it uses.
 
-fn main(db: DbRead) -> Int
+fn main(p: Principal<Student>, db: DbRead) -> Int
 {
   db.count()
 }

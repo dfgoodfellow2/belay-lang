@@ -1,9 +1,9 @@
 module unsafe exposing ()
 
-# testdata/project/get/unsafe.belay — a GET route with a write-class capability
+role Student
 # parameter: E_GET_SAFETY at 6:1 (declaration time, before any body check).
 
-route GET /reports (db: DbCapability) -> Int
+route GET /reports (p: Principal<Student>, db: DbCapability) -> Int
 {
   0
 }

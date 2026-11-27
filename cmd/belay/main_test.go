@@ -200,8 +200,8 @@ func TestRunParseSummary(t *testing.T) {
 		t.Fatalf("stdout = %q, want one summary line", stdout)
 	}
 	s := decodeSummary(t, lines[0])
-	if !s.OK || s.Decls != 3 {
-		t.Errorf("summary = %#v, want ok with 3 decls", s)
+	if !s.OK || s.Decls != 5 {
+		t.Errorf("summary = %#v, want ok with 5 decls", s)
 	}
 	if s.File != fixture("report.belay") {
 		t.Errorf("file = %q", s.File)

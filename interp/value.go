@@ -154,6 +154,15 @@ func (MapValue) isValue()        {}
 func (CapValue) isValue()        {}
 func (ChanValue) isValue()       {}
 func (TaskValue) isValue()       {}
+func (PrincipalValue) isValue()  {}
+
+// PrincipalValue is the M36a proof value bound to a `Principal<Role>`
+// parameter. The gym mints it only at the harness boundary (entry binding and,
+// from batch 3, login); app code has no constructor. It carries the role and
+// nothing else: the raw token/cookie is the audited core's, never app data.
+type PrincipalValue struct {
+	Role string
+}
 
 // Capability is one gym-provided capability object. Methods returns the
 // canonical method list for unknown-method diagnostics; Call dispatches one
@@ -223,6 +232,11 @@ func Render(v Value) string {
 		return "<chan #" + strconv.FormatInt(x.ID, 10) + ">"
 	case TaskValue:
 		return "<task #" + strconv.FormatInt(x.ID, 10) + ">"
+	case PrincipalValue:
+		// Identity is not displayable in the language; the harness's own
+		// banner may print the role, but Render never leaks a token because
+		// the value does not carry one.
+		return "<principal " + x.Role + ">"
 	default:
 		return "<value>"
 	}
@@ -324,6 +338,8 @@ func TypeName(v Value) string {
 		return "chan"
 	case TaskValue:
 		return "task"
+	case PrincipalValue:
+		return "Principal"
 	default:
 		return "value"
 	}

@@ -384,7 +384,7 @@ func TestRunEntryRejectsNonCapabilityParameter(t *testing.T) {
 	if res.err.Code != belayerr.ERuntime {
 		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
 	}
-	if !strings.Contains(strings.Join(res.err.Hints, "; "), "capability parameters only") {
+	if !strings.Contains(strings.Join(res.err.Hints, "; "), "capability and Principal parameters only") {
 		t.Fatalf("hints = %q", strings.Join(res.err.Hints, "; "))
 	}
 }

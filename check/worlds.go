@@ -281,6 +281,78 @@ func (p *Project) checkWorld() {
 	}
 }
 
+// checkIdentityWorld enforces the M36a world implication: if a route needs an
+// identity (it declares a Principal, or it carries raw identity-bound
+// authority), the selected world must provide a capability whose interface
+// closure includes `Identity`. Otherwise the deployment has identity-required
+// app code and no identity source — the exact Apsis no-auth hole, made loud at
+// declaration time instead of at request time.
+//
+// A `public`/`public_write` route is intentionally anonymous and is not
+// identity-required; R3 already rejects a public route that carries a bound
+// capability.
+func (p *Project) checkIdentityWorld() {
+	if p == nil || p.Worlds == nil || p.Auth == nil {
+		return
+	}
+	world := p.World
+	if world == "" {
+		world = "demo"
+	}
+	if _, ok := p.Worlds.Get(world); !ok {
+		return // checkWorld owns the unknown-world diagnostic
+	}
+	ifaces := p.Worlds.InterfaceSet(world, p.Auth)
+	providesIdentity := false
+	for _, name := range ifaces {
+		if name == "Identity" {
+			providesIdentity = true
+			break
+		}
+	}
+	if providesIdentity {
+		return
+	}
+	for _, pf := range p.Files {
+		if pf.AST == nil {
+			continue
+		}
+		infos := syntax.RouteInfos(pf.Src, pf.AST)
+		ri := 0
+		for _, d := range pf.AST.Decls {
+			r, ok := d.(*syntax.RouteDecl)
+			if !ok {
+				continue
+			}
+			info := syntax.RouteInfo{Name: syntax.EffectiveRouteName(r), Method: r.Method, Path: r.Path}
+			if ri < len(infos) {
+				info = infos[ri]
+			}
+			ri++
+			if r.Public || r.PublicWrite {
+				continue
+			}
+			needs := HasPrincipal(r.Params)
+			if !needs {
+				for _, param := range r.Params {
+					if bound, _ := p.Auth.RawBound(FromSyntax(param.Type)); bound {
+						needs = true
+						break
+					}
+				}
+			}
+			if !needs {
+				continue
+			}
+			pf.Errors = append(pf.Errors, belayerr.WorldDefect(info.Line, info.Col,
+				"world `"+world+"` has identity-required routes but provides no `IdentityCapability`",
+				"add `capability IdentityCapability: Identity` to world `"+world+"`",
+				"or mark the route `public` if it serves no per-user data",
+				"the world is the deployment profile: identity must exist there before a route can require it"))
+		}
+	}
+}
+
 // checkWorldDeclCollisions reports duplicate or reserved world names. Worlds
 // live in the reserved Base namespace because they are deployment profiles, and
 // two declarations of one profile would be ambiguous.
@@ -327,6 +399,7 @@ func WorldCheck(src []byte, f *syntax.File, world string) belayerr.List {
 	}
 	p.checkWorldDecls()
 	p.checkWorld()
+	p.checkIdentityWorld()
 	return p.Files[0].Errors
 }
 

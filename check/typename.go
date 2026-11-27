@@ -2,6 +2,7 @@ package check
 
 import (
 	"sort"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -139,6 +140,17 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	if t.Name == "" {
 		return
 	}
+	if t.Name == "Principal" {
+		c.checkPrincipalType(t, site, where)
+		return
+	}
+	// Session and DbScope are sealed heads too (M36b). They are reserved so
+	// user code cannot shadow them, but their argument semantics (the session
+	// typestate and the scope map) land with M36b: for M36a the arguments are
+	// accepted as part of the sealed type, not resolved as ordinary types.
+	if t.Name == "Session" || t.Name == "DbScope" {
+		return
+	}
 	resolved := known[t.Name]
 	if !resolved && len(t.Args) == 0 {
 		e := belayerr.UnknownTypeName(site.Line, site.Col, t.Name, candidates)
@@ -154,4 +166,87 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	for _, arg := range t.Args {
 		c.checkTypeName(arg, known, candidates, site, where)
 	}
+}
+
+// checkPrincipalType validates the sealed `Principal<R>` head (M36a).
+//
+// Principal is no longer an opaque scheme: it is a known head with checked
+// arguments. The rule is deliberately narrow because it is the identity
+// token's whole review surface:
+//
+//   - a bare `Principal` is E_TYPE: the role argument is the WHO half of the
+//     three-layer model, so an unknown role is not a weaker claim, it is an
+//     unanswerable one;
+//   - each alternative of `R` must name a declared `role`;
+//   - `Guest` is the Base pre-login marker and is never a Principal;
+//   - M36a is read authority only: the second argument (the CSRF write bit)
+//     lands in M36b, so it is reported with that exact next move rather than
+//     silently accepted.
+//
+// The role names are NOT added to the ordinary type namespace: a bare role is
+// not a value type, and accepting `fn f(x: Student)` would invent a second
+// meaning for the same name.
+func (c *checker) checkPrincipalType(t *syntax.Type, site syntax.DeclSite, where string) {
+	if len(t.Args) == 0 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Principal` requires a role — e.g. `Principal<Student>`",
+			"the role argument names WHO the identity is: declare `role Student` and write `Principal<Student>`",
+			"a bare `Principal` is not a weaker identity, it is an unanswerable one"))
+		return
+	}
+	if len(t.Args) > 1 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+t.String()+"` carries a second argument; M36a is read authority only",
+			"the CSRF write bit (`Principal<R, Write>`) lands in M36b with `verify_csrf`",
+			"write `Principal<"+t.Args[0].String()+">` for a read principal today"))
+		return
+	}
+	role := t.Args[0]
+	if role.Kind == syntax.TypeUnion {
+		for _, alt := range role.Union {
+			c.checkPrincipalRole(alt, site, where)
+		}
+		return
+	}
+	c.checkPrincipalRole(role, site, where)
+}
+
+// checkPrincipalRole validates one role argument of a Principal.
+func (c *checker) checkPrincipalRole(role *syntax.Type, site syntax.DeclSite, where string) {
+	if role == nil || role.Kind != syntax.TypeName || len(role.Args) > 0 {
+		shown := "the role argument"
+		if role != nil {
+			shown = "`" + role.String() + "`"
+		}
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Principal` takes a declared role, got "+shown+" in "+where,
+			"a role is a nominal name: `role Student`",
+			"write `Principal<Student>`, or a union `Principal<Student | Teacher>`"))
+		return
+	}
+	if role.Name == "Guest" {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`Guest` is the pre-login session state, not an identity",
+			"a guest is not a Principal: log in and use the resolved role instead",
+			"`Session<Guest>` is the login route's input; `Principal<Student>` is the result"))
+		return
+	}
+	if c.roles != nil && c.roles[role.Name] {
+		return
+	}
+	known := make([]string, 0, len(c.roles))
+	for name := range c.roles {
+		known = append(known, name)
+	}
+	sort.Strings(known)
+	hints := make([]string, 0, len(known)+2)
+	for _, cand := range belayerr.DidYouMean(role.Name, known) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(known) > 0 {
+		hints = append(hints, "declared roles: "+strings.Join(known, ", "))
+	}
+	hints = append(hints, "declare it first: `role "+role.Name+"`")
+	c.add(belayerr.IdentityType(site.Line, site.Col,
+		"`"+role.Name+"` is not a declared role in "+where, hints...))
 }

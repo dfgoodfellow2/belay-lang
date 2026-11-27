@@ -77,10 +77,18 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 	}
 	args := make([]Value, len(fn.Params))
 	for i, p := range fn.Params {
+		// M36a: a Principal is identity, not authority, so the gym mints the
+		// proof value at the harness boundary. This is the minimal binder the
+		// R3 rule forces onto `main`; the seeded users, login, and session
+		// flow (batch 3) replace the annotation-derived role with `--as`.
+		if _, ok := principalRole(p.Type); ok {
+			args[i] = in.gym.PrincipalFor(p.Type, p.Name)
+			continue
+		}
 		if !in.gym.Bindable(p.Type) {
 			return nil, belayerr.Runtime(fn.Line, fn.Col,
 				"cannot run `"+fn.Name+"`: parameter `"+p.Name+"` has type `"+typeLabel(p.Type)+"`",
-				"the gym can bind capability parameters only",
+				"the gym can bind capability and Principal parameters only",
 				"declare the entry point with capability parameters, or add a seedable parameter source")
 		}
 		args[i] = in.gym.CapabilityFor(p.Type, p.Name)

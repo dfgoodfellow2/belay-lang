@@ -393,7 +393,9 @@ func TestStructuralGetSafety(t *testing.T) {
 	// undeclared authority is deny-by-default. GET-safety is a project check.
 	nameOnly := check.LoadProject([]check.Source{{
 		Name: "name_only.belay",
-		Src: []byte(`route GET /x (db: DbCapability<Read>) -> Int
+		Src: []byte(`role Student
+
+route GET /x (p: Principal<Student>, db: DbCapability<Read>) -> Int
 {
   0
 }
@@ -405,7 +407,9 @@ func TestStructuralGetSafety(t *testing.T) {
 
 	undeclared := check.LoadProject([]check.Source{{
 		Name: "undeclared.belay",
-		Src: []byte(`route GET /x (db: MysteryCapability) -> Int
+		Src: []byte(`role Student
+
+route GET /x (p: Principal<Student>, db: MysteryCapability) -> Int
 {
   0
 }
@@ -455,7 +459,9 @@ func TestImplContractObligations(t *testing.T) {
 // parameter declared with an interface name is a capability (effect recorded,
 // method surface declared), not an unknown nominal type.
 func TestInterfaceTypeInParameterPosition(t *testing.T) {
-	res := checkSource(t, `fn count(db: DbRead) -> Int
+	res := checkSource(t, `role Student
+
+fn count(p: Principal<Student>, db: DbRead) -> Int
 {
   db.count()
 }

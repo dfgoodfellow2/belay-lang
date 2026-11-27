@@ -731,8 +731,15 @@ type InterpStringExpr struct {
 
 // CallBodyExpr applies a callee expression to arguments.
 type CallBodyExpr struct {
-	Callee    BodyExpr
-	Args      []BodyExpr
+	Callee BodyExpr
+	Args   []BodyExpr
+	// TypeArgs carries the EXPLICIT type arguments of a sealed-identity
+	// construction attempt (`Principal<Student>(...)`, M36a). The body
+	// grammar has no general type-argument application; the parser accepts
+	// the spelling only for the sealed heads so the checker can report
+	// E_IDENTITY_FORGE on the design's literal forge form instead of a
+	// misleading parse error. Nil for every ordinary call.
+	TypeArgs  []*Type
 	Line, Col int
 }
 

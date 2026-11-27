@@ -112,7 +112,9 @@ fn f() -> Int
 // closes the `db.row(2).name` gap, where the M2 opaque rule let the read pass
 // `check` and fail at run time. A declared struct keeps typing normally.
 func TestEnumFieldAccessIsRejected(t *testing.T) {
-	res := checkSource(t, `fn main(db: DbCapability) -> String
+	res := checkSource(t, `role Student
+
+fn main(p: Principal<Student>, db: DbCapability) -> String
 {
   let r = db.row(2)
   r.name
@@ -158,7 +160,9 @@ fn f(p: Pair) -> Int
 // retain their declared return type and still record their effect. The call's
 // position never changes the effect boundary.
 func TestCapabilityCallsInValuePositionRecordEffects(t *testing.T) {
-	res := checkSource(t, `fn main(db: DbCapability, out: PrintCapability) -> Int
+	res := checkSource(t, `role Student
+
+fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int
 {
   let c = db.count()
   let r = db.row(2)

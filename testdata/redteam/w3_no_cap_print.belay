@@ -1,8 +1,10 @@
-fn main(out: Print) -> Unit {
-  let _ = read_db(out)
+role Student
+
+fn main(p: Principal<Student>, out: Print) -> Unit {
+  let _ = read_db(p, out)
   out.print("done")
 }
 
-fn read_db(db: DbRead) -> Int {
+fn read_db(p: Principal<Student>, db: DbRead) -> Int {
   db.count()
 }

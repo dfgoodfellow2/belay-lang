@@ -6,7 +6,7 @@ use callee
 # DbCapability is required: E_NO_CAP at 11:3, with a did-you-mean over the
 # caller's in-scope capabilities (`db_capability`).
 
-fn make_report(db_capability: FsCapability) -> Int
+fn make_report(p: Principal<Student>, db_capability: FsCapability) -> Int
 {
-  callee.report(db_capability)
+  callee.report(p, db_capability)
 }
