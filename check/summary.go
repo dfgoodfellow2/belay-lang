@@ -22,6 +22,14 @@ type Call struct {
 	// resolves to (M19), e.g. `balance_of` for `users.balance_of`. It is ""
 	// for an unqualified callee, where Callee is already the dictionary key.
 	Target string
+	// MethodHead and Method (M34) identify a dotted capability/interface
+	// method call: MethodHead is the authority head whose closure declares the
+	// method, and Method is its declared name. They are "" for every other
+	// call shape. The pair lets call-obligation generation resolve the
+	// method's declared `requires` without re-deriving the receiver type, so
+	// an interface call carries the same obligations as a bare call.
+	MethodHead string
+	Method     string
 	// ArgOffset is the index of the first call argument that binds the
 	// callee's declared parameters. It is 0 for an ordinary call and 1 for a
 	// structural `spawn(name, args...)`, whose first argument is the task-name
@@ -90,8 +98,14 @@ type FunctionSummary struct {
 	Calls        []Call   // unresolved callees, for cross-file checking
 	Requirements []CapabilityRequirement
 	FieldChecks  []FieldCheck // required runtime field-claim checks (M14a)
-	Line         int
-	Col          int
+	// RequiresDischarge is true when at least one field claim in this body was
+	// proven ONLY because the enclosing declaration's `requires` were assumed
+	// (M33/M34). Such a function has dropped a runtime guard on the strength of
+	// a caller-guaranteed fact, so every call site must PROVE that fact; the
+	// gate treats an undecided call obligation to this callee as an error.
+	RequiresDischarge bool
+	Line              int
+	Col               int
 }
 
 // Summary is the per-file result of body checking.

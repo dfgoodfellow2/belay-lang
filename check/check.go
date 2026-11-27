@@ -361,6 +361,11 @@ type checker struct {
 	// Dafny well-formedness model. Impl methods carry the union of the
 	// interface method's and the impl's own requires.
 	requires []syntax.Contract
+	// requiresDischarged records whether some claim in the current body was
+	// proven ONLY by assuming `requires` (M34). It is reset per function and
+	// copied onto the summary so the gate can require every call site to
+	// establish that precondition.
+	requiresDischarged bool
 	// typeParams is the current function's generic parameters (M20). It is nil
 	// for a monomorphic fn and for every route and impl method. The body is
 	// checked once with these parameters abstract; a call site instantiates
@@ -555,6 +560,7 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 // covers every instantiation).
 func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam, params []syntax.Param, ret *syntax.Type, site syntax.DeclSite, bs syntax.BlockSite, haveBody bool) {
 	c.typeParams = make(map[string]*TypeParam, len(typeParams))
+	c.requiresDischarged = false
 	for _, tp := range typeParams {
 		c.typeParams[tp.Name] = &TypeParam{Name: tp.Name, Bounds: append([]string(nil), tp.Bounds...)}
 	}
@@ -591,6 +597,9 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 			c.checkBody(&fs, scope, body, fs.Return, site)
 		}
 	}
+	// M34: a body that dropped a guard on the strength of `requires` makes
+	// those requirements caller obligations the gate must see proven.
+	fs.RequiresDischarge = c.requiresDischarged
 	c.summary.Functions = append(c.summary.Functions, fs)
 }
 
@@ -1881,7 +1890,23 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				Line:       x.Line,
 				Col:        x.Col,
 			})
-			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			// M34: record the authority head that declares this method so the
+			// call-obligation pass can resolve the method's `requires`. A
+			// dotted capability call is no longer exempt from caller
+			// enforcement; if the head is unresolved the call keeps the
+			// opaque behavior (no obligations).
+			methodHead := ""
+			if h, ok := c.auth.HeadOf(sym.Type); ok {
+				methodHead = h
+			}
+			fs.Calls = append(fs.Calls, Call{
+				Function:   fs.Name,
+				Callee:     calleeExpr.Name,
+				MethodHead: methodHead,
+				Method:     method,
+				Line:       x.Line,
+				Col:        x.Col,
+			})
 			return c.checkCapabilityMethodCall(fs, scope, x, sym.Type, method, expected)
 		}
 		// A non-authority local receiver: not a callable method surface. Its

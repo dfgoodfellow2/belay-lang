@@ -1,0 +1,37 @@
+# M34 regression (wave-5 S2 critical): `open_account` drops its runtime guard
+# because `requires smt.ge(deposit, 0)` proves the `balance >= 0` claim. The
+# caller's argument is opaque, so the call requirement is UNDECIDED. M34 makes
+# that an error at the gate: an undecided precondition is not trusted when a
+# declared invariant depends on it. check and run both reject (exit 2), and the
+# program never runs with balance < 0.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+type Widget {
+  size: Int where size <= 100
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}
+
+fn make_widget(s: Int) -> Widget
+{
+  Widget(size: s)
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int
+{
+  let d = dice.int(2) - 3
+  let acct = open_account("ada", d)
+  let _ = out.print(acct)
+  let _ = out.print(acct.balance)
+  let w = make_widget(dice.int(101))
+  let _ = out.print(w)
+  acct.balance
+}

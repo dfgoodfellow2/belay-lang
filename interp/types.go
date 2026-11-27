@@ -122,15 +122,13 @@ func enumTypeInfo(x *syntax.EnumDecl) *TypeInfo {
 	return ti
 }
 
-// SetFieldObligations installs the checker's runtime-check set. A nil set
-// means "no obligations recorded"; every claim-bearing construction then checks
-// at runtime, which is the honest fallback when the checker's summary is
-// unavailable.
+// SetFieldObligations installs the checker's runtime-check set. A nil set is
+// only for direct interpreter use where no checker summary exists; in that
+// case every claim-bearing construction checks at runtime. An empty, non-nil
+// set (M34) is authoritative: the checker decided this program needs no
+// guards, so the interpreter inserts none. Callers that have a checker result
+// must pass a materialized slice (possibly empty), never nil.
 func (p *Program) SetFieldObligations(obs []FieldObligation) {
-	if len(obs) == 0 {
-		p.FieldObligations = nil
-		return
-	}
 	p.FieldObligations = make(map[string]bool, len(obs))
 	for _, o := range obs {
 		p.FieldObligations[obligationKey(o.Function, o.Construction, o.Field, o.Line, o.Col)] = true

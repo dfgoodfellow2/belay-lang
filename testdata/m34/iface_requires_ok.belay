@@ -1,0 +1,40 @@
+# M34 positive control: the same interface + impl as the lead, but the caller
+# passes a value that satisfies `smt.ge(n, 0)`. The impl's construction claim is
+# discharged by the interface precondition (no guard), and the dotted call
+# obligation is PROVEN, so check is green.
+
+capability AcctStore: AcctSource
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Source {
+  seed: Int
+}
+
+impl AcctSource for Source {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn drain(src: AcctSource) -> Int {
+  src.fetch(5)
+}
+
+world local {
+  fs_root: "/tmp/belay-m34-fs"
+  capability AcctStore: AcctSource
+}
+
+fn main() -> Int {
+  let s: Source = Source(seed: 0)
+  drain(s)
+}

@@ -1165,6 +1165,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 		solver = NewZ3(0)
 	}
 	callees := p.fnLikes()
+	methods := func(call Call) *FnLike { return methodContracts(p.Auth, call) }
 	var out []ClaimResult
 	for _, pf := range p.Files {
 		if pf.Result == nil {
@@ -1179,7 +1180,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 				continue
 			}
 			env := newFnEnv(d.fn)
-			for _, vc := range env.callVCs(d.fn.Body, summary.Calls, callees) {
+			for _, vc := range env.callVCs(d.fn.Body, summary.Calls, callees, methods) {
 				vc.File = pf.Name
 				res := evaluate(vc, solver, false)
 				res.CrossFile = p.isCrossFile(pf.Name, res.Callee)
@@ -1203,6 +1204,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 	}
 	callees := p.fnLikes()
 	fns := p.fnList()
+	methods := func(call Call) *FnLike { return methodContracts(p.Auth, call) }
 
 	for _, pf := range p.Files {
 		if pf.Result == nil {
@@ -1215,7 +1217,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			env := newFnEnv(d.fn)
 			vcs := env.contractVCs()
 			if summary := summaryPtr(pf.Result.Summary, d.name); summary != nil {
-				vcs = append(vcs, env.callVCs(d.fn.Body, summary.Calls, callees)...)
+				vcs = append(vcs, env.callVCs(d.fn.Body, summary.Calls, callees, methods)...)
 			}
 			for _, vc := range vcs {
 				vc.File = pf.Name
@@ -1435,6 +1437,59 @@ func (p *Project) isCrossFile(callerFile, callee string) bool {
 		return false
 	}
 	return target.File.Name != callerFile
+}
+
+// requiresDischargeFor reports whether callee dropped a field-claim runtime
+// guard by assuming its declared `requires` (M34). Such a callee has traded a
+// guard for a caller obligation, so the gate requires every call site to PROVE
+// that obligation; an undecided call is rejected, not trusted.
+//
+// A plain fn/route is keyed by its summary name. An impl method's summary is
+// named `<iface>.<method> for <type>` while a dotted call names the authority
+// head `<head>.<method>`, so the impl case matches through the head's interface
+// closure: any composed interface that declares the method is a candidate.
+func (p *Project) requiresDischargeFor(callee string) bool {
+	if callee == "" {
+		return false
+	}
+	if fn, ok := p.Funcs[callee]; ok && fn.Summary != nil {
+		return fn.Summary.RequiresDischarge
+	}
+	head, method, ok := strings.Cut(callee, ".")
+	if !ok || head == "" || method == "" {
+		return false
+	}
+	prefixes := []string{callee + " for "}
+	if p.Auth != nil {
+		for _, iface := range p.Auth.closureNames(head) {
+			prefixes = append(prefixes, iface+"."+method+" for ")
+		}
+	}
+	for _, pf := range p.Files {
+		if pf.Result == nil {
+			continue
+		}
+		for i := range pf.Result.Summary.Functions {
+			fs := &pf.Result.Summary.Functions[i]
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(fs.Name, prefix) {
+					return fs.RequiresDischarge
+				}
+			}
+		}
+	}
+	return false
+}
+
+// RequiresDischargeFor reports whether callee dropped a field-claim runtime
+// guard by assuming its declared `requires` (M34). The gate uses it to require
+// every call site to establish the precondition instead of trusting an
+// undecided obligation.
+func (p *Project) RequiresDischargeFor(callee string) bool {
+	if p == nil {
+		return false
+	}
+	return p.requiresDischargeFor(callee)
 }
 
 // findResolvedCall locates the summary record for one call site.

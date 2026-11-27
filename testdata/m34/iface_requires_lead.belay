@@ -1,0 +1,42 @@
+# M34 regression (wave-5 S1 lead): the interface method's `requires` is part of
+# the impl body's proof context, so the `balance >= 0` construction claim is
+# discharged with no runtime guard. Every caller must therefore establish
+# `smt.ge(n, 0)`. The call through the interface-typed parameter is dotted; M34
+# records its obligation, so `src.fetch(-5)` is E_COUNTEREXAMPLE at the call
+# site instead of being skipped.
+
+capability AcctStore: AcctSource
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Source {
+  seed: Int
+}
+
+impl AcctSource for Source {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn drain(src: AcctSource) -> Int {
+  src.fetch(-5)
+}
+
+world local {
+  fs_root: "/tmp/belay-m34-fs"
+  capability AcctStore: AcctSource
+}
+
+fn main() -> Int {
+  let s: Source = Source(seed: 0)
+  drain(s)
+}

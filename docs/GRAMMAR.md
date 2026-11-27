@@ -2555,10 +2555,16 @@ fn open_account(owner: String, deposit: Int) -> Account
 }
 ```
 
-The rule is **strictly monotone**: it only adds assumptions to the prover, so
-it can turn an unproven claim into a proven one and never changes a prior
-verdict in the other direction. A precondition that does not establish the
-claim leaves the guard exactly as before:
+The rule adds assumptions to the prover, so it can change a verdict in **both**
+directions: an unproven claim can become proven (the intended discharge), and a
+claim that was only unprovable can become **provably false** once a precondition
+supplies the missing fact (`E_CLAIM`). It never weakens a claim that was already
+proven. The M33 wording "never changes a prior verdict in the other direction"
+described only the softening half; M34 makes the soundness precondition explicit
+(see below).
+
+A precondition that does not establish the claim leaves the guard exactly as
+before:
 
 ```belay
 fn open(deposit: Int) -> Deposit
@@ -2586,6 +2592,78 @@ telemetry responsibility stops at the ID: the agent loop records the next
 action and whether it recovered without re-asking, on its own machine. Sharing
 is opt-in, never automatic — automatic telemetry would be the surveillance the
 language's authority model exists to prevent.
+
+## M34 the discharge rule is enforced at every call site
+
+M33's caller-context discharge assumes a `requires` clause because the caller
+establishes it. That is the Dafny well-formedness model only if callers are
+actually verified. M34 closes the two places where they were not:
+
+1. **Dotted calls carry obligations.** A capability/interface method call
+   (`src.fetch(-5)`) used to be skipped by the call-obligation pass
+   (`callVCsMode` ignored any callee containing `.`). The checker now records
+   the authority head and method (`Call.MethodHead`/`Call.Method`), and the
+   obligation pass resolves the declared method through the authority table,
+   binding the actual arguments to its declared parameters exactly as for a bare
+   call. A method that declares no `requires` (Print, Random, the channel verbs)
+   produces no obligation, so the fix cannot over-reject.
+2. **The discharge has an enforcement precondition.** A function whose field
+   claim was proven *only* because of `requires` is marked
+   `RequiresDischarge` (decided with and without the preconditions, so a claim
+   provable from branch conditions alone is not marked). Every call site of such
+   a function must **PROVE** the requirement:
+   - a definite violation is `E_COUNTEREXAMPLE` (unchanged);
+   - an **undecided** obligation is now an error too (`E_UNKNOWN`, exit 2) with
+     M34 teaching hints. This is the deliberate deviation from "check surfaces
+     only definite violations". The alternative — admitting the undecided call
+     and running with the guard removed — is precisely the wave-5 critical
+     (`balance: -2` through a green pipeline). An invariant is either proven or
+     enforced, never assumed on an unproven promise.
+
+```belay
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)   # guard omitted: M33 discharge
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int {
+  let d = dice.int(2) - 3                   # opaque: d is not provably >= 0
+  let a = open_account("ada", d)            # E_UNKNOWN: the guard was
+  ...                                       # discharged, so d must be proven
+}
+```
+
+The gate rejects this program at `check` **and** `run` (both exit 2); it never
+executes with a violated invariant. A caller that passes a provable value
+(`open_account("ada", 5)`) stays green and the guard stays omitted.
+
+3. **No nil-set asymmetry.** The interpreter's obligation set is always
+   materialized: an empty, non-nil set means the checker decided no guards are
+   needed and the runtime inserts none (parity with `check`). `nil` is reserved
+   for direct interpreter use with no checker summary, where every claim-bearing
+   construction guards. Before M34 an empty checker result collapsed to `nil`,
+   so `run` guarded every discharged claim — the check-green/run-red divergence
+   S2 found. check and run now agree on discharged constructions in both
+   directions.
+
+**Scope (honest interim).** `RequiresDischarge` is a per-function boolean, not
+a per-call-site reachability proof: if a function drops any guard on a
+precondition, every undecided call requirement to it is rejected. This is
+conservative (it may reject a caller whose argument is true but unprovable) and
+deliberately so. Full call-site-sensitive discharge — keep the guard for the
+unproven sites and omit it for the proven ones — is the natural next increment;
+it needs per-call metadata that the M34 hot-fix does not add.
+
+**Still open (Low, S1 F2).** A method call on a non-authority local receiver
+(`s.greet()` on a concrete value) is typed opaque by `check` and refused by
+`run` (`E_RUNTIME`: "value of type Source is not callable"). This is fail-closed
+at the runtime and is not part of the discharge hole; it is recorded here so the
+divergence is not mistaken for silent acceptance.
+
+The positive M33 control is unchanged: a function with a caller-established
+precondition and no uncalled obligation keeps its discharge and records no
+`field_checks`.
 
 ## M14a user-defined types and field claims
 

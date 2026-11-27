@@ -956,10 +956,12 @@ fn open_account(owner: String, deposit: Int) -> Account
 }
 ```
 
-- **Monotone by construction.** The rule only adds assumptions; it can turn
-  unproven into proven and never changes a prior verdict the other way. Before
-  M33 this program recorded a required runtime check even though the caller
-  context established the claim.
+- **Both-direction, with an enforcement precondition (M34).** The rule adds
+  assumptions; it can turn unproven into proven (the discharge) and can also
+  turn an unprovable claim into a provably false one (`E_CLAIM`). It never
+  weakens an already-proven claim. Because the callee drops a guard, M34
+  requires every call site to establish the precondition; an undecided call is
+  rejected (see M34 below).
 - **The guard stays the honest fallback.** A `requires` that does not imply the
   claim changes nothing: `requires is_positive(deposit)` does not prove
   `balance >= 10`, so the runtime guard (and its M31 hint) remains.
@@ -1018,6 +1020,41 @@ is deliberately the check surface), content-addressed diagnostic IDs across
 different streams, and any built-in telemetry upload — the last is not deferred
 work but a design exclusion.
 
+## M34 enforcing the discharge rule at every call site
+
+M33's caller-context discharge assumes a `requires` clause because every caller
+establishes it. M34 restores that half of the Dafny model, which was missing:
+
+- **Dotted calls carry obligations.** Interface/capability method calls
+  (`src.fetch(-5)`) were skipped by the call-obligation pass. They now resolve
+  the declared method's `requires` through the authority table and bind the
+  actual arguments, exactly like a bare call. Methods with no precondition
+  (Print, Random, the channel verbs) generate nothing, so no caller is
+  over-rejected.
+- **An undecided precondition is rejected when a guard depends on it.** A
+  function whose field claim was proven *only* by `requires` is marked
+  `RequiresDischarge`. Its call sites must prove the requirement: a definite
+  violation is `E_COUNTEREXAMPLE`, and an **undecided** obligation is now
+  `E_UNKNOWN` with M34 hints (exit 2 at both `check` and `run`). This is the
+  deliberate deviation from "check surfaces only definite violations": running
+  with the guard omitted and the invariant violated is the wave-5 critical
+  (`balance: -2` through a green pipeline). The invariant is either proven or
+  enforced, never assumed.
+- **check and run agree on discharged constructions.** The interpreter's field
+  obligation set is always materialized; an empty, non-nil set means "the
+  checker proved every claim, insert no guard", and `nil` is reserved for direct
+  interpreter use with no summary. Before M34 an empty checker result collapsed
+  to `nil`, so `run` guarded every discharged claim (the S2 divergence).
+- **Conservative scope.** `RequiresDischarge` is per function, not per call
+  site: one dropped guard makes every undecided call to that function an error.
+  Per-call-site discharge (keep the guard only for the unproven sites) is the
+  next increment.
+- **Pinned:** `testdata/m34/iface_requires_lead.belay` rejects at the dotted
+  call; `iface_requires_ok.belay` stays green with no guard;
+  `discharge_undecided.belay` rejects at check and run; `open_account.belay`
+  keeps its M33 discharge. The wave-5 S1 F2 concrete-receiver divergence
+  (check opaque / run `E_RUNTIME`) is fail-closed and remains recorded as open.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
@@ -1042,7 +1079,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M33
+## Status: M34
 
 | Piece | State |
 |---|---|
@@ -1235,7 +1272,10 @@ base kept small and machine-checked.
 | `belay check --obligations` writes `obligations.json`: every unproven claim as `{surface, kind, claim, reason, what_would_decide_it}` (M33) | done |
 | The work list omits proven claims and decided violations (a violation is an exit-2 diagnostic); the exit code is unchanged (M33) | done |
 | Construction field claims discharge from the caller's `requires` (impl union) before any runtime guard is recorded — the Dafny well-formedness model (M33) | done |
-| Discharge is monotone: non-implying `requires` keep the guard, and `when`-established constructions stay proven (M33) | done |
+| Discharge verdicts move in both directions; non-implying `requires` keep the guard, and a precondition that refutes a claim is `E_CLAIM` (M33, amended M34) | done |
+| Dotted capability/interface calls carry their declared `requires` as call obligations; contractless methods generate none (M34) | done |
+| A `RequiresDischarge` callee requires every call site to PROVE its precondition; an undecided obligation is `E_UNKNOWN` at check and run (M34) | done |
+| Field-claim obligations are always materialized: empty non-nil `= no guards`, `nil = no summary`; check and run agree (M34) | done |
 | Every diagnostic JSON carries a stable `id`: code + per-code ordinal in surface order (`E_TAINT-1`) (M33) | done |
 | `belay check --diag-log FILE` appends `{id, code, surface}` JSONL; off by default, local-only, append-only (M33) | done |
 | Telemetry contract: local-only default, opt-in sharing, never automatic — the compiler ships only stable IDs (M33) | documented |

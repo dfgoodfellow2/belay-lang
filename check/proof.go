@@ -136,6 +136,8 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		fns = append(fns, d.fn)
 		callees[d.fn.Name] = d.fn
 	}
+	auth := authorityFor(f.Decls, syntax.DeclSites(src))
+	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
 
 	for _, d := range decls {
 		if d.fn == nil {
@@ -144,7 +146,7 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		env := newFnEnv(d.fn)
 		vcs := env.contractVCs()
 		if fs, ok := summary.Function(d.fn.Name); ok {
-			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees)...)
+			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees, methods)...)
 		}
 		for _, vc := range vcs {
 			vc.File = res.File
@@ -197,6 +199,8 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 			callees[d.fn.Name] = d.fn
 		}
 	}
+	auth := authorityFor(f.Decls, syntax.DeclSites(src))
+	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
 	var out []ClaimResult
 	for _, d := range decls {
 		if d.fn == nil {
@@ -207,7 +211,7 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 			continue
 		}
 		env := newFnEnv(d.fn)
-		for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees) {
+		for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees, methods) {
 			vc.File = "<src>"
 			out = append(out, evaluate(vc, solver, false))
 		}

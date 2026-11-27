@@ -162,11 +162,14 @@ func contractClaims(res *check.Result) []check.ContractClaim {
 // fieldObligations converts the checker's INFO records into the interpreter's
 // runtime-check set. A statically proven claim has no record, so no guard is
 // inserted for it in either runtime.
+//
+// M34: the result is ALWAYS materialized, even when the checker recorded no
+// checks. An empty, non-nil set means "the summary is authoritative and this
+// program needs no guards", which is exactly what `check` decided. Returning
+// nil here made `SetFieldObligations` fall back to checking every claim, so a
+// discharged construction diverged between check (green) and run (E_RUNTIME).
 func fieldObligations(res *check.Result) []interp.FieldObligation {
 	checks := allFieldChecks(res)
-	if len(checks) == 0 {
-		return nil
-	}
 	out := make([]interp.FieldObligation, len(checks))
 	for i, c := range checks {
 		out[i] = interp.FieldObligation{

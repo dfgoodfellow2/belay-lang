@@ -67,7 +67,9 @@ func runCompiled(t *testing.T, src string, seed int64) string {
 
 // obligationsFromResult converts a checker summary into the runtime-check set
 // shared by the interpreter and the C backend. A statically proven claim has no
-// record, so neither runtime inserts a guard for it.
+// record, so neither runtime inserts a guard for it. M34: the result is always
+// materialized (possibly empty), so an authoritative "no guards" decision is
+// distinguishable from a missing summary.
 // TestMonomorphization pins the M20 C model: one C function per USED type
 // combination, named by the concrete arguments; an unused generic emits
 // nothing; call sites rewrite to the monomorphized name.
@@ -146,7 +148,7 @@ func obligationsFromResult(res *check.Result) []interp.FieldObligation {
 	if res == nil || res.Summary == nil {
 		return nil
 	}
-	var out []interp.FieldObligation
+	out := make([]interp.FieldObligation, 0)
 	for _, fn := range res.Summary.Functions {
 		for _, c := range fn.FieldChecks {
 			out = append(out, interp.FieldObligation{
@@ -412,6 +414,10 @@ fn main(out: PrintCapability) -> Int
 	}
 	if obs := obligationsFromResult(res); len(obs) != 0 {
 		t.Fatalf("discharged construction recorded %v, want no obligation", obs)
+	} else if obs == nil {
+		// M34: an authoritative "no guards" decision must be materialized, not
+		// nil; nil is reserved for a missing checker summary.
+		t.Fatal("discharged construction returned nil obligations; want an empty, non-nil set")
 	}
 	csrc, err := EmitWithObligations([]byte(discharged), f, 1, obligationsFromResult(res))
 	if err != nil {

@@ -1804,6 +1804,42 @@ type FnLike struct {
 	Col        int
 }
 
+// MethodResolver resolves a dotted capability/interface call to its declared
+// contract surface (M34). It returns nil for a call that carries no
+// obligations: an unresolved authority head, an unknown method, or a method
+// whose declaration has no `requires` clauses. A resolver is a pure lookup, so
+// the same call spelling under different receiver types stays unambiguous.
+type MethodResolver func(call Call) *FnLike
+
+// methodContracts returns the proof-facing surface of one declared method: its
+// parameter names and the union of the method's plain `requires` clauses over
+// the authority closure. It returns nil when there is nothing to enforce, so a
+// capability call with no precondition (Print, Random, ...) generates no
+// obligation and cannot be over-rejected.
+func methodContracts(auth *AuthorityTable, call Call) *FnLike {
+	if auth == nil || call.MethodHead == "" || call.Method == "" {
+		return nil
+	}
+	m, ok := auth.Method(call.MethodHead, call.Method)
+	if !ok {
+		return nil
+	}
+	reqs := requiresOnly(plainContracts(auth.MethodContracts(call.MethodHead, call.Method)))
+	if len(reqs) == 0 {
+		return nil
+	}
+	params := make([]syntax.Param, len(m.Params))
+	for i, p := range m.Params {
+		params[i] = syntax.Param{Name: p.Name}
+	}
+	return &FnLike{
+		Name:      call.MethodHead + "." + call.Method,
+		Kind:      "method",
+		Params:    params,
+		Contracts: reqs,
+	}
+}
+
 // fnEnv is the proof environment of one function: its parameters, local
 // bindings, return expression, and contract block. A fresh vcContext is built
 // from it for every claim so declarations never leak between claims.
@@ -2435,9 +2471,9 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 // that has a requires block. The caller's own requires and bindings are the
 // assumptions; the callee's requirement, with actual arguments substituted, is
 // the goal. This is the single-file composition of the M2 Summary seam.
-func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnLike) []*VC {
-	ints := e.callVCsMode(body, calls, callees, modeInt)
-	bvs := e.callVCsMode(body, calls, callees, modeBV)
+func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnLike, methods MethodResolver) []*VC {
+	ints := e.callVCsMode(body, calls, callees, methods, modeInt)
+	bvs := e.callVCsMode(body, calls, callees, methods, modeBV)
 	if len(ints) == len(bvs) {
 		for i := range ints {
 			ints[i].bv = bvs[i]
@@ -2446,7 +2482,7 @@ func (e *fnEnv) callVCs(body *syntax.Body, calls []Call, callees map[string]*FnL
 	return ints
 }
 
-func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]*FnLike, mode smtMode) []*VC {
+func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]*FnLike, methods MethodResolver, mode smtMode) []*VC {
 	if body == nil {
 		return nil
 	}
@@ -2461,12 +2497,17 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 		}
 		callee, ok := callees[name]
 		if !ok || callee.Name == "" {
-			continue
+			// M34: a dotted capability/interface call resolves through the
+			// authority table's declared method. Before M34 these calls were
+			// skipped entirely, so a callee could assume a `requires` that no
+			// caller was ever asked to establish. A method with no declared
+			// precondition returns nil here and still generates nothing.
+			if methods != nil && call.MethodHead != "" {
+				callee = methods(call)
+				ok = callee != nil
+			}
 		}
-		// Only bare same-file calls are in scope; dotted names are
-		// capability methods or type/field calls. A resolved M19 target has
-		// already been reduced to its bare name above.
-		if strings.Contains(name, ".") {
+		if !ok || callee.Name == "" {
 			continue
 		}
 		ce := findCall(body, call.Line, call.Col)

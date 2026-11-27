@@ -286,19 +286,32 @@ func claimReferencesAny(e syntax.Expr, set map[string]bool) bool {
 // 0)` discharges `Account(balance: deposit)`'s `balance >= 0` at check — no
 // runtime guard. Branch conditions from `when`/`dispatch` stack on top, exactly
 // as before. Dropping a fact can only weaken a proof, so unpromising context
-// keeps the runtime guard unchanged; this is strictly monotone.
+// keeps the runtime guard unchanged.
+//
+// M34: assuming a precondition is sound only if every caller establishes it.
+// When the claim is true WITH the requires but not without them, the callee has
+// traded a runtime guard for a caller obligation; record that fact so the gate
+// can refuse an undecided call site instead of trusting an unproven promise.
 func (c *checker) decideFieldClaim(scope *Scope, f *FieldInfo, values map[string]syntax.BodyExpr) claimTri {
 	if f.Claim == nil {
 		return claimTrue
 	}
 	p := newClaimant(c, scope)
-	for _, ct := range c.requires {
-		p.addContractAssume(ct)
-	}
 	for _, a := range c.assumes {
 		p.addAssume(a)
 	}
-	return p.decide(f.Claim, values)
+	// Decide once against the branch/let context alone, then again with the
+	// enclosing declaration's preconditions. A claim that flips from
+	// not-true to true is a `requires`-dependent discharge (M34).
+	without := p.decide(f.Claim, values)
+	for _, ct := range c.requires {
+		p.addContractAssume(ct)
+	}
+	with := p.decide(f.Claim, values)
+	if with == claimTrue && without != claimTrue && len(c.requires) > 0 {
+		c.requiresDischarged = true
+	}
+	return with
 }
 
 // checkEnumConstruction type-checks `SessionState.authed(p)`: the case must
