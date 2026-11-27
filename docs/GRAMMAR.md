@@ -2922,3 +2922,150 @@ omitted `logout`, while §2.9 and the gym milestone require it. `logout` was
 added deliberately: it is idempotent and always returns
 `Result.ok(Unit)`, because logging out a session that is already gone is a
 cleanup retry, not a failure.
+
+## M36b scoped authority, the blanket, and CSRF-by-type
+
+M36b makes the row/IDOR question unaskable and the unauthenticated route
+unwritable. The surface is four pieces: the derived `DbScope`, the world
+blanket, the session write bit, and the runtime/obligation record.
+
+### `DbScope<S>`: the only row view
+
+```belay
+scope Student(id: Int) for Student
+scope School(id: Int) for Teacher
+scope Admin(id: Int) for Admin
+
+let s  = db.scoped(p)      # DbScope<Student> for p: Principal<Student>
+let s2 = db.scoped(p)      # DbScope<School>  for p: Principal<Teacher>
+let sw = db.scoped(p)      # DbScope<Student, Write> for Principal<Student, Write>
+```
+
+- `scoped(p)` is the only producer. `DbScope<...>(...)` is `E_IDENTITY_FORGE`;
+  there is no constructor, cast, or conversion.
+- The scope is computed from the **role**, never from a request parameter. A
+  role with no `scope ... for` declaration is `E_SCOPE` at the derivation.
+- The receiver surface is `rows()`, `row(id)`, `count()` and, on a write scope
+  only, `update(id, row)` and `delete(id)`. `narrow()` drops the Write bit and
+  never changes `S`.
+- The one-shot forms on a raw capability are `rows_for(p)`, `row_for(p, id)`,
+  `count_for(p)`, and (write) `update_for(p, id, row)` / `delete_for(p, id)`.
+- A miss is `LookupError.missing`, identical for "does not exist" and "not
+  yours" — the anti-oracle rule. Writes may report `DbError.denied` only after
+  the same scope check.
+
+### R5: no unscoped query with identity
+
+A declaration with a top-level `Principal` may not call `row`, `rows`, `count`,
+or `delete` on a raw identity-bound receiver. The verbs still exist for the
+trusted runtime; app code reaches rows only through a scope:
+
+```text
+E_SCOPE  `db.row(id)` is an unscoped query; `db: DbRead` is identity-bound (R5)
+  hint: `let s = db.scoped(p)` then `s.row(id)` (scope: Student)
+  hint: or `db.row_for(p, id)` for a one-shot call
+```
+
+### R6: no widening, no escape
+
+1. No constructor (`DbScope<Student>(...)` is `E_IDENTITY_FORGE`).
+2. No subtyping: a scope never flows into `DbRead`/`DbCapability`/another scope
+   (`E_SCOPE`).
+3. No widening method: `narrow` may only drop `Write`.
+4. No derivation without a matching Principal/role scope.
+5. No escape: not a return type, record field, channel payload, `spawn`
+   argument, or stored closure. A scope is request-scoped.
+
+### R7: the world blanket and `public` / `public_write`
+
+Every route is identity-required by default. A route with no Principal must be
+one of the enumerated exceptions:
+
+```belay
+route GET /health public
+  () -> String
+{ "ok" }
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<Student>, AuthError>
+{ identity.login(session, email, secret) }
+
+route POST /signup public_write
+  (email: Tainted<String>, secret: Tainted<String>, id: Int,
+   identity: IdentityCapability) -> Int
+  requires at_most(10, id)
+{ 0 }
+```
+
+- `public` is read-only anonymous; it may not take a Principal, a non-Guest
+  Session, or identity-bound data authority (`E_TYPE` / `E_SESSION`).
+- `public_write` is a named anonymous write: non-GET, `at_most` required,
+  `Tainted` string inputs, and no Session or identity-bound data capability.
+  A state-changing route marked only `public` is `E_SESSION`.
+- The login template is the documented `public` write exception: its only state
+  change is the session mint inside the audited core. The checker recognizes it
+  structurally (`Guest` session + Identity source).
+- The derived law is printed in the check summary:
+  `no_route_without_identity: N routes, M public, K public_write, all accounted`.
+  It is computed by enumeration, not authored, so it cannot be forgotten.
+
+### `Session` typestate and `E_SESSION`
+
+```belay
+Session<Guest>       # pre-login
+Session<Student>     # authenticated, read
+Session<Student, Write>  # authenticated + CSRF-verified
+Principal<Student, Write> # the handler's write authority
+```
+
+- A non-GET route with a read Principal is `E_SESSION`; a GET with a write
+  Principal is `E_SESSION`.
+- `db.scoped(p)` on a write principal yields `DbScope<S, Write>`; a write verb
+  on a read scope is `E_SCOPE`.
+- `identity.verify_csrf(session, token)` returns
+  `Result<Session<R, Write>, AuthError>`; a mismatch is `AuthError.csrf`.
+- The write bit is the CSRF-relevant authority: a state-changing handler cannot
+  obtain write authority without the core's transition.
+
+### `live(p)` obligations and expiry
+
+Session expiry is time-dependent, so it is a **recorded runtime obligation**,
+not a proof. Every declaration with a Principal records:
+
+```text
+kind: runtime
+claim: live(p: Principal<Student>)
+reason: time-dependent: session expiry is not statically decidable
+```
+
+`belay check --obligations` includes it. The gym's logical clock and
+`SetSessionTTL` make expiry deterministic; `identity.principal` returns
+`AuthError.expired` past the TTL, and identity-bound storage calls fail closed
+(scoped reads as `LookupError.missing`). `scoped_to(p, resource)` is discharged
+**by scope** when the body derives a scope from `p`; otherwise it remains an
+obligation. The provider's filter is still the audited boundary.
+
+### Vocabulary ledger
+
+| Word | M36b semantics |
+|---|---|
+| `no_route_without_identity` | R7 blanket + `public`/`public_write`; derived by enumeration |
+| `scoped_to(p, resource)` | Provenance: a scope-derived read discharges it; otherwise an obligation |
+| `live(p)` | Runtime obligation at every identity boundary; `AuthError.expired` |
+| `requires_role(p, .r)` | **Deprecated**: subsumed by the `Principal<r>` parameter type |
+| `expires` | **Folded** into `live` and the `Session` policy |
+
+### Honest deviations
+
+- The `_for`/`scoped` verbs are **structural** in the checker and runtime; they
+  are not declared on the Base `DbRead`/`DbWrite` interfaces because the
+  interface grammar has no type parameters and a user `impl` would otherwise be
+  forced to implement impossible generic methods.
+- Mid-request expiry cannot be an `AuthError.expired` value on a
+  `Result<Row, LookupError>`; expiry is checked at the identity boundary and
+  scoped reads fail closed as `LookupError.missing`.
+- `scoped_to` provenance is partial: it records the discharge and suppresses the
+  matching obligation, but it does not prove the provider's predicate.
+- `at_most` is a known citation and a `public_write` requirement, but it remains
+  an opaque policy claim with no SMT encoding.

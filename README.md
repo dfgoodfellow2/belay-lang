@@ -1079,23 +1079,32 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M36a batch 3 (identity types + gym users)
+## Status: M36b (scoped identity + the world blanket)
 
 | Piece | State |
 |---|---|
 | `role` declarations; `scope ... for ROLE` mapping; role+scope may share a name, duplicates are `E_COLLISION` | done |
-| Sealed `Principal<Role>`: known head, declared-role argument, `Guest` rejected, bare/multi-arg `E_TYPE` | done |
+| Sealed `Principal<Role[,Read|Write]>`: known head, declared-role argument, `Guest` rejected, bad marker/arity `E_TYPE` | done |
 | `Principal`, `DbScope`, `Session` are reserved Base type names (a user declaration cannot shadow the seal) | done |
 | `binds_identity` on interfaces/capabilities; transitive through `extends` and capability composition | done |
 | Base `DbRead`/`DbWrite` marked; `E_NO_IDENTITY` (R3) for fn/route/impl/foreign/`main` without a Principal | done |
-| `E_IDENTITY_FORGE` on `Principal(...)` / `Principal<Role>(...)` construction and on a foreign `Principal` return | done |
+| `E_IDENTITY_FORGE` on `Principal(...)` / `DbScope(...)` construction and on a foreign `Principal` return | done |
 | `Identity` Base interface + `IdentityCapability`; `E_WORLD` when identity-required routes lack an identity source | done |
-| Minimal harness Principal binder in `RunEntry` (role from the annotation) | done (batch-2 deviation) |
-| Gym `SeededIdentity`: fixed users, constant-time login, `principal`/current, idempotent `logout`, minimal `verify_csrf` | done (batch 3) |
-| `--as student|teacher|admin`: seeded Principal, loud banner, audit `delegated_by: .test_harness`, `E_WORLD` outside demo | done (batch 3) |
-| Server-side session store with deterministic monotonic ids; `AuthError` failures are values | done (batch 3) |
-| CSRF write bit, session typestate, `live(p)` obligations | M36b |
-| `E_SCOPE` and `E_SESSION` are stable codes and message constructors only — **reserved for M36b**; no R5/R6 or session rule is enforced yet | reserved |
+| Sealed `DbScope<S[,Write]>`; `db.scoped(p)` is the only producer; no constructor, widening, or escape | done (M36b) |
+| Scoped verbs `rows/row/count/update/delete`, one-shot `rows_for/row_for/count_for/update_for/delete_for`, `narrow` | done (M36b) |
+| R5 `E_SCOPE`: an unscoped row verb with a Principal is rejected; the IDOR question is unaskable | done (M36b) |
+| R6 no-widening: no subtyping, no upward `S`, no scope return/field/channel/spawn escape | done (M36b) |
+| Deterministic owner/school rows and the IDOR matrix (s1/s2/t1/t2/admin); anti-oracle `LookupError.missing` | done (M36b) |
+| R7 world blanket: every route needs a Principal or an explicit `public`/`public_write`; derived law in the summary | done (M36b) |
+| CSRF-by-type: `Session<Guest|R[,Write]>`, `Principal<R,Write>`, `E_SESSION` for read-principal writes / write-principal GETs | done (M36b) |
+| `verify_csrf` synchronizer-token transition; write scopes only from a write principal | done (M36b) |
+| `live(p)` runtime obligations (`kind: runtime`, time-dependent) and session expiry at the identity boundary | done (M36b) |
+| `scoped_to(p, resource)` discharged by a scope-derived read; otherwise an obligation (partial, documented) | done (M36b) |
+| `requires_role` deprecated (subsumed by `Principal<Role>`); `expires` folded into `live`/`Session` | done (M36b) |
+| `at_most` is a known citation and a `public_write` requirement; no SMT encoding (opaque policy) | done (M36b) |
+| Gym `SeededIdentity`: fixed users, constant-time login, `principal`/current, idempotent `logout`, CSRF token | done |
+| `--as student|teacher|admin`: seeded Principal, loud banner, audit `delegated_by: .test_harness`, `E_WORLD` outside demo | done |
+| Server-side session store with deterministic monotonic ids; `AuthError` failures are values | done |
 | C backend refuses a `Principal` entry parameter with `E_BUILD` (identity is interpreter-only; an honest coverage loss until M36c) | done |
 
 The gym's fixed users (test credentials, not secrets):
@@ -1114,12 +1123,19 @@ and a wrong secret both return `Result.err(AuthError.denied)` (no oracle).
 student` prints `identity: s1 (Student, scope Student(s1))`, records the
 delegation in the audit log, and is `E_WORLD` outside the demo world.
 
-The batch-2 deviation, stated plainly: R3 applies to `main`, so the minimal
-Principal binder landed early (the role comes from the parameter annotation).
-Batch 3 supersedes it with the seeded users and `--as`; the annotation remains
-the fallback. The CSRF/session-write typestate is M36b. The C backend cannot
-bind identity and refuses it; the differential matrix excludes identity-bound db
-fixtures until the interpreter-only limitation is lifted (M36c).
+The M36b scope is request-derived and non-escaping. `let s = db.scoped(p)`
+produces the only row view; `s.row(id)` is a key **within** the scope, and an
+out-of-scope id is the same `LookupError.missing` as a missing row (no
+existence oracle). The seeded ownership map is fixed: `s1` owns rows 1-4
+(`sch1`), `s2` owns 5-8 (`sch1`) and 9-10 (`sch2`); `t1` sees `sch1`, `t2`
+sees `sch2`, and the admin scope sees all ten. The blanket means no route is
+unaccounted: `belay check` reports
+`no_route_without_identity: N routes, M public, K public_write, all accounted`.
+
+The M36a batch-2 deviation is now history: the Principal binder uses the seeded
+users and `--as`, with the annotation as the fallback. The C backend cannot bind
+identity and refuses it; identity-bound db fixtures remain interpreter-only
+until the production core (M36c).
 
 ## Status: M34
 
