@@ -79,6 +79,8 @@ func formatDecl(d syntax.Decl) string {
 		return formatVerb(x)
 	case *syntax.LawDecl:
 		return formatLaw(x)
+	case *syntax.RoleDecl:
+		return formatRole(x)
 	case *syntax.ScopeDecl:
 		return formatScope(x)
 	case *syntax.TypeDecl:
@@ -107,6 +109,12 @@ func formatFn(d *syntax.FnDecl) string {
 
 func formatRoute(d *syntax.RouteDecl) string {
 	head := "route " + d.Method + " " + d.Path
+	if d.Public {
+		head += " public"
+	}
+	if d.PublicWrite {
+		head += " public_write"
+	}
 	if d.HasAlias {
 		head += " as " + d.Alias
 	}
@@ -170,8 +178,18 @@ func formatLaw(d *syntax.LawDecl) string {
 	return strings.Join(lines, "\n")
 }
 
+// formatRole renders a nominal role declaration. A role has no body, so the
+// canonical form is one line.
+func formatRole(d *syntax.RoleDecl) string {
+	return "role " + d.Name
+}
+
 func formatScope(d *syntax.ScopeDecl) string {
-	return "scope " + d.Name + "(" + formatParam(d.Param) + ")"
+	line := "scope " + d.Name + "(" + formatParam(d.Param) + ")"
+	if d.For != "" {
+		line += " for " + d.For
+	}
+	return line
 }
 
 // formatTypeDecl renders a struct declaration: one field per line, in
@@ -222,6 +240,9 @@ func formatInterfaceDecl(d *syntax.InterfaceDecl) string {
 	if d.Read {
 		head += " read"
 	}
+	if d.BindsIdentity {
+		head += " binds_identity"
+	}
 	if len(d.Extends) > 0 {
 		head += " extends " + strings.Join(d.Extends, ", ")
 	}
@@ -249,7 +270,11 @@ func formatImplDecl(d *syntax.ImplDecl) string {
 
 // formatCapabilityDecl renders a capability's interface set on one line.
 func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
-	return "capability " + d.Name + ": " + strings.Join(d.Interfaces, ", ")
+	line := "capability " + d.Name + ": " + strings.Join(d.Interfaces, ", ")
+	if d.BindsIdentity {
+		line += " binds_identity"
+	}
+	return line
 }
 
 // formatWorldDecl renders a named capability profile: entries sorted by their

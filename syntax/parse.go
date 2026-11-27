@@ -91,6 +91,20 @@ func (p *parser) parseFile() *File {
 			if d := p.parseScope(); d != nil {
 				f.Decls = append(f.Decls, d)
 			}
+		case TokIdent:
+			// `role` is a contextual declaration keyword, not a reserved
+			// word (the `read`/`trusted` rule): a program may still name a
+			// parameter or field `role`. Only a top-level `role NAME` starts
+			// a declaration.
+			if p.peek().Text != "role" {
+				p.fail(p.peek(), "expected a declaration",
+					"expected one of: module, use, role, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
+					"found "+describeToken(p.peek()))
+				return f
+			}
+			if d := p.parseRole(); d != nil {
+				f.Decls = append(f.Decls, d)
+			}
 		case TokType:
 			if d := p.parseTypeDecl(); d != nil {
 				f.Decls = append(f.Decls, d)
@@ -342,6 +356,20 @@ func (p *parser) parseRoute() *RouteDecl {
 	p.next()
 
 	r := &RouteDecl{Method: method, Path: pathTok.Text}
+	// M36a parser surface: `public` and `public_write` are contextual route
+	// modifiers after the path (Q7 names `public_write` for an anonymous
+	// state-changing route). Batch 2's world blanket consumes them; until
+	// then they are recorded declarations that change no check.
+	if p.peek().Kind == TokIdent {
+		switch p.peek().Text {
+		case "public":
+			p.next()
+			r.Public = true
+		case "public_write":
+			p.next()
+			r.PublicWrite = true
+		}
+	}
 	if p.accept(TokAs) {
 		r.Alias = p.expectIdent("route alias")
 		r.HasAlias = true
@@ -496,7 +524,10 @@ func (p *parser) parseLaw() *LawDecl {
 	var claims []Expr
 	for {
 		k := p.peek().Kind
-		if k == TokEOF || isDeclStart(k) {
+		// `role` is a contextual declaration keyword (not a reserved word),
+		// so the law body must stop before it just as it stops before a
+		// reserved-word declaration.
+		if k == TokEOF || isDeclStart(k) || (k == TokIdent && p.peek().Text == "role") {
 			break
 		}
 		if k == TokFor {
@@ -526,6 +557,19 @@ func (p *parser) parseLaw() *LawDecl {
 	return &LawDecl{Name: name, For: quantifiers, Claims: claims}
 }
 
+// parseRole parses `role NAME` (M36a). `role` is contextual (see parseFile),
+// so a declaration is exactly two tokens: the keyword and the nominal name.
+// A role has no body and no constructor; a stray token after the name is left
+// to the next top-level parse, which reports it at its own position.
+func (p *parser) parseRole() *RoleDecl {
+	p.next() // role
+	name := p.expectIdent("role name")
+	if p.err != nil {
+		return nil
+	}
+	return &RoleDecl{Name: name}
+}
+
 func (p *parser) parseScope() *ScopeDecl {
 	p.next() // scope
 	name := p.expectIdent("scope name")
@@ -543,7 +587,17 @@ func (p *parser) parseScope() *ScopeDecl {
 	if p.err != nil {
 		return nil
 	}
-	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}}
+	// M36a: the optional `for ROLE` mapping. The legacy contract-scope form
+	// (`scope School(id: SchoolId)`) stays legal with For empty; the mapping
+	// form names the role whose Principal may derive this data view (M36b).
+	var role string
+	if p.accept(TokFor) {
+		role = p.expectIdent("role name after `for`")
+		if p.err != nil {
+			return nil
+		}
+	}
+	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}, For: role}
 }
 
 // parseTypeDecl parses `type NAME { field: Type ... }`. The body is captured
@@ -605,6 +659,18 @@ func (p *parser) parseInterfaceDecl() *InterfaceDecl {
 			}
 			p.next()
 			d.Read = true
+			continue
+		}
+		if p.peek().Kind == TokIdent && p.peek().Text == "binds_identity" {
+			// M36a: identity-bound authority. Contextual like `read`, so a
+			// program may still use the spelling as an ordinary name.
+			if d.BindsIdentity {
+				p.fail(p.peek(), "duplicate `binds_identity` modifier",
+					"an interface is identity-bound at most once")
+				return nil
+			}
+			p.next()
+			d.BindsIdentity = true
 			continue
 		}
 		if p.peek().Kind == TokExtends {
@@ -880,6 +946,14 @@ func (p *parser) parseCapabilityDecl() *CapabilityDecl {
 			continue
 		}
 		break
+	}
+	// M36a: the optional `binds_identity` modifier closes the declaration
+	// (`capability DbCapability: DbRead, DbWrite binds_identity`). The
+	// modifier is documentary when the interface closure already carries the
+	// mark and a checked declaration when the capability opts in.
+	if p.peek().Kind == TokIdent && p.peek().Text == "binds_identity" {
+		p.next()
+		d.BindsIdentity = true
 	}
 	return d
 }

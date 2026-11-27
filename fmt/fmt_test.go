@@ -590,3 +590,81 @@ func TestWorldLayoutFSRoots(t *testing.T) {
 		t.Fatalf("format is not a fixed point:\n%s", again)
 	}
 }
+
+// TestIdentitySyntaxLayout pins the M36a canonical spellings: role
+// declarations, the `scope ... for ROLE` mapping (and the legacy scope with no
+// mapping), the `binds_identity` modifier on an interface and a capability, and
+// the `public` / `public_write` route modifiers. Every case must be a fixed
+// point, because formatting is the one canonical form.
+func TestIdentitySyntaxLayout(t *testing.T) {
+	src := `role Student
+role Teacher
+
+scope Student(id: Int) for Student
+scope Legacy(id: Int)
+
+interface DbRead read binds_identity extends Base {
+  fn count() -> Int
+}
+
+capability DbCapability: DbRead, DbWrite binds_identity
+
+route GET /health public
+  () -> String
+{ "ok" }
+
+route POST /signup public_write
+  (name: Tainted<String>) -> Unit
+{ }
+`
+	want := `role Student
+
+role Teacher
+
+scope Student(id: Int) for Student
+
+scope Legacy(id: Int)
+
+interface DbRead read binds_identity extends Base {
+  fn count() -> Int
+}
+
+capability DbCapability: DbRead, DbWrite binds_identity
+
+route GET /health public
+  ()
+  -> String
+{
+  "ok"
+}
+
+route POST /signup public_write
+  (name: Tainted<String>)
+  -> Unit
+{}
+`
+	got := formatSource(t, src)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}
+
+// TestIdentityModifierOrderCanonicalizes pins that the contextual modifiers are
+// re-emitted in one order regardless of how they were authored: `read` before
+// `binds_identity` before `extends`.
+func TestIdentityModifierOrderCanonicalizes(t *testing.T) {
+	got := formatSource(t, `interface DbRead binds_identity extends Base read {
+  fn count() -> Int
+}
+`)
+	want := `interface DbRead read binds_identity extends Base {
+  fn count() -> Int
+}
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

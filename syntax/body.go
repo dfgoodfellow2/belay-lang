@@ -1687,6 +1687,7 @@ type DeclSite struct {
 func DeclSites(src []byte) []DeclSite {
 	lx := NewLexer(src)
 	var sites []DeclSite
+	var prev TokenKind
 	for {
 		t := lx.Next()
 		if t.Kind == TokEOF {
@@ -1696,7 +1697,18 @@ func DeclSites(src []byte) []DeclSite {
 		case TokFn, TokRoute, TokForeign, TokVerb, TokLaw, TokScope, TokType, TokEnum,
 			TokInterface, TokImpl, TokCapability, TokWorld:
 			sites = append(sites, DeclSite{Kind: t.Kind, Line: t.Line, Col: t.Col})
+		case TokIdent:
+			// M36a: `role` is a contextual declaration keyword (not a
+			// reserved word), so it is recognized only where a declaration
+			// can begin: at the start of the file or after a completed
+			// declaration. A parameter, field, type name, or contract symbol
+			// named `role` never follows one of these terminators, so the
+			// spelling stays usable as an ordinary name.
+			if t.Text == "role" && (prev == TokInvalid || prev == TokRBrace || prev == TokRParen || prev == TokIdent) {
+				sites = append(sites, DeclSite{Kind: TokIdent, Line: t.Line, Col: t.Col})
+			}
 		}
+		prev = t.Kind
 	}
 }
 

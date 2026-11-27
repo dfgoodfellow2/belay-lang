@@ -66,15 +66,23 @@ type FnDecl struct {
 
 // RouteDecl is the route form: a function viewed from the HTTP altitude.
 type RouteDecl struct {
-	Method     string // GET, POST, PUT, DELETE
-	Path       string // e.g. /student/:id/report
-	Alias      string // explicit `as name` override, "" when absent
-	HasAlias   bool
-	Params     []Param
-	Return     *Type // nil when the route declares no return type
-	Contracts  []Contract
-	Body       string
-	BodyParsed *Body
+	Method   string // GET, POST, PUT, DELETE
+	Path     string // e.g. /student/:id/report
+	Alias    string // explicit `as name` override, "" when absent
+	HasAlias bool
+	// Public marks an intentionally anonymous route (M36a parser surface; the
+	// world blanket that consumes it lands in M36b). A public route may carry
+	// no Session and no identity-bound capability.
+	Public bool
+	// PublicWrite marks an anonymous route that changes state (Q7). It is the
+	// loud form: the route still names no Principal, but the declaration says
+	// so and the M36b world policy can require rate limiting and audit.
+	PublicWrite bool
+	Params      []Param
+	Return      *Type // nil when the route declares no return type
+	Contracts   []Contract
+	Body        string
+	BodyParsed  *Body
 }
 
 // ForeignDecl is a quarantined foreign wrapper. M1 records the declared
@@ -104,10 +112,36 @@ type LawDecl struct {
 	Claims []Expr
 }
 
-// ScopeDecl declares a named scope over a typed identifier.
+// RoleDecl declares a nominal identity role (M36a):
+//
+//	role Student
+//	role Teacher
+//	role Admin
+//	role Guest
+//
+// A role has no values, fields, or constructors: it is a type-level name used
+// as the argument of `Principal<R>` (and, from M36b, as the key of the
+// role-to-scope map). `Guest` is the Base marker for the pre-login session
+// state and is not a Principal. Declaring a role is additive: the checker's
+// sealed-Principal rule lands in M36a batch 2.
+type RoleDecl struct {
+	Name string
+}
+
+// ScopeDecl declares a named scope over a typed identifier:
+//
+//	scope School(id: SchoolId)
+//	scope Student(id: Int) for Student
+//
+// The pre-M36 form (no `for`) names a contract scope. M36a adds the optional
+// `for ROLE` clause, which maps a declared role to the data view a
+// `Principal<ROLE>` may derive (M36b's `db.scoped(p)`). For is empty when the
+// declaration keeps the legacy contract-scope shape; an empty For is therefore
+// NOT "for the empty role", it is "no role mapping".
 type ScopeDecl struct {
 	Name  string
 	Param Param
+	For   string // declared role this scope serves, "" when absent
 }
 
 // TypeDecl is a user-defined struct declaration (M14a):
@@ -185,11 +219,17 @@ type EnumCase struct {
 // GET-safety. Only the Base table can declare one (the interface grammar has
 // no `value` modifier), so user interfaces remain authority-shaped.
 type InterfaceDecl struct {
-	Name    string
-	Read    bool
-	Value   bool
-	Extends []string
-	Methods []InterfaceMethod
+	Name  string
+	Read  bool
+	Value bool
+	// BindsIdentity marks the interface's authority as identity-bound (M36a):
+	// a declaration whose parameter uses this interface must also take a
+	// `Principal`. The mark is transitive through `extends` and through a
+	// capability's interface set; batch 1 records the declaration and the
+	// M36a batch-2 checker enforces the structural rule.
+	BindsIdentity bool
+	Extends       []string
+	Methods       []InterfaceMethod
 }
 
 // InterfaceMethod is one signature in an interface body: params, a return type,
@@ -244,6 +284,12 @@ type ImplMethod struct {
 type CapabilityDecl struct {
 	Name       string
 	Interfaces []string
+	// BindsIdentity is the capability-level opt-in/confirmation of the
+	// identity binding (M36a). It is documentary when the interface closure
+	// already carries the mark, and a checked declaration when the capability
+	// composes only unmarked interfaces. Transitivity lives in the checker
+	// (M36a batch 2); batch 1 only records it.
+	BindsIdentity bool
 }
 
 // WorldDecl is a named capability profile (M18b, WASI-inspired):
@@ -300,6 +346,7 @@ func (*RouteDecl) declNode()      {}
 func (*ForeignDecl) declNode()    {}
 func (*VerbDecl) declNode()       {}
 func (*LawDecl) declNode()        {}
+func (*RoleDecl) declNode()       {}
 func (*ScopeDecl) declNode()      {}
 func (*TypeDecl) declNode()       {}
 func (*EnumDecl) declNode()       {}

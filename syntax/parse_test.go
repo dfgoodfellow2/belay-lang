@@ -855,3 +855,147 @@ func TestParseWorldFSRootRejections(t *testing.T) {
 		})
 	}
 }
+
+// TestParseIdentityDeclarations pins the M36a additive syntax surface: `role`
+// declarations, the `scope ... for ROLE` mapping, `binds_identity` on an
+// interface and a capability, and the `public`/`public_write` route modifiers.
+// Batch 1 is parser-only, so nothing here is rejected by the checker yet.
+func TestParseIdentityDeclarations(t *testing.T) {
+	src := []byte(`role Guest
+role Student
+role Teacher
+
+scope Student(id: Int) for Student
+scope Legacy(id: Int)
+
+interface DbRead read binds_identity {
+  fn count() -> Int
+}
+
+capability DbCapability: DbRead, DbWrite binds_identity
+
+route GET /health public
+  () -> String
+{ "ok" }
+
+route POST /signup public_write
+  (name: Tainted<String>) -> Unit
+{ }
+`)
+	f, err := syntax.Parse("identity.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 9 {
+		t.Fatalf("decls = %d, want 9", len(f.Decls))
+	}
+
+	var roles []string
+	for _, d := range f.Decls[0:3] {
+		r, ok := d.(*syntax.RoleDecl)
+		if !ok {
+			t.Fatalf("decl = %T, want *RoleDecl", d)
+		}
+		roles = append(roles, r.Name)
+	}
+	if got, want := strings.Join(roles, ","), "Guest,Student,Teacher"; got != want {
+		t.Errorf("roles = %q, want %q", got, want)
+	}
+
+	sc := f.Decls[3].(*syntax.ScopeDecl)
+	if sc.Name != "Student" || sc.For != "Student" {
+		t.Errorf("scope = %#v, want Student for Student", sc)
+	}
+	legacy := f.Decls[4].(*syntax.ScopeDecl)
+	if legacy.Name != "Legacy" || legacy.For != "" {
+		t.Errorf("legacy scope = %#v, want empty For", legacy)
+	}
+
+	iface := f.Decls[5].(*syntax.InterfaceDecl)
+	if !iface.Read || !iface.BindsIdentity {
+		t.Errorf("interface modifiers = read:%v binds_identity:%v, want both", iface.Read, iface.BindsIdentity)
+	}
+	cap := f.Decls[6].(*syntax.CapabilityDecl)
+	if !cap.BindsIdentity || len(cap.Interfaces) != 2 {
+		t.Errorf("capability = %#v, want two interfaces + binds_identity", cap)
+	}
+
+	get := f.Decls[7].(*syntax.RouteDecl)
+	if !get.Public || get.PublicWrite {
+		t.Errorf("GET modifiers = public:%v public_write:%v, want public only", get.Public, get.PublicWrite)
+	}
+	post := f.Decls[8].(*syntax.RouteDecl)
+	if post.Public || !post.PublicWrite {
+		t.Errorf("POST modifiers = public:%v public_write:%v, want public_write only", post.Public, post.PublicWrite)
+	}
+}
+
+// TestParsePublicWriteRoute pins the Q7 `public_write` modifier separately so
+// the two flags cannot be confused.
+func TestParsePublicWriteRoute(t *testing.T) {
+	f, err := syntax.Parse("signup.belay", []byte(`route POST /signup public_write
+  (name: Tainted<String>) -> Unit
+{ }
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	r := f.Decls[0].(*syntax.RouteDecl)
+	if r.Public || !r.PublicWrite {
+		t.Fatalf("modifiers = public:%v public_write:%v, want public_write only", r.Public, r.PublicWrite)
+	}
+}
+
+// TestParseIdentityDeclSites checks that DeclSites reports a contextual `role`
+// declaration at its keyword position and that the following declarations keep
+// their own positions (the checker aligns decls to sites by index).
+func TestParseIdentityDeclSites(t *testing.T) {
+	src := []byte(`role Student
+role Teacher
+scope Student(id: Int) for Student
+route GET /health public
+  () -> String
+{ "ok" }
+`)
+	sites := syntax.DeclSites(src)
+	if len(sites) != 4 {
+		t.Fatalf("sites = %#v, want 4", sites)
+	}
+	if sites[0].Line != 1 || sites[0].Col != 1 || sites[1].Line != 2 || sites[1].Col != 1 {
+		t.Errorf("role sites = %#v, want lines 1-2 at column 1", sites[0:2])
+	}
+	if sites[2].Line != 3 || sites[3].Line != 4 {
+		t.Errorf("following sites = %#v, want lines 3,4", sites[2:])
+	}
+}
+
+// TestRoleStaysContextual pins the additive property: `role` is not a reserved
+// word, so it remains usable as a function name, a parameter name, and a type
+// field, and a law claim list stops before a following role declaration.
+func TestRoleStaysContextual(t *testing.T) {
+	src := []byte(`law named:
+  a == b
+
+role Student
+
+fn role(role: Int) -> Int { role }
+
+type Holder {
+  role: Int
+}
+`)
+	f, err := syntax.Parse("contextual.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 4 {
+		t.Fatalf("decls = %d, want 4 (law, role, fn, type)", len(f.Decls))
+	}
+	if _, ok := f.Decls[1].(*syntax.RoleDecl); !ok {
+		t.Fatalf("decl[1] = %T, want *RoleDecl", f.Decls[1])
+	}
+	fn, ok := f.Decls[2].(*syntax.FnDecl)
+	if !ok || fn.Name != "role" || len(fn.Params) != 1 || fn.Params[0].Name != "role" {
+		t.Fatalf("fn = %#v, want fn role(role: Int)", f.Decls[2])
+	}
+}
