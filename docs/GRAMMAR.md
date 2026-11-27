@@ -2195,10 +2195,11 @@ Sidecar     := "{" "tool" ":" ("check" | "proof" | "run")
 TestRecord  := "{" "name" ":" STRING "," "kind" ":" KIND
                "," "verdict" ":" VERDICT ["," "reason" ":" STRING] "}"
 KIND        := "law" | "claim" | "corpus"
-VERDICT     := "pass" | "fail" | "unproven" | "unsampleable"
+VERDICT     := "pass" | "fail" | "sampled" | "unproven" | "unsampleable"
 Summary     := "{" "seed" ":" INT "," "tests" ":" "[" TestRecord* "]"
                "," "counts" ":" Counts "}"
 Counts      := "{" "pass" ":" INT "," "fail" ":" INT
+               "," "sampled" ":" INT
                "," "unproven" ":" INT "," "unsampleable" ":" INT
                "," "total" ":" INT "}"
 ```
@@ -2215,8 +2216,9 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    fits the 256-sample budget; beyond that the runner keeps a one-variable
    boundary sweep (the other variables at zero) and fills the rest from a
    stream seeded by `--seed`. The default seed is the fixed value `1`, so CI is
-   reproducible. A passing sample is recorded `pass` with reason text saying it
-   is evidence, not proof. The enforcing gate remains `belay proof`.
+   reproducible. A passing sample is recorded `sampled` (M29 called it `pass`;
+   M30 renamed it so evidence never looks like a decision) with reason text
+   saying it is evidence, not proof. The enforcing gate remains `belay proof`.
 3. **Unsampleable is an outcome.** A law whose quantifier is not `Int`
    (`String`, `Route<StudentData>`, `AuditEvent`, ...) or whose claim calls a
    predicate (a citation such as `divisible_by` or
@@ -2239,8 +2241,10 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    (`control_concurrent_determinism.belay`).
 7. **Exit codes.** `belay test` writes one JSON summary to stdout. Exit `0`
    means no record has verdict `fail`; exit `1` means at least one does.
-   `unproven` and `unsampleable` do not fail: they are explicit statements of
-   what was not decided.
+   `pass`, `sampled`, `unproven`, and `unsampleable` do not fail, but only
+   `pass` is a decided success: `sampled` is evidence and never satisfies an
+   all-`pass` bar (M30). `unproven` and `unsampleable` are explicit statements
+   of what was not decided.
 8. **Selection.** Named files contribute law and claim tests. With no files,
    the runner uses the default corpus `testdata/redteam`. With files, the
    corpus is included only when `--corpus` is given explicitly.
@@ -2252,6 +2256,72 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    exits 0, because `run` does not consume same-file call-requirement
    obligations. The corpus pins the `check` verdict; the divergence is recorded
    and left for a later hardening pass.
+
+## M30 the wave-3 fix arc: one gate, three doors
+
+```ebnf
+AuditFile   := "trusted" NAME "hash" SHA256        # one unique line per NAME
+SourceGrant := ".belay-audit"                       # human-owned, ABOVE the source
+```
+
+1. **One obligation surface, three doors.** `belay check`, `belay run`, and
+   `belay test` consume the same project gate. The gate is the project loader
+   (declaration collisions, GET-safety, duplicate impls, reserved/duplicate
+   worlds, cross-file capability requirements and call obligations) plus the
+   z3-free contract audit. A program the gate rejects exits 2 at `check` and at
+   `run` **before** `LoadInWorld` (it never executes) and fails at `test`.
+   `belay test` no longer uses a weaker single-file checker configuration.
+2. **Every declaration kind is audited.** `fn`, `route`, `impl`, `interface`,
+   and `law` contracts all reach the z3-free prover. An impl's obligation is
+   the M26 union of the interface method's contracts and the impl's own,
+   audited with the impl body in scope: when the return is cheaply decidable
+   (a literal or simple expression), `result` binds to it, so
+   `impl Guard for Counter { fn count() -> Int { 5 } }` against
+   `ensures is_at_least(result, 10)` is refuted at `check`.
+3. **Spawn is a call edge.** `spawn("task", args...)` records the named task's
+   `requires` as a call obligation at the spawn site (the task-name literal is
+   skipped by an argument offset). Spawning cannot bypass a precondition that a
+   direct call would have to discharge.
+4. **Contract operands resolve.** The cited WORD is exact-match checked (M23);
+   the OPERANDS now resolve against the enclosing declaration's parameters, its
+   body `let` locals, and `result`. An unbound head is `E_UNMATCHED_WORD` with
+   did-you-mean. For a dotted operand the HEAD is the binding
+   (`r.balance` binds through `r`). `belay migrate` emits the proposed verb's
+   guard in the sanitized parameter spelling (`is_less_than(r_balance, n)`)
+   while the call site keeps the path (`when is_less_than(r.balance, n)`).
+5. **M22 refined: undecided teaches, refuted rejects.** The z3-free prover
+   still records every obligation with verdict `proven | violated | unproven`.
+   `unproven` is advisory and non-fatal (the fast gate teaches).
+   `violated` is a REFUTATION and an `E_COUNTEREXAMPLE` error in `check`,
+   `run`, and `test`. A decided counterexample is never green.
+6. **The canonical grant root.** `.belay-audit` is human-owned. It resolves
+   UPWARD from the source file to the repository root: the outermost
+   `.belay-audit` at or above the source directory, bounded by the nearest
+   `.git`. A `.belay-audit` in the source's OWN directory is agent-writable
+   territory and is refused unless `--allow-unaudited-trusted` is passed.
+   `check`, `proof`, `run`, `test`, and `build` share the resolver, so the
+   verdict on identical bytes cannot depend on the caller's working directory.
+   A NAME granted on more than one line grants nothing and is an explicit
+   `E_FOREIGN` ambiguity: the human line must be unique (rule 10). The
+   content-hash pin still binds the audited declaration (M26).
+7. **Named-argument precedence.** A user interface method declaration takes
+   precedence over a same-named Base condition verb, so a citation label is
+   checked against the user's declared parameter names rather than silently
+   passing against the Base verb's.
+8. **The `sampled` verdict.** A law that holds on every bounded concrete sample
+   is `sampled`, a distinct count from `pass`. It is non-fatal but it is
+   evidence, not a decision, so a sampled-only law never satisfies an all-pass
+   CI bar. A named file with no law and no contract claim records
+   `unsampleable` ("no laws or contract claims were selected"), never a
+   synthetic `pass`.
+9. **Corpus discovery is recursive.** `belay test --corpus DIR` walks
+   subdirectories. A nested fixture is executed; a nested missing sidecar or an
+   orphaned sidecar is an explicit `fail` at any depth, never a silent skip.
+10. **Three doors agree.** The wave-3 family (`testdata/redteam/w3_*`) rejects
+    identically at every door: `check` exit 2 with the code, `run` exit 2
+    before executing, `test` exit 1. Positive controls (`w3_impl_provable`, a
+    correctly migrated `w3_mig_dotted`) pass `check` and `test`, so the gate
+    does not over-reject.
 
 ## M14a user-defined types and field claims
 

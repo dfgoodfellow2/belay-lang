@@ -5,7 +5,7 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M29 implementation**: the surface
+This repository is the compiler. It is the **M30 implementation**: the surface
 grammar, a hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -604,9 +604,11 @@ readable result. `belay test` is that command.
 
 - **Three test kinds, one outcome shape.** Every record is
   `{name, kind, verdict, reason}` with `kind` in `law | claim | corpus` and
-  `verdict` in `pass | fail | unproven | unsampleable`. The summary is one JSON
-  document on stdout: `{seed, tests: [...], counts: {pass, fail, unproven,
-  unsampleable, total}}`. Exit 0 means no `fail`; exit 1 means at least one.
+  `verdict` in `pass | fail | unproven | unsampleable` (M30 adds `sampled`).
+  The summary is one JSON
+  document on stdout: `{seed, tests: [...], counts: {pass, fail, sampled,
+  unproven, unsampleable, total}}`. Exit 0 means no `fail`; exit 1 means at
+  least one.
   `unproven` and `unsampleable` are explicit outcomes, not failures: they say
   what the gate cannot decide rather than hiding it (rule 10).
 - **Laws are executed against concrete inputs.** For each central law,
@@ -621,7 +623,9 @@ readable result. `belay test` is that command.
   256-sample budget; beyond that, a boundary sweep per variable plus a
   seed-derived deterministic fill stays bounded and reproducible.
 - **The limitation is stated, not papered over.** Sampling can refute a
-  universal law (sound) but a passing sample is **evidence, not a proof**. A
+  universal law (sound) but a passing sample is **evidence, not a proof**. At
+  M29 a passing sample was recorded `pass`; M30 renames that verdict to
+  `sampled` so it never counts as a decided success. A
   law outside the honest fragment — a non-Int quantifier (`Route<StudentData>`,
   `AuditEvent`, `String`) or a claim that calls a predicate (`divisible_by`,
   `requires_identity_binding`) — is recorded `unsampleable` with the reason.
@@ -659,6 +663,91 @@ the bounded deterministic domain.
 
 What remains after M29: wave-3 hardening (six subagent runs).
 
+## M30 the wave-3 fix arc: one gate, three doors
+
+The wave-3 red team ran six independent lineages (26 findings: 2 critical, 6
+high). M30 closes every one. The through-line was **agreement**: `belay check`,
+`belay run`, and `belay test` must accept and reject the same programs, and the
+audit trust root must be a property of the project, not of the caller's working
+directory.
+
+- **One gate, three doors.** `cmd/belay/gate.go` defines a single
+  `gateProject`: the project loader (declaration collisions, GET-safety,
+  duplicate impls, reserved/duplicate worlds, cross-file call requirements) plus
+  the z3-free contract audit and the solver-backed call obligations, with only
+  DEFINITE violations folded into errors. `belay check`, `belay run`, and
+  `belay test` all consume it; `run` gates **before** `LoadInWorld`, so a
+  check-rejected program exits 2 and never executes; `test` gates before
+  sampling. The obligation surface also learned two new edges:
+  interface-method contracts (`belay check`'s dispatch now audits
+  `InterfaceDecl`) and impl-method contracts (the M26 union, audited with the
+  impl body in scope). Spawn is a call edge: `spawn("task", args...)` records
+  the callee's `requires` as an obligation at the spawn site (`Call.ArgOffset`
+  skips the task-name literal), closing the alternate-call boundary bypass.
+  Contract **operands** (not just cited words) resolve against the enclosing
+  declaration's parameters and body locals; an unbound head is
+  `E_UNMATCHED_WORD` with did-you-mean, and `belay migrate` now emits guards in
+  the sanitized parameter spelling (`is_less_than(r_balance, n)`).
+- **The three-doors agreement table.** The wave-3 family lives in
+  `testdata/redteam/` as `w3_*` fixtures with sidecars, and
+  `TestWave3ThreeDoorsAgree` pins that each rejects at every door:
+
+  | Family | First code | check | run | test |
+  |---|---|---|---|---|
+  | call/route capability (`w3_no_cap_*`) | `E_NO_CAP` | 2 | 2 | 1 |
+  | spawn precondition (`w3_spawn_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
+  | duplicate declaration (`w3_dup_*`) | `E_COLLISION` | 2 | 2 | 1 |
+  | call requirement (`w3_call_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
+  | GET write route (`w3_get_safety`) | `E_GET_SAFETY` | 2 | 2 | 1 |
+  | reserved world (`w3_world_reserved*`) | `E_COLLISION` | 2 | 2 | 1 |
+  | absent capability (`w3_net_world`) | `E_WORLD` | 2 | 2 | 1 |
+  | interface/impl obligation (`w3_iface_violated`, `w3_impl_violated`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
+  | stale migrated guard (`w3_mig_dotted_stale`) | `E_UNMATCHED_WORD` | 2 | 2 | 1 |
+
+  The positive controls (`w3_impl_provable`, correctly migrated `w3_mig_dotted`)
+  prove the gate does not over-reject.
+- **A canonical, human-owned grant root.** `check/audit.go`'s
+  `ResolveAuditConfig` walks UP from the source file to the repository root
+  (the nearest `.git`) and uses the outermost `.belay-audit` above the source.
+  A grant file in the source's **own** directory is agent-writable territory
+  and is refused unless `--allow-unaudited-trusted` is passed. `check`, `proof`,
+  `run`, `test`, and `build` share the resolver, so the same bytes get the same
+  verdict from any working directory (the old CWD-vs-source divergence is
+  gone). A name granted on more than one line grants nothing and is an explicit
+  `E_FOREIGN` ambiguity: the human line must be unique (rule 10). The
+  `ForeignHashMismatch` hint labels the current declaration and the pinned hash
+  correctly; `proof` accepts `--allow-unaudited-trusted`; `build` accepts any
+  trust tier and lets the C backend's foreign refusal (`E_BUILD`) be the single
+  honest diagnostic, because the C backend takes no foreigns.
+- **The sampled verdict.** `belay test` no longer reports a sampled-only law as
+  `pass`. `interp.LawSampled` maps to the new verdict `sampled`, which is
+  non-fatal but visibly distinct from a decided success; `counts` has a
+  separate `sampled` field, so an all-pass CI bar cannot be satisfied by
+  sampling. `w3_law_range_gap` and `w3_law_square_nonneg` are `sampled` at
+  `test` and `E_COUNTEREXAMPLE` at `proof`.
+- **The M22 refinement: undecided teaches, refuted rejects.** The z3-free
+  contract prover still records every obligation, but the boundary moved: an
+  `unproven` claim stays advisory (non-fatal), while a DECIDED `violated` claim
+  is a refutation and an `E_COUNTEREXAMPLE` error in `check`, `run`, and
+  `test`. The impl audit binds `result` to the body's value when cheaply
+  decidable (a literal or simple expression), so `impl Guard for Counter { fn
+  count() -> Int { 5 } }` against `ensures is_at_least(result, 10)` is rejected
+  at `check`, not only by `proof`. A claim-free named file now records
+  `unsampleable` (never a synthetic `pass`), and the corpus walk is recursive so
+  a nested fixture is executed, not silently skipped.
+- **Named-argument precedence.** A user interface method declaration now takes
+  precedence over a same-named Base condition verb, so a label is checked
+  against the user's parameter names (M26 rule 3) rather than silently passing
+  against the Base verb's.
+
+**Real vs deferred.** Real: the shared gate and all three doors, the canonical
+grant root and sibling refusal, duplicate-grant ambiguity, the body-aware impl
+audit and the refuted-is-fatal boundary, spawn call obligations, contract
+operand resolution, the `sampled` verdict, recursive corpus discovery, and the
+documentation sweep. Deferred: OS-level filesystem sandboxing for the foreign
+harness (still cwd-only) and hard-link/FIFO real-fs exposure — recorded as the
+wave-3 residuals, not silently closed.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
@@ -683,7 +772,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M29
+## Status: M30
 
 | Piece | State |
 |---|---|
@@ -848,7 +937,15 @@ base kept small and machine-checked.
 | Red-team corpus sidecars `{tool, expect}`; missing and orphaned sidecars both fail (M29) | done |
 | Corpus `run` entries execute twice per seed; divergence is a determinism failure (M29) | done |
 | `belay test` emits `{seed, tests, counts}`, exits 1 on any fail; `--seed` default 1 (M29) | done |
-| Generation pass verified all 46 corpus sidecars; the `check`/`run` divergence is recorded (M29) | done |
+| Generation pass verified all 68 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
+| One shared obligation gate (`gateProject`) consumed by check/run/test; `run` gates before execution (M30) | done |
+| Interface- and impl-method contracts audited; the impl audit binds `result` to the body when decidable (M30) | done |
+| Spawn records the callee's `requires` as a call obligation; contract operands resolve to params/locals (M30) | done |
+| Canonical `.belay-audit` resolves upward to the repo root; a sibling grant is refused without the flag (M30) | done |
+| Duplicate grant name -> `E_FOREIGN` ambiguity; hash-mismatch labels fixed; `proof` accepts the escape flag (M30) | done |
+| Sampled-only law verdict is `sampled` with its own count, never `pass`; a claim-free file is `unsampleable` (M30) | done |
+| Recursive corpus discovery (nested fixtures/sidecars explicit); named-arg user precedence over Base verbs (M30) | done |
+| M22 refined: an undecided claim teaches, a decided-violated claim is a fatal `E_COUNTEREXAMPLE` (M30) | done |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_FS_CONFINE`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `test`, `build`, `migrate` (`-w`) | done |
@@ -1572,7 +1669,10 @@ belay/
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
   cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, test, build, migrate
   cmd/belay/test.go          # M29 `test`: law sampling, contract claims, corpus runner,
-                             #   structured verdicts, seeded determinism, exit 1 on failure
+                             #   structured verdicts, seeded determinism, exit 1 on failure;
+                             #   M30 `sampled` verdict + recursive corpus discovery
+  cmd/belay/gate.go          # M30 shared obligation gate: project loader + contract audit
+                             #   + call obligations; one surface for check/run/test
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
@@ -1647,7 +1747,9 @@ belay/
   check/decltypes.go         # user-defined type table: struct fields/claims, enum cases
   check/fieldclaim.go        # M14a field-claim prover: intervals over linear terms
   check/contractclaim.go     # M22 z3-free contract-claim prover: proven/violated/
-                             #   unproven advisory items surfaced by `belay check`
+                             #   unproven advisory items surfaced by `belay check`;
+                             #   M30 body-aware `result`, operand resolution, and
+                             #   refuted-is-fatal E_COUNTEREXAMPLE
   check/vocabulary.go        # M23 citation vocabulary: Base verbs + core opaque
                              #   words + smt.* + interfaces/methods + composites,
                              #   exact-match resolution and did-you-mean candidates
@@ -1656,12 +1758,14 @@ belay/
                              #   heads are opaque schemes; Base type declarations);
                              #   M26: an undeclared `Capability`-suffixed head is an error
   check/namedarg.go          # M24 named-argument enforcement (E_NAMED_ARG) against
-                             #   Base/composite/interface parameter names; M26
-                             #   user-interface names (Base-collision fix) + ambiguity
+                             #   Base/composite/interface parameter names; M30 user
+                             #   declaration takes precedence over a Base condition verb
+
+  check/audit.go             # M22 .belay-audit parser + audited-foreigns gate;
+                             #   M26 content-hash pinning (ForeignHash); M30 canonical
+                             #   upward root resolver, sibling refusal, duplicate ambiguity
   check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
                              #   fixed arity, argument sorts, positional labels
-  check/audit.go             # M22 .belay-audit parser + audited-foreigns gate;
-                             #   M26 content-hash pinning (ForeignHash)
   check/construct.go         # construction checking, field access typing, path
                              #   assumptions; M25 enum field reads are E_TYPE
   check/project.go           # multi-file project loading, cross-file resolution,
@@ -1722,7 +1826,8 @@ belay/
   interp/real_fs_test.go     # M28b: confinement table, symlink escape, parity,
                              #   root content-check, sandbox-default pin
   interp/lawsample.go        # M29 concrete law sampler: bounded Int domain, boundary sweep,
-                             #   seeded fill, honest unsampleable verdicts
+                             #   seeded fill, honest unsampleable verdicts; M30 `sampled`
+                             #   is evidence, never a `pass`
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
@@ -1736,7 +1841,8 @@ belay/
   testdata/chan_roundtrip.belay # M27 channel contract: PROVEN value law
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
-                             #   plus M29 `.belay.expect` sidecars `{tool, expect}`
+                             #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
+                             #   (68 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites
