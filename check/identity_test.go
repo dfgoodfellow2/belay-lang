@@ -167,6 +167,43 @@ foreign go.mint(payload: Tainted<String>) -> Principal<Student>
 	}
 }
 
+// TestForeignCannotReturnSealedIdentity pins the M36c extension: Session and
+// DbScope are sealed exactly like Principal, in any position including a
+// Result payload. A foreign returns evidence, never identity.
+func TestForeignCannotReturnSealedIdentity(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"session", `role Student
+
+foreign go.mint(payload: Tainted<String>) -> Session<Guest>
+`},
+		{"dbscope", `role Student
+scope Student(id: Int) for Student
+
+foreign go.mint(payload: Tainted<String>) -> DbScope<Student>
+`},
+		{"result-session", `role Student
+
+foreign go.mint(payload: Tainted<String>) -> Result<Session<Student>, AuthError>
+`},
+		{"result-dbscope", `role Student
+scope Student(id: Int) for Student
+
+foreign go.mint(payload: Tainted<String>) -> Result<DbScope<Student>, AuthError>
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := checkSource(t, tc.src)
+			if errs := errorsWithCode(res.Errors, belayerr.EIdentityForge); len(errs) != 1 {
+				t.Fatalf("foreign %s return = %v, want one E_IDENTITY_FORGE", tc.name, res.Errors)
+			}
+		})
+	}
+}
+
 // TestRoleAndScopeShareAName pins the namespace rule: a role and a scope may
 // share a name, but two roles may not.
 func TestRoleAndScopeShareAName(t *testing.T) {

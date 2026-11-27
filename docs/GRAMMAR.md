@@ -3069,3 +3069,100 @@ obligation. The provider's filter is still the audited boundary.
   matching obligation, but it does not prove the provider's predicate.
 - `at_most` is a known citation and a `public_write` requirement, but it remains
   an opaque policy claim with no SMT encoding.
+
+## M36c the production auth foreign
+
+M36c closes the identity arc by giving `Identity` a production implementation
+that lives outside the language, where crypto correctness can actually be
+audited. The language-side contract does not change: app code still calls
+`identity.login`, receives a `Session`, and reads a `Principal`. The **world**
+and the **audit grant** choose the implementation.
+
+```belay
+role Student
+scope Student(id: Int) for Student
+
+type AuthEvidence {
+  status: String
+  subject: String
+  role: String
+  scope_value: String      # the wire key is `scope`; `scope` is a keyword
+  expires_at: Int
+  token: String
+}
+
+foreign trusted go.auth_core
+  bounds fs.ro(.auth_keys), net.to(.oidc_jwks)
+  (op: String, id: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
+  accepted_risk: argon2_tuning, clock_skew, jwks_cache_age, session_store_latency
+
+world apsis_web {
+  fs_root: "./data"
+  capability DbCapability: DbRead, DbWrite
+  capability DbReadCapability: DbRead
+  capability IdentityCapability: Identity
+}
+```
+
+### The foreign returns evidence, not identity
+
+`AuthEvidence` is a plain record. It carries a status (an `AuthError` case
+name), a subject, a role, a scope, timestamps, and an opaque session token. It
+**cannot** carry a `Principal`, `Session`, or `DbScope`: a foreign whose return
+type names any of the three is `E_IDENTITY_FORGE`, in any position including a
+`Result` payload. The interpreter's `AuthCore` backend mints the sealed values
+after the core answers (`interp/identity_core.go`). Capabilities never cross
+the seam.
+
+There is deliberately **no Belay `impl Identity for AuthCore`**. The `Identity`
+methods return sealed `Session`/`Principal` values, and the language has no
+constructor for them; writing an impl body would require inventing the
+constructor the seal exists to deny. The production implementation is the
+audited foreign plus the interpreter backend, and the Belay-side authority
+surface is the foreign declaration and its hash pin. This is a stated fragment
+limit, not a silent gap (rule 11).
+
+### Selection and the audit gate
+
+- A run selects the production tier when the program declares `go.auth_core`
+  and maps its binary (`--foreign go.auth_core=<path>`). `gym.SetIdentityCore`
+  installs the backend; otherwise the seeded gym tier remains.
+- `.belay-audit` pins the canonical declaration text (tier, name, parameters,
+  return, bounds, accepted risks) by SHA-256. A changed declaration is
+  `E_FOREIGN` ("audit grant ... does not match") until re-audited. The grant is
+  human-owned and must live above the source root. `--allow-unaudited-trusted`
+  is the loud escape.
+- The environment is scrubbed for every foreign. A **trusted** foreign may
+  receive named variables via `--foreign-env NAME`; the preamble records the
+  names, never the values. Sandboxed foreigns never receive them.
+
+### The production crypto (the audit surface)
+
+- **Passwords:** Argon2id, m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte key,
+  PHC encoding; constant-time compare; a dummy hash for unknown users; no
+  password in logs or errors.
+- **Sessions:** HMAC-SHA256 over a versioned claims payload; key from
+  `BELAY_AUTH_KEY` (≥ 32 bytes, never hardcoded); `exp` with bounded skew;
+  logout revokes by `jti` in `BELAY_AUTH_STATE_DIR` (stateless-token limit
+  documented); CSRF derived from `jti` under a separate HMAC domain.
+- **OIDC (optional):** RS256 against a pinned JWKS; `iss`, `aud`, `exp`, `iat`,
+  `nonce`, `azp`; no `alg: none`, no header-supplied key.
+- The full checklist and human sign-off live in `docs/AUTH-AUDIT.md`.
+
+### Errors and the C backend
+
+Auth failures are values: `AuthError.denied` for an unknown user and a wrong
+password, `AuthError.expired` at the boundary, `AuthError.csrf` on a token
+mismatch, `AuthError.unavailable` when the core is unconfigured. A tampered
+session token yields `denied`; it is never a crash. The C backend has no auth
+core and refuses an identity-bound or foreign-auth program with `E_BUILD`
+(interpreter + foreign harness only).
+
+### Honest limits
+
+- Durable revocation requires a shared state directory; without one a destroyed
+  token remains valid until it expires.
+- One process per foreign call means the core is stateless; a shared session
+  store is future work.
+- bcrypt legacy migration and the full OIDC authorization flow are noted
+  follow-ups, not claimed.

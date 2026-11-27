@@ -195,6 +195,11 @@ type SessionValue struct {
 	User      string
 	Write     bool
 	ExpiresAt int64
+	// Token is the opaque production session handle (M36c). The gym leaves it
+	// empty: its store is in-process and keyed by ID. The AuthCore backend
+	// carries the HMAC-signed token the audited foreign validates. Render never
+	// displays it, and app code cannot read it: a Session is opaque.
+	Token string
 }
 
 func (SessionValue) isValue() {}

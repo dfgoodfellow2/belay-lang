@@ -83,6 +83,12 @@ type Gym struct {
 	asRole           string
 	asUser           string
 
+	// M36c: the production identity backend. Non-nil when the run maps the
+	// audited `go.auth_core` foreign; then login/principal/csrf/logout go
+	// through the harness and the interpreter mints Session/Principal from the
+	// evidence. Nil keeps the seeded gym tier.
+	authCore *authCoreBackend
+
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
 	world string

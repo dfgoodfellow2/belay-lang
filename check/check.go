@@ -354,12 +354,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// EVIDENCE (a plain record); the audited core's Belay-side impl
 			// binds it to a Principal. Returning the sealed token would let
 			// an untrusted binary mint identity.
-			if containsPrincipalType(x.Return) {
+			if name := sealedIdentityNameInType(x.Return); name != "" {
 				c.add(belayerr.IdentityForge(site.Line, site.Col,
-					"foreign `"+x.Name+"` names `Principal` in its return type",
-					"identity does not cross the seam: return evidence (a plain record), not a Principal",
-					"the audited core binds evidence in its Belay-side `impl Identity`",
-					"`Principal` is minted only by `identity.login` / `identity.bind`"))
+					"foreign `"+x.Name+"` names `"+name+"` in its return type",
+					"identity does not cross the seam: return evidence (a plain record), not "+name,
+					"the audited core binds evidence in its runtime `Identity` implementation",
+					"`Principal`, `Session`, and `DbScope` are minted only by the identity core"))
 			}
 			// A foreign is a seam, not a handler: it never receives identity.
 			if param, typ, boundBy, ok := c.boundParam(x.Params); ok {

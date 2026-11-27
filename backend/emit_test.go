@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -620,6 +621,55 @@ func sourcePos(t *testing.T, src, needle string) (srcPos, bool) {
 	line := 1 + strings.Count(src[:i], "\n")
 	col := i - strings.LastIndex(src[:i], "\n")
 	return srcPos{line: line, col: col}, true
+}
+
+// TestEmitRefusesAuthForeignFixture pins the M36c production-identity boundary:
+// the audited go.auth_core world is interpreter + foreign-harness only. The C
+// backend refuses the fixture with E_BUILD rather than compiling a program
+// whose identity silently does not exist.
+func TestEmitRefusesAuthForeignFixture(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "testdata", "identity", "auth_core.belay"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	f := parseFile(t, string(src))
+	_, emitErr := Emit(src, f, 1)
+	if emitErr == nil {
+		t.Fatal("Emit accepted the auth foreign fixture, want E_BUILD")
+	}
+	e, ok := emitErr.(*belayerr.Err)
+	if !ok || e.Code != belayerr.EBuild {
+		t.Fatalf("error = %v, want E_BUILD", emitErr)
+	}
+	joined := e.Msg + "\n" + strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "interpreter-only") {
+		t.Errorf("message = %q, want an interpreter-only refusal", joined)
+	}
+
+	// A minimal auth foreign with no fs_root pins the foreign refusal itself.
+	minimal := `role Student
+
+type AuthEvidence {
+  status: String
+  subject: String
+}
+foreign trusted go.auth_core
+  (op: String, id: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
+
+fn check_identity(p: Principal<Student>) -> Int
+{
+  0
+}
+`
+	mf := parseFile(t, minimal)
+	_, err2 := Emit([]byte(minimal), mf, 1)
+	e2, ok := err2.(*belayerr.Err)
+	if !ok || e2.Code != belayerr.EBuild {
+		t.Fatalf("minimal auth foreign error = %v, want E_BUILD", err2)
+	}
+	if !strings.Contains(e2.Msg, "foreign") {
+		t.Errorf("message = %q, want the foreign refusal", e2.Msg)
+	}
 }
 
 // TestEmitRefusesPrincipalEntry pins the M36a C-backend boundary: identity is

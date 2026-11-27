@@ -106,6 +106,12 @@ func (g *Gym) IdentityBanner(role string) string {
 // handle is a runtime diagnostic.
 func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	g := c.g
+	// M36c: the production tier. When the audited foreign is installed, the
+	// capability is backed by it; the gym's seeded table is the test tier and
+	// is never consulted in a production run.
+	if g.authCore != nil {
+		return c.callAuthCore(method, args, line, col)
+	}
 	switch method {
 	case "login":
 		if err := wantArgs(c.kind, method, args, 3, line, col); err != nil {

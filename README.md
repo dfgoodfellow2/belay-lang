@@ -1137,6 +1137,60 @@ users and `--as`, with the annotation as the fallback. The C backend cannot bind
 identity and refuses it; identity-bound db fixtures remain interpreter-only
 until the production core (M36c).
 
+## Status: M36c (the production auth foreign)
+
+The production identity tier is the `fs` pattern applied to auth: the **same**
+`Identity` interface the demo's `SeededIdentity` implements, backed by the
+audited `go.auth_core` foreign. The app source is unchanged; the world and the
+`.belay-audit` grant select the implementation.
+
+| Piece | State |
+|---|---|
+| `authcore` package: Argon2id (m=19 MiB, t=2, p=1), PHC encoding, constant-time verify, dummy verify | done (M36c) |
+| HMAC-SHA256 session tokens: mint/validate/destroy, per-session CSRF derivation, expiry, bounded skew | done (M36c) |
+| File-backed revocation (`BELAY_AUTH_STATE_DIR`); stateless-token limitation recorded as an accepted risk | done (M36c) |
+| `AuthEvidence` wire record; the foreign returns evidence, never a Principal/Session/DbScope | done (M36c) |
+| `cmd/auth-core`: the `go.auth_core` protocol wrapper (`login/validate/destroy/bind/verify_csrf/oidc`) | done (M36c) |
+| Interpreter `AuthCore` backend: evidence → sealed `Session`/`Principal`; auth failures are values | done (M36c) |
+| Trusted-tier env allowlist: `--foreign-env NAME`, names only in the preamble, never for sandboxed foreigns | done (M36c) |
+| Forge check extended: a foreign returning `Session`/`DbScope`/`Principal` is `E_IDENTITY_FORGE` | done (M36c) |
+| `.belay-audit` hash pin + tamper/demotion test (the repo grant is **TEST-ONLY**) | done (M36c) |
+| C backend refuses the auth fixture with `E_BUILD` (interpreter + foreign harness only) | done (M36c) |
+| Audit guide `docs/AUTH-AUDIT.md`: parameters, key handling, lifecycle, hash procedure, human sign-off | done (M36c) |
+
+The foreign source ships in-repo so it **can** be audited: `authcore/` and
+`cmd/auth-core/`. The checker proves the seam's shape (identity does not cross;
+a forgotten Principal is `E_NO_IDENTITY`); it cannot prove Argon2id or HMAC
+correctness, and this milestone does not pretend otherwise. `docs/AUTH-AUDIT.md`
+is the human review surface, and the repository's own audit line is explicitly
+TEST-ONLY.
+
+The production world is one declaration and one audit line away:
+
+```belay
+world apsis_web {
+  fs_root: "./data"
+  capability DbCapability: DbRead, DbWrite
+  capability DbReadCapability: DbRead
+  capability IdentityCapability: Identity
+}
+```
+
+Run it with
+`--world apsis_web --foreign go.auth_core=./auth-core --foreign-env BELAY_AUTH_KEY --foreign-env BELAY_AUTH_USERS --foreign-env BELAY_AUTH_STATE_DIR`.
+
+### Honest limits of the production tier
+
+- Revocation needs `BELAY_AUTH_STATE_DIR`; without it a destroyed token stays
+  valid until expiry (accepted risk, documented).
+- The harness runs one process per foreign call, so the core is stateless by
+  construction; a shared session store is future work.
+- OIDC is RS256 + pinned JWKS with the core claim checks; the authorization-code
+  + PKCE flow, redirect URI, `state`, and JWKS rotation are the deployment's
+  responsibility.
+- bcrypt legacy migration is a noted follow-up, not implemented in this slice.
+- The C backend has no auth core and refuses the program with `E_BUILD`.
+
 ## Status: M34
 
 | Piece | State |
@@ -2087,6 +2141,12 @@ belay/
                              #   bel_buf/bel_render_buf canonical renderer, bel_interp (M17)
   backend/testdata/          # differential fixtures and golden C emission
   cmd/foreign-demo/main.go   # fixture foreign binary: ping, try_net, read_file
+  authcore/                  # M36c production auth core (the audited trust boundary):
+                             #   Argon2id PHC hash/verify, HMAC sessions + CSRF,
+                             #   AuthEvidence, optional RS256/JWKS OIDC
+  cmd/auth-core/main.go      # M36c `go.auth_core` foreign binary (harness protocol)
+  interp/identity_core.go    # M36c AuthCore backend: evidence -> Session/Principal
+  docs/AUTH-AUDIT.md         # M36c human audit guide for the auth foreign
   builtins/builtins.go       # shared table of type-directed methods on builtins
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking

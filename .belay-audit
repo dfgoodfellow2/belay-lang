@@ -1,0 +1,15 @@
+# .belay-audit — the human-owned grant file (M22/M26/M36c).
+#
+# TEST-ONLY ENTRY. The go.auth_core line below pins the fixture declaration in
+# testdata/identity/auth_core.belay so the repository's own tests can exercise
+# the production identity tier. It is NOT a production audit: a real deployment
+# must review the foreign source (authcore/ and cmd/auth-core/) and re-pin the
+# hash itself. See docs/AUTH-AUDIT.md.
+#
+# Format: trusted <foreign-name> hash <sha256-of-canonical-declaration>
+#
+# An agent must not add or change a grant to make its own code trusted. This
+# entry exists because M36c's fixture and demotion test require a green
+# positive path; it is scoped to the fixture's exact declaration text.
+
+trusted go.auth_core hash 945d043f421acdfdb87b14fccfd4f9d73caa9c1c1203b84846f4ddd50000155f

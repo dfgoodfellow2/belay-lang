@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,13 @@ type Harness struct {
 	Enforce bool
 	// Timeout is the per-call budget. Zero selects DefaultForeignTimeout.
 	Timeout time.Duration
+	// Env is the explicit environment allowlist for TRUSTED foreigns. It maps
+	// a variable name to its value, forwarded only when the declaration is
+	// `foreign trusted`. The sandboxed tier never receives it: its environment
+	// stays the minimal PATH/HOME/TMPDIR/LANG/TZ set. The run preamble records
+	// the names, never the values, so an operator can see which secrets a
+	// trusted seam was given.
+	Env map[string]string
 
 	// probe isolates the unshare availability check for tests. Nil uses the
 	// process-wide probe.
@@ -197,6 +205,17 @@ func (h *Harness) Records(decl *syntax.ForeignDecl) []string {
 	if e.Reason != "" {
 		lines = append(lines, fmt.Sprintf("harness: warning %s: %s", decl.Name, e.Reason))
 	}
+	// A trusted foreign may receive an explicit environment allowlist. Names
+	// are recorded; values never are.
+	if decl.Trusted && len(h.Env) > 0 {
+		names := make([]string, 0, len(h.Env))
+		for name := range h.Env {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		lines = append(lines, fmt.Sprintf("harness: env %s: %s (values not recorded)",
+			decl.Name, strings.Join(names, ", ")))
+	}
 	return lines
 }
 
@@ -290,6 +309,20 @@ func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (V
 		"TMPDIR=" + scratch,
 		"LANG=C",
 		"TZ=UTC",
+	}
+	// The trusted tier may receive named environment variables (M36c). The
+	// sandboxed tier never does: its isolation promise includes the scrubbed
+	// environment. Only the explicit allowlist crosses, never the parent's
+	// whole environment.
+	if decl.Trusted && len(h.Env) > 0 {
+		names := make([]string, 0, len(h.Env))
+		for name := range h.Env {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			cmd.Env = append(cmd.Env, name+"="+h.Env[name])
+		}
 	}
 	cmd.Stdin = strings.NewReader(string(payload) + "\n")
 	stdout := &cappedBuffer{limit: harnessStdoutLimit}

@@ -1,0 +1,66 @@
+# testdata/identity/auth_core.belay — the production identity tier (M36c).
+#
+# This is the `fs` pattern applied to identity: the SAME `Identity` interface
+# the demo's SeededIdentity implements, backed by the audited `go.auth_core`
+# foreign. The app source below is unchanged from the demo shape; the world and
+# the audit grant are what select the production implementation.
+#
+# The foreign returns AuthEvidence (a plain record), never a Principal or a
+# Session: identity does not cross the seam. The interpreter's AuthCore backend
+# mints the Session/Principal after the audited core answers.
+#
+# The `.belay-audit` line for `go.auth_core` is TEST-ONLY in this repository.
+# A real deployment must audit the shipped foreign source and re-pin the hash
+# itself (docs/AUTH-AUDIT.md).
+
+role Student
+
+scope Student(id: Int) for Student
+
+type AuthEvidence {
+  status: String
+  subject: String
+  role: String
+  scope_value: String
+  expires_at: Int
+  token: String
+}
+
+foreign trusted go.auth_core
+  bounds fs.ro(.auth_keys), net.to(.oidc_jwks)
+  (op: String, id: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
+  accepted_risk: argon2_tuning, clock_skew, jwks_cache_age, session_store_latency
+
+capability DbReadCapability: DbRead
+
+world apsis_web {
+  fs_root: "./data"
+  capability DbCapability: DbRead, DbWrite
+  capability DbReadCapability: DbRead
+  capability IdentityCapability: Identity
+}
+
+# The login template: anonymous, pre-login Session<Guest>, tainted credentials,
+# and the Identity capability. The only state change is the session mint inside
+# the audited core.
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+# The per-user route: one Principal parameter, a scoped read. The scope is
+# derived from the role, never from the request.
+route GET /student/:id/report
+  (p: Principal<Student>, db: DbReadCapability, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+# A direct seam call, kept so the foreign declaration is exercised by the
+# checker (a trusted foreign's result is clean; the evidence is a plain record).
+fn verify(email: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
+{
+  go.auth_core("login", email, secret)
+}

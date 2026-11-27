@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -63,6 +64,8 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns (degraded mode, recorded in the run output)")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
+	var foreignEnv stringList
+	fs.Var(&foreignEnv, "foreign-env", "forward one environment variable to TRUSTED foreigns by name (repeatable; values are never recorded)")
 	world := fs.String("world", "demo", "capability world to run in (M18b); `demo` always runs, a project world runs when it declares fs roots")
 	as := fs.String("as", "", "test-harness identity: student|teacher|admin; demo world only, loudly printed and audited")
 	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
@@ -82,6 +85,15 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *foreignTimeout <= 0 {
 		fmt.Fprintln(stderr, "belay run: --foreign-timeout must be positive")
 		return 2
+	}
+	// A named environment variable that is not set is a configuration defect:
+	// the trusted foreign would fail closed later with a confusing
+	// AuthError.unavailable. Report it before the run.
+	for _, name := range foreignEnv {
+		if _, ok := os.LookupEnv(name); !ok {
+			fmt.Fprintf(stderr, "belay run: --foreign-env %s: not set in the environment\n", name)
+			return 2
+		}
 	}
 	// M36a: `--as` is a TEST HARNESS affordance. It records the delegation and
 	// is refused outside the demo world, so a production profile can never
@@ -192,8 +204,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Binaries: map[string]string(foreigns),
 		Enforce:  !*noEnforce,
 		Timeout:  *foreignTimeout,
+		Env:      envAllowlist(foreignEnv),
 	}
 	gym.SetForeignHarness(harness)
+	// M36c: the audited production identity foreign, when declared and mapped,
+	// replaces the seeded gym tier. The audit gate has already run in
+	// gateProject above; an unaudited trusted declaration never reaches here
+	// without --allow-unaudited-trusted.
+	if decl, ok := prog.Foreigns["go.auth_core"]; ok {
+		if _, mapped := foreigns[decl.Name]; mapped {
+			gym.SetIdentityCore(decl)
+		}
+	}
 
 	// Record the enforcement plan before the body runs. Only mapped foreigns
 	// produce lines, so a run without --foreign is byte-identical to M4.
@@ -235,4 +257,33 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// stringList collects a repeatable string flag.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	if v == "" {
+		return fmt.Errorf("empty value")
+	}
+	*s = append(*s, v)
+	return nil
+}
+
+// envAllowlist builds the trusted-tier environment map from --foreign-env
+// names. Values are read from the parent process at run start; the harness
+// records the names only.
+func envAllowlist(names []string) map[string]string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		if v, ok := os.LookupEnv(name); ok {
+			out[name] = v
+		}
+	}
+	return out
 }

@@ -86,8 +86,9 @@ func sealedIdentityCtor(callee syntax.BodyExpr) (string, bool) {
 
 // containsPrincipalType reports whether a type mentions `Principal` anywhere:
 // as the head, as a union alternative, or as a type argument (notably
-// `Result<Principal<R>, AuthError>`). It is the foreign-return forge check's
-// predicate: the sealed token must not cross the seam in any position.
+// `Result<Principal<R>, AuthError>`). It is kept for callers that specifically
+// ask about Principals; the seam check uses sealedIdentityNameInType, which
+// covers every sealed token (M36c).
 func containsPrincipalType(t *syntax.Type) bool {
 	if t == nil {
 		return false
@@ -111,6 +112,41 @@ func containsPrincipalType(t *syntax.Type) bool {
 		}
 	}
 	return false
+}
+
+// sealedIdentityNameInType returns the first sealed identity head mentioned
+// anywhere in t, or "" when none is. The sealed set is `Principal`, `Session`,
+// and `DbScope`: identity does not cross the foreign seam in any position,
+// including a Result payload (design §2.11, M36c).
+func sealedIdentityNameInType(t *syntax.Type) string {
+	if t == nil {
+		return ""
+	}
+	switch t.Kind {
+	case syntax.TypeUnion:
+		for _, alt := range t.Union {
+			if name := sealedIdentityNameInType(alt); name != "" {
+				return name
+			}
+		}
+		return ""
+	case syntax.TypeName:
+		if t.Name == "Principal" || t.Name == "Session" || t.Name == "DbScope" {
+			return t.Name
+		}
+		for _, arg := range t.Args {
+			if name := sealedIdentityNameInType(arg); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// containsSealedIdentityType reports whether a type mentions any sealed
+// identity token.
+func containsSealedIdentityType(t *syntax.Type) bool {
+	return sealedIdentityNameInType(t) != ""
 }
 
 // boundParam returns the first parameter whose type is raw identity-bound
