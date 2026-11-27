@@ -925,9 +925,10 @@ func TestRunCheckReportsContractClaims(t *testing.T) {
 }
 
 // TestRunCheckFieldGuardHint pins the M31 INFO surfacing: a construction-site
-// runtime field guard carries the proving-context hint in the check JSON.
+// runtime field guard carries the proving-context hint in the check JSON. The
+// fixture has no `requires`, so M33 leaves the guard in place.
 func TestRunCheckFieldGuardHint(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "", "check", fixture("types/open_account.belay"))
+	code, stdout, stderr := runCLI(t, "", "check", fixture("types/runtime_check.belay"))
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -943,6 +944,20 @@ func TestRunCheckFieldGuardHint(t *testing.T) {
 		if !strings.Contains(hint, want) {
 			t.Errorf("hint missing %q: %q", want, hint)
 		}
+	}
+}
+
+// TestRunCheckCallerRequiresDischargesGuard pins the M33 check surface: the
+// open_account fixture's `requires smt.ge(deposit, 0)` proves the field claim,
+// so the summary carries no field_checks and no hint.
+func TestRunCheckCallerRequiresDischargesGuard(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", fixture("types/open_account.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	s := decodeSummary(t, strings.TrimSpace(stdout))
+	if len(s.FieldChecks) != 0 {
+		t.Fatalf("field checks = %#v, want none (the caller's requires proves the claim)", s.FieldChecks)
 	}
 }
 

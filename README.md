@@ -935,6 +935,42 @@ This is the four-command loop's output contract: `check` is the fast gate,
 `obligations.json` is what remains, and each object names the command or the
 proof context that closes it.
 
+### Batch 2 — caller-context claim propagation (the Dafny well-formedness model)
+
+A field claim used to be decided only from `when`/`dispatch` branches, inlined
+`let`s, and field invariants. M33 adds the caller's proof context: the enclosing
+declaration's `requires` clauses are in scope at every construction site. A
+precondition is a caller-guaranteed fact, so the callee may assume it — the
+same rule Dafny uses for well-formedness.
+
+```belay
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)   # balance >= 0 PROVEN, no guard
+}
+```
+
+- **Monotone by construction.** The rule only adds assumptions; it can turn
+  unproven into proven and never changes a prior verdict the other way. Before
+  M33 this program recorded a required runtime check even though the caller
+  context established the claim.
+- **The guard stays the honest fallback.** A `requires` that does not imply the
+  claim changes nothing: `requires is_positive(deposit)` does not prove
+  `balance >= 10`, so the runtime guard (and its M31 hint) remains.
+- **Impl methods** assume the union of the interface method's `requires` and
+  the impl's own (M26 rule 1).
+- **Pinned:** `testdata/types/open_account.belay` now proves at check with no
+  `field_checks`; `testdata/types/runtime_check.belay` still records its guard
+  and hint; `testdata/types/branch_proven.belay` keeps the branch-established
+  construction proven; the C backend emits `bel_rt_field_check` only where an
+  obligation is recorded.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write

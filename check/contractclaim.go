@@ -237,6 +237,19 @@ func (c *checker) auditLaw(law *syntax.LawDecl, site syntax.DeclSite) {
 	}
 }
 
+// requiresOnly filters a declaration's contracts down to its `requires`
+// clauses. M33 keeps them in scope while the body is checked: a precondition is
+// a caller-guaranteed fact, so constructions inside the body may assume it.
+func requiresOnly(contracts []syntax.Contract) []syntax.Contract {
+	var out []syntax.Contract
+	for _, ct := range contracts {
+		if ct.Kind == syntax.ContractRequires {
+			out = append(out, ct)
+		}
+	}
+	return out
+}
+
 // addContractAssume records a requires clause as interval bounds. Base condition
 // verbs and the `smt.` comparison pack both linearize; anything else is dropped
 // conservatively (dropping a fact can only make a later proof weaker).

@@ -283,13 +283,17 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		switch x := d.(type) {
 		case *syntax.FnDecl:
 			bs, ok := takeBlock(blocks, &bi)
+			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
+			c.requires = nil
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
 			c.auditContractsBody(x.Name, x.Params, x.Contracts, x.BodyParsed, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
+			c.requires = requiresOnly(x.Contracts)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
+			c.requires = nil
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
 			c.auditContractsBody(syntax.EffectiveRouteName(x), x.Params, x.Contracts, x.BodyParsed, site)
@@ -351,6 +355,12 @@ type checker struct {
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.
 	assumes []branchAssume
+	// requires is the enclosing declaration's `requires` clauses, in scope
+	// while its body is checked (M33). A precondition is a caller-guaranteed
+	// fact, so a construction-site field claim may be discharged by it — the
+	// Dafny well-formedness model. Impl methods carry the union of the
+	// interface method's and the impl's own requires.
+	requires []syntax.Contract
 	// typeParams is the current function's generic parameters (M20). It is nil
 	// for a monomorphic fn and for every route and impl method. The body is
 	// checked once with these parameters abstract; a call site instantiates

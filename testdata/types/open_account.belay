@@ -1,9 +1,10 @@
-# M31: the proving-context hint at a construction-site runtime guard.
+# M33: caller-context claim propagation (the Dafny well-formedness model).
 #
-# The caller's `requires` and a `when` branch are the two static doors for
-# `balance >= 0`; here neither is in the checker's local assumption stack, so
-# the claim is recorded as a REQUIRED RUNTIME CHECK and the INFO record teaches
-# where the claim would be provable.
+# The caller's `requires` is in scope at the construction site, so
+# `smt.ge(deposit, 0)` proves `balance >= 0` statically: the checker records NO
+# runtime guard and NO field_checks hint for this file. Before M33 the same
+# program recorded a required runtime check even though the caller context
+# established it.
 
 type Account {
   owner: String

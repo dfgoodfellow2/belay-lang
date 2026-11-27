@@ -2511,6 +2511,68 @@ resolution with `RESOLVE_IN_ROOT`, hard-link and special-node denial, and the
 degraded fallbacks. Deferred: a per-endpoint net grant (M5a's coarsening still
 stands) and a virtual-tree view of the scratch dir for portable foreign paths.
 
+## M33 the work list and caller-context proofs
+
+M33 makes the agent loop's contract explicit: the fast gate emits a named
+obligations list, construction claims discharge from the caller's proof context,
+and diagnostics carry stable IDs (batch 3). This section records the language
+rules; the artifact shapes are in the README.
+
+### The obligations list (batch 1)
+
+`belay check --obligations` writes `obligations.json`: every claim the z3-free
+gate did not decide, plus every recorded runtime field guard. Each item is
+`{surface, kind, claim, reason, what_would_decide_it}` with `kind` one of
+`contract`, `law`, or `field-claim-guard`. Proven claims are omitted; a decided
+violation is a diagnostic (exit 2), not a work item. The exit code is unchanged
+— the list is a work list, not a verdict.
+
+### The discharge rule (batch 2)
+
+**A field claim is proven at the construction site when the caller's context
+establishes it; a runtime guard is the honest fallback.** The prover's context
+at a construction is, in this order:
+
+1. the enclosing declaration's `requires` clauses, bound to its parameters (an
+   impl method assumes the union of the interface method's and its own
+   requires, M26 rule 1); a precondition is a caller-guaranteed fact, so the
+   callee may assume it — the Dafny well-formedness model;
+2. the active `when` / `dispatch` branch conditions on the path (M9a/M14a);
+3. inlined `let` terms and the invariants of fields read on the way.
+
+If the context decides the claim true, no runtime check is recorded:
+
+```belay
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)   # balance >= 0 PROVEN; no guard
+}
+```
+
+The rule is **strictly monotone**: it only adds assumptions to the prover, so
+it can turn an unproven claim into a proven one and never changes a prior
+verdict in the other direction. A precondition that does not establish the
+claim leaves the guard exactly as before:
+
+```belay
+fn open(deposit: Int) -> Deposit
+  requires is_positive(deposit)
+{
+  Deposit(balance: deposit)   # claim balance >= 10 is still unproven -> guard
+}
+```
+
+When the context proves the negation, the construction is `E_CLAIM` as before.
+The M31 guard hint ("provable inside a `when` branch … and by the caller's
+`requires`") remains attached to every unprovable construction: it names the
+two doors M33 now walks automatically.
+
 ## M14a user-defined types and field claims
 
 ```ebnf
@@ -2549,7 +2611,8 @@ Rules:
    argument is `E_TYPE`. Each value is checked against the declared field
    type, and the result's type is the struct name.
 4. **Construction checking (the centerpiece).** Each field's `where` claim is
-   decided at the construction site against the current context: branch
+   decided at the construction site against the current context: the enclosing
+   declaration's `requires` (M33's caller-context discharge), branch
    assumptions from `when`/`dispatch`, inlined `let` terms, and the invariants
    of fields read on the way. Three outcomes:
    - **provable** — statically verified, no runtime check;

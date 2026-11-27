@@ -811,17 +811,21 @@ func (c *checker) checkImpl(x *syntax.ImplDecl, site syntax.DeclSite, sites []sy
 			haveBody = true
 		}
 		name := x.Interface + "." + m.Name + " for " + x.For
-		c.checkFunction(name, "impl", nil, m.Params, m.Return, msite, bs, haveBody)
-		c.checkContractWords(m.Contracts, msite)
 		// M30: an impl's obligation is the union of the interface method's
-		// contracts and the impl's own (M26 rule 1). Audit that union with the
-		// impl body available, so `result` binds to the return value and a
-		// provably-wrong implementation is refuted at `belay check`, not only
-		// by the separate proof gate.
+		// contracts and the impl's own (M26 rule 1). Compute the union before
+		// the body check so M33's caller-context discharge sees every
+		// precondition the method may assume.
 		union := plainContracts(m.Contracts)
 		if c.auth != nil && c.auth.IsInterface(x.Interface) {
 			union = mergeContracts(plainContracts(c.auth.MethodContracts(x.Interface, m.Name)), union)
 		}
+		c.requires = requiresOnly(union)
+		c.checkFunction(name, "impl", nil, m.Params, m.Return, msite, bs, haveBody)
+		c.requires = nil
+		c.checkContractWords(m.Contracts, msite)
+		// Audit the union with the impl body available, so `result` binds to
+		// the return value and a provably-wrong implementation is refuted at
+		// `belay check`, not only by the separate proof gate.
 		c.checkContractOperandsBody(union, m.Params, m.BodyParsed, msite)
 		c.auditContractsBody(name, m.Params, union, m.BodyParsed, msite)
 	}

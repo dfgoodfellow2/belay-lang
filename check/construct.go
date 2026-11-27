@@ -277,13 +277,24 @@ func claimReferencesAny(e syntax.Expr, set map[string]bool) bool {
 	return false
 }
 
-// decideFieldClaim runs the claim prover with the current branch assumptions
-// and the construction bindings (field name -> argument expression).
+// decideFieldClaim runs the claim prover with the caller's proof context and
+// the construction bindings (field name -> argument expression).
+//
+// M33 (the Dafny well-formedness model): the enclosing declaration's `requires`
+// are in scope at every construction site. A precondition the caller must
+// establish is an assumption the callee may use, so `requires smt.ge(deposit,
+// 0)` discharges `Account(balance: deposit)`'s `balance >= 0` at check — no
+// runtime guard. Branch conditions from `when`/`dispatch` stack on top, exactly
+// as before. Dropping a fact can only weaken a proof, so unpromising context
+// keeps the runtime guard unchanged; this is strictly monotone.
 func (c *checker) decideFieldClaim(scope *Scope, f *FieldInfo, values map[string]syntax.BodyExpr) claimTri {
 	if f.Claim == nil {
 		return claimTrue
 	}
 	p := newClaimant(c, scope)
+	for _, ct := range c.requires {
+		p.addContractAssume(ct)
+	}
 	for _, a := range c.assumes {
 		p.addAssume(a)
 	}

@@ -37,6 +37,13 @@ func TestConstructionBranchProven(t *testing.T) {
 	if got := fieldChecks(res); len(got) != 0 {
 		t.Fatalf("field checks = %v, want none (the branch assumption proves the claim)", got)
 	}
+	// M33: the work list agrees with the gate — no field-claim-guard
+	// obligation remains for the showcase's branch-established construction.
+	for _, o := range check.ObligationsForFile("branch_proven.belay", res) {
+		if o.Kind == check.ObligationFieldGuard {
+			t.Fatalf("branch-proven construction left a guard obligation: %#v", o)
+		}
+	}
 }
 
 // TestConstructionRuntimeCheckRecorded: the same claim outside a proving branch
@@ -353,8 +360,10 @@ fn bad(a: Account, x: Int) -> Account
 // TestConstructionGuardHintTeachesProvingContext pins the M31 teaching hint:
 // when a construction-site field claim records a runtime guard, the INFO record
 // names the two static doors (a `when` branch and the caller's `requires`).
+// The fixture has no `requires`, so the guard remains the honest fallback
+// (M33 discharges it only when the caller's context actually establishes it).
 func TestConstructionGuardHintTeachesProvingContext(t *testing.T) {
-	res := checkFixture(t, "types/open_account.belay")
+	res := checkFixture(t, "types/runtime_check.belay")
 	if len(res.Errors) != 0 {
 		t.Fatalf("errors = %v, want none (the claim is a runtime guard, not an error)", res.Errors)
 	}
@@ -367,5 +376,53 @@ func TestConstructionGuardHintTeachesProvingContext(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hint missing %q: %q", want, joined)
 		}
+	}
+}
+
+// TestConstructionCallerRequiresDischargesFieldClaim is M33's headline: the
+// caller-guaranteed precondition `smt.ge(deposit, 0)` proves `balance >= 0` at
+// the construction site, so no runtime guard is recorded and the work list has
+// no field-claim-guard item.
+func TestConstructionCallerRequiresDischargesFieldClaim(t *testing.T) {
+	res := checkFixture(t, "types/open_account.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", res.Errors)
+	}
+	if got := fieldChecks(res); len(got) != 0 {
+		t.Fatalf("field checks = %v, want none (the caller's requires proves the claim)", got)
+	}
+	for _, o := range check.ObligationsForFile("open_account.belay", res) {
+		if o.Kind == check.ObligationFieldGuard {
+			t.Fatalf("discharged construction left a guard obligation: %#v", o)
+		}
+	}
+}
+
+// TestConstructionNonImplyingRequiresKeepsGuard pins the boundary: a
+// precondition that does not establish the field claim changes nothing. The
+// runtime guard (and its hint) remains exactly as before M33.
+func TestConstructionNonImplyingRequiresKeepsGuard(t *testing.T) {
+	res := checkSource(t, `type Deposit {
+  balance: Int where balance >= 10
+}
+
+fn open(deposit: Int) -> Deposit
+  requires is_positive(deposit)
+{
+  Deposit(balance: deposit)
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (unprovable is a runtime guard)", res.Errors)
+	}
+	checks := fieldChecks(res)
+	if len(checks) != 1 {
+		t.Fatalf("field checks = %v, want exactly one", checks)
+	}
+	if checks[0].Claim != "balance >= 10" {
+		t.Errorf("claim = %q", checks[0].Claim)
+	}
+	if checks[0].Hint == "" {
+		t.Error("guard lost its proving-context hint")
 	}
 }

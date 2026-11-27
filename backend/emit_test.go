@@ -384,6 +384,77 @@ fn main(out: PrintCapability) -> Int
 	}
 }
 
+// TestRecordGuardsCallerRequiresDischarge pins the M33 boundary in the C
+// backend: a field claim the caller's `requires` establishes produces no
+// obligation, so no guard is emitted. A precondition that does not establish
+// the claim keeps the guard, exactly as before.
+func TestRecordGuardsCallerRequiresDischarge(t *testing.T) {
+	discharged := `type Account {
+  balance: Int where balance >= 0
+}
+
+fn open(deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(balance: deposit)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = open(3)
+  a.balance
+}
+`
+	f := parseFile(t, discharged)
+	res := check.CheckWithExternals([]byte(discharged), f, nil)
+	if len(res.Errors) != 0 {
+		t.Fatalf("discharged check: %v", res.Errors)
+	}
+	if obs := obligationsFromResult(res); len(obs) != 0 {
+		t.Fatalf("discharged construction recorded %v, want no obligation", obs)
+	}
+	csrc, err := EmitWithObligations([]byte(discharged), f, 1, obligationsFromResult(res))
+	if err != nil {
+		t.Fatalf("emit discharged: %v", err)
+	}
+	if strings.Contains(csrc, "bel_rt_field_check") {
+		t.Fatalf("requires-discharged claim emitted a runtime guard:\n%s", csrc)
+	}
+
+	guarded := `type Deposit {
+  balance: Int where balance >= 10
+}
+
+fn open(deposit: Int) -> Deposit
+  requires is_positive(deposit)
+{
+  Deposit(balance: deposit)
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let d = open(11)
+  d.balance
+}
+`
+	f2 := parseFile(t, guarded)
+	res2 := check.CheckWithExternals([]byte(guarded), f2, nil)
+	if len(res2.Errors) != 0 {
+		t.Fatalf("guarded check: %v", res2.Errors)
+	}
+	obs := obligationsFromResult(res2)
+	if len(obs) != 1 {
+		t.Fatalf("non-implying requires recorded %v, want one guard", obs)
+	}
+	csrc2, err := EmitWithObligations([]byte(guarded), f2, 1, obs)
+	if err != nil {
+		t.Fatalf("emit guarded: %v", err)
+	}
+	if !strings.Contains(csrc2, "bel_rt_field_check") {
+		t.Fatalf("non-implying requires emitted no runtime guard:\n%s", csrc2)
+	}
+}
+
 // TestCompiledFieldClaimGuardFires: the compiled binary fails with the same
 // E_RUNTIME diagnostic as the interpreter when an unprovable claim is violated.
 func TestCompiledFieldClaimGuardFires(t *testing.T) {
