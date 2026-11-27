@@ -69,6 +69,11 @@ func VerifyIDToken(cfg OIDCConfig, token string, now time.Time) (OIDCClaims, err
 		// from the pinned JWKS, never from the token header.
 		return OIDCClaims{}, errors.New("denied")
 	}
+	if header.Kid == "" {
+		// M37: an empty kid is not a wildcard. Without an exact key id there is
+		// no safe choice among pinned keys, so the token is refused.
+		return OIDCClaims{}, errors.New("denied")
+	}
 	pub, err := keyFromJWKS(cfg.JWKS, header.Kid)
 	if err != nil {
 		return OIDCClaims{}, errors.New("denied")
@@ -143,8 +148,13 @@ func OIDCLogin(users []User, store *SessionStore, cfg OIDCConfig, token string, 
 	return evidence
 }
 
-// keyFromJWKS finds the RSA key with kid (or the sole key when kid is empty).
+// keyFromJWKS finds the RSA key whose kid matches exactly. An empty kid is
+// refused (M37): there is no sole-key fallback, because a token without a key id
+// must not pick a key out of the pinned set.
 func keyFromJWKS(jwks []byte, kid string) (*rsa.PublicKey, error) {
+	if kid == "" {
+		return nil, fmt.Errorf("authcore: token has no kid")
+	}
 	var set struct {
 		Keys []struct {
 			Kty string `json:"kty"`
@@ -157,7 +167,7 @@ func keyFromJWKS(jwks []byte, kid string) (*rsa.PublicKey, error) {
 		return nil, err
 	}
 	for _, k := range set.Keys {
-		if k.Kty != "RSA" || (kid != "" && k.Kid != kid) {
+		if k.Kty != "RSA" || k.Kid != kid {
 			continue
 		}
 		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)

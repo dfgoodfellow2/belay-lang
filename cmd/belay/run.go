@@ -201,10 +201,11 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	harness := &interp.Harness{
-		Binaries: map[string]string(foreigns),
-		Enforce:  !*noEnforce,
-		Timeout:  *foreignTimeout,
-		Env:      envAllowlist(foreignEnv),
+		Binaries:           map[string]string(foreigns),
+		Enforce:            !*noEnforce,
+		Timeout:            *foreignTimeout,
+		Env:                envAllowlist(foreignEnv),
+		ExpectedBinaryHash: project.AuditBinaryPins(),
 	}
 	gym.SetForeignHarness(harness)
 	// M36c: the audited production identity foreign, when declared and mapped,

@@ -20,14 +20,20 @@ import (
 // locked, missing, unavailable. An auth failure is evidence with a non-ok
 // status, never a protocol error and never a crash (rule 10).
 type Evidence struct {
-	Status       string `json:"status"`
-	Subject      string `json:"subject,omitempty"`
-	Role         string `json:"role,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	Provider     string `json:"provider,omitempty"`
-	IssuedAt     int64  `json:"issued_at,omitempty"`
-	ExpiresAt    int64  `json:"expires_at,omitempty"`
-	Token        string `json:"token,omitempty"`
+	Status    string `json:"status"`
+	Subject   string `json:"subject,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	IssuedAt  int64  `json:"issued_at,omitempty"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+	Token     string `json:"token,omitempty"`
+	// ScopeValue mirrors Scope under the alias the Belay `AuthEvidence`
+	// record declares (M37). `scope` is a declaration keyword, so the record
+	// field is `scope_value`; `scope` remains the preferred wire key and the
+	// runtime reads either. Emitting both keeps the direct seam honest without
+	// creating a second source of truth.
+	ScopeValue   string `json:"scope_value,omitempty"`
 	ClaimsDigest string `json:"claims_digest,omitempty"`
 	Revoked      bool   `json:"revoked,omitempty"`
 }
@@ -118,6 +124,7 @@ func mintEvidence(store *SessionStore, u User, ttl time.Duration, provider strin
 		Subject:      c.Subject,
 		Role:         c.Role,
 		Scope:        c.Scope,
+		ScopeValue:   c.Scope,
 		Provider:     provider,
 		IssuedAt:     c.Issued,
 		ExpiresAt:    c.Expires,
@@ -138,6 +145,7 @@ func ValidateToken(store *SessionStore, token string) Evidence {
 		Subject:      c.Subject,
 		Role:         c.Role,
 		Scope:        c.Scope,
+		ScopeValue:   c.Scope,
 		Provider:     "session",
 		IssuedAt:     c.Issued,
 		ExpiresAt:    c.Expires,
@@ -145,10 +153,19 @@ func ValidateToken(store *SessionStore, token string) Evidence {
 	}
 }
 
-// DestroyToken revokes a session token. Logout is idempotent: an unknown or
-// expired token is successful cleanup. Revoked reports whether the revocation
-// was durable (BELAY_AUTH_STATE_DIR configured).
+// DestroyToken revokes a session token. Logout is idempotent: an unknown token
+// is successful cleanup. An expired token is NOT a revocation — nothing is
+// written — so the evidence says `expired` with `revoked:false` rather than
+// claiming a durable revocation that did not happen (M37). Revoked reports
+// whether a live token's revocation was durable (BELAY_AUTH_STATE_DIR
+// configured).
 func DestroyToken(store *SessionStore, token string) Evidence {
+	if _, err := store.Validate(token); err != nil {
+		if err.Error() == StatusExpired {
+			return Evidence{Status: StatusExpired, Revoked: false}
+		}
+		return Evidence{Status: StatusOK, Revoked: false}
+	}
 	_, durable := store.Destroy(token)
 	return Evidence{Status: StatusOK, Revoked: durable}
 }
@@ -168,6 +185,7 @@ func VerifyCSRF(store *SessionStore, token, presented string) Evidence {
 		Subject:      c.Subject,
 		Role:         c.Role,
 		Scope:        c.Scope,
+		ScopeValue:   c.Scope,
 		Provider:     "session",
 		IssuedAt:     c.Issued,
 		ExpiresAt:    c.Expires,

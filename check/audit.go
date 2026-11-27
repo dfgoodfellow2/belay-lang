@@ -21,14 +21,28 @@ import (
 //
 // Line format (whitespace-separated; `#` starts a comment):
 //
-//	trusted go.clean_attack hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+//	trusted go.clean_attack hash <sha256-of-canonical-declaration> [binary_sha256 <sha256-of-binary>]
 //
 // The `hash` field is REQUIRED. It is the SHA-256 of the foreign declaration's
 // canonical text (ForeignHash). A grant whose hash does not match the current
 // declaration is denied: auditing binary A no longer trusts binary B. The
 // `--allow-unaudited-trusted` escape remains the explicit way to accept a
 // trusted-but-unaudited seam.
+//
+// The optional `binary_sha256` field (M37) pins the RESOLVED executable, not
+// just the declaration. The harness hashes the binary it is about to exec and
+// refuses a mismatch with E_FOREIGN. This closes the substitution gap: a
+// declaration hash alone lets a different binary stand behind identical
+// source text. A grant without the field still works, but the run preamble says
+// loudly that the binary is not pinned ("declaration-only grant").
 const AuditFile = ".belay-audit"
+
+// AuditGrant is one parsed human grant. DeclarationSHA256 pins the canonical
+// foreign declaration; BinarySHA256 is optional and pins the executable.
+type AuditGrant struct {
+	DeclarationSHA256 string
+	BinarySHA256      string
+}
 
 // LoadAuditGrants reads the audit grants from dir's .belay-audit. A missing or
 // unreadable file yields no grants (the safe default: trusted is denied). A name
@@ -44,7 +58,11 @@ func LoadAuditGrants(dir string) map[string]string {
 		return nil
 	}
 	grants, _ := parseAuditGrantsChecked(data)
-	return grants
+	out := make(map[string]string, len(grants))
+	for name, g := range grants {
+		out[name] = g.DeclarationSHA256
+	}
+	return out
 }
 
 // auditDuplicate is one name granted by more than one line, with the position
@@ -54,22 +72,37 @@ type auditDuplicate struct {
 	Line int
 }
 
-// ParseAuditGrants parses the .belay-audit text into a name -> content-hash map.
-// Blank lines and `#` comments are ignored. A `trusted <name>` entry grants only
-// when an adjacent `hash <sha256>` field is present; an entry without a hash
-// grants nothing (M26 hash-pinning). A duplicated name grants nothing (M30): the
-// last line does not win, because a hidden appended grant is exactly the
-// override the human-owned file must not permit.
+// ParseAuditGrants parses the .belay-audit text into a name -> declaration-hash
+// map. Blank lines and `#` comments are ignored. A `trusted <name>` entry grants
+// only when an adjacent `hash <sha256>` field is present; an entry without a
+// hash grants nothing (M26 hash-pinning). A duplicated name grants nothing
+// (M30): the last line does not win, because a hidden appended grant is exactly
+// the override the human-owned file must not permit.
+//
+// The optional `binary_sha256 <hex>` field is parsed too; use ParseAuditEntries
+// (or AuditConfig.BinaryPins) when the caller needs the binary pin.
 func ParseAuditGrants(data []byte) map[string]string {
-	out, _ := parseAuditGrantsChecked(data)
+	entries, _ := parseAuditGrantsChecked(data)
+	out := make(map[string]string, len(entries))
+	for name, g := range entries {
+		out[name] = g.DeclarationSHA256
+	}
 	return out
+}
+
+// ParseAuditEntries is the full parser: it returns the declaration hash and the
+// optional binary pin for every valid grant. Duplicate names are omitted (fail
+// closed), matching ParseAuditGrants.
+func ParseAuditEntries(data []byte) map[string]AuditGrant {
+	entries, _ := parseAuditGrantsChecked(data)
+	return entries
 }
 
 // parseAuditGrantsChecked parses the grant file and reports duplicate names.
 // A duplicated name is removed from the grant set (fail closed) and returned so
 // the caller can surface an E_FOREIGN ambiguity.
-func parseAuditGrantsChecked(data []byte) (map[string]string, []auditDuplicate) {
-	out := make(map[string]string)
+func parseAuditGrantsChecked(data []byte) (map[string]AuditGrant, []auditDuplicate) {
+	out := make(map[string]AuditGrant)
 	seen := make(map[string]int)
 	dups := make(map[string]bool)
 	var duplicates []auditDuplicate
@@ -84,6 +117,7 @@ func parseAuditGrantsChecked(data []byte) (map[string]string, []auditDuplicate) 
 		}
 		name := fields[1]
 		hash := ""
+		binary := ""
 		for i := 2; i < len(fields); i++ {
 			f := fields[i]
 			switch {
@@ -91,6 +125,11 @@ func parseAuditGrantsChecked(data []byte) (map[string]string, []auditDuplicate) 
 				hash = strings.TrimPrefix(f, "hash:")
 			case f == "hash" && i+1 < len(fields):
 				hash = fields[i+1]
+				i++
+			case strings.HasPrefix(f, "binary_sha256:"):
+				binary = strings.TrimPrefix(f, "binary_sha256:")
+			case f == "binary_sha256" && i+1 < len(fields):
+				binary = fields[i+1]
 				i++
 			}
 		}
@@ -106,7 +145,10 @@ func parseAuditGrantsChecked(data []byte) (map[string]string, []auditDuplicate) 
 			continue
 		}
 		seen[name] = lineNo
-		out[name] = strings.ToLower(hash)
+		out[name] = AuditGrant{
+			DeclarationSHA256: strings.ToLower(hash),
+			BinarySHA256:      strings.ToLower(binary),
+		}
 	}
 	return out, duplicates
 }
@@ -116,6 +158,10 @@ func parseAuditGrantsChecked(data []byte) (map[string]string, []auditDuplicate) 
 // line), and the sibling file that was refused as agent-writable territory.
 type AuditConfig struct {
 	Grants map[string]string
+	// BinaryPins maps a foreign name to the SHA-256 of the executable the
+	// human pinned with `binary_sha256`. Absent means the grant is
+	// declaration-only (the harness records that loudly).
+	BinaryPins map[string]string
 	// Root is the directory the canonical `.belay-audit` was read from ("" if
 	// none was used).
 	Root string
@@ -153,7 +199,7 @@ func (c AuditConfig) RefusalHint() string {
 //     ancestor with a file is used;
 //   - a name granted by more than one line is ambiguous and grants nothing.
 func ResolveAuditConfig(sourcePath string, allowSibling bool) AuditConfig {
-	cfg := AuditConfig{Grants: map[string]string{}}
+	cfg := AuditConfig{Grants: map[string]string{}, BinaryPins: map[string]string{}}
 	if sourcePath == "" || sourcePath == "<stdin>" {
 		// No file location: there is no project root to resolve from. This is
 		// the hermetic default (previously a stdin check read the CWD grant).
@@ -206,13 +252,18 @@ func ResolveAuditConfig(sourcePath string, allowSibling bool) AuditConfig {
 // loadAuditConfig reads one grant file and turns duplicate names into E_FOREIGN
 // ambiguity diagnostics.
 func loadAuditConfig(path, root string) AuditConfig {
-	cfg := AuditConfig{Grants: map[string]string{}, Root: root}
+	cfg := AuditConfig{Grants: map[string]string{}, BinaryPins: map[string]string{}, Root: root}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cfg
 	}
-	grants, dups := parseAuditGrantsChecked(data)
-	cfg.Grants = grants
+	entries, dups := parseAuditGrantsChecked(data)
+	for name, g := range entries {
+		cfg.Grants[name] = g.DeclarationSHA256
+		if g.BinarySHA256 != "" {
+			cfg.BinaryPins[name] = g.BinarySHA256
+		}
+	}
 	for _, d := range dups {
 		cfg.Diagnostics = append(cfg.Diagnostics, belayerr.ForeignAmbiguous(d.Line, 1, d.Name, path))
 	}

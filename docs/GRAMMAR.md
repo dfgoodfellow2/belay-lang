@@ -3166,3 +3166,41 @@ core and refuses an identity-bound or foreign-auth program with `E_BUILD`
   store is future work.
 - bcrypt legacy migration and the full OIDC authorization flow are noted
   follow-ups, not claimed.
+
+### The binary pin (M37)
+
+The `.belay-audit` grant has two independent SHA-256 pins:
+
+```
+trusted go.auth_core hash <declaration-sha256> binary_sha256 <executable-sha256>
+```
+
+`hash` pins the **canonical declaration text** (`check.CanonicalForeignText`):
+tier, name, parameter types, return type, bounds, accepted risks. It answers
+“did a human review this seam shape?”. It cannot answer “is this the code that
+runs?” — any executable can stand behind identical text.
+
+`binary_sha256` (optional) pins the **resolved executable**. The harness hashes
+the path after `PATH` lookup and absolutization, immediately before exec, and
+refuses a mismatch with `E_FOREIGN` (“binary ... does not match its audit
+pin”). The check runs on the same path the harness is about to run, so PATH
+resolution and symlinks cannot hide a substitution. A present pin is never
+disabled by `--allow-unaudited-trusted`.
+
+When the field is absent the grant is **declaration-only**: the run is still
+allowed, but the preamble says so loudly
+(`binary not pinned (declaration-only grant)`). This is a recorded posture, not
+a silent claim of trust.
+
+The two pins move independently: changing the declaration changes `hash` and
+leaves the binary hash alone; rebuilding the binary can change `binary_sha256`
+with no declaration change. Re-audit and update whichever changed.
+
+The repository's own grant is TEST-ONLY and stays declaration-only: the test
+suite builds `cmd/auth-core` per run, so a checked-in binary hash would be
+stale. `interp/m37_test.go` computes the current hash dynamically and exercises
+both the green path and the substituted-binary refusal. A deployment that ships
+one artifact pins that artifact's hash in its own grant. The scope wire key
+(`scope`) and the Belay record field (`scope_value`, because `scope` is a
+declaration keyword) are aliased: the core emits both, the runtime prefers
+`scope`, and the harness/backend fall back to `scope_value`.

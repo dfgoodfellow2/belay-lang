@@ -3,6 +3,8 @@ package interp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -88,6 +90,12 @@ type Harness struct {
 	// the names, never the values, so an operator can see which secrets a
 	// trusted seam was given.
 	Env map[string]string
+	// ExpectedBinaryHash maps a foreign name to the SHA-256 (lowercase hex) of
+	// the executable a human pinned in `.belay-audit` with `binary_sha256`
+	// (M37). A non-empty entry is enforced before exec: the harness hashes the
+	// RESOLVED binary and refuses a mismatch with E_FOREIGN. Absent means the
+	// grant is declaration-only; the preamble records that loudly.
+	ExpectedBinaryHash map[string]string
 
 	// probe isolates the unshare availability check for tests. Nil uses the
 	// process-wide probe.
@@ -216,6 +224,16 @@ func (h *Harness) Records(decl *syntax.ForeignDecl) []string {
 		lines = append(lines, fmt.Sprintf("harness: env %s: %s (values not recorded)",
 			decl.Name, strings.Join(names, ", ")))
 	}
+	// M37: the declaration hash pins text; it does not pin the executable that
+	// stands behind it. Record which one the run is about to execute. A grant
+	// with no binary pin is legal, but the preamble must say so loudly.
+	if decl.Trusted {
+		if want := h.ExpectedBinaryHash[decl.Name]; want != "" {
+			lines = append(lines, fmt.Sprintf("harness: %s binary pinned sha256=%s", decl.Name, want))
+		} else {
+			lines = append(lines, fmt.Sprintf("harness: %s binary not pinned (declaration-only grant)", decl.Name))
+		}
+	}
 	return lines
 }
 
@@ -258,6 +276,18 @@ func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (V
 		return nil, belayerr.ForeignFailure(line, col, decl.Name, err.Error(),
 			"pass --foreign NAME=path with an executable path",
 			"or build the foreign binary first")
+	}
+	// M37: the grant may pin the executable itself, not only the declaration
+	// text. Hash the RESOLVED path (after PATH lookup and absolutization), so a
+	// substituted binary cannot stand behind a reviewed declaration.
+	if want := h.ExpectedBinaryHash[decl.Name]; want != "" {
+		got, hashErr := fileSHA256(path)
+		if hashErr != nil {
+			got = ""
+		}
+		if hashErr != nil || got != strings.ToLower(want) {
+			return nil, belayerr.ForeignBinaryMismatch(line, col, decl.Name, path, want, got)
+		}
 	}
 
 	scratch, err := os.MkdirTemp("", "belay-foreign-")
@@ -440,6 +470,23 @@ func resolveForeignBinary(bin string) (string, error) {
 		return "", fmt.Errorf("foreign binary %q not found on PATH: %w", bin, err)
 	}
 	return path, nil
+}
+
+// fileSHA256 returns the lowercase hex SHA-256 of the resolved executable. The
+// hash is computed immediately before exec, on the same path the harness is
+// about to run, so PATH resolution and symlink following cannot hide a
+// substitution (M37).
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // marshalForeignValue converts one runtime value to a JSON-encodable value.

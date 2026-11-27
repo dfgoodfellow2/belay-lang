@@ -132,6 +132,43 @@ untrusted_note ignored
 	}
 }
 
+// TestParseAuditBinaryPin pins M37 Fix A at the parser and resolver layers:
+// `binary_sha256` is read into AuditGrant.BinarySHA256 and AuditConfig.BinaryPins,
+// while ParseAuditGrants keeps returning only the declaration hash.
+func TestParseAuditBinaryPin(t *testing.T) {
+	const decl = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+	const bin = "945d043f421acdfdb87b14fccfd4f9d73caa9c1c1203b84846f4ddd50000155f"
+	data := []byte("trusted go.auth_core hash " + decl + " binary_sha256 " + bin + "\n" +
+		"trusted go.other hash:abc binary_sha256:def\n")
+
+	entries := check.ParseAuditEntries(data)
+	got, ok := entries["go.auth_core"]
+	if !ok || got.DeclarationSHA256 != decl || got.BinarySHA256 != bin {
+		t.Fatalf("entry = %+v, want declaration and binary pins", got)
+	}
+	if other := entries["go.other"]; other.DeclarationSHA256 != "abc" || other.BinarySHA256 != "def" {
+		t.Fatalf("colon form = %+v, want abc/def", other)
+	}
+	// ParseAuditGrants is declaration-only: the binary pin is not a grant key.
+	grants := check.ParseAuditGrants(data)
+	if grants["go.auth_core"] != decl || len(grants["go.auth_core"]) != 64 {
+		t.Fatalf("ParseAuditGrants = %v, want only the declaration hash", grants)
+	}
+
+	root := t.TempDir()
+	writeRepo(t, root)
+	writeFile(t, filepath.Join(root, ".belay-audit"), string(data))
+	src := filepath.Join(root, "src", "prog.belay")
+	writeFile(t, src, "fn main() -> Int { 1 }\n")
+	cfg := check.ResolveAuditConfig(src, false)
+	if cfg.BinaryPins["go.auth_core"] != bin || cfg.BinaryPins["go.other"] != "def" {
+		t.Fatalf("resolved binary pins = %v, want both entries", cfg.BinaryPins)
+	}
+	if cfg.Grants["go.auth_core"] != decl {
+		t.Fatalf("resolved grants = %v, want the declaration hash", cfg.Grants)
+	}
+}
+
 // TestLoadAuditGrants pins the file lookup: a missing file grants nothing, and
 // a present file is parsed.
 func TestLoadAuditGrants(t *testing.T) {

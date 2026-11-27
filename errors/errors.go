@@ -678,6 +678,27 @@ func ForeignHashMismatch(line, col int, name, want, got string) *Err {
 		})
 }
 
+// ForeignBinaryMismatch builds an E_FOREIGN diagnostic for a grant that pins
+// the executable's SHA-256 (`binary_sha256`) and a resolved binary whose hash
+// differs (M37). The declaration hash proves the text a human reviewed; this
+// pin proves the executable that will actually run. A mismatch is refused
+// before exec.
+func ForeignBinaryMismatch(line, col int, name, path, want, got string) *Err {
+	why := "the executable does not match the pinned binary"
+	if got == "" {
+		why = "the executable could not be read to compute its hash"
+	}
+	return newErr(EForeign, line, col,
+		"binary for trusted foreign `"+name+"` does not match its audit pin", []string{
+			"resolved:  " + path,
+			"pinned:    " + want,
+			"computed:  " + got,
+			why,
+			"rebuild the audited source, re-audit it, and update `binary_sha256` in `.belay-audit`",
+			"a declaration hash proves the text; `binary_sha256` proves the code that runs",
+		})
+}
+
 // ForeignAmbiguous builds an E_FOREIGN diagnostic for a grant file that grants
 // the same foreign name on more than one line (M30). The last line must not win:
 // a hidden appended grant is exactly the override the human-owned file must not

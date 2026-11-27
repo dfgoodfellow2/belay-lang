@@ -122,7 +122,11 @@ type Project struct {
 	// auditGrants is the human-owned `.belay-audit` grant set (M22), threaded
 	// into every per-file check so a `foreign trusted` without a grant is
 	// E_FOREIGN.
-	auditGrants           map[string]string
+	auditGrants map[string]string
+	// auditBinaryPins maps a foreign name to the executable SHA-256 the human
+	// pinned (M37). It is optional; the harness enforces it at exec time and
+	// records when a grant is declaration-only.
+	auditBinaryPins       map[string]string
 	allowUnauditedTrusted bool
 	// auditHint explains a refused sibling grant on an E_FOREIGN diagnostic.
 	auditHint string
@@ -226,6 +230,20 @@ func (p *Project) Function(name string) (*ProjectFunction, bool) {
 	return fn, ok
 }
 
+// AuditBinaryPins returns the optional per-foreign executable SHA-256 pins from
+// the human grant (M37). The returned map is a copy; an empty result means no
+// binary was pinned and the run preamble says so loudly.
+func (p *Project) AuditBinaryPins() map[string]string {
+	if p == nil || len(p.auditBinaryPins) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(p.auditBinaryPins))
+	for name, hash := range p.auditBinaryPins {
+		out[name] = hash
+	}
+	return out
+}
+
 // LoadProject parses and checks N files as one project in the default world
 // (`demo`, the gym's profile).
 func LoadProject(sources []Source) *Project {
@@ -247,6 +265,10 @@ type ProjectOptions struct {
 	// AuditGrants overrides the file lookup (tests, embedded callers). A nil
 	// map still loads from AuditAnchor/AuditDir.
 	AuditGrants map[string]string
+	// AuditBinaryPins is the optional per-foreign executable SHA-256 pin
+	// (M37). It is only meaningful with AuditGrants; the resolved-file path
+	// fills it from the `binary_sha256` field automatically.
+	AuditBinaryPins map[string]string
 	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
 	// without a grant; it also permits a sibling (agent-writable) grant file.
 	AllowUnauditedTrusted bool
@@ -272,6 +294,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		world = "demo"
 	}
 	grants := opts.AuditGrants
+	binaryPins := opts.AuditBinaryPins
 	var auditDiags belayerr.List
 	auditHint := ""
 	if grants == nil {
@@ -280,6 +303,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			// M30: one canonical, upward-resolved root for every subcommand.
 			cfg := ResolveAuditConfig(opts.AuditAnchor, opts.AllowUnauditedTrusted)
 			grants = cfg.Grants
+			binaryPins = cfg.BinaryPins
 			auditDiags = cfg.Diagnostics
 			auditHint = cfg.RefusalHint()
 		default:
@@ -294,6 +318,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		DeclModules:           make(map[string]string),
 		World:                 world,
 		auditGrants:           grants,
+		auditBinaryPins:       binaryPins,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
 		auditHint:             auditHint,
 	}

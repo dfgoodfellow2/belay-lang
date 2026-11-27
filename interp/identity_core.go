@@ -197,13 +197,24 @@ func (g *Gym) principalFromEvidence(ev *RowValue, line, col int) Value {
 	if status := coreRowString(ev, "status"); status != "ok" {
 		return resultErrAuth(authCase(status))
 	}
-	scope := coreRowString(ev, "scope")
+	scope := evidenceScope(ev)
 	return resultOK(PrincipalValue{
 		Role:      coreRowString(ev, "role"),
 		User:      coreRowString(ev, "subject"),
 		School:    schoolFromScope(scope),
 		ExpiresAt: coreRowInt(ev, "expires_at"),
 	})
+}
+
+// evidenceScope reads the scope claim from evidence. The wire key is `scope`;
+// the Belay `AuthEvidence` record spells the field `scope_value` because
+// `scope` is a declaration keyword (M37). Prefer the wire key, fall back to the
+// alias so either shape is read end to end.
+func evidenceScope(ev *RowValue) string {
+	if scope := coreRowString(ev, "scope"); scope != "" {
+		return scope
+	}
+	return coreRowString(ev, "scope_value")
 }
 
 // authCase keeps an unexpected status from inventing an AuthError case: only

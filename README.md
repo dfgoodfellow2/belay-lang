@@ -1191,6 +1191,34 @@ Run it with
 - bcrypt legacy migration is a noted follow-up, not implemented in this slice.
 - The C backend has no auth core and refuses the program with `E_BUILD`.
 
+## Status: M37 (the audit remediation)
+
+The trust boundary's one MEDIUM finding is closed: the audit grant can now bind
+the **executable**, not just the declaration text. Five LOW/INFO findings are
+fixed or documented. The app surface did not change; the grant, the harness, and
+the evidence did.
+
+| Piece | State |
+|---|---|
+| `.belay-audit` optional `binary_sha256` field; parser + `AuditConfig.BinaryPins` | done (M37 Fix A) |
+| Harness hashes the **resolved** foreign binary before exec; mismatch is `E_FOREIGN` | done (M37 Fix A) |
+| Loud `binary not pinned (declaration-only grant)` preamble line; pinned line names the hash | done (M37 Fix A) |
+| `run` threads the resolved binary pins into `interp.Harness.ExpectedBinaryHash` | done (M37 Fix A) |
+| Tests: dynamic hash of the per-run `cmd/auth-core`; substitution refused; absent pin warned | done (M37 Fix A) |
+| Scope wire alias: `scope` preferred, `scope_value` fallback; fixture field populated | done (M37 Fix B) |
+| `destroy` on an expired token returns `expired` + `revoked:false` (nothing written) | done (M37 Fix C) |
+| Direct `fn verify` seam returns only non-secret fields; token never rendered | done (M37 Fix D) |
+| OIDC: empty/unknown `kid` denied; exact JWKS key match required | done (M37 Fix F) |
+| Trusted-tier env scoping documented as shared-allowlist (not per-foreign) | done (M37 Fix E) |
+| Re-audit: 11-item checklist + A–F all PASS; MEDIUM closed | done (M37) |
+
+The repository's `.belay-audit` line stays **declaration-only** on purpose: the
+test suite builds `cmd/auth-core` per run, so a checked-in binary hash would be
+stale. The M37 tests compute the hash dynamically (`interp/m37_test.go`); a
+deployment pins the artifact it actually ships. `docs/AUTH-AUDIT.md` records the
+procedure and the re-audit verdict. The human sign-off on this fixed code is
+still open.
+
 ## Status: M34
 
 | Piece | State |
@@ -2143,10 +2171,14 @@ belay/
   cmd/foreign-demo/main.go   # fixture foreign binary: ping, try_net, read_file
   authcore/                  # M36c production auth core (the audited trust boundary):
                              #   Argon2id PHC hash/verify, HMAC sessions + CSRF,
-                             #   AuthEvidence, optional RS256/JWKS OIDC
+                             #   AuthEvidence, optional RS256/JWKS OIDC; M37 honest
+                             #   destroy/scope alias/kid rules
   cmd/auth-core/main.go      # M36c `go.auth_core` foreign binary (harness protocol)
-  interp/identity_core.go    # M36c AuthCore backend: evidence -> Session/Principal
-  docs/AUTH-AUDIT.md         # M36c human audit guide for the auth foreign
+  interp/identity_core.go    # M36c AuthCore backend: evidence -> Session/Principal;
+                             #   M37 scope alias fallback
+  interp/m37_test.go         # M37: dynamic binary pin, substitution refusal, seam
+                             #   token non-exposure, scope alias
+  docs/AUTH-AUDIT.md         # M36c human audit guide; M37 binary pin + re-audit verdict
   builtins/builtins.go       # shared table of type-directed methods on builtins
   syntax/tok.go              # token kinds and keywords
   syntax/lex.go              # hand-rolled lexer with line/column tracking
@@ -2218,7 +2250,8 @@ belay/
 
   check/audit.go             # M22 .belay-audit parser + audited-foreigns gate;
                              #   M26 content-hash pinning (ForeignHash); M30 canonical
-                             #   upward root resolver, sibling refusal, duplicate ambiguity
+                             #   upward root resolver, sibling refusal, duplicate
+                             #   ambiguity; M37 optional binary_sha256 pin
   check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
                              #   fixed arity, argument sorts, positional labels
   check/construct.go         # construction checking, field access typing, path
@@ -2301,7 +2334,8 @@ belay/
                              #   is evidence, never a `pass`
   interp/foreign.go          # out-of-process foreign harness: protocol, unshare,
                              #   scratch cwd, timeout, value marshaling; M32 Landlock
-                             #   tier selection + loud cwd-only fallback preamble
+                             #   tier selection + loud cwd-only fallback preamble;
+                             #   M37 binary_sha256 pin of the resolved executable
   interp/scratchdb.go        # deterministic seeded ScratchDb rows
   migrate/migrate.go         # raw-text if/else rewrite, proposed verbs, diff;
                              #   M23 modern file shapes, dotted operands,

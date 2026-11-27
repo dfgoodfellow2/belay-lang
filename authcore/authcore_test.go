@@ -134,6 +134,27 @@ func TestSessionDestroyRevokes(t *testing.T) {
 	}
 }
 
+// TestDestroyExpiredIsHonest pins M37 Fix C: destroying an expired token writes
+// nothing, so the evidence must not claim a durable revocation. The status is
+// `expired` and revoked is false even when a state directory is configured.
+func TestDestroyExpiredIsHonest(t *testing.T) {
+	store := testStore(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return base }
+	token, _, err := store.Mint("s1", "Student", "Student(s1)", time.Minute, "password")
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	store.now = func() time.Time { return base.Add(2 * time.Minute) }
+	ev := DestroyToken(store, token)
+	if ev.Status != StatusExpired {
+		t.Fatalf("destroy(expired) status = %q, want expired", ev.Status)
+	}
+	if ev.Revoked {
+		t.Fatal("destroy(expired) claimed a durable revocation, but nothing was written")
+	}
+}
+
 func TestCSRFDerivation(t *testing.T) {
 	store := testStore(t)
 	token, claims, err := store.Mint("s1", "Student", "", time.Minute, "password")
@@ -198,6 +219,17 @@ func TestOIDCRS256(t *testing.T) {
 	noneHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","kid":"k1"}`))
 	if _, err := VerifyIDToken(cfg, noneHeader+"."+parts[1]+"."+parts[2], now); err == nil {
 		t.Fatal("alg=none was accepted")
+	}
+	// M37 Fix F: an empty kid is not a wildcard. A token with no key id must
+	// not select a key out of the pinned set.
+	emptyKid := signRS256(t, priv, "", claims)
+	if _, err := VerifyIDToken(cfg, emptyKid, now); err == nil || err.Error() != "denied" {
+		t.Fatalf("empty kid = %v, want denied", err)
+	}
+	// An unknown kid is denied too: the match must be exact.
+	unknownKid := signRS256(t, priv, "other", claims)
+	if _, err := VerifyIDToken(cfg, unknownKid, now); err == nil || err.Error() != "denied" {
+		t.Fatalf("unknown kid = %v, want denied", err)
 	}
 }
 

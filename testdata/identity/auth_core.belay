@@ -60,7 +60,11 @@ route GET /student/:id/report
 
 # A direct seam call, kept so the foreign declaration is exercised by the
 # checker (a trusted foreign's result is clean; the evidence is a plain record).
+# M37: this seam re-returns ONLY the non-secret fields. The opaque session token
+# stays inside the foreign's own reply and the sealed SessionValue the runtime
+# mints; it never crosses back out as an inspectable value.
 fn verify(email: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
 {
-  go.auth_core("login", email, secret)
+  let ev = go.auth_core("login", email, secret)
+  AuthEvidence(status: ev.status, subject: ev.subject, role: ev.role, scope_value: ev.scope_value, expires_at: ev.expires_at, token: "")
 }
