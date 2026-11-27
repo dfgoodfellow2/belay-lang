@@ -971,6 +971,45 @@ fn open_account(owner: String, deposit: Int) -> Account
   construction proven; the C backend emits `bel_rt_field_check` only where an
   obligation is recorded.
 
+### Batch 3 — stable diagnostic IDs and the telemetry contract
+
+Every diagnostic now carries a stable short ID in the JSON it was already
+emitting: the code plus a per-code ordinal in surface order.
+
+```json
+{"id":"E_TAINT-1","code":"E_TAINT","line":12,"col":9,"message":"..."}
+{"id":"E_NO_CAP-1","code":"E_NO_CAP","line":31,"col":5,"message":"..."}
+```
+
+The ID is assigned deterministically for a given program and gate, so the same
+source produces the same IDs across runs. It adds no new prose: logs group by
+kind (`E_TAINT-*`) and join a line to its diagnostic without parsing the
+message.
+
+`belay check --diag-log FILE` is the minimal compiler-side support for
+measuring which diagnostics teach. When named, it appends one JSONL record per
+check diagnostic:
+
+```json
+{"id":"E_TYPE-1","code":"E_TYPE","surface":"app.belay:7"}
+```
+
+- **Off by default.** No command writes the log unless `--diag-log` names a
+  file; there is no default path and no background emission.
+- **Append-only, local-only.** Nothing is transmitted. The file lives wherever
+  the caller points it.
+- **The compiler's part ends at the ID.** The agent loop logs the rest —
+  `{diagnostic id, next action, recovered-without-re-asking}` — on its own
+  machine, under its own choice. That is what makes "which diagnostics teach?"
+  a measured property instead of an assertion.
+
+**The telemetry contract.** Telemetry is local by default and shared only by
+opt-in. The language learns only from data a person or agent deliberately
+chooses to contribute. Automatic upload is not a setting to be defaulted on
+later: it would turn the measurement into exactly the surveillance this
+language exists to prevent. A diagnostic that must phone home to improve is a
+diagnostic that has already broken the promise.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write

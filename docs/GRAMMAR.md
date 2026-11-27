@@ -2573,6 +2573,20 @@ The M31 guard hint ("provable inside a `when` branch … and by the caller's
 `requires`") remains attached to every unprovable construction: it names the
 two doors M33 now walks automatically.
 
+### Stable diagnostic IDs and the telemetry note (batch 3)
+
+Every diagnostic JSON object carries an `id`: the stable code plus a per-code
+ordinal in surface order (`E_TAINT-1`, `E_TYPE-2`). The assignment is
+deterministic for a given program and gate; the ordinal counts per code, so a
+log groups by kind without parsing prose and a line joins its diagnostic.
+
+`belay check --diag-log FILE` appends `{id, code, surface}` per diagnostic to a
+JSONL file. It is off by default, local-only, and append-only. The compiler's
+telemetry responsibility stops at the ID: the agent loop records the next
+action and whether it recovered without re-asking, on its own machine. Sharing
+is opt-in, never automatic — automatic telemetry would be the surveillance the
+language's authority model exists to prevent.
+
 ## M14a user-defined types and field claims
 
 ```ebnf

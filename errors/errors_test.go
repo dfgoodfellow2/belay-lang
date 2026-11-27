@@ -38,7 +38,7 @@ func TestErrJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"code":"E_PARSE","line":3,"col":7,"message":"expected a return type","hints":["found end of file"]}`
+	want := `{"id":"E_PARSE-1","code":"E_PARSE","line":3,"col":7,"message":"expected a return type","hints":["found end of file"]}`
 	if string(got) != want {
 		t.Fatalf("got %s\nwant %s", got, want)
 	}
@@ -53,7 +53,7 @@ func TestListJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[{"code":"E_PARSE","line":1,"col":2,"message":"one"},{"code":"E_COLLISION","line":4,"col":5,"message":"two","hints":["override"]}]`
+	want := `[{"id":"E_PARSE-1","code":"E_PARSE","line":1,"col":2,"message":"one"},{"id":"E_COLLISION-1","code":"E_COLLISION","line":4,"col":5,"message":"two","hints":["override"]}]`
 	if string(got) != want {
 		t.Fatalf("got %s\nwant %s", got, want)
 	}
@@ -138,6 +138,50 @@ func TestLevenshtein(t *testing.T) {
 	for _, tt := range tests {
 		if got := belayerr.Levenshtein(tt.a, tt.b); got != tt.want {
 			t.Errorf("Levenshtein(%q,%q) = %d, want %d", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+// TestAssignIDsPerCode pins the M33 stable-ID contract: the code plus a
+// per-code ordinal in emission order. IDs are deterministic for the same
+// diagnostic stream, and JSON encodes them even if AssignIDs was not called.
+func TestAssignIDsPerCode(t *testing.T) {
+	list := belayerr.List{
+		{Code: belayerr.EType, Line: 1, Col: 2, Msg: "one"},
+		{Code: belayerr.ETaint, Line: 3, Col: 4, Msg: "two"},
+		{Code: belayerr.EType, Line: 5, Col: 6, Msg: "three"},
+	}
+	belayerr.AssignIDs(list)
+	want := []string{"E_TYPE-1", "E_TAINT-1", "E_TYPE-2"}
+	for i, id := range want {
+		if list[i].ID != id {
+			t.Errorf("list[%d].ID = %q, want %q", i, list[i].ID, id)
+		}
+	}
+
+	// Assigning again over the same stream is idempotent.
+	belayerr.AssignIDs(list)
+	for i, id := range want {
+		if list[i].ID != id {
+			t.Errorf("second pass list[%d].ID = %q, want %q", i, list[i].ID, id)
+		}
+	}
+}
+
+// TestListJSONFillsIDs: encoding a list without AssignIDs still emits stable
+// per-code ordinals, so every diagnostic stream carries groupable IDs.
+func TestListJSONFillsIDs(t *testing.T) {
+	list := belayerr.List{
+		{Code: belayerr.EType, Line: 1, Col: 2, Msg: "one"},
+		{Code: belayerr.EType, Line: 3, Col: 4, Msg: "two"},
+	}
+	got, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{`"id":"E_TYPE-1"`, `"id":"E_TYPE-2"`} {
+		if !strings.Contains(string(got), id) {
+			t.Errorf("encoded list %s missing %s", got, id)
 		}
 	}
 }

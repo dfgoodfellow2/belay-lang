@@ -1108,3 +1108,110 @@ func TestRunCheckObligationsDoesNotChangeExit(t *testing.T) {
 		t.Fatalf("stderr = %q, want E_TYPE", stderr)
 	}
 }
+
+// diagLine is one JSONL record of the optional diagnostic log (M33).
+type diagLine struct {
+	ID      string        `json:"id"`
+	Code    belayerr.Code `json:"code"`
+	Surface string        `json:"surface"`
+}
+
+func readDiagLines(t *testing.T, path string) []diagLine {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read diag log %s: %v", path, err)
+	}
+	var out []diagLine
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec diagLine
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("decode diag line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// TestRunCheckDiagLog pins the M33 telemetry surface: the flag is off by
+// default, appends (never truncates) one {id, code, surface} line per
+// diagnostic, and the logged IDs match the stderr stream.
+func TestRunCheckDiagLog(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "bad.belay")
+	if err := os.WriteFile(src, []byte(`fn bad(x: Int) -> Int {
+  let y: String = x
+  1
+}
+
+fn other() -> Int {
+  zzz
+}
+`), 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	t.Chdir(dir)
+
+	// Off by default: no log file is created unless the flag names one.
+	if code, _, stderr := runCLI(t, "", "check", src); code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".jsonl") {
+			t.Fatalf("diagnostic log written without --diag-log: %s", e.Name())
+		}
+	}
+
+	logPath := filepath.Join(dir, "diag.jsonl")
+	code, _, stderr := runCLI(t, "", "check", "--diag-log", logPath, src)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (the log never changes the verdict); stderr %q", code, stderr)
+	}
+	errs := decodeErrList(t, stderr)
+	if len(errs) == 0 {
+		t.Fatalf("stderr had no diagnostics: %q", stderr)
+	}
+	lines := readDiagLines(t, logPath)
+	if len(lines) != len(errs) {
+		t.Fatalf("diag lines = %d, want %d (one per diagnostic)", len(lines), len(errs))
+	}
+	for i, rec := range lines {
+		if rec.ID == "" {
+			t.Errorf("line %d has no diagnostic id: %#v", i, rec)
+		}
+		if !strings.HasPrefix(rec.ID, string(rec.Code)+"-") {
+			t.Errorf("line %d id = %q, want code prefix %q", i, rec.ID, rec.Code)
+		}
+		if rec.Code != errs[i].Code {
+			t.Errorf("line %d code = %q, want %q (stderr order)", i, rec.Code, errs[i].Code)
+		}
+		if !strings.Contains(rec.Surface, "bad.belay:") {
+			t.Errorf("line %d surface = %q, want file:line", i, rec.Surface)
+		}
+		if errs[i].ID != rec.ID {
+			t.Errorf("stderr id = %q, want the logged id %q", errs[i].ID, rec.ID)
+		}
+	}
+
+	// Append, never truncate: a second run doubles the file and keeps the
+	// earlier records byte-stable.
+	if code, _, _ := runCLI(t, "", "check", "--diag-log", logPath, src); code != 2 {
+		t.Fatalf("second run exit = %d, want 2", code)
+	}
+	again := readDiagLines(t, logPath)
+	if len(again) != 2*len(lines) {
+		t.Fatalf("diag lines after second run = %d, want %d (append)", len(again), 2*len(lines))
+	}
+	for i := range lines {
+		if again[i] != lines[i] {
+			t.Errorf("record %d changed on append: %#v -> %#v", i, lines[i], again[i])
+		}
+	}
+}

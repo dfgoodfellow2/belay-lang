@@ -311,8 +311,9 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	obligations := fs.Bool("obligations", false, "write obligations.json: every unproven claim as the agent's work list (M33)")
+	diagLog := fs.String("diag-log", "", "append check diagnostics to a local JSONL file: {id, code, surface} (M33; opt-in, local-only)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--diag-log FILE] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -383,6 +384,18 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = atLeast(code, 1)
 		}
 	}
+
+	// M33: the local diagnostic log is opt-in and append-only. It records the
+	// stable ID, code, and surface of every diagnostic; it never records the
+	// agent's next action or whether the agent recovered. That half of the
+	// telemetry contract belongs to the loop, on its own machine, under its own
+	// choice.
+	if *diagLog != "" {
+		if err := appendDiagLog(*diagLog, project); err != nil {
+			fmt.Fprintf(stderr, "belay check: write diag log %s: %v\n", *diagLog, err)
+			code = atLeast(code, 1)
+		}
+	}
 	return code
 }
 
@@ -406,6 +419,62 @@ func writeObligations(path string, obligations []check.Obligation) error {
 		return err
 	}
 	return writeFile(path, []byte(buf.String()))
+}
+
+// diagLogRecord is one line of the optional local diagnostic log (M33): the
+// stable diagnostic ID, the code (for grouping), and the surface (where to
+// look). It is deliberately this small. The loop appends its own fields — the
+// next action and whether the agent recovered without re-asking — on its side;
+// the compiler never invents or records those.
+type diagLogRecord struct {
+	ID      string        `json:"id"`
+	Code    belayerr.Code `json:"code"`
+	Surface string        `json:"surface"`
+}
+
+// appendDiagLog appends one JSONL record per check diagnostic. The log is
+// local-only and opt-in: nothing is transmitted, and no command writes it
+// unless --diag-log names a file. IDs are the same ones the stderr stream
+// carries, so a log line joins its diagnostic without parsing prose.
+func appendDiagLog(path string, project *check.Project) error {
+	all := project.AllErrors()
+	if len(all) == 0 {
+		return nil
+	}
+	belayerr.AssignIDs(all)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	enc.SetEscapeHTML(false)
+	i := 0
+	for _, pf := range project.Files {
+		for range pf.Errors {
+			if i >= len(all) {
+				break
+			}
+			e := all[i]
+			if err := enc.Encode(diagLogRecord{
+				ID:      e.ID,
+				Code:    e.Code,
+				Surface: surfaceOf(pf.Name, e.Line),
+			}); err != nil {
+				return err
+			}
+			i++
+		}
+	}
+	return nil
+}
+
+// surfaceOf renders a diagnostic's file:line for the diagnostic log.
+func surfaceOf(file string, line int) string {
+	if line <= 0 {
+		return file
+	}
+	return fmt.Sprintf("%s:%d", file, line)
 }
 
 // runProof parses files (or stdin) as one project, generates verification

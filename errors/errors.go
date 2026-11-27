@@ -184,6 +184,11 @@ const (
 
 // Err is one structured diagnostic.
 type Err struct {
+	// ID is a stable short identifier for this diagnostic instance: the code
+	// plus a per-code ordinal in emission order (`E_TAINT-1`, `E_TYPE-2`).
+	// JSON encoding fills it when the caller did not assign one, so a log line
+	// can group by kind and join to its diagnostic without parsing prose (M33).
+	ID    string   `json:"id,omitempty"`
 	Code  Code     `json:"code"`
 	Line  int      `json:"line"`
 	Col   int      `json:"col"`
@@ -218,15 +223,63 @@ func (l List) Error() string {
 	return strings.Join(parts, "\n")
 }
 
-// MarshalJSON is the default array encoding. It disables HTML escaping so a
-// type such as `Report<Private>` appears literally in the JSON, matching the
-// human-readable Error string and keeping agent-facing diagnostics stable.
-func (l List) MarshalJSON() ([]byte, error) {
-	type plain []*Err
+// AssignIDs gives every diagnostic a stable short ID: the code plus a per-code
+// ordinal in emission (surface) order — `E_TAINT-1`, `E_TYPE-1`, `E_TAINT-2`.
+// The ordinal counts per code, so logs group by kind; the ordering is
+// deterministic for a given program and gate, so the same source produces the
+// same IDs across runs. A nil entry is skipped.
+func AssignIDs(l List) {
+	next := make(map[Code]int, len(l))
+	for _, e := range l {
+		if e == nil {
+			continue
+		}
+		next[e.Code]++
+		e.ID = e.Code.String() + "-" + strconv.Itoa(next[e.Code])
+	}
+}
+
+// String returns the code as a plain string.
+func (c Code) String() string { return string(c) }
+
+// MarshalJSON fills the diagnostic's ID (a standalone encode is one instance,
+// so its ordinal is 1) and disables HTML escaping, matching List.MarshalJSON so
+// a type such as `Report<Private>` appears literally.
+func (e Err) MarshalJSON() ([]byte, error) {
+	type plain Err
+	if e.ID == "" {
+		e.ID = e.Code.String() + "-1"
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(plain(l)); err != nil {
+	if err := enc.Encode(plain(e)); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// MarshalJSON is the default array encoding. It assigns per-code ordinals to
+// every entry (so IDs are present even when the emitter did not call
+// AssignIDs), disables HTML escaping so a type such as `Report<Private>`
+// appears literally in the JSON, and keeps agent-facing diagnostics stable.
+func (l List) MarshalJSON() ([]byte, error) {
+	type plain []*Err
+	with := make(plain, len(l))
+	next := make(map[Code]int, len(l))
+	for i, e := range l {
+		if e == nil {
+			continue
+		}
+		cp := *e
+		next[e.Code]++
+		cp.ID = e.Code.String() + "-" + strconv.Itoa(next[e.Code])
+		with[i] = &cp
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(with); err != nil {
 		return nil, err
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
