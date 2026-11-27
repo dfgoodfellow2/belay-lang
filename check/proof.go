@@ -39,7 +39,11 @@ func (r ClaimResult) Err() *belayerr.Err {
 		}
 		e = belayerr.Counterexample(r.Line, r.Col, r.Claim, values)
 	case VerdictUnknown:
-		e = belayerr.Unknown(r.Line, r.Col, r.Claim, r.reason())
+		if r.VC != nil && r.VC.OpaqueCitation && r.VC.Unencodable == "" {
+			e = belayerr.UnknownOpaque(r.Line, r.Col, r.Claim, r.reason())
+		} else {
+			e = belayerr.Unknown(r.Line, r.Col, r.Claim, r.reason())
+		}
 	default:
 		return nil
 	}
@@ -516,6 +520,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 	vc.Assumptions = assumptions
 	vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+	vc.OpaqueCitation = c.opaqueCitation
 	vc.uSort = c.uSort
 	vc.Display = c.display
 	vc.Skips = c.skips
@@ -935,6 +940,7 @@ func implLawVC(impl *syntax.ImplDecl, m *syntax.ImplMethod, claim syntax.Expr, m
 	vc.Assumptions = append([]string(nil), c.lenAxioms...)
 	vc.Goal, vc.Guards = c.guardedGoal(goal.smt, vc.Assumptions)
 	vc.Opaque = c.usesOpaque(vc.Assumptions, vc.Goal)
+	vc.OpaqueCitation = c.opaqueCitation
 	vc.uSort = c.uSort
 	vc.Display = c.display
 	vc.Skips = c.skips

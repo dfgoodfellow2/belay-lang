@@ -1,13 +1,13 @@
 # testdata/collision.belay — two routes expand to the same function name.
 # `/student/:id/report` and `/student/report/:id` both derive `student_report`.
-# `belay check` reports E_COLLISION at the second declaration (line 10).
+# `belay check` reports E_COLLISION at the second declaration (M31: Unit bodies).
 
 route GET /student/:id/report
-  (p: Principal<Student>, id: Int) -> Report<Private>
+  (p: Principal<Student>, id: Int) -> Unit
   requires live(p)
 {}
 
 route GET /student/report/:id
-  (p: Principal<Student>, id: Int) -> Report<Private>
+  (p: Principal<Student>, id: Int) -> Unit
   requires live(p)
 {}

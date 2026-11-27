@@ -20,7 +20,12 @@ const (
 	TokIdent  // plain identifier
 	TokString // "double-quoted" string literal
 	TokInt    // decimal integer literal
-	TokPath   // dotted names, atoms (.report_read), route paths, registry names
+	// M31 bool literals are reserved words, so they never become accidental
+	// identifiers: the runtime already had the Bool values, only the grammar
+	// was missing.
+	TokTrue
+	TokFalse
+	TokPath // dotted names, atoms (.report_read), route paths, registry names
 
 	// Delimiters and punctuation.
 	TokLBrace
@@ -125,6 +130,8 @@ var keywords = map[string]TokenKind{
 	"DELETE":        TokDelete,
 	"registry":      TokRegistry,
 	"let":           TokLet,
+	"true":          TokTrue,
+	"false":         TokFalse,
 	"if":            TokIf,
 	"else":          TokElse,
 	"when":          TokWhen,
@@ -176,6 +183,10 @@ func (k TokenKind) String() string {
 		return "string literal"
 	case TokInt:
 		return "integer literal"
+	case TokTrue:
+		return "`true`"
+	case TokFalse:
+		return "`false`"
 	case TokPath:
 		return "path"
 	case TokLBrace:

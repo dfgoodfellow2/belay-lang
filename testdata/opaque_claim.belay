@@ -1,0 +1,11 @@
+# M31: an intentionally-opaque citation.
+#
+# `redacts` is core opaque contract vocabulary: it names a policy fact with no
+# prover-readable definition. The unknown verdict is by design, so the
+# diagnostic teaches that and never suggests rewriting the claim.
+
+fn sanitize(x: Int) -> Int
+  ensures redacts(result)
+{
+  x
+}

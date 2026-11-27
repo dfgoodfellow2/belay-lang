@@ -643,6 +643,12 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		if x.Kind == syntax.LitString {
 			return "bel_string(" + cString(x.Text) + ")"
 		}
+		if x.Kind == syntax.LitBool {
+			if x.Text == "true" {
+				return "bel_bool(1)"
+			}
+			return "bel_bool(0)"
+		}
 		if _, err := strconv.ParseInt(x.Text, 10, 64); err != nil {
 			t := fe.temp()
 			fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_bad_int(g, %s, %d, %d);\n",

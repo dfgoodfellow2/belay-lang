@@ -419,6 +419,23 @@ func Unknown(line, col int, claim, reason string) *Err {
 	return newErr(EUnknown, line, col, "cannot decide claim: "+claim, hints)
 }
 
+// UnknownOpaque builds an E_UNKNOWN for a claim whose undecidability comes from
+// intentionally-opaque vocabulary: a cited verb that is a declared modelling
+// seam with no definition the prover can read (M31, session 74). Unlike Unknown,
+// the hint never suggests rewriting the claim — opacity is the design, not a
+// defect to repair.
+func UnknownOpaque(line, col int, claim, reason string) *Err {
+	hints := []string{}
+	if reason != "" {
+		hints = append(hints, reason)
+	}
+	hints = append(hints,
+		"this claim is opaque by design; `belay proof` will not decide it",
+		"the cited verb is a modelling seam, not a defect: an uninterpreted predicate is the honest encoding",
+	)
+	return newErr(EUnknown, line, col, "cannot decide claim: "+claim, hints)
+}
+
 // Fuel builds an E_FUEL diagnostic for an exhausted interpreter step budget.
 // limit is the configured maximum; the hint names the flag that raises it.
 func Fuel(line, col, limit int) *Err {

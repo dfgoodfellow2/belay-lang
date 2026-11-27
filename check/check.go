@@ -286,13 +286,13 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			c.checkFunction(x.Name, "fn", x.TypeParams, x.Params, x.Return, site, bs, ok)
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
-			c.auditContracts(x.Name, x.Params, x.Contracts, site)
+			c.auditContractsBody(x.Name, x.Params, x.Contracts, x.BodyParsed, site)
 		case *syntax.RouteDecl:
 			bs, ok := takeBlock(blocks, &bi)
 			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
 			c.checkContractWords(x.Contracts, site)
 			c.checkContractOperandsBody(x.Contracts, x.Params, x.BodyParsed, site)
-			c.auditContracts(syntax.EffectiveRouteName(x), x.Params, x.Contracts, site)
+			c.auditContractsBody(syntax.EffectiveRouteName(x), x.Params, x.Contracts, x.BodyParsed, site)
 		case *syntax.ImplDecl:
 			var ms []syntax.ImplMethodSite
 			if ii < len(implMethodSites) {
@@ -607,6 +607,20 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 			c.add(e)
 		}
 		c.checkFlowAt(scope, body.Result, got, ret, site.Line, site.Col, "return position of `"+fs.Name+"`")
+		return
+	}
+	// M31: a body with no result is Unit-bodied (an empty body, or one that
+	// ends in effects). The declared return type must accept Unit, or the
+	// program is check-green/run-red: the contract says `Int`, the runtime
+	// returns Unit. Closing this was prompted by the Unit-body relaxation.
+	if !ret.Unknown && ret.Text != "Unit" {
+		e := belayerr.TypeMismatch(site.Line, site.Col, "Unit", ret.String(), site.Line, site.Col)
+		e.Hints = append([]string{
+			"this body produces no value: it yields Unit",
+			"end with an expression producing `" + ret.String() + "`",
+			"or declare the return type `Unit`",
+		}, e.Hints...)
+		c.add(e)
 	}
 }
 
@@ -1202,8 +1216,11 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 		c.reportHole(scope, x.Line, x.Col, expected, where)
 		return UnknownType()
 	case *syntax.LitBodyExpr:
-		if x.Kind == syntax.LitString {
+		switch x.Kind {
+		case syntax.LitString:
 			return Type{Text: "String"}
+		case syntax.LitBool:
+			return BoolType()
 		}
 		return Type{Text: "Int"}
 	case *syntax.InterpStringExpr:
@@ -2709,6 +2726,9 @@ func peekBuiltinType(scope *Scope, e syntax.BodyExpr) Type {
 	case *syntax.LitBodyExpr:
 		if x.Kind == syntax.LitString {
 			return StringType()
+		}
+		if x.Kind == syntax.LitBool {
+			return BoolType()
 		}
 		return IntType()
 	case *syntax.InterpStringExpr:

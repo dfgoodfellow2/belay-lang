@@ -57,12 +57,29 @@ func (p *parser) parseBodyText() *Body {
 	if p.err != nil {
 		return b
 	}
-	if !b.HasResult && len(b.Stmts) > 0 {
+	// M31: a body that ends in an effect statement implies Unit. The checker
+	// still requires the declared return type to accept Unit, so this relaxes
+	// syntax without hiding a value mismatch.
+	if !b.HasResult && len(b.Stmts) > 0 && !bodyEndsWithEffect(b) {
 		p.fail(p.peek(), "body must end with a return expression",
 			"after statements, end the body with the expression to return",
+			"or end with an effect statement (a call, `when`, or `dispatch`) for an implicit Unit",
 			"or delete the trailing statements")
 	}
 	return b
+}
+
+// bodyEndsWithEffect reports whether a body with no result ends in a statement
+// that produces only effects. Such a body is Unit-bodied (M31).
+func bodyEndsWithEffect(b *Body) bool {
+	if b == nil || b.HasResult || len(b.Stmts) == 0 {
+		return false
+	}
+	switch b.Stmts[len(b.Stmts)-1].Kind {
+	case StmtExpr, StmtWhen, StmtDispatch:
+		return true
+	}
+	return false
 }
 
 // parseStmtList parses statements until term (TokEOF for a top-level body,
@@ -104,6 +121,14 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 			}
 			p.skipNewlines()
 			if p.peek().Kind == term || p.peek().Kind == TokEOF {
+				// M31: a trailing `when` with no else is an effect statement,
+				// not a value. The body ends implicitly in Unit (the checker
+				// still requires the declared return type to accept it). This
+				// is the audit_label pattern: no sentinel return.
+				if we, ok := e.(*WhenExpr); ok && we.Else == nil {
+					b.Stmts = append(b.Stmts, Stmt{Kind: StmtWhen, When: we, Line: we.Line, Col: we.Col})
+					return b
+				}
 				p.requireValue(e)
 				b.Result = e
 				b.HasResult = true
@@ -304,6 +329,9 @@ func (p *parser) parseBodyAtom() BodyExpr {
 	case TokInt:
 		p.next()
 		return &LitBodyExpr{Kind: LitInt, Text: t.Text, Line: t.Line, Col: t.Col}
+	case TokTrue, TokFalse:
+		p.next()
+		return &LitBodyExpr{Kind: LitBool, Text: t.Text, Line: t.Line, Col: t.Col}
 	case TokIdent:
 		p.next()
 		return &SymExpr{Name: t.Text, Line: t.Line, Col: t.Col}
@@ -715,8 +743,15 @@ func (p *parser) citationArgs(exprs []BodyExpr) ([]Arg, bool) {
 		case *LitBodyExpr:
 			if x.Kind == LitString {
 				args = append(args, Arg{Kind: ArgLiteral, Lit: LitString, Value: x.Text})
-			} else {
+			} else if x.Kind == LitInt {
 				args = append(args, Arg{Kind: ArgLiteral, Lit: LitInt, Value: x.Text})
+			} else {
+				line, col := bodyExprPos(e)
+				p.fail(Token{Kind: TokWhen, Text: "when", Line: line, Col: col},
+					"condition arguments are symbols, atoms, or string/int literals",
+					"a Bool literal is not a condition argument",
+					"bind the Bool first: `let ok = true`, then `when ok { ... }`")
+				return nil, false
 			}
 		default:
 			line, col := bodyExprPos(e)
@@ -738,6 +773,7 @@ func (p *parser) conditionNotCitation(line, col int) {
 		"a when condition must be a Bool citation, not an expression",
 		"if/else was replaced by when/dispatch; run `belay migrate` to rewrite it",
 		"move the computation to a `let` or a condition verb",
+		"name the predicate so it can be reviewed: `let a_first = a < b`",
 		"cite a Bool verb, e.g. `when is_positive(n) { ... }`, or a Bool symbol")
 }
 

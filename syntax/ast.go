@@ -463,6 +463,8 @@ type LitKind int
 const (
 	LitString LitKind = iota
 	LitInt
+	// LitBool is `true` or `false` (M31). Text holds the source spelling.
+	LitBool
 )
 
 // TypeKind classifies a type expression.

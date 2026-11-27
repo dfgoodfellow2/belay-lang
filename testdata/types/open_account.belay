@@ -1,0 +1,17 @@
+# M31: the proving-context hint at a construction-site runtime guard.
+#
+# The caller's `requires` and a `when` branch are the two static doors for
+# `balance >= 0`; here neither is in the checker's local assumption stack, so
+# the claim is recorded as a REQUIRED RUNTIME CHECK and the INFO record teaches
+# where the claim would be provable.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}

@@ -923,3 +923,25 @@ func TestRunCheckReportsContractClaims(t *testing.T) {
 		t.Fatalf("diagnostics = %v, want an E_COUNTEREXAMPLE for is_negative", list)
 	}
 }
+
+// TestRunCheckFieldGuardHint pins the M31 INFO surfacing: a construction-site
+// runtime field guard carries the proving-context hint in the check JSON.
+func TestRunCheckFieldGuardHint(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "", "check", fixture("types/open_account.belay"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	s := decodeSummary(t, strings.TrimSpace(stdout))
+	if !s.OK {
+		t.Fatalf("summary not ok: %#v", s)
+	}
+	if len(s.FieldChecks) != 1 {
+		t.Fatalf("field checks = %#v, want exactly one", s.FieldChecks)
+	}
+	hint := s.FieldChecks[0].Hint
+	for _, want := range []string{"runtime guard", "`when` branch", "`requires`"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint missing %q: %q", want, hint)
+		}
+	}
+}

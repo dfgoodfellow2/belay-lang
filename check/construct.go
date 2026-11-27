@@ -144,6 +144,10 @@ func (c *checker) applyFieldClaimAt(fs *FunctionSummary, scope *Scope, td *TypeD
 	default:
 		// Not provable here: the runtime check is the dynamic fallback. M14b
 		// inserts it identically in the interpreter and the C backend.
+		//
+		// M31: the INFO record teaches the proving context at the moment of
+		// need. This is not a rewrite suggestion — it names the two static
+		// doors the same claim already has.
 		fs.FieldChecks = append(fs.FieldChecks, FieldCheck{
 			Function:     fs.Name,
 			Construction: td.Name,
@@ -151,6 +155,7 @@ func (c *checker) applyFieldClaimAt(fs *FunctionSummary, scope *Scope, td *TypeD
 			Claim:        f.ClaimText(),
 			Line:         line,
 			Col:          col,
+			Hint:         "this claim is a runtime guard; it is provable inside a `when` branch that establishes it (and by the caller's `requires`)",
 		})
 	}
 }

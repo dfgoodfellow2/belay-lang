@@ -349,3 +349,23 @@ fn bad(a: Account, x: Int) -> Account
 		t.Fatalf("E_CLAIM errors = %v, want exactly one (all: %v)", errs, violated.Errors)
 	}
 }
+
+// TestConstructionGuardHintTeachesProvingContext pins the M31 teaching hint:
+// when a construction-site field claim records a runtime guard, the INFO record
+// names the two static doors (a `when` branch and the caller's `requires`).
+func TestConstructionGuardHintTeachesProvingContext(t *testing.T) {
+	res := checkFixture(t, "types/open_account.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none (the claim is a runtime guard, not an error)", res.Errors)
+	}
+	checks := fieldChecks(res)
+	if len(checks) != 1 {
+		t.Fatalf("field checks = %v, want exactly one", checks)
+	}
+	joined := checks[0].Hint
+	for _, want := range []string{"runtime guard", "`when` branch", "`requires`"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hint missing %q: %q", want, joined)
+		}
+	}
+}

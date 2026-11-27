@@ -346,3 +346,37 @@ func TestProveInterpNonStringPartIsOpaque(t *testing.T) {
 		t.Errorf("skips missing the non-String-part reason:\n%s", joined)
 	}
 }
+
+// TestOpaqueCitationWording pins the session-74 wording fix: an intentionally
+// opaque verb citation is E_UNKNOWN whose hint says the claim is opaque by
+// design, and never suggests rewriting the claim (opacity is the design).
+func TestOpaqueCitationWording(t *testing.T) {
+	src := `fn sanitize(x: Int) -> Int
+  ensures redacts(result)
+{
+  x
+}
+`
+	res := proveTranslations(t, src)
+	c := claimByText(t, res, "ensures redacts(result)")
+	if !c.VC.OpaqueCitation {
+		t.Fatal("VC.OpaqueCitation = false, want true for a cited opaque verb")
+	}
+	e := c.Err()
+	if e == nil || e.Code != "E_UNKNOWN" {
+		t.Fatalf("Err() = %v, want E_UNKNOWN", e)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	for _, want := range []string{
+		"opaque by design",
+		"`belay proof` will not decide it",
+		"modelling seam",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hint missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "reduce the claim") {
+		t.Errorf("opaque wording must not suggest a rewrite:\n%s", joined)
+	}
+}

@@ -148,6 +148,22 @@ func saturated(v int64) bool { return v == posInf || v == negInf }
 
 func (t linTerm) isConst() bool { return t.ok && len(t.coeff) == 0 }
 
+// sameAs reports whether two linear terms denote the same computation: the
+// same coefficients, the same constant, and the same arithmetic/overflow
+// markers. Reflexive comparisons over such a term are decidable under wrapping
+// (M31); anything less is left to the interval prover.
+func (t linTerm) sameAs(o linTerm) bool {
+	if !t.ok || !o.ok || t.c != o.c || t.ovf != o.ovf || t.arith != o.arith || len(t.coeff) != len(o.coeff) {
+		return false
+	}
+	for v, k := range t.coeff {
+		if o.coeff[v] != k {
+			return false
+		}
+	}
+	return true
+}
+
 func (t linTerm) neg() linTerm {
 	if !t.ok {
 		return t
@@ -415,6 +431,19 @@ func (b *boundEnv) mayOverflow(t linTerm) bool {
 func (b *boundEnv) evalCompare(op string, l, r linTerm) claimTri {
 	if !l.ok || !r.ok {
 		return claimUnknown
+	}
+	// M31: a reflexive comparison compares the SAME linear term with itself.
+	// It is decidable even when that term can wrap at int64, because both sides
+	// are the same deterministic computation, so they produce the same wrapped
+	// value. This is what makes `ensures smt.eq(result, n)` with body `n`
+	// provable at `belay check` instead of reading as an alarming unproven.
+	if l.sameAs(r) {
+		switch op {
+		case "==", "<=", ">=":
+			return claimTrue
+		case "!=", "<", ">":
+			return claimFalse
+		}
 	}
 	// An arithmetic operand that can wrap at int64 makes interval reasoning
 	// unsound: the interval prover assumes monotone mathematical integers. When

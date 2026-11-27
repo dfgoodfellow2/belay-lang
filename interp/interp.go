@@ -1099,8 +1099,11 @@ func (in *Interp) evalInterp(env *Env, x *syntax.InterpStringExpr) (Value, *bela
 }
 
 func literal(x *syntax.LitBodyExpr) (Value, *belayerr.Err) {
-	if x.Kind == syntax.LitString {
+	switch x.Kind {
+	case syntax.LitString:
 		return StringValue(x.Text), nil
+	case syntax.LitBool:
+		return BoolValue(x.Text == "true"), nil
 	}
 	n, err := strconv.ParseInt(x.Text, 10, 64)
 	if err != nil {

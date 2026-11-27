@@ -1068,3 +1068,33 @@ func TestListJoinRuntimeError(t *testing.T) {
 		t.Fatalf("error = %q, want the offending index", res.err.Msg)
 	}
 }
+
+// TestBoolLiteralInterpolation pins M31: Bool literals are runtime values, so
+// they interpolate and branch like any other Bool.
+func TestBoolLiteralInterpolation(t *testing.T) {
+	res := runSource(t, `fn flag() -> Bool
+{
+  true
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = flag()
+  out.print("v=${a}")
+  when a {
+    1
+  } else {
+    0
+  }
+}
+`, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if res.out != "v=true\n" {
+		t.Fatalf("stdout = %q, want %q", res.out, "v=true\n")
+	}
+	if res.val != IntValue(1) {
+		t.Fatalf("value = %v, want 1", res.val)
+	}
+}

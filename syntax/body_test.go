@@ -107,7 +107,10 @@ func TestParseBodyErrors(t *testing.T) {
 		{"missing equals", "let x 1"},
 		{"statements without result", "let x = 1"},
 		{"two results", "1 2"},
-		{"when without else in value position", "when x { 1 }"},
+		// M31: a trailing `when` without else is an effect statement (implicit
+		// Unit body), so the value-position error is pinned with a `let`,
+		// where a missing `else` still leaves no value.
+		{"when without else in value position", "let ok = when x { 1 }"},
 		{"non-final bare expression", "x + 1\n2"},
 		{"call without close", "f(x"},
 	}
@@ -890,5 +893,49 @@ func TestInterpolationRejectedOutsideValues(t *testing.T) {
 				t.Fatalf("message = %q, want %q", derr.Msg, tc.wantSub)
 			}
 		})
+	}
+}
+
+// TestWhenExpressionConditionHint pins the M31 teaching hint: a bare
+// comparison as a `when` condition names the reviewed repair.
+func TestWhenExpressionConditionHint(t *testing.T) {
+	_, err := syntax.ParseBody("when a < b {\n  1\n} else {\n  0\n}", 1, 1)
+	if err == nil || err.Code != belayerr.EParse {
+		t.Fatalf("err = %v, want E_PARSE for an operator when condition", err)
+	}
+	joined := err.Msg + "\n" + strings.Join(err.Hints, "\n")
+	if !strings.Contains(joined, "name the predicate so it can be reviewed") {
+		t.Errorf("hint missing the naming lesson:\n%s", joined)
+	}
+	if !strings.Contains(joined, "`let a_first = a < b`") {
+		t.Errorf("hint missing the concrete repair:\n%s", joined)
+	}
+}
+
+// TestUnitBodyEndsWithEffect pins the M31 unit-body rule: a body whose final
+// statement is an effect has no result expression and is legal.
+func TestUnitBodyEndsWithEffect(t *testing.T) {
+	src := `out.print("audit")
+when is_positive(n) {
+  out.print("positive")
+}`
+	b := mustParseBody(t, src, 1, 1)
+	if b.HasResult {
+		t.Fatal("an effect-ending body must not invent a result expression")
+	}
+	if len(b.Stmts) != 2 || b.Stmts[1].Kind != syntax.StmtWhen {
+		t.Fatalf("stmts = %#v, want a call then a when statement", b.Stmts)
+	}
+	if got := syntax.RenderBody(b); got != src {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, src)
+	}
+}
+
+// TestBodyEndingInLetStillNeedsValue pins the boundary of the unit-body rule:
+// a body ending in a binding is still not a value.
+func TestBodyEndingInLetStillNeedsValue(t *testing.T) {
+	_, err := syntax.ParseBody("let x = 1", 1, 1)
+	if err == nil || err.Code != belayerr.EParse {
+		t.Fatalf("err = %v, want E_PARSE for a body ending in a let", err)
 	}
 }

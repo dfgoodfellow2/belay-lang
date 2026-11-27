@@ -33,6 +33,10 @@ type DisplayName struct {
 // assumption had to be dropped. An `unsat` result is still a proof for every
 // interpretation of those symbols; a `sat` model is only a counterexample when
 // Opaque is false.
+//
+// OpaqueCitation (M31) narrows that: it is set when a CITED verb fell through
+// to the uninterpreted path. The unknown verdict is by design then, and the
+// diagnostic teaches that instead of suggesting a rewrite.
 type VC struct {
 	File        string
 	Function    string
@@ -45,9 +49,12 @@ type VC struct {
 	Assumptions []string
 	Goal        string
 	Opaque      bool
-	Unencodable string // non-empty: the claim is outside the fragment
-	Skips       []Skip
-	Display     []DisplayName
+	// OpaqueCitation is set when an opaque cited verb made the claim
+	// undecidable (M31).
+	OpaqueCitation bool
+	Unencodable    string // non-empty: the claim is outside the fragment
+	Skips          []Skip
+	Display        []DisplayName
 	// Guards are the side conditions this claim depends on: a nonzero divisor
 	// (bitblast div/mod) or a no-overflow range fact (the fast Int path).
 	// guardedGoal makes the goal conditional on them, and a PROVEN verdict is
@@ -230,6 +237,10 @@ type vcContext struct {
 	// declared once when `len` is first used. They keep length arithmetic in the
 	// linear int64 range so concat/push guards are entailed.
 	lenAxioms []string
+	// opaqueCitation is set when a contract citation fell through to the
+	// uninterpreted-function path: the cited verb has no definition the prover
+	// can read, so the unknown verdict is by design, not a defect (M31).
+	opaqueCitation bool
 }
 
 // pendingGuard is a side condition collected during translation. expr is the
@@ -930,6 +941,8 @@ func (c *vcContext) translateVerb(v syntax.VerbInstance, lookup lookupFunc) (ter
 	if t, ok := c.baseConditionTerm(v.Name, args); ok {
 		return t, true, ""
 	}
+	// A cited verb with no readable definition is the opaque-by-design seam.
+	c.opaqueCitation = true
 	return c.opaqueFun(v.Name, args), true, ""
 }
 
@@ -1194,6 +1207,8 @@ func (c *vcContext) translateCall(x *syntax.CallExpr, lookup lookupFunc) (term, 
 	if t, ok := c.baseConditionTerm(x.Callee, args); ok {
 		return t, true, ""
 	}
+	// A cited call with no readable definition is the opaque-by-design seam.
+	c.opaqueCitation = true
 	return c.opaqueFun(x.Callee, args), true, ""
 }
 
@@ -2370,6 +2385,7 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 			vc.Assumptions = assumptions
 			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.OpaqueCitation = c.opaqueCitation
 			vc.uSort = c.uSort
 			vc.Display = c.display
 			vc.Skips = c.skips
@@ -2405,6 +2421,7 @@ func (e *fnEnv) contractVCsMode(mode smtMode) []*VC {
 			vc.Assumptions = assumptions
 			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.OpaqueCitation = c.opaqueCitation
 			vc.uSort = c.uSort
 			vc.Display = c.display
 			vc.Skips = c.skips
@@ -2531,6 +2548,7 @@ func (e *fnEnv) callVCsMode(body *syntax.Body, calls []Call, callees map[string]
 			vc.Assumptions = assumptions
 			vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
 			vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+			vc.OpaqueCitation = c.opaqueCitation
 			vc.uSort = c.uSort
 			vc.Display = c.display
 			vc.Skips = c.skips

@@ -63,6 +63,11 @@ type FieldCheck struct {
 	Claim        string `json:"claim"`
 	Line         int    `json:"line"`
 	Col          int    `json:"col"`
+	// Hint teaches the proving context at the moment of need (M31): the
+	// claim is still enforced by a runtime guard, and it becomes static proof
+	// inside a `when` branch that establishes it (or from the caller's
+	// `requires`).
+	Hint string `json:"hint,omitempty"`
 }
 
 // FunctionSummary is the per-function record produced by body checking and

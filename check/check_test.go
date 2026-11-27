@@ -864,3 +864,86 @@ fn f(s: String) -> Int
 		t.Fatalf("valid partition dispatch must check clean, got %v", res.Errors)
 	}
 }
+
+// TestUnitBodyFixture pins the M31 unit-body rule end to end: a body that ends
+// in effects (the audit_label pattern) checks green with `-> Unit` and no
+// sentinel return.
+func TestUnitBodyFixture(t *testing.T) {
+	res := checkFixture(t, "unit_body.belay")
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none for an effect-ending Unit body", res.Errors)
+	}
+}
+
+// TestEmptyNonUnitBodyRejected pins the M31 honesty check closing the
+// check-green/run-red hole: a body with no value cannot claim a non-Unit
+// return type.
+func TestEmptyNonUnitBodyRejected(t *testing.T) {
+	for _, src := range []string{
+		`fn f() -> Int
+{
+}
+`,
+		`fn f(out: PrintCapability, n: Int) -> Int
+{
+  out.print("x")
+  when is_positive(n) {
+    out.print("y")
+  }
+}
+`,
+	} {
+		res := checkSource(t, src)
+		var typeErrs belayerr.List
+		for _, e := range res.Errors {
+			if e.Code == belayerr.EType {
+				typeErrs = append(typeErrs, e)
+			}
+		}
+		if len(typeErrs) != 1 {
+			t.Fatalf("E_TYPE errors = %v, want exactly one (all: %v)", typeErrs, res.Errors)
+		}
+		joined := typeErrs[0].Msg + "\n" + strings.Join(typeErrs[0].Hints, "\n")
+		if !strings.Contains(joined, "Unit") || !strings.Contains(joined, "Int") {
+			t.Errorf("diagnostic must name both types:\n%s", joined)
+		}
+	}
+}
+
+// TestBoolLiteralChecksGreen pins M31 Bool literals in body position.
+func TestBoolLiteralChecksGreen(t *testing.T) {
+	res := checkSource(t, `fn flag() -> Bool
+{
+  true
+}
+
+fn not_flag() -> Bool
+{
+  false
+}
+`)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors = %v, want none for Bool literals", res.Errors)
+	}
+}
+
+// TestBoolLiteralTypeMismatch pins that a Bool literal is really Bool, not Int.
+func TestBoolLiteralTypeMismatch(t *testing.T) {
+	res := checkSource(t, `fn f() -> Int
+{
+  true
+}
+`)
+	var typeErrs belayerr.List
+	for _, e := range res.Errors {
+		if e.Code == belayerr.EType {
+			typeErrs = append(typeErrs, e)
+		}
+	}
+	if len(typeErrs) != 1 {
+		t.Fatalf("E_TYPE errors = %v, want exactly one (all: %v)", typeErrs, res.Errors)
+	}
+	if !strings.Contains(typeErrs[0].Msg, "Bool") || !strings.Contains(typeErrs[0].Msg, "Int") {
+		t.Errorf("message = %q, want a Bool/Int mismatch", typeErrs[0].Msg)
+	}
+}

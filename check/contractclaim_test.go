@@ -108,3 +108,61 @@ func TestCheckLawClaimNotSilentGreen(t *testing.T) {
 		t.Errorf("claim = %q, want the law's claim text", found.Claim)
 	}
 }
+
+// TestCheckContractClaimReflexiveIdentity pins the session-74 teaching fix:
+// `ensures smt.eq(result, n)` with body `n` is the same linear term on both
+// sides, so the z3-free prover DECIDES it at `belay check` (proven), instead of
+// reading as an alarming unproven.
+func TestCheckContractClaimReflexiveIdentity(t *testing.T) {
+	res := checkSource(t, `fn identity(n: Int) -> Int
+  ensures smt.eq(result, n)
+{
+  n
+}
+`)
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1: %#v", len(res.Claims), res.Claims)
+	}
+	c := res.Claims[0]
+	if c.Status != check.ClaimProven {
+		t.Fatalf("status = %s, want proven; an identity is decidable at check (reason: %s)", c.Status, c.Reason)
+	}
+	if c.Reason != "" {
+		t.Errorf("reason = %q, want empty for a decided claim", c.Reason)
+	}
+}
+
+// TestCheckContractClaimUnboundedStaysUnproven pins the honest boundary the
+// reflexive decision must not cross: a genuinely unbounded relation over an
+// unconstrained parameter is still unproven.
+func TestCheckContractClaimUnboundedStaysUnproven(t *testing.T) {
+	res := checkSource(t, `fn nonnegative(n: Int) -> Int
+  ensures smt.ge(result, 0)
+{
+  n
+}
+`)
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1: %#v", len(res.Claims), res.Claims)
+	}
+	if got := res.Claims[0].Status; got != check.ClaimUnproven {
+		t.Fatalf("status = %s, want unproven (an unbounded relation is outside the interval fragment)", got)
+	}
+}
+
+// TestCheckContractClaimUnboundedProductStaysUnproven pins the same boundary
+// for an overflow-possible product term.
+func TestCheckContractClaimUnboundedProductStaysUnproven(t *testing.T) {
+	res := checkSource(t, `fn doubled(n: Int) -> Int
+  ensures smt.le(result, n)
+{
+  n * 2
+}
+`)
+	if len(res.Claims) != 1 {
+		t.Fatalf("claims = %d, want 1: %#v", len(res.Claims), res.Claims)
+	}
+	if got := res.Claims[0].Status; got != check.ClaimUnproven {
+		t.Fatalf("status = %s, want unproven (n * 2 can overflow int64)", got)
+	}
+}
