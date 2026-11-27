@@ -1010,6 +1010,14 @@ later: it would turn the measurement into exactly the surveillance this
 language exists to prevent. A diagnostic that must phone home to improve is a
 diagnostic that has already broken the promise.
 
+**Real vs deferred.** Real and pinned: the obligations artifact and its stable
+empty shape, caller-context discharge for `fn`/`route`/`impl`, stable IDs on
+every diagnostic JSON, and the opt-in append-only JSONL log. Deferred: an
+obligations view for `belay proof`'s solver-only unknowns (the fast gate's list
+is deliberately the check surface), content-addressed diagnostic IDs across
+different streams, and any built-in telemetry upload — the last is not deferred
+work but a design exclusion.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
@@ -1034,7 +1042,7 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
-## Status: M32
+## Status: M33
 
 | Piece | State |
 |---|---|
@@ -1224,6 +1232,13 @@ base kept small and machine-checked.
 | Hard-linked files (`st_nlink > 1`) are `E_FS_CONFINE` for read and write; writes verify before truncation (M32) | done |
 | FIFOs, sockets, and device nodes are `E_FS_CONFINE` before I/O; a FIFO cannot block a run outside fuel (M32) | done |
 | w3-01 hostile-foreign and w3-02 hard-link/FIFO fixtures are rejected; scratch read/write still works (M32) | done |
+| `belay check --obligations` writes `obligations.json`: every unproven claim as `{surface, kind, claim, reason, what_would_decide_it}` (M33) | done |
+| The work list omits proven claims and decided violations (a violation is an exit-2 diagnostic); the exit code is unchanged (M33) | done |
+| Construction field claims discharge from the caller's `requires` (impl union) before any runtime guard is recorded — the Dafny well-formedness model (M33) | done |
+| Discharge is monotone: non-implying `requires` keep the guard, and `when`-established constructions stay proven (M33) | done |
+| Every diagnostic JSON carries a stable `id`: code + per-code ordinal in surface order (`E_TAINT-1`) (M33) | done |
+| `belay check --diag-log FILE` appends `{id, code, surface}` JSONL; off by default, local-only, append-only (M33) | done |
+| Telemetry contract: local-only default, opt-in sharing, never automatic — the compiler ships only stable IDs (M33) | documented |
 | Canonical formatter with round-trip guarantee | done |
 | Structured errors (`E_PARSE`, `E_UNMATCHED_WORD`, `E_COLLISION`, `E_TYPE`, `E_CLAIM`, `E_INTERFACE`, `E_PRIVATE`, `E_TAINT`, `E_RESULT`, `E_DISPATCH`, `E_HOLE`, `E_NO_CAP`, `E_GET_SAFETY`, `E_FUEL`, `E_RUNTIME`, `E_FOREIGN`, `E_NO_MAIN`, `E_BUILD`, `E_DEADLOCK`, `E_FS_CONFINE`, `E_COUNTEREXAMPLE`, `E_UNKNOWN`) | done |
 | CLI driver: `fmt` (`-w`), `parse`, `check`, `proof`, `run`, `test`, `build`, `migrate` (`-w`) | done |
@@ -2134,7 +2149,8 @@ belay/
                              #   M23 modern file shapes, dotted operands,
                              #   conditional $ escape, REVIEW placeholders
   fmt/fmt.go                 # canonical formatter
-  errors/errors.go           # structured errors, JSON, did-you-mean
+  errors/errors.go           # structured errors, JSON, did-you-mean; M33 stable
+                             #   diagnostic IDs (code + per-code ordinal)
   testdata/report.belay      # worked example 1: Apsis student report
   testdata/run_demo.belay    # the first `belay run` fixture (the gym end to end)
   testdata/chan_roundtrip.belay # M27 channel contract: PROVEN value law
