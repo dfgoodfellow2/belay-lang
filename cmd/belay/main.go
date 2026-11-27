@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/belay-lang/belay/check"
@@ -309,8 +310,9 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable; accepted for `run` symmetry)")
 	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
+	obligations := fs.Bool("obligations", false, "write obligations.json: every unproven claim as the agent's work list (M33)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -359,7 +361,9 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
+	var obligationsOut []check.Obligation
 	for _, pf := range project.Files {
+		obligationsOut = append(obligationsOut, check.ObligationsForFile(pf.Name, pf.Result)...)
 		if len(pf.Errors) > 0 {
 			continue
 		}
@@ -368,7 +372,40 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = atLeast(code, 1)
 		}
 	}
+
+	// M33: the obligations list is a first-class named artifact, derived from
+	// the same claims and FieldChecks the summary already carries. Writing it
+	// never changes the gate's exit code (it is a work list, not a verdict);
+	// only an I/O failure does.
+	if *obligations {
+		if err := writeObligations("obligations.json", obligationsOut); err != nil {
+			fmt.Fprintf(stderr, "belay check: write obligations.json: %v\n", err)
+			code = atLeast(code, 1)
+		}
+	}
 	return code
+}
+
+// obligationFile is the obligations.json document. The array is always present
+// (an empty list, never null) so an agent can consume the shape unconditionally.
+type obligationFile struct {
+	Obligations []check.Obligation `json:"obligations"`
+}
+
+// writeObligations writes the obligations document atomically enough for a
+// work-list consumer: a full rewrite to a fixed path, with a stable key order.
+func writeObligations(path string, obligations []check.Obligation) error {
+	if obligations == nil {
+		obligations = []check.Obligation{}
+	}
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(obligationFile{Obligations: obligations}); err != nil {
+		return err
+	}
+	return writeFile(path, []byte(buf.String()))
 }
 
 // runProof parses files (or stdin) as one project, generates verification

@@ -945,3 +945,151 @@ func TestRunCheckFieldGuardHint(t *testing.T) {
 		}
 	}
 }
+
+// obligationsCLISource has one unproven obligation of every kind and no
+// diagnostics: an unproven contract claim, an unproven law, and a
+// construction-site runtime field guard.
+const obligationsCLISource = `type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+law nonnegative:
+  for n: Int
+  0 <= n
+
+fn unbounded(x: Int, y: Int) -> Int
+  requires is_positive(x)
+  ensures is_positive(y)
+{
+  x
+}
+
+fn open(owner: String, deposit: Int) -> Account
+{
+  Account(owner: owner, balance: deposit)
+}
+`
+
+// obligationsDoc mirrors the artifact's JSON shape without importing check:
+// the shape is the contract, so the test pins it literally.
+type obligationsDoc struct {
+	Obligations []struct {
+		Surface string `json:"surface"`
+		Kind    string `json:"kind"`
+		Claim   string `json:"claim"`
+		Reason  string `json:"reason"`
+		Decide  string `json:"what_would_decide_it"`
+	} `json:"obligations"`
+}
+
+func decodeObligations(t *testing.T, path string) obligationsDoc {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var doc obligationsDoc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode %s: %v\n%s", path, err, data)
+	}
+	return doc
+}
+
+// TestRunCheckObligationsArtifact pins the M33 output contract: the flag writes
+// a named list of exactly the unproven claims, keyed by surface, while stdout
+// and the exit code are unchanged. Without the flag, no artifact appears.
+func TestRunCheckObligationsArtifact(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "obligations.belay")
+	if err := os.WriteFile(src, []byte(obligationsCLISource), 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	t.Chdir(dir)
+
+	code, stdout, stderr := runCLI(t, "", "check", src)
+	if code != 0 {
+		t.Fatalf("exit without flag = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !decodeSummary(t, strings.TrimSpace(stdout)).OK {
+		t.Fatalf("summary not ok: %q", stdout)
+	}
+	if _, err := os.Stat("obligations.json"); !os.IsNotExist(err) {
+		t.Fatalf("obligations.json exists without the flag: %v", err)
+	}
+
+	code, stdout, stderr = runCLI(t, "", "check", "--obligations", src)
+	if code != 0 {
+		t.Fatalf("exit with flag = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !decodeSummary(t, strings.TrimSpace(stdout)).OK {
+		t.Fatalf("summary not ok: %q", stdout)
+	}
+
+	doc := decodeObligations(t, "obligations.json")
+	if len(doc.Obligations) != 3 {
+		t.Fatalf("obligations = %#v, want exactly 3", doc.Obligations)
+	}
+	seen := make(map[string]bool, len(doc.Obligations))
+	for _, o := range doc.Obligations {
+		if !strings.Contains(o.Surface, "obligations.belay:") {
+			t.Errorf("surface = %q, want file:line", o.Surface)
+		}
+		if o.Claim == "" {
+			t.Errorf("obligation %#v has no claim text", o)
+		}
+		if o.Decide == "" {
+			t.Errorf("obligation %#v has no what-would-decide-it line", o)
+		}
+		seen[o.Kind] = true
+	}
+	for _, kind := range []string{"contract", "law", "field-claim-guard"} {
+		if !seen[kind] {
+			t.Errorf("no %q obligation in %#v", kind, doc.Obligations)
+		}
+	}
+}
+
+// TestRunCheckObligationsEmptyShape: a clean file with no claims yields the
+// stable empty-array shape, not null, so consumers iterate unconditionally.
+func TestRunCheckObligationsEmptyShape(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "clean.belay")
+	if err := os.WriteFile(src, []byte("fn one() -> Int { 1 }\n"), 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	t.Chdir(dir)
+
+	if code, _, stderr := runCLI(t, "", "check", "--obligations", src); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	data, err := os.ReadFile("obligations.json")
+	if err != nil {
+		t.Fatalf("read obligations.json: %v", err)
+	}
+	if !strings.Contains(string(data), `"obligations": []`) {
+		t.Fatalf("artifact = %s, want the stable empty-array shape", data)
+	}
+	if doc := decodeObligations(t, "obligations.json"); doc.Obligations == nil || len(doc.Obligations) != 0 {
+		t.Fatalf("obligations = %#v, want an empty slice", doc.Obligations)
+	}
+}
+
+// TestRunCheckObligationsDoesNotChangeExit: the list is a work list, not a
+// verdict. A failing check keeps exit 2 with the flag set.
+func TestRunCheckObligationsDoesNotChangeExit(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "bad.belay")
+	if err := os.WriteFile(src, []byte("fn bad() -> Int { \"no\" }\n"), 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	t.Chdir(dir)
+
+	code, _, stderr := runCLI(t, "", "check", "--obligations", src)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (a type error is still a program error); stderr %q", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_TYPE") {
+		t.Fatalf("stderr = %q, want E_TYPE", stderr)
+	}
+}

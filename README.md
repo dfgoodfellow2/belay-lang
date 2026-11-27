@@ -881,6 +881,60 @@ grant (M5a's coarsening still stands) and a virtual-tree view of the scratch
 directory for foreigns that want portable absolute paths (the scratch is empty
 and cwd-relative by design).
 
+## M33 the work list: obligations, caller-context proofs, and measured diagnostics
+
+M33 turns surfaces the compiler already produces into the agent loop's explicit
+output contract. Nothing here adds analysis machinery: the artifacts are stable
+projections of the claims, guards, and diagnostics the checker already records.
+
+### Batch 1 — the obligations list (the agent's work list)
+
+`belay check` has always reported advisory `claims` and `field_checks` inline.
+M33 makes that work list a first-class named artifact:
+
+```sh
+belay check --obligations app.belay   # writes ./obligations.json
+```
+
+The file contains every claim the fast gate did **not** decide, one object per
+obligation, with a deterministic order (contract/law claims in declaration
+order, then construction guards in body order):
+
+```json
+{
+  "obligations": [
+    {
+      "surface": "app.belay:14",
+      "kind": "contract",
+      "claim": "ensures is_positive(y)",
+      "reason": "not decided by the interval prover (unbounded or overflow-possible term)",
+      "what_would_decide_it": "bound the input via `requires`, or run `belay proof`"
+    },
+    {
+      "surface": "app.belay:22",
+      "kind": "field-claim-guard",
+      "claim": "balance >= 0",
+      "reason": "not decided locally at the construction site; a runtime guard enforces it",
+      "what_would_decide_it": "establish it from the caller's `requires` or the `when` branch that proves it (the runtime guard is the fallback)"
+    }
+  ]
+}
+```
+
+- **`kind`** is `contract`, `law`, or `field-claim-guard`. Proven claims never
+  appear (no action needed), and a decided **violation** never appears: it is a
+  diagnostic with exit 2, not a work item — the gate already failed.
+- **`surface`** is `file:line`, the unit an agent opens and edits.
+- **`what_would_decide_it`** names the shortest honest next move. It never
+  suggests weakening the claim.
+- **The exit code is unchanged.** The list is a work list, not a verdict: a
+  clean file with obligations still exits 0, and a failing check still exits 2.
+  A clean file with no claims writes the stable `{"obligations": []}` shape.
+
+This is the four-command loop's output contract: `check` is the fast gate,
+`obligations.json` is what remains, and each object names the command or the
+proof context that closes it.
+
 ## The pitch
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
@@ -1775,6 +1829,7 @@ go run ./cmd/belay check testdata/project/caps/callee.belay testdata/project/cap
 go run ./cmd/belay check testdata/project/get/unsafe.belay  # E_GET_SAFETY
 go run ./cmd/belay check testdata/taint/injection.belay     # E_TAINT (flagship)
 go run ./cmd/belay check testdata/taint/sanitized.belay     # clean: explicit sanitize
+go run ./cmd/belay check --obligations testdata/types/open_account.belay  # writes obligations.json (M33)
 go run ./cmd/belay check testdata/project/collide/a.belay testdata/project/collide/b.belay  # cross-file E_COLLISION
 go run ./cmd/belay run testdata/run_demo.belay           # gym effects + final value, exit 0
 go run ./cmd/belay run backend/testdata/differential/strings.belay  # M10 strings: concat, byte len, quote
@@ -1920,6 +1975,9 @@ belay/
                              #   fixed arity, argument sorts, positional labels
   check/construct.go         # construction checking, field access typing, path
                              #   assumptions; M25 enum field reads are E_TYPE
+  check/obligations.go       # M33: the obligations work list derived from
+                             #   unproven claims + construction guards
+                             #   (`belay check --obligations`)
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   module table/expose validation/qualified calls (M19),
