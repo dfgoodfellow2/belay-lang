@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/belay-lang/belay/check"
@@ -125,6 +126,47 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(paths) == 1 {
 		path = paths[0]
 	}
+
+	// M39/S2: a governed flag only SELECTS among the grants a human
+	// pre-authorized in `.belay-policy`. Resolve the canonical file from the
+	// source (upward, exactly like `.belay-audit`) before any authority-granting
+	// decision. A flag without its grant is E_POLICY; the repair is the human's.
+	// The `--as` selector and its demo-only E_WORLD check ran above, so a usage
+	// error keeps its local diagnosis.
+	var governed []string
+	if *allowUnaudited {
+		governed = append(governed, "--allow-unaudited-trusted")
+	}
+	if *fsReal {
+		governed = append(governed, "--fs-real")
+	}
+	if len(foreignEnv) > 0 {
+		governed = append(governed, "--foreign-env")
+	}
+	if asRole != "" {
+		governed = append(governed, "--as")
+	}
+	if *noEnforce {
+		governed = append(governed, "--no-enforce")
+	}
+	policy := check.ResolvePolicy(path)
+	if !enforcePolicy(policy, governed, stderr) {
+		return 2
+	}
+	if line := policyArgonInvalidLine(policy); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
+	if line := policyArgonDuplicateLine(policy); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
+	// The Argon2 ceiling is policy authority, not ambient environment. A run
+	// that forwards BELAY_ARGON_MAX_MIB by name must declare `argon_max_mib`
+	// in the policy; otherwise the shell value would be the authority.
+	if stringListContains(foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
+		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling)})
+		return 2
+	}
+
 	name, src, err := readInput(path, stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "belay run: read %s: %v\n", name, err)
@@ -200,11 +242,20 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, werr)
 		return 2
 	}
+	env := envAllowlist(foreignEnv)
+	if policy.ArgonMaxMiB > 0 {
+		// The policy value wins over an ambient name; the ceiling is the
+		// human's reviewed number, not whatever the shell happens to hold.
+		if env == nil {
+			env = map[string]string{}
+		}
+		env["BELAY_ARGON_MAX_MIB"] = strconv.Itoa(policy.ArgonMaxMiB)
+	}
 	harness := &interp.Harness{
 		Binaries:           map[string]string(foreigns),
 		Enforce:            !*noEnforce,
 		Timeout:            *foreignTimeout,
-		Env:                envAllowlist(foreignEnv),
+		Env:                env,
 		ExpectedBinaryHash: project.AuditBinaryPins(),
 	}
 	gym.SetForeignHarness(harness)
@@ -229,11 +280,19 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// M39/S2: a run granted real host-filesystem I/O must say so. The grant
-	// line names the confinement (the world's resolved roots) before any body
-	// effect, so the executing artifact's provenance is never mistaken for the
-	// fully sandboxed tier. This is the trusted surface made audible; the
-	// policy pre-authorization line follows once the grant is a file (M39b).
+	// M39/S2: every governed grant is recorded with the human-owned file that
+	// pre-authorized it. The lines precede any body effect, so the executing
+	// artifact's authority is auditable from its own output.
+	for _, line := range policyPreambleLines(policy, governed) {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
+		}
+	}
+
+	// A run granted real host-filesystem I/O must also say what confines it:
+	// the world's resolved roots. The sandbox tier emits no such line, so the
+	// two tiers are no longer indistinguishable in their output.
 	if *fsReal {
 		if _, err := fmt.Fprintf(stdout, "fs: real host I/O confined to declared roots [%s]\n", strings.Join(roots, ", ")); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)

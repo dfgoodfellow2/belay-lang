@@ -1419,11 +1419,13 @@ rules are cited by pillar+letter. The full text lives in the design note
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
   next move; **A2** knobs are declared, not ambient.
 
-**The `.belay-policy` pattern (S2) — DECIDED, NOT LANDED.** Dangerous-operation
-flags (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`) will
-only *select* among grants pre-authorized in a human-owned `.belay-policy` file;
-an agent-created policy is refused. Until it lands, the flags remain the trusted
-surface exactly as documented below. This is a named follow-up, not a claim.
+**The `.belay-policy` pattern (S2) — LANDED (M39).** Dangerous-operation flags
+(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
+`--no-enforce`) only *select* among grants pre-authorized in a human-owned
+`.belay-policy` file; an agent-created policy in a source directory is refused.
+A governed flag without its grant is `E_POLICY`. See § M39 for the inventory,
+the file format, and the resolution rule; the soundness ledger is § Soundness
+retractions.
 
 ### Soundness retractions (P3)
 
@@ -2972,8 +2974,14 @@ a **fixed** user table (not seed-derived, so tests are stable):
 account-existence oracle. Success rotates to a fresh server-side session id.
 `principal(session)` reads the current identity from the live store;
 `logout(session)` deletes it and is **idempotent** (always `Result.ok(())`);
-`verify_csrf` is a minimal placeholder whose real synchronizer-token rule is
-M36b.
+`verify_csrf` in the gym is the **test tier**: it accepts the literal token
+`demo-csrf-<subject>` (for example `demo-csrf-s1`) and rejects every other
+value with `AuthError.csrf`; on success it returns the session with its write
+bit set. This spelling is a documented test convenience, not a security claim.
+The production tier (`go.auth_core`) derives its synchronizer token from the
+session `jti` under the core's separate HMAC domain (`authcore/session.go`) and
+never accepts the demo spelling. A production program must not depend on
+`demo-csrf-*`.
 
 `belay run --as student|teacher|admin` is a **test-harness** identity: it binds
 the seeded Principal, prints a loud banner (`identity: s1 (Student, scope
@@ -3288,3 +3296,92 @@ one artifact pins that artifact's hash in its own grant. The scope wire key
 (`scope`) and the Belay record field (`scope_value`, because `scope` is a
 declaration keyword) are aliased: the core emits both, the runtime prefers
 `scope`, and the harness/backend fall back to `scope_value`.
+
+## M39 the policy file (human grants are files, not flags)
+
+M39 lands `.belay-policy`, the dangerous-operation counterpart to
+`.belay-audit`. It also closes four rule-compliance findings: the silent
+`--fs-real` tier, the missing P3 ledger, the silently-discarded Argon2 ceiling
+configuration, and the ambient `BELAY_ARGON_MAX_MIB` knob.
+
+### The governed-flag inventory (closed)
+
+These five flags are the whole dangerous-operation surface. Each is a
+**selection** among grants a human pre-authorized; the flag itself never creates
+authority.
+
+| Flag | Commands | Authority granted |
+|---|---|---|
+| `--allow-unaudited-trusted` | `check`, `proof`, `run` | accept `foreign trusted` with no `.belay-audit` grant; also accepts a sibling grant |
+| `--fs-real` | `run` | real host filesystem I/O, confined to the world's declared `fs_root` directories |
+| `--foreign-env NAME` | `run` | forward one named environment variable to trusted foreigns |
+| `--as ROLE` | `run` | bind a seeded test-harness Principal in the demo world |
+| `--no-enforce` | `run` | skip OS isolation for sandboxed foreigns |
+
+Adding a sixth governed flag is a design decision: the inventory lives in
+`check.GovernedFlags` and is mirrored here.
+
+### The file
+
+```text
+# .belay-policy — human-owned; agents must not edit this file
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce
+argon_max_mib 256
+```
+
+- One `grant <flag>` line per governed flag. An unknown name or flag grants
+  nothing (fail closed): a typo cannot widen authority.
+- `argon_max_mib <N>` is the Argon2 memory ceiling the driver forwards to the
+  trusted `go.auth_core` foreign. Valid range: 19..1024 MiB. An out-of-range or
+  unparseable value keeps the 128 MiB default and is reported loudly on stderr;
+  the first reviewable line wins, and a duplicate is reported and ignored.
+  This **moves M38's ceiling override out of ambient environment**: the policy
+  value is the authority, and a run that forwards `BELAY_ARGON_MAX_MIB` by name
+  without an `argon_max_mib` grant is `E_POLICY`.
+- The file is resolved UPWARD from the source to the repository root, exactly
+  like `.belay-audit`: the outermost file inside the nearest `.git` is
+  canonical. A `.belay-policy` in the source's own directory is agent-writable
+  territory and is always refused; there is no escape flag, because the escape
+  would itself need policy authority.
+
+### E_POLICY
+
+A governed flag without its grant is `E_POLICY` (exit 2) at every door that
+accepts it. The message names the flag; the hints say the grant is not
+pre-authorized and instruct the agent to ask the human to add the line. The
+command line never suggests self-authorization.
+
+### The loud preamble
+
+`belay run` records each governed grant and its authorizing file before any
+body effect:
+
+```text
+policy: grant --fs-real pre-authorized by /repo/.belay-policy
+fs: real host I/O confined to declared roots [/repo/data]
+```
+
+The `--as` banner, the `--no-enforce` degradation warning, and the trusted-tier
+harness lines continue to appear as before. The sandbox tier emits no `fs:`
+grant line, so the two filesystem tiers are no longer indistinguishable in
+their output.
+
+### The other compliance fixes
+
+- **The soundness-retraction ledger** is § Soundness retractions above
+  (M22/M26/M34), referenced from P3's rule text.
+- **Unavailable auth evidence carries a reason.** `authcore.Evidence.reason`
+  names the configuration failure (malformed `BELAY_AUTH_USERS`, missing
+  `BELAY_AUTH_KEY`) and `cmd/auth-core` echoes it to stderr; the status remains
+  `unavailable`, which is still a value the caller handles.
+- **The demo CSRF scheme is a claim.** The gym's test-tier token is
+  `demo-csrf-<subject>`; the production foreign derives its token from the
+  session `jti`. Both spellings are documented where `verify_csrf` is
+  described.
+- **`belay proof` records an empty selection.** A claim-free file prints
+  `proof: nothing considered (no contract claims or laws in the input)` after
+  the zero counts, instead of leaving the emptiness implicit.

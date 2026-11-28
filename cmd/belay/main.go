@@ -347,6 +347,16 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(sources) > 0 {
 		anchor = sources[0].Name
 	}
+	// M39/S2: the escape is a selection among human pre-authorized grants, not
+	// an authority the command line can create. Resolve the canonical policy
+	// from the first source and refuse an un-granted flag with E_POLICY.
+	var governed []string
+	if *allowUnaudited {
+		governed = append(governed, "--allow-unaudited-trusted")
+	}
+	if !enforcePolicy(check.ResolvePolicy(anchor), governed, stderr) {
+		return 2
+	}
 	project := gateProject(sources, *world, check.ProjectOptions{
 		AuditAnchor:           anchor,
 		AllowUnauditedTrusted: *allowUnaudited,
@@ -532,6 +542,16 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 
+	// M39/S2: `--allow-unaudited-trusted` is refused unless the human-owned
+	// `.belay-policy` pre-authorized it. The policy resolves upward from the
+	// first source, exactly as `.belay-audit` does.
+	var governed []string
+	if *allowUnaudited {
+		governed = append(governed, "--allow-unaudited-trusted")
+	}
+	if !enforcePolicy(check.ResolvePolicy(sources[0].Name), governed, stderr) {
+		return mergeProofCode(code, 2)
+	}
 	project := check.LoadProjectInWorldWithOptions(sources, "demo", check.ProjectOptions{
 		AuditAnchor:           sources[0].Name,
 		AllowUnauditedTrusted: *allowUnaudited,
@@ -590,6 +610,13 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "proof: %d proven, %d unknown, %d violated, %d vacuous\n",
 		res.Proven, res.Unknown, res.Violated, res.Vacuous)
+	if res.TotalClaims() == 0 {
+		// M39/P2: an empty selection is recorded explicitly instead of leaving
+		// the zero counts to imply it. This is not a failure (there was nothing
+		// to prove) and not a synthetic pass: the record says exactly what
+		// happened. It mirrors `belay test`'s `unsampleable` honesty.
+		fmt.Fprintln(stdout, "proof: nothing considered (no contract claims or laws in the input)")
+	}
 
 	switch {
 	case res.Violated > 0:

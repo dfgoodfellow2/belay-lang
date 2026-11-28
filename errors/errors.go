@@ -181,6 +181,14 @@ const (
 	// silently changing their signatures.
 	EFSConfine Code = "E_FS_CONFINE"
 
+	// EPolicy reports a dangerous-operation flag passed without a matching
+	// grant in the human-owned `.belay-policy` file (M39, S2). The flag is a
+	// selection among pre-authorized grants, never the grant itself: no
+	// amount of source or command-line spelling can confer the authority. The
+	// repair is always the human's, so the hints say so and name the line to
+	// add. `check`, `proof`, and `run` exit 2.
+	EPolicy Code = "E_POLICY"
+
 	// ENoIdentity reports a declaration that uses identity-bound authority
 	// (a capability/interface whose closure carries `binds_identity`) without
 	// declaring a `Principal` parameter (M36a, rule R3). The misconfiguration
@@ -647,6 +655,37 @@ func ForeignNoBinary(line, col int, name string) *Err {
 			"the binary speaks one line-delimited JSON request on stdio per invocation",
 			"a foreign that is declared but never called needs no binary",
 		})
+}
+
+// PolicyUnauthorized builds an E_POLICY diagnostic for a governed flag used
+// without a matching `grant <flag>` line in the human-owned `.belay-policy`
+// (M39, S2). flag is the exact governed spelling (`--fs-real`); grant is the
+// policy line to add (`--fs-real`, or `argon_max_mib`). root is the directory
+// of the canonical policy when one was resolved; sibling is a refused
+// agent-writable policy beside the source when one was present.
+//
+// The repair belongs to the human: the hints never suggest self-authorization.
+func PolicyUnauthorized(line, col int, flag, root, sibling string) *Err {
+	line_ := "grant " + flag
+	if !strings.HasPrefix(flag, "--") {
+		line_ = flag + " <N>"
+	}
+	hints := []string{
+		"the grant is not pre-authorized; ask the human to add it to .belay-policy",
+		"add `" + line_ + "` to the project's .belay-policy (human-owned, above the source)",
+		"a flag only selects among the grants a human pre-authorized; it never creates authority",
+		"governed flags: " + joinComma([]string{
+			"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce",
+		}) + ", and argon_max_mib <N>",
+	}
+	if root != "" {
+		hints = append(hints, "resolved policy: "+root+"/.belay-policy")
+	}
+	if sibling != "" {
+		hints = append(hints, "a `.belay-policy` beside the source ("+sibling+") is in agent-writable territory and was refused")
+	}
+	return newErr(EPolicy, line, col,
+		"`"+flag+"` is not pre-authorized by `.belay-policy`", hints)
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`

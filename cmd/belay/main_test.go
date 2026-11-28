@@ -34,6 +34,45 @@ func writeTemp(t *testing.T, name, content string) string {
 	return path
 }
 
+// writeRepoProgram lays out a fake repository (a `.git` marker at the root and
+// a human-owned `.belay-policy` there) with the program in src/. The policy
+// lives ABOVE the source, which is the only human-owned location; grants are
+// the `grant <flag>` lines to pre-authorize. It returns the program path.
+func writeRepoProgram(t *testing.T, name, content string, grants ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var policy strings.Builder
+	policy.WriteString("# .belay-policy — human-owned (test fixture)\n")
+	for _, grant := range grants {
+		if strings.HasPrefix(grant, "argon_max_mib") {
+			policy.WriteString(grant + "\n")
+			continue
+		}
+		policy.WriteString("grant " + grant + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".belay-policy"), []byte(policy.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "src")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// policyPathFor returns the canonical .belay-policy path above a program
+// written by writeRepoProgram.
+func policyPathFor(program string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(program)), ".belay-policy")
+}
+
 func decodeSummary(t *testing.T, line string) summary {
 	t.Helper()
 	var s summary

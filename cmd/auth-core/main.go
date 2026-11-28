@@ -78,43 +78,46 @@ func main() {
 
 // dispatch runs one auth op. A configuration or parse failure is
 // `unavailable` evidence (a value), not an ok:false protocol error: the caller
-// must see an AuthError it can handle.
+// must see an AuthError it can handle. The evidence also carries the reason,
+// and the reason is echoed to stderr, so an operator sees WHY the core is
+// unavailable instead of a bare status (M39/S1/A1). Neither the reason nor the
+// stderr line ever includes a password, token, or key.
 func dispatch(op string, args map[string]json.RawMessage) (authcore.Evidence, error) {
 	users, uerr := authcore.LoadUsers(os.Getenv("BELAY_AUTH_USERS"))
 	if uerr != nil {
-		return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+		return unavailable(uerr.Error()), nil
 	}
 	store, serr := authcore.NewSessionStoreFromEnv()
 
 	switch op {
 	case "login":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		return authcore.Login(users, store, argString(args, "id"), argString(args, "secret"), authcore.TTLFromEnv()), nil
 	case "validate":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		return authcore.ValidateToken(store, tokenArg(args)), nil
 	case "destroy":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		return authcore.DestroyToken(store, tokenArg(args)), nil
 	case "bind":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		return authcore.Bind(store, tokenArg(args)), nil
 	case "verify_csrf":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		return authcore.VerifyCSRF(store, tokenArg(args), csrfArg(args)), nil
 	case "oidc":
 		if serr != nil {
-			return authcore.Evidence{Status: authcore.StatusUnavailable}, nil
+			return unavailable(serr.Error()), nil
 		}
 		cfg := authcore.OIDCConfig{
 			JWKS:     []byte(os.Getenv("BELAY_OIDC_JWKS")),
@@ -128,6 +131,16 @@ func dispatch(op string, args map[string]json.RawMessage) (authcore.Evidence, er
 	default:
 		return authcore.Evidence{}, fmt.Errorf("unknown auth op")
 	}
+}
+
+// unavailable renders a configuration failure as evidence the caller can
+// handle, carrying the reason and reporting it to the operator's stderr. The
+// status stays `unavailable`; the detail is additive, never a protocol error.
+func unavailable(reason string) authcore.Evidence {
+	if reason != "" {
+		fmt.Fprintln(os.Stderr, "auth-core: unavailable: "+reason)
+	}
+	return authcore.Evidence{Status: authcore.StatusUnavailable, Reason: reason}
 }
 
 // tokenArg reads the opaque session token. The audited declaration names its

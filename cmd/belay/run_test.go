@@ -188,10 +188,9 @@ fn main(fs: FsCapability, out: PrintCapability) -> Bool
   fs.exists("notes/report.txt")
 }
 `, root)
-	prog := filepath.Join(tmp, "real_fs.belay")
-	if err := os.WriteFile(prog, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// M39: --fs-real is a governed flag, so the human grant must exist in a
+	// policy above the source. writeRepoProgram lays out that fake repository.
+	prog := writeRepoProgram(t, "real_fs.belay", src, "--fs-real")
 	written := filepath.Join(root, "notes", "report.txt")
 
 	// Sandbox (the default): virtual fs, no host writes.
@@ -219,9 +218,10 @@ fn main(fs: FsCapability, out: PrintCapability) -> Bool
 	if err != nil {
 		t.Fatalf("resolve root: %v", err)
 	}
+	policyLine := fmt.Sprintf("policy: grant --fs-real pre-authorized by %s\n", policyPathFor(prog))
 	grant := fmt.Sprintf("fs: real host I/O confined to declared roots [%s]\n", resolvedRoot)
-	if realOut != grant+want {
-		t.Fatalf("real stdout = %q, want the grant line plus %q", realOut, want)
+	if realOut != policyLine+grant+want {
+		t.Fatalf("real stdout = %q, want the policy line, grant line, and %q", realOut, want)
 	}
 	data, err := os.ReadFile(written)
 	if err != nil || string(data) != "hello" {
@@ -247,7 +247,7 @@ func TestRunRealFSGrantNeedsRoots(t *testing.T) {
 // `--as student` prints the loud banner, binds the seeded Principal, and the
 // delegation is visible to the program as an audit event.
 func TestRunAsBannerAndDelegation(t *testing.T) {
-	path := writeTemp(t, "as.belay", `role Student
+	path := writeRepoProgram(t, "as.belay", `role Student
 
 fn main(p: Principal<Student>, out: PrintCapability, log: AuditCapability) -> Int
 {
@@ -256,7 +256,7 @@ fn main(p: Principal<Student>, out: PrintCapability, log: AuditCapability) -> In
   let _ = out.print(entries)
   0
 }
-`)
+`, "--as")
 	code, stdout, stderr := runCLI(t, "", "run", "--as", "student", path)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
@@ -269,6 +269,9 @@ fn main(p: Principal<Student>, out: PrintCapability, log: AuditCapability) -> In
 	}
 	if !strings.Contains(stdout, "delegated_by: .test_harness") {
 		t.Errorf("stdout missing the audit delegation:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "policy: grant --as pre-authorized by ") {
+		t.Errorf("stdout missing the policy pre-authorization record:\n%s", stdout)
 	}
 }
 

@@ -1,0 +1,24 @@
+# .belay-policy — human-owned dangerous-operation policy (M39/S2).
+#
+# A governed flag only SELECTS among the grants below. Passing a flag without a
+# matching `grant` line is E_POLICY: the command line cannot create authority.
+# Agents and tools must not edit this file. It lives above the source (the
+# project root), exactly like .belay-audit; a policy beside the source is
+# agent-writable territory and is refused.
+#
+# TEST-ONLY: this repository's fixtures exercise the governed flags, so the
+# grants below exist to keep those tests green. They are NOT a deployment
+# policy. A real project writes only the grants its own review authorized.
+#
+# Format:
+#   grant <flag>              # one of the five governed flags
+#   argon_max_mib <19..1024>  # the auth core's memory ceiling, if overridden
+#
+# Governed flags: --allow-unaudited-trusted, --fs-real, --foreign-env, --as,
+# --no-enforce.
+
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce

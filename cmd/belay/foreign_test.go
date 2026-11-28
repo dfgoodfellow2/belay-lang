@@ -206,14 +206,14 @@ fn main() -> Tainted<String>
 // audit-facing bounds).
 func TestRunForeignTrustedTier(t *testing.T) {
 	bin := demoForeign(t)
-	path := writeTemp(t, "trusted.belay", `foreign trusted go.try_net() -> String
+	path := writeRepoProgram(t, "trusted.belay", `foreign trusted go.try_net() -> String
   accepted_risk: egress
 
 fn main() -> String
 {
   go.try_net()
 }
-`)
+`, "--allow-unaudited-trusted")
 	code, stdout, stderr := runCLI(t, "", "run", "--allow-unaudited-trusted", "--foreign", "go.try_net="+bin, path)
 	if code != 0 && code != 4 {
 		t.Fatalf("exit = %d, want 0 (network) or 4 (no network) (stderr %q)", code, stderr)
@@ -229,25 +229,31 @@ fn main() -> String
 	if strings.Contains(stdout, "net=isolated") {
 		t.Fatalf("stdout = %q, trusted must not claim enforcement", stdout)
 	}
+	if !strings.Contains(stdout, "policy: grant --allow-unaudited-trusted pre-authorized by ") {
+		t.Errorf("stdout missing the policy pre-authorization record:\n%s", stdout)
+	}
 }
 
 // TestRunForeignNoEnforceRecordsDegradation: --no-enforce is visible, not
 // silent.
 func TestRunForeignNoEnforceRecordsDegradation(t *testing.T) {
 	bin := demoForeign(t)
-	path := writeTemp(t, "ping.belay", `foreign ping() -> Bool
+	path := writeRepoProgram(t, "ping.belay", `foreign ping() -> Bool
 
 fn main() -> Tainted<Bool>
 {
   ping()
 }
-`)
+`, "--no-enforce")
 	code, stdout, stderr := runCLI(t, "", "run", "--no-enforce", "--foreign", "ping="+bin, path)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
 	if !strings.Contains(stdout, "warning ping: enforcement disabled (--no-enforce)") {
 		t.Fatalf("stdout = %q, want a recorded degradation", stdout)
+	}
+	if !strings.Contains(stdout, "policy: grant --no-enforce pre-authorized by ") {
+		t.Errorf("stdout missing the policy pre-authorization record:\n%s", stdout)
 	}
 }
 

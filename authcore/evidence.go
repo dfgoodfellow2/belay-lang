@@ -36,6 +36,12 @@ type Evidence struct {
 	ScopeValue   string `json:"scope_value,omitempty"`
 	ClaimsDigest string `json:"claims_digest,omitempty"`
 	Revoked      bool   `json:"revoked,omitempty"`
+	// Reason explains a non-ok status the caller can act on. It is populated
+	// for `unavailable`: the configuration failure (a malformed
+	// BELAY_AUTH_USERS, a missing session key) is otherwise constructed and
+	// discarded, leaving the operator with a bare status and no next move
+	// (M39/S1/A1). It never carries a password, token, or key.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Auth status constants. They are the AuthError enum's case names.

@@ -1125,6 +1125,15 @@ and a wrong secret both return `Result.err(AuthError.denied)` (no oracle).
 student` prints `identity: s1 (Student, scope Student(s1))`, records the
 delegation in the audit log, and is `E_WORLD` outside the demo world.
 
+The gym's `verify_csrf` is explicitly the **test tier**: it accepts the literal
+token `demo-csrf-<subject>` (for example `demo-csrf-s1`) and rejects anything
+else with `AuthError.csrf`; success returns the session with the write bit. The
+production `go.auth_core` tier derives its synchronizer token from the session
+`jti` under a separate HMAC domain and never accepts the demo spelling. The
+production route is selected first (`interp/identity.go`), so a production run
+cannot consult the placeholder; a program still must not depend on
+`demo-csrf-*` outside the gym.
+
 The M36b scope is request-derived and non-escaping. `let s = db.scoped(p)`
 produces the only row view; `s.row(id)` is a key **within** the scope, and an
 out-of-scope id is the same `LookupError.missing` as a missing row (no
@@ -1220,6 +1229,40 @@ stale. The M37 tests compute the hash dynamically (`interp/m37_test.go`); a
 deployment pins the artifact it actually ships. `docs/AUTH-AUDIT.md` records the
 procedure and the re-audit verdict. The human sign-off on this fixed code is
 still open.
+
+## Status: M39 (the policy file, human grants are files not flags)
+
+M39 lands the rule-compliance audit's fixes and the `.belay-policy` file the
+S2 design rule decided. Four violations are closed: P3 (the retraction ledger
+did not exist), S1/A2 (`BELAY_ARGON_MAX_MIB` was ambient and silently
+discarded), and S2 (`--fs-real` left no trace in the run output).
+
+| Piece | State |
+|---|---|
+| `--fs-real` recorded in the run preamble (`fs: real host I/O confined to declared roots [...]`) | done (M39) |
+| `authcore.ResolveArgonMaxKiB` fallback is loud: invalid/below-floor/above-cap names the value and the budget in force | done (M39) |
+| `BELAY_ARGON_MAX_MIB` declared next to the CLI/runtime knobs (A2) | done (M39) |
+| P3 soundness-retraction ledger (M22/M26/M34) in GRAMMAR + README, referenced from the rule text | done (M39) |
+| `check/policy.go`: `.belay-policy` parse, `grant <flag>`, `argon_max_mib N`, upward resolution (sibling refused, outermost inside `.git` wins) | done (M39) |
+| `E_POLICY`: a governed flag without a policy grant is exit 2 with the human-repair hint | done (M39) |
+| Five governed grants enforced at `check`, `proof`, and `run`; loud preamble names each grant and its authorizing file | done (M39) |
+| Argon ceiling is policy authority: `argon_max_mib N` forwarded to the trusted foreign; `--foreign-env BELAY_ARGON_MAX_MIB` without the grant is E_POLICY | done (M39) |
+| Repo-root `.belay-policy` (TEST-ONLY; the five grants exist for the fixture suite) | done (M39) |
+| `authcore.Evidence.reason` + `cmd/auth-core` stderr explains `unavailable` configuration failures | done (M39) |
+| Demo CSRF token scheme (`demo-csrf-<subject>`) documented where `verify_csrf` is described | done (M39) |
+| `belay proof` records a claim-free file explicitly (`proof: nothing considered ...`) | done (M39) |
+
+Tests pin the policy edges: a governed flag without a policy is `E_POLICY` at
+every door; the same flag with a human-owned ancestor policy is green and the
+preamble names the grant; a sibling policy is refused as agent-writable; the
+outermost policy inside the repo wins; an invalid `argon_max_mib` falls back
+loudly; and the policy ceiling gates `BELAY_ARGON_MAX_MIB`.
+
+The repository's `.belay-policy` is **TEST-ONLY**, like `.belay-audit`: the
+fixture suite exercises the governed flags, so the grants exist to keep those
+tests green. A deployment writes only the grants its own review authorized, in
+a file above its source. The policy is a human artifact; an agent must not
+create or edit one.
 
 ## Status: M34
 
@@ -2151,6 +2194,8 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
+  .belay-policy              # M39 human-owned dangerous-operation grants;
+                             #   TEST-ONLY here (the fixture suite exercises them)
   cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, test, build, migrate
                              #   M32: dispatches the hidden foreign Landlock shim
   cmd/belay/shim_test.go     # M32: TestMain dispatch for the re-exec shim under go test
@@ -2159,6 +2204,8 @@ belay/
                              #   M30 `sampled` verdict + recursive corpus discovery
   cmd/belay/gate.go          # M30 shared obligation gate: project loader + contract audit
                              #   + call obligations; one surface for check/run/test
+  cmd/belay/policy.go        # M39 .belay-policy enforcement (E_POLICY) and the loud
+                             #   grant/authorization preamble for governed flags
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
@@ -2262,6 +2309,8 @@ belay/
                              #   M26 content-hash pinning (ForeignHash); M30 canonical
                              #   upward root resolver, sibling refusal, duplicate
                              #   ambiguity; M37 optional binary_sha256 pin
+  check/policy.go            # M39 .belay-policy: governed-flag inventory, upward
+                             #   resolver (sibling refused), argon_max_mib validation
   check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
                              #   fixed arity, argument sorts, positional labels
   check/construct.go         # construction checking, field access typing, path
@@ -2485,12 +2534,12 @@ book)`); this is the citation key:
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
   next move; **A2** knobs are declared, not ambient.
 
-**`.belay-policy` — DECIDED, NOT LANDED (S2).** Dangerous-operation flags
-(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`) will only
-*select* among grants pre-authorized in a human-owned `.belay-policy` file; an
-agent-created policy is refused. Until the implementation lands, the flags remain
-the trusted surface exactly as documented in the sections above. This is a named
-follow-up, not a claim.
+**`.belay-policy` — LANDED (M39, S2).** Dangerous-operation flags
+(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
+`--no-enforce`) only *select* among grants pre-authorized in a human-owned
+`.belay-policy` file. A policy in the source's own directory is agent-writable
+and is refused; a governed flag without its grant is `E_POLICY`. See
+[Status: M39](#status-m39-the-policy-file-human-grants-are-files-not-flags).
 
 #### Soundness retractions (P3)
 
