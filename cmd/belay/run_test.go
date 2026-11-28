@@ -204,16 +204,24 @@ fn main(fs: FsCapability, out: PrintCapability) -> Bool
 	}
 
 	// Real tier: the same program, the same values, real files confined to root.
+	// M39/S2: the real tier's stdout is NOT byte-identical to the sandbox's any
+	// more — the grant is recorded in the preamble, naming the confinement. The
+	// sandbox run stays byte-identical to the pre-M39 output.
 	code, realOut, realErr := runCLI(t, "", "run", "--world", "local", "--fs-real", prog)
 	if code != 0 {
 		t.Fatalf("real exit = %d, want 0 (stderr %q)", code, realErr)
 	}
-	if realOut != sandboxOut {
-		t.Fatalf("tiers diverged:\nsandbox:\n%s\nreal:\n%s", sandboxOut, realOut)
-	}
 	want := "Result.ok(\"hello\")\nResult.err(LookupError.missing)\ntrue\n"
-	if realOut != want {
-		t.Fatalf("stdout = %q, want %q", realOut, want)
+	if sandboxOut != want {
+		t.Fatalf("sandbox stdout = %q, want %q", sandboxOut, want)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve root: %v", err)
+	}
+	grant := fmt.Sprintf("fs: real host I/O confined to declared roots [%s]\n", resolvedRoot)
+	if realOut != grant+want {
+		t.Fatalf("real stdout = %q, want the grant line plus %q", realOut, want)
 	}
 	data, err := os.ReadFile(written)
 	if err != nil || string(data) != "hello" {

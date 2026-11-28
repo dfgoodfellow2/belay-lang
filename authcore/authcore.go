@@ -44,6 +44,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -77,26 +78,59 @@ const (
 // argonMaxKiB is the memory ceiling resolved once at package initialization
 // (process start) from BELAY_ARGON_MAX_MIB. It is a var only so authcore's own
 // tests can exercise the knob; production never mutates it.
-var argonMaxKiB = resolveArgonMaxKiB(os.Getenv("BELAY_ARGON_MAX_MIB"))
+//
+// The variable is the transport, not the authority: the belay driver fills it
+// from the project's human-owned `.belay-policy` (`argon_max_mib N`) and only
+// forwards it to the trusted foreign. An ambient BELAY_ARGON_MAX_MIB in the
+// operator's shell is not consulted by a policy-gated run (M39).
+var argonMaxKiB = ResolveArgonMaxKiB(os.Getenv("BELAY_ARGON_MAX_MIB"), os.Stderr)
 
-// resolveArgonMaxKiB turns BELAY_ARGON_MAX_MIB into a KiB ceiling. An empty,
-// unparseable, below-floor, or above-1-GiB value falls back to the 128 MiB
-// default rather than weakening or bricking authentication: a typo must not
-// choose the budget.
-func resolveArgonMaxKiB(raw string) uint32 {
-	const (
-		minMiB = (ArgonMemoryKiB + 1023) / 1024 // 19 MiB, the baseline floor
-		maxMiB = 1 << 10                        // 1 GiB, the former hard ceiling
-	)
+// ResolveArgonMaxKiB turns a BELAY_ARGON_MAX_MIB value into a KiB ceiling and
+// reports an invalid configuration loudly. An empty value is the documented
+// default (128 MiB), not an error. An unparseable, below-floor, or above-1-GiB
+// value falls back to the default rather than weakening or bricking
+// authentication, but the fallback is never silent: warn receives a line that
+// names the rejected value and the budget actually in force (S1/A1). A nil
+// warn discards the line.
+func ResolveArgonMaxKiB(raw string, warn io.Writer) uint32 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return DefaultArgonMaxMiB * 1024
 	}
+	const (
+		minMiB = (ArgonMemoryKiB + 1023) / 1024 // 19 MiB, the baseline floor
+		maxMiB = 1 << 10                        // 1 GiB, the hard ceiling
+	)
+	fallback := uint32(DefaultArgonMaxMiB * 1024)
 	n, err := strconv.ParseUint(raw, 10, 32)
-	if err != nil || n < minMiB || n > maxMiB {
-		return DefaultArgonMaxMiB * 1024
+	switch {
+	case err != nil:
+		warnArgon(warn, "BELAY_ARGON_MAX_MIB=%q is not an integer; using the %d MiB default", raw, DefaultArgonMaxMiB)
+		return fallback
+	case n < minMiB:
+		warnArgon(warn, "BELAY_ARGON_MAX_MIB=%d is below the %d MiB floor; using the %d MiB default", n, minMiB, DefaultArgonMaxMiB)
+		return fallback
+	case n > maxMiB:
+		warnArgon(warn, "BELAY_ARGON_MAX_MIB=%d is above the %d MiB cap; using the %d MiB default", n, maxMiB, DefaultArgonMaxMiB)
+		return fallback
 	}
 	return uint32(n) * 1024
+}
+
+// warnArgon writes one loud fallback line. It never includes a secret; the
+// value is deployment configuration.
+func warnArgon(w io.Writer, format string, args ...any) {
+	if w == nil {
+		return
+	}
+	fmt.Fprintf(w, "authcore: "+format+"\n", args...)
+}
+
+// resolveArgonMaxKiB is the silent form kept for the package's own resolution
+// tests. It has the same fail-safe direction as ResolveArgonMaxKiB; production
+// paths use the loud form above.
+func resolveArgonMaxKiB(raw string) uint32 {
+	return ResolveArgonMaxKiB(raw, nil)
 }
 
 // ErrMalformedHash is returned when a stored PHC string cannot be parsed. It

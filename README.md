@@ -1803,6 +1803,14 @@ error, or a hole stops the run at exit 2, exactly as `belay check`. Only a
 checked program is interpreted. Proof obligations are *not* re-run: the M3
 gate is a separate step, and running a program should not depend on `z3`.
 
+**Declared deployment knob (M39/A2).** `BELAY_ARGON_MAX_MIB` caps the Argon2
+memory the auth core may allocate for a stored hash (default 128 MiB, floor
+19 MiB, hard cap 1024 MiB). It is read once by the auth-core process, not by
+the `belay` driver; an invalid value falls back to 128 MiB and the fallback is
+loud on stderr, naming the rejected value and the budget in force. The
+`.belay-policy` file is the human authority for an override (M39b);
+`BELAY_ARGON_MAX_MIB` is only the transport to the trusted foreign.
+
 The gym is the demo capability profile (session 21, "same world, less
 permissions"). It is selected by capability type head:
 
@@ -2469,8 +2477,9 @@ book)`); this is the citation key:
 
 - **PROVABLE** — **P1** the signature is the review surface; **P2** undecided
   teaches, refuted rejects; **P3** provability only grows (a named soundness
-  retraction is the one permitted regression); **P4** policies are provable,
-  mechanisms are auditable.
+  retraction is the one permitted regression; the maintained ledger is
+  `docs/GRAMMAR.md` § [Soundness retractions](#soundness-retractions-p3));
+  **P4** policies are provable, mechanisms are auditable.
 - **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
   (including the executing artifact); **S3** scoping is total.
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
@@ -2482,6 +2491,28 @@ book)`); this is the citation key:
 agent-created policy is refused. Until the implementation lands, the flags remain
 the trusted surface exactly as documented in the sections above. This is a named
 follow-up, not a claim.
+
+#### Soundness retractions (P3)
+
+P3 permits one regression: a named soundness retraction, where a formerly green
+claim becomes honestly weaker because the green was unsound. The maintained,
+append-only ledger is in
+[`docs/GRAMMAR.md` § Soundness retractions](docs/GRAMMAR.md#soundness-retractions-p3).
+Three retractions are recorded there:
+
+- **M22 — overflow claims are conditional.** Int `+ - *` claims were PROVEN
+  over unbounded integers; the runtime wraps at 64 bits. A claim is now PROVEN
+  only when the no-overflow guard is entailed, else UNKNOWN (pinned by
+  `TestOverflowGuardConditional`, `TestUnaryNegOverflowConditional`).
+- **M26 — a vacuous law is not a proof.** A law with no matching function
+  subject exited 0; it now records `VACUOUS` and exits 3 unless
+  `--allow-vacuous` (pinned by `TestRunProofVacuousExitsNonzero`,
+  `TestProveLawBindingAndVacuous`).
+- **M34 — an undecided discharge requirement is an error.** A caller of a
+  callee that omitted a runtime guard by assuming `requires` stayed green when
+  the obligation was undecided; it now exits 2 at every door (pinned by
+  `TestM34UndecidedDischargeCallerRejected`,
+  `TestM34RequiresDischargeIsRecorded`).
 
 The compiler follows its own rules: kernel-adjacent code is human-reviewed
 from commit one, and a `--verdict` path is reserved from the start. The flag

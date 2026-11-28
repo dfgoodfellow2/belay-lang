@@ -1411,8 +1411,9 @@ rules are cited by pillar+letter. The full text lives in the design note
 
 - **PROVABLE** — **P1** the signature is the review surface; **P2** undecided
   teaches, refuted rejects; **P3** provability only grows (a named soundness
-  retraction is the one permitted regression); **P4** policies are provable,
-  mechanisms are auditable.
+  retraction is the one permitted regression; the maintained list is
+  [Soundness retractions](#soundness-retractions-p3)); **P4** policies are
+  provable, mechanisms are auditable.
 - **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
   (including the executing artifact); **S3** scoping is total.
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
@@ -1423,6 +1424,58 @@ flags (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`) will
 only *select* among grants pre-authorized in a human-owned `.belay-policy` file;
 an agent-created policy is refused. Until it lands, the flags remain the trusted
 surface exactly as documented below. This is a named follow-up, not a claim.
+
+### Soundness retractions (P3)
+
+P3 permits exactly one kind of regression: a **named soundness retraction** — a
+claim that used to be green and is now honestly weaker, because the old green
+was unsound. This is the maintained ledger. It is append-only: a new retraction
+gets a new entry, and an entry is never deleted or reworded into a weaker
+admission. Each entry names the milestone, the guarantee that was narrowed, why
+keeping it was unsound, and the regression test that pins the corrected
+behavior. "Provability only grows" is therefore checkable here, not re-derived
+from milestone prose.
+
+**M22 — overflow claims are conditional, not PROVEN.**
+*Narrowed:* Int `+ - *` verification conditions were discharged over unbounded
+mathematical integers, so a claim such as `successor(n) ensures result > n` was
+PROVEN for every input. Since M22 a claim is PROVEN only when the no-overflow
+range guard is entailed by the assumptions; otherwise it is UNKNOWN (the BV64
+bitblast tier remains the complete-for-wrapping backstop).
+*Why the old green was unsound:* the interpreter's Int is 64-bit and wraps. A
+proof over unbounded Int certifies a claim the executing program can violate at
+`INT64_MAX`/`INT64_MIN`; the proof covered a different arithmetic than the one
+that runs.
+*Pins:* `check/bitblast_test.go:TestOverflowGuardConditional` (the guard is
+recorded and the claim is UNKNOWN when not entailed) and
+`check/proof_test.go:TestUnaryNegOverflowConditional` (unary negation gets the
+same treatment).
+
+**M26 — a vacuous law is not a proof (exit 0 → exit 3).**
+*Narrowed:* a central law with no matching function subject ("true because
+there are no subjects") used to be counted as success and the proof gate exited
+0. Since M26 it is recorded as `VACUOUS` and exits 3 unless the operator passes
+the explicit `--allow-vacuous`.
+*Why the old green was unsound:* vacuity proves a claim about the empty set of
+subjects, not about the program's functions. Reporting it as a proof is a
+synthetic pass: the claim the author meant to make was never tested.
+*Pins:* `cmd/belay/main_test.go:TestRunProofVacuousExitsNonzero` (exit 3 and a
+`VACUOUS` record) and `check/proof_test.go:TestProveLawBindingAndVacuous` (the
+vacuous law is marked and explained).
+
+**M34 — an undecided discharge requirement is an error (run-green → exit 2).**
+*Narrowed:* when a callee dropped a field-claim runtime guard by assuming its
+`requires`, a caller whose argument left that requirement UNKNOWN was advisory
+(undecided teaches) and the program stayed green at `check`/`run`. Since M34 an
+UNDECIDED requirement at such a call site is an error, exit 2, at every door.
+*Why the old green was unsound:* the omitted runtime guard was the only
+enforcement of the invariant. Trusting an unproven promise handed the callee's
+field claim to any caller that happened to omit the check — the wave-5
+critical. "Undecided" was being read as "permitted."
+*Pins:* `cmd/belay/m34_test.go:TestM34UndecidedDischargeCallerRejected` (check
+and run both exit 2, with the repair hints) and
+`check/m34_test.go:TestM34RequiresDischargeIsRecorded` (the marker the gate
+consumes is recorded, so the enforcement cannot silently disappear).
 
 ## Contract rules (from the design record)
 
@@ -3167,6 +3220,15 @@ limit, not a silent gap (S2).
   `BELAY_AUTH_KEY` (≥ 32 bytes, never hardcoded); `exp` with bounded skew;
   logout revokes by `jti` in `BELAY_AUTH_STATE_DIR` (stateless-token limit
   documented); CSRF derived from `jti` under a separate HMAC domain.
+- **The memory budget is a declared knob (M39/A2):**
+  `BELAY_ARGON_MAX_MIB` caps the Argon2 memory a stored hash may request. The
+  default is 128 MiB, the floor is 19 MiB, and the hard cap is 1024 MiB. An
+  unparseable, below-floor, or above-cap value still falls back to 128 MiB but
+  the fallback is loud: `authcore` writes a line naming the rejected value and
+  the budget in force (S1). The variable is read once at the auth-core process
+  start; the `belay` driver does not read it. (M39b's `.belay-policy` moves the
+  authority for the override into the human-owned policy file; the environment
+  name remains the transport to the trusted foreign.)
 - **OIDC (optional):** RS256 against a pinned JWKS; `iss`, `aud`, `exp`, `iat`,
   `nonce`, `azp`; no `alg: none`, no header-supplied key.
 - The full checklist and human sign-off live in `docs/AUTH-AUDIT.md`.

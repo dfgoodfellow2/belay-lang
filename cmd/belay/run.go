@@ -229,6 +229,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// M39/S2: a run granted real host-filesystem I/O must say so. The grant
+	// line names the confinement (the world's resolved roots) before any body
+	// effect, so the executing artifact's provenance is never mistaken for the
+	// fully sandboxed tier. This is the trusted surface made audible; the
+	// policy pre-authorization line follows once the grant is a file (M39b).
+	if *fsReal {
+		if _, err := fmt.Fprintf(stdout, "fs: real host I/O confined to declared roots [%s]\n", strings.Join(roots, ", ")); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
+		}
+	}
+
 	if asRole != "" {
 		// The loud identity banner: the demo is never ambiguous about who is
 		// running, and the value names the role and scope, never a token.

@@ -185,6 +185,43 @@ func TestArgonCeilingResolution(t *testing.T) {
 	}
 }
 
+// TestArgonCeilingFallbackIsLoud pins M39/S1: an invalid, below-floor, or
+// above-cap BELAY_ARGON_MAX_MIB still falls back to the safe default, but the
+// operator gets a stderr line naming the rejected value and the budget in
+// force. The fallback is never silent.
+func TestArgonCeilingFallbackIsLoud(t *testing.T) {
+	cases := []struct {
+		raw   string
+		wants []string
+	}{
+		{"nope", []string{`"nope"`, "not an integer", "128 MiB default"}},
+		{"16", []string{"16", "below the 19 MiB floor", "128 MiB default"}},
+		{"4096", []string{"4096", "above the 1024 MiB cap", "128 MiB default"}},
+	}
+	for _, tc := range cases {
+		var buf strings.Builder
+		got := ResolveArgonMaxKiB(tc.raw, &buf)
+		if got != DefaultArgonMaxMiB*1024 {
+			t.Errorf("ResolveArgonMaxKiB(%q) = %d, want the default %d", tc.raw, got, DefaultArgonMaxMiB*1024)
+		}
+		line := buf.String()
+		for _, want := range tc.wants {
+			if !strings.Contains(line, want) {
+				t.Errorf("warning for %q = %q, want it to contain %q", tc.raw, line, want)
+			}
+		}
+	}
+	// An unset or valid value is not a warning: the default and a reviewed
+	// ceiling are both intentional configurations.
+	for _, raw := range []string{"", "256"} {
+		var buf strings.Builder
+		ResolveArgonMaxKiB(raw, &buf)
+		if buf.Len() != 0 {
+			t.Errorf("ResolveArgonMaxKiB(%q) warned %q, want silence", raw, buf.String())
+		}
+	}
+}
+
 // TestVerifyRefusesAboveCeiling pins M38 Fix 1's DoS guard: a hostile stored
 // hash asking for 1 GiB is refused by decode, before argon2 allocates.
 func TestVerifyRefusesAboveCeiling(t *testing.T) {
