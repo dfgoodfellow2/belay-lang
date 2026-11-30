@@ -1,0 +1,7 @@
+# Agent-writable ancestor policy with NO repository boundary (M40 fixture).
+# Tests copy this tree without adding .git: the resolver must refuse outright.
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce

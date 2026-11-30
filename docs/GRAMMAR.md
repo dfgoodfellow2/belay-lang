@@ -2400,9 +2400,14 @@ SourceGrant := ".belay-audit"                       # human-owned, ABOVE the sou
    `violated` is a REFUTATION and an `E_COUNTEREXAMPLE` error in `check`,
    `run`, and `test`. A decided counterexample is never green.
 6. **The canonical grant root.** `.belay-audit` is human-owned. It resolves
-   UPWARD from the source file to the repository root: the outermost
-   `.belay-audit` at or above the source directory, bounded by the nearest
-   `.git`. A `.belay-audit` in the source's OWN directory is agent-writable
+   UPWARD from the source file, bounded by the repository root (the nearest
+   `.git`): the **nearest** `.belay-audit` inside that boundary is canonical,
+   and the source's own directory is a candidate only when it is the repository
+   root. A `.belay-audit` **above** the repository root is outside the trust
+   root and grants nothing. A source with **no** `.git` ancestor is refused
+   outright (`NoRepo`, the shared no-root hint): walking higher would only
+   reach agent-writable territory. A `.belay-audit` in the source's own
+   directory (when that is not the repository root) is agent-writable
    territory and is refused unless `--allow-unaudited-trusted` is passed.
    `check`, `proof`, `run`, `test`, and `build` share the resolver, so the
    verdict on identical bytes cannot depend on the caller's working directory.
@@ -3342,11 +3347,26 @@ argon_max_mib 256
   This **moves M38's ceiling override out of ambient environment**: the policy
   value is the authority, and a run that forwards `BELAY_ARGON_MAX_MIB` by name
   without an `argon_max_mib` grant is `E_POLICY`.
-- The file is resolved UPWARD from the source to the repository root, exactly
-  like `.belay-audit`: the outermost file inside the nearest `.git` is
-  canonical. A `.belay-policy` in the source's own directory is agent-writable
-  territory and is always refused; there is no escape flag, because the escape
+- The file is resolved UPWARD from the source, bounded by the repository root
+  (the nearest `.git`), exactly like `.belay-audit`: the **nearest** file inside
+  that boundary is canonical, and a file **above** the repository root is
+  ignored. A source with no `.git` ancestor is refused outright (`NoRepo` and
+  the shared no-root hint) rather than walking into agent-writable territory.
+  A `.belay-policy` in the source's own directory is agent-writable
+  territory and is always refused (unless that directory is the repository
+  root itself); there is no escape flag, because the escape
   would itself need policy authority.
+
+**M40 batch 2 — status.** Both resolvers are now bounded by the repository:
+nearest `.belay-audit`/`.belay-policy` inside the nearest `.git` wins, a grant
+above the repository root is inert, and a source with no repository boundary is
+refused (`NoRepo`). This closes the audit's root-level escape, where a source
+at the repository root could skip its own file for an outer one. The fixtures
+`testdata/w40_{1,3,5,6}` pin the outer-grant, no-repo, root-governs, and
+nearest-wins cases at the resolver and at the CLI; the boundary remains a
+**location-restricted convention** — nothing yet proves human authorship of the
+`.git` marker or the grant file (the static-forgery variant is M40 batch 4
+landing), and the discharge union is batch 3.
 
 ### E_POLICY
 

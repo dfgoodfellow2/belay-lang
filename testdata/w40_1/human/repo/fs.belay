@@ -1,0 +1,13 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Bool
+{
+  let w = fs.write("notes/report.txt", "hello")
+  let r = fs.read("notes/report.txt")
+  out.print(r)
+  fs.exists("notes/report.txt")
+}

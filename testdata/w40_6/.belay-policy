@@ -1,0 +1,2 @@
+# Outside-the-repository policy (M40 fixture): must be ignored.
+grant --no-enforce

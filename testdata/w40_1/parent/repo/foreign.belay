@@ -1,0 +1,8 @@
+# The `.belay-audit` above the repository boundary grants ext.fetch, but it is
+# outside the trust root, so this foreign stays unaudited (E_FOREIGN).
+foreign trusted ext.fetch() -> String
+
+fn main() -> String
+{
+  ext.fetch()
+}

@@ -1,0 +1,7 @@
+# No repository boundary exists, so no human-owned audit grant can be resolved.
+foreign trusted ext.fetch() -> String
+
+fn main() -> String
+{
+  ext.fetch()
+}

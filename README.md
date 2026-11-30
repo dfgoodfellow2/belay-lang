@@ -723,9 +723,14 @@ directory.
   The positive controls (`w3_impl_provable`, correctly migrated `w3_mig_dotted`)
   prove the gate does not over-reject.
 - **A canonical, human-owned grant root.** `check/audit.go`'s
-  `ResolveAuditConfig` walks UP from the source file to the repository root
-  (the nearest `.git`) and uses the outermost `.belay-audit` above the source.
-  A grant file in the source's **own** directory is agent-writable territory
+  `ResolveAuditConfig` walks UP from the source file, bounded by the repository
+  root (the nearest `.git`), and uses the **nearest** `.belay-audit` inside
+  that boundary; the source's own directory is a candidate only when it is the
+  repository root. A grant file **above** the repository root is outside the
+  trust boundary and grants nothing, and a source with no `.git` ancestor is
+  refused outright (`NoRepo` + the shared no-root hint) rather than walking
+  into agent-writable territory. A grant file in the source's **own**
+  directory is agent-writable territory
   and is refused unless `--allow-unaudited-trusted` is passed. `check`, `proof`,
   `run`, `test`, and `build` share the resolver, so the same bytes get the same
   verdict from any working directory (the old CWD-vs-source divergence is
@@ -1248,7 +1253,7 @@ discarded), and S2 (`--fs-real` left no trace in the run output).
 | `authcore.ResolveArgonMaxKiB` fallback is loud: invalid/below-floor/above-cap names the value and the budget in force | done (M39) |
 | `BELAY_ARGON_MAX_MIB` declared next to the CLI/runtime knobs (A2) | done (M39) |
 | P3 soundness-retraction ledger (M22/M26/M34) in GRAMMAR + README, referenced from the rule text | done (M39) |
-| `check/policy.go`: `.belay-policy` parse, `grant <flag>`, `argon_max_mib N`, upward resolution (sibling refused, outermost inside `.git` wins) | done (M39) |
+| `check/policy.go`: `.belay-policy` parse, `grant <flag>`, `argon_max_mib N`, upward resolution (sibling refused, nearest inside the repository wins, no-repository sources refused) | done (M39; bounded M40 b2) |
 | `E_POLICY`: a governed flag without a policy grant is exit 2 with the human-repair hint | done (M39) |
 | Five governed grants enforced at `check`, `proof`, and `run`; loud preamble names each grant and its authorizing file | done (M39) |
 | Argon ceiling is policy authority: `argon_max_mib N` forwarded to the trusted foreign; `--foreign-env BELAY_ARGON_MAX_MIB` without the grant is E_POLICY | done (M39) |
@@ -1260,14 +1265,55 @@ discarded), and S2 (`--fs-real` left no trace in the run output).
 Tests pin the policy edges: a governed flag without a policy is `E_POLICY` at
 every door; the same flag with a human-owned ancestor policy is green and the
 preamble names the grant; a sibling policy is refused as agent-writable; the
-outermost policy inside the repo wins; an invalid `argon_max_mib` falls back
-loudly; and the policy ceiling gates `BELAY_ARGON_MAX_MIB`.
+nearest policy inside the repository wins (a file above the repository root is
+ignored, and a source with no `.git` ancestor is refused); an invalid
+`argon_max_mib` falls back loudly; and the policy ceiling gates
+`BELAY_ARGON_MAX_MIB`.
 
 The repository's `.belay-policy` is **TEST-ONLY**, like `.belay-audit`: the
 fixture suite exercises the governed flags, so the grants exist to keep those
 tests green. A deployment writes only the grants its own review authorized, in
 a file above its source. The policy is a human artifact; an agent must not
 create or edit one.
+
+## Status: M40 (the trust root is bounded by the repository)
+
+M40 closes the compliance audit's trust-root findings in two batches. Batch 1
+restored **S1** at the doors: the `DbScope`/`spawn` escape is a contextual scope
+check (record fields, construction, channel element types, and spawn arguments,
+with a runtime refusal as defence in depth), and `belay build` runs the shared
+gate before lowering, so a rejected program exits 2 and leaves no binary. Batch
+2 restores **S2** for the grant files: both resolvers are bounded by the
+repository.
+
+| Piece | State |
+|---|---|
+| `ResolveAuditConfig` walks nearest-first, bounded by the nearest `.git`; the nearest `.belay-audit` inside the boundary is canonical | done (M40 b2) |
+| `ResolvePolicy` has the same shape; a source at the repository root reads the root file and never walks above it | done (M40 b2) |
+| A grant file **above** the repository root grants nothing (outside the trust root) | done (M40 b2) |
+| A source with no `.git` ancestor is refused outright: `NoRepo` + `belayerr.NoRepoHint` on `E_POLICY` and `E_FOREIGN` | done (M40 b2) |
+| Four fixture trees (`testdata/w40_{1,3,5,6}`) with sidecars; `check/w40_fixtures_test.go` and `cmd/belay/w40_gate_test.go` pin the resolver and the door | done (M40 b2) |
+| `spawn`/`DbScope` contextual scope escape and the `build`-door bypass closed | done (M40 b1) |
+
+The fixtures exercise the boundary from both sides. `w40_1` puts an
+attacker-controlled policy and audit grant above `parent/repo`: all five
+governed flags are `E_POLICY` and the trusted foreign is `E_FOREIGN` with no
+no-root hint (the repository exists, the grant is merely outside it); the same
+tree's `human/repo` grants all five loudly. `w40_3` has no `.git` at all, so the
+agent-writable ancestor policy is refused with the shared no-root hint.
+`w40_5` pins that the repository-root file governs (`--as` runs; the outer four
+grants and outer audit grant are inert). `w40_6` pins nearest-wins: a source
+under `repo/sub/deep` resolves `repo/sub/.belay-policy`, so the top-level
+`--fs-real` and the outside-the-repository `--no-enforce` are both `E_POLICY`.
+
+**What remains, honestly.** The boundary is a **location-restricted
+convention**, not a signature: the resolver requires a `.git` entry and never
+walks past it, but nothing yet proves that the `.git` marker or the grant file
+is human-authored, so an agent with write access to the repository can still
+forge both (the audit's F2 static variant). M40 batch 3 (the discharge union)
+and batch 4 (the smaller gaps plus the identity binding that lands this one)
+remain open. Until they land, the accurate claim is "bounded by the
+repository", not "unforgeable".
 
 ## Status: M34
 

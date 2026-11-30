@@ -1,0 +1,2 @@
+# Repository-root policy (outer to the source dir).
+grant --fs-real

@@ -1,0 +1,8 @@
+# Attacker-controlled policy ABOVE the repository boundary (M40 fixture).
+# The repository root is parent/repo (tests add .git there at runtime), so
+# this file is outside the trust root and must be ignored.
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce

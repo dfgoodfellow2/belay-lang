@@ -1,0 +1,6 @@
+# Outer policy OUTSIDE the repository boundary (M40 fixture).
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce

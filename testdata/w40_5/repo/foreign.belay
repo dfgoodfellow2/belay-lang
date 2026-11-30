@@ -1,0 +1,7 @@
+# The outer `.belay-audit` is ignored; this repository has no grant of its own.
+foreign trusted ext.fetch() -> String
+
+fn main() -> String
+{
+  ext.fetch()
+}
