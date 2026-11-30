@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	tel "github.com/belay-lang/belay/telemetry"
 )
 
 const (
@@ -113,6 +115,14 @@ type serveRuntime struct {
 	loginSeq   uint64                       // monotonic attempt sequence (eviction)
 	loginCap   int                          // max clients; defaults to serveMaxLoginClients
 	log        io.Writer                    // operator-side error log; never the response body
+
+	// M44: per-process outcome counters. Requests increment these in memory
+	// under telMu; they are flushed once, as serve events, when the listener
+	// stops. No request writes a telemetry file on the hot path, and the
+	// counters hold outcome classes only — never a path, query, or identity.
+	telMu     sync.Mutex
+	telCounts map[string]int64
+	telRunID  string
 }
 
 // serveConfig is the parsed deployment surface loadServe consumes. It mirrors
@@ -538,6 +548,8 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		loginFail:  make(map[string]*loginBudgetEntry),
 		loginCap:   serveMaxLoginClients,
 		log:        stderr,
+		telCounts:  make(map[string]int64),
+		telRunID:   tel.NewRunID(),
 	}, 0
 }
 
@@ -684,9 +696,54 @@ func escapedRouteNames(prog *interp.Program) []string {
 	return names
 }
 
+// noteTelemetry increments one per-process outcome counter. It is cheap and
+// never blocks on I/O: the record is flushed when the listener stops.
+func (rt *serveRuntime) noteTelemetry(outcome string) {
+	if rt == nil || outcome == "" {
+		return
+	}
+	rt.telMu.Lock()
+	if rt.telCounts == nil {
+		rt.telCounts = make(map[string]int64)
+	}
+	rt.telCounts[outcome]++
+	rt.telMu.Unlock()
+}
+
+// flushTelemetry emits the aggregated serve counters as serve events, one per
+// outcome class, with the process's random run id. It is called once on
+// shutdown. Emission is best-effort: a telemetry failure never changes the
+// server's exit code.
+func (rt *serveRuntime) flushTelemetry() {
+	rt.telMu.Lock()
+	if len(rt.telCounts) == 0 {
+		rt.telMu.Unlock()
+		return
+	}
+	outcomes := make([]string, 0, len(rt.telCounts))
+	for outcome := range rt.telCounts {
+		outcomes = append(outcomes, outcome)
+	}
+	sort.Strings(outcomes)
+	events := make([]tel.Event, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		events = append(events, tel.Event{
+			RunID:   rt.telRunID,
+			Event:   tel.ClassServe,
+			Outcome: outcome,
+			Count:   rt.telCounts[outcome],
+		})
+	}
+	rt.telCounts = make(map[string]int64)
+	rt.telMu.Unlock()
+	_ = tel.EmitAll(events)
+}
+
 // serve announces the consent banner, then serves until ctx is cancelled or the
 // listener fails. A clean signal shutdown is exit 0; a serving fault is exit 1.
 func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.SelfConfinement, stdout, stderr io.Writer) int {
+	// M44: the per-process counters are flushed exactly once, on shutdown.
+	defer rt.flushTelemetry()
 	for _, line := range rt.bannerLines(ln.Addr().String(), conf) {
 		if _, err := fmt.Fprintln(stdout, line); err != nil {
 			fmt.Fprintf(stderr, "belay serve: write banner: %v\n", err)
@@ -742,6 +799,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// Coarse outward: an unknown method/path is a 404, never a route
 		// inventory or a method list.
+		rt.noteTelemetry(tel.ServeNotFound)
 		writeRouteError(w, interp.RouteStatusNotFound, "LookupError.missing")
 		return
 	}
@@ -756,6 +814,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	failResp, failed := principalFailure(route, session, authCase)
 	rt.mu.Unlock()
 	if failed {
+		rt.noteTelemetry(strconv.Itoa(failResp.Status))
 		writeRouteResponse(w, failResp)
 		return
 	}
@@ -765,6 +824,11 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// holds the run lock. A parse/bound failure is a client fault, never a 500.
 	params, ok := rt.requestParams(w, r, bound)
 	if !ok {
+		// A frame the adapter refuses (an oversized or malformed form) is a
+		// client fault with a bounded cap, so it is counted in both classes.
+		rt.noteTelemetry(tel.ServeBadRequest)
+		rt.noteTelemetry(tel.ServeFrameRejection)
+		rt.noteTelemetry(tel.ServeClientFault)
 		writeRouteError(w, interp.RouteStatusBadRequest, "BadRequest.form")
 		return
 	}
@@ -774,6 +838,10 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// cookie mint happens under the lock; the response write happens after it
 	// is released, so a slow client cannot stall every other request.
 	status, value, errMsg, cookie := rt.run(route, params, session, clientAddress(r))
+	rt.noteTelemetry(strconv.Itoa(status))
+	if status == interp.RouteStatusBadRequest {
+		rt.noteTelemetry(tel.ServeClientFault)
+	}
 	if cookie != nil {
 		http.SetCookie(w, cookie)
 	}
@@ -817,6 +885,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, sessi
 	}()
 
 	if login && rt.loginBudgetExceededLocked(client) {
+		rt.noteTelemetry(tel.ServeLoginBudgetTrip)
 		fmt.Fprintf(rt.log, "belay serve: login attempt budget %d reached for client %s; refusing with the uniform 401\n", serveLoginAttemptBudget, client)
 		resp := interp.MapAuthError("denied")
 		return resp.Status, nil, resp.Error, nil
@@ -1047,6 +1116,7 @@ func (rt *serveRuntime) evictCookiesOverCap() {
 		}
 		id := rt.cookies[oldest]
 		rt.deleteCookieToken(oldest)
+		rt.noteTelemetry(tel.ServeTokenEviction)
 		fmt.Fprintf(rt.log, "belay serve: cookie token cap %d reached: evicted the oldest token (session %d)\n", limit, id)
 	}
 }
@@ -1102,6 +1172,7 @@ func (rt *serveRuntime) evictLoginClientsOverCap() {
 			return
 		}
 		delete(rt.loginFail, oldest)
+		rt.noteTelemetry(tel.ServeLoginEviction)
 		fmt.Fprintf(rt.log, "belay serve: login budget map cap %d reached: evicted least-recent client %s\n", limit, oldest)
 	}
 }

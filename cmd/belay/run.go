@@ -9,10 +9,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	tel "github.com/belay-lang/belay/telemetry"
 )
 
 // paramFlag collects repeatable `--param name=value` route parameters. A
@@ -109,7 +111,27 @@ func (f foreignFlag) Set(s string) error {
 // maps them to a binary. The harness writes its audit-facing plan (tier,
 // bounds, accepted risks, enforcement warnings) to stdout before any body
 // effect, so the enforcement story is visible in the run's output.
-func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	// M44/T10: one run-door event per invocation. The outcome is the exit
+	// class, with E_FUEL promoted to its own class so fuel exhaustion is
+	// measurable without recording anything about the program. No path, no
+	// text, no program identity: just run, outcome, and a coarse duration.
+	start := time.Now()
+	runID := tel.NewRunID()
+	fuelExhausted := false
+	defer func() {
+		outcome := tel.OutcomeForExit(code)
+		if code == 4 && fuelExhausted {
+			outcome = tel.OutcomeFuel
+		}
+		_ = tel.Emit(tel.Event{
+			RunID:      runID,
+			Event:      tel.ClassRun,
+			Outcome:    outcome,
+			DurationMS: coarseGateMillis(time.Since(start)),
+		})
+	}()
+
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	seed := fs.Int64("seed", 1, "gym seed: the same seed produces the same ScratchDb rows and random stream")
@@ -478,6 +500,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		value, rerr := in.RunRoute(routeMethod, routePath, params)
 		if rerr != nil {
+			if rerr.Code == belayerr.EFuel {
+				fuelExhausted = true
+			}
 			writeDiagnostics(stderr, rerr)
 			return 4
 		}
@@ -500,6 +525,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	value, rerr := in.RunEntry()
 	if rerr != nil {
+		if rerr.Code == belayerr.EFuel {
+			fuelExhausted = true
+		}
 		writeDiagnostics(stderr, rerr)
 		return 4
 	}

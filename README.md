@@ -6,7 +6,7 @@ permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
 This repository is the compiler. It implements the surface grammar and the
-arcs recorded in `docs/GRAMMAR.md` through M43 and the RUN-1–RUN-4 run door:
+arcs recorded in `docs/GRAMMAR.md` through M44 and the RUN-1–RUN-4 run door:
 the hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
@@ -1592,6 +1592,23 @@ soundness-retraction ledger structurally instead of by prose.
 | The ledger is append-only: removing an entry needs a deliberate test edit, which is a P3 event and ships with its own ledger entry | done (M43) |
 | The ledger is load-bearing; the corpus considers it on every `belay test` | done (M43) |
 
+## Status: M44 (telemetry — the tool that checks everything sends nothing)
+
+M44 closes T10 (measured feedback) under the ratified **zero-egress** posture
+(D-T1). The claim is the design statement: the tool that checks everything sends
+nothing. There is no upload path in v1 — not enabled, not opt-in-coded.
+
+| Piece | State |
+|---|---|
+| Local JSONL store at `$XDG_STATE_HOME/belay/telemetry.jsonl` (default `~/.local/state/belay/`), overridable with `BELAY_TELEMETRY_PATH`; one random `run_id` per invocation, never a persistent identity | done (M44) |
+| Classes are counters and outcome classes only: gate verdicts (`check`/`proof`/`test`/`build` × exit class, coarse 10 ms durations), run outcomes (`E_FUEL` promoted to `fuel`), serve response/budget/cap classes | done (M44) |
+| Never recorded: paths, file content, queries, credentials, tokens, agent prose, program text, diagnostic messages — the event struct has no field for them | done (M44) |
+| Sealed 5 MiB cap with an oldest-complete-line sweep (`MaxBytes` structurally pinned); the store is a bounded suffix, not an archive | done (M44) |
+| `BELAY_TELEMETRY=off` is the declared off knob (A2): documented, loud at startup when set, no file written | done (M44) |
+| `telemetry` package imports nothing from `net`; `telemetry/egress_test.go` parses its real imports (tests included) and fails on `net`, `net/*`, `golang.org/x/net` | done (M44) |
+| `belay telemetry [--json]`: counts by class × outcome, last-run line, budget/cap events — the agent reads its own measured feedback locally | done (M44) |
+| Upload may become a named future arc via the audited authcore / quarantined belay-db pattern; it does not exist today and nothing in the binary dials out | declared (M44) |
+
 ## Status: M34
 
 | Piece | State |
@@ -2541,7 +2558,17 @@ belay/
                              #   TEST-ONLY here (the fixture suite exercises them)
   cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, test, build, migrate
                              #   M32: dispatches the hidden foreign Landlock shim
-  cmd/belay/shim_test.go     # M32: TestMain dispatch for the re-exec shim under go test
+  cmd/belay/shim_test.go     # M32: TestMain dispatch for the re-exec shim under go test;
+                             #   M44: isolates BELAY_TELEMETRY_PATH in a temp dir
+  cmd/belay/telemetry.go     # M44 `telemetry`: local summary (text + --json) and the
+                             #   measuredGate timing wrapper; zero egress (D-T1)
+  cmd/belay/m44_telemetry_test.go # M44: gate/run/serve classes, sweep bound, off
+                             #   switch, summary shapes, serve flush
+  telemetry/telemetry.go     # M44 local JSONL store: event classes + outcomes only,
+                             #   sealed 5 MiB oldest-dropped sweep, declared off knob;
+                             #   imports nothing from net
+  telemetry/telemetry_test.go # M44: event lands, sealed cap, off switch, path, sweep
+  telemetry/egress_test.go   # M44/D-T1: parses package imports; fails on net or x/net
   cmd/belay/test.go          # M29 `test`: law sampling, contract claims, corpus runner,
                              #   structured verdicts, seeded determinism, exit 1 on failure;
                              #   M30 `sampled` verdict + recursive corpus discovery

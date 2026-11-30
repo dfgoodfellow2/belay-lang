@@ -1,7 +1,7 @@
 # Belay grammar
 
 Status: **RUN-4** (current). This document records the surface grammar and the
-arcs through M43 and the RUN-1–RUN-4 run door. The interpreter and C backend
+arcs through M44 and the RUN-1–RUN-4 run door. The interpreter and C backend
 execute the *runnable* subset (the C backend takes no
 foreigns, does not emit routes as entry points, and rejects channels) and share
 the value, rendering, branch, collection, record/enum, and interpolation
@@ -4246,3 +4246,77 @@ small audited service behind the existing token shape, exactly as the auth core
 sits behind a declared interface. The language keeps the token grammar dumb and
 the defaults sealed; signature infrastructure is deployment, not a new policy
 language. That closes M42.
+
+## Status: M44 (telemetry — the tool that checks everything sends nothing)
+
+M44 closes T10 (measured feedback) under the posture the user ratified (D-T1):
+**zero egress**. The design statement is also the claim, and it is load-bearing:
+
+> **the tool that checks everything sends nothing.**
+
+There is no upload path in v1 — not enabled, not opt-in-coded, not behind a
+flag, an environment variable, or a build tag. The `telemetry` package imports
+nothing from `net`; a test parses the package's real import declarations
+(including its test files) and fails on `net`, `net/*`, or `golang.org/x/net`.
+If the only package that knows where measurements go cannot dial out, no
+measurement can leave the machine.
+
+### What is counted
+
+The store is local JSONL at `$XDG_STATE_HOME/belay/telemetry.jsonl` (default
+`~/.local/state/belay/telemetry.jsonl`; `BELAY_TELEMETRY_PATH` relocates it for
+tests). Every record is `{ts, run_id, event, door, outcome, count,
+duration_ms}`. `run_id` is random per invocation — it is not a persistent
+identity, and nothing links two runs.
+
+| Event class | Outcomes |
+|---|---|
+| `gate` (`check`, `proof`, `test`, `build`) | exit class: `ok`, `io`, `reject`, `unknown`, `stopped`, and a coarse `duration_ms` in 10 ms buckets |
+| `run` | exit class, with `E_FUEL` promoted to its own `fuel` outcome |
+| `serve` | response classes `200`, `400`, `401`, `404`, `500`; plus `login_budget_trip`, `token_eviction`, `login_client_eviction`, `frame_rejection`, and `client_fault` |
+| budget/cap | the exhaustion and cap events above, surfaced separately by the summary |
+
+Serve counters are aggregated in memory under their own mutex and flushed once
+on shutdown; a request never writes a telemetry file on the hot path. Gate and
+run doors emit one event per invocation.
+
+### What is never counted
+
+Never a path, file name, file content, query string, credential, token, agent
+prose, program text, or diagnostic message. There is no field for them, and the
+event constructors take classes and integers only. The struct is the contract:
+a future field that could carry user data is a deliberate schema change, not an
+accident of an error string.
+
+### The store is bounded
+
+`MaxBytes` is a sealed 5 MiB cap (structurally pinned by
+`telemetry/telemetry_test.go`, the M43 pattern applied to our own state). An
+append that would cross the cap first drops the **oldest complete lines**,
+sweeping from a line boundary so a reader never sees half an event. The store
+therefore has a stated maximum: the gym's sessions lesson, applied to ourselves.
+The history is a suffix, not an archive; it is not a product dataset.
+
+### The declared off knob
+
+`BELAY_TELEMETRY=off` disables emission (A2: knobs are declared, not ambient).
+The switch is documented, and when it is set the driver prints a loud startup
+line saying local counters are not written. An unrecognized value is reported
+and leaves emission on rather than silently disabling. There is no `--upload`
+control because there is no upload code.
+
+### The consumer surface
+
+`belay telemetry` prints counts by class and outcome, the last-run line, and the
+budget/cap events. `--json` prints the same shape for agents, which is T10's
+point: the agent reads its own measured feedback locally, without a service in
+the loop. Producing the summary opens a file and writes stdout.
+
+### Where M44 stops
+
+Upload may become a **named future arc**, built the way the audited auth core
+and the quarantined `belay-db` foreign were built: a separate, audited,
+declared boundary behind an interface, with its own consent surface and its own
+threat review. It does not exist today, and nothing in the binary dials out.
+The zero-egress claim is not a default that a setting can flip; it is the v1
+design, and changing it is a new arc that must argue for itself in public.

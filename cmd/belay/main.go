@@ -41,6 +41,7 @@ import (
 	belayfmt "github.com/belay-lang/belay/fmt"
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
+	tel "github.com/belay-lang/belay/telemetry"
 )
 
 const usage = `belay — the Belay language compiler (M5b)
@@ -79,6 +80,9 @@ Commands:
                         is byte-identical to ` + "`belay run --seed N`" + ` for the
                         supported fragment (body operators and when
                         included; no foreigns, no net in C v1)
+  telemetry [--json]    local summary of measured feedback: gate verdicts,
+                        run-door outcomes, budget/cap events; zero egress, so
+                        nothing is ever uploaded
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
@@ -108,25 +112,33 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// M44/D-T1: the off knob is declared, so it is loud at startup when set.
+	// There is no upload switch: the tool has no path that sends anything.
+	if line := tel.OffNotice(); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
+
 	switch args[0] {
 	case "fmt":
 		return runFmt(args[1:], stdin, stdout, stderr)
 	case "parse":
 		return runParse(args[1:], stdin, stdout, stderr)
 	case "check":
-		return runCheck(args[1:], stdin, stdout, stderr)
+		return measuredGate("check", func() int { return runCheck(args[1:], stdin, stdout, stderr) })
 	case "proof":
-		return runProof(args[1:], stdin, stdout, stderr)
+		return measuredGate("proof", func() int { return runProof(args[1:], stdin, stdout, stderr) })
 	case "run":
 		return runRun(args[1:], stdin, stdout, stderr)
 	case "serve":
 		return runServe(args[1:], stdin, stdout, stderr)
 	case "test":
-		return runTest(args[1:], stdin, stdout, stderr)
+		return measuredGate("test", func() int { return runTest(args[1:], stdin, stdout, stderr) })
 	case "build":
-		return runBuild(args[1:], stdin, stdout, stderr)
+		return measuredGate("build", func() int { return runBuild(args[1:], stdin, stdout, stderr) })
 	case "migrate":
 		return runMigrate(args[1:], stdin, stdout, stderr)
+	case "telemetry":
+		return runTelemetry(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
