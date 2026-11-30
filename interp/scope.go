@@ -11,52 +11,6 @@ import (
 // existence oracle. A write may report DbError.denied only after the same scope
 // check has already established the row is visible.
 
-// scopeExpired reports whether the principal's session lifetime has passed in
-// the gym's logical clock.
-func (g *Gym) scopeExpired(sv ScopeValue) bool {
-	return sv.ExpiresAt > 0 && g.nowMillis() > sv.ExpiresAt
-}
-
-// scopeRows returns the live rows a scope may see, in id order.
-func (g *Gym) scopeRows(sv ScopeValue) []*RowValue {
-	all := g.db.Rows()
-	switch sv.Scope {
-	case "Admin":
-		return all
-	case "Student":
-		out := make([]*RowValue, 0, len(all))
-		for _, row := range all {
-			if owner, ok := row.Fields["owner"].(AtomValue); ok && string(owner) == "."+sv.User {
-				out = append(out, row)
-			}
-		}
-		return out
-	case "School":
-		out := make([]*RowValue, 0, len(all))
-		for _, row := range all {
-			if school, ok := row.Fields["school"].(AtomValue); ok && string(school) == "."+sv.School {
-				out = append(out, row)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-// scopeRow returns one in-scope row, or false. Out-of-range and out-of-scope
-// are deliberately the same answer.
-func (g *Gym) scopeRow(sv ScopeValue, id int64) (*RowValue, bool) {
-	if g.scopeExpired(sv) {
-		return nil, false
-	}
-	for _, row := range g.scopeRows(sv) {
-		if rowID, ok := rowInt(row, "id"); ok && rowID == id {
-			return row, true
-		}
-	}
-	return nil, false
-}
-
 // rowInt reads an Int field from a row.
 func rowInt(row *RowValue, field string) (int64, bool) {
 	if row == nil {
@@ -87,10 +41,7 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 		if err := wantArgs("DbScope", method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		if g.scopeExpired(sv) {
-			return ListValue{}, nil
-		}
-		rows := g.scopeRows(sv)
+		rows := g.db.RowsFor(sv, g.nowMillis())
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -100,10 +51,7 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 		if err := wantArgs("DbScope", method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		if g.scopeExpired(sv) {
-			return IntValue(0), nil
-		}
-		return IntValue(len(g.scopeRows(sv))), nil
+		return IntValue(g.db.CountFor(sv, g.nowMillis())), nil
 	case "row":
 		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
 			return nil, err
@@ -112,7 +60,7 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 		if err != nil {
 			return nil, err
 		}
-		row, ok := g.scopeRow(sv, id)
+		row, ok := g.db.RowFor(sv, g.nowMillis(), id)
 		if !ok {
 			return resultErr("missing"), nil
 		}
@@ -120,12 +68,6 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 	case "update":
 		if err := wantArgs("DbScope", method, args, 2, line, col); err != nil {
 			return nil, err
-		}
-		if !sv.Write {
-			return resultErrDb("denied"), nil
-		}
-		if g.scopeExpired(sv) {
-			return resultErrDb("denied"), nil
 		}
 		id, err := argInt("DbScope", method, args, 0, line, col)
 		if err != nil {
@@ -135,10 +77,7 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 		if !ok {
 			return nil, argTypeErr("DbScope", method, 1, args[1], "Row", line, col)
 		}
-		if _, inScope := g.scopeRow(sv, id); !inScope {
-			return resultErrDb("denied"), nil
-		}
-		updated, ok := g.db.Update(id, row)
+		updated, ok := g.db.UpdateFor(sv, g.nowMillis(), id, row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -147,20 +86,11 @@ func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line
 		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
 			return nil, err
 		}
-		if !sv.Write {
-			return resultErrDb("denied"), nil
-		}
-		if g.scopeExpired(sv) {
-			return resultErrDb("denied"), nil
-		}
 		id, err := argInt("DbScope", method, args, 0, line, col)
 		if err != nil {
 			return nil, err
 		}
-		if _, inScope := g.scopeRow(sv, id); !inScope {
-			return resultErrDb("denied"), nil
-		}
-		if !g.db.Delete(id) {
+		if !g.db.DeleteFor(sv, g.nowMillis(), id) {
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(UnitValue{}), nil

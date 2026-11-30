@@ -140,6 +140,65 @@ func (d *ScratchDB) Delete(id int64) bool {
 	return true
 }
 
+// RowsFor returns the rows a scope may see, in id order. It implements the
+// RowStore seam: expiry and the owner/school filter live here so every backend
+// answers the scoped verbs identically.
+func (d *ScratchDB) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
+	if scopeExpiredAt(sv, nowMillis) {
+		return []*RowValue{}
+	}
+	all := d.Rows()
+	out := make([]*RowValue, 0, len(all))
+	for _, row := range all {
+		if scopeVisible(sv, row) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// CountFor returns the number of rows a scope may see.
+func (d *ScratchDB) CountFor(sv ScopeValue, nowMillis int64) int64 {
+	return int64(len(d.RowsFor(sv, nowMillis)))
+}
+
+// RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
+// expired, and deleted are deliberately the same answer.
+func (d *ScratchDB) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
+	if scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	for _, row := range d.RowsFor(sv, nowMillis) {
+		if rowID, ok := rowInt(row, "id"); ok && rowID == id {
+			return row, true
+		}
+	}
+	return nil, false
+}
+
+// UpdateFor replaces an in-scope row's fields. A read scope, an expired scope,
+// an out-of-scope id, or an identity-column change returns false.
+func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	if _, ok := d.RowFor(sv, nowMillis, id); !ok {
+		return nil, false
+	}
+	return d.Update(id, row)
+}
+
+// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
+func (d *ScratchDB) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return false
+	}
+	if _, ok := d.RowFor(sv, nowMillis, id); !ok {
+		return false
+	}
+	return d.Delete(id)
+}
+
 // mix is the splitmix64 finalizer. It is a fixed integer permutation, so row
 // generation is deterministic across platforms and Go versions; no library RNG
 // state is involved.

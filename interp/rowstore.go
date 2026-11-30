@@ -1,0 +1,77 @@
+package interp
+
+// RUN-3: the RowStore seam.
+//
+// The db capability's verbs (row/rows/count/rows_for/count_for/row_for/
+// update_for/delete_for) are the dialect-neutral protocol a Belay program
+// speaks. This interface is the seam behind those verbs: the gym holds a
+// RowStore, never a concrete backend. ScratchDB is the deterministic test
+// backend; cmd/belay-db's SQLite store is the production foreign backend.
+//
+// The scope filter is part of the seam, not the call sites. A store must
+// enforce, for its own rows:
+//
+//   - Admin sees every row; Student sees rows whose `owner` atom equals its
+//     user; School sees rows whose `school` atom equals its school; every other
+//     scope sees none.
+//   - An expired scope (ExpiresAt > 0 && nowMillis > ExpiresAt) sees no rows and
+//     grants no write.
+//   - A read scope (Write false) cannot update or delete.
+//   - Out-of-scope reads are reported exactly like missing rows (false / empty),
+//     never as a distinct denial: the scope must not become an existence
+//     oracle. Out-of-scope writes are reported as false, which the verb layer
+//     maps to DbError.denied.
+//
+// The foreign backend pushes the same filter into SQL (the WHERE clause) and
+// keeps an in-memory belt check on the returned rows. The interface is what
+// makes both implementations interchangeable without changing the language.
+type RowStore interface {
+	// Row returns one row by id, or false when it is outside the table or was
+	// deleted. It is the unscoped `db.row` verb.
+	Row(id int64) (*RowValue, bool)
+	// Rows returns every live row in id order. It is the unscoped `db.rows`.
+	Rows() []*RowValue
+	// Count returns the number of live rows. It is the unscoped `db.count`.
+	Count() int64
+
+	// RowsFor returns the live rows a scope may see, in id order. An expired
+	// scope returns an empty slice, never nil's absence semantics.
+	RowsFor(sv ScopeValue, nowMillis int64) []*RowValue
+	// CountFor returns the number of rows a scope may see.
+	CountFor(sv ScopeValue, nowMillis int64) int64
+	// RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
+	// expired, and deleted are deliberately the same answer.
+	RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool)
+	// UpdateFor replaces an in-scope row's fields. A read scope, an expired
+	// scope, an out-of-scope id, or an identity-column change returns false.
+	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
+	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
+	DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool
+}
+
+// scopeExpiredAt reports whether sv's lifetime has passed at nowMillis. A zero
+// ExpiresAt means the scope has no expiry (the harness-bound gym principal),
+// matching the original M36b rule.
+func scopeExpiredAt(sv ScopeValue, nowMillis int64) bool {
+	return sv.ExpiresAt > 0 && nowMillis > sv.ExpiresAt
+}
+
+// scopeVisible reports whether a row passes the scope's owner/school filter.
+// It is the in-memory belt the SQLite backend re-applies after its WHERE clause
+// and the whole filter for ScratchDB.
+func scopeVisible(sv ScopeValue, row *RowValue) bool {
+	if row == nil {
+		return false
+	}
+	switch sv.Scope {
+	case "Admin":
+		return true
+	case "Student":
+		owner, ok := row.Fields["owner"].(AtomValue)
+		return ok && string(owner) == "."+sv.User
+	case "School":
+		school, ok := row.Fields["school"].(AtomValue)
+		return ok && string(school) == "."+sv.School
+	}
+	return false
+}

@@ -29,7 +29,7 @@ const clockStepMillis int64 = 1000
 type Gym struct {
 	seed   int64
 	stdout io.Writer
-	db     *ScratchDB
+	db     RowStore // RUN-3: the seam; ScratchDB or the belay-db foreign
 
 	fs      map[string]string
 	audit   []AuditEntryValue
@@ -755,10 +755,7 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		if c.g.scopeExpired(sv) {
-			return ListValue{}, nil
-		}
-		rows := c.g.scopeRows(sv)
+		rows := c.g.db.RowsFor(sv, c.g.nowMillis())
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -773,10 +770,7 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		if c.g.scopeExpired(sv) {
-			return IntValue(0), nil
-		}
-		return IntValue(len(c.g.scopeRows(sv))), nil
+		return IntValue(c.g.db.CountFor(sv, c.g.nowMillis())), nil
 	case "row_for":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err
@@ -789,7 +783,7 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 		if err != nil {
 			return nil, err
 		}
-		row, ok := c.g.scopeRow(c.g.scopeFromPrincipal(p), id)
+		row, ok := c.g.db.RowFor(c.g.scopeFromPrincipal(p), c.g.nowMillis(), id)
 		if !ok {
 			return resultErr("missing"), nil
 		}
@@ -811,13 +805,7 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 			return nil, argTypeErr(c.kind, method, 2, args[2], "Row", line, col)
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		if !sv.Write || c.g.scopeExpired(sv) {
-			return resultErrDb("denied"), nil
-		}
-		if _, inScope := c.g.scopeRow(sv, id); !inScope {
-			return resultErrDb("denied"), nil
-		}
-		updated, ok := c.g.db.Update(id, row)
+		updated, ok := c.g.db.UpdateFor(sv, c.g.nowMillis(), id, row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -835,13 +823,7 @@ func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *bel
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		if !sv.Write || c.g.scopeExpired(sv) {
-			return resultErrDb("denied"), nil
-		}
-		if _, inScope := c.g.scopeRow(sv, id); !inScope {
-			return resultErrDb("denied"), nil
-		}
-		if !c.g.db.Delete(id) {
+		if !c.g.db.DeleteFor(sv, c.g.nowMillis(), id) {
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(UnitValue{}), nil
