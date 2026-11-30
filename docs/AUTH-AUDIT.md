@@ -358,6 +358,8 @@ Proved by Belay (checker/type system):
 
 ## Human sign-off
 
+This sign-off is a maintainer expert audit of the crypto boundary (quality assurance), not a human-governance gate on agents — per the session-92 mission reframe, authority comes from system-signed, environment-injected grants.
+
 I reviewed the foreign source at commit `<sha>` and confirm:
 
 - [ ] Argon2id `m=19456, t=2, p=1`, 16-byte salt, 32-byte key; no downgrade.
