@@ -1,0 +1,17 @@
+# from a list of number return the sum of all numbers divisable by 3 and 5. 
+# fast should be unknown, proof should get proven becuase its a wrapped int. 
+
+fn sum_multiples(xs: List<Int>) -> Int
+  ensures smt.ge(result, 0)
+{
+  let picked = [x for x in xs where divisible_by(x, 3) or divisible_by(x, 5)]
+  picked.len()
+  picked.sum()
+}
+
+fn main() -> Int
+{
+  let xs: List<Int> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+  sum_multiples(xs)
+}
+

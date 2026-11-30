@@ -1,0 +1,18 @@
+# This states that the sqare addition of 2 integers is the same as adding two integers then squaring that number. 
+# I expect that it should come up as provable. 
+
+law ring_identity:
+  for a: Int
+  for b: Int
+  smt.eq((a + b) * (a - b), a * a - b * b)
+
+fn ring(a: Int, b: Int) -> Int
+  ensures smt.eq(result, (a * a - b * b)
+{
+  (a + b) * (a - b)
+}
+
+fn main() -> Int
+{
+  ring(5, 3)
+}

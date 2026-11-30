@@ -1,0 +1,17 @@
+# returns the fibonacci number, this is recursion
+# is unprovable
+
+fn fib(n: Int) -> Int
+  ensures smt.ge(result, 0) # greater than 0
+{
+  when is_less_than(n, 2) {
+    n
+  } else {
+    fib(n - 1) + fib(n - 2)
+  }
+}
+
+fn main() -> Int
+{
+  fib(255)
+}

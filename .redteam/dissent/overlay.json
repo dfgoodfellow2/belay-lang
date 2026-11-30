@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "~/Projects/Personal/belay/cmd/belay/dissent_build_probe_test.go": "~/Projects/Personal/belay/.redteam/dissent/build_probe_test.go"
+  }
+}
