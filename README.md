@@ -1398,6 +1398,32 @@ F2 static variant). The accurate claim is "bounded by the repository", not
 site**, as the batch-3 paragraph says; and `--allow-vacuous`, the ambient TTL,
 and `Validated<T>` are separate audit families, not part of this four.
 
+## Status: M42 batch 1 (the request artifact)
+
+M42 makes a missing governed capability a structured request rather than a dead
+end. `belay check --obligations` now includes `kind: "grant"` items carrying
+`request_id`, `capability`, `scope`, and a plain-language `reason` derived from
+the program's own declarations (route/function name, fs verbs and literal
+paths, world roots, trusted foreign names). The agent can request authority;
+only a human can grant it.
+
+| Piece | State |
+|---|---|
+| `WorldInfo` retains `fs_root`s so a request can name the declared boundary | done (M42 b1) |
+| `check/obligations.go`: `ObligationGrant`, grant fields, `GrantRequests(project, policy)` | done (M42 b1) |
+| `--fs-real` request from an fs-root world + fs use, with a route/function/path reason | done (M42 b1) |
+| `fs_root` request when a literal path escapes every declared root (the `E_FS_CONFINE` need) | done (M42 b1) |
+| `trusted foreign` request from a trusted declaration with a missing/stale `.belay-audit` hash | done (M42 b1) |
+| Governed-head need: an unsatisfied `FsCapability` call requirement joins the fs request | done (M42 b1) |
+| `E_POLICY` aborts with `--obligations` write the flag request; the hint points at `obligations.json` | done (M42 b1) |
+| `request_id` = deterministic hash of (capability, scope, reason), excluding paths/lines | done (M42 b1) |
+| The consent model: local run = the human running the command is the consent; online chat = the claim headline is the permission prompt | b1 states it; headline in b2 |
+
+Tests pin the fs-root request, the trusted-foreign request, the all-grants
+empty list, request-id stability across runs and renamed files, and the
+`E_POLICY` request artifact. Batch 2 is the headline, batch 3 the environment
+grant, and batch 4 the sealed defaults and landing.
+
 ## Status: M34
 
 | Piece | State |
@@ -2340,7 +2366,8 @@ belay/
   cmd/belay/gate.go          # M30 shared obligation gate: project loader + contract audit
                              #   + call obligations; one surface for check/run/test
   cmd/belay/policy.go        # M39 .belay-policy enforcement (E_POLICY) and the loud
-                             #   grant/authorization preamble for governed flags
+                             #   grant/authorization preamble for governed flags;
+                             #   M42: E_POLICY aborts write a citable grant request
   cmd/belay/run.go           # `run`: check, then interpret in the gym
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
@@ -2452,7 +2479,10 @@ belay/
                              #   assumptions; M25 enum field reads are E_TYPE
   check/obligations.go       # M33: the obligations work list derived from
                              #   unproven claims + construction guards
-                             #   (`belay check --obligations`)
+                             #   (`belay check --obligations`); M42: grant
+                             #   requests (request_id/capability/scope/reason)
+                             #   derived from fs roots, fs use, and trusted
+                             #   foreigns — the agent can request, never grant
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   module table/expose validation/qualified calls (M19),

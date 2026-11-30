@@ -683,6 +683,7 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) 
 	hints := []string{
 		"the grant is not pre-authorized; ask the human to add it to .belay-policy",
 		"add `" + line_ + "` to the project's .belay-policy (human-owned, above the source)",
+		"this capability was requested; ask the human to allow it — see obligations.json",
 		"a flag only selects among the grants a human pre-authorized; it never creates authority",
 		"governed flags: " + joinComma([]string{
 			"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce",

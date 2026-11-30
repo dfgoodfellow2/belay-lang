@@ -3574,3 +3574,68 @@ different audit families and are not claimed by this four.
 non-demo world is the local `E_WORLD`/usage error, not `E_POLICY`; a well-formed
 `--as` in the demo world still requires `grant --as` in the repository's
 `.belay-policy` before it can bind identity.
+
+## M42 the request artifact: authority needs are legible
+
+M42 makes a missing governed capability a **structured request**, not a dead
+end and not agent prose. The checker already knows what the program declares and
+which authority the selected world and the human grant files provide; batch 1
+turns the difference into one plain-language work item that a human conversation
+can cite.
+
+### The request
+
+`belay check --obligations` includes `kind: "grant"` items in
+`obligations.json`. A grant item carries the M33 shape plus three fields:
+
+```json
+{
+  "surface": "src/report.belay:8",
+  "kind": "grant",
+  "claim": "grant --fs-real",
+  "reason": "the report route reads `notes/report.txt` under the world's `data/` root",
+  "what_would_decide_it": "ask the human to add `grant --fs-real` to .belay-policy (human-owned, above the source), then run with `--fs-real`",
+  "request_id": "req-6d2f0a1c9b8e4f70",
+  "capability": "--fs-real",
+  "scope": "world local: data/"
+}
+```
+
+The reason is **machine-derived from the program's own declarations**, never
+from a comment or an agent's message: the route or function name, the fs verbs
+and literal paths, the declared world roots, and the trusted foreign name. The
+same derivation applies to the other authority doors:
+
+| Need | `capability` | `scope` | Source |
+|---|---|---|---|
+| real filesystem I/O | `--fs-real` | world + declared roots | fs-root world and fs capability use, or an unsatisfied `FsCapability` call requirement (`E_NO_CAP` on a governed head) |
+| a boundary that would be `E_FS_CONFINE` | `fs_root` | world + escaping path | a literal fs path outside every declared root |
+| a trusted foreign | `trusted foreign` | foreign name | a `foreign trusted` declaration with a missing or stale `.belay-audit` hash |
+| a governed command-line flag | the flag | project policy | `E_POLICY` before a project loads |
+
+`request_id` is a deterministic hash of `(capability, scope, reason)`. It
+deliberately excludes file paths and line numbers, so the same program yields
+the same id across runs, working directories, and display names.
+
+A request never changes the exit code. It is a work item, not a verdict: the
+gate still rejects what it rejects, and a request is not a grant.
+
+### The consent model
+
+The agent can **request** authority; it can never **grant** it. The grant files
+(`.belay-policy`, `.belay-audit`) are human-owned transport, bounded by the
+repository (M39/M40), and the request artifact names the line the human would
+add. `E_POLICY` now points at the request (“this capability was requested; ask
+the human to allow it — see obligations.json”).
+
+- **Local run: the human running the command is the consent.** A person who
+  invokes `belay run --fs-real` has already made the authority decision; the
+  policy grant records that decision and the preamble names it.
+- **Online chat: the claim headline is the permission prompt.** In an agent
+  conversation the human cannot see a command line, so the artifact's
+  capability, scope, and plain-language reason are what the surface renders as
+  the permission prompt. The headline itself lands in batch 2; batch 1 ships
+  the legible request it will render.
+
+Batch 2 is the headline, batch 3 is the environment grant, and batch 4 is the
+sealed defaults and the landing.

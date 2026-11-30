@@ -354,8 +354,25 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	if !enforcePolicy(check.ResolvePolicy(anchor), governed, stderr) {
-		return 2
+	policy := check.ResolvePolicy(anchor)
+	if !enforcePolicy(policy, governed, stderr) {
+		// M42: an E_POLICY abort is still a request. When the work list was
+		// asked for, write the structured request alongside the diagnostic so
+		// the agent has a citable artifact for the human conversation. The
+		// exit code stays 2: a request is not a grant.
+		if *obligations {
+			var reqs []check.Obligation
+			for _, flag := range governed {
+				if !policy.GrantsFlag(flag) {
+					reqs = append(reqs, check.GrantRequestForPolicyFlag(surfaceOf(anchor, 0), flag))
+				}
+			}
+			if err := writeObligations("obligations.json", reqs); err != nil {
+				fmt.Fprintf(stderr, "belay check: write obligations.json: %v\n", err)
+				code = atLeast(code, 1)
+			}
+		}
+		return atLeast(code, 2)
 	}
 	project := gateProject(sources, *world, check.ProjectOptions{
 		AuditAnchor:           anchor,
@@ -387,6 +404,11 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = atLeast(code, 1)
 		}
 	}
+	// M42: authority needs are part of the work list. They are derived from
+	// the program's own declarations (world roots, fs use, trusted foreigns)
+	// and the human policy, never from agent prose. A grant request never
+	// changes the exit code; it is a request, not a verdict.
+	obligationsOut = append(obligationsOut, check.GrantRequests(project, policy)...)
 
 	// M33: the obligations list is a first-class named artifact, derived from
 	// the same claims and FieldChecks the summary already carries. Writing it

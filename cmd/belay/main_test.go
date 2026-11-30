@@ -1036,6 +1036,10 @@ type obligationsDoc struct {
 		Claim   string `json:"claim"`
 		Reason  string `json:"reason"`
 		Decide  string `json:"what_would_decide_it"`
+		// M42 grant-request fields.
+		RequestID  string `json:"request_id"`
+		Capability string `json:"capability"`
+		Scope      string `json:"scope"`
 	} `json:"obligations"`
 }
 
