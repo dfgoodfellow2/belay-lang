@@ -315,10 +315,11 @@ guard is entailed by the assumptions (`successor(n) ensures result > n` is now
 honestly UNKNOWN, while the bitblast tier remains the complete-for-wrapping
 backstop); the field-claim interval prover likewise refuses overflow-possible
 terms and records a runtime `FieldCheck`. **`foreign trusted` requires a
-human-owned audit grant** (`.belay-audit`, project root); source alone cannot
-confer trust, and `--allow-unaudited-trusted` is the documented escape (decided,
-not yet landed: the flag will only select a grant pre-authorized in a
-human-owned `.belay-policy` file — S2, session 88).
+system-signed audit grant** recorded in `.belay-audit` (the file is transport,
+not authority); source alone cannot confer trust, and
+`--allow-unaudited-trusted` is the documented escape (the flag only selects a
+grant pre-authorized in `.belay-policy`, itself transport for a system-signed,
+environment-injected grant — S2, M41 alignment).
 **`len` on a map literal with duplicate keys is honest** (uninterpreted, never
 the entry count). And **`belay check` runs the z3-free decidable fragment**:
 a conservative interval prover decides linear contract claims (proven / violated
@@ -722,7 +723,7 @@ directory.
 
   The positive controls (`w3_impl_provable`, correctly migrated `w3_mig_dotted`)
   prove the gate does not over-reject.
-- **A canonical, human-owned grant root.** `check/audit.go`'s
+- **A canonical, repository-bounded grant root.** `check/audit.go`'s
   `ResolveAuditConfig` walks UP from the source file, bounded by the repository
   root (the nearest `.git`), and uses the **nearest** `.belay-audit` inside
   that boundary; the source's own directory is a candidate only when it is the
@@ -735,7 +736,7 @@ directory.
   `run`, `test`, and `build` share the resolver, so the same bytes get the same
   verdict from any working directory (the old CWD-vs-source divergence is
   gone). A name granted on more than one line grants nothing and is an explicit
-  `E_FOREIGN` ambiguity: the human line must be unique (S1). The
+  `E_FOREIGN` ambiguity: the canonical grant line must be unique (S1). The
   `ForeignHashMismatch` hint labels the current declaration and the pinned hash
   correctly; `proof` accepts `--allow-unaudited-trusted`; `build` accepts any
   trust tier and lets the C backend's foreign refusal (`E_BUILD`) be the single
@@ -1068,6 +1069,18 @@ establishes it. M34 restores that half of the Dafny model, which was missing:
   (check opaque / run `E_RUNTIME`) is fail-closed and remains recorded as open.
 
 ## The pitch
+
+> **The north star.** "Belay makes the security-critical things hard to skip and
+> the right way easy to learn — so an agent can build more, with fewer wrong
+> turns, and what ships is hard to mistake for something else." The human
+> creates the idea; the agent builds it. (Design note, session 92 — canonized
+> session 93.)
+>
+> **The MECHANISM line.** "Belay reads like a specification that happens to
+> execute. The signature is the review surface, and the body is the thing the
+> machine checks against it." — the tagline, and the mechanism by which the star
+> is delivered; it is not the star. (Design note, session 76 — labelled M41.)
+
 Agents now write most of the world's new code, and the results are read by
 almost no one. Belay is built for that world: designed so AI systems can write
 code confidently and humans can trust it without reading it.
@@ -1263,7 +1276,7 @@ discarded), and S2 (`--fs-real` left no trace in the run output).
 | `belay proof` records a claim-free file explicitly (`proof: nothing considered ...`) | done (M39) |
 
 Tests pin the policy edges: a governed flag without a policy is `E_POLICY` at
-every door; the same flag with a human-owned ancestor policy is green and the
+every door; the same flag with an ancestor policy (grant transport) is green and the
 preamble names the grant; a sibling policy is refused as agent-writable; the
 nearest policy inside the repository wins (a file above the repository root is
 ignored, and a source with no `.git` ancestor is refused); an invalid
@@ -1502,7 +1515,7 @@ and `Validated<T>` are separate audit families, not part of this four.
 | Fast Int-path arithmetic carries no-overflow range guards; a claim is PROVEN only if the guard is entailed (M22) | done |
 | Bitblast BV64 tier remains the complete-for-wrapping backstop; overflow does not promote UNKNOWN to VIOLATED (M22) | done |
 | Field-claim interval prover refuses overflow-possible terms and records a runtime `FieldCheck` (M22) | done |
-| `foreign trusted` requires a human-owned `.belay-audit` grant; `--allow-unaudited-trusted` is the escape (M22) | done |
+| `foreign trusted` requires a system-signed `.belay-audit` grant (file is transport); `--allow-unaudited-trusted` is the escape (M22) | done |
 | Map-literal `len` is exact only for distinct static keys; duplicate/opaque keys leave it uninterpreted (M22) | done |
 | `belay check` runs a z3-free contract prover: proven/violated/unproven as structured non-fatal items (M22) | done |
 | `fs.read` / `db.row` return `Result<_, LookupError>`; the `E_RUNTIME` set is the law-breakage set (M22) | done |
@@ -2315,7 +2328,8 @@ belay/
   go.mod
   README.md
   docs/GRAMMAR.md            # EBNF + canonical form + resolved ambiguities
-  .belay-policy              # M39 human-owned dangerous-operation grants;
+  .belay-policy              # M39 system-signed grant transport
+                             #   (dangerous-operation grants);
                              #   TEST-ONLY here (the fixture suite exercises them)
   cmd/belay/main.go          # CLI driver: fmt, parse, check, proof, run, test, build, migrate
                              #   M32: dispatches the hidden foreign Landlock shim
@@ -2651,15 +2665,19 @@ book)`); this is the citation key:
   `docs/GRAMMAR.md` § [Soundness retractions](#soundness-retractions-p3));
   **P4** policies are provable, mechanisms are auditable.
 - **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
-  (including the executing artifact); **S3** scoping is total.
+  (including the executing artifact): a system-signed, environment-injected
+  grant, never an agent-passable flag; the agent can request but never grant,
+  the hash covers the binary, and the grant file is transport, not authority;
+  **S3** scoping is total.
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
   next move; **A2** knobs are declared, not ambient.
 
 **`.belay-policy` — LANDED (M39, S2).** Dangerous-operation flags
 (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
-`--no-enforce`) only *select* among grants pre-authorized in a human-owned
-`.belay-policy` file. A policy in the source's own directory is agent-writable
-and is refused; a governed flag without its grant is `E_POLICY`. See
+`--no-enforce`) only *select* among grants pre-authorized in `.belay-policy`,
+which is transport for a system-signed, environment-injected grant. A policy in
+the source's own directory is agent-writable and is refused; a governed flag
+without its grant is `E_POLICY`. See
 [Status: M39](#status-m39-the-policy-file-human-grants-are-files-not-flags).
 
 #### Soundness retractions (P3)
@@ -2680,8 +2698,9 @@ Three retractions are recorded there:
   `TestProveLawBindingAndVacuous`).
 - **M34 — an undecided discharge requirement is an error.** A caller of a
   callee that omitted a runtime guard by assuming `requires` stayed green when
-  the obligation was undecided; it now exits 2 at every door (pinned by
-  `TestM34UndecidedDischargeCallerRejected`,
+  the obligation was undecided; the gate doors now exit 2, while `proof` exits
+  3 for the unknown/vacuous case — see the class × door × exit matrix (pinned
+  by `TestM34UndecidedDischargeCallerRejected`,
   `TestM34RequiresDischargeIsRecorded`).
 
 The compiler follows its own rules: kernel-adjacent code is human-reviewed

@@ -1409,20 +1409,35 @@ Canonical as of session 88 (2026-11-27). The eleven-rule book is retired; design
 rules are cited by pillar+letter. The full text lives in the design note
 (`## Design rules (the distilled book)`); this is the citation key.
 
+> **The north star.** "Belay makes the security-critical things hard to skip and
+> the right way easy to learn — so an agent can build more, with fewer wrong
+> turns, and what ships is hard to mistake for something else." The human
+> creates the idea; the agent builds it. (Design note, session 92 — canonized
+> session 93.)
+>
+> **The MECHANISM line.** "Belay reads like a specification that happens to
+> execute. The signature is the review surface, and the body is the thing the
+> machine checks against it." — the tagline, and the mechanism by which the star
+> is delivered; it is not the star. (Design note, session 76 — labelled M41.)
+
 - **PROVABLE** — **P1** the signature is the review surface; **P2** undecided
   teaches, refuted rejects; **P3** provability only grows (a named soundness
   retraction is the one permitted regression; the maintained list is
   [Soundness retractions](#soundness-retractions-p3)); **P4** policies are
   provable, mechanisms are auditable.
 - **SAFE** — **S1** fail closed; **S2** bind trust to content, never to spelling
-  (including the executing artifact); **S3** scoping is total.
+  (including the executing artifact): a system-signed, environment-injected
+  grant, never an agent-passable flag; the agent can request but never grant,
+  the hash covers the binary, and the grant file is transport, not authority;
+  **S3** scoping is total.
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
   next move; **A2** knobs are declared, not ambient.
 
 **The `.belay-policy` pattern (S2) — LANDED (M39).** Dangerous-operation flags
 (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
-`--no-enforce`) only *select* among grants pre-authorized in a human-owned
-`.belay-policy` file; an agent-created policy in a source directory is refused.
+`--no-enforce`) only *select* among grants pre-authorized in `.belay-policy`,
+which is transport for a system-signed, environment-injected grant; an
+agent-created policy in a source directory is refused.
 A governed flag without its grant is `E_POLICY`. See § M39 for the inventory,
 the file format, and the resolution rule; the soundness ledger is § Soundness
 retractions.
@@ -1469,7 +1484,9 @@ vacuous law is marked and explained).
 *Narrowed:* when a callee dropped a field-claim runtime guard by assuming its
 `requires`, a caller whose argument left that requirement UNKNOWN was advisory
 (undecided teaches) and the program stayed green at `check`/`run`. Since M34 an
-UNDECIDED requirement at such a call site is an error, exit 2, at every door.
+UNDECIDED requirement at such a call site is an error: the gate doors exit 2,
+while `proof` exits 3 for the unknown/vacuous case — see the class × door ×
+exit matrix (design note, session 93).
 *Why the old green was unsound:* the omitted runtime guard was the only
 enforcement of the invariant. Trusting an unproven promise handed the callee's
 field claim to any caller that happened to omit the check — the wave-5
@@ -1617,10 +1634,11 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
 
 3. **The audited-foreigns gate (hash-pinned).** `foreign trusted` requires both
    the canonical name and the SHA-256 of the foreign declaration's canonical
-   text in a human-owned `.belay-audit` file in the project root:
+   text in a `.belay-audit` file in the project root (the file is transport for
+   a system-signed grant, not the authority itself):
 
    ```text
-   # .belay-audit — human-owned; agents must not edit this file
+   # .belay-audit — grant transport (system-signed); agents must not edit this file
    trusted go.clean_attack hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
    ```
 
@@ -1634,8 +1652,9 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    `belay check` reports
    `E_FOREIGN: foreign `X` is trusted but has no audit grant`. The deliberate
    escape is `--allow-unaudited-trusted` (on `check`, `run`, `proof`). Source
-   alone cannot confer trust. (Decided, not landed: this flag will only select a
-   grant pre-authorized in a human-owned `.belay-policy` file — S2, session 88.)
+   alone cannot confer trust. The flag only selects a grant pre-authorized in
+   `.belay-policy`, itself transport for a system-signed, environment-injected
+   grant — S2 (M41 alignment).
 
    **Honesty note (M26, updated by M32).** The sandboxed foreign tier isolates
    the network (`unshare -r -n`) and, since M32, confines the filesystem with a
@@ -1647,7 +1666,7 @@ fixture into a regression test (`testdata/redteam/`). The surface changes:
    `fs confinement: cwd-only (landlock unavailable)` fallback and keeps the old
    cwd-only behavior. Virtual-tree mapping of the scratch (so a foreign can use
    portable absolute paths) remains future work. Hash-pinning plus the
-   human-owned grant are still the trust boundary; Landlock is the mechanical
+   system-signed grant (the file is transport) are still the trust boundary; Landlock is the mechanical
    containment boundary. (M28b/M32 scope the gym's capability fs separately: it
    is declared-root-confined, openat2-resolved, and fails closed on hard links
    and special nodes.)
@@ -2377,7 +2396,7 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
 
 ```ebnf
 AuditFile   := "trusted" NAME "hash" SHA256        # one unique line per NAME
-SourceGrant := ".belay-audit"                       # human-owned, ABOVE the source
+SourceGrant := ".belay-audit"                       # grant transport, ABOVE the source
 ```
 
 1. **One obligation surface, three doors.** `belay check`, `belay run`, and
@@ -2410,7 +2429,8 @@ SourceGrant := ".belay-audit"                       # human-owned, ABOVE the sou
    `unproven` is advisory and non-fatal (the fast gate teaches).
    `violated` is a REFUTATION and an `E_COUNTEREXAMPLE` error in `check`,
    `run`, and `test`. A decided counterexample is never green.
-6. **The canonical grant root.** `.belay-audit` is human-owned. It resolves
+6. **The canonical grant root.** `.belay-audit` is grant transport (the grant is
+   system-signed, and the file never confers authority by itself). It resolves
    UPWARD from the source file, bounded by the repository root (the nearest
    `.git`): the **nearest** `.belay-audit` inside that boundary is canonical,
    and the source's own directory is a candidate only when it is the repository
@@ -2689,6 +2709,13 @@ language's authority model exists to prevent.
 
 ## M34 the discharge rule is enforced at every call site
 
+**Door accounting (M41).** The "exit 2" shorthand in this section is the gate
+doors' verdict (`check`, `run`, and `build`); `proof` reports an undecided
+obligation as exit 3 (unknown/vacuous), and an unproven `test` record is
+non-fatal. The class × door × exit matrix in the design note (section
+`### The class × door × exit matrix`, session 93) is the per-door authority;
+this section's shorthand is corrected there.
+
 M33's caller-context discharge assumes a `requires` clause because the caller
 establishes it. That is the Dafny well-formedness model only if callers are
 actually verified. M34 closes the two places where they were not:
@@ -2707,10 +2734,12 @@ actually verified. M34 closes the two places where they were not:
    provable from branch conditions alone is not marked). Every call site of such
    a function must **PROVE** the requirement:
    - a definite violation is `E_COUNTEREXAMPLE` (unchanged);
-   - an **undecided** obligation is now an error too (`E_UNKNOWN`, exit 2) with
-     M34 teaching hints. This is the deliberate deviation from "check surfaces
-     only definite violations". The alternative — admitting the undecided call
-     and running with the guard removed — is precisely the wave-5 critical
+   - an **undecided** obligation is now an error at the gate doors too
+     (`E_UNKNOWN`, exit 2) with M34 teaching hints; `proof` reports it as
+     unknown (exit 3) rather than a pass. This is the deliberate deviation from
+     "check surfaces only definite violations". The alternative — admitting the
+     undecided call and running with the guard removed — is precisely the
+     wave-5 critical
      (`balance: -2` through a green pipeline). An invariant is either proven or
      enforced, never assumed on an unproven promise.
 
@@ -3270,8 +3299,8 @@ limit, not a silent gap (S2).
 - `.belay-audit` pins the canonical declaration text (tier, name, parameters,
   return, bounds, accepted risks) by SHA-256. A changed declaration is
   `E_FOREIGN` ("audit grant ... does not match") until re-audited. The grant is
-  human-owned and must live above the source root. `--allow-unaudited-trusted`
-  is the loud escape.
+  system-signed (the `.belay-audit` file is transport) and must live above the
+  source root. `--allow-unaudited-trusted` is the loud escape.
 - The environment is scrubbed for every foreign. A **trusted** foreign may
   receive named variables via `--foreign-env NAME`; the preamble records the
   names, never the values. Sandboxed foreigns never receive them.
@@ -3291,9 +3320,9 @@ limit, not a silent gap (S2).
   unparseable, below-floor, or above-cap value still falls back to 128 MiB but
   the fallback is loud: `authcore` writes a line naming the rejected value and
   the budget in force (S1). The variable is read once at the auth-core process
-  start; the `belay` driver does not read it. (M39b's `.belay-policy` moves the
-  authority for the override into the human-owned policy file; the environment
-  name remains the transport to the trusted foreign.)
+  start; the `belay` driver does not read it. (M39b's `.belay-policy` makes the
+  override a declared grant; the file is transport for the system signature, and
+  the environment name remains the transport to the trusted foreign.)
 - **OIDC (optional):** RS256 against a pinned JWKS; `iss`, `aud`, `exp`, `iat`,
   `nonce`, `azp`; no `alg: none`, no header-supplied key.
 - The full checklist and human sign-off live in `docs/AUTH-AUDIT.md`.
@@ -3381,7 +3410,7 @@ Adding a sixth governed flag is a design decision: the inventory lives in
 ### The file
 
 ```text
-# .belay-policy — human-owned; agents must not edit this file
+# .belay-policy — grant transport (system-signed); agents must not edit this file
 grant --allow-unaudited-trusted
 grant --fs-real
 grant --foreign-env
