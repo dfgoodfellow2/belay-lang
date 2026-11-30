@@ -259,6 +259,20 @@ func (g *Gym) SetSessionTTL(ms int64) {
 	}
 }
 
+// AdvanceRequestClock advances the gym's logical clock exactly one step for one
+// request served (R4). The bump is one clockStepMillis — the same unit
+// clock.now uses — so a session TTL expressed in the logical clock can expire
+// on the serve path, where wall-clock time would otherwise never move it.
+//
+// The step is per REQUEST COUNT, never per wall-clock instant: serving the same
+// requests in the same order observes the same timestamps, so deterministic
+// replay survives. A `belay run` is a single-shot program, not a request
+// stream, so only the listener calls this; a run's clock is still advanced by
+// clock.now observations exactly as before.
+func (g *Gym) AdvanceRequestClock() {
+	g.clockAt++
+}
+
 // nowMillis is the gym's logical clock reading. It does not advance the clock;
 // only a Clock capability observation does.
 func (g *Gym) nowMillis() int64 {

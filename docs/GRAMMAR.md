@@ -3342,10 +3342,12 @@ fallback over HTTP.
 
 **Sessions are per-process (D-SESS), loudly.** The store is in memory for the
 life of the process. A restart forgets every session, so an old cookie resolves
-to Guest and a Principal route answers 401: restart = re-login. A stateless
-cookie was **rejected**: a self-contained token cannot be revoked before its
-TTL, which contradicts TTL-only revocation and the logout path. Logout deletes
-the server record; the cookie becomes inert on the next request.
+to Guest and a Principal route answers 401: restart = re-login. The gym's
+logical clock advances one step per request that reaches the runtime (R4; see
+T7), so session TTL expiry is deterministic and replayable over the listener. A
+stateless cookie was **rejected**: a self-contained token cannot be revoked
+before its TTL, which contradicts TTL-only revocation and the logout path.
+Logout deletes the server record; the cookie becomes inert on the next request.
 
 **The headline is unconditional.** `belay serve` always prints the M42 claim
 headline, the listen address, and the D-NET/D-SESS lines at startup — there is
@@ -4133,6 +4135,20 @@ driver forwards that value to the trusted auth foreign. If the ambient variable
 is still set, the driver prints a loud deprecation and ignores it. An invalid or
 duplicate policy value keeps the auth core's default in force and is reported
 loudly.
+
+**R4: the demo tier honors the same policy, and the clock steps per request.**
+`belay run` and `belay serve` now install the policy's `session_ttl_seconds`
+into the gym's session store too (the 12 h gym default remains only when no
+policy sets a value). Because a listener may serve far longer than a wall-clock
+test wants to wait, `serve` advances the gym's logical clock **exactly one step
+per request that reaches the runtime** — one `clockStepMillis` (1 s), the same
+unit `clock.now` uses. The step is **per request count, never per wall-clock
+instant**, so an identical request sequence observes identical timestamps and
+deterministic replay survives. A request refused at preflight never runs a body
+and never advances the clock; `belay run` is a single-shot program, not a
+request stream, so only `serve` takes the per-request step. The result is that a
+small policy TTL can fire on serve: the session resolves `AuthError.expired`
+(401) once the accumulated request steps pass the TTL.
 
 ### Transport
 

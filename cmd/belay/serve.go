@@ -478,6 +478,13 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetFSRoots(roots)
+	// T7/R4: the policy's session_ttl_seconds is the gym tier's session
+	// lifetime too, not only the auth foreign's. The logical clock advances one
+	// step per request served, so a small policy TTL can expire on serve. With
+	// no policy value the gym's own 12 h default stays in force.
+	if policy.SessionTTLSeconds > 0 {
+		gym.SetSessionTTL(int64(policy.SessionTTLSeconds) * 1000)
+	}
 	if werr := gym.VerifyWorld(prog); werr != nil {
 		gym.Close()
 		writeDiagnostics(stderr, werr)
@@ -871,6 +878,13 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 // happen under rt.mu, so the serialized executor sees a consistent counter.
 func (rt *serveRuntime) run(route *interp.Route, params map[string]string, session *interp.SessionValue, client string) (status int, value interp.Value, errMsg string, cookie *http.Cookie) {
 	rt.mu.Lock()
+	// R4: the gym's logical clock advances exactly one step per request that
+	// reaches the runtime. The step is per-request-COUNT (the same unit
+	// clock.now uses), never wall-clock time, so an identical request sequence
+	// observes identical timestamps. It runs before the session revalidation
+	// below, which is what lets a policy-owned TTL fire on serve. A request
+	// refused at preflight never runs a body and never advances the clock.
+	rt.gym.AdvanceRequestClock()
 	login := interp.RouteAcceptsGuestSession(route)
 	defer func() {
 		if login {
@@ -894,6 +908,11 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, sessi
 	if session != nil {
 		live, authCase := rt.gym.ResolveSessionAuth(session.ID)
 		if authCase != "" {
+			// R4: with a per-request clock step, a session can cross its TTL
+			// between the preflight and this serialized run. Clean the stale
+			// handle on the same observation, so the token map cannot retain a
+			// handle whose record the store already dropped.
+			rt.deleteSessionTokens(session.ID)
 			resp := interp.MapAuthError(authCase)
 			return resp.Status, nil, resp.Error, nil
 		}
@@ -1067,6 +1086,19 @@ func (rt *serveRuntime) resolveCookie(r *http.Request) (*interp.SessionValue, st
 func (rt *serveRuntime) deleteCookieToken(token string) {
 	delete(rt.cookies, token)
 	delete(rt.cookieBorn, token)
+}
+
+// deleteSessionTokens removes every handle bound to one session id. Called when
+// a serialized run revalidates a handle whose session expired between preflight
+// and run (R4: the per-request clock step can cross the TTL inside the run), so
+// a stale handle is cleaned up on the same observation that expired its record.
+// The caller holds rt.mu.
+func (rt *serveRuntime) deleteSessionTokens(id int64) {
+	for token, gotID := range rt.cookies {
+		if gotID == id {
+			rt.deleteCookieToken(token)
+		}
+	}
 }
 
 // mintCookie assigns a fresh opaque token to a live session. Minting ROTATES:

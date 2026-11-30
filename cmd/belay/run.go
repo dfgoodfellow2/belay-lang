@@ -358,6 +358,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	gym.SetFSRoots(roots)
 	gym.SetRealFS(*fsReal)
 	gym.SetAsRole(asRole, asUser)
+	// T7/R4: a policy-owned session_ttl_seconds is the gym tier's lifetime as
+	// well as the auth foreign's. The gym's 12 h default applies only when no
+	// policy sets one.
+	if policy.SessionTTLSeconds > 0 {
+		gym.SetSessionTTL(int64(policy.SessionTTLSeconds) * 1000)
+	}
 	if werr := gym.VerifyWorld(prog); werr != nil {
 		writeDiagnostics(stderr, werr)
 		return 2

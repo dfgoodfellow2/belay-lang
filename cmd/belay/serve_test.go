@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,6 +57,31 @@ route POST /student/:id/write
 func newServeRuntime(t *testing.T, grants ...string) *serveRuntime {
 	t.Helper()
 	path := writeRepoProgram(t, "serve.belay", serveProgram, grants...)
+	var out, errText bytes.Buffer
+	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
+	}
+	return rt
+}
+
+// newServeRuntimeWithPolicy is newServeRuntime plus raw policy lines (for
+// example `session_ttl_seconds 1`) in the same human-owned file. The grants
+// become ordinary `grant` lines, exactly as a deployment would write them.
+func newServeRuntimeWithPolicy(t *testing.T, policyLines []string, grants ...string) *serveRuntime {
+	t.Helper()
+	path := writeRepoProgram(t, "serve.belay", serveProgram, grants...)
+	var policy strings.Builder
+	policy.WriteString("# .belay-policy — human-owned (test fixture)\n")
+	for _, grant := range grants {
+		policy.WriteString("grant " + grant + "\n")
+	}
+	for _, line := range policyLines {
+		policy.WriteString(line + "\n")
+	}
+	if err := os.WriteFile(policyPathFor(path), []byte(policy.String()), 0o644); err != nil {
+		t.Fatalf("rewrite policy: %v", err)
+	}
 	var out, errText bytes.Buffer
 	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
 	if rt == nil {
@@ -564,18 +590,11 @@ func TestServeExpiredSessionCleansUp(t *testing.T) {
 	id := rt.cookies[token]
 	rt.mu.Unlock()
 
-	// The public /tick route advances the gym's logical clock by one second per
-	// observation, past the 500 ms TTL.
-	tick, err := client.Get(base + "/tick?x=1")
-	if err != nil {
-		t.Fatalf("GET /tick: %v", err)
-	}
-	tick.Body.Close()
-	if tick.StatusCode != http.StatusOK {
-		t.Fatalf("tick status = %d, want 200", tick.StatusCode)
-	}
-
-	resp, err = client.Get(base + "/student/1/report")
+	// R4: the logical clock advances one step per request served, so the 500 ms
+	// TTL is already inside its expiry window by the next authenticated request.
+	// The session revalidation in the serialized run is what observes it, and
+	// the stale handle is removed on that observation.
+	resp, err := client.Get(base + "/student/1/report")
 	if err != nil {
 		t.Fatalf("GET expired session: %v", err)
 	}
@@ -596,6 +615,104 @@ func TestServeExpiredSessionCleansUp(t *testing.T) {
 	if _, live := rt.gym.ResolveSession(id); live {
 		t.Error("expired session record was not removed from the store")
 	}
+}
+
+// TestServePolicySessionTTLExpiresOnRequests pins R4's first half: the demo
+// tier honors the policy's session_ttl_seconds, and because the gym clock
+// advances one step per request served, a small TTL actually expires on serve
+// (a real listener, no test-only SetSessionTTL call). The outward body is the
+// documented AuthError.expired, and the expired record and token are removed.
+func TestServePolicySessionTTLExpiresOnRequests(t *testing.T) {
+	rt := newServeRuntimeWithPolicy(t, []string{"session_ttl_seconds 1"}, "--listen")
+	base := startHandler(t, rt)
+	client := jarClient(t)
+
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	token := sessionCookie(t, resp).Value
+	rt.mu.Lock()
+	id := rt.cookies[token]
+	rt.mu.Unlock()
+
+	// Each served request is one logical second (the same step clock.now uses);
+	// within a small number of requests the 1 s policy TTL must expire.
+	var expired bool
+	var lastStatus int
+	var lastBody string
+	for i := 0; i < 5; i++ {
+		r, err := client.Get(base + "/student/1/report")
+		if err != nil {
+			t.Fatalf("GET report (request %d): %v", i+1, err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		lastStatus, lastBody = r.StatusCode, string(b)
+		if r.StatusCode == http.StatusOK {
+			continue
+		}
+		if r.StatusCode != http.StatusUnauthorized || !strings.Contains(lastBody, "AuthError.expired") {
+			t.Fatalf("request %d = %d %q, want 401 AuthError.expired", i+1, r.StatusCode, lastBody)
+		}
+		expired = true
+		break
+	}
+	if !expired {
+		t.Fatalf("session never expired under a 1 s policy TTL; last = %d %q", lastStatus, lastBody)
+	}
+
+	rt.mu.Lock()
+	_, tokenPresent := rt.cookies[token]
+	rt.mu.Unlock()
+	if tokenPresent {
+		t.Error("expired cookie token was not removed from the token map")
+	}
+	if _, live := rt.gym.ResolveSession(id); live {
+		t.Error("expired session record was not removed from the store")
+	}
+}
+
+// TestServeClockStepsPerRequestDeterministic pins R4's second half: the gym's
+// logical clock is a function of the request COUNT (the same unit clock.now
+// uses), not wall-clock time. Two fresh runtimes served the same request
+// sequence observe identical timestamps.
+func TestServeClockStepsPerRequestDeterministic(t *testing.T) {
+	baseA := startHandler(t, newServeRuntime(t, "--listen"))
+	clientA := jarClient(t)
+	firstA := tickMillis(t, clientA, baseA)
+	secondA := tickMillis(t, clientA, baseA)
+	if secondA <= firstA {
+		t.Fatalf("clock did not advance across requests: %d then %d", firstA, secondA)
+	}
+
+	baseB := startHandler(t, newServeRuntime(t, "--listen"))
+	clientB := jarClient(t)
+	firstB := tickMillis(t, clientB, baseB)
+	secondB := tickMillis(t, clientB, baseB)
+
+	if firstA != firstB || secondA != secondB {
+		t.Fatalf("same request count gave different clocks: A=(%d,%d) B=(%d,%d)", firstA, secondA, firstB, secondB)
+	}
+}
+
+// tickMillis performs one GET /tick and returns the observed logical millis.
+func tickMillis(t *testing.T, client *http.Client, base string) int64 {
+	t.Helper()
+	resp, err := client.Get(base + "/tick?x=1")
+	if err != nil {
+		t.Fatalf("GET /tick: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tick status = %d, body %q", resp.StatusCode, body)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+	if err != nil {
+		t.Fatalf("tick body %q is not an integer: %v", body, err)
+	}
+	return n
 }
 
 // TestServeWriteBitMissingIs403Csrf pins preflight/mapping parity: a live
