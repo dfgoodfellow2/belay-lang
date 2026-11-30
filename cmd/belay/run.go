@@ -163,7 +163,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// that forwards BELAY_ARGON_MAX_MIB by name must declare `argon_max_mib`
 	// in the policy; otherwise the shell value would be the authority.
 	if stringListContains(foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
-		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling)})
+		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo)})
 		return 2
 	}
 

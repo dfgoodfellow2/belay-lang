@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,9 +97,10 @@ func TestResolvePolicyCanonicalRoot(t *testing.T) {
 	}
 }
 
-// TestResolvePolicyOutermostWins: when several ancestors carry a policy, the
-// outermost one inside the repo is canonical, mirroring `.belay-audit`.
-func TestResolvePolicyOutermostWins(t *testing.T) {
+// TestResolvePolicyNearestWins: when several ancestors carry a policy, the
+// NEAREST one inside the repo is canonical (M40 batch 2). A nested human grant
+// is the more specific review and must not be overridden by an outer file.
+func TestResolvePolicyNearestWins(t *testing.T) {
 	root := t.TempDir()
 	writeRepo(t, root)
 	writeFile(t, filepath.Join(root, ".belay-policy"), "grant --fs-real\n")
@@ -107,14 +109,67 @@ func TestResolvePolicyOutermostWins(t *testing.T) {
 	writeFile(t, src, "fn main() -> Int { 1 }\n")
 
 	pol := check.ResolvePolicy(src)
+	near := filepath.Join(root, "sub")
+	if pol.Root != near {
+		t.Fatalf("root = %q, want the nearest %q", pol.Root, near)
+	}
+	if !pol.GrantsFlag("--as") {
+		t.Errorf("grants = %v, want the nearer grant", pol.Grants)
+	}
+	if pol.GrantsFlag("--fs-real") {
+		t.Errorf("grants = %v, must not use the outer file once a nearer one is canonical", pol.Grants)
+	}
+}
+
+// TestResolvePolicyNoRepoRefused: a source with no `.git` ancestor has no human
+// trust boundary at all. The resolver refuses outright instead of walking into
+// agent-writable territory, so a policy anywhere above grants nothing.
+func TestResolvePolicyNoRepoRefused(t *testing.T) {
+	root := t.TempDir()
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		t.Skip("temp root already has a .git; the no-repo case needs a bare tree")
+	}
+	writeFile(t, filepath.Join(root, ".belay-policy"), "grant --fs-real\n")
+	src := filepath.Join(root, "sub", "prog.belay")
+	writeFile(t, src, "fn main() -> Int { 1 }\n")
+
+	pol := check.ResolvePolicy(src)
+	if !pol.NoRepo {
+		t.Fatalf("NoRepo = false, want true for a source with no repository")
+	}
+	if pol.Root != "" {
+		t.Errorf("root = %q, want none", pol.Root)
+	}
+	if pol.GrantsFlag("--fs-real") {
+		t.Errorf("grants = %v, want no grant outside a repository", pol.Grants)
+	}
+	if !strings.Contains(pol.RefusalHint(), "no repository root") {
+		t.Errorf("RefusalHint = %q, want the no-root explanation", pol.RefusalHint())
+	}
+}
+
+// TestResolvePolicyAtRepoRoot: a source sitting AT the repository root uses the
+// root's own `.belay-policy`. That file is the human-owned root policy, not a
+// sibling in agent-writable territory.
+func TestResolvePolicyAtRepoRoot(t *testing.T) {
+	root := t.TempDir()
+	writeRepo(t, root)
+	writeFile(t, filepath.Join(root, ".belay-policy"), "grant --as\n")
+	src := filepath.Join(root, "prog.belay")
+	writeFile(t, src, "fn main() -> Int { 1 }\n")
+
+	pol := check.ResolvePolicy(src)
 	if pol.Root != root {
-		t.Fatalf("root = %q, want the outermost %q", pol.Root, root)
+		t.Fatalf("root = %q, want %q", pol.Root, root)
 	}
-	if !pol.GrantsFlag("--fs-real") {
-		t.Errorf("grants = %v, want the outer grant", pol.Grants)
+	if !pol.GrantsFlag("--as") {
+		t.Errorf("grants = %v, want the root grant", pol.Grants)
 	}
-	if pol.GrantsFlag("--as") {
-		t.Errorf("grants = %v, must not use a nearer file once the outermost is canonical", pol.Grants)
+	if pol.RefusedSibling != "" {
+		t.Errorf("refused sibling = %q, want none (the root file is canonical)", pol.RefusedSibling)
+	}
+	if pol.NoRepo {
+		t.Error("NoRepo = true, want false at the repository root")
 	}
 }
 

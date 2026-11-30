@@ -80,6 +80,11 @@ type Policy struct {
 	// ignored; unlike `.belay-audit` there is no flag escape, because the
 	// escape itself would need policy authorization.
 	RefusedSibling string
+	// NoRepo is true when the source has no repository boundary: no ancestor
+	// contains `.git`. A human-owned policy must live inside a repository, so
+	// the resolver refuses outright rather than walking into agent-writable
+	// territory above it (M40 batch 2).
+	NoRepo bool
 	// Diagnostics are enforcing defects in the policy file itself.
 	Diagnostics belayerr.List
 }
@@ -89,9 +94,14 @@ func (p Policy) GrantsFlag(flag string) bool {
 	return p.Grants[flag]
 }
 
-// RefusalHint explains a refused sibling policy for an E_POLICY diagnostic.
-// Empty when no sibling file was refused.
+// RefusalHint explains why no human-owned policy could be used. It reports the
+// no-repository refusal first: with no trust-root boundary at all, moving a
+// grant "above the source" would only reach agent-writable territory. Empty
+// when a canonical policy was resolved and no sibling was refused.
 func (p Policy) RefusalHint() string {
+	if p.NoRepo {
+		return belayerr.NoRepoHint
+	}
 	if p.RefusedSibling == "" {
 		return ""
 	}
@@ -178,18 +188,22 @@ func LoadPolicy(dir string) Policy {
 
 // ResolvePolicy resolves the canonical `.belay-policy` for sourcePath, using
 // the same shape as `.belay-audit` (M30): walk UP from the source directory to
-// the repo root, and refuse a file in the source's own directory. The policy is
-// human-owned territory, so the canonical file must live strictly above the
-// source.
+// the repository root, and refuse a file in the source's own directory. The
+// policy is human-owned territory, so the canonical file must live inside the
+// repository and strictly above the source (except when the source sits at the
+// repository root itself).
 //
-// Rules:
+// Rules (M40 batch 2):
+//   - a source with no repository root (no ancestor holds `.git`) is refused
+//     outright: NoRepo is set and no grant is read. Walking past the repository
+//     would search agent-writable territory for a human grant;
 //   - a `.belay-policy` in the source's own directory is agent-writable and is
-//     always refused (reported via RefusedSibling);
-//   - candidates are ancestors of the source directory, bounded by the git root
-//     (the nearest ancestor containing `.git`), or the filesystem root when no
-//     repository is found;
-//   - the repo root's file wins when present; otherwise the highest (outermost)
-//     ancestor with a file is used.
+//     always refused (reported via RefusedSibling), unless that directory IS the
+//     repository root, where the file is the human-owned root policy;
+//   - candidates are the ancestors of the source directory, nearest first,
+//     bounded by the repository root (inclusive);
+//   - the FIRST candidate carrying a file wins: the nearest human-owned policy
+//     is canonical, so a nested policy cannot be overridden by an outer one.
 func ResolvePolicy(sourcePath string) Policy {
 	empty := Policy{Grants: map[string]bool{}}
 	if sourcePath == "" || sourcePath == "<stdin>" {
@@ -203,29 +217,30 @@ func ResolvePolicy(sourcePath string) Policy {
 	}
 	srcDir := filepath.Dir(abs)
 
-	sibling := filepath.Join(srcDir, PolicyFile)
-	if fileExists(sibling) {
-		empty.RefusedSibling = sibling
+	repoRoot := findRepoRoot(srcDir)
+	if repoRoot == "" {
+		// No repository boundary: refuse outright. A policy found above would
+		// live in territory the agent can write to, which is not authority.
+		empty.NoRepo = true
+		if sibling := filepath.Join(srcDir, PolicyFile); fileExists(sibling) {
+			empty.RefusedSibling = sibling
+		}
+		return empty
 	}
 
-	repoRoot := findRepoRoot(srcDir)
-	var candidates []string
-	dir := srcDir
-	for {
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-		candidates = append(candidates, dir)
-		if repoRoot != "" && dir == repoRoot {
-			break
+	// A file in the source's own directory is agent-writable territory and is
+	// refused, unless that directory is the repository root itself.
+	if srcDir != repoRoot {
+		if sibling := filepath.Join(srcDir, PolicyFile); fileExists(sibling) {
+			empty.RefusedSibling = sibling
 		}
 	}
+
 	chosen := ""
-	for _, d := range candidates { // nearest -> outermost
+	for _, d := range rootCandidates(srcDir, repoRoot) { // nearest -> outermost
 		if fileExists(filepath.Join(d, PolicyFile)) {
 			chosen = d
+			break
 		}
 	}
 	if chosen == "" {
@@ -234,4 +249,33 @@ func ResolvePolicy(sourcePath string) Policy {
 	pol := LoadPolicy(chosen)
 	pol.RefusedSibling = empty.RefusedSibling
 	return pol
+}
+
+// rootCandidates returns the directories that may hold the canonical trust
+// root for srcDir, nearest first, bounded by repoRoot. A file in srcDir itself
+// is agent-writable territory and is never a candidate, so the walk starts at
+// srcDir's parent. When srcDir IS repoRoot, the root's own file is the
+// human-owned root file and is the sole candidate. An empty repoRoot (no
+// repository) yields no candidates; callers refuse before walking.
+func rootCandidates(srcDir, repoRoot string) []string {
+	if repoRoot == "" {
+		return nil
+	}
+	if srcDir == repoRoot {
+		return []string{repoRoot}
+	}
+	var out []string
+	dir := srcDir
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+		out = append(out, dir)
+		if dir == repoRoot {
+			break
+		}
+	}
+	return out
 }

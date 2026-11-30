@@ -50,9 +50,10 @@ func TestResolveAuditConfigCanonicalRoot(t *testing.T) {
 	}
 }
 
-// TestResolveAuditConfigHighestWins: when several ancestors carry a grant file,
-// the OUTERMOST one inside the repo is canonical ("the highest .belay-audit").
-func TestResolveAuditConfigHighestWins(t *testing.T) {
+// TestResolveAuditConfigNearestWins: when several ancestors carry a grant file,
+// the NEAREST one inside the repo is canonical (M40 batch 2). A nested human
+// grant is the more specific review and must not be overridden by an outer one.
+func TestResolveAuditConfigNearestWins(t *testing.T) {
 	root := t.TempDir()
 	writeRepo(t, root)
 	writeFile(t, filepath.Join(root, ".belay-audit"), "trusted outer hash aaaa\n")
@@ -60,15 +61,70 @@ func TestResolveAuditConfigHighestWins(t *testing.T) {
 	src := filepath.Join(root, "sub", "deep", "prog.belay")
 	writeFile(t, src, "fn main() -> Int { 1 }\n")
 
+	near := filepath.Join(root, "sub")
+	cfg := check.ResolveAuditConfig(src, false)
+	if cfg.Root != near {
+		t.Fatalf("root = %q, want the nearest %q", cfg.Root, near)
+	}
+	if _, ok := cfg.Grants["inner"]; !ok {
+		t.Errorf("grants = %v, want the nearer grant", cfg.Grants)
+	}
+	if _, ok := cfg.Grants["outer"]; ok {
+		t.Errorf("grants = %v, must not use the outer file once a nearer one is canonical", cfg.Grants)
+	}
+}
+
+// TestResolveAuditConfigNoRepoRefused: a source with no `.git` ancestor has no
+// human trust boundary, so the resolver refuses outright — even the
+// allowSibling escape cannot manufacture one outside a repository.
+func TestResolveAuditConfigNoRepoRefused(t *testing.T) {
+	root := t.TempDir()
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		t.Skip("temp root already has a .git; the no-repo case needs a bare tree")
+	}
+	writeFile(t, filepath.Join(root, ".belay-audit"), "trusted host.x hash abcdef\n")
+	src := filepath.Join(root, "sub", "prog.belay")
+	writeFile(t, src, "fn main() -> Int { 1 }\n")
+
+	for _, allow := range []bool{false, true} {
+		cfg := check.ResolveAuditConfig(src, allow)
+		if !cfg.NoRepo {
+			t.Fatalf("allowSibling=%v: NoRepo = false, want true for a source with no repository", allow)
+		}
+		if cfg.Root != "" {
+			t.Errorf("allowSibling=%v: root = %q, want none", allow, cfg.Root)
+		}
+		if _, ok := cfg.Grants["host.x"]; ok {
+			t.Errorf("allowSibling=%v: grants = %v, want no grant outside a repository", allow, cfg.Grants)
+		}
+		if cfg.RefusalHint() != belayerr.NoRepoHint {
+			t.Errorf("allowSibling=%v: RefusalHint = %q, want the shared no-root hint", allow, cfg.RefusalHint())
+		}
+	}
+}
+
+// TestResolveAuditConfigAtRepoRoot: a source sitting AT the repository root uses
+// the root's own `.belay-audit`. That file is the human-owned root grant, not a
+// sibling in agent-writable territory.
+func TestResolveAuditConfigAtRepoRoot(t *testing.T) {
+	root := t.TempDir()
+	writeRepo(t, root)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "trusted host.x hash abcdef\n")
+	src := filepath.Join(root, "prog.belay")
+	writeFile(t, src, "fn main() -> Int { 1 }\n")
+
 	cfg := check.ResolveAuditConfig(src, false)
 	if cfg.Root != root {
-		t.Fatalf("root = %q, want the outermost %q", cfg.Root, root)
+		t.Fatalf("root = %q, want %q", cfg.Root, root)
 	}
-	if _, ok := cfg.Grants["outer"]; !ok {
-		t.Errorf("grants = %v, want the outer grant", cfg.Grants)
+	if cfg.Grants["host.x"] != "abcdef" {
+		t.Errorf("grants = %v, want the root grant", cfg.Grants)
 	}
-	if _, ok := cfg.Grants["inner"]; ok {
-		t.Errorf("grants = %v, must not use a nearer file once the outermost is canonical", cfg.Grants)
+	if cfg.RefusedSibling != "" {
+		t.Errorf("refused sibling = %q, want none (the root file is canonical)", cfg.RefusedSibling)
+	}
+	if cfg.NoRepo {
+		t.Error("NoRepo = true, want false at the repository root")
 	}
 }
 

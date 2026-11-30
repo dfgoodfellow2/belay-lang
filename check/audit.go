@@ -172,11 +172,21 @@ type AuditConfig struct {
 	// file's own directory. It is agent-writable territory, so it is ignored
 	// unless --allow-unaudited-trusted is the explicit escape.
 	RefusedSibling string
+	// NoRepo is true when the source has no repository boundary: no ancestor
+	// contains `.git`. A human-owned grant must live inside a repository, so
+	// the resolver refuses outright rather than reading a grant from
+	// agent-writable territory above it (M40 batch 2).
+	NoRepo bool
 }
 
-// RefusalHint explains a refused sibling grant for a ForeignUnaudited
-// diagnostic. Empty when no sibling file was refused.
+// RefusalHint explains why no human-owned audit grant could be used. The
+// no-repository refusal comes first: with no trust-root boundary, moving a
+// grant "above the source" would only reach agent-writable territory. Empty
+// when a canonical grant file was resolved and no sibling was refused.
 func (c AuditConfig) RefusalHint() string {
+	if c.NoRepo {
+		return belayerr.NoRepoHint
+	}
 	if c.RefusedSibling == "" {
 		return ""
 	}
@@ -184,19 +194,22 @@ func (c AuditConfig) RefusalHint() string {
 }
 
 // ResolveAuditConfig resolves the canonical `.belay-audit` for sourcePath by
-// walking UP from the source directory to the repo root (M30). The grant is
-// human-owned territory: it must live strictly above the source, never beside
-// it. The same resolver is used by check, proof, run, test, and build, so a
-// verdict never depends on the caller's working directory.
+// walking UP from the source directory to the repository root (M30). The grant
+// is human-owned territory: it must live inside the repository and strictly
+// above the source (except when the source sits at the repository root itself).
+// The same resolver is used by check, proof, run, test, and build, so a verdict
+// never depends on the caller's working directory.
 //
-// Rules:
+// Rules (M40 batch 2):
+//   - a source with no repository root (no ancestor holds `.git`) is refused
+//     outright, BEFORE the sibling escape: NoRepo is set and no grant is read;
 //   - a `.belay-audit` in the source's own directory is agent-writable and is
-//     ignored (and reported via RefusedSibling) unless allowSibling is set;
-//   - candidates are ancestors of the source directory, bounded by the git root
-//     (the nearest ancestor containing `.git`), or the filesystem root when no
-//     repository is found;
-//   - the repo root's file wins when present; otherwise the highest (outermost)
-//     ancestor with a file is used;
+//     ignored (and reported via RefusedSibling) unless allowSibling is set, or
+//     unless that directory IS the repository root;
+//   - candidates are the ancestors of the source directory, nearest first,
+//     bounded by the repository root (inclusive);
+//   - the FIRST candidate carrying a file wins: the nearest human-owned grant is
+//     canonical, so a nested grant cannot be overridden by an outer one;
 //   - a name granted by more than one line is ambiguous and grants nothing.
 func ResolveAuditConfig(sourcePath string, allowSibling bool) AuditConfig {
 	cfg := AuditConfig{Grants: map[string]string{}, BinaryPins: map[string]string{}}
@@ -211,34 +224,38 @@ func ResolveAuditConfig(sourcePath string, allowSibling bool) AuditConfig {
 	}
 	srcDir := filepath.Dir(abs)
 
-	sibling := filepath.Join(srcDir, AuditFile)
-	if fileExists(sibling) {
-		if allowSibling {
-			// The explicit escape: accept the operator's deliberate choice to
-			// use a grant beside the source.
-			return loadAuditConfig(sibling, srcDir)
+	repoRoot := findRepoRoot(srcDir)
+	if repoRoot == "" {
+		// No repository boundary: refuse outright. This check comes before the
+		// allowSibling escape: an escape is authority the human grant system
+		// can offer only inside a repository, never outside one.
+		cfg.NoRepo = true
+		if sibling := filepath.Join(srcDir, AuditFile); fileExists(sibling) {
+			cfg.RefusedSibling = sibling
 		}
-		cfg.RefusedSibling = sibling
+		return cfg
 	}
 
-	repoRoot := findRepoRoot(srcDir)
-	var candidates []string
-	dir := srcDir
-	for {
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-		candidates = append(candidates, dir)
-		if repoRoot != "" && dir == repoRoot {
-			break
+	// A file in the source's own directory is agent-writable territory. It is
+	// refused unless that directory is the repository root or the explicit
+	// escape is set.
+	if srcDir != repoRoot {
+		sibling := filepath.Join(srcDir, AuditFile)
+		if fileExists(sibling) {
+			if allowSibling {
+				// The explicit escape: accept the operator's deliberate choice
+				// to use a grant beside the source.
+				return loadAuditConfig(sibling, srcDir)
+			}
+			cfg.RefusedSibling = sibling
 		}
 	}
+
 	chosen := ""
-	for _, d := range candidates { // nearest -> outermost
+	for _, d := range rootCandidates(srcDir, repoRoot) { // nearest -> outermost
 		if fileExists(filepath.Join(d, AuditFile)) {
 			chosen = d
+			break
 		}
 	}
 	if chosen == "" {

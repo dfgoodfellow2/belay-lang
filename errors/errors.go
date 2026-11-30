@@ -215,6 +215,14 @@ const (
 	ESession Code = "E_SESSION"
 )
 
+// NoRepoHint is the shared refusal explanation for a trust-root lookup with no
+// repository boundary (M40 batch 2). Both human-owned roots — `.belay-policy`
+// and `.belay-audit` — refuse outright when the source has no repository root:
+// walking to the filesystem root would search agent-writable territory for a
+// grant, which is exactly the authority the resolver must not accept. The
+// wording is stable because every governed door emits it.
+const NoRepoHint = "no repository root — no human-owned grant boundary"
+
 // Err is one structured diagnostic.
 type Err struct {
 	// ID is a stable short identifier for this diagnostic instance: the code
@@ -662,10 +670,12 @@ func ForeignNoBinary(line, col int, name string) *Err {
 // (M39, S2). flag is the exact governed spelling (`--fs-real`); grant is the
 // policy line to add (`--fs-real`, or `argon_max_mib`). root is the directory
 // of the canonical policy when one was resolved; sibling is a refused
-// agent-writable policy beside the source when one was present.
+// agent-writable policy beside the source when one was present. noRepo says the
+// source has no repository boundary at all, so no human-owned policy could be
+// resolved (M40 batch 2).
 //
 // The repair belongs to the human: the hints never suggest self-authorization.
-func PolicyUnauthorized(line, col int, flag, root, sibling string) *Err {
+func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) *Err {
 	line_ := "grant " + flag
 	if !strings.HasPrefix(flag, "--") {
 		line_ = flag + " <N>"
@@ -677,6 +687,9 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string) *Err {
 		"governed flags: " + joinComma([]string{
 			"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce",
 		}) + ", and argon_max_mib <N>",
+	}
+	if noRepo {
+		hints = append(hints, NoRepoHint)
 	}
 	if root != "" {
 		hints = append(hints, "resolved policy: "+root+"/.belay-policy")
@@ -691,15 +704,21 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string) *Err {
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
 // declaration with no entry in the human-owned audited-foreigns file. Trust is
 // a privilege an agent cannot grant itself: it must be listed in `.belay-audit`
-// (project root) by a human reviewer.
-func ForeignUnaudited(line, col int, name string) *Err {
+// (project root) by a human reviewer. hint, when non-empty, is the resolver's
+// refusal explanation (a refused sibling grant, or a source with no repository
+// boundary at all) and is appended verbatim (M40 batch 2).
+func ForeignUnaudited(line, col int, name, hint string) *Err {
+	hints := []string{
+		"add `trusted " + name + " hash <sha256>` to `.belay-audit` in the project root (human-owned, above the source)",
+		"the hash pins the audited declaration: re-audit and update it when the declaration changes",
+		"or declare the foreign without `trusted`; its result is Tainted by default",
+		"a deliberate escape for a trusted-but-unaudited seam is --allow-unaudited-trusted",
+	}
+	if hint != "" {
+		hints = append(hints, hint)
+	}
 	return newErr(EForeign, line, col,
-		"foreign `"+name+"` is trusted but has no audit grant", []string{
-			"add `trusted " + name + " hash <sha256>` to `.belay-audit` in the project root (human-owned, above the source)",
-			"the hash pins the audited declaration: re-audit and update it when the declaration changes",
-			"or declare the foreign without `trusted`; its result is Tainted by default",
-			"a deliberate escape for a trusted-but-unaudited seam is --allow-unaudited-trusted",
-		})
+		"foreign `"+name+"` is trusted but has no audit grant", hints)
 }
 
 // ForeignHashMismatch builds an E_FOREIGN diagnostic for an audit grant whose

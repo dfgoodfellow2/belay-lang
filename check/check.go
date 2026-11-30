@@ -564,11 +564,7 @@ func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite)
 	}
 	grant, ok := c.auditedForeigns[d.Name]
 	if !ok {
-		e := belayerr.ForeignUnaudited(site.Line, site.Col, d.Name)
-		if c.auditHint != "" {
-			e.Hints = append(e.Hints, c.auditHint)
-		}
-		c.add(e)
+		c.add(belayerr.ForeignUnaudited(site.Line, site.Col, d.Name, c.auditHint))
 		return
 	}
 	// M26: the grant binds the audited declaration's content hash, not merely

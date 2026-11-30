@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
 )
 
 const policyProgram = `fn main() -> Int
@@ -44,6 +46,13 @@ func TestGovernedFlagWithoutPolicyIsEPolicy(t *testing.T) {
 		if !strings.Contains(joined, "grant "+args[1]) {
 			t.Errorf("%v hints missing the line to add: %v", args, e.Hints)
 		}
+		// The temp dir has no `.git` ancestor, so there is no repository
+		// boundary: the resolver refuses outright and the diagnostic says so
+		// (M40 batch 2). The hint must name the missing root, never suggest
+		// that a file above the source could authorize anything.
+		if !strings.Contains(joined, belayerr.NoRepoHint) {
+			t.Errorf("%v hints missing the no-root explanation: %v", args, e.Hints)
+		}
 	}
 }
 
@@ -80,16 +89,25 @@ func TestGovernedFlagWithPolicyIsGreenAndLoud(t *testing.T) {
 // TestPolicySiblingIsRefused pins the audit-sibling precedent: a policy in the
 // source's own directory is agent-writable territory and grants nothing. There
 // is no escape flag, because the escape would itself need policy authority.
+//
+// The repository root is `root` (the `.git` marker lives there, M40 batch 2).
+// The program and its policy sit together in the `proj` subdirectory, so the
+// policy is a sibling of the source rather than the root's own file: the root
+// file would be human-owned and canonical, but a sibling below it never is.
 func TestPolicySiblingIsRefused(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, "prog.belay")
+	proj := filepath.Join(root, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(proj, "prog.belay")
 	if err := os.WriteFile(path, []byte(policyProgram), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".belay-policy"), []byte("grant --as\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(proj, ".belay-policy"), []byte("grant --as\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, _, stderr := runCLI(t, "", "run", "--as", "student", path)
