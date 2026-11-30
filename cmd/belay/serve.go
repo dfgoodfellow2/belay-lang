@@ -53,7 +53,32 @@ const (
 	// the map without a stated limit. Rotation already removes a session's old
 	// tokens when a fresh one is minted; this cap bounds many-session churn.
 	serveMaxCookieTokens = 10_000
+
+	// serveLoginAttemptBudget is the DEMO-TIER failed-login budget per client
+	// address. It is hygiene, not a rate limiter: the serve adapter holds a
+	// bounded map of consecutive failed logins per client IP and refuses
+	// further attempts once the budget is spent. This is the demo gym's floor
+	// only; a production deployment's budget belongs to the audited auth
+	// foreign (`go.auth_core`), which owns credential verification, the Argon2
+	// memory ceiling, and account-status policy.
+	//
+	// The budget adds no error surface: an over-budget attempt answers exactly
+	// the same coarse 401 (`AuthError.denied`, no cookie) as a wrong
+	// credential, so it is not an account-existence or attempt oracle.
+	serveLoginAttemptBudget = 50
+
+	// serveMaxLoginClients bounds the per-client login-budget map. Like the
+	// cookie-token cap, exceeding it evicts the least-recently-attempted client
+	// loudly (operator log) rather than growing without a stated maximum.
+	serveMaxLoginClients = 1_000
 )
+
+// loginBudgetEntry is one client's consecutive failed-login count. seq is the
+// last-attempt order for bounded-map eviction; it carries no identity meaning.
+type loginBudgetEntry struct {
+	failures int
+	seq      uint64
+}
 
 // serveRuntime is one checked program plus its gym, ready to serve. The
 // interpreter is SERIALIZED: the gym's session store, audit log, logical clock,
@@ -80,11 +105,14 @@ type serveRuntime struct {
 	authCore bool
 
 	mu         sync.Mutex
-	cookies    map[string]int64  // opaque cookie token -> gym session id
-	cookieBorn map[string]uint64 // token -> mint sequence (oldest eviction)
-	cookieNext uint64            // monotonic mint sequence
-	cookieCap  int               // max tokens; defaults to serveMaxCookieTokens
-	log        io.Writer         // operator-side error log; never the response body
+	cookies    map[string]int64             // opaque cookie token -> gym session id
+	cookieBorn map[string]uint64            // token -> mint sequence (oldest eviction)
+	cookieNext uint64                       // monotonic mint sequence
+	cookieCap  int                          // max tokens; defaults to serveMaxCookieTokens
+	loginFail  map[string]*loginBudgetEntry // client address -> failed-login budget
+	loginSeq   uint64                       // monotonic attempt sequence (eviction)
+	loginCap   int                          // max clients; defaults to serveMaxLoginClients
+	log        io.Writer                    // operator-side error log; never the response body
 }
 
 // serveConfig is the parsed deployment surface loadServe consumes. It mirrors
@@ -507,6 +535,8 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		cookies:    make(map[string]int64),
 		cookieBorn: make(map[string]uint64),
 		cookieCap:  serveMaxCookieTokens,
+		loginFail:  make(map[string]*loginBudgetEntry),
+		loginCap:   serveMaxLoginClients,
 		log:        stderr,
 	}, 0
 }
@@ -743,7 +773,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// mutates shared runtime state (sessions, audit, clock, print, db) and the
 	// cookie mint happens under the lock; the response write happens after it
 	// is released, so a slow client cannot stall every other request.
-	status, value, errMsg, cookie := rt.run(route, params, session)
+	status, value, errMsg, cookie := rt.run(route, params, session, clientAddress(r))
 	if cookie != nil {
 		http.SetCookie(w, cookie)
 	}
@@ -764,9 +794,33 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 // between the preflight and this serialized run, and the run must not proceed
 // on a stale identity. It returns the outward status, the 200 value, the fixed
 // error literal, and (on a session-bearing 200) the cookie to set.
-func (rt *serveRuntime) run(route *interp.Route, params map[string]string, session *interp.SessionValue) (int, interp.Value, string, *http.Cookie) {
+//
+// For a login-shaped route (a `Session<Guest>` parameter, P6-B1d) the run also
+// owns the demo-tier attempt budget: before the credential is checked, an
+// over-budget client is refused with the SAME coarse AuthError.denied 401 a
+// wrong credential produces. A failed login increments the client's count
+// (saturating at the budget); a successful one clears it. The check and update
+// happen under rt.mu, so the serialized executor sees a consistent counter.
+func (rt *serveRuntime) run(route *interp.Route, params map[string]string, session *interp.SessionValue, client string) (status int, value interp.Value, errMsg string, cookie *http.Cookie) {
 	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	login := interp.RouteAcceptsGuestSession(route)
+	defer func() {
+		if login {
+			switch status {
+			case interp.RouteStatusUnauthorized:
+				rt.noteLoginFailureLocked(client)
+			case interp.RouteStatusOK:
+				delete(rt.loginFail, client)
+			}
+		}
+		rt.mu.Unlock()
+	}()
+
+	if login && rt.loginBudgetExceededLocked(client) {
+		fmt.Fprintf(rt.log, "belay serve: login attempt budget %d reached for client %s; refusing with the uniform 401\n", serveLoginAttemptBudget, client)
+		resp := interp.MapAuthError("denied")
+		return resp.Status, nil, resp.Error, nil
+	}
 
 	if session != nil {
 		live, authCase := rt.gym.ResolveSessionAuth(session.ID)
@@ -797,7 +851,6 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, sessi
 	if resp.Status != interp.RouteStatusOK {
 		return resp.Status, nil, resp.Error, nil
 	}
-	var cookie *http.Cookie
 	if s, ok := resp.Value.(interp.SessionValue); ok {
 		// D-SESS: a session-bearing result sets the cookie. The cookie carries
 		// an opaque random token, never the predictable integer.
@@ -996,6 +1049,77 @@ func (rt *serveRuntime) evictCookiesOverCap() {
 		rt.deleteCookieToken(oldest)
 		fmt.Fprintf(rt.log, "belay serve: cookie token cap %d reached: evicted the oldest token (session %d)\n", limit, id)
 	}
+}
+
+// loginCapOrDefault reports the effective per-client budget-map cap.
+func (rt *serveRuntime) loginCapOrDefault() int {
+	if rt.loginCap > 0 {
+		return rt.loginCap
+	}
+	return serveMaxLoginClients
+}
+
+// loginBudgetExceededLocked reports whether client has spent the demo-tier
+// failed-login budget. The caller holds rt.mu.
+func (rt *serveRuntime) loginBudgetExceededLocked(client string) bool {
+	e := rt.loginFail[client]
+	return e != nil && e.failures >= serveLoginAttemptBudget
+}
+
+// noteLoginFailureLocked records one failed login for client. The counter
+// SATURATES at the budget: once a client is over it, further attempts change
+// nothing but recency, so the map's values stay bounded as well as its size.
+// The caller holds rt.mu.
+func (rt *serveRuntime) noteLoginFailureLocked(client string) {
+	rt.loginSeq++
+	e := rt.loginFail[client]
+	if e == nil {
+		e = &loginBudgetEntry{}
+		rt.loginFail[client] = e
+	}
+	if e.failures < serveLoginAttemptBudget {
+		e.failures++
+	}
+	e.seq = rt.loginSeq
+	rt.evictLoginClientsOverCap()
+}
+
+// evictLoginClientsOverCap bounds the per-client budget map. Like the cookie
+// cap, eviction is loud: the least-recently-attempted client is dropped and the
+// operator sees it. A dropped client starts with a fresh budget, which is the
+// honest demo-tier trade (the production tier's rate limit is durable).
+func (rt *serveRuntime) evictLoginClientsOverCap() {
+	limit := rt.loginCapOrDefault()
+	for len(rt.loginFail) > limit {
+		oldest := ""
+		var oldestSeq uint64
+		for client, e := range rt.loginFail {
+			if oldest == "" || e.seq < oldestSeq {
+				oldest, oldestSeq = client, e.seq
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(rt.loginFail, oldest)
+		fmt.Fprintf(rt.log, "belay serve: login budget map cap %d reached: evicted least-recent client %s\n", limit, oldest)
+	}
+}
+
+// clientAddress is the login budget's per-client key. It uses RemoteAddr ONLY:
+// X-Forwarded-For and its siblings are attacker-controlled at this tier, and
+// trusting one would let a single client rotate identities and bypass the
+// budget. Behind a trusted reverse proxy the proxy's address is the key until a
+// production-tier deployment opts into a trusted-proxy configuration.
+func clientAddress(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
+	}
+	return "unknown"
 }
 
 // principalFailure is the transport preflight for a route's Principal

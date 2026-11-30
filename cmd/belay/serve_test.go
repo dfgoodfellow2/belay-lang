@@ -198,6 +198,63 @@ func TestServeDeniedLoginIs401(t *testing.T) {
 	}
 }
 
+// TestServeLoginAttemptBudget pins P6-B1d's demo-tier floor: a per-client
+// failed-login budget that refuses over-budget attempts with the SAME coarse
+// 401 as a wrong credential, adds no account/attempt oracle, and leaves a
+// correct credential working below the budget.
+func TestServeLoginAttemptBudget(t *testing.T) {
+	t.Run("correct credential below budget", func(t *testing.T) {
+		rt := newServeRuntime(t, "--listen")
+		base := startHandler(t, rt)
+		for i := 0; i < serveLoginAttemptBudget-1; i++ {
+			resp, body := login(t, jarClient(t), base, "student@demo.belay", "wrong")
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("failure %d status = %d, want 401 (body %q)", i, resp.StatusCode, body)
+			}
+		}
+		resp, body := login(t, jarClient(t), base, "student@demo.belay", "demo-student")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login after %d failures = %d, want 200 below the budget (body %q)", serveLoginAttemptBudget-1, resp.StatusCode, body)
+		}
+	})
+
+	t.Run("over budget is the uniform 401", func(t *testing.T) {
+		rt := newServeRuntime(t, "--listen")
+		var log bytes.Buffer
+		rt.log = &log
+		base := startHandler(t, rt)
+
+		wrongBody := ""
+		for i := 0; i < serveLoginAttemptBudget; i++ {
+			resp, body := login(t, jarClient(t), base, "student@demo.belay", "wrong")
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("failure %d status = %d, want 401 (body %q)", i, resp.StatusCode, body)
+			}
+			if len(resp.Cookies()) != 0 {
+				t.Fatalf("failure %d set a cookie: %v", i, resp.Cookies())
+			}
+			wrongBody = body
+		}
+
+		// Correct credentials after the budget are refused exactly like a
+		// wrong credential: same status, same bytes, no cookie, no oracle.
+		resp, body := login(t, jarClient(t), base, "student@demo.belay", "demo-student")
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("over-budget correct login = %d, want the uniform 401 (body %q)", resp.StatusCode, body)
+		}
+		if body != wrongBody {
+			t.Fatalf("over-budget body = %q, wrong-credential body = %q (an oracle)", body, wrongBody)
+		}
+		if len(resp.Cookies()) != 0 {
+			t.Fatalf("over-budget login set a cookie: %v", resp.Cookies())
+		}
+		want := "login attempt budget " + strconv.Itoa(serveLoginAttemptBudget)
+		if !strings.Contains(log.String(), want) {
+			t.Fatalf("operator log does not name the budget %q: %q", want, log.String())
+		}
+	})
+}
+
 // TestServeUnknownRouteIs404 pins the coarse transport: an undeclared
 // method/path is 404, never a route inventory.
 func TestServeUnknownRouteIs404(t *testing.T) {
@@ -657,6 +714,29 @@ func TestServeUnknownParamIs400(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "bogus") {
 		t.Fatalf("operator log does not name the offending parameter: %q", log.String())
+	}
+
+	// A missing required parameter is the same client-fault class (P6-B1e):
+	// 400 with the fixed literal, never the old credential-free 500. The
+	// operator log names the parameter; the client body does not.
+	log.Reset()
+	mresp, merr := client.Get(base + "/tick")
+	if merr != nil {
+		t.Fatalf("GET missing param: %v", merr)
+	}
+	defer mresp.Body.Close()
+	missing, _ := io.ReadAll(mresp.Body)
+	if mresp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing param status = %d, want 400 (body %q)", mresp.StatusCode, missing)
+	}
+	if !strings.Contains(string(missing), "BadRequest.parameter") {
+		t.Fatalf("missing param body = %q, want the fixed BadRequest.parameter literal", missing)
+	}
+	if strings.Contains(string(missing), "`x`") || strings.Contains(string(missing), `"x"`) {
+		t.Fatalf("client body names the missing parameter: %q", missing)
+	}
+	if !strings.Contains(log.String(), "was not supplied") || !strings.Contains(log.String(), "`x`") {
+		t.Fatalf("operator log does not name the missing parameter: %q", log.String())
 	}
 }
 

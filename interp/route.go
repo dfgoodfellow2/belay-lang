@@ -87,6 +87,22 @@ type PrincipalNeed struct {
 	Write bool
 }
 
+// RouteAcceptsGuestSession reports whether a route binds a `Session<Guest>`
+// parameter — the login shape the serve adapter's demo-tier attempt budget
+// recognizes. It is signature metadata only: the binder still owns the state a
+// session carries, and transport policy is not inferred from the route body.
+func RouteAcceptsGuestSession(rt *Route) bool {
+	if rt == nil || rt.Fn == nil {
+		return false
+	}
+	for _, p := range rt.Fn.Params {
+		if state, ok := sessionState(p.Type); ok && state == "Guest" {
+			return true
+		}
+	}
+	return false
+}
+
 // RoutePrincipalNeeds returns every Principal requirement in a route's
 // signature, in parameter order. A route with none needs no socket identity.
 func RoutePrincipalNeeds(rt *Route) []PrincipalNeed {
@@ -185,7 +201,7 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 		if !supplied {
 			return nil, routeParamErr(rt, p.Name,
 				"was not supplied; pass `--param "+p.Name+"=...`",
-				"declared parameters: "+strings.Join(declaredList, ", "))
+				"declared parameters: "+strings.Join(declaredList, ", ")).MarkClientFault()
 		}
 		v, err := bindRequestValue(rt, p, raw)
 		if err != nil {
