@@ -1,15 +1,19 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
 
-// TestWave3ThreeDoorsAgree is the M30 regression for the one-gate family: the
-// wave-3 fixtures that `belay check` rejects must be rejected identically by
-// `belay run` (before execution) and fail `belay test`. The static gate, the
-// execute door, and the CI door share one obligation surface.
-func TestWave3ThreeDoorsAgree(t *testing.T) {
+// TestWave3FourDoorsAgree is the M30 one-gate regression, extended by M40/F4 to
+// the fourth door: the wave-3 fixtures that `belay check` rejects must be
+// rejected identically by `belay run` (before execution), fail `belay test`,
+// and fail `belay build` without emitting a binary. The static gate, the
+// execute door, the CI door, and the native-build door share one obligation
+// surface; before M40 build lowered with a bare check and was silently green.
+func TestWave3FourDoorsAgree(t *testing.T) {
 	requireZ3CLI(t)
 	reject := map[string]string{
 		"w3_no_cap_print":      "E_NO_CAP",
@@ -53,6 +57,22 @@ func TestWave3ThreeDoorsAgree(t *testing.T) {
 			testCode, _, _ := runCLI(t, "", "test", path)
 			if testCode != 1 {
 				t.Fatalf("test exit = %d, want 1 (the CI door must reject too)", testCode)
+			}
+
+			// The fourth door (M40/F4). No C compiler is needed: the gate
+			// rejects before lowering. A rejected program must also leave no
+			// binary behind, so a stale invocation cannot be mistaken for a
+			// successful build.
+			out := filepath.Join(t.TempDir(), "prog")
+			buildCode, buildOut, buildErr := runCLI(t, "", "build", path, "-o", out)
+			if buildCode != 2 {
+				t.Fatalf("build exit = %d, want 2 (stdout %q stderr %q)", buildCode, buildOut, buildErr)
+			}
+			if buildOut != "" {
+				t.Fatalf("build stdout = %q, want empty", buildOut)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("build emitted %s for a rejected program (stat err = %v)", out, err)
 			}
 		})
 	}

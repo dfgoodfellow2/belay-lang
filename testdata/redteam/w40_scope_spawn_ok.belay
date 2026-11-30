@@ -1,0 +1,18 @@
+# F1 positive control (M40): the compliant shape. The task takes the Principal
+# and the raw DbRead capability -- never the scope -- and derives its own
+# `db.scoped(p)` inside the task body, where the lifetime is the task's own.
+# This is the repair the reject fixture's diagnostic names.
+role Student
+scope Student(id: Int) for Student
+
+fn worker(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+
+fn main(p: Principal<Student>, db: DbRead, spawner: SpawnCapability) -> TaskStatus
+{
+  let t: task = spawner.spawn("worker", p, db)
+  spawner.poll(t)
+}

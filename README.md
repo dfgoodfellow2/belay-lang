@@ -699,21 +699,26 @@ directory.
   declaration's parameters and body locals; an unbound head is
   `E_UNMATCHED_WORD` with did-you-mean, and `belay migrate` now emits guards in
   the sanitized parameter spelling (`is_less_than(r_balance, n)`).
-- **The three-doors agreement table.** The wave-3 family lives in
+- **The doors agreement table.** The wave-3 family lives in
   `testdata/redteam/` as `w3_*` fixtures with sidecars, and
-  `TestWave3ThreeDoorsAgree` pins that each rejects at every door:
+  `TestWave3FourDoorsAgree` pins that each rejects at every door (M30's three,
+  plus the `build` door added by M40/F4):
 
-  | Family | First code | check | run | test |
-  |---|---|---|---|---|
-  | call/route capability (`w3_no_cap_*`) | `E_NO_CAP` | 2 | 2 | 1 |
-  | spawn precondition (`w3_spawn_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
-  | duplicate declaration (`w3_dup_*`) | `E_COLLISION` | 2 | 2 | 1 |
-  | call requirement (`w3_call_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
-  | GET write route (`w3_get_safety`) | `E_GET_SAFETY` | 2 | 2 | 1 |
-  | reserved world (`w3_world_reserved*`) | `E_COLLISION` | 2 | 2 | 1 |
-  | absent capability (`w3_net_world`) | `E_WORLD` | 2 | 2 | 1 |
-  | interface/impl obligation (`w3_iface_violated`, `w3_impl_violated`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 |
-  | stale migrated guard (`w3_mig_dotted_stale`) | `E_UNMATCHED_WORD` | 2 | 2 | 1 |
+  | Family | First code | check | run | test | build |
+  |---|---|---|---|---|---|
+  | call/route capability (`w3_no_cap_*`) | `E_NO_CAP` | 2 | 2 | 1 | 2 |
+  | spawn precondition (`w3_spawn_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 | 2 |
+  | duplicate declaration (`w3_dup_*`) | `E_COLLISION` | 2 | 2 | 1 | 2 |
+  | call requirement (`w3_call_requires`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 | 2 |
+  | GET write route (`w3_get_safety`) | `E_GET_SAFETY` | 2 | 2 | 1 | 2 |
+  | reserved world (`w3_world_reserved*`) | `E_COLLISION` | 2 | 2 | 1 | 2 |
+  | absent capability (`w3_net_world`) | `E_WORLD` | 2 | 2 | 1 | 2 |
+  | interface/impl obligation (`w3_iface_violated`, `w3_impl_violated`) | `E_COUNTEREXAMPLE` | 2 | 2 | 1 | 2 |
+  | stale migrated guard (`w3_mig_dotted_stale`) | `E_UNMATCHED_WORD` | 2 | 2 | 1 | 2 |
+
+  The build column is exit 2 with **no binary emitted**: the gate rejects
+  before lowering, so no compiler is needed and a rejected program cannot leave
+  a stale output behind.
 
   The positive controls (`w3_impl_provable`, correctly migrated `w3_mig_dotted`)
   prove the gate does not over-reject.

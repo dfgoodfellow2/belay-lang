@@ -2619,6 +2619,23 @@ func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 		want := sig.Params[i]
 		where := "argument " + strconv.Itoa(i+1) + " to task `" + name + "`"
 		got := c.checkExpr(fs, scope, a, want, where)
+		// M40 R6 rule 5: a DbScope is request-scoped authority. Spawning a
+		// task copies the value into a concurrent lifetime that can outlive
+		// the request (the F1 escape). The type-level doors already refuse
+		// returns and record fields, so spawn must refuse too — including when
+		// the task's parameter is the very same scope: sameness is not
+		// lifetime safety. The repair is to pass the Principal and derive the
+		// scope inside the task.
+		if containsSealedScopeType(got) {
+			line, col := exprPos(a)
+			e := belayerr.Scope(line, col,
+				"a `"+got.String()+"` cannot be a spawn argument ("+where+", R6 rule 5)",
+				"a scope is request-scoped: a task can outlive the request that derived it",
+				"pass the `Principal` instead and derive `db.scoped(p)` inside the task",
+				"or run the work inline in the request, where the scope's lifetime is bounded")
+			c.add(e)
+			continue
+		}
 		if want.IsUnknown() {
 			continue
 		}

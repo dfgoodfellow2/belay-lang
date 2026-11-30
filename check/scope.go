@@ -247,6 +247,39 @@ func dbScopeTypeInfo(text string) dbScopeInfo {
 	return out
 }
 
+// containsSealedScopeType reports whether a canonical checker type mentions
+// DbScope anywhere: directly, as a union alternative, or nested inside a type
+// argument (`List<DbScope<Student>>`, `Result<DbScope<S>, E>`). It mirrors
+// containsSealedIdentityType for the checker's canonical Type, so callers that
+// hold an inferred type (a spawn argument, a container element) can apply the
+// same sealed-token rule.
+func containsSealedScopeType(t Type) bool {
+	if t.Unknown {
+		return false
+	}
+	return canonicalTypeContainsHead(t.Text, "DbScope")
+}
+
+// canonicalTypeContainsHead walks canonical type text, respecting unions and
+// nested applications, and reports whether any head is name.
+func canonicalTypeContainsHead(text, name string) bool {
+	for _, alt := range splitUnion(text) {
+		head, args := splitTypeApp(alt)
+		if head == name {
+			return true
+		}
+		if args == "" {
+			continue
+		}
+		for _, arg := range splitTypeArgs(args) {
+			if canonicalTypeContainsHead(arg, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // containsHead reports whether a declared type mentions name anywhere: as a
 // head, a union alternative, or a type argument.
 func containsHead(t *syntax.Type, name string) bool {
@@ -837,7 +870,21 @@ func (c *checker) checkScopeWiden(line, col int, got, want Type, where string) b
 	}
 	wantInfo := dbScopeTypeInfo(want.String())
 	if want.Unknown {
-		return false
+		// M40: fail closed. A scope flowing into an untyped/opaque position is
+		// still an escape, not a silent permission: the destination may copy
+		// it into a record, a container, or a task whose lifetime outlives the
+		// request. Only an explicit, same-scope destination is safe.
+		hints := []string{
+			"a `DbScope` may not flow into an untyped or opaque position (R6 rules 2 and 5)",
+			"make the destination explicit: pass it to a callee whose parameter is the same DbScope",
+			"or use the scope's own verbs in this body and never store or return it",
+		}
+		if where != "" {
+			hints = append(hints, "scope escapes in "+where)
+		}
+		c.add(belayerr.Scope(line, col,
+			"a `"+got.String()+"` cannot flow into an untyped position (R6 rules 2 and 5)", hints...))
+		return true
 	}
 	if !wantInfo.OK {
 		hints := []string{

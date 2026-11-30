@@ -1,0 +1,19 @@
+# F1 (M40): a DbScope is request-scoped authority and may not escape into a
+# task. The task's parameter is the very same DbScope, so ordinary flow typing
+# sees no widening -- but sameness is not lifetime safety: the task can outlive
+# the request that derived the scope. The repair is to pass the Principal and
+# derive `db.scoped(p)` inside the task (see w40_scope_spawn_ok.belay).
+role Student
+scope Student(id: Int) for Student
+
+fn worker(s: DbScope<Student>) -> Int
+{
+  s.count()
+}
+
+fn main(p: Principal<Student>, db: DbRead, spawner: SpawnCapability) -> TaskStatus
+{
+  let s = db.scoped(p)
+  let t: task = spawner.spawn("worker", s)
+  spawner.poll(t)
+}

@@ -10,8 +10,6 @@ import (
 
 	"github.com/belay-lang/belay/backend"
 	"github.com/belay-lang/belay/check"
-	belayerr "github.com/belay-lang/belay/errors"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // runBuild parses, checks, lowers to C, and compiles the program to a native
@@ -52,39 +50,28 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	f, perr := syntax.Parse(name, src)
-	if perr != nil {
-		writeDiagnostics(stderr, perr)
-		return 2
-	}
-
-	var errs belayerr.List
-	if collisions := syntax.CheckRoutes(src, f); len(collisions) > 0 {
-		errs = append(errs, collisions...)
-	}
-	if registry := syntax.CheckRegistry(src, f); len(registry) > 0 {
-		errs = append(errs, registry...)
-	}
-	foreignNames := make(map[string]bool)
-	for _, d := range f.Decls {
-		if fd, ok := d.(*syntax.ForeignDecl); ok {
-			foreignNames[fd.Name] = true
-		}
-	}
-	// The C backend takes no foreigns at all (E_BUILD below), so the audit
-	// trust gate is moot for build: accept any trust tier here and let the
-	// backend's foreign refusal be the single, honest diagnostic. This keeps
-	// build from emitting an audit hint advertising a flag it does not accept
-	// (M30).
-	res := check.CheckWithOptions(src, f, check.CheckOptions{
-		Foreigns:              foreignNames,
+	// M40/F4: build is the fourth door of the one gate (M30). A program that
+	// `check`, `run`, or `test` rejects must not become a native binary here:
+	// runBuild consumes gateProject — the same obligation surface — so call
+	// and spawn requirements, M34 discharge, GET-route write safety, and
+	// E_NO_CAP are enforced before lowering.
+	//
+	// AllowUnauditedTrusted preserves the old build intent: the C backend
+	// takes no foreigns at all and refuses every one with E_BUILD, so audit
+	// trust is moot for build. Accepting any tier here lets the backend's
+	// foreign refusal stay the single, honest diagnostic and keeps build from
+	// emitting an audit hint advertising a flag it does not accept (M30).
+	project := gateProject([]check.Source{{Name: name, Src: src}}, "demo", check.ProjectOptions{
+		AuditAnchor:           path,
 		AllowUnauditedTrusted: true,
 	})
-	errs = append(errs, res.Errors...)
-	if len(errs) > 0 {
+	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
+	pf := project.Files[0]
+	f := pf.AST
+	res := pf.Result
 
 	cSource, berr := backend.EmitWithInstantiations(src, f, *seed, fieldObligations(res), backendInstantiations(res))
 	if berr != nil {

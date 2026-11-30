@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -146,5 +148,41 @@ func TestBuildChannelsInterpreterOnly(t *testing.T) {
 	}
 	if !strings.Contains(e.Msg+"\n"+strings.Join(e.Hints, "\n"), "interpreter-only") {
 		t.Fatalf("diagnostic missing the interpreter-only boundary: %s %v", e.Msg, e.Hints)
+	}
+}
+
+// TestBuildRejectsWhatTheGateRejects is the M40/F4 in-repo adaptation of the
+// dissent build probe: a program `check` and `run` reject must exit 2 at the
+// build door and leave no binary behind. Before M40, build lowered it with a
+// bare CheckWithOptions whose options skipped the project-wide obligations, so
+// the fourth door was silently green while the other three were red.
+func TestBuildRejectsWhatTheGateRejects(t *testing.T) {
+	// No C compiler is required: the gate rejects before lowering, which is
+	// exactly the point of the regression.
+	programs := []string{
+		fixture(filepath.Join("m34", "discharge_undecided.belay")),
+		fixture(filepath.Join("redteam", "w3_call_requires.belay")),
+	}
+	for _, path := range programs {
+		path := path
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			if code, _, stderr := runCLI(t, "", "check", path); code != 2 {
+				t.Fatalf("check exit = %d, want 2 (stderr %q)", code, stderr)
+			}
+			if code, stdout, stderr := runCLI(t, "", "run", path); code != 2 {
+				t.Fatalf("run exit = %d, want 2 before executing (stdout %q stderr %q)", code, stdout, stderr)
+			}
+			out := filepath.Join(t.TempDir(), "prog")
+			code, stdout, stderr := runCLI(t, "", "build", path, "-o", out)
+			if code != 2 {
+				t.Fatalf("build exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("build stdout = %q, want empty", stdout)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("build emitted %s for a rejected program (stat err = %v)", out, err)
+			}
+		})
 	}
 }
