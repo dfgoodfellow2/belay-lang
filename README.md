@@ -1188,7 +1188,29 @@ stays `E_RUNTIME` NONE.
 | Dispatch accounting preamble: `routes: N checked and dispatchable [...]`; undeclared method/path is a loud refusal listing routes | done |
 | D-RESP non-socket mapping: ok→200 value, `AuthError.denied`→401, `LookupError.missing`→404, else coarse 500; `interp.MapRouteResponse` | done |
 | Deterministic output: same program + route/params/seed is byte-identical | done |
-| Socket listener / real HTTP transport (reuses `MapRouteResponse`) | RUN-2 |
+| Socket listener / real HTTP transport (reuses `MapRouteResponse`) | done (RUN-2) |
+
+## Status: RUN-2 (the HTTP listener — deployment transport)
+
+`belay serve --listen 127.0.0.1:PORT [--param name=value]... [file]` serves the
+declared routes over HTTP. The listener is **deployment configuration, never a
+program capability** (D-NET): the language has no socket, outbound net stays
+`E_RUNTIME` NONE, and the program only answers requests its route law already
+enumerates.
+
+| Piece | State |
+|---|---|
+| `--listen` in the sealed governed-flag inventory; without `grant --listen` the command is `E_POLICY` and no socket opens | done |
+| Loopback-only v1 (`127.0.0.1`, `::1`, `localhost`, `:0`); a non-loopback bind is refused loudly | done |
+| Method/path → `Program.Routes` (`:name` segments); the DECLARED pattern reaches the RUN-1 binder `RunRouteAuth` | done |
+| Request params: path, query, bounded form body, and `--param` defaults; the same taint/type rules as `run --route` | done |
+| `interp.MapRouteResponse` reused unchanged: 200 / 401 / 404 / coarse 500; transport misses are 404 | done |
+| Harness-only cookie mint: 32-byte opaque token → per-process session store; the raw integer session id is never the cookie | done |
+| `Principal<Role>` minted from the live cookie session before the body runs; no `--as`/annotation fallback over HTTP | done |
+| Sessions are per-process and in memory (D-SESS): restart = re-login; stateless cookies rejected as irrevocable before TTL | done |
+| M42 headline printed UNCONDITIONALLY with the listen address, D-NET, and D-SESS lines — running the server IS the consent | done |
+| Integration-tested over real loopback sockets; `belay run --route` stays the deterministic surface | done |
+| Real data (RUN-3) | blocked on D-DB (the driver fork) |
 
 ## Status: M36c (the production auth foreign)
 
@@ -1287,9 +1309,9 @@ discarded), and S2 (`--fs-real` left no trace in the run output).
 | P3 soundness-retraction ledger (M22/M26/M34) in GRAMMAR + README, referenced from the rule text | done (M39) |
 | `check/policy.go`: `.belay-policy` parse, `grant <flag>`, `argon_max_mib N`, upward resolution (sibling refused, nearest inside the repository wins, no-repository sources refused) | done (M39; bounded M40 b2) |
 | `E_POLICY`: a governed flag without a policy grant is exit 2 with the human-repair hint | done (M39) |
-| Five governed grants enforced at `check`, `proof`, and `run`; loud preamble names each grant and its authorizing file | done (M39) |
+| Six governed grants enforced at `check`, `proof`, `run`, and `serve`; loud preamble names each grant and its authorizing file | done (M39/RUN-2) |
 | Argon ceiling is policy authority: `argon_max_mib N` forwarded to the trusted foreign; `--foreign-env BELAY_ARGON_MAX_MIB` without the grant is E_POLICY | done (M39) |
-| Repo-root `.belay-policy` (TEST-ONLY; the five grants exist for the fixture suite) | done (M39) |
+| Repo-root `.belay-policy` (TEST-ONLY; the six grants exist for the fixture suite) | done (M39) |
 | `authcore.Evidence.reason` + `cmd/auth-core` stderr explains `unavailable` configuration failures | done (M39) |
 | Demo CSRF token scheme (`demo-csrf-<subject>`) documented where `verify_csrf` is described | done (M39) |
 | `belay proof` records a claim-free file explicitly (`proof: nothing considered ...`) | done (M39) |
@@ -1342,10 +1364,10 @@ scope's declared key type on scoped row verbs.
 | Three red-team fixtures pin batch 4: `w40_scope_in_record` (`E_SCOPE`), `w40_scope_in_record_ok` (the derivation-inside-use positive control), and `w40_public_write_composite` (`E_SESSION`); `check/m40_scope_decl_test.go` pins the nested, enum, key-type, and clean-nested-record edges | done (M40 b4) |
 
 The fixtures exercise the boundary from both sides. `w40_1` puts an
-attacker-controlled policy and audit grant above `parent/repo`: all five
+attacker-controlled policy and audit grant above `parent/repo`: all six
 governed flags are `E_POLICY` and the trusted foreign is `E_FOREIGN` with no
 no-root hint (the repository exists, the grant is merely outside it); the same
-tree's `human/repo` grants all five loudly. `w40_3` has no `.git` at all, so the
+tree's `human/repo` grants all six loudly. `w40_3` has no `.git` at all, so the
 agent-writable ancestor policy is refused with the shared no-root hint.
 `w40_5` pins that the repository-root file governs (`--as` runs; the outer four
 grants and outer audit grant are inert). `w40_6` pins nearest-wins: a source
@@ -2368,8 +2390,11 @@ later milestones. The gym has no net and no real-data bindings, generic (not
 schema-derived) ScratchDb rows; capability dispatch reads the declared world
 tables with a name-based fallback for undeclared heads; only the `demo` world
 has a runtime, so a project-declared world is check-time only. Routes are now
-runnable entry points without a socket (`belay run --route 'METHOD /path'
-[--param name=value]...`, RUN-1); the network listener is RUN-2.
+runnable entry points, and `belay serve` exposes them over loopback HTTP (RUN-2)
+without changing the language: the listener is deployment transport, the
+program never receives a socket, and outbound net stays NONE. The deterministic
+surface remains `belay run --route 'METHOD /path' [--param name=value]...`
+(RUN-1); the socket mode is integration-tested.
 **Channels (M27) are the substrate, not
 concurrency**: there is no `spawn` or closure/task substrate yet, so a channel
 is a sequential buffered FIFO, and an unbuffered rendezvous is `E_RUNTIME`
@@ -2474,6 +2499,11 @@ belay/
                              #   `--route 'METHOD /path'` + repeatable `--param`
   cmd/belay/run_route_test.go # RUN-1: seeded login, taint rule, IDOR refusal,
                              #   dispatch accounting, D-RESP, determinism
+  cmd/belay/serve.go         # RUN-2 `serve`: loopback-only deployment transport,
+                             #   governed --listen, net/http adapter, opaque-cookie
+                             #   harness mint, unconditional headline
+  cmd/belay/serve_test.go    # RUN-2: real-socket integration (cookie jar, 401/404,
+                             #   restart-forgets, opaque-token pin, banner)
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit;
@@ -2828,7 +2858,7 @@ book)`); this is the citation key:
 
 **`.belay-policy` — LANDED (M39, S2).** Dangerous-operation flags
 (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
-`--no-enforce`) only *select* among grants pre-authorized in `.belay-policy`,
+`--no-enforce`, `--listen`) only *select* among grants pre-authorized in `.belay-policy`,
 which is transport for a system-signed, environment-injected grant. A policy in
 the source's own directory is agent-writable and is refused; a governed flag
 without its grant is `E_POLICY`. See

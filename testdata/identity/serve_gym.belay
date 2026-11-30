@@ -1,0 +1,27 @@
+# testdata/identity/serve_gym.belay — the RUN-2 listener fixture.
+#
+# Two declared routes, both executed through the RUN-1 binder: the public login
+# template mints a session, and the per-student report route takes a
+# `Principal<Student>` that the HTTP adapter mints ONLY from the live cookie
+# session. Request data can never construct that Principal.
+#
+#   belay serve --listen 127.0.0.1:8080 testdata/identity/serve_gym.belay
+#
+# requires `grant --listen` in the repository's human-owned `.belay-policy`
+# (this repository's file is TEST-ONLY and already grants it). The listener is
+# deployment transport: the program never receives a socket.
+
+role Student
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+route GET /student/:id/report
+  (p: Principal<Student>, db: DbRead, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}

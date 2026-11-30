@@ -52,10 +52,10 @@ func TestPolicyArgonValidation(t *testing.T) {
 	}
 }
 
-// TestPolicyInventory pins the governed-flag inventory: exactly the five
+// TestPolicyInventory pins the governed-flag inventory: exactly the six
 // dangerous-operation flags, and nothing else is called governed.
 func TestPolicyInventory(t *testing.T) {
-	want := []string{"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce"}
+	want := []string{"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce", "--listen"}
 	if len(check.GovernedFlags) != len(want) {
 		t.Fatalf("GovernedFlags = %v, want %v", check.GovernedFlags, want)
 	}

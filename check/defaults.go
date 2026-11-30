@@ -27,6 +27,10 @@ var GovernedFlags = []string{
 	"--foreign-env",
 	"--as",
 	"--no-enforce",
+	// RUN-2: opening a listening socket is deployment authority, never a
+	// program capability (D-NET). The grant authorizes the transport; the
+	// address is still the deployment's choice, loopback-only in v1.
+	"--listen",
 }
 
 const (

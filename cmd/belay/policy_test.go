@@ -17,7 +17,7 @@ const policyProgram = `fn main() -> Int
 
 // TestGovernedFlagWithoutPolicyIsEPolicy pins M39/S2: a governed flag is a
 // selection among human pre-authorized grants, never the grant itself. With no
-// `.belay-policy` above the source, every one of the five is E_POLICY exit 2,
+// `.belay-policy` above the source, every one of the six is E_POLICY exit 2,
 // and the hint tells the agent to ask the human (never to self-authorize).
 func TestGovernedFlagWithoutPolicyIsEPolicy(t *testing.T) {
 	t.Setenv("BELAY_POLICY_TEST_ENV", "1")
@@ -28,6 +28,7 @@ func TestGovernedFlagWithoutPolicyIsEPolicy(t *testing.T) {
 		{"run", "--foreign-env", "BELAY_POLICY_TEST_ENV", path},
 		{"run", "--as", "student", path},
 		{"run", "--no-enforce", path},
+		{"serve", "--listen", "127.0.0.1:0", path},
 	}
 	for _, args := range cases {
 		code, stdout, stderr := runCLI(t, "", args...)

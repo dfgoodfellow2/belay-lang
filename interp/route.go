@@ -29,10 +29,33 @@ import (
 // same derivation the checker's route law reads. No route runs that was not
 // checked and enumerated (D-DISPATCH).
 
+// RouteAuth is the harness-resolved identity for one HTTP request (RUN-2).
+// The request cookie never enters the language: the transport adapter resolves
+// its opaque token to a live SessionValue in this process's store and passes it
+// here. A nil Session means the request carried no live session, so a
+// `Session<...>` parameter binds Guest and a `Principal<...>` parameter is
+// refused (the adapter preflights it to a 401 before the body runs).
+//
+// A nil *RouteAuth selects the non-socket RUN-1 binder unchanged.
+type RouteAuth struct {
+	Session *SessionValue
+}
+
 // RunRoute executes the declared route at method+path with the supplied
 // request parameters. It is deterministic: the same program, route, params,
-// and seed produce byte-identical output.
+// and seed produce byte-identical output. It is the non-socket binder: no
+// inbound cookie, so identity comes from the harness defaults exactly as in
+// RUN-1. The socket listener calls RunRouteAuth instead.
 func (in *Interp) RunRoute(method, path string, params map[string]string) (Value, *belayerr.Err) {
+	return in.RunRouteAuth(method, path, params, nil)
+}
+
+// RunRouteAuth executes the declared route with a harness-resolved request
+// identity (RUN-2/D-ROUTE). Transport changes; route semantics do not: the
+// same dispatch table, binder, fuel, and task machinery run. auth is non-nil
+// only from the HTTP adapter, where a live cookie session may bind a
+// `Session<...>` parameter and is the ONLY source for a `Principal<...>`.
+func (in *Interp) RunRouteAuth(method, path string, params map[string]string, auth *RouteAuth) (Value, *belayerr.Err) {
 	rt := in.prog.Route(method, path)
 	if rt == nil {
 		want := strings.ToUpper(strings.TrimSpace(method)) + " " + path
@@ -48,17 +71,46 @@ func (in *Interp) RunRoute(method, path string, params map[string]string) (Value
 		return nil, belayerr.Runtime(1, 1,
 			"no declared route matches `"+want+"`", hints...)
 	}
-	args, berr := in.bindRouteArgs(rt, params)
+	args, berr := in.bindRouteArgs(rt, params, auth)
 	if berr != nil {
 		return nil, berr
 	}
 	return in.runEntryFunc(rt.Fn, args)
 }
 
+// PrincipalNeed is one route parameter's Principal requirement at the
+// transport boundary. The HTTP adapter preflights it against the live session
+// before the body runs (RUN-2); the binder then repeats the check as a
+// fail-closed backstop.
+type PrincipalNeed struct {
+	Role  string
+	Write bool
+}
+
+// RoutePrincipalNeeds returns every Principal requirement in a route's
+// signature, in parameter order. A route with none needs no socket identity.
+func RoutePrincipalNeeds(rt *Route) []PrincipalNeed {
+	if rt == nil || rt.Fn == nil {
+		return nil
+	}
+	var out []PrincipalNeed
+	for _, p := range rt.Fn.Params {
+		if role, ok := principalRole(p.Type); ok {
+			out = append(out, PrincipalNeed{Role: role, Write: principalWriteFlag(p.Type)})
+		}
+	}
+	return out
+}
+
 // bindRouteArgs binds one route's parameters from the request map and the gym.
 // It refuses request data aimed at an authority parameter: identity, a session,
 // and capabilities are minted by the harness or declared, never by the request.
-func (in *Interp) bindRouteArgs(rt *Route, req map[string]string) ([]Value, *belayerr.Err) {
+//
+// auth non-nil is the RUN-2 socket binder. Its session is the only source for
+// a Principal at the transport boundary: there is no `--as` fallback and no
+// annotation-derived role over HTTP, so a missing or mismatched session is a
+// denial (the adapter maps it to 401), never a fabricated identity.
+func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAuth) ([]Value, *belayerr.Err) {
 	fn := rt.Fn
 	args := make([]Value, len(fn.Params))
 	declared := make(map[string]bool, len(fn.Params))
@@ -69,12 +121,32 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string) ([]Value, *bel
 		declaredList = append(declaredList, p.Name+" ("+typeLabel(p.Type)+")")
 		raw, supplied := req[p.Name]
 
-		if _, ok := principalRole(p.Type); ok {
+		if role, ok := principalRole(p.Type); ok {
 			if supplied {
 				return nil, routeParamErr(rt, p.Name,
 					"is `"+typeLabel(p.Type)+"`; identity is minted only by the harness (`--as`), never from request data")
 			}
 			write := principalWriteFlag(p.Type)
+			if auth != nil {
+				// RUN-2: the socket's sealed mint. The Principal comes from
+				// the live session the adapter resolved from the cookie, and
+				// ONLY from it. There is deliberately no annotation fallback:
+				// over HTTP that would fabricate an identity.
+				if auth.Session == nil {
+					return nil, routeParamErr(rt, p.Name,
+						"requires an authenticated session, and the request carried none")
+				}
+				if auth.Session.Role != role {
+					return nil, routeParamErr(rt, p.Name,
+						"requires role `"+role+"`, and the request session is not authorized for it")
+				}
+				if write && !auth.Session.Write {
+					return nil, routeParamErr(rt, p.Name,
+						"requires a CSRF-verified write session, and the request session is read-only")
+				}
+				args[i] = in.gym.principalForSession(*auth.Session, write)
+				continue
+			}
 			if in.gym.asRole != "" {
 				args[i] = in.gym.principalForRole(in.gym.asRole, write)
 			} else {
@@ -86,6 +158,18 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string) ([]Value, *bel
 			if supplied {
 				return nil, routeParamErr(rt, p.Name,
 					"is `"+typeLabel(p.Type)+"`; a session is bound by the gym, never from request data")
+			}
+			if auth != nil {
+				// The socket binder hands over the live session when the
+				// cookie resolved; otherwise the request is Guest. The
+				// declared state is a static contract on what the body may
+				// do, not a runtime filter: the store still owns the role.
+				if auth.Session != nil {
+					args[i] = *auth.Session
+				} else {
+					args[i] = SessionValue{State: "Guest"}
+				}
+				continue
 			}
 			args[i] = SessionValue{State: state}
 			continue

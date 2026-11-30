@@ -93,7 +93,7 @@ func TestW40OuterPolicyOutsideRepoIgnored(t *testing.T) {
 
 // TestW40HumanRootPolicyCanonical pins the positive half: a human-owned policy
 // at the repository root is canonical for every source in the repository, and
-// all five governed grants survive resolution.
+// all six governed grants survive resolution.
 func TestW40HumanRootPolicyCanonical(t *testing.T) {
 	root := copyW40Tree(t, "w40_1")
 	repo := addW40Git(t, root, "human", "repo")
@@ -160,7 +160,7 @@ func TestW40NoRepoRefused(t *testing.T) {
 }
 
 // TestW40RepoRootGovernsOverOuter pins that the repository-root file is the
-// trust root: the outer policy (which grants all five) and the outer audit
+// trust root: the outer policy (which grants all six) and the outer audit
 // grant are both ignored once the source sits in repo/.
 func TestW40RepoRootGovernsOverOuter(t *testing.T) {
 	root := copyW40Tree(t, "w40_5")

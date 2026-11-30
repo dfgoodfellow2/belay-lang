@@ -3252,6 +3252,83 @@ listener reuses this exact mapping; only the transport changes.
 byte-identical output. This non-socket mode is the deterministic test surface;
 RUN-2 is integration-tested over a socket.
 
+### RUN-2: the HTTP listener (deployment transport)
+
+`belay serve` exposes a checked program's declared routes over HTTP. The
+listener is **deployment configuration, never a program capability** (D-NET):
+the language has no socket, the program never receives a connection, and
+outbound net stays `E_RUNTIME` NONE. The only new thing a program can cause is
+that its *declared* routes answer requests, which the route law already
+enumerates.
+
+```console
+$ belay serve --listen 127.0.0.1:8080 testdata/identity/serve_gym.belay
+headline: testdata/identity/serve_gym.belay
+  listen: 127.0.0.1:8080 — loopback only in v1 (deployment transport, D-NET)
+  routes: 2 routes, 1 public, 0 public_write — no_route_without_identity: ...
+  world: demo — sandboxed gym (virtual filesystem, no network)
+  ...
+  transport: deployment-owned HTTP; the program never receives a socket, outbound net stays NONE
+  sessions: per-process, in-memory — restart = re-login (D-SESS)
+policy: grant --listen pre-authorized by /path/to/.belay-policy
+serve: listening on http://127.0.0.1:8080 (loopback only; sessions are per-process)
+```
+
+**The governed flag.** `--listen` is a dangerous operation, so it joins the
+closed governed-flag inventory: it is a *selection* among grants the human
+wrote in `.belay-policy`, exactly like `--fs-real`. Without `grant --listen`,
+`belay serve` is `E_POLICY` and no socket opens. The grant authorizes the
+transport, not the address.
+
+**Loopback only in v1.** The default and the only accepted bindings are
+loopback (`127.0.0.1`, `::1`, `localhost`, or `:0` for an ephemeral port). A
+non-loopback bind is refused loudly: exposing the gym is a deployment decision
+with its own network policy, TLS, and operator, for a later milestone.
+
+**Transport mapping, not new route semantics.** The adapter matches method and
+path against the dispatch table (`syntax.RouteEntries` → `Program.Routes`),
+binding `:name` segments, and passes the *declared* pattern to the same RUN-1
+binder (`RunRouteAuth`). Request parameters come from the path, the query
+string, and a bounded URL-encoded form body; deployment `--param` values are
+defaults. Every source feeds the same taint and type rules: a `String` parameter
+must still be `Tainted<String>`, `Int`/`Bool` parse or fail, and a capability or
+`Principal` can never come from request data.
+
+**Responses reuse D-RESP unchanged.** `interp.MapRouteResponse` maps the route
+value exactly as the non-socket form does: 200 value, 401 `AuthError.denied`,
+404 `LookupError.missing`, coarse 500 for anything else. A transport miss
+(undeclared method/path) is also 404. No response body names a scope, a
+parameter, or an internal error.
+
+**The cookie mint is harness-only.** A route that returns a session-bearing
+value (`Result.ok(session)` or a bare `Session`) sets
+`Set-Cookie: belay_session=<opaque token>`; `HttpOnly`, `SameSite=Lax`,
+`Path=/`, and session-scoped. The token is 32 random bytes, **never the gym's
+predictable integer session id**: the id is not a bearer credential. On each
+request the adapter resolves token → per-process session store → live
+`SessionValue`; `Principal<Role>` is then minted by the harness (role match and
+the CSRF write bit enforced) before the body runs. This is D-ROUTE's sealed mint
+on the transport face: the language cannot construct a Principal, and request
+data can never become one. There is deliberately no `--as` or annotation
+fallback over HTTP.
+
+**Sessions are per-process (D-SESS), loudly.** The store is in memory for the
+life of the process. A restart forgets every session, so an old cookie resolves
+to Guest and a Principal route answers 401: restart = re-login. A stateless
+cookie was **rejected**: a self-contained token cannot be revoked before its
+TTL, which contradicts TTL-only revocation and the logout path. Logout deletes
+the server record; the cookie becomes inert on the next request.
+
+**The headline is unconditional.** `belay serve` always prints the M42 claim
+headline, the listen address, and the D-NET/D-SESS lines at startup — there is
+no "only when a governed flag is present" condition, because the listener
+itself is the deployment act. Running the server IS the consent.
+
+**Testing boundary.** `belay serve` is integration-tested only (real loopback
+sockets, a cookie-jar client, real timing). The deterministic, byte-identical
+surface remains `belay run --route` (RUN-1). RUN-3 adds real data; the listener
+will carry it without changing this transport contract.
+
 ### `Session` typestate and `E_SESSION`
 
 ```belay

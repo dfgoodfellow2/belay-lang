@@ -8,6 +8,7 @@
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
+//	belay serve --listen ADDR [flags] [file]  serve routes over HTTP (deployment transport, RUN-2)
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
 //	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
@@ -61,6 +62,12 @@ Commands:
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
+  serve --listen HOST:PORT [--param name=value]... [file]
+                        serve declared routes over HTTP (RUN-2); loopback
+                        only in v1, and --listen is a governed flag that
+                        requires a .belay-policy grant. The program never
+                        receives a socket (D-NET). Sessions are per-process,
+                        in memory: restart = re-login (D-SESS)
   test [--seed N] [--corpus DIR] [file ...]  run laws-as-tests (bounded,
                         deterministic concrete sampling), contract claims, and
                         the red-team corpus; structured JSON verdicts on stdout,
@@ -112,6 +119,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProof(args[1:], stdin, stdout, stderr)
 	case "run":
 		return runRun(args[1:], stdin, stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stdin, stdout, stderr)
 	case "test":
 		return runTest(args[1:], stdin, stdout, stderr)
 	case "build":

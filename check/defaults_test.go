@@ -62,6 +62,9 @@ func TestM42GovernedFlagsAreStructurallyPinned(t *testing.T) {
 		"--foreign-env",
 		"--as",
 		"--no-enforce",
+		// RUN-2: the listener is deployment authority (D-NET), sealed behind
+		// the same policy file as the other dangerous operations.
+		"--listen",
 	}
 	if len(check.GovernedFlags) != len(want) {
 		t.Fatalf("GovernedFlags = %v, want exactly %v", check.GovernedFlags, want)

@@ -218,6 +218,48 @@ func (g *Gym) login(_ SessionValue, email, secret string) Value {
 	return resultOK(s)
 }
 
+// ResolveSession looks a server-side session id up in this process's store.
+// It is the RUN-2 transport boundary: the HTTP adapter holds only an opaque
+// cookie token, maps that token to an id, and calls this to obtain the live
+// SessionValue the route binder may see. Missing, logged-out, or TTL-expired
+// ids resolve to false, so an old or forged handle is exactly a Guest request.
+//
+// The store is per-process and in memory (D-SESS). A restart forgets every
+// session: the old cookie no longer resolves, and the client must log in again.
+func (g *Gym) ResolveSession(id int64) (SessionValue, bool) {
+	if id == 0 {
+		return SessionValue{}, false
+	}
+	s, ok := g.sessions[id]
+	if !ok || s.Role == "" {
+		return SessionValue{}, false
+	}
+	if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
+		return SessionValue{}, false
+	}
+	return s, true
+}
+
+// principalForSession mints the harness Principal for a live session. It is the
+// sealed mint's socket face: only transport code (never the language) may call
+// it, and only after ResolveSession found a live id. The user and role come
+// from the stored session, never from request data.
+func (g *Gym) principalForSession(s SessionValue, write bool) PrincipalValue {
+	p := PrincipalValue{
+		Role:      s.Role,
+		User:      s.User,
+		Write:     write,
+		ExpiresAt: s.ExpiresAt,
+	}
+	for _, u := range SeededUsers() {
+		if u.ID == s.User {
+			p.School = schoolForUser(u)
+			break
+		}
+	}
+	return p
+}
+
 // principal is the current-identity read: a live session id yields its
 // Principal, a missing/expired/logged-out id yields AuthError.denied/expired.
 func (g *Gym) principal(session SessionValue) Value {

@@ -11,14 +11,15 @@
 # policy. A real project writes only the grants its own review authorized.
 #
 # Format:
-#   grant <flag>              # one of the five governed flags
+#   grant <flag>              # one of the six governed flags
 #   argon_max_mib <19..1024>  # the auth core's memory ceiling, if overridden
 #
 # Governed flags: --allow-unaudited-trusted, --fs-real, --foreign-env, --as,
-# --no-enforce.
+# --no-enforce, --listen.
 
 grant --allow-unaudited-trusted
 grant --fs-real
 grant --foreign-env
 grant --as
 grant --no-enforce
+grant --listen

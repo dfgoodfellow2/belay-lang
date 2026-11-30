@@ -4,3 +4,4 @@ grant --fs-real
 grant --foreign-env
 grant --as
 grant --no-enforce
+grant --listen

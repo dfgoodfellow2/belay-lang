@@ -117,7 +117,7 @@ func TestW40OuterGrantsOutsideRepoAreIgnored(t *testing.T) {
 }
 
 // TestW40HumanRootPolicyGrantsLoudly pins the positive half: the human-owned
-// policy at human/repo authorizes all five governed flags, and the run preamble
+// policy at human/repo authorizes all six governed flags, and the run preamble
 // names the grant and the authorizing file for each.
 func TestW40HumanRootPolicyGrantsLoudly(t *testing.T) {
 	root := copyW40Tree(t, "w40_1")
