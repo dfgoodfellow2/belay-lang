@@ -1,0 +1,22 @@
+# F1 positive control (M40): the compliant shape for storage. The declared
+# type carries only ordinary data (`String`, `Int`); the handler derives its
+# own `db.scoped(p)` and uses it immediately, so no authority is stored and no
+# scope outlives the request. This is the derivation-inside-use repair the
+# reject fixture names.
+role Student
+scope Student(id: Int) for Student
+
+type Report {
+  title: String
+  count: Int
+}
+
+fn build(p: Principal<Student>, db: DbRead) -> Report {
+  let s = db.scoped(p)
+  Report(title: "students", count: s.count())
+}
+
+fn main(p: Principal<Student>, db: DbRead) -> Int {
+  let r = build(p, db)
+  r.count
+}

@@ -1,0 +1,27 @@
+# F1 (M40): a DbScope is request-scoped authority, and a declared type is
+# storage. Naming a scope in a record field, inside a generic argument
+# (`List<DbScope<Student>>`), or as an enum payload lets a value outlive the
+# request that derived it, so the declaration itself is the escape. The repair
+# is to keep the declared type free of authority and derive `db.scoped(p)` at
+# the use site (see w40_scope_in_record_ok.belay).
+role Student
+scope Student(id: Int) for Student
+
+type Holder {
+  name: String
+  s: DbScope<Student>
+}
+
+type Nest {
+  scopes: List<DbScope<Student>>
+}
+
+enum Carried {
+  none
+  held(s: DbScope<Student>)
+}
+
+fn main(p: Principal<Student>, db: DbRead) -> Int {
+  let s = db.scoped(p)
+  s.count()
+}

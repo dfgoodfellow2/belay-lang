@@ -1,0 +1,17 @@
+# F1 (M40): "clean input" on an anonymous route is recursive. A bare `String`
+# is untrusted, and so is every composite that carries an untainted String leaf:
+# `List<String>` and a declared record whose field is `String` are just as
+# attacker-controlled. Only the `Tainted`/`taint` marking (or the `Validated`
+# wrapper) makes the input honest. The route must declare the composite over
+# `Tainted<String>` so the audited core validates it.
+type Signup {
+  email: String
+  nick: String
+}
+
+route POST /signup public_write
+  (emails: List<String>, signup: Signup, identity: IdentityCapability, id: Int) -> Int
+  requires at_most(10, id)
+{
+  0
+}

@@ -313,6 +313,169 @@ func isMarker(t *syntax.Type, name string) bool {
 	return t != nil && t.Kind == syntax.TypeName && t.Name == name && len(t.Args) == 0
 }
 
+// declStoresScope reports whether the named declared type stores a DbScope,
+// directly or through another declared type. A record field and an enum
+// payload are storage positions: a scope copied there can be returned, spawned,
+// or retained past the request that derived it. seen guards recursive records.
+func (c *checker) declStoresScope(name string, seen map[string]bool) bool {
+	if seen == nil {
+		seen = make(map[string]bool)
+	}
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	info := c.types[name]
+	if info == nil {
+		return false
+	}
+	for _, f := range info.Fields {
+		if c.typeTextStoresScope(f.Type.Text, seen) {
+			return true
+		}
+	}
+	for _, cs := range info.Cases {
+		if cs.HasPayload && c.typeTextStoresScope(cs.PayloadType.Text, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// typeTextStoresScope walks canonical type text and follows named declared
+// types. canonicalTypeContainsHead already covers unions and type arguments
+// (`List<DbScope<S>>`); the named follow catches a record that embeds another
+// record whose field is the scope.
+func (c *checker) typeTextStoresScope(text string, seen map[string]bool) bool {
+	if text == "" {
+		return false
+	}
+	if canonicalTypeContainsHead(text, "DbScope") {
+		return true
+	}
+	for _, alt := range splitUnion(text) {
+		head, _ := splitTypeApp(alt)
+		head = strings.TrimSpace(head)
+		if head == "" || seen[head] {
+			continue
+		}
+		if _, ok := c.types[head]; ok && c.declStoresScope(head, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanPublicInput reports whether a public_write parameter type carries an
+// untainted `String` that an anonymous route would accept as trusted. The
+// check is recursive through List/Map element types and declared record fields:
+// a clean `List<String>` and a record with an untainted String field are as
+// untrusted as a bare `String`. A `Tainted<...>` wrapper (or a `taint` field)
+// marks the whole value and stops the walk. seen guards recursive records.
+func (c *checker) cleanPublicInput(text string, seen map[string]bool) bool {
+	if text == "" {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[string]bool)
+	}
+	for _, alt := range splitUnion(text) {
+		head, args := splitTypeApp(alt)
+		head = strings.TrimSpace(head)
+		if head == "" {
+			continue
+		}
+		switch head {
+		case "Tainted", "Validated":
+			// The wrapper (or a `taint` field) marks the value; do not look
+			// through it for a clean leaf.
+			continue
+		case "String":
+			return true
+		case "List", "Map", "chan":
+			for _, a := range splitTypeArgs(args) {
+				if c.cleanPublicInput(a, seen) {
+					return true
+				}
+			}
+			continue
+		}
+		// A generic argument may itself carry a clean String
+		// (`Box<String>`), and a declared record's fields are storage.
+		for _, a := range splitTypeArgs(args) {
+			if c.cleanPublicInput(a, seen) {
+				return true
+			}
+		}
+		if seen[head] {
+			continue
+		}
+		info := c.types[head]
+		if info == nil {
+			continue
+		}
+		seen[head] = true
+		for _, f := range info.Fields {
+			if f.Taint {
+				continue
+			}
+			if c.cleanPublicInput(f.Type.Text, seen) {
+				return true
+			}
+		}
+		for _, cs := range info.Cases {
+			if cs.HasPayload && c.cleanPublicInput(cs.PayloadType.Text, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scopeKeyForRoles resolves the one declared key type shared by every mapped
+// scope a principal's roles reach. ok is false when any role is unmapped or
+// the mapped scopes disagree: key enforcement refines a program the scope map
+// can pin, and an under-specified map must never manufacture a rejection.
+func (c *checker) scopeKeyForRoles(roles []string) (Type, bool) {
+	if len(roles) == 0 {
+		return Type{}, false
+	}
+	names := make([]string, 0, len(roles))
+	for _, role := range roles {
+		name, ok := c.roleScope[role]
+		if !ok || name == "" {
+			return Type{}, false
+		}
+		names = append(names, name)
+	}
+	return c.scopeKeyForScopes(names)
+}
+
+// scopeKeyForScopes resolves the one declared key type shared by names. A
+// union receiver whose scopes disagree has no single key, so the check is
+// skipped rather than guessed.
+func (c *checker) scopeKeyForScopes(names []string) (Type, bool) {
+	if len(names) == 0 {
+		return Type{}, false
+	}
+	var key Type
+	found := false
+	for _, name := range names {
+		info := c.scopes[name]
+		if info == nil || info.Key.Unknown || info.Key.String() == "" {
+			return Type{}, false
+		}
+		if !found {
+			key, found = info.Key, true
+			continue
+		}
+		if key.String() != info.Key.String() {
+			return Type{}, false
+		}
+	}
+	return key, found
+}
+
 // --- declaration state ---------------------------------------------------
 
 // setPrincipalContext records the current declaration's top-level Principal.
@@ -401,12 +564,14 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		return IntType(), true
 	case "row_for":
 		c.expectArgs(x, method, 2)
-		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
+		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
+		if !ok {
 			return UnknownType(), true
 		}
-		if len(x.Args) > 1 {
-			c.checkExpr(fs, scope, x.Args[1], IntType(), "row key of `row_for`")
-		}
+		// M40: the key is the scope's declared key type, not merely an Int.
+		// `s.row(1)` stays clean when the scope declares `id: Int`.
+		key, keyOK := c.scopeKeyForRoles(info.Roles)
+		c.checkScopedKey(fs, scope, x, 1, method, key, keyOK, IntType())
 		return ResultType(Type{Text: "Row"}, LookupErrorType()), true
 	case "update_for":
 		c.expectArgs(x, method, 3)
@@ -420,8 +585,10 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 				"take `p: Principal<R, Write>` and derive the write scope",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
-		for i := 1; i < len(x.Args) && i < 3; i++ {
-			c.checkExpr(fs, scope, x.Args[i], UnknownType(), "argument to `update_for`")
+		key, keyOK := c.scopeKeyForRoles(info.Roles)
+		c.checkScopedKey(fs, scope, x, 1, method, key, keyOK, UnknownType())
+		if len(x.Args) > 2 {
+			c.checkExpr(fs, scope, x.Args[2], UnknownType(), "row argument to `update_for`")
 		}
 		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"}), true
 	case "delete_for":
@@ -436,9 +603,8 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 				"take `p: Principal<R, Write>` and derive the write scope",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
-		if len(x.Args) > 1 {
-			c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row key of `delete_for`")
-		}
+		key, keyOK := c.scopeKeyForRoles(info.Roles)
+		c.checkScopedKey(fs, scope, x, 1, method, key, keyOK, UnknownType())
 		return ResultType(UnitType(), Type{Text: "DbError"}), true
 	case "row", "rows", "count", "delete":
 		// R5: the unscoped verb still exists for the trusted runtime, but a
@@ -543,6 +709,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	if len(info.Scopes) == 0 {
 		scopeText = "S"
 	}
+	key, keyOK := c.scopeKeyForScopes(info.Scopes)
 	switch method {
 	case "rows":
 		c.expectArgs(x, method, 0)
@@ -552,7 +719,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		return IntType()
 	case "row":
 		c.expectArgs(x, method, 1)
-		c.checkScopeKey(fs, scope, x, 0, method)
+		c.checkScopedKey(fs, scope, x, 0, method, key, keyOK, UnknownType())
 		return ResultType(Type{Text: "Row"}, LookupErrorType())
 	case "update":
 		c.expectArgs(x, method, 2)
@@ -562,7 +729,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 				"derive it from `p: Principal<R, Write>`",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
-		c.checkScopeKey(fs, scope, x, 0, method)
+		c.checkScopedKey(fs, scope, x, 0, method, key, keyOK, UnknownType())
 		if len(x.Args) > 1 {
 			c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row argument to `update`")
 		}
@@ -575,7 +742,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 				"derive it from `p: Principal<R, Write>`",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
-		c.checkScopeKey(fs, scope, x, 0, method)
+		c.checkScopedKey(fs, scope, x, 0, method, key, keyOK, UnknownType())
 		return ResultType(UnitType(), Type{Text: "DbError"})
 	case "narrow":
 		c.expectArgs(x, method, 0)
@@ -589,16 +756,29 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	return UnknownType()
 }
 
-// checkScopeKey checks a scoped row key against the scope's declared key type.
-// The receiver's scope is not carried on the call node here, so the key is
-// checked for well-formedness; the scope key's declared type is part of the
-// receiver annotation the caller wrote (`DbScope<Student>`), and the runtime
-// provider pins the filter.
-func (c *checker) checkScopeKey(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string) {
+// checkScopedKey checks a scoped row key against the scope's declared key
+// type. When the key type is unresolvable (an unmapped role or scopes with
+// disagreeing keys), fallback preserves the old well-formedness check and no
+// E_SCOPE is invented. A resolvable key that does not match is E_SCOPE naming
+// the declared type; the request id is a key within the scope, never an owner
+// id.
+func (c *checker) checkScopedKey(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string, key Type, keyOK bool, fallback Type) {
 	if idx >= len(x.Args) {
 		return
 	}
-	c.checkExpr(fs, scope, x.Args[idx], UnknownType(), "row key of `"+method+"`")
+	line, col := exprPos(x.Args[idx])
+	if !keyOK {
+		c.checkExpr(fs, scope, x.Args[idx], fallback, "row key of `"+method+"`")
+		return
+	}
+	got := c.checkExpr(fs, scope, x.Args[idx], UnknownType(), "row key of `"+method+"`")
+	if got.Unknown || got.String() == key.String() {
+		return
+	}
+	c.add(belayerr.Scope(line, col,
+		"row key has type `"+got.String()+"`, but the scope declares key `"+key.String()+"` (R6)",
+		"a scoped row verb takes exactly the scope key `"+key.String()+"`",
+		"the request id is a key within the scope, never an owner id"))
 }
 
 // --- R7: the world blanket and route policy ------------------------------
@@ -807,10 +987,14 @@ func (c *checker) checkRoutePolicy(x *syntax.RouteDecl, site syntax.DeclSite) {
 			if typ.Unknown || c.auth.IsAuthority(typ) || containsHead(p.Type, "Session") || containsHead(p.Type, "Principal") {
 				continue
 			}
-			if !typ.IsTainted() && typ.Text == "String" {
+			// M40/F1: "clean input" is recursive. A clean `List<String>`, a
+			// `Map<String, ...>`, or a declared record with an untainted
+			// String field is as untrusted as a bare `String`; only the
+			// `Tainted`/`taint` marking makes an anonymous input honest.
+			if c.cleanPublicInput(typ.Text, nil) {
 				c.add(belayerr.SessionErr(site.Line, site.Col,
-					"`public_write` route `"+routeName+"` takes a clean `String` (`"+p.Name+"`, E_SESSION)",
-					"anonymous inputs are untrusted: declare them `Tainted<String>`",
+					"`public_write` route `"+routeName+"` takes a clean `String` (`"+p.Name+": "+typ.String()+"`, E_SESSION)",
+					"anonymous inputs are untrusted: declare them `Tainted<String>` (or `List<Tainted<String>>`)",
 					"the audited core validates the credential, not the route"))
 			}
 		}

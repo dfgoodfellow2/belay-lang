@@ -1105,7 +1105,7 @@ base kept small and machine-checked.
 | Sealed `DbScope<S[,Write]>`; `db.scoped(p)` is the only producer; no constructor, widening, or escape | done (M36b) |
 | Scoped verbs `rows/row/count/update/delete`, one-shot `rows_for/row_for/count_for/update_for/delete_for`, `narrow` | done (M36b) |
 | R5 `E_SCOPE`: an unscoped row verb with a Principal is rejected; the IDOR question is unaskable | done (M36b) |
-| R6 no-widening: no subtyping, no upward `S`, no scope return/field/channel/spawn escape | done (M36b) |
+| R6 no-widening: no subtyping, no upward `S`, no scope return/field/channel/spawn escape (record fields, nested `List<...>`, and enum payloads closed in M40 b4) | done (M36b; b4) |
 | Deterministic owner/school rows and the IDOR matrix (s1/s2/t1/t2/admin); anti-oracle `LookupError.missing` | done (M36b) |
 | R7 world blanket: every route needs a Principal or an explicit `public`/`public_write`; derived law in the summary | done (M36b) |
 | CSRF-by-type: `Session<Guest|R[,Write]>`, `Principal<R,Write>`, `E_SESSION` for read-principal writes / write-principal GETs | done (M36b) |
@@ -1278,16 +1278,19 @@ create or edit one.
 
 ## Status: M40 (the trust root is bounded by the repository)
 
-M40 closes the compliance audit's trust-root findings in three landed batches.
+M40 closes the compliance audit's trust-root findings in four landed batches.
 Batch 1 restored **S1** at the doors: the `DbScope`/`spawn` escape is a
-contextual scope check (record fields, construction, channel element types, and
-spawn arguments, with a runtime refusal as defence in depth), and `belay build`
-runs the shared gate before lowering, so a rejected program exits 2 and leaves
-no binary. Batch 2 restores **S2** for the grant files: both resolvers are
-bounded by the repository. Batch 3 closes the discharge hole at dotted call
-sites: the obligation is the union of the interface's `requires` and every
-implementor's, and the discharge marker is the OR across implementors, so
-declaration order cannot change a verdict.
+contextual scope check (construction, channel element types, and spawn
+arguments, with a runtime refusal as defence in depth), and `belay build` runs
+the shared gate before lowering, so a rejected program exits 2 and leaves no
+binary. Batch 2 restores **S2** for the grant files: both resolvers are bounded
+by the repository. Batch 3 closes the discharge hole at dotted call sites: the
+obligation is the union of the interface's `requires` and every implementor's,
+and the discharge marker is the OR across implementors, so declaration order
+cannot change a verdict. Batch 4 closes the remaining declared-position escape
+(a `DbScope` stored in a record field, nested in `List<...>`, or carried as an
+enum payload), makes `public_write` clean-input recursive, and enforces the
+scope's declared key type on scoped row verbs.
 
 | Piece | State |
 |---|---|
@@ -1301,6 +1304,10 @@ declaration order cannot change a verdict.
 | `RequiresDischargeFor` ORs every matching implementor summary instead of returning the first, so one guard-dropping impl is never masked by a sibling | done (M40 b3) |
 | Four red-team fixtures (`testdata/redteam/w40_impl_{stronger_requires,only_requires,multiple_impl_discharge,multiple_impl_discharge_reordered}.belay`) pin the union and the order independence at the CLI | done (M40 b3) |
 | A corpus sidecar's optional `world` field selects the gate's capability world, so a fixture that declares its own world can pin its verdict without editing its bytes | done (M40 b3) |
+| A `DbScope` in a record field, nested in a type argument (`List<DbScope<Student>>`), or as an enum payload is `E_SCOPE` at the declaration: a declared type is storage, and a scope dies with its request | done (M40 b4) |
+| `public_write` clean-input is recursive: a clean `List<String>`, `Map<String, ...>`, or a declared record with an untainted `String` field is `E_SESSION`, while `Tainted`/`Validated`/`taint` stops the walk | done (M40 b4) |
+| A scoped row verb (`row`/`update`/`delete` and the `_for` forms) checks its key against the scope's declared key type when the role/scope map resolves one; an under-specified map falls back without inventing `E_SCOPE` | done (M40 b4) |
+| Three red-team fixtures pin batch 4: `w40_scope_in_record` (`E_SCOPE`), `w40_scope_in_record_ok` (the derivation-inside-use positive control), and `w40_public_write_composite` (`E_SESSION`); `check/m40_scope_decl_test.go` pins the nested, enum, key-type, and clean-nested-record edges | done (M40 b4) |
 
 The fixtures exercise the boundary from both sides. `w40_1` puts an
 attacker-controlled policy and audit grant above `parent/repo`: all five
@@ -1340,13 +1347,43 @@ next increment. A corpus sidecar can select the world the gate checks against
 field the default is `demo`, and a fixture that declares its own project world
 is then rejected as `E_WORLD`.
 
-**What remains, honestly.** The boundary is a **location-restricted
-convention**, not a signature: the resolver requires a `.git` entry and never
-walks past it, but nothing yet proves that the `.git` marker or the grant file
-is human-authored, so an agent with write access to the repository can still
-forge both (the audit's F2 static variant). M40 batch 4 (the smaller gaps plus
-the identity binding that lands this one) remains open. Until it lands, the
-accurate claim is "bounded by the repository", not "unforgeable".
+**The declared positions close (batch 4).** M36b forbade a scope escape into a
+record field, but the checker only enforced the return, channel, and spawn
+positions; a `DbScope` named in a `type` field, nested inside a type argument
+(`List<DbScope<Student>>`), or carried as an enum payload was still accepted,
+and a declared type is storage exactly like a return slot. Batch 4 walks every
+declared field and enum payload (following named records, with a recursion
+guard), so each of those declarations is now `E_SCOPE` with the
+derivation-inside-use repair. `w40_scope_in_record` pins the reject;
+`w40_scope_in_record_ok` pins the compliant shape (a record of ordinary data
+whose handler derives and immediately uses its own `db.scoped(p)`), and a clean
+nested record is a positive control so the walk does not over-reject data.
+
+The same batch makes two smaller scope claims real:
+
+- **`public_write` clean-input is recursive.** A route that accepts a clean
+  `List<String>`, a `Map<String, ...>`, or a declared record with an untainted
+  `String` field is as untrusted as one that accepts a bare `String`, and is
+  `E_SESSION`; a `Tainted`/`Validated` wrapper or a `taint` field marks the
+  value and stops the walk. `w40_public_write_composite` pins the reject.
+- **The row key is the scope's key.** `row`, `update`, `delete`, and their
+  `_for` forms check the key argument against the key type the scope declares
+  (`scope Student(id: Int)`), so `s.row("x")` is `E_SCOPE` naming both types.
+  When a union role or an unmapped role leaves no single declared key, the
+  check falls back to well-formedness rather than inventing a rejection.
+
+**What remains, honestly.** The four-family status is: the `DbScope` family is
+closed (batch 1, plus the declared positions in batch 4), the build door is
+closed (batch 1), the discharge union/OR is closed (batch 3), and the trust
+root is bounded by the repository. That last boundary has a documented
+**`.git`-path-convention limit**: the resolver requires a `.git` entry and
+never walks past it, but the marker is a location convention, not a signature —
+nothing proves that the `.git` marker or the grant file is human-authored, so
+an agent with write access to the repository can still forge both (the audit's
+F2 static variant). The accurate claim is "bounded by the repository", not
+"unforgeable". The discharge check is also still **per function, not per call
+site**, as the batch-3 paragraph says; and `--allow-vacuous`, the ambient TTL,
+and `Validated<T>` are separate audit families, not part of this four.
 
 ## Status: M34
 
@@ -1513,7 +1550,7 @@ accurate claim is "bounded by the repository", not "unforgeable".
 | Red-team corpus sidecars `{tool, expect}`; missing and orphaned sidecars both fail (M29) | done |
 | Corpus `run` entries execute twice per seed; divergence is a determinism failure (M29) | done |
 | `belay test` emits `{seed, tests, counts}`, exits 1 on any fail; `--seed` default 1 (M29) | done |
-| Generation pass verified all 68 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
+| Generation pass verified all 77 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
 | One shared obligation gate (`gateProject`) consumed by check/run/test; `run` gates before execution (M30) | done |
 | Interface- and impl-method contracts audited; the impl audit binds `result` to the body when decidable (M30) | done |
 | Spawn records the callee's `requires` as a call obligation; contract operands resolve to params/locals (M30) | done |
@@ -2247,7 +2284,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 46 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 77 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -2492,7 +2529,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (68 fixtures; recursive corpus discovery)
+                             #   (77 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

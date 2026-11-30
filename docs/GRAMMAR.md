@@ -2968,7 +2968,8 @@ capability DbCapability: DbRead, DbWrite binds_identity
 Principal<Student>              # read authority: identity proved
 Principal<Student | Teacher>    # a union: the value is one alternative
 Principal                       # E_TYPE: the role argument is required
-Principal<Student, Write>       # E_TYPE in M36a: the write bit is M36b
+Principal<Student, Write>       # write authority (M36b): state-changing + CSRF-verified
+Principal<Ghost>                # E_TYPE: the role must be declared
 Principal<Guest>                # E_TYPE: a guest is not an identity
 ```
 
@@ -3037,6 +3038,13 @@ the seeded Principal, prints a loud banner (`identity: s1 (Student, scope
 Student(s1))`), records `delegated_by: .test_harness` in the audit log, and is
 `E_WORLD` outside the demo world. The annotation's role is the fallback when
 `--as` is absent.
+
+`--as` is also a governed flag, and its **usage and demo-world validation runs
+before policy resolution** (`cmd/belay/run.go:99-155`): an unknown role or a
+non-demo world is the local `E_WORLD`/usage error, not `E_POLICY`. Hence a
+`--as` selection in the wrong world is diagnosable without a human grant, while
+a well-formed `--as` in the demo world still needs `grant --as` in the
+repository's `.belay-policy` before it can bind identity.
 
 ### Batch-2 deviation, stated
 
@@ -3408,9 +3416,9 @@ refused (`NoRepo`). This closes the audit's root-level escape, where a source
 at the repository root could skip its own file for an outer one. The fixtures
 `testdata/w40_{1,3,5,6}` pin the outer-grant, no-repo, root-governs, and
 nearest-wins cases at the resolver and at the CLI; the boundary remains a
-**location-restricted convention** — nothing yet proves human authorship of the
-`.git` marker or the grant file (the static-forgery variant is M40 batch 4
-landing).
+**location-restricted convention** — nothing proves human authorship of the
+`.git` marker or the grant file. That static-forgery variant is the documented
+limit of the boundary, not a batch-4 deliverable; see § M40 below.
 
 **M40 batch 3 — status.** The discharge is now enforced at every call site and
 is independent of declaration order: a dotted call unions the interface's
@@ -3458,3 +3466,82 @@ their output.
 - **`belay proof` records an empty selection.** A claim-free file prints
   `proof: nothing considered (no contract claims or laws in the input)` after
   the zero counts, instead of leaving the emptiness implicit.
+
+## M40 the trust root is bounded by the repository (final)
+
+M40 closes the rule-compliance audit's four families in four batches. The
+claim is deliberately narrow: each door enforces the rule it advertises, and
+the grant files are bounded by the repository. The `.git` boundary remains a
+location convention, not a signature (stated at the end of this section).
+
+### The four batches
+
+| Batch | Closes | Evidence |
+|---|---|---|
+| b1 | **S1 at the doors.** A `DbScope` escaped through construction, channel element types, and `spawn` arguments; `belay build` lowered without the shared gate, so a rejected program could become a binary | `check/w40_scope_spawn_test.go`, `testdata/redteam/w40_scope_spawn_{escape,ok}.belay`, `cmd/belay/build_test.go` |
+| b2 | **S2 for the grant files.** Both resolvers walk nearest-first inside the nearest `.git`; a grant above the repository root is inert; a source with no `.git` ancestor is refused (`NoRepo`) | `testdata/w40_{1,3,5,6}`, `check/w40_fixtures_test.go`, `cmd/belay/w40_gate_test.go` |
+| b3 | **The discharge at dotted calls.** The obligation is the union of the interface's `requires` and every explicit implementor's; the discharge marker is the OR across implementors, so declaration order cannot change a verdict | `testdata/redteam/w40_impl_*`, `cmd/belay/m40_discharge_test.go` |
+| b4 | **The declared positions and the smaller scope gaps.** Record fields, nested `List<DbScope<...>>`, and enum payloads are storage and are `E_SCOPE`; `public_write` clean-input is recursive; a scoped row key is checked against the scope's declared key type | `check/m40_scope_decl_test.go`, `testdata/redteam/w40_{scope_in_record,scope_in_record_ok,public_write_composite}.belay` |
+
+### Declared positions (batch 4)
+
+M36b's R6 rule already said "not a record field", but the checker enforced only
+the return, channel, and spawn positions. A declaration is storage: a scope
+copied into a record field or an enum payload can be returned, spawned, or
+retained past the request that derived it. Batch 4 walks every declared field
+and every enum payload, follows named declared types (with a recursion guard),
+and reports `E_SCOPE` at the declaration:
+
+```text
+E_SCOPE  a scope cannot be stored; derive it where used, from a Principal
+  hint: `Holder` declares a `DbScope` field: a record is storage, and a scope dies with its request
+  hint: pass the Principal and derive `db.scoped(p)` in the body; keep the record free of authority
+```
+
+`w40_scope_in_record` pins the reject (field, nested generic, and payload in one
+file); `w40_scope_in_record_ok` is the positive control (the record holds only
+ordinary data, and the handler derives and immediately uses its own
+`db.scoped(p)`).
+
+The same batch makes the smaller scope claims true:
+
+- `public_write` input validation is **recursive**: a clean `List<String>`, a
+  `Map<String, ...>`, or a declared record with an untainted `String` field is
+  `E_SESSION`, exactly like a bare `String`. A `Tainted`/`Validated` wrapper or
+  a `taint` field marks the value and stops the walk. The repair is to composite
+  over `Tainted<String>` leaves.
+- A scoped row verb (`row`, `update`, `delete`, and the `_for` forms) checks
+  its key against the key type the scope declares (`scope Student(id: Int)`);
+  a mismatch is `E_SCOPE` naming both the argument type and the declared key.
+  The request id is a key within the scope, never an owner id. When a union
+  role or an unmapped role leaves no single key, the check falls back to
+  well-formedness rather than inventing a rejection.
+
+### The boundary and its limit
+
+The trust root is **bounded by the repository**. `ResolvePolicy` and
+`ResolveAuditConfig` walk nearest-first, stop at the nearest `.git` ancestor,
+treat the nearest grant inside that boundary as canonical, ignore a grant above
+the repository root, and refuse a source with no `.git` ancestor (`NoRepo` plus
+the shared no-root hint). A `.belay-policy` or `.belay-audit` beside the source
+is agent-writable and is refused unless the source directory is the repository
+root itself.
+
+The limit is explicit: **the `.git` boundary is a path convention, not a
+signature.** Nothing in the resolver verifies that the `.git` entry or the grant
+file is human-authored, so an agent with write access to the repository can
+still forge both (the audit's F2 static variant). The accurate claim is
+"bounded by the repository", not "unforgeable". The discharge check (batch 3)
+has its own documented limit: `RequiresDischarge` is **per function, not per
+call site**, so one guard-dropping body makes every undecided call to that
+function an error; per-call-site discharge is the next increment. The separate
+findings around `--allow-vacuous`, the ambient TTL, and `Validated<T>` are
+different audit families and are not claimed by this four.
+
+### `--as` and policy ordering
+
+`--as ROLE` is a governed flag, but its usage and demo-world validation runs
+**before** `ResolvePolicy` (`cmd/belay/run.go:99-155`). An unknown role or a
+non-demo world is the local `E_WORLD`/usage error, not `E_POLICY`; a well-formed
+`--as` in the demo world still requires `grant --as` in the repository's
+`.belay-policy` before it can bind identity.

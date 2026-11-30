@@ -377,6 +377,26 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// (DeepSeek wave-2 #1). The claim is advisory; `belay proof`
 			// remains the enforcing gate.
 			c.auditLaw(x, site)
+		case *syntax.TypeDecl:
+			// M40/F1: a record field is a storage position. A DbScope copied
+			// into a declared type can outlive the request, so naming it in a
+			// declaration is the escape. `let s = db.scoped(p)` and a
+			// same-scope fn parameter are uses, not storage, and stay legal.
+			if c.declStoresScope(x.Name, nil) {
+				c.add(belayerr.Scope(site.Line, site.Col,
+					"a scope cannot be stored; derive it where used, from a Principal",
+					"`"+x.Name+"` declares a `DbScope` field: a record is storage, and a scope dies with its request",
+					"pass the Principal and derive `db.scoped(p)` in the body; keep the record free of authority"))
+			}
+		case *syntax.EnumDecl:
+			// M40/F1: an enum payload is a storage position exactly like a
+			// record field. The wrapper is copied by construction and dispatch.
+			if c.declStoresScope(x.Name, nil) {
+				c.add(belayerr.Scope(site.Line, site.Col,
+					"a scope cannot be stored; derive it where used, from a Principal",
+					"`"+x.Name+"` carries a `DbScope` in an enum payload: a value is storage, and a scope dies with its request",
+					"pass the Principal and derive `db.scoped(p)` in the body; keep the enum free of authority"))
+			}
 		}
 	}
 	c.summary.RouteLaw = RouteLaw(f)
