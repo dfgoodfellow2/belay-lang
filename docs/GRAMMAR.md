@@ -1,10 +1,8 @@
-# Belay grammar (M28b surface syntax)
+# Belay grammar
 
-Status: **M28b**. Surface as of the M28b landing (declared-root real-fs
-worlds). The parser and
-checker accept
-the whole surface below; the
-interpreter and C backend execute its *runnable* subset (the C backend takes no
+Status: **RUN-4** (current). This document records the surface grammar and the
+arcs through M43 and the RUN-1–RUN-4 run door. The interpreter and C backend
+execute the *runnable* subset (the C backend takes no
 foreigns, does not emit routes as entry points, and rejects channels) and share
 the value, rendering, branch, collection, record/enum, and interpolation
 semantics. It
@@ -3282,8 +3280,17 @@ transport, not the address.
 
 **Loopback only in v1.** The default and the only accepted bindings are
 loopback (`127.0.0.1`, `::1`, `localhost`, or `:0` for an ephemeral port). A
-non-loopback bind is refused loudly: exposing the gym is a deployment decision
-with its own network policy, TLS, and operator, for a later milestone.
+non-loopback bind is refused loudly.
+
+**Named limitation: public bind (deferred deliberately).** A public bind is a
+named future arc, not an accidental omission. It requires TLS termination (the
+session cookie and the CSRF write bit cross the wire) plus a threat-model note
+covering the operator, the network policy, and rate/abuse handling. The reason
+it is deferred is consent: today running the server is a local deployment act
+with a loopback-only consent surface; once the socket is public, the consent
+surface itself changes (who sees the headline, who can reach login, what
+"deployment-owned transport" promises), and that change deserves its own
+review rather than a flag's side effect.
 
 **Transport mapping, not new route semantics.** The adapter matches method and
 path against the dispatch table (`syntax.RouteEntries` → `Program.Routes`),

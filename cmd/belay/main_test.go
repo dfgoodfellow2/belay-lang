@@ -897,8 +897,9 @@ func TestRunCheckWorldSelection(t *testing.T) {
 	}
 }
 
-// TestRunNonDemoWorldRefused pins that only `demo` has a runtime: a
-// project-declared world is check-time only.
+// TestRunNonDemoWorldRefused pins that a rootless project world has no
+// runtime: `apsis` declares no fs_root, so it stays check-time only (a
+// declared-root world does run).
 func TestRunNonDemoWorldRefused(t *testing.T) {
 	code, _, stderr := runCLI(t, "", "run", "--world", "apsis", fixture("worlds/net.belay"))
 	if code != 2 {

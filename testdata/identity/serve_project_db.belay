@@ -1,0 +1,44 @@
+# testdata/identity/serve_project_db.belay — RUN-5: the project-world serve E2E.
+#
+# Unlike the demo-world fixture (serve_db.belay), this program declares its own
+# world with an fs_root. That is the production shape: the database file lives
+# beneath the declared root, so `--db-path app.sqlite` resolves through the
+# root and the RUN-4 self-Landlock ruleset covers exactly that directory.
+#
+# The login route uses the gym's seeded identity in this world; mapping the
+# audited `go.sqlite` foreign selects real SQL behind the unchanged db verbs.
+# The `.belay-audit` pin is written by the test helper from this declaration.
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+capability DbReadCapability: DbRead
+
+world local {
+  fs_root: "./data"
+  capability DbReadCapability: DbRead
+  capability IdentityCapability: Identity
+}
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+route GET /student/:id/report
+  (p: Principal<Student>, db: DbReadCapability, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+route GET /student/count
+  (p: Principal<Student>, db: DbReadCapability) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}

@@ -16,8 +16,9 @@
 // outer temporary, so only the taken branch is evaluated and charged.
 //
 // Foreigns are rejected: they run through the sandboxed harness, and C backend
-// v1 supports pure Belay only. Routes are not runnable entry points yet (the
-// interpreter does not run them either); `Emit` emits functions.
+// v1 supports pure Belay only. The C backend does not emit routes as entry
+// points (the interpreter runs them: RUN-1 `--route`, RUN-2 `serve`, RUN-4 real
+// data); `Emit` emits functions.
 package backend
 
 import (

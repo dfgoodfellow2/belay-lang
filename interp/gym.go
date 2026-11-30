@@ -112,9 +112,9 @@ func NewGym(seed int64, stdout io.Writer) *Gym {
 	return NewGymInWorld(seed, stdout, "demo")
 }
 
-// NewGymInWorld builds the runtime for one capability world. Today the gym
-// implements `demo`; a project-declared world has no runtime yet and `belay run`
-// refuses it before this point.
+// NewGymInWorld builds the runtime for one capability world. `demo` always has
+// a runtime; a project world runs when it declares at least one fs_root, and a
+// rootless project world is refused before this point.
 func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 	if stdout == nil {
 		stdout = io.Discard

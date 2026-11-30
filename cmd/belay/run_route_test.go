@@ -178,7 +178,7 @@ func TestRunRouteOnlyProgramNeedsRoute(t *testing.T) {
 
 // TestRunRouteDeterministic: same program, same route/params, same seed =>
 // byte-identical output. This is the gym thesis surviving route execution and
-// the deterministic test surface until RUN-2's listener exists.
+// the deterministic test surface that RUN-2's listener builds on.
 func TestRunRouteDeterministic(t *testing.T) {
 	args := []string{"run", "--route", "POST /login",
 		"--param", "email=student@demo.belay",

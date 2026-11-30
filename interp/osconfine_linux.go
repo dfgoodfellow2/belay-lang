@@ -3,8 +3,8 @@
 package interp
 
 // M32: OS-level confinement primitives for the Linux interpreter. Two kernel
-// mechanisms live here, both reached through raw syscalls so the module keeps
-// its zero-dependency go.mod:
+// mechanisms live here, both reached through raw syscalls so the interpreter
+// adds no dependency for OS confinement:
 //
 //   - Landlock (Linux 5.13+): the sandboxed foreign tier's filesystem sandbox.
 //     The parent starts a dedicated exec shim (this binary with a hidden

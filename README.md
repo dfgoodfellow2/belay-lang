@@ -5,8 +5,9 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-This repository is the compiler. It is the **M32 implementation**: the surface
-grammar, a hand-rolled lexer and recursive-descent parser, the canonical
+This repository is the compiler. It implements the surface grammar and the
+arcs recorded in `docs/GRAMMAR.md` through M43 and the RUN-1–RUN-4 run door:
+the hand-rolled lexer and recursive-descent parser, the canonical
 formatter, structured JSON diagnostics, a bidirectional body checker with
 capability parameters and typed holes, a **proof gate** that compiles contracts
 and central laws into verification conditions, sends SMT-LIB2 to the `z3` CLI
@@ -244,8 +245,9 @@ implementations. `demo` is the Base world and the default: the gym's profile,
 where `DbCapability` provides only `DbRead` (the ScratchDb is read-only), the
 virtual filesystem provides both halves, and `NetCapability` **does not exist**.
 A production world such as `apsis` is declared by the project and selected with
-`--world apsis` on `belay check`; `belay run --world apsis` is refused because
-only `demo` has a runtime. A capability or interface a signature needs but the
+`--world apsis`: a world that declares `fs_root` directories has a runtime
+(and `belay serve` can serve it), while a rootless project world stays
+check-time only. A capability or interface a signature needs but the
 target world does not provide is `E_WORLD` at the parameter, so "no network in
 the demo realm" is a declaration-time fact rather than a runtime surprise.
 
@@ -1675,7 +1677,7 @@ soundness-retraction ledger structurally instead of by prose.
 | `world NAME { capability ... }`: named capability profiles (M18b) | done |
 | Base world `demo` = the gym profile; `DbCapability` provides read-only `DbRead`, no network (M18b) | done |
 | Worlds narrow, never widen: a world entry is a subset of the capability's declared set (M18b) | done |
-| `--world NAME` on `check`; the default is `demo`; only `demo` has a runtime (M18b) | done |
+| `--world NAME` on `check`; the default is `demo`; a declared-root project world runs, a rootless world is check-time only (M18b/M28b) | done |
 | `E_WORLD`: a declared capability/interface the target world does not provide (M18b) | done |
 | Dispatch via declared tables: interface-typed params bind and run; C backend matches (M18b) | done |
 | `Gym.VerifyWorld`: the runtime must implement every method a world's interfaces require (M18b) | done |
@@ -1824,7 +1826,7 @@ soundness-retraction ledger structurally instead of by prose.
 | Foreign results `Tainted` by default; trusted-tier results clean | done |
 | Taint through `let` bindings and `when`/`dispatch` branch joins; no runtime cost | done |
 | Routes as runnable entry points (no socket; RUN-1 `--route`) | done |
-| Real-data bindings | future |
+| Real-data bindings (RUN-3: `RowStore` + audited `go.sqlite`; the C backend v1 has none) | done |
 | C backend: one C function per `fn`, `bel_val` tagged-union runtime | done |
 | C runtime: splitmix64 ScratchDb, Go-compatible PCG, fs/db/clock/random/print/audit | done |
 | Differential testing: `belay run` vs compiled binary, byte-identical | done |
@@ -2268,9 +2270,10 @@ element for element. The test suite compares the two implementations directly.
 **C v1 limits, stated plainly:** foreigns are rejected (`E_BUILD`, pointing at
 the sandboxed harness); channels are rejected too (`E_BUILD` "channels are
 interpreter-only at M27") because there is no C channel runtime; `NetCapability`
-compiles but any call reports "no network", exactly as the gym; routes are not
-runnable entry points yet (the interpreter does not run them either);
-allocation is malloc-and-never-free for a short-lived, fuel-bounded process;
+compiles but any call reports "no network", exactly as the gym; the C backend
+does not emit routes as entry points (the interpreter runs them: RUN-1
+`--route`, RUN-2 `serve`, RUN-4 real data under self-Landlock); allocation is
+malloc-and-never-free for a short-lived, fuel-bounded process;
 and string rendering is byte-level and shared with the interpreter (M10 retired
 the old ASCII-only `strconv.Quote` limit). Real-data C runs and a virtual-tree
 mapping into the sandbox are future work.
@@ -2431,13 +2434,16 @@ incomplete rather than filling them. The proof gate is honest about its
 fragment: integer claims and the `smt.` pack are decided; opaque verbs and
 collection membership are UNKNOWN. Composite definition satisfiability, lemma
 generalization, and the Lean-formalizable `--verdict` kernel are reserved for
-later milestones. The gym has no net and no real-data bindings, generic (not
-schema-derived) ScratchDb rows; capability dispatch reads the declared world
-tables with a name-based fallback for undeclared heads; only the `demo` world
-has a runtime, so a project-declared world is check-time only. Routes are now
-runnable entry points, and `belay serve` exposes them over loopback HTTP (RUN-2)
-without changing the language: the listener is deployment transport, the
-program never receives a socket, and outbound net stays NONE. The deterministic
+later milestones. The gym has no net; real-data bindings are RUN-3 (`go.sqlite`
+behind the `RowStore` seam, with generic ScratchDB rows when the foreign is
+unmapped); capability dispatch reads the declared world tables with a
+name-based fallback for undeclared heads; `demo` always has a runtime, a
+declared-root project world has one too, and a rootless project world is
+check-time only. Routes are runnable entry points, and `belay serve` exposes
+them over loopback HTTP (RUN-2) without changing the language: the listener is
+deployment transport, the program never receives a socket, and outbound net
+stays NONE. RUN-4 wires the audited data foreign into the listener and confines
+the server with Landlock after bind. The deterministic
 surface remains `belay run --route 'METHOD /path' [--param name=value]...`
 (RUN-1); the socket mode is integration-tested.
 **Channels (M27) are the substrate, not
@@ -3020,7 +3026,8 @@ Lean-formalizable kernel behind it is not built yet.
   source for `Int` or `String` `fn` entry parameters yet. Routes ARE runnable
   without a socket (RUN-1: `--route 'METHOD /path' --param name=value`), and
   route parameters do bind request strings, typed `Int`/`Bool`, capabilities,
-  sessions, and harness-sealed Principals. The network listener is RUN-2.
+  sessions, and harness-sealed Principals. The network listener is RUN-2
+  (loopback-only), and RUN-4 serves real data under self-Landlock.
 - Real data is RUN-3 (`go.sqlite`), and RUN-4 wires that audited foreign into
   `belay serve`: the listener resolves `--db-path` through the world's declared
   roots, spawns the persistent child, and answers production scoped routes over
