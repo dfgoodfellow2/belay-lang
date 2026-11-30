@@ -3731,6 +3731,63 @@ refused. The file remains the confidentiality boundary: attestation narrows the
 caller trust, it does not make the file boundary disappear (see
 `docs/DATA-PLANE-AUDIT.md`).
 
+### TR-4: the signed grant (`BELAY_GRANTS` v2)
+
+TR-4 closes the last assertion-by-environment path. The grant transport keeps
+its deliberately dumb shape — who/what/where/until — but the payload is now a
+**signed grant/v1 claim**:
+
+```json
+[
+  {
+    "capability": "fs-real",
+    "scope": "world local: data/",
+    "expires_at": 1767225600,
+    "source": "deploy:release-42",
+    "grant_id": "g-0001",
+    "mac": "base64url…"
+  }
+]
+```
+
+The MAC is the TR-2 primitive over the canonical claim
+`capability, scope, expires_at, source, grant_id` (normalized capability id, not
+an alias; the scope is an exact structural id). It is the **same deployment
+master key** the TR-3 scope uses, separated by the mandatory `grant/v1` domain
+label: a scope MAC cannot verify as a grant MAC even with the same key and
+analogous values. v1 uses one master plus domain labels rather than two
+independent secrets because the label is already inside the MAC input and one
+secret is one thing to provision; derived per-domain subkeys remain the
+fallback for a deployment that cannot share the master.
+
+**Verification is fail-closed.** `ParseGrantTokensWithConfig` reconstructs the
+claim, verifies the MAC in constant time, and only then lets the token grant.
+A forged MAC, a wrong key, a scope/v1 MAC, a missing key, or a token with no
+`grant_id` is **absent** with a loud `E_POLICY`; the checker never falls back to
+the unauthenticated fields. An expired token remains absent with its own
+`E_POLICY`. The signed `source` and `grant_id` are recorded in the preamble
+(`policy: grant … from … , grant_id …, signed by supervisor-fd`), and no key
+material appears there.
+
+**The downgrade rule is now symmetric.** A plain (unkeyed) token is the v1
+wire. It is accepted **only** in the declared `local` tier; `ci`/`shared` refuse
+it with `E_POLICY` (the E_DEPLOYMENT-class refusal, landing as a distinct code
+in TR-5). An attested tier with no key is `E_KEY` at resolution, before any
+grant is read. A local tier may verify a signed token when the operator
+explicitly configured a key source; with no key it still accepts the plain
+token, because the local user is the grantor.
+
+**Structural matching carries over.** A signed token's scope goes through the
+same TR-1 matcher: normalized exact equality, no substring, no per-run `*`.
+Signing does not revive the spelling heuristic. The standing `.belay-policy`
+tier is unchanged: it remains the operator's wildcard (the "don't ask again"
+grant), and `Covers` still returns early for it.
+
+**The claim.** The agent can request authority, never grant it — and now cannot
+forge it either. The key provenance is the trust root: a key the agent can read
+is a speed bump, so an attested tier takes it from a supervisor fd or read-only
+mount, never the environment.
+
 ### `Session` typestate and `E_SESSION`
 
 ```belay
@@ -4266,6 +4323,11 @@ arrives in the run environment, names exactly what it covers, and expires.
 
 ### The token
 
+> **TR-1/TR-4 supersede the v1 details below.** Scope matching is normalized
+> exact equality (never substring), a per-run `*` is refused, and the token now
+> carries a `grant_id` + `mac` signed under `grant/v1`. See **TR-4: the signed
+> grant** for the current wire and verification rules.
+
 `BELAY_GRANTS` is a JSON array. The shape is deliberately dumb — who/what/
 where/until, with no policy grammar:
 
@@ -4333,12 +4395,12 @@ small policy TTL can fire on serve: the session resolves `AuthError.expired`
 
 ### Transport
 
-v1 transport is **UNSIGNED**. The token shape is the contract; a deployment
-that needs origin proof bolts on a signing service as a follow-up module arc —
-the same pattern the auth core uses (a small audited module behind a declared
-interface, not a new policy grammar in the checker). Until then the environment
-is the authority boundary, exactly as `.belay-policy` is a location-restricted
-convention rather than a signature.
+The v1 transport was **UNSIGNED**; **TR-4 signs it** with the audited TR-2
+`grant/v1` primitive. A plain token survives only in the declared `local` tier
+(the trusted-consumer downgrade), where the local user is the grantor. In
+`ci`/`shared` the token carries a MAC and a key from the TR-2 provenance ladder;
+a forged or unauthenticated grant is absent with `E_POLICY`. The environment is
+transport, not authority, wherever attestation is required.
 
 Batch 4 is the sealed defaults and the landing.
 

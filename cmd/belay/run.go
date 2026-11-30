@@ -244,7 +244,15 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	if *noEnforce {
 		governed = append(governed, "--no-enforce")
 	}
-	policy := check.ResolvePolicy(path)
+	// TR-3/TR-4: the DECLARED data tier and its key provenance come first,
+	// because the key verifies signed BELAY_GRANTS tokens. `local` is the
+	// keyless trusted-consumer default; ci/shared require an attested key.
+	// An unsigned grant in an attested tier is refused by the parser below.
+	trust, ok := resolveDataTier(*deployment, *keyFD, *keyMount, stderr)
+	if !ok {
+		return 2
+	}
+	policy := check.ResolvePolicyWithGrants(path, grantConfigFor(trust))
 	if !enforcePolicy(policy, governed, stderr) {
 		return 2
 	}
@@ -265,17 +273,6 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// in the policy; otherwise the shell value would be the authority.
 	if stringListContains(foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
 		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo, check.GovernedFlags)})
-		return 2
-	}
-
-	// TR-3: the DECLARED data tier and its key provenance. `local` is the
-	// keyless trusted-consumer default; ci/shared require an attested key and
-	// refuse an unsigned BELAY_GRANTS token.
-	trust, ok := resolveDataTier(*deployment, *keyFD, *keyMount, stderr)
-	if !ok {
-		return 2
-	}
-	if !enforceAttestedGrants(policy, trust.Tier, stderr) {
 		return 2
 	}
 

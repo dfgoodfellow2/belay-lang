@@ -10,7 +10,9 @@
 > the interpreter sends a MAC'd `scope/v1` claim (wire v2), the foreign verifies
 > it with a supervisor-provisioned key and stamps liveness with its own clock,
 > and a v1/unkeyed claim is refused. `local` stays keyless and exactly as before.
-> TR-4 (the signed grant) remains.
+> **TR-4 signs the grant**: `BELAY_GRANTS` carries a `grant/v1` MAC verified by
+> the checker; an unsigned token is local-only, and a forged/expired/wrong-key
+> token is absent.
 
 Belay's checker proves what a type system can prove: `DbScope` cannot be
 widened, a miss is anti-oracle, and the sealed mint is harness-only. It cannot
@@ -112,15 +114,35 @@ Declaring `ci` or `shared` switches the scoped wire to v2:
 - The key arrives from the TR-2 ladder (supervisor fd / read-only mount /
   keyring; `BELAY_KEY` is local-only). The interpreter forwards it to the child
   over fd 3. A missing key is `E_KEY`, fail-closed at both ends.
-- `BELAY_GRANTS` is still unsigned; an attested tier refuses an env token with
-  `E_POLICY` until TR-4 signs the grant.
-
 The second-consumer proofs live in `cmd/belay-db/main_test.go`
 (`TestAttestedScopeVerification`, `TestAttestedNoKeyFailsClosed`,
 `TestLocalKeylessV1`) and `interp/dbcore_test.go`
 (`TestSQLiteAttestedScope`): an asserted `Admin`/wrong-key claim, a v2 with a
 caller clock, and a v1 claim in `shared` are all refused; the valid v2 claim
 reads exactly the scoped rows.
+
+## The signed grant (TR-4)
+
+The per-run grant transport (`BELAY_GRANTS`) now carries a signed `grant/v1`
+claim. The checker reconstructs `{capability, scope, expires_at, source,
+grant_id}`, verifies the MAC with the same deployment master key the scope uses
+(the mandatory `grant/v1` domain label keeps the two claims apart), and only
+then lets the token grant. The signed `source` and `grant_id` are printed in the
+run preamble (`… grant_id g-0001, signed by supervisor-fd`), never key material.
+
+| Grant path | Behavior | Verifier |
+|---|---|---|
+| Signed `grant/v1` MAC (attested tier) | verified before it grants; forged, wrong-key, cross-domain, or missing-`grant_id` token is **absent** with `E_POLICY` | `check.ParseGrantTokensWithConfig` |
+| Signed `grant/v1` MAC (local with a configured key) | verified; the scope wire stays v1/unattested | `check.ParseGrantTokensWithConfig` |
+| Plain v1 token, no MAC | **local tier only**; `ci`/`shared` refuse it with `E_POLICY` (the symmetric downgrade rule) | `check.ParseGrantTokensWithConfig` |
+| Standing `.belay-policy` grant | unchanged: the operator's wildcard (the "don't ask again" tier), not scope-qualified | `check.Policy.Covers` |
+
+A signed token's scope still goes through the TR-1 structural matcher
+(normalized exact equality, no substring, no per-run `*`): signing does not
+revive the spelling heuristic. One master key plus the domain label is the v1
+choice; independent derived subkeys are the fallback for a deployment that
+cannot share the master. **The agent can request authority, never grant it, and
+now cannot forge it either.**
 
 ## The `--admin` decision (Q16, ratified)
 
@@ -187,6 +209,10 @@ the unkeyed raw surface, not a universal claim that the data is safe.
 - [ ] **Attested tiers only:** do not rely on `--admin`; raw `row`/`rows`/`count`
       are absent from the attested wire. A second consumer that opens the pipe
       without the key cannot forge an `Admin`, a wrong-tenant owner, or `now:0`.
+- [ ] **Attested tiers only:** `BELAY_GRANTS` tokens are signed (`grant_id` +
+      `mac`); a plain token is local-only. A forged/expired/wrong-key token is
+      absent with `E_POLICY`, so the run preamble shows `signed by <source>` and
+      the checker never falls back to unauthenticated fields.
 
 ## What this audit does not cover
 
@@ -198,15 +224,18 @@ the unkeyed raw surface, not a universal claim that the data is safe.
   supervisor, a malicious provider, or a caller that supplies its own key
   (TR-2/TR-3's key-provenance crux).
 
-## The attestation status (TR-3 landed; TR-4 remains)
+## The attestation status (TR-4 landed)
 
 TR-3 attached the audited primitive to the data wire: a canonical scope claim,
 HMAC-SHA256 with `scope/v1` domain separation, a key from a supervisor fd or a
 read-only secret mount, a foreign-authoritative clock (`now` leaves the v2
 wire), and the downgrade rule (v1 only in a declared `local` tier). In the
-attested tier the raw `row`/`rows`/`count` surface is absent. **TR-4 remains**:
-the per-run grant (`BELAY_GRANTS`) is still unsigned, so an attested tier
-refuses it until the signed grant lands. The claim's wording stays the same on
+attested tier the raw `row`/`rows`/`count` surface is absent.
+
+TR-4 signs the second claim: `BELAY_GRANTS` carries a `grant/v1` MAC under the
+same master key, verified by the checker before the token grants. A plain token
+is accepted only in `local`; `ci`/`shared` refuse it, and a forged, expired, or
+wrong-key token is absent with `E_POLICY`. The claim's wording stays the same on
 purpose: **the file is the boundary AND the foreign trusts its caller** —
 attestation narrows the second half, it does not make the file boundary
 disappear.

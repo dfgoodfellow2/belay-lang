@@ -69,11 +69,34 @@ func resolveDataTier(tierText string, keyFD int, keyMount string, stderr io.Writ
 	}
 	trust := interp.DataTrust{Tier: tier}
 	if !tier.Attested() {
-		// Phase-1 compatibility: a keyless local tier is exactly today's
-		// behavior. An explicitly configured key source is not silently used;
-		// the preamble states that v1 remains in force.
-		if keyFD >= 0 || strings.TrimSpace(keyMount) != "" {
-			fmt.Fprintln(stderr, "belay data tier: note: a signing key source is configured but the declared local tier keeps v1 (unattested); the key is unused (declare --deployment ci|shared to attest)")
+		// Local tier: the scope wire stays v1, but a SIGNED BELAY_GRANTS token
+		// can still be verified when the operator explicitly configured a key
+		// source (a local transport is permitted here). With no source, the
+		// plain v1 grant remains accepted: the local user is the grantor.
+		// A zero-value keyFD (int zero) is a struct default, not stdin: only a
+		// positive descriptor is an explicit local key source. Reads from fd 0
+		// would consume the program's stdin, so they are never implicit.
+		localFD := keyFD
+		if localFD <= 0 {
+			localFD = -1
+		}
+		if localFD > 0 || strings.TrimSpace(keyMount) != "" || strings.TrimSpace(os.Getenv(authcore.DefaultKeyEnv)) != "" {
+			loaded, lerr := authcore.LoadSigningKey(authcore.KeyConfig{
+				Tier:      tier,
+				FD:        localFD,
+				MountPath: keyMount,
+			})
+			if lerr != nil {
+				writeDiagnostics(stderr, lerr)
+				return interp.DataTrust{}, false
+			}
+			for _, w := range loaded.Warnings {
+				fmt.Fprintln(stderr, "belay data tier: note: "+w)
+			}
+			trust.Key = loaded.Key
+			trust.KeySource = loaded.Source
+			fmt.Fprintln(stderr, "belay grants: local tier verifies signed BELAY_GRANTS with key source "+
+				string(loaded.Source)+"; the scope wire stays v1 (unattested)")
 		}
 		return trust, true
 	}
@@ -116,16 +139,23 @@ func dataTierLine(trust interp.DataTrust) string {
 	return "data tier: trusted-consumer local (unattested v1; keyless) — the file is the boundary"
 }
 
-// enforceAttestedGrants refuses an unsigned BELAY_GRANTS token outside the
-// local tier. Grants are signed by TR-4; until then every env token is an
-// assertion. In an attested tier that is E_POLICY and the token is absent: a
-// forged environment grant must not widen authority.
-func enforceAttestedGrants(pol check.Policy, tier authcore.Tier, stderr io.Writer) bool {
-	if len(pol.Tokens) == 0 || !tier.Attested() {
-		return true
+// grantConfigFor carries the resolved tier and key into the checker's grant
+// parser. The key is the same TR-2 master the scope claim uses; the grant/v1
+// domain label keeps the two claims apart. A local keyless tier passes an empty
+// key: plain tokens stay accepted there, while a signed token is absent because
+// it cannot be verified (never silently trusted).
+func grantConfigFor(trust interp.DataTrust) check.GrantConfig {
+	return check.GrantConfig{Tier: trust.Tier, Key: trust.Key, KeySource: trust.KeySource}
+}
+
+// resolveGrantConfig resolves the DECLARED tier and key for commands that do
+// not otherwise need a data tier (`check`, `proof`). It reads the same
+// deployment/key configuration as `run`/`serve`; an attested tier with no key
+// is E_KEY, never a silent local downgrade.
+func resolveGrantConfig(stderr io.Writer) (check.GrantConfig, bool) {
+	trust, ok := resolveDataTier(defaultDeployment(), defaultKeyFD(), defaultKeyMount(), stderr)
+	if !ok {
+		return check.GrantConfig{}, false
 	}
-	writeDiagnostics(stderr, belayerr.List{belayerr.GrantMalformed(
-		"BELAY_GRANTS v1 is unsigned; the declared " + string(tier) +
-			" tier refuses an unauthenticated grant (TR-4 signs the grant; declare deployment: local for a trusted consumer)")})
-	return false
+	return grantConfigFor(trust), true
 }

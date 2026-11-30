@@ -6,36 +6,87 @@ import (
 	"strings"
 	"time"
 
+	"github.com/belay-lang/belay/authcore"
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
 // GrantEnvVar is the per-run grant transport (M42 b3). It carries a JSON array
 // of GrantToken values. It is deliberately dumb: who/what/where/until, with no
 // policy grammar. The checker reads it from the run environment only; it never
-// reads a grant from an agent-writable path. v1 transport is UNSIGNED; the
-// signing service is a follow-up module arc (the authcore pattern).
+// reads a grant from an agent-writable path.
+//
+// TR-4 signs the transport. A v2 token is a GrantClaim{capability, scope,
+// expires_at, source, grant_id} plus a grant/v1 MAC under the same deployment
+// master key the TR-3 scope uses (domain labels keep the two claims apart). A
+// plain token with no MAC is the v1 wire and is accepted ONLY in the declared
+// local tier; ci/shared refuse it rather than silently downgrading. A forged,
+// expired, or wrong-key token is absent with a loud E_POLICY: the agent can
+// request authority but never grant it, and now cannot forge it either.
 const GrantEnvVar = "BELAY_GRANTS"
 
 // GrantToken is one per-run grant. Capability and Scope say what authority
 // covers where; Scope is an EXACT structural id (not a substring, not `*` — the
 // standing tier owns wildcards). ExpiresAt (unix seconds) is the TTL-only
-// revocation; Source is provenance for the human and the log. The standing
-// `.belay-policy` tier is the "don't ask again" grant; a token is this run only.
+// revocation; Source is signed provenance for the human and the log, and
+// GrantID makes the grant traceable. The standing `.belay-policy` tier is the
+// "don't ask again" grant; a token is this run only.
 type GrantToken struct {
 	Capability string `json:"capability"`
 	Scope      string `json:"scope"`
 	ExpiresAt  int64  `json:"expires_at"`
 	Source     string `json:"source"`
+	GrantID    string `json:"grant_id,omitempty"`
+	// MAC is the base64url grant/v1 MAC. Empty means the v1 (plain) wire,
+	// accepted only in the declared local tier.
+	MAC string `json:"mac,omitempty"`
+
+	// Signed reports that the parser verified this token's MAC. KeySource names
+	// the provenance rung (supervisor-fd, secret-mount, keyring, env); it never
+	// contains key material. Both are derived at parse time, not wire fields.
+	Signed    bool   `json:"-"`
+	KeySource string `json:"-"`
 }
 
-// ParseGrantTokens parses BELAY_GRANTS at now. A malformed payload or a token
-// without a capability/expiry is absent and gets a specific E_POLICY
-// diagnostic; an expired token is absent with its own diagnostic. Fail closed:
-// a token that cannot be validated never grants anything.
+// GrantConfig is the verification context for BELAY_GRANTS. The tier decides
+// whether the plain v1 wire is acceptable; the key verifies a signed token.
+// An empty Tier means the implicit local gym default (the pre-TR-3 behavior),
+// never an attested tier by accident.
+type GrantConfig struct {
+	Tier      authcore.Tier
+	Key       []byte
+	KeySource authcore.KeySource
+}
+
+// effectiveTier defaults an unset tier to local, matching DataTrust.
+func (c GrantConfig) effectiveTier() authcore.Tier {
+	if c.Tier == "" {
+		return authcore.TierLocal
+	}
+	return c.Tier
+}
+
+// ParseGrantTokens parses BELAY_GRANTS with the local-tier rules. It is the
+// compatibility entry point for callers that have no declared tier; a plain
+// token is accepted and a signed token is absent because no key is available.
+// New callers should use ParseGrantTokensWithConfig and pass the declared tier
+// and key.
 func ParseGrantTokens(raw string, now time.Time) ([]GrantToken, belayerr.List) {
+	return ParseGrantTokensWithConfig(raw, now, GrantConfig{Tier: authcore.TierLocal})
+}
+
+// ParseGrantTokensWithConfig parses BELAY_GRANTS at now under cfg. A malformed
+// payload or a token without a capability/expiry is absent and gets a specific
+// E_POLICY diagnostic. A signed token is verified with the TR-2 grant/v1
+// primitive; a forged/wrong-key/no-key token is absent with a loud E_POLICY. An
+// unsigned token is refused in an attested tier (the TR-3 downgrade rule,
+// symmetric for grants) and accepted only in local. An expired token is absent
+// with its own diagnostic. Fail closed: a token that cannot be validated never
+// grants anything, and the checker never falls back to unverified fields.
+func ParseGrantTokensWithConfig(raw string, now time.Time, cfg GrantConfig) ([]GrantToken, belayerr.List) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
+	tier := cfg.effectiveTier()
 	var tokens []GrantToken
 	if err := json.Unmarshal([]byte(raw), &tokens); err != nil {
 		return nil, belayerr.List{belayerr.GrantMalformed("BELAY_GRANTS is not a JSON array of grants: " + err.Error())}
@@ -46,6 +97,8 @@ func ParseGrantTokens(raw string, now time.Time) ([]GrantToken, belayerr.List) {
 		t.Capability = strings.TrimSpace(t.Capability)
 		t.Scope = strings.TrimSpace(t.Scope)
 		t.Source = strings.TrimSpace(t.Source)
+		t.GrantID = strings.TrimSpace(t.GrantID)
+		t.MAC = strings.TrimSpace(t.MAC)
 		if t.Capability == "" {
 			diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" has no capability"))
 			continue
@@ -62,6 +115,42 @@ func ParseGrantTokens(raw string, now time.Time) ([]GrantToken, belayerr.List) {
 			diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" ("+t.Capability+") has no expires_at; a grant must say until"))
 			continue
 		}
+		if t.MAC == "" {
+			// v1 wire: authority by assertion. Allowed only where the declared
+			// tier is the documented local trusted consumer.
+			if tier.Attested() {
+				diags = append(diags, belayerr.GrantUnsigned(string(tier), t.Capability, t.Scope))
+				continue
+			}
+		} else {
+			// v2 wire: verify the grant/v1 MAC before the token can grant.
+			if t.GrantID == "" {
+				diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" ("+t.Capability+") is signed but has no grant_id; a signed grant must be traceable"))
+				continue
+			}
+			if len(cfg.Key) == 0 {
+				diags = append(diags, belayerr.GrantForged(t.Capability, t.Scope, t.Source,
+					"the token is signed but no deployment grant key is available to verify it"))
+				continue
+			}
+			claim := authcore.GrantClaim{
+				Capability: t.Capability,
+				Scope:      t.Scope,
+				ExpiresAt:  t.ExpiresAt,
+				Source:     t.Source,
+				GrantID:    t.GrantID,
+			}
+			if err := authcore.VerifyGrantMAC(cfg.Key, claim, t.MAC); err != nil {
+				diags = append(diags, belayerr.GrantForged(t.Capability, t.Scope, t.Source, err.Error()))
+				continue
+			}
+			// The MAC binds exactly what the issuer signed. Normalize only the
+			// matching keys; the structural fix stays in tokenCovers.
+			t.Capability = normalizeGrantCapability(t.Capability)
+			t.Scope = normalizeGrantScope(t.Scope)
+			t.Signed = true
+			t.KeySource = string(cfg.KeySource)
+		}
 		if t.ExpiresAt <= now.Unix() {
 			diags = append(diags, belayerr.GrantExpired(t.Capability, t.Scope, t.ExpiresAt, t.Source))
 			continue
@@ -72,8 +161,8 @@ func ParseGrantTokens(raw string, now time.Time) ([]GrantToken, belayerr.List) {
 }
 
 // applyEnvGrants merges the run environment's tokens into the resolved policy.
-func applyEnvGrants(pol *Policy, raw string, now time.Time) {
-	tokens, diags := ParseGrantTokens(raw, now)
+func applyEnvGrants(pol *Policy, raw string, now time.Time, cfg GrantConfig) {
+	tokens, diags := ParseGrantTokensWithConfig(raw, now, cfg)
 	pol.Tokens = append(pol.Tokens, tokens...)
 	pol.Diagnostics = append(pol.Diagnostics, diags...)
 }

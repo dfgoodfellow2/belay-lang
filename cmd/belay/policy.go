@@ -69,7 +69,24 @@ func policyPreambleLines(pol check.Policy, flags []string, authCore bool) []stri
 		if source == "" {
 			source = "BELAY_GRANTS"
 		}
-		lines = append(lines, fmt.Sprintf("policy: grant %s scope %q from %s (per-run, expires %d)", t.Capability, t.Scope, source, t.ExpiresAt))
+		// TR-4: a signed grant records its traceable id and the provenance rung
+		// that verified it (never key material). An unsigned token can only be
+		// the local-tier wire, and the line says so.
+		line := fmt.Sprintf("policy: grant %s scope %q from %s (per-run, expires %d", t.Capability, t.Scope, source, t.ExpiresAt)
+		if t.GrantID != "" {
+			line += ", grant_id " + t.GrantID
+		}
+		if t.Signed {
+			keySource := t.KeySource
+			if keySource == "" {
+				keySource = "unknown"
+			}
+			line += ", signed by " + keySource
+		} else {
+			line += ", unsigned local"
+		}
+		line += ")"
+		lines = append(lines, line)
 	}
 	if pol.ArgonMaxMiB > 0 {
 		lines = append(lines, fmt.Sprintf("policy: grant argon_max_mib %d pre-authorized by %s", pol.ArgonMaxMiB, path))

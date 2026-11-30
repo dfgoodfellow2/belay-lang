@@ -786,10 +786,54 @@ func VerdictDrift(line, col int, path, recorded, current string) *Err {
 // payload (M42 b3). A malformed grant is absent; fail closed.
 func GrantMalformed(msg string) *Err {
 	return newErr(EPolicy, 1, 1, "BELAY_GRANTS: "+msg, []string{
-		"the environment grant is a JSON array of {capability, scope, expires_at, source}",
+		"the environment grant is a JSON array of {capability, scope, expires_at, source, grant_id, mac}",
+		"a signed token carries the authcore grant/v1 MAC; a plain token is accepted only in the declared local tier",
 		"expires_at is unix seconds and must be in the future; a grant must say until",
 		"a grant that cannot be validated grants nothing",
 	})
+}
+
+// GrantUnsigned builds an E_POLICY diagnostic for an unauthenticated
+// BELAY_GRANTS token in a tier that requires attestation (TR-4). This is the
+// grant-side half of the TR-3 downgrade rule: a plain environment token is
+// authority by assertion, so ci/shared refuse it rather than silently
+// downgrading to the local trusted-consumer behavior. The token is absent.
+func GrantUnsigned(tier, capability, scope string) *Err {
+	who := capability
+	if scope != "" {
+		who += " (" + scope + ")"
+	}
+	return newErr(EPolicy, 1, 1,
+		"BELAY_GRANTS token is unsigned; the declared "+tier+" tier requires a signed grant/v1 MAC: "+who,
+		[]string{
+			"an unkeyed grant is accepted only in the declared local tier (the TR-3 downgrade rule, symmetric for grants)",
+			"sign a GrantClaim{capability, scope, expires_at, source, grant_id} with the deployment key and carry its mac",
+			"in ci/shared the key must come from a supervisor fd or read-only secret mount, never the environment",
+			"E_DEPLOYMENT-class: an attested tier with no verified grant fails closed; it never downgrades to local",
+		})
+}
+
+// GrantForged builds an E_POLICY diagnostic for a signed BELAY_GRANTS token
+// whose MAC does not verify (TR-4). The token is absent and the checker never
+// falls back to the unauthenticated fields: the agent can request authority but
+// cannot forge it. reason is the verifier's failure (a mismatch, a malformed
+// encoding, or a missing key); it never contains key material.
+func GrantForged(capability, scope, source, reason string) *Err {
+	who := capability
+	if scope != "" {
+		who += " (" + scope + ")"
+	}
+	if source != "" {
+		who += " from " + source
+	}
+	return newErr(EPolicy, 1, 1,
+		"BELAY_GRANTS token MAC does not verify: "+who,
+		[]string{
+			"a signed grant is absent when its grant/v1 MAC does not verify (forged, truncated, or signed by a different key)",
+			"the checker never falls back to the unauthenticated fields",
+			"ask the issuer to re-sign the canonical claim with the deployment grant key",
+			"reason: " + reason,
+		})
 }
 
 // GrantExpired builds an E_POLICY diagnostic for a BELAY_GRANTS token whose

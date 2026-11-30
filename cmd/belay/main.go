@@ -379,7 +379,13 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	policy := check.ResolvePolicy(anchor)
+	// TR-4: resolve the declared tier/key first, so BELAY_GRANTS is verified
+	// rather than asserted. An attested tier with no key is E_KEY (exit 2).
+	grantCfg, grantOK := resolveGrantConfig(stderr)
+	if !grantOK {
+		return atLeast(code, 2)
+	}
+	policy := check.ResolvePolicyWithGrants(anchor, grantCfg)
 	if !enforcePolicy(policy, governed, stderr) {
 		// M42: an E_POLICY abort is still a request. When the work list was
 		// asked for, write the structured request alongside the diagnostic so
@@ -628,7 +634,13 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	policy := check.ResolvePolicy(sources[0].Name)
+	// TR-4: resolve the declared tier/key first, so BELAY_GRANTS is verified
+	// rather than asserted. An attested tier with no key is E_KEY (exit 2).
+	grantCfg, grantOK := resolveGrantConfig(stderr)
+	if !grantOK {
+		return mergeProofCode(code, 2)
+	}
+	policy := check.ResolvePolicyWithGrants(sources[0].Name, grantCfg)
 	if !enforcePolicy(policy, governed, stderr) {
 		return mergeProofCode(code, 2)
 	}

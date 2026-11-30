@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/belay-lang/belay/authcore"
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
@@ -250,8 +251,20 @@ func LoadPolicy(dir string) Policy {
 //   - the FIRST candidate carrying a file wins: the nearest human-owned policy
 //     is canonical, so a nested policy cannot be overridden by an outer one.
 func ResolvePolicy(sourcePath string) Policy {
+	// The compatibility resolver has no declared tier: it assumes the local gym
+	// default. Callers that know the declared deployment tier must use
+	// ResolvePolicyWithGrants so a plain token cannot survive into ci/shared.
+	return ResolvePolicyWithGrants(sourcePath, GrantConfig{Tier: authcore.TierLocal})
+}
+
+// ResolvePolicyWithGrants resolves the standing file policy and then verifies
+// the run environment's BELAY_GRANTS tokens under cfg. The tier decides whether
+// the plain v1 wire is acceptable; the key verifies a signed token. A forged,
+// expired, unsigned-in-attested, or wrong-key token is absent and recorded in
+// Diagnostics, which the gate refuses.
+func ResolvePolicyWithGrants(sourcePath string, cfg GrantConfig) Policy {
 	pol := resolveFilePolicy(sourcePath)
-	applyEnvGrants(&pol, os.Getenv(GrantEnvVar), time.Now())
+	applyEnvGrants(&pol, os.Getenv(GrantEnvVar), time.Now(), cfg)
 	return pol
 }
 

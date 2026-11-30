@@ -399,7 +399,15 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	if cfg.noEnforce {
 		governed = append(governed, "--no-enforce")
 	}
-	policy := check.ResolvePolicy(path)
+	// TR-3/TR-4: the DECLARED data tier and its key provenance come first,
+	// because the key verifies signed BELAY_GRANTS tokens. `local` is the
+	// keyless trusted-consumer default; ci/shared require an attested key.
+	// An unsigned grant in an attested tier is refused by the parser below.
+	trust, tok := resolveDataTier(cfg.deployment, cfg.keyFD, cfg.keyMount, stderr)
+	if !tok {
+		return nil, 2
+	}
+	policy := check.ResolvePolicyWithGrants(path, grantConfigFor(trust))
 	if !enforcePolicy(policy, governed, stderr) {
 		return nil, 2
 	}
@@ -419,17 +427,6 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	// that forwards BELAY_ARGON_MAX_MIB by name must declare it in the policy.
 	if stringListContains(cfg.foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
 		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo, check.GovernedFlags)})
-		return nil, 2
-	}
-
-	// TR-3: the DECLARED data tier and its key provenance. `local` is the
-	// keyless trusted-consumer default; ci/shared require an attested key and
-	// refuse an unsigned BELAY_GRANTS token.
-	trust, tok := resolveDataTier(cfg.deployment, cfg.keyFD, cfg.keyMount, stderr)
-	if !tok {
-		return nil, 2
-	}
-	if !enforceAttestedGrants(policy, trust.Tier, stderr) {
 		return nil, 2
 	}
 

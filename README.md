@@ -1543,14 +1543,14 @@ agent-writable path.
 
 | Piece | State |
 |---|---|
-| `check/grants.go`: `BELAY_GRANTS` JSON tokens, `ParseGrantTokens`, `Policy.Covers`, capability aliases, scope matching | done (M42 b3) |
+| `check/grants.go`: `BELAY_GRANTS` signed v2 tokens, `ParseGrantTokens`, `ParseGrantTokensWithConfig`, `Policy.Covers`, capability aliases, structural scope matching, grant/v1 MAC verification | done (M42 b3; signed TR-4) |
 | Two tiers: standing file covers any run; a token is per-run and must match scope | done (M42 b3) |
 | TTL enforcement at resolution: expired/malformed token is absent with a specific `E_POLICY`; run exits 2 | done (M42 b3) |
 | `--fs-real` and audited-foreign needs resolve against both tiers; a per-run `trusted foreign` token satisfies the audit gate for the run | done (M42 b3) |
 | Unused per-run token is reported loudly; standing grants are the reusable tier and are not called unused | done (M42 b3) |
 | T7: `session_ttl_seconds N` in `.belay-policy` is the auth TTL authority; ambient `BELAY_AUTH_TTL_SECONDS` is loud-but-inert | done (M42 b3) |
 | Run preamble records per-run tokens (`from <source>, per-run, expires <epoch>`) and the policy TTL | done (M42 b3) |
-| v1 transport is unsigned; the signing service is a named follow-up module arc (authcore pattern) | declared (M42 b3) |
+| v1 transport was unsigned; TR-4 signs it with the audited TR-2 `grant/v1` primitive (plain tokens are local-only) | done (TR-4; was M42 b3 follow-up) |
 
 Tests pin the env-grant run, expired refusal, two-tier split (standing fs +
 token foreign), the loud unused token, and the T7 deprecation/policy forwarding.
@@ -1641,7 +1641,7 @@ attestation yet; TR-3/TR-4 attach it.
 | Provenance ladder, fail-closed: supervisor fd (fd 3 / `--key-fd`) → read-only secret mount → keyring → `BELAY_KEY` **local tier only** with a loud warning; a configured rung that fails does not fall through | done (TR-2) |
 | A mount path inside the workspace/repository (or group/other-writable) is refused; the key is never logged, serialized, or placed in an error | done (TR-2) |
 | RFC-style fixed-key vectors, tamper, cross-domain refusal, weak-key refusal, source precedence/refusal, canonical determinism | done (TR-2) |
-| Wire v2 scope (foreign-authoritative clock, raw ops absent) and signed grant enforcement | scope done (TR-3); grant future (TR-4) |
+| Wire v2 scope (foreign-authoritative clock, raw ops absent) and signed grant enforcement | scope done (TR-3); signed grant done (TR-4) |
 
 ## Status: TR-3 (the attested scope, wire v2)
 
@@ -1657,8 +1657,33 @@ detected. Local is unchanged (keyless v1); ci/shared verify a MAC'd v2 scope.
 | Downgrade rule: v1/unkeyed claim accepted only in a declared `local` tier; refused elsewhere with `E_SCOPE` | done (TR-3) |
 | Raw `row`/`rows`/`count` absent from the attested wire even with `--admin` (Q16) | done (TR-3) |
 | Key plumbing: TR-2 ladder in the interpreter; key forwarded to the foreign over fd 3; effective SOURCE in the tier line; no key = `E_KEY` fail-closed | done (TR-3) |
-| Unsigned `BELAY_GRANTS` refused in an attested tier (`E_POLICY`) until TR-4 signs the grant | done (TR-3) |
+| Unsigned `BELAY_GRANTS` refused in an attested tier (`E_POLICY`) | done (TR-3; signed wire TR-4) |
 | Second-consumer proofs: asserted `Admin`/wrong-key, v2 with caller `now`, v1 in shared refused; valid v2 reads scoped rows; local keyless v1 works; attested no-key fails closed | done (TR-3, `cmd/belay-db`, `interp`, `cmd/belay`) |
+
+## Status: TR-4 (the signed grant)
+
+TR-4 signs the per-run grant transport with the TR-2 primitive. `BELAY_GRANTS`
+v2 carries a `grant/v1` MAC over `{capability, scope, expires_at, source,
+grant_id}` under the same deployment master key the scope claim uses (the
+domain label separates the two). The checker verifies before the token grants;
+the downgrade rule is symmetric (plain tokens are local-only), and the signed
+`source`/`grant_id` are recorded in the preamble.
+
+| Piece | State |
+|---|---|
+| `BELAY_GRANTS` v2: `grant_id` + `mac`; canonical `GrantClaim`; same master key, `grant/v1` domain separation | done (TR-4) |
+| `ParseGrantTokensWithConfig` verifies the MAC via `authcore.VerifyGrantMAC`; forged, wrong-key, cross-domain, or missing-key tokens are **absent** with a loud `E_POLICY` | done (TR-4) |
+| Expired signed tokens are absent (`E_POLICY`); TTL is still the only revocation | done (TR-4) |
+| Symmetric downgrade: a plain (unkeyed) token is accepted only in the declared `local` tier; `ci`/`shared` refuse it with `E_POLICY`; an attested tier with no key is `E_KEY` | done (TR-4) |
+| Signed tokens are verified in an attested tier and in local when the operator configured a key; the local scope wire stays v1 | done (TR-4) |
+| Structural scope matching carries over: signed scope is normalized exact equality, no substring, no per-run `*` | done (TR-1/TR-4) |
+| Preamble records `grant_id` and `signed by <key-source>` (never key material) | done (TR-4) |
+| Standing `.belay-policy` tier unchanged: the operator's wildcard, still the "don't ask again" grant | done (TR-4) |
+| Tests: valid signed (attested + local-with-key), forged/expired/wrong-key/cross-domain absent, plain local-only, ci/shared refusal, preamble provenance | done (TR-4, `check/grants_signed_test.go`, `cmd/belay/datatier_test.go`) |
+
+The agent can request authority, never grant it — and now cannot forge it
+either. The command/checker wiring resolves the declared tier and key before
+policy resolution, so no plain token survives into `ci`/`shared`.
 
 ## Status: M34
 
