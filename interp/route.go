@@ -292,6 +292,7 @@ func isTaintedType(t *syntax.Type) bool {
 const (
 	RouteStatusOK           = 200
 	RouteStatusUnauthorized = 401
+	RouteStatusForbidden    = 403
 	RouteStatusNotFound     = 404
 	RouteStatusInternal     = 500
 )
@@ -307,10 +308,19 @@ type RouteResponse struct {
 
 // MapRouteResponse applies D-RESP:
 //
-//	Result.ok(v)                 -> 200, v
-//	Result.err(AuthError.denied) -> 401
-//	Result.err(LookupError.missing) -> 404
+//	Result.ok(v)                       -> 200, v
+//	Result.err(AuthError.denied)       -> 401 (no credential / bad credential)
+//	Result.err(AuthError.expired)      -> 401 (the session ended: re-authenticate)
+//	Result.err(AuthError.csrf)         -> 403 (authenticated, action forbidden)
+//	Result.err(LookupError.missing)    -> 404
 //	anything else (including other Result.err cases) -> coarse 500
+//
+// The AuthError mapping is the identity enum's own distinction, carried to the
+// outward status: an ended session and an unrecognized credential are both
+// "authenticate again" (401), while a CSRF refusal is an authenticated request
+// that may not perform the action (403). AuthError.locked, .missing, and
+// .unavailable stay coarse 500: they name verifier/account state the client
+// must not be able to probe (no account-existence oracle).
 //
 // A non-Result route value is a successful body and maps to 200.
 func MapRouteResponse(v Value) RouteResponse {
@@ -323,6 +333,10 @@ func MapRouteResponse(v Value) RouteResponse {
 				switch {
 				case p.Type == "AuthError" && p.Case == "denied":
 					return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.denied"}
+				case p.Type == "AuthError" && p.Case == "expired":
+					return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.expired"}
+				case p.Type == "AuthError" && p.Case == "csrf":
+					return RouteResponse{Status: RouteStatusForbidden, Error: "AuthError.csrf"}
 				case p.Type == baseLookupErrorType && p.Case == "missing":
 					return RouteResponse{Status: RouteStatusNotFound, Error: "LookupError.missing"}
 				}

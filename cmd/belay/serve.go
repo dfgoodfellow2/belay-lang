@@ -314,7 +314,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	// The Argon2 ceiling is policy authority, not ambient environment. A serve
 	// that forwards BELAY_ARGON_MAX_MIB by name must declare it in the policy.
 	if stringListContains(cfg.foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
-		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo)})
+		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo, check.GovernedFlags)})
 		return nil, 2
 	}
 
@@ -668,11 +668,13 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 // match maps the request's method and path onto a declared route. It iterates
 // the dispatch table in declaration order and binds `:name` segments. The
 // DECLARED pattern is what reaches RunRouteAuth: matching is transport, and no
-// new route semantics are invented here.
+// new route semantics are invented here. The method is compared exactly, the
+// same way the route law spells it: the transport does not fold case, so a
+// lowercase `get` is not the declared `GET` and must miss.
 func (rt *serveRuntime) match(r *http.Request) (*interp.Route, map[string]string, bool) {
 	actual := requestSegments(r)
 	for _, route := range rt.prog.Routes {
-		if !strings.EqualFold(route.Method, r.Method) {
+		if route.Method != r.Method {
 			continue
 		}
 		bound, ok := matchRoutePath(route.Path, actual)

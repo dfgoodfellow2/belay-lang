@@ -195,6 +195,38 @@ func TestServeUnknownRouteIs404(t *testing.T) {
 	}
 }
 
+// TestServeLowercaseMethodIs404 pins the exact method match: the route law
+// spells `GET`, and the transport invents nothing by folding case. A lowercase
+// `get` is not the declared route, so it is the same coarse 404 as any other
+// miss — even when the request carries a live session that would otherwise
+// reach the body.
+func TestServeLowercaseMethodIs404(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	base := startHandler(t, rt)
+	client := jarClient(t)
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+
+	req, err := http.NewRequest("get", base+"/student/1/report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("lowercase get: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("lowercase get status = 200, want a refusal (body %q)", got)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("lowercase get status = %d, want 404 (body %q)", resp.StatusCode, got)
+	}
+}
+
 // TestServePrincipalRouteWithoutCookieIs401 pins the adapter preflight: a
 // Principal route with no live cookie is denied BEFORE the body runs.
 func TestServePrincipalRouteWithoutCookieIs401(t *testing.T) {

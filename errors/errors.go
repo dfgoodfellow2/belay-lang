@@ -698,10 +698,13 @@ func ForeignNoBinary(line, col int, name string) *Err {
 // of the canonical policy when one was resolved; sibling is a refused
 // agent-writable policy beside the source when one was present. noRepo says the
 // source has no repository boundary at all, so no human-owned policy could be
-// resolved (M40 batch 2).
+// resolved (M40 batch 2). governed is the caller's closed governed-flag
+// inventory (check.GovernedFlags); the hint derives its enumeration from that
+// slice, so a new governed flag cannot leave the hint stale. The errors package
+// cannot import check (check imports errors), so the inventory is passed in.
 //
 // The repair belongs to the human: the hints never suggest self-authorization.
-func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) *Err {
+func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool, governed []string) *Err {
 	line_ := "grant " + flag
 	if !strings.HasPrefix(flag, "--") {
 		line_ = flag + " <N>"
@@ -711,9 +714,7 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) 
 		"add `" + line_ + "` to the project's .belay-policy (human-owned, above the source)",
 		"this capability was requested; ask the human to allow it — see obligations.json",
 		"a flag only selects among the grants a human pre-authorized; it never creates authority",
-		"governed flags: " + joinComma([]string{
-			"--allow-unaudited-trusted", "--fs-real", "--foreign-env", "--as", "--no-enforce",
-		}) + ", and argon_max_mib <N>",
+		"governed flags: " + joinComma(governed) + ", and argon_max_mib <N>",
 	}
 	if noRepo {
 		hints = append(hints, NoRepoHint)

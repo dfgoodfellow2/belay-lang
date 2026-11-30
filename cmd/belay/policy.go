@@ -29,7 +29,7 @@ func enforcePolicy(pol check.Policy, flags []string, stderr io.Writer) bool {
 		if pol.GrantsFlag(flag) {
 			continue
 		}
-		errs = append(errs, belayerr.PolicyUnauthorized(1, 1, flag, pol.Root, pol.RefusedSibling, pol.NoRepo))
+		errs = append(errs, belayerr.PolicyUnauthorized(1, 1, flag, pol.Root, pol.RefusedSibling, pol.NoRepo, check.GovernedFlags))
 	}
 	if len(errs) == 0 {
 		return true

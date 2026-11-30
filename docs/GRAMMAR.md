@@ -1431,14 +1431,25 @@ rules are cited by pillar+letter. The full text lives in the design note
 - **AGENT-FIRST** — **A1** every rejection is local, cheap, and points at the
   next move; **A2** knobs are declared, not ambient.
 
-**The `.belay-policy` pattern (S2) — LANDED (M39).** Dangerous-operation flags
-(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
-`--no-enforce`) only *select* among grants pre-authorized in `.belay-policy`,
-which is transport for a system-signed, environment-injected grant; an
-agent-created policy in a source directory is refused.
-A governed flag without its grant is `E_POLICY`. See § M39 for the inventory,
-the file format, and the resolution rule; the soundness ledger is § Soundness
-retractions.
+**The `.belay-policy` pattern (S2) — LANDED (M39).** The six
+dangerous-operation flags (`--allow-unaudited-trusted`, `--fs-real`,
+`--foreign-env`, `--as`, `--no-enforce`, and `--listen` from RUN-2) only
+*select* among grants pre-authorized in `.belay-policy`, which is transport for
+a system-signed, environment-injected grant; an agent-created policy in a
+source directory is refused. A governed flag without its grant is `E_POLICY`.
+See § M39 for the inventory, the file format, and the resolution rule; the
+soundness ledger is § Soundness retractions.
+
+**The sealed-data principle (S-family-adjacent, under P4).** Rows are
+**db-owned opaque values**, like the sealed `Principal`: a program can read,
+update, or delete an existing row, but there is deliberately **no in-language
+`Row` constructor**. Data is minted only by the trusted db foreign at the store
+boundary, never fabricated at the language surface; the scope is pushed into
+the foreign, and the store owns the row. The current verbs mutate existing rows
+(`update_for`/`delete_for`); an insert verb is a **named future extension**, not
+an accidental omission. This is the data half of the same rule that seals
+identity — construction is authority, and authority is minted at a boundary,
+never in the body. The full mechanism note is in § RUN-3.
 
 ### Soundness retractions (P3)
 
@@ -3239,9 +3250,17 @@ response deterministically:
 |---|---|
 | `Result.ok(v)` | 200, the run value `v` on stdout |
 | `Result.err(AuthError.denied)` | 401, `{"status":401,"error":"AuthError.denied"}` |
+| `Result.err(AuthError.expired)` | 401, `{"status":401,"error":"AuthError.expired"}` — the session ended; re-authenticate |
+| `Result.err(AuthError.csrf)` | 403, `{"status":403,"error":"AuthError.csrf"}` — authenticated, action forbidden |
 | `Result.err(LookupError.missing)` | 404, `{"status":404,"error":"LookupError.missing"}` |
 | anything else (including other `Result.err` cases) | coarse 500, `{"status":500,"error":"internal"}`, no internal detail |
 | a non-`Result` value | 200, the value |
+
+`AuthError.expired` is 401 because an ended session and an unrecognized credential
+have the same repair: authenticate again. `AuthError.csrf` is 403 because the
+request is authenticated but may not perform the action. The remaining
+`AuthError` cases (`locked`, `missing`, `unavailable`) stay coarse 500: they
+name account or verifier state the client must not be able to probe.
 
 The mapping lives in `interp.MapRouteResponse`. **The socket is RUN-2**: the
 listener reuses this exact mapping; only the transport changes.
@@ -3302,10 +3321,12 @@ must still be `Tainted<String>`, `Int`/`Bool` parse or fail, and a capability or
 `Principal` can never come from request data.
 
 **Responses reuse D-RESP unchanged.** `interp.MapRouteResponse` maps the route
-value exactly as the non-socket form does: 200 value, 401 `AuthError.denied`,
-404 `LookupError.missing`, coarse 500 for anything else. A transport miss
-(undeclared method/path) is also 404. No response body names a scope, a
-parameter, or an internal error.
+value exactly as the non-socket form does: 200 value, 401 `AuthError.denied` or
+`AuthError.expired` (re-authenticate), 403 `AuthError.csrf` (authenticated but
+forbidden), 404 `LookupError.missing`, and coarse 500 for anything else. A
+transport miss (undeclared method/path, including a wrong-case method) is also
+404, and the adapter matches the method exactly as the route law declares it.
+No response body names a scope, a parameter, or an internal error.
 
 **The cookie mint is harness-only.** A route that returns a session-bearing
 value (`Result.ok(session)` or a bare `Session`) sets
@@ -3707,7 +3728,7 @@ configuration, and the ambient `BELAY_ARGON_MAX_MIB` knob.
 
 ### The governed-flag inventory (closed)
 
-These five flags are the whole dangerous-operation surface. Each is a
+These six flags are the whole dangerous-operation surface. Each is a
 **selection** among grants a human pre-authorized; the flag itself never creates
 authority.
 
@@ -3718,8 +3739,9 @@ authority.
 | `--foreign-env NAME` | `run` | forward one named environment variable to trusted foreigns |
 | `--as ROLE` | `run` | bind a seeded test-harness Principal in the demo world |
 | `--no-enforce` | `run` | skip OS isolation for sandboxed foreigns |
+| `--listen ADDR` | `serve` | open a loopback deployment listener (RUN-2); authorizes the transport, not the address |
 
-Adding a sixth governed flag is a design decision: the inventory lives in
+Adding a seventh governed flag is a design decision: the inventory lives in
 `check.GovernedFlags` and is mirrored here.
 
 ### The file
@@ -4141,7 +4163,7 @@ decision it seals:
 | `ArgonMaxMiB` | 1024 MiB | the hard per-verification cap |
 | `DefaultSessionTTLSeconds` | 900 s | the auth core's 15-minute session lifetime (T7) |
 | `SessionTTLMaxSeconds` | 86400 s | the 24-hour session cap (T7) |
-| `GovernedFlags` | the five flags | the whole trusted surface (M39); the sealed default is "none granted" |
+| `GovernedFlags` | the six flags | the whole trusted surface (M39; `--listen` added RUN-2); the sealed default is "none granted" |
 
 The values are **structurally pinned**: `check/defaults_test.go` asserts each
 exact number and the flag order, and cross-checks authcore's runtime constants

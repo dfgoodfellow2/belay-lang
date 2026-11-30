@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
@@ -53,6 +54,24 @@ func TestGovernedFlagWithoutPolicyIsEPolicy(t *testing.T) {
 		// that a file above the source could authorize anything.
 		if !strings.Contains(joined, belayerr.NoRepoHint) {
 			t.Errorf("%v hints missing the no-root explanation: %v", args, e.Hints)
+		}
+		// The enumeration hint is derived from check.GovernedFlags, not a
+		// hand-written list: every governed flag must appear in it. This is
+		// the pin that catches a newly governed flag whose hint went stale.
+		governedHint := ""
+		for _, h := range e.Hints {
+			if strings.Contains(h, "governed flags:") {
+				governedHint = h
+				break
+			}
+		}
+		if governedHint == "" {
+			t.Fatalf("%v hints missing the governed-flag enumeration: %v", args, e.Hints)
+		}
+		for _, flag := range check.GovernedFlags {
+			if !strings.Contains(governedHint, flag) {
+				t.Errorf("%v governed-flag hint = %q, missing %s", args, governedHint, flag)
+			}
 		}
 	}
 }

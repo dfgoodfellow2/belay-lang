@@ -1188,7 +1188,7 @@ stays `E_RUNTIME` NONE.
 | Clean request `String` refused at check time with `E_TAINT` naming route+param (HTTP input is hostile) | done |
 | `Principal<Role>` minted only by the harness (`--as`/annotation); request data aimed at it is refused (IDOR invariant) | done |
 | Dispatch accounting preamble: `routes: N checked and dispatchable [...]`; undeclared method/path is a loud refusal listing routes | done |
-| D-RESP non-socket mapping: ok→200 value, `AuthError.denied`→401, `LookupError.missing`→404, else coarse 500; `interp.MapRouteResponse` | done |
+| D-RESP non-socket mapping: ok→200 value, `AuthError.denied`/`expired`→401, `AuthError.csrf`→403, `LookupError.missing`→404, else coarse 500; `interp.MapRouteResponse` | done |
 | Deterministic output: same program + route/params/seed is byte-identical | done |
 | Socket listener / real HTTP transport (reuses `MapRouteResponse`) | done (RUN-2) |
 
@@ -1206,7 +1206,7 @@ enumerates.
 | Loopback-only v1 (`127.0.0.1`, `::1`, `localhost`, `:0`); a non-loopback bind is refused loudly | done |
 | Method/path → `Program.Routes` (`:name` segments); the DECLARED pattern reaches the RUN-1 binder `RunRouteAuth` | done |
 | Request params: path, query, bounded form body, and `--param` defaults; the same taint/type rules as `run --route` | done |
-| `interp.MapRouteResponse` reused unchanged: 200 / 401 / 404 / coarse 500; transport misses are 404 | done |
+| `interp.MapRouteResponse` reused unchanged: 200 / 401 (`denied`, `expired`) / 403 (`csrf`) / 404 / coarse 500; exact method match, transport misses are 404 | done |
 | Harness-only cookie mint: 32-byte opaque token → per-process session store; the raw integer session id is never the cookie | done |
 | `Principal<Role>` minted from the live cookie session before the body runs; no `--as`/annotation fallback over HTTP | done |
 | Sessions are per-process and in memory (D-SESS): restart = re-login; stateless cookies rejected as irrevocable before TTL | done |
