@@ -107,11 +107,17 @@ func (d *ScratchDB) Rows() []*RowValue {
 	return out
 }
 
-// Update replaces a row's fields in the delta overlay. It returns the stored
-// row. The provider pins the identity columns: an update that tries to change
-// `owner` or `school` reports denied at the call site.
+// Update MERGES a row's named fields into the stored row and returns the merged
+// result. A field the request does not name keeps its stored value, so a
+// partial update can never silently drop `tag`/`value`. The provider pins the
+// identity columns: an update that tries to change `owner` or `school` reports
+// denied at the call site.
 func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 	if id < 1 || id > d.count || d.deleted[id] {
+		return nil, false
+	}
+	base, ok := d.Row(id)
+	if !ok {
 		return nil, false
 	}
 	owner, school := OwnerSchool(id)
@@ -126,8 +132,16 @@ func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 			}
 		}
 	}
-	d.overrides[id] = row
-	return row, true
+	merged := make(map[string]Value, len(base.Fields)+len(row.Fields))
+	for k, v := range base.Fields {
+		merged[k] = v
+	}
+	for k, v := range row.Fields {
+		merged[k] = v
+	}
+	stored := &RowValue{Fields: merged}
+	d.overrides[id] = stored
+	return stored, true
 }
 
 // Delete removes a row from the live set.
@@ -176,8 +190,9 @@ func (d *ScratchDB) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue,
 	return nil, false
 }
 
-// UpdateFor replaces an in-scope row's fields. A read scope, an expired scope,
-// an out-of-scope id, or an identity-column change returns false.
+// UpdateFor merges an in-scope row's named fields into the stored row. A read
+// scope, an expired scope, an out-of-scope id, or an identity-column change
+// returns false.
 func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return nil, false

@@ -27,7 +27,10 @@ package interp
 // makes both implementations interchangeable without changing the language.
 type RowStore interface {
 	// Row returns one row by id, or false when it is outside the table or was
-	// deleted. It is the unscoped `db.row` verb.
+	// deleted. It is the unscoped `db.row` verb. The unscoped verbs are the
+	// TRUSTED CONSUMER's own surface (the interpreter); the foreign gates them
+	// behind `--admin`, and a second consumer without it is refused. They are
+	// never a scoping primitive: scoped routes use the `*_for` verbs.
 	Row(id int64) (*RowValue, bool)
 	// Rows returns every live row in id order. It is the unscoped `db.rows`.
 	Rows() []*RowValue
@@ -42,8 +45,10 @@ type RowStore interface {
 	// RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
 	// expired, and deleted are deliberately the same answer.
 	RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool)
-	// UpdateFor replaces an in-scope row's fields. A read scope, an expired
-	// scope, an out-of-scope id, or an identity-column change returns false.
+	// UpdateFor MERGES the request row's named fields into the in-scope row: a
+	// field the caller does not name keeps its stored value, so a partial
+	// update cannot destroy `tag`/`value`. A read scope, an expired scope, an
+	// out-of-scope id, or an identity-column change returns false.
 	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 	DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,4 +170,212 @@ func buildBelayDB(t *testing.T) string {
 		t.Fatalf("go build: %v (%s)", err, build)
 	}
 	return out
+}
+
+// dbProc is one spawned belay-db child for a test: its stdin encoder, stdout
+// decoder, and captured stderr. send/stop keep the protocol tests short.
+type dbProc struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	enc    *json.Encoder
+	dec    *json.Decoder
+	stderr *bytes.Buffer
+}
+
+func startTestDB(t *testing.T, bin, dbPath string, extra ...string) *dbProc {
+	t.Helper()
+	args := append([]string{"--db", dbPath, "--seed", "1"}, extra...)
+	cmd := exec.Command(bin, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return &dbProc{
+		cmd:    cmd,
+		stdin:  stdin,
+		enc:    json.NewEncoder(stdin),
+		dec:    json.NewDecoder(bufio.NewReader(stdout)),
+		stderr: &stderr,
+	}
+}
+
+func (p *dbProc) send(t *testing.T, req request) response {
+	t.Helper()
+	if err := p.enc.Encode(req); err != nil {
+		t.Fatalf("encode %s: %v", req.Op, err)
+	}
+	var resp response
+	if err := p.dec.Decode(&resp); err != nil {
+		t.Fatalf("decode %s: %v (stderr %q)", req.Op, err, p.stderr.String())
+	}
+	return resp
+}
+
+func (p *dbProc) stop(t *testing.T) {
+	t.Helper()
+	_ = p.send(t, request{Op: "close"})
+	_ = p.stdin.Close()
+	if err := p.cmd.Wait(); err != nil {
+		t.Fatalf("wait: %v (stderr %q)", err, p.stderr.String())
+	}
+}
+
+// TestOversizedFrameKeepsChildAlive pins the frame cap: a frame far beyond the
+// 1 MiB acceptance bound is a recoverable protocol error, never a process exit,
+// and the child answers the next request.
+func TestOversizedFrameKeepsChildAlive(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+
+	if resp := p.send(t, request{ID: 1, Op: "health"}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+
+	// A 9 MiB frame: write raw (the json encoder would build the same bytes,
+	// but this keeps the intent explicit and avoids buffering a value).
+	huge := `{"id":9,"op":"health","pad":"` + strings.Repeat("x", 9<<20) + `"}` + "\n"
+	if _, err := io.WriteString(p.stdin, huge); err != nil {
+		t.Fatalf("write oversized frame: %v", err)
+	}
+	var resp response
+	if err := p.dec.Decode(&resp); err != nil {
+		t.Fatalf("decode oversized response: %v (stderr %q)", err, p.stderr.String())
+	}
+	if resp.OK {
+		t.Fatalf("oversized frame response = %+v, want a protocol error", resp)
+	}
+	if !strings.Contains(resp.Error, "frame exceeds") {
+		t.Fatalf("oversized error = %q, want the frame-cap diagnostic", resp.Error)
+	}
+
+	// The child survived: the next op answers normally.
+	if next := p.send(t, request{ID: 10, Op: "health"}); !next.OK || next.ID != 10 {
+		t.Fatalf("post-oversize health = %+v, want OK id 10 (child exited?)", next)
+	}
+}
+
+// TestRawOpsRequireAdmin pins the trusted-consumer gate: the unscoped raw ops
+// are refused unless the process was started with --admin, and the scoped verbs
+// stay available either way.
+func TestRawOpsRequireAdmin(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	plain := startTestDB(t, bin, dbPath)
+	if resp := plain.send(t, request{ID: 1, Op: "health"}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+	for _, op := range []string{"row", "rows", "count"} {
+		resp := plain.send(t, request{ID: 2, Op: op, RowID: 1})
+		if resp.OK || !strings.Contains(resp.Error, "--admin") {
+			t.Fatalf("raw %s without --admin = %+v, want the admin refusal", op, resp)
+		}
+	}
+	// Scoped reads still work, and the child is alive.
+	if resp := plain.send(t, request{ID: 3, Op: "rows_for", Scope: &wireScope{Kind: "Student", Owner: "s1"}}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("scoped rows_for without --admin = %+v, want 4 s1 rows", resp)
+	}
+	plain.stop(t)
+
+	admin := startTestDB(t, bin, dbPath, "--admin")
+	defer admin.stop(t)
+	if resp := admin.send(t, request{ID: 1, Op: "row", RowID: 1}); !resp.OK || !resp.Found {
+		t.Fatalf("admin row = %+v, want found", resp)
+	}
+	if resp := admin.send(t, request{ID: 2, Op: "rows"}); !resp.OK || len(resp.Rows) != 10 {
+		t.Fatalf("admin rows = %+v, want 10 rows", resp)
+	}
+	if resp := admin.send(t, request{ID: 3, Op: "count"}); !resp.OK || resp.Count == nil || *resp.Count != 10 {
+		t.Fatalf("admin count = %+v, want 10", resp)
+	}
+}
+
+// TestWireValueCodecRejectsMultiAndZeroPointer pins the codec contract on the
+// foreign side: a multi-pointer or zero-pointer tagged value is a protocol
+// error, and the child survives to answer the next request.
+func TestWireValueCodecRejectsMultiAndZeroPointer(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+
+	n := int64(7)
+	s := "both"
+	multi := p.send(t, request{
+		ID:    1,
+		Op:    "update_for",
+		Scope: &wireScope{Kind: "Student", Owner: "s1", Write: true},
+		RowID: 1,
+		Row:   map[string]wireValue{"name": {I: &n, S: &s}},
+	})
+	if multi.OK || !strings.Contains(multi.Error, "exactly one") {
+		t.Fatalf("multi-pointer value = %+v, want the exact-one protocol error", multi)
+	}
+	zero := p.send(t, request{
+		ID:    2,
+		Op:    "update_for",
+		Scope: &wireScope{Kind: "Student", Owner: "s1", Write: true},
+		RowID: 1,
+		Row:   map[string]wireValue{"name": {}},
+	})
+	if zero.OK || !strings.Contains(zero.Error, "exactly one") {
+		t.Fatalf("zero-pointer value = %+v, want the exact-one protocol error", zero)
+	}
+	if next := p.send(t, request{ID: 3, Op: "health"}); !next.OK {
+		t.Fatalf("post-codec-error health = %+v, want OK (child exited?)", next)
+	}
+}
+
+// TestUpdateForMergesPartialRow pins the write semantics: `update_for` merges
+// named fields into the stored row, so a partial update preserves fields it
+// never mentioned (the old whole-row replace clobbered tag/value).
+func TestUpdateForMergesPartialRow(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+
+	scope := &wireScope{Kind: "Student", Owner: "s1", Write: true}
+	before := p.send(t, request{ID: 1, Op: "row_for", Scope: scope, RowID: 1})
+	if !before.OK || !before.Found || before.Row == nil {
+		t.Fatalf("row_for before = %+v", before)
+	}
+	tag := before.Row.Fields["tag"]
+	value := before.Row.Fields["value"]
+
+	updated := p.send(t, request{
+		ID:    2,
+		Op:    "update_for",
+		Scope: scope,
+		RowID: 1,
+		Row:   map[string]wireValue{"name": stringWire("Renamed")},
+	})
+	if !updated.OK || updated.Denied || !updated.Found || updated.Row == nil {
+		t.Fatalf("partial update_for = %+v", updated)
+	}
+	if got := updated.Row.Fields["name"].S; got == nil || *got != "Renamed" {
+		t.Fatalf("name after update = %v, want Renamed", got)
+	}
+	if got := updated.Row.Fields["tag"]; !sameWire(got, tag) {
+		t.Fatalf("tag after partial update = %+v, want preserved %+v", got, tag)
+	}
+	if got := updated.Row.Fields["value"]; !sameWire(got, value) {
+		t.Fatalf("value after partial update = %+v, want preserved %+v", got, value)
+	}
+
+	after := p.send(t, request{ID: 3, Op: "row_for", Scope: scope, RowID: 1})
+	if !after.OK || after.Row == nil {
+		t.Fatalf("row_for after = %+v", after)
+	}
+	if got := after.Row.Fields["tag"]; !sameWire(got, tag) {
+		t.Fatalf("stored tag = %+v, want preserved %+v", got, tag)
+	}
 }

@@ -3405,7 +3405,12 @@ open. One JSON request per line on stdin, one JSON response per line on stdout;
 the interpreter closes the child at process exit. A crashed or
 protocol-violating child is a loud `E_FOREIGN`, never a silent ScratchDB
 fallback or a fabricated missing row. A `health` handshake runs at startup, so
-an unopenable database fails before any body effect.
+an unopenable database fails before any body effect. One accepted request frame
+is capped at **1 MiB**; an oversized frame is discarded and answered with a
+protocol error, and the child keeps serving (it does not exit on attacker-sized
+input). The tagged-value codec validates at unmarshal: **exactly one** of
+`i`/`s`/`a`/`b`, so a multi-pointer value is refused rather than decoded
+lossily and a zero-pointer value is a loud error.
 
 **Scope pushed down, belt kept.** A scoped request carries the scope
 `{kind, owner, school}`. The foreign generates a parameterized predicate:
@@ -3426,6 +3431,14 @@ minting data at the language surface. The current verbs mutate existing rows
 (`update_for`/`delete_for`); an insert verb is a **named future extension**,
 not an accidental omission.
 
+**Updates merge, never replace.** `update_for` overlays the fields a request
+names onto the stored row; a field it does not name keeps its value. A partial
+update therefore cannot silently drop `tag`/`value` (the earlier whole-row
+replace could, and a raw second consumer did). The interpreter path already
+sends the full row, so its behavior is unchanged; the wire semantics now match
+that contract instead of clobbering unnamed columns. `ScratchDB.Update` merges
+the same way, so the deterministic and production backends agree.
+
 **The file is confined.** The database path is resolved in the interpreter
 through the world's declared `fs_root`s (`resolveConfinedTarget`, symlink-aware)
 before the child spawns; a path that escapes is `E_FS_CONFINE`. On Linux the
@@ -3434,6 +3447,26 @@ database's directory as the one extra read/write grant (scratch stays the cwd).
 The demo world, which has no declared root, is the deterministic test surface:
 there an explicit **absolute** `--db-path` is the harness affordance. A project
 world always confines the file to a declared root.
+
+**The file is the trust boundary (trusted consumer).** The SQLite file is the
+real confidentiality boundary, and this section says so plainly: anyone who can
+read the file has the full table, independent of the language's scope verbs.
+Scope enforcement is **foreign-side**: `belay-db` pushes `{kind, owner, school}`
+into the parameterized WHERE clause and the interpreter re-applies the filter in
+memory. That governs callers that speak the protocol; it does not govern a
+process that opens the file directly. A second consumer with stdio or file
+access can read every row, so the unscoped raw `row`/`rows`/`count` verbs are
+gated behind `--admin` — the interpreter passes it as the trusted consumer via
+`BELAY_DB_ADMIN=1`, and a second consumer that starts the binary without that
+opt-in is refused. That gate makes the unscoped surface **explicit**, not
+secret; it is not a cryptographic boundary. Deployment must confine the file
+itself: filesystem permissions plus the Landlock grant above are what keep
+"scoped reads" true for an untrusted local process. The long-term answer —
+attest the scope (a MAC over `kind`/`owner`/`school` with the foreign's clock
+authoritative) versus document the trusted-consumer boundary and push
+confidentiality to deployment — is a **design decision for the trust arc**, not
+a mechanical fix. This pass lands the honest documentation side and names the
+fork.
 
 **Multi-dialect position.** SQLite is the first backend. PostgreSQL is the next
 arc; it will be a second foreign behind the same `RowStore` protocol, with its

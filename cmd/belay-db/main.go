@@ -27,6 +27,24 @@
 // tagged values: {"i":int} / {"s":string} / {"a":atom} / {"b":bool}. The
 // `owner` and `school` columns hold bare ids ("s1", "sch1"); the row codec
 // adds the language's leading-dot atom spelling when it reads them back.
+//
+// Frame discipline: one accepted request frame is at most 1 MiB. A longer
+// frame is discarded and answered with a protocol error, and the child keeps
+// serving (it never exits on an oversized or malformed frame). The codec
+// enforces the tagged-value contract at unmarshal: exactly one of i/s/a/b, so a
+// multi-pointer value cannot be decoded lossily and a zero-pointer value is a
+// loud protocol error.
+//
+// Write semantics: `update_for` MERGES the fields a request names into the
+// stored row. A partial update preserves every field it did not mention; it is
+// never a whole-row replace.
+//
+// Trusted consumer: the interpreter is the trusted consumer of this foreign.
+// The unscoped raw `row`/`rows`/`count` ops are available only with `--admin`
+// (or BELAY_DB_ADMIN=1, which the interpreter sets when it maps the foreign);
+// a second consumer without that opt-in is refused. That gate makes the
+// unscoped surface explicit, not secret: the real confidentiality boundary is
+// the SQLite file itself (see GRAMMAR RUN-3, "the file is the trust boundary").
 package main
 
 import (
@@ -35,6 +53,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -49,6 +68,37 @@ type wireValue struct {
 	S *string `json:"s,omitempty"`
 	A *string `json:"a,omitempty"`
 	B *bool   `json:"b,omitempty"`
+}
+
+// UnmarshalJSON enforces the codec contract at the boundary: exactly one of
+// i/s/a/b must be present. A multi-pointer value would otherwise be decoded
+// lossily (the I > S > A > B priority silently drops the rest), and a
+// zero-pointer value would be an undecodable tagged value. Both are protocol
+// errors, refused rather than stored or guessed at.
+func (w *wireValue) UnmarshalJSON(data []byte) error {
+	type plain wireValue
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	n := 0
+	if p.I != nil {
+		n++
+	}
+	if p.S != nil {
+		n++
+	}
+	if p.A != nil {
+		n++
+	}
+	if p.B != nil {
+		n++
+	}
+	if n != 1 {
+		return fmt.Errorf("wire value must have exactly one of i/s/a/b, got %d", n)
+	}
+	*w = wireValue(p)
+	return nil
 }
 
 func intWire(n int64) wireValue     { return wireValue{I: &n} }
@@ -145,10 +195,67 @@ func mix(x uint64) uint64 {
 	return x ^ (x >> 31)
 }
 
+// maxFrameBytes bounds one accepted request frame. It is deliberately far
+// below the reader's internal buffers: an oversized frame is a recoverable
+// protocol error (a response, then the child keeps serving), never a reason to
+// exit and never an unbounded allocation.
+const maxFrameBytes = 1 << 20
+
+// readFrame reads one newline-terminated frame, discarding any frame longer
+// than max. tooLong reports a discarded frame; the caller answers with a
+// protocol error and continues. A final unterminated frame is returned like a
+// terminated one, then the next call reports io.EOF.
+func readFrame(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	buf := make([]byte, 0, 64<<10)
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(frag) > max+1 { // +1 is the terminating newline
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		switch rerr {
+		case nil:
+			if tooLong {
+				return nil, true, nil
+			}
+			buf = trimFrameNewline(buf)
+			return buf, false, nil
+		case bufio.ErrBufferFull:
+			continue
+		case io.EOF:
+			if tooLong {
+				return nil, true, nil
+			}
+			if len(buf) == 0 {
+				return nil, false, io.EOF
+			}
+			buf = trimFrameNewline(buf)
+			return buf, false, nil
+		default:
+			return nil, false, rerr
+		}
+	}
+}
+
+func trimFrameNewline(buf []byte) []byte {
+	if len(buf) > 0 && buf[len(buf)-1] == '\n' {
+		buf = buf[:len(buf)-1]
+	}
+	if len(buf) > 0 && buf[len(buf)-1] == '\r' {
+		buf = buf[:len(buf)-1]
+	}
+	return buf
+}
+
 func main() {
 	fs := flag.NewFlagSet("belay-db", flag.ContinueOnError)
 	dbPath := fs.String("db", os.Getenv("BELAY_DB_PATH"), "path to the SQLite database file (defaults to BELAY_DB_PATH)")
 	seed := fs.Int64("seed", envSeed(), "seed for the demo rows created on an empty file")
+	admin := fs.Bool("admin", os.Getenv("BELAY_DB_ADMIN") == "1", "enable the unscoped raw row/rows/count ops (the trusted interpreter sets BELAY_DB_ADMIN=1)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db:", err)
 		os.Exit(2)
@@ -170,31 +277,37 @@ func main() {
 		os.Exit(1)
 	}
 
-	in := bufio.NewScanner(os.Stdin)
-	in.Buffer(make([]byte, 64<<10), 8<<20)
+	in := bufio.NewReaderSize(os.Stdin, 64<<10)
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 
-	for in.Scan() {
-		line := in.Bytes()
+	for {
+		line, tooLong, rerr := readFrame(in, maxFrameBytes)
+		if rerr == io.EOF {
+			return
+		}
+		if rerr != nil {
+			fmt.Fprintln(os.Stderr, "belay-db: read stdin:", rerr)
+			os.Exit(1)
+		}
+		if tooLong {
+			emit(out, response{Error: fmt.Sprintf("protocol: frame exceeds %d bytes", maxFrameBytes)})
+			continue
+		}
 		if strings.TrimSpace(string(line)) == "" {
 			continue
 		}
 		var req request
 		if err := json.Unmarshal(line, &req); err != nil {
-			emit(out, response{Error: "protocol: invalid request"})
+			emit(out, response{Error: "protocol: invalid request: " + err.Error()})
 			continue
 		}
 		if req.Op == "close" {
 			emit(out, response{ID: req.ID, OK: true})
 			return
 		}
-		resp := dispatch(db, req)
+		resp := dispatch(db, req, *admin)
 		emit(out, resp)
-	}
-	if err := in.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, "belay-db: read stdin:", err)
-		os.Exit(1)
 	}
 }
 
@@ -244,16 +357,25 @@ func initSchema(db *sql.DB, seed int64) error {
 	return tx.Commit()
 }
 
-func dispatch(db *sql.DB, req request) response {
+func dispatch(db *sql.DB, req request, admin bool) response {
 	resp := response{ID: req.ID}
 	switch req.Op {
 	case "row":
+		if !admin {
+			return unscopedRefused(resp, "row")
+		}
 		row, found, sqlText, err := queryOne(db, "id = ?", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case "rows":
+		if !admin {
+			return unscopedRefused(resp, "rows")
+		}
 		rows, sqlText, err := queryMany(db, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case "count":
+		if !admin {
+			return unscopedRefused(resp, "count")
+		}
 		count, sqlText, err := queryCount(db, "", nil)
 		return fillCount(resp, count, sqlText, err)
 	case "rows_for":
@@ -290,6 +412,15 @@ func dispatch(db *sql.DB, req request) response {
 		resp.Error = "protocol: unknown op " + req.Op
 		return resp
 	}
+}
+
+// unscopedRefused is the loud protocol error for a raw, unscoped op when the
+// process was not started as the trusted consumer. Scoped `*_for` verbs remain
+// available; this refusal makes the unscoped surface explicit and opt-in
+// rather than a default capability any second consumer can call.
+func unscopedRefused(resp response, op string) response {
+	resp.Error = "protocol: op " + op + " is unscoped and requires --admin (trusted consumer only)"
+	return resp
 }
 
 func fill(resp response, row *wireRow, found bool, sqlText string, err error) response {
@@ -465,7 +596,19 @@ func updateFor(db *sql.DB, resp response, req request) response {
 			}
 		}
 	}
-	stored := make(map[string]wireValue, len(req.Row))
+	// MERGE, never replace: start from the stored non-identity fields and
+	// overlay the fields the request names. A partial update therefore cannot
+	// silently drop a field it did not mention (the wire's old whole-row
+	// replace clobbered `tag`/`value` from a second consumer). Identity
+	// columns are owned by the row and were pinned above.
+	stored := make(map[string]wireValue, len(existing.Fields)+len(req.Row))
+	for k, v := range existing.Fields {
+		switch k {
+		case "id", "owner", "school":
+			continue
+		}
+		stored[k] = v
+	}
 	for k, v := range req.Row {
 		switch k {
 		case "id", "owner", "school":

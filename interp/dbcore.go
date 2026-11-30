@@ -46,6 +46,36 @@ type dbWireValue struct {
 	B *bool   `json:"b,omitempty"`
 }
 
+// UnmarshalJSON enforces the codec contract on the interpreter side too: a
+// child that sends a multi-pointer or zero-pointer value is a protocol
+// violation, not a lossy decode. The decoder's I > S > A > B priority is a
+// fallback for the OLD wire, not an invitation to send more than one tag.
+func (w *dbWireValue) UnmarshalJSON(data []byte) error {
+	type plain dbWireValue
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	n := 0
+	if p.I != nil {
+		n++
+	}
+	if p.S != nil {
+		n++
+	}
+	if p.A != nil {
+		n++
+	}
+	if p.B != nil {
+		n++
+	}
+	if n != 1 {
+		return fmt.Errorf("db wire value must have exactly one of i/s/a/b, got %d", n)
+	}
+	*w = dbWireValue(p)
+	return nil
+}
+
 // dbWireScope carries the scope inputs a scoped verb pushes into SQL.
 type dbWireScope struct {
 	Kind      string `json:"kind"`
@@ -514,6 +544,15 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		"TZ=UTC",
 		"BELAY_DB_PATH=" + dbPath,
 		"BELAY_DB_SEED=" + strconv.FormatInt(seed, 10),
+		// The interpreter IS the trusted consumer: it owns the language's db
+		// verbs, including the unscoped `db.row/rows/count` that the checker
+		// admits on DbRead. The foreign flag is carried through the Landlock
+		// shim's environment (the shim drops argv), so a second consumer that
+		// starts the binary without --admin/this variable cannot call the raw
+		// unscoped ops. This is an explicit opt-in, not a security boundary;
+		// the file remains the real confidentiality boundary (see GRAMMAR
+		// RUN-3).
+		"BELAY_DB_ADMIN=1",
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

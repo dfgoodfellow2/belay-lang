@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,5 +205,24 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 	}
 	if err.Code != "E_FOREIGN" {
 		t.Fatalf("code = %s, want E_FOREIGN", err.Code)
+	}
+}
+
+// TestDBWireValueExactOnePointer pins the interpreter-side codec contract: a
+// multi-pointer or zero-pointer tagged value from the child is a protocol
+// error, not a lossy decode.
+func TestDBWireValueExactOnePointer(t *testing.T) {
+	for _, bad := range []string{`{}`, `{"i":1,"s":"x"}`, `{"a":".x","b":true}`} {
+		var w dbWireValue
+		if err := json.Unmarshal([]byte(bad), &w); err == nil {
+			t.Errorf("json.Unmarshal(%s) = %+v, want the exact-one protocol error", bad, w)
+		}
+	}
+	var w dbWireValue
+	if err := json.Unmarshal([]byte(`{"i":0}`), &w); err != nil {
+		t.Fatalf("json.Unmarshal({\"i\":0}) = %v, want a valid tagged zero", err)
+	}
+	if w.I == nil || *w.I != 0 {
+		t.Fatalf("decoded = %+v, want I=0", w)
 	}
 }
