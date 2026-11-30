@@ -243,6 +243,29 @@ type Err struct {
 	Col   int      `json:"col"`
 	Msg   string   `json:"message"`
 	Hints []string `json:"hints,omitempty"`
+
+	// clientFault marks a diagnostic caused by caller-supplied input (a route
+	// binder rejection) rather than an execution failure. It is deliberately
+	// unexported: transport adapters use IsClientFault to answer 400 instead
+	// of 500, while the diagnostic's stable code and JSON shape stay
+	// unchanged for every existing consumer.
+	clientFault bool
+}
+
+// MarkClientFault records that this diagnostic is a client-input fault (an
+// undeclared route parameter, an unparsable typed value, or a form-binding
+// failure). A transport adapter maps it to a 4xx, never a 5xx.
+func (e *Err) MarkClientFault() *Err {
+	if e != nil {
+		e.clientFault = true
+	}
+	return e
+}
+
+// IsClientFault reports whether the diagnostic is caller-input fault rather
+// than an execution failure. It is false for a nil diagnostic.
+func (e *Err) IsClientFault() bool {
+	return e != nil && e.clientFault
 }
 
 // Error implements the error interface.

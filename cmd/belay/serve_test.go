@@ -37,6 +37,18 @@ route GET /student/:id/report
 {
   db.row_for(p, id)
 }
+
+route GET /tick public
+  (clock: ClockCapability, x: Tainted<String>) -> Int
+{
+  clock.now()
+}
+
+route POST /student/:id/write
+  (p: Principal<Student, Write>, id: Int) -> Result<Int, AuthError>
+{
+  Result.ok(id)
+}
 `
 
 // newServeRuntime loads serveProgram from a temporary repository whose
@@ -59,7 +71,13 @@ func startHandler(t *testing.T, rt *serveRuntime) string {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: rt.handler()}
+	srv := &http.Server{
+		Handler:           rt.handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "http://" + ln.Addr().String()
@@ -381,5 +399,387 @@ func TestLoopbackListenAddr(t *testing.T) {
 		if got, err := loopbackListenAddr(spec); err == nil {
 			t.Errorf("loopbackListenAddr(%q) = %q, want an error", spec, got)
 		}
+	}
+}
+
+// TestServeCookieTokenCapAndEviction pins the bounded token map: at the cap the
+// oldest token is evicted loudly, and the map never exceeds its stated limit.
+func TestServeCookieTokenCapAndEviction(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	var log bytes.Buffer
+	rt.log = &log
+	rt.cookieCap = 3
+	base := startHandler(t, rt)
+
+	tokens := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		resp, body := login(t, jarClient(t), base, "student@demo.belay", "demo-student")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login %d status = %d, body %q", i, resp.StatusCode, body)
+		}
+		tokens = append(tokens, sessionCookie(t, resp).Value)
+	}
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.cookies) != 3 {
+		t.Fatalf("token map size = %d, want the cap 3", len(rt.cookies))
+	}
+	for i, token := range tokens {
+		_, present := rt.cookies[token]
+		wantPresent := i >= 2
+		if present != wantPresent {
+			t.Errorf("token %d present = %v, want %v (oldest evicted first)", i, present, wantPresent)
+		}
+	}
+	if !strings.Contains(log.String(), "evicted the oldest token") {
+		t.Errorf("eviction was not logged loudly; log = %q", log.String())
+	}
+}
+
+// TestServeCookieRotationInvalidatesOldToken pins rotation: minting a fresh
+// token for the same session invalidates every earlier token for it.
+func TestServeCookieRotationInvalidatesOldToken(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	base := startHandler(t, rt)
+	resp, body := login(t, jarClient(t), base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	first := sessionCookie(t, resp).Value
+
+	rt.mu.Lock()
+	id, ok := rt.cookies[first]
+	rt.mu.Unlock()
+	if !ok {
+		t.Fatal("first token is not in the map")
+	}
+	s, ok := rt.gym.ResolveSession(id)
+	if !ok {
+		t.Fatal("session for the first token is not live")
+	}
+
+	rt.mu.Lock()
+	second, err := rt.mintCookie(s)
+	live := 0
+	for token, gotID := range rt.cookies {
+		if gotID == id {
+			live++
+			if token != second {
+				t.Errorf("stale token survives rotation: %q", token)
+			}
+		}
+	}
+	rt.mu.Unlock()
+	if err != nil {
+		t.Fatalf("mintCookie: %v", err)
+	}
+	if live != 1 {
+		t.Fatalf("tokens for session %d = %d, want exactly 1 after rotation", id, live)
+	}
+	rt.mu.Lock()
+	_, oldPresent := rt.cookies[first]
+	_, newPresent := rt.cookies[second]
+	rt.mu.Unlock()
+	if oldPresent {
+		t.Error("old token still resolves after rotation")
+	}
+	if !newPresent {
+		t.Error("new token is not in the map after rotation")
+	}
+}
+
+// TestServeExpiredSessionCleansUp pins TTL-expiry cleanup: an expired handle is
+// a 401 AuthError.expired (the documented body, reachable live), and both the
+// cookie token and the gym session record are removed when observed.
+func TestServeExpiredSessionCleansUp(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	rt.gym.SetSessionTTL(500) // 0.5 s of logical clock
+	base := startHandler(t, rt)
+	client := jarClient(t)
+
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	token := sessionCookie(t, resp).Value
+	rt.mu.Lock()
+	id := rt.cookies[token]
+	rt.mu.Unlock()
+
+	// The public /tick route advances the gym's logical clock by one second per
+	// observation, past the 500 ms TTL.
+	tick, err := client.Get(base + "/tick?x=1")
+	if err != nil {
+		t.Fatalf("GET /tick: %v", err)
+	}
+	tick.Body.Close()
+	if tick.StatusCode != http.StatusOK {
+		t.Fatalf("tick status = %d, want 200", tick.StatusCode)
+	}
+
+	resp, err = client.Get(base + "/student/1/report")
+	if err != nil {
+		t.Fatalf("GET expired session: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired status = %d, want 401 (body %q)", resp.StatusCode, got)
+	}
+	if !strings.Contains(string(got), "AuthError.expired") {
+		t.Fatalf("expired body = %q, want the documented AuthError.expired", got)
+	}
+	rt.mu.Lock()
+	_, tokenPresent := rt.cookies[token]
+	rt.mu.Unlock()
+	if tokenPresent {
+		t.Error("expired cookie token was not removed from the token map")
+	}
+	if _, live := rt.gym.ResolveSession(id); live {
+		t.Error("expired session record was not removed from the store")
+	}
+}
+
+// TestServeWriteBitMissingIs403Csrf pins preflight/mapping parity: a live
+// session without the CSRF write bit reaches the documented 403 AuthError.csrf
+// body over the socket, not a conflated 401 denied.
+func TestServeWriteBitMissingIs403Csrf(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	base := startHandler(t, rt)
+	client := jarClient(t)
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	resp, err := client.Post(base+"/student/1/write", "application/x-www-form-urlencoded", strings.NewReader("id=1"))
+	if err != nil {
+		t.Fatalf("POST write route: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("write-bit-missing status = %d, want 403 (body %q)", resp.StatusCode, got)
+	}
+	if !strings.Contains(string(got), "AuthError.csrf") {
+		t.Fatalf("write-bit-missing body = %q, want AuthError.csrf", got)
+	}
+}
+
+// TestServePreAuthOracleCollapsesToTwoWay pins the uniform pre-auth answer: a
+// matched private route answers one 401 body whether the request has no body,
+// a malformed form, or an unknown query param; only a transport miss is 404.
+// The body is never parsed before the preflight, so there is no credential-free
+// 500.
+func TestServePreAuthOracleCollapsesToTwoWay(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	base := startHandler(t, rt)
+
+	get, err := http.Get(base + "/student/1/report")
+	if err != nil {
+		t.Fatalf("GET private: %v", err)
+	}
+	getBody, _ := io.ReadAll(get.Body)
+	get.Body.Close()
+	if get.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("private GET status = %d, want 401 (body %q)", get.StatusCode, getBody)
+	}
+
+	send := func(path, body string) (int, string) {
+		resp, err := http.Post(base+path, "application/x-www-form-urlencoded", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(got)
+	}
+	status, malformed := send("/student/1/write", "a=%zz")
+	if status != http.StatusUnauthorized {
+		t.Fatalf("matched private POST with malformed body = %d, want the uniform 401 (body %q)", status, malformed)
+	}
+	if malformed != string(getBody) {
+		t.Fatalf("pre-auth bodies differ: GET %q vs POST %q (an oracle)", getBody, malformed)
+	}
+	status, miss := send("/nope", "a=%zz")
+	if status != http.StatusNotFound {
+		t.Fatalf("transport miss = %d, want 404 (body %q)", status, miss)
+	}
+	resp, err := http.Get(base + "/student/1/report?bogus=1")
+	if err != nil {
+		t.Fatalf("GET private with unknown param: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pre-auth unknown param status = %d, want 401 (params are composed after the preflight)", resp.StatusCode)
+	}
+
+	// A public route may parse its body: an oversized form is a client fault
+	// (400), never the old credential-free 500.
+	big := strings.Repeat("a", serveMaxFormBytes+1024)
+	resp, err = http.Post(base+"/login", "application/x-www-form-urlencoded", strings.NewReader(big))
+	if err != nil {
+		t.Fatalf("POST oversized login: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized form status = %d, want 400", resp.StatusCode)
+	}
+}
+
+// TestServeUnknownParamIs400 pins P6-014: an undeclared parameter from an
+// authenticated client is a client fault (400), not a 500, and the operator log
+// names the offending parameter while the client body stays fixed-literal.
+func TestServeUnknownParamIs400(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	var log bytes.Buffer
+	rt.log = &log
+	base := startHandler(t, rt)
+	client := jarClient(t)
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	resp, err := client.Get(base + "/student/1/report?bogus=1")
+	if err != nil {
+		t.Fatalf("GET unknown param: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown param status = %d, want 400 (body %q)", resp.StatusCode, got)
+	}
+	if !strings.Contains(string(got), "BadRequest.parameter") {
+		t.Fatalf("unknown param body = %q, want the fixed BadRequest.parameter literal", got)
+	}
+	if strings.Contains(string(got), "bogus") {
+		t.Fatalf("client body names the parameter: %q", got)
+	}
+	if !strings.Contains(log.String(), "bogus") {
+		t.Fatalf("operator log does not name the offending parameter: %q", log.String())
+	}
+}
+
+// TestServeBannerEscapesControlBytes pins the banner hardening: a program
+// route path carrying ESC renders as an escape (`\u001b`), never raw bytes.
+func TestServeBannerEscapesControlBytes(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	rt.prog.Routes = append(rt.prog.Routes, &interp.Route{Method: "GET", Path: "/evil\x1b[31m"})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var banner, errText bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &banner, &errText)
+	}()
+
+	base := "http://" + ln.Addr().String()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp, err := http.Get(base + "/nope")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("listener did not accept: %v (stderr %q)", err, errText.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, errText.String())
+	}
+
+	got := banner.String()
+	if strings.ContainsRune(got, '\x1b') {
+		t.Fatalf("banner carries a raw ESC byte:\n%q", got)
+	}
+	if !strings.Contains(got, `\u001b`) {
+		t.Fatalf("banner does not escape the control byte as \\u001b:\n%s", got)
+	}
+}
+
+// TestLoopbackResolvesOnceAndRequiresAllLoopback pins the loopback hardening: a
+// name is resolved once, every answer must be loopback, and the returned bind
+// address is a literal IP (no re-resolution at Listen). The injected resolver
+// stands in for the root-only /etc/hosts poison.
+func TestLoopbackResolvesOnceAndRequiresAllLoopback(t *testing.T) {
+	old := lookupIP
+	defer func() { lookupIP = old }()
+
+	lookupIP = func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("192.0.2.7")}, nil
+	}
+	if _, err := loopbackListenAddr("poison.test:0"); err == nil {
+		t.Error("poisoned resolver resolved to a public address but was accepted")
+	}
+
+	lookupIP = func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("192.0.2.7")}, nil
+	}
+	if _, err := loopbackListenAddr("mixed.test:0"); err == nil {
+		t.Error("a name with one public answer was accepted; every answer must be loopback")
+	}
+
+	lookupIP = func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1")}, nil
+	}
+	got, err := loopbackListenAddr("safe.test:0")
+	if err != nil {
+		t.Fatalf("safe.test:0 = %v, want ok", err)
+	}
+	if !strings.HasPrefix(got, "127.0.0.1:") {
+		t.Fatalf("resolved bind address = %q, want the literal 127.0.0.1 (never the name)", got)
+	}
+	if !boundAddrIsLoopback(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1}) {
+		t.Error("bound 127.0.0.1 was not recognized as loopback")
+	}
+	if boundAddrIsLoopback(&net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 1}) {
+		t.Error("bound 192.0.2.7 was accepted as loopback")
+	}
+}
+
+// TestServeSlowBodyDoesNotBlockOtherRequests pins the lock-scope fix: a client
+// that sends headers and stalls its body holds no runtime lock, so a concurrent
+// GET completes promptly instead of waiting out ReadTimeout.
+func TestServeSlowBodyDoesNotBlockOtherRequests(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	base := startHandler(t, rt)
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse base: %v", err)
+	}
+	slow, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatalf("dial slow: %v", err)
+	}
+	defer slow.Close()
+	req := "POST /login HTTP/1.1\r\nHost: " + u.Host +
+		"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100000\r\n\r\nemail=st"
+	if _, err := io.WriteString(slow, req); err != nil {
+		t.Fatalf("write slow request: %v", err)
+	}
+	// Give the handler time to enter ParseForm (which used to be under the lock).
+	time.Sleep(200 * time.Millisecond)
+
+	client := &http.Client{Timeout: time.Second}
+	start := time.Now()
+	resp, err := client.Get(base + "/student/1/report")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("concurrent GET was blocked by the slow body (%v after %v)", err, elapsed)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("concurrent GET status = %d, want 401", resp.StatusCode)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("concurrent GET took %v, want <1s (the slow body still holds the lock)", elapsed)
 	}
 }

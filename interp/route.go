@@ -205,7 +205,7 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 		return nil, belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
 			"route `"+rt.Label()+"` has no parameter `"+unknown[0]+"`",
 			"declared parameters: "+strings.Join(declaredList, ", "),
-			"supply only declared parameters with `--param name=value`")
+			"supply only declared parameters with `--param name=value`").MarkClientFault()
 	}
 	return args, nil
 }
@@ -233,7 +233,7 @@ func bindRequestValue(rt *Route, p syntax.Param, raw string) (Value, *belayerr.E
 			return nil, belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
 				"route `"+rt.Label()+"` parameter `"+p.Name+"` is not an Int: "+strconv.Quote(raw),
 				"typed route parameters parse from the request; supply a 64-bit signed integer",
-				"e.g. `--param "+p.Name+"=42`")
+				"e.g. `--param "+p.Name+"=42`").MarkClientFault()
 		}
 		return IntValue(n), nil
 	}
@@ -246,11 +246,11 @@ func bindRequestValue(rt *Route, p syntax.Param, raw string) (Value, *belayerr.E
 		}
 		return nil, routeParamErr(rt, p.Name,
 			"is not a Bool: "+strconv.Quote(raw),
-			"supply `true` or `false`")
+			"supply `true` or `false`").MarkClientFault()
 	}
 	return nil, routeParamErr(rt, p.Name,
 		"has type `"+typeLabel(p.Type)+"`, which is not request-bindable",
-		"request parameters bind `Tainted<String>`, `Int`, or `Bool`")
+		"request parameters bind `Tainted<String>`, `Int`, or `Bool`").MarkClientFault()
 }
 
 // routeParamErr builds a binding diagnostic that always names the route and the
@@ -291,6 +291,7 @@ func isTaintedType(t *syntax.Type) bool {
 // mode (RUN-2) reuses this mapping: transport changes, semantics do not.
 const (
 	RouteStatusOK           = 200
+	RouteStatusBadRequest   = 400
 	RouteStatusUnauthorized = 401
 	RouteStatusForbidden    = 403
 	RouteStatusNotFound     = 404
@@ -345,4 +346,16 @@ func MapRouteResponse(v Value) RouteResponse {
 		}
 	}
 	return RouteResponse{Status: RouteStatusOK, Value: v}
+}
+
+// MapAuthError maps one AuthError case through MapRouteResponse. The transport
+// preflight and a route body therefore share one mapping: a preflight refusal
+// and a body-returned AuthError cannot disagree about the outward status/body.
+// An unknown case falls through to the coarse 500, exactly like MapRouteResponse.
+func MapAuthError(caseName string) RouteResponse {
+	return MapRouteResponse(EnumValue{
+		Type:    baseResultType,
+		Case:    "err",
+		Payload: EnumValue{Type: "AuthError", Case: caseName},
+	})
 }

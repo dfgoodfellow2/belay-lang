@@ -227,17 +227,32 @@ func (g *Gym) login(_ SessionValue, email, secret string) Value {
 // The store is per-process and in memory (D-SESS). A restart forgets every
 // session: the old cookie no longer resolves, and the client must log in again.
 func (g *Gym) ResolveSession(id int64) (SessionValue, bool) {
+	s, reason := g.ResolveSessionAuth(id)
+	return s, reason == ""
+}
+
+// ResolveSessionAuth is ResolveSession plus the reason a handle did not
+// resolve. It returns "" for a live session, "expired" for an id whose TTL has
+// passed, and "denied" for an absent, logged-out, or malformed id. The
+// transport uses the reason so a preflight refusal reaches the SAME documented
+// AuthError body a route body would (expired -> 401, missing -> denied -> 401)
+// instead of collapsing every case into `denied`.
+//
+// A TTL-expired record is deleted from the store on observation, so expiry is
+// also cleanup: the map cannot retain dead ids (P6-004).
+func (g *Gym) ResolveSessionAuth(id int64) (SessionValue, string) {
 	if id == 0 {
-		return SessionValue{}, false
+		return SessionValue{}, "denied"
 	}
 	s, ok := g.sessions[id]
 	if !ok || s.Role == "" {
-		return SessionValue{}, false
+		return SessionValue{}, "denied"
 	}
 	if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
-		return SessionValue{}, false
+		delete(g.sessions, id)
+		return SessionValue{}, "expired"
 	}
-	return s, true
+	return s, ""
 }
 
 // principalForSession mints the harness Principal for a live session. It is the

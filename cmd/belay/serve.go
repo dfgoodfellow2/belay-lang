@@ -47,6 +47,12 @@ const (
 	// `application/x-www-form-urlencoded`; a larger body is refused rather
 	// than buffered without a bound.
 	serveMaxFormBytes = 1 << 20
+
+	// serveMaxCookieTokens bounds the opaque-token -> session-id map. At the
+	// cap the OLDEST token is evicted loudly (operator log) rather than growing
+	// the map without a stated limit. Rotation already removes a session's old
+	// tokens when a fresh one is minted; this cap bounds many-session churn.
+	serveMaxCookieTokens = 10_000
 )
 
 // serveRuntime is one checked program plus its gym, ready to serve. The
@@ -73,9 +79,12 @@ type serveRuntime struct {
 	governed []string
 	authCore bool
 
-	mu      sync.Mutex
-	cookies map[string]int64 // opaque cookie token -> gym session id
-	log     io.Writer        // operator-side error log; never the response body
+	mu         sync.Mutex
+	cookies    map[string]int64  // opaque cookie token -> gym session id
+	cookieBorn map[string]uint64 // token -> mint sequence (oldest eviction)
+	cookieNext uint64            // monotonic mint sequence
+	cookieCap  int               // max tokens; defaults to serveMaxCookieTokens
+	log        io.Writer         // operator-side error log; never the response body
 }
 
 // serveConfig is the parsed deployment surface loadServe consumes. It mirrors
@@ -183,6 +192,15 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "belay serve: listen %s: %v\n", addr, err)
 		return 1
 	}
+	// Fail closed on the BOUND address, not just the requested spelling: a
+	// resolver or platform that maps the request elsewhere must never leave a
+	// public socket open while the banner claims "loopback only".
+	if !boundAddrIsLoopback(ln.Addr()) {
+		bound := ln.Addr().String()
+		_ = ln.Close()
+		fmt.Fprintf(stderr, "belay serve: refusing to serve non-loopback bound address %s (fail-closed; v1 is loopback only)\n", bound)
+		return 1
+	}
 
 	// RUN-4/D-CONFINE: the socket is open, so the real port is known. The
 	// server now confines ITSELF with Landlock to the world's declared roots,
@@ -239,6 +257,11 @@ func (rt *serveRuntime) dbFilePath() string {
 // loopbackListenAddr validates and normalizes --listen. RUN-2 v1 refuses a
 // non-loopback bind loudly: exposing the gym is a deployment decision with a
 // real network policy, TLS, and an operator, not a local flag's side effect.
+//
+// The host is resolved ONCE here and the literal loopback IP is returned, so
+// net.Listen cannot re-resolve a poisoned name between validation and bind.
+// EVERY resolved address must be loopback; a name with one public answer is
+// refused rather than guessed at.
 func loopbackListenAddr(spec string) (string, error) {
 	host, port, err := net.SplitHostPort(spec)
 	if err != nil {
@@ -247,8 +270,9 @@ func loopbackListenAddr(spec string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("--listen %q names every interface; v1 serves loopback only — bind 127.0.0.1 or ::1", spec)
 	}
-	if !isLoopbackHost(host) {
-		return "", fmt.Errorf("--listen %q is not a loopback address; v1 refuses a public bind (a deployment decision for later, with its own network policy)", spec)
+	resolved, rerr := resolveLoopbackHost(host)
+	if rerr != nil {
+		return "", fmt.Errorf("--listen %q %v", spec, rerr)
 	}
 	if port == "" {
 		return "", fmt.Errorf("--listen %q has no port; give 127.0.0.1:8080 (or :0 for an ephemeral port)", spec)
@@ -256,16 +280,48 @@ func loopbackListenAddr(spec string) (string, error) {
 	if _, err := strconv.Atoi(port); err != nil {
 		return "", fmt.Errorf("--listen %q: port %q is not numeric: %v", spec, port, err)
 	}
-	return net.JoinHostPort(host, port), nil
+	return net.JoinHostPort(resolved, port), nil
 }
 
-// isLoopbackHost accepts the loopback literal or the `localhost` name. It does
-// not resolve arbitrary names: a name that resolves to a loopback address today
-// can resolve elsewhere tomorrow, so v1 accepts only the explicit loopback
-// spellings.
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
+// lookupIP is a variable so tests can inject a poisoned resolver without root.
+var lookupIP = net.LookupIP
+
+// resolveLoopbackHost turns a host spelling into one literal loopback IP. A
+// literal is checked directly; a name is resolved once and every answer must
+// be loopback. The return is the literal IP, never the name, so a later
+// Listen call cannot pick a different answer.
+func resolveLoopbackHost(host string) (string, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			return "", fmt.Errorf("is not a loopback address; v1 refuses a public bind (a deployment decision for later, with its own network policy)")
+		}
+		return ip.String(), nil
+	}
+	addrs, err := lookupIP(host)
+	if err != nil {
+		return "", fmt.Errorf("cannot be resolved: %v", err)
+	}
+	if len(addrs) == 0 {
+		return "", fmt.Errorf("resolves to no addresses; v1 serves loopback only")
+	}
+	for _, ip := range addrs {
+		if ip == nil || !ip.IsLoopback() {
+			return "", fmt.Errorf("resolves to %s, which is not loopback; a name that can resolve off-host is not a loopback guarantee — bind 127.0.0.1 or ::1", ip)
+		}
+	}
+	return addrs[0].String(), nil
+}
+
+// boundAddrIsLoopback reports whether a listener's actual bound address is a
+// loopback IP. It is the post-Listen re-check: the spelling was validated
+// before bind, and the kernel's answer is validated after.
+func boundAddrIsLoopback(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return false
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
@@ -436,20 +492,22 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		defaults[k] = v
 	}
 	return &serveRuntime{
-		prog:     prog,
-		gym:      gym,
-		project:  project,
-		policy:   policy,
-		opts:     interp.Options{Fuel: cfg.fuel},
-		defaults: defaults,
-		file:     name,
-		roots:    roots,
-		dbMapped: dbMapped,
-		dbPath:   dbPath,
-		governed: governed,
-		authCore: authCore,
-		cookies:  make(map[string]int64),
-		log:      stderr,
+		prog:       prog,
+		gym:        gym,
+		project:    project,
+		policy:     policy,
+		opts:       interp.Options{Fuel: cfg.fuel},
+		defaults:   defaults,
+		file:       name,
+		roots:      roots,
+		dbMapped:   dbMapped,
+		dbPath:     dbPath,
+		governed:   governed,
+		authCore:   authCore,
+		cookies:    make(map[string]int64),
+		cookieBorn: make(map[string]uint64),
+		cookieCap:  serveMaxCookieTokens,
+		log:        stderr,
 	}, 0
 }
 
@@ -462,22 +520,61 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 	port := listenerPortString(addr)
 	head := []string{
 		"  listen: " + addr + " — loopback only in v1 (deployment transport, D-NET)",
-		rt.dataBannerLine(),
+		escapeBanner(rt.dataBannerLine()),
 		rt.confinementBannerLine(conf, port),
 	}
 	out := make([]string, 0, len(base)+len(head)+3)
 	if len(base) > 0 {
-		out = append(out, base[0])
+		out = append(out, escapeBanner(base[0]))
 		out = append(out, head...)
-		out = append(out, base[1:]...)
+		for _, line := range base[1:] {
+			out = append(out, escapeBanner(line))
+		}
 	} else {
-		out = append(out, "headline: "+rt.file)
+		out = append(out, "headline: "+escapeBanner(rt.file))
 		out = append(out, head...)
 	}
 	out = append(out,
 		"  transport: deployment-owned HTTP; the program never receives a socket, outbound net stays NONE",
-		"  sessions: per-process, in-memory — restart = re-login (D-SESS)")
+		"  sessions: per-process, in-memory — restart = re-login (D-SESS); at most "+
+			strconv.Itoa(rt.cookieCapOrDefault())+" cookie tokens, oldest evicted")
 	return out
+}
+
+// escapeBanner renders program-derived banner text with control bytes escaped.
+// The checker's own diagnostics already escape (a JSON body shows ESC as
+// `\u001b`); the consent surface must not be the one place a route path or fs
+// root can inject raw terminal control bytes. Printable text is unchanged.
+func escapeBanner(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+// cookieCapOrDefault reports the effective token cap for the banner.
+func (rt *serveRuntime) cookieCapOrDefault() int {
+	if rt.cookieCap > 0 {
+		return rt.cookieCap
+	}
+	return serveMaxCookieTokens
 }
 
 // dataBannerLine renders the db file in plain language: which file the server
@@ -546,6 +643,17 @@ func listenerPortString(addr string) int {
 	return n
 }
 
+// escapedRouteNames is RouteNames with banner escaping applied, so a route
+// path carrying a control byte cannot forge terminal output in the consent
+// surface.
+func escapedRouteNames(prog *interp.Program) []string {
+	names := prog.RouteNames()
+	for i := range names {
+		names[i] = escapeBanner(names[i])
+	}
+	return names
+}
+
 // serve announces the consent banner, then serves until ctx is cancelled or the
 // listener fails. A clean signal shutdown is exit 0; a serving fault is exit 1.
 func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.SelfConfinement, stdout, stderr io.Writer) int {
@@ -560,7 +668,7 @@ func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintf(stdout, "routes: %d checked and dispatchable [%s]\n",
-		len(rt.prog.Routes), strings.Join(rt.prog.RouteNames(), ", "))
+		len(rt.prog.Routes), strings.Join(escapedRouteNames(rt.prog), ", "))
 	fmt.Fprintf(stdout, "serve: listening on http://%s (loopback only; sessions are per-process)\n", ln.Addr())
 
 	srv := &http.Server{
@@ -599,9 +707,7 @@ func (rt *serveRuntime) handler() http.Handler {
 }
 
 func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-
+	// Matching reads only the immutable dispatch table, so it needs no lock.
 	route, bound, ok := rt.match(r)
 	if !ok {
 		// Coarse outward: an unknown method/path is a 404, never a route
@@ -609,60 +715,106 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 		writeRouteError(w, interp.RouteStatusNotFound, "LookupError.missing")
 		return
 	}
-	params, ok := rt.requestParams(w, r, bound)
-	if !ok {
-		writeRouteError(w, interp.RouteStatusInternal, "internal")
+
+	// Preflight BEFORE any body or query composition. Only the cookie map and
+	// the gym's session store are touched here; the lock covers exactly that
+	// shared state and is released before the (potentially slow) body read. A
+	// matched route that cannot satisfy its Principal requirement answers one
+	// coarse refusal and never reads the attacker's body.
+	rt.mu.Lock()
+	session, authCase := rt.resolveCookie(r)
+	failResp, failed := principalFailure(route, session, authCase)
+	rt.mu.Unlock()
+	if failed {
+		writeRouteResponse(w, failResp)
 		return
 	}
 
-	session := rt.resolveCookie(r)
-	if !principalSatisfied(route, session) {
-		// Preflight BEFORE the body runs: no live cookie, a role mismatch, or
-		// a missing CSRF write bit is a 401 with no existence leak. The
-		// binder repeats this check as a fail-closed backstop.
-		writeRouteError(w, interp.RouteStatusUnauthorized, "AuthError.denied")
+	// Compose parameters (defaults, query, then form body) AFTER the preflight.
+	// A slow or oversized body cannot reach an unauthenticated route and never
+	// holds the run lock. A parse/bound failure is a client fault, never a 500.
+	params, ok := rt.requestParams(w, r, bound)
+	if !ok {
+		writeRouteError(w, interp.RouteStatusBadRequest, "BadRequest.form")
 		return
+	}
+
+	// The RUN is serialized: the gym is a single-run runtime. Everything that
+	// mutates shared runtime state (sessions, audit, clock, print, db) and the
+	// cookie mint happens under the lock; the response write happens after it
+	// is released, so a slow client cannot stall every other request.
+	status, value, errMsg, cookie := rt.run(route, params, session)
+	if cookie != nil {
+		http.SetCookie(w, cookie)
+	}
+	if status == interp.RouteStatusOK {
+		body := interp.Render(value)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(status)
+		if _, err := fmt.Fprintln(w, body); err != nil {
+			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+		}
+		return
+	}
+	writeRouteError(w, status, errMsg)
+}
+
+// run executes one route under the shared-runtime lock. It re-validates the
+// preflighted session first: a session may have expired or been logged out
+// between the preflight and this serialized run, and the run must not proceed
+// on a stale identity. It returns the outward status, the 200 value, the fixed
+// error literal, and (on a session-bearing 200) the cookie to set.
+func (rt *serveRuntime) run(route *interp.Route, params map[string]string, session *interp.SessionValue) (int, interp.Value, string, *http.Cookie) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	if session != nil {
+		live, authCase := rt.gym.ResolveSessionAuth(session.ID)
+		if authCase != "" {
+			resp := interp.MapAuthError(authCase)
+			return resp.Status, nil, resp.Error, nil
+		}
+		session = &live
 	}
 
 	// Fresh fuel per request; the Gym (and its session store) is shared.
 	in := interp.New(rt.prog, rt.gym, rt.opts)
 	value, rerr := in.RunRouteAuth(route.Method, route.Path, params, &interp.RouteAuth{Session: session})
 	if rerr != nil {
-		// The client sees a coarse 500 with no internal detail. The operator
-		// log records only the stable code and the declared route — never the
-		// request's values.
-		fmt.Fprintf(rt.log, "belay serve: %s %s: %s (client saw 500)\n", route.Method, route.Path, rerr.Code)
-		writeRouteError(w, interp.RouteStatusInternal, "internal")
-		return
+		// The client sees a coarse error with no internal detail. The operator
+		// log records the stable code and, for a client-input fault, the
+		// diagnostic that names the offending parameter.
+		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, rerr.Code)
+		if rerr.IsClientFault() {
+			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
+			return interp.RouteStatusBadRequest, nil, "BadRequest.parameter", nil
+		}
+		fmt.Fprintln(rt.log, "belay serve: client saw 500")
+		return interp.RouteStatusInternal, nil, "internal", nil
 	}
 
 	resp := interp.MapRouteResponse(value)
-	if resp.Status == interp.RouteStatusOK {
-		if s, ok := resp.Value.(interp.SessionValue); ok {
-			// D-SESS: a session-bearing result sets the cookie. The cookie
-			// carries an opaque random token, never the predictable integer.
-			token, terr := rt.mintCookie(s)
-			if terr != nil {
-				fmt.Fprintf(rt.log, "belay serve: mint session cookie: %v\n", terr)
-				writeRouteError(w, interp.RouteStatusInternal, "internal")
-				return
-			}
-			http.SetCookie(w, &http.Cookie{
-				Name:     serveCookieName,
-				Value:    token,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(interp.RouteStatusOK)
-		if _, err := fmt.Fprintln(w, interp.Render(resp.Value)); err != nil {
-			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
-		}
-		return
+	if resp.Status != interp.RouteStatusOK {
+		return resp.Status, nil, resp.Error, nil
 	}
-	writeRouteError(w, resp.Status, resp.Error)
+	var cookie *http.Cookie
+	if s, ok := resp.Value.(interp.SessionValue); ok {
+		// D-SESS: a session-bearing result sets the cookie. The cookie carries
+		// an opaque random token, never the predictable integer.
+		token, terr := rt.mintCookie(s)
+		if terr != nil {
+			fmt.Fprintf(rt.log, "belay serve: mint session cookie: %v\n", terr)
+			return interp.RouteStatusInternal, nil, "internal", nil
+		}
+		cookie = &http.Cookie{
+			Name:     serveCookieName,
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		}
+	}
+	return interp.RouteStatusOK, resp.Value, "", cookie
 }
 
 // match maps the request's method and path onto a declared route. It iterates
@@ -765,30 +917,42 @@ func matchRoutePath(pattern string, actual []string) (map[string]string, bool) {
 	return bound, true
 }
 
-// resolveCookie turns the request's opaque cookie token into a live session.
-// An absent, unknown, logged-out, or expired handle is exactly no session: the
-// adapter does not distinguish those cases to the client (D-RESP coarse).
-func (rt *serveRuntime) resolveCookie(r *http.Request) *interp.SessionValue {
+// resolveCookie turns the request's opaque cookie token into a live session and
+// the reason a present handle did not resolve. An absent cookie is exactly no
+// session with no reason; an unknown token is "denied"; a token naming a
+// TTL-expired session is "expired" (and its session + token entries are
+// removed on observation). The adapter keeps the coarse outward shape while
+// still reaching the documented AuthError bodies.
+func (rt *serveRuntime) resolveCookie(r *http.Request) (*interp.SessionValue, string) {
 	c, err := r.Cookie(serveCookieName)
 	if err != nil || c.Value == "" {
-		return nil
+		return nil, ""
 	}
 	id, ok := rt.cookies[c.Value]
 	if !ok {
-		return nil
+		return nil, "denied"
 	}
-	s, ok := rt.gym.ResolveSession(id)
-	if !ok {
-		delete(rt.cookies, c.Value)
-		return nil
+	s, authCase := rt.gym.ResolveSessionAuth(id)
+	if authCase != "" {
+		rt.deleteCookieToken(c.Value)
+		return nil, authCase
 	}
-	return &s
+	return &s, ""
 }
 
-// mintCookie assigns a fresh opaque token to a live session. The token is
-// independent of the session's integer id, so the id is never a bearer
-// credential and cannot be guessed by incrementing. A cookie is only minted for
-// a session the per-process store can resolve (a route cannot fabricate one).
+// deleteCookieToken removes one token from both token maps. The caller holds
+// rt.mu (or is otherwise single-threaded).
+func (rt *serveRuntime) deleteCookieToken(token string) {
+	delete(rt.cookies, token)
+	delete(rt.cookieBorn, token)
+}
+
+// mintCookie assigns a fresh opaque token to a live session. Minting ROTATES:
+// every earlier token for the same session id is invalidated first, so a
+// session has at most one live handle. The token is independent of the
+// session's integer id, so the id is never a bearer credential and cannot be
+// guessed by incrementing. A cookie is only minted for a session the
+// per-process store can resolve (a route cannot fabricate one).
 func (rt *serveRuntime) mintCookie(s interp.SessionValue) (string, error) {
 	if _, ok := rt.gym.ResolveSession(s.ID); !ok {
 		return "", fmt.Errorf("session %d is not live in the per-process store", s.ID)
@@ -798,24 +962,79 @@ func (rt *serveRuntime) mintCookie(s interp.SessionValue) (string, error) {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(buf)
+	// Rotation: the new handle replaces every old handle for this session.
+	for old, id := range rt.cookies {
+		if id == s.ID {
+			rt.deleteCookieToken(old)
+		}
+	}
+	rt.cookieNext++
 	rt.cookies[token] = s.ID
+	rt.cookieBorn[token] = rt.cookieNext
+	rt.evictCookiesOverCap()
 	return token, nil
 }
 
-// principalSatisfied is the transport preflight for a route's Principal
-// parameters. It requires a live session with the declared role and, for a
-// write principal, the CSRF-verified write bit. A route with no Principal needs
-// nothing here.
-func principalSatisfied(route *interp.Route, s *interp.SessionValue) bool {
-	for _, need := range interp.RoutePrincipalNeeds(route) {
-		if s == nil || s.Role != need.Role {
-			return false
+// evictCookiesOverCap bounds the token map. At the cap the OLDEST token (lowest
+// mint sequence) is evicted with a loud operator log, so the map has a stated
+// maximum and eviction is observable, never silent.
+func (rt *serveRuntime) evictCookiesOverCap() {
+	limit := rt.cookieCapOrDefault()
+	for len(rt.cookies) > limit {
+		oldest := ""
+		var oldestBorn uint64
+		for token := range rt.cookies {
+			born := rt.cookieBorn[token]
+			if oldest == "" || born < oldestBorn {
+				oldest, oldestBorn = token, born
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		id := rt.cookies[oldest]
+		rt.deleteCookieToken(oldest)
+		fmt.Fprintf(rt.log, "belay serve: cookie token cap %d reached: evicted the oldest token (session %d)\n", limit, id)
+	}
+}
+
+// principalFailure is the transport preflight for a route's Principal
+// parameters. A route with no Principal needs nothing; otherwise a missing or
+// wrong-role session is AuthError.denied (401), an expired handle is
+// AuthError.expired (401), and a live session missing the CSRF write bit is
+// AuthError.csrf (403). The status/body come from interp.MapAuthError, the
+// SAME mapping a route body uses, so the documented bodies are reachable over
+// the socket and preflight cannot drift from MapRouteResponse.
+func principalFailure(route *interp.Route, s *interp.SessionValue, authCase string) (interp.RouteResponse, bool) {
+	needs := interp.RoutePrincipalNeeds(route)
+	if len(needs) == 0 {
+		return interp.RouteResponse{}, false
+	}
+	if s == nil {
+		if authCase == "" {
+			authCase = "denied"
+		}
+		resp := interp.MapAuthError(authCase)
+		if resp.Status == interp.RouteStatusInternal {
+			resp = interp.MapAuthError("denied")
+		}
+		return resp, true
+	}
+	for _, need := range needs {
+		if s.Role != need.Role {
+			return interp.MapAuthError("denied"), true
 		}
 		if need.Write && !s.Write {
-			return false
+			return interp.MapAuthError("csrf"), true
 		}
 	}
-	return true
+	return interp.RouteResponse{}, false
+}
+
+// writeRouteResponse writes a non-200 mapped response with the D-RESP coarse
+// shape.
+func writeRouteResponse(w http.ResponseWriter, resp interp.RouteResponse) {
+	writeRouteError(w, resp.Status, resp.Error)
 }
 
 // writeRouteError writes the D-RESP coarse failure shape. The body carries the
