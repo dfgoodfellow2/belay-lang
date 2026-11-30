@@ -1609,6 +1609,22 @@ nothing. There is no upload path in v1 — not enabled, not opt-in-coded.
 | `belay telemetry [--json]`: counts by class × outcome, last-run line, budget/cap events — the agent reads its own measured feedback locally | done (M44) |
 | Upload may become a named future arc via the audited authcore / quarantined belay-db pattern; it does not exist today and nothing in the binary dials out | declared (M44) |
 
+## Status: TR-1 (the trust arc opens — document-and-confine)
+
+TR-1 is the ratified hybrid's phase 1: make the data plane's trust boundary
+honest and visible, with no key and no wire MAC. Phase 2 (attestation) is
+TR-2/TR-3 and is not present yet.
+
+| Piece | State |
+|---|---|
+| The claim, said plainly: **the file is the boundary AND the foreign trusts its caller**; file-readable = full data access | done (TR-1, `docs/DATA-PLANE-AUDIT.md`) |
+| P6-B2 mechanics verified and adopted: `--admin`/`BELAY_DB_ADMIN=1` raw-op gate (both paths tested), exactly-one-pointer codec, 1 MiB frame cap with supervision, `update_for` merges | done (TR-1) |
+| `--admin` is the permanent local trusted-consumer switch; NOT sufficient in an attested tier (Q16) | done (TR-1) |
+| Scope matching is structural (S2): normalized exact equality; per-run `*`/empty refused at parse with `E_POLICY`; `*` only in the standing `.belay-policy` tier | done (TR-1) |
+| Loud tier line in serve/run: `data tier: trusted-consumer local (attestation not present — trust-arc TR-3)` | done (TR-1) |
+| Second-consumer fixture refuses the unkeyed raw surface; confinement fixture reaches `E_FS_CONFINE` | done (TR-1) |
+| Scope attestation (MAC + foreign-authoritative clock) and the signed grant | future (TR-2/TR-3, phase 2) |
+
 ## Status: M34
 
 | Piece | State |

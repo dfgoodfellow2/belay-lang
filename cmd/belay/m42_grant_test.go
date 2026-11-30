@@ -36,14 +36,17 @@ func TestM42EnvGrantSatisfiesFSRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	prog := writeRepoProgram(t, "fs.belay", fmt.Sprintf(m42GrantFSProgram, data))
-	t.Setenv("BELAY_GRANTS", grantEnv("--fs-real", "local", time.Now().Add(time.Hour), "ci"))
+	// S2/TR-1: a per-run token binds to an EXACT structural scope, not a
+	// substring. The need is `world <world>: <declared roots>/`.
+	scope := "world local: " + data + "/"
+	t.Setenv("BELAY_GRANTS", grantEnv("--fs-real", scope, time.Now().Add(time.Hour), "ci"))
 
 	code, stdout, stderr := runCLI(t, "", "run", "--world", "local", "--fs-real", prog)
 	if code != 0 {
 		t.Fatalf("run exit = %d, want 0 (stderr %q)", code, stderr)
 	}
-	if !strings.Contains(stdout, "policy: grant --fs-real scope \"local\" from ci (per-run") {
-		t.Fatalf("stdout = %q, want the per-run grant preamble", stdout)
+	if !strings.Contains(stdout, fmt.Sprintf("policy: grant --fs-real scope %q from ci (per-run", scope)) {
+		t.Fatalf("stdout = %q, want the per-run grant preamble naming %q", stdout, scope)
 	}
 }
 

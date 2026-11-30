@@ -184,8 +184,17 @@ type dbProc struct {
 
 func startTestDB(t *testing.T, bin, dbPath string, extra ...string) *dbProc {
 	t.Helper()
+	return startTestDBEnv(t, bin, dbPath, nil, extra...)
+}
+
+// startTestDBEnv is startTestDB with a caller-supplied environment. A nil env
+// inherits the parent's; the admin test uses it to set BELAY_DB_ADMIN without
+// passing the flag, which is exactly how the interpreter opts in.
+func startTestDBEnv(t *testing.T, bin, dbPath string, env []string, extra ...string) *dbProc {
+	t.Helper()
 	args := append([]string{"--db", dbPath, "--seed", "1"}, extra...)
 	cmd := exec.Command(bin, args...)
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +306,34 @@ func TestRawOpsRequireAdmin(t *testing.T) {
 	}
 	if resp := admin.send(t, request{ID: 3, Op: "count"}); !resp.OK || resp.Count == nil || *resp.Count != 10 {
 		t.Fatalf("admin count = %+v, want 10", resp)
+	}
+}
+
+// TestRawOpsAdminEnvOptIn pins the exact channel the interpreter uses: the
+// trusted-consumer opt-in travels as BELAY_DB_ADMIN=1 (the Landlock shim drops
+// argv, so the flag cannot), and an explicit 0/env-absent child is refused. A
+// second consumer that merely inherits no opt-in gets no raw surface.
+func TestRawOpsAdminEnvOptIn(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	on := startTestDBEnv(t, bin, dbPath, append(os.Environ(), "BELAY_DB_ADMIN=1"))
+	if resp := on.send(t, request{ID: 1, Op: "rows"}); !resp.OK || len(resp.Rows) != 10 {
+		t.Fatalf("BELAY_DB_ADMIN=1 rows = %+v, want 10 rows", resp)
+	}
+	on.stop(t)
+
+	off := startTestDBEnv(t, bin, dbPath, append(os.Environ(), "BELAY_DB_ADMIN=0"))
+	defer off.stop(t)
+	for _, op := range []string{"row", "rows", "count"} {
+		resp := off.send(t, request{ID: 2, Op: op, RowID: 1})
+		if resp.OK || !strings.Contains(resp.Error, "--admin") {
+			t.Fatalf("raw %s with BELAY_DB_ADMIN=0 = %+v, want the admin refusal", op, resp)
+		}
+	}
+	// The scoped surface still answers: the gate is on the unscoped ops only.
+	if resp := off.send(t, request{ID: 3, Op: "count_for", Scope: &wireScope{Kind: "Student", Owner: "s1"}}); !resp.OK || resp.Count == nil || *resp.Count != 4 {
+		t.Fatalf("scoped count_for with BELAY_DB_ADMIN=0 = %+v, want 4", resp)
 	}
 }
 

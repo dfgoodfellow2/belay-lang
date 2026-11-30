@@ -570,6 +570,7 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 	head := []string{
 		"  listen: " + addr + " — loopback only in v1 (deployment transport, D-NET)",
 		escapeBanner(rt.dataBannerLine()),
+		"  " + dataTierLine(),
 		rt.confinementBannerLine(conf, port),
 	}
 	out := make([]string, 0, len(base)+len(head)+3)
@@ -624,6 +625,13 @@ func (rt *serveRuntime) cookieCapOrDefault() int {
 		return rt.cookieCap
 	}
 	return serveMaxCookieTokens
+}
+
+// dataTierLine names the trust boundary in force, unconditionally. The data
+// plane is a trusted consumer in phase 1: the scope protects the served path,
+// not the file, and no attestation is present yet (trust-arc TR-3).
+func dataTierLine() string {
+	return "data tier: trusted-consumer local (attestation not present — trust-arc TR-3)"
 }
 
 // dataBannerLine renders the db file in plain language: which file the server

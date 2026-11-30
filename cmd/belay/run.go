@@ -437,6 +437,13 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1
 		}
+		// The trust boundary in force, stated as loudly as the data line: the
+		// scope protects the served path, the file is the real boundary, and no
+		// attestation is present yet (trust-arc TR-3).
+		if _, err := fmt.Fprintln(stdout, dataTierLine()); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
+		}
 	}
 
 	// M42 batch 2: a run that exercises a governed authority also emits the

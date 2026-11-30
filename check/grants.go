@@ -17,9 +17,10 @@ import (
 const GrantEnvVar = "BELAY_GRANTS"
 
 // GrantToken is one per-run grant. Capability and Scope say what authority
-// covers where; ExpiresAt (unix seconds) is the TTL-only revocation; Source is
-// provenance for the human and the log. The standing `.belay-policy` tier is
-// the "don't ask again" grant; a token is this run only.
+// covers where; Scope is an EXACT structural id (not a substring, not `*` — the
+// standing tier owns wildcards). ExpiresAt (unix seconds) is the TTL-only
+// revocation; Source is provenance for the human and the log. The standing
+// `.belay-policy` tier is the "don't ask again" grant; a token is this run only.
 type GrantToken struct {
 	Capability string `json:"capability"`
 	Scope      string `json:"scope"`
@@ -49,6 +50,14 @@ func ParseGrantTokens(raw string, now time.Time) ([]GrantToken, belayerr.List) {
 			diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" has no capability"))
 			continue
 		}
+		// S2: a per-run token binds to CONTENT, not to a wildcard spelling. A
+		// `*`/empty scope would cover every need by assertion, which is the
+		// standing `.belay-policy` tier's job, not a per-run token's. Refuse it
+		// at parse, so it cannot sit in the resolved policy and match by luck.
+		if t.Scope == "" || t.Scope == "*" {
+			diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" ("+t.Capability+") names scope "+strconv.Quote(t.Scope)+"; a per-run grant must name an exact scope (only a standing .belay-policy grant may carry a wildcard)"))
+			continue
+		}
 		if t.ExpiresAt <= 0 {
 			diags = append(diags, belayerr.GrantMalformed("BELAY_GRANTS token "+strconv.Itoa(i)+" ("+t.Capability+") has no expires_at; a grant must say until"))
 			continue
@@ -70,8 +79,9 @@ func applyEnvGrants(pol *Policy, raw string, now time.Time) {
 }
 
 // Covers reports whether either tier covers a (capability, scope) need. The
-// standing file grants any scope for its flag; a token must also match scope.
-// Standing grants are the "don't ask again" tier; a token is per-run.
+// standing file grants any scope for its flag (that tier IS the operator's
+// wildcard); a per-run token must match the scope structurally. Standing grants
+// are the "don't ask again" tier; a token is per-run.
 func (p Policy) Covers(capability, scope string) bool {
 	if p.Grants[capability] {
 		return true
@@ -85,9 +95,8 @@ func (p Policy) Covers(capability, scope string) bool {
 }
 
 // tokenCovers is the one grant/need matcher. Capability aliases are normalized
-// (`--fs-real`, `fs-real`, `FsCapability`); scope `*` or empty is a wildcard,
-// and otherwise a case-insensitive substring match lets a token say `local`
-// while the derived need says `world local: data/`.
+// (`--fs-real`, `fs-real`, `FsCapability`); the scope match is STRUCTURAL
+// (normalized exact equality), never a substring or a per-run wildcard.
 func tokenCovers(t GrantToken, capability, scope string) bool {
 	if !grantCapabilityMatch(t.Capability, capability) {
 		return false
@@ -113,16 +122,27 @@ func normalizeGrantCapability(c string) string {
 	}
 }
 
+// normalizeGrantScope canonicalizes a scope for structural comparison: case and
+// runs of whitespace are normalized, but the CONTENT is preserved exactly.
+func normalizeGrantScope(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// grantScopeMatch is the S2 fix (TR-1): a token's scope must equal the need's
+// scope after normalization. The old implementation used a case-insensitive
+// BIDIRECTIONAL SUBSTRING plus a bare `*` wildcard, which bound a trust decision
+// to spelling: a token for `data` matched the need `world local: data/`, a token
+// for `local` matched it too, and a broader need could match a narrower token.
+// Structural equality means two grants that merely share a substring have
+// nothing to do with each other. `*` is meaningful only in the standing
+// `.belay-policy` tier (Covers returns early on `p.Grants[capability]`); a
+// per-run token containing `*` is refused at parse.
 func grantScopeMatch(got, want string) bool {
-	got = strings.TrimSpace(strings.ToLower(got))
-	want = strings.TrimSpace(strings.ToLower(want))
-	if got == "" || got == "*" {
-		return true
-	}
-	if want == "" {
+	got, want = normalizeGrantScope(got), normalizeGrantScope(want)
+	if got == "" || want == "" {
 		return false
 	}
-	return strings.Contains(want, got) || strings.Contains(got, want)
+	return got == want
 }
 
 // tokenCoversForeign reports whether a per-run token grants the trusted tier

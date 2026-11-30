@@ -3463,12 +3463,11 @@ gated behind `--admin` — the interpreter passes it as the trusted consumer via
 opt-in is refused. That gate makes the unscoped surface **explicit**, not
 secret; it is not a cryptographic boundary. Deployment must confine the file
 itself: filesystem permissions plus the Landlock grant above are what keep
-"scoped reads" true for an untrusted local process. The long-term answer —
-attest the scope (a MAC over `kind`/`owner`/`school` with the foreign's clock
-authoritative) versus document the trusted-consumer boundary and push
-confidentiality to deployment — is a **design decision for the trust arc**, not
-a mechanical fix. This pass lands the honest documentation side and names the
-fork.
+"scoped reads" true for an untrusted local process. The trust arc has opened
+with the ratified hybrid: **phase 1 documents and confines** (this pass, TR-1;
+see below), and **phase 2 attests the scope** (a MAC over
+`kind`/`owner`/`school` with the foreign's clock authoritative — TR-3). The full
+audit surface and the deployment checklist are in `docs/DATA-PLANE-AUDIT.md`.
 
 **Multi-dialect position.** SQLite is the first backend. PostgreSQL is the next
 arc; it will be a second foreign behind the same `RowStore` protocol, with its
@@ -3549,6 +3548,61 @@ from a real `.sqlite` (200) → out-of-scope id as the same 404 (anti-oracle) �
 unmapped runs stay on `ScratchDB`. The conjunction's elements are each pinned
 as loud refusals, and a re-exec probe proves post-confinement writes outside
 the roots fail (and, on ABI ≥ 4, that an ungranted TCP port cannot bind).
+
+### TR-1: the trust arc opens (document-and-confine)
+
+The trust arc's phase 1 is ratified and landed: **document the boundary, confine
+the deployment, and stop the false claim.** Phase 2 (attestation) is TR-2/TR-3
+and is gated on the key-provenance answer; it is **not** present yet, and no line
+in the product pretends it is.
+
+**The claim, said plainly.** The data plane's honest statement is conjunctive:
+
+> **the file is the boundary AND the foreign trusts its caller.**
+
+The SQLite file is the confidentiality boundary: anyone who can read it has the
+full table. Scope enforcement is foreign-side and governs callers that speak the
+protocol; it does not govern a process that opens the file, and it does not
+attest the caller. The language's scope guarantee stops at the stdio pipe. The
+full audit surface is `docs/DATA-PLANE-AUDIT.md`; the deployment checklist there
+(file mode/owner, Landlock, separate uid/container) is what keeps the file
+boundary real.
+
+**The loud tier line.** `belay serve` prints it in the unconditional banner and
+`belay run` prints it whenever a data foreign is mapped:
+
+```text
+data tier: trusted-consumer local (attestation not present — trust-arc TR-3)
+```
+
+The operator always sees which boundary is in force. A future attested tier
+changes this line and TR-3's downgrade rule refuses an unkeyed claim outside a
+declared `local` tier.
+
+**The raw-op gate is permanent (`--admin`, Q16).** The unscoped
+`row`/`rows`/`count` verbs require `--admin` / `BELAY_DB_ADMIN=1`, the
+interpreter's trusted-consumer opt-in. It is **process configuration set by the
+supervisor**, a better shape than a caller-settable scope field, and it makes the
+unscoped surface explicit rather than secret. It is **not sufficient in an
+attested tier**: a flag a second consumer can pass is not attestation, so TR-3
+removes the raw surface from the attested wire.
+
+**The scope match is structural (S2).** A `BELAY_GRANTS` token's scope must
+equal the need's normalized scope exactly; the old bidirectional
+case-insensitive substring (where a `data` token matched `world local: data/`,
+and a token for `local` matched it too) is gone. `*` is meaningful only in the
+standing human-owned `.belay-policy` tier; a per-run token carrying `*` or an
+empty scope is refused at parse with `E_POLICY` ("only a standing
+`.belay-policy` grant may carry a wildcard"). Trust binds to content, never to
+spelling.
+
+**What phase 1 verified and adopted from P6-B2.** Raw ops admin-gated (both flag
+and `BELAY_DB_ADMIN=1`), the exactly-one-pointer codec, the 1 MiB frame cap with
+supervision, `update_for` merging named fields, and the path confinement
+(`E_FS_CONFINE`). The second-consumer fixture asserts the unkeyed raw surface is
+refused; the confinement fixtures assert the file path cannot escape a declared
+root. The P6-001 asserted-scope class remains **documented and tier-conditioned**
+until TR-3 attests it; a doc-only closure is not a closure.
 
 ### `Session` typestate and `E_SESSION`
 
