@@ -1623,7 +1623,25 @@ TR-2/TR-3 and is not present yet.
 | Scope matching is structural (S2): normalized exact equality; per-run `*`/empty refused at parse with `E_POLICY`; `*` only in the standing `.belay-policy` tier | done (TR-1) |
 | Loud tier line in serve/run: `data tier: trusted-consumer local (attestation not present — trust-arc TR-3)` | done (TR-1) |
 | Second-consumer fixture refuses the unkeyed raw surface; confinement fixture reaches `E_FS_CONFINE` | done (TR-1) |
-| Scope attestation (MAC + foreign-authoritative clock) and the signed grant | future (TR-2/TR-3, phase 2) |
+| Scope attestation (MAC + foreign-authoritative clock) and the signed grant | primitive landed (TR-2); wire attach TR-3 |
+
+## Status: TR-2 (the signing primitive)
+
+TR-2 builds the audited-crypto primitive the attested tier will use. It is
+**not attached to the wire**: `belay-db` still takes the v1 scope and the
+checker still reads unsigned `BELAY_GRANTS`. Nothing in the product claims
+attestation yet; TR-3/TR-4 attach it.
+
+| Piece | State |
+|---|---|
+| Canonical TLV claim encoder in the audited `authcore` package: fixed field order, length-prefixed values, one line per field; `E_CANON` on a value the encoder would not reproduce | done (TR-2) |
+| `GrantClaim` binds capability, scope, expires_at, source, grant_id; `ScopeClaim` binds kind, owner, school, write, expires_at, scope_id, and the structural `clock:foreign` flag (`now` is not encodable) | done (TR-2) |
+| HMAC-SHA256 sign/verify over `domain + "\n" + canonical`, base64url wire, constant-time compare; ≥32-byte key floor with `E_KEY` | done (TR-2) |
+| Domain separation `grant/v1` / `scope/v1`: a grant MAC cannot verify as a scope MAC (pinned cross-domain test) | done (TR-2) |
+| Provenance ladder, fail-closed: supervisor fd (fd 3 / `--key-fd`) → read-only secret mount → keyring → `BELAY_KEY` **local tier only** with a loud warning; a configured rung that fails does not fall through | done (TR-2) |
+| A mount path inside the workspace/repository (or group/other-writable) is refused; the key is never logged, serialized, or placed in an error | done (TR-2) |
+| RFC-style fixed-key vectors, tamper, cross-domain refusal, weak-key refusal, source precedence/refusal, canonical determinism | done (TR-2) |
+| Wire v2 scope (foreign-authoritative clock, raw ops absent) and signed grant enforcement | future (TR-3/TR-4) |
 
 ## Status: M34
 

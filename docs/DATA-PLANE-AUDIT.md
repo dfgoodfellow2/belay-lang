@@ -6,7 +6,11 @@
 > states that boundary plainly, records the `--admin` decision (trust-arc Q16),
 > and gives the deployment the checklist that makes "scoped reads" true for an
 > untrusted local process. Attestation (a MAC-bound scope claim and a signed
-> grant) is **not present**; it is trust-arc TR-3, the ratified hybrid's phase 2.
+> grant) is **not on the wire**; it is trust-arc TR-3, the ratified hybrid's
+> phase 2. TR-2 landed the audited primitive behind it (`authcore/claim.go`,
+> `authcore/signkey.go`: canonical TLV claims, HMAC-SHA256 with `grant/v1` /
+> `scope/v1` domain separation, and a fail-closed key-provenance ladder) with
+> no wire consumer; TR-3/TR-4 attach it.
 
 Belay's checker proves what a type system can prove: `DbScope` cannot be
 widened, a miss is anti-oracle, and the sealed mint is harness-only. It cannot

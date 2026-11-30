@@ -3604,6 +3604,81 @@ refused; the confinement fixtures assert the file path cannot escape a declared
 root. The P6-001 asserted-scope class remains **documented and tier-conditioned**
 until TR-3 attests it; a doc-only closure is not a closure.
 
+### TR-2: the signing primitive (canonical claims + HMAC-SHA256)
+
+TR-2 builds the audited-crypto primitive the attested tier will attach. **It is
+not on the wire yet**: `belay-db` still accepts the v1 scope and the checker
+still reads unsigned `BELAY_GRANTS`. TR-3 attaches the scope claim to the data
+foreign; TR-4 attaches the grant claim to the checker. Nothing here changes a
+program's syntax or a gate's verdict.
+
+**Canonical claim encoding (TLV, fixed order).** A claim is one domain header
+line followed by `tag:decimal-length:value\n` fields in a fixed order. The
+length prefix means a value can never be confused with a separator; a value
+carrying a line break or NUL is refused. Two encoders cannot disagree, and the
+parser refuses any bytes the canonical encoder would not reproduce (`E_CANON`).
+
+```text
+grant/v1                                    scope/v1
+capability:7:fs-real                        kind:7:Student
+scope:18:world local: data/                 owner:2:s1
+expires_at:10:1790000000                    school:0:
+source:2:ci                                 write:1:0
+grant_id:6:g-0001                           expires_at:10:1790000000
+                                            scope_id:7:Student
+                                            clock:7:foreign
+```
+
+- **Grant claim fields:** `capability`, `scope`, `expires_at`, `source`,
+  `grant_id`. `source` is a signed claim, not a label; `grant_id` makes an audit
+  line traceable. The capability is the normalized id, never an alias.
+- **Scope claim fields:** `kind` (`Admin`/`Student`/`School`), `owner`,
+  `school`, `write`, `expires_at`, `scope_id`, `clock`. `scope_id` must equal
+  `kind`; `clock` is structurally `foreign`. **`now` is not encodable**, which
+  removes the P6-001 `now:0` resurrection vector: liveness is the foreign's
+  clock, never the caller's.
+
+**MAC and domain separation.** `HMAC-SHA256(key, domain || "\n" || canonical
+bytes)`, base64url on the wire. The domain labels are `grant/v1` and
+`scope/v1`. The label is written twice — as the canonical header and as the MAC
+prefix — so a verifier handed the wrong claim type fails the explicit domain
+check before comparison. A grant MAC therefore cannot be replayed as a scope MAC
+even with the same key and analogous values. Verification is constant-time
+(`hmac.Equal`); a short key is `E_KEY`, malformed bytes are `E_CANON`, and a
+well-formed mismatch is a refusal (never a fallback to unverified fields).
+
+**Key provenance (the crux), fail-closed.** Attestation only helps if the key is
+outside the agent's reach. The audited loader tries an explicit ladder:
+
+1. **Supervisor fd** — fd 3 by convention, or the fd named by `--key-fd`. The
+   supervisor writes the secret and never exposes a path the agent can reopen.
+2. **Read-only secret mount** — an operator-mounted file (secret volume,
+   `LoadCredential`, a `0400` file). A path under the repository/workspace is
+   **refused** (agent-writable), as is a group/other-writable file.
+3. **Keyring** — a deployment-supplied lookup (kernel keyring or secret
+   service), injected as a function so the audited loader has no ambient
+   dependency.
+4. **`BELAY_KEY` environment** — **local tier only**, with a loud warning. The
+   environment is transport, never authority; in `ci`/`shared` the loader
+   refuses it even as the only source.
+
+A configured rung that fails **does not fall through** to a weaker one: that is
+the fail-closed rule. The key floor is 32 bytes; a short/empty key is `E_KEY`.
+The key is never logged, formatted, serialized, or placed in an error.
+
+**New diagnostics.** `E_KEY` — missing, weak, or refused key source (use the
+supervisor channel; ≥32 bytes; never an agent-writable path). `E_CANON` — a
+claim that does not re-encode canonically (separator, unknown/duplicate field,
+wrong domain, malformed MAC encoding). Both carry A1 next-move hints.
+
+**Why no wire consumer yet.** A claim primitive that changes the wire before the
+deployment key story is ratified would make attestation silently optional. TR-2
+ships the reviewed primitive and its provenance; TR-3 introduces wire v2, drops
+the caller-supplied `now`, removes the raw ops from the attested wire, and
+applies the downgrade rule (an unkeyed claim is refused outside a declared
+`local` tier). Until then the TR-1 tier line remains the honest statement:
+`data tier: trusted-consumer local (attestation not present — trust-arc TR-3)`.
+
 ### `Session` typestate and `E_SESSION`
 
 ```belay

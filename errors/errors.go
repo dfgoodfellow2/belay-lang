@@ -221,6 +221,20 @@ const (
 	// requires an explicit re-review, which re-records the new hash. `proof`
 	// exits 2, with the other gate refusals.
 	EVerdictDrift Code = "E_VERDICT_DRIFT"
+
+	// EKey reports a missing, weak, or refused signing-key source (TR-2). The
+	// attestation primitive fails closed: a key shorter than 32 bytes, an
+	// empty/short supervisor fd, a key path inside agent-writable territory, or
+	// BELAY_KEY used outside the declared local tier refuses every claim. The
+	// key itself never appears in the message or hints.
+	EKey Code = "E_KEY"
+
+	// ECanon reports a claim that does not re-encode canonically (TR-2): a
+	// value carrying a line break or NUL, an unknown/duplicate/out-of-order
+	// field, a wrong domain label, or a malformed MAC encoding. The canonical
+	// encoder is the only legal producer; hand-built payloads are refused
+	// rather than accepted with a lenient parse.
+	ECanon Code = "E_CANON"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -795,6 +809,36 @@ func GrantExpired(capability, scope string, expiresAt int64, source string) *Err
 			"standing grants live in the human-owned .belay-policy (the don't-ask-again tier)",
 			"TTL is the only revocation in v1: an expired token cannot be revived",
 		})
+}
+
+// Key builds an E_KEY diagnostic for a missing, weak, or refused signing-key
+// source (TR-2). The message is supplied by the loader and never contains key
+// material. The hints state the fail-closed rule and the provenance ladder in
+// A1 form: each is a next move, not prose. source, when non-empty, names the
+// refused rung (supervisor fd, secret mount, keyring, env).
+func Key(line, col int, source, msg string, hints ...string) *Err {
+	hs := append([]string{
+		"a signing key must be at least 32 bytes; a shorter key is a misconfiguration, not a choice",
+		"prefer a supervisor fd (fd 3, or the fd named by --key-fd) or a read-only secret mount",
+		"BELAY_KEY is a local-tier transport only; ci/shared tiers must not use it",
+		"never place the key in a path the agent can write (the repository or workspace is refused)",
+	}, hints...)
+	if source != "" {
+		hs = append(hs, "refused key source: "+source)
+	}
+	return newErr(EKey, line, col, msg, hs)
+}
+
+// Canon builds an E_CANON diagnostic for a claim encoding the canonical encoder
+// would not produce (TR-2). The repair is always to re-encode through
+// GrantClaim.Canonical / ScopeClaim.Canonical, never to hand-build the payload.
+func Canon(line, col int, msg string, hints ...string) *Err {
+	hs := append([]string{
+		"use the canonical encoder (GrantClaim/ScopeClaim Canonical); do not hand-build the TLV",
+		"fixed field order, length-prefixed values; a line break or NUL is not a claim value",
+		"the domain label is grant/v1 or scope/v1 and is part of the MAC input",
+	}, hints...)
+	return newErr(ECanon, line, col, msg, hs)
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
