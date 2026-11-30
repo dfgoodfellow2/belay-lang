@@ -12,6 +12,8 @@
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
 //	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
+//	belay verbs [--json | --markdown]  the machine-derived reference for every
+//	                            built-in verb and primitive
 //
 // Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
@@ -75,6 +77,9 @@ Commands:
                         exit 1 on any failure
   migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
+  verbs [--json | --markdown]  the machine-derived reference for every built-in
+                        verb and primitive, derived from the dispatch tables
+                        and Base registries; --markdown emits docs/BUILTINS.md
   build [--seed N] [file] -o out  parse, check, lower to C, and compile a
                         native binary with cc/gcc/clang; the binary's output
                         is byte-identical to ` + "`belay run --seed N`" + ` for the
@@ -137,6 +142,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return measuredGate("build", func() int { return runBuild(args[1:], stdin, stdout, stderr) })
 	case "migrate":
 		return runMigrate(args[1:], stdin, stdout, stderr)
+	case "verbs":
+		return runVerbs(args[1:], stdout, stderr)
 	case "telemetry":
 		return runTelemetry(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

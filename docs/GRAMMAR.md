@@ -1,7 +1,10 @@
 # Belay grammar
 
 Status: **RUN-4** (current). This document records the surface grammar and the
-arcs through M44 and the RUN-1–RUN-4 run door. The interpreter and C backend
+arcs through M44 and the RUN-1–RUN-4 run door. The canonical verb list is
+`belay verbs` (machine-derived from the dispatch tables and Base registries);
+`docs/BUILTINS.md` is generated from it with `belay verbs --markdown` and must
+not be edited by hand. The interpreter and C backend
 execute the *runnable* subset (the C backend takes no
 foreigns, does not emit routes as entry points, and rejects channels) and share
 the value, rendering, branch, collection, record/enum, and interpolation

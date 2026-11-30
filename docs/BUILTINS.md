@@ -1,0 +1,192 @@
+<!-- generated — run `belay verbs --markdown` to regenerate. Do not edit by hand. -->
+
+# Built-ins and primitives
+
+This reference is machine-derived from the compiler's dispatch tables and Base
+registries (`interp.BuiltinVerbs`): capability verbs from
+`capabilityMethods`/`methodSignature`, condition verbs from
+`syntax.BaseConditionVerbs`, and primitive methods from `builtins.Methods`.
+Because it is generated, it cannot rot: if a dispatched verb changes, this file
+changes with it. Run `belay verbs` for the canonical list.
+
+## Base types and primitives
+
+Base types are reserved names present in every program (`syntax.BaseTypeNames`):
+
+`AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `Principal`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
+
+Base enums (`syntax.BaseEnums`):
+
+| Enum | Cases |
+| --- | --- |
+| `Result<T, E>` | `ok(value: T)`, `err(reason: E)` |
+| `LookupError` | `out_of_bounds`, `empty`, `missing_key`, `missing` |
+| `ChanError` | `closed`, `full`, `empty` |
+| `AuthError` | `denied`, `expired`, `csrf`, `locked`, `missing`, `unavailable` |
+| `DbError` | `denied`, `conflict`, `stale` |
+| `TaskStatus` | `running`, `ok`, `crashed(reason: String)` |
+
+### Type-directed methods
+
+Primitive methods are resolved by the receiver's inferred type and share one
+table across the checker, interpreter, and C backend.
+
+### `Int`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `Int.to_str` | `to_str() -> String` | - |
+
+### `List`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `List.count` | `count() -> Int` | - |
+| `List.first` | `first() -> Result<$E, LookupError>` | - |
+| `List.get` | `get(Int) -> Result<$E, LookupError>` | - |
+| `List.join` | `join(String) -> String` | - |
+| `List.len` | `len() -> Int` | - |
+| `List.push` | `push($E) -> List<$E>` | - |
+| `List.sum` | `sum() -> Int` | - |
+
+### `Map`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `Map.get` | `get($K) -> Result<$V, LookupError>` | - |
+| `Map.keys` | `keys() -> List<$K>` | - |
+| `Map.len` | `len() -> Int` | - |
+| `Map.set` | `set($K, $V) -> Map<$K, $V>` | - |
+| `Map.values` | `values() -> List<$V>` | - |
+
+### `String`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `String.contains` | `contains(String) -> Bool` | - |
+| `String.ends_with` | `ends_with(String) -> Bool` | - |
+| `String.len` | `len() -> Int` | - |
+| `String.lower` | `lower() -> String` | - |
+| `String.prefix` | `prefix(Int) -> String` | - |
+| `String.quote` | `quote() -> String` | - |
+| `String.replace` | `replace(String, String) -> String` | - |
+| `String.split` | `split(String) -> List<String>` | - |
+| `String.starts_with` | `starts_with(String) -> Bool` | - |
+| `String.suffix` | `suffix(Int) -> String` | - |
+| `String.trim` | `trim() -> String` | - |
+| `String.upper` | `upper() -> String` | - |
+
+
+## Condition verbs
+
+Base condition verbs are `when` citations and Bool-valued expressions. Argument
+sorts are declared in the same table the proof translator reads.
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `divisible_by` | `divisible_by(value: Int, divisor: Int) -> Bool` | - |
+| `expired` | `expired(now: Int, t: Int) -> Bool` | - |
+| `in_range` | `in_range(value: Int, lo: Int, hi: Int) -> Bool` | - |
+| `is_at_least` | `is_at_least(a: Int, b: Int) -> Bool` | - |
+| `is_at_most` | `is_at_most(a: Int, b: Int) -> Bool` | - |
+| `is_empty` | `is_empty(value: String) -> Bool` | - |
+| `is_equal` | `is_equal(a: Any, b: Any) -> Bool` | - |
+| `is_greater_than` | `is_greater_than(a: Int, b: Int) -> Bool` | - |
+| `is_less_than` | `is_less_than(a: Int, b: Int) -> Bool` | - |
+| `is_negative` | `is_negative(value: Int) -> Bool` | - |
+| `is_not_equal` | `is_not_equal(a: Any, b: Any) -> Bool` | - |
+| `is_positive` | `is_positive(value: Int) -> Bool` | - |
+| `is_zero` | `is_zero(value: Int) -> Bool` | - |
+| `nonempty` | `nonempty(value: String) -> Bool` | - |
+
+## Capability verbs
+
+Capability verbs dispatch through the gym's family tables. A family is the
+authority a capability parameter grants; `net` deliberately has no verbs in v1.
+
+### `audit`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `audit.count` | `count() -> Int` | - |
+| `audit.entries` | `entries() -> List<AuditEntry>` | - |
+| `audit.record` | `record(event: Atom \| String) -> AuditEntry` | - |
+
+### `chan`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `chan.close` | `close(ch: chan<T>) -> Result<Unit, ChanError>` | - |
+| `chan.new` | `new(capacity: Int) -> chan<T>` | - |
+| `chan.recv` | `recv(ch: chan<T>) -> Result<T, ChanError>` | - |
+| `chan.send` | `send(ch: chan<T>, value: T) -> Result<Unit, ChanError>` | - |
+
+### `clock`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `clock.iso` | `iso() -> String` | - |
+| `clock.now` | `now() -> Int` | - |
+
+### `db`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `db.count` | `count() -> Int` | - |
+| `db.count_for` | `count_for(p: Principal<R>) -> Int` | - |
+| `db.delete_for` | `delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>` | - |
+| `db.row` | `row(id: Int) -> Row` | - |
+| `db.row_for` | `row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>` | - |
+| `db.rows` | `rows() -> List<Row>` | - |
+| `db.rows_for` | `rows_for(p: Principal<R>) -> List<Row>` | - |
+| `db.scoped` | `scoped(p: Principal<R>) -> DbScope<R>` | - |
+| `db.update_for` | `update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>` | - |
+
+### `fs`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `fs.delete` | `delete(path: String) -> Unit` | - |
+| `fs.exists` | `exists(path: String) -> Bool` | - |
+| `fs.list` | `list(path: String) -> List<String>` | - |
+| `fs.read` | `read(path: String) -> String` | - |
+| `fs.write` | `write(path: String, content: String) -> FsNode` | - |
+
+### `identity`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `identity.bind` | `bind(evidence) -> Result<Principal<R>, AuthError>` | - |
+| `identity.login` | `login(session, id, secret) -> Result<Session<R>, AuthError>` | - |
+| `identity.logout` | `logout(session) -> Result<Unit, AuthError>` | - |
+| `identity.principal` | `principal(session) -> Result<Principal<R>, AuthError>` | - |
+| `identity.verify_csrf` | `verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>` | - |
+
+### `print`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `print.print` | `print(value) -> Unit` | - |
+| `print.write` | `write(value) -> Unit` | - |
+
+### `random`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `random.int` | `int(max: Int) -> Int` | - |
+| `random.next` | `next() -> Int` | - |
+
+### `spawn`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `spawn.poll` | `poll(t: task) -> TaskStatus` | - |
+| `spawn.spawn` | `spawn(name: String, args...) -> task` | - |
+
+
+## Governed flags
+
+The dangerous-operation flag inventory is sealed in `check/defaults.go`
+(`check.GovernedFlags`) and is intentionally not duplicated here. That file is
+the source of truth: a flag is refused until a human `.belay-policy` grant names
+it, and the structural pin lives in `check/defaults_test.go`.
