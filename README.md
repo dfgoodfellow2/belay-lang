@@ -1171,6 +1171,25 @@ users and `--as`, with the annotation as the fallback. The C backend cannot bind
 identity and refuses it; identity-bound db fixtures remain interpreter-only
 until the production core (M36c).
 
+## Status: RUN-1 (routes execute, no sockets — deterministic)
+
+The Dissent's "no runnable route" gap is closed. A checked `RouteDecl` is now
+addressable at run time through `belay run --route 'METHOD /path'
+[--param name=value]...`; no socket or listener is created, and outbound net
+stays `E_RUNTIME` NONE.
+
+| Piece | State |
+|---|---|
+| Shared route derivation: `syntax.RouteEntries` feeds both `check.RouteLaw` and the interpreter dispatch table (D-DISPATCH) | done |
+| Route bodies preserved as positioned `*Func` bodies and executed through the same binder/task path as `fn main` | done |
+| Request binding: `Tainted<String>` → string; `Int`/`Bool` parse-or-fail naming route+param; capability/Session by declaration | done |
+| Clean request `String` refused at check time with `E_TAINT` naming route+param (HTTP input is hostile) | done |
+| `Principal<Role>` minted only by the harness (`--as`/annotation); request data aimed at it is refused (IDOR invariant) | done |
+| Dispatch accounting preamble: `routes: N checked and dispatchable [...]`; undeclared method/path is a loud refusal listing routes | done |
+| D-RESP non-socket mapping: ok→200 value, `AuthError.denied`→401, `LookupError.missing`→404, else coarse 500; `interp.MapRouteResponse` | done |
+| Deterministic output: same program + route/params/seed is byte-identical | done |
+| Socket listener / real HTTP transport (reuses `MapRouteResponse`) | RUN-2 |
+
 ## Status: M36c (the production auth foreign)
 
 The production identity tier is the `fs` pattern applied to auth: the **same**
@@ -1737,7 +1756,8 @@ soundness-retraction ledger structurally instead of by prose.
 | Taint tracking: `Tainted<T>` flow rule, `Tainted`/`Validated` wrappers (`E_TAINT`) | done |
 | Foreign results `Tainted` by default; trusted-tier results clean | done |
 | Taint through `let` bindings and `when`/`dispatch` branch joins; no runtime cost | done |
-| Routes as runnable entry points, real-data bindings | M5b+ |
+| Routes as runnable entry points (no socket; RUN-1 `--route`) | done |
+| Real-data bindings | future |
 | C backend: one C function per `fn`, `bel_val` tagged-union runtime | done |
 | C runtime: splitmix64 ScratchDb, Go-compatible PCG, fs/db/clock/random/print/audit | done |
 | Differential testing: `belay run` vs compiled binary, byte-identical | done |
@@ -2347,8 +2367,10 @@ generalization, and the Lean-formalizable `--verdict` kernel are reserved for
 later milestones. The gym has no net and no real-data bindings, generic (not
 schema-derived) ScratchDb rows; capability dispatch reads the declared world
 tables with a name-based fallback for undeclared heads; only the `demo` world
-has a runtime, so a project-declared world is check-time only; routes are not
-runnable entry points yet. **Channels (M27) are the substrate, not
+has a runtime, so a project-declared world is check-time only. Routes are now
+runnable entry points without a socket (`belay run --route 'METHOD /path'
+[--param name=value]...`, RUN-1); the network listener is RUN-2.
+**Channels (M27) are the substrate, not
 concurrency**: there is no `spawn` or closure/task substrate yet, so a channel
 is a sequential buffered FIFO, and an unbuffered rendezvous is `E_RUNTIME`
 until a scheduler lands in M28. The proof fragment has no channel theory, so
@@ -2448,7 +2470,10 @@ belay/
   cmd/belay/policy.go        # M39 .belay-policy enforcement (E_POLICY) and the loud
                              #   grant/authorization preamble for governed flags;
                              #   M42: E_POLICY aborts write a citable grant request
-  cmd/belay/run.go           # `run`: check, then interpret in the gym
+  cmd/belay/run.go           # `run`: check, then interpret in the gym; RUN-1
+                             #   `--route 'METHOD /path'` + repeatable `--param`
+  cmd/belay/run_route_test.go # RUN-1: seeded login, taint rule, IDOR refusal,
+                             #   dispatch accounting, D-RESP, determinism
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit;
@@ -2494,6 +2519,7 @@ belay/
   syntax/chan_test.go        # M27: chan<T> parse/canonical form, bare chan, the
                              #   Base channel surface
   syntax/parse.go            # table-free recursive descent + route-name checks;
+                             #   RUN-1 RouteEntries is the shared route identity;
                              #   law claim terms share the body operator table (M12);
                              #   module headers, use imports, expose lists (M19);
                              #   inline `<T: Bound>` type params and `!` compound
@@ -2605,7 +2631,8 @@ belay/
   check/redteam_wave2_test.go # M26 wave-2 regressions: undeclared heads, deep
                              #   print taint, route taint, arity, opaque `when`
   interp/interp.go           # tree-walking evaluator, fuel, call depth, when/dispatch;
-                             #   M28a RunEntry runs the main task then drains + audits
+                             #   M28a RunEntry runs the main task then drains + audits;
+                             #   RUN-1 runEntryFunc is shared by fn main and routes
   interp/records.go          # M14b runtime: construction, update, enums, guards
   interp/collections.go      # M15 runtime: List/Map values, methods, comprehensions
   interp/outcome.go          # M16 Result values: resultOK/resultErr (Base enums);
@@ -2623,7 +2650,11 @@ belay/
                              #   close, deterministic round-trip, forged-handle guard;
                              #   M28a capacity-0 rendezvous boundary
   interp/env.go              # lexical runtime environments
-  interp/program.go          # positioned body loading and entry selection
+  interp/program.go          # positioned body loading and entry selection; RUN-1
+                             #   Route table (method/path → checked body)
+  interp/route.go            # RUN-1: RunRoute, D-ROUTE request binding, the
+                             #   harness-only Principal refusal, MapRouteResponse
+                             #   (D-RESP; reused by RUN-2's socket)
   interp/gym.go              # gym: fs, db, clock, random, print, audit, net stub;
                              #   M27 channel store + verbs; M28a rendezvous waiters,
                              #   task table, scheduler stream, Spawn capability;
@@ -2878,9 +2909,11 @@ Lean-formalizable kernel behind it is not built yet.
   `cwd` scoping rather than a virtual tree, whole-network coarsening for
   declared `net.*` bounds, and a trusted tier whose bounds rest on the audit.
   Generic in-process trusted foreigns are future work.
-- `belay run` entry parameters must be capabilities; there is no seedable
-  source for `Int` or `String` entry parameters yet. Routes are not runnable
-  entry points; `fn` only.
+- `belay run` `fn` entry parameters must be capabilities; there is no seedable
+  source for `Int` or `String` `fn` entry parameters yet. Routes ARE runnable
+  without a socket (RUN-1: `--route 'METHOD /path' --param name=value`), and
+  route parameters do bind request strings, typed `Int`/`Bool`, capabilities,
+  sessions, and harness-sealed Principals. The network listener is RUN-2.
 - The C backend has the same entry restriction and the same fragment. Foreigns
   are rejected at build time (`E_BUILD`), channels are rejected too
   (`E_BUILD` "channels are interpreter-only at M27"), `NetCapability` compiles

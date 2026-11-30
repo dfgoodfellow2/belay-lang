@@ -844,6 +844,21 @@ func NoMain(line, col int, fns []string) *Err {
 	return newErr(ENoMain, line, col, "no entry point: no `fn main` and not exactly one function", hints)
 }
 
+// NoMainRoute builds an E_NO_MAIN diagnostic for a program that declares routes
+// but no `fn main`. Routes are addressable only through `--route`, so the
+// refusal teaches the invocation instead of pretending the file is empty.
+func NoMainRoute(line, col int, routes []string) *Err {
+	hints := []string{
+		"this program declares routes, not `fn main`",
+		"run a declared route with `belay run --route 'METHOD /path'`",
+	}
+	if len(routes) > 0 {
+		hints = append(hints, "declared routes: "+joinComma(routes))
+	}
+	return newErr(ENoMain, line, col,
+		"no entry point: routes are addressable with `--route`, and no `fn main` was declared", hints)
+}
+
 // NameCollision builds an E_COLLISION diagnostic for a duplicate top-level
 // name in a multi-file project. kind names the declaration form ("fn",
 // "route", "foreign", "verb", or "scope"). The later declaration is at
@@ -904,6 +919,21 @@ func TaintedFlow(line, col int, got, want string, sourceLine, sourceCol int) *Er
 	}
 	return newErr(ETaint, line, col,
 		"tainted value flows into validated position: got `"+got+"`, want `"+want+"`", hints)
+}
+
+// RouteParamTaint builds an E_TAINT diagnostic for a request-bound route
+// parameter declared as a clean `String`. HTTP input is hostile by definition:
+// it must enter as `Tainted<String>`, or a route body can launder it into a
+// trusted position. Typed parameters (`Int`, `Bool`) parse from the request and
+// need no taint mark.
+func RouteParamTaint(line, col int, route, param string) *Err {
+	hints := []string{
+		"request data is hostile by definition: declare it `Tainted<String>`",
+		"`" + param + ": Tainted<String>` keeps the taint until an explicit validate/sanitize step",
+		"typed request parameters (`Int`, `Bool`) parse from the request and need no taint mark",
+	}
+	return newErr(ETaint, line, col,
+		"route `"+route+"` parameter `"+param+"` is a clean `String`", hints)
 }
 
 // GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares an

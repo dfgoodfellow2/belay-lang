@@ -1896,6 +1896,42 @@ type RouteInfo struct {
 	Col    int
 }
 
+// RouteEntry is one route in the shared derivation. The checker's route law
+// and the interpreter's dispatch table both read this table, so check and run
+// agree on exactly which routes exist (D-DISPATCH): no route can run that was
+// not enumerated, and no checked route is missing from the law.
+type RouteEntry struct {
+	Method string
+	Path   string
+	Name   string // EffectiveRouteName
+	Decl   *RouteDecl
+}
+
+// RouteEntries derives every route in files, in declaration order. It is the
+// single source of route identity: run dispatch, the derived route law, and
+// the collision check all address routes through it.
+func RouteEntries(files ...*File) []RouteEntry {
+	var entries []RouteEntry
+	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			r, ok := d.(*RouteDecl)
+			if !ok {
+				continue
+			}
+			entries = append(entries, RouteEntry{
+				Method: r.Method,
+				Path:   r.Path,
+				Name:   EffectiveRouteName(r),
+				Decl:   r,
+			})
+		}
+	}
+	return entries
+}
+
 // RouteInfos derives the effective function name of every route in f, in
 // declaration order. src must be the source that produced f; it is re-lexed
 // only to recover the position of each `route` keyword. Re-lexing is safe

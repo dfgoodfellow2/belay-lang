@@ -15,6 +15,60 @@ import (
 	"github.com/belay-lang/belay/interp"
 )
 
+// paramFlag collects repeatable `--param name=value` route parameters. A
+// duplicate name is refused: route binding is by name, so a repeat is a typo,
+// not a later override.
+type paramFlag map[string]string
+
+func (p paramFlag) String() string {
+	if len(p) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(p))
+	for name := range p {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+p[name])
+	}
+	return strings.Join(parts, ",")
+}
+
+func (p paramFlag) Set(s string) error {
+	name, value, ok := strings.Cut(s, "=")
+	if !ok || name == "" {
+		return fmt.Errorf("want name=value, got %q", s)
+	}
+	if _, dup := p[name]; dup {
+		return fmt.Errorf("duplicate parameter %q", name)
+	}
+	p[name] = value
+	return nil
+}
+
+// parseRouteSpec parses `METHOD /path`. Route paths match the declaration
+// exactly; `:params` are bound by name through --param, not substituted into
+// the path.
+func parseRouteSpec(s string) (method, path string, err error) {
+	fields := strings.Fields(s)
+	if len(fields) != 2 {
+		return "", "", fmt.Errorf("want 'METHOD /path', got %q", s)
+	}
+	method = strings.ToUpper(fields[0])
+	switch method {
+	case "GET", "POST", "PUT", "DELETE":
+	default:
+		return "", "", fmt.Errorf("want GET, POST, PUT, or DELETE, got %q", fields[0])
+	}
+	path = fields[1]
+	if !strings.HasPrefix(path, "/") {
+		return "", "", fmt.Errorf("route path starts with `/`, got %q", path)
+	}
+	return method, path, nil
+}
+
 // foreignFlag collects repeatable `--foreign NAME=path` mappings. A mapping
 // binds one declared foreign to the binary the harness spawns for it.
 type foreignFlag map[string]string
@@ -70,8 +124,11 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	world := fs.String("world", "demo", "capability world to run in (M18b); `demo` always runs, a project world runs when it declares fs roots")
 	as := fs.String("as", "", "test-harness identity: student|teacher|admin; demo world only, loudly printed and audited")
 	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
+	routeSpec := fs.String("route", "", "execute one declared route: 'METHOD /path' (RUN-1, no sockets)")
+	params := paramFlag{}
+	fs.Var(params, "param", "route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]...] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -81,6 +138,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *fuel <= 0 {
 		fmt.Fprintln(stderr, "belay run: --fuel must be positive")
+		return 2
+	}
+	var routeMethod, routePath string
+	if *routeSpec != "" {
+		var rerr error
+		routeMethod, routePath, rerr = parseRouteSpec(*routeSpec)
+		if rerr != nil {
+			fmt.Fprintf(stderr, "belay run: --route %v\n", rerr)
+			return 2
+		}
+	} else if len(params) > 0 {
+		fmt.Fprintln(stderr, "belay run: --param needs --route 'METHOD /path'")
 		return 2
 	}
 	if *foreignTimeout <= 0 {
@@ -344,7 +413,53 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	// RUN-1/D-DISPATCH: the preamble accounts every route as checked and
+	// dispatchable. The table is the checker's own derivation, so this line is
+	// the run's proof that no route can execute without being enumerated.
+	if len(prog.Routes) > 0 {
+		if _, err := fmt.Fprintf(stdout, "routes: %d checked and dispatchable [%s]\n",
+			len(prog.Routes), strings.Join(prog.RouteNames(), ", ")); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
+		}
+	}
+
 	in := interp.New(prog, gym, interp.Options{Fuel: *fuel})
+
+	if *routeSpec != "" {
+		if rt := prog.Route(routeMethod, routePath); rt == nil {
+			hints := []string{"pass `--route 'METHOD /path'` naming a declared route"}
+			if names := prog.RouteNames(); len(names) > 0 {
+				hints = append([]string{"declared routes: " + strings.Join(names, ", ")}, hints...)
+			} else {
+				hints = append([]string{"this program declares no routes"}, hints...)
+			}
+			writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+				"no declared route matches `"+routeMethod+" "+routePath+"`", hints...))
+			return 2
+		}
+		value, rerr := in.RunRoute(routeMethod, routePath, params)
+		if rerr != nil {
+			writeDiagnostics(stderr, rerr)
+			return 4
+		}
+		resp := interp.MapRouteResponse(value)
+		if resp.Status == interp.RouteStatusOK {
+			if _, err := fmt.Fprintln(stdout, interp.Render(resp.Value)); err != nil {
+				fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		// D-RESP non-socket form: a mapped failure is structured output with
+		// no internal detail. RUN-2's listener reuses the same mapping.
+		if _, err := fmt.Fprintf(stdout, "{\"status\":%d,\"error\":\"%s\"}\n", resp.Status, resp.Error); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	value, rerr := in.RunEntry()
 	if rerr != nil {
 		writeDiagnostics(stderr, rerr)

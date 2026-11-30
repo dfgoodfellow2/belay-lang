@@ -2,6 +2,7 @@ package interp
 
 import (
 	"sort"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -18,12 +19,32 @@ type Func struct {
 	Line, Col  int
 }
 
+// Route is one addressable route: its HTTP coordinate and the checked function
+// body it expands to. A route body is a fn body, so execution reuses the same
+// binder and invoke path as RunEntry. The dispatch table is built from the
+// checker's own derivation (syntax.RouteEntries), so a route cannot run unless
+// it was checked and enumerated (D-DISPATCH).
+type Route struct {
+	Method string
+	Path   string
+	Fn     *Func
+}
+
+// Label renders the route's HTTP coordinate for diagnostics and the preamble.
+func (r *Route) Label() string {
+	if r == nil {
+		return ""
+	}
+	return r.Method + " " + r.Path
+}
+
 // Program is a file prepared for interpretation: runnable functions plus the
 // declared foreign names, so a call can be refused with the M5 hint instead of
 // an unknown-symbol error.
 type Program struct {
 	Fns      map[string]*Func
 	Order    []*Func // declaration order, for deterministic entry selection
+	Routes   []*Route
 	Foreigns map[string]*syntax.ForeignDecl
 	Types    map[string]*TypeInfo
 	// FieldObligations is the checker's set of required runtime field-claim
@@ -135,10 +156,29 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 			}
 			p.Fns[x.Name] = fn
 		case *syntax.RouteDecl:
-			// Routes are functions viewed from the HTTP altitude. The gym
-			// runs `fn` entry points only; consume the block so later
-			// positions stay aligned.
-			takeBlock(blocks, &bi)
+			// A route is a function viewed from the HTTP altitude. Preserve
+			// its checked body with real positions, exactly as a fn body, so
+			// `belay run --route` executes through the same machinery.
+			bs, ok := takeBlock(blocks, &bi)
+			if !ok {
+				continue
+			}
+			body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col)
+			if err != nil {
+				return nil, err
+			}
+			p.Routes = append(p.Routes, &Route{
+				Method: x.Method,
+				Path:   x.Path,
+				Fn: &Func{
+					Name:   syntax.EffectiveRouteName(x),
+					Params: x.Params,
+					Return: x.Return,
+					Body:   body,
+					Line:   bs.Line,
+					Col:    bs.Col,
+				},
+			})
 		case *syntax.ForeignDecl:
 			p.Foreigns[x.Name] = x
 		}
@@ -156,6 +196,9 @@ func (p *Program) Entry() (*Func, *belayerr.Err) {
 	if len(p.Order) == 1 {
 		return p.Order[0], nil
 	}
+	if len(p.Order) == 0 && len(p.Routes) > 0 {
+		return nil, belayerr.NoMainRoute(1, 1, p.RouteNames())
+	}
 	names := make([]string, len(p.Order))
 	for i, fn := range p.Order {
 		names[i] = fn.Name
@@ -169,6 +212,30 @@ func (p *Program) FunctionNames() []string {
 	names := make([]string, len(p.Order))
 	for i, fn := range p.Order {
 		names[i] = fn.Name
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Route finds the declared route at method+path. Matching is exact against the
+// declared path pattern (parameters are supplied by name, not substituted into
+// the path), and the method is case-insensitive. A miss returns nil; callers
+// turn that into the route-law refusal.
+func (p *Program) Route(method, path string) *Route {
+	for _, r := range p.Routes {
+		if strings.EqualFold(r.Method, method) && r.Path == path {
+			return r
+		}
+	}
+	return nil
+}
+
+// RouteNames returns every declared route as `METHOD /path`, sorted, for the
+// dispatch-accounting preamble and for a mismatch diagnostic.
+func (p *Program) RouteNames() []string {
+	names := make([]string, len(p.Routes))
+	for i, r := range p.Routes {
+		names[i] = r.Label()
 	}
 	sort.Strings(names)
 	return names

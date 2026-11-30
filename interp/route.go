@@ -1,0 +1,250 @@
+package interp
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// This file is RUN-1: route execution without sockets. A route is a checked fn
+// body addressed by its declared HTTP coordinate. Execution reuses the entry
+// binder and runEntryFunc, so there is no second evaluation semantics.
+//
+// Binding is the ratified D-ROUTE law:
+//
+//   - request parameters bind by name;
+//   - a `Tainted<String>` parameter binds the request text as a plain
+//     StringValue (taint is static: the declared type carries it into the body);
+//   - a typed parameter (`Int`, `Bool`) parses or fails with a diagnostic that
+//     names the route and the parameter;
+//   - capabilities and sessions bind by declaration (a session starts Guest);
+//   - `Principal<Role>` binds only from the harness (`--as`, or the annotation
+//     fallback). Request data can NEVER construct one: the IDOR invariant is a
+//     loud refusal, not a silent ignore.
+//
+// The dispatch table is Program.Routes, built from syntax.RouteEntries, the
+// same derivation the checker's route law reads. No route runs that was not
+// checked and enumerated (D-DISPATCH).
+
+// RunRoute executes the declared route at method+path with the supplied
+// request parameters. It is deterministic: the same program, route, params,
+// and seed produce byte-identical output.
+func (in *Interp) RunRoute(method, path string, params map[string]string) (Value, *belayerr.Err) {
+	rt := in.prog.Route(method, path)
+	if rt == nil {
+		want := strings.ToUpper(strings.TrimSpace(method)) + " " + path
+		hints := make([]string, 0, 3)
+		if names := in.prog.RouteNames(); len(names) > 0 {
+			hints = append(hints, "declared routes: "+strings.Join(names, ", "))
+		} else {
+			hints = append(hints, "this program declares no routes")
+		}
+		hints = append(hints,
+			"pass `--route 'METHOD /path'` naming a declared route",
+			"route parameters are supplied with `--param name=value`")
+		return nil, belayerr.Runtime(1, 1,
+			"no declared route matches `"+want+"`", hints...)
+	}
+	args, berr := in.bindRouteArgs(rt, params)
+	if berr != nil {
+		return nil, berr
+	}
+	return in.runEntryFunc(rt.Fn, args)
+}
+
+// bindRouteArgs binds one route's parameters from the request map and the gym.
+// It refuses request data aimed at an authority parameter: identity, a session,
+// and capabilities are minted by the harness or declared, never by the request.
+func (in *Interp) bindRouteArgs(rt *Route, req map[string]string) ([]Value, *belayerr.Err) {
+	fn := rt.Fn
+	args := make([]Value, len(fn.Params))
+	declared := make(map[string]bool, len(fn.Params))
+	declaredList := make([]string, 0, len(fn.Params))
+
+	for i, p := range fn.Params {
+		declared[p.Name] = true
+		declaredList = append(declaredList, p.Name+" ("+typeLabel(p.Type)+")")
+		raw, supplied := req[p.Name]
+
+		if _, ok := principalRole(p.Type); ok {
+			if supplied {
+				return nil, routeParamErr(rt, p.Name,
+					"is `"+typeLabel(p.Type)+"`; identity is minted only by the harness (`--as`), never from request data")
+			}
+			write := principalWriteFlag(p.Type)
+			if in.gym.asRole != "" {
+				args[i] = in.gym.principalForRole(in.gym.asRole, write)
+			} else {
+				args[i] = in.gym.PrincipalFor(p.Type, p.Name)
+			}
+			continue
+		}
+		if state, ok := sessionState(p.Type); ok {
+			if supplied {
+				return nil, routeParamErr(rt, p.Name,
+					"is `"+typeLabel(p.Type)+"`; a session is bound by the gym, never from request data")
+			}
+			args[i] = SessionValue{State: state}
+			continue
+		}
+		if in.gym.Bindable(p.Type) {
+			if supplied {
+				return nil, routeParamErr(rt, p.Name,
+					"is the capability `"+typeLabel(p.Type)+"`; capabilities bind by declaration, never from request data")
+			}
+			args[i] = in.gym.CapabilityFor(p.Type, p.Name)
+			continue
+		}
+		if !supplied {
+			return nil, routeParamErr(rt, p.Name,
+				"was not supplied; pass `--param "+p.Name+"=...`",
+				"declared parameters: "+strings.Join(declaredList, ", "))
+		}
+		v, err := bindRequestValue(rt, p, raw)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
+	}
+
+	var unknown []string
+	for name := range req {
+		if !declared[name] {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
+			"route `"+rt.Label()+"` has no parameter `"+unknown[0]+"`",
+			"declared parameters: "+strings.Join(declaredList, ", "),
+			"supply only declared parameters with `--param name=value`")
+	}
+	return args, nil
+}
+
+// bindRequestValue converts one request string to the parameter's declared
+// type. Taint is a static property, so an unwrapped `Tainted<String>` is a
+// plain StringValue at runtime; a bare clean String is refused here as a
+// fail-closed backstop (the checker already refuses it).
+func bindRequestValue(rt *Route, p syntax.Param, raw string) (Value, *belayerr.Err) {
+	t := requestType(p.Type)
+	if t == nil {
+		return nil, routeParamErr(rt, p.Name, "has an unknown type")
+	}
+	if t.Kind == syntax.TypeName && t.Name == "String" {
+		if !isTaintedType(p.Type) {
+			return nil, routeParamErr(rt, p.Name,
+				"is a clean `String`; request data enters as `Tainted<String>`",
+				"declare it `"+p.Name+": Tainted<String>`")
+		}
+		return StringValue(raw), nil
+	}
+	if t.Kind == syntax.TypeName && t.Name == "Int" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
+				"route `"+rt.Label()+"` parameter `"+p.Name+"` is not an Int: "+strconv.Quote(raw),
+				"typed route parameters parse from the request; supply a 64-bit signed integer",
+				"e.g. `--param "+p.Name+"=42`")
+		}
+		return IntValue(n), nil
+	}
+	if t.Kind == syntax.TypeName && t.Name == "Bool" {
+		switch raw {
+		case "true":
+			return BoolValue(true), nil
+		case "false":
+			return BoolValue(false), nil
+		}
+		return nil, routeParamErr(rt, p.Name,
+			"is not a Bool: "+strconv.Quote(raw),
+			"supply `true` or `false`")
+	}
+	return nil, routeParamErr(rt, p.Name,
+		"has type `"+typeLabel(p.Type)+"`, which is not request-bindable",
+		"request parameters bind `Tainted<String>`, `Int`, or `Bool`")
+}
+
+// routeParamErr builds a binding diagnostic that always names the route and the
+// parameter, so a caller can repair the invocation without reading the program.
+func routeParamErr(rt *Route, param, detail string, extra ...string) *belayerr.Err {
+	hints := append([]string{"route parameters bind by name from `--param name=value`"}, extra...)
+	return belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
+		"route `"+rt.Label()+"` parameter `"+param+"` "+detail, hints...)
+}
+
+// requestType unwraps `Tainted<T>` to T. Taint is static-only; binding never
+// strips anything at runtime because there is no runtime tag to strip.
+func requestType(t *syntax.Type) *syntax.Type {
+	for t != nil && t.Kind == syntax.TypeName && t.Name == "Tainted" && len(t.Args) == 1 {
+		t = t.Args[0]
+	}
+	return t
+}
+
+// isTaintedType reports whether a parameter type is Tainted anywhere at the top
+// level (including a union alternative).
+func isTaintedType(t *syntax.Type) bool {
+	if t == nil {
+		return false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if isTaintedType(alt) {
+				return true
+			}
+		}
+		return false
+	}
+	return t.Kind == syntax.TypeName && t.Name == "Tainted"
+}
+
+// D-RESP (non-socket form) maps a route body's value to a response. The socket
+// mode (RUN-2) reuses this mapping: transport changes, semantics do not.
+const (
+	RouteStatusOK           = 200
+	RouteStatusUnauthorized = 401
+	RouteStatusNotFound     = 404
+	RouteStatusInternal     = 500
+)
+
+// RouteResponse is the non-socket response for one executed route. Value is set
+// for a 200; Error names the stable public outcome for a mapped failure. A 500
+// deliberately carries no internal detail.
+type RouteResponse struct {
+	Status int
+	Value  Value
+	Error  string
+}
+
+// MapRouteResponse applies D-RESP:
+//
+//	Result.ok(v)                 -> 200, v
+//	Result.err(AuthError.denied) -> 401
+//	Result.err(LookupError.missing) -> 404
+//	anything else (including other Result.err cases) -> coarse 500
+//
+// A non-Result route value is a successful body and maps to 200.
+func MapRouteResponse(v Value) RouteResponse {
+	if e, ok := v.(EnumValue); ok && e.Type == baseResultType {
+		switch e.Case {
+		case "ok":
+			return RouteResponse{Status: RouteStatusOK, Value: e.Payload}
+		case "err":
+			if p, ok := e.Payload.(EnumValue); ok {
+				switch {
+				case p.Type == "AuthError" && p.Case == "denied":
+					return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.denied"}
+				case p.Type == baseLookupErrorType && p.Case == "missing":
+					return RouteResponse{Status: RouteStatusNotFound, Error: "LookupError.missing"}
+				}
+			}
+			return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+		}
+	}
+	return RouteResponse{Status: RouteStatusOK, Value: v}
+}

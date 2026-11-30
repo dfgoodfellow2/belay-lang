@@ -783,6 +783,26 @@ func (c *checker) checkScopedKey(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 
 // --- R7: the world blanket and route policy ------------------------------
 
+// routeParamCleanString reports whether a request-bound parameter is declared
+// as a bare clean `String` (or has one as a union alternative). Such a
+// parameter would accept hostile HTTP text as trusted: RUN-1 refuses it at
+// check time. `Tainted<String>`, typed scalars, and authority parameters are
+// not clean strings.
+func routeParamCleanString(t *syntax.Type) bool {
+	if t == nil {
+		return false
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			if routeParamCleanString(alt) {
+				return true
+			}
+		}
+		return false
+	}
+	return t.Kind == syntax.TypeName && t.Name == "String"
+}
+
 // routeIdentityInfo summarizes a route's principal parameters.
 func routeIdentityInfo(params []syntax.Param) (has, write bool) {
 	for _, p := range params {
@@ -896,6 +916,20 @@ func (c *checker) checkRoutePolicy(x *syntax.RouteDecl, site syntax.DeclSite) {
 	routeName := x.Path
 	anonymous := x.Public || x.PublicWrite
 
+	// RUN-1: a request-bound string parameter is hostile by definition. It
+	// must enter as `Tainted<String>`; a bare `String` would launder HTTP input
+	// into a trusted position at the declaration. Typed parameters (`Int`,
+	// `Bool`) parse from the request and need no taint mark.
+	for _, p := range x.Params {
+		typ := FromSyntax(p.Type)
+		if typ.Unknown || c.auth.IsAuthority(typ) || containsHead(p.Type, "Session") || containsHead(p.Type, "Principal") {
+			continue
+		}
+		if routeParamCleanString(p.Type) {
+			c.add(belayerr.RouteParamTaint(site.Line, site.Col, x.Method+" "+x.Path, p.Name))
+		}
+	}
+
 	// 1. Identity is the default. A route with no Principal must say why.
 	if !hasP {
 		if param, typ, boundBy, ok := c.boundParam(x.Params); ok {
@@ -1005,23 +1039,17 @@ func (c *checker) checkRoutePolicy(x *syntax.RouteDecl, site syntax.DeclSite) {
 // proof that no route is unaccounted. It is computed from declarations, never
 // authored, so it cannot be forgotten or weakened.
 func RouteLaw(files ...*syntax.File) string {
-	var total, public, publicWrite int
-	for _, f := range files {
-		if f == nil {
-			continue
+	// D-DISPATCH: the law reads the SAME derivation the interpreter uses to
+	// dispatch a route. The enumeration is the proof; there is no second list
+	// that could drift from it.
+	total, public, publicWrite := 0, 0, 0
+	for _, e := range syntax.RouteEntries(files...) {
+		total++
+		if e.Decl.Public {
+			public++
 		}
-		for _, d := range f.Decls {
-			r, ok := d.(*syntax.RouteDecl)
-			if !ok {
-				continue
-			}
-			total++
-			if r.Public {
-				public++
-			}
-			if r.PublicWrite {
-				publicWrite++
-			}
+		if e.Decl.PublicWrite {
+			publicWrite++
 		}
 	}
 	return fmt.Sprintf("no_route_without_identity: %d routes, %d public, %d public_write, all accounted",

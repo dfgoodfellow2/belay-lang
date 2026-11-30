@@ -107,6 +107,13 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 		}
 		args[i] = in.gym.CapabilityFor(p.Type, p.Name)
 	}
+	return in.runEntryFunc(fn, args)
+}
+
+// runEntryFunc runs one already-bound function as the run's MAIN task. Both
+// `fn main` and a `--route` handler enter here, so route execution has exactly
+// the same task, fuel, drain, and crash semantics as a normal run.
+func (in *Interp) runEntryFunc(fn *Func, args []Value) (Value, *belayerr.Err) {
 	main := in.gym.newTask(fn.Name, fn, args, fn.Line, fn.Col)
 	main.started = true
 	in.current = main

@@ -3187,6 +3187,71 @@ route POST /signup public_write
   `no_route_without_identity: N routes, M public, K public_write, all accounted`.
   It is computed by enumeration, not authored, so it cannot be forgotten.
 
+### RUN-1: route execution (no sockets)
+
+A route is addressable at run time without a socket or listener:
+
+```console
+$ belay run testdata/identity/login_gym.belay \
+    --route 'POST /login' \
+    --param email=student@demo.belay --param secret=demo-student
+routes: 1 checked and dispatchable [POST /login]
+<session Student>
+```
+
+`--route` takes `METHOD /path`, matched exactly against the program's declared
+routes; `:params` are not substituted into the path. Request values bind by name
+through repeatable `--param name=value`. A route-only program with no `--route`
+is still `E_NO_MAIN`, but the diagnostic names `--route` and the declared routes
+instead of pretending the file is empty.
+
+**Binding (D-ROUTE).** A route body is a checked `fn` body, so it executes
+through the same binder and task machinery as `fn main`; there is no second
+evaluation semantics.
+
+- **Request strings are tainted by declaration.** A request-bound `String`
+  parameter MUST be declared `Tainted<String>`. HTTP input is hostile by
+  definition, so a clean `String` parameter is a laundering hole and is refused
+  at **check time** with `E_TAINT`, naming the route and the parameter. Taint is
+  static, so the runtime binds a plain `StringValue`; the declared type carries
+  the taint into the body, and no runtime tag is needed (or stripped).
+- **Typed parameters parse or fail.** `Int` (and `Bool`) parameters parse from
+  the request text. A parse failure is a local `E_RUNTIME` naming the route and
+  the parameter, never a silent zero.
+- **Capabilities and sessions bind by declaration.** A capability parameter is
+  supplied by the world's gym tables; a `Session<State>` starts in its declared
+  guest state (a non-socket run has no inbound cookie). Request data aimed at
+  either parameter is refused.
+- **Principal is harness-sealed (the IDOR invariant).** `Principal<Role>` is
+  minted only by the harness boundary: `--as` when present, otherwise the
+  parameter annotation's role. It is NEVER constructed from request data. A
+  `--param` naming a Principal parameter is a loud refusal, so a route
+  parameter can never become an identity.
+
+**Dispatch accounting (D-DISPATCH).** `syntax.RouteEntries` is the one route
+derivation; `check.RouteLaw` and the interpreter's dispatch table both read it.
+The run preamble accounts every route as checked and dispatchable, and a
+requested method/path that is not in the law is a loud refusal listing the
+declared routes. No route runs that was not checked.
+
+**Response mapping (D-RESP, non-socket form).** A route body's value maps to a
+response deterministically:
+
+| Body value | Response |
+|---|---|
+| `Result.ok(v)` | 200, the run value `v` on stdout |
+| `Result.err(AuthError.denied)` | 401, `{"status":401,"error":"AuthError.denied"}` |
+| `Result.err(LookupError.missing)` | 404, `{"status":404,"error":"LookupError.missing"}` |
+| anything else (including other `Result.err` cases) | coarse 500, `{"status":500,"error":"internal"}`, no internal detail |
+| a non-`Result` value | 200, the value |
+
+The mapping lives in `interp.MapRouteResponse`. **The socket is RUN-2**: the
+listener reuses this exact mapping; only the transport changes.
+
+**Determinism.** Same program + same `--route`/`--param` + same seed produces
+byte-identical output. This non-socket mode is the deterministic test surface;
+RUN-2 is integration-tested over a socket.
+
 ### `Session` typestate and `E_SESSION`
 
 ```belay
