@@ -25,10 +25,28 @@ const DefaultDBFileName = "belay.sqlite"
 // existing ancestor resolves inside a root.
 func (p *Program) ResolveDBPath(raw string, roots []string) (string, *belayerr.Err) {
 	if len(roots) == 0 {
+		// The demo world is the deterministic test surface and has no declared
+		// roots. There, an EXPLICIT absolute --db-path is the harness affordance
+		// (the temp .sqlite file the caller names). A project world always
+		// confines the file to a declared fs_root.
+		if p != nil && p.World == "demo" && raw != "" && filepath.IsAbs(raw) {
+			clean := filepath.Clean(raw)
+			parent, err := filepath.EvalSymlinks(filepath.Dir(clean))
+			if err == nil {
+				if info, derr := os.Stat(parent); derr == nil && info.IsDir() {
+					return filepath.Join(parent, filepath.Base(clean)), nil
+				}
+			}
+			return "", belayerr.WorldDefect(1, 1,
+				"the demo data file's parent directory does not exist",
+				"pass --db-path with an absolute path in an existing directory",
+				"the demo world creates the file, not its parent directory")
+		}
 		return "", belayerr.WorldDefect(1, 1,
 			"the data foreign needs a world with a declared fs_root",
 			"the database file is confined to a declared root, like every real-fs write",
-			"declare a root: `world local { fs_root: \"./data\" ... }`")
+			"declare a root: `world local { fs_root: \"./data\" ... }`",
+			"or run in the demo world with an explicit absolute --db-path (test surface)")
 	}
 	if raw == "" {
 		raw = DefaultDBFileName

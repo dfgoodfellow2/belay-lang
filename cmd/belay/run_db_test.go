@@ -1,0 +1,255 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/belay-lang/belay/check"
+	"github.com/belay-lang/belay/syntax"
+)
+
+var (
+	dbBinaryOnce sync.Once
+	dbBinaryPath string
+	dbBinaryErr  error
+)
+
+// belayDBBinary builds cmd/belay-db once per test process. The CLI tests spawn
+// the real binary the harness would spawn; the fixture stays honest.
+func belayDBBinary(t *testing.T) string {
+	t.Helper()
+	dbBinaryOnce.Do(func() {
+		wd, err := os.Getwd()
+		if err != nil {
+			dbBinaryErr = err
+			return
+		}
+		root := filepath.Dir(filepath.Dir(wd))
+		dir, err := os.MkdirTemp("", "belay-db-cli-")
+		if err != nil {
+			dbBinaryErr = err
+			return
+		}
+		out := filepath.Join(dir, "belay-db")
+		cmd := exec.Command("go", "build", "-o", out, "./cmd/belay-db")
+		cmd.Dir = root
+		if build, err := cmd.CombinedOutput(); err != nil {
+			dbBinaryErr = err
+			t.Logf("go build output: %s", build)
+			return
+		}
+		dbBinaryPath = out
+	})
+	if dbBinaryErr != nil {
+		t.Fatalf("build belay-db: %v", dbBinaryErr)
+	}
+	return dbBinaryPath
+}
+
+// writeDBRepo lays out a repo with the human-owned policy, a real
+// `.belay-audit` pin for go.sqlite, and the program. It returns the program
+// path and the repo root.
+func writeDBRepo(t *testing.T, name, content string, grants ...string) (program, root string) {
+	t.Helper()
+	program = writeRepoProgram(t, name, content, grants...)
+	root = filepath.Dir(filepath.Dir(program))
+
+	f, err := syntax.Parse(name, []byte(content))
+	if err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	var audit string
+	for _, d := range f.Decls {
+		if fd, ok := d.(*syntax.ForeignDecl); ok && fd.Name == "go.sqlite" {
+			audit = "trusted go.sqlite hash " + check.ForeignHash(fd) + "\n"
+		}
+	}
+	if audit == "" {
+		t.Fatal("fixture has no go.sqlite declaration")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".belay-audit"), []byte(audit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return program, root
+}
+
+func dbFixture(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(fixture(filepath.Join("identity", "db_sqlite.belay")))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return string(raw)
+}
+
+// TestRunDBDemoScopedRead is the CLI end-to-end: the demo world binds s1
+// through `--as`, the mapped go.sqlite foreign answers from a REAL .sqlite
+// file, and the row comes back with the seeded owner atom.
+func TestRunDBDemoScopedRead(t *testing.T) {
+	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	bin := belayDBBinary(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", dbPath,
+		"--route", "POST /student/:id/report", "--param", "id=1",
+		program)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if !strings.Contains(stdout, "db: go.sqlite (sqlite foreign, persistent)") {
+		t.Fatalf("stdout = %q, want the data-backend preamble", stdout)
+	}
+	if !strings.Contains(stdout, "Row{id: 1,") || !strings.Contains(stdout, "owner: .s1") {
+		t.Fatalf("stdout = %q, want the owned row 1", stdout)
+	}
+
+	// The file is a real SQLite database, created under the configured path.
+	raw, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read db file: %v", err)
+	}
+	if len(raw) < 16 || string(raw[:16]) != "SQLite format 3\x00" {
+		t.Fatalf("db file is not SQLite: %q", raw[:min(16, len(raw))])
+	}
+}
+
+// TestRunDBDemoOutOfScopeIsMissing is the anti-oracle over real SQL: s1
+// asking for s2's row returns the SAME answer as a missing row (404), not a
+// denial that would reveal the row exists.
+func TestRunDBDemoOutOfScopeIsMissing(t *testing.T) {
+	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	bin := belayDBBinary(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", dbPath,
+		"--route", "POST /student/:id/report", "--param", "id=5",
+		program)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, `{"status":404,"error":"LookupError.missing"}`) {
+		t.Fatalf("stdout = %q, want the 404 missing mapping", stdout)
+	}
+}
+
+// TestRunDBDemoScopedCount reads the count through the scoped verb: s1 owns
+// four of the ten seeded rows.
+func TestRunDBDemoScopedCount(t *testing.T) {
+	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	bin := belayDBBinary(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", dbPath,
+		"--route", "POST /student/count",
+		program)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.HasSuffix(stdout, "4\n") {
+		t.Fatalf("stdout = %q, want the scoped count 4", stdout)
+	}
+}
+
+// TestRunDBUnmappedKeepsScratch is the regression: a run without --foreign is
+// byte-identical to the sandbox tier (all ten rows, no db preamble, no file).
+func TestRunDBUnmappedKeepsScratch(t *testing.T) {
+	program, root := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--route", "POST /student/count", program)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stdout, "db: go.sqlite") {
+		t.Fatalf("stdout = %q, want no data preamble on the ScratchDB tier", stdout)
+	}
+	// ScratchDB's scoped count for s1 is the same four rows the SQLite backend
+	// answers: the unmapped tier is unchanged, not a different shape.
+	if !strings.HasSuffix(stdout, "4\n") {
+		t.Fatalf("stdout = %q, want the sandbox scoped count 4", stdout)
+	}
+	if _, err := os.Stat(filepath.Join(root, "src", "data", "belay.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("unmapped run created a db file: %v", err)
+	}
+}
+
+// TestRunDBPathEscapeConfined pins the confinement: a --db-path that leaves the
+// declared root is E_FS_CONFINE before the foreign can spawn.
+func TestRunDBPathEscapeConfined(t *testing.T) {
+	const src = `world local {
+  fs_root: "./data"
+  capability DbCapability: DbRead
+}
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+fn main() -> Int
+{
+  0
+}
+`
+	program, root := writeDBRepo(t, "app.belay", src)
+	dataDir := filepath.Join(root, "src", "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := belayDBBinary(t)
+
+	code, _, stderr := runCLI(t, "",
+		"run", "--world", "local",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", "../escape.sqlite",
+		program)
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4 (stderr %q)", code, stderr)
+	}
+	err := decodeErr(t, stderr)
+	if err.Code != "E_FS_CONFINE" {
+		t.Fatalf("code = %s, want E_FS_CONFINE", err.Code)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "src", "escape.sqlite")); !os.IsNotExist(statErr) {
+		t.Fatalf("escaping db path created a file outside the root: %v", statErr)
+	}
+}
+
+// TestRunDBForeignCrashLoud pins the failure model at the CLI: a mapped child
+// that exits immediately is E_FOREIGN (exit 4), never a silent ScratchDB run.
+func TestRunDBForeignCrashLoud(t *testing.T) {
+	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	code, _, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite=/bin/true",
+		"--db-path", dbPath,
+		"--route", "POST /student/:id/report", "--param", "id=1",
+		program)
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4 (stderr %q)", code, stderr)
+	}
+	err := decodeErr(t, stderr)
+	if err.Code != "E_FOREIGN" {
+		t.Fatalf("code = %s, want E_FOREIGN", err.Code)
+	}
+	if !strings.Contains(err.Msg, "did not start") && !strings.Contains(err.Msg, "connection lost") {
+		t.Fatalf("message = %q, want a loud startup/crash diagnostic", err.Msg)
+	}
+}

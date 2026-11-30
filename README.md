@@ -1210,7 +1210,32 @@ enumerates.
 | Sessions are per-process and in memory (D-SESS): restart = re-login; stateless cookies rejected as irrevocable before TTL | done |
 | M42 headline printed UNCONDITIONALLY with the listen address, D-NET, and D-SESS lines — running the server IS the consent | done |
 | Integration-tested over real loopback sockets; `belay run --route` stays the deterministic surface | done |
-| Real data (RUN-3) | blocked on D-DB (the driver fork) |
+| Real data behind the same db verbs (RUN-3, `go.sqlite`) | done; serve wiring is RUN-4 |
+
+## Status: RUN-3 (real data — the RowStore seam + belay-db)
+
+The db verbs are the dialect-neutral protocol; `go.sqlite` is the authcore
+pattern for data. Programs never see SQL: mapping the trusted, hash-pinned
+foreign selects SQLite behind the unchanged `db.*` calls. The foreign is a
+persistent child (spawned once per run, newline-framed JSON over stdio), the
+scope is pushed into a parameterized `WHERE owner = ?` / `school = ?`, and the
+interpreter keeps the same owner/school filter as a belt. Un-mapped runs stay
+on `ScratchDB` byte-for-byte.
+
+| Piece | State |
+|---|---|
+| `interp.RowStore` seam: `row/rows/count/*_for/update_for/delete_for` with scope+write+expiry semantics; `ScratchDB` implements it unchanged | done |
+| `cmd/belay-db`: persistent JSON/stdio protocol, SQLite schema `students(id, owner, school, fields)`, seeded demo rows, typed value codec `{i,s,a,b}` | done |
+| Scope pushdown: parameterized `WHERE owner = ?` / `school = ?`; trace hook exposes the generated SQL to tests only | done |
+| Anti-oracle over real SQL: out-of-scope read is `LookupError.missing`; write denial is `DbError.denied` | done |
+| Typed errors over the wire: miss → missing, denial → denied; expired scope reads/writes nothing | done |
+| Persistent child spawned once per run; startup `health` handshake; crash is a loud `E_FOREIGN` | done |
+| `.belay-audit` trusted-foreign hash + `binary_sha256` pin (the authcore machinery) | done |
+| Database path resolved through `ResolveFSRoots`; escape is `E_FS_CONFINE`; Landlock grants the db root read/write in the foreign child | done |
+| `modernc.org/sqlite` quarantined to `cmd/belay-db`; interpreter core stays stdlib + `golang.org/x/crypto` | done |
+| CLI E2E (demo world, `--as`): seeded read 200, out-of-scope 404, scoped count 4, real `.sqlite` file | done |
+| Interpreter-level production-world tests: scope, anti-oracle, TTL, write persistence over real SQL | done |
+| Production-world scoped routes over real data via `belay serve` | RUN-4 (serve does not yet wire `go.sqlite`) |
 
 ## Status: M36c (the production auth foreign)
 
@@ -2471,7 +2496,11 @@ failure, or a typed hole. Because canonical formatting is comment-dropping
 outside bodies, `fmt -w` on a commented fixture rewrites it to its canonical
 (comment-free) form; comments inside bodies survive.
 
-There are no third-party dependencies. Module path:
+Dependencies are deliberately split by trust surface. The interpreter core is
+**stdlib + `golang.org/x/crypto`** (Argon2id in the audited auth core). The
+`belay-db` foreign is the one place that imports **`modernc.org/sqlite`**, and
+that dependency is quarantined there: the interpreter, checker, formatter, and
+C backend never link a database driver. Module path:
 `github.com/belay-lang/belay`.
 
 ## Layout
@@ -2504,6 +2533,14 @@ belay/
                              #   harness mint, unconditional headline
   cmd/belay/serve_test.go    # RUN-2: real-socket integration (cookie jar, 401/404,
                              #   restart-forgets, opaque-token pin, banner)
+  cmd/belay/run_db_test.go   # RUN-3: CLI demo-world SQLite E2E, anti-oracle 404,
+                             #   scoped count, un-mapped ScratchDB regression,
+                             #   path escape (E_FS_CONFINE), crash (E_FOREIGN)
+  cmd/belay-db/main.go       # RUN-3 `go.sqlite`: persistent JSON/stdio data foreign,
+                             #   SQLite schema + seeded rows, scope pushdown,
+                             #   typed row codec; the ONLY modernc/sqlite importer
+  cmd/belay-db/main_test.go  # RUN-3: spawn the real binary, assert WHERE owner = ?
+                             #   pushdown and the persistent multi-request protocol
   cmd/belay/build.go         # `build`: check, lower to C, compile a binary
   cmd/belay/migrate.go       # `migrate`: legacy if/else -> when, diff or -w
   backend/emit.go            # Belay body fragment -> one C translation unit;
@@ -2689,6 +2726,12 @@ belay/
                              #   M27 channel store + verbs; M28a rendezvous waiters,
                              #   task table, scheduler stream, Spawn capability;
                              #   M28b fs tier switch (real vs virtual) + root fields
+  interp/rowstore.go         # RUN-3 RowStore seam: the eight db verbs with scope,
+                             #   write-bit, expiry, and anti-oracle semantics
+  interp/dbcore.go           # RUN-3 persistent go.sqlite client + sqliteStore;
+                             #   spawn once, framed protocol, crash-loud failure
+  interp/dbpath.go           # RUN-3 db path resolution through fs roots;
+                             #   escape is E_FS_CONFINE (demo absolute test surface)
   interp/fsreal.go           # M28b real-fs tier: ResolveFSRoots content check,
                              #   structural path confinement (absolute/relative/`..`/
                              #   symlink), real read/write/exists/list/delete,
@@ -2944,6 +2987,16 @@ Lean-formalizable kernel behind it is not built yet.
   without a socket (RUN-1: `--route 'METHOD /path' --param name=value`), and
   route parameters do bind request strings, typed `Int`/`Bool`, capabilities,
   sessions, and harness-sealed Principals. The network listener is RUN-2.
+- Real data is RUN-3 (`go.sqlite`), but `belay serve` does not wire the data
+  foreign yet: production-world scoped routes over real SQL are exercised at
+  the interpreter level until RUN-4. `belay run --route` on a production world
+  has no Principal source (`--as` is demo-only), so that combination is
+  honestly refused rather than faked.
+- Rows are **db-owned opaque values**: `Row` has no in-language constructor, so
+  a program cannot fabricate one (the same sealed-data principle as
+  `Principal`). The verbs mutate existing rows (`update_for`/`delete_for`); an
+  insert verb is a named future extension. Joins and aggregates are **not** in
+  the verb set — they are named, audited foreigns or future verb extensions.
 - The C backend has the same entry restriction and the same fragment. Foreigns
   are rejected at build time (`E_BUILD`), channels are rejected too
   (`E_BUILD` "channels are interpreter-only at M27"), `NetCapability` compiles

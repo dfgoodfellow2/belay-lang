@@ -3326,8 +3326,103 @@ itself is the deployment act. Running the server IS the consent.
 
 **Testing boundary.** `belay serve` is integration-tested only (real loopback
 sockets, a cookie-jar client, real timing). The deterministic, byte-identical
-surface remains `belay run --route` (RUN-1). RUN-3 adds real data; the listener
-will carry it without changing this transport contract.
+surface remains `belay run --route` (RUN-1). RUN-3 adds real data behind the
+same verbs, but the listener does not wire the data foreign yet: production
+scoped routes over real SQL land in RUN-4 without changing this transport
+contract (see the RUN-3 limitation below).
+
+### RUN-3: real data (the RowStore seam + belay-db)
+
+RUN-3 makes `db.*` answer from real data without changing the language. The
+verbs a program writes are the **dialect-neutral protocol**; a trusted foreign,
+`go.sqlite`, owns the dialect. SQL never appears in-language, so SQL injection
+is not merely filtered — it is inexpressible.
+
+```belay
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+route POST /student/:id/report
+  (p: Principal<Student, Write>, db: DbCapability, id: Int)
+  -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+```
+
+```console
+$ belay run --as student     --foreign go.sqlite=./belay-db --db-path ./data/app.sqlite     --route 'POST /student/:id/report' --param id=1 app.belay
+db: go.sqlite (sqlite foreign, persistent) backend sqlite, file ./data/app.sqlite, confinement landlock (read/write beneath ./data only)
+Row{id: 1, name: "Ritchie", owner: .s1, school: .sch1, tag: .gamma, value: 909}
+```
+
+**The seam.** `interp.RowStore` is the interface the gym holds. It owns the
+eight verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
+`update_for`, `delete_for`) and the scope semantics with them: admin/owner/
+school filtering, the write bit, expiry, and the anti-oracle rule (an
+out-of-scope read is the same answer as a missing row). `ScratchDB` implements
+it unchanged, so every existing run is byte-identical. `sqliteStore` (in
+`interp/dbcore.go`) implements the same interface over the foreign.
+
+**The authcore pattern for data.** `go.sqlite` mirrors `go.auth_core`: a
+declared `foreign trusted`, mapped with `--foreign NAME=path`, hash-pinned by
+the existing `.belay-audit` `binary_sha256` machinery. Doctors stay out of the
+language: `modernc.org/sqlite` is imported **only** by `cmd/belay-db`, so the
+interpreter core and the C backend never link a database driver.
+
+**Persistent child, framed protocol.** Unlike auth-core's one-shot invocation,
+the data foreign is spawned **once per run** and keeps the SQLite connection
+open. One JSON request per line on stdin, one JSON response per line on stdout;
+the interpreter closes the child at process exit. A crashed or
+protocol-violating child is a loud `E_FOREIGN`, never a silent ScratchDB
+fallback or a fabricated missing row. A `health` handshake runs at startup, so
+an unopenable database fails before any body effect.
+
+**Scope pushed down, belt kept.** A scoped request carries the scope
+`{kind, owner, school}`. The foreign generates a parameterized predicate:
+`WHERE owner = ?` for a student, `WHERE school = ?` for a school, no predicate
+for an admin, and no rows for any other scope or an expired one. The
+interpreter re-applies the same owner/school filter in memory on the returned
+rows. The WHERE clause is the authority; the in-memory filter is the belt.
+
+**Errors over the wire.** A miss is `missing` (the same answer for out-of-range
+and out-of-scope), a write denial is `DbError.denied`, and an expired scope
+reads nothing and writes nothing. The foreign never returns a distinct
+out-of-scope error, so the scope cannot become an existence oracle over SQL.
+
+**The sealed-data principle.** Rows are **db-owned opaque values**, like
+`Principal`: a program can read, update, or delete an existing row, but there
+is deliberately **no in-language Row constructor**. Fabricating a row would be
+minting data at the language surface. The current verbs mutate existing rows
+(`update_for`/`delete_for`); an insert verb is a **named future extension**,
+not an accidental omission.
+
+**The file is confined.** The database path is resolved in the interpreter
+through the world's declared `fs_root`s (`resolveConfinedTarget`, symlink-aware)
+before the child spawns; a path that escapes is `E_FS_CONFINE`. On Linux the
+foreign runs through the same Landlock shim as other foreign children, with the
+database's directory as the one extra read/write grant (scratch stays the cwd).
+The demo world, which has no declared root, is the deterministic test surface:
+there an explicit **absolute** `--db-path` is the harness affordance. A project
+world always confines the file to a declared root.
+
+**Multi-dialect position.** SQLite is the first backend. PostgreSQL is the next
+arc; it will be a second foreign behind the same `RowStore` protocol, with its
+driver quarantined inside that foreign. The verbs stay the language surface.
+
+**CRUD limit, named honestly.** The verbs cover single-row CRUD within a scope.
+Joins, aggregates, and cross-scope reports are **not** in the verb set; they are
+named, audited foreigns or future verb extensions with their own checker and
+obligation work. Pretending the CRUD surface is a query language would be
+dishonest.
+
+**The serve limitation (RUN-4).** `belay serve` still builds the ScratchDB gym.
+A production-world route with a `Principal` cannot be exercised by
+`belay run --route` without a Principal source (`--as` is demo-only, by design),
+and `serve` does not yet map `go.sqlite`. Production-world scoped routes over
+real SQL are therefore exercised at the interpreter level today; wiring the
+data foreign into the listener (with the confinement/consent integration) is
+RUN-4.
 
 ### `Session` typestate and `E_SESSION`
 

@@ -1,0 +1,208 @@
+package interp
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/belay-lang/belay/syntax"
+)
+
+var (
+	belayDBOnce sync.Once
+	belayDBBin  string
+	belayDBErr  error
+)
+
+// belayDBBinary builds cmd/belay-db once per test process. The binary the
+// persistent client spawns is the source in this repository, not a checked-in
+// blob.
+func belayDBBinary(t *testing.T) string {
+	t.Helper()
+	belayDBOnce.Do(func() {
+		root, err := testRepoRoot()
+		if err != nil {
+			belayDBErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "belay-db-")
+		if err != nil {
+			belayDBErr = err
+			return
+		}
+		out := filepath.Join(dir, "belay-db")
+		cmd := exec.Command("go", "build", "-o", out, "./cmd/belay-db")
+		cmd.Dir = root
+		if build, err := cmd.CombinedOutput(); err != nil {
+			belayDBErr = err
+			t.Logf("go build output: %s", build)
+			return
+		}
+		belayDBBin = out
+	})
+	if belayDBErr != nil {
+		t.Fatalf("build belay-db: %v", belayDBErr)
+	}
+	return belayDBBin
+}
+
+// sqliteGym installs the persistent SQLite foreign over a fresh temp file and
+// returns the gym plus that file's path. Enforce is off so the test does not
+// depend on Landlock availability; the path is already confined by the caller
+// in production.
+func sqliteGym(t *testing.T, dbPath string) *Gym {
+	t.Helper()
+	g := NewGym(1, nil)
+	h := &Harness{
+		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
+		Timeout:  10 * time.Second,
+	}
+	g.SetForeignHarness(h)
+	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	if err := g.SetDBForeign(decl, dbPath, 1); err != nil {
+		t.Fatalf("SetDBForeign: %v", err)
+	}
+	return g
+}
+
+// TestSQLiteForeignScopeAndAntiOracle drives the real SQLite backend through
+// the db capability exactly as a route would: s1 sees its four rows, another
+// student's row is the SAME answer as a missing row, an admin sees all ten.
+func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := sqliteGym(t, dbPath)
+	defer g.Close()
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	admin := bindPrincipal(t, g, "admin@demo.belay")
+
+	v, err := db.Call("row_for", []Value{s1, IntValue(1)}, 1, 1)
+	if err != nil {
+		t.Fatalf("s1 row 1: %v", err)
+	}
+	if caseName, _ := resultOf(t, v); caseName != "ok" {
+		t.Fatalf("s1 row 1 = %v, want ok", v)
+	}
+	row := v.(EnumValue).Payload.(*RowValue)
+	if owner, _ := row.Fields["owner"].(AtomValue); owner != ".s1" {
+		t.Fatalf("row 1 owner = %v, want .s1 (AtomValue convention)", row.Fields["owner"])
+	}
+
+	// Out-of-scope is missing, never a denial: no existence oracle over SQL.
+	v, err = db.Call("row_for", []Value{s1, IntValue(5)}, 1, 1)
+	if err != nil {
+		t.Fatalf("s1 row 5: %v", err)
+	}
+	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
+		t.Fatalf("s1 row 5 = %v, want LookupError.missing", v)
+	}
+
+	v, _ = db.Call("count_for", []Value{s1}, 1, 1)
+	if got := int64(v.(IntValue)); got != 4 {
+		t.Fatalf("s1 scoped count = %d, want 4", got)
+	}
+	v, _ = db.Call("count_for", []Value{admin}, 1, 1)
+	if got := int64(v.(IntValue)); got != ScratchRows {
+		t.Fatalf("admin scoped count = %d, want %d", got, ScratchRows)
+	}
+
+	// The file is a real SQLite database, not the sandbox map.
+	raw, rerr := os.ReadFile(dbPath)
+	if rerr != nil {
+		t.Fatalf("read db file: %v", rerr)
+	}
+	if len(raw) < 16 || string(raw[:16]) != "SQLite format 3\x00" {
+		t.Fatalf("db file is not SQLite: %q", raw[:min(16, len(raw))])
+	}
+}
+
+// TestSQLiteForeignWritesPersist exercises the write path over real SQL and
+// proves persistence: a second process reads the value the first one stored.
+func TestSQLiteForeignWritesPersist(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := sqliteGym(t, dbPath)
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	s1.Write = true
+
+	row := &RowValue{Fields: map[string]Value{
+		"id":     IntValue(1),
+		"owner":  AtomValue(".s1"),
+		"school": AtomValue(".sch1"),
+		"name":   StringValue("Renamed"),
+		"tag":    AtomValue(".alpha"),
+		"value":  IntValue(7),
+	}}
+	v, err := db.Call("update_for", []Value{s1, IntValue(1), row}, 1, 1)
+	if err != nil {
+		t.Fatalf("update_for: %v", err)
+	}
+	if caseName, _ := resultOf(t, v); caseName != "ok" {
+		t.Fatalf("update_for = %v, want ok", v)
+	}
+	g.Close()
+
+	// A fresh gym/process reads the persisted row from the same file.
+	g2 := sqliteGym(t, dbPath)
+	defer g2.Close()
+	db2 := capOf(t, g2, "DbCapability")
+	s2 := bindPrincipal(t, g2, "student@demo.belay")
+	v, err = db2.Call("row_for", []Value{s2, IntValue(1)}, 1, 1)
+	if err != nil {
+		t.Fatalf("reopen row 1: %v", err)
+	}
+	row2 := v.(EnumValue).Payload.(*RowValue)
+	if name, _ := row2.Fields["name"].(StringValue); name != "Renamed" {
+		t.Fatalf("name after reopen = %v, want Renamed", row2.Fields["name"])
+	}
+}
+
+// TestSQLiteForeignTTL pins expiry over the real backend: an expired scope
+// reads nothing and writes nothing.
+func TestSQLiteForeignTTL(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := sqliteGym(t, dbPath)
+	defer g.Close()
+	db := capOf(t, g, "DbCapability")
+
+	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
+	v, err := db.Call("count_for", []Value{expired}, 1, 1)
+	if err != nil {
+		t.Fatalf("expired count_for: %v", err)
+	}
+	if got := int64(v.(IntValue)); got != 0 {
+		t.Fatalf("expired count = %d, want 0", got)
+	}
+	v, _ = db.Call("row_for", []Value{expired, IntValue(1)}, 1, 1)
+	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
+		t.Fatalf("expired row_for = %v, want missing", v)
+	}
+
+	expiredWrite := PrincipalValue{Role: "Student", User: "s1", Write: true, ExpiresAt: 1}
+	row := &RowValue{Fields: map[string]Value{"id": IntValue(1), "name": StringValue("x")}}
+	v, err = db.Call("update_for", []Value{expiredWrite, IntValue(1), row}, 1, 1)
+	if err != nil {
+		t.Fatalf("expired update_for: %v", err)
+	}
+	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "denied" {
+		t.Fatalf("expired update_for = %v, want DbError.denied", v)
+	}
+}
+
+// TestSQLiteForeignCrashIsLoud pins the failure model: a child that cannot
+// start is E_FOREIGN at SetDBForeign, never a silent ScratchDB fallback.
+func TestSQLiteForeignCrashIsLoud(t *testing.T) {
+	g := NewGym(1, nil)
+	g.SetForeignHarness(&Harness{Binaries: map[string]string{"go.sqlite": "/bin/true"}, Timeout: time.Second})
+	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), 1)
+	if err == nil {
+		t.Fatal("SetDBForeign with an exited child = nil, want E_FOREIGN")
+	}
+	if err.Code != "E_FOREIGN" {
+		t.Fatalf("code = %s, want E_FOREIGN", err.Code)
+	}
+}

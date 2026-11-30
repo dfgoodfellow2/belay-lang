@@ -1,0 +1,34 @@
+# testdata/identity/db_sqlite.belay — the RUN-3 production data tier at the
+# CLI test surface.
+#
+# The db verbs are unchanged: `db.row_for(p, id)` is the same call the sandbox
+# answers from ScratchDB. Mapping `go.sqlite` (a trusted, hash-pinned foreign)
+# selects the SQLite backend; `--db-path` names a real .sqlite file.
+#
+# This fixture targets the DEMO world on purpose: `--as` is a demo-only test
+# harness affordance, and it is the deterministic way to bind a Principal at
+# the CLI without a socket. Project-world scoped routes over real data are
+# exercised at the interpreter level until RUN-4 wires go.sqlite into serve.
+#
+# Rows are db-owned opaque values. There is deliberately no in-language Row
+# constructor: a program can read, update, or delete an existing row, but it
+# cannot fabricate one. An insert verb is a named future extension.
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+route POST /student/:id/report
+  (p: Principal<Student, Write>, db: DbCapability, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+route POST /student/count
+  (p: Principal<Student, Write>, db: DbCapability) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
