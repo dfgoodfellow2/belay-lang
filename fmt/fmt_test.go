@@ -591,7 +591,31 @@ func TestWorldLayoutFSRoots(t *testing.T) {
 	}
 }
 
-// TestIdentitySyntaxLayout pins the M36a canonical spellings: role
+// TestWorldLayoutDeployment pins the TR-5 canonical world body: the operator
+// tier renders as `deployment: <tier>` in the same sorted entry set, and the
+// form is a fixed point.
+func TestWorldLayoutDeployment(t *testing.T) {
+	src := `world apsis {
+  fs_root: "./data"
+  deployment: shared
+  capability DbCapability: DbRead
+}
+`
+	want := `world apsis {
+  capability DbCapability: DbRead
+  deployment: shared
+  fs_root: "./data"
+}
+`
+	got := formatSource(t, src)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}
+
 // declarations, the `scope ... for ROLE` mapping (and the legacy scope with no
 // mapping), the `binds_identity` modifier on an interface and a capability, and
 // the `public` / `public_write` route modifiers. Every case must be a fixed

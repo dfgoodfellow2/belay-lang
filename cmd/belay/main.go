@@ -336,13 +336,16 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	foreigns := foreignFlag{}
 	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable; accepted for `run` symmetry)")
 	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
+	deployment := fs.String("deployment", defaultDeployment(), "declared data tier: local (trusted consumer, v1) | ci | shared (attested v2 scope); a world declaration is primary and this is an override")
+	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
+	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	obligations := fs.Bool("obligations", false, "write obligations.json: every unproven claim as the agent's work list (M33)")
 	headline := fs.Bool("headline", false, "print the M42 claim headline: what this program will do, in plain language")
 	headlineJSON := fs.Bool("headline-json", false, "print the M42 claim headline as machine-readable JSON")
 	diagLog := fs.String("diag-log", "", "append check diagnostics to a local JSONL file: {id, code, surface} (M33; opt-in, local-only)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -379,13 +382,26 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	// TR-4: resolve the declared tier/key first, so BELAY_GRANTS is verified
-	// rather than asserted. An attested tier with no key is E_KEY (exit 2).
-	grantCfg, grantOK := resolveGrantConfig(stderr)
-	if !grantOK {
+	// TR-5: the world's declared deployment is the PRIMARY tier source; an
+	// explicit --deployment/BELAY_DEPLOYMENT is an override, printed loudly on
+	// a contradiction.
+	flagExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "deployment" {
+			flagExplicit = true
+		}
+	})
+	choice := chooseTier(*world,
+		declaredWorldDeployment(sources, *world),
+		*deployment, flagExplicit, strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
+	// TR-4: resolve the effective tier/key first, so BELAY_GRANTS is verified
+	// rather than asserted. An attested tier with no key is E_DEPLOYMENT
+	// (exit 2).
+	trust, trustOK := resolveDataTier(choice.Tier, *keyFD, *keyMount, stderr)
+	if !trustOK {
 		return atLeast(code, 2)
 	}
-	policy := check.ResolvePolicyWithGrants(anchor, grantCfg)
+	policy := check.ResolvePolicyWithGrants(anchor, grantConfigFor(trust))
 	if !enforcePolicy(policy, governed, stderr) {
 		// M42: an E_POLICY abort is still a request. When the work list was
 		// asked for, write the structured request alongside the diagnostic so
@@ -404,6 +420,11 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 		return atLeast(code, 2)
+	}
+	// TR-5: print the tier line whenever attestation or grants are in play.
+	// The common local, grant-free check stays quiet.
+	if trust.Tier.Attested() || len(policy.Tokens) > 0 || strings.TrimSpace(os.Getenv(check.GrantEnvVar)) != "" {
+		fmt.Fprintln(stderr, dataTierLine(choice, trust))
 	}
 	for _, line := range policySessionTTLLines(policy) {
 		fmt.Fprintln(stderr, line)
@@ -593,8 +614,11 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	bitblast := fs.Bool("bitblast", true, "retry nonlinear/div UNKNOWNs over BV64 (slow; the deliberate proof gate)")
 	allowVacuous := fs.Bool("allow-vacuous", false, "treat a vacuous law as success (default: vacuous is not proved, exit 3)")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
+	deployment := fs.String("deployment", defaultDeployment(), "declared data tier: local (trusted consumer, v1) | ci | shared (attested v2 scope); a world declaration is primary and this is an override")
+	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
+	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -634,15 +658,31 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	// TR-4: resolve the declared tier/key first, so BELAY_GRANTS is verified
-	// rather than asserted. An attested tier with no key is E_KEY (exit 2).
-	grantCfg, grantOK := resolveGrantConfig(stderr)
-	if !grantOK {
+	// TR-5: the world's declared deployment is the PRIMARY tier source. Proof
+	// is world-independent, so the first declared deployment world supplies the
+	// tier; an explicit --deployment/BELAY_DEPLOYMENT overrides it loudly.
+	flagExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "deployment" {
+			flagExplicit = true
+		}
+	})
+	declWorld, declTier := declaredDeploymentAny(sources)
+	choice := chooseTier(declWorld, declTier, *deployment, flagExplicit,
+		strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
+	// TR-4: resolve the effective tier/key first, so BELAY_GRANTS is verified
+	// rather than asserted. An attested tier with no key is E_DEPLOYMENT
+	// (exit 2).
+	trust, trustOK := resolveDataTier(choice.Tier, *keyFD, *keyMount, stderr)
+	if !trustOK {
 		return mergeProofCode(code, 2)
 	}
-	policy := check.ResolvePolicyWithGrants(sources[0].Name, grantCfg)
+	policy := check.ResolvePolicyWithGrants(sources[0].Name, grantConfigFor(trust))
 	if !enforcePolicy(policy, governed, stderr) {
 		return mergeProofCode(code, 2)
+	}
+	if trust.Tier.Attested() || len(policy.Tokens) > 0 || strings.TrimSpace(os.Getenv(check.GrantEnvVar)) != "" {
+		fmt.Fprintln(stderr, dataTierLine(choice, trust))
 	}
 	project := check.LoadProjectInWorldWithOptions(sources, "demo", check.ProjectOptions{
 		AuditAnchor:           sources[0].Name,

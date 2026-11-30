@@ -225,9 +225,9 @@ func TestSignedGrantNoKeyAbsent(t *testing.T) {
 	if len(tokens) != 0 {
 		t.Fatalf("signed token accepted without a key: %+v", tokens)
 	}
-	if len(diags) != 1 || diags[0].Code != "E_POLICY" ||
-		!strings.Contains(strings.Join(diags[0].Hints, "\n"), "no deployment grant key") {
-		t.Fatalf("diagnostics = %+v, want one E_POLICY no-key refusal", diags)
+	if len(diags) != 1 || diags[0].Code != "E_DEPLOYMENT" ||
+		!strings.Contains(strings.Join(diags[0].Hints, "\n"), "grant verification key") {
+		t.Fatalf("diagnostics = %+v, want one E_DEPLOYMENT no-key refusal", diags)
 	}
 }
 
@@ -278,8 +278,8 @@ func TestPlainGrantLocalOnly(t *testing.T) {
 		if len(tokens) != 0 {
 			t.Fatalf("%s: plain token accepted: %+v", tier, tokens)
 		}
-		if len(diags) != 1 || diags[0].Code != "E_POLICY" || !strings.Contains(diags[0].Msg, "unsigned") {
-			t.Fatalf("%s: diagnostics = %+v, want one E_POLICY unsigned refusal", tier, diags)
+		if len(diags) != 1 || diags[0].Code != "E_DEPLOYMENT" || !strings.Contains(diags[0].Msg, "unsigned") {
+			t.Fatalf("%s: diagnostics = %+v, want one E_DEPLOYMENT unsigned refusal", tier, diags)
 		}
 	}
 }

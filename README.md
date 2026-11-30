@@ -1656,8 +1656,8 @@ detected. Local is unchanged (keyless v1); ci/shared verify a MAC'd v2 scope.
 | Foreign clock is authoritative for `expires_at`; test-only `--clock-ms` at process start, never per request | done (TR-3) |
 | Downgrade rule: v1/unkeyed claim accepted only in a declared `local` tier; refused elsewhere with `E_SCOPE` | done (TR-3) |
 | Raw `row`/`rows`/`count` absent from the attested wire even with `--admin` (Q16) | done (TR-3) |
-| Key plumbing: TR-2 ladder in the interpreter; key forwarded to the foreign over fd 3; effective SOURCE in the tier line; no key = `E_KEY` fail-closed | done (TR-3) |
-| Unsigned `BELAY_GRANTS` refused in an attested tier (`E_POLICY`) | done (TR-3; signed wire TR-4) |
+| Key plumbing: TR-2 ladder in the interpreter; key forwarded to the foreign over fd 3; effective SOURCE in the tier line; no key = `E_DEPLOYMENT` fail-closed (a configured-but-refused source is `E_KEY`) | done (TR-3; code split TR-5) |
+| Unsigned `BELAY_GRANTS` refused in an attested tier (`E_DEPLOYMENT`) | done (TR-3; signed wire TR-4; code TR-5) |
 | Second-consumer proofs: asserted `Admin`/wrong-key, v2 with caller `now`, v1 in shared refused; valid v2 reads scoped rows; local keyless v1 works; attested no-key fails closed | done (TR-3, `cmd/belay-db`, `interp`, `cmd/belay`) |
 
 ## Status: TR-4 (the signed grant)
@@ -1672,9 +1672,9 @@ the downgrade rule is symmetric (plain tokens are local-only), and the signed
 | Piece | State |
 |---|---|
 | `BELAY_GRANTS` v2: `grant_id` + `mac`; canonical `GrantClaim`; same master key, `grant/v1` domain separation | done (TR-4) |
-| `ParseGrantTokensWithConfig` verifies the MAC via `authcore.VerifyGrantMAC`; forged, wrong-key, cross-domain, or missing-key tokens are **absent** with a loud `E_POLICY` | done (TR-4) |
+| `ParseGrantTokensWithConfig` verifies the MAC via `authcore.VerifyGrantMAC`; forged, wrong-key, cross-domain, or expired tokens are **absent** with a loud `E_POLICY`; a signed token with no verifier key is `E_DEPLOYMENT` | done (TR-4; code split TR-5) |
 | Expired signed tokens are absent (`E_POLICY`); TTL is still the only revocation | done (TR-4) |
-| Symmetric downgrade: a plain (unkeyed) token is accepted only in the declared `local` tier; `ci`/`shared` refuse it with `E_POLICY`; an attested tier with no key is `E_KEY` | done (TR-4) |
+| Symmetric downgrade: a plain (unkeyed) token is accepted only in the declared `local` tier; `ci`/`shared` refuse it with `E_DEPLOYMENT`; an attested tier with no key is `E_DEPLOYMENT` | done (TR-4; code TR-5) |
 | Signed tokens are verified in an attested tier and in local when the operator configured a key; the local scope wire stays v1 | done (TR-4) |
 | Structural scope matching carries over: signed scope is normalized exact equality, no substring, no per-run `*` | done (TR-1/TR-4) |
 | Preamble records `grant_id` and `signed by <key-source>` (never key material) | done (TR-4) |
@@ -1684,6 +1684,26 @@ the downgrade rule is symmetric (plain tokens are local-only), and the signed
 The agent can request authority, never grant it — and now cannot forge it
 either. The command/checker wiring resolves the declared tier and key before
 policy resolution, so no plain token survives into `ci`/`shared`.
+
+## Status: TR-5 (the deployment matrix — the trust arc's honesty pass)
+
+TR-5 closes the trust arc by making the **deployment tier a declared part of the
+world** and printing it everywhere it matters. The tier is no longer ambient
+environment state: `world apsis { deployment: local | ci | shared }` is the
+operator-owned declaration and the primary source; `--deployment` /
+`BELAY_DEPLOYMENT` (and `BELAY_DB_TIER` for the foreign) are **overrides** that
+print a loud `WARNING … overrides world … declared deployment` when they
+contradict it. An undeclared world is the local gym default.
+
+| Piece | State |
+|---|---|
+| `deployment: local \| ci \| shared` in the world declaration; validated at check; unknown tier is `E_DEPLOYMENT` (never a silent local default) | done (TR-5) |
+| Tier source precedence: world declaration primary; flag/env override loud; the tier line names `world <name>: declared <tier>` (and the override, when present) | done (TR-5) |
+| `E_DEPLOYMENT`: "attestation required but no key/claim" — names the tier, the missing element, and the next move (provision the key, or declare `deployment: local`). `E_POLICY` stays for policy-file/token-shape matters; `E_KEY` for a configured-but-refused source | done (TR-5) |
+| Preamble completion: `run`/`serve` print the tier line when a data foreign or grants are in play (serve always); `check`/`proof` print it when attested or `BELAY_GRANTS` is present; `test` inherits the same resolution; `build` is explicitly not a data door (the C backend takes no foreigns) | done (TR-5) |
+| Attested closure set pinned: forged grant absent, asserted `Admin`/`now:0`/wrong-tenant scope refused, plain token in `shared` refused, shared-with-no-key `E_DEPLOYMENT` | done (TR-5; `cmd/belay/tr5_test.go`, `check/grants_signed_test.go`, `interp/dbcore_test.go`, `cmd/belay-db/main_test.go`) |
+| Claim stated plainly: **local = document-and-confine; attested tiers = verified claims.** Residual: one master key + mandatory domain labels (`grant/v1`, `scope/v1`); independent derived subkeys are the documented fallback; the SQLite file remains the confidentiality boundary | done (TR-5, `docs/DATA-PLANE-AUDIT.md`, `docs/GRAMMAR.md`) |
+| `belay doctor` — local check of file modes, root confinement, and per-tier key presence, printed as a plain-language readiness report | **named future item** (the trust arc's mechanical companion; not implemented) |
 
 ## Status: M34
 

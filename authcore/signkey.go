@@ -208,6 +208,14 @@ func LoadSigningKey(cfg KeyConfig) (LoadedKey, error) {
 	}
 	raw := getenv(envVar)
 	if strings.TrimSpace(raw) == "" {
+		if cfg.Tier.Attested() {
+			// TR-5: attestation is required but the deployment supplied no
+			// element at all. That is E_DEPLOYMENT (the tier cannot be
+			// honoured), not E_KEY (a configured source that failed).
+			return LoadedKey{}, belayerr.Deployment(1, 1, string(cfg.Tier), "signing key",
+				"no signing key is configured for the attested tier",
+				"an attested tier cannot verify a scope or grant claim without a key")
+		}
 		return LoadedKey{}, belayerr.Key(1, 1, "", "no signing key available",
 			"configure a supervisor fd, a read-only secret mount, or a keyring",
 			"BELAY_KEY is available only in the declared local tier")

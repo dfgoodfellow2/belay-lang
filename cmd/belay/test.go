@@ -457,6 +457,11 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 // human invocation. ok is false only for an unknown tool name. world selects
 // the capability world for `check` and `run`; an empty string keeps the CLI
 // default (`demo`). `proof` has no world flag, so world is ignored there.
+//
+// TR-5: the tier is not re-declared here. Each door resolves it from the
+// world's declared deployment (primary) with BELAY_DEPLOYMENT as a loud
+// override, exactly as a direct invocation would, so `belay test` inherits one
+// consistent tier/source across check, proof, and run.
 func runCorpusTool(tool, path string, seed int64, world string) (actual string, code int, stdout, stderr string, ok bool) {
 	var out, errOut strings.Builder
 	withWorld := func(args []string) []string {

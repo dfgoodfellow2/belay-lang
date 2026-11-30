@@ -320,7 +320,13 @@ type CapabilityDecl struct {
 // only unless it is `demo`. The root strings are content-checked at load time
 // (existence, directory-ness, symlink resolution), not trusted as spelling.
 type WorldDecl struct {
-	Name         string
+	Name string
+	// Deployment is the operator-owned data-plane trust tier the world
+	// declares (`local` | `ci` | `shared`). It replaces env/flag-only
+	// declaration as the primary source (trust-arc TR-5): the world is the
+	// deployment profile, and the tier is part of that profile. Empty means
+	// undeclared, which the checker treats as the local gym default.
+	Deployment   string
 	FSRoots      []FSRoot
 	Capabilities []WorldCapability
 }

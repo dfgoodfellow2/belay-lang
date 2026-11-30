@@ -13,6 +13,11 @@
 > **TR-4 signs the grant**: `BELAY_GRANTS` carries a `grant/v1` MAC verified by
 > the checker; an unsigned token is local-only, and a forged/expired/wrong-key
 > token is absent.
+> **TR-5 declares the tier in the world**: `deployment: local | ci | shared` is
+> the operator-owned primary source (flags/env are loud overrides), the
+> "attestation required but no key/claim" case is `E_DEPLOYMENT`, and every data
+> door prints the tier in force. The deployment matrix is §"Deployment matrix
+> and tier source" below.
 
 Belay's checker proves what a type system can prove: `DbScope` cannot be
 widened, a miss is anti-oracle, and the sealed mint is harness-only. It cannot
@@ -75,23 +80,69 @@ boundary real; TR-3's attestation is what eventually narrows the caller trust.
 
 ## The tier preamble contract (loud, always)
 
-`belay serve` prints the data tier in its unconditional startup banner, and
-`belay run` prints it whenever a data foreign is mapped. The declared tier is
-operator configuration (`--deployment local|ci|shared`, or `BELAY_DEPLOYMENT`),
-never detected from the host.
+`belay serve` prints the data tier in its unconditional startup banner; `belay
+run` prints it whenever a data foreign or grants are in play; `check`/`proof`
+print it when the tier is attested or `BELAY_GRANTS` is set. The tier is the
+world's declared `deployment:` (TR-5), not ambient environment state.
+`--deployment` / `BELAY_DEPLOYMENT` (and the foreign's `BELAY_DB_TIER`) are
+overrides that print a loud mismatch warning when they contradict the world.
 
 ```text
-  data tier: trusted-consumer local (unattested v1; keyless) — the file is the boundary
-  data tier: attested (key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
+  data tier: trusted-consumer local (world local: declared local; unattested v1; keyless) — the file is the boundary
+  data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
 ```
 
-The operator therefore always sees which boundary is in force, and in an
-attested tier the effective key SOURCE (never material). The line is not
-conditional on a governed flag: running the process is the consent act.
+The operator therefore always sees which boundary is in force, where the tier
+came from, and in an attested tier the effective key SOURCE (never material).
+The line is not conditional on a governed flag: running the process is the
+consent act.
 **The downgrade rule:** a v1/unkeyed claim is accepted only in a declared
 `local` tier; in `ci`/`shared` it is refused with `E_SCOPE`, not accepted with a
-warning. An attested tier with no key is `E_KEY` at startup, and the foreign
-refuses to start rather than run unverified.
+warning. An attested tier with no key is `E_DEPLOYMENT` at startup (attestation
+required, no element), and the foreign refuses to start rather than run
+unverified. A *configured* key source that is weak or refused is `E_KEY`.
+
+## Deployment matrix and tier source (TR-5)
+
+| Deployment | Tier | What it buys | Residual |
+|---|---|---|---|
+| Local single-user (gym, laptop; agent and user same uid) | `local` — declared in the world or the default | honest document-and-confine claim; no key ceremony; the file boundary is the user's own uid | any process as the user reads the file; the grant is plain but the user is the grantor |
+| CI / ephemeral runner | `ci` — attested | a second consumer cannot assert `Admin`/`now:0`; a forged env grant fails; tamper-evident scope/grant | a compromised supervisor; a malicious dependency inside the job |
+| Multi-tenant server / shared host | `shared` — attested | scope totality at the seam plus OS confinement (separate uid, ACL, `ptrace_scope`, Landlock) | provider predicate bugs; OS confinement gaps; a root/owner compromise |
+
+**Tier-source precedence.** The world declaration is primary. An explicit
+`--deployment` (flag) wins over `BELAY_DEPLOYMENT` (env), and either wins over
+the world **only with a printed warning**: the world is operator-owned, so a
+contradiction is deliberate, never silent. An undeclared world is the local gym
+default. An unknown declared tier is `E_DEPLOYMENT` at check.
+
+**Door matrix.**
+
+| Door | Tier line | Notes |
+|---|---|---|
+| `check` | when attested or `BELAY_GRANTS` set | accepts `--deployment`/`--key-fd`/`--key-mount` |
+| `proof` | when attested or `BELAY_GRANTS` set | world-independent; the first declared deployment world supplies the tier |
+| `run` | when a data foreign or grants are in play (always when attested) | the data child gets `BELAY_DB_TIER` from the same choice |
+| `serve` | always, in the startup banner | the listener is the deployment act |
+| `test` | inherited from the doors it invokes | one tier across corpus check/proof/run |
+| `build` | **not a data door** | the C backend accepts no foreigns, so there is no scope/grant claim to attest |
+
+## `E_DEPLOYMENT` (TR-5)
+
+The specific "attestation required but no key/claim" refusal is its own code. It
+names the tier, the missing element, and the next move (provision the key by
+supervisor fd or read-only mount, or declare `deployment: local` if that is the
+truth).
+
+| Trigger | Code |
+|---|---|
+| attested world with no configured key source | `E_DEPLOYMENT` |
+| signed `BELAY_GRANTS` token with no verifier key | `E_DEPLOYMENT` |
+| plain (unkeyed) `BELAY_GRANTS` token in `ci`/`shared` | `E_DEPLOYMENT` |
+| unknown `deployment:` value in a world | `E_DEPLOYMENT` |
+| configured key source that is weak/refused/agent-writable | `E_KEY` |
+| malformed, forged, or expired token; policy-file matter | `E_POLICY` |
+| bad/garbled scope claim at the foreign | `E_SCOPE` |
 
 ## The attested tier (TR-3, wire v2)
 
@@ -113,7 +164,8 @@ Declaring `ci` or `shared` switches the scoped wire to v2:
   attestation (Q16).
 - The key arrives from the TR-2 ladder (supervisor fd / read-only mount /
   keyring; `BELAY_KEY` is local-only). The interpreter forwards it to the child
-  over fd 3. A missing key is `E_KEY`, fail-closed at both ends.
+  over fd 3. A missing key is `E_DEPLOYMENT` (attestation required, no element),
+  fail-closed at both ends; a configured-but-refused source is `E_KEY`.
 The second-consumer proofs live in `cmd/belay-db/main_test.go`
 (`TestAttestedScopeVerification`, `TestAttestedNoKeyFailsClosed`,
 `TestLocalKeylessV1`) and `interp/dbcore_test.go`
@@ -134,7 +186,7 @@ run preamble (`… grant_id g-0001, signed by supervisor-fd`), never key materia
 |---|---|---|
 | Signed `grant/v1` MAC (attested tier) | verified before it grants; forged, wrong-key, cross-domain, or missing-`grant_id` token is **absent** with `E_POLICY` | `check.ParseGrantTokensWithConfig` |
 | Signed `grant/v1` MAC (local with a configured key) | verified; the scope wire stays v1/unattested | `check.ParseGrantTokensWithConfig` |
-| Plain v1 token, no MAC | **local tier only**; `ci`/`shared` refuse it with `E_POLICY` (the symmetric downgrade rule) | `check.ParseGrantTokensWithConfig` |
+| Plain v1 token, no MAC | **local tier only**; `ci`/`shared` refuse it with `E_DEPLOYMENT` (the symmetric downgrade rule) | `check.ParseGrantTokensWithConfig` |
 | Standing `.belay-policy` grant | unchanged: the operator's wildcard (the "don't ask again" tier), not scope-qualified | `check.Policy.Covers` |
 
 A signed token's scope still goes through the TR-1 structural matcher
@@ -204,8 +256,8 @@ the unkeyed raw surface, not a universal claim that the data is safe.
 - [ ] **Attested tiers (`ci`/`shared`) only:** provision the key off the
       agent-writable path (supervisor fd 3 via `--key-fd`, or a read-only
       `0400` secret mount); never `BELAY_KEY` and never a file in the workspace.
-      Declare `--deployment ci|shared`; a missing key is `E_KEY`, a v1 claim is
-      refused, and the preamble names the effective key source.
+      Declare `--deployment ci|shared`; a missing key is `E_DEPLOYMENT`, a v1
+      claim is refused, and the preamble names the effective key source.
 - [ ] **Attested tiers only:** do not rely on `--admin`; raw `row`/`rows`/`count`
       are absent from the attested wire. A second consumer that opens the pipe
       without the key cannot forge an `Admin`, a wrong-tenant owner, or `now:0`.
@@ -239,3 +291,31 @@ wrong-key token is absent with `E_POLICY`. The claim's wording stays the same on
 purpose: **the file is the boundary AND the foreign trusts its caller** —
 attestation narrows the second half, it does not make the file boundary
 disappear.
+
+## TR-5 status: the deployment matrix and the honesty pass
+
+The trust arc is complete through its declared scope. **Local =
+document-and-confine; attested tiers = verified claims.**
+
+- The tier is a **declared world property** (`deployment: local | ci | shared`),
+  validated at check; flags/env are loud overrides. Every data door prints the
+  tier and its source (see the door matrix above).
+- **`E_DEPLOYMENT`** makes "attestation required but no key/claim" a first-class
+  refusal with A1 next moves. It is distinct from `E_POLICY` (policy-file/token
+  shape), `E_KEY` (a configured source that failed), and `E_SCOPE` (a bad claim
+  at the foreign).
+- The pass-6 closure set is pinned: forged grant absent, asserted
+  `Admin`/`now:0`/wrong-tenant scope refused, plain token in `shared` refused,
+  shared-with-no-key `E_DEPLOYMENT`, raw ops absent from the attested wire.
+  Tests: `cmd/belay/tr5_test.go`, `check/grants_signed_test.go`,
+  `interp/dbcore_test.go`, `cmd/belay-db/main_test.go`.
+- **The residual is unchanged and named:** one master key plus mandatory domain
+  labels (`grant/v1`, `scope/v1`) in v1, with independent derived subkeys as the
+  documented fallback for a deployment that cannot share the master. The SQLite
+  file remains the confidentiality boundary; a compromised supervisor, a pipe
+  MITM, or a malicious dependency is outside what the claim proves.
+
+**Named future item:** `belay doctor` — a local, plain-language readiness report
+that checks file modes (`0600`/owner), root confinement, and key presence per
+tier. It is the mechanical companion to this audit doc and is deliberately not
+implemented in TR-5.

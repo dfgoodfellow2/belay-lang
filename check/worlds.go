@@ -2,6 +2,7 @@ package check
 
 import (
 	"sort"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -18,7 +19,11 @@ type WorldCapabilityInfo struct {
 
 // WorldInfo is the checker's view of one named capability profile.
 type WorldInfo struct {
-	Name         string
+	Name string
+	// Deployment is the operator-owned data tier declared by the world
+	// (`local` | `ci` | `shared`). Empty means undeclared, which the doors
+	// treat as the local gym default (TR-5).
+	Deployment   string
 	Capabilities []WorldCapabilityInfo
 	// FSRoots are the world's declared filesystem roots (M28b). The request
 	// artifact (M42) derives a `--fs-real` grant request from a world that
@@ -74,7 +79,7 @@ func mergeWorlds(dst, other *WorldTable) {
 }
 
 func worldInfoOf(d *syntax.WorldDecl, line, col int) *WorldInfo {
-	info := &WorldInfo{Name: d.Name, FSRoots: append([]syntax.FSRoot(nil), d.FSRoots...), Line: line, Col: col}
+	info := &WorldInfo{Name: d.Name, Deployment: d.Deployment, FSRoots: append([]syntax.FSRoot(nil), d.FSRoots...), Line: line, Col: col}
 	for _, c := range d.Capabilities {
 		info.Capabilities = append(info.Capabilities, WorldCapabilityInfo{
 			Name:       c.Name,
@@ -179,6 +184,12 @@ func (p *Project) checkWorldDecls() {
 		pf := p.fileAtPosition(info.Line, info.Col)
 		if pf == nil {
 			continue
+		}
+		// TR-5: the world is the operator-owned deployment profile, so its
+		// declared data tier is validated here. An unknown value is a
+		// declaration defect, never a silent local default.
+		if info.Deployment != "" && !validDeploymentTier(info.Deployment) {
+			pf.Errors = append(pf.Errors, belayerr.DeploymentUnknown(info.Line, info.Col, info.Deployment))
 		}
 		for _, c := range info.Capabilities {
 			decl, ok := p.Auth.Caps[c.Name]
@@ -462,6 +473,17 @@ func containsName(names []string, want string) bool {
 		if n == want {
 			return true
 		}
+	}
+	return false
+}
+
+// validDeploymentTier reports whether the declared world tier is one of the
+// three operator tiers (TR-5). The checker keeps its own copy of the set so a
+// world-declaration defect needs no key/provenance dependency.
+func validDeploymentTier(tier string) bool {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "local", "ci", "shared":
+		return true
 	}
 	return false
 }

@@ -244,11 +244,29 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	if *noEnforce {
 		governed = append(governed, "--no-enforce")
 	}
-	// TR-3/TR-4: the DECLARED data tier and its key provenance come first,
-	// because the key verifies signed BELAY_GRANTS tokens. `local` is the
-	// keyless trusted-consumer default; ci/shared require an attested key.
+	// TR-5: the world's declared deployment is the PRIMARY tier source; an
+	// explicit --deployment/BELAY_DEPLOYMENT is an override, printed loudly on
+	// a contradiction. Read the source first so the declaration is available;
+	// the gate below still owns parse diagnostics.
+	name, src, err := readInput(path, stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "belay run: read %s: %v\n", name, err)
+		return 1
+	}
+	flagExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "deployment" {
+			flagExplicit = true
+		}
+	})
+	choice := chooseTier(*world,
+		declaredWorldDeployment([]check.Source{{Name: name, Src: src}}, *world),
+		*deployment, flagExplicit, strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
+	// TR-3/TR-4: the effective tier and its key provenance come first, because
+	// the key verifies signed BELAY_GRANTS tokens. `local` is the keyless
+	// trusted-consumer default; ci/shared require an attested key.
 	// An unsigned grant in an attested tier is refused by the parser below.
-	trust, ok := resolveDataTier(*deployment, *keyFD, *keyMount, stderr)
+	trust, ok := resolveDataTier(choice.Tier, *keyFD, *keyMount, stderr)
 	if !ok {
 		return 2
 	}
@@ -274,12 +292,6 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	if stringListContains(foreignEnv, "BELAY_ARGON_MAX_MIB") && policy.ArgonMaxMiB == 0 {
 		writeDiagnostics(stderr, belayerr.List{belayerr.PolicyUnauthorized(1, 1, "argon_max_mib", policy.Root, policy.RefusedSibling, policy.NoRepo, check.GovernedFlags)})
 		return 2
-	}
-
-	name, src, err := readInput(path, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "belay run: read %s: %v\n", name, err)
-		return 1
 	}
 
 	// M30: `run` consumes the SAME obligation surface as `check` before it
@@ -449,10 +461,13 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1
 		}
-		// The trust boundary in force, stated as loudly as the data line: the
-		// scope protects the served path, the file is the real boundary, and no
-		// attestation is present yet (trust-arc TR-3).
-		if _, err := fmt.Fprintln(stdout, dataTierLine(trust)); err != nil {
+	}
+	// TR-5: the tier line is printed whenever a data foreign or grants are in
+	// play (and always in an attested tier), naming the tier SOURCE and key
+	// SOURCE. The scope protects the served path; the file is the real
+	// boundary.
+	if dbMapped || len(policy.Tokens) > 0 || strings.TrimSpace(os.Getenv(check.GrantEnvVar)) != "" || trust.Tier.Attested() {
+		if _, err := fmt.Fprintln(stdout, dataTierLine(choice, trust)); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1
 		}

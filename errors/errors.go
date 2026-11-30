@@ -235,6 +235,17 @@ const (
 	// encoder is the only legal producer; hand-built payloads are refused
 	// rather than accepted with a lenient parse.
 	ECanon Code = "E_CANON"
+
+	// EDeployment reports that the declared deployment tier requires
+	// attestation but the deployment cannot supply the element that would make
+	// the claim true (TR-5): no signing key in an attested tier, or an
+	// unauthenticated claim where a verified one is required. It is distinct
+	// from E_POLICY (a policy-file/grant defect) and E_KEY (a configured key
+	// source that is missing, weak, or refused): E_DEPLOYMENT names the tier,
+	// the missing element, and the next move (provision the key, or declare
+	// `deployment: local` if that is the truth). An unknown declared tier is
+	// also an E_DEPLOYMENT declaration defect.
+	EDeployment Code = "E_DEPLOYMENT"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -793,24 +804,23 @@ func GrantMalformed(msg string) *Err {
 	})
 }
 
-// GrantUnsigned builds an E_POLICY diagnostic for an unauthenticated
-// BELAY_GRANTS token in a tier that requires attestation (TR-4). This is the
-// grant-side half of the TR-3 downgrade rule: a plain environment token is
+// GrantUnsigned builds an E_DEPLOYMENT diagnostic for an unauthenticated
+// BELAY_GRANTS token in a tier that requires attestation (TR-4/TR-5). This is
+// the grant-side half of the TR-3 downgrade rule: a plain environment token is
 // authority by assertion, so ci/shared refuse it rather than silently
 // downgrading to the local trusted-consumer behavior. The token is absent.
+// The code is E_DEPLOYMENT (attestation required, no verified claim), not
+// E_POLICY: E_POLICY remains for policy-file and token-shape matters.
 func GrantUnsigned(tier, capability, scope string) *Err {
 	who := capability
 	if scope != "" {
 		who += " (" + scope + ")"
 	}
-	return newErr(EPolicy, 1, 1,
+	return Deployment(1, 1, tier, "signed grant/v1 claim",
 		"BELAY_GRANTS token is unsigned; the declared "+tier+" tier requires a signed grant/v1 MAC: "+who,
-		[]string{
-			"an unkeyed grant is accepted only in the declared local tier (the TR-3 downgrade rule, symmetric for grants)",
-			"sign a GrantClaim{capability, scope, expires_at, source, grant_id} with the deployment key and carry its mac",
-			"in ci/shared the key must come from a supervisor fd or read-only secret mount, never the environment",
-			"E_DEPLOYMENT-class: an attested tier with no verified grant fails closed; it never downgrades to local",
-		})
+		"an unkeyed grant is accepted only in the declared local tier (the TR-3 downgrade rule, symmetric for grants)",
+		"sign a GrantClaim{capability, scope, expires_at, source, grant_id} with the deployment key and carry its mac",
+		"in ci/shared the key must come from a supervisor fd or read-only secret mount, never the environment")
 }
 
 // GrantForged builds an E_POLICY diagnostic for a signed BELAY_GRANTS token
@@ -852,6 +862,46 @@ func GrantExpired(capability, scope string, expiresAt int64, source string) *Err
 			"the expired token grants nothing; ask for a fresh per-run grant",
 			"standing grants live in the human-owned .belay-policy (the don't-ask-again tier)",
 			"TTL is the only revocation in v1: an expired token cannot be revived",
+		})
+}
+
+// Deployment builds an E_DEPLOYMENT diagnostic for a declared tier that
+// requires attestation but whose deployment cannot supply the element that
+// would make the claim true (TR-5). It is the specific, honest refusal for
+// "attestation required but no key/claim": distinct from E_POLICY (a
+// policy-file/grant defect) and E_KEY (a configured key source that failed).
+// The hints are A1 next moves and always name the tier, the missing element,
+// and the two legitimate repairs: provision the key, or declare local.
+func Deployment(line, col int, tier, element, msg string, hints ...string) *Err {
+	tier = strings.TrimSpace(tier)
+	if tier == "" {
+		tier = "attested"
+	}
+	element = strings.TrimSpace(element)
+	if element == "" {
+		element = "attestation claim"
+	}
+	hs := []string{
+		"declared tier: " + tier + " — ci/shared tiers require a verified claim",
+		"missing: " + element,
+		"next move: provision the key by supervisor fd (fd 3 / --key-fd) or a read-only secret mount, never the environment",
+		"or declare `deployment: local` in the world if this is a single-user trusted-consumer deployment",
+	}
+	hs = append(hs, hints...)
+	return newErr(EDeployment, line, col, msg, hs)
+}
+
+// DeploymentUnknown builds an E_DEPLOYMENT diagnostic for an unknown declared
+// tier (TR-5). The world is the operator-owned deployment profile, so a tier
+// typo is a declaration defect, not a silent default to local.
+func DeploymentUnknown(line, col int, value string) *Err {
+	return newErr(EDeployment, line, col,
+		"unknown deployment tier "+strconv.Quote(value)+" in the world declaration",
+		[]string{
+			"declared tiers are local, ci, shared",
+			"local = document-and-confine (keyless trusted consumer)",
+			"ci/shared = verified claims (a key from the provenance ladder)",
+			"a tier typo is refused rather than defaulted to local",
 		})
 }
 

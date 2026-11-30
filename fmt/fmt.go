@@ -279,10 +279,14 @@ func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 
 // formatWorldDecl renders a named capability profile: entries sorted by their
 // canonical line text. A world is a set, not a sequence, so sorting is the
-// canonical order. M28b roots render as `fs_root: "path"` entries.
+// canonical order. M28b roots render as `fs_root: "path"` entries; TR-5 renders
+// the operator-owned data tier as `deployment: local | ci | shared`.
 func formatWorldDecl(d *syntax.WorldDecl) string {
 	lines := []string{"world " + d.Name + " {"}
-	entries := make([]string, 0, len(d.FSRoots)+len(d.Capabilities))
+	entries := make([]string, 0, len(d.FSRoots)+len(d.Capabilities)+1)
+	if strings.TrimSpace(d.Deployment) != "" {
+		entries = append(entries, "  deployment: "+d.Deployment)
+	}
 	for _, r := range d.FSRoots {
 		entries = append(entries, "  fs_root: "+syntax.QuoteString(r.Path))
 	}

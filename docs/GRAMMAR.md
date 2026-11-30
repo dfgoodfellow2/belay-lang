@@ -3463,11 +3463,13 @@ gated behind `--admin` — the interpreter passes it as the trusted consumer via
 opt-in is refused. That gate makes the unscoped surface **explicit**, not
 secret; it is not a cryptographic boundary. Deployment must confine the file
 itself: filesystem permissions plus the Landlock grant above are what keep
-"scoped reads" true for an untrusted local process. The trust arc has opened
-with the ratified hybrid: **phase 1 documents and confines** (this pass, TR-1;
-see below), and **phase 2 attests the scope** (a MAC over
-`kind`/`owner`/`school` with the foreign's clock authoritative — TR-3). The full
-audit surface and the deployment checklist are in `docs/DATA-PLANE-AUDIT.md`.
+"scoped reads" true for an untrusted local process. The trust arc has landed its
+full hybrid: **phase 1 documents and confines** (TR-1), and **phase 2 attests
+the two claims** — the scope (a MAC over `kind`/`owner`/`school` with the
+foreign's clock authoritative — TR-3) and the grant (`grant/v1` — TR-4).
+**TR-5** makes the tier a declared part of the world and prints it at every
+door. The full audit surface and the deployment checklist are in
+`docs/DATA-PLANE-AUDIT.md`.
 
 **Multi-dialect position.** SQLite is the first backend. PostgreSQL is the next
 arc; it will be a second foreign behind the same `RowStore` protocol, with its
@@ -3569,15 +3571,19 @@ full audit surface is `docs/DATA-PLANE-AUDIT.md`; the deployment checklist there
 boundary real.
 
 **The loud tier line.** `belay serve` prints it in the unconditional banner and
-`belay run` prints it whenever a data foreign is mapped:
+`belay run` prints it whenever a data foreign or grants are in play:
 
 ```text
-data tier: trusted-consumer local (attestation not present — trust-arc TR-3)
+data tier: trusted-consumer local (world local: declared local; unattested v1; keyless) — the file is the boundary
+data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
 ```
 
-The operator always sees which boundary is in force. A future attested tier
-changes this line and TR-3's downgrade rule refuses an unkeyed claim outside a
-declared `local` tier.
+The tier is the **world's declared `deployment:`** (TR-5), not ambient
+environment state. `--deployment`/`BELAY_DEPLOYMENT` are overrides that print a
+loud `WARNING … overrides world … declared deployment` when they contradict the
+world. The operator therefore always sees which boundary is in force, where the
+tier came from, and (in an attested tier) the key SOURCE. TR-3's downgrade rule
+refuses an unkeyed claim outside a declared `local` tier.
 
 **The raw-op gate is permanent (`--admin`, Q16).** The unscoped
 `row`/`rows`/`count` verbs require `--admin` / `BELAY_DB_ADMIN=1`, the
@@ -3676,8 +3682,8 @@ deployment key story is ratified would make attestation silently optional. TR-2
 ships the reviewed primitive and its provenance; TR-3 introduces wire v2, drops
 the caller-supplied `now`, removes the raw ops from the attested wire, and
 applies the downgrade rule (an unkeyed claim is refused outside a declared
-`local` tier). Until then the TR-1 tier line remains the honest statement:
-`data tier: trusted-consumer local (attestation not present — trust-arc TR-3)`.
+`local` tier). Until that wire landed, the TR-1 tier line was the honest
+statement; with TR-5 it names the world's declared tier and its source.
 
 ### TR-3: the attested scope (wire v2)
 
@@ -3720,10 +3726,10 @@ foreign over an inherited descriptor (fd 3), and prints the effective key
 data tier: attested (key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
 ```
 
-No key in an attested tier is a fail-closed `E_KEY` naming the ladder. The
-foreign refuses to start without a verifiable key rather than run unverified.
-`BELAY_GRANTS` is still unsigned; an attested tier therefore refuses an env
-grant with `E_POLICY` until TR-4 signs it.
+No key in an attested tier is a fail-closed `E_DEPLOYMENT` (attestation
+required, no element), naming the provenance ladder; a *configured* source that
+is weak or refused is `E_KEY`. The foreign refuses to start without a verifiable
+key rather than run unverified. `BELAY_GRANTS` signing lands in TR-4.
 
 **What this closes.** The pass-6 second consumer can no longer assert `Admin`,
 substitute a wrong-key claim, or supply `now: 0`; a v1 claim outside `local` is
@@ -3771,11 +3777,11 @@ material appears there.
 
 **The downgrade rule is now symmetric.** A plain (unkeyed) token is the v1
 wire. It is accepted **only** in the declared `local` tier; `ci`/`shared` refuse
-it with `E_POLICY` (the E_DEPLOYMENT-class refusal, landing as a distinct code
-in TR-5). An attested tier with no key is `E_KEY` at resolution, before any
-grant is read. A local tier may verify a signed token when the operator
-explicitly configured a key source; with no key it still accepts the plain
-token, because the local user is the grantor.
+it with `E_DEPLOYMENT` (attestation required, no verified claim). An attested
+tier with no key is `E_DEPLOYMENT` at resolution, before any grant is read. A
+local tier may verify a signed token when the operator explicitly configured a
+key source; with no key it still accepts the plain token, because the local user
+is the grantor.
 
 **Structural matching carries over.** A signed token's scope goes through the
 same TR-1 matcher: normalized exact equality, no substring, no per-run `*`.
@@ -3787,6 +3793,59 @@ grant), and `Covers` still returns early for it.
 forge it either. The key provenance is the trust root: a key the agent can read
 is a speed bump, so an attested tier takes it from a supervisor fd or read-only
 mount, never the environment.
+
+### TR-5: the deployment matrix (tiers declared and loud)
+
+TR-5 is the trust arc's honesty pass. It makes the deployment tier a **declared
+part of the world**, gives the "attestation required but no key/claim" case its
+own diagnostic, and prints the tier everywhere a data foreign or grants are in
+play.
+
+**The tier is declared in the world (primary), not ambient.** A world carries an
+operator-owned `deployment:` entry:
+
+```belay
+world apsis {
+  deployment: shared          # local | ci | shared
+  fs_root: "./data"
+  capability DbCapability: DbRead, DbWrite
+}
+```
+
+An undeclared world is the local gym default. `--deployment` /
+`BELAY_DEPLOYMENT` (and the foreign's `BELAY_DB_TIER`) are **overrides**: when one
+contradicts the world, the door prints
+`WARNING: --deployment=ci overrides world "apsis" declared deployment: local`
+and then honours the explicit choice. The world is operator-owned, so a tier
+typo is `E_DEPLOYMENT` at check; the world's declaration is validated with the
+closed set `local, ci, shared`.
+
+**`E_DEPLOYMENT` is its own code.** It means "the tier requires attestation but
+the deployment cannot supply the element that would make the claim true" — no
+signing key at tier resolution, a signed grant with no verifier key, or a plain
+grant in `ci`/`shared`. Its hints always name the tier, the missing element, and
+the next move (provision the key; or declare `deployment: local` if that is the
+truth). `E_POLICY` stays for policy-file and malformed/forged/expired-token
+matters; `E_KEY` stays for a *configured* key source that is weak, refused, or
+agent-writable; `E_SCOPE` stays for a bad scope claim at the foreign.
+
+**Every door prints the tier it is actually running.** `serve` prints it in the
+unconditional banner; `run` prints it when a data foreign or grants are in play;
+`check` and `proof` print it when the tier is attested or `BELAY_GRANTS` is set
+(and accept `--deployment`/`--key-fd`/`--key-mount` so an explicit override is
+not silently ignored); `test` inherits the same resolution through the doors it
+invokes; `build` is deliberately **not a data door** (the C backend accepts no
+foreigns, so there is no scope or grant claim to attest).
+
+**The claim, once.** Local = **document-and-confine** (the keyless trusted
+consumer; the file is the boundary); attested tiers = **verified claims** (the
+scope and grant MACs verify before authority is used). The residual is named in
+`docs/DATA-PLANE-AUDIT.md`: one master key plus mandatory domain labels
+(`grant/v1`, `scope/v1`) in v1, with independent derived subkeys as the
+documented fallback for a deployment that cannot share the master; a compromised
+supervisor or a readable file is outside what the claim proves. `belay doctor`
+— a local check of file modes, root confinement, and per-tier key presence, in a
+plain-language readiness report — is the arc's named future mechanical item.
 
 ### `Session` typestate and `E_SESSION`
 

@@ -569,8 +569,9 @@ func TestAttestedScopeVerification(t *testing.T) {
 }
 
 // TestAttestedNoKeyFailsClosed pins the key ladder: an attested tier with no
-// configured key refuses to start, naming E_KEY, rather than silently running
-// unverified.
+// configured key refuses to start with E_DEPLOYMENT (attestation required, no
+// element), rather than silently running unverified. A configured-but-refused
+// source is E_KEY.
 func TestAttestedNoKeyFailsClosed(t *testing.T) {
 	bin := buildBelayDB(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
@@ -581,8 +582,8 @@ func TestAttestedNoKeyFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("attested belay-db with no key exited 0, want a fail-closed refusal")
 	}
-	if !strings.Contains(stderr.String(), "E_KEY") {
-		t.Fatalf("stderr = %q, want E_KEY naming the ladder", stderr.String())
+	if !strings.Contains(stderr.String(), "E_DEPLOYMENT") {
+		t.Fatalf("stderr = %q, want E_DEPLOYMENT naming the tier and the missing key", stderr.String())
 	}
 }
 

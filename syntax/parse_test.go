@@ -834,6 +834,34 @@ func TestParseWorldFSRoots(t *testing.T) {
 	}
 }
 
+// TestParseWorldDeployment pins the TR-5 world extension: the operator-owned
+// data tier is a bare identifier entry, parsed once; a duplicate is a parse
+// error. The checker (not the parser) validates the value.
+func TestParseWorldDeployment(t *testing.T) {
+	src := []byte(`world apsis {
+  deployment: shared
+  fs_root: "./data"
+  capability DbCapability: DbRead
+}
+`)
+	f, err := syntax.Parse("test.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	w, ok := f.Decls[0].(*syntax.WorldDecl)
+	if !ok {
+		t.Fatalf("decl = %T, want *WorldDecl", f.Decls[0])
+	}
+	if w.Deployment != "shared" {
+		t.Fatalf("deployment = %q, want shared", w.Deployment)
+	}
+
+	dup := []byte("world apsis {\n  deployment: local\n  deployment: ci\n}\n")
+	if _, err := syntax.Parse("test.belay", dup); err == nil {
+		t.Fatal("duplicate deployment parsed, want a declaration error")
+	}
+}
+
 // TestParseWorldFSRootRejections pins the two declaration defects a root cannot
 // have: an empty path and an interpolated path (a root is reviewed content, not
 // a computed runtime value).

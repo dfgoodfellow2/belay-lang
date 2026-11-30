@@ -141,6 +141,7 @@ type serveConfig struct {
 	foreignEnv     stringList
 	noEnforce      bool
 	deployment     string
+	deploymentSet  bool
 	keyFD          int
 	keyMount       string
 }
@@ -225,6 +226,11 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		keyFD:          *keyFD,
 		keyMount:       *keyMount,
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "deployment" {
+			cfg.deploymentSet = true
+		}
+	})
 	rt, code := loadServe(path, cfg, stdin, stdout, stderr)
 	if rt == nil {
 		return code
@@ -399,11 +405,17 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	if cfg.noEnforce {
 		governed = append(governed, "--no-enforce")
 	}
-	// TR-3/TR-4: the DECLARED data tier and its key provenance come first,
-	// because the key verifies signed BELAY_GRANTS tokens. `local` is the
-	// keyless trusted-consumer default; ci/shared require an attested key.
+	// TR-5: the world's declared deployment is the PRIMARY tier source; an
+	// explicit --deployment/BELAY_DEPLOYMENT is an override, printed loudly on
+	// a contradiction.
+	choice := chooseTier(cfg.world,
+		declaredWorldDeployment([]check.Source{{Name: name, Src: src}}, cfg.world),
+		cfg.deployment, cfg.deploymentSet, strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
+	// TR-3/TR-4: the effective tier and its key provenance come first, because
+	// the key verifies signed BELAY_GRANTS tokens. `local` is the keyless
+	// trusted-consumer default; ci/shared require an attested key.
 	// An unsigned grant in an attested tier is refused by the parser below.
-	trust, tok := resolveDataTier(cfg.deployment, cfg.keyFD, cfg.keyMount, stderr)
+	trust, tok := resolveDataTier(choice.Tier, cfg.keyFD, cfg.keyMount, stderr)
 	if !tok {
 		return nil, 2
 	}
@@ -568,7 +580,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		dbPath:     dbPath,
 		governed:   governed,
 		authCore:   authCore,
-		dataTier:   dataTierLine(trust),
+		dataTier:   dataTierLine(choice, trust),
 		cookies:    make(map[string]int64),
 		cookieBorn: make(map[string]uint64),
 		cookieCap:  serveMaxCookieTokens,

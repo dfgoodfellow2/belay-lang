@@ -129,8 +129,10 @@ func ParseGrantTokensWithConfig(raw string, now time.Time, cfg GrantConfig) ([]G
 				continue
 			}
 			if len(cfg.Key) == 0 {
-				diags = append(diags, belayerr.GrantForged(t.Capability, t.Scope, t.Source,
-					"the token is signed but no deployment grant key is available to verify it"))
+				diags = append(diags, belayerr.Deployment(1, 1, string(tier), "grant verification key",
+					"a signed BELAY_GRANTS token has no deployment grant key to verify it: "+t.Capability,
+					"the token is absent rather than trusted on shape",
+					"provision the same deployment master key the scope claim uses"))
 				continue
 			}
 			claim := authcore.GrantClaim{

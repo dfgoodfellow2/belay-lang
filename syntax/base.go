@@ -664,7 +664,8 @@ func IsBaseCapability(name string) bool {
 func BaseWorlds() []*WorldDecl {
 	return []*WorldDecl{
 		{
-			Name: "demo",
+			Name:       "demo",
+			Deployment: "local",
 			Capabilities: []WorldCapability{
 				{Name: "AuditCapability", Interfaces: []string{"Audit"}},
 				{Name: "ChanCapability", Interfaces: []string{"ChanMake", "ChanSend", "ChanRecv", "ChanClose"}},

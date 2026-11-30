@@ -56,6 +56,12 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// and spawn requirements, M34 discharge, GET-route write safety, and
 	// E_NO_CAP are enforced before lowering.
 	//
+	// TR-5: build is deliberately NOT a data door. The C backend takes no
+	// foreigns (it refuses every one with E_BUILD), so there is no scope claim
+	// and no BELAY_GRANTS grant to resolve; requiring a tier/key here would
+	// demand attestation for a binary that can never carry a data claim. The
+	// world-deployment validation still runs through gateProject.
+	//
 	// AllowUnauditedTrusted preserves the old build intent: the C backend
 	// takes no foreigns at all and refuses every one with E_BUILD, so audit
 	// trust is moot for build. Accepting any tier here lets the backend's

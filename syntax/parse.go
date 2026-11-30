@@ -804,16 +804,18 @@ func (p *parser) parseImplMethods(iface, typ string) []ImplMethod {
 	return methods
 }
 
-// parseWorldDecl parses a world body (M18b, roots added by M28b):
+// parseWorldDecl parses a world body (M18b, roots added by M28b, deployment
+// added by TR-5):
 //
 //	world NAME {
+//	  deployment: local
 //	  fs_root: "./data"
 //	  capability Head: Iface, ...
 //	}
 //
 // The body is re-lexed in declaration mode; each entry starts with the
-// `capability` keyword or the `fs_root` pseudo-keyword, so entries need no
-// separator.
+// `capability` keyword or a pseudo-keyword (`fs_root`, `deployment`), so entries
+// need no separator.
 func (p *parser) parseWorldDecl() *WorldDecl {
 	p.next() // world
 	d := &WorldDecl{Name: p.expectIdent("world name")}
@@ -825,44 +827,63 @@ func (p *parser) parseWorldDecl() *WorldDecl {
 		return nil
 	}
 	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
-	d.FSRoots, d.Capabilities = sub.parseWorldBody(d.Name)
+	var deployment string
+	d.FSRoots, d.Capabilities, deployment = sub.parseWorldBody(d.Name)
 	if sub.err != nil {
 		p.err = sub.err
 		return nil
 	}
+	d.Deployment = deployment
 	return d
 }
 
-// parseWorldBody parses the entries of a world body: `fs_root: "PATH"` and
-// `capability NAME: Interface, ...` (M28b). Roots are returned in declaration
-// order; capabilities in declaration order (the formatter canonicalizes both).
-func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability) {
+// parseWorldBody parses the entries of a world body: `deployment: local`,
+// `fs_root: "PATH"` and `capability NAME: Interface, ...` (M28b, TR-5). Roots
+// are returned in declaration order; capabilities in declaration order (the
+// formatter canonicalizes both). A world declares its deployment at most once.
+func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability, string) {
 	var roots []FSRoot
 	var caps []WorldCapability
+	deployment := ""
+	deploymentSet := false
 	for p.err == nil {
 		switch {
 		case p.peek().Kind == TokCapability:
 			c, ok := p.parseWorldCapability(world)
 			if !ok {
-				return roots, caps
+				return roots, caps, deployment
 			}
 			caps = append(caps, c)
 		case p.peek().Kind == TokIdent && p.peek().Text == "fs_root":
 			root, ok := p.parseWorldFSRoot(world)
 			if !ok {
-				return roots, caps
+				return roots, caps, deployment
 			}
 			roots = append(roots, root)
+		case p.peek().Kind == TokIdent && p.peek().Text == "deployment":
+			if deploymentSet {
+				p.fail(p.peek(), "world `"+world+"` declares `deployment` more than once",
+					"a world has exactly one declared data tier",
+					"declared tiers are local, ci, shared")
+				return roots, caps, deployment
+			}
+			value, ok := p.parseWorldDeployment(world)
+			if !ok {
+				return roots, caps, deployment
+			}
+			deployment = value
+			deploymentSet = true
 		case p.peek().Kind == TokEOF:
-			return roots, caps
+			return roots, caps, deployment
 		default:
-			p.fail(p.peek(), "expected a `capability` or `fs_root` entry in world `"+world+"`",
+			p.fail(p.peek(), "expected a `capability`, `fs_root`, or `deployment` entry in world `"+world+"`",
 				"a world body is a list of `capability Name: Interface, ...` entries",
-				"and `fs_root: \"path\"` entries for real-fs worlds")
-			return roots, caps
+				"`fs_root: \"path\"` entries for real-fs worlds",
+				"and one `deployment: local | ci | shared` entry for the data tier")
+			return roots, caps, deployment
 		}
 	}
-	return roots, caps
+	return roots, caps, deployment
 }
 
 // parseWorldCapability parses `capability NAME: Interface, Interface`.
@@ -886,6 +907,28 @@ func (p *parser) parseWorldCapability(world string) (WorldCapability, bool) {
 		}
 		return c, true
 	}
+}
+
+// parseWorldDeployment parses `deployment: local | ci | shared` (TR-5). The
+// value must be a bare identifier: the tier is an operator-owned declaration,
+// never a computed value. The parser accepts any identifier and lets the
+// checker validate the tier, so an unknown value is a check-time
+// `E_DEPLOYMENT` with did-you-mean hints rather than a confusing parse error.
+func (p *parser) parseWorldDeployment(world string) (string, bool) {
+	p.next() // deployment
+	if !p.want(TokColon, "`:` after `deployment` in world `"+world+"`",
+		"a deployment entry is `deployment: local`") {
+		return "", false
+	}
+	tok := p.peek()
+	if tok.Kind != TokIdent {
+		p.fail(tok, "expected `local`, `ci`, or `shared` after `deployment:` in world `"+world+"`",
+			"the tier is declared as a bare identifier, e.g. `deployment: local`",
+			"declared tiers are local, ci, shared")
+		return "", false
+	}
+	p.next()
+	return tok.Text, true
 }
 
 // parseWorldFSRoot parses `fs_root: "path"` (M28b). The path must be a plain

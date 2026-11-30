@@ -42,7 +42,35 @@ fn main(net: NetCapability) -> Int
 	}
 }
 
-// TestWorldDemoIsDefault pins the default profile: the gym's demo world
+// TestWorldDeploymentTier pins the TR-5 declaration: the world carries its
+// operator-owned data tier, and an unknown value is E_DEPLOYMENT (a
+// declaration defect), never a silent local default.
+func TestWorldDeploymentTier(t *testing.T) {
+	src := `world apsis {
+  deployment: shared
+}
+
+fn main() -> Int
+{
+  7
+}
+`
+	p := worldProject("apsis", src)
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("deployment declaration errors = %v, want none", errs)
+	}
+	info, ok := p.Worlds.Get("apsis")
+	if !ok || info.Deployment != "shared" {
+		t.Fatalf("world info = %#v, want deployment shared", info)
+	}
+
+	bad := strings.Replace(src, "deployment: shared", "deployment: staging", 1)
+	errs := requireCode(t, worldProject("apsis", bad).AllErrors(), belayerr.EDeployment, 1)
+	if !strings.Contains(strings.Join(errs[0].Hints, "\n"), "local, ci, shared") {
+		t.Fatalf("hints = %v, want the declared tier set", errs[0].Hints)
+	}
+}
+
 // provides the read-only ScratchDb and no network.
 func TestWorldDemoIsDefault(t *testing.T) {
 	if errs := worldProject("demo", `role Student

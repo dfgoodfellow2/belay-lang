@@ -27,20 +27,21 @@ func TestResolveDataTierLocalKeyless(t *testing.T) {
 	if len(trust.Key) != 0 {
 		t.Fatal("local keyless tier resolved a key, want none")
 	}
-	if line := dataTierLine(trust); !strings.Contains(line, "trusted-consumer local") {
+	if line := dataTierLine(defaultTierChoice(), trust); !strings.Contains(line, "trusted-consumer local") {
 		t.Fatalf("local tier line = %q", line)
 	}
 }
 
 // TestResolveDataTierAttestedNeedsKey pins the fail-closed rule: an attested
-// tier with no key is E_KEY, never a silent downgrade.
+// tier with no key at all is E_DEPLOYMENT (attestation required, no element),
+// never a silent downgrade. A configured-but-refused source stays E_KEY.
 func TestResolveDataTierAttestedNeedsKey(t *testing.T) {
 	var stderr bytes.Buffer
 	if _, ok := resolveDataTier("shared", -1, "", &stderr); ok {
-		t.Fatal("shared tier with no key resolved, want E_KEY")
+		t.Fatal("shared tier with no key resolved, want E_DEPLOYMENT")
 	}
-	if !strings.Contains(stderr.String(), "E_KEY") {
-		t.Fatalf("stderr = %q, want E_KEY", stderr.String())
+	if !strings.Contains(stderr.String(), "E_DEPLOYMENT") {
+		t.Fatalf("stderr = %q, want E_DEPLOYMENT", stderr.String())
 	}
 }
 
@@ -84,7 +85,7 @@ func TestResolveDataTierAttestedFD(t *testing.T) {
 	if !bytes.Equal(trust.Key, key) {
 		t.Fatal("resolved key differs from the provisioned key")
 	}
-	line := dataTierLine(trust)
+	line := dataTierLine(tierChoice{Tier: "shared", World: "test", Declared: "shared", Source: "world"}, trust)
 	if !strings.Contains(line, "attested") || !strings.Contains(line, "key: supervisor-fd") {
 		t.Fatalf("attested tier line = %q", line)
 	}
