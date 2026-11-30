@@ -217,8 +217,10 @@ func TestTestSeedDeterminism(t *testing.T) {
 
 // TestTestCorpusExpectations verifies every committed sidecar against actual
 // behavior. With BELAY_UPDATE_EXPECT=1 it is the generation pass: it preserves
-// each sidecar's chosen tool and rewrites only its expected verdict, so the
-// content stays human-chosen and the verdict stays content-anchored.
+// each sidecar's chosen tool AND optional world, and rewrites only its expected
+// verdict, so the content stays human-chosen and the verdict stays
+// content-anchored. Preserving `world` matters: dropping it would silently run
+// a project-world fixture against `demo` and turn its expectation into E_WORLD.
 func TestTestCorpusExpectations(t *testing.T) {
 	if os.Getenv("BELAY_UPDATE_EXPECT") == "" {
 		t.Skip("set BELAY_UPDATE_EXPECT=1 to regenerate corpus expectations")
@@ -243,14 +245,14 @@ func TestTestCorpusExpectations(t *testing.T) {
 				t.Fatalf("decode %s: %v", sidecar, err)
 			}
 		}
-		actual, _, _, _, ok := runCorpusTool(exp.Tool, path, defaultTestSeed)
+		actual, _, _, _, ok := runCorpusTool(exp.Tool, path, defaultTestSeed, exp.World)
 		if !ok {
 			t.Fatalf("%s: unknown tool %q", sidecar, exp.Tool)
 		}
 		if actual != "ok" && !strings.HasPrefix(actual, "E_") {
 			t.Fatalf("%s: actual outcome %q is not a diagnostic code", sidecar, actual)
 		}
-		out := corpusExpectation{Tool: exp.Tool, Expect: actual}
+		out := corpusExpectation{Tool: exp.Tool, Expect: actual, World: exp.World}
 		data, err := json.Marshal(out)
 		if err != nil {
 			t.Fatal(err)

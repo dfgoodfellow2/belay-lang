@@ -1556,6 +1556,12 @@ func (p *Project) isCrossFile(callerFile, callee string) bool {
 // named `<iface>.<method> for <type>` while a dotted call names the authority
 // head `<head>.<method>`, so the impl case matches through the head's interface
 // closure: any composed interface that declares the method is a candidate.
+//
+// M40: every candidate summary is examined, and the answer is the OR of their
+// markers. A single dotted call may reach any implementor of the head, so if
+// ANY implementor dropped a runtime guard by assuming its `requires`, the call
+// site must establish the union of the declared preconditions. Returning the
+// first match made the verdict depend on impl declaration order (wave-5 S1).
 func (p *Project) requiresDischargeFor(callee string) bool {
 	if callee == "" {
 		return false
@@ -1573,6 +1579,7 @@ func (p *Project) requiresDischargeFor(callee string) bool {
 			prefixes = append(prefixes, iface+"."+method+" for ")
 		}
 	}
+	discharge := false
 	for _, pf := range p.Files {
 		if pf.Result == nil {
 			continue
@@ -1580,13 +1587,13 @@ func (p *Project) requiresDischargeFor(callee string) bool {
 		for i := range pf.Result.Summary.Functions {
 			fs := &pf.Result.Summary.Functions[i]
 			for _, prefix := range prefixes {
-				if strings.HasPrefix(fs.Name, prefix) {
-					return fs.RequiresDischarge
+				if strings.HasPrefix(fs.Name, prefix) && fs.RequiresDischarge {
+					discharge = true
 				}
 			}
 		}
 	}
-	return false
+	return discharge
 }
 
 // RequiresDischargeFor reports whether callee dropped a field-claim runtime

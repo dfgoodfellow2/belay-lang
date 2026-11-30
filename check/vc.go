@@ -1816,6 +1816,16 @@ type MethodResolver func(call Call) *FnLike
 // the authority closure. It returns nil when there is nothing to enforce, so a
 // capability call with no precondition (Print, Random, ...) generates no
 // obligation and cannot be over-rejected.
+//
+// M40: the obligation is the union of the interface's declared `requires` AND
+// every explicit implementor's declared `requires`. A dotted call is resolved
+// through the authority head, so the checker cannot know which implementor the
+// receiver will be at runtime; omitting an implementor's stronger precondition
+// would let a call site reach a body that dropped a runtime guard (S1). The
+// union is INTENTIONALLY conservative: a call that only ever reaches a weaker
+// implementor is still required to satisfy the strongest implementor's
+// precondition. That over-rejection is the safe direction and is documented in
+// the README/GRAMMAR.
 func methodContracts(auth *AuthorityTable, call Call) *FnLike {
 	if auth == nil || call.MethodHead == "" || call.Method == "" {
 		return nil
@@ -1824,7 +1834,9 @@ func methodContracts(auth *AuthorityTable, call Call) *FnLike {
 	if !ok {
 		return nil
 	}
-	reqs := requiresOnly(plainContracts(auth.MethodContracts(call.MethodHead, call.Method)))
+	reqs := mergeContracts(
+		requiresOnly(plainContracts(auth.MethodContracts(call.MethodHead, call.Method))),
+		requiresOnly(plainContracts(auth.ImplMethodContracts(call.MethodHead, call.Method))))
 	if len(reqs) == 0 {
 		return nil
 	}

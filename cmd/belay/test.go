@@ -98,9 +98,18 @@ type testSummary struct {
 // corpusExpectation is the sidecar format: content-anchored, explicit, and
 // readable. `tool` selects the gate; `expect` is either "ok" or a diagnostic
 // code (for example "E_TAINT", "E_COUNTEREXAMPLE", "E_UNKNOWN").
+//
+// `world` (M40) is an optional capability world for the gate, defaulting to
+// `demo` exactly as the CLI does. A fixture that declares its own project world
+// (for example `world local`) must select it here, because the gate rejects a
+// signature naming a capability the target world does not provide (E_WORLD).
+// Redeclaring `world demo` inside the fixture is NOT the fix: a duplicate world
+// is E_COLLISION (M34). `world` applies to `check` and `run`; `proof` is
+// world-independent, so a `world` on a `proof` entry is ignored.
 type corpusExpectation struct {
 	Tool   string `json:"tool"`
 	Expect string `json:"expect"`
+	World  string `json:"world,omitempty"`
 }
 
 // runTest implements `belay test`. Named files contribute law and contract
@@ -402,7 +411,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 		return rec
 	}
 
-	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed)
+	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed, exp.World)
 	if !ok {
 		rec.Verdict = testFail
 		rec.Reason = "unknown tool in " + name + ".expect: " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
@@ -413,7 +422,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 	// corpus's concurrency check: a task program that interleaves differently
 	// on a second execution is a determinism bug, even if both runs exit 0.
 	if exp.Tool == "run" {
-		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, path, seed)
+		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, path, seed, exp.World)
 		if actual2 != actual || code2 != code || out2 != out || errOut2 != errOut {
 			rec.Verdict = testFail
 			rec.Reason = fmt.Sprintf("non-deterministic at seed %d: first %s (exit %d), second %s (exit %d)",
@@ -445,16 +454,26 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 
 // runCorpusTool runs one corpus entry's gate in-process, reusing the real
 // subcommand implementations so `belay test` exercises the same wiring as a
-// human invocation. ok is false only for an unknown tool name.
-func runCorpusTool(tool, path string, seed int64) (actual string, code int, stdout, stderr string, ok bool) {
+// human invocation. ok is false only for an unknown tool name. world selects
+// the capability world for `check` and `run`; an empty string keeps the CLI
+// default (`demo`). `proof` has no world flag, so world is ignored there.
+func runCorpusTool(tool, path string, seed int64, world string) (actual string, code int, stdout, stderr string, ok bool) {
 	var out, errOut strings.Builder
+	withWorld := func(args []string) []string {
+		if world == "" {
+			return args
+		}
+		// Flags must precede the positional path: the flag package stops
+		// parsing at the first non-flag argument.
+		return append([]string{"--world", world}, args...)
+	}
 	switch tool {
 	case "check":
-		code = runCheck([]string{path}, strings.NewReader(""), &out, &errOut)
+		code = runCheck(withWorld([]string{path}), strings.NewReader(""), &out, &errOut)
 	case "proof":
 		code = runProof([]string{path}, strings.NewReader(""), &out, &errOut)
 	case "run":
-		code = runRun([]string{"--seed", strconv.FormatInt(seed, 10), path}, strings.NewReader(""), &out, &errOut)
+		code = runRun(withWorld([]string{"--seed", strconv.FormatInt(seed, 10), path}), strings.NewReader(""), &out, &errOut)
 	default:
 		return "", 0, "", "", false
 	}

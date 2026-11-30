@@ -2296,7 +2296,8 @@ M29 lands `belay test`; see the next section.
 ```ebnf
 TestCommand := "test" ["--seed" INT] ["--corpus" PATH] [FILE ...]
 Sidecar     := "{" "tool" ":" ("check" | "proof" | "run")
-               "," "expect" ":" ("ok" | DIAG_CODE) "}"
+               "," "expect" ":" ("ok" | DIAG_CODE)
+               ["," "world" ":" STRING] "}"
 TestRecord  := "{" "name" ":" STRING "," "kind" ":" KIND
                "," "verdict" ":" VERDICT ["," "reason" ":" STRING] "}"
 KIND        := "law" | "claim" | "corpus"
@@ -2340,6 +2341,16 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    compares. `ok` means exit 0; `E_CODE` means nonzero with that first code.
    A missing sidecar, an undecodable sidecar, an empty `expect`, and an orphaned
    sidecar (no matching fixture) are all `fail` records.
+   **`world` (M40) is an optional capability world** for the gate, defaulting
+   to `demo` exactly as the CLI does: `{"tool": "check", "expect": "E_UNKNOWN",
+   "world": "local"}` runs `belay check --world local <fixture>`. A fixture that
+   declares its own project world (and names capabilities that world provides)
+   must select it here, because the default `demo` world rejects such a
+   signature with `E_WORLD`. Redeclaring `world demo` inside the fixture is not
+   the fix: a duplicate world is `E_COLLISION` (M34). `world` applies to
+   `check` and `run`; `proof` is world-independent and ignores it. The fixture
+   itself never needs to change, so the same bytes can pin the verdict in more
+   than one world.
 6. **`run` entries are determinism tests.** A corpus `run` entry executes twice
    at the pinned seed; differing output, diagnostics, or exit code fails the
    record. This is how M28a's scheduler is pinned from the CLI
@@ -2737,6 +2748,39 @@ conservative (it may reject a caller whose argument is true but unprovable) and
 deliberately so. Full call-site-sensitive discharge — keep the guard for the
 unproven sites and omit it for the proven ones — is the natural next increment;
 it needs per-call metadata that the M34 hot-fix does not add.
+
+**M40 batch 3 — the obligation union and the order-independent marker.** M34
+asked the right question but answered it with too little of the program. Two
+order dependencies remained. First, a dotted call's obligation
+came only from the interface's `requires`, so an impl that promised MORE than
+its interface was invisible at every call site. Second, `RequiresDischargeFor`
+returned the FIRST matching impl summary, so a guard-dropping implementor
+declared after a plain sibling was masked. Batch 3 fixes both:
+
+- The call obligation is the **union** of the authority head's interface
+  `requires` and EVERY explicit implementor's `requires` (walked over the head's
+  closure, deterministically sorted), so a stronger impl precondition is
+  enforced wherever the call appears.
+- `RequiresDischargeFor` is the **OR** of every matching implementor summary, so
+  if ANY implementor dropped a field guard by assuming `requires`, every call
+  site must establish the union.
+
+The verdict is therefore independent of declaration order.
+`testdata/redteam/w40_impl_stronger_requires.belay` and
+`w40_impl_only_requires.belay` are `E_COUNTEREXAMPLE`;
+`w40_multiple_impl_discharge.belay` and its `_reordered` twin are `E_UNKNOWN`.
+`cmd/belay/m40_discharge_test.go` drives all four through `check --world local`
+(the fixtures declare their own project world), and
+`check/m40_discharge_test.go` pins the union and the OR directly.
+
+**Accepted conservatism.** The union is intentionally over-approximate: a call
+that can only reach a weaker implementor is still required to satisfy the
+strongest implementor's precondition. Rejecting a true-but-unproven argument is
+the safe direction; silently reaching a body whose runtime guard was omitted is
+not. The `RequiresDischarge` marker also keeps M34's **per-function** scope, not
+a per-call-site reachability proof: one guard-dropping body makes every
+undecided call to that function an error. The finer per-call-site increment
+(keep the guard only where the obligation is unproven) remains future work.
 
 **Still open (Low, S1 F2).** A method call on a non-authority local receiver
 (`s.greet()` on a concrete value) is typed opaque by `check` and refused by
@@ -3366,7 +3410,16 @@ at the repository root could skip its own file for an outer one. The fixtures
 nearest-wins cases at the resolver and at the CLI; the boundary remains a
 **location-restricted convention** — nothing yet proves human authorship of the
 `.git` marker or the grant file (the static-forgery variant is M40 batch 4
-landing), and the discharge union is batch 3.
+landing).
+
+**M40 batch 3 — status.** The discharge is now enforced at every call site and
+is independent of declaration order: a dotted call unions the interface's
+`requires` with every implementor's, and the discharge marker is the OR across
+implementors (see the M34 section below). The four `testdata/redteam/w40_impl_*`
+fixtures and `cmd/belay/m40_discharge_test.go` pin the verdicts at the CLI. The
+corpus sidecar's optional `world` field selects the gate's capability world, so
+a fixture that declares its own project world can pin a verdict without editing
+the fixture bytes.
 
 ### E_POLICY
 

@@ -1278,13 +1278,16 @@ create or edit one.
 
 ## Status: M40 (the trust root is bounded by the repository)
 
-M40 closes the compliance audit's trust-root findings in two batches. Batch 1
-restored **S1** at the doors: the `DbScope`/`spawn` escape is a contextual scope
-check (record fields, construction, channel element types, and spawn arguments,
-with a runtime refusal as defence in depth), and `belay build` runs the shared
-gate before lowering, so a rejected program exits 2 and leaves no binary. Batch
-2 restores **S2** for the grant files: both resolvers are bounded by the
-repository.
+M40 closes the compliance audit's trust-root findings in three landed batches.
+Batch 1 restored **S1** at the doors: the `DbScope`/`spawn` escape is a
+contextual scope check (record fields, construction, channel element types, and
+spawn arguments, with a runtime refusal as defence in depth), and `belay build`
+runs the shared gate before lowering, so a rejected program exits 2 and leaves
+no binary. Batch 2 restores **S2** for the grant files: both resolvers are
+bounded by the repository. Batch 3 closes the discharge hole at dotted call
+sites: the obligation is the union of the interface's `requires` and every
+implementor's, and the discharge marker is the OR across implementors, so
+declaration order cannot change a verdict.
 
 | Piece | State |
 |---|---|
@@ -1294,6 +1297,10 @@ repository.
 | A source with no `.git` ancestor is refused outright: `NoRepo` + `belayerr.NoRepoHint` on `E_POLICY` and `E_FOREIGN` | done (M40 b2) |
 | Four fixture trees (`testdata/w40_{1,3,5,6}`) with sidecars; `check/w40_fixtures_test.go` and `cmd/belay/w40_gate_test.go` pin the resolver and the door | done (M40 b2) |
 | `spawn`/`DbScope` contextual scope escape and the `build`-door bypass closed | done (M40 b1) |
+| A dotted call's obligation unions the authority head's interface `requires` with EVERY explicit implementor's `requires`, so a stronger impl precondition constrains every call | done (M40 b3) |
+| `RequiresDischargeFor` ORs every matching implementor summary instead of returning the first, so one guard-dropping impl is never masked by a sibling | done (M40 b3) |
+| Four red-team fixtures (`testdata/redteam/w40_impl_{stronger_requires,only_requires,multiple_impl_discharge,multiple_impl_discharge_reordered}.belay`) pin the union and the order independence at the CLI | done (M40 b3) |
+| A corpus sidecar's optional `world` field selects the gate's capability world, so a fixture that declares its own world can pin its verdict without editing its bytes | done (M40 b3) |
 
 The fixtures exercise the boundary from both sides. `w40_1` puts an
 attacker-controlled policy and audit grant above `parent/repo`: all five
@@ -1306,14 +1313,40 @@ grants and outer audit grant are inert). `w40_6` pins nearest-wins: a source
 under `repo/sub/deep` resolves `repo/sub/.belay-policy`, so the top-level
 `--fs-real` and the outside-the-repository `--no-enforce` are both `E_POLICY`.
 
+**The discharge is enforced at every call site (batch 3).** A dotted call
+resolves through the authority head, so `check` cannot know which implementor
+the receiver will be at runtime. The caller therefore owes the **union** of the
+head's interface `requires` and every explicit implementor's `requires`; an impl
+that promises more than its interface still constrains every call.
+`w40_impl_stronger_requires` (impl asks `smt.ge(n, 10)` where the interface asks
+`smt.ge(n, 0)`) and `w40_impl_only_requires` (contractless interface, guarded
+impl) are `E_COUNTEREXAMPLE`.
+
+The whole-program marker is likewise an **OR**: if ANY implementor dropped a
+field guard by assuming its `requires`, every call site must establish the
+union. `w40_multiple_impl_discharge` and its reordered twin differ only in impl
+declaration order and both are `E_UNKNOWN`, so the verdict no longer depends on
+the order the program happens to be written.
+
+This is **deliberately conservative**: a call that can only reach a weaker
+implementor is still held to the strongest implementor's precondition.
+Over-rejecting a true-but-unproven argument is the safe direction; silently
+reaching a body whose runtime guard was omitted is not. The scope is honest
+about the limit: `RequiresDischarge` is **per function, not per call site**, so
+one guard-dropping body makes every undecided call to that function an error.
+Per-call-site discharge (keep the guard only for the unproven sites) remains the
+next increment. A corpus sidecar can select the world the gate checks against
+(`{"tool": "check", "expect": "E_UNKNOWN", "world": "local"}`); without the
+field the default is `demo`, and a fixture that declares its own project world
+is then rejected as `E_WORLD`.
+
 **What remains, honestly.** The boundary is a **location-restricted
 convention**, not a signature: the resolver requires a `.git` entry and never
 walks past it, but nothing yet proves that the `.git` marker or the grant file
 is human-authored, so an agent with write access to the repository can still
-forge both (the audit's F2 static variant). M40 batch 3 (the discharge union)
-and batch 4 (the smaller gaps plus the identity binding that lands this one)
-remain open. Until they land, the accurate claim is "bounded by the
-repository", not "unforgeable".
+forge both (the audit's F2 static variant). M40 batch 4 (the smaller gaps plus
+the identity binding that lands this one) remains open. Until it lands, the
+accurate claim is "bounded by the repository", not "unforgeable".
 
 ## Status: M34
 

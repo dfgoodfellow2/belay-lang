@@ -92,6 +92,13 @@ type AuthorityTable struct {
 	// never inferred (the ocap rule), so this table is the only source of
 	// "type X satisfies interface I" for an ordinary (non-authority) type.
 	Impls map[string]map[string]bool
+	// ImplContracts records the contracts each explicit impl declares for its
+	// methods (M40): interface name -> implementing type -> method name ->
+	// contract block. A method's obligation is the union of the interface's
+	// promises and every implementor's declared promises, unioned over the
+	// authority closure. This is keyed by the DECLARED interface, not by the
+	// authority head: a capability head resolves to its closure members below.
+	ImplContracts map[string]map[string]map[string][]syntax.Contract
 }
 
 // newAuthorityTable returns a table containing the Base interfaces and Base
@@ -99,9 +106,10 @@ type AuthorityTable struct {
 // how registration diagnostics skip them: Base is trusted.
 func newAuthorityTable() *AuthorityTable {
 	t := &AuthorityTable{
-		Ifaces: make(map[string]*InterfaceInfo),
-		Caps:   make(map[string]*CapabilityInfo),
-		Impls:  make(map[string]map[string]bool),
+		Ifaces:        make(map[string]*InterfaceInfo),
+		Caps:          make(map[string]*CapabilityInfo),
+		Impls:         make(map[string]map[string]bool),
+		ImplContracts: make(map[string]map[string]map[string][]syntax.Contract),
 	}
 	for _, d := range syntax.BaseInterfaces() {
 		t.Ifaces[d.Name] = interfaceInfoOf(d, 0, 0)
@@ -115,6 +123,7 @@ func newAuthorityTable() *AuthorityTable {
 	}
 	for _, d := range syntax.BaseImpls() {
 		t.registerImpl(d.Interface, d.For)
+		t.registerImplContracts(d.Interface, d.For, d.Methods)
 	}
 	return t
 }
@@ -130,6 +139,38 @@ func (t *AuthorityTable) registerImpl(iface, typ string) {
 		t.Impls[iface] = m
 	}
 	m[typ] = true
+}
+
+// registerImplContracts records the declared contract block of each method an
+// explicit impl provides (M40). The first declaration of a given
+// (interface, type, method) wins, matching registerImpl and the namespace pass's
+// duplicate rule; a later duplicate never silently widens an obligation set.
+func (t *AuthorityTable) registerImplContracts(iface, typ string, methods []syntax.ImplMethod) {
+	if len(methods) == 0 {
+		return
+	}
+	if t.ImplContracts == nil {
+		t.ImplContracts = make(map[string]map[string]map[string][]syntax.Contract)
+	}
+	byType := t.ImplContracts[iface]
+	if byType == nil {
+		byType = make(map[string]map[string][]syntax.Contract)
+		t.ImplContracts[iface] = byType
+	}
+	byMethod := byType[typ]
+	if byMethod == nil {
+		byMethod = make(map[string][]syntax.Contract)
+		byType[typ] = byMethod
+	}
+	for _, m := range methods {
+		if _, exists := byMethod[m.Name]; exists {
+			continue
+		}
+		if len(m.Contracts) == 0 {
+			continue
+		}
+		byMethod[m.Name] = append([]syntax.Contract(nil), m.Contracts...)
+	}
 }
 
 // Implemented reports whether an explicit `impl iface for typ` declaration
@@ -181,6 +222,9 @@ func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 			// explicit impl. Register it here so a bound check at a call site
 			// can decide `Satisfies(Int, Ordered)`.
 			t.registerImpl(x.Interface, x.For)
+			// M40: the impl's declared contracts are part of every call
+			// obligation for its method, unioned across implementors.
+			t.registerImplContracts(x.Interface, x.For, x.Methods)
 		}
 	}
 	return t
@@ -202,6 +246,30 @@ func mergeAuthority(dst, other *AuthorityTable) {
 	for iface, types := range other.Impls {
 		for typ := range types {
 			dst.registerImpl(iface, typ)
+		}
+	}
+	// Merge impl contracts first-wins, so the project-wide table never widens an
+	// obligation set by re-registering a duplicate declaration (M40).
+	for iface, byType := range other.ImplContracts {
+		for typ, byMethod := range byType {
+			for method, contracts := range byMethod {
+				if dst.ImplContracts == nil {
+					dst.ImplContracts = make(map[string]map[string]map[string][]syntax.Contract)
+				}
+				t := dst.ImplContracts[iface]
+				if t == nil {
+					t = make(map[string]map[string][]syntax.Contract)
+					dst.ImplContracts[iface] = t
+				}
+				m := t[typ]
+				if m == nil {
+					m = make(map[string][]syntax.Contract)
+					t[typ] = m
+				}
+				if _, exists := m[method]; !exists {
+					m[method] = append([]syntax.Contract(nil), contracts...)
+				}
+			}
 		}
 	}
 }
@@ -548,6 +616,38 @@ func (t *AuthorityTable) MethodContracts(head, name string) []syntax.Contract {
 			if m.Name == name {
 				out = append(out, m.Contracts...)
 			}
+		}
+	}
+	return out
+}
+
+// ImplMethodContracts returns the union of every explicit implementor's declared
+// contracts for method on any interface in head's closure (M40). It is the
+// caller-obligation half of a call: an impl that promises more than its
+// interface still obliges every call site, because the call resolves through the
+// authority head and any implementor may be the one reached at runtime.
+//
+// The walk is deterministic: closureNames is sorted, and the implementor types
+// within each interface are sorted. Contract lines are returned in that order,
+// so a caller that dedupes with mergeContracts produces a stable obligation set
+// independent of declaration order.
+func (t *AuthorityTable) ImplMethodContracts(head, method string) []syntax.Contract {
+	if t == nil || method == "" {
+		return nil
+	}
+	var out []syntax.Contract
+	for _, iface := range t.closureNames(head) {
+		byType := t.ImplContracts[iface]
+		if len(byType) == 0 {
+			continue
+		}
+		types := make([]string, 0, len(byType))
+		for typ := range byType {
+			types = append(types, typ)
+		}
+		sort.Strings(types)
+		for _, typ := range types {
+			out = append(out, byType[typ][method]...)
 		}
 	}
 	return out

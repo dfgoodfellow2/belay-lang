@@ -1,0 +1,63 @@
+# Wave-5 slot-4 fixture: RequiresDischargeFor first-match bug across impls.
+#
+# Two types implement AcctSource.fetch. SourceA's body does not discharge a
+# field claim, so its summary has RequiresDischarge=false. SourceB's body
+# constructs Account(balance: n); the construction claim is discharged only by
+# the interface's `requires smt.ge(n, 0)`, so its summary has
+# RequiresDischarge=true.
+#
+# The call site passes a non-linear argument (x*x). The interface requires is
+# the same non-linear claim, so the solver returns UNKNOWN. M34 says an
+# undecided obligation to a callee that dropped a field-claim guard must be
+# rejected. Because the gate's requiresDischargeFor returns the FIRST matching
+# impl summary it finds, SourceA's false value wins and the gate incorrectly
+# accepts the program.
+
+capability AcctStore: AcctSource
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type SourceA {
+  seed: Int
+}
+
+type SourceB {
+  seed: Int
+}
+
+impl AcctSource for SourceA {
+  fn fetch(n: Int) -> Int {
+    n
+  }
+}
+
+impl AcctSource for SourceB {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn drain(src: AcctSource, x: Int) -> Int {
+  src.fetch(x * x)
+}
+
+world local {
+  fs_root: "/tmp/belay-w5-4-fs"
+  capability AcctStore: AcctSource
+  capability PrintCapability: Print
+  capability RandomCapability: Random
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int {
+  let s: SourceA = SourceA(seed: 0)
+  let x = dice.int(10)
+  drain(s, x)
+}
