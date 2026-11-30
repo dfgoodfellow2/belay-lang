@@ -42,9 +42,22 @@ func enforcePolicy(pol check.Policy, flags []string, stderr io.Writer) bool {
 // authorized it. The run preamble prints these before any body effect, so the
 // executing artifact names every dangerous authority it holds and where the
 // human granted it.
-func policyPreambleLines(pol check.Policy, flags []string) []string {
+func policyPreambleLines(pol check.Policy, flags []string, authCore bool) []string {
 	path := pol.PolicyPath()
-	lines := make([]string, 0, len(flags)+len(pol.Tokens)+2)
+	lines := make([]string, 0, len(flags)+len(pol.Tokens)+4)
+	// M42 batch 4: when the auth core is in play, record the sealed default
+	// that supplies each unset value as loudly as a human grant. The default is
+	// maintainer-sealed, not user config, and there is no runtime constructor
+	// that can rewrite it. A policy value suppresses its default line (the
+	// grant lines below name it instead).
+	if authCore {
+		if pol.ArgonMaxMiB == 0 {
+			lines = append(lines, fmt.Sprintf("policy: sealed default argon_max_mib %d MiB (maintainer-sealed; no policy override)", check.DefaultArgonMaxMiB))
+		}
+		if pol.SessionTTLSeconds == 0 {
+			lines = append(lines, fmt.Sprintf("policy: sealed default session_ttl_seconds %d s (maintainer-sealed; no policy override)", check.DefaultSessionTTLSeconds))
+		}
+	}
 	for _, flag := range flags {
 		if !pol.Grants[flag] {
 			continue
@@ -73,7 +86,7 @@ func policyPreambleLines(pol check.Policy, flags []string) []string {
 func policySessionTTLLines(pol check.Policy) []string {
 	var lines []string
 	if pol.InvalidSessionTTL != "" {
-		lines = append(lines, fmt.Sprintf("belay: policy: session_ttl_seconds %q is invalid (%s); the auth default stays in force", pol.InvalidSessionTTL, pol.InvalidSessionTTLReason))
+		lines = append(lines, fmt.Sprintf("belay: policy: session_ttl_seconds %q is invalid (%s); the sealed default %d s stays in force", pol.InvalidSessionTTL, pol.InvalidSessionTTLReason, check.DefaultSessionTTLSeconds))
 	}
 	if pol.DuplicateSessionTTL {
 		lines = append(lines, "belay: policy: duplicate session_ttl_seconds line ignored; the first reviewed value stays in force")
@@ -120,7 +133,7 @@ func policyArgonInvalidLine(pol check.Policy) string {
 	if pol.InvalidArgon == "" {
 		return ""
 	}
-	return fmt.Sprintf("belay: policy: argon_max_mib %q is invalid (want 19..1024 MiB); using the 128 MiB default", pol.InvalidArgon)
+	return fmt.Sprintf("belay: policy: argon_max_mib %q is invalid (want %d..%d MiB); using the sealed %d MiB default", pol.InvalidArgon, check.ArgonMinMiB, check.ArgonMaxMiB, check.DefaultArgonMaxMiB)
 }
 
 // policyArgonDuplicateLine explains that a second `argon_max_mib` line was

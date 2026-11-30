@@ -1468,6 +1468,28 @@ Tests pin the env-grant run, expired refusal, two-tier split (standing fs +
 token foreign), the loud unused token, and the T7 deprecation/policy forwarding.
 Batch 4 is the sealed defaults and landing.
 
+## Status: M42 batch 4 (sealed defaults) — M42 complete
+
+Batch 4 seals the built-in defaults. A default is a maintainer decision fixed at
+build time, with no runtime constructor (like `Principal`): a flag, policy line,
+environment variable, or program can request an exception inside the ceilings,
+but cannot rewrite the default posture. `check/defaults.go` is the single
+register and `check/defaults_test.go` pins every value and the flag order.
+
+| Piece | State |
+|---|---|
+| `check/defaults.go`: sealed `DefaultArgonMaxMiB` 128, `ArgonMinMiB` 19, `ArgonMaxMiB` 1024, `DefaultSessionTTLSeconds` 900, `SessionTTLMaxSeconds` 86400, and the `GovernedFlags` vocabulary | done (M42 b4) |
+| Consolidates the previously inline policy ceilings without changing any value (behavior-identical) | done (M42 b4) |
+| Structural pinning: exact values, flag order, and a cross-check against authcore's runtime constants | done (M42 b4) |
+| Loud provenance: an in-force default is recorded in the auth-core run preamble (`policy: sealed default …`), and a policy override replaces it with the grant line | done (M42 b4) |
+| Invalid values name the sealed default they fall back to; a run without the auth core emits no default line (sandbox output unchanged) | done (M42 b4) |
+| Signing service is a bolt-on add-on arc, not core; v1 env transport stays unsigned | declared (M42 b4) |
+
+**M42 is complete.** The consent pipeline is request artifact → claim headline →
+environment grant → sealed defaults. The agent can request authority; the four
+surfaces record what a human approved, what a run was given, and what remains
+maintainer-fixed.
+
 ## Status: M43 (verdict content-bind + structural ledger pinning)
 
 M43 makes `--verdict` a content-bound trust input and pins the P3
@@ -2531,6 +2553,10 @@ belay/
                              #   ambiguity; M37 optional binary_sha256 pin
   check/policy.go            # M39 .belay-policy: governed-flag inventory, upward
                              #   resolver (sibling refused), argon_max_mib validation
+  check/defaults.go          # M42 b4: the sealed-default register — Argon floor/
+                             #   cap/default, session TTL default/cap, and the
+                             #   governed-flag vocabulary; maintainer-sealed, with
+                             #   no runtime constructor (pinned in defaults_test.go)
   check/valuecall.go         # M25 value-position Base condition verbs: Bool typing,
                              #   fixed arity, argument sorts, positional labels
   check/construct.go         # construction checking, field access typing, path

@@ -33,19 +33,8 @@ import (
 // 128 MiB default stays in force.
 const PolicyFile = ".belay-policy"
 
-// GovernedFlags is the closed inventory of dangerous-operation flags that a
-// `.belay-policy` grant must pre-authorize. It is ordered for deterministic
-// preamble output. Adding a flag here is a design decision, not a local change:
-// the inventory is the whole trusted surface (M39).
-var GovernedFlags = []string{
-	"--allow-unaudited-trusted",
-	"--fs-real",
-	"--foreign-env",
-	"--as",
-	"--no-enforce",
-}
-
-// IsGoverned reports whether flag is in the policy inventory. The leading `--`
+// IsGoverned reports whether flag is in the sealed governed-flag inventory
+// (GovernedFlags in defaults.go). The leading `--`
 // is required, matching the flag's spelling on the command line.
 func IsGoverned(flag string) bool {
 	for _, f := range GovernedFlags {
@@ -202,12 +191,9 @@ func ParsePolicy(data []byte) Policy {
 // and cap authcore enforces. It returns the value in MiB, or the raw text and
 // false.
 func parseArgonMaxMiB(raw string) (int, string, bool) {
-	const (
-		minMiB = 19   // the OWASP profile's memory floor
-		maxMiB = 1024 // the hard cap; per-verification DoS ceiling
-	)
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < minMiB || n > maxMiB {
+	// ArgonMinMiB and ArgonMaxMiB are the M42-sealed ceilings (defaults.go).
+	if err != nil || n < ArgonMinMiB || n > ArgonMaxMiB {
 		return 0, raw, false
 	}
 	return n, raw, true
@@ -224,7 +210,7 @@ func parseSessionTTL(raw string) (int, string, string, bool) {
 	if n <= 0 {
 		return 0, raw, "want a positive whole number of seconds", false
 	}
-	if n > 86400 {
+	if n > SessionTTLMaxSeconds {
 		return 0, raw, "above the 86400-second (24h) hard cap", false
 	}
 	return n, raw, "", true

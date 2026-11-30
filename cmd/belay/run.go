@@ -285,8 +285,10 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// replaces the seeded gym tier. The audit gate has already run in
 	// gateProject above; an unaudited trusted declaration never reaches here
 	// without --allow-unaudited-trusted.
+	authCore := false
 	if decl, ok := prog.Foreigns["go.auth_core"]; ok {
 		if _, mapped := foreigns[decl.Name]; mapped {
+			authCore = true
 			gym.SetIdentityCore(decl)
 		}
 	}
@@ -317,7 +319,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// M39/S2: every governed grant is recorded with the human-owned file that
 	// pre-authorized it. The lines precede any body effect, so the executing
 	// artifact's authority is auditable from its own output.
-	for _, line := range policyPreambleLines(policy, governed) {
+	for _, line := range policyPreambleLines(policy, governed, authCore) {
 		if _, err := fmt.Fprintln(stdout, line); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1

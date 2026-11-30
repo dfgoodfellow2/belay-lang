@@ -3811,3 +3811,76 @@ entry ids. Prose can change freely; there is no golden text. The set is
 a deliberate test edit, and that edit is a **P3 event** (a retraction of the
 ledger itself) that must ship with its own ledger entry. The ledger is
 load-bearing, not documentation: the corpus considers it on every `belay test`.
+
+## M42 batch 4: sealed defaults and the landing
+
+Batch 4 closes M42 by making the built-in defaults **sealed** and by naming
+where the arc stops. A default is a maintainer decision fixed at build time.
+Like `Principal`, it has no runtime constructor: no flag, policy line,
+environment variable, or program can rewrite it. A deployment can request an
+exception through the human-owned policy inside the ceilings, but the default
+posture itself is not agent-writable (A2: knobs declared, not ambient; P4:
+policies provable, mechanisms auditable).
+
+### The sealed register
+
+`check/defaults.go` is the single register. Every value carries the maintainer
+decision it seals:
+
+| Sealed default | Value | Decision |
+|---|---|---|
+| `DefaultArgonMaxMiB` | 128 MiB | the reviewed Argon2 budget; 1 GiB was an attacker-controlled DoS |
+| `ArgonMinMiB` | 19 MiB | the OWASP Argon2id memory floor |
+| `ArgonMaxMiB` | 1024 MiB | the hard per-verification cap |
+| `DefaultSessionTTLSeconds` | 900 s | the auth core's 15-minute session lifetime (T7) |
+| `SessionTTLMaxSeconds` | 86400 s | the 24-hour session cap (T7) |
+| `GovernedFlags` | the five flags | the whole trusted surface (M39); the sealed default is "none granted" |
+
+The values are **structurally pinned**: `check/defaults_test.go` asserts each
+exact number and the flag order, and cross-checks authcore's runtime constants
+so the two packages cannot fork. A value change is a deliberate maintainer act
+that must edit the pin in the same commit and say why the default moved. These
+are load-bearing policy, not tuning constants.
+
+### Loud provenance
+
+A default that is actually in force is not silent. When the trusted auth core
+is in play, the run preamble records each unset policy value with the existing
+line shape:
+
+```text
+policy: sealed default argon_max_mib 128 MiB (maintainer-sealed; no policy override)
+policy: sealed default session_ttl_seconds 900 s (maintainer-sealed; no policy override)
+```
+
+A policy override replaces its default line with the established grant line
+(`policy: grant argon_max_mib N pre-authorized by …`). An invalid value was
+already loud; it now names the sealed default it falls back to. A run without
+the auth core emits neither line, so the sandbox tier stays byte-identical.
+
+### The M42 model is complete
+
+The four batches form one consent pipeline:
+
+1. **Request** — a missing capability is a structured `grant` obligation with a
+   machine-derived reason; the agent can request, never grant.
+2. **Headline** — the checked program becomes one deterministic claim surface a
+   human can approve before a run.
+3. **Environment grant** — a per-run, TTL-only token tier beside the standing
+   human-owned policy file.
+4. **Sealed defaults** — what neither tier overrides is fixed by maintainers,
+   recorded loudly, and structurally pinned.
+
+The consent model is unchanged: on a local run the human invoking the command,
+plus the grant preamble, is the consent; in an online chat the claim headline is
+the permission prompt. The request artifact is what the agent may ask for; the
+defaults are what it may never rewrite.
+
+### Where M42 stops
+
+v1 transport for the per-run tier remains **UNSIGNED**. The signing service is a
+**bolt-on add-on arc**, not core: a deployment that needs origin proof adds a
+small audited service behind the existing token shape, exactly as the auth core
+sits behind a declared interface. The language keeps the token grammar dumb and
+the defaults sealed; signature infrastructure is deployment, not a new policy
+language. That closes M42.
