@@ -55,8 +55,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/belay-lang/belay/authcore"
 	_ "modernc.org/sqlite"
 )
 
@@ -106,14 +109,24 @@ func stringWire(s string) wireValue { return wireValue{S: &s} }
 func atomWire(s string) wireValue   { return wireValue{A: &s} }
 
 // wireScope is the scope filter a scoped verb carries. Owner and School are
-// bare ids (the ScopeValue fields); ExpiresAt/Now are the gym's logical clock.
+// bare ids (the ScopeValue fields); ExpiresAt is the scope lifetime.
+//
+// Version selects the wire generation (TR-3). v1 (Version 0/1) is the plain
+// local trusted-consumer claim and carries the caller-supplied `Now`; it is
+// accepted ONLY in a declared local tier. v2 (Version 2) carries a scope/v1
+// MAC and `ScopeID`, has NO `Now`, and is the only claim an attested tier
+// accepts. The foreign verifies the MAC before building any predicate and
+// stamps liveness with its own clock.
 type wireScope struct {
+	Version   int    `json:"version,omitempty"`
 	Kind      string `json:"kind"`
 	Owner     string `json:"owner,omitempty"`
 	School    string `json:"school,omitempty"`
 	Write     bool   `json:"write,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Now       int64  `json:"now,omitempty"`
+	Now       int64  `json:"now,omitempty"`      // v1 only
+	ScopeID   string `json:"scope_id,omitempty"` // v2 only
+	MAC       string `json:"mac,omitempty"`      // v2 only
 }
 
 // wireRow is one row on the wire: the same Fields map the interpreter's
@@ -251,11 +264,59 @@ func trimFrameNewline(buf []byte) []byte {
 	return buf
 }
 
+// dataPlane is the foreign's declared trust configuration (TR-3). tier is
+// operator configuration (never sniffed); key is the verification key (attested
+// only); clock is the foreign's authoritative liveness clock in unix ms. A
+// caller can never supply `now` on the v2 wire.
+type dataPlane struct {
+	tier  authcore.Tier
+	key   []byte
+	clock func() int64
+	admin bool
+}
+
+func (dp dataPlane) attested() bool { return dp.tier.Attested() }
+
+func envOr(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envIntDefault(name string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func envInt64Default(name string, def int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
 func main() {
 	fs := flag.NewFlagSet("belay-db", flag.ContinueOnError)
 	dbPath := fs.String("db", os.Getenv("BELAY_DB_PATH"), "path to the SQLite database file (defaults to BELAY_DB_PATH)")
 	seed := fs.Int64("seed", envSeed(), "seed for the demo rows created on an empty file")
-	admin := fs.Bool("admin", os.Getenv("BELAY_DB_ADMIN") == "1", "enable the unscoped raw row/rows/count ops (the trusted interpreter sets BELAY_DB_ADMIN=1)")
+	admin := fs.Bool("admin", os.Getenv("BELAY_DB_ADMIN") == "1", "enable the unscoped raw row/rows/count ops in the LOCAL tier (the trusted interpreter sets BELAY_DB_ADMIN=1)")
+	deployment := fs.String("deployment", envOr("BELAY_DB_TIER", string(authcore.TierLocal)), "declared data tier: local | ci | shared (defaults to BELAY_DB_TIER, then local)")
+	keyFD := fs.Int("key-fd", envIntDefault("BELAY_DB_KEY_FD", authcore.SupervisorKeyFD), "supervisor key descriptor (attested tiers); -1 means unconfigured")
+	keyMount := fs.String("key-mount", os.Getenv("BELAY_DB_KEY_MOUNT"), "read-only key mount (attested tiers); empty means unconfigured")
+	clockMS := fs.Int64("clock-ms", envInt64Default("BELAY_DB_CLOCK_MS", 0), "TEST-ONLY fixed liveness clock in unix ms; 0 uses the wall clock")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db:", err)
 		os.Exit(2)
@@ -264,6 +325,43 @@ func main() {
 		fmt.Fprintln(os.Stderr, "belay-db: --db PATH is required")
 		os.Exit(2)
 	}
+	tier, terr := authcore.ParseTier(*deployment)
+	if terr != nil {
+		fmt.Fprintf(os.Stderr, "belay-db: %v\n", terr)
+		os.Exit(2)
+	}
+	var key []byte
+	if tier.Attested() {
+		loaded, lerr := authcore.LoadSigningKey(authcore.KeyConfig{
+			Tier:      tier,
+			FD:        *keyFD,
+			MountPath: *keyMount,
+		})
+		if lerr != nil {
+			// Fail closed: an attested tier with no verifiable key refuses to
+			// start. The ladder is named in the diagnostic (fd / mount /
+			// keyring; env is local-only).
+			fmt.Fprintf(os.Stderr, "belay-db: %v\n", lerr)
+			os.Exit(2)
+		}
+		key = loaded.Key
+		for _, w := range loaded.Warnings {
+			fmt.Fprintln(os.Stderr, "belay-db: note: "+w)
+		}
+		if *admin {
+			fmt.Fprintln(os.Stderr, "belay-db: note: --admin/BELAY_DB_ADMIN is ignored in the attested tier; raw row/rows/count are absent from the attested wire (Q16)")
+		}
+	} else if strings.TrimSpace(*keyMount) != "" {
+		fmt.Fprintln(os.Stderr, "belay-db: note: a key mount is configured but the declared local tier uses v1 (unattested); the key is unused")
+	}
+	clock := func() int64 {
+		if *clockMS > 0 {
+			return *clockMS
+		}
+		return time.Now().UnixMilli()
+	}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin}
+
 	db, err := sql.Open("sqlite", "file:"+*dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db: open:", err)
@@ -306,7 +404,7 @@ func main() {
 			emit(out, response{ID: req.ID, OK: true})
 			return
 		}
-		resp := dispatch(db, req, *admin)
+		resp := dispatch(db, req, dp)
 		emit(out, resp)
 	}
 }
@@ -357,36 +455,57 @@ func initSchema(db *sql.DB, seed int64) error {
 	return tx.Commit()
 }
 
-func dispatch(db *sql.DB, req request, admin bool) response {
+func dispatch(db *sql.DB, req request, dp dataPlane) response {
 	resp := response{ID: req.ID}
+	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
+	// a v1 claim outside local) is a refusal; the foreign never falls back to
+	// unverified fields. The verified scope replaces the request's scope.
+	if scopedOp(req.Op) {
+		scope, verr := verifyScope(req.Scope, dp)
+		if verr != nil {
+			resp.Error = verr.Error()
+			return resp
+		}
+		req.Scope = scope
+	}
+	nowMS := dp.clock()
 	switch req.Op {
 	case "row":
-		if !admin {
+		if dp.attested() {
+			return attestedRawRefused(resp, "row")
+		}
+		if !dp.admin {
 			return unscopedRefused(resp, "row")
 		}
 		row, found, sqlText, err := queryOne(db, "id = ?", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case "rows":
-		if !admin {
+		if dp.attested() {
+			return attestedRawRefused(resp, "rows")
+		}
+		if !dp.admin {
 			return unscopedRefused(resp, "rows")
 		}
 		rows, sqlText, err := queryMany(db, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case "count":
-		if !admin {
+		if dp.attested() {
+			return attestedRawRefused(resp, "count")
+		}
+		if !dp.admin {
 			return unscopedRefused(resp, "count")
 		}
 		count, sqlText, err := queryCount(db, "", nil)
 		return fillCount(resp, count, sqlText, err)
 	case "rows_for":
-		where, args, live := scopeWhere(req.Scope)
+		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
 		rows, sqlText, err := queryMany(db, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case "count_for":
-		where, args, live := scopeWhere(req.Scope)
+		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			count := int64(0)
 			return fillCount(resp, &count, "", nil)
@@ -394,7 +513,7 @@ func dispatch(db *sql.DB, req request, admin bool) response {
 		count, sqlText, err := queryCount(db, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case "row_for":
-		where, args, live := scopeWhere(req.Scope)
+		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fill(resp, nil, false, "", nil)
 		}
@@ -402,9 +521,9 @@ func dispatch(db *sql.DB, req request, admin bool) response {
 		row, found, sqlText, err := queryOne(db, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case "update_for":
-		return updateFor(db, resp, req)
+		return updateFor(db, resp, req, nowMS)
 	case "delete_for":
-		return deleteFor(db, resp, req)
+		return deleteFor(db, resp, req, nowMS)
 	case "health":
 		resp.OK = true
 		return resp
@@ -414,12 +533,67 @@ func dispatch(db *sql.DB, req request, admin bool) response {
 	}
 }
 
+// scopedOp reports whether an op carries a scope claim that must be verified.
+func scopedOp(op string) bool {
+	switch op {
+	case "rows_for", "count_for", "row_for", "update_for", "delete_for":
+		return true
+	}
+	return false
+}
+
+// verifyScope enforces the wire generation and the downgrade rule. v2 is a
+// MAC'd scope/v1 claim with no caller clock; v1 is the plain local claim and is
+// refused outside a declared `local` tier. A bad MAC (or a v2 claim in a tier
+// with no key) is a refusal, never a fallback.
+func verifyScope(sc *wireScope, dp dataPlane) (*wireScope, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
+	}
+	if sc.Version >= 2 {
+		// `now` is structurally absent from the attested path: a v2 claim that
+		// carries one is refused rather than silently ignored.
+		if sc.Now != 0 {
+			return nil, fmt.Errorf("scope: v2 claim must not carry a caller `now`; the foreign clock is authoritative")
+		}
+		if len(dp.key) == 0 {
+			return nil, fmt.Errorf("scope: E_KEY: no signing key loaded, so a v2 claim cannot be verified")
+		}
+		claim := authcore.ScopeClaim{
+			Kind:      sc.Kind,
+			Owner:     sc.Owner,
+			School:    sc.School,
+			Write:     sc.Write,
+			ExpiresAt: sc.ExpiresAt,
+			ScopeID:   sc.ScopeID,
+		}
+		if err := authcore.VerifyScopeMAC(dp.key, claim, sc.MAC); err != nil {
+			return nil, fmt.Errorf("scope: claim refused: %v", err)
+		}
+		return sc, nil
+	}
+	// v1: the plain trusted-consumer claim. Accepted only in a declared local
+	// tier; any other tier refuses the downgrade rather than honouring it.
+	if dp.attested() {
+		return nil, fmt.Errorf("scope: E_SCOPE: v1/unkeyed claim refused in the declared %s tier; the attested wire is v2 (an unkeyed tier must declare deployment: local)", dp.tier)
+	}
+	return sc, nil
+}
+
 // unscopedRefused is the loud protocol error for a raw, unscoped op when the
 // process was not started as the trusted consumer. Scoped `*_for` verbs remain
 // available; this refusal makes the unscoped surface explicit and opt-in
 // rather than a default capability any second consumer can call.
 func unscopedRefused(resp response, op string) response {
 	resp.Error = "protocol: op " + op + " is unscoped and requires --admin (trusted consumer only)"
+	return resp
+}
+
+// attestedRawRefused is the attested tier's answer to a raw op: the surface is
+// ABSENT there, not merely admin-gated. `--admin` is a local trusted-consumer
+// switch, and a flag a second consumer can pass is not attestation (Q16).
+func attestedRawRefused(resp response, op string) response {
+	resp.Error = "protocol: op " + op + " is absent from the attested wire (raw ops are local --admin only; Q16)"
 	return resp
 }
 
@@ -461,11 +635,18 @@ func fillCount(resp response, count *int64, sqlText string, err error) response 
 // sees nothing (expired, unknown kind, or a non-Admin/Student/School scope), and
 // the caller answers without touching SQL: a missing row is not an oracle and a
 // denial stays a denial.
-func scopeWhere(sc *wireScope) (where string, args []any, live bool) {
+//
+// Liveness uses the FOREIGN's clock for a v2 claim (`nowMS`, taken once per
+// request); a v1 local claim still carries its own `Now`, exactly as before.
+func scopeWhere(sc *wireScope, nowMS int64) (where string, args []any, live bool) {
 	if sc == nil {
 		return "", nil, false
 	}
-	if sc.ExpiresAt > 0 && sc.Now > sc.ExpiresAt {
+	at := sc.Now
+	if sc.Version >= 2 {
+		at = nowMS
+	}
+	if sc.ExpiresAt > 0 && at > sc.ExpiresAt {
 		return "", nil, false
 	}
 	switch sc.Kind {
@@ -567,8 +748,8 @@ func scanRow(s rowScanner) (*wireRow, error) {
 	return &wireRow{Fields: fields}, nil
 }
 
-func updateFor(db *sql.DB, resp response, req request) response {
-	where, args, live := scopeWhere(req.Scope)
+func updateFor(db *sql.DB, resp response, req request, nowMS int64) response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
@@ -654,8 +835,8 @@ func updateFor(db *sql.DB, resp response, req request) response {
 	return resp
 }
 
-func deleteFor(db *sql.DB, resp response, req request) response {
-	where, args, live := scopeWhere(req.Scope)
+func deleteFor(db *sql.DB, resp response, req request, nowMS int64) response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true

@@ -1,16 +1,16 @@
 # Auditing the data plane (`go.sqlite` / `belay-db`)
 
-> **Trusted-consumer local tier in this repository.** The data foreign is a
-> **trusted consumer**: it trusts the scope its caller (the interpreter) hands
-> it. The language's scope guarantee stops at the stdio pipe. This document
-> states that boundary plainly, records the `--admin` decision (trust-arc Q16),
-> and gives the deployment the checklist that makes "scoped reads" true for an
-> untrusted local process. Attestation (a MAC-bound scope claim and a signed
-> grant) is **not on the wire**; it is trust-arc TR-3, the ratified hybrid's
-> phase 2. TR-2 landed the audited primitive behind it (`authcore/claim.go`,
-> `authcore/signkey.go`: canonical TLV claims, HMAC-SHA256 with `grant/v1` /
-> `scope/v1` domain separation, and a fail-closed key-provenance ladder) with
-> no wire consumer; TR-3/TR-4 attach it.
+> **Trusted-consumer local tier is the default; an attested tier is available.**
+> The data foreign is a **trusted consumer** in the declared `local` tier: it
+> trusts the scope its caller (the interpreter) hands it. The language's scope
+> guarantee stops at the stdio pipe. This document states that boundary plainly,
+> records the `--admin` decision (trust-arc Q16), and gives the deployment the
+> checklist that makes "scoped reads" true for an untrusted local process.
+> **TR-3 lands the attested tier alongside local**: with `--deployment ci|shared`
+> the interpreter sends a MAC'd `scope/v1` claim (wire v2), the foreign verifies
+> it with a supervisor-provisioned key and stamps liveness with its own clock,
+> and a v1/unkeyed claim is refused. `local` stays keyless and exactly as before.
+> TR-4 (the signed grant) remains.
 
 Belay's checker proves what a type system can prove: `DbScope` cannot be
 widened, a miss is anti-oracle, and the sealed mint is harness-only. It cannot
@@ -74,17 +74,53 @@ boundary real; TR-3's attestation is what eventually narrows the caller trust.
 ## The tier preamble contract (loud, always)
 
 `belay serve` prints the data tier in its unconditional startup banner, and
-`belay run` prints it whenever a data foreign is mapped:
+`belay run` prints it whenever a data foreign is mapped. The declared tier is
+operator configuration (`--deployment local|ci|shared`, or `BELAY_DEPLOYMENT`),
+never detected from the host.
 
 ```text
-  data tier: trusted-consumer local (attestation not present — trust-arc TR-3)
+  data tier: trusted-consumer local (unattested v1; keyless) — the file is the boundary
+  data tier: attested (key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
 ```
 
-The operator therefore always sees which boundary is in force. The line is not
-conditional on a governed flag: running the process is the consent act. A future
-attested tier changes this line (and TR-3's downgrade rule refuses a v1/unkeyed
-claim outside `local`); until then there is exactly one honest tier, and the
-line names it.
+The operator therefore always sees which boundary is in force, and in an
+attested tier the effective key SOURCE (never material). The line is not
+conditional on a governed flag: running the process is the consent act.
+**The downgrade rule:** a v1/unkeyed claim is accepted only in a declared
+`local` tier; in `ci`/`shared` it is refused with `E_SCOPE`, not accepted with a
+warning. An attested tier with no key is `E_KEY` at startup, and the foreign
+refuses to start rather than run unverified.
+
+## The attested tier (TR-3, wire v2)
+
+Declaring `ci` or `shared` switches the scoped wire to v2:
+
+- The interpreter signs a `scope/v1` claim (`kind`, `owner`, `school`, `write`,
+  `expires_at`, `scope_id`) with the TR-2 key and sends it with `version: 2` and
+  a `mac`. **No `now` is on the wire.**
+- The foreign recomputes the canonical bytes, verifies the MAC in constant time,
+  and only then builds the `WHERE`. A bad MAC is a refusal; there is no fallback
+  to unverified fields.
+- **The foreign's clock is authoritative**: `expires_at` is compared against the
+  foreign's own clock (a test-only `--clock-ms` pins it at process start; a
+  caller can never supply it per request).
+- A v2 claim carrying a caller `now` is refused, so `now:0` resurrection is
+  structurally absent. A v1 claim is refused outside `local` (`E_SCOPE`).
+- Raw `row`/`rows`/`count` are **absent** from the attested wire even with
+  `--admin`: the admin switch is a local trusted-consumer configuration, not
+  attestation (Q16).
+- The key arrives from the TR-2 ladder (supervisor fd / read-only mount /
+  keyring; `BELAY_KEY` is local-only). The interpreter forwards it to the child
+  over fd 3. A missing key is `E_KEY`, fail-closed at both ends.
+- `BELAY_GRANTS` is still unsigned; an attested tier refuses an env token with
+  `E_POLICY` until TR-4 signs the grant.
+
+The second-consumer proofs live in `cmd/belay-db/main_test.go`
+(`TestAttestedScopeVerification`, `TestAttestedNoKeyFailsClosed`,
+`TestLocalKeylessV1`) and `interp/dbcore_test.go`
+(`TestSQLiteAttestedScope`): an asserted `Admin`/wrong-key claim, a v2 with a
+caller clock, and a v1 claim in `shared` are all refused; the valid v2 claim
+reads exactly the scoped rows.
 
 ## The `--admin` decision (Q16, ratified)
 
@@ -143,6 +179,14 @@ the unkeyed raw surface, not a universal claim that the data is safe.
 - [ ] Do not expose the file over NFS/shared storage that other tenants can read.
 - [ ] Trust the file, not the pipe: a pipe reader can usually read the file too.
       A response MAC is out of scope (TR-3 question Q9).
+- [ ] **Attested tiers (`ci`/`shared`) only:** provision the key off the
+      agent-writable path (supervisor fd 3 via `--key-fd`, or a read-only
+      `0400` secret mount); never `BELAY_KEY` and never a file in the workspace.
+      Declare `--deployment ci|shared`; a missing key is `E_KEY`, a v1 claim is
+      refused, and the preamble names the effective key source.
+- [ ] **Attested tiers only:** do not rely on `--admin`; raw `row`/`rows`/`count`
+      are absent from the attested wire. A second consumer that opens the pipe
+      without the key cannot forge an `Admin`, a wrong-tenant owner, or `now:0`.
 
 ## What this audit does not cover
 
@@ -154,14 +198,15 @@ the unkeyed raw surface, not a universal claim that the data is safe.
   supervisor, a malicious provider, or a caller that supplies its own key
   (TR-2/TR-3's key-provenance crux).
 
-## The attestation fork (TR-3 pointer)
+## The attestation status (TR-3 landed; TR-4 remains)
 
-The ratified hybrid is **phase 1 = document-and-confine** (this pass) and
-**phase 2 = attestation** (trust-arc TR-2/TR-3): a canonical scope claim,
-HMAC-SHA256 with domain separation, a key from a supervisor-provided fd or a
-read-only secret mount, a foreign-authoritative clock (`now` leaves the wire),
-and a signed grant. In the attested tier the raw `row`/`rows`/`count` surface is
-removed, and a v1/unkeyed claim is refused outside a declared `local` tier. The
-claim's wording stays the same on purpose: **the file is the boundary AND the
-foreign trusts its caller** — attestation narrows the second half, it does not
-make the file boundary disappear.
+TR-3 attached the audited primitive to the data wire: a canonical scope claim,
+HMAC-SHA256 with `scope/v1` domain separation, a key from a supervisor fd or a
+read-only secret mount, a foreign-authoritative clock (`now` leaves the v2
+wire), and the downgrade rule (v1 only in a declared `local` tier). In the
+attested tier the raw `row`/`rows`/`count` surface is absent. **TR-4 remains**:
+the per-run grant (`BELAY_GRANTS`) is still unsigned, so an attested tier
+refuses it until the signed grant lands. The claim's wording stays the same on
+purpose: **the file is the boundary AND the foreign trusts its caller** —
+attestation narrows the second half, it does not make the file boundary
+disappear.

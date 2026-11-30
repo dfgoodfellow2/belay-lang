@@ -34,6 +34,9 @@ type Gym struct {
 	// banner. Both are empty on the ScratchDB tier.
 	dbName        string
 	dbConfinement string
+	// dataTrust is the DECLARED data-plane tier and signing key (TR-3). The
+	// zero value is the keyless local tier: exactly the pre-TR-3 behavior.
+	dataTrust DataTrust
 
 	fs      map[string]string
 	audit   []AuditEntryValue

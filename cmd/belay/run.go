@@ -147,6 +147,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	as := fs.String("as", "", "test-harness identity: student|teacher|admin; demo world only, loudly printed and audited")
 	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
 	dbPathFlag := fs.String("db-path", "", "database file for the go.sqlite foreign, resolved inside a declared fs_root (default: belay.sqlite in the primary root)")
+	deployment := fs.String("deployment", defaultDeployment(), "declared data tier: local (trusted consumer, v1) | ci | shared (attested v2 scope)")
+	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
+	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	routeSpec := fs.String("route", "", "execute one declared route: 'METHOD /path' (RUN-1, no sockets)")
 	params := paramFlag{}
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
@@ -265,6 +268,17 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 2
 	}
 
+	// TR-3: the DECLARED data tier and its key provenance. `local` is the
+	// keyless trusted-consumer default; ci/shared require an attested key and
+	// refuse an unsigned BELAY_GRANTS token.
+	trust, ok := resolveDataTier(*deployment, *keyFD, *keyMount, stderr)
+	if !ok {
+		return 2
+	}
+	if !enforceAttestedGrants(policy, trust.Tier, stderr) {
+		return 2
+	}
+
 	name, src, err := readInput(path, stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "belay run: read %s: %v\n", name, err)
@@ -354,6 +368,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	}
 
 	gym := interp.NewGymInWorld(*seed, stdout, *world)
+	gym.SetDataTrust(trust)
 	defer gym.Close()
 	gym.SetFSRoots(roots)
 	gym.SetRealFS(*fsReal)
@@ -440,7 +455,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		// The trust boundary in force, stated as loudly as the data line: the
 		// scope protects the served path, the file is the real boundary, and no
 		// attestation is present yet (trust-arc TR-3).
-		if _, err := fmt.Fprintln(stdout, dataTierLine()); err != nil {
+		if _, err := fmt.Fprintln(stdout, dataTierLine(trust)); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1
 		}

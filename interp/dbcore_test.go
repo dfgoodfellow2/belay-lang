@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -224,5 +226,46 @@ func TestDBWireValueExactOnePointer(t *testing.T) {
 	}
 	if w.I == nil || *w.I != 0 {
 		t.Fatalf("decoded = %+v, want I=0", w)
+	}
+}
+
+// TestSQLiteAttestedScope drives the real foreign over the v2 wire: the
+// interpreter signs the scope claim with the shared key (passed to the child
+// over fd 3), and the foreign verifies it before building the predicate. A
+// scoped read still sees only the principal's rows, and an out-of-scope id is
+// the same anti-oracle miss as before.
+func TestSQLiteAttestedScope(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := NewGym(1, nil)
+	g.SetForeignHarness(&Harness{
+		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
+		Timeout:  10 * time.Second,
+	})
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	g.SetDataTrust(DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD})
+	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	if err := g.SetDBForeign(decl, dbPath, 1); err != nil {
+		t.Fatalf("SetDBForeign: %v", err)
+	}
+	defer g.Close()
+
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	s1.ExpiresAt = time.Now().Add(time.Minute).UnixMilli()
+
+	v, err := db.Call("count_for", []Value{s1}, 1, 1)
+	if err != nil {
+		t.Fatalf("attested count_for: %v", err)
+	}
+	if got := int64(v.(IntValue)); got != 4 {
+		t.Fatalf("attested s1 count = %d, want 4", got)
+	}
+	v, _ = db.Call("row_for", []Value{s1, IntValue(1)}, 1, 1)
+	if caseName, _ := resultOf(t, v); caseName != "ok" {
+		t.Fatalf("attested s1 row 1 = %v, want ok", v)
+	}
+	v, _ = db.Call("row_for", []Value{s1, IntValue(5)}, 1, 1)
+	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
+		t.Fatalf("attested s1 row 5 = %v, want missing (anti-oracle)", v)
 	}
 }

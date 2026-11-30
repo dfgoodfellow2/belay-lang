@@ -3679,6 +3679,58 @@ applies the downgrade rule (an unkeyed claim is refused outside a declared
 `local` tier). Until then the TR-1 tier line remains the honest statement:
 `data tier: trusted-consumer local (attestation not present — trust-arc TR-3)`.
 
+### TR-3: the attested scope (wire v2)
+
+TR-3 attaches the TR-2 primitive to the data foreign. The tier is **declared by
+the operator** (`--deployment local|ci|shared`, or `BELAY_DEPLOYMENT`), never
+sniffed from the host: detection by uid or container marker is ambient and
+fragile. `local` keeps phase 1 exactly (the keyless trusted consumer); `ci` and
+`shared` require an attested key and a MAC'd v2 scope. The mode is **not**
+either/or: v1 and v2 live side by side and the declared tier selects.
+
+**Wire v2.** A scoped request carries `version: 2`, the claim fields
+(`kind`, `owner`, `school`, `write`, `expires_at`, `scope_id`) and a `mac`
+(base64url HMAC-SHA256 over the TR-2 canonical `scope/v1` bytes). **`now` is
+not on the v2 wire.** The foreign recomputes the canonical claim from the
+fields it received, verifies the MAC in constant time, and only then builds the
+`WHERE`. A bad MAC is a refusal (`E_SCOPE` at the seam); it never falls back to
+unverified fields. A v2 message that carries a caller `now` is refused, so the
+P6-001 resurrection vector is structurally absent.
+
+**The foreign clock is authoritative.** Liveness for a v2 claim is
+`expires_at` compared against the foreign's own clock (wall time; a test may pin
+it at process start with `--clock-ms`, never per request). The caller cannot
+move it. The interpreter still checks expiry before sending (defense in depth),
+but the verifier's clock is what a second consumer cannot bend.
+
+**The downgrade rule.** A v1/unkeyed claim is accepted **only** in a declared
+`local` tier, and the preamble says so (`data tier: trusted-consumer local
+(unattested v1; keyless)`). In `ci`/`shared` a v1 claim is refused with
+`E_SCOPE`, not accepted with a warning: a silent downgrade would make
+attestation optional in practice. The raw `row`/`rows`/`count` ops are **absent
+from the attested wire** even with `--admin` (Q16): a flag a second consumer can
+pass is not attestation.
+
+**Key plumbing.** In an attested tier the interpreter loads the key through the
+TR-2 ladder (supervisor fd / read-only mount / keyring), forwards it to the
+foreign over an inherited descriptor (fd 3), and prints the effective key
+**source** in the tier line, never material:
+
+```text
+data tier: attested (key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
+```
+
+No key in an attested tier is a fail-closed `E_KEY` naming the ladder. The
+foreign refuses to start without a verifiable key rather than run unverified.
+`BELAY_GRANTS` is still unsigned; an attested tier therefore refuses an env
+grant with `E_POLICY` until TR-4 signs it.
+
+**What this closes.** The pass-6 second consumer can no longer assert `Admin`,
+substitute a wrong-key claim, or supply `now: 0`; a v1 claim outside `local` is
+refused. The file remains the confidentiality boundary: attestation narrows the
+caller trust, it does not make the file boundary disappear (see
+`docs/DATA-PLANE-AUDIT.md`).
+
 ### `Session` typestate and `E_SESSION`
 
 ```belay

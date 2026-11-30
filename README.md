@@ -1621,7 +1621,7 @@ TR-2/TR-3 and is not present yet.
 | P6-B2 mechanics verified and adopted: `--admin`/`BELAY_DB_ADMIN=1` raw-op gate (both paths tested), exactly-one-pointer codec, 1 MiB frame cap with supervision, `update_for` merges | done (TR-1) |
 | `--admin` is the permanent local trusted-consumer switch; NOT sufficient in an attested tier (Q16) | done (TR-1) |
 | Scope matching is structural (S2): normalized exact equality; per-run `*`/empty refused at parse with `E_POLICY`; `*` only in the standing `.belay-policy` tier | done (TR-1) |
-| Loud tier line in serve/run: `data tier: trusted-consumer local (attestation not present — trust-arc TR-3)` | done (TR-1) |
+| Loud tier line in serve/run: `data tier: trusted-consumer local (unattested v1; keyless) — the file is the boundary` | done (TR-1; attested line added TR-3) |
 | Second-consumer fixture refuses the unkeyed raw surface; confinement fixture reaches `E_FS_CONFINE` | done (TR-1) |
 | Scope attestation (MAC + foreign-authoritative clock) and the signed grant | primitive landed (TR-2); wire attach TR-3 |
 
@@ -1641,7 +1641,24 @@ attestation yet; TR-3/TR-4 attach it.
 | Provenance ladder, fail-closed: supervisor fd (fd 3 / `--key-fd`) → read-only secret mount → keyring → `BELAY_KEY` **local tier only** with a loud warning; a configured rung that fails does not fall through | done (TR-2) |
 | A mount path inside the workspace/repository (or group/other-writable) is refused; the key is never logged, serialized, or placed in an error | done (TR-2) |
 | RFC-style fixed-key vectors, tamper, cross-domain refusal, weak-key refusal, source precedence/refusal, canonical determinism | done (TR-2) |
-| Wire v2 scope (foreign-authoritative clock, raw ops absent) and signed grant enforcement | future (TR-3/TR-4) |
+| Wire v2 scope (foreign-authoritative clock, raw ops absent) and signed grant enforcement | scope done (TR-3); grant future (TR-4) |
+
+## Status: TR-3 (the attested scope, wire v2)
+
+TR-3 attaches the primitive to the data foreign alongside the local tier. The
+tier is **declared** (`--deployment local|ci|shared` / `BELAY_DEPLOYMENT`), not
+detected. Local is unchanged (keyless v1); ci/shared verify a MAC'd v2 scope.
+
+| Piece | State |
+|---|---|
+| Wire v2: `version: 2`, claim fields, `scope_id`, `mac`; **no `now`** on the attested wire | done (TR-3) |
+| Foreign verifies the MAC before building `WHERE` (constant time); a bad MAC is a refusal, never a fallback | done (TR-3) |
+| Foreign clock is authoritative for `expires_at`; test-only `--clock-ms` at process start, never per request | done (TR-3) |
+| Downgrade rule: v1/unkeyed claim accepted only in a declared `local` tier; refused elsewhere with `E_SCOPE` | done (TR-3) |
+| Raw `row`/`rows`/`count` absent from the attested wire even with `--admin` (Q16) | done (TR-3) |
+| Key plumbing: TR-2 ladder in the interpreter; key forwarded to the foreign over fd 3; effective SOURCE in the tier line; no key = `E_KEY` fail-closed | done (TR-3) |
+| Unsigned `BELAY_GRANTS` refused in an attested tier (`E_POLICY`) until TR-4 signs the grant | done (TR-3) |
+| Second-consumer proofs: asserted `Admin`/wrong-key, v2 with caller `now`, v1 in shared refused; valid v2 reads scoped rows; local keyless v1 works; attested no-key fails closed | done (TR-3, `cmd/belay-db`, `interp`, `cmd/belay`) |
 
 ## Status: M34
 

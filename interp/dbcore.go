@@ -34,9 +34,35 @@ import (
 	"sync"
 	"time"
 
+	"github.com/belay-lang/belay/authcore"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
+
+// DataTrust is the DECLARED data-plane trust tier plus the resolved signing
+// key (trust-arc TR-3). The tier is operator configuration, never sniffed from
+// the host: an undeclared gym stays on the keyless local tier, exactly as
+// before. In an attested tier the interpreter signs every scoped request with
+// this key and the foreign verifies it with the same key (passed by fd).
+//
+// Key is never printed, formatted, or placed in an error; Source names the
+// provenance rung for the tier preamble.
+type DataTrust struct {
+	Tier      authcore.Tier
+	Key       []byte
+	KeySource authcore.KeySource
+}
+
+// effectiveTier reports the tier in force, defaulting an unset gym to local.
+func (t DataTrust) effectiveTier() authcore.Tier {
+	if t.Tier == "" {
+		return authcore.TierLocal
+	}
+	return t.Tier
+}
+
+// attested reports whether scopes on this gym are MAC'd v2 claims.
+func (t DataTrust) attested() bool { return t.effectiveTier().Attested() }
 
 // dbWireValue is one tagged value. Exactly one pointer is non-nil.
 type dbWireValue struct {
@@ -77,13 +103,26 @@ func (w *dbWireValue) UnmarshalJSON(data []byte) error {
 }
 
 // dbWireScope carries the scope inputs a scoped verb pushes into SQL.
+//
+// Version selects the wire generation (TR-3):
+//
+//   - 0/1 (v1, local tier): the plain fields plus the caller-supplied `Now`.
+//     Accepted only when the declared tier is local; the preamble says the
+//     claim is unattested.
+//   - 2 (v2, attested tier): `MAC` is an authcore scope/v1 claim over the
+//     fields, `ScopeID` cross-checks the role, and `Now` is ABSENT. The foreign
+//     verifies the MAC with its key and stamps liveness with its own clock.
+//     Raw `row`/`rows`/`count` ops are absent from this generation.
 type dbWireScope struct {
+	Version   int    `json:"version,omitempty"`
 	Kind      string `json:"kind"`
 	Owner     string `json:"owner,omitempty"`
 	School    string `json:"school,omitempty"`
 	Write     bool   `json:"write,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Now       int64  `json:"now,omitempty"`
+	Now       int64  `json:"now,omitempty"`      // v1 only
+	ScopeID   string `json:"scope_id,omitempty"` // v2 only
+	MAC       string `json:"mac,omitempty"`      // v2 only
 }
 
 type dbWireRow struct {
@@ -164,6 +203,15 @@ func (b *lockedBuffer) String() string {
 	return s
 }
 
+// SetDataTrust installs the DECLARED data-plane tier before SetDBForeign. It
+// must be called before the child spawns; a later call does not re-sign an
+// already-running foreign.
+func (g *Gym) SetDataTrust(t DataTrust) { g.dataTrust = t }
+
+// DataTrust reports the data-plane tier in force (local when unset), for the
+// run/serve tier preamble.
+func (g *Gym) DataTrust() DataTrust { return g.dataTrust }
+
 // SetDBForeign installs the persistent data foreign when its declaration is
 // mapped. An unmapped foreign leaves ScratchDB in place, so a run without
 // --foreign is byte-identical to the sandbox tier. The database path is already
@@ -173,14 +221,14 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64) 
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, seed)
+	client, err := startDBClient(g.foreign, decl, dbPath, seed, g.dataTrust)
 	if err != nil {
 		return err
 	}
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	g.db = &sqliteStore{client: client}
+	g.db = &sqliteStore{client: client, trust: g.dataTrust}
 	g.dbName = decl.Name
 	g.dbConfinement = client.confinement
 	return nil
@@ -230,6 +278,7 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 // sqliteStore implements RowStore over the persistent child.
 type sqliteStore struct {
 	client *dbClient
+	trust  DataTrust
 
 	mu      sync.Mutex
 	pending string
@@ -302,7 +351,11 @@ func (s *sqliteStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
-	resp, ok := s.call(dbRequest{Op: "rows_for", Scope: scopeToWire(sv, nowMillis)})
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return nil
+	}
+	resp, ok := s.call(dbRequest{Op: "rows_for", Scope: scope})
 	if !ok {
 		return nil
 	}
@@ -324,7 +377,11 @@ func (s *sqliteStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	if scopeExpiredAt(sv, nowMillis) {
 		return 0
 	}
-	resp, ok := s.call(dbRequest{Op: "count_for", Scope: scopeToWire(sv, nowMillis)})
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return 0
+	}
+	resp, ok := s.call(dbRequest{Op: "count_for", Scope: scope})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -335,9 +392,13 @@ func (s *sqliteStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValu
 	if scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
 	resp, ok := s.call(dbRequest{
 		Op:    "row_for",
-		Scope: scopeToWire(sv, nowMillis),
+		Scope: scope,
 		RowID: id,
 	})
 	if !ok || !resp.Found || resp.Row == nil {
@@ -373,9 +434,13 @@ func (s *sqliteStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *R
 		s.setErr(err)
 		return nil, false
 	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
 	resp, ok := s.call(dbRequest{
 		Op:    "update_for",
-		Scope: scopeToWire(sv, nowMillis),
+		Scope: scope,
 		RowID: id,
 		Row:   fields,
 	})
@@ -397,23 +462,69 @@ func (s *sqliteStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
 	if _, ok := s.RowFor(sv, nowMillis, id); !ok {
 		return false
 	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return false
+	}
 	resp, ok := s.call(dbRequest{
 		Op:    "delete_for",
-		Scope: scopeToWire(sv, nowMillis),
+		Scope: scope,
 		RowID: id,
 	})
 	return ok && !resp.Denied
 }
 
-func scopeToWire(sv ScopeValue, nowMillis int64) *dbWireScope {
-	return &dbWireScope{
+// scopeWire renders the request scope for the declared tier. Local emits the
+// v1 plain claim (with the caller-supplied `now`, exactly as today); an
+// attested tier emits the v2 MAC'd claim with NO `now` — the foreign's clock is
+// authoritative. A signing failure parks a loud backend error and refuses the
+// call: it never falls back to an unauthenticated claim.
+func (s *sqliteStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbWireScope, bool) {
+	sc, err := scopeToWire(sv, nowMillis, s.trust)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	return sc, true
+}
+
+func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbWireScope, error) {
+	if !trust.attested() {
+		return &dbWireScope{
+			Version:   1,
+			Kind:      sv.Scope,
+			Owner:     sv.User,
+			School:    sv.School,
+			Write:     sv.Write,
+			ExpiresAt: sv.ExpiresAt,
+			Now:       nowMillis,
+		}, nil
+	}
+	// TR-2's canonical encoder refuses an unattested scope with no expiry and
+	// unknown/empty role mappings. In the attested tier that is a refusal, not
+	// a silent zero-expiry claim.
+	claim := authcore.ScopeClaim{
 		Kind:      sv.Scope,
 		Owner:     sv.User,
 		School:    sv.School,
 		Write:     sv.Write,
 		ExpiresAt: sv.ExpiresAt,
-		Now:       nowMillis,
+		ScopeID:   sv.Scope,
 	}
+	mac, err := claim.MAC(trust.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &dbWireScope{
+		Version:   2,
+		Kind:      claim.Kind,
+		Owner:     claim.Owner,
+		School:    claim.School,
+		Write:     claim.Write,
+		ExpiresAt: claim.ExpiresAt,
+		ScopeID:   claim.ScopeID,
+		MAC:       mac,
+	}, nil
 }
 
 func rowToWire(row *RowValue) (map[string]dbWireValue, error) {
@@ -493,7 +604,7 @@ func wireRowsToValues(rows []dbWireRow) ([]*RowValue, error) {
 // with the database's directory as the one extra read/write grant. On hosts
 // without Landlock the trusted declaration plus the interpreter's path
 // confinement is the documented (and recorded) fallback.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64) (*dbClient, *belayerr.Err) {
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, trust DataTrust) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		return nil, belayerr.ForeignNoBinary(1, 1, decl.Name)
@@ -532,11 +643,12 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = scratch
-	// Minimal environment plus the two values the protocol needs. The child is
+	// Minimal environment plus the values the protocol needs. The child is
 	// launched through the Landlock shim when available, and the shim's exec
-	// drops argv beyond its own arguments, so the path and seed travel as
-	// environment (never as a SQL fragment).
-	cmd.Env = []string{
+	// drops argv beyond its own arguments, so the path/seed/tier travel as
+	// environment (never as a SQL fragment, never as a caller-supplied clock).
+	tier := trust.effectiveTier()
+	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + scratch,
 		"TMPDIR=" + scratch,
@@ -544,16 +656,37 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		"TZ=UTC",
 		"BELAY_DB_PATH=" + dbPath,
 		"BELAY_DB_SEED=" + strconv.FormatInt(seed, 10),
-		// The interpreter IS the trusted consumer: it owns the language's db
-		// verbs, including the unscoped `db.row/rows/count` that the checker
-		// admits on DbRead. The foreign flag is carried through the Landlock
-		// shim's environment (the shim drops argv), so a second consumer that
-		// starts the binary without --admin/this variable cannot call the raw
-		// unscoped ops. This is an explicit opt-in, not a security boundary;
-		// the file remains the real confidentiality boundary (see GRAMMAR
-		// RUN-3).
-		"BELAY_DB_ADMIN=1",
+		// The DECLARED data tier travels to the foreign through the shim's
+		// inherited environment. The foreign enforces the downgrade rule: v1 is
+		// accepted only in `local`; an attested tier verifies a v2 scope MAC.
+		"BELAY_DB_TIER=" + string(tier),
 	}
+	var extraFiles []*os.File
+	if trust.attested() {
+		// The interpreter and the foreign share the process key over an
+		// inherited descriptor (fd 3), never the environment: a second consumer
+		// that opens the pipe does not know the key, so it cannot forge a scope.
+		// The Landlock shim execs the foreign and preserves the descriptor.
+		env = append(env, "BELAY_DB_KEY_FD="+strconv.Itoa(authcore.SupervisorKeyFD))
+		pr, pw, perr := os.Pipe()
+		if perr != nil {
+			os.RemoveAll(scratch)
+			return nil, belayerr.ForeignFailure(1, 1, decl.Name, "key pipe: "+perr.Error())
+		}
+		go func() {
+			_, _ = pw.Write(trust.Key)
+			_ = pw.Close()
+		}()
+		extraFiles = append(extraFiles, pr)
+	} else {
+		// The local trusted consumer: it owns the language's db verbs, including
+		// the unscoped `db.row/rows/count` that the checker admits on DbRead. The
+		// flag is carried through the shim's environment (the shim drops argv).
+		// An attested tier does NOT set it; the raw surface is absent there.
+		env = append(env, "BELAY_DB_ADMIN=1")
+	}
+	cmd.Env = env
+	cmd.ExtraFiles = extraFiles
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		os.RemoveAll(scratch)
@@ -579,9 +712,16 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		confinement: confinement,
 	}
 	if err := cmd.Start(); err != nil {
+		for _, f := range extraFiles {
+			_ = f.Close()
+		}
 		os.RemoveAll(scratch)
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name, "spawn: "+err.Error(),
 			"the data foreign is spawned once at run start")
+	}
+	// The child holds its own descriptor; the parent's copy is no longer needed.
+	for _, f := range extraFiles {
+		_ = f.Close()
 	}
 	go func() { _, _ = io.Copy(c.stderr, stderrPipe) }()
 

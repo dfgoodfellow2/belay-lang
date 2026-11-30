@@ -8,8 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/belay-lang/belay/authcore"
 )
 
 // TestRowsForPushdownSQL spawns the real binary, sends a scoped rows_for over
@@ -414,5 +417,183 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 	}
 	if got := after.Row.Fields["tag"]; !sameWire(got, tag) {
 		t.Fatalf("stored tag = %+v, want preserved %+v", got, tag)
+	}
+}
+
+// startTestDBKey spawns an attested belay-db with the shared key on fd 3, the
+// same channel the interpreter uses. extra carries flags such as
+// --clock-ms/--admin. The tier travels as BELAY_DB_TIER.
+func startTestDBKey(t *testing.T, bin, dbPath string, key []byte, extra ...string) *dbProc {
+	t.Helper()
+	args := append([]string{"--db", dbPath, "--seed", "1"}, extra...)
+	cmd := exec.Command(bin, args...)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.ExtraFiles = []*os.File{pr}
+	cmd.Env = append(os.Environ(), "BELAY_DB_TIER=shared")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = pw.Write(key)
+		_ = pw.Close()
+	}()
+	_ = pr.Close()
+	return &dbProc{
+		cmd:    cmd,
+		stdin:  stdin,
+		enc:    json.NewEncoder(stdin),
+		dec:    json.NewDecoder(bufio.NewReader(stdout)),
+		stderr: &stderr,
+	}
+}
+
+// attestedScope builds a v2 claim for the wire, signing it with key. expires is
+// absolute millis; the fixed test clock is passed to the child, never on the
+// wire.
+func attestedScope(t *testing.T, key []byte, kind, owner, school string, write bool, expires int64) (*wireScope, error) {
+	t.Helper()
+	claim := authcore.ScopeClaim{
+		Kind:      kind,
+		Owner:     owner,
+		School:    school,
+		Write:     write,
+		ExpiresAt: expires,
+		ScopeID:   kind,
+	}
+	mac, err := claim.MAC(key)
+	if err != nil {
+		return nil, err
+	}
+	return &wireScope{
+		Version:   2,
+		Kind:      kind,
+		Owner:     owner,
+		School:    school,
+		Write:     write,
+		ExpiresAt: expires,
+		ScopeID:   kind,
+		MAC:       mac,
+	}, nil
+}
+
+// TestAttestedScopeVerification is the TR-3 closure proof at the foreign seam:
+// a valid MAC'd v2 scope works; an asserted Admin, a wrong-key claim, a v2 that
+// carries `now`, and a v1 claim outside local are all refused; the foreign
+// clock (fixed here) decides liveness; raw ops are absent even with --admin.
+func TestAttestedScopeVerification(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	key := bytes.Repeat([]byte{0x42}, 32)
+	clock := int64(1790000000000)
+	expires := clock + 60000
+
+	p := startTestDBKey(t, bin, dbPath, key, "--clock-ms", strconv.FormatInt(clock, 10), "--admin")
+	defer p.stop(t)
+
+	if resp := p.send(t, request{ID: 1, Op: "health"}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+
+	// A valid v2 claim: s1 sees its four rows over a verified MAC.
+	good, err := attestedScope(t, key, "Student", "s1", "", false, expires)
+	if err != nil {
+		t.Fatalf("sign valid scope: %v", err)
+	}
+	if resp := p.send(t, request{ID: 2, Op: "rows_for", Scope: good}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("valid v2 rows_for = %+v, want 4 s1 rows", resp)
+	}
+
+	// Asserted Admin with no valid MAC is refused (P6-001: the second consumer
+	// can no longer assert).
+	admin := *good
+	admin.Kind, admin.ScopeID, admin.Owner = "Admin", "Admin", ""
+	admin.MAC = "not-a-real-mac"
+	if resp := p.send(t, request{ID: 3, Op: "rows_for", Scope: &admin}); resp.OK {
+		t.Fatalf("asserted Admin = %+v, want a refusal", resp)
+	}
+
+	// A claim signed with a different key is refused.
+	wrongKey := bytes.Repeat([]byte{0x24}, 32)
+	forged, err := attestedScope(t, wrongKey, "Admin", "", "", false, expires)
+	if err != nil {
+		t.Fatalf("sign forged scope: %v", err)
+	}
+	if resp := p.send(t, request{ID: 4, Op: "rows_for", Scope: forged}); resp.OK {
+		t.Fatalf("wrong-key Admin = %+v, want a refusal", resp)
+	}
+
+	// v2 must not carry a caller clock (`now` is structurally gone). A
+	// non-zero `now` is refused rather than silently ignored.
+	withNow := *good
+	withNow.Now = clock
+	if resp := p.send(t, request{ID: 5, Op: "rows_for", Scope: &withNow}); resp.OK {
+		t.Fatalf("v2 with a caller now = %+v, want a refusal", resp)
+	}
+
+	// v1 is refused outside a declared local tier (the downgrade rule).
+	v1 := &wireScope{Kind: "Admin", ExpiresAt: expires, Now: clock}
+	if resp := p.send(t, request{ID: 6, Op: "rows_for", Scope: v1}); resp.OK ||
+		!strings.Contains(resp.Error, "v1/unkeyed claim refused") {
+		t.Fatalf("v1 in shared = %+v, want the downgrade refusal", resp)
+	}
+
+	// An expired v2 claim sees nothing: the FOREIGN clock is authoritative.
+	expired, err := attestedScope(t, key, "Student", "s1", "", false, clock-1000)
+	if err != nil {
+		t.Fatalf("sign expired scope: %v", err)
+	}
+	if resp := p.send(t, request{ID: 7, Op: "rows_for", Scope: expired}); !resp.OK || len(resp.Rows) != 0 {
+		t.Fatalf("expired v2 rows_for = %+v, want zero rows (foreign clock)", resp)
+	}
+
+	// Raw ops are ABSENT from the attested wire even with --admin (Q16).
+	for _, op := range []string{"row", "rows", "count"} {
+		resp := p.send(t, request{ID: 8, Op: op, RowID: 1})
+		if resp.OK || !strings.Contains(resp.Error, "absent from the attested wire") {
+			t.Fatalf("attested raw %s = %+v, want the absent-surface refusal", op, resp)
+		}
+	}
+}
+
+// TestAttestedNoKeyFailsClosed pins the key ladder: an attested tier with no
+// configured key refuses to start, naming E_KEY, rather than silently running
+// unverified.
+func TestAttestedNoKeyFailsClosed(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	cmd := exec.Command(bin, "--db", dbPath, "--deployment", "shared", "--key-fd", "-1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("attested belay-db with no key exited 0, want a fail-closed refusal")
+	}
+	if !strings.Contains(stderr.String(), "E_KEY") {
+		t.Fatalf("stderr = %q, want E_KEY naming the ladder", stderr.String())
+	}
+}
+
+// TestLocalKeylessV1 pins phase-1 compatibility: an undeclared/local tier with
+// no key still accepts the v1 plain claim and its caller clock.
+func TestLocalKeylessV1(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	v1 := &wireScope{Version: 1, Kind: "Student", Owner: "s1", ExpiresAt: 2, Now: 1}
+	if resp := p.send(t, request{ID: 1, Op: "rows_for", Scope: v1}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("local keyless v1 = %+v, want 4 s1 rows", resp)
 	}
 }

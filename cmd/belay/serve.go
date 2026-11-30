@@ -105,6 +105,7 @@ type serveRuntime struct {
 	dbPath   string
 	governed []string
 	authCore bool
+	dataTier string
 
 	mu         sync.Mutex
 	cookies    map[string]int64             // opaque cookie token -> gym session id
@@ -139,6 +140,9 @@ type serveConfig struct {
 	foreignTimeout time.Duration
 	foreignEnv     stringList
 	noEnforce      bool
+	deployment     string
+	keyFD          int
+	keyMount       string
 }
 
 // runServe implements `belay serve`. It validates deployment transport
@@ -159,6 +163,9 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout; a foreign that exceeds it is killed")
 	var foreignEnv stringList
 	fs.Var(&foreignEnv, "foreign-env", "forward one environment variable to TRUSTED foreigns by name (repeatable; values are never recorded)")
+	deployment := fs.String("deployment", defaultDeployment(), "declared data tier: local (trusted consumer, v1) | ci | shared (attested v2 scope)")
+	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
+	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
 	fs.Usage = func() {
@@ -214,6 +221,9 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		foreignTimeout: *foreignTimeout,
 		foreignEnv:     foreignEnv,
 		noEnforce:      *noEnforce,
+		deployment:     *deployment,
+		keyFD:          *keyFD,
+		keyMount:       *keyMount,
 	}
 	rt, code := loadServe(path, cfg, stdin, stdout, stderr)
 	if rt == nil {
@@ -412,6 +422,17 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		return nil, 2
 	}
 
+	// TR-3: the DECLARED data tier and its key provenance. `local` is the
+	// keyless trusted-consumer default; ci/shared require an attested key and
+	// refuse an unsigned BELAY_GRANTS token.
+	trust, tok := resolveDataTier(cfg.deployment, cfg.keyFD, cfg.keyMount, stderr)
+	if !tok {
+		return nil, 2
+	}
+	if !enforceAttestedGrants(policy, trust.Tier, stderr) {
+		return nil, 2
+	}
+
 	project := gateProject([]check.Source{{Name: name, Src: src}}, cfg.world, check.ProjectOptions{
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: cfg.allowUnaudited,
@@ -477,6 +498,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	}
 
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
+	gym.SetDataTrust(trust)
 	gym.SetFSRoots(roots)
 	// T7/R4: the policy's session_ttl_seconds is the gym tier's session
 	// lifetime too, not only the auth foreign's. The logical clock advances one
@@ -549,6 +571,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		dbPath:     dbPath,
 		governed:   governed,
 		authCore:   authCore,
+		dataTier:   dataTierLine(trust),
 		cookies:    make(map[string]int64),
 		cookieBorn: make(map[string]uint64),
 		cookieCap:  serveMaxCookieTokens,
@@ -570,7 +593,7 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 	head := []string{
 		"  listen: " + addr + " — loopback only in v1 (deployment transport, D-NET)",
 		escapeBanner(rt.dataBannerLine()),
-		"  " + dataTierLine(),
+		"  " + rt.dataTier,
 		rt.confinementBannerLine(conf, port),
 	}
 	out := make([]string, 0, len(base)+len(head)+3)
@@ -625,13 +648,6 @@ func (rt *serveRuntime) cookieCapOrDefault() int {
 		return rt.cookieCap
 	}
 	return serveMaxCookieTokens
-}
-
-// dataTierLine names the trust boundary in force, unconditionally. The data
-// plane is a trusted consumer in phase 1: the scope protects the served path,
-// not the file, and no attestation is present yet (trust-arc TR-3).
-func dataTierLine() string {
-	return "data tier: trusted-consumer local (attestation not present — trust-arc TR-3)"
 }
 
 // dataBannerLine renders the db file in plain language: which file the server
