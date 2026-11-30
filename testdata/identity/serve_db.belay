@@ -1,0 +1,38 @@
+# testdata/identity/serve_db.belay — RUN-4: the production data tier over the
+# listener.
+#
+# The db verbs are unchanged: `db.row_for(p, id)` is the call the sandbox
+# answers from ScratchDB. Mapping the audited, hash-pinned `go.sqlite` foreign
+# selects a real SQLite file; `belay serve --db-path` names it. The login route
+# is the demo seeded identity, so the HTTP test can mint a real session cookie
+# and then read a scoped row from real SQL.
+#
+# The server resolves the file through the world's declared fs roots exactly
+# like `belay run`; in the demo world (no declared root) an explicit absolute
+# `--db-path` is the documented test-surface affordance.
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+route GET /student/:id/report
+  (p: Principal<Student>, db: DbRead, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+route GET /student/count
+  (p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}

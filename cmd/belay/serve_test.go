@@ -45,7 +45,7 @@ func newServeRuntime(t *testing.T, grants ...string) *serveRuntime {
 	t.Helper()
 	path := writeRepoProgram(t, "serve.belay", serveProgram, grants...)
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, nil, 1, interp.DefaultFuel, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}
@@ -217,7 +217,7 @@ func TestServeRestartForgetsSessions(t *testing.T) {
 	path := writeRepoProgram(t, "serve.belay", serveProgram, "--listen")
 	load := func() *serveRuntime {
 		var out, errText bytes.Buffer
-		rt, code := loadServe(path, nil, 1, interp.DefaultFuel, strings.NewReader(""), &out, &errText)
+		rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
 		if rt == nil {
 			t.Fatalf("loadServe = code %d (stderr %q)", code, errText.String())
 		}
@@ -259,7 +259,9 @@ func TestServeBannerAlwaysPrinted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var banner, errText bytes.Buffer
 	done := make(chan int, 1)
-	go func() { done <- rt.serve(ctx, ln, &banner, &errText) }()
+	go func() {
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &banner, &errText)
+	}()
 
 	// Wait for the listener to accept, then shut it down.
 	base := "http://" + ln.Addr().String()

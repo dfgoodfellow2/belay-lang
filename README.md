@@ -1210,7 +1210,7 @@ enumerates.
 | Sessions are per-process and in memory (D-SESS): restart = re-login; stateless cookies rejected as irrevocable before TTL | done |
 | M42 headline printed UNCONDITIONALLY with the listen address, D-NET, and D-SESS lines — running the server IS the consent | done |
 | Integration-tested over real loopback sockets; `belay run --route` stays the deterministic surface | done |
-| Real data behind the same db verbs (RUN-3, `go.sqlite`) | done; serve wiring is RUN-4 |
+| Real data behind the same db verbs (RUN-3, `go.sqlite`) | done; wired into `serve` in RUN-4 |
 
 ## Status: RUN-3 (real data — the RowStore seam + belay-db)
 
@@ -1235,7 +1235,27 @@ on `ScratchDB` byte-for-byte.
 | `modernc.org/sqlite` quarantined to `cmd/belay-db`; interpreter core stays stdlib + `golang.org/x/crypto` | done |
 | CLI E2E (demo world, `--as`): seeded read 200, out-of-scope 404, scoped count 4, real `.sqlite` file | done |
 | Interpreter-level production-world tests: scope, anti-oracle, TTL, write persistence over real SQL | done |
-| Production-world scoped routes over real data via `belay serve` | RUN-4 (serve does not yet wire `go.sqlite`) |
+| Production-world scoped routes over real data via `belay serve` | done (RUN-4) |
+
+## Status: RUN-4 (confinement + consent — serve reads real data under self-Landlock)
+
+RUN-4 closes the RUN-3 limitation: `belay serve` resolves, spawns, and serves
+the same audited `go.sqlite` child `belay run` does, and it confines **itself**
+with the kernel after the socket opens. The listener's headline — real data,
+loopback transport, declared roots — is now backed by enforcement the adapter
+cannot bypass.
+
+| Piece | State |
+|---|---|
+| Db grant is a conjunction: declared `go.sqlite` + `.belay-audit` hash pin + db path beneath a declared `fs_root`; each missing element is a loud `E_` refusal | done |
+| `serve` picks up `--world`, `--foreign`, `--db-path`, `--allow-unaudited-trusted`, `--foreign-env`, `--foreign-timeout`, `--no-enforce`; same `ResolveDBPath` + `SetDBForeign` + `gym.Close` as `run` | done |
+| After bind, the server applies a Landlock ruleset to its own process: declared roots + db file read/write, system runtime read/execute | done |
+| Landlock ABI ≥ 4 (kernel 6.7+) additionally pins bindable TCP ports to the granted port | done |
+| Older kernel → loud `paths only` note; non-Linux → loopback-only + `path-checked but not kernel-enforced` note; a capable kernel refusing the ruleset fails closed | done |
+| Startup banner names the db file and root, the listen address, and the confinement tier (ABI, roots, port pin) | done |
+| Over-the-wire tests: login → cookie → real-SQL scoped 200 → out-of-scope 404 (anti-oracle) → un-mapped ScratchDB regression | done |
+| Re-exec probe: post-confinement writes outside the roots fail; on ABI ≥ 4 an ungranted TCP port cannot bind | done |
+| `--db-path` escape on serve is `E_FS_CONFINE`; missing audit is `E_FOREIGN`; no root is `E_WORLD` | done |
 
 ## Status: M36c (the production auth foreign)
 
@@ -2530,9 +2550,13 @@ belay/
                              #   dispatch accounting, D-RESP, determinism
   cmd/belay/serve.go         # RUN-2 `serve`: loopback-only deployment transport,
                              #   governed --listen, net/http adapter, opaque-cookie
-                             #   harness mint, unconditional headline
+                             #   harness mint, unconditional headline; RUN-4 db
+                             #   wiring + self-Landlock after bind
   cmd/belay/serve_test.go    # RUN-2: real-socket integration (cookie jar, 401/404,
                              #   restart-forgets, opaque-token pin, banner)
+  cmd/belay/serve_db_test.go # RUN-4: real-SQL over the wire, banner data/confinement
+                             #   lines, ScratchDB regression, db-grant refusals
+  testdata/identity/serve_db.belay  # RUN-4: login + go.sqlite + scoped db routes
   cmd/belay/run_db_test.go   # RUN-3: CLI demo-world SQLite E2E, anti-oracle 404,
                              #   scoped count, un-mapped ScratchDB regression,
                              #   path escape (E_FS_CONFINE), crash (E_FOREIGN)
@@ -2744,9 +2768,19 @@ belay/
                              #   or openat2, honest degraded tier
   interp/sandbox_exec.go     # M32 foreign Landlock shim: hidden argv dispatch,
                              #   self-restrict + exec; the parent never confines itself
+  interp/selfconfine.go      # RUN-4 server self-confinement: options/status and the
+                             #   loud degradation contract (paths-only / platform / ABI)
+  interp/selfconfine_linux.go # RUN-4 Landlock applied to the CURRENT process: declared
+                             #   roots + db file rw, runtime rx, ABI>=4 TCP bind-port pin;
+                             #   a capable kernel that refuses it fails closed
+  interp/selfconfine_other.go # RUN-4 non-Linux fallback: loopback-only path checks,
+                             #   db path path-checked but not kernel-enforced
+  interp/selfconfine_linux_test.go # RUN-4: ABI 0/3/4 note pins + re-exec write/port probe
+  interp/selfconfine_probe_test.go # RUN-4: hidden-argv probe child (raw TCP binds)
   interp/m32_test.go         # M32: openat2/openConfined/removeConfined, preamble tiers,
                              #   hostile-foreign absolute-read denial + scratch rw
-  interp/shim_test.go        # M32: TestMain dispatch for the re-exec shim
+  interp/shim_test.go        # M32/RUN-4: TestMain dispatch for the re-exec shim and the
+                             #   self-confinement probe
   interp/real_fs_test.go     # M28b/M32: confinement table, symlink escape, parity,
                              #   root content-check, sandbox-default pin, hard-link
                              #   read/write denial, non-blocking FIFO denial
@@ -2987,11 +3021,18 @@ Lean-formalizable kernel behind it is not built yet.
   without a socket (RUN-1: `--route 'METHOD /path' --param name=value`), and
   route parameters do bind request strings, typed `Int`/`Bool`, capabilities,
   sessions, and harness-sealed Principals. The network listener is RUN-2.
-- Real data is RUN-3 (`go.sqlite`), but `belay serve` does not wire the data
-  foreign yet: production-world scoped routes over real SQL are exercised at
-  the interpreter level until RUN-4. `belay run --route` on a production world
-  has no Principal source (`--as` is demo-only), so that combination is
-  honestly refused rather than faked.
+- Real data is RUN-3 (`go.sqlite`), and RUN-4 wires that audited foreign into
+  `belay serve`: the listener resolves `--db-path` through the world's declared
+  roots, spawns the persistent child, and answers production scoped routes over
+  real SQL. After the socket opens it applies Landlock to itself (roots + db
+  file read/write; ABI ≥ 4 pins the granted TCP bind port), so the kernel — not
+  the adapter — enforces the claim. Two honest limits remain: the port pin is
+  TCP-bind scoped (a process that negotiates MPTCP uses a different protocol
+  path, so the filesystem ruleset is the primary backstop), and a kernel
+  without Landlock or a non-Linux host degrades loudly to user-space path
+  checks. `belay run --route` on a production world still has no Principal
+  source (`--as` is demo-only), so that combination is honestly refused rather
+  than faked.
 - Rows are **db-owned opaque values**: `Row` has no in-language constructor, so
   a program cannot fabricate one (the same sealed-data principle as
   `Principal`). The verbs mutate existing rows (`update_for`/`delete_for`); an

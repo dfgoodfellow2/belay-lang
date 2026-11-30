@@ -3326,10 +3326,11 @@ itself is the deployment act. Running the server IS the consent.
 
 **Testing boundary.** `belay serve` is integration-tested only (real loopback
 sockets, a cookie-jar client, real timing). The deterministic, byte-identical
-surface remains `belay run --route` (RUN-1). RUN-3 adds real data behind the
-same verbs, but the listener does not wire the data foreign yet: production
-scoped routes over real SQL land in RUN-4 without changing this transport
-contract (see the RUN-3 limitation below).
+surface remains `belay run --route` (RUN-1). RUN-3 added real data behind the
+same verbs, and RUN-4 wires that data foreign into the listener: production
+scoped routes over real SQL now answer over HTTP, and the server confines
+itself with Landlock after the socket opens (see RUN-4 below). The transport
+contract is unchanged.
 
 ### RUN-3: real data (the RowStore seam + belay-db)
 
@@ -3416,13 +3417,75 @@ named, audited foreigns or future verb extensions with their own checker and
 obligation work. Pretending the CRUD surface is a query language would be
 dishonest.
 
-**The serve limitation (RUN-4).** `belay serve` still builds the ScratchDB gym.
-A production-world route with a `Principal` cannot be exercised by
-`belay run --route` without a Principal source (`--as` is demo-only, by design),
-and `serve` does not yet map `go.sqlite`. Production-world scoped routes over
-real SQL are therefore exercised at the interpreter level today; wiring the
-data foreign into the listener (with the confinement/consent integration) is
-RUN-4.
+**The serve limitation is closed (RUN-4).** `belay serve` now wires the data
+foreign the same way `belay run` does: `--foreign go.sqlite=...` plus
+`--db-path` resolve through the world's declared roots, spawn the persistent
+child once, and answer scoped routes from real SQL. A production-world route
+with a `Principal` is exercised over the listener, not only at the interpreter
+level. See **RUN-4: confinement + consent** below for the grant conjunction
+and the self-applied kernel confinement.
+
+### RUN-4: confinement + consent (serve reads real data under self-Landlock)
+
+RUN-4 closes the RUN-3 limitation and makes the listener's headline true: the
+server reads and writes real data, and the **kernel**, not the adapter code,
+keeps it inside the world's declared surface.
+
+**The db grant is a conjunction, not a flag.** Mapping `go.sqlite` grants the
+data tier only when *all three* hold:
+
+1. the foreign is **declared** (`foreign trusted go.sqlite`) in the served
+   program;
+2. the declaration is **hash-pinned** in the human-owned `.belay-audit` (the
+   same grant `belay run` already enforces);
+3. the database file resolves **beneath a declared `fs_root`** (or, in the
+   demo world with no roots, an explicit absolute `--db-path` is the documented
+   test-surface affordance).
+
+A missing element is a loud `E_`-class refusal that names the missing element:
+no declaration is an undeclared-foreign error, no pin is `E_FOREIGN`, and a
+path outside every root is `E_FS_CONFINE`. No new flag creates authority; the
+conjunction is the grant.
+
+**Self-Landlock after bind.** `belay serve` binds the socket first (so `:0`
+announces the real port), then applies a Landlock ruleset to **its own
+process**: read/write only beneath the declared fs roots and the database file,
+read/execute the system runtime, and — on Landlock **ABI ≥ 4** (kernel 6.7+) —
+bind only the granted TCP port. The rule shape is the M32 foreign-tier ruleset,
+but the target is the current process instead of a child. **The server is
+confined by the kernel, not by our code**: an adapter bug cannot open a path or
+port outside the ruleset, because the kernel denies it first. Landlock is
+irreversible, which is exactly why it belongs to a long-lived server that never
+needs host I/O outside those paths after startup.
+
+**Degradation is loud, per ABI and platform.** The server never silently serves
+unconfined while claiming confinement:
+
+| Host | Effective tier | Loud line |
+|---|---|---|
+| Linux, Landlock ABI ≥ 4 | filesystem + bind-port rule | none (full) |
+| Linux, Landlock ABI 1–3 | filesystem only; ports unpinned | `confinement: landlock ABI N — paths only (bindable-port pin needs ABI 4, kernel 6.7+)` |
+| Linux, no Landlock | user-space path checks only | `confinement: landlock unavailable on this kernel — paths only (the db path is path-checked but not kernel-enforced)` |
+| non-Linux | loopback-only, path checks only | `confinement: loopback-only; the db path is path-checked but not kernel-enforced on this platform` |
+
+A capable kernel that *refuses* the ruleset is a defect and the server fails
+closed (it does not serve unconfined). The startup banner always states the
+data line (`reads/writes <file> via go.sqlite (under <root>)` or `ScratchDB`),
+the listen line, and the confinement line.
+
+**The port pin is TCP-bind scoped.** Landlock ABI 4 governs `bind(2)` on TCP.
+A process that negotiates MPTCP uses a different protocol path; the
+filesystem ruleset remains the primary kernel backstop, and the port rule is
+defense-in-depth on the bind the server actually made. The banner says
+"bind TCP port N only" rather than overclaiming.
+
+**What is wired and what is tested.** `belay serve` picks up `--foreign`,
+`--db-path`, the audit/policy flags, and the world selection exactly as
+`belay run` does. Over-the-wire tests pin: login → opaque cookie → scoped read
+from a real `.sqlite` (200) → out-of-scope id as the same 404 (anti-oracle) →
+unmapped runs stay on `ScratchDB`. The conjunction's elements are each pinned
+as loud refusals, and a re-exec probe proves post-confinement writes outside
+the roots fail (and, on ABI ≥ 4, that an ungranted TCP port cannot bind).
 
 ### `Session` typestate and `E_SESSION`
 
