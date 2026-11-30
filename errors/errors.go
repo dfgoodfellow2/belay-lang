@@ -213,6 +213,14 @@ const (
 	// carrying a session or identity-bound capability, or a write on a read
 	// scope (M36b). M36a ships the stable code and message surface only.
 	ESession Code = "E_SESSION"
+
+	// EVerdictDrift reports that the kernel spec passed to `belay proof
+	// --verdict` changed since its content hash was last recorded (M43/S2).
+	// The spec is a trust input: the proof was reviewed against specific bytes,
+	// so a changed spec invalidates that review. The gate refuses loudly and
+	// requires an explicit re-review, which re-records the new hash. `proof`
+	// exits 2, with the other gate refusals.
+	EVerdictDrift Code = "E_VERDICT_DRIFT"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -700,6 +708,22 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) 
 	}
 	return newErr(EPolicy, line, col,
 		"`"+flag+"` is not pre-authorized by `.belay-policy`", hints)
+}
+
+// VerdictDrift builds an E_VERDICT_DRIFT diagnostic (M43/S2). The kernel spec
+// at path changed after its content hash was recorded beside it. The old proof
+// was reviewed against the recorded bytes, so the new bytes are unreviewed:
+// the gate refuses and names both hashes. The repair is human re-review, which
+// re-records the hash; nothing here is agent-authorizable.
+func VerdictDrift(line, col int, path, recorded, current string) *Err {
+	return newErr(EVerdictDrift, line, col,
+		"kernel spec "+path+" changed since it was last recorded",
+		[]string{
+			"recorded sha256: " + recorded,
+			"current sha256:  " + current,
+			"the kernel spec is a trust input; its content changed since the proof was reviewed",
+			"re-review the proof against the new spec; a re-review re-records the hash",
+		})
 }
 
 // GrantMalformed builds an E_POLICY diagnostic for an unusable BELAY_GRANTS

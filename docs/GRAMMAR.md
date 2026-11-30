@@ -1448,17 +1448,25 @@ P3 permits exactly one kind of regression: a **named soundness retraction** — 
 claim that used to be green and is now honestly weaker, because the old green
 was unsound. This is the maintained ledger. It is append-only: a new retraction
 gets a new entry, and an entry is never deleted or reworded into a weaker
-admission. Each entry names the milestone, the guarantee that was narrowed, why
-keeping it was unsound, and the regression test that pins the corrected
-behavior. "Provability only grows" is therefore checkable here, not re-derived
-from milestone prose.
+admission. Each entry has a milestone id, the **retracted** claim, the
+**replacement** rule that supersedes it, why keeping the old green was unsound,
+and the regression test that pins the corrected behavior. "Provability only
+grows" is therefore checkable here, not re-derived from milestone prose.
+
+Since M43 the ledger is **structurally pinned**, not prose-pinned:
+`cmd/belay/m43_ledger_test.go` parses this section (id, retracted, replacement)
+and asserts the exact entry-id set. Prose may churn freely; the id set may not
+shrink without a deliberate test edit, and that edit is itself a **P3 event** — a
+retraction of the ledger — that must ship with its own entry here. The ledger is
+load-bearing: the corpus considers it on every `belay test`.
 
 **M22 — overflow claims are conditional, not PROVEN.**
-*Narrowed:* Int `+ - *` verification conditions were discharged over unbounded
+*Retracted:* Int `+ - *` verification conditions were discharged over unbounded
 mathematical integers, so a claim such as `successor(n) ensures result > n` was
-PROVEN for every input. Since M22 a claim is PROVEN only when the no-overflow
-range guard is entailed by the assumptions; otherwise it is UNKNOWN (the BV64
-bitblast tier remains the complete-for-wrapping backstop).
+PROVEN for every input.
+*Replacement:* Since M22 a claim is PROVEN only when the no-overflow range guard
+is entailed by the assumptions; otherwise it is UNKNOWN (the BV64 bitblast tier
+remains the complete-for-wrapping backstop).
 *Why the old green was unsound:* the interpreter's Int is 64-bit and wraps. A
 proof over unbounded Int certifies a claim the executing program can violate at
 `INT64_MAX`/`INT64_MIN`; the proof covered a different arithmetic than the one
@@ -1469,10 +1477,10 @@ recorded and the claim is UNKNOWN when not entailed) and
 same treatment).
 
 **M26 — a vacuous law is not a proof (exit 0 → exit 3).**
-*Narrowed:* a central law with no matching function subject ("true because
-there are no subjects") used to be counted as success and the proof gate exited
-0. Since M26 it is recorded as `VACUOUS` and exits 3 unless the operator passes
-the explicit `--allow-vacuous`.
+*Retracted:* a central law with no matching function subject ("true because
+there are no subjects") was counted as success and the proof gate exited 0.
+*Replacement:* Since M26 it is recorded as `VACUOUS` and exits 3 unless the
+operator passes the explicit `--allow-vacuous`.
 *Why the old green was unsound:* vacuity proves a claim about the empty set of
 subjects, not about the program's functions. Reporting it as a proof is a
 synthetic pass: the claim the author meant to make was never tested.
@@ -1481,12 +1489,12 @@ synthetic pass: the claim the author meant to make was never tested.
 vacuous law is marked and explained).
 
 **M34 — an undecided discharge requirement is an error (run-green → exit 2).**
-*Narrowed:* when a callee dropped a field-claim runtime guard by assuming its
+*Retracted:* when a callee dropped a field-claim runtime guard by assuming its
 `requires`, a caller whose argument left that requirement UNKNOWN was advisory
-(undecided teaches) and the program stayed green at `check`/`run`. Since M34 an
-UNDECIDED requirement at such a call site is an error: the gate doors exit 2,
-while `proof` exits 3 for the unknown/vacuous case — see the class × door ×
-exit matrix (design note, session 93).
+(undecided teaches) and the program stayed green at `check`/`run`.
+*Replacement:* Since M34 an UNDECIDED requirement at such a call site is an
+error: the gate doors exit 2, while `proof` exits 3 for the unknown/vacuous case
+— see the class × door × exit matrix (design note, session 93).
 *Why the old green was unsound:* the omitted runtime guard was the only
 enforcement of the invariant. Trusting an unproven promise handed the callee's
 field claim to any caller that happened to omit the check — the wave-5
@@ -3774,3 +3782,32 @@ is the authority boundary, exactly as `.belay-policy` is a location-restricted
 convention rather than a signature.
 
 Batch 4 is the sealed defaults and the landing.
+
+## M43 the ledger is structural and the verdict is content-bound
+
+M43 closes two stability gaps without adding language surface.
+
+### The kernel spec is bound by hash
+
+`belay proof --verdict <path>` used to record the flag and consume nothing, so
+the "reviewed kernel spec" was a spelling, not a trust input. Since M43 the spec
+is bound to its content (S2): the proof computes the file's SHA-256 and records
+`{path, hash}` in a `.belay-sha256` sidecar beside the spec, and prints the pair
+in its preamble (`verdict: kernel spec <path> sha256 <hash>`). A later proof of
+the same path compares the recorded hash with the current bytes. Equal bytes
+proceed (and the hash is re-recorded); different bytes are `E_VERDICT_DRIFT` and
+exit 2 — the proof was reviewed against the old content, so the new content is
+unreviewed and must be re-reviewed. The repair is human re-review, which
+re-records the hash; no flag silently re-pins. Omitting `--verdict` leaves the
+proof output unchanged.
+
+### The retraction ledger is structurally pinned
+
+The P3 ledger (§ Soundness retractions) is parsed structurally by
+`cmd/belay/m43_ledger_test.go`: every entry must carry an id (`M<n>`), the
+retracted claim, and the replacement rule, and the test asserts the exact set of
+entry ids. Prose can change freely; there is no golden text. The set is
+**append-only**: the pinned set is the current one, so removing an entry requires
+a deliberate test edit, and that edit is a **P3 event** (a retraction of the
+ledger itself) that must ship with its own ledger entry. The ledger is
+load-bearing, not documentation: the corpus considers it on every `belay test`.

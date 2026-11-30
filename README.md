@@ -1468,6 +1468,20 @@ Tests pin the env-grant run, expired refusal, two-tier split (standing fs +
 token foreign), the loud unused token, and the T7 deprecation/policy forwarding.
 Batch 4 is the sealed defaults and landing.
 
+## Status: M43 (verdict content-bind + structural ledger pinning)
+
+M43 makes `--verdict` a content-bound trust input and pins the P3
+soundness-retraction ledger structurally instead of by prose.
+
+| Piece | State |
+|---|---|
+| `proof --verdict` hashes the kernel spec (SHA-256) and records `{path, hash}` in a `.belay-sha256` sidecar plus the proof preamble | done (M43) |
+| The same content proceeds and re-records; changed content is `E_VERDICT_DRIFT` (exit 2) and must be re-reviewed | done (M43) |
+| Omitting `--verdict` leaves proof output and behavior unchanged; the flag help no longer says "reserved" | done (M43) |
+| `cmd/belay/m43_ledger_test.go` parses the P3 ledger (id, retracted, replacement) and pins the exact id set `{M22, M26, M34}` | done (M43) |
+| The ledger is append-only: removing an entry needs a deliberate test edit, which is a P3 event and ships with its own ledger entry | done (M43) |
+| The ledger is load-bearing; the corpus considers it on every `belay test` | done (M43) |
+
 ## Status: M34
 
 | Piece | State |

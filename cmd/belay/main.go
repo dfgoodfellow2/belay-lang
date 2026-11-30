@@ -25,6 +25,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -560,7 +562,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	timeout := fs.Duration("timeout", 5*time.Second, "per-claim solver timeout")
-	verdict := fs.String("verdict", "", "path to a kernel spec (reserved; M3 records it but does not consume it)")
+	verdict := fs.String("verdict", "", "path to a kernel spec; its SHA-256 is recorded and checked (M43)")
 	bitblast := fs.Bool("bitblast", true, "retry nonlinear/div UNKNOWNs over BV64 (slow; the deliberate proof gate)")
 	allowVacuous := fs.Bool("allow-vacuous", false, "treat a vacuous law as success (default: vacuous is not proved, exit 3)")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
@@ -620,10 +622,22 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if *verdict != "" {
-		// Reserved kernel path: the plumbing exists from the start, but
-		// M3 does not consume the spec's contents.
-		if _, err := os.ReadFile(*verdict); err != nil {
-			fmt.Fprintf(stderr, "belay proof: read kernel spec %s: %v\n", *verdict, err)
+		// M43/S2: the kernel spec is a trust input, so trust binds to its
+		// content. Record its SHA-256 beside it and refuse a spec whose bytes
+		// changed since the last record: the proof was reviewed against the old
+		// bytes, and a silent re-pin would carry that review to unreviewed
+		// content. The preamble line names the path and hash on every proof.
+		drift, hash, err := recordVerdictHash(*verdict)
+		if err != nil {
+			fmt.Fprintf(stderr, "belay proof: record kernel spec %s: %v\n", *verdict, err)
+			return mergeProofCode(code, 1)
+		}
+		if drift != nil {
+			writeDiagnostics(stderr, drift)
+			return mergeProofCode(code, 2)
+		}
+		if _, err := fmt.Fprintf(stdout, "verdict: kernel spec %s sha256 %s\n", *verdict, hash); err != nil {
+			fmt.Fprintf(stderr, "belay proof: write stdout: %v\n", err)
 			return mergeProofCode(code, 1)
 		}
 	}
@@ -685,6 +699,43 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		code = mergeProofCode(code, 3)
 	}
 	return code
+}
+
+// verdictRecordSuffix names the sidecar that remembers the SHA-256 last
+// recorded for a kernel spec. It sits beside the spec so the record travels
+// with the human-reviewed artifact rather than with a caller's working
+// directory.
+const verdictRecordSuffix = ".belay-sha256"
+
+// verdictRecordPath returns the sidecar path for a kernel spec.
+func verdictRecordPath(spec string) string { return spec + verdictRecordSuffix }
+
+// recordVerdictHash reads spec, hashes its bytes, and records that hash beside
+// it (M43/S2). A previous record with different content yields an
+// E_VERDICT_DRIFT diagnostic and no write: the drift must be re-reviewed, never
+// silently re-pinned. A missing or matching record is (re)written with the
+// current hash, so the same bytes always proceed. It returns the hash on
+// success.
+func recordVerdictHash(spec string) (*belayerr.Err, string, error) {
+	data, err := os.ReadFile(spec)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	record := verdictRecordPath(spec)
+	if prev, err := os.ReadFile(record); err == nil {
+		recorded := strings.ToLower(strings.TrimSpace(string(prev)))
+		if recorded != hash {
+			return belayerr.VerdictDrift(1, 1, spec, recorded, hash), hash, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, "", err
+	}
+	if err := writeFile(record, []byte(hash+"\n")); err != nil {
+		return nil, "", err
+	}
+	return nil, hash, nil
 }
 
 // mergeProofCode combines exit codes with the proof gate's precedence:
