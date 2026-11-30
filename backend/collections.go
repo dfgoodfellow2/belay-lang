@@ -52,6 +52,101 @@ func (fe *fnEmitter) mapLiteral(x *syntax.MapExpr) string {
 	return t
 }
 
+// forStmt lowers one loop statement (IT-1) to a real C loop, mirroring
+// interp.evalFor exactly: the collection form iterates a List in order or a
+// Map's (key, value) pairs in insertion order, charging one tick per element
+// at the loop header; the counted form iterates the half-open range [lo, hi).
+// The source and range guards are runtime helpers that fail closed with the
+// same E_RUNTIME diagnostic as the interpreter. The `at_most` bound guard is
+// IT-2; IT-1 emits the range without it.
+func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
+	if x == nil {
+		return
+	}
+	if x.Kind == syntax.ForCounted {
+		lo := fe.expr(x.Lo)
+		hi := fe.expr(x.Hi)
+		loName := fe.newLocal()
+		hiName := fe.newLocal()
+		fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_expect_int(g, %s, %d, %d);\n",
+			loName, lo, x.Line, x.Col)
+		fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_expect_int(g, %s, %d, %d);\n",
+			hiName, hi, x.Line, x.Col)
+		idx := fe.newLocal()
+		fmt.Fprintf(fe.w, "  { int64_t %s; for (%s = %s; %s < %s; %s++) {\n",
+			idx, idx, loName, idx, hiName, idx)
+		fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
+		iv := fe.newLocal()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_int(%s);\n", iv, idx)
+		fe.withScope(func() {
+			fe.env[x.Var] = iv
+			fe.loopBody(x.Body)
+		})
+		fmt.Fprintf(fe.w, "  } }\n")
+		return
+	}
+
+	src := fe.expr(x.Source)
+	srcName := fe.newLocal()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_expect_collection(g, %s, %d, %d);\n",
+		srcName, src, x.Line, x.Col)
+	idx := fe.newLocal()
+
+	// List branch: one element binder, in order.
+	fmt.Fprintf(fe.w, "  if (%s.tag == BEL_LIST) {\n", srcName)
+	fmt.Fprintf(fe.w, "  { int %s; for (%s = 0; %s < %s.nitems; %s++) {\n",
+		idx, idx, idx, srcName, idx)
+	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
+	item := fe.newLocal()
+	fmt.Fprintf(fe.w, "  bel_val %s = %s.items[%s];\n", item, srcName, idx)
+	fe.withScope(func() {
+		fe.env[x.Var] = item
+		if x.Var2 != "" {
+			// A two-binder loop over a List cannot reach here through the
+			// checker; binding Unit keeps an unchecked program compilable.
+			u := fe.newLocal()
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_unit();\n", u)
+			fe.env[x.Var2] = u
+		}
+		fe.loopBody(x.Body)
+	})
+	fmt.Fprintf(fe.w, "  } }\n")
+
+	// Map branch: parallel key/value arrays, insertion order.
+	fmt.Fprintf(fe.w, "  } else {\n")
+	fmt.Fprintf(fe.w, "  { int %s; for (%s = 0; %s < %s.nmap; %s++) {\n",
+		idx, idx, idx, srcName, idx)
+	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
+	key := fe.newLocal()
+	val := fe.newLocal()
+	fmt.Fprintf(fe.w, "  bel_val %s = %s.keys[%s];\n", key, srcName, idx)
+	fmt.Fprintf(fe.w, "  bel_val %s = %s.values[%s];\n", val, srcName, idx)
+	fe.withScope(func() {
+		fe.env[x.Var] = key
+		if x.Var2 != "" {
+			fe.env[x.Var2] = val
+		}
+		fe.loopBody(x.Body)
+	})
+	fmt.Fprintf(fe.w, "  } }\n")
+	fmt.Fprintf(fe.w, "  }\n")
+}
+
+// loopBody emits a loop body's statements and discards any trailing value.
+// A checker-accepted loop body is effect-only; discarding a stray result keeps
+// an unchecked program's emission valid and matches interp.evalBodyValue,
+// which evaluates the result and drops it.
+func (fe *fnEmitter) loopBody(b *syntax.Body) {
+	if b == nil {
+		return
+	}
+	fe.stmts(b.Stmts)
+	if b.HasResult {
+		v := fe.expr(b.Result)
+		fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+	}
+}
+
 // comprehension lowers `[body for x in source where cond]` to a C loop that
 // filters and maps in one pass. The source is checked to be a list by the
 // runtime (E_RUNTIME on a mismatch); each element charges one tick, then the

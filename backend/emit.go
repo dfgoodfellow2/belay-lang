@@ -295,6 +295,8 @@ func collectBodyNamespaces(b *syntax.Body, env map[string]bool, seen map[string]
 			collectWhenNamespaces(st.When, env, seen)
 		case syntax.StmtDispatch:
 			collectDispatchNamespaces(st.Dispatch, env, seen)
+		case syntax.StmtFor:
+			collectForNamespaces(st.For, env, seen)
 		default: // StmtLet
 			collectExprNamespaces(st.Value, env, seen)
 			env[st.Name] = true
@@ -303,6 +305,28 @@ func collectBodyNamespaces(b *syntax.Body, env map[string]bool, seen map[string]
 	if b.HasResult {
 		collectExprNamespaces(b.Result, env, seen)
 	}
+}
+
+// collectForNamespaces walks a loop header and body, binding the loop
+// variables inside the body so a capitalized local is not mistaken for a type
+// namespace.
+func collectForNamespaces(fs *syntax.ForStmt, env map[string]bool, seen map[string]namespace) {
+	if fs == nil {
+		return
+	}
+	if fs.Kind == syntax.ForCounted {
+		collectExprNamespaces(fs.Lo, env, seen)
+		collectExprNamespaces(fs.Hi, env, seen)
+		collectExprNamespaces(fs.Bound, env, seen)
+	} else {
+		collectExprNamespaces(fs.Source, env, seen)
+	}
+	inner := cloneNames(env)
+	inner[fs.Var] = true
+	if fs.Var2 != "" {
+		inner[fs.Var2] = true
+	}
+	collectBodyNamespaces(fs.Body, inner, seen)
 }
 
 func collectIfNamespaces(x *syntax.IfExpr, env map[string]bool, seen map[string]namespace) {
@@ -412,6 +436,10 @@ func findHole(b *syntax.Body) *syntax.HoleExpr {
 			if h := findHoleDispatch(st.Dispatch); h != nil {
 				return h
 			}
+		case syntax.StmtFor:
+			if h := findHoleFor(st.For); h != nil {
+				return h
+			}
 		default: // StmtLet
 			if h := findHoleExpr(st.Value); h != nil {
 				return h
@@ -445,6 +473,26 @@ func findHoleWhen(x *syntax.WhenExpr) *syntax.HoleExpr {
 		return h
 	}
 	return findHole(x.Else)
+}
+
+// findHoleFor returns the first typed hole in a loop header or body, or nil.
+func findHoleFor(fs *syntax.ForStmt) *syntax.HoleExpr {
+	if fs == nil {
+		return nil
+	}
+	if h := findHoleExpr(fs.Source); h != nil {
+		return h
+	}
+	if h := findHoleExpr(fs.Lo); h != nil {
+		return h
+	}
+	if h := findHoleExpr(fs.Hi); h != nil {
+		return h
+	}
+	if h := findHoleExpr(fs.Bound); h != nil {
+		return h
+	}
+	return findHole(fs.Body)
 }
 
 func findHoleDispatch(d *syntax.DispatchStmt) *syntax.HoleExpr {
@@ -611,6 +659,8 @@ func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
 			}
 			v := fe.dispatchStmt(st.Dispatch)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
+		case syntax.StmtFor:
+			fe.forStmt(st.For)
 		default: // StmtLet
 			fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
 			v := fe.expr(st.Value)

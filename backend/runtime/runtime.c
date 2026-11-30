@@ -2220,6 +2220,34 @@ bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col) {
     return v;
 }
 
+bel_val bel_rt_expect_collection(bel_gym *g, bel_val v, int line, int col) {
+    char msg[160];
+    const char *hints[2];
+    (void)g;
+    if (v.tag != BEL_LIST && v.tag != BEL_MAP) {
+        snprintf(msg, sizeof msg,
+                 "loop source must be a List or Map, got %s",
+                 bel_type_name(v));
+        hints[0] = "a collection loop iterates a `List<T>` or a `Map<K, V>`";
+        hints[1] = "a scoped `rows()` result is a List<Row>";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    return v;
+}
+
+int64_t bel_rt_expect_int(bel_gym *g, bel_val v, int line, int col) {
+    char msg[160];
+    const char *hints[1];
+    (void)g;
+    if (v.tag != BEL_INT) {
+        snprintf(msg, sizeof msg,
+                 "loop range bound must be Int, got %s", bel_type_name(v));
+        hints[0] = "a counted loop's range bounds are Int expressions";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    }
+    return v.i;
+}
+
 /* bel_collection_call dispatches a collection method by the receiver's runtime
  * tag. This mirrors interp.callCollection exactly: same method set, same
  * immutable push/set, same E_RUNTIME wording for bounds and missing keys. */

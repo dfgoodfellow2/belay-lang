@@ -790,8 +790,121 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 			if st.Dispatch != nil {
 				c.checkDispatch(fs, scope, st.Dispatch)
 			}
+		case syntax.StmtFor:
+			if st.For != nil {
+				c.checkFor(fs, scope, st.For)
+			}
 		}
 	}
+}
+
+// checkFor checks one loop statement (IT-1). The collection form iterates a
+// finite List or Map exactly once, in declared order, binding the element (or
+// key and value) in a child scope. The body is checked once with the binder at
+// its element type, so it is correct for every element — universal
+// quantification by construction, not a test on one. The body is effect-only:
+// its value must be Unit.
+//
+// The counted form is parsed in IT-1; its bound semantics (the emitted
+// `ensures`, fuel reservation, and E_LOOP_UNBOUNDED) land in IT-2. IT-1 still
+// types its range and binds its index as Int so the shape is usable and a
+// later batch extends rather than rewrites it.
+func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt) {
+	child := NewScope(scope)
+	switch x.Kind {
+	case syntax.ForCounted:
+		if x.Var2 != "" {
+			c.add(withHints(belayerr.TypeMismatch(x.Line, x.Col,
+				"two binders", "one index variable", x.Line, x.Col),
+				"a counted loop binds one index: `for i in 0..n at_most(N) { ... }`",
+				"a Map loop is the collection form: `for k, v in m { ... }`"))
+		}
+		if x.Lo != nil {
+			loT := c.checkExpr(fs, scope, x.Lo, IntType(), "lower bound of the counted loop")
+			c.expectType(scope, "range", x.Lo, loT, IntType(),
+				"a counted loop's range bounds are Int")
+		}
+		if x.Hi != nil {
+			hiT := c.checkExpr(fs, scope, x.Hi, IntType(), "upper bound of the counted loop")
+			c.expectType(scope, "range", x.Hi, hiT, IntType(),
+				"a counted loop's range bounds are Int")
+		}
+		if x.Bound != nil {
+			bT := c.checkExpr(fs, scope, x.Bound, IntType(), "`at_most` bound of the counted loop")
+			c.expectType(scope, "at_most", x.Bound, bT, IntType(),
+				"the `at_most` bound is an Int trip-count cap")
+		}
+		child.Define(Symbol{Name: x.Var, Type: IntType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+	case syntax.ForCollection:
+		srcT := c.checkExpr(fs, scope, x.Source, UnknownType(), "source of the loop")
+		switch {
+		case srcT.Unknown:
+			// An opaque source cannot be classified; bind the element as
+			// Unknown so the body still type-checks, exactly as a
+			// capability result does elsewhere.
+			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			if x.Var2 != "" {
+				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			}
+		case srcT.IsList():
+			elem, _ := srcT.ListElem()
+			if x.Var2 != "" {
+				c.add(withHints(belayerr.TypeMismatch(x.Line, x.Col,
+					"two binders", "one element variable", x.Line, x.Col),
+					"a List loop binds one element: `for x in xs { ... }`",
+					"a Map loop is the two-binder form: `for k, v in m { ... }`"))
+			}
+			child.Define(Symbol{Name: x.Var, Type: elem, Kind: SymLocal, Line: x.Line, Col: x.Col})
+		case srcT.IsMap():
+			if x.Var2 == "" {
+				c.add(withHints(belayerr.TypeMismatch(x.Line, x.Col,
+					"one binder", "two binders (`k, v`)", x.Line, x.Col),
+					"a Map loop binds both key and value: `for k, v in m { ... }`",
+					"a List loop binds one element: `for x in xs { ... }`"))
+				child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			} else {
+				k, v, _ := srcT.MapKeyVal()
+				child.Define(Symbol{Name: x.Var, Type: k, Kind: SymLocal, Line: x.Line, Col: x.Col})
+				child.Define(Symbol{Name: x.Var2, Type: v, Kind: SymLocal, Line: x.Line, Col: x.Col})
+			}
+		default:
+			line, col := exprPos(x.Source)
+			c.add(belayerr.IterNotCollection(line, col, srcT.String()))
+			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			if x.Var2 != "" {
+				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			}
+		}
+	default:
+		line, col := exprPos(x.Source)
+		c.add(belayerr.IterNotCollection(line, col, ""))
+		child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+	}
+
+	// The body is a block checked once in the child scope. A loop is
+	// effect-only, so the body must produce Unit; a value is a shape error
+	// with the two accumulation escapes named.
+	bodyT := c.checkBranchInAs(fs, child, x.Body, "loop body", UnitType())
+	if !bodyT.IsUnknown() && bodyT.Text != "Unit" {
+		line, col := x.Line, x.Col
+		if x.Body != nil && x.Body.HasResult {
+			if l, cc := exprPos(x.Body.Result); l > 0 {
+				line, col = l, cc
+			}
+		}
+		c.add(withHints(belayerr.TypeMismatch(line, col,
+			bodyT.String(), "Unit", x.Line, x.Col),
+			"a loop body is effect-only: every statement produces Unit",
+			"bind a value with `let`, or build a list with a comprehension: `[f(x) for x in xs]`",
+			"accumulation is the aggregation family, not a loop variable"))
+	}
+}
+
+// withHints appends hints to a diagnostic, returning it for a one-expression
+// add. It never mutates a shared diagnostic.
+func withHints(e *belayerr.Err, hints ...string) *belayerr.Err {
+	e.Hints = append(e.Hints, hints...)
+	return e
 }
 
 // checkBranch checks one branch body in a child scope and returns the branch

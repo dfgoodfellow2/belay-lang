@@ -43,6 +43,11 @@ type parser struct {
 	toks     []Token
 	pos      int
 	err      *belayerr.Err
+	// loopDepth is the number of enclosing loop bodies being parsed. It lets
+	// the expression parser reject `break`/`continue`/`return`/`goto` inside
+	// a loop with E_LOOP_ESCAPE (IT-1) instead of treating them as ordinary
+	// symbols. It is zero everywhere outside a loop body.
+	loopDepth int
 }
 
 func (p *parser) parseFile() *File {

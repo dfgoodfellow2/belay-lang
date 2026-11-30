@@ -205,6 +205,11 @@ bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col);
 bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col);
 bel_val bel_map_values(bel_gym *g, bel_val m, int line, int col);
 bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col);
+/* Loop-source guards (IT-1): a collection loop iterates a List or Map, and a
+ * counted loop's range bounds are Int. Both fail closed with the same
+ * E_RUNTIME diagnostic as the interpreter. */
+bel_val bel_rt_expect_collection(bel_gym *g, bel_val v, int line, int col);
+int64_t bel_rt_expect_int(bel_gym *g, bel_val v, int line, int col);
 
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal

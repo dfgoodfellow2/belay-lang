@@ -76,7 +76,7 @@ func bodyEndsWithEffect(b *Body) bool {
 		return false
 	}
 	switch b.Stmts[len(b.Stmts)-1].Kind {
-	case StmtExpr, StmtWhen, StmtDispatch:
+	case StmtExpr, StmtWhen, StmtDispatch, StmtFor:
 		return true
 	}
 	return false
@@ -99,6 +99,16 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 		case TokIf, TokElse:
 			p.legacyIfElse(p.peek())
 			return b
+		case TokFor:
+			// A loop is a statement, never a value: it is effect-only and
+			// produces Unit. `for` at the start of a statement is therefore
+			// always the loop form; the comprehension uses `for` only inside
+			// `[...]` and is parsed there.
+			fs := p.parseForStmt()
+			if fs == nil || p.err != nil {
+				return b
+			}
+			b.Stmts = append(b.Stmts, Stmt{Kind: StmtFor, For: fs, Line: fs.Line, Col: fs.Col})
 		case TokDispatch:
 			d := p.parseDispatchStmt()
 			if d == nil || p.err != nil {
@@ -388,6 +398,15 @@ func (p *parser) parseBodyAtom() BodyExpr {
 		p.next()
 		return &LitBodyExpr{Kind: LitBool, Text: t.Text, Line: t.Line, Col: t.Col}
 	case TokIdent:
+		if p.loopDepth > 0 && loopEscapeKeyword(t.Text) {
+			// E_LOOP_ESCAPE, not E_PARSE: the token is well-formed, but it
+			// names an early exit the loop shape forbids. Setting the
+			// structured diagnostic directly keeps the stable code.
+			if p.err == nil {
+				p.err = belayerr.LoopEscape(t.Line, t.Col, t.Text)
+			}
+			return nil
+		}
 		p.next()
 		return &SymExpr{Name: t.Text, Line: t.Line, Col: t.Col}
 	case TokPath:
@@ -643,6 +662,112 @@ func (p *parser) parseComprehension(open Token, body BodyExpr) BodyExpr {
 		return nil
 	}
 	return c
+}
+
+// parseForStmt parses a loop statement:
+//
+//	for x in xs { ... }                 # collection (IT-1)
+//	for k, v in m { ... }               # map collection (IT-1)
+//	for i in lo..hi at_most(N) { ... }  # counted (IT-2 semantics)
+//	for i in lo..hi { ... }             # counted, missing bound (checker)
+//
+// The counted form is parsed here so its surface is stable, but its bound
+// semantics (the emitted claim, fuel reservation, E_LOOP_UNBOUNDED) are IT-2.
+// A missing `at_most` is deliberately NOT a parse error: the checker owns the
+// diagnostic, so the shape stays parseable and the message can name the repair.
+func (p *parser) parseForStmt() *ForStmt {
+	t := p.next() // for
+	fs := &ForStmt{Kind: ForCollection, Line: t.Line, Col: t.Col}
+	if p.peek().Kind != TokIdent {
+		p.fail(p.peek(), "expected a loop variable after `for`",
+			"a collection loop is `for x in xs { ... }`",
+			"a counted loop is `for i in 0..n at_most(N) { ... }`",
+			"found "+describeToken(p.peek()))
+		return nil
+	}
+	fs.Var = p.next().Text
+	if p.accept(TokComma) {
+		// A second binder is the map value: `for k, v in m`.
+		if p.peek().Kind != TokIdent {
+			p.fail(p.peek(), "expected the map value variable after the comma",
+				"a map loop is `for k, v in m { ... }`",
+				"found "+describeToken(p.peek()))
+			return nil
+		}
+		fs.Var2 = p.next().Text
+	}
+	if !p.want(TokIn, "`in` after the loop variable",
+		"a collection loop is `for x in xs { ... }`",
+		"a counted loop is `for i in 0..n at_most(N) { ... }`") {
+		return nil
+	}
+	p.skipNewlines()
+	first := p.parseBodyExpr()
+	if first == nil || p.err != nil {
+		return nil
+	}
+	// The counted form's range is `lo..hi`. `..` is not an operator, so the
+	// first expression stopped just before it.
+	if p.peek().Kind == TokDotDot {
+		p.next()
+		p.skipNewlines()
+		hi := p.parseBodyExpr()
+		if hi == nil || p.err != nil {
+			return nil
+		}
+		fs.Kind = ForCounted
+		fs.Lo = first
+		fs.Hi = hi
+		p.skipNewlines()
+		if id := p.peek(); id.Kind == TokIdent && id.Text == "at_most" {
+			p.next()
+			if !p.want(TokLParen, "`(` after `at_most`",
+				"the loop bound is `at_most(N)`",
+				"e.g. `for i in 0..n at_most(100) { ... }`") {
+				return nil
+			}
+			p.skipNewlines()
+			bt := p.peek()
+			fs.BoundLine, fs.BoundCol = bt.Line, bt.Col
+			fs.Bound = p.parseBodyExpr()
+			if p.err != nil {
+				return nil
+			}
+			p.skipNewlines()
+			if !p.want(TokRParen, "`)` closing the `at_most` bound",
+				"the loop bound is `at_most(N)`") {
+				return nil
+			}
+			p.skipNewlines()
+		}
+	} else {
+		fs.Source = first
+	}
+	if !p.want(TokLBrace, "`{` opening the loop body",
+		"a loop is `for x in xs { ... }` or `for i in 0..n at_most(N) { ... }`") {
+		return nil
+	}
+	p.loopDepth++
+	body := p.parseStmtList(TokRBrace, "loop body")
+	p.loopDepth--
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokRBrace, "`}` closing the loop body") {
+		return nil
+	}
+	fs.Body = body
+	return fs
+}
+
+// loopEscapeKeyword reports whether name is the spelling of an early exit. A
+// loop body may not use one: the loop visits every element exactly once.
+func loopEscapeKeyword(name string) bool {
+	switch name {
+	case "break", "continue", "return", "goto":
+		return true
+	}
+	return false
 }
 
 // parseUpdate parses `{ recv | field = value, ... }` in expression position.
@@ -1115,6 +1240,8 @@ func renderBodyAt(b *Body, indent int) string {
 			lines = append(lines, renderWhenAt(st.When, indent))
 		case StmtDispatch:
 			lines = append(lines, renderDispatchAt(st.Dispatch, indent))
+		case StmtFor:
+			lines = append(lines, renderForAt(st.For, indent))
 		default:
 			s := pad + "let " + st.Name
 			if st.Ann != nil {
@@ -1176,6 +1303,31 @@ func renderWhenAt(we *WhenExpr, indent int) string {
 		}
 	}
 	return s
+}
+
+// renderForAt renders a loop statement at the given indentation. The header
+// reproduces the authored shape: `for x in xs`, `for k, v in m`, or
+// `for i in lo..hi at_most(N)` (with the bound omitted when it was omitted).
+func renderForAt(fs *ForStmt, indent int) string {
+	if fs == nil {
+		return ""
+	}
+	pad := strings.Repeat(" ", indent)
+	var head strings.Builder
+	head.WriteString(pad + "for " + fs.Var)
+	if fs.Var2 != "" {
+		head.WriteString(", " + fs.Var2)
+	}
+	head.WriteString(" in ")
+	if fs.Kind == ForCounted {
+		head.WriteString(RenderBodyExpr(fs.Lo) + ".." + RenderBodyExpr(fs.Hi))
+		if fs.Bound != nil {
+			head.WriteString(" at_most(" + RenderBodyExpr(fs.Bound) + ")")
+		}
+	} else {
+		head.WriteString(RenderBodyExpr(fs.Source))
+	}
+	return head.String() + " " + blockText(fs.Body, indent)
 }
 
 // renderDispatchAt renders a dispatch at the given indentation: the header,
@@ -1478,6 +1630,7 @@ func stripBody(b *Body) *Body {
 				If:       stripIf(st.If),
 				When:     stripWhen(st.When),
 				Dispatch: stripDispatch(st.Dispatch),
+				For:      stripFor(st.For),
 			}
 		}
 	}
@@ -1506,6 +1659,22 @@ func stripWhen(x *WhenExpr) *WhenExpr {
 		Cond: x.Cond,
 		Then: stripBody(x.Then),
 		Else: stripBody(x.Else),
+	}
+}
+
+func stripFor(fs *ForStmt) *ForStmt {
+	if fs == nil {
+		return nil
+	}
+	return &ForStmt{
+		Kind:   fs.Kind,
+		Var:    fs.Var,
+		Var2:   fs.Var2,
+		Source: stripBodyExpr(fs.Source),
+		Lo:     stripBodyExpr(fs.Lo),
+		Hi:     stripBodyExpr(fs.Hi),
+		Bound:  stripBodyExpr(fs.Bound),
+		Body:   stripBody(fs.Body),
 	}
 }
 

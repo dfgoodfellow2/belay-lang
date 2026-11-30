@@ -658,7 +658,51 @@ const (
 	StmtWhen
 	// StmtDispatch is a `dispatch` over a law-declared partition.
 	StmtDispatch
+	// StmtFor is a loop statement: `for x in xs { ... }` (collection) or
+	// `for i in lo..hi at_most(N) { ... }` (counted). A loop is effect-only
+	// and produces Unit.
+	StmtFor
 )
+
+// ForKind distinguishes the two loop forms.
+type ForKind int
+
+const (
+	// ForCollection is `for x in xs { ... }`: iterate a finite List or Map
+	// exactly once, in declared order. The bound is the collection's length.
+	ForCollection ForKind = iota
+	// ForCounted is `for i in lo..hi at_most(N) { ... }`: iterate the
+	// half-open range [lo, hi) with a declared cap. IT-1 parses the form;
+	// IT-2 lands its bound semantics. A counted loop without `at_most` is a
+	// counted loop whose Bound is nil.
+	ForCounted
+)
+
+// ForStmt is one loop statement (IT-1). The collection form uses Var and
+// Source. The counted form uses Var, Lo, Hi, and the optional Bound (the
+// `at_most(N)` argument); a nil Bound is the missing-cap form the checker
+// reports as E_LOOP_UNBOUNDED in IT-2. Var2 is the map value binder: a Map
+// loop is `for k, v in m { ... }`, so Var2 is empty for a List and every
+// counted loop. Body is the loop body block; a loop is effect-only.
+type ForStmt struct {
+	Kind ForKind
+	// Var is the loop variable (the element, the key, or the index).
+	Var string
+	// Var2 is the second binder for a Map loop (`for k, v in m`); empty
+	// otherwise.
+	Var2 string
+	// Source is the collection expression (ForCollection only).
+	Source BodyExpr
+	// Lo and Hi are the half-open range bounds (ForCounted only).
+	Lo, Hi BodyExpr
+	// Bound is the `at_most(N)` argument (ForCounted only); nil when the
+	// header omitted it.
+	Bound               BodyExpr
+	BoundLine, BoundCol int
+	// Body is the effect-only loop body.
+	Body      *Body
+	Line, Col int
+}
 
 // Stmt is one body statement. `let` bindings use Name/Ann/Value; a discarded
 // call uses Value; a `when` statement uses When; a `dispatch` uses Dispatch.
@@ -671,6 +715,7 @@ type Stmt struct {
 	If              *IfExpr       // retired; always nil from the M9 parser
 	When            *WhenExpr     // set for StmtWhen
 	Dispatch        *DispatchStmt // set for StmtDispatch
+	For             *ForStmt      // set for StmtFor
 	Line, Col       int           // position of the statement
 }
 

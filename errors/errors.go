@@ -246,6 +246,19 @@ const (
 	// `deployment: local` if that is the truth). An unknown declared tier is
 	// also an E_DEPLOYMENT declaration defect.
 	EDeployment Code = "E_DEPLOYMENT"
+
+	// ELoopEscape reports an early exit (`break`, `continue`, `return`, or
+	// `goto`) inside a loop body (IT-1). A loop visits every element exactly
+	// once, in order; early exit is the property-destroying surface. The
+	// repair is a filtered comprehension or a recursive fn, never a loop
+	// with an escape.
+	ELoopEscape Code = "E_LOOP_ESCAPE"
+
+	// EIterNotCollection reports a `for x in e` whose source is not a
+	// `List`, `Map`, or scoped rowset (IT-1). Only finite, typed sources are
+	// iterable; a numeric loop is the counted form and belongs in its own
+	// header.
+	EIterNotCollection Code = "E_ITER_NOT_COLLECTION"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -600,6 +613,36 @@ func Fuel(line, col, limit int) *Err {
 // msg names the failure and hints carry the next moves.
 func Runtime(line, col int, msg string, hints ...string) *Err {
 	return newErr(ERuntime, line, col, msg, hints)
+}
+
+// LoopEscape builds an E_LOOP_ESCAPE diagnostic for an early exit inside a loop
+// body (IT-1). The loop shape has no `break`/`continue`/`return`/`goto`: it
+// visits every element exactly once, in order, so an escape would break the
+// bound's meaning. The hints name the two legitimate ways to stop early.
+func LoopEscape(line, col int, keyword string) *Err {
+	return newErr(ELoopEscape, line, col,
+		"`"+keyword+"` is not part of the loop shape; every element is visited exactly once", []string{
+			"remove the early exit: a loop is effect-only and always runs to its bound",
+			"filter the collection first: `[x for x in xs where cond]`",
+			"or use a recursive fn when the shape genuinely needs to stop early",
+		})
+}
+
+// IterNotCollection builds an E_ITER_NOT_COLLECTION diagnostic for a `for`
+// loop whose source is not a finite, typed collection (IT-1). A counted loop
+// has its own header, so the hint points there.
+func IterNotCollection(line, col int, got string) *Err {
+	hints := []string{
+		"a collection loop iterates a `List<T>`, a `Map<K, V>`, or a scoped rowset",
+	}
+	if got != "" {
+		hints = append(hints, "the source has type `"+got+"`")
+	}
+	hints = append(hints,
+		"iterate a collection, whose length is the bound",
+		"or use the counted form `for i in 0..n at_most(N)` for a numeric loop")
+	return newErr(EIterNotCollection, line, col,
+		"`for x in e` iterates a collection, but `e` is not one", hints)
 }
 
 // Deadlock builds an E_DEADLOCK diagnostic for a run whose every task is

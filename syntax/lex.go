@@ -128,6 +128,12 @@ func (l *Lexer) Next() (tok Token) {
 		l.advance()
 		l.advance()
 		return l.token(TokEllipsis, "...", startLine, startCol, startPos)
+	case c == '.' && l.at(1) == '.':
+		// `..` is the counted-loop range separator. The three-dot ellipsis is
+		// matched first, so `...` is never split into `..` + `.`.
+		l.advance()
+		l.advance()
+		return l.token(TokDotDot, "..", startLine, startCol, startPos)
 	case c == '.' && isIdentStart(l.at(1)):
 		return l.lexAtom(startLine, startCol, startPos)
 	case c == '{':

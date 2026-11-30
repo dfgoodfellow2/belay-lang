@@ -218,6 +218,13 @@ func (in *Interp) evalStmts(env *Env, stmts []syntax.Stmt) *belayerr.Err {
 			if _, err := in.evalDispatch(env, st.Dispatch); err != nil {
 				return err
 			}
+		case syntax.StmtFor:
+			if st.For == nil {
+				continue
+			}
+			if err := in.evalFor(env, st.For); err != nil {
+				return err
+			}
 		default: // StmtLet
 			if err := in.tick(st.Line, st.Col); err != nil {
 				return err
@@ -284,6 +291,108 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 		return in.evalDispatch(env, x)
 	}
 	return nil, belayerr.Runtime(line, col, "unsupported expression in a body")
+}
+
+// evalFor executes one loop statement (IT-1). The collection form iterates a
+// List in order, or a Map's (key, value) pairs in insertion order, visiting
+// every element exactly once. Every element charges one fuel tick at the loop
+// header, matching the comprehension and the C backend; the body charges its
+// own steps. Each iteration gets a fresh child environment, so a `let` in the
+// body never leaks into the next iteration or the enclosing scope.
+//
+// The counted form is parsed in IT-1. It iterates the half-open range [lo, hi)
+// with the index bound as Int; its `at_most` bound semantics (reservation and
+// fail-closed guard) land in IT-2. Fuel remains the backstop.
+func (in *Interp) evalFor(env *Env, x *syntax.ForStmt) *belayerr.Err {
+	if x.Kind == syntax.ForCounted {
+		lo, err := in.evalInt(env, x.Lo, x.Line, x.Col, "loop range lower bound")
+		if err != nil {
+			return err
+		}
+		hi, err := in.evalInt(env, x.Hi, x.Line, x.Col, "loop range upper bound")
+		if err != nil {
+			return err
+		}
+		for i := lo; i < hi; i++ {
+			if err := in.tick(x.Line, x.Col); err != nil {
+				return err
+			}
+			child := NewEnv(env)
+			child.Define(x.Var, IntValue(i))
+			if _, err := in.evalBodyValue(child, x.Body); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	src, err := in.eval(env, x.Source)
+	if err != nil {
+		return err
+	}
+	switch coll := src.(type) {
+	case ListValue:
+		if x.Var2 != "" {
+			return belayerr.Runtime(x.Line, x.Col,
+				"a List loop binds one element, not two", []string{
+					"a List loop is `for x in xs { ... }`",
+					"a Map loop is the two-binder form: `for k, v in m { ... }`",
+				}...)
+		}
+		for _, item := range coll {
+			if err := in.tick(x.Line, x.Col); err != nil {
+				return err
+			}
+			child := NewEnv(env)
+			child.Define(x.Var, item)
+			if _, err := in.evalBodyValue(child, x.Body); err != nil {
+				return err
+			}
+		}
+		return nil
+	case MapValue:
+		if x.Var2 == "" {
+			return belayerr.Runtime(x.Line, x.Col,
+				"a Map loop binds two variables: key and value", []string{
+					"a Map loop is `for k, v in m { ... }`",
+					"a List loop is `for x in xs { ... }`",
+				}...)
+		}
+		for _, entry := range coll {
+			if err := in.tick(x.Line, x.Col); err != nil {
+				return err
+			}
+			child := NewEnv(env)
+			child.Define(x.Var, entry.Key)
+			child.Define(x.Var2, entry.Value)
+			if _, err := in.evalBodyValue(child, x.Body); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return belayerr.Runtime(x.Line, x.Col,
+			"loop source must be a List or Map, got "+TypeName(src), []string{
+				"a collection loop iterates a `List<T>` or a `Map<K, V>`",
+				"a scoped `rows()` result is a List<Row>",
+			}...)
+	}
+}
+
+// evalInt evaluates an expression that must be an Int, naming the position for
+// a runtime type mismatch.
+func (in *Interp) evalInt(env *Env, e syntax.BodyExpr, line, col int, what string) (int64, *belayerr.Err) {
+	v, err := in.eval(env, e)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := v.(IntValue)
+	if !ok {
+		return 0, belayerr.Runtime(line, col,
+			what+" must be Int, got "+TypeName(v),
+			"a counted loop's range bounds are Int expressions")
+	}
+	return int64(n), nil
 }
 
 // evalBin evaluates an infix operator. Operands are always evaluated left to

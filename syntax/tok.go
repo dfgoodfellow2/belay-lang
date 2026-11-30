@@ -55,6 +55,7 @@ const (
 	TokPercent  // % (remainder, body and term mode)
 	TokNewline  // significant newline (body mode only)
 	TokEllipsis // ... (typed hole in a body)
+	TokDotDot   // .. (range separator in a counted loop header)
 	TokBody     // opaque balanced block contents (internal)
 
 	// Keywords.
@@ -243,6 +244,8 @@ func (k TokenKind) String() string {
 		return "end of line"
 	case TokEllipsis:
 		return "`...`"
+	case TokDotDot:
+		return "`..`"
 	case TokBody:
 		return "block body"
 	case TokFn:
