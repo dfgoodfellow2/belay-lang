@@ -211,6 +211,16 @@ bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_rt_expect_collection(bel_gym *g, bel_val v, int line, int col);
 int64_t bel_rt_expect_int(bel_gym *g, bel_val v, int line, int col);
 
+/* Counted-loop bound semantics (IT-2). bel_rt_loop_trips reserves the declared
+ * at_most(N) ticks before the first body step (E_FUEL) and fails closed with
+ * LoopError.bound_exceeded (E_RUNTIME) when the real trip count exceeds N. It
+ * never truncates, and it returns the clamped trip count the loop must run.
+ * bel_rt_loop_unbounded refuses a counted loop with no at_most(N): the same
+ * hard error the checker reports, kept fail-closed for an unchecked program. */
+int64_t bel_rt_loop_trips(bel_gym *g, int64_t lo, int64_t hi, int64_t at_most,
+                          int line, int col);
+void bel_rt_loop_unbounded(bel_gym *g, int line, int col);
+
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
  * to print. */

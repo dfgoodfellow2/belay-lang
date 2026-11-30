@@ -1705,6 +1705,24 @@ contradict it. An undeclared world is the local gym default.
 | Claim stated plainly: **local = document-and-confine; attested tiers = verified claims.** Residual: one master key + mandatory domain labels (`grant/v1`, `scope/v1`); independent derived subkeys are the documented fallback; the SQLite file remains the confidentiality boundary | done (TR-5, `docs/DATA-PLANE-AUDIT.md`, `docs/GRAMMAR.md`) |
 | `belay doctor` — local check of file modes, root confinement, and per-tier key presence, printed as a plain-language readiness report | **named future item** (the trust arc's mechanical companion; not implemented) |
 
+## Status: IT-2 (the counted loop's bound — at_most is the contract)
+
+IT-1 landed the two loop shapes (`for x in xs` and `for i in 0..n at_most(N)`);
+IT-2 lands the counted form's bound semantics. The declared cap is the loop's
+fuel: it is a hard check error to omit it, a derived contract claim in the
+function summary, a pre-entry fuel reservation, and a fail-closed runtime guard
+in both the interpreter and the C backend.
+
+| Piece | State |
+|---|---|
+| `E_LOOP_UNBOUNDED`: a counted loop with no `at_most(N)` is a hard check error (A1 hints: add the bound, use a collection loop, or recurse with `decreases`) | done (IT-2) |
+| The header bound emits `ensures at_most(N, hi - lo)` on the function summary — one word, two positions, the same inequality as the policy `at_most` | done (IT-2) |
+| Proof door reports the derived claim PROVEN when the interval prover decides it, UNKNOWN otherwise (no synthetic passes; Q2 advisory/guard split) | done (IT-2) |
+| Runtime reserves `N` ticks at entry (`E_FUEL` before any body step); the global `--fuel` stays the backstop for nesting and body cost | done (IT-2) |
+| Runtime fails closed on `trips > N` with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4), naming actual and declared counts — never truncation | done (IT-2) |
+| C parity: `bel_rt_loop_trips` emits the same reservation and guard; a counted loop never truncates in compiled code | done (IT-2) |
+| Tests: unbounded + hint, bound-exceeded exit-4 parity (interp + C), reservation with a body print that must not run, PROVEN/UNKNOWN claims, determinism | done (IT-2) |
+
 ## Status: the verb reference (machine-derived, cannot rot)
 
 The primitives and built-in verbs used to be scattered across GRAMMAR prose,

@@ -113,8 +113,28 @@ type FunctionSummary struct {
 	// runtime obligation (kind: runtime, reason: time-dependent), never a
 	// silent skip.
 	LiveObligations []LiveObligation
-	Line            int
-	Col             int
+	// LoopBounds records the derived bound claim of every counted loop in this
+	// body (IT-2). The loop header's `at_most(N)` is one word with two
+	// positions: it is a structural bound AND a contract claim `n <= N` on the
+	// summary, so the bound is visible in the signature's claims without a
+	// second authored line (Q11). Status is the check-time verdict (PROVEN when
+	// the z3-free prover decides it, UNKNOWN otherwise); the runtime guard is
+	// what enforces it.
+	LoopBounds []LoopBound
+	Line       int
+	Col        int
+}
+
+// LoopBound is one counted loop's derived bound claim (IT-2). Claim is the
+// rendered `ensures at_most(N, trips)` clause; Status/Reason are the check-time
+// prover's verdict, carried to the proof door so check and proof never disagree.
+type LoopBound struct {
+	Var    string
+	Claim  string
+	Status ContractClaimStatus
+	Reason string
+	Line   int
+	Col    int
 }
 
 // LiveObligation is one runtime session-liveness check. The harness re-checks

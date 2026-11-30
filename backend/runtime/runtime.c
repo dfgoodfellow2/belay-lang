@@ -2248,6 +2248,71 @@ int64_t bel_rt_expect_int(bel_gym *g, bel_val v, int line, int col) {
     return v.i;
 }
 
+/* Counted-loop bound semantics (IT-2), mirroring interp.evalFor exactly.
+ *
+ * The declared at_most(N) is reserved BEFORE the first body step: a loop that
+ * cannot afford its maximum declared cost fails with E_FUEL before it starts,
+ * never halfway through a partial effect. The global fuel budget is unchanged
+ * and remains the backstop for nesting and the body's own cost.
+ *
+ * If the real trip count exceeds N the loop fails closed with
+ * LoopError.bound_exceeded (E_RUNTIME, exit 4). It never truncates: silently
+ * stopping at N would lose work the program named. */
+int64_t bel_rt_loop_trips(bel_gym *g, int64_t lo, int64_t hi, int64_t at_most,
+                          int line, int col) {
+    char msg[256];
+    char hint[192];
+    const char *hints[3];
+    int64_t trips;
+
+    /* Half-open [lo, hi): hi <= lo is zero trips. Clamp the span so a hostile
+     * pair of bounds cannot overflow the subtraction. */
+    if (hi > lo) {
+        uint64_t span = (uint64_t)hi - (uint64_t)lo;
+        trips = span > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)span;
+    } else {
+        trips = 0;
+    }
+
+    if (g->steps > g->fuel || at_most > g->fuel - g->steps) {
+        snprintf(msg, sizeof msg,
+                 "counted loop reserves %" PRId64 " ticks but only %" PRId64
+                 " remain in the fuel budget",
+                 at_most, g->fuel - g->steps);
+        snprintf(hint, sizeof hint,
+                 "raise --fuel (currently %" PRId64 " steps) so the declared bound can be met",
+                 g->fuel);
+        hints[0] = hint;
+        hints[1] = "or lower the loop's `at_most(N)` bound to its true trip count";
+        hints[2] = "the reservation fails the loop before any body step runs, never halfway";
+        bel_die("E_FUEL", line, col, msg, hints, 3);
+    }
+
+    if (trips > at_most) {
+        snprintf(msg, sizeof msg,
+                 "LoopError.bound_exceeded: loop would run %" PRId64
+                 " trips, exceeding at_most(%" PRId64 ")",
+                 trips, at_most);
+        hints[0] = "the declared bound is a safety bound; exceeding it fails closed, it never truncates";
+        hints[1] = "raise `at_most(N)` to cover the real trip count";
+        hints[2] = "or make the range a collection loop, whose length is the bound";
+        bel_die("E_RUNTIME", line, col, msg, hints, 3);
+    }
+
+    return trips;
+}
+
+void bel_rt_loop_unbounded(bel_gym *g, int line, int col) {
+    const char *hints[3];
+    (void)g;
+    hints[0] = "add the bound: `for i in 0..n at_most(100) { ... }`";
+    hints[1] = "or iterate a collection, whose length is the bound: `for x in xs { ... }`";
+    hints[2] = "or use recursion with `requires decreases(xs)` when the shape genuinely needs it";
+    bel_die("E_RUNTIME", line, col,
+            "a counted loop must declare `at_most(N)`; the bound is the loop's fuel",
+            hints, 3);
+}
+
 /* bel_collection_call dispatches a collection method by the receiver's runtime
  * tag. This mirrors interp.callCollection exactly: same method set, same
  * immutable push/set, same E_RUNTIME wording for bounds and missing keys. */

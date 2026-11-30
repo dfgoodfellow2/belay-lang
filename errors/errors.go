@@ -259,6 +259,13 @@ const (
 	// iterable; a numeric loop is the counted form and belongs in its own
 	// header.
 	EIterNotCollection Code = "E_ITER_NOT_COLLECTION"
+
+	// ELoopUnbounded reports a counted loop (`for i in 0..n`) with no
+	// `at_most(N)` (IT-2). The declared cap IS the loop's fuel, so a counted
+	// loop without one is the omission this arc exists to catch: it is a hard
+	// check error, not an advisory. The hints name the collection loop and
+	// recursion as the two bounded alternatives.
+	ELoopUnbounded Code = "E_LOOP_UNBOUNDED"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -644,6 +651,56 @@ func IterNotCollection(line, col int, got string) *Err {
 	return newErr(EIterNotCollection, line, col,
 		"`for x in e` iterates a collection, but `e` is not one", hints)
 }
+
+// LoopUnbounded builds an E_LOOP_UNBOUNDED diagnostic for a counted loop with
+// no `at_most(N)` (IT-2). The bound is the loop's fuel: without it the loop's
+// maximum cost is ambient, which is exactly the omission the loop shapes exist
+// to remove. The hints follow A1: name the exact next move (add the bound), and
+// the two bounded alternatives (a collection loop, or recursion with
+// `decreases`).
+func LoopUnbounded(line, col int) *Err {
+	return newErr(ELoopUnbounded, line, col,
+		"a counted loop must declare `at_most(N)`; the bound is the loop's fuel", []string{
+			"add the bound: `for i in 0..n at_most(100) { ... }`",
+			"or iterate a collection, whose length is the bound: `for x in xs { ... }`",
+			"or use recursion with `requires decreases(xs)` when the shape genuinely needs it",
+		})
+}
+
+// BoundExceeded builds the runtime fail-closed diagnostic for a counted loop
+// whose actual trip count exceeds its declared `at_most(N)` (IT-2). The bound is
+// a safety bound, not a truncation point: the run stops with
+// `LoopError.bound_exceeded` (E_RUNTIME, exit 4) instead of silently doing less
+// work than the program named. actual is the clamped trip count (never
+// negative); declared is the `at_most` argument.
+func BoundExceeded(line, col int, actual, declared int64) *Err {
+	return newErr(ERuntime, line, col,
+		"LoopError.bound_exceeded: loop would run "+itoa64(actual)+
+			" trips, exceeding at_most("+itoa64(declared)+")", []string{
+			"the declared bound is a safety bound; exceeding it fails closed, it never truncates",
+			"raise `at_most(N)` to cover the real trip count",
+			"or make the range a collection loop, whose length is the bound",
+		})
+}
+
+// LoopFuelReserve builds the pre-entry E_FUEL diagnostic for a counted loop
+// (IT-2). The interpreter reserves the declared N ticks before the first body
+// step, so a loop that cannot afford its declared bound fails before it starts
+// (never halfway, with a partial effect). need is N; remaining is the fuel left
+// at loop entry; limit is the configured budget.
+func LoopFuelReserve(line, col int, need, remaining, limit int64) *Err {
+	return newErr(EFuel, line, col,
+		"counted loop reserves "+itoa64(need)+" ticks but only "+itoa64(remaining)+
+			" remain in the fuel budget", []string{
+			"raise --fuel (currently " + itoa64(limit) + " steps) so the declared bound can be met",
+			"or lower the loop's `at_most(N)` bound to its true trip count",
+			"the reservation fails the loop before any body step runs, never halfway",
+		})
+}
+
+// itoa64 renders an int64 without importing strconv into the diagnostic
+// constructors' call sites.
+func itoa64(n int64) string { return fmt.Sprintf("%d", n) }
 
 // Deadlock builds an E_DEADLOCK diagnostic for a run whose every task is
 // blocked. msg names the innermost blocked operation; hints list the next

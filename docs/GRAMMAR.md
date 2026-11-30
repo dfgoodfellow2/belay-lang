@@ -4641,3 +4641,53 @@ declared boundary behind an interface, with its own consent surface and its own
 threat review. It does not exist today, and nothing in the binary dials out.
 The zero-egress claim is not a default that a setting can flip; it is the v1
 design, and changing it is a new arc that must argue for itself in public.
+
+## IT-1 the collection loop (the default iteration shape)
+
+`for x in xs { ... }` walks a finite `List<T>` exactly once, in list order; the
+`Map<K, V>` form is `for k, v in m { ... }` in insertion order. The trip count
+is `len(xs)` (or `len(m)`) by construction, the body is effect-only (it must
+produce `Unit`), and there is no `break`/`continue`/`return`/`goto`: every
+element is visited exactly once. Each visit charges one fuel tick. A loop whose
+body tries to carry a value is `E_TYPE` (accumulation is the aggregation family,
+not a loop variable), an early exit is `E_LOOP_ESCAPE`, and a non-collection
+source is `E_ITER_NOT_COLLECTION`. Nesting is legal; the product is the bound.
+
+## IT-2 the counted loop's bound (`at_most` is the contract)
+
+**Surface.** `for i in 0..n at_most(N) { ... }` iterates the half-open range
+`[0, n)` (generally `lo..hi`) with the index bound as `Int`. `hi < lo` is zero
+trips, not an error; `lo`, `hi`, and `N` are evaluated once, before the loop.
+The counted form is for effects over a numeric range; a data walk is the
+collection loop, and building a list is the comprehension.
+
+**The bound is not optional.** A counted loop without `at_most(N)` is
+`E_LOOP_UNBOUNDED`, a hard check error: the declared cap IS the loop's fuel, so
+a loop with no cap has an ambient cost. The diagnostic offers the two bounded
+alternatives (a collection loop, or recursion with `requires decreases(xs)`).
+
+**One word, two positions.** `at_most` means "at most N" in both places it
+appears: the loop header is a structural bound, and the contract line
+(`requires at_most(cap, subject)`, the `public_write` rate cap) is a policy
+claim. The header bound emits the same inequality as a derived contract clause,
+`ensures at_most(N, hi - lo)`, recorded on the function summary — the agent
+writes the bound once, in the header, and the checker writes the claim (P1).
+
+**Proof door: PROVEN or UNKNOWN, never a synthetic pass.** The z3-free interval
+prover decides the derived claim when the range and cap are literal or
+bounded (`for i in 0..10 at_most(20)` is PROVEN). A symbolic trip count
+(`for i in 0..n at_most(10)`) is UNKNOWN with an honest reason; `belay proof`
+reports it as an obligation (exit 3 per the matrix), and the runtime guard is
+what enforces it. The bound is a field-claim-guard-class obligation, not a
+contract that every symbolic loop must statically satisfy.
+
+**Runtime: reserve before start, fail closed on exceed.** At loop entry the
+interpreter (and the C binary) reserve the declared `N` ticks: if the remaining
+budget is below `N`, the loop fails with `E_FUEL` **before the first body step**,
+never halfway through a partial effect. The global `--fuel` remains the backstop
+for nesting and the body's own cost. If the real trip count exceeds `N`, the
+loop stops with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4), naming the
+actual count and the declared cap. It **never truncates**: silently stopping at
+`N` would lose work the program named. The C backend emits the same reservation
+and guard (`bel_rt_loop_trips`); an emitted counted loop never truncates, and a
+program that cannot carry the guard is refused rather than miscompiled.

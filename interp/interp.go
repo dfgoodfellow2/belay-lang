@@ -300,9 +300,10 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 // own steps. Each iteration gets a fresh child environment, so a `let` in the
 // body never leaks into the next iteration or the enclosing scope.
 //
-// The counted form is parsed in IT-1. It iterates the half-open range [lo, hi)
-// with the index bound as Int; its `at_most` bound semantics (reservation and
-// fail-closed guard) land in IT-2. Fuel remains the backstop.
+// The counted form iterates the half-open range [lo, hi) with the index bound
+// as Int. Its `at_most(N)` is the loop's fuel (IT-2): N ticks are reserved
+// before the first body step, and a real trip count above N fails closed with
+// LoopError.bound_exceeded before any body effect. It never truncates.
 func (in *Interp) evalFor(env *Env, x *syntax.ForStmt) *belayerr.Err {
 	if x.Kind == syntax.ForCounted {
 		lo, err := in.evalInt(env, x.Lo, x.Line, x.Col, "loop range lower bound")
@@ -312,6 +313,37 @@ func (in *Interp) evalFor(env *Env, x *syntax.ForStmt) *belayerr.Err {
 		hi, err := in.evalInt(env, x.Hi, x.Line, x.Col, "loop range upper bound")
 		if err != nil {
 			return err
+		}
+		if x.Bound == nil {
+			// The checker rejects this as E_LOOP_UNBOUNDED; an unchecked
+			// program still refuses at run rather than running unbounded.
+			return belayerr.LoopUnbounded(x.Line, x.Col)
+		}
+		bound, err := in.evalInt(env, x.Bound, x.Line, x.Col, "`at_most` bound of the loop")
+		if err != nil {
+			return err
+		}
+		// IT-2: `hi < lo` is zero trips, not an error. The runtime guard uses
+		// the clamped count, so a negative span can never masquerade as a
+		// negative trip count.
+		trips := hi - lo
+		if trips < 0 {
+			trips = 0
+		}
+		// Reserve the declared bound BEFORE the first body step, so a loop
+		// that cannot afford its maximum cost fails before it starts, never
+		// halfway through a partial effect. The global --fuel remains the
+		// backstop for nesting and the body's own cost.
+		if int64(in.steps)+bound > int64(in.fuel) {
+			return belayerr.LoopFuelReserve(x.Line, x.Col, bound,
+				int64(in.fuel-in.steps), int64(in.fuel))
+		}
+		// Fail closed if the real trip count exceeds the declared bound. The
+		// bound is a safety bound, not a truncation point: the run stops with
+		// LoopError.bound_exceeded (exit 4) instead of silently doing less
+		// work than the program named.
+		if trips > bound {
+			return belayerr.BoundExceeded(x.Line, x.Col, trips, bound)
 		}
 		for i := lo; i < hi; i++ {
 			if err := in.tick(x.Line, x.Col); err != nil {

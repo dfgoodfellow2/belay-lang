@@ -3,6 +3,7 @@ package check_test
 import (
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
@@ -152,4 +153,111 @@ func TestCountedLoopParsesAndTypes(t *testing.T) {
 	if !hasCode(badRange.Errors, belayerr.EType) {
 		t.Fatalf("non-Int range bound errors = %v, want E_TYPE", badRange.Errors)
 	}
+}
+
+// TestCountedLoopRequiresBound pins IT-2's sharpest rule: a counted loop with
+// no `at_most(N)` is E_LOOP_UNBOUNDED, a hard check error (not an advisory),
+// because the declared cap is the loop's fuel. The A1 hints name the exact
+// repair and the two bounded alternatives.
+func TestCountedLoopRequiresBound(t *testing.T) {
+	res := checkSource(t, `fn f(out: PrintCapability) -> Int
+{
+  let n: Int = 3
+  for i in 0..n {
+    let _ = out.print(i)
+  }
+  0
+}
+`)
+	var got *belayerr.Err
+	for _, e := range res.Errors {
+		if e.Code == belayerr.ELoopUnbounded {
+			got = e
+			break
+		}
+	}
+	if got == nil {
+		t.Fatalf("unbounded counted loop errors = %v, want E_LOOP_UNBOUNDED", res.Errors)
+	}
+	for _, hint := range []string{
+		"add the bound: `for i in 0..n at_most(100) { ... }`",
+		"or iterate a collection, whose length is the bound: `for x in xs { ... }`",
+		"or use recursion with `requires decreases(xs)` when the shape genuinely needs it",
+	} {
+		if !hasHint(got, hint) {
+			t.Errorf("E_LOOP_UNBOUNDED hints = %v, want %q", got.Hints, hint)
+		}
+	}
+}
+
+// TestCountedLoopBoundClaim pins the bound as a contract: the header `at_most`
+// emits the same `n <= N` inequality the policy form states, recorded on the
+// function summary. A literal range is PROVEN by the z3-free prover; a symbolic
+// range is an honest UNKNOWN (the runtime guard enforces it).
+func TestCountedLoopBoundClaim(t *testing.T) {
+	proven := checkSource(t, `fn f(out: PrintCapability) -> Int
+{
+  for i in 0..10 at_most(20) {
+    let _ = out.print(i)
+  }
+  0
+}
+`)
+	if len(proven.Errors) != 0 {
+		t.Fatalf("bounded literal loop: %v", proven.Errors)
+	}
+	claim, ok := loopClaim(proven, "ensures at_most(20, 10)")
+	if !ok {
+		t.Fatalf("claims = %v, want the derived bound claim", proven.Claims)
+	}
+	if claim.Status != check.ClaimProven {
+		t.Fatalf("literal bound status = %s, want proven", claim.Status)
+	}
+	if bounds := loopBounds(t, proven, "f"); len(bounds) != 1 || bounds[0].Claim != "ensures at_most(20, 10)" {
+		t.Fatalf("summary loop bounds = %v, want one derived claim", bounds)
+	}
+
+	symbolic := checkSource(t, `fn f(out: PrintCapability, n: Int) -> Int
+{
+  for i in 0..n at_most(10) {
+    let _ = out.print(i)
+  }
+  0
+}
+`)
+	if len(symbolic.Errors) != 0 {
+		t.Fatalf("bounded symbolic loop: %v", symbolic.Errors)
+	}
+	claim, ok = loopClaim(symbolic, "ensures at_most(10, n)")
+	if !ok {
+		t.Fatalf("claims = %v, want the derived symbolic bound claim", symbolic.Claims)
+	}
+	if claim.Status != check.ClaimUnproven {
+		t.Fatalf("symbolic bound status = %s, want unproven", claim.Status)
+	}
+}
+
+// loopClaim finds one advisory contract claim by its rendered text.
+func loopClaim(res *check.Result, text string) (check.ContractClaim, bool) {
+	for _, c := range res.Claims {
+		if c.Claim == text {
+			return c, true
+		}
+	}
+	return check.ContractClaim{}, false
+}
+
+// loopBounds returns the recorded bound claims for one function summary.
+func loopBounds(t *testing.T, res *check.Result, fn string) []check.LoopBound {
+	t.Helper()
+	if res.Summary == nil {
+		t.Fatalf("nil summary")
+	}
+	for _, f := range res.Summary.Functions {
+		if f.Name == fn {
+			return f.LoopBounds
+		}
+	}
+	t.Fatalf("no summary for %s", fn)
+	return nil
 }

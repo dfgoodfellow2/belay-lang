@@ -1,7 +1,10 @@
 package interp
 
 import (
+	"strings"
 	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
 )
 
 // TestCollectionLoopIteratesInOrder pins the collection loop's visitor order
@@ -175,5 +178,94 @@ func TestCollectionLoopPerElementFuel(t *testing.T) {
 	}
 	if got := long.steps - short.steps; got != 12 {
 		t.Fatalf("step delta = %d, want 12 (3 extra elements: literal + header + body)", got)
+	}
+}
+
+// TestCountedLoopBoundExceededFailsClosed pins IT-2's runtime half: when the
+// real trip count exceeds `at_most(N)`, the loop stops with
+// LoopError.bound_exceeded BEFORE the first body effect. It never truncates,
+// so nothing is printed for the trips that "would have fit".
+func TestCountedLoopBoundExceededFailsClosed(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..5 at_most(2) { let _ = out.print(i) }
+  0
+}`
+	res := runSource(t, src, 1, Options{})
+	if res.err == nil {
+		t.Fatalf("bound-exceeded run = %s, want LoopError.bound_exceeded", Render(res.val))
+	}
+	if res.err.Code != belayerr.ERuntime {
+		t.Fatalf("code = %s, want E_RUNTIME (exit 4)", res.err.Code)
+	}
+	if !strings.Contains(res.err.Msg, "LoopError.bound_exceeded") {
+		t.Fatalf("message = %q, want LoopError.bound_exceeded", res.err.Msg)
+	}
+	if res.out != "" {
+		t.Fatalf("stdout = %q, want no body effect (the loop fails before it starts)", res.out)
+	}
+}
+
+// TestCountedLoopReservesFuelBeforeStart pins the sub-budget: the declared
+// `at_most(N)` ticks are reserved at loop entry, so a loop that cannot afford
+// its bound fails with E_FUEL before ANY body step. The body's print must never
+// run, which distinguishes a pre-entry reservation from a late, halfway stop.
+func TestCountedLoopReservesFuelBeforeStart(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..1 at_most(50) { let _ = out.print("BODY") }
+  0
+}`
+	res := runSource(t, src, 1, Options{Fuel: 10})
+	if res.err == nil || res.err.Code != belayerr.EFuel {
+		t.Fatalf("reservation run = %v, want E_FUEL", res.err)
+	}
+	if !strings.Contains(res.err.Msg, "counted loop reserves") {
+		t.Fatalf("message = %q, want the reservation diagnostic", res.err.Msg)
+	}
+	if res.out != "" {
+		t.Fatalf("stdout = %q, want the body never to have run", res.out)
+	}
+}
+
+// TestCountedLoopAtExactBound runs a loop whose trip count equals its cap:
+// the guard is `> N`, so the boundary case is a normal complete loop.
+func TestCountedLoopAtExactBound(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..3 at_most(3) { let _ = out.print(i) }
+  0
+}`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("exact-bound run: %v", res.err)
+	}
+	if res.out != "0\n1\n2\n" {
+		t.Fatalf("stdout = %q, want every trip", res.out)
+	}
+}
+
+// TestCountedLoopBoundDeterministic pins determinism for the bounded form:
+// two runs of the same program produce byte-identical output and consume
+// identical fuel.
+func TestCountedLoopBoundDeterministic(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..4 at_most(8) { let _ = out.print(i) }
+  0
+}`
+	first := runSource(t, src, 7, Options{})
+	if first.err != nil {
+		t.Fatalf("first run: %v", first.err)
+	}
+	second := runSource(t, src, 7, Options{})
+	if second.err != nil {
+		t.Fatalf("second run: %v", second.err)
+	}
+	if first.out != second.out {
+		t.Fatalf("nondeterministic stdout: %q vs %q", first.out, second.out)
+	}
+	if first.steps != second.steps {
+		t.Fatalf("nondeterministic fuel: %d vs %d steps", first.steps, second.steps)
 	}
 }

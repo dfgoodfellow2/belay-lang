@@ -1356,6 +1356,9 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 				res.Claims = append(res.Claims, claim)
 			}
 		}
+		// IT-2: the counted loop's derived `at_most` bound travels to the
+		// proof door as a contract claim with its check-time verdict.
+		res.Claims = appendLoopBoundClaims(res.Claims, pf.Result.Summary, pf.Name)
 	}
 
 	// M18a: an impl method's obligations are the interface method's contracts

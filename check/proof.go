@@ -110,6 +110,36 @@ func (r *ProofResult) TotalClaims() int {
 	return len(r.Claims)
 }
 
+// appendLoopBoundClaims projects a summary's recorded loop-bound claims into
+// the proof result (IT-2). The loop header's `at_most(N)` is a contract clause
+// the checker derived, so it must reach the proof door: PROVEN when the z3-free
+// prover decided it, UNKNOWN (with the honest reason) otherwise. There is no VC
+// and no solver round-trip — the verdict is the check-time one, reused verbatim,
+// so check and proof cannot disagree and no claim is ever synthesized as a pass.
+func appendLoopBoundClaims(claims []ClaimResult, summary *Summary, file string) []ClaimResult {
+	if summary == nil {
+		return claims
+	}
+	for _, fn := range summary.Functions {
+		for _, lb := range fn.LoopBounds {
+			verdict := Verdict{Kind: VerdictUnknown, Reason: lb.Reason}
+			if lb.Status == ClaimProven {
+				verdict = Verdict{Kind: VerdictProven}
+			}
+			claims = append(claims, ClaimResult{
+				File:     file,
+				Function: fn.Name,
+				Kind:     "ensures",
+				Claim:    lb.Claim,
+				Line:     lb.Line,
+				Col:      lb.Col,
+				Verdict:  verdict,
+			})
+		}
+	}
+	return claims
+}
+
 // Prove generates and discharges every verification condition in f:
 //
 //   - one claim per `ensures` line, with the function's requires as assumptions;
@@ -168,6 +198,11 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 			res.Claims = append(res.Claims, c)
 		}
 	}
+
+	// IT-2: the counted loop's derived `at_most` bound is a contract claim the
+	// checker recorded on each function summary. Project it into the proof
+	// result with its check-time verdict (PROVEN or UNKNOWN only).
+	res.Claims = appendLoopBoundClaims(res.Claims, summary, res.File)
 
 	for _, c := range res.Claims {
 		switch c.Verdict.Kind {

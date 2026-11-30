@@ -1,8 +1,16 @@
 package backend
 
 import (
+	"bytes"
+	stdErrors "errors"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/belay-lang/belay/check"
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/interp"
 )
 
 // TestLoopCParity is IT-1's backend promise: a program with a collection loop,
@@ -60,5 +68,123 @@ func TestLoopEmissionShape(t *testing.T) {
 		if !strings.Contains(csrc, want) {
 			t.Errorf("emitted C missing %q\n%s", want, csrc)
 		}
+	}
+}
+
+// interpretedErr runs src through the interpreter and returns its stdout and
+// the run error, so a test can compare a fail-closed stop across both backends.
+func interpretedErr(t *testing.T, src string, seed int64) (string, *belayerr.Err) {
+	t.Helper()
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	prog, lerr := interp.Load([]byte(src), f)
+	if lerr != nil {
+		t.Fatalf("load: %v", lerr)
+	}
+	prog.SetFieldObligations(obligationsFromResult(res))
+	var out bytes.Buffer
+	gym := interp.NewGym(seed, &out)
+	in := interp.New(prog, gym, interp.Options{})
+	_, rerr := in.RunEntry()
+	return out.String(), rerr
+}
+
+// runCompiledProcess builds src and runs the binary, returning stdout, stderr,
+// and the process exit code. Unlike runCompiled it does not treat a non-zero
+// exit as a test failure: the fail-closed cases ARE exit 4.
+func runCompiledProcess(t *testing.T, src string, seed int64) (string, string, int) {
+	t.Helper()
+	requireCC(t)
+	f := parseFile(t, src)
+	res := check.CheckWithExternals([]byte(src), f, nil)
+	csrc, err := EmitWithInstantiations([]byte(src), f, seed, obligationsFromResult(res), instantiationsFromResult(res))
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		return stdout.String(), stderr.String(), 0
+	}
+	var ee *exec.ExitError
+	if stdErrors.As(err, &ee) {
+		return stdout.String(), stderr.String(), ee.ExitCode()
+	}
+	t.Fatalf("run compiled: %v\nstderr: %s\nC source:\n%s", err, stderr.String(), csrc)
+	return "", "", -1
+}
+
+// TestCountedLoopBoundExceededCParity pins IT-2's fail-closed guard in both
+// backends: a real trip count above `at_most(N)` exits 4 with
+// LoopError.bound_exceeded, on stderr, with NO body output. The interpreter and
+// the compiled binary agree, and the emitted C carries the guard helper rather
+// than a truncating loop.
+func TestCountedLoopBoundExceededCParity(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..5 at_most(2) { let _ = out.print(i) }
+  0
+}
+`
+	iout, ierr := interpretedErr(t, src, 1)
+	if ierr == nil || ierr.Code != belayerr.ERuntime || !strings.Contains(ierr.Msg, "LoopError.bound_exceeded") {
+		t.Fatalf("interpreted error = %v, want E_RUNTIME/LoopError.bound_exceeded", ierr)
+	}
+	if iout != "" {
+		t.Fatalf("interpreted stdout = %q, want no body effect", iout)
+	}
+
+	cout, cerr, code := runCompiledProcess(t, src, 1)
+	if code != 4 {
+		t.Fatalf("compiled exit = %d, want 4\nstderr: %s", code, cerr)
+	}
+	if !strings.Contains(cerr, "LoopError.bound_exceeded") {
+		t.Fatalf("compiled stderr = %q, want LoopError.bound_exceeded", cerr)
+	}
+	if cout != "" {
+		t.Fatalf("compiled stdout = %q, want no body effect", cout)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if !strings.Contains(csrc, "bel_rt_loop_trips") {
+		t.Fatalf("emitted C missing the bound guard helper:\n%s", csrc)
+	}
+}
+
+// TestCountedLoopReserveCParity pins the pre-entry fuel reservation in both
+// backends: a declared bound larger than the whole budget fails with E_FUEL
+// before ANY body step, so the body's print never runs. Neither backend may
+// degrade into a partial run.
+func TestCountedLoopReserveCParity(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..1 at_most(200000) { let _ = out.print("BODY") }
+  0
+}
+`
+	iout, ierr := interpretedErr(t, src, 1)
+	if ierr == nil || ierr.Code != belayerr.EFuel || !strings.Contains(ierr.Msg, "counted loop reserves") {
+		t.Fatalf("interpreted error = %v, want E_FUEL reservation", ierr)
+	}
+	if iout != "" {
+		t.Fatalf("interpreted stdout = %q, want the body never to run", iout)
+	}
+
+	cout, cerr, code := runCompiledProcess(t, src, 1)
+	if code != 4 {
+		t.Fatalf("compiled exit = %d, want 4\nstderr: %s", code, cerr)
+	}
+	if !strings.Contains(cerr, "E_FUEL") {
+		t.Fatalf("compiled stderr = %q, want E_FUEL", cerr)
+	}
+	if cout != "" {
+		t.Fatalf("compiled stdout = %q, want the body never to run", cout)
 	}
 }

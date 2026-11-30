@@ -55,10 +55,11 @@ func (fe *fnEmitter) mapLiteral(x *syntax.MapExpr) string {
 // forStmt lowers one loop statement (IT-1) to a real C loop, mirroring
 // interp.evalFor exactly: the collection form iterates a List in order or a
 // Map's (key, value) pairs in insertion order, charging one tick per element
-// at the loop header; the counted form iterates the half-open range [lo, hi).
-// The source and range guards are runtime helpers that fail closed with the
-// same E_RUNTIME diagnostic as the interpreter. The `at_most` bound guard is
-// IT-2; IT-1 emits the range without it.
+// at the loop header; the counted form iterates the half-open range [lo, hi)
+// with the `at_most(N)` bound. The source and range guards are runtime helpers
+// that fail closed with the same diagnostic as the interpreter. IT-2's
+// bel_rt_loop_trips reserves the bound before the first body step and refuses
+// a trip count above it (LoopError.bound_exceeded); it never truncates.
 func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
 	if x == nil {
 		return
@@ -72,12 +73,28 @@ func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
 			loName, lo, x.Line, x.Col)
 		fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_expect_int(g, %s, %d, %d);\n",
 			hiName, hi, x.Line, x.Col)
+		if x.Bound == nil {
+			// The checker rejects this as E_LOOP_UNBOUNDED. An unchecked
+			// program still refuses at run: never emit an unbounded loop.
+			fmt.Fprintf(fe.w, "  bel_rt_loop_unbounded(g, %d, %d);\n", x.Line, x.Col)
+			return
+		}
+		bound := fe.expr(x.Bound)
+		boundName := fe.newLocal()
+		fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_expect_int(g, %s, %d, %d);\n",
+			boundName, bound, x.Line, x.Col)
+		// IT-2: the runtime helper reserves the declared bound before the
+		// first body step and fails closed if the trip count exceeds it. It
+		// returns the clamped trips; the loop never truncates.
+		trips := fe.newLocal()
+		fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_loop_trips(g, %s, %s, %s, %d, %d);\n",
+			trips, loName, hiName, boundName, x.Line, x.Col)
 		idx := fe.newLocal()
-		fmt.Fprintf(fe.w, "  { int64_t %s; for (%s = %s; %s < %s; %s++) {\n",
-			idx, idx, loName, idx, hiName, idx)
+		fmt.Fprintf(fe.w, "  { int64_t %s; for (%s = 0; %s < %s; %s++) {\n",
+			idx, idx, idx, trips, idx)
 		fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
 		iv := fe.newLocal()
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_int(%s);\n", iv, idx)
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_int(%s + %s);\n", iv, loName, idx)
 		fe.withScope(func() {
 			fe.env[x.Var] = iv
 			fe.loopBody(x.Body)

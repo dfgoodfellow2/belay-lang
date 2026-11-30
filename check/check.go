@@ -805,10 +805,10 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 // quantification by construction, not a test on one. The body is effect-only:
 // its value must be Unit.
 //
-// The counted form is parsed in IT-1; its bound semantics (the emitted
-// `ensures`, fuel reservation, and E_LOOP_UNBOUNDED) land in IT-2. IT-1 still
-// types its range and binds its index as Int so the shape is usable and a
-// later batch extends rather than rewrites it.
+// The counted form's `at_most(N)` is its bound (IT-2): the checker rejects a
+// missing bound with E_LOOP_UNBOUNDED and records the derived `n <= N` claim on
+// the function summary; the interpreter and C backend enforce it fail-closed.
+// Its range types as Int and the index binds as Int.
 func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt) {
 	child := NewScope(scope)
 	switch x.Kind {
@@ -833,6 +833,16 @@ func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt)
 			bT := c.checkExpr(fs, scope, x.Bound, IntType(), "`at_most` bound of the counted loop")
 			c.expectType(scope, "at_most", x.Bound, bT, IntType(),
 				"the `at_most` bound is an Int trip-count cap")
+		}
+		// IT-2: the bound is the loop's fuel. At_most is one word in two
+		// positions (Q11): the header bound is structural, and it emits the
+		// same `n <= N` inequality the policy `at_most` states. A header with
+		// no bound is the omission the arc exists to catch, so it is a hard
+		// check error, never an advisory.
+		if x.Bound == nil {
+			c.add(belayerr.LoopUnbounded(x.Line, x.Col))
+		} else if x.Lo != nil && x.Hi != nil {
+			c.recordLoopBound(fs, scope, x)
 		}
 		child.Define(Symbol{Name: x.Var, Type: IntType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
 	case syntax.ForCollection:
@@ -898,6 +908,63 @@ func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt)
 			"bind a value with `let`, or build a list with a comprehension: `[f(x) for x in xs]`",
 			"accumulation is the aggregation family, not a loop variable"))
 	}
+}
+
+// recordLoopBound derives and records one counted loop's bound claim (IT-2).
+// The claim is the structural inequality `trips <= N`, rendered in the same
+// `at_most` vocabulary as the policy form: the header bound IS a contract
+// clause, just one the checker writes for the agent (Q11, P1). The z3-free
+// interval prover decides it when the range and cap are literal or bounded;
+// anything it cannot decide is an honest UNKNOWN, never a synthetic pass. The
+// runtime guard is what enforces the claim at the run/build doors.
+func (c *checker) recordLoopBound(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt) {
+	trips := loopTripsText(x)
+	claim := "ensures at_most(" + syntax.RenderBodyExpr(x.Bound) + ", " + trips + ")"
+
+	p := newClaimant(c, scope)
+	// The trip count is `hi - lo`; the cap is the authored bound. The same
+	// `<=` relation the policy `at_most` uses decides both.
+	diff := markArith(p.linBody(x.Hi).sub(p.linBody(x.Lo)))
+	status := ClaimUnproven
+	reason := "the trip count is symbolic and not decided by the z3-free interval prover; the runtime guard enforces it"
+	if p.env.evalCompare("<=", diff, p.linBody(x.Bound)) == claimTrue {
+		status = ClaimProven
+		reason = ""
+	}
+
+	line, col := x.BoundLine, x.BoundCol
+	if line <= 0 {
+		line, col = x.Line, x.Col
+	}
+	c.contractClaims = append(c.contractClaims, ContractClaim{
+		Function: fs.Name,
+		Claim:    claim,
+		Line:     line,
+		Col:      col,
+		Status:   status,
+		Reason:   reason,
+	})
+	fs.LoopBounds = append(fs.LoopBounds, LoopBound{
+		Var:    x.Var,
+		Claim:  claim,
+		Status: status,
+		Reason: reason,
+		Line:   line,
+		Col:    col,
+	})
+}
+
+// loopTripsText renders the loop's trip-count expression for the derived claim.
+// `0..n` is simply `n`; any other lower bound renders as `(hi - lo)`, the
+// half-open trip count. `hi < lo` is zero trips at run time; the inequality
+// `hi - lo <= N` still holds for every non-negative cap, so the claim stays
+// sound.
+func loopTripsText(x *syntax.ForStmt) string {
+	hi := syntax.RenderBodyExpr(x.Hi)
+	if lit, ok := x.Lo.(*syntax.LitBodyExpr); ok && lit.Kind == syntax.LitInt && lit.Text == "0" {
+		return hi
+	}
+	return "(" + hi + " - " + syntax.RenderBodyExpr(x.Lo) + ")"
 }
 
 // withHints appends hints to a diagnostic, returning it for a one-expression
