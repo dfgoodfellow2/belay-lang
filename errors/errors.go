@@ -579,6 +579,24 @@ func Confined(line, col int, method, path string, roots []string, hints ...strin
 		"fs."+method+" is confined: "+strconv.Quote(path)+" is outside the declared fs roots", h)
 }
 
+// DBConfined builds an E_FS_CONFINE diagnostic for a configured database path
+// that resolves outside every declared fs_root (RUN-3). The data foreign is
+// trusted, but its file is confined to a declared root: path resolution happens
+// in the interpreter before the child is spawned.
+func DBConfined(line, col int, path string, roots []string, hints ...string) *Err {
+	h := []string{
+		"the data foreign's file must live beneath a declared fs_root",
+		"relative paths resolve against the primary root; an absolute path is used as-is only when it is already inside a root",
+		"`..` traversal and symlinks that leave a root are denied",
+	}
+	if len(roots) > 0 {
+		h = append(h, "declared roots: "+strings.Join(roots, ", "))
+	}
+	h = append(h, hints...)
+	return newErr(EFSConfine, line, col,
+		"db path is confined: "+strconv.Quote(path)+" is outside the declared fs roots", h)
+}
+
 // ConfinedBy builds an E_FS_CONFINE diagnostic for a real-fs operation denied
 // by the M32 OS confinement layer rather than by lexical path mapping: a FIFO,
 // socket, device node, cross-device file, or multiply-linked file that cannot be

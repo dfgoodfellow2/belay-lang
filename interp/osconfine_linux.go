@@ -296,7 +296,7 @@ func systemConfinementGrants() []confineGrant {
 // read/execute the system runtime listed above. Every other path — absolute or
 // relative — is denied by the kernel. This includes /etc/hostname and any
 // secret under /tmp outside the scratch dir.
-func landlockRestrict(scratch, exe string) error {
+func landlockRestrict(scratch, exe string, extraRoots ...string) error {
 	abi := landlockVersion()
 	if abi < 1 {
 		return errLandlockUnavailable
@@ -310,6 +310,18 @@ func landlockRestrict(scratch, exe string) error {
 
 	if err := landlockAddPath(rulesetFD, scratch, handled); err != nil {
 		return fmt.Errorf("grant scratch %s: %w", scratch, err)
+	}
+	// RUN-3: a persistent data foreign may need one declared directory (the db
+	// root) beyond its scratch cwd. The harness passes it explicitly; every
+	// other path stays denied. The grant is read/write so SQLite can create the
+	// database, journal, and any WAL siblings inside the declared root.
+	for _, root := range extraRoots {
+		if root == "" {
+			continue
+		}
+		if err := landlockAddPath(rulesetFD, root, handled); err != nil {
+			return fmt.Errorf("grant root %s: %w", root, err)
+		}
 	}
 	resolvedExe, rerr := filepath.EvalSymlinks(exe)
 	if rerr != nil {

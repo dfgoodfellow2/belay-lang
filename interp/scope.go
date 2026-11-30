@@ -35,6 +35,16 @@ func resultErrDb(caseName string) Value {
 // dispatchScope evaluates a method call on a derived scope. The scope's write
 // bit is the CSRF-relevant authority: a read scope cannot update or delete.
 func (in *Interp) dispatchScope(sv ScopeValue, method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	v, err := in.dispatchScopeInner(sv, method, args, line, col)
+	if err == nil {
+		if serr := in.gym.takeStoreError(line, col); serr != nil {
+			return nil, serr
+		}
+	}
+	return v, err
+}
+
+func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	g := in.gym
 	switch method {
 	case "rows":

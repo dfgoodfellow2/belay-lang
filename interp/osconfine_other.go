@@ -30,7 +30,9 @@ var errLandlockUnavailable = errors.New("landlock is unavailable on this platfor
 
 func landlockAvailable() bool { return false }
 
-func landlockRestrict(scratch, exe string) error { return errLandlockUnavailable }
+func landlockRestrict(scratch, exe string, extraRoots ...string) error {
+	return errLandlockUnavailable
+}
 
 func openat2Supported() bool { return false }
 

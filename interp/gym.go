@@ -30,6 +30,10 @@ type Gym struct {
 	seed   int64
 	stdout io.Writer
 	db     RowStore // RUN-3: the seam; ScratchDB or the belay-db foreign
+	// dbName and dbConfinement describe the installed data foreign for the run
+	// banner. Both are empty on the ScratchDB tier.
+	dbName        string
+	dbConfinement string
 
 	fs      map[string]string
 	audit   []AuditEntryValue
@@ -707,6 +711,16 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 }
 
 func (c *gymCap) callDB(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	v, err := c.callDBInner(method, args, line, col)
+	if err == nil {
+		if serr := c.g.takeStoreError(line, col); serr != nil {
+			return nil, serr
+		}
+	}
+	return v, err
+}
+
+func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "row":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {

@@ -124,11 +124,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	world := fs.String("world", "demo", "capability world to run in (M18b); `demo` always runs, a project world runs when it declares fs roots")
 	as := fs.String("as", "", "test-harness identity: student|teacher|admin; demo world only, loudly printed and audited")
 	fsReal := fs.Bool("fs-real", false, "grant real-filesystem I/O confined to the world's declared fs_root directories (M28b)")
+	dbPathFlag := fs.String("db-path", "", "database file for the go.sqlite foreign, resolved inside a declared fs_root (default: belay.sqlite in the primary root)")
 	routeSpec := fs.String("route", "", "execute one declared route: 'METHOD /path' (RUN-1, no sockets)")
 	params := paramFlag{}
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]...] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]...] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -304,6 +305,23 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// RUN-3: when the audited data foreign is mapped, its file is resolved and
+	// confined BEFORE the child spawns. The foreign is trusted, but its data
+	// lives beneath a declared root, exactly like a real-fs write.
+	dbMapped := false
+	var dbPath string
+	if decl, ok := prog.Foreigns["go.sqlite"]; ok {
+		if _, mapped := foreigns[decl.Name]; mapped {
+			dbMapped = true
+			p, derr := prog.ResolveDBPath(*dbPathFlag, roots)
+			if derr != nil {
+				writeDiagnostics(stderr, derr)
+				return 4
+			}
+			dbPath = p
+		}
+	}
+
 	// A mapping for an undeclared foreign is a typo, not a plan: reject it
 	// before the run instead of silently ignoring it.
 	for _, mapped := range sortedKeys(foreigns) {
@@ -314,6 +332,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	gym := interp.NewGymInWorld(*seed, stdout, *world)
+	defer gym.Close()
 	gym.SetFSRoots(roots)
 	gym.SetRealFS(*fsReal)
 	gym.SetAsRole(asRole, asUser)
@@ -361,6 +380,15 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			gym.SetIdentityCore(decl)
 		}
 	}
+	// RUN-3: the persistent data child. Spawned once, before any body effect,
+	// so a missing binary, failed audit pin, or unopenable database is loud at
+	// startup rather than a silent missing row later.
+	if dbMapped {
+		if derr := gym.SetDBForeign(prog.Foreigns["go.sqlite"], dbPath, *seed); derr != nil {
+			writeDiagnostics(stderr, derr)
+			return 4
+		}
+	}
 
 	// Record the enforcement plan before the body runs. Only mapped foreigns
 	// produce lines, so a run without --foreign is byte-identical to M4.
@@ -370,6 +398,16 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 				return 1
 			}
+		}
+	}
+
+	// RUN-3: name the active data backend and its confinement before any body
+	// effect. ScratchDB emits nothing here, so an unmapped run is unchanged.
+	if dbMapped {
+		if _, err := fmt.Fprintf(stdout, "db: %s backend sqlite, file %s, confinement %s\n",
+			gym.DBBackend(), dbPath, gym.DBConfinement()); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1
 		}
 	}
 

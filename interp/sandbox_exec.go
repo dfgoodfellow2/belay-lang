@@ -33,18 +33,19 @@ const ForeignSandboxArg = "__belay-fs-sandbox"
 // sandbox could not be applied (fail closed — the foreign must not run
 // unconfined once the harness planned confinement), 126 means the exec failed.
 func RunForeignSandbox(args []string) int {
-	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "belay fs sandbox: expected <scratch-dir> <foreign-binary>")
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "belay fs sandbox: expected <scratch-dir> <foreign-binary> [extra-root...]")
 		return 125
 	}
 	scratch, target := args[0], args[1]
+	extraRoots := args[2:]
 
 	// Keep the restriction and the exec on the same OS thread: Landlock is
 	// thread-scoped, and execve replaces the process from the calling thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if err := landlockRestrict(scratch, target); err != nil {
+	if err := landlockRestrict(scratch, target, extraRoots...); err != nil {
 		fmt.Fprintf(os.Stderr, "belay fs sandbox: %v\n", err)
 		return 125
 	}
