@@ -376,10 +376,20 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return atLeast(code, 2)
 	}
+	for _, line := range policySessionTTLLines(policy) {
+		fmt.Fprintln(stderr, line)
+	}
+	if line := authTTLDeprecationLine(); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
 	project := gateProject(sources, *world, check.ProjectOptions{
 		AuditAnchor:           anchor,
 		AllowUnauditedTrusted: *allowUnaudited,
+		GrantTokens:           policy.Tokens,
 	})
+	for _, line := range unusedGrantLines(project, policy, governed) {
+		fmt.Fprintln(stderr, line)
+	}
 
 	if errs := project.AllErrors(); len(errs) > 0 {
 		// A single parse failure keeps the pre-project shape (one JSON
@@ -595,12 +605,14 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *allowUnaudited {
 		governed = append(governed, "--allow-unaudited-trusted")
 	}
-	if !enforcePolicy(check.ResolvePolicy(sources[0].Name), governed, stderr) {
+	policy := check.ResolvePolicy(sources[0].Name)
+	if !enforcePolicy(policy, governed, stderr) {
 		return mergeProofCode(code, 2)
 	}
 	project := check.LoadProjectInWorldWithOptions(sources, "demo", check.ProjectOptions{
 		AuditAnchor:           sources[0].Name,
 		AllowUnauditedTrusted: *allowUnaudited,
+		GrantTokens:           policy.Tokens,
 	})
 	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)

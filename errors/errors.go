@@ -702,6 +702,35 @@ func PolicyUnauthorized(line, col int, flag, root, sibling string, noRepo bool) 
 		"`"+flag+"` is not pre-authorized by `.belay-policy`", hints)
 }
 
+// GrantMalformed builds an E_POLICY diagnostic for an unusable BELAY_GRANTS
+// payload (M42 b3). A malformed grant is absent; fail closed.
+func GrantMalformed(msg string) *Err {
+	return newErr(EPolicy, 1, 1, "BELAY_GRANTS: "+msg, []string{
+		"the environment grant is a JSON array of {capability, scope, expires_at, source}",
+		"expires_at is unix seconds and must be in the future; a grant must say until",
+		"a grant that cannot be validated grants nothing",
+	})
+}
+
+// GrantExpired builds an E_POLICY diagnostic for a BELAY_GRANTS token whose
+// TTL has elapsed (M42 b3). The grant is absent; TTL is the only revocation in
+// v1, so the message names the expiry and the provenance.
+func GrantExpired(capability, scope string, expiresAt int64, source string) *Err {
+	who := capability
+	if scope != "" {
+		who += " (" + scope + ")"
+	}
+	if source != "" {
+		who += " from " + source
+	}
+	return newErr(EPolicy, 1, 1,
+		"BELAY_GRANTS token expired: "+who+" expired at "+strconv.FormatInt(expiresAt, 10), []string{
+			"the expired token grants nothing; ask for a fresh per-run grant",
+			"standing grants live in the human-owned .belay-policy (the don't-ask-again tier)",
+			"TTL is the only revocation in v1: an expired token cannot be revived",
+		})
+}
+
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
 // declaration with no entry in the human-owned audited-foreigns file. Trust is
 // a privilege an agent cannot grant itself: it must be listed in `.belay-audit`

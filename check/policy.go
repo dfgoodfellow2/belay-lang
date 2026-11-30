@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
@@ -72,6 +73,22 @@ type Policy struct {
 	// The first line wins and the driver reports the duplicate loudly: a later
 	// line must never silently raise the reviewed budget.
 	DuplicateArgon bool
+	// SessionTTLSeconds is the policy-owned auth session lifetime (T7). Zero
+	// means the auth core's default applies. It replaces the ambient
+	// BELAY_AUTH_TTL_SECONDS knob; the driver forwards this value to the
+	// trusted auth foreign.
+	SessionTTLSeconds int
+	// InvalidSessionTTL is the raw `session_ttl_seconds` value when it failed
+	// validation; InvalidSessionTTLReason carries the validation clause.
+	InvalidSessionTTL       string
+	InvalidSessionTTLReason string
+	// DuplicateSessionTTL is true when more than one `session_ttl_seconds`
+	// line appeared. The first reviewed value stays in force.
+	DuplicateSessionTTL bool
+	// Tokens are the valid per-run grants resolved from BELAY_GRANTS (M42 b3).
+	// They are merged with the standing file grants by GrantsFlag/Covers; an
+	// expired or malformed token is absent and recorded in Diagnostics.
+	Tokens []GrantToken
 	// Root is the directory the canonical `.belay-policy` was read from ("" if
 	// none was used).
 	Root string
@@ -89,9 +106,19 @@ type Policy struct {
 	Diagnostics belayerr.List
 }
 
-// GrantsFlag reports whether the human pre-authorized one governed flag.
+// GrantsFlag reports whether either tier pre-authorized one governed flag. The
+// standing file is exact; a per-run token may spell the capability with or
+// without the leading `--`.
 func (p Policy) GrantsFlag(flag string) bool {
-	return p.Grants[flag]
+	if p.Grants[flag] {
+		return true
+	}
+	for _, t := range p.Tokens {
+		if grantCapabilityMatch(t.Capability, flag) {
+			return true
+		}
+	}
+	return false
 }
 
 // RefusalHint explains why no human-owned policy could be used. It reports the
@@ -151,6 +178,21 @@ func ParsePolicy(data []byte) Policy {
 				continue
 			}
 			pol.ArgonMaxMiB = mib
+		case "session_ttl_seconds":
+			if len(fields) != 2 {
+				continue
+			}
+			if pol.SessionTTLSeconds != 0 || pol.InvalidSessionTTL != "" || pol.DuplicateSessionTTL {
+				pol.DuplicateSessionTTL = true
+				continue
+			}
+			secs, raw, reason, ok := parseSessionTTL(fields[1])
+			if !ok {
+				pol.InvalidSessionTTL = raw
+				pol.InvalidSessionTTLReason = reason
+				continue
+			}
+			pol.SessionTTLSeconds = secs
 		}
 	}
 	return pol
@@ -169,6 +211,23 @@ func parseArgonMaxMiB(raw string) (int, string, bool) {
 		return 0, raw, false
 	}
 	return n, raw, true
+}
+
+// parseSessionTTL validates one `session_ttl_seconds` value. The range
+// mirrors authcore's 24-hour hard cap; a zero/negative or unparseable value is
+// reported loudly and the auth core's default stays in force.
+func parseSessionTTL(raw string) (int, string, string, bool) {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, raw, "want a positive whole number of seconds", false
+	}
+	if n <= 0 {
+		return 0, raw, "want a positive whole number of seconds", false
+	}
+	if n > 86400 {
+		return 0, raw, "above the 86400-second (24h) hard cap", false
+	}
+	return n, raw, "", true
 }
 
 // LoadPolicy reads one `.belay-policy` from dir. A missing or unreadable file
@@ -205,6 +264,16 @@ func LoadPolicy(dir string) Policy {
 //   - the FIRST candidate carrying a file wins: the nearest human-owned policy
 //     is canonical, so a nested policy cannot be overridden by an outer one.
 func ResolvePolicy(sourcePath string) Policy {
+	pol := resolveFilePolicy(sourcePath)
+	applyEnvGrants(&pol, os.Getenv(GrantEnvVar), time.Now())
+	return pol
+}
+
+// resolveFilePolicy resolves only the standing `.belay-policy` tier. It is the
+// pre-M42 resolver; ResolvePolicy wraps it with the per-run BELAY_GRANTS
+// environment tier. Nothing here reads a grant from a source-directory path:
+// the canonical file must be human-owned above the source (or the repo root).
+func resolveFilePolicy(sourcePath string) Policy {
 	empty := Policy{Grants: map[string]bool{}}
 	if sourcePath == "" || sourcePath == "<stdin>" {
 		// No file location: there is no project root to resolve from. A run

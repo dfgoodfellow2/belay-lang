@@ -1445,6 +1445,29 @@ Tests pin the route/public_write/fs lines, the sandboxed tier, the law class,
 JSON shape, run-preamble inclusion, and identical output across runs. Batch 3
 is the environment grant, and batch 4 is the sealed defaults and landing.
 
+## Status: M42 batch 3 (the environment grant)
+
+Batch 3 adds the per-run grant tier. The standing `.belay-policy` is the
+don't-ask-again tier; `BELAY_GRANTS` in the run environment carries
+`{capability, scope, expires_at, source}` tokens whose authority ends with the
+invocation. The checker resolves both tiers and never reads a grant from an
+agent-writable path.
+
+| Piece | State |
+|---|---|
+| `check/grants.go`: `BELAY_GRANTS` JSON tokens, `ParseGrantTokens`, `Policy.Covers`, capability aliases, scope matching | done (M42 b3) |
+| Two tiers: standing file covers any run; a token is per-run and must match scope | done (M42 b3) |
+| TTL enforcement at resolution: expired/malformed token is absent with a specific `E_POLICY`; run exits 2 | done (M42 b3) |
+| `--fs-real` and audited-foreign needs resolve against both tiers; a per-run `trusted foreign` token satisfies the audit gate for the run | done (M42 b3) |
+| Unused per-run token is reported loudly; standing grants are the reusable tier and are not called unused | done (M42 b3) |
+| T7: `session_ttl_seconds N` in `.belay-policy` is the auth TTL authority; ambient `BELAY_AUTH_TTL_SECONDS` is loud-but-inert | done (M42 b3) |
+| Run preamble records per-run tokens (`from <source>, per-run, expires <epoch>`) and the policy TTL | done (M42 b3) |
+| v1 transport is unsigned; the signing service is a named follow-up module arc (authcore pattern) | declared (M42 b3) |
+
+Tests pin the env-grant run, expired refusal, two-tier split (standing fs +
+token foreign), the loud unused token, and the T7 deprecation/policy forwarding.
+Batch 4 is the sealed defaults and landing.
+
 ## Status: M34
 
 | Piece | State |
@@ -2509,6 +2532,10 @@ belay/
                              #   world/tier, capabilities, requests, grants,
                              #   laws/obligations) for `check --headline` and
                              #   the governed run preamble
+  check/grants.go            # M42 b3: BELAY_GRANTS per-run tokens
+                             #   (capability/scope/expires_at/source);
+                             #   two-tier coverage, TTL fail-closed, unused
+                             #   reporting; never an agent-writable path
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   module table/expose validation/qualified calls (M19),

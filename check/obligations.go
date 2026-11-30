@@ -192,8 +192,46 @@ func GrantRequests(p *Project, pol Policy) []Obligation {
 	for _, o := range fsGrantRequests(p, pol) {
 		add(o)
 	}
-	for _, o := range auditGrantRequests(p) {
+	for _, o := range auditGrantRequests(p, pol) {
 		add(o)
+	}
+	return out
+}
+
+// grantNeed is one authority need in the shape the two grant tiers match.
+type grantNeed struct {
+	Capability string
+	Scope      string
+}
+
+// grantNeeds lists every authority need the program actually has, whether or
+// not a grant covers it. GrantRequests filters this list; UnusedGrantTokens
+// matches tokens against it.
+func grantNeeds(p *Project) []grantNeed {
+	if p == nil {
+		return nil
+	}
+	var out []grantNeed
+	world := p.World
+	if world == "" {
+		world = "demo"
+	}
+	if info, ok := p.Worlds.Get(world); ok && len(info.FSRoots) > 0 {
+		uses := fsUses(p)
+		if len(uses) > 0 {
+			roots := fsRootLabels(info.FSRoots)
+			out = append(out, grantNeed{Capability: "--fs-real", Scope: "world " + world + ": " + strings.Join(roots, ", ")})
+			if escaped, _ := fsEscapedPath(uses, roots); escaped != "" {
+				out = append(out, grantNeed{Capability: "fs_root", Scope: "world " + world + ": " + escaped})
+			}
+		}
+	}
+	for _, pf := range p.Files {
+		for _, d := range pf.decls {
+			if d.foreign != nil && d.foreign.Trusted {
+				out = append(out, grantNeed{Capability: "trusted foreign", Scope: d.foreign.Name})
+			}
+		}
 	}
 	return out
 }
@@ -263,9 +301,6 @@ func fsGrantRequests(p *Project, pol Policy) []Obligation {
 	if !ok || len(info.FSRoots) == 0 {
 		return nil
 	}
-	if pol.GrantsFlag("--fs-real") {
-		return nil
-	}
 	uses := fsUses(p)
 	if len(uses) == 0 {
 		return nil
@@ -277,21 +312,27 @@ func fsGrantRequests(p *Project, pol Policy) []Obligation {
 	claim := "grant --fs-real"
 	decide := "ask the human to add `grant --fs-real` to .belay-policy (human-owned, above the source), then run with `--fs-real`"
 
-	out := []Obligation{newGrantObligation(surface(first.file, first.line, 0), "--fs-real", scope, reason, claim, decide)}
+	var out []Obligation
+	if !pol.Covers("--fs-real", scope) {
+		out = append(out, newGrantObligation(surface(first.file, first.line, 0), "--fs-real", scope, reason, claim, decide))
+	}
 
 	// A literal path outside every root is a separate, non-overridable need:
 	// the human must declare the boundary before real I/O can reach it. Keep
 	// this request honest rather than implying `--fs-real` alone would fix it.
 	if escaped, where := fsEscapedPath(uses, roots); escaped != "" {
-		escapeReason := "the " + fsUseLabel(where) + " accesses `" + escaped + "`, which is outside the world's declared root " + roots[0] + "; real-fs I/O would be E_FS_CONFINE"
-		out = append(out, newGrantObligation(
-			surface(where.file, where.line, 0),
-			"fs_root",
-			"world "+world+": "+escaped,
-			escapeReason,
-			"declare fs_root for "+escaped,
-			"ask the human to declare the needed root in world `"+world+"` (or move the path inside an existing root); --fs-real cannot widen a declared boundary",
-		))
+		escapeScope := "world " + world + ": " + escaped
+		if !pol.Covers("fs_root", escapeScope) {
+			escapeReason := "the " + fsUseLabel(where) + " accesses `" + escaped + "`, which is outside the world's declared root " + roots[0] + "; real-fs I/O would be E_FS_CONFINE"
+			out = append(out, newGrantObligation(
+				surface(where.file, where.line, 0),
+				"fs_root",
+				escapeScope,
+				escapeReason,
+				"declare fs_root for "+escaped,
+				"ask the human to declare the needed root in world `"+world+"` (or move the path inside an existing root); --fs-real cannot widen a declared boundary",
+			))
+		}
 	}
 	return out
 }
@@ -534,7 +575,7 @@ func fsEscapedPath(uses []fsGrantUse, roots []string) (string, fsGrantUse) {
 // declarations that have no matching declaration hash. Trust removes the
 // sandbox and makes a result statically clean, so the request names the exact
 // foreign and the human-owned file; the agent cannot satisfy it.
-func auditGrantRequests(p *Project) []Obligation {
+func auditGrantRequests(p *Project, pol Policy) []Obligation {
 	if p == nil || p.allowUnauditedTrusted {
 		return nil
 	}
@@ -545,6 +586,9 @@ func auditGrantRequests(p *Project) []Obligation {
 				continue
 			}
 			name := d.foreign.Name
+			if pol.Covers("trusted foreign", name) {
+				continue
+			}
 			grant, ok := p.auditGrants[name]
 			reason := ""
 			switch {

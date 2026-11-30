@@ -78,6 +78,10 @@ type CheckOptions struct {
 	// accepts `foreign trusted` even without a grant. It exists for a
 	// trusted-but-unaudited seam chosen with eyes open, never as the default.
 	AllowUnauditedTrusted bool
+	// GrantTokens are the valid per-run BELAY_GRANTS tokens (M42 b3). A token
+	// covering `trusted foreign` for this name satisfies the audit gate for
+	// this run without a `.belay-audit` hash.
+	GrantTokens []GrantToken
 	// AuditHint, when non-empty, is appended to every ForeignUnaudited hint.
 	// The canonical audit-root resolver uses it to explain why a sibling grant
 	// in agent-writable territory was refused (M30).
@@ -279,6 +283,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
+		grantTokens:           opts.GrantTokens,
 		auditHint:             opts.AuditHint,
 	}
 	if standaloneTypes {
@@ -439,6 +444,9 @@ type checker struct {
 	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
 	auditedForeigns       map[string]string
 	allowUnauditedTrusted bool
+	// grantTokens are the valid per-run BELAY_GRANTS tokens (M42 b3): a
+	// `trusted foreign` token satisfies the audit gate for this run.
+	grantTokens []GrantToken
 	// auditHint explains a refused sibling grant on a ForeignUnaudited error.
 	auditHint string
 	// assumes is the current path's branch-assumption stack. `when` pushes its
@@ -579,7 +587,7 @@ func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite)
 	if d == nil || !d.Trusted {
 		return
 	}
-	if c.allowUnauditedTrusted {
+	if c.allowUnauditedTrusted || tokenCoversForeign(c.grantTokens, d.Name) {
 		return
 	}
 	grant, ok := c.auditedForeigns[d.Name]

@@ -128,6 +128,7 @@ type Project struct {
 	// records when a grant is declaration-only.
 	auditBinaryPins       map[string]string
 	allowUnauditedTrusted bool
+	grantTokens           []GrantToken
 	// auditHint explains a refused sibling grant on an E_FOREIGN diagnostic.
 	auditHint string
 }
@@ -272,6 +273,10 @@ type ProjectOptions struct {
 	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
 	// without a grant; it also permits a sibling (agent-writable) grant file.
 	AllowUnauditedTrusted bool
+	// GrantTokens are the valid per-run BELAY_GRANTS tokens (M42 b3). They
+	// satisfy audited-foreign needs for this run without a `.belay-audit`
+	// hash; the standing file remains the pinned tier.
+	GrantTokens []GrantToken
 }
 
 // LoadProjectInWorld loads a project targeting one capability world (M18b).
@@ -320,6 +325,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		auditGrants:           grants,
 		auditBinaryPins:       binaryPins,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
+		grantTokens:           opts.GrantTokens,
 		auditHint:             auditHint,
 	}
 	// Pass 1: parse every file so the foreign table is available to body
@@ -472,6 +478,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			// M22 audited-foreigns gate.
 			AuditedForeigns:       p.auditGrants,
 			AllowUnauditedTrusted: p.allowUnauditedTrusted,
+			GrantTokens:           p.grantTokens,
 			AuditHint:             p.auditHint,
 		})
 		pf.Errors = append(pf.Errors, pf.Result.Errors...)

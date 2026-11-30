@@ -159,6 +159,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if line := policyArgonDuplicateLine(policy); line != "" {
 		fmt.Fprintln(stderr, line)
 	}
+	for _, line := range policySessionTTLLines(policy) {
+		fmt.Fprintln(stderr, line)
+	}
+	if line := authTTLDeprecationLine(); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
 	// The Argon2 ceiling is policy authority, not ambient environment. A run
 	// that forwards BELAY_ARGON_MAX_MIB by name must declare `argon_max_mib`
 	// in the policy; otherwise the shell value would be the authority.
@@ -183,10 +189,14 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// the source file, not from the caller's working directory.
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: *allowUnaudited,
+		GrantTokens:           policy.Tokens,
 	})
 	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
 		return 2
+	}
+	for _, line := range unusedGrantLines(project, policy, governed) {
+		fmt.Fprintln(stderr, line)
 	}
 	pf := project.Files[0]
 	f := pf.AST
@@ -243,6 +253,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	env := envAllowlist(foreignEnv)
+	// T7: the ambient auth TTL is inert. The policy-owned value is the
+	// authority, forwarded under the same foreign-facing name; the deprecation
+	// line above says so when the shell still sets it.
+	if env != nil {
+		delete(env, "BELAY_AUTH_TTL_SECONDS")
+	}
 	if policy.ArgonMaxMiB > 0 {
 		// The policy value wins over an ambient name; the ceiling is the
 		// human's reviewed number, not whatever the shell happens to hold.
@@ -250,6 +266,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			env = map[string]string{}
 		}
 		env["BELAY_ARGON_MAX_MIB"] = strconv.Itoa(policy.ArgonMaxMiB)
+	}
+	if policy.SessionTTLSeconds > 0 {
+		if env == nil {
+			env = map[string]string{}
+		}
+		env["BELAY_AUTH_TTL_SECONDS"] = strconv.Itoa(policy.SessionTTLSeconds)
 	}
 	harness := &interp.Harness{
 		Binaries:           map[string]string(foreigns),

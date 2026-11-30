@@ -3703,3 +3703,74 @@ The consent model is unchanged from batch 1:
 
 Batch 3 is the environment grant, and batch 4 is the sealed defaults and the
 landing.
+
+## M42 batch 3: the environment grant
+
+Batch 3 adds the second consent tier. The standing `.belay-policy` file is the
+**don't-ask-again** tier: a human reviewed it above the source, and it covers
+every run in the repository. A per-run token is the **this-run-only** tier: it
+arrives in the run environment, names exactly what it covers, and expires.
+
+### The token
+
+`BELAY_GRANTS` is a JSON array. The shape is deliberately dumb — who/what/
+where/until, with no policy grammar:
+
+```json
+[
+  {
+    "capability": "--fs-real",
+    "scope": "world local: data/",
+    "expires_at": 1767225600,
+    "source": "deploy:release-42"
+  }
+]
+```
+
+- `capability` is the governed authority (`--fs-real`, `--allow-unaudited-trusted`,
+  `trusted foreign`, ...). It may be spelled with or without the leading `--`.
+- `scope` is where it applies. `*` or an empty string is a wildcard; otherwise
+  matching is the same substring rule the request artifact uses (`local` covers
+  `world local: data/`).
+- `expires_at` is unix seconds. It is **required**: a grant must say until.
+- `source` is provenance for the human and the preamble, not authority.
+
+Resolution order is the environment then the standing file. `GrantsFlag` and
+`Covers` consult both tiers; a per-run token covers only the invocation that
+carried it. `--fs-real` and audited-foreign needs both resolve against both
+tiers. The checker never reads a grant from an agent-writable path: only the
+process environment and the upward-resolved `.belay-policy`/`.belay-audit`
+files are sources.
+
+### TTL and revocation
+
+`expires_at` is checked when the policy resolves, before any grant is honoured.
+An expired token is **absent** and produces a loud `E_POLICY` diagnostic naming
+the capability, scope, expiry, and source; the run door exits 2, like the other
+policy refusals. Malformed JSON, a missing capability, or a missing expiry is
+the same fail-closed shape. TTL is the only revocation in v1: there is no
+revocation list, no refresh, and no re-signing path.
+
+A per-run token that matches no real need is reported as **unused** (“nothing
+unaccounted”). Standing policy grants are not called unused: they are the
+reusable tier and may cover another program.
+
+### T7: the session TTL is policy-owned
+
+The ambient `BELAY_AUTH_TTL_SECONDS` knob is retired as authority. The human
+policy declares `session_ttl_seconds N` (validated to 1..86400 seconds); the
+driver forwards that value to the trusted auth foreign. If the ambient variable
+is still set, the driver prints a loud deprecation and ignores it. An invalid or
+duplicate policy value keeps the auth core's default in force and is reported
+loudly.
+
+### Transport
+
+v1 transport is **UNSIGNED**. The token shape is the contract; a deployment
+that needs origin proof bolts on a signing service as a follow-up module arc —
+the same pattern the auth core uses (a small audited module behind a declared
+interface, not a new policy grammar in the checker). Until then the environment
+is the authority boundary, exactly as `.belay-policy` is a location-restricted
+convention rather than a signature.
+
+Batch 4 is the sealed defaults and the landing.
