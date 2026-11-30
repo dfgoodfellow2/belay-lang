@@ -280,6 +280,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// M42 batch 2: a run that exercises a governed authority also emits the
+	// claim headline before the grant lines. The human (or the online-chat
+	// permission prompt) sees what the program will do before it does it.
+	if len(governed) > 0 {
+		for _, line := range check.RenderHeadline(check.HeadlineForProject(project, policy, *fsReal)) {
+			if _, err := fmt.Fprintln(stdout, line); err != nil {
+				fmt.Fprintf(stderr, "belay run: write headline: %v\n", err)
+				return 1
+			}
+		}
+	}
+
 	// M39/S2: every governed grant is recorded with the human-owned file that
 	// pre-authorized it. The lines precede any body effect, so the executing
 	// artifact's authority is auditable from its own output.

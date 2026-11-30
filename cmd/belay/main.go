@@ -315,9 +315,11 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	world := fs.String("world", "demo", "capability world to check against (M18b); `demo` is the gym profile")
 	allowUnaudited := fs.Bool("allow-unaudited-trusted", false, "accept `foreign trusted` without a `.belay-audit` grant (deliberate escape; M22)")
 	obligations := fs.Bool("obligations", false, "write obligations.json: every unproven claim as the agent's work list (M33)")
+	headline := fs.Bool("headline", false, "print the M42 claim headline: what this program will do, in plain language")
+	headlineJSON := fs.Bool("headline-json", false, "print the M42 claim headline as machine-readable JSON")
 	diagLog := fs.String("diag-log", "", "append check diagnostics to a local JSONL file: {id, code, surface} (M33; opt-in, local-only)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--diag-log FILE] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [file ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -393,10 +395,11 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
+	wantHeadline := *headline || *headlineJSON
 	var obligationsOut []check.Obligation
 	for _, pf := range project.Files {
 		obligationsOut = append(obligationsOut, check.ObligationsForFile(pf.Name, pf.Result)...)
-		if len(pf.Errors) > 0 {
+		if len(pf.Errors) > 0 || wantHeadline {
 			continue
 		}
 		if err := enc.Encode(summary{File: pf.Name, Decls: pf.Decls, OK: true, RouteLaw: project.RouteLaw, FieldChecks: allFieldChecks(pf.Result), Claims: contractClaims(pf.Result)}); err != nil {
@@ -409,6 +412,27 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// and the human policy, never from agent prose. A grant request never
 	// changes the exit code; it is a request, not a verdict.
 	obligationsOut = append(obligationsOut, check.GrantRequests(project, policy)...)
+
+	// M42 batch 2: the claim headline is the consent surface. `check` has no
+	// --fs-real, so the tier is derived from the world and the policy; `run`
+	// passes its actual selection.
+	if wantHeadline {
+		h := check.HeadlineForProject(project, policy, false)
+		if *headline {
+			for _, line := range check.RenderHeadline(h) {
+				fmt.Fprintln(stdout, line)
+			}
+		}
+		if *headlineJSON {
+			hj := json.NewEncoder(stdout)
+			hj.SetEscapeHTML(false)
+			hj.SetIndent("", "  ")
+			if err := hj.Encode(h); err != nil {
+				fmt.Fprintf(stderr, "belay check: write headline: %v\n", err)
+				code = atLeast(code, 1)
+			}
+		}
+	}
 
 	// M33: the obligations list is a first-class named artifact, derived from
 	// the same claims and FieldChecks the summary already carries. Writing it

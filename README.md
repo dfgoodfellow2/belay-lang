@@ -1424,6 +1424,27 @@ empty list, request-id stability across runs and renamed files, and the
 `E_POLICY` request artifact. Batch 2 is the headline, batch 3 the environment
 grant, and batch 4 the sealed defaults and landing.
 
+## Status: M42 batch 2 (the claim headline)
+
+Batch 2 adds the **claim headline**: a deterministic, machine-derived compact
+summary of what the checked program will do. It is the consent surface a human
+reads before a run, and the thing an online-chat deployment renders as its
+permission prompt. It closes T8's compact-handoff gap.
+
+| Piece | State |
+|---|---|
+| `check/headline.go`: `HeadlineForProject(project, policy, realFS)` projects routes, world/tier, capabilities, requests, grants, laws, and obligation counts | done (M42 b2) |
+| Route line from the derived route law: total, public, public_write, and the law text | done (M42 b2) |
+| World/tier line: sandboxed gym, real-filesystem world, or check-time only | done (M42 b2) |
+| Capabilities rendered in plain language (`filesystem access (FsCapability)`) plus batch-1 requests and satisfied grants | done (M42 b2) |
+| `belay check --headline` prints the plain form; `--headline-json` prints the same struct as JSON | done (M42 b2) |
+| A governed `belay run` emits the headline in its preamble before the grant and fs lines | done (M42 b2) |
+| Byte-identical output for the same program: sorted capabilities, fixed obligation class order, derivation-ordered requests | done (M42 b2) |
+
+Tests pin the route/public_write/fs lines, the sandboxed tier, the law class,
+JSON shape, run-preamble inclusion, and identical output across runs. Batch 3
+is the environment grant, and batch 4 is the sealed defaults and landing.
+
 ## Status: M34
 
 | Piece | State |
@@ -2483,6 +2504,11 @@ belay/
                              #   requests (request_id/capability/scope/reason)
                              #   derived from fs roots, fs use, and trusted
                              #   foreigns — the agent can request, never grant
+  check/headline.go          # M42: the claim headline — a deterministic,
+                             #   machine-derived consent surface (routes,
+                             #   world/tier, capabilities, requests, grants,
+                             #   laws/obligations) for `check --headline` and
+                             #   the governed run preamble
   check/project.go           # multi-file project loading, cross-file resolution,
                              #   capability requirements, structural GET-safety (M18a),
                              #   module table/expose validation/qualified calls (M19),

@@ -3639,3 +3639,67 @@ the human to allow it — see obligations.json”).
 
 Batch 2 is the headline, batch 3 is the environment grant, and batch 4 is the
 sealed defaults and the landing.
+
+## M42 batch 2: the claim headline
+
+Batch 1 made a missing capability a structured request. Batch 2 turns the whole
+checked program into one **claim headline**: a compact, deterministic summary a
+non-expert can read before authorising a run. It is T8's compact machine-derived
+handoff, and it is the face of P1 — if the signature is the review surface, the
+headline is what the review surface says about *this deployment*.
+
+### What the headline contains
+
+Every line is projected from the program, its selected world, and the human
+grant files. Nothing is authored by the agent and nothing is free text.
+
+| Line | Source |
+|---|---|
+| routes | the derived route law: total, public, public_write, and the law text itself |
+| world / tier | the selected world; `demo` is the sandboxed gym, an fs-root world is real-filesystem-capable, a rootless project world is check-time only |
+| capabilities | authority heads required by signatures and satisfied call requirements, rendered with a short plain-language phrase |
+| needs | batch 1's un-granted requests (`request_id`, capability, scope, reason) |
+| granted | only policy/audit grants that actually cover a need the program has |
+| laws / obligations | central laws declared and obligation counts by class (`contract`, `law`, `field-claim-guard`, `runtime`) |
+| sampled | sampling counts when a door samples; `belay check` does not, so it is omitted there |
+
+The plain form is what a human reads:
+
+```text
+headline: report.belay
+  routes: 1 route, 0 public, 1 public_write — no_route_without_identity: ...
+  world: local — real filesystem (declared roots)
+  declared roots: data/
+  capabilities: filesystem access (FsCapability)
+  needs:
+    --fs-real — the report route reads `notes/report.txt` under the world's `data/` root
+  laws: 0 declared
+  obligations: contract 0, law 0, field-claim-guard 0, runtime 0
+```
+
+The machine form is the same `check.Headline` struct as JSON. `belay check
+--headline` prints the plain form; `--headline-json` prints the JSON. Both
+replace the ordinary check summary on stdout when selected, so the surface stays
+unambiguous. A governed `belay run` (a run that records `--fs-real`, `--as`, or
+another grant) prints the same headline in its preamble before the grant lines
+and before any body effect.
+
+### Stability and the consent model
+
+The headline is **byte-identical for the same program**. Every slice is ordered
+(capabilities sorted, requests in derivation order, obligations in the fixed
+class order); nothing iterates a map. The same property makes the online-chat
+permission prompt safe to diff: a changed headline means the program's authority
+claims changed, not that the renderer reordered them.
+
+The consent model is unchanged from batch 1:
+
+- **Local run: the human running the command is the consent.** The headline and
+  the grant preamble are the record of what that decision covered.
+- **Online chat: the claim headline is the permission prompt.** A chat surface
+  renders the headline — routes, tier, capabilities, needs, laws — as the thing
+  the human approves. The surface itself is the deployment's job; the language's
+  job is to make the claim legible and stable enough to prompt on.
+
+Batch 3 is the environment grant, and batch 4 is the sealed defaults and the
+landing.

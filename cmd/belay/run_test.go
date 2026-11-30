@@ -220,8 +220,13 @@ fn main(fs: FsCapability, out: PrintCapability) -> Bool
 	}
 	policyLine := fmt.Sprintf("policy: grant --fs-real pre-authorized by %s\n", policyPathFor(prog))
 	grant := fmt.Sprintf("fs: real host I/O confined to declared roots [%s]\n", resolvedRoot)
-	if realOut != policyLine+grant+want {
+	// M42 batch 2: a governed run also emits the claim headline before the
+	// grant lines, so the tail is the unchanged M39 preamble plus the result.
+	if !strings.HasSuffix(realOut, policyLine+grant+want) {
 		t.Fatalf("real stdout = %q, want the policy line, grant line, and %q", realOut, want)
+	}
+	if !strings.Contains(realOut, "headline:") || !strings.Contains(realOut, "world: local") {
+		t.Fatalf("real stdout = %q, want the M42 claim headline", realOut)
 	}
 	data, err := os.ReadFile(written)
 	if err != nil || string(data) != "hello" {
