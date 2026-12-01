@@ -1006,6 +1006,7 @@ Rules:
    | `Ordered` | n/a (value type) | `less(a: T, b: T) -> Bool` (three strict-order laws) |
    | `Audit` | yes | `count() -> Int`; `entries() -> List<AuditEntry>`; `record(event: Atom \| String) -> AuditEntry` |
    | `Clock` | yes | `iso() -> String`; `now() -> Int` |
+   | `Time` | yes | `now() -> Int` (epoch millis; one read verb, no formatting) |
    | `DbRead` | yes | `count() -> Int`; `row(id: Int) -> Result<Row, LookupError>`; `rows() -> List<Row>` |
    | `DbWrite` | no | extends `DbRead`; `delete(id: Int) -> Bool` |
    | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> Result<String, LookupError>` |
@@ -1023,6 +1024,7 @@ Rules:
    | `NetCapability` | `NetSend` |
    | `PrintCapability` | `Print` |
    | `RandomCapability` | `Random` |
+   | `TimeCapability` | `Time` |
 
    Composition follows the Go rule: a write interface extends its read half,
    so `DbWrite` carries `DbRead`'s methods and authority.
@@ -3627,11 +3629,56 @@ The transport fixtures join the existing waves. The corpus tools are `check`,
 **Named futures, not silent drops.** Cursor/keyset pagination (a stable total
 order, an opaque/signed token, a defined taint path for the client cursor),
 `Accept`/`406` negotiation, `application/problem+json`, optional/defaulted body
-fields, a decimal type for fractional JSON numbers, and the `TimeCapability`
-rider each have their own design question and are outside this arc. The
-remaining deferred transport work — public bind/TLS, streaming, multipart,
-compression, redirects, CORS, and cookies beyond `belay_session` — stays named
-in the design note.
+fields, and a decimal type for fractional JSON numbers each have their own
+design question and are outside this arc (the `TimeCapability` rider is now T-4
+below). The remaining deferred transport work — public bind/TLS, streaming,
+multipart, compression, redirects, CORS, and cookies beyond `belay_session` —
+stays named in the design note.
+
+### T-4: the time capability (read-only, tiered sourcing)
+
+The `time` family is the deployment-facing clock read. It is a declared
+capability parameter like `db`/`fs` (A2: declared, never ambient), and it has
+**one verb**: `t.now() -> Int`, epoch milliseconds. There is no `Date` type, no
+formatting, and no setter. A program reads time; it never sets, skews, or
+chooses the source (D-T-b). The source is selected by the **harness at
+construction**, before the program runs.
+
+| Tier | `t.now()` source | Properties |
+|---|---|---|
+| gym (`belay run`/`check`) | the gym's logical clock — the same sequence `clock.now` reads | one observation per call, advances `clockStepMillis` (1 s); an identical program replays byte-for-byte, including fuel |
+| serve (local) | the deployment's wall clock, injected by the harness (`SetWallClock`) | live, epoch millis, floored monotonic (a backward wall step returns the last value); the per-request R4 step still advances `clock` |
+| attested (TR-3 data tier) | the deployment authority — the same host clock the foreign uses | serve injects it; a v2 scope omits `now` and the foreign stamps liveness with that same authority, so `time` and scope expiry do not fork |
+
+**The clock reconciliation.** `clock` remains the **gym-internal deterministic
+alias**: its `now`/`iso` verbs read the logical clock and are what traces and
+fixtures record. `time` is the **deployment-facing family**: a deployment
+program reads `time.now`, and serve supplies its source. Within a tier the two
+share one source — the gym tier's `time.now` is exactly `clock.now`'s logical
+sequence (one observation per call), and the serve tier's `clock` still steps
+per request while `time` reads the wall. They cannot fork into two authorities,
+because only the harness picks the source and `clock` is documented as the
+logical alias rather than a second deployment clock. This was the smaller
+change: absorbing `clock` would break the existing deterministic fixtures for no
+security gain.
+
+**Read-only by type.** `Time` declares only `now`; there is no `set`, `skew`,
+`advance`, or `sleep` verb, and no ambient `BELAY_*` variable feeds it. The
+source is a construction-time property of the `Gym`, reachable only from the
+harness; the checked surface offers no mutation (D-T-b).
+
+**Authority time stays out (D-T-c).** Session expiry, CSRF windows, and the
+login attempt budget remain **harness/foreign-owned**. They are evaluated
+against the harness clock and the session store, not against anything a program
+can influence through `time.now`. The capability is an observation, not a
+handle on the authority clock: reading it cannot extend a session, satisfy a
+CSRF window, or reset a login budget.
+
+**Fixtures.** The corpus carries no socket runner, so the serve/attested halves
+are Go tests: the gym tier pins the replayable logical sequence
+(`interp/time_test.go`), and the socket test pins that `time.now` is live wall
+time and monotonic (`cmd/belay/serve_test.go`). `belay verbs` lists
+`time.now`, and `docs/BUILTINS.md` is generated from the same table.
 
 ### RUN-3: real data (the RowStore seam + belay-db)
 

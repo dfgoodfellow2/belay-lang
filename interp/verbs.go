@@ -172,7 +172,7 @@ func capabilityFamilies() []string {
 	// capabilityMethods recognizes exactly these families. Keep the list here
 	// rather than inferring from a method map because "net" deliberately has no
 	// methods in v1 (there is no network in the gym).
-	kinds := []string{"audit", "chan", "clock", "db", "fs", "identity", "print", "random", "spawn"}
+	kinds := []string{"audit", "chan", "clock", "db", "fs", "identity", "print", "random", "spawn", "time"}
 	sort.Strings(kinds)
 	return kinds
 }

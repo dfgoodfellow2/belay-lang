@@ -332,6 +332,26 @@ func BaseInterfaces() []*InterfaceDecl {
 			},
 		},
 		{
+			// Time is the DEPLOYMENT-facing clock read (time capability).
+			// It is deliberately one verb returning one integer: epoch
+			// milliseconds. There is no Date type, no formatting, and no
+			// setter. The program reads time; it never sets, skews, or
+			// chooses the source (D-T-b). The source is tier-selected by the
+			// harness: the gym's logical clock under `belay run`/`check`, the
+			// deployment's wall clock under `belay serve`, and the deployment
+			// authority in an attested tier (the same clock authority the
+			// TR-3 foreign uses).
+			//
+			// `Clock` (above) is the gym's deterministic alias used by traces
+			// and fixtures; `Time` is the family a deployment program reads.
+			// The two share one source within a tier, so they cannot fork.
+			Name: "Time",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "now", Return: typeName("Int")},
+			},
+		},
+		{
 			// Identity is the sole door to a Principal (M36a). It is
 			// deliberately NOT `binds_identity`: the login route must hold
 			// it before any Principal exists, and the audited core is the
@@ -665,6 +685,7 @@ func BaseCapabilityDecls() []*CapabilityDecl {
 		{Name: "PrintCapability", Interfaces: []string{"Print"}},
 		{Name: "RandomCapability", Interfaces: []string{"Random"}},
 		{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},
+		{Name: "TimeCapability", Interfaces: []string{"Time"}},
 	}
 }
 
@@ -721,6 +742,10 @@ func BaseWorlds() []*WorldDecl {
 				{Name: "PrintCapability", Interfaces: []string{"Print"}},
 				{Name: "RandomCapability", Interfaces: []string{"Random"}},
 				{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},
+				// The deployment-facing clock read. The demo world's source is
+				// the logical clock (replayable); serve injects the wall clock
+				// at construction. The program only ever reads it.
+				{Name: "TimeCapability", Interfaces: []string{"Time"}},
 			},
 		},
 	}

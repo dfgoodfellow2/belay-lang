@@ -44,6 +44,16 @@ type Gym struct {
 	clockAt int64    // number of clock observations so far
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 
+	// wallClock, when non-nil, is the deployment's wall-clock source injected
+	// by the harness at construction (serve calls SetWallClock). Nil keeps the
+	// gym's logical clock. The program can neither see nor set it: only the
+	// harness constructs a Gym, and no language surface mutates it (D-T-b).
+	// timeLast is the monotonic floor for wall readings so a program never
+	// observes the deployment clock moving backwards.
+	wallClock func() int64
+	timeLast  int64
+	timeSeen  bool
+
 	// M28b: the real-filesystem tier. fsRoots are the world's declared roots,
 	// resolved and content-checked at load; fsReal selects the real host
 	// filesystem (confined to those roots) instead of the virtual scratch map.
@@ -176,7 +186,7 @@ func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.
 func GymCapabilities() []string {
-	return []string{"fs", "db", "clock", "random", "print", "audit", "chan", "spawn", "identity"}
+	return []string{"fs", "db", "clock", "time", "random", "print", "audit", "chan", "spawn", "identity"}
 }
 
 // CapabilityFor binds one declared capability-typed parameter to a gym object.
@@ -274,6 +284,47 @@ func (g *Gym) SetSessionTTL(ms int64) {
 // clock.now observations exactly as before.
 func (g *Gym) AdvanceRequestClock() {
 	g.clockAt++
+}
+
+// SetWallClock injects the deployment's wall clock (epoch milliseconds) as the
+// source for the `time` family. It is the HARNESS's construction-time choice:
+// serve calls it; a program can never reach it, so the program never sets,
+// skews, or chooses its source (D-T-b). Passing nil restores the gym's logical
+// clock, which is the default for `belay run`/`check`.
+func (g *Gym) SetWallClock(fn func() int64) {
+	g.wallClock = fn
+	g.timeLast = 0
+	g.timeSeen = false
+}
+
+// TimeTier names the tier-selected source of `time.now`:
+//
+//   - "logical": the gym's replayable logical clock (run/check); the default;
+//   - "wall": the deployment's injected wall clock (serve, local tier);
+//   - "attested": the deployment authority — the same wall clock TR-3 treats
+//     as authoritative for scope liveness (serve, attested data tier).
+//
+// The tier is set by the deployment, never by the program.
+func (g *Gym) TimeTier() string {
+	if g.wallClock == nil {
+		return "logical"
+	}
+	if g.dataTrust.attested() {
+		return "attested"
+	}
+	return "wall"
+}
+
+// TimeSource is the human-readable form of TimeTier, for banners and tests.
+func (g *Gym) TimeSource() string {
+	switch g.TimeTier() {
+	case "attested":
+		return "deployment wall clock (attested; anchored to the TR-3 foreign's clock authority)"
+	case "wall":
+		return "deployment wall clock"
+	default:
+		return "gym logical clock"
+	}
 }
 
 // nowMillis is the gym's logical clock reading. It does not advance the clock;
@@ -444,6 +495,8 @@ func capabilityKind(head string) string {
 		return "audit"
 	case strings.Contains(h, "clock"):
 		return "clock"
+	case strings.Contains(h, "time"):
+		return "time"
 	case strings.Contains(h, "random"):
 		return "random"
 	case strings.Contains(h, "print"), strings.Contains(h, "output"):
@@ -501,6 +554,8 @@ func capabilityMethods(kind string) []string {
 		return append([]string{"count", "row", "rows"}, dbScopedVerbs...)
 	case "clock":
 		return []string{"iso", "now"}
+	case "time":
+		return []string{"now"}
 	case "random":
 		return []string{"int", "next"}
 	case "print":
@@ -548,6 +603,7 @@ func methodSignature(kind, method string) string {
 		"db.delete_for": "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
 		"clock.now":     "now() -> Int",
 		"clock.iso":     "iso() -> String",
+		"time.now":      "now() -> Int",
 		"random.next":   "next() -> Int",
 		"random.int":    "int(max: Int) -> Int",
 		"print.print":   "print(value) -> Unit",
@@ -631,6 +687,8 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 		return c.callDB(method, args, line, col)
 	case "clock":
 		return c.callClock(method, args, line, col)
+	case "time":
+		return c.callTime(method, args, line, col)
 	case "random":
 		return c.callRandom(method, args, line, col)
 	case "print":
@@ -895,6 +953,40 @@ func (c *gymCap) callClock(method string, args []Value, line, col int) (Value, *
 	if method == "iso" {
 		return StringValue(time.UnixMilli(ms).UTC().Format(time.RFC3339)), nil
 	}
+	return IntValue(ms), nil
+}
+
+// callTime implements the deployment-facing `time` family. It has one verb,
+// `now`, returning epoch milliseconds; there is no Date type, no formatting,
+// and no setter.
+//
+// The source is TIER-SELECTED and never program-chosen (D-T-b):
+//
+//   - gym tier (no injected wall clock): read the SAME logical clock
+//     clock.now reads, advancing one observation exactly like callClock, so a
+//     recorded sequence replays byte-for-byte;
+//   - wall/attested tier (serve injected the deployment clock): return the
+//     injected reading, floored at the last value so the program never sees
+//     time run backwards. The per-request R4 step still advances `clock`; the
+//     two families share one authority per tier and cannot fork.
+func (c *gymCap) callTime(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	if method != "now" {
+		return nil, belayerr.Runtime(line, col, "capability `time` has no method `"+method+"`")
+	}
+	if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
+		return nil, err
+	}
+	if c.g.wallClock != nil {
+		ms := c.g.wallClock()
+		if c.g.timeSeen && ms < c.g.timeLast {
+			ms = c.g.timeLast
+		}
+		c.g.timeLast = ms
+		c.g.timeSeen = true
+		return IntValue(ms), nil
+	}
+	ms := c.g.nowMillis()
+	c.g.clockAt++
 	return IntValue(ms), nil
 }
 

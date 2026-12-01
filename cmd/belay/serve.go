@@ -509,6 +509,12 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetDataTrust(trust)
+	// T-4: serve is the deployment tier for the `time` family. The harness
+	// injects the deployment's wall clock at construction; the program only
+	// reads it and can never set or choose the source (D-T-b). In an attested
+	// data tier this same clock is the authority TR-3 anchors scope liveness
+	// to (v2 scopes omit `now`; the foreign stamps its own clock).
+	gym.SetWallClock(func() int64 { return time.Now().UnixMilli() })
 	gym.SetFSRoots(roots)
 	// T7/R4: the policy's session_ttl_seconds is the gym tier's session
 	// lifetime too, not only the auth foreign's. The logical clock advances one

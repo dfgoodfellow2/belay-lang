@@ -218,7 +218,18 @@ func (b *lockedBuffer) String() string {
 // SetDataTrust installs the DECLARED data-plane tier before SetDBForeign. It
 // must be called before the child spawns; a later call does not re-sign an
 // already-running foreign.
-func (g *Gym) SetDataTrust(t DataTrust) { g.dataTrust = t }
+//
+// T-4: an attested tier also anchors the `time` capability to the deployment
+// authority. The same host clock that the TR-3 foreign stamps scope liveness
+// with (v2 scopes omit `now`) is injected here, so a program cannot read a
+// logical clock in an attested deployment. Local/gym tiers stay logical unless
+// serve injects its wall clock separately.
+func (g *Gym) SetDataTrust(t DataTrust) {
+	g.dataTrust = t
+	if t.attested() && g.wallClock == nil {
+		g.SetWallClock(func() int64 { return time.Now().UnixMilli() })
+	}
+}
 
 // DataTrust reports the data-plane tier in force (local when unset), for the
 // run/serve tier preamble.

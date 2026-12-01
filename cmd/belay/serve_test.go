@@ -45,6 +45,12 @@ route GET /tick public
   clock.now()
 }
 
+route GET /now public
+  (t: TimeCapability) -> Int
+{
+  t.now()
+}
+
 route POST /student/:id/write
   (p: Principal<Student, Write>, id: Int) -> Result<Int, AuthError>
 {
@@ -696,7 +702,53 @@ func TestServeClockStepsPerRequestDeterministic(t *testing.T) {
 	}
 }
 
-// tickMillis performs one GET /tick and returns the observed logical millis.
+// TestServeTimeIsWallClock pins the serve tier of the time capability: the
+// harness injects the deployment wall clock at construction, so `time.now`
+// returns a live wall instant (not the gym's logical epoch) and is monotonic.
+// It also pins that the source is readable as the "wall" tier.
+func TestServeTimeIsWallClock(t *testing.T) {
+	rt := newServeRuntime(t, "--listen")
+	if got := rt.gym.TimeTier(); got != "wall" {
+		t.Fatalf("serve TimeTier = %q, want wall", got)
+	}
+	base := startHandler(t, rt)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	before := time.Now().UnixMilli()
+	first := nowMillis(t, client, base)
+	if first < before {
+		t.Fatalf("serve time.now = %d, want >= wall %d (logical epoch would be stale)", first, before)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	second := nowMillis(t, client, base)
+	if second < first {
+		t.Fatalf("serve time.now ran backwards: %d then %d", first, second)
+	}
+	if second == first {
+		t.Fatalf("serve time.now did not advance across 5ms of wall time: %d", first)
+	}
+}
+
+// nowMillis performs one GET /now and returns the observed wall millis.
+func nowMillis(t *testing.T, client *http.Client, base string) int64 {
+	t.Helper()
+	resp, err := client.Get(base + "/now")
+	if err != nil {
+		t.Fatalf("GET /now: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("now status = %d, body %q", resp.StatusCode, body)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+	if err != nil {
+		t.Fatalf("now body %q is not an integer: %v", body, err)
+	}
+	return n
+}
+
 func tickMillis(t *testing.T, client *http.Client, base string) int64 {
 	t.Helper()
 	resp, err := client.Get(base + "/tick?x=1")

@@ -303,6 +303,7 @@ var interfaceKinds = map[string]string{
 	"Print":    "print",
 	"Random":   "random",
 	"Spawn":    "spawn",
+	"Time":     "time",
 }
 
 // buildWorldTables derives the runtime capability tables from the declarations:

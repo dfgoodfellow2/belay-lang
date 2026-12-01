@@ -191,6 +191,12 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 | `spawn.poll` | `poll(t: task) -> TaskStatus` | - |
 | `spawn.spawn` | `spawn(name: String, args...) -> task` | - |
 
+### `time`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `time.now` | `now() -> Int` | - |
+
 
 ## Governed flags
 

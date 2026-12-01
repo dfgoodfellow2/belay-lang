@@ -1840,11 +1840,28 @@ transport class.
 | Status vocabulary stated once: `200/201/204/400/401/403/404/409/413/415/422/500`, each selected only by a declared `Result`/`Reply` case (the table is in GRAMMAR T-3) | done (T-3) |
 | Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 100/100) |
 | Attack-taxonomy transport class: body-shape oracle, header injection via `Location`, over-clamp pagination, negotiation ambiguity — each closed or documented | done (T-3) |
-| Cursor/keyset pagination, `Accept`/`406`, `application/problem+json`, optional fields, a decimal type, the `TimeCapability` rider | named future (not T-3) |
+| Cursor/keyset pagination, `Accept`/`406`, `application/problem+json`, optional fields, a decimal type | named future (not T-3) |
+| The `TimeCapability` rider | landed as T-4 (below) |
 
 The arc is complete: T-1 (JSON body binding), T-2 (the closed response
 surface), T-3 (pagination, negotiation, honesty). The named futures above are
 separate designs, not silent omissions.
+
+## Status: T-4 (the time capability — read-only, tiered sourcing)
+
+The ratified `TimeCapability` rider lands as its own family: a declared
+`TimeCapability` parameter with one verb, `now() -> Int` (epoch millis). The
+program reads time; it never sets, skews, or chooses the source. The harness
+selects the source at construction.
+
+| Piece | State |
+|---|---|
+| `Time` Base interface + `TimeCapability` head, provided by the demo world; `time.now() -> Int` in the dispatch, signature, and `belay verbs` tables | done (T-4) |
+| Tiered sourcing: gym = the replayable logical clock (one observation per call, byte-identical reruns); serve = the harness-injected wall clock; attested = the deployment authority, the same host clock TR-3 anchors scope liveness to | done (T-4) |
+| Read-only by type: no `set`/`skew`/`advance` verb and no ambient env source; the source is a harness-only construction property (D-T-b) | done (T-4) |
+| Authority time stays out (D-T-c): session expiry, CSRF windows, and the login attempt budget stay harness/foreign-owned and cannot be influenced through `time.now` | stated (T-4) |
+| Clock reconciliation: `clock` is the gym-internal deterministic alias; `time` is the deployment-facing family; one shared source per tier, so they do not fork | documented (GRAMMAR T-4) |
+| Tests: gym logical replay (`interp/time_test.go`), serve live/monotonic wall time and the wall tier (`cmd/belay/serve_test.go`), attested anchor, the BUILTINS completeness pin | done (T-4) |
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
