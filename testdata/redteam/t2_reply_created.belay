@@ -1,0 +1,17 @@
+# T-2 red-team pin: Reply.created carries its body and Location through the
+# non-socket mapping (the socket sends the header; run prints the value).
+enum Conflict {
+  duplicate
+}
+
+type Account {
+  id: Int
+}
+
+route POST /created public_write
+  (n: Int)
+  -> Reply<Account, Conflict>
+  requires at_most(10, n)
+{
+  Reply.created(value: Account(id: n), location: "/accounts/" ++ n.to_str())
+}

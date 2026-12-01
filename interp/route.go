@@ -486,11 +486,17 @@ func isTaintedType(t *syntax.Type) bool {
 // mode (RUN-2) reuses this mapping: transport changes, semantics do not.
 const (
 	RouteStatusOK           = 200
+	RouteStatusCreated      = 201
+	RouteStatusNoContent    = 204
 	RouteStatusBadRequest   = 400
 	RouteStatusUnauthorized = 401
 	RouteStatusForbidden    = 403
 	RouteStatusNotFound     = 404
-	RouteStatusInternal     = 500
+	RouteStatusConflict     = 409
+	// RouteStatusUnprocessableEntity is the 422 the Reply.unprocessable case
+	// maps to: syntactically fine, semantically invalid.
+	RouteStatusUnprocessableEntity = 422
+	RouteStatusInternal            = 500
 
 	// T-1 request-body classes. 413 is the truthful answer for a body over the
 	// byte cap; 415 for an explicit non-JSON Content-Type on a JSON route. Both
@@ -499,54 +505,157 @@ const (
 	RouteStatusUnsupportedMediaType = 415
 )
 
-// RouteResponse is the non-socket response for one executed route. Value is set
-// for a 200; Error names the stable public outcome for a mapped failure. A 500
-// deliberately carries no internal detail.
+// RouteResponse is the mapped response for one executed route.
+//
+// Value is set for a 200/201; Error names the stable public outcome for a
+// mapped failure. Location is the 201 Location header (a clean String the
+// adapter still validates). JSON marks a body that must be rendered as JSON
+// regardless of the route kind (a Reply on a form route). LogReason is
+// operator-only: it carries the conflict/unprocessable reason to the log and is
+// NEVER written to the network body (the anti-oracle rule). A 500 deliberately
+// carries no internal detail.
 type RouteResponse struct {
-	Status int
-	Value  Value
-	Error  string
+	Status    int
+	Value     Value
+	Error     string
+	Location  string
+	JSON      bool
+	LogReason string
 }
 
-// MapRouteResponse applies D-RESP:
+// enumPayloadAt returns one payload of an EnumValue by index, tolerating the
+// legacy single-Payload field.
+func enumPayloadAt(e EnumValue, i int) Value {
+	ps := e.PayloadValues()
+	if i >= 0 && i < len(ps) {
+		return ps[i]
+	}
+	return nil
+}
+
+// enumPayloadString returns a String payload, or "" when the payload is not a
+// String. Location is declared `String` in Reply.created; a non-string value
+// can only come from a hand-built program, so it falls through to the adapter's
+// validation and becomes a loud server fault.
+func enumPayloadString(e EnumValue, i int) string {
+	if s, ok := enumPayloadAt(e, i).(StringValue); ok {
+		return string(s)
+	}
+	return ""
+}
+
+// baseReplyType is the Base response enum's name (T-2).
+const baseReplyType = "Reply"
+
+// MapRouteResponse applies D-RESP. One mapping serves the non-socket and socket
+// forms: transport changes, status/body semantics do not.
 //
-//	Result.ok(v)                       -> 200, v
-//	Result.err(AuthError.denied)       -> 401 (no credential / bad credential)
-//	Result.err(AuthError.expired)      -> 401 (the session ended: re-authenticate)
-//	Result.err(AuthError.csrf)         -> 403 (authenticated, action forbidden)
-//	Result.err(LookupError.missing)    -> 404
-//	anything else (including other Result.err cases) -> coarse 500
+//	Result.ok(v)                          -> 200, v
+//	Result.err(AuthError.denied)          -> 401
+//	Result.err(AuthError.expired)         -> 401
+//	Result.err(AuthError.csrf)            -> 403
+//	Result.err(LookupError.missing)       -> 404
+//	Result.err(DbError.conflict)          -> 409
+//	Result.err(DbError.stale)             -> 409 (coarse, same body as conflict)
 //
-// The AuthError mapping is the identity enum's own distinction, carried to the
-// outward status: an ended session and an unrecognized credential are both
-// "authenticate again" (401), while a CSRF refusal is an authenticated request
-// that may not perform the action (403). AuthError.locked, .missing, and
-// .unavailable stay coarse 500: they name verifier/account state the client
-// must not be able to probe (no account-existence oracle).
+//	Reply.ok(v)                           -> 200
+//	Reply.created(v, location)            -> 201 + Location
+//	Reply.no_content                      -> 204, no body
+//	Reply.conflict(reason)                -> 409 (reason logged, never sent)
+//	Reply.unprocessable(reason)           -> 422 (reason logged, never sent)
+//	Reply.err(reason)                     -> the Result.err mapping above
 //
-// A non-Result route value is a successful body and maps to 200.
+// anything else (including other Result.err cases and unknown Reply shapes)
+// -> coarse 500 with no internal detail.
+//
+// The AuthError mapping is the identity enum's own distinction: an ended session
+// and an unrecognized credential are both "authenticate again" (401), while a
+// CSRF refusal is an authenticated request that may not perform the action
+// (403). AuthError.locked, .missing, and .unavailable stay coarse 500: they
+// name verifier/account state the client must not be able to probe (no
+// account-existence oracle). DbError.conflict and .stale share one coarse 409
+// body so a stale write is not a separate oracle.
+//
+// A non-Result, non-Reply route value is a successful body and maps to 200.
 func MapRouteResponse(v Value) RouteResponse {
-	if e, ok := v.(EnumValue); ok && e.Type == baseResultType {
-		switch e.Case {
-		case "ok":
-			return RouteResponse{Status: RouteStatusOK, Value: e.Payload}
-		case "err":
-			if p, ok := e.Payload.(EnumValue); ok {
-				switch {
-				case p.Type == "AuthError" && p.Case == "denied":
-					return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.denied"}
-				case p.Type == "AuthError" && p.Case == "expired":
-					return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.expired"}
-				case p.Type == "AuthError" && p.Case == "csrf":
-					return RouteResponse{Status: RouteStatusForbidden, Error: "AuthError.csrf"}
-				case p.Type == baseLookupErrorType && p.Case == "missing":
-					return RouteResponse{Status: RouteStatusNotFound, Error: "LookupError.missing"}
-				}
-			}
-			return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+	if e, ok := v.(EnumValue); ok {
+		switch e.Type {
+		case baseResultType:
+			return mapResultEnum(e)
+		case baseReplyType:
+			return mapReplyEnum(e)
 		}
 	}
 	return RouteResponse{Status: RouteStatusOK, Value: v}
+}
+
+// mapResultEnum maps a `Result<T, E>` outcome through the D-RESP table.
+func mapResultEnum(e EnumValue) RouteResponse {
+	switch e.Case {
+	case "ok":
+		return RouteResponse{Status: RouteStatusOK, Value: enumPayloadAt(e, 0)}
+	case "err":
+		return mapRouteErr(enumPayloadAt(e, 0))
+	}
+	return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+}
+
+// mapReplyEnum maps the closed Reply<T, E> response vocabulary. The status
+// lives in the case; there is no integer or header map to choose. A conflict or
+// unprocessable reason is carried to the operator log only, never the body.
+func mapReplyEnum(e EnumValue) RouteResponse {
+	switch e.Case {
+	case "ok":
+		return RouteResponse{Status: RouteStatusOK, Value: enumPayloadAt(e, 0), JSON: true}
+	case "created":
+		return RouteResponse{
+			Status:   RouteStatusCreated,
+			Value:    enumPayloadAt(e, 0),
+			Location: enumPayloadString(e, 1),
+			JSON:     true,
+		}
+	case "no_content":
+		return RouteResponse{Status: RouteStatusNoContent, JSON: true}
+	case "conflict":
+		return RouteResponse{
+			Status:    RouteStatusConflict,
+			Error:     "Conflict",
+			JSON:      true,
+			LogReason: "Reply.conflict(" + Render(enumPayloadAt(e, 0)) + ")",
+		}
+	case "unprocessable":
+		return RouteResponse{
+			Status:    RouteStatusUnprocessableEntity,
+			Error:     "Unprocessable",
+			JSON:      true,
+			LogReason: "Reply.unprocessable(" + Render(enumPayloadAt(e, 0)) + ")",
+		}
+	case "err":
+		resp := mapRouteErr(enumPayloadAt(e, 0))
+		resp.JSON = true
+		return resp
+	}
+	return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+}
+
+// mapRouteErr maps an expected error value to the outward status/body. Every
+// unmapped case falls through to the coarse 500.
+func mapRouteErr(p Value) RouteResponse {
+	if e, ok := p.(EnumValue); ok {
+		switch {
+		case e.Type == "AuthError" && e.Case == "denied":
+			return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.denied"}
+		case e.Type == "AuthError" && e.Case == "expired":
+			return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.expired"}
+		case e.Type == "AuthError" && e.Case == "csrf":
+			return RouteResponse{Status: RouteStatusForbidden, Error: "AuthError.csrf"}
+		case e.Type == baseLookupErrorType && e.Case == "missing":
+			return RouteResponse{Status: RouteStatusNotFound, Error: "LookupError.missing"}
+		case e.Type == "DbError" && (e.Case == "conflict" || e.Case == "stale"):
+			return RouteResponse{Status: RouteStatusConflict, Error: "Conflict"}
+		}
+	}
+	return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
 }
 
 // MapAuthError maps one AuthError case through MapRouteResponse. The transport

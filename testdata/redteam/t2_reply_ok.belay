@@ -1,0 +1,10 @@
+# T-2 red-team pin: Reply.ok reaches the deterministic run surface as a 200.
+enum Conflict {
+  duplicate
+}
+
+route GET /ok public
+  -> Reply<Int, Conflict>
+{
+  Reply.ok(7)
+}

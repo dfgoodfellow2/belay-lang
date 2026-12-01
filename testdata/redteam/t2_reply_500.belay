@@ -1,0 +1,11 @@
+# T-2 red-team pin: a Reply.err the mapper does not recognize stays the opaque
+# coarse 500, naming nothing.
+enum Conflict {
+  duplicate
+}
+
+route GET /boom public
+  -> Reply<Int, Conflict>
+{
+  Reply.err(Conflict.duplicate)
+}

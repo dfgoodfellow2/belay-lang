@@ -565,11 +565,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 			return 4
 		}
 		resp := interp.MapRouteResponse(value)
-		if resp.Status == interp.RouteStatusOK {
+		switch resp.Status {
+		case interp.RouteStatusOK, interp.RouteStatusCreated:
+			// The non-socket form prints the body value. A 201's Location is a
+			// transport header and has no stdout rendering; the socket is the
+			// surface that sends it.
 			if _, err := fmt.Fprintln(stdout, interp.Render(resp.Value)); err != nil {
 				fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 				return 1
 			}
+			return 0
+		case interp.RouteStatusNoContent:
+			// 204 has no body by definition.
 			return 0
 		}
 		// D-RESP non-socket form: a mapped failure is structured output with

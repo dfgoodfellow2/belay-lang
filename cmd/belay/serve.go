@@ -835,6 +835,10 @@ func (rt *serveRuntime) handler() http.Handler {
 }
 
 func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
+	// T-2: every response, including 404/400/415/500 and 204, refuses MIME
+	// sniffing. The header is set before any path can write.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
 	// Matching reads only the immutable dispatch table, so it needs no lock.
 	route, bound, ok := rt.match(r)
 	if !ok {
@@ -904,24 +908,83 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// mutates shared runtime state (sessions, audit, clock, print, db) and the
 	// cookie mint happens under the lock; the response write happens after it
 	// is released, so a slow client cannot stall every other request.
-	status, value, errMsg, cookie := rt.run(route, params, jsonBody, session, clientAddress(r))
-	rt.noteTelemetry(strconv.Itoa(status))
-	if status == interp.RouteStatusBadRequest {
+	resp, cookie := rt.run(route, params, jsonBody, session, clientAddress(r))
+	rt.noteTelemetry(strconv.Itoa(resp.Status))
+	if resp.Status == interp.RouteStatusBadRequest {
 		rt.noteTelemetry(tel.ServeClientFault)
+	}
+	// T-2: a conflict/unprocessable reason is operator-only. It is written to
+	// the log here and NEVER enters the network body (the anti-oracle rule).
+	if resp.LogReason != "" {
+		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, resp.LogReason)
 	}
 	if cookie != nil {
 		http.SetCookie(w, cookie)
 	}
-	if status == interp.RouteStatusOK {
-		body := interp.Render(value)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		if _, err := fmt.Fprintln(w, body); err != nil {
+	rt.writeRouteResult(w, route, resp)
+}
+
+// writeRouteResult writes one mapped response. Content-Type is derived, never
+// chosen by the route: a JSON-body route or any Reply outcome is
+// `application/json`; a form route's 200 stays `text/plain`. A 204 carries no
+// body and no Content-Type. A 201's Location is validated here (defense in
+// depth): it must be a rooted relative path with no CR/LF or other control
+// byte. A bad value is a server bug, refused loud with a logged 500.
+func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Route, resp interp.RouteResponse) {
+	switch {
+	case resp.Status == interp.RouteStatusNoContent:
+		// No body, no Content-Type (RFC 9110).
+		w.WriteHeader(resp.Status)
+	case resp.Status == interp.RouteStatusCreated:
+		if !validLocation(resp.Location) {
+			label := "<unknown route>"
+			if route != nil {
+				label = route.Method + " " + route.Path
+			}
+			fmt.Fprintf(rt.log, "belay serve: %s: refusing invalid Location %q\n", label, resp.Location)
+			writeRouteError(w, interp.RouteStatusInternal, "internal")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Location", resp.Location)
+		w.WriteHeader(resp.Status)
+		if _, err := fmt.Fprintln(w, interp.RenderJSON(resp.Value)); err != nil {
 			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
 		}
-		return
+	case resp.Status == interp.RouteStatusOK:
+		jsonBody := (route != nil && route.BodyType != nil) || resp.JSON
+		if jsonBody {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(resp.Status)
+			if _, err := fmt.Fprintln(w, interp.RenderJSON(resp.Value)); err != nil {
+				fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(resp.Status)
+		if _, err := fmt.Fprintln(w, interp.Render(resp.Value)); err != nil {
+			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+		}
+	default:
+		writeRouteError(w, resp.Status, resp.Error)
 	}
-	writeRouteError(w, status, errMsg)
+}
+
+// validLocation enforces the 201 Location shape: a rooted relative path
+// (`/...`), never protocol-relative (`//...`), with no CR/LF or other control
+// byte that could split a header. It is deliberately strict; a bad value is a
+// server bug, not a client fault.
+func validLocation(loc string) bool {
+	if loc == "" || loc[0] != '/' || strings.HasPrefix(loc, "//") {
+		return false
+	}
+	for _, r := range loc {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // run executes one route under the shared-runtime lock. It re-validates the
@@ -936,7 +999,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 // wrong credential produces. A failed login increments the client's count
 // (saturating at the budget); a successful one clears it. The check and update
 // happen under rt.mu, so the serialized executor sees a consistent counter.
-func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonBody *interp.JSONValue, session *interp.SessionValue, client string) (status int, value interp.Value, errMsg string, cookie *http.Cookie) {
+func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonBody *interp.JSONValue, session *interp.SessionValue, client string) (resp interp.RouteResponse, cookie *http.Cookie) {
 	rt.mu.Lock()
 	// R4: the gym's logical clock advances exactly one step per request that
 	// reaches the runtime. The step is per-request-COUNT (the same unit
@@ -948,7 +1011,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 	login := interp.RouteAcceptsGuestSession(route)
 	defer func() {
 		if login {
-			switch status {
+			switch resp.Status {
 			case interp.RouteStatusUnauthorized:
 				rt.noteLoginFailureLocked(client)
 			case interp.RouteStatusOK:
@@ -961,8 +1024,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 	if login && rt.loginBudgetExceededLocked(client) {
 		rt.noteTelemetry(tel.ServeLoginBudgetTrip)
 		fmt.Fprintf(rt.log, "belay serve: login attempt budget %d reached for client %s; refusing with the uniform 401\n", serveLoginAttemptBudget, client)
-		resp := interp.MapAuthError("denied")
-		return resp.Status, nil, resp.Error, nil
+		return interp.MapAuthError("denied"), nil
 	}
 
 	if session != nil {
@@ -973,8 +1035,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 			// handle on the same observation, so the token map cannot retain a
 			// handle whose record the store already dropped.
 			rt.deleteSessionTokens(session.ID)
-			resp := interp.MapAuthError(authCase)
-			return resp.Status, nil, resp.Error, nil
+			return interp.MapAuthError(authCase), nil
 		}
 		session = &live
 	}
@@ -989,19 +1050,19 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, rerr.Code)
 		if rerr.IsJSONBodyFault() {
 			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
-			return interp.RouteStatusBadRequest, nil, "BadRequest.json", nil
+			return interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.json"}, nil
 		}
 		if rerr.IsClientFault() {
 			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
-			return interp.RouteStatusBadRequest, nil, "BadRequest.parameter", nil
+			return interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.parameter"}, nil
 		}
 		fmt.Fprintln(rt.log, "belay serve: client saw 500")
-		return interp.RouteStatusInternal, nil, "internal", nil
+		return interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}, nil
 	}
 
-	resp := interp.MapRouteResponse(value)
+	resp = interp.MapRouteResponse(value)
 	if resp.Status != interp.RouteStatusOK {
-		return resp.Status, nil, resp.Error, nil
+		return resp, nil
 	}
 	if s, ok := resp.Value.(interp.SessionValue); ok {
 		// D-SESS: a session-bearing result sets the cookie. The cookie carries
@@ -1009,7 +1070,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 		token, terr := rt.mintCookie(s)
 		if terr != nil {
 			fmt.Fprintf(rt.log, "belay serve: mint session cookie: %v\n", terr)
-			return interp.RouteStatusInternal, nil, "internal", nil
+			return interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}, nil
 		}
 		cookie = &http.Cookie{
 			Name:     serveCookieName,
@@ -1019,7 +1080,7 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 			SameSite: http.SameSiteLaxMode,
 		}
 	}
-	return interp.RouteStatusOK, resp.Value, "", cookie
+	return resp, cookie
 }
 
 // match maps the request's method and path onto a declared route. It iterates

@@ -1,0 +1,13 @@
+# T-2 red-team pin: Reply.created takes exactly two payloads. A one-payload
+# construction is refused at the check door.
+enum Conflict {
+  duplicate
+}
+
+route POST /created public_write
+  (n: Int)
+  -> Reply<Int, Conflict>
+  requires at_most(10, n)
+{
+  Reply.created(value: n)
+}

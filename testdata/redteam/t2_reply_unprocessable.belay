@@ -1,0 +1,11 @@
+# T-2 red-team pin: Reply.unprocessable maps to a coarse 422; the reason is
+# logged, not sent.
+enum Conflict {
+  duplicate
+}
+
+route GET /unprocessable public
+  -> Reply<Int, Conflict>
+{
+  Reply.unprocessable(Conflict.duplicate)
+}

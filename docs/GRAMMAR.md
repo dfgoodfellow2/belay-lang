@@ -3331,7 +3331,9 @@ value exactly as the non-socket form does: 200 value, 401 `AuthError.denied` or
 forbidden), 404 `LookupError.missing`, and coarse 500 for anything else. A
 transport miss (undeclared method/path, including a wrong-case method) is also
 404, and the adapter matches the method exactly as the route law declares it.
-No response body names a scope, a parameter, or an internal error.
+No response body names a scope, a parameter, or an internal error. T-2 extends
+this one table with the `Reply` cases and the two `DbError` rows (201/204/409/
+422 below); the socket still has no second mapping.
 
 **The cookie mint is harness-only.** A route that returns a session-bearing
 value (`Result.ok(session)` or a bare `Session`) sets
@@ -3453,9 +3455,78 @@ uses the same binder as the socket. The four request classes are:
 | no client fault (the body binds) | route's normal outcome | — |
 
 No JSON input can produce a 500: every rejection is a bounded client fault
-counted in the frame-rejection and client-fault telemetry classes. The response
-surface (statuses 201/204/409/422, `Location`, `nosniff`) is T-2, the next
-batch; T-1 changes the request seam only.
+counted in the frame-rejection and client-fault telemetry classes.
+
+### T-2: the response surface (a closed vocabulary, headers derived)
+
+T-2 closes the response seam. A route may return `Result<T, E>` (the unchanged
+200-only success shape) or `Reply<T, E>`, a Base enum whose cases are the only
+statuses a route may choose. There is no status integer and no header map: the
+status lives in the case, so "200 for an error" is unwritable.
+
+```belay
+enum Reply<T, E> {
+  ok(value: T)                    # 200
+  created(value: T, location: String)  # 201 + Location
+  no_content                      # 204
+  conflict(reason: E)             # 409
+  unprocessable(reason: E)        # 422
+  err(reason: E)                  # the existing coarse error map
+}
+```
+
+**The declared return type decides.** `-> Result<T, E>` keeps the original
+mapping; `-> Reply<T, E>` selects the richer one. `Reply.ok` maps exactly like
+`Result.ok`, so a route can switch forms without changing its success behavior.
+A multi-payload case is constructed positionally (`Reply.created(v, loc)`) or by
+declared name (`Reply.created(value: v, location: loc)`); arity is checked (two
+on `created`, one on the other payload cases, none on `no_content`). A nullary
+case of a parameterized enum (`Reply.no_content`) is a value under an expected
+`Reply<...>`; a bare use is `E_TYPE`.
+
+**D-RESP, one table for both forms.** `interp.MapRouteResponse` is the single
+mapping the non-socket `run` and the socket `serve` share.
+
+| Body value | Response |
+|---|---|
+| `Result.ok(v)` | 200 |
+| `Result.err(AuthError.denied)` / `.expired` | 401 |
+| `Result.err(AuthError.csrf)` | 403 |
+| `Result.err(LookupError.missing)` | 404 |
+| `Result.err(DbError.conflict)` / `.stale` | 409, coarse `Conflict` |
+| `Reply.ok(v)` | 200 |
+| `Reply.created(v, location)` | 201 + `Location: location` |
+| `Reply.no_content` | 204, no body |
+| `Reply.conflict(reason)` | 409, `{"status":409,"error":"Conflict"}` |
+| `Reply.unprocessable(reason)` | 422, `{"status":422,"error":"Unprocessable"}` |
+| `Reply.err(reason)` | the `Result.err` rows above |
+| anything else (unknown `AuthError`, other `DbError`, unknown case) | 500, `{"status":500,"error":"internal"}` |
+
+`DbError.conflict` and `.stale` share one coarse 409 body so a stale write is
+not a separate oracle. `Reply.conflict`/`.unprocessable` reason values are
+**logged, never sent**: the body is the same coarse envelope as every other
+failure, and the operator log holds the reason. D-RESP's rule holds — errors get
+less informative at the network than at the check door.
+
+**Headers are derived, not declared.** A declared-body (JSON) route returns
+`application/json` for 200/201; a form route keeps `text/plain; charset=utf-8`
+for its 200. A `Reply` on a form route is JSON by construction (the enum is the
+typed transport surface). A 204 has no body and no `Content-Type`. Every
+response — 200, 201, 204, 400, 401, 403, 404, 409, 413, 415, 422, 500 — sets
+`X-Content-Type-Options: nosniff`, closing MIME-sniffing confusion.
+
+**`Location` is validated at the sink.** `created` carries a clean `String` (the
+compiler already refuses laundering request data into a clean string, and
+`Int.to_str` builds `/accounts/7` server-side). The adapter validates it again
+as defense in depth: it must start with `/`, must not be protocol-relative
+(`//`), and must contain no CR, LF, or other control byte. A value that fails is
+a logged 500 — a server bug refused loud, never a sanitized header.
+
+**The non-socket mirror.** `belay run --route` prints the body value for 200 and
+201 (a 201's `Location` is transport-only and is not printed), prints nothing
+for 204, and prints the coarse `{"status":N,"error":"..."}` envelope for every
+mapped failure. The socket sends the header; the deterministic surface carries
+the same status choice.
 
 ### RUN-3: real data (the RowStore seam + belay-db)
 

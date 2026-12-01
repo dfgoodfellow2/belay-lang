@@ -1,0 +1,11 @@
+# T-2 red-team pin: Reply.conflict maps to a coarse 409; the reason stays in
+# the operator log, never the body (the anti-oracle rule).
+enum Conflict {
+  duplicate
+}
+
+route GET /conflict public
+  -> Reply<Int, Conflict>
+{
+  Reply.conflict(Conflict.duplicate)
+}

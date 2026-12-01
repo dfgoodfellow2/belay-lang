@@ -1750,7 +1750,7 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 
 IT-4 closes the arc by pinning the new surface in the red-team corpus and
 truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
-existing `w2_`/`w3_` waves (corpus now 89/89).
+existing `w2_`/`w3_` waves (corpus now 97/97).
 
 | Piece | State |
 |---|---|
@@ -1784,12 +1784,45 @@ caps, then hands a neutral tree to the same schema binder `belay run` uses.
 | Shared binder: decode in `serve.go`, bind in `interp`; `belay run --json-body '<json>'` uses literally the same code | done (T-1) |
 | Fail-closed caps: 1 MiB (`413`), depth ≤ 8 and array ≤ 1024 (`400 BadRequest.json`); absent/`application/json` only (`415` otherwise) | done (T-1) |
 | Missing/null field, unknown key, fractional number, malformed JSON, wrong shape — all client faults, never a 500 | done (T-1) |
-| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 89/89) |
-| Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | T-2, the next batch |
+| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 97/97) |
+| Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | done (T-2) |
 
 The JSON parser is stdlib and bounded, not proven: the seam is the boundary,
 not the parser's internals. `Accept` negotiation, compression, multipart, and a
 decimal type stay named future work.
+
+## Status: T-2 (the response surface — a closed vocabulary, not a status integer)
+
+T-2 closes the response seam with a closed Base enum instead of an arbitrary
+status/header map. A route may declare `-> Result<T, E>` (200-only success) or
+`-> Reply<T, E>`; the declared return type decides the mapping, and both forms
+share one `MapRouteResponse`.
+
+```belay
+route POST /accounts
+  (p: Principal<Admin, Write>)
+  body NewAccount
+  -> Reply<Account, Conflict>
+{
+  ...
+  Reply.created(value: account, location: "/accounts/" ++ id.to_str())
+}
+```
+
+| Piece | State |
+|---|---|
+| `Reply<T,E>` Base enum: `ok(value)`, `created(value, location)`, `no_content`, `conflict(reason)`, `unprocessable(reason)`, `err(reason)`; multi-payload cases checked (two on `created`, one elsewhere, none on `no_content`) | done (T-2) |
+| D-RESP extension: `ok`→200, `created`→201+`Location`, `no_content`→204, `conflict`→409, `unprocessable`→422, `err`→the legacy map; `DbError.conflict`/`.stale`→409; everything unmapped stays the opaque 500 | done (T-2) |
+| Anti-oracle at the network: a 409/422 body is the coarse `{"status":N,"error":"..."}` envelope; the reason is logged to the operator, never sent | done (T-2) |
+| Headers derived, not chosen: `application/json` for a declared-body route or any `Reply`, `text/plain` for a form route's 200, no body and no `Content-Type` on 204 | done (T-2) |
+| `X-Content-Type-Options: nosniff` on **every** response, including 404/400/415/500 | done (T-2) |
+| `201 Location` validated at the sink: rooted relative path, not protocol-relative, no CR/LF or control byte — invalid is a logged 500, never sanitized | done (T-2) |
+| Non-socket mirror: `belay run --route` prints the body for 200/201, nothing for 204, and the coarse envelope for failures | done (T-2) |
+| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 97/97) |
+| Pagination (`at_most`), negotiation docs (`Accept` ignored; JSON iff a body is declared), the honesty sweep | T-3, the next batch |
+
+`Reply` is the framework line: if a future route needs a new status or header,
+the answer is a new case with its own review, not a general escape hatch.
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
@@ -2743,7 +2776,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 89 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 97 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3074,7 +3107,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (89 fixtures; recursive corpus discovery)
+                             #   (97 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

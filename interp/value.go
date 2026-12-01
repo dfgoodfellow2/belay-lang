@@ -31,6 +31,7 @@
 package interp
 
 import (
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,6 +312,133 @@ func Render(v Value) string {
 	default:
 		return "<value>"
 	}
+}
+
+// RenderJSON renders a value as one JSON document. It is the body encoder for
+// JSON routes and for any Reply on a form route (T-2). The encoding is
+// deterministic: record fields use declaration order, row fields and map keys
+// are sorted, and strings are escaped by encoding/json.
+//
+// Capability handles, channels, tasks, principals, sessions, and other opaque
+// runtime values have no JSON representation; they render as their canonical
+// display string, so a JSON route can never emit an unescaped or ambiguous
+// body.
+func RenderJSON(v Value) string {
+	var b strings.Builder
+	writeJSONValue(&b, v)
+	return b.String()
+}
+
+func writeJSONString(b *strings.Builder, s string) {
+	data, err := json.Marshal(s)
+	if err != nil {
+		b.WriteString(`""`)
+		return
+	}
+	b.Write(data)
+}
+
+func writeJSONValue(b *strings.Builder, v Value) {
+	switch x := v.(type) {
+	case nil:
+		b.WriteString("null")
+	case IntValue:
+		b.WriteString(strconv.FormatInt(int64(x), 10))
+	case BoolValue:
+		if bool(x) {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case StringValue:
+		writeJSONString(b, string(x))
+	case AtomValue:
+		writeJSONString(b, string(x))
+	case UnitValue:
+		b.WriteString("null")
+	case ListValue:
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSONValue(b, item)
+		}
+		b.WriteByte(']')
+	case MapValue:
+		b.WriteByte('{')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSONString(b, jsonKey(e.Key))
+			b.WriteByte(':')
+			writeJSONValue(b, e.Value)
+		}
+		b.WriteByte('}')
+	case *RowValue:
+		if x == nil {
+			b.WriteString("{}")
+			return
+		}
+		keys := make([]string, 0, len(x.Fields))
+		for k := range x.Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSONString(b, k)
+			b.WriteByte(':')
+			writeJSONValue(b, x.Fields[k])
+		}
+		b.WriteByte('}')
+	case *RecordValue:
+		if x == nil {
+			b.WriteString("{}")
+			return
+		}
+		order := x.Order
+		if len(order) == 0 {
+			order = make([]string, 0, len(x.Fields))
+			for k := range x.Fields {
+				order = append(order, k)
+			}
+			sort.Strings(order)
+		}
+		b.WriteByte('{')
+		for i, k := range order {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSONString(b, k)
+			b.WriteByte(':')
+			writeJSONValue(b, x.Fields[k])
+		}
+		b.WriteByte('}')
+	case EnumValue:
+		// A bare enum value has no natural JSON object shape; its canonical
+		// display string is the honest scalar rendering.
+		writeJSONString(b, Render(x))
+	default:
+		writeJSONString(b, Render(v))
+	}
+}
+
+// jsonKey renders a map key as a JSON object key. Belay maps are string-keyed
+// in practice; a non-string key keeps its canonical text so output stays
+// deterministic rather than silently dropping the entry.
+func jsonKey(v Value) string {
+	switch x := v.(type) {
+	case StringValue:
+		return string(x)
+	case AtomValue:
+		return string(x)
+	}
+	return Render(v)
 }
 
 // Display renders a value for the print capability: a string prints as its raw

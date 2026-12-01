@@ -1,0 +1,47 @@
+# T-2 red-team pin: the closed Reply surface checks. `created` takes two
+# payloads, `no_content` is nullary, and every case maps to a declared status.
+enum Conflict {
+  duplicate
+}
+
+type Account {
+  id: Int
+}
+
+route GET /ok public
+  -> Reply<Int, Conflict>
+{
+  Reply.ok(7)
+}
+
+route POST /created public_write
+  (n: Int)
+  -> Reply<Account, Conflict>
+  requires at_most(10, n)
+{
+  Reply.created(value: Account(id: n), location: "/accounts/" ++ n.to_str())
+}
+
+route GET /gone public
+  -> Reply<Int, Conflict>
+{
+  Reply.no_content
+}
+
+route GET /conflict public
+  -> Reply<Int, Conflict>
+{
+  Reply.conflict(Conflict.duplicate)
+}
+
+route GET /unprocessable public
+  -> Reply<Int, Conflict>
+{
+  Reply.unprocessable(Conflict.duplicate)
+}
+
+route GET /boom public
+  -> Reply<Int, Conflict>
+{
+  Reply.err(Conflict.duplicate)
+}

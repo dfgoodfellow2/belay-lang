@@ -1,0 +1,10 @@
+# T-2 red-team pin: Reply.no_content is a nullary 204 with no body.
+enum Conflict {
+  duplicate
+}
+
+route GET /gone public
+  -> Reply<Int, Conflict>
+{
+  Reply.no_content
+}
