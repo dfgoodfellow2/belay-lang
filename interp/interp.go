@@ -2,6 +2,7 @@ package interp
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -301,9 +302,12 @@ func (in *Interp) eval(env *Env, e syntax.BodyExpr) (Value, *belayerr.Err) {
 // body never leaks into the next iteration or the enclosing scope.
 //
 // The counted form iterates the half-open range [lo, hi) with the index bound
-// as Int. Its `at_most(N)` is the loop's fuel (IT-2): N ticks are reserved
-// before the first body step, and a real trip count above N fails closed with
-// LoopError.bound_exceeded before any body effect. It never truncates.
+// as Int. Its `at_most(N)` is the loop's trip cap (IT-2): the declared header
+// budget is affordability-checked before the first body step, a real trip count
+// above N fails closed with LoopError.bound_exceeded before any body effect,
+// and the body's own work is charged to the global --fuel as it runs (so a body
+// can still exhaust fuel mid-loop; P7-013 states this honestly). It never
+// truncates.
 func (in *Interp) evalFor(env *Env, x *syntax.ForStmt) *belayerr.Err {
 	if x.Kind == syntax.ForCounted {
 		lo, err := in.evalInt(env, x.Lo, x.Line, x.Col, "loop range lower bound")
@@ -323,20 +327,35 @@ func (in *Interp) evalFor(env *Env, x *syntax.ForStmt) *belayerr.Err {
 		if err != nil {
 			return err
 		}
-		// IT-2: `hi < lo` is zero trips, not an error. The runtime guard uses
-		// the clamped count, so a negative span can never masquerade as a
-		// negative trip count.
-		trips := hi - lo
-		if trips < 0 {
-			trips = 0
+		// IT-2: `hi <= lo` is zero trips, not an error. The span is computed
+		// as an unsigned magnitude and clamped to MaxInt64 BEFORE any signed
+		// wrap, exactly as the C runtime's bel_rt_loop_trips does. The naive
+		// `hi - lo` wraps negative for a near-int64-width range (e.g.
+		// `-2^62..2^62`), which would masquerade as zero trips and skip the
+		// bound guard (P7-012). Mirroring C restores fail-closed parity.
+		var trips int64
+		if hi > lo {
+			span := uint64(hi) - uint64(lo)
+			if span > uint64(math.MaxInt64) {
+				trips = math.MaxInt64
+			} else {
+				trips = int64(span)
+			}
 		}
-		// Reserve the declared bound BEFORE the first body step, so a loop
-		// that cannot afford its maximum cost fails before it starts, never
-		// halfway through a partial effect. The global --fuel remains the
-		// backstop for nesting and the body's own cost.
-		if int64(in.steps)+bound > int64(in.fuel) {
+		// IT-2: this is an AFFORDABILITY PRE-CHECK of the declared header
+		// budget, not a deduction. If the remaining fuel is below the declared
+		// bound, the loop fails before its first body step. It is NOT a
+		// reservation of the body's cost: header ticks and body work charge
+		// the global --fuel as they execute, so a body can still exhaust the
+		// budget mid-loop after earlier effects. The bound caps trip count, not
+		// body cost (P7-013, stated honestly).
+		if int64(in.steps) > int64(in.fuel) || bound > int64(in.fuel)-int64(in.steps) {
+			remaining := int64(in.fuel) - int64(in.steps)
+			if remaining < 0 {
+				remaining = 0
+			}
 			return belayerr.LoopFuelReserve(x.Line, x.Col, bound,
-				int64(in.fuel-in.steps), int64(in.fuel))
+				remaining, int64(in.fuel))
 		}
 		// Fail closed if the real trip count exceeds the declared bound. The
 		// bound is a safety bound, not a truncation point: the run stops with

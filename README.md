@@ -1711,19 +1711,20 @@ contradict it. An undeclared world is the local gym default.
 ## Status: IT-2 (the counted loop's bound — at_most is the contract)
 
 IT-1 landed the two loop shapes (`for x in xs` and `for i in 0..n at_most(N)`);
-IT-2 lands the counted form's bound semantics. The declared cap is the loop's
-fuel: it is a hard check error to omit it, a derived contract claim in the
-function summary, a pre-entry fuel reservation, and a fail-closed runtime guard
-in both the interpreter and the C backend.
+IT-2 lands the counted form's bound semantics. The declared cap caps the trip
+count: it is a hard check error to omit it, a derived contract claim in the
+function summary, a pre-entry affordability check of the header budget, and a
+fail-closed runtime guard in both the interpreter and the C backend. Body work
+still charges the global fuel (a mid-loop `E_FUEL` is possible after effects).
 
 | Piece | State |
 |---|---|
 | `E_LOOP_UNBOUNDED`: a counted loop with no `at_most(N)` is a hard check error (A1 hints: add the bound, use a collection loop, or recurse with `decreases`) | done (IT-2) |
 | The header bound emits `ensures at_most(N, hi - lo)` on the function summary — one word, two positions, the same inequality as the policy `at_most` | done (IT-2) |
 | Proof door reports the derived claim PROVEN when the interval prover decides it, UNKNOWN otherwise (no synthetic passes; Q2 advisory/guard split) | done (IT-2) |
-| Runtime reserves `N` ticks at entry (`E_FUEL` before any body step); the global `--fuel` stays the backstop for nesting and body cost | done (IT-2) |
+| Runtime affordability-checks `N` ticks at entry (`E_FUEL` before any body step); header ticks and body work then charge global `--fuel` (mid-loop `E_FUEL` possible) | done (IT-2) |
 | Runtime fails closed on `trips > N` with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4), naming actual and declared counts — never truncation | done (IT-2) |
-| C parity: `bel_rt_loop_trips` emits the same reservation and guard; a counted loop never truncates in compiled code | done (IT-2) |
+| C parity: `bel_rt_loop_trips` emits the same pre-check and guard; a counted loop never truncates in compiled code | done (IT-2) |
 | Tests: unbounded + hint, bound-exceeded exit-4 parity (interp + C), reservation with a body print that must not run, PROVEN/UNKNOWN claims, determinism | done (IT-2) |
 
 ## Status: IT-3 (the aggregate verbs — the scope proves the set, the empty set is honest)
@@ -2518,10 +2519,11 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   `E_LOOP_ESCAPE`, a non-collection source is `E_ITER_NOT_COLLECTION`. The
   counted form is `for i in lo..hi at_most(N) { ... }`: the header bound is
   mandatory (`E_LOOP_UNBOUNDED`), emits the derived `ensures at_most(N,
-  hi - lo)` claim, reserves `N` fuel ticks before the first body step, and fails
-  closed with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4) if the real trip
-  count exceeds it — it never truncates. The C backend emits the same
-  reservation and guard.
+  hi - lo)` claim, affordability-checks the declared header budget before the
+  first body step, and fails closed with `LoopError.bound_exceeded`
+  (`E_RUNTIME`, exit 4) if the real trip count exceeds it — it never truncates.
+  Body work still charges global fuel. The C backend emits the same pre-check
+  and guard.
 - **Aggregate verbs (IT-3).** `count`/`sum`/`avg`/`min`/`max` are a closed verb
   family over a `DbScope<S>` and the `_for(p, field)` one-shots; the scope's set
   is exactly `rows()`'s set (no widening path, no unscoped aggregate). The same

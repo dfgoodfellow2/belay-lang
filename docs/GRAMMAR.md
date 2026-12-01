@@ -5001,13 +5001,18 @@ reports it as an obligation (exit 3 per the matrix), and the runtime guard is
 what enforces it. The bound is a field-claim-guard-class obligation, not a
 contract that every symbolic loop must statically satisfy.
 
-**Runtime: reserve before start, fail closed on exceed.** At loop entry the
-interpreter (and the C binary) reserve the declared `N` ticks: if the remaining
-budget is below `N`, the loop fails with `E_FUEL` **before the first body step**,
-never halfway through a partial effect. The global `--fuel` remains the backstop
-for nesting and the body's own cost. If the real trip count exceeds `N`, the
-loop stops with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4), naming the
-actual count and the declared cap. It **never truncates**: silently stopping at
+**Runtime: check the bound before start, fail closed on exceed.** At loop entry
+the interpreter (and the C binary) affordability-check the declared `N` ticks
+against the remaining budget: if the budget is below `N`, the loop fails with
+`E_FUEL` **before the first body step**. This is a pre-check of the declared
+**header** budget, not a deduction and not a reservation of the body's cost:
+the loop's header ticks and the body's own work charge the global `--fuel` as
+they execute, so a body that exhausts the budget can still stop mid-loop with
+`E_FUEL` after earlier effects. `at_most(N)` caps trip count, not body cost;
+size `--fuel` for the body, or keep expensive effects outside the loop. If the
+real trip count exceeds `N`, the loop stops with
+`LoopError.bound_exceeded` (`E_RUNTIME`, exit 4), naming the actual count and
+the declared cap. It **never truncates**: silently stopping at
 `N` would lose work the program named. The C backend emits the same reservation
 and guard (`bel_rt_loop_trips`); an emitted counted loop never truncates, and a
 program that cannot carry the guard is refused rather than miscompiled.
@@ -5116,7 +5121,7 @@ typed values in Go). These are availability/omission properties, not CWE rows.
 | Phase | State |
 |---|---|
 | IT-1 collection loop | landed: effect-only, bounded by `len`, no early exit, deterministic order |
-| IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a fuel reservation, and a fail-closed guard in the interpreter and C |
+| IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a header-budget affordability check, and a fail-closed guard in the interpreter and C (body work charges global fuel; mid-loop `E_FUEL` possible) |
 | IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity |
 | IT-4 fixtures, taxonomy, docs | landed: the corpus pins above, the taxonomy class, this honesty pass |
 | IT-5 run loop | design-only with Option B ratified: no `runloop` token and no parse surface until its determinism-and-accounting note lands |

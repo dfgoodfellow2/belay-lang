@@ -134,10 +134,11 @@ charges one fuel tick and the bound is `len(...)` by construction.
 
 The counted loop is for effects over a numeric range:
 `for i in 0..n at_most(N)`. `at_most(N)` is **not optional** — the declared cap
-is the loop's fuel. It is evaluated once, reserved before the first body step,
-and a real trip count above `N` fails closed (`E_RUNTIME`) rather than silently
-truncating. Use an aggregate when you want a value; use a loop only for its
-effects.
+caps the trip count. It is evaluated once, the declared header budget is
+affordability-checked before the first body step, and a real trip count above
+`N` fails closed (`E_RUNTIME`) rather than silently truncating. The body's own
+work still charges the global fuel, so size `--fuel` for it. Use an aggregate
+when you want a value; use a loop only for its effects.
 
 ```belay
 role Student

@@ -2695,10 +2695,13 @@ int64_t bel_rt_expect_int(bel_gym *g, bel_val v, int line, int col) {
 
 /* Counted-loop bound semantics (IT-2), mirroring interp.evalFor exactly.
  *
- * The declared at_most(N) is reserved BEFORE the first body step: a loop that
- * cannot afford its maximum declared cost fails with E_FUEL before it starts,
- * never halfway through a partial effect. The global fuel budget is unchanged
- * and remains the backstop for nesting and the body's own cost.
+ * The declared at_most(N) is an AFFORDABILITY PRE-CHECK of the loop's header
+ * budget, not a deduction: if the remaining fuel is below N, the loop fails
+ * with E_FUEL before it starts. It is NOT a reservation of the body's cost.
+ * The loop's header ticks and the body's work charge the global fuel budget as
+ * they execute, so a body can still exhaust the budget mid-loop after earlier
+ * effects. at_most(N) caps trip count, not body cost (P7-013, stated
+ * honestly).
  *
  * If the real trip count exceeds N the loop fails closed with
  * LoopError.bound_exceeded (E_RUNTIME, exit 4). It never truncates: silently
@@ -2729,7 +2732,7 @@ int64_t bel_rt_loop_trips(bel_gym *g, int64_t lo, int64_t hi, int64_t at_most,
                  g->fuel);
         hints[0] = hint;
         hints[1] = "or lower the loop's `at_most(N)` bound to its true trip count";
-        hints[2] = "the reservation fails the loop before any body step runs, never halfway";
+        hints[2] = "the bound is checked before the first step; body work still charges the global fuel";
         bel_die("E_FUEL", line, col, msg, hints, 3);
     }
 

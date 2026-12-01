@@ -1,0 +1,12 @@
+# IT-4/P7-012 red-team pin: the trip span must be computed as an unsigned
+# magnitude clamped to MaxInt64 BEFORE any signed wrap. The naive `hi - lo`
+# wraps negative for the mid-width range `-2^62..2^62`, which used to masquerade
+# as zero trips in the interpreter (skipping the bound guard and running to
+# E_FUEL mid-effect), while the C tier failed closed. Both tiers must now refuse
+# `at_most(2)` with LoopError.bound_exceeded before any body effect.
+fn main(out: PrintCapability) -> Int {
+  for i in -4611686018427387904..4611686018427387904 at_most(2) {
+    let _ = out.print(i)
+  }
+  0
+}

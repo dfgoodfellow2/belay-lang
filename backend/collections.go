@@ -58,8 +58,10 @@ func (fe *fnEmitter) mapLiteral(x *syntax.MapExpr) string {
 // at the loop header; the counted form iterates the half-open range [lo, hi)
 // with the `at_most(N)` bound. The source and range guards are runtime helpers
 // that fail closed with the same diagnostic as the interpreter. IT-2's
-// bel_rt_loop_trips reserves the bound before the first body step and refuses
-// a trip count above it (LoopError.bound_exceeded); it never truncates.
+// bel_rt_loop_trips affordability-checks the declared header budget before the
+// first body step and refuses a trip count above it
+// (LoopError.bound_exceeded); it never truncates. The body's own work still
+// charges global fuel, so a body can exhaust fuel mid-loop (P7-013).
 func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
 	if x == nil {
 		return

@@ -158,10 +158,46 @@ func TestCountedLoopBoundExceededCParity(t *testing.T) {
 	}
 }
 
-// TestCountedLoopReserveCParity pins the pre-entry fuel reservation in both
+// TestCountedLoopWideRangeParity pins P7-012's parity break closed. The
+// mid-width range `-2^62..2^62` has a span of 2^63, which overflows signed
+// int64. The interpreter must compute the span as an unsigned magnitude clamped
+// to MaxInt64 (exactly as bel_rt_loop_trips does), so BOTH tiers refuse
+// `at_most(2)` with LoopError.bound_exceeded BEFORE any body effect. The old
+// signed `hi - lo` wrapped negative, looked like zero trips, skipped the guard,
+// and ran to E_FUEL mid-effect.
+func TestCountedLoopWideRangeParity(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in -4611686018427387904..4611686018427387904 at_most(2) {
+    let _ = out.print(i)
+  }
+  0
+}
+`
+	iout, ierr := interpretedErr(t, src, 1)
+	if ierr == nil || ierr.Code != belayerr.ERuntime || !strings.Contains(ierr.Msg, "LoopError.bound_exceeded") {
+		t.Fatalf("interpreted error = %v, want E_RUNTIME/LoopError.bound_exceeded", ierr)
+	}
+	if iout != "" {
+		t.Fatalf("interpreted stdout = %q, want no body effect", iout)
+	}
+
+	cout, cerr, code := runCompiledProcess(t, src, 1)
+	if code != 4 {
+		t.Fatalf("compiled exit = %d, want 4\nstderr: %s", code, cerr)
+	}
+	if !strings.Contains(cerr, "LoopError.bound_exceeded") {
+		t.Fatalf("compiled stderr = %q, want LoopError.bound_exceeded", cerr)
+	}
+	if cout != "" {
+		t.Fatalf("compiled stdout = %q, want no body effect", cout)
+	}
+}
+
+// TestCountedLoopReserveCParity pins the pre-entry affordability check in both
 // backends: a declared bound larger than the whole budget fails with E_FUEL
-// before ANY body step, so the body's print never runs. Neither backend may
-// degrade into a partial run.
+// before ANY body step, so the body's print never runs. It is a pre-check of
+// the header budget, not a deduction of the body's cost (P7-013).
 func TestCountedLoopReserveCParity(t *testing.T) {
 	src := `fn main(out: PrintCapability) -> Int
 {

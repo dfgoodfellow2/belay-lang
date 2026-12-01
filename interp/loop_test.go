@@ -207,9 +207,9 @@ func TestCountedLoopBoundExceededFailsClosed(t *testing.T) {
 }
 
 // TestCountedLoopReservesFuelBeforeStart pins the sub-budget: the declared
-// `at_most(N)` ticks are reserved at loop entry, so a loop that cannot afford
-// its bound fails with E_FUEL before ANY body step. The body's print must never
-// run, which distinguishes a pre-entry reservation from a late, halfway stop.
+// `at_most(N)` header budget is affordability-checked at loop entry, so a loop
+// that cannot afford its bound fails with E_FUEL before ANY body step. The
+// body's print must never run. This is a pre-check, not a deduction (P7-013).
 func TestCountedLoopReservesFuelBeforeStart(t *testing.T) {
 	src := `fn main(out: PrintCapability) -> Int
 {
@@ -225,6 +225,26 @@ func TestCountedLoopReservesFuelBeforeStart(t *testing.T) {
 	}
 	if res.out != "" {
 		t.Fatalf("stdout = %q, want the body never to have run", res.out)
+	}
+}
+
+// TestCountedLoopBodyFuelIsGlobal pins the honest side of P7-013: the entry
+// check covers only the declared HEADER budget. A loop whose bound is
+// affordable still charges header ticks and body work to the global --fuel, so
+// a body can exhaust the budget mid-loop AFTER earlier effects. This is the
+// documented behavior (option b), not a reservation of the body's cost.
+func TestCountedLoopBodyFuelIsGlobal(t *testing.T) {
+	src := `fn main(out: PrintCapability) -> Int
+{
+  for i in 0..2 at_most(2) { let _ = out.print(i) }
+  0
+}`
+	res := runSource(t, src, 1, Options{Fuel: 8})
+	if res.err == nil || res.err.Code != belayerr.EFuel {
+		t.Fatalf("run = %v, want E_FUEL from the body's global charge", res.err)
+	}
+	if res.out != "0\n" {
+		t.Fatalf("stdout = %q, want the earlier effect (0) applied before the mid-loop E_FUEL", res.out)
 	}
 }
 
