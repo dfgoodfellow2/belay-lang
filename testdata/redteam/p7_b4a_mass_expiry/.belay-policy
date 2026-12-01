@@ -1,0 +1,9 @@
+# .belay-policy — human-owned test fixture for the P7-B4a mass-expiry
+# regression. It lives above the source (this directory is the project root for
+# src/p7_b4a_mass_expiry.belay), exactly as a deployment would place it.
+#
+# grant --listen lets the fixture run under `belay serve`; session_ttl_seconds
+# 60 shrinks the session lifetime to 60 logical seconds so the positive control
+# (a request count past TTL) can expire a session deterministically.
+grant --listen
+session_ttl_seconds 60

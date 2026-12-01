@@ -38,10 +38,20 @@ type Gym struct {
 	// zero value is the keyless local tier: exactly the pre-TR-3 behavior.
 	dataTrust DataTrust
 
-	fs      map[string]string
-	audit   []AuditEntryValue
-	rng     *rand.Rand
-	clockAt int64    // number of clock observations so far
+	fs    map[string]string
+	audit []AuditEntryValue
+	rng   *rand.Rand
+
+	// The logical clock is SPLIT (P7-B4a, D-T-c). reqSteps is HARNESS-OWNED:
+	// AdvanceRequestClock advances it exactly once per served request, and no
+	// language surface can reach it. It is the ONLY counter session and scope
+	// expiry read (nowMillis). obsSteps is PROGRAM-OBSERVABLE: clock.now and the
+	// gym tier's time.now advance it. The value a program observes is
+	// demoEpoch + (reqSteps + obsSteps)·step, byte-identical to the pre-split
+	// single counter; the split changes only which counter the authority reads.
+	reqSteps int64 // harness request steps (expiry authority)
+	obsSteps int64 // program clock observations (presented to the program)
+
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 
 	// wallClock, when non-nil, is the deployment's wall-clock source injected
@@ -281,10 +291,14 @@ func (g *Gym) SetSessionTTL(ms int64) {
 	}
 }
 
-// AdvanceRequestClock advances the gym's logical clock exactly one step for one
+// AdvanceRequestClock advances the gym's harness clock exactly one step for one
 // request served (R4). The bump is one clockStepMillis — the same unit
 // clock.now uses — so a session TTL expressed in the logical clock can expire
 // on the serve path, where wall-clock time would otherwise never move it.
+//
+// P7-B4a: this advances the HARNESS-OWNED counter (reqSteps), the only input to
+// expiry. A program spinning clock.now moves obsSteps alone and therefore
+// cannot mass-expire sessions (D-T-c).
 //
 // The step is per REQUEST COUNT, never per wall-clock instant: serving the same
 // requests in the same order observes the same timestamps, so deterministic
@@ -292,7 +306,7 @@ func (g *Gym) SetSessionTTL(ms int64) {
 // stream, so only the listener calls this; a run's clock is still advanced by
 // clock.now observations exactly as before.
 func (g *Gym) AdvanceRequestClock() {
-	g.clockAt++
+	g.reqSteps++
 }
 
 // SetWallClock injects the deployment's wall clock (epoch milliseconds) as the
@@ -336,10 +350,20 @@ func (g *Gym) TimeSource() string {
 	}
 }
 
-// nowMillis is the gym's logical clock reading. It does not advance the clock;
-// only a Clock capability observation does.
+// nowMillis is the HARNESS time: demoEpoch plus the request counter alone. It
+// is the authority session and scope expiry read (P7-B4a, D-T-c): a program can
+// move only obsSteps, so nothing a program does can expire its own session.
+// It does not advance the clock.
 func (g *Gym) nowMillis() int64 {
-	return demoEpoch.UnixMilli() + g.clockAt*clockStepMillis
+	return demoEpoch.UnixMilli() + g.reqSteps*clockStepMillis
+}
+
+// observedMillis is the value clock.now/time.now present to the program:
+// demoEpoch plus BOTH counters. It is byte-identical to the pre-split clock
+// (the old single counter was exactly reqSteps + obsSteps), so traces and
+// fixtures observe the same timestamps while expiry reads nowMillis.
+func (g *Gym) observedMillis() int64 {
+	return demoEpoch.UnixMilli() + (g.reqSteps+g.obsSteps)*clockStepMillis
 }
 
 // principalFromValue returns the identity and scope a Principal implies, for
@@ -977,8 +1001,8 @@ func (c *gymCap) callClock(method string, args []Value, line, col int) (Value, *
 	if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 		return nil, err
 	}
-	ms := demoEpoch.UnixMilli() + c.g.clockAt*clockStepMillis
-	c.g.clockAt++
+	ms := c.g.observedMillis()
+	c.g.obsSteps++
 	if method == "iso" {
 		return StringValue(time.UnixMilli(ms).UTC().Format(time.RFC3339)), nil
 	}
@@ -1014,8 +1038,8 @@ func (c *gymCap) callTime(method string, args []Value, line, col int) (Value, *b
 		c.g.timeSeen = true
 		return IntValue(ms), nil
 	}
-	ms := c.g.nowMillis()
-	c.g.clockAt++
+	ms := c.g.observedMillis()
+	c.g.obsSteps++
 	return IntValue(ms), nil
 }
 

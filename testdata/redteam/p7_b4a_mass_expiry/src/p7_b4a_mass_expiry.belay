@@ -1,0 +1,43 @@
+# testdata/redteam/p7_b4a_mass_expiry/src/p7_b4a_mass_expiry.belay — the
+# pass-7 mass-expiry regression (P7-015 / D-T-c).
+#
+# The attack D2 reproduced: a public, unauthenticated route spins `clock.now`,
+# and under the pre-fix single logical counter every observation advanced the
+# SAME counter expiry read — so an anonymous client could mass-expire every
+# live session in the process. After P7-B4a the program moves only `obsSteps`;
+# expiry reads the harness-owned `reqSteps`, so the cookie stays live.
+#
+# The positive control lives beside it: a request count past the 60 s policy TTL
+# (one harness step per request) must still expire the session. The split
+# removes the program's authority, not the TTL.
+#
+#   belay serve --listen 127.0.0.1:0 testdata/redteam/p7_b4a_mass_expiry/src/p7_b4a_mass_expiry.belay
+#
+# policy: testdata/redteam/p7_b4a_mass_expiry/.belay-policy (grant --listen,
+# session_ttl_seconds 60). The repo's own root policy is TEST-ONLY too.
+
+role Student
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+# A Principal-taking route: the HTTP adapter mints the Principal ONLY from a
+# live cookie, so a 200 here means the session is live and a 401 means expiry.
+route GET /who
+  (p: Principal<Student>) -> Int
+{
+  1
+}
+
+# The public attack surface. No identity, no cookie: 401 observations by
+# default. Under the pre-fix counter this alone expired every session.
+route GET /spin public
+  (clock: ClockCapability) -> Int
+{
+  for i in 0..400 at_most(400) { let _ = clock.now() }
+  clock.now()
+}

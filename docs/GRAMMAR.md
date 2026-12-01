@@ -4765,15 +4765,23 @@ loudly.
 `belay run` and `belay serve` now install the policy's `session_ttl_seconds`
 into the gym's session store too (the 12 h gym default remains only when no
 policy sets a value). Because a listener may serve far longer than a wall-clock
-test wants to wait, `serve` advances the gym's logical clock **exactly one step
-per request that reaches the runtime** — one `clockStepMillis` (1 s), the same
-unit `clock.now` uses. The step is **per request count, never per wall-clock
-instant**, so an identical request sequence observes identical timestamps and
-deterministic replay survives. A request refused at preflight never runs a body
-and never advances the clock; `belay run` is a single-shot program, not a
-request stream, so only `serve` takes the per-request step. The result is that a
-small policy TTL can fire on serve: the session resolves `AuthError.expired`
-(401) once the accumulated request steps pass the TTL.
+test wants to wait, `serve` advances the gym's **harness** clock **exactly one
+step per request that reaches the runtime** — one `clockStepMillis` (1 s), the
+same unit `clock.now` uses. The step is **per request count, never per
+wall-clock instant**, so an identical request sequence observes identical
+timestamps and deterministic replay survives. A request refused at preflight
+never runs a body and never advances the clock; `belay run` is a single-shot
+program, not a request stream, so only `serve` takes the per-request step.
+
+The logical clock is **split** (P7-B4a, D-T-c). The per-request step advances a
+**harness-owned** counter that the program cannot reach; `clock.now` reports a
+value that includes that step **plus** the program's own observations, so every
+observed timestamp is byte-identical to the pre-split single counter. **Expiry
+reads the harness step alone**: a program spinning `clock.now` moves only its
+own observation counter and cannot advance the authority. The result is that a
+small policy TTL can fire on serve — the session resolves `AuthError.expired`
+(401) once the accumulated **request** steps pass the TTL — while a public
+program that observes the clock many times cannot mass-expire live sessions.
 
 ### Transport
 
