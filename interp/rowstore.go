@@ -52,7 +52,32 @@ type RowStore interface {
 	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 	DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool
+
+	// AggregateFor folds an Int field over exactly the rows a scope may see.
+	// The row set is RowsFor's set: same provider predicate, same belt, no
+	// aggregate-specific widening path (IT-3). op is "sum", "avg", "min", or
+	// "max". value is meaningful only when status is AggValue. A store must
+	// report AggEmpty for a scope that sees no rows and AggBadField when an
+	// in-scope row lacks an Int field: it never silently skips a non-numeric
+	// row, because skipping would turn a type error into a wrong number.
+	AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (value int64, status AggStatus)
 }
+
+// AggStatus is the outcome of a scoped aggregate fold. The verb layer decides
+// the empty-set value per operation: sum(empty) is 0, while avg/min/max(empty)
+// are Result.err(LookupError.empty) (Q4). AggBadField is a fail-closed runtime
+// field stop (E_RUNTIME), not a wrong number.
+type AggStatus int
+
+const (
+	// AggValue means at least one in-scope row folded and every row had an Int
+	// field; value is the aggregate.
+	AggValue AggStatus = iota
+	// AggEmpty means the scope saw no rows (or was expired).
+	AggEmpty
+	// AggBadField means an in-scope row lacked an Int field `field`.
+	AggBadField
+)
 
 // scopeExpiredAt reports whether sv's lifetime has passed at nowMillis. A zero
 // ExpiresAt means the scope has no expiry (the harness-bound gym principal),

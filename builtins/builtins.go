@@ -79,11 +79,20 @@ var Methods = []Method{
 	// out-of-range index or an empty list is an EXPECTED failure — an err
 	// value — not a crash. `sum` aggregates Int elements; `count` is the
 	// aggregation spelling of len.
+	//
+	// IT-3 grows the closed aggregate family beside `sum`: `avg`/`min`/`max`
+	// return `Result<Int, LookupError>` because an empty list has no minimum,
+	// maximum, or average. An empty set is `Result.err(LookupError.empty)`,
+	// never a sentinel like 0 (Q4). `avg` is truncating integer division
+	// pinned to Go's `/` (Q6); there is no rounding mode in this arc.
+	{Recv: List, Name: "avg", Return: ResultOf(Int, LookupError)},
 	{Recv: List, Name: "count", Return: Int},
 	{Recv: List, Name: "first", Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "get", Params: []string{Int}, Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "join", Params: []string{String}, Return: String},
 	{Recv: List, Name: "len", Return: Int},
+	{Recv: List, Name: "max", Return: ResultOf(Int, LookupError)},
+	{Recv: List, Name: "min", Return: ResultOf(Int, LookupError)},
 	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
 	{Recv: List, Name: "sum", Return: Int},
 

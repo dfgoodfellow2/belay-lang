@@ -199,6 +199,12 @@ bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col);
 bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col);
 bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col);
+/* IT-3: the reduction family beside sum. avg/min/max return
+ * Result<Int, LookupError>: an empty list is err(LookupError.empty), never a
+ * sentinel. avg is truncating integer division pinned to Go's `/`. */
+bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col);
+bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col);
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col);
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col);

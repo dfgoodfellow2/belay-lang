@@ -17,6 +17,15 @@ fn main(out: PrintCapability) -> Int
   let _ = out.print(xs.first())
   let _ = out.print(xs.get(2))
   let _ = out.print(xs.sum())
+  # IT-3: the reduction family beside sum. avg is truncating (14/5 = 2);
+  # min/max are signed; the empty list is Result.err(LookupError.empty).
+  let _ = out.print(xs.avg())
+  let _ = out.print(xs.min())
+  let _ = out.print(xs.max())
+  let _ = out.print(empty.sum())
+  let _ = out.print(empty.avg())
+  let _ = out.print(empty.min())
+  let _ = out.print(empty.max())
 
   let ys = xs.push(9)
   let _ = out.print(xs)

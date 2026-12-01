@@ -176,6 +176,45 @@ func (d *ScratchDB) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	return int64(len(d.RowsFor(sv, nowMillis)))
 }
 
+// AggregateFor folds an Int field over the rows a scope may see (IT-3). It is
+// RowsFor's set, folded in memory, exactly the shape the SQLite foreign uses
+// after its scoped query. The sum wraps like List.sum (uint64 accumulation),
+// `avg` truncates toward zero, and an empty scope is AggEmpty. A row without an
+// Int field is AggBadField: the fold never skips it.
+func (d *ScratchDB) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
+	return foldScopedRows(d.RowsFor(sv, nowMillis), op, field)
+}
+
+// foldScopedRows is the shared in-memory aggregate fold. It returns AggEmpty
+// for no rows and AggBadField when any row lacks an Int field. Iteration order
+// is irrelevant to the result; the arithmetic is exact and deterministic.
+func foldScopedRows(rows []*RowValue, op, field string) (int64, AggStatus) {
+	if len(rows) == 0 {
+		return 0, AggEmpty
+	}
+	var total int64
+	var best int64
+	for i, row := range rows {
+		n, ok := rowInt(row, field)
+		if !ok {
+			return 0, AggBadField
+		}
+		if i == 0 || (op == "min" && n < best) || (op == "max" && n > best) {
+			best = n
+		}
+		total = int64(uint64(total) + uint64(n))
+	}
+	switch op {
+	case "sum":
+		return total, AggValue
+	case "avg":
+		return total / int64(len(rows)), AggValue
+	case "min", "max":
+		return best, AggValue
+	}
+	return 0, AggBadField
+}
+
 // RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
 // expired, and deleted are deliberately the same answer.
 func (d *ScratchDB) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {

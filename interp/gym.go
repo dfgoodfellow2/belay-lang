@@ -523,7 +523,8 @@ func capabilityMethods(kind string) []string {
 // dbScopedVerbs is the structural scoped surface the db family implements. It
 // is not declared by the Base interfaces (the interface grammar has no type
 // parameters), so the world table adds it for every db head.
-var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "update_for", "delete_for"}
+var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "update_for", "delete_for",
+	"sum_for", "avg_for", "min_for", "max_for"}
 
 func methodSignature(kind, method string) string {
 	sigs := map[string]string{
@@ -539,6 +540,10 @@ func methodSignature(kind, method string) string {
 		"db.rows_for":   "rows_for(p: Principal<R>) -> List<Row>",
 		"db.row_for":    "row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>",
 		"db.count_for":  "count_for(p: Principal<R>) -> Int",
+		"db.sum_for":    "sum_for(p: Principal<R>, field: Atom) -> Int",
+		"db.avg_for":    "avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.min_for":    "min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.max_for":    "max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
 		"db.update_for": "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
 		"db.delete_for": "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
 		"clock.now":     "now() -> Int",
@@ -802,6 +807,25 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		}
 		sv := c.g.scopeFromPrincipal(p)
 		return IntValue(c.g.db.CountFor(sv, c.g.nowMillis())), nil
+	case "sum_for", "avg_for", "min_for", "max_for":
+		// IT-3: the one-shot aggregate beside count_for. It reads rows, so R3
+		// applies: the Principal is mandatory (the checker rejects a raw
+		// aggregate; this is the checked spelling). The row set is the same
+		// scope-derived set rows_for uses.
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		field, err := aggFieldArg(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		op := strings.TrimSuffix(method, "_for")
+		value, status := c.g.db.AggregateFor(c.g.scopeFromPrincipal(p), c.g.nowMillis(), op, field)
+		return aggValue(method, value, status, field, line, col)
 	case "row_for":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err

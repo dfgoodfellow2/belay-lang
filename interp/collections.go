@@ -214,6 +214,38 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 				total = int64(uint64(total) + uint64(n))
 			}
 			return IntValue(total), nil
+		case "avg", "min", "max":
+			// IT-3: the reduction family beside `sum`. The empty list has no
+			// value, so it is `Result.err(LookupError.empty)` — never a
+			// sentinel (Q4). `avg` is `sum / count` with Go's truncation
+			// toward zero (Q6), documented, not "mathematically exact".
+			if len(list) == 0 {
+				return resultErr("empty"), nil
+			}
+			var total int64
+			var best int64
+			for i, v := range list {
+				n, ok := v.(IntValue)
+				if !ok {
+					return nil, belayerr.Runtime(line, col,
+						method+" requires Int elements, got "+TypeName(v)+" at index "+strconv.Itoa(i), []string{
+							"`" + method + "()` aggregates `List<Int>`",
+							"map the elements to Int first, or use `count()` for cardinality",
+						}...)
+				}
+				if i == 0 || (method == "min" && int64(n) < best) || (method == "max" && int64(n) > best) {
+					best = int64(n)
+				}
+				total = int64(uint64(total) + uint64(n))
+			}
+			switch method {
+			case "avg":
+				return resultOK(IntValue(total / int64(len(list)))), nil
+			case "min":
+				return resultOK(IntValue(best)), nil
+			default:
+				return resultOK(IntValue(best)), nil
+			}
 		}
 	case builtins.Map:
 		mv := recv.(MapValue)

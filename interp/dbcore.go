@@ -135,6 +135,10 @@ type dbRequest struct {
 	Scope *dbWireScope           `json:"scope,omitempty"`
 	RowID int64                  `json:"row_id,omitempty"`
 	Row   map[string]dbWireValue `json:"row,omitempty"`
+	// Field names the row column a scoped aggregate folds (IT-3). It is a
+	// field NAME, never SQL: the foreign folds the typed values in Go, so a
+	// field atom cannot reach a query string.
+	Field string `json:"field,omitempty"`
 }
 
 type dbResponse struct {
@@ -147,6 +151,14 @@ type dbResponse struct {
 	Found  bool        `json:"found,omitempty"`
 	Denied bool        `json:"denied,omitempty"`
 	SQL    string      `json:"sql,omitempty"`
+	// Value is a scoped aggregate's result (IT-3). Empty marks a scope that
+	// saw no rows; BadField names the first row whose field was not Int. Both
+	// are value-shaped protocol facts, not transport failures: the child
+	// answers OK=true and the interpreter maps them to the verb's empty/field
+	// stop.
+	Value    *int64 `json:"value,omitempty"`
+	Empty    bool   `json:"empty,omitempty"`
+	BadField string `json:"bad_field,omitempty"`
 }
 
 // dbClient owns one persistent belay-db child. Calls are serialized: the DB
@@ -386,6 +398,34 @@ func (s *sqliteStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 		return 0
 	}
 	return *resp.Count
+}
+
+// AggregateFor folds an Int field over a scope's rows in the data foreign
+// (IT-3). The foreign applies the SAME scopeWhere predicate rows_for uses and
+// re-checks the belt (rowVisible) before folding, so an aggregate cannot widen
+// the scope. A transport failure returns AggEmpty and parks the backend error:
+// the gym's takeStoreError then raises E_FOREIGN, exactly as for the row verbs.
+// A bad field is a value-shaped AggBadField, which the verb layer turns into a
+// fail-closed E_RUNTIME (never a silently skipped row).
+func (s *sqliteStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
+	if scopeExpiredAt(sv, nowMillis) {
+		return 0, AggEmpty
+	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return 0, AggEmpty
+	}
+	resp, ok := s.call(dbRequest{Op: op + "_for", Scope: scope, Field: field})
+	if !ok {
+		return 0, AggEmpty
+	}
+	if resp.BadField != "" || resp.Empty || resp.Value == nil {
+		if resp.BadField != "" {
+			return 0, AggBadField
+		}
+		return 0, AggEmpty
+	}
+	return *resp.Value, AggValue
 }
 
 func (s *sqliteStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {

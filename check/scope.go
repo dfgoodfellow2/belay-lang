@@ -562,6 +562,46 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 			return UnknownType(), true
 		}
 		return IntType(), true
+	case "sum_for", "avg_for", "min_for", "max_for":
+		// IT-3: the one-shot aggregate beside count_for. It reads rows, so R3
+		// applies: the Principal is the first argument and the field is an
+		// atom selector.
+		c.expectArgs(x, method, 2)
+		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
+			return UnknownType(), true
+		}
+		c.checkAggField(fs, scope, x, 1, method)
+		if method == "sum_for" {
+			return IntType(), true
+		}
+		return ResultType(IntType(), LookupErrorType()), true
+	case "sum", "avg", "min", "max":
+		// IT-3 Q12/R3: a raw aggregate has no scope, so it cannot prove its row
+		// set. With a Principal in the declaration the repair is the scoped
+		// receiver (E_SCOPE); without one the aggregate has no identity at all
+		// (E_NO_IDENTITY). There is no unscoped aggregate verb.
+		c.expectArgs(x, method, 1)
+		c.checkAggField(fs, scope, x, 0, method)
+		if c.hasPrincipal {
+			scopeHint := "scope: " + c.currentScopeHint()
+			if c.currentScopeHint() == "" {
+				scopeHint = "declare `scope ... for Role` so the principal has a data view"
+			}
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"`"+head+"."+method+"(...)` is an unscoped aggregate; `"+head+"` is identity-bound (R5)",
+				"`let s = db.scoped(p)` then `s."+method+"(.amount)` ("+scopeHint+")",
+				"or `db."+method+"_for(p, .amount)` for a one-shot call",
+				"the aggregate's row set is the scope's set: there is no unscoped aggregate"))
+		} else {
+			c.add(belayerr.NoIdentityAggregate(x.Line, x.Col, head, method,
+				"an aggregate reads rows, so it needs a Principal (R3)",
+				"add `p: Principal<Role>` and `let s = db.scoped(p)`; then `s."+method+"(.amount)`",
+				"or `db."+method+"_for(p, .amount)` for a one-shot call"))
+		}
+		if method == "sum" {
+			return IntType(), true
+		}
+		return ResultType(IntType(), LookupErrorType()), true
 	case "row_for":
 		c.expectArgs(x, method, 2)
 		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
@@ -636,6 +676,28 @@ func (c *checker) checkPrincipalArg(fs *FunctionSummary, scope *Scope, x *syntax
 		return principalInfo{}, false
 	}
 	return info, true
+}
+
+// checkAggField checks the atom field selector of an aggregate verb (IT-3).
+// `s.sum(.amount)` names a row column with an atom, consistent with the
+// contract-arg discipline. A String expression is refused now; whether the atom
+// is a declared field is the optional schema's job (the named later phase).
+func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string) {
+	if idx >= len(x.Args) {
+		return
+	}
+	got := c.checkExpr(fs, scope, x.Args[idx], UnknownType(), "field selector of `"+method+"`")
+	if got.Unknown {
+		return
+	}
+	if got.String() != "Atom" {
+		line, col := exprPos(x.Args[idx])
+		e := belayerr.TypeMismatch(line, col, got.String(), "Atom", line, col)
+		e.Hints = append(e.Hints,
+			"`"+method+"` selects a field with an atom literal, e.g. `s."+method+"(.amount)`",
+			"the field names a row column; it is not a String expression")
+		c.add(e)
+	}
 }
 
 // scopeForRoles maps the principal's roles to one scope text. missing lists
@@ -717,6 +779,17 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	case "count":
 		c.expectArgs(x, method, 0)
 		return IntType()
+	case "sum", "avg", "min", "max":
+		// IT-3: the aggregate family beside count. The receiver is the scope,
+		// so the scope does the proving; the field is an atom selector. A bad
+		// field is a runtime E_RUNTIME until the optional `rows` schema lands
+		// (the named later phase, Q5).
+		c.expectArgs(x, method, 1)
+		c.checkAggField(fs, scope, x, 0, method)
+		if method == "sum" {
+			return IntType()
+		}
+		return ResultType(IntType(), LookupErrorType())
 	case "row":
 		c.expectArgs(x, method, 1)
 		c.checkScopedKey(fs, scope, x, 0, method, key, keyOK, UnknownType())

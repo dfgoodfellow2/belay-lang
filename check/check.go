@@ -2964,12 +2964,15 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 	if recvType.IsList() {
 		elem, _ := recvType.ListElem()
 		switch method {
-		case "sum":
+		case "sum", "avg", "min", "max":
+			// IT-3: the closed aggregate family is Int-valued. `avg` is
+			// truncating integer division (Q6); there is no decimal type in
+			// this arc, so the element constraint is the same for all four.
 			if !elem.IsUnknown() && elem.Text != builtins.Int {
 				line, col := exprPos(x.Callee)
 				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<Int>", line, col)
 				e.Hints = append(e.Hints,
-					"`sum()` aggregates Int elements",
+					"`"+method+"()` aggregates Int elements",
 					"map to Int first, or use `count()` for cardinality")
 				c.add(e)
 			}

@@ -142,6 +142,9 @@ type request struct {
 	RowID int64                `json:"row_id,omitempty"`
 	Row   map[string]wireValue `json:"row,omitempty"`
 	Trace bool                 `json:"trace,omitempty"`
+	// Field names the row column a scoped aggregate folds (IT-3). It is a
+	// field NAME, never SQL: queryAggregate folds typed values in Go.
+	Field string `json:"field,omitempty"`
 }
 
 type response struct {
@@ -154,6 +157,13 @@ type response struct {
 	Found  bool      `json:"found,omitempty"`
 	Denied bool      `json:"denied,omitempty"`
 	SQL    string    `json:"sql,omitempty"`
+	// IT-3: a scoped aggregate's value. Empty marks a zero-row scope;
+	// BadField names the first row whose named field was not an Int. Both are
+	// value-shaped, so the response stays OK=true and the interpreter maps
+	// them to LookupError.empty / a fail-closed runtime field stop.
+	Value    *int64 `json:"value,omitempty"`
+	Empty    bool   `json:"empty,omitempty"`
+	BadField string `json:"bad_field,omitempty"`
 }
 
 // envSeed reads BELAY_DB_SEED, the transport the interpreter uses when the
@@ -512,6 +522,9 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		}
 		count, sqlText, err := queryCount(db, where, args)
 		return fillCount(resp, count, sqlText, err)
+	case "sum_for", "avg_for", "min_for", "max_for":
+		value, empty, bad, sqlText, err := queryAggregate(db, req.Scope, nowMS, req.Op, req.Field)
+		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case "row_for":
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
@@ -536,7 +549,8 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 // scopedOp reports whether an op carries a scope claim that must be verified.
 func scopedOp(op string) bool {
 	switch op {
-	case "rows_for", "count_for", "row_for", "update_for", "delete_for":
+	case "rows_for", "count_for", "row_for", "update_for", "delete_for",
+		"sum_for", "avg_for", "min_for", "max_for":
 		return true
 	}
 	return false
@@ -631,6 +645,23 @@ func fillCount(resp response, count *int64, sqlText string, err error) response 
 	return resp
 }
 
+// fillAggregate answers a scoped aggregate. Empty and BadField are value-shaped
+// facts (OK=true): the interpreter maps them to LookupError.empty and a
+// fail-closed runtime field stop. Only a SQL/transport error is a protocol
+// failure.
+func fillAggregate(resp response, value *int64, empty bool, badField, sqlText string, err error) response {
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.Value = value
+	resp.Empty = empty
+	resp.BadField = badField
+	resp.SQL = sqlText
+	return resp
+}
+
 // scopeWhere renders the scope's pushdown predicate. live=false means the scope
 // sees nothing (expired, unknown kind, or a non-Admin/Student/School scope), and
 // the caller answers without touching SQL: a missing row is not an oracle and a
@@ -719,6 +750,79 @@ func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
 		return nil, sqlText, err
 	}
 	return &n, sqlText, nil
+}
+
+// queryAggregate folds an Int field over a scope's rows (IT-3). It pushes the
+// SAME scopeWhere predicate rows_for uses, then re-applies the in-memory
+// rowVisible belt to every returned row before folding — an aggregate must not
+// see a row outside the scope. The FIELD is never interpolated into SQL: the
+// row's `fields` column is JSON, so the typed values are folded in Go. That is
+// both injection-proof and exact: SQL SUM/MIN would skip a NULL (missing or
+// non-Int) field, silently turning a type error into a wrong number, so a bad
+// field is reported as BadField and fails closed at the verb layer.
+//
+// The arithmetic matches interp.foldScopedRows byte for byte: sum wraps in
+// uint64 (like List.sum), avg is truncating int64 division toward zero (Go's
+// `/`, Q6), min/max are signed comparisons.
+func queryAggregate(db *sql.DB, sc *wireScope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+	where, args, live := scopeWhere(sc, nowMS)
+	if !live {
+		return nil, true, "", "", nil
+	}
+	rows, sqlText, err := queryMany(db, where, args)
+	if err != nil {
+		return nil, false, "", sqlText, err
+	}
+	field = strings.TrimPrefix(field, ".")
+	if field == "" {
+		return nil, false, "field name is empty", sqlText, nil
+	}
+	var count int64
+	var total uint64
+	var best int64
+	for i := range rows {
+		row := &rows[i]
+		if !rowVisible(sc, row) {
+			// The pushdown and the belt disagree: honour the belt, never widen.
+			continue
+		}
+		fv, ok := row.Fields[field]
+		if !ok || fv.I == nil {
+			return nil, false, "field ." + field + " is not Int on row " + rowIDText(row), sqlText, nil
+		}
+		n := *fv.I
+		if count == 0 || (op == "min_for" && n < best) || (op == "max_for" && n > best) {
+			best = n
+		}
+		total += uint64(n)
+		count++
+	}
+	if count == 0 {
+		return nil, true, "", sqlText, nil
+	}
+	var value int64
+	switch op {
+	case "sum_for":
+		value = int64(total)
+	case "avg_for":
+		value = int64(total) / count
+	case "min_for", "max_for":
+		value = best
+	default:
+		return nil, false, "unknown aggregate " + op, sqlText, nil
+	}
+	return &value, false, "", sqlText, nil
+}
+
+// rowIDText renders a row's id for a field-stop message, or "?" when absent.
+func rowIDText(row *wireRow) string {
+	if row == nil {
+		return "?"
+	}
+	if id, ok := row.Fields["id"]; ok && id.I != nil {
+		return strconv.FormatInt(*id.I, 10)
+	}
+	return "?"
 }
 
 // rowScanner is the *sql.Row / *sql.Rows intersection Scan needs.

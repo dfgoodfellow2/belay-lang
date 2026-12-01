@@ -1370,6 +1370,16 @@ func NoIdentity(line, col int, where, param, typ, boundBy string, hints ...strin
 	return newErr(ENoIdentity, line, col, msg, hints)
 }
 
+// NoIdentityAggregate builds E_NO_IDENTITY for a raw aggregate on an
+// identity-bound db capability with no Principal to scope it (IT-3). An
+// aggregate reads rows, so R3 applies exactly as it does to count_for: the
+// repair is a scoped receiver or the `_for` one-shot.
+func NoIdentityAggregate(line, col int, capability, method string, hints ...string) *Err {
+	return newErr(ENoIdentity, line, col,
+		"`"+capability+"."+method+"` is an aggregate, but the declaration has no Principal to scope it (R3)",
+		hints)
+}
+
 // NoIdentityRoute builds the M36b world-blanket E_NO_IDENTITY diagnostic: a
 // route with no Principal must be marked `public` (read-only anonymous) or
 // `public_write` (a named anonymous write). It is the route-table form of the

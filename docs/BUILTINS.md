@@ -41,11 +41,14 @@ table across the checker, interpreter, and C backend.
 
 | Method | Signature | Ensures |
 | --- | --- | --- |
+| `List.avg` | `avg() -> Result<Int, LookupError>` | - |
 | `List.count` | `count() -> Int` | - |
 | `List.first` | `first() -> Result<$E, LookupError>` | - |
 | `List.get` | `get(Int) -> Result<$E, LookupError>` | - |
 | `List.join` | `join(String) -> String` | - |
 | `List.len` | `len() -> Int` | - |
+| `List.max` | `max() -> Result<Int, LookupError>` | - |
+| `List.min` | `min() -> Result<Int, LookupError>` | - |
 | `List.push` | `push($E) -> List<$E>` | - |
 | `List.sum` | `sum() -> Int` | - |
 
@@ -132,14 +135,18 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 
 | Verb | Signature | Ensures |
 | --- | --- | --- |
+| `db.avg_for` | `avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
 | `db.count` | `count() -> Int` | - |
 | `db.count_for` | `count_for(p: Principal<R>) -> Int` | - |
 | `db.delete_for` | `delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>` | - |
+| `db.max_for` | `max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
+| `db.min_for` | `min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
 | `db.row` | `row(id: Int) -> Row` | - |
 | `db.row_for` | `row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>` | - |
 | `db.rows` | `rows() -> List<Row>` | - |
 | `db.rows_for` | `rows_for(p: Principal<R>) -> List<Row>` | - |
 | `db.scoped` | `scoped(p: Principal<R>) -> DbScope<R>` | - |
+| `db.sum_for` | `sum_for(p: Principal<R>, field: Atom) -> Int` | - |
 | `db.update_for` | `update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>` | - |
 
 ### `fs`

@@ -2121,6 +2121,87 @@ bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {
     return bel_int((int64_t)total);
 }
 
+/* IT-3: the reduction family beside sum. An empty list has no value, so
+ * avg/min/max return Result.err(LookupError.empty) — never a sentinel. avg is
+ * sum / count with Go's truncating division toward zero (Q6). The arithmetic
+ * mirrors interp.callCollection byte for byte. */
+bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col) {
+    char msg[192];
+    const char *hints[2];
+    uint64_t total = 0;
+    int i;
+    (void)g;
+    if (v.nitems == 0) {
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "empty", 0, bel_unit()));
+    }
+    for (i = 0; i < v.nitems; i++) {
+        if (v.items[i].tag != BEL_INT) {
+            snprintf(msg, sizeof msg,
+                     "avg requires Int elements, got %s at index %d",
+                     bel_type_name(v.items[i]), i);
+            hints[0] = "`avg()` aggregates `List<Int>`";
+            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        total += (uint64_t)v.items[i].i;
+    }
+    return bel_enum("Result", "ok", 1,
+                    bel_int((int64_t)total / (int64_t)v.nitems));
+}
+
+bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col) {
+    char msg[192];
+    const char *hints[2];
+    int64_t best = 0;
+    int i;
+    (void)g;
+    if (v.nitems == 0) {
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "empty", 0, bel_unit()));
+    }
+    for (i = 0; i < v.nitems; i++) {
+        if (v.items[i].tag != BEL_INT) {
+            snprintf(msg, sizeof msg,
+                     "min requires Int elements, got %s at index %d",
+                     bel_type_name(v.items[i]), i);
+            hints[0] = "`min()` aggregates `List<Int>`";
+            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        if (i == 0 || v.items[i].i < best) {
+            best = v.items[i].i;
+        }
+    }
+    return bel_enum("Result", "ok", 1, bel_int(best));
+}
+
+bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col) {
+    char msg[192];
+    const char *hints[2];
+    int64_t best = 0;
+    int i;
+    (void)g;
+    if (v.nitems == 0) {
+        return bel_enum("Result", "err", 1,
+                        bel_enum("LookupError", "empty", 0, bel_unit()));
+    }
+    for (i = 0; i < v.nitems; i++) {
+        if (v.items[i].tag != BEL_INT) {
+            snprintf(msg, sizeof msg,
+                     "max requires Int elements, got %s at index %d",
+                     bel_type_name(v.items[i]), i);
+            hints[0] = "`max()` aggregates `List<Int>`";
+            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
+            bel_die("E_RUNTIME", line, col, msg, hints, 2);
+        }
+        if (i == 0 || v.items[i].i > best) {
+            best = v.items[i].i;
+        }
+    }
+    return bel_enum("Result", "ok", 1, bel_int(best));
+}
+
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col) {
     (void)g;
     (void)line;
@@ -2356,6 +2437,20 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
             }
             return bel_list_sum(g, recv, line, col);
         }
+        if (strcmp(method, "avg") == 0 || strcmp(method, "min") == 0 ||
+            strcmp(method, "max") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`avg`/`min`/`max` take no arguments", NULL, 0);
+            }
+            if (strcmp(method, "avg") == 0) {
+                return bel_list_avg(g, recv, line, col);
+            }
+            if (strcmp(method, "min") == 0) {
+                return bel_list_min(g, recv, line, col);
+            }
+            return bel_list_max(g, recv, line, col);
+        }
         if (strcmp(method, "join") == 0) {
             if (nargs != 1) {
                 bel_die("E_RUNTIME", line, col,
@@ -2366,7 +2461,7 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
         snprintf(msg, sizeof msg,
                  "value of type List has no method `%s`", method);
         snprintf(hint, sizeof hint,
-                 "available methods on `List`: count, first, get, join, len, push, sum");
+                 "available methods on `List`: avg, count, first, get, join, len, max, min, push, sum");
         hints[0] = hint;
         hints[1] = "collection methods resolve on the receiver's type";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);

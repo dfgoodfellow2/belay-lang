@@ -1723,6 +1723,26 @@ in both the interpreter and the C backend.
 | C parity: `bel_rt_loop_trips` emits the same reservation and guard; a counted loop never truncates in compiled code | done (IT-2) |
 | Tests: unbounded + hint, bound-exceeded exit-4 parity (interp + C), reservation with a body print that must not run, PROVEN/UNKNOWN claims, determinism | done (IT-2) |
 
+## Status: IT-3 (the aggregate verbs — the scope proves the set, the empty set is honest)
+
+IT-3 grows the scoped verb family beside `count`: `sum`/`avg`/`min`/`max` on a
+`DbScope` and the `_for` one-shots on the raw capability, plus the same
+reductions on `List<Int>`. The receiver names the set, the verb names the
+aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
+
+| Piece | State |
+|---|---|
+| `s.sum(.field)`, `s.avg(.field)`, `s.min(.field)`, `s.max(.field)` on `DbScope`; the row set is exactly `rows()`'s set (the scope does the proving) | done (IT-3) |
+| `db.sum_for(p, .field)` / `avg_for` / `min_for` / `max_for` one-shots; a `Principal` is mandatory (R3), like `count_for` | done (IT-3) |
+| Raw `db.sum(...)` with a Principal is `E_SCOPE`; without one it is `E_NO_IDENTITY` — there is no unscoped aggregate | done (IT-3) |
+| Empty-set honesty (Q4): `sum=0`, `count=0`, `avg/min/max = Result.err(LookupError.empty)` — no null, no sentinel | done (IT-3) |
+| `avg` is truncating integer division pinned to Go (Q6), documented; no decimal type in this arc | done (IT-3) |
+| Atom field selector (`s.sum(.amount)`); a non-`Int`/missing field is a fail-closed runtime `E_RUNTIME` (the optional `rows` schema and `E_AGG_FIELD` are the named later phase, Q5) | done (IT-3) |
+| Scope pushdown + in-memory belt in the SQLite foreign; the field name is never interpolated into SQL (JSON column folded in Go); pushdown-vs-scratch differential pinned | done (IT-3) |
+| `List<Int>` reductions `sum`/`avg`/`min`/`max` with the same empty-set Result semantics; C parity in the collections fixture | done (IT-3) |
+| Out-of-scope rows never enter the set (anti-oracle carries over); tests for owner-correct sums, empty scopes, bad fields, truncation, determinism | done (IT-3) |
+| Scoped aggregates on the C backend | deferred to IT-4 (the C backend refuses identity-bound programs) |
+
 ## Status: the verb reference (machine-derived, cannot rot)
 
 The primitives and built-in verbs used to be scattered across GRAMMAR prose,

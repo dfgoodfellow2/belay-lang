@@ -3478,11 +3478,11 @@ door. The full audit surface and the deployment checklist are in
 arc; it will be a second foreign behind the same `RowStore` protocol, with its
 driver quarantined inside that foreign. The verbs stay the language surface.
 
-**CRUD limit, named honestly.** The verbs cover single-row CRUD within a scope.
-Joins, aggregates, and cross-scope reports are **not** in the verb set; they are
-named, audited foreigns or future verb extensions with their own checker and
-obligation work. Pretending the CRUD surface is a query language would be
-dishonest.
+**CRUD limit, named honestly.** The verbs cover single-row CRUD and the closed
+aggregate family (`count`/`sum`/`avg`/`min`/`max`, IT-3) within a scope. Joins,
+`GROUP BY`, and cross-scope reports are **not** in the verb set; they are named,
+audited foreigns or future verb extensions with their own checker and obligation
+work. Pretending the scoped surface is a query language would be dishonest.
 
 **The serve limitation is closed (RUN-4).** `belay serve` now wires the data
 foreign the same way `belay run` does: `--foreign go.sqlite=...` plus
@@ -4691,3 +4691,79 @@ actual count and the declared cap. It **never truncates**: silently stopping at
 `N` would lose work the program named. The C backend emits the same reservation
 and guard (`bel_rt_loop_trips`); an emitted counted loop never truncates, and a
 program that cannot carry the guard is refused rather than miscompiled.
+
+## IT-3 the aggregate verbs (count and its siblings)
+
+`count` is no longer alone. The aggregate family is closed — `count`, `sum`,
+`avg`, `min`, `max` — and it is a verb family, not a user-facing `fold`: a new
+aggregation is a new named verb with a lemma, never a lambda. The receiver names
+the set; the verb names the aggregate.
+
+**Two receivers, one rule: the scope does the proving.** On a `DbScope<S>`, the
+aggregate reads exactly `rows()`'s set — the same provider predicate, the same
+role → scope derivation, the same `live(p)` check, reads only. There is no
+aggregate-specific widening path and no "aggregate over all rows" verb. The raw
+capability carries the one-shot forms beside `count_for`:
+
+| Receiver | Verb | Type | Empty set |
+|---|---|---|---|
+| `DbScope<S>` | `count()` | `Int` | `0` |
+| `DbScope<S>` | `sum(field)` | `Int` | `0` |
+| `DbScope<S>` | `avg(field)` | `Result<Int, LookupError>` | `err(empty)` |
+| `DbScope<S>` | `min(field)` | `Result<Int, LookupError>` | `err(empty)` |
+| `DbScope<S>` | `max(field)` | `Result<Int, LookupError>` | `err(empty)` |
+| `DbRead` (raw) | `sum_for(p, field)` | `Int` | `0` |
+| `DbRead` (raw) | `avg_for(p, field)` | `Result<Int, LookupError>` | `err(empty)` |
+| `DbRead` (raw) | `min_for(p, field)` / `max_for(p, field)` | `Result<Int, LookupError>` | `err(empty)` |
+| `List<Int>` | `sum()` | `Int` | `0` |
+| `List<Int>` | `avg()` / `min()` / `max()` | `Result<Int, LookupError>` | `err(empty)` |
+
+**The empty set is decided, not inherited (Q4).** `sum(empty)` is `0` (the
+monoid identity; deliberately unlike SQL's `NULL`) and `count(empty)` is `0`.
+`avg`/`min`/`max` on an empty set are `Result.err(LookupError.empty)` — there is
+no null and no sentinel. A report that must distinguish "no rows" from "sum is
+zero" calls `count()` first or matches the `Result`.
+
+**`avg` truncates, pinned to Go (Q6).** All arithmetic is `Int`; `avg` is
+`sum / count` with Go's division truncating toward zero (`-3 / 2` is `-1`, not
+`-2`). This is documented, not "mathematically exact"; a decimal/rational type is
+a separate arc. `avg` never divides by zero because the empty case is a `Result`
+before the division.
+
+**A Principal is required (Q12 / R3).** An aggregate reads rows, so R3 applies:
+a `DbScope` receiver is self-identifying (R4), and the raw one-shots take a
+`Principal` exactly like `count_for`. A raw `db.sum(...)` has no scope to prove
+its set: with a `Principal` in the declaration it is `E_SCOPE` (derive the scope,
+or call `sum_for(p, ...)`); without one it is `E_NO_IDENTITY`. There is no
+unscoped aggregate.
+
+**Field selection is an atom.** `s.sum(.amount)` names a column with an atom
+literal, consistent with the contract-arg discipline. Without a declared `rows`
+schema the field is dynamic at the seam: a missing or non-`Int` field is a
+fail-closed runtime `E_RUNTIME` that names the field and the first offending row,
+never a silently skipped row (skipping would turn a type error into a wrong
+number). The compile-time field check (`E_AGG_FIELD`) is the named later phase,
+enabled by an optional `rows` declaration; it is not part of IT-3.
+
+**Pushdown is an optimization, not a new trust.** The provider may compute the
+fold inside its scoped query; the in-memory ScratchDB folds the same scoped rows.
+Both apply the same scope predicate `rows()` uses, and the SQLite foreign
+re-applies its in-memory visibility belt before folding, so a pushdown bug cannot
+widen a scope. The field name is **never** interpolated into SQL: the foreign's
+row payload is a JSON column, so it folds typed values in Go — both
+injection-proof and exact (SQL `SUM` would skip a `NULL`, hiding a bad field).
+A pushdown that omits the predicate is a provider bug, exactly as `rows()` would
+be; the differential test pins pushdown-vs-scratch agreement.
+
+**What is proven, and what is not.** Proven by construction: the aggregate is
+total over the scoped set, the empty cases are exact, and the receiver's scope is
+`rows()`'s scope. Not proven in this phase: the numeric value over a symbolic
+collection — `sum(xs)` is opaque to SMT unless `xs` is a literal. The algebra
+(`sum(xs ++ ys) == sum(xs) + sum(ys)`, `min(xs) <= x`, `avg == sum / count`) is a
+named lemma pack for a later phase, not a shipped axiom.
+
+**C parity.** The `List<Int>` reductions are implemented in the C runtime
+(`bel_list_avg`/`bel_list_min`/`bel_list_max`) and pinned by the collections
+differential fixture. Scoped aggregates are interpreter-only in this phase: the
+C backend refuses identity-bound programs (`E_BUILD`), so a `DbScope` aggregate
+never reaches C. Emitting db aggregates is deferred to IT-4.
