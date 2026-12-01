@@ -110,6 +110,10 @@ type corpusExpectation struct {
 	Tool   string `json:"tool"`
 	Expect string `json:"expect"`
 	World  string `json:"world,omitempty"`
+	// Args are extra CLI arguments for a `run` entry (T-1 uses `--route` and
+	// `--json-body`). They are written in the human-owned sidecar beside the
+	// expectation, so a fixture pins its invocation as well as its verdict.
+	Args []string `json:"args,omitempty"`
 }
 
 // runTest implements `belay test`. Named files contribute law and contract
@@ -411,7 +415,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 		return rec
 	}
 
-	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed, exp.World)
+	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed, exp.World, exp.Args)
 	if !ok {
 		rec.Verdict = testFail
 		rec.Reason = "unknown tool in " + name + ".expect: " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
@@ -422,7 +426,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 	// corpus's concurrency check: a task program that interleaves differently
 	// on a second execution is a determinism bug, even if both runs exit 0.
 	if exp.Tool == "run" {
-		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, path, seed, exp.World)
+		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, path, seed, exp.World, exp.Args)
 		if actual2 != actual || code2 != code || out2 != out || errOut2 != errOut {
 			rec.Verdict = testFail
 			rec.Reason = fmt.Sprintf("non-deterministic at seed %d: first %s (exit %d), second %s (exit %d)",
@@ -462,7 +466,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 // world's declared deployment (primary) with BELAY_DEPLOYMENT as a loud
 // override, exactly as a direct invocation would, so `belay test` inherits one
 // consistent tier/source across check, proof, and run.
-func runCorpusTool(tool, path string, seed int64, world string) (actual string, code int, stdout, stderr string, ok bool) {
+func runCorpusTool(tool, path string, seed int64, world string, extra []string) (actual string, code int, stdout, stderr string, ok bool) {
 	var out, errOut strings.Builder
 	withWorld := func(args []string) []string {
 		if world == "" {
@@ -478,7 +482,10 @@ func runCorpusTool(tool, path string, seed int64, world string) (actual string, 
 	case "proof":
 		code = runProof([]string{path}, strings.NewReader(""), &out, &errOut)
 	case "run":
-		code = runRun(withWorld([]string{"--seed", strconv.FormatInt(seed, 10), path}), strings.NewReader(""), &out, &errOut)
+		args := []string{"--seed", strconv.FormatInt(seed, 10)}
+		args = append(args, extra...)
+		args = append(args, path)
+		code = runRun(withWorld(args), strings.NewReader(""), &out, &errOut)
 	default:
 		return "", 0, "", "", false
 	}

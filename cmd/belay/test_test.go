@@ -245,14 +245,14 @@ func TestTestCorpusExpectations(t *testing.T) {
 				t.Fatalf("decode %s: %v", sidecar, err)
 			}
 		}
-		actual, _, _, _, ok := runCorpusTool(exp.Tool, path, defaultTestSeed, exp.World)
+		actual, _, _, _, ok := runCorpusTool(exp.Tool, path, defaultTestSeed, exp.World, exp.Args)
 		if !ok {
 			t.Fatalf("%s: unknown tool %q", sidecar, exp.Tool)
 		}
 		if actual != "ok" && !strings.HasPrefix(actual, "E_") {
 			t.Fatalf("%s: actual outcome %q is not a diagnostic code", sidecar, actual)
 		}
-		out := corpusExpectation{Tool: exp.Tool, Expect: actual, World: exp.World}
+		out := corpusExpectation{Tool: exp.Tool, Expect: actual, World: exp.World, Args: exp.Args}
 		data, err := json.Marshal(out)
 		if err != nil {
 			t.Fatal(err)

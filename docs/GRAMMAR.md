@@ -3367,6 +3367,96 @@ scoped routes over real SQL now answer over HTTP, and the server confines
 itself with Landlock after the socket opens (see RUN-4 below). The transport
 contract is unchanged.
 
+### T-1: JSON request bodies (a declared schema, taint-total)
+
+A route may declare a **nominal JSON body schema**. The body is a declaration
+kind of its own, not a reused `type`, because request shapes and response
+records obey different rules: every string leaf of a request body must be
+tainted. `body` is a contextual keyword (the `role`/`read` pattern), so an
+identifier or field may still be named `body`.
+
+```belay
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+  ok: Bool
+  tags: List<Tainted<String>>
+  address: Address
+}
+
+body Address {
+  street: Tainted<String>
+}
+
+route POST /claims
+  (p: Principal<Admin, Write>)
+  body NewClaim
+  -> Int
+{
+  body.value
+}
+```
+
+**The shape is closed.** A body field is `Tainted<String>`, `Int`, `Bool`,
+`List<E>` of those, or a named body reference. There is no anonymous object
+literal, no union, no `Map`, no capability, and no recursion (direct or through
+a named reference); each is `E_TYPE` at check time, so nesting depth is a
+property of the declared type graph. Inline `body { ... }` sugar is
+deliberately absent: the named declaration is the reviewable shape.
+
+**The taint rule is total (D-ROUTE, extended).** A JSON string is hostile by
+definition, so a clean `String` leaf is `E_TAINT` naming the body and the field,
+even when no route references the schema. Taint is static: the runtime binds a
+plain `StringValue` and the declared type carries the taint into the body, with
+the binder refusing a clean `String` again as a fail-closed backstop.
+`List<Tainted<String>>` composes element-wise. A body value therefore cannot
+launder HTTP text into a clean sink without an explicit `validate`/sanitize
+step, exactly like a route parameter.
+
+**Missing, null, unknown, fractional: 400.** Every declared field is required;
+a missing field or JSON `null` is a client fault. A JSON key not in the schema
+is refused, symmetric with the binder's unknown-parameter refusal: silent
+ignore would hide a rename. Belay has no decimal type, so a JSON number must be
+a 64-bit signed integer; a fractional or out-of-range number is refused, never
+truncated. Unknown keys and shape errors are `400` with the stable public code
+`BadRequest.json`.
+
+**Transport: decode after the preflight, bind in `interp`.** The listener runs
+the identity preflight first, then decodes the body in the same slot the form
+body occupies, so an unauthenticated request never reaches the parser. The
+adapter owns the JSON text parse and the hard caps; the interpreter owns the
+schema binder, so the socket path and `belay run --json-body` are literally the
+same taint/type code.
+
+| Cap | Value | Failure |
+|---|---|---|
+| Total body bytes (`serveMaxJSONBytes`) | 1 MiB | `413 PayloadTooLarge` |
+| Object/array nesting depth | ≤ 8 | `400 BadRequest.json` |
+| Array element count | ≤ 1024 per array | `400 BadRequest.json` |
+
+**Content-Type.** An absent `Content-Type` is treated as JSON (many clients
+omit it); `application/json` with optional parameters is accepted; any other
+explicit type is `415 UnsupportedMediaType`, never guessed. A JSON route reads
+no form body: one route is one body kind, so "where did this value come from?"
+is answerable from the declaration. Path and query parameters still bind for
+fields that are not body fields.
+
+**The CLI surface.** `belay run --route 'POST /claims' --json-body '{"name":
+"ada","value":7}'` is deterministic and byte-identical for the same input; it
+uses the same binder as the socket. The four request classes are:
+
+| Class | Status | Public code |
+|---|---|---|
+| malformed JSON, missing/null field, unknown key, wrong shape, depth/array cap | 400 | `BadRequest.json` |
+| body over 1 MiB | 413 | `PayloadTooLarge` |
+| explicit non-JSON `Content-Type` | 415 | `UnsupportedMediaType` |
+| no client fault (the body binds) | route's normal outcome | — |
+
+No JSON input can produce a 500: every rejection is a bounded client fault
+counted in the frame-rejection and client-fault telemetry classes. The response
+surface (statuses 201/204/409/422, `Location`, `nosniff`) is T-2, the next
+batch; T-1 changes the request seam only.
+
 ### RUN-3: real data (the RowStore seam + belay-db)
 
 RUN-3 makes `db.*` answer from real data without changing the language. The

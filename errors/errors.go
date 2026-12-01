@@ -295,6 +295,10 @@ type Err struct {
 	// of 500, while the diagnostic's stable code and JSON shape stay
 	// unchanged for every existing consumer.
 	clientFault bool
+	// jsonBody marks a fault in the decoded JSON request body (T-1). The
+	// transport answers 400 `BadRequest.json` for it, so a schema/shape failure
+	// is distinguishable from a bad route parameter without parsing prose.
+	jsonBody bool
 }
 
 // MarkClientFault records that this diagnostic is a client-input fault (an
@@ -311,6 +315,23 @@ func (e *Err) MarkClientFault() *Err {
 // than an execution failure. It is false for a nil diagnostic.
 func (e *Err) IsClientFault() bool {
 	return e != nil && e.clientFault
+}
+
+// MarkJSONBodyFault records that a client fault came from the decoded JSON
+// request body (T-1). It also marks the client fault, so a transport that only
+// knows the coarse class still answers 4xx; the socket adapter uses the extra
+// bit to answer the documented `BadRequest.json`.
+func (e *Err) MarkJSONBodyFault() *Err {
+	if e != nil {
+		e.clientFault = true
+		e.jsonBody = true
+	}
+	return e
+}
+
+// IsJSONBodyFault reports whether the fault belongs to the JSON body binder.
+func (e *Err) IsJSONBodyFault() bool {
+	return e != nil && e.jsonBody
 }
 
 // Error implements the error interface.

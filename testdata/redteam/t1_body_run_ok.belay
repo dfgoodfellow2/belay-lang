@@ -1,0 +1,17 @@
+# T-1 red-team pin: the deterministic `run --route` path binds a JSON body
+# through the SAME schema binder the socket uses. `--json-body` supplies the
+# decoded object; missing fields, unknown keys, and fractions are client faults.
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+  tags: List<Tainted<String>>
+}
+
+route POST /claims public_write
+  (n: Int)
+  body NewClaim
+  -> Int
+  requires at_most(10, n)
+{
+  body.value
+}

@@ -1750,7 +1750,7 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 
 IT-4 closes the arc by pinning the new surface in the red-team corpus and
 truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
-existing `w2_`/`w3_` waves (corpus now 84/84).
+existing `w2_`/`w3_` waves (corpus now 89/89).
 
 | Piece | State |
 |---|---|
@@ -1767,6 +1767,29 @@ The arc's landed surface is IT-1 (collection loop), IT-2 (the `at_most` bound),
 IT-3 (the aggregate family), and IT-4 (fixtures, taxonomy, docs). IT-5 is the
 run loop, design-only; `group_by`, `E_AGG_FIELD`, and the lemma pack are the
 named deferred extensions.
+
+## Status: T-1 (JSON body binding — the declared request shape, taint-total)
+
+T-1 opens the transport arc by closing the request seam: a route can declare a
+nominal `body` schema, and a JSON request binds it into a typed value whose
+string leaves are `Tainted<String>`. There is no ad-hoc decode, no untyped blob,
+and no second binder: the socket adapter parses JSON text and enforces the hard
+caps, then hands a neutral tree to the same schema binder `belay run` uses.
+
+| Piece | State |
+|---|---|
+| Nominal `body NAME { ... }` declaration (contextual keyword; named references + `List<...>` only; no inline sugar in v1) | done (T-1) |
+| Total taint rule: a clean `String` leaf is `E_TAINT` at check, with a binder backstop; non-representable leaves/recursion are `E_TYPE` | done (T-1) |
+| Route attachment `route POST /x (p) body NewClaim -> T`; one body kind per route; a param literally named `body` is refused | done (T-1) |
+| Shared binder: decode in `serve.go`, bind in `interp`; `belay run --json-body '<json>'` uses literally the same code | done (T-1) |
+| Fail-closed caps: 1 MiB (`413`), depth ≤ 8 and array ≤ 1024 (`400 BadRequest.json`); absent/`application/json` only (`415` otherwise) | done (T-1) |
+| Missing/null field, unknown key, fractional number, malformed JSON, wrong shape — all client faults, never a 500 | done (T-1) |
+| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 89/89) |
+| Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | T-2, the next batch |
+
+The JSON parser is stdlib and bounded, not proven: the seam is the boundary,
+not the parser's internals. `Accept` negotiation, compression, multipart, and a
+decimal type stay named future work.
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
@@ -1948,7 +1971,7 @@ from, so a verb cannot appear in one place and be missing from another.
 | Red-team corpus sidecars `{tool, expect}`; missing and orphaned sidecars both fail (M29) | done |
 | Corpus `run` entries execute twice per seed; divergence is a determinism failure (M29) | done |
 | `belay test` emits `{seed, tests, counts}`, exits 1 on any fail; `--seed` default 1 (M29) | done |
-| Generation pass verified all 84 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
+| Generation pass verified all 89 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
 | One shared obligation gate (`gateProject`) consumed by check/run/test; `run` gates before execution (M30) | done |
 | Interface- and impl-method contracts audited; the impl audit binds `result` to the body when decidable (M30) | done |
 | Spawn records the callee's `requires` as a call obligation; contract operands resolve to params/locals (M30) | done |
@@ -2720,7 +2743,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 84 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 89 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3051,7 +3074,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (84 fixtures; recursive corpus discovery)
+                             #   (89 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

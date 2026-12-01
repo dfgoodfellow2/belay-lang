@@ -28,6 +28,10 @@ type Route struct {
 	Method string
 	Path   string
 	Fn     *Func
+	// BodyType is the nominal JSON body schema the route binds (T-1). nil means
+	// a form route. The synthetic `body` parameter is the last entry of Fn.Params
+	// when this is non-nil.
+	BodyType *syntax.Type
 }
 
 // Label renders the route's HTTP coordinate for diagnostics and the preamble.
@@ -47,6 +51,9 @@ type Program struct {
 	Routes   []*Route
 	Foreigns map[string]*syntax.ForeignDecl
 	Types    map[string]*TypeInfo
+	// Bodies index the nominal `body` request schemas (T-1). The binder walks a
+	// declared schema by name; the transport never invents a shape.
+	Bodies map[string]*syntax.BodyDecl
 	// FieldObligations is the checker's set of required runtime field-claim
 	// checks. A statically proven claim has no entry, so no guard is inserted
 	// for it.
@@ -107,6 +114,7 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 		Fns:      make(map[string]*Func),
 		Foreigns: make(map[string]*syntax.ForeignDecl),
 		Types:    buildTypeInfo(f.Decls),
+		Bodies:   buildBodySchemas(f.Decls),
 		World:    world,
 	}
 	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(f.Decls, world)
@@ -167,12 +175,22 @@ func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.
 			if err != nil {
 				return nil, err
 			}
+			params := x.Params
+			if x.BodyType != nil {
+				// T-1: the decoded JSON body binds as a synthetic parameter so
+				// the route body reads it like any other value. It is appended
+				// last; bindRouteArgs recognizes it by name and the declared
+				// schema, never by request text.
+				params = append(append([]syntax.Param(nil), x.Params...),
+					syntax.Param{Name: "body", Type: x.BodyType})
+			}
 			p.Routes = append(p.Routes, &Route{
-				Method: x.Method,
-				Path:   x.Path,
+				Method:   x.Method,
+				Path:     x.Path,
+				BodyType: x.BodyType,
 				Fn: &Func{
 					Name:   syntax.EffectiveRouteName(x),
-					Params: x.Params,
+					Params: params,
 					Return: x.Return,
 					Body:   body,
 					Line:   bs.Line,

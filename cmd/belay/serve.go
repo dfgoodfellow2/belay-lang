@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -859,10 +860,36 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// T-1: decode a declared JSON body AFTER the preflight, in the same slot
+	// the form body occupies. An unauthenticated request never reaches the
+	// parser (pass-6), and a slow/oversized body never holds the run lock.
+	var jsonBody *interp.JSONValue
+	if route.BodyType != nil {
+		if !jsonRequestContentTypeOK(r) {
+			rt.noteTelemetry(tel.ServeUnsupportedMediaType)
+			rt.noteTelemetry(tel.ServeClientFault)
+			writeRouteError(w, interp.RouteStatusUnsupportedMediaType, "UnsupportedMediaType")
+			return
+		}
+		body, status, code, derr := rt.readJSONBody(w, r)
+		if status != 0 {
+			if derr != nil {
+				fmt.Fprintf(rt.log, "belay serve: %s %s: %v\n", route.Method, route.Path, derr)
+			}
+			rt.noteTelemetry(strconv.Itoa(status))
+			rt.noteTelemetry(tel.ServeFrameRejection)
+			rt.noteTelemetry(tel.ServeClientFault)
+			writeRouteError(w, status, code)
+			return
+		}
+		jsonBody = &body
+	}
+
 	// Compose parameters (defaults, query, then form body) AFTER the preflight.
 	// A slow or oversized body cannot reach an unauthenticated route and never
 	// holds the run lock. A parse/bound failure is a client fault, never a 500.
-	params, ok := rt.requestParams(w, r, bound)
+	// A JSON route reads no form body: one route is one body kind.
+	params, ok := rt.requestParams(w, r, bound, route.BodyType != nil)
 	if !ok {
 		// A frame the adapter refuses (an oversized or malformed form) is a
 		// client fault with a bounded cap, so it is counted in both classes.
@@ -877,7 +904,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// mutates shared runtime state (sessions, audit, clock, print, db) and the
 	// cookie mint happens under the lock; the response write happens after it
 	// is released, so a slow client cannot stall every other request.
-	status, value, errMsg, cookie := rt.run(route, params, session, clientAddress(r))
+	status, value, errMsg, cookie := rt.run(route, params, jsonBody, session, clientAddress(r))
 	rt.noteTelemetry(strconv.Itoa(status))
 	if status == interp.RouteStatusBadRequest {
 		rt.noteTelemetry(tel.ServeClientFault)
@@ -909,7 +936,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 // wrong credential produces. A failed login increments the client's count
 // (saturating at the budget); a successful one clears it. The check and update
 // happen under rt.mu, so the serialized executor sees a consistent counter.
-func (rt *serveRuntime) run(route *interp.Route, params map[string]string, session *interp.SessionValue, client string) (status int, value interp.Value, errMsg string, cookie *http.Cookie) {
+func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonBody *interp.JSONValue, session *interp.SessionValue, client string) (status int, value interp.Value, errMsg string, cookie *http.Cookie) {
 	rt.mu.Lock()
 	// R4: the gym's logical clock advances exactly one step per request that
 	// reaches the runtime. The step is per-request-COUNT (the same unit
@@ -954,12 +981,16 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, sessi
 
 	// Fresh fuel per request; the Gym (and its session store) is shared.
 	in := interp.New(rt.prog, rt.gym, rt.opts)
-	value, rerr := in.RunRouteAuth(route.Method, route.Path, params, &interp.RouteAuth{Session: session})
+	value, rerr := in.RunRouteAuthJSON(route.Method, route.Path, params, &interp.RouteAuth{Session: session}, jsonBody)
 	if rerr != nil {
 		// The client sees a coarse error with no internal detail. The operator
 		// log records the stable code and, for a client-input fault, the
 		// diagnostic that names the offending parameter.
 		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, rerr.Code)
+		if rerr.IsJSONBodyFault() {
+			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
+			return interp.RouteStatusBadRequest, nil, "BadRequest.json", nil
+		}
 		if rerr.IsClientFault() {
 			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
 			return interp.RouteStatusBadRequest, nil, "BadRequest.parameter", nil
@@ -1012,11 +1043,48 @@ func (rt *serveRuntime) match(r *http.Request) (*interp.Route, map[string]string
 	return nil, nil, false
 }
 
+// jsonRequestContentTypeOK applies the ratified T-1 Content-Type rule: an
+// absent header is treated as JSON (many clients omit it), and an explicit
+// `application/json` with optional parameters is accepted. Any other explicit
+// type is refused with 415 rather than guessed.
+func jsonRequestContentTypeOK(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return true
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mt, "application/json")
+}
+
+// readJSONBody bounds and decodes a declared JSON body. The byte cap is the
+// form bound (1 MiB); the depth and array caps are enforced while parsing. The
+// returned status is 0 on success, 413 for an oversized body, and 400 for a
+// malformed or over-cap tree. The error carries the operator-only detail.
+func (rt *serveRuntime) readJSONBody(w http.ResponseWriter, r *http.Request) (interp.JSONValue, int, string, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, serveMaxJSONBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return interp.JSONValue{}, interp.RouteStatusPayloadTooLarge, "PayloadTooLarge", err
+		}
+		return interp.JSONValue{}, interp.RouteStatusBadRequest, "BadRequest.json", err
+	}
+	v, derr := decodeJSONBodyBytes(data)
+	if derr != nil {
+		return interp.JSONValue{}, interp.RouteStatusBadRequest, "BadRequest.json", derr
+	}
+	return v, 0, "", nil
+}
+
 // requestParams composes the request's parameter surface: deployment defaults
 // (`--param`), then the query string, then a URL-encoded form body, then the
 // path segments (which win, because they are the route's address). Every source
 // feeds the SAME RUN-1 binder, so taint and type rules are unchanged.
-func (rt *serveRuntime) requestParams(w http.ResponseWriter, r *http.Request, bound map[string]string) (map[string]string, bool) {
+func (rt *serveRuntime) requestParams(w http.ResponseWriter, r *http.Request, bound map[string]string, jsonRoute bool) (map[string]string, bool) {
 	params := make(map[string]string, len(rt.defaults)+len(bound))
 	for k, v := range rt.defaults {
 		params[k] = v
@@ -1026,7 +1094,10 @@ func (rt *serveRuntime) requestParams(w http.ResponseWriter, r *http.Request, bo
 			params[k] = vs[0]
 		}
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	// A JSON route reads only the JSON body; parsing a form as well would be a
+	// second source for the same request and an ambiguity (T-1). Path/query
+	// parameters still bind for fields that are not body fields.
+	if !jsonRoute && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		r.Body = http.MaxBytesReader(w, r.Body, serveMaxFormBytes)
 		if err := r.ParseForm(); err != nil {
 			fmt.Fprintf(rt.log, "belay serve: parse form: %v\n", err)

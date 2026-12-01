@@ -1,0 +1,16 @@
+# T-1 red-team pin: an unknown JSON key is a 400 client fault, symmetric with
+# the binder's existing unknown-parameter refusal. Silent ignore would hide a
+# field rename.
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+}
+
+route POST /claims public_write
+  (n: Int)
+  body NewClaim
+  -> Int
+  requires at_most(10, n)
+{
+  body.value
+}

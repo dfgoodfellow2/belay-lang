@@ -1,0 +1,6 @@
+# T-1 red-team pin: the taint rule is TOTAL for a body schema. A clean String
+# leaf is E_TAINT even when no route references the body, so the rule cannot be
+# dodged by declaring an unused schema.
+body Leak {
+  name: String
+}

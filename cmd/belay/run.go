@@ -153,8 +153,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	routeSpec := fs.String("route", "", "execute one declared route: 'METHOD /path' (RUN-1, no sockets)")
 	params := paramFlag{}
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
+	jsonBodyFlag := fs.String("json-body", "", "JSON body for a route declaring `body Schema` (raw JSON object, e.g. '{\"name\":\"ada\"}')")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]...] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [file]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -176,6 +177,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		}
 	} else if len(params) > 0 {
 		fmt.Fprintln(stderr, "belay run: --param needs --route 'METHOD /path'")
+		return 2
+	} else if *jsonBodyFlag != "" {
+		fmt.Fprintln(stderr, "belay run: --json-body needs --route 'METHOD /path'")
 		return 2
 	}
 	if *foreignTimeout <= 0 {
@@ -527,7 +531,8 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	in := interp.New(prog, gym, interp.Options{Fuel: *fuel})
 
 	if *routeSpec != "" {
-		if rt := prog.Route(routeMethod, routePath); rt == nil {
+		rt := prog.Route(routeMethod, routePath)
+		if rt == nil {
 			hints := []string{"pass `--route 'METHOD /path'` naming a declared route"}
 			if names := prog.RouteNames(); len(names) > 0 {
 				hints = append([]string{"declared routes: " + strings.Join(names, ", ")}, hints...)
@@ -538,7 +543,20 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 				"no declared route matches `"+routeMethod+" "+routePath+"`", hints...))
 			return 2
 		}
-		value, rerr := in.RunRoute(routeMethod, routePath, params)
+		var jsonBody *interp.JSONValue
+		if *jsonBodyFlag != "" {
+			if rt.BodyType == nil {
+				fmt.Fprintf(stderr, "belay run: route %s does not declare a `body`; --json-body is only for JSON routes\n", rt.Label())
+				return 2
+			}
+			body, derr := decodeJSONBodyBytes([]byte(*jsonBodyFlag))
+			if derr != nil {
+				fmt.Fprintf(stderr, "belay run: --json-body: %v\n", derr)
+				return 2
+			}
+			jsonBody = &body
+		}
+		value, rerr := in.RunRouteAuthJSON(routeMethod, routePath, params, nil, jsonBody)
 		if rerr != nil {
 			if rerr.Code == belayerr.EFuel {
 				fuelExhausted = true

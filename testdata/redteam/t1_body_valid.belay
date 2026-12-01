@@ -1,0 +1,24 @@
+# T-1 red-team pin: a nominal body schema is a request shape, checked once.
+# Every string leaf is Tainted<String>, nesting goes through a named body, and
+# the route reads the bound value like any other parameter.
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+  ok: Bool
+  tags: List<Tainted<String>>
+  address: Address
+}
+
+body Address {
+  street: Tainted<String>
+}
+
+role Admin
+
+route POST /claims
+  (p: Principal<Admin, Write>)
+  body NewClaim
+  -> Int
+{
+  body.value
+}

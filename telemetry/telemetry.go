@@ -73,16 +73,18 @@ const (
 // Serve outcome classes. The numeric ones are the outward response statuses;
 // the named ones are bounded-map and fault events counted per process.
 const (
-	ServeOK              = "200"
-	ServeBadRequest      = "400"
-	ServeUnauthorized    = "401"
-	ServeNotFound        = "404"
-	ServeInternal        = "500"
-	ServeLoginBudgetTrip = "login_budget_trip"
-	ServeTokenEviction   = "token_eviction"
-	ServeLoginEviction   = "login_client_eviction"
-	ServeFrameRejection  = "frame_rejection"
-	ServeClientFault     = "client_fault"
+	ServeOK                   = "200"
+	ServeBadRequest           = "400"
+	ServeUnauthorized         = "401"
+	ServeNotFound             = "404"
+	ServePayloadTooLarge      = "413"
+	ServeUnsupportedMediaType = "415"
+	ServeInternal             = "500"
+	ServeLoginBudgetTrip      = "login_budget_trip"
+	ServeTokenEviction        = "token_eviction"
+	ServeLoginEviction        = "login_client_eviction"
+	ServeFrameRejection       = "frame_rejection"
+	ServeClientFault          = "client_fault"
 )
 
 // Event is one local measurement record. The shape is the whole contract:

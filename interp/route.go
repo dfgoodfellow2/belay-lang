@@ -56,6 +56,15 @@ func (in *Interp) RunRoute(method, path string, params map[string]string) (Value
 // only from the HTTP adapter, where a live cookie session may bind a
 // `Session<...>` parameter and is the ONLY source for a `Principal<...>`.
 func (in *Interp) RunRouteAuth(method, path string, params map[string]string, auth *RouteAuth) (Value, *belayerr.Err) {
+	return in.RunRouteAuthJSON(method, path, params, auth, nil)
+}
+
+// RunRouteAuthJSON is RunRouteAuth with a decoded JSON body for a route that
+// declares one (T-1). The transport adapter decodes the request text into the
+// neutral JSONValue tree and applies the byte/depth/array caps; this method
+// binds the tree through the same schema binder the deterministic path uses.
+// A nil body for a body-declaring route is a client fault, not a 500.
+func (in *Interp) RunRouteAuthJSON(method, path string, params map[string]string, auth *RouteAuth, body *JSONValue) (Value, *belayerr.Err) {
 	rt := in.prog.Route(method, path)
 	if rt == nil {
 		want := strings.ToUpper(strings.TrimSpace(method)) + " " + path
@@ -71,7 +80,7 @@ func (in *Interp) RunRouteAuth(method, path string, params map[string]string, au
 		return nil, belayerr.Runtime(1, 1,
 			"no declared route matches `"+want+"`", hints...)
 	}
-	args, berr := in.bindRouteArgs(rt, params, auth)
+	args, berr := in.bindRouteArgs(rt, params, auth, body)
 	if berr != nil {
 		return nil, berr
 	}
@@ -126,7 +135,7 @@ func RoutePrincipalNeeds(rt *Route) []PrincipalNeed {
 // a Principal at the transport boundary: there is no `--as` fallback and no
 // annotation-derived role over HTTP, so a missing or mismatched session is a
 // denial (the adapter maps it to 401), never a fabricated identity.
-func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAuth) ([]Value, *belayerr.Err) {
+func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAuth, jsonBody *JSONValue) ([]Value, *belayerr.Err) {
 	fn := rt.Fn
 	args := make([]Value, len(fn.Params))
 	declared := make(map[string]bool, len(fn.Params))
@@ -136,6 +145,28 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 		declared[p.Name] = true
 		declaredList = append(declaredList, p.Name+" ("+typeLabel(p.Type)+")")
 		raw, supplied := req[p.Name]
+
+		if p.Name == "body" && rt.BodyType != nil {
+			// T-1: the declared JSON body is a separate namespace. It is never
+			// supplied as request text; the transport decoded it into the
+			// neutral tree and this binder walks the schema.
+			if supplied {
+				return nil, routeParamErr(rt, p.Name,
+					"is the declared JSON body; it cannot be supplied as a request parameter",
+					"send it as the request's JSON object instead").MarkJSONBodyFault()
+			}
+			if jsonBody == nil {
+				return nil, routeParamErr(rt, p.Name,
+					"is required: the route declares `body "+typeLabel(rt.BodyType)+"`, and the request carried no JSON body",
+					"send an `application/json` object matching the schema").MarkJSONBodyFault()
+			}
+			v, err := in.bindBodyRecord(rt, rt.BodyType, *jsonBody, 0)
+			if err != nil {
+				return nil, err
+			}
+			args[i] = v
+			continue
+		}
 
 		if role, ok := principalRole(p.Type); ok {
 			if supplied {
@@ -226,6 +257,154 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 	return args, nil
 }
 
+// bindBodyRecord binds one decoded JSON object to a declared body schema. It
+// walks the declared type graph, so the taint and parse rules are the same
+// facts the checker enforced: a string binds only through `Tainted<String>`
+// and an Int only from an integer JSON number. Missing fields and unknown keys
+// are client faults, symmetric with the parameter binder's unknown-parameter
+// refusal.
+func (in *Interp) bindBodyRecord(rt *Route, t *syntax.Type, v JSONValue, depth int) (Value, *belayerr.Err) {
+	if t == nil || t.Kind != syntax.TypeName {
+		return nil, bodyFieldErr(rt, "", "names no declared body schema")
+	}
+	decl := in.prog.Bodies[t.Name]
+	if decl == nil {
+		return nil, bodyFieldErr(rt, "", "names `"+t.Name+"`, which is not a declared body schema")
+	}
+	if v.Kind != JSONObject {
+		return nil, bodyFieldErr(rt, "", "must be a JSON object")
+	}
+	if depth > 64 {
+		// The transport caps nesting at 8; this is a fail-closed backstop for a
+		// direct interpreter caller that bypasses the decoder.
+		return nil, bodyFieldErr(rt, "", "nesting is too deep")
+	}
+	rec := &RecordValue{Type: t.Name, Order: make([]string, 0, len(decl.Fields)), Fields: make(map[string]Value, len(decl.Fields))}
+	for _, f := range decl.Fields {
+		mv, ok := v.Member(f.Name)
+		if !ok {
+			return nil, bodyFieldErr(rt, f.Name, "is required; the JSON object is missing it",
+				"declared body fields: "+strings.Join(bodyFieldNames(decl), ", "))
+		}
+		bv, err := in.bindBodyValue(rt, f.Name, f.Type, f.Taint, mv, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		rec.Order = append(rec.Order, f.Name)
+		rec.Fields[f.Name] = bv
+	}
+	for _, m := range v.Object {
+		if !bodyFieldDeclared(decl, m.Key) {
+			return nil, bodyFieldErr(rt, m.Key, "is not a declared body field",
+				"declared body fields: "+strings.Join(bodyFieldNames(decl), ", "))
+		}
+	}
+	return rec, nil
+}
+
+// bindBodyValue binds one value against one declared type. path names the field
+// (or field element) for the diagnostic.
+func (in *Interp) bindBodyValue(rt *Route, path string, t *syntax.Type, tainted bool, v JSONValue, depth int) (Value, *belayerr.Err) {
+	if depth > 64 {
+		return nil, bodyFieldErr(rt, path, "nesting is too deep")
+	}
+	if t == nil {
+		return nil, bodyFieldErr(rt, path, "has no declared type")
+	}
+	if v.Kind == JSONNull {
+		return nil, bodyFieldErr(rt, path, "may not be null; every declared field is required")
+	}
+	if t.Kind != syntax.TypeName {
+		return nil, bodyFieldErr(rt, path, "has a type that is not JSON-representable")
+	}
+	switch t.Name {
+	case "Tainted":
+		if len(t.Args) != 1 {
+			return nil, bodyFieldErr(rt, path, "uses a malformed `Tainted<...>` type")
+		}
+		return in.bindBodyValue(rt, path, t.Args[0], true, v, depth)
+	case "List":
+		if len(t.Args) != 1 {
+			return nil, bodyFieldErr(rt, path, "uses a malformed `List<...>` type")
+		}
+		if v.Kind != JSONArray {
+			return nil, bodyFieldErr(rt, path, "must be a JSON array")
+		}
+		out := make(ListValue, 0, len(v.Array))
+		for i := range v.Array {
+			elem, err := in.bindBodyValue(rt, path+"["+strconv.Itoa(i)+"]", t.Args[0], false, v.Array[i], depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, elem)
+		}
+		return out, nil
+	case "String":
+		if !tainted {
+			// Fail-closed backstop: the checker refuses a clean String leaf, so
+			// this can only be reached by a hand-built program.
+			return nil, bodyFieldErr(rt, path,
+				"is a clean `String`; JSON request strings enter as `Tainted<String>`",
+				"declare the field `"+path+": Tainted<String>`")
+		}
+		if v.Kind != JSONString {
+			return nil, bodyFieldErr(rt, path, "must be a JSON string")
+		}
+		return StringValue(v.Str), nil
+	case "Int":
+		if v.Kind != JSONNumber {
+			return nil, bodyFieldErr(rt, path, "must be a JSON integer")
+		}
+		n, err := strconv.ParseInt(v.Num, 10, 64)
+		if err != nil {
+			return nil, bodyFieldErr(rt, path,
+				"is not a 64-bit integer: "+strconv.Quote(v.Num),
+				"JSON numbers must be integer-valued; a fractional number is refused, never truncated")
+		}
+		return IntValue(n), nil
+	case "Bool":
+		if v.Kind != JSONBool {
+			return nil, bodyFieldErr(rt, path, "must be `true` or `false`")
+		}
+		return BoolValue(v.Bool), nil
+	}
+	if in.prog.Bodies[t.Name] == nil {
+		return nil, bodyFieldErr(rt, path, "has type `"+t.Name+"`, which is not a declared body schema")
+	}
+	return in.bindBodyRecord(rt, t, v, depth)
+}
+
+// bodyFieldNames returns a schema's field names in declaration order.
+func bodyFieldNames(decl *syntax.BodyDecl) []string {
+	names := make([]string, 0, len(decl.Fields))
+	for _, f := range decl.Fields {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// bodyFieldDeclared reports whether the schema names key.
+func bodyFieldDeclared(decl *syntax.BodyDecl, key string) bool {
+	for _, f := range decl.Fields {
+		if f.Name == key {
+			return true
+		}
+	}
+	return false
+}
+
+// bodyFieldErr builds a client-fault diagnostic naming the route and the body
+// field. The transport maps it to 400, never 500.
+func bodyFieldErr(rt *Route, field, detail string, extra ...string) *belayerr.Err {
+	hints := append([]string{"the body schema is declared in the route signature"}, extra...)
+	name := "the JSON body"
+	if field != "" {
+		name = "field `" + field + "`"
+	}
+	return belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
+		"route `"+rt.Label()+"` JSON body "+name+" "+detail, hints...).MarkJSONBodyFault()
+}
+
 // bindRequestValue converts one request string to the parameter's declared
 // type. Taint is a static property, so an unwrapped `Tainted<String>` is a
 // plain StringValue at runtime; a bare clean String is refused here as a
@@ -312,6 +491,12 @@ const (
 	RouteStatusForbidden    = 403
 	RouteStatusNotFound     = 404
 	RouteStatusInternal     = 500
+
+	// T-1 request-body classes. 413 is the truthful answer for a body over the
+	// byte cap; 415 for an explicit non-JSON Content-Type on a JSON route. Both
+	// are client faults and carry the coarse failure envelope.
+	RouteStatusPayloadTooLarge      = 413
+	RouteStatusUnsupportedMediaType = 415
 )
 
 // RouteResponse is the non-socket response for one executed route. Value is set

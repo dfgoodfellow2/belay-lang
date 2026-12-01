@@ -77,7 +77,8 @@ type FieldObligation struct {
 // buildTypeInfo indexes type declarations for the interpreter. The Base enums
 // (M16: Result, LookupError) are registered first so enum dispatch over a
 // Result and construction of Result/LookupError values work without a program
-// declaration.
+// declaration. Body schemas (T-1) are records too, so a body value renders and
+// supports field selection through the same table.
 func buildTypeInfo(decls []syntax.Decl) map[string]*TypeInfo {
 	out := make(map[string]*TypeInfo)
 	for _, d := range syntax.BaseEnums() {
@@ -86,6 +87,19 @@ func buildTypeInfo(decls []syntax.Decl) map[string]*TypeInfo {
 	for _, d := range decls {
 		switch x := d.(type) {
 		case *syntax.TypeDecl:
+			if _, exists := out[x.Name]; exists {
+				continue
+			}
+			ti := &TypeInfo{Name: x.Name}
+			for _, f := range x.Fields {
+				fi := FieldInfo{Name: f.Name, Taint: f.Taint, Claim: f.Claim}
+				if f.Claim != nil {
+					fi.ClaimText = syntax.RenderClaim(f.Claim)
+				}
+				ti.Fields = append(ti.Fields, fi)
+			}
+			out[x.Name] = ti
+		case *syntax.BodyDecl:
 			if _, exists := out[x.Name]; exists {
 				continue
 			}
@@ -137,4 +151,19 @@ func (p *Program) SetFieldObligations(obs []FieldObligation) {
 
 func obligationKey(fn, typ, field string, line, col int) string {
 	return fn + "|" + typ + "|" + field + "|" + strconv.Itoa(line) + "|" + strconv.Itoa(col)
+}
+
+// buildBodySchemas indexes the nominal body declarations a route may attach.
+// It is a separate table from TypeInfo because binding walks the declared
+// syntax types (including wrappers and list arguments), not the render view.
+func buildBodySchemas(decls []syntax.Decl) map[string]*syntax.BodyDecl {
+	out := make(map[string]*syntax.BodyDecl)
+	for _, d := range decls {
+		if b, ok := d.(*syntax.BodyDecl); ok {
+			if _, exists := out[b.Name]; !exists {
+				out[b.Name] = b
+			}
+		}
+	}
+	return out
 }
