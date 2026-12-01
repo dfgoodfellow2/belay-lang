@@ -1,0 +1,286 @@
+# Belay skills: build a backend
+
+Belay is a security-first, agent-first language for backends. The unit of
+review is the **signature**: parameter types name the authority a body holds,
+and the contract block names what the body promises. Every `belay` block in this
+file is a complete program; `cmd/belay/skills_test.go` extracts each one and
+runs `belay check` (or `belay run`) against it, so this card cannot drift from
+the compiler.
+
+## 1. The shape of a program
+
+A backend has four kinds of declaration: `fn` (a checked body), `route` (an HTTP
+entry point), `law` (a claim quantified over values), and contract lines
+(`requires` / `ensures`) that cite verbs. Declare roles and data scopes first.
+Read a signature top to bottom: the parameters are the authority the body may
+use, the contract is what it must prove, and the body is the only unchecked
+part. If the signature is right, the body has nowhere to hide.
+
+```belay
+role Student
+scope Student(id: Int) for Student
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+law add_commutes:
+  for a: Int
+  for b: Int
+  a + b == b + a
+
+fn open(owner: String, deposit: Int) -> Account
+  requires is_at_least(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}
+
+route GET /students/count (p: Principal<Student>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}
+```
+
+`requires is_at_least(deposit, 0)` gives the construction site the fact it
+needs to discharge `balance >= 0`; the field guard is proved, not deferred to
+the runtime. `law add_commutes` is proved by the z3-free prover.
+
+## 2. Identity: login -> principal -> scoped queries
+
+Every route is identity-required by default. A route with no `Principal` must be
+`public` (read-only anonymous: health, login) or `public_write` (a named
+anonymous write: non-GET, `at_most` required, tainted string inputs). `DbRead`
+and `DbWrite` carry `binds_identity`, so a declaration that takes one must also
+take a `Principal<Role>`; a `DbScope` is the exception because only
+`db.scoped(p)` produces it.
+
+`Principal<R>` is sealed. It has no constructor, literal, cast, or foreign
+return: `identity.login` and `identity.bind` mint it, and `db.scoped(p)` derives
+the data view. Request strings are `Tainted<String>` by declaration. The serve
+adapter mints a `Principal` only from the live cookie session, so request data
+can never become an identity. The login route is the one public write template:
+
+```belay
+role Student
+scope Student(id: Int) for Student
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+route GET /student/count
+  (p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+```
+
+Run the login without a socket:
+
+```console
+belay run login.belay --route 'POST /login' \
+  --param email=student@demo.belay --param secret=demo-student
+```
+
+## 3. Data: scoped verbs and aggregates
+
+`db.scoped(p)` is the only row view. On a `DbScope<S>`: `rows()`, `row(id)`,
+`count()`, `sum(.field)`, `avg(.field)`, `min(.field)`, `max(.field)`. A write
+principal (`Principal<Role, Write>`, CSRF-verified) adds `update(id, row)` and
+`delete(id)`. The raw one-shots are `rows_for(p)`, `row_for(p, id)`,
+`count_for(p)`, and the `_for` aggregate forms; there is no unscoped query and
+no unscoped aggregate.
+
+A miss is `LookupError.missing` for both "does not exist" and "not yours" — the
+anti-oracle rule. Rows are db-owned opaque values: there is no `Row(...)`
+constructor, so a program can read, update, or delete a row but cannot fabricate
+one. Empty sets are decided, not inherited: `sum` and `count` are `0`,
+`avg`/`min`/`max` are `err(LookupError.empty)`.
+
+```belay
+role Student
+scope Student(id: Int) for Student
+
+fn stats(p: Principal<Student>, db: DbRead) -> Int {
+  let s = db.scoped(p)
+  let total = s.sum(.value)
+  let mean = s.avg(.value)
+  let n = s.count()
+  dispatch mean on Result {
+    when ok(avg) {
+      avg
+    }
+    when err(e) {
+      0
+    }
+  }
+}
+```
+
+The receiver names the set; the verb names the aggregate. Never count rows in a
+loop when an aggregate answers the value.
+
+## 4. Iteration: bounded loops, aggregates for values
+
+The collection loop is the default iteration shape: `for row in s.rows()` walks
+the finite collection exactly once, in order, and the body is effect-only
+(`Unit`). There is no `break`, `continue`, `return`, or `goto`; each visit
+charges one fuel tick and the bound is `len(...)` by construction.
+
+The counted loop is for effects over a numeric range:
+`for i in 0..n at_most(N)`. `at_most(N)` is **not optional** — the declared cap
+is the loop's fuel. It is evaluated once, reserved before the first body step,
+and a real trip count above `N` fails closed (`E_RUNTIME`) rather than silently
+truncating. Use an aggregate when you want a value; use a loop only for its
+effects.
+
+```belay
+role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead, out: PrintCapability) -> Int {
+  let s = db.scoped(p)
+  for row in s.rows() {
+    let _ = out.print(row)
+  }
+  let total = s.sum(.value)
+  let mean = s.avg(.value)
+  for i in 0..s.count() at_most(100) {
+    let _ = out.print(i)
+  }
+  dispatch mean on Result {
+    when ok(avg) {
+      total + avg
+    }
+    when err(e) {
+      total
+    }
+  }
+}
+```
+
+The counted loop records the derived claim `ensures at_most(100, s.count())`; a
+symbolic trip count is an honest proof-gate UNKNOWN and the runtime guard
+enforces it.
+
+## 5. Running: check, route, serve, headline
+
+| Command | What it does |
+|---|---|
+| `belay check FILE` | parse, check, and report obligations; exit 2 on a program error |
+| `belay check --headline FILE` | print the deterministic claim headline (the consent surface) |
+| `belay run FILE` | execute `main` in the sandboxed gym |
+| `belay run FILE --route 'POST /login' --param name=value` | execute one declared route without a socket |
+| `belay serve --listen 127.0.0.1:8080 FILE` | open the deployment listener (governed flag) |
+| `belay test FILE` | run laws, contract claims, and the red-team corpus |
+
+The **headline** is the consent surface: routes, world/tier, capabilities, needs,
+laws, and obligation counts, all projected from the program and its grants. It is
+byte-identical for the same program, so a diff means the authority claims
+changed — not that a renderer reordered them. Locally the human running the
+command is the consent; in an online chat the headline is the permission prompt.
+
+Tiers: `demo` is the sandboxed gym (virtual filesystem, seeded ScratchDB, no
+network). A project world with `fs_root` is the real-filesystem tier, confined
+to the declared roots. The data tier is `local` by default or attested
+(`ci`/`shared`).
+
+```belay run
+fn main(out: PrintCapability) -> Int {
+  for i in 0..3 at_most(3) {
+    let _ = out.print(i)
+  }
+  0
+}
+```
+
+`belay run` prints `0`, `1`, `2`, then `0`; the same program is the smallest
+example of a bounded counted loop.
+
+## 6. The trust story
+
+Locally, **the file is the boundary**: the language's scope verbs govern callers
+that speak the protocol, not a process that opens the SQLite file directly.
+`scope` enforcement is real behind the pipe, and deployment confinement (file
+mode/owner, Landlock, a separate uid) is what keeps the file boundary real. The
+attested tiers (`ci`/`shared`) narrow the caller trust: the interpreter sends a
+MAC'd `scope/v1` claim, the foreign verifies it with a supervisor-provisioned key
+and stamps liveness with its own clock, and a raw or unkeyed claim is refused.
+Grants are human-owned files bounded by the repository; an agent requests
+authority through `obligations.json` and never grants it.
+
+## 7. Where truth lives
+
+- `belay verbs` — the canonical, machine-derived list of every built-in verb and
+  primitive. `--json` is for agents; `--markdown` regenerates
+  `docs/BUILTINS.md`, which is never edited by hand.
+- `docs/GRAMMAR.md` — the normative grammar and the arc decisions.
+- `docs/AUTH-AUDIT.md` and `docs/DATA-PLANE-AUDIT.md` — the deployment trust
+  checklists for identity and the data plane.
+- Diagnostics are structured JSON on stderr with a stable `code` and teaching
+  `hints`. Exit 2 is a program error, 3 an undecided proof, 4 a stopped runtime.
+
+## 8. First mistakes
+
+| Code | Symptom | One-line repair |
+|---|---|---|
+| `E_NO_IDENTITY` | a raw identity-bound capability with no `Principal` | add `p: Principal<Role>`, or mark the route `public` if it serves no per-user data |
+| `E_TAINT` | clean `String` from a request, or tainted data in a clean sink | declare request strings `Tainted<String>`; sanitize explicitly before a clean position |
+| `E_LOOP_UNBOUNDED` | a counted loop with no `at_most(N)` | add `at_most(N)`, or iterate a collection whose length is the bound |
+| `E_LOOP_ESCAPE` | `break`/`continue`/early `return` in a loop | remove the exit, filter first with a comprehension, or use recursion |
+| `E_POLICY` | a governed flag (`--fs-real`, `--listen`, and the rest) without its grant | ask the human to add `grant <flag>` to the repository's `.belay-policy` |
+
+These four programs are the exact failures `TestSkillsSnippets` pins:
+
+```belay error=E_NO_IDENTITY
+role Student
+
+route GET /report
+  (db: DbRead, id: Int) -> Int
+{
+  db.count()
+}
+```
+
+Repair: add `p: Principal<Student>` and use `db.count_for(p)`, or mark the route
+`public` when it reads no per-user data.
+
+```belay error=E_TAINT
+route GET /hello public (name: String) -> String
+{
+  name
+}
+```
+
+Repair: declare `name: Tainted<String>` and keep it tainted until an explicit
+validate/sanitize step.
+
+```belay error=E_LOOP_UNBOUNDED
+fn main(n: Int, out: PrintCapability) -> Int {
+  for i in 0..n {
+    let _ = out.print(i)
+  }
+  0
+}
+```
+
+Repair: write `for i in 0..n at_most(100)`, or iterate a list whose length is
+the bound.
+
+```belay error=E_LOOP_ESCAPE
+fn main(out: PrintCapability) -> Int {
+  let xs: List<Int> = [1, 2, 3]
+  for x in xs {
+    break
+  }
+  0
+}
+```
+
+Repair: filter first — `[x for x in xs where is_positive(x)]` — and let the loop
+visit every remaining element exactly once.
