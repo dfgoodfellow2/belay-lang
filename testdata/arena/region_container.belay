@@ -1,0 +1,14 @@
+# testdata/arena/region_container.belay — M-arc④ phase (b): a container built
+# through the arena carries that region monomorphically. Same-region elements
+# may enter, iteration is allowed, `sum` copies a GC result out, and the whole
+# container dies with `free_region`.
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])
+  for v in xs { let _ = out.print(v.to_str()) }
+  let total: Int = xs.sum()
+  a.free_region()
+  total
+}

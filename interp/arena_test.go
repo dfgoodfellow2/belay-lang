@@ -138,6 +138,107 @@ fn main(mem: ArenaCapability) -> String {
 	}
 }
 
+// TestArenaRegionContainerBuildIterateFree proves M-arc④ phase (b) at the
+// runtime: a container built through the arena holds same-region values, can be
+// iterated, and dies wholesale when the region is freed.
+func TestArenaRegionContainerBuildIterateFree(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])
+  let m: Map<String, Int> = a.map(["k": x])
+  for v in xs { let _ = out.print(v) }
+  let total: Int = xs.sum() + m.len()
+  a.free_region()
+  total
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err != nil {
+		t.Fatalf("run: %v", res.err)
+	}
+	if got, want := Render(res.val), "4"; got != want {
+		t.Fatalf("value = %s, want %s (sum 3 + map len 1)", got, want)
+	}
+	if !strings.Contains(res.out, "1\n2\n") {
+		t.Fatalf("stdout = %q, want the iterated elements", res.out)
+	}
+	if !strings.Contains(res.out, "region: arena_new quota 4096 bytes") {
+		t.Fatalf("stdout = %q, want the region preamble", res.out)
+	}
+}
+
+// TestArenaContainerElemCrossRefused pins the runtime belt at its actual seam.
+// A cross-region *program* is refused by the CHECKER (E_REGION_CONTAINER), not
+// the runtime: phase (c) deep tags are out of scope, so a region element is
+// unwrapped by the evaluator's symbol reads before a container construction
+// sees it. `containerElem` still refuses a RegionValue from a different region
+// if one reaches it, and unwraps a same-region value for storage.
+func TestArenaContainerElemCrossRefused(t *testing.T) {
+	r := &region{id: 1}
+	if _, err := containerElem(r, RegionValue{ID: 2, Inner: IntValue(1)}, 1, 1); err == nil || err.Code != belayerr.ERegionContainer {
+		t.Fatalf("cross-region element err = %v, want E_REGION_CONTAINER", err)
+	}
+	v, err := containerElem(r, RegionValue{ID: 1, Inner: IntValue(9)}, 1, 1)
+	if err != nil {
+		t.Fatalf("same-region element: %v", err)
+	}
+	if got := Render(v); got != "9" {
+		t.Fatalf("same-region element = %s, want 9", got)
+	}
+}
+
+// TestArenaRegionContainerReadAfterFree proves the container's death is
+// wholesale: after free_region the registry makes any read a loud E_REGION_DEAD.
+func TestArenaRegionContainerReadAfterFree(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = a.list([x])
+  a.free_region()
+  xs.len()
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err == nil || res.err.Code != belayerr.ERegionDead {
+		t.Fatalf("err = %v, want E_REGION_DEAD", res.err)
+	}
+}
+
+// TestArenaRegionContainerDeterminism runs the container program twice with the
+// same seed: value, output, and fuel must be identical.
+func TestArenaRegionContainerDeterminism(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])
+  for v in xs { let _ = out.print(v) }
+  let total: Int = xs.sum()
+  a.free_region()
+  total
+}
+`
+	first := runSource(t, src, 7, Options{})
+	second := runSource(t, src, 7, Options{})
+	if first.err != nil || second.err != nil {
+		t.Fatalf("run errors: %v / %v", first.err, second.err)
+	}
+	if Render(first.val) != Render(second.val) {
+		t.Fatalf("values differ: %s vs %s", Render(first.val), Render(second.val))
+	}
+	if first.out != second.out {
+		t.Fatalf("stdout differs:\n%s\n---\n%s", first.out, second.out)
+	}
+	if first.steps != second.steps {
+		t.Fatalf("fuel differs: %d vs %d", first.steps, second.steps)
+	}
+}
+
 // TestArenaDeterminism runs the same program twice with the same seed and
 // requires identical values and identical stdout (the region id and preamble
 // are per-run deterministic).

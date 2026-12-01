@@ -1199,6 +1199,15 @@ func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.Call
 
 // dispatch evaluates call arguments and invokes a capability method.
 func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err) {
+	// M-arc④: a method call on a region-owned value reads it. Unwrap through
+	// the registry first so a post-free call is a loud E_REGION_DEAD and a live
+	// region container dispatches on its inner List/Map. Non-region receivers
+	// pass through unchanged.
+	unwrapped, err := in.unwrapRegion(recv, line, col)
+	if err != nil {
+		return nil, err
+	}
+	recv = unwrapped
 	// Collections first (M15): List/Map are their own receivers. Only then do
 	// builtin scalar receivers (String/Int) apply.
 	if kind, ok := collectionReceiver(recv); ok {

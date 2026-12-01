@@ -1177,6 +1177,8 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 						return fe.arenaAlloc(x, recv)
 					case "copy":
 						return fe.arenaCopy(x, recv)
+					case "list", "map":
+						return fe.arenaContainer(x, recv, rest)
 					case "free_region":
 						return fe.arenaFree(x, recv)
 					}
@@ -1308,6 +1310,33 @@ func (fe *fnEmitter) arenaCopy(x *syntax.CallBodyExpr, recv string) string {
 	t := fe.temp()
 	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_copy(%s.region, %s);\n",
 		t, recv, v)
+	return t
+}
+
+// arenaContainer lowers `a.list(v)` / `a.map(v)` (M-arc④ phase b): a container
+// whose every owned byte lives in the receiver's region. An empty call uses the
+// arena-taking constructor directly; a one-argument call deep-copies the
+// argument through bel_arena_copy, which walks BEL_LIST/BEL_MAP into the bump
+// block. Iteration needs no special lowering: the value is an ordinary BEL_LIST
+// / BEL_MAP with a non-NULL region tag, and free_region frees the block wholesale.
+func (fe *fnEmitter) arenaContainer(x *syntax.CallBodyExpr, recv, kind string) string {
+	if len(x.Args) > 1 {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString(kind), 1, len(x.Args), x.Line, x.Col)
+		return t
+	}
+	t := fe.temp()
+	if len(x.Args) == 0 {
+		if kind == "map" {
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_map(%s.region, NULL, NULL, 0);\n", t, recv)
+		} else {
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_list(%s.region, NULL, 0);\n", t, recv)
+		}
+		return t
+	}
+	v := fe.expr(fe.argExpr(x.Args[0]))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_copy(%s.region, %s);\n", t, recv, v)
 	return t
 }
 

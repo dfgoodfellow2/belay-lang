@@ -1,0 +1,14 @@
+# M-arc④ differential: a region-typed container. Build a List in the arena from
+# same-region values, iterate it, reduce it, then free the region wholesale. The
+# compiled binary must print the same preamble, the same iterated elements, and
+# the same result as `belay run`.
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])
+  for v in xs { let _ = out.print(v.to_str()) }
+  let total: Int = xs.sum()
+  a.free_region()
+  total
+}

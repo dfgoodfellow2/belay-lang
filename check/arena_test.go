@@ -164,6 +164,79 @@ fn main(mem: ArenaCapability) -> Int {
 	wantCode(t, arenaCheck(t, src), belayerr.ERegionDead)
 }
 
+// TestArenaRegionContainerPositive pins M-arc④ phase (b): a monomorphic region
+// container is built through the arena, holds same-region values, iterates, and
+// dies wholesale with free_region.
+func TestArenaRegionContainerPositive(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])
+  let m: Map<String, Int> = a.map(["k": x])
+  for v in xs { let _ = out.print(v.to_str()) }
+  let total: Int = xs.sum() + m.len()
+  a.free_region()
+  total
+}
+`
+	wantClean(t, arenaCheck(t, src))
+}
+
+// TestArenaRegionContainerCrossRefused proves the container is monomorphic: a
+// value from region `a` cannot enter a container of region `b`, whether the
+// argument is a literal or a whole region container.
+func TestArenaRegionContainerCrossRefused(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let b: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = a.list([x])
+  let ys: List<Int> = b.list(xs)
+  a.free_region()
+  b.free_region()
+  0
+}
+`
+	wantCode(t, arenaCheck(t, src), belayerr.ERegionContainer)
+}
+
+// TestArenaRegionContainerElementEscape proves the binder inherits the
+// container's region: a loop element cannot cross a call boundary.
+func TestArenaRegionContainerElementEscape(t *testing.T) {
+	src := `
+fn takes(n: Int) -> Int { n }
+
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = a.list([x])
+  for v in xs { let _ = takes(v) }
+  a.free_region()
+  0
+}
+`
+	wantCode(t, arenaCheck(t, src), belayerr.ERegionEscape)
+}
+
+// TestArenaRegionContainerNeedsType proves `a.list`/`a.map` follow the
+// collection-literal rule: the annotation supplies the element type, because a
+// region container has no self-inferred type.
+func TestArenaRegionContainerNeedsType(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs = a.list([x])
+  a.free_region()
+  0
+}
+`
+	wantCode(t, arenaCheck(t, src), belayerr.EType)
+}
+
 func hasArenaCode(errs belayerr.List, code belayerr.Code) bool {
 	for _, e := range errs {
 		if e.Code == code {

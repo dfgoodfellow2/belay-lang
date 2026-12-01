@@ -125,8 +125,14 @@ func (c *checker) regionOfExpr(scope *Scope, e syntax.BodyExpr) string {
 			return ""
 		}
 		head, method, tail := splitHead(sym.Name)
-		if tail && (method == "copy" || method == "alloc") && c.isArenaHandle(scope, head) {
-			return head
+		if tail && c.isArenaHandle(scope, head) {
+			switch method {
+			case "copy", "alloc", "list", "map":
+				// M-arc④: `a.list`/`a.map` produce a container that carries
+				// the region, so the flow tag is the receiver's region just
+				// as for `a.copy`/`a.alloc`.
+				return head
+			}
 		}
 		// An ordinary constructor allocates in the GC: copy-out, always.
 		return ""
@@ -161,16 +167,15 @@ func (c *checker) regionSink(scope *Scope, e syntax.BodyExpr, where, kind string
 	}
 	if kind == "container" {
 		hints := []string{
-			"a container element has no place on its type to carry the region (phase a)",
+			"a GC `List`/`Map` carries no region: it cannot hold region-owned values",
 			"copy the value out with an ordinary constructor before putting it in the container",
-			"or keep the region value a body-local and free the region before returning",
-			"region-typed containers are phase (b), not this milestone",
+			"or build a region container with `a.list(...)` / `a.map(...)` (same region only)",
 		}
 		if site != "" {
 			hints = append(hints, "region `"+key+"` was minted at "+site)
 		}
 		c.add(belayerr.RegionContainer(line, col,
-			"a region-owned value cannot be stored in a `List`/`Map` (E_REGION_CONTAINER)", hints...))
+			"a region-owned value cannot be stored in a GC `List`/`Map` (E_REGION_CONTAINER)", hints...))
 		return true
 	}
 	hints := []string{
@@ -238,9 +243,145 @@ func (c *checker) checkArenaNew(fs *FunctionSummary, scope *Scope, x *syntax.Cal
 	return Type{Text: "Arena"}
 }
 
-// checkArenaMethod types and liveness-checks the three Arena handle verbs. The
+// regionContainerMember checks one element expression against a region
+// container's monomorphic rule (M-arc④ phase b): a GC value may be copied in, a
+// value from the same region may enter, and anything else is E_REGION_CONTAINER
+// naming both regions. It reports a refusal and returns true.
+func (c *checker) regionContainerMember(scope *Scope, e syntax.BodyExpr, recv, where string) bool {
+	key := c.regionOfExpr(scope, e)
+	if key == "" || key == recv {
+		return false
+	}
+	line, col := exprPos(e)
+	hints := []string{
+		"a region container is monomorphic: every element must belong to `" + recv + "`",
+		"copy the value out with an ordinary constructor before storing it",
+		"or build the container with `" + recv + ".list(...)` / `" + recv + ".map(...)`",
+		"cross-region containers are not part of this arc",
+	}
+	if r := c.regions[key]; r != nil {
+		hints = append(hints, "region `"+key+"` was minted at "+r.site)
+	}
+	if where != "" {
+		hints = append(hints, "position: "+where)
+	}
+	c.add(belayerr.RegionContainer(line, col,
+		"a value from region `"+key+"` cannot enter a container of region `"+recv+"` (E_REGION_CONTAINER)",
+		hints...))
+	return true
+}
+
+// regionContainerNeedsType is E_TYPE for `a.list`/`a.map` with no collection
+// expectation: the arena supplies the region, and the annotation supplies the
+// element type (the same rule a collection literal follows).
+func regionContainerNeedsType(line, col int, method, recv string) *belayerr.Err {
+	e := belayerr.TypeMismatch(line, col,
+		"`"+recv+"."+method+"`", "an annotated `List<T>` or `Map<K, V>`", line, col)
+	e.Hints = []string{
+		"a region container needs an element type — annotate the binding",
+		"e.g. `let xs: List<Row> = " + recv + ".list([row])`",
+		"or `let m: Map<String, Int> = " + recv + ".map([\"k\": 1])`",
+		"the arena supplies the region; the annotation supplies the element type",
+	}
+	return e
+}
+
+// checkArenaContainer types `a.list(...)` / `a.map(...)`: a container whose
+// elements live in the receiver's region (M-arc④ phase b). The region is
+// carried by the container, not by the type text: the flow tag names it, and the
+// container's declared type stays the ordinary `List<T>` / `Map<K, V>`.
+func (c *checker) checkArenaContainer(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv, method string, expected Type) Type {
+	if len(x.Args) > 1 {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			fmt.Sprintf("%d argument(s)", len(x.Args)), "0 or 1 argument", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+recv+"."+method+"()` builds an empty region container",
+			"`"+recv+"."+method+"(value)` copies a list/map into region `"+recv+"`",
+			"the argument is a `List`/`Map` value, not a spread of elements")
+		c.add(e)
+		for _, a := range x.Args {
+			c.checkExpr(fs, scope, a, UnknownType(), "argument to `"+method+"`")
+		}
+		return UnknownType()
+	}
+	if method == "list" {
+		elem, ok := expected.ListElem()
+		if !ok {
+			if expected.Unknown {
+				c.add(regionContainerNeedsType(x.Line, x.Col, method, recv))
+			} else {
+				c.add(collectionMismatch(x.Line, x.Col, "List<...>", expected))
+			}
+			if len(x.Args) == 1 {
+				c.checkExpr(fs, scope, x.Args[0], UnknownType(), "elements of `"+recv+".list`")
+			}
+			return expected
+		}
+		result := ListType(elem)
+		if len(x.Args) == 1 {
+			c.checkRegionContainerArg(fs, scope, x.Args[0], result, recv, "list", x.Line, x.Col)
+		}
+		return result
+	}
+
+	wk, wv, ok := expected.MapKeyVal()
+	if !ok {
+		if expected.Unknown {
+			c.add(regionContainerNeedsType(x.Line, x.Col, method, recv))
+		} else {
+			c.add(collectionMismatch(x.Line, x.Col, "Map<...>", expected))
+		}
+		if len(x.Args) == 1 {
+			c.checkExpr(fs, scope, x.Args[0], UnknownType(), "entries of `"+recv+".map`")
+		}
+		return expected
+	}
+	result := MapType(wk, wv)
+	if len(x.Args) == 1 {
+		c.checkRegionContainerArg(fs, scope, x.Args[0], result, recv, "map", x.Line, x.Col)
+	}
+	return result
+}
+
+// checkRegionContainerArg checks the one argument of `a.list`/`a.map`. A
+// literal is checked element-wise so a same-region element is legal while a
+// cross-region element is refused; any other expression is typed against the
+// container and its own region tag decides. GC values are always legal: the
+// constructor copies them into the region.
+func (c *checker) checkRegionContainerArg(fs *FunctionSummary, scope *Scope, arg syntax.BodyExpr, want Type, recv, kind string, line, col int) {
+	switch lit := unparen(arg).(type) {
+	case *syntax.ListExpr:
+		if kind == "list" {
+			elem, _ := want.ListElem()
+			for _, e := range lit.Elems {
+				got := c.checkExpr(fs, scope, e, elem, "list element of `"+want.String()+"`")
+				c.regionContainerMember(scope, e, recv, "list element")
+				c.checkFlowAt(scope, e, got, elem, lit.Line, lit.Col, "list element")
+			}
+			return
+		}
+	case *syntax.MapExpr:
+		if kind == "map" {
+			wk, wv, _ := want.MapKeyVal()
+			for _, e := range lit.Entries {
+				gk := c.checkExpr(fs, scope, e.Key, wk, "map key of `"+want.String()+"`")
+				c.regionContainerMember(scope, e.Key, recv, "map key")
+				c.checkFlowAt(scope, e.Key, gk, wk, lit.Line, lit.Col, "map key")
+				gv := c.checkExpr(fs, scope, e.Value, wv, "map value of `"+want.String()+"`")
+				c.regionContainerMember(scope, e.Value, recv, "map value")
+				c.checkFlowAt(scope, e.Value, gv, wv, lit.Line, lit.Col, "map value")
+			}
+			return
+		}
+	}
+	got := c.checkExpr(fs, scope, arg, want, "argument to `"+recv+"."+kind+"`")
+	c.checkFlowAt(scope, arg, got, want, line, col, "argument to `"+recv+"."+kind+"`")
+	c.regionContainerMember(scope, arg, recv, "argument to `"+recv+"."+kind+"`")
+}
+
+// checkArenaMethod types and liveness-checks the Arena handle verbs. The
 // handle's verbs are structural (Arena is a sealed Base type, not an interface).
-func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv, method string) Type {
+func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv, method string, expected Type) Type {
 	arity := func(want int, fallback Type) bool {
 		if len(x.Args) == want {
 			return true
@@ -248,7 +389,7 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		e := belayerr.TypeMismatch(x.Line, x.Col,
 			fmt.Sprintf("%d argument(s)", len(x.Args)), fmt.Sprintf("%d argument(s)", want), x.Line, x.Col)
 		e.Hints = append(e.Hints,
-			"the Arena verbs are `alloc(sz)`, `copy(value)`, and `free_region()`",
+			"the Arena verbs are `alloc(sz)`, `copy(value)`, `list(value)`, `map(value)`, and `free_region()`",
 			"there is no per-object `free`, ever",
 			"arena method calls are positional and exact")
 		c.add(e)
@@ -261,6 +402,15 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	r := c.regions[recv]
 
 	switch method {
+	case "list", "map":
+		if r != nil && r.dead {
+			c.regionRead(recv, x.Line, x.Col)
+			for _, a := range x.Args {
+				c.checkExpr(fs, scope, a, UnknownType(), "argument to `"+method+"`")
+			}
+			return UnknownType()
+		}
+		return c.checkArenaContainer(fs, scope, x, recv, method, expected)
 	case "alloc":
 		if !arity(1, Type{Text: "RegionBuf"}) {
 			return Type{Text: "RegionBuf"}
@@ -327,7 +477,7 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 
 	e := belayerr.TypeMismatch(x.Line, x.Col, "`"+method+"`", "an Arena verb", x.Line, x.Col)
 	e.Hints = append(e.Hints,
-		"the Arena verbs are `alloc(sz)`, `copy(value)`, and `free_region()`",
+		"the Arena verbs are `alloc(sz)`, `copy(value)`, `list(value)`, `map(value)`, and `free_region()`",
 		"there is no per-object `free`, ever",
 		"`Arena` is a sealed handle: it has no constructor and no other surface")
 	c.add(e)

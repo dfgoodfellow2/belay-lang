@@ -1,0 +1,8 @@
+# testdata/arena/region_container_escape.belay — the container's region tag is
+# shallow: a region container cannot be returned out of the owning body.
+fn main(mem: ArenaCapability) -> List<Int> {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = a.list([x])
+  xs
+}

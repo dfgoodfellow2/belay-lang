@@ -271,3 +271,29 @@ The default path is still `malloc`-never-free, so a program that never opts into
 a region still leaks per request. Regions unlock long-running C programs that
 use them, and nothing more. Region-typed containers (`R<@a, T>`), deep region
 tags, cross-region copies, and thread transfer remain milestone ④ or later.
+
+## Milestone ④ — region-typed containers (landed, phase b)
+
+A region container is one `List<T>`/`Map<K,V>` whose owned bytes live in one
+region. The container carries the region **monomorphically**: there is one tag
+for the whole container, not one per element. This keeps the escape rule
+shallow (the container cannot escape `a`, so neither can its elements) and is
+why phase (b) needs no per-element tag. Deep region tags — a region on every
+nested container and opaque element — are phase (c), **named research, not
+implemented**.
+
+| Retention site | Direction | What is retained | Posture | Why it is safe |
+|---|---|---|---|---|
+| Region container construction (`a.list` / `a.map`, `interp/arena.go` `regionContainerCopy`, `backend/emit.go` `arenaContainer`) | program → region | A deep clone of a `List`/`Map` in the receiver's bump block; the interpreter wraps it in `RegionValue{ID, Inner}`, C stamps `bel_arena *region` and `bel_arena_copy` rebuilds `BEL_LIST`/`BEL_MAP` | SAFE-REGION-ONLY | The clone shares no bytes with a GC original. Quota and fuel are charged like `a.copy`; a cross-region value is `E_REGION_CONTAINER` (checker; interpreter `containerElem` belt). |
+| Region container read / method call (`interp/interp.go` `dispatch`, `evalSym` `unwrapRegion`) | region → program (read) | The inner `List`/`Map` after a registry liveness check | SAFE-REGION-ONLY | A read after `free_region` is a loud `E_REGION_DEAD` naming both sites; the wrapper is the only handle the program has. |
+| Region container element iteration (`check/check.go` `checkFor`; `bel_rt_expect_collection`) | region → loop binder | The loop binder inherits the container's `@a` tag | SAFE-REGION-ONLY | An element cannot cross a call boundary or be stored in a GC container (`E_REGION_ESCAPE`); the loop itself is bounded by the iteration arc's rules. |
+| Wholesale free (`dispatchArena` `free_region`, `bel_arena_free_region`) | region → dead | The whole bump block, container and all | SAFE-REGION-ONLY | `free_region` is O(1) and deterministic; the registry/C arena marks the region dead and every read is refused. |
+| GC container holding a region value (`checkList`/`checkMap` `regionSink`) | program → GC container | A `List`/`Map` with no region field | REFUSED (`E_REGION_CONTAINER`) | A GC container has nowhere to carry the tag; a region element would outlive the region. Deep tags (phase c) are the only future route. |
+| Cross-region container (`regionContainerMember`, `regionSink`) | region `a` → container `b` | A value from a different lifetime | REFUSED (`E_REGION_CONTAINER` names both regions) | A container is monomorphic; crossing regions is a copy at a named boundary that does not exist in this arc. The checker is the mechanism; `containerElem` is the runtime belt if a wrapper reaches it. |
+| C region container value header (`bel_val.region`) | runtime internal | A `bel_arena *` naming the container's region | SAFE-REGION-ONLY | `bel_arena_copy` re-homes every owned byte through arena-taking constructors; the host allocator never traces it, and `bel_arena_free_region` frees the block wholesale. Bounds stay checked in release; liveness is debug-only. |
+
+**Honest limits.** The container's region is flow-tracked, not in the type text
+(no `R<@a,T>` spelling in this milestone), so a helper cannot hand a region
+container back across a call boundary. Deep region tags, cross-region copies,
+and thread transfer remain phase (c) research / later. The default GC path is
+unchanged and still uncapped.

@@ -5204,7 +5204,7 @@ arena, or inside a flat record obtained by `a.copy(record)`.
 | Diagnostic | Fires when | Next move |
 |---|---|---|
 | `E_REGION_ESCAPE` | a region value is returned, stored in a GC record field, passed as a call argument, sent, spawned, written, audited, or flows into an untyped/opaque destination | copy out with an ordinary constructor first, or keep it body-local and free after the last read |
-| `E_REGION_CONTAINER` | a region value is placed in a `List` or `Map` (phase a: the element type cannot carry the tag) | copy out, or wait for region-typed containers (phase b) |
+| `E_REGION_CONTAINER` | a region value is placed in a GC `List`/`Map`, or a value enters a region container of a different region (phase a/b) | copy out, or build a same-region container with `a.list(...)`/`a.map(...)` (M-arc④) |
 | `E_REGION_QUOTA` | a non-positive quota, a quota above the ceiling, a negative/oversized allocation, or an allocation past the remaining bound | request a larger quota (≤ ceiling), or free and start fresh |
 | `E_REGION_DEAD` | a read or allocation after `free_region()`, or a second `free_region()` | copy out before freeing; write the free once |
 | `E_REGION_FORGE` | an attempt to name or construct an `Arena` outside `arena.new` | take `mem: ArenaCapability` and call `mem.new(quota)` |
@@ -5223,10 +5223,10 @@ source.
 The Go interpreter's arena is a contract and a diagnostic surface, not a
 throughput win (`a.copy` is one copy) and the host GC still owns the heap. The C
 backend's real bump allocation and explicit region threading landed in
-milestone ③ (below). Region-typed containers (`R<@a, T>`) and deep region tags
-are milestone ④. GC memory is uncapped, cross-region copies do not exist, region
-transfer across threads is a named future, and there is no borrow checker
-anywhere in the design.
+milestone ③ (below), and region-typed containers landed in milestone ④ (below).
+Deep region tags remain named research. GC memory is uncapped, cross-region
+copies do not exist, region transfer across threads is a named future, and there
+is no borrow checker anywhere in the design.
 
 ## M-arc③ the C backend's region (bump allocation, explicit threading)
 
@@ -5278,6 +5278,91 @@ mint, so compiled and interpreted output are byte-identical.
 `differentialFixtures`; `TestDifferential` pins byte-identical output for both
 seeds. The compiled fixtures pass ASan+UBSan with no findings (leak detection
 off, because the GC tier is knowingly malloc-never-free). Milestone ③ adds the
-C bump allocator and the explicit threading; region-typed containers and deep
-region tags remain milestone ④, and the default GC path's leak-per-request
-limit is unchanged.
+C bump allocator and the explicit threading; region-typed containers landed in
+milestone ④ (below), deep region tags remain research, and the default GC path's
+leak-per-request limit is unchanged.
+
+## M-arc④ region-typed containers (phase b — the container carries the region)
+
+The memory arc's fourth milestone lands the container half of §3.9 of the design
+note. The phasing was ratified before any code, and it is the honest boundary of
+this milestone:
+
+| Phase | Status | Meaning |
+|---|---|---|
+| (a) containers forbidden | landed (M-arc②) | a region value in a `List`/`Map` was `E_REGION_CONTAINER` |
+| (b) region-typed containers | **landed here** | the container carries its region monomorphically; same-region elements may enter; the wholesale free covers the container |
+| (c) deep region tags | **RESEARCH — not scheduled** | every nested container and element carries its own region tag (the deep-taint analogue) |
+
+### The surface
+
+`a.list(v)` and `a.map(v)` build a container whose owned bytes live in region
+`a`. The argument is an ordinary `List`/`Map` (or omitted for an empty
+container); the result's *type* stays the ordinary `List<T>` / `Map<K, V>`. The
+region is the checker's flow tag (D-M-1 form 1), not new type text: this
+milestone deliberately does **not** spell `R<@a, T>`.
+
+```belay
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let y: Int = a.copy(2)
+  let xs: List<Int> = a.list([x, y])          # every element lives in `a`
+  for v in xs { let _ = out.print(v.to_str()) }  # the binder inherits `@a`
+  let total: Int = xs.sum()                    # `sum` returns a GC Int (copy-out)
+  a.free_region()                              # the whole container is dead
+  total
+}
+```
+
+| Verb | Meaning |
+|---|---|
+| `a.list([...])` / `a.list(xs)` | deep-copies a `List<T>` into region `a`; result is region-owned `List<T>` |
+| `a.map([...])` / `a.map(m)` | deep-copies a `Map<K, V>` into region `a`; result is region-owned `Map<K, V>` |
+
+The element type comes from the expected `List<T>`/`Map<K, V>` (a collection
+literal rule); an unannotated call is `E_TYPE` with the annotate hint.
+
+### The rules
+
+- **Monomorphic membership.** A region container has exactly one region. A GC
+  value may be copied in (it is cloned into the region), a value from the same
+  region may enter, and a value from a different region is
+  `E_REGION_CONTAINER` naming both regions. A GC container with a region element
+  remains refused: that is the deep-tag case, phase (c).
+- **Construction copies.** `a.list(v)`/`a.map(v)` deep-copies the argument into
+  the region; a same-region element is unwrapped to the container's single tag,
+  because the container's region covers every element (no per-element tag is
+  needed — that is the point of phase (b)). The copy charges quota and fuel like
+  `a.copy`.
+- **Shallow escape.** The container is a region value tagged `@a`: a return, a
+  GC record field, a call argument, a send, a spawn argument, a DB write, an
+  audit record, or a GC container element is `E_REGION_ESCAPE`. A `for` binder
+  over a region container inherits `@a`, so an element cannot cross a call
+  boundary either.
+- **Wholesale death.** `free_region` kills the container with every other value
+  in the region. A read after it is `E_REGION_DEAD`: at check time in the owning
+  body, and through the registry at run time.
+- **Two-tier parity.** The interpreter wraps the container in
+  `RegionValue{ID, Inner}` so every read unwraps through the registry; C stamps
+  `bel_arena *` in the value header and `bel_arena_copy` deep-copies
+  `BEL_LIST`/`BEL_MAP` into the bump block. Iteration needs no new lowering in
+  either tier.
+
+### What this milestone does not do (phase c, named research)
+
+- **No `R<@a, T>` spelling.** The region lives in the checker's flow state, not
+  in the type text, so a helper still cannot hand a region container back across
+  a call boundary. The type form waits on that surface, not on the container.
+- **No deep region tags.** Every nested container or opaque element does not
+  carry its own region; only the outermost container does. The deep-taint
+  analogue, variance/containment, and an inference story are **named research,
+  not scheduled**.
+- **Cross-region and region transfer.** Cross-region copies and `iso`-like
+  thread transfer remain out of the arc.
+- **The runtime belt is not the mechanism for membership.** Cross-region
+  *programs* are refused by the checker; evaluation unwraps symbol reads, so a
+  cross-region wrapper does not normally survive to the constructor. The
+  interpreter's `containerElem` still refuses one if it reaches it, and C's
+  bounds remain unconditional.
+- **No GC-memory cap.** The quota still applies only to region memory.

@@ -1,0 +1,11 @@
+# testdata/arena/region_container_cross.belay — a container is monomorphic:
+# `b.list` cannot hold a value from region `a` (E_REGION_CONTAINER names both).
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let b: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = b.list([x])
+  a.free_region()
+  b.free_region()
+  0
+}

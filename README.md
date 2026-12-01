@@ -1877,7 +1877,7 @@ allocates exactly as before. An `Arena` is a sealed handle minted by
 | `ArenaCapability` / `ArenaFactory` / sealed `Arena`, `RegionBuf` heads; demo-world entry; `arena` family in dispatch, signatures, and `belay verbs` (no `free` row) | done (M-arc②) |
 | The two-pool rule: the GC never traces region memory, regions never hold GC values unless copied, and crossing is a copy at a named boundary (allocation site decides ownership) | documented (GRAMMAR M-arc②; MEMORY-AUDIT) |
 | Sealed quota (1 MiB default, 64 MiB ceiling, 1 MiB max-alloc) in `check/defaults.go`, pinned by a test; allocation charged as fuel, `free_region` a fixed tick, no refund | done (M-arc②) |
-| Flow-tracked escape checks (no new type syntax): `E_REGION_ESCAPE` for return/field/argument/send/spawn/DB/audit, `E_REGION_CONTAINER` for a `List`/`Map` element (phase a), branch joins fail closed | done (M-arc②) |
+| Flow-tracked escape checks (no new type syntax): `E_REGION_ESCAPE` for return/field/argument/send/spawn/DB/audit, `E_REGION_CONTAINER` for a GC `List`/`Map` element or a cross-region container, branch joins fail closed | done (M-arc②; container relaxation M-arc④) |
 | Loud `E_REGION_DEAD`: same-body use-after-free and double free at check; the registry belt (`region_id`, monotonic and never reused) makes a runtime dead read, allocation, or free loud too | done (M-arc②) |
 | Copy survival: a value copied out with an ordinary constructor before `free_region` is a fresh GC value (M1's invariant proven at the arena level) | done (M-arc②) |
 | Tests: check positives/negatives, `testdata/arena/` fixtures with sidecars, runtime quota/double-free/alloc-after-free/dead-read/copy-survival/determinism | done (M-arc②) |
@@ -1903,7 +1903,37 @@ uses a real bump allocator with the region threaded explicitly.
 | Liveness is `BEL_REGION_DEBUG`-only; release (`-O2`, no debug flag) still fails closed because a freed arena has `cap = used = 0`. The checker's proof is an optimization; the allocator re-checks the bound | done (M-arc③) |
 | Differential parity: `arena_copy`, `arena_alloc`, `arena_preamble` fixtures run interpreted and compiled with byte-identical output, preamble included | done (M-arc③) |
 | Sanitizer: all three compiled fixtures pass ASan+UBSan with no findings (leak detection off — the GC tier is knowingly malloc-never-free) | done (M-arc③) |
-| Region-typed containers (`R<@a, T>`), deep region tags, cross-region copies, thread transfer, a process-wide heap quota | named future (④) |
+| Region-typed containers (`a.list`/`a.map`, same-region monomorphic) | landed (M-arc④) |
+| Deep region tags, cross-region copies, thread transfer, a process-wide heap quota | named research / later |
+
+## Status: M-arc④ (region-typed containers — phase b, same-region monomorphic)
+
+The memory arc's fourth milestone lands the container half of the design's
+§3.9. The container carries its region **monomorphically**: `a.list(...)` /
+`a.map(...)` build a container whose every owned byte lives in `a`, so the
+escape rule stays shallow (the container cannot escape, so neither can its
+elements) and `free_region` frees the whole container in one step.
+
+| Piece | State |
+|---|---|
+| `a.list(v)` / `a.map(v)` (0/1 argument; `List<T>`/`Map<K,V>` from the expected type): deep copy into the region, quota and fuel charged like `a.copy` | done (M-arc④) |
+| Monomorphic membership: GC values are copied in, same-region values enter, cross-region is `E_REGION_CONTAINER` naming both regions; a GC container with a region element is still refused | done (M-arc④) |
+| Flow tag on `a.list`/`a.map` and on `for` binders over a region container, so an element cannot escape; return/field/argument/send/spawn/DB/audit sinks unchanged | done (M-arc④) |
+| Wholesale death: a read of the container after `free_region` is `E_REGION_DEAD` at check time and through the registry at run time | done (M-arc④) |
+| C parity: `bel_arena_copy` deep-copies `BEL_LIST`/`BEL_MAP` into the bump block; iteration is the ordinary collection loop; `arena_containers.belay` is byte-identical interpreted vs compiled | done (M-arc④) |
+| Tests/fixtures: `testdata/arena/region_container*` (build/iterate/free, cross-region, dead, escape) plus checker/interp unit tests and determinism | done (M-arc④) |
+| `R<@a,T>` type spelling, deep region tags, cross-region copies, thread transfer | phase (c) research / later |
+
+### The memory arc's final state
+
+| Milestone | State |
+|---|---|
+| ① copy-on-boundary retention audit | landed |
+| ② interp `ArenaCapability` (quota, registry, escape/dead diagnostics) | landed |
+| ③ C bump allocation + explicit region threading (bounds in release) | landed |
+| ④ (b) region-typed containers (this milestone) | landed |
+| ④ (c) deep region tags | **named research, not scheduled** |
+| cross-region copies, thread transfer, process-wide heap quota | named future |
 
 ## Status: the verb reference (machine-derived, cannot rot)
 

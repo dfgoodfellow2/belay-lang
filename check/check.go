@@ -874,14 +874,18 @@ func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt)
 		child.Define(Symbol{Name: x.Var, Type: IntType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
 	case syntax.ForCollection:
 		srcT := c.checkExpr(fs, scope, x.Source, UnknownType(), "source of the loop")
+		// M-arc④: iterating a region container hands out region-owned elements.
+		// The binder inherits the container's flow tag, so escaping an element
+		// is refused exactly as escaping the container itself is.
+		srcRegion := c.regionOfExpr(scope, x.Source)
 		switch {
 		case srcT.Unknown:
 			// An opaque source cannot be classified; bind the element as
 			// Unknown so the body still type-checks, exactly as a
 			// capability result does elsewhere.
-			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			if x.Var2 != "" {
-				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			}
 		case srcT.IsList():
 			elem, _ := srcT.ListElem()
@@ -891,25 +895,25 @@ func (c *checker) checkFor(fs *FunctionSummary, scope *Scope, x *syntax.ForStmt)
 					"a List loop binds one element: `for x in xs { ... }`",
 					"a Map loop is the two-binder form: `for k, v in m { ... }`"))
 			}
-			child.Define(Symbol{Name: x.Var, Type: elem, Kind: SymLocal, Line: x.Line, Col: x.Col})
+			child.Define(Symbol{Name: x.Var, Type: elem, Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 		case srcT.IsMap():
 			if x.Var2 == "" {
 				c.add(withHints(belayerr.TypeMismatch(x.Line, x.Col,
 					"one binder", "two binders (`k, v`)", x.Line, x.Col),
 					"a Map loop binds both key and value: `for k, v in m { ... }`",
 					"a List loop binds one element: `for x in xs { ... }`"))
-				child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+				child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			} else {
 				k, v, _ := srcT.MapKeyVal()
-				child.Define(Symbol{Name: x.Var, Type: k, Kind: SymLocal, Line: x.Line, Col: x.Col})
-				child.Define(Symbol{Name: x.Var2, Type: v, Kind: SymLocal, Line: x.Line, Col: x.Col})
+				child.Define(Symbol{Name: x.Var, Type: k, Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
+				child.Define(Symbol{Name: x.Var2, Type: v, Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			}
 		default:
 			line, col := exprPos(x.Source)
 			c.add(belayerr.IterNotCollection(line, col, srcT.String()))
-			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+			child.Define(Symbol{Name: x.Var, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			if x.Var2 != "" {
-				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+				child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col, Region: srcRegion})
 			}
 		}
 	default:
@@ -2059,6 +2063,17 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		return UnknownType()
 	}
 
+	// M-arc④: a method call on a region-owned value reads it. Check liveness
+	// before dispatch so a post-free container read is E_REGION_DEAD even when
+	// the receiver is classified structurally (`xs.len()`, `xs.sum()`).
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		if head, _, tail := splitHead(sym.Name); tail {
+			if r, ok := scope.Lookup(head); ok && r.Region != "" {
+				c.regionRead(r.Region, x.Line, x.Col)
+			}
+		}
+	}
+
 	// M19: a qualified call (`users.balance_of(...)` or `u.balance_of(...)`)
 	// resolves through the import table and the target module's expose list.
 	// A local binding of the same spelling wins, so a capability parameter
@@ -2266,7 +2281,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		// M-arc②: an Arena handle's verbs are structural, typed on the handle.
 		if c.isArenaHandle(scope, head) {
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
-			return c.checkArenaMethod(fs, scope, x, head, method)
+			return c.checkArenaMethod(fs, scope, x, head, method, expected)
 		}
 		if sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
 			fs.Effects = append(fs.Effects, Effect{

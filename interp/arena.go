@@ -212,7 +212,7 @@ func (c *gymCap) callArena(method string, args []Value, line, col int) (Value, *
 		return nil, belayerr.Runtime(line, col,
 			"capability `arena` has no method `"+method+"`",
 			"`arena.new(quota)` mints an Arena handle",
-			"the handle carries `alloc`, `copy`, and `free_region`: bind it first, then call `a."+method+"(...)`")
+			"the handle carries `alloc`, `copy`, `list`, `map`, and `free_region`: bind it first, then call `a."+method+"(...)`")
 	}
 	if len(args) > 1 {
 		return nil, belayerr.TypeMismatch(line, col,
@@ -315,11 +315,111 @@ func (in *Interp) dispatchArena(a ArenaValue, method string, args []Value, line,
 			return nil, err
 		}
 		return RegionValue{ID: a.ID, Inner: cloneValue(args[0])}, nil
+	case "list", "map":
+		// M-arc④ phase (b): the container carries the region monomorphically.
+		// The argument is an ordinary List/Map value (possibly holding values
+		// from this region); the result is a RegionValue whose Inner is the
+		// container, so every read unwraps-and-checks against the registry and
+		// `free_region` makes the whole container dead in one step.
+		if len(args) > 1 {
+			return nil, belayerr.TypeMismatch(line, col,
+				fmt.Sprintf("%d argument(s)", len(args)), "0 or 1 argument (`value`)", line, col)
+		}
+		var src Value
+		if len(args) == 1 {
+			src = args[0]
+		} else if method == "list" {
+			src = ListValue{}
+		} else {
+			src = MapValue{}
+		}
+		inner, err := in.regionContainerCopy(r, method, src, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return RegionValue{ID: a.ID, Inner: inner}, nil
 	}
 	return nil, belayerr.Runtime(line, col,
 		"arena handle has no method `"+method+"`",
-		"the Arena verbs are `alloc(sz)`, `copy(value)`, and `free_region()`",
+		"the Arena verbs are `alloc(sz)`, `copy(value)`, `list(value)`, `map(value)`, and `free_region()`",
 		"there is no per-object `free`, ever")
+}
+
+// regionContainerCopy deep-copies a list/map into region r. An element already
+// owned by r is unwrapped to its inner value (the container's one region tag
+// covers it); a value from a different region is refused with
+// E_REGION_CONTAINER. GC elements are copied in. The whole container is charged
+// to the region's quota and fuel, and the returned inner value is a fresh clone.
+func (in *Interp) regionContainerCopy(r *region, kind string, src Value, line, col int) (Value, *belayerr.Err) {
+	var inner Value
+	switch kind {
+	case "list":
+		lv, ok := src.(ListValue)
+		if !ok {
+			return nil, belayerr.TypeMismatch(line, col, TypeName(src), "List", line, col)
+		}
+		out := make(ListValue, len(lv))
+		for i, item := range lv {
+			v, err := containerElem(r, item, line, col)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		inner = out
+	case "map":
+		mv, ok := src.(MapValue)
+		if !ok {
+			return nil, belayerr.TypeMismatch(line, col, TypeName(src), "Map", line, col)
+		}
+		out := make(MapValue, len(mv))
+		for i, e := range mv {
+			k, err := containerElem(r, e.Key, line, col)
+			if err != nil {
+				return nil, err
+			}
+			v, err := containerElem(r, e.Value, line, col)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = MapEntryValue{Key: k, Value: v}
+		}
+		inner = out
+	default:
+		return nil, belayerr.Runtime(line, col, "unknown region container kind `"+kind+"`")
+	}
+	sz := valueSize(inner)
+	if err := in.regionAlloc(r, sz, line, col); err != nil {
+		return nil, err
+	}
+	return cloneValue(inner), nil
+}
+
+// containerElem applies the monomorphic membership rule to one element: a
+// same-region value is unwrapped (its bytes are already region-owned), a
+// different region's value is a cross-region container (E_REGION_CONTAINER),
+// and a GC value is copied in later by cloneValue.
+func containerElem(r *region, v Value, line, col int) (Value, *belayerr.Err) {
+	switch x := v.(type) {
+	case RegionValue:
+		if x.ID != r.id {
+			return nil, belayerr.RegionContainer(line, col,
+				"a region value cannot enter a container of a different region (E_REGION_CONTAINER)",
+				"a container is monomorphic: every element belongs to the container's region",
+				"copy the value out with an ordinary constructor first",
+				"cross-region containers are not part of this arc")
+		}
+		return x.Inner, nil
+	case RegionBufValue:
+		if x.ID != r.id {
+			return nil, belayerr.RegionContainer(line, col,
+				"a region buffer cannot enter a container of a different region (E_REGION_CONTAINER)",
+				"a container is monomorphic: every element belongs to the container's region",
+				"cross-region containers are not part of this arc")
+		}
+		return x, nil
+	}
+	return v, nil
 }
 
 // regionAlloc performs the shared spatial check and fuel charge for `alloc` and

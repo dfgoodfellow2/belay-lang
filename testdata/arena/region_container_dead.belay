@@ -1,0 +1,9 @@
+# testdata/arena/region_container_dead.belay — the container's death is
+# wholesale: after `free_region` a read of the container is E_REGION_DEAD.
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(1)
+  let xs: List<Int> = a.list([x])
+  a.free_region()
+  xs.len()
+}

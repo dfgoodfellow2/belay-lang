@@ -33,6 +33,7 @@ var differentialFixtures = []string{
 	"arena_copy.belay",
 	"arena_alloc.belay",
 	"arena_preamble.belay",
+	"arena_containers.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,
