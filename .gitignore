@@ -5,3 +5,4 @@ bin/
 # Local test and coverage artifacts
 *.test
 coverage.out
+.gotmp/

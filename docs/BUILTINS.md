@@ -13,13 +13,14 @@ changes with it. Run `belay verbs` for the canonical list.
 
 Base types are reserved names present in every program (`syntax.BaseTypeNames`):
 
-`AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `Principal`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
+`AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `Principal`, `Reply`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
 
 Base enums (`syntax.BaseEnums`):
 
 | Enum | Cases |
 | --- | --- |
 | `Result<T, E>` | `ok(value: T)`, `err(reason: E)` |
+| `Reply<T, E>` | `ok(value: T)`, `created(value: T, location: String)`, `no_content`, `conflict(reason: E)`, `unprocessable(reason: E)`, `err(reason: E)` |
 | `LookupError` | `out_of_bounds`, `empty`, `missing_key`, `missing` |
 | `ChanError` | `closed`, `full`, `empty` |
 | `AuthError` | `denied`, `expired`, `csrf`, `locked`, `missing`, `unavailable` |

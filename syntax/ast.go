@@ -216,9 +216,29 @@ type EnumDecl struct {
 }
 
 // EnumCase is one enum alternative. Payload is nil for a nullary case.
+//
+// Payloads holds every declared payload in order. Payload is kept as the first
+// payload (nil for a nullary case) so single-payload consumers stay unchanged;
+// CaseParams is the one accessor new code should use. A case like
+// `created(value: T, location: String)` has two payloads, and both are checked
+// and constructed positionally (or by name).
 type EnumCase struct {
-	Name    string
-	Payload *Param
+	Name     string
+	Payload  *Param
+	Payloads []Param
+}
+
+// CaseParams returns every payload of the case in declaration order. A nullary
+// case returns nil. A case built by older code that only set Payload still
+// reports that one payload.
+func (c EnumCase) CaseParams() []Param {
+	if len(c.Payloads) > 0 {
+		return c.Payloads
+	}
+	if c.Payload != nil {
+		return []Param{*c.Payload}
+	}
+	return nil
 }
 
 // InterfaceDecl is a capability interface declaration (M18a):

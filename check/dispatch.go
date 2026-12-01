@@ -2,6 +2,7 @@ package check
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -133,19 +134,35 @@ func (c *checker) checkEnumDispatch(fs *FunctionSummary, scope *Scope, d *syntax
 
 		child := NewScope(scope)
 		if ci.HasPayload {
-			payloadType := td.PayloadType(name, subjectType)
-			if !cs.Cond.HasArgs || len(cs.Cond.Args) != 1 || cs.Cond.Args[0].Kind != syntax.ArgSym {
+			payloadTypes := td.PayloadTypesFor(name, subjectType)
+			if len(payloadTypes) == 0 && ci.HasPayload {
+				payloadTypes = []Type{td.PayloadType(name, subjectType)}
+			}
+			if !cs.Cond.HasArgs || len(cs.Cond.Args) != len(payloadTypes) {
+				want := make([]string, len(payloadTypes))
+				for i := range payloadTypes {
+					want[i] = "p" + strconv.Itoa(i+1)
+				}
 				c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
-					"payload case `"+name+"` must bind its payload",
-					"write `when "+name+"(p) { ... }`; `p` has type `"+payloadType.String()+"`"))
+					"payload case `"+name+"` must bind "+strconv.Itoa(len(payloadTypes))+" payload(s)",
+					"write `when "+name+"("+strings.Join(want, ", ")+") { ... }`; "+
+						"`"+strings.Join(want, "`, `")+"` bind the declared payload types"))
 			} else {
-				child.Define(Symbol{
-					Name: cs.Cond.Args[0].Value,
-					Type: payloadType,
-					Kind: SymLocal,
-					Line: cs.CondLine,
-					Col:  cs.CondCol,
-				})
+				for i, arg := range cs.Cond.Args {
+					if arg.Kind != syntax.ArgSym {
+						c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
+							"payload binding `"+arg.Value+"` is not a name",
+							"bind each payload with a plain symbol"))
+						continue
+					}
+					child.Define(Symbol{
+						Name: arg.Value,
+						Type: payloadTypes[i],
+						Kind: SymLocal,
+						Line: cs.CondLine,
+						Col:  cs.CondCol,
+					})
+				}
 			}
 		} else if cs.Cond.HasArgs && len(cs.Cond.Args) > 0 {
 			c.add(belayerr.Dispatch(cs.CondLine, cs.CondCol,
@@ -208,7 +225,7 @@ func (c *checker) checkDispatchMode(fs *FunctionSummary, scope *Scope, d *syntax
 	if d == nil {
 		return UnitType()
 	}
-	subjectType := c.checkSym(scope, &syntax.SymExpr{Name: d.Subject, Line: d.Line, Col: d.Col})
+	subjectType := c.checkSym(scope, &syntax.SymExpr{Name: d.Subject, Line: d.Line, Col: d.Col}, UnknownType())
 
 	var branches []dispatchBranch
 	// M14a: an enum-typed subject takes exhaustiveness from the declaration.

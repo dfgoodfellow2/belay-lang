@@ -44,11 +44,17 @@ func (f FieldInfo) ClaimText() string {
 // CaseInfo is one enum alternative. HasPayload distinguishes `authed(p)` from
 // `guest`; PayloadName is the binding name declared with the payload (the case
 // body chooses its own binding name, which may differ).
+//
+// PayloadNames/PayloadTypes hold every payload in declaration order (T-2
+// multi-payload cases). PayloadName/PayloadType stay as the first payload so
+// single-payload checks are unchanged.
 type CaseInfo struct {
-	Name        string
-	PayloadName string
-	PayloadType Type
-	HasPayload  bool
+	Name         string
+	PayloadName  string
+	PayloadType  Type
+	PayloadNames []string
+	PayloadTypes []Type
+	HasPayload   bool
 }
 
 // Field returns the field named name, or nil.
@@ -158,10 +164,14 @@ func enumInfo(x *syntax.EnumDecl) *TypeDeclInfo {
 	info := &TypeDeclInfo{Name: x.Name, Kind: "enum", TypeParams: append([]string(nil), x.TypeParams...)}
 	for _, c := range x.Cases {
 		ci := CaseInfo{Name: c.Name}
-		if c.Payload != nil {
+		for _, p := range c.CaseParams() {
 			ci.HasPayload = true
-			ci.PayloadName = c.Payload.Name
-			ci.PayloadType = FromSyntax(c.Payload.Type)
+			ci.PayloadNames = append(ci.PayloadNames, p.Name)
+			ci.PayloadTypes = append(ci.PayloadTypes, FromSyntax(p.Type))
+		}
+		if ci.HasPayload {
+			ci.PayloadName = ci.PayloadNames[0]
+			ci.PayloadType = ci.PayloadTypes[0]
 		}
 		info.Cases = append(info.Cases, ci)
 	}
@@ -214,6 +224,32 @@ func (d *TypeDeclInfo) PayloadType(caseName string, recv Type) Type {
 		subs[p] = args[i]
 	}
 	return Type{Text: substituteTypeParams(cs.PayloadType.Text, subs)}
+}
+
+// PayloadTypesFor returns every payload type of a case as seen by a value of
+// type recv, substituting the enum's type parameters when present. It is the
+// multi-payload companion to PayloadType; a nullary case returns nil.
+func (d *TypeDeclInfo) PayloadTypesFor(caseName string, recv Type) []Type {
+	cs := d.Case(caseName)
+	if cs == nil || !cs.HasPayload {
+		return nil
+	}
+	if len(d.TypeParams) == 0 {
+		return append([]Type(nil), cs.PayloadTypes...)
+	}
+	args := recv.TypeArgs()
+	if len(args) != len(d.TypeParams) {
+		return nil
+	}
+	subs := make(map[string]string, len(args))
+	for i, p := range d.TypeParams {
+		subs[p] = args[i]
+	}
+	out := make([]Type, len(cs.PayloadTypes))
+	for i, pt := range cs.PayloadTypes {
+		out[i] = Type{Text: substituteTypeParams(pt.Text, subs)}
+	}
+	return out
 }
 
 // substituteTypeParams replaces whole identifier tokens that name a type

@@ -924,13 +924,17 @@ func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 		if !ok || lv.Type != rv.Type || lv.Case != rv.Case {
 			return false, nil
 		}
-		if (lv.Payload == nil) != (rv.Payload == nil) {
+		lps, rps := lv.PayloadValues(), rv.PayloadValues()
+		if len(lps) != len(rps) {
 			return false, nil
 		}
-		if lv.Payload == nil {
-			return true, nil
+		for i := range lps {
+			eq, err := equalValues(lps[i], rps[i], line, col)
+			if err != nil || !eq {
+				return eq, err
+			}
 		}
-		return equalValues(lv.Payload, rv.Payload, line, col)
+		return true, nil
 	case ListValue:
 		// Lists compare element-wise in index order.
 		rv, ok := r.(ListValue)

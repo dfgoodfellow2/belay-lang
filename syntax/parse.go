@@ -1199,15 +1199,31 @@ func (p *parser) parseEnumCases(typeName string) []EnumCase {
 			return cases
 		}
 		if p.accept(TokLParen) {
-			pname := p.expectIdent("payload name for case `" + c.Name + "`")
-			if !p.want(TokColon, "`:` after the payload name") {
-				return cases
+			// A case carries zero or more named payloads. The common shape is
+			// one (`authed(p: Principal)`); `Reply.created(value, location)`
+			// is the two-payload shape T-2 introduced.
+			for {
+				pname := p.expectIdent("payload name for case `" + c.Name + "`")
+				if !p.want(TokColon, "`:` after the payload name") {
+					return cases
+				}
+				ptype := p.parseType()
+				if p.err != nil {
+					return cases
+				}
+				c.Payloads = append(c.Payloads, Param{Name: pname, Type: ptype})
+				if p.accept(TokComma) {
+					continue
+				}
+				break
 			}
-			ptype := p.parseType()
 			if !p.want(TokRParen, "`)` after the payload type") {
 				return cases
 			}
-			c.Payload = &Param{Name: pname, Type: ptype}
+			if len(c.Payloads) > 0 {
+				first := c.Payloads[0]
+				c.Payload = &first
+			}
 			if p.err != nil {
 				return cases
 			}

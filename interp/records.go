@@ -226,36 +226,90 @@ func (in *Interp) nullaryEnumValue(name string) (Value, bool) {
 	return EnumValue{Type: t.Name, Case: cs.Name}, true
 }
 
-// evalEnumConstruction evaluates `SessionState.authed(p)`.
+// evalEnumConstruction evaluates `SessionState.authed(p)` and the multi-payload
+// form `Reply.created(v, "/accounts/7")`. Arguments are positional by default;
+// all-named arguments are matched by the declared payload names. Mixing the two
+// forms is refused so every argument's target is unambiguous.
 func (in *Interp) evalEnumConstruction(env *Env, x *syntax.CallBodyExpr, t *TypeInfo, caseName string) (Value, *belayerr.Err) {
 	cs := t.Case(caseName)
 	if cs == nil {
 		return nil, belayerr.Runtime(x.Line, x.Col,
 			"enum `"+t.Name+"` has no case `"+caseName+"`")
 	}
-	if !cs.HasPayload {
+	names := cs.PayloadNames
+	if len(names) == 0 && cs.HasPayload {
+		names = []string{cs.PayloadName}
+	}
+	if len(names) == 0 {
 		if len(x.Args) != 0 {
 			return nil, belayerr.Runtime(x.Line, x.Col,
 				"enum case `"+t.Name+"."+caseName+"` takes no payload")
 		}
 		return EnumValue{Type: t.Name, Case: caseName}, nil
 	}
-	if len(x.Args) != 1 {
+	if len(x.Args) != len(names) {
 		return nil, belayerr.Runtime(x.Line, x.Col,
-			"enum case `"+t.Name+"."+caseName+"` takes exactly one payload value")
+			"enum case `"+t.Name+"."+caseName+"` takes exactly "+strconv.Itoa(len(names))+" payload value(s)")
 	}
-	if na, ok := x.Args[0].(*syntax.NamedArgExpr); ok {
-		return nil, belayerr.Runtime(na.Line, na.Col,
-			"enum payload arguments are positional")
+
+	vals := make([]Value, len(names))
+	named := false
+	for _, a := range x.Args {
+		if _, ok := a.(*syntax.NamedArgExpr); ok {
+			named = true
+			break
+		}
 	}
-	p, err := in.eval(env, x.Args[0])
-	if err != nil {
-		return nil, err
+	if named {
+		index := make(map[string]int, len(names))
+		for i, n := range names {
+			index[n] = i
+		}
+		seen := make([]bool, len(names))
+		for _, a := range x.Args {
+			na, ok := a.(*syntax.NamedArgExpr)
+			if !ok {
+				return nil, belayerr.Runtime(x.Line, x.Col,
+					"enum payload arguments mix positional and named forms",
+					"name every payload, or write them positionally")
+			}
+			i, ok := index[na.Name]
+			if !ok {
+				return nil, belayerr.Runtime(na.Line, na.Col,
+					"enum case `"+t.Name+"."+caseName+"` has no payload `"+na.Name+"`",
+					"declared payloads: "+strings.Join(names, ", "))
+			}
+			if seen[i] {
+				return nil, belayerr.Runtime(na.Line, na.Col,
+					"payload `"+na.Name+"` is given more than once")
+			}
+			seen[i] = true
+			v, err := in.eval(env, na.Value)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		for i, ok := range seen {
+			if !ok {
+				return nil, belayerr.Runtime(x.Line, x.Col,
+					"missing payload `"+names[i]+"`",
+					"every payload is required: "+strings.Join(names, ", "))
+			}
+		}
+	} else {
+		for i, a := range x.Args {
+			v, err := in.eval(env, a)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
 	}
-	return EnumValue{Type: t.Name, Case: caseName, Payload: p}, nil
+	return EnumValue{Type: t.Name, Case: caseName, Payload: vals[0], Payloads: vals}, nil
 }
 
-// evalEnumDispatch runs the matching enum case and binds its payload. Because
+// evalEnumDispatch runs the matching enum case and binds every payload. Because
 // the checker required the case set to equal the declaration, a subject case
 // with no arm means the value did not come from this declaration: E_RUNTIME,
 // never a silent no-op.
@@ -265,8 +319,14 @@ func (in *Interp) evalEnumDispatch(env *Env, d *syntax.DispatchStmt, ev EnumValu
 			continue
 		}
 		child := NewEnv(env)
-		if len(cs.Cond.Args) == 1 {
-			child.Define(cs.Cond.Args[0].Value, ev.Payload)
+		payloads := ev.PayloadValues()
+		if len(cs.Cond.Args) != len(payloads) {
+			return nil, belayerr.Runtime(d.Line, d.Col,
+				"dispatch binds "+strconv.Itoa(len(cs.Cond.Args))+
+					" payload(s), but `"+ev.Case+"` carries "+strconv.Itoa(len(payloads)))
+		}
+		for i, arg := range cs.Cond.Args {
+			child.Define(arg.Value, payloads[i])
 		}
 		return in.evalBodyValue(child, cs.Body)
 	}

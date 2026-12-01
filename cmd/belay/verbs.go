@@ -222,8 +222,13 @@ func enumCases(e *syntax.EnumDecl) string {
 	parts := make([]string, len(e.Cases))
 	for i, c := range e.Cases {
 		parts[i] = c.Name
-		if c.Payload != nil {
-			parts[i] += "(" + c.Payload.Name + ": " + c.Payload.Type.String() + ")"
+		params := c.CaseParams()
+		if len(params) > 0 {
+			names := make([]string, len(params))
+			for j, p := range params {
+				names[j] = p.Name + ": " + p.Type.String()
+			}
+			parts[i] += "(" + strings.Join(names, ", ") + ")"
 		}
 	}
 	return "`" + strings.Join(parts, "`, `") + "`"

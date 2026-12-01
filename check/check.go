@@ -1113,7 +1113,7 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 		if c.knownCitation(v.Name) {
 			return BoolType()
 		}
-		return c.checkSym(scope, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
+		return c.checkSym(scope, &syntax.SymExpr{Name: v.Name, Line: line, Col: col}, UnknownType())
 	}
 	c.checkNamedArgs(v, line, col)
 	if base, ok := syntax.LookupBaseConditionVerb(v.Name); ok {
@@ -1160,7 +1160,7 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 	// typos surface, but keep the result Bool and its meaning opaque.
 	for _, a := range v.Args {
 		if a.Kind == syntax.ArgSym {
-			c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col})
+			c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col}, UnknownType())
 		}
 	}
 	return BoolType()
@@ -1171,7 +1171,7 @@ func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col 
 func (c *checker) conditionArgType(scope *Scope, a syntax.Arg, line, col int) (Type, bool) {
 	switch a.Kind {
 	case syntax.ArgSym:
-		return c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col}), true
+		return c.checkSym(scope, &syntax.SymExpr{Name: a.Value, Line: line, Col: col}, UnknownType()), true
 	case syntax.ArgAtom:
 		return Type{Text: "Atom"}, true
 	case syntax.ArgLiteral:
@@ -1551,7 +1551,7 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 	case *syntax.ParenBodyExpr:
 		return c.checkExpr(fs, scope, x.Inner, expected, where)
 	case *syntax.SymExpr:
-		return c.checkSym(scope, x)
+		return c.checkSym(scope, x, expected)
 	case *syntax.FieldBodyExpr:
 		recvT := c.checkExpr(fs, scope, x.Recv, UnknownType(), "")
 		if path, ok := accessPath(x); ok {
@@ -1728,7 +1728,7 @@ func (c *checker) checkComprehension(fs *FunctionSummary, scope *Scope, x *synta
 
 // checkSym resolves a value symbol. The lexer merges dotted names, so a symbol
 // may carry a field/method tail; the first segment is the environment lookup.
-func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
+func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type {
 	// M19: `module.item` resolves through the import table before the ordinary
 	// dotted-symbol rules. A local binding owns its head first.
 	if c.module != nil {
@@ -1753,12 +1753,6 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 		// as the dotted case name, which is also how a Base LookupError value
 		// is spoken.
 		if td := c.types[head]; td != nil && td.Kind == "enum" && tail && !strings.Contains(rest, ".") {
-			if len(td.TypeParams) > 0 {
-				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
-					"`"+td.Name+"."+rest+"` is not a value",
-					"a parameterized enum case is constructed as `"+td.Name+"."+rest+"(payload)` under an expected `"+td.Name+"<...>`"))
-				return UnknownType()
-			}
 			cs := td.Case(rest)
 			if cs == nil {
 				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
@@ -1771,6 +1765,17 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr) Type {
 					"case `"+rest+"` takes a payload",
 					"construct it as `"+td.Name+"."+rest+"(value)`"))
 				return Type{Text: td.Name}
+			}
+			if len(td.TypeParams) > 0 {
+				// T-2: a nullary case of a parameterized enum (`Reply.no_content`)
+				// is a value only under an expected `Reply<...>` type. The
+				// expected type supplies the arguments; there is no inference.
+				if expected.Unknown || typeHead(expected.Text) != td.Name ||
+					len(expected.TypeArgs()) != len(td.TypeParams) {
+					c.add(enumNeedsType(x.Line, x.Col, td.Name, rest))
+					return UnknownType()
+				}
+				return expected
 			}
 			return Type{Text: td.Name}
 		}

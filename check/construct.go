@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -334,7 +335,7 @@ func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *sy
 	}
 
 	resultType := Type{Text: td.Name}
-	payloadType := UnknownType()
+	var payloadTypes []Type
 	if len(td.TypeParams) > 0 {
 		if expected.Unknown || typeHead(expected.Text) != td.Name || len(expected.TypeArgs()) != len(td.TypeParams) {
 			c.add(enumNeedsType(x.Line, x.Col, td.Name, caseName))
@@ -344,26 +345,89 @@ func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *sy
 			return UnknownType()
 		}
 		resultType = expected
-		payloadType = td.PayloadType(caseName, expected)
+		payloadTypes = td.PayloadTypesFor(caseName, expected)
 	} else if cs.HasPayload {
-		payloadType = cs.PayloadType
+		payloadTypes = cs.PayloadTypes
 	}
 
-	if !cs.HasPayload {
+	payloadNames := cs.PayloadNames
+	if len(payloadNames) == 0 && cs.HasPayload {
+		payloadNames = []string{cs.PayloadName}
+	}
+
+	if len(payloadTypes) == 0 {
 		if len(x.Args) != 0 {
 			c.add(belayerr.Construction(x.Line, x.Col, td.Name,
 				"case `"+caseName+"` takes no payload"))
 		}
 		return resultType
 	}
-	if len(x.Args) != 1 {
+	if len(x.Args) != len(payloadTypes) {
 		c.add(belayerr.Construction(x.Line, x.Col, td.Name,
-			"case `"+caseName+"` takes exactly one payload value"))
+			fmt.Sprintf("case `%s.%s` takes exactly %d payload value(s), got %d",
+				td.Name, caseName, len(payloadTypes), len(x.Args))))
+		for _, a := range x.Args {
+			c.checkExpr(fs, scope, a, UnknownType(), "payload of `"+td.Name+"."+caseName+"`")
+		}
 		return resultType
 	}
-	where := "payload of case `" + td.Name + "." + caseName + "`"
-	got := c.checkExpr(fs, scope, x.Args[0], payloadType, where)
-	c.checkFlowAt(scope, x.Args[0], got, payloadType, x.Line, x.Col, where)
+
+	// Named payloads are matched by declared name; positional payloads bind in
+	// declaration order. Mixing the two forms is refused so an argument's
+	// target is always unambiguous.
+	named := false
+	for _, a := range x.Args {
+		if _, ok := a.(*syntax.NamedArgExpr); ok {
+			named = true
+			break
+		}
+	}
+	checkOne := func(arg syntax.BodyExpr, i int) {
+		where := "payload `" + payloadNames[i] + "` of case `" + td.Name + "." + caseName + "`"
+		got := c.checkExpr(fs, scope, arg, payloadTypes[i], where)
+		c.checkFlowAt(scope, arg, got, payloadTypes[i], x.Line, x.Col, where)
+	}
+	if named {
+		index := make(map[string]int, len(payloadNames))
+		for i, n := range payloadNames {
+			index[n] = i
+		}
+		seen := make([]bool, len(payloadTypes))
+		for _, a := range x.Args {
+			na, ok := a.(*syntax.NamedArgExpr)
+			if !ok {
+				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+					"mixes positional and named payload arguments",
+					"name every payload, or write them positionally"))
+				continue
+			}
+			i, ok := index[na.Name]
+			if !ok {
+				c.add(belayerr.Construction(na.Line, na.Col, td.Name,
+					"unknown payload `"+na.Name+"` for case `"+caseName+"`",
+					"declared payloads: "+strings.Join(payloadNames, ", ")))
+				continue
+			}
+			if seen[i] {
+				c.add(belayerr.Construction(na.Line, na.Col, td.Name,
+					"payload `"+na.Name+"` is given more than once"))
+				continue
+			}
+			seen[i] = true
+			checkOne(na.Value, i)
+		}
+		for i, ok := range seen {
+			if !ok {
+				c.add(belayerr.Construction(x.Line, x.Col, td.Name,
+					"missing payload `"+payloadNames[i]+"`",
+					"every payload is required: "+strings.Join(payloadNames, ", ")))
+			}
+		}
+		return resultType
+	}
+	for i, a := range x.Args {
+		checkOne(a, i)
+	}
 	return resultType
 }
 

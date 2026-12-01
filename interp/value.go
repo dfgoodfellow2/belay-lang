@@ -109,10 +109,29 @@ type RecordValue struct {
 
 // EnumValue is a tagged sum value (M14b): the declaration name, the case, and
 // the payload for a payload case. Nullary cases have Payload nil.
+//
+// Payloads holds every payload in declaration order (T-2 multi-payload cases,
+// e.g. `Reply.created(value, location)`). Payload stays as the first payload so
+// single-payload values built before T-2 and most consumers are unchanged;
+// PayloadValues is the one accessor.
 type EnumValue struct {
-	Type    string
-	Case    string
-	Payload Value
+	Type     string
+	Case     string
+	Payload  Value
+	Payloads []Value
+}
+
+// PayloadValues returns the case's payloads in declaration order. A nullary
+// case returns nil. A value with only the legacy Payload field set reports that
+// one payload.
+func (e EnumValue) PayloadValues() []Value {
+	if len(e.Payloads) > 0 {
+		return e.Payloads
+	}
+	if e.Payload != nil {
+		return []Value{e.Payload}
+	}
+	return nil
 }
 
 // CapValue wraps a capability handle supplied by the gym. Capability values
@@ -238,10 +257,15 @@ func Render(v Value) string {
 	case *RecordValue:
 		return renderRecord(x)
 	case EnumValue:
-		if x.Payload == nil {
+		ps := x.PayloadValues()
+		if len(ps) == 0 {
 			return x.Type + "." + x.Case
 		}
-		return x.Type + "." + x.Case + "(" + Render(x.Payload) + ")"
+		parts := make([]string, len(ps))
+		for i, p := range ps {
+			parts[i] = Render(p)
+		}
+		return x.Type + "." + x.Case + "(" + strings.Join(parts, ", ") + ")"
 	case FsNodeValue:
 		return "FsNode{path: " + Quote(x.Path) + ", bytes: " +
 			strconv.Itoa(len(x.Content)) + "}"

@@ -42,6 +42,34 @@ func BaseEnums() []*EnumDecl {
 			},
 		},
 		{
+			// Reply is the transport response surface (T-2): a CLOSED enum
+			// whose cases are the only statuses a route may choose. The status
+			// lives in the case, never in an integer, so a handler cannot
+			// return "200 for an error" and there is no header map to smuggle.
+			//
+			//	ok(v)                200
+			//	created(v, location) 201 + Location
+			//	no_content           204, no body
+			//	conflict(reason)     409 (reason logged, never sent)
+			//	unprocessable(reason) 422 (reason logged, never sent)
+			//	err(reason)          the existing coarse error map
+			//
+			// A route returning `Result<T, E>` keeps the 200-only success
+			// shape; the declared return type decides which mapping applies.
+			Name:       "Reply",
+			TypeParams: []string{"T", "E"},
+			Cases: []EnumCase{
+				enumCase("ok", Param{Name: "value", Type: typeName("T")}),
+				enumCase("created",
+					Param{Name: "value", Type: typeName("T")},
+					Param{Name: "location", Type: typeName("String")}),
+				{Name: "no_content"},
+				enumCase("conflict", Param{Name: "reason", Type: typeName("E")}),
+				enumCase("unprocessable", Param{Name: "reason", Type: typeName("E")}),
+				enumCase("err", Param{Name: "reason", Type: typeName("E")}),
+			},
+		},
+		{
 			Name: "LookupError",
 			Cases: []EnumCase{
 				{Name: "out_of_bounds"},
@@ -139,7 +167,7 @@ func BaseTypeNames() []string {
 	// they are reserved so a user declaration cannot shadow the seal. A type
 	// named `Principal` would make the unforgeable token forgeable by naming,
 	// which is exactly the property the type exists to deny.
-	return []string{"AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	return []string{"AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "Reply", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -154,6 +182,19 @@ func IsBaseType(name string) bool {
 
 func typeName(name string) *Type {
 	return &Type{Kind: TypeName, Name: name}
+}
+
+// enumCase builds one Base enum case with the given payloads. Payload is kept
+// in step with Payloads[0] so single-payload consumers and tests that read
+// Payload directly still see the first payload.
+func enumCase(name string, params ...Param) EnumCase {
+	c := EnumCase{Name: name}
+	if len(params) > 0 {
+		c.Payloads = append([]Param(nil), params...)
+		first := params[0]
+		c.Payload = &first
+	}
+	return c
 }
 
 // resultOf builds `Result<okType, LookupError>`, the M16 outcome type used by
