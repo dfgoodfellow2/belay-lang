@@ -4764,6 +4764,49 @@ named lemma pack for a later phase, not a shipped axiom.
 
 **C parity.** The `List<Int>` reductions are implemented in the C runtime
 (`bel_list_avg`/`bel_list_min`/`bel_list_max`) and pinned by the collections
-differential fixture. Scoped aggregates are interpreter-only in this phase: the
-C backend refuses identity-bound programs (`E_BUILD`), so a `DbScope` aggregate
-never reaches C. Emitting db aggregates is deferred to IT-4.
+differential fixture. The C backend's aggregate surface is the `List`
+reductions; scoped aggregates arrive with backend identity support, a named
+limit — the C backend refuses identity-bound programs (`E_BUILD`) today, so a
+`DbScope` aggregate never reaches C and is not silently miscompiled.
+
+## IT-4 the iteration arc's honesty pass (the bounded forms are the tested truth)
+
+IT-4 closes the iteration arc by pinning the new surface in the red-team corpus
+and truthting the docs to the implementation. The fixtures are the
+`it2_`/`it3_` set beside the older `w2_`/`w3_` waves:
+
+| Fixture | Gate | Pins |
+|---|---|---|
+| `it2_unbounded_counted_loop` | `check` | `E_LOOP_UNBOUNDED`: a counted loop with no `at_most(N)` has ambient cost |
+| `it2_loop_bound_exceeded` | `run` | `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4): a wrong cap fails closed, never truncates |
+| `it2_loop_break_escape` | `check` | `E_LOOP_ESCAPE`: `break` destroys "every element exactly once" |
+| `it2_loop_non_collection` | `check` | `E_ITER_NOT_COLLECTION`: a numeric source is the counted form's job |
+| `it3_cross_scope_aggregate` | `run` | the aggregate equals the manual fold of `rows()`, and the owner scope is narrower than admin — no cross-scope widening |
+| `it3_aggregate_bad_field` | `run` | a non-`Int` field is a fail-closed `E_RUNTIME`, never a skipped row or a wrong number |
+| `it3_aggregate_empty_set` | `run` | an empty scope has `sum=0`, `count=0`, `avg=err(LookupError.empty)` |
+
+The attack taxonomy gains one class for the arc: unbounded iteration, silent
+truncation, early-exit property destruction, aggregate oracle/empty-set
+confusion, and field-name injection are closed by the bounded loop forms plus
+the no-SQL-from-field-names fold (the field is an `Atom`; the provider folds
+typed values in Go). These are availability/omission properties, not CWE rows.
+
+### The arc's final state
+
+| Phase | State |
+|---|---|
+| IT-1 collection loop | landed: effect-only, bounded by `len`, no early exit, deterministic order |
+| IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a fuel reservation, and a fail-closed guard in the interpreter and C |
+| IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity |
+| IT-4 fixtures, taxonomy, docs | landed: the corpus pins above, the taxonomy class, this honesty pass |
+| IT-5 run loop | design-only with Option B ratified: no `runloop` token and no parse surface until its determinism-and-accounting note lands |
+
+**Named, not silently dropped.** `group_by` is the next aggregate shape (key
+selector + per-group aggregate + map result); the compile-time `E_AGG_FIELD`
+check arrives with the optional `rows` schema; and the aggregate lemma pack
+(`sum(xs ++ ys) == sum(xs) + sum(ys)`, `min(xs) <= x`, `avg == sum / count`) is
+a future P3-monotone extension designed with the SMT owner. Joins and
+cross-scope reports remain out of the verb set. The C backend's aggregate
+surface is still the `List` reductions; scoped aggregates wait on backend
+identity support, a named limit.
+

@@ -1,0 +1,28 @@
+# IT-4 red-team pin: a scoped aggregate sees exactly `rows()`'s set. A student
+# cannot widen the aggregate toward another owner's rows: `s.sum(.value)` must
+# equal the manual fold of the same scope, and the student scope must be
+# narrower than the admin scope. The failure branches force a closed bound stop,
+# so a widened aggregate cannot pass this fixture silently.
+role Student
+role Admin
+scope Student(id: Int) for Student
+scope Admin(id: Int) for Admin
+
+fn main(p: Principal<Student>, admin: Principal<Admin>, db: DbRead) -> Int {
+  let s = db.scoped(p)
+  let a = db.scoped(admin)
+  let folded = [r.value for r in s.rows()].sum()
+  let aggregate_matches_rows = is_equal(s.sum(.value), folded)
+  let scope_is_owner_correct = is_less_than(s.count(), a.count())
+  when aggregate_matches_rows {
+    when scope_is_owner_correct {
+      0
+    } else {
+      for i in 0..2 at_most(1) { let _ = i }
+      1
+    }
+  } else {
+    for i in 0..2 at_most(1) { let _ = i }
+    1
+  }
+}

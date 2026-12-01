@@ -1,0 +1,10 @@
+# IT-4 red-team pin: the aggregate fold never silently skips a row. `.name` is
+# a String, so `sum(.name)` is a fail-closed runtime field stop (E_RUNTIME),
+# not a wrong number and not a zero. The field name is an Atom, never SQL text.
+role Student
+scope Student(id: Int) for Student
+
+fn main(p: Principal<Student>, db: DbRead) -> Int {
+  let s = db.scoped(p)
+  s.sum(.name)
+}

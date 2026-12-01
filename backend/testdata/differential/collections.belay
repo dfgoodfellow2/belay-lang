@@ -50,5 +50,15 @@ fn main(out: PrintCapability) -> Int
   let _ = out.print(grown)
   let names = [s for s in m.keys() where s.contains("i")]
   let _ = out.print(names)
+
+  # IT-1/IT-2 differential: the collection loop (List and Map, declared order)
+  # and the counted loop (half-open range, at_most guard) emit the same order
+  # and values in the interpreter and the C backend.
+  for x in xs { let _ = out.print(x) }
+  for k, v in m {
+    let _ = out.print(k)
+    let _ = out.print(v)
+  }
+  for i in 0..3 at_most(5) { let _ = out.print(i) }
   0
 }

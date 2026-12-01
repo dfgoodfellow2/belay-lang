@@ -1741,7 +1741,29 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 | Scope pushdown + in-memory belt in the SQLite foreign; the field name is never interpolated into SQL (JSON column folded in Go); pushdown-vs-scratch differential pinned | done (IT-3) |
 | `List<Int>` reductions `sum`/`avg`/`min`/`max` with the same empty-set Result semantics; C parity in the collections fixture | done (IT-3) |
 | Out-of-scope rows never enter the set (anti-oracle carries over); tests for owner-correct sums, empty scopes, bad fields, truncation, determinism | done (IT-3) |
-| Scoped aggregates on the C backend | deferred to IT-4 (the C backend refuses identity-bound programs) |
+| Scoped aggregates on the C backend | named limit (not an IT-4 gap): the C backend's aggregate surface is the `List` reductions; scoped aggregates arrive with backend identity support, which the C backend refuses today (`E_BUILD`) |
+
+## Status: IT-4 (the iteration arc's honesty pass — the bounded forms are the tested truth)
+
+IT-4 closes the arc by pinning the new surface in the red-team corpus and
+truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
+existing `w2_`/`w3_` waves (corpus now 84/84).
+
+| Piece | State |
+|---|---|
+| `it2_unbounded_counted_loop` → `E_LOOP_UNBOUNDED`; `it2_loop_break_escape` → `E_LOOP_ESCAPE`; `it2_loop_non_collection` → `E_ITER_NOT_COLLECTION` | done (IT-4, `check` pins) |
+| `it2_loop_bound_exceeded` → `E_RUNTIME`/`LoopError.bound_exceeded` (exit 4) | done (IT-4, `run` pin) |
+| `it3_cross_scope_aggregate` → the aggregate equals the manual `rows()` fold and the owner scope is narrower than admin | done (IT-4, `run` pin) |
+| `it3_aggregate_bad_field` → fail-closed `E_RUNTIME`, never a skipped row; `it3_aggregate_empty_set` → `sum=0`, `count=0`, `avg=err(empty)` | done (IT-4, `run` pins) |
+| Attack-taxonomy iteration class: unbounded iteration, silent truncation, early-exit property destruction, aggregate oracle/empty-set, field-name injection — closed by the bounded forms + the no-SQL-from-field-names fold | done (IT-4, taxonomy §10) |
+| C backend: aggregate surface is the `List` reductions; scoped aggregates wait on backend identity support (named limit, not a silent miscompile) | documented (IT-4) |
+| IT-5 run loop: design-only with Option B ratified; no `runloop` token or parse surface until the determinism-and-accounting note | deferred (IT-5, design-only) |
+| `group_by`, compile-time `E_AGG_FIELD` (optional `rows` schema), and the aggregate lemma pack | named later phases (not in IT-4) |
+
+The arc's landed surface is IT-1 (collection loop), IT-2 (the `at_most` bound),
+IT-3 (the aggregate family), and IT-4 (fixtures, taxonomy, docs). IT-5 is the
+run loop, design-only; `group_by`, `E_AGG_FIELD`, and the lemma pack are the
+named deferred extensions.
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
@@ -1923,7 +1945,7 @@ from, so a verb cannot appear in one place and be missing from another.
 | Red-team corpus sidecars `{tool, expect}`; missing and orphaned sidecars both fail (M29) | done |
 | Corpus `run` entries execute twice per seed; divergence is a determinism failure (M29) | done |
 | `belay test` emits `{seed, tests, counts}`, exits 1 on any fail; `--seed` default 1 (M29) | done |
-| Generation pass verified all 77 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
+| Generation pass verified all 84 corpus sidecars; the `check`/`run` divergence is closed by M30 | done |
 | One shared obligation gate (`gateProject`) consumed by check/run/test; `run` gates before execution (M30) | done |
 | Interface- and impl-method contracts audited; the impl audit binds `result` to the body when decidable (M30) | done |
 | Spawn records the callee's `requires` as a call obligation; contract operands resolve to params/locals (M30) | done |
@@ -2318,6 +2340,26 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   contracts. Every other verb is encoded as an uninterpreted predicate: an
   `unsat` result still proves the claim for all interpretations, but a `sat`
   model is not a counterexample, so the verdict is UNKNOWN.
+- **Bounded iteration (IT-1/IT-2).** `for x in xs { ... }` walks a `List<T>`
+  exactly once in list order, and `for k, v in m { ... }` walks a `Map<K, V>` in
+  insertion order. The body is effect-only and there is no
+  `break`/`continue`/`return`/`goto`, so the trip count is exactly `len(xs)`
+  (or `len(m)`) and every element is visited once; an early exit is
+  `E_LOOP_ESCAPE`, a non-collection source is `E_ITER_NOT_COLLECTION`. The
+  counted form is `for i in lo..hi at_most(N) { ... }`: the header bound is
+  mandatory (`E_LOOP_UNBOUNDED`), emits the derived `ensures at_most(N,
+  hi - lo)` claim, reserves `N` fuel ticks before the first body step, and fails
+  closed with `LoopError.bound_exceeded` (`E_RUNTIME`, exit 4) if the real trip
+  count exceeds it — it never truncates. The C backend emits the same
+  reservation and guard.
+- **Aggregate verbs (IT-3).** `count`/`sum`/`avg`/`min`/`max` are a closed verb
+  family over a `DbScope<S>` and the `_for(p, field)` one-shots; the scope's set
+  is exactly `rows()`'s set (no widening path, no unscoped aggregate). The same
+  reductions exist on `List<Int>`. Empty-set semantics are decided:
+  `sum=0`, `count=0`, `avg/min/max = Result.err(LookupError.empty)`; `avg`
+  truncates toward zero, pinned to Go. Field selection is an atom
+  (`s.sum(.amount)`); a bad field is a fail-closed `E_RUNTIME`, never a skipped
+  row, and the field name is never interpolated into SQL.
 - **C backend (`belay build`).** The backend lowers each Belay `fn` to one C
   function over a tagged-union `bel_val` runtime, with sequential temporaries
   so evaluation order matches the interpreter. Capability parameters become
@@ -2675,7 +2717,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 77 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 84 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3004,7 +3046,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (77 fixtures; recursive corpus discovery)
+                             #   (84 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

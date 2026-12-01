@@ -1,0 +1,32 @@
+# IT-4 red-team pin: the empty set is decided, not inherited. A role with no
+# seeded owner has an empty scope, where sum and count are 0 and avg is
+# Result.err(LookupError.empty) — no null, no sentinel, no denial oracle.
+role External
+scope External(id: Int) for External
+
+fn main(p: Principal<External>, db: DbRead) -> Int {
+  let s = db.scoped(p)
+  let total = s.sum(.value)
+  let avg = s.avg(.value)
+  let empty_sum = is_equal(total, 0)
+  let empty_count = is_equal(s.count(), 0)
+  dispatch avg on Result {
+    when ok(v) {
+      for i in 0..2 at_most(1) { let _ = i }
+      2
+    }
+    when err(e) {
+      when empty_sum {
+        when empty_count {
+          0
+        } else {
+          for i in 0..2 at_most(1) { let _ = i }
+          1
+        }
+      } else {
+        for i in 0..2 at_most(1) { let _ = i }
+        1
+      }
+    }
+  }
+}
