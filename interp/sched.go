@@ -98,12 +98,21 @@ type taskState struct {
 
 // newTask appends a task to the run's table. Ids start at 1 and are the
 // table index + 1, so a forged handle is detectable (task() bounds-checks).
+//
+// COPY-ON-BOUNDARY (memory-arc milestone ①): the task table retains its own
+// clone of the arguments, never the caller's values. A task outlives the spawn
+// statement (it is picked up at a later schedule point), so a region-owned
+// argument must not be reachable through taskState.args.
 func (g *Gym) newTask(name string, fn *Func, args []Value, line, col int) *taskState {
+	owned := make([]Value, len(args))
+	for i, arg := range args {
+		owned[i] = cloneValue(arg)
+	}
 	t := &taskState{
 		id:     int64(len(g.tasks)) + 1,
 		name:   name,
 		fn:     fn,
-		args:   args,
+		args:   owned,
 		line:   line,
 		col:    col,
 		status: taskRunning,

@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -364,5 +365,34 @@ fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
 	}
 	if res.out != "main\ntask\n" {
 		t.Fatalf("output = %q, want main before the spawned task", res.out)
+	}
+}
+
+// TestSpawnCopiesArguments is the task half of the memory-arc milestone ①
+// copy-on-boundary rule: the task table retains its own clone of the spawn
+// arguments, so mutating the caller's value after spawn cannot reach the task.
+func TestSpawnCopiesArguments(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	program := &RowValue{Fields: map[string]Value{
+		"name":  StringValue("First"),
+		"items": ListValue{StringValue("a")},
+	}}
+	g.newTask("worker", nil, []Value{program}, 1, 1)
+	if len(g.tasks) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(g.tasks))
+	}
+	program.Fields["name"] = StringValue("Mutated")
+	program.Fields["items"].(ListValue)[0] = StringValue("mutated")
+
+	got, ok := g.tasks[0].args[0].(*RowValue)
+	if !ok {
+		t.Fatalf("task arg = %T, want *RowValue", g.tasks[0].args[0])
+	}
+	if name := got.Fields["name"]; name != StringValue("First") {
+		t.Fatalf("task arg name = %v, want First (task table aliased the caller's value)", name)
+	}
+	items, ok := got.Fields["items"].(ListValue)
+	if !ok || len(items) == 0 || items[0] != StringValue("a") {
+		t.Fatalf("task arg items = %v, want [\"a\"] (task table aliased the caller's slice)", got.Fields["items"])
 	}
 }

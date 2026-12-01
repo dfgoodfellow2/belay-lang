@@ -141,3 +141,41 @@ func TestChanRoundtripProgram(t *testing.T) {
 		}
 	}
 }
+
+// TestChanSendCopiesProgramValue is the channel half of the memory-arc
+// milestone ① copy-on-boundary rule: a send retains a channel-owned clone, so
+// a program that mutates its own value after the send cannot reach the buffered
+// (or parked) channel state.
+func TestChanSendCopiesProgramValue(t *testing.T) {
+	g := NewGym(1, io.Discard)
+	c := newChanCap(t, g)
+	ch := callChanM(t, c, "new", IntValue(1))
+
+	program := &RowValue{Fields: map[string]Value{
+		"name":  StringValue("First"),
+		"items": ListValue{StringValue("a")},
+	}}
+	if got := Render(callChanM(t, c, "send", ch, program)); got != "Result.ok(())" {
+		t.Fatalf("send = %s, want Result.ok(())", got)
+	}
+
+	// Mutate the program's value after the channel retained it.
+	program.Fields["name"] = StringValue("Mutated")
+	program.Fields["items"].(ListValue)[0] = StringValue("mutated")
+
+	res, ok := callChanM(t, c, "recv", ch).(EnumValue)
+	if !ok || res.Case != "ok" {
+		t.Fatalf("recv = %s, want Result.ok(<row>)", Render(res))
+	}
+	got, ok := res.Payload.(*RowValue)
+	if !ok {
+		t.Fatalf("recv payload = %T, want *RowValue", res.Payload)
+	}
+	if name := got.Fields["name"]; name != StringValue("First") {
+		t.Fatalf("received name = %v, want First (channel aliased the sender's value)", name)
+	}
+	items, ok := got.Fields["items"].(ListValue)
+	if !ok || len(items) == 0 || items[0] != StringValue("a") {
+		t.Fatalf("received items = %v, want [\"a\"] (channel aliased the sender's slice)", got.Fields["items"])
+	}
+}

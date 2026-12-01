@@ -1169,13 +1169,18 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 		if ch.closed {
 			return resultErrChan("closed"), nil
 		}
+		// COPY-ON-BOUNDARY (memory-arc milestone ①): the channel retains a
+		// store-owned clone, never the sender's value. A buffered send parks it
+		// in the FIFO; a rendezvous parks it in a parkedSend or writes it into
+		// a parkedRecv. Every one of those sites outlives the send statement,
+		// so a region-owned value must not be reachable through it.
 		if ch.capacity == 0 {
-			return c.rendezvousSend(ch, args[1], line, col)
+			return c.rendezvousSend(ch, cloneValue(args[1]), line, col)
 		}
 		if len(ch.buf) >= ch.capacity {
 			return resultErrChan("full"), nil
 		}
-		ch.buf = append(ch.buf, args[1])
+		ch.buf = append(ch.buf, cloneValue(args[1]))
 		return resultOK(UnitValue{}), nil
 	case "recv":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {

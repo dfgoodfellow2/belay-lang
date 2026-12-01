@@ -69,12 +69,18 @@ func (d *ScratchDB) Count() int64 {
 
 // Row returns the deterministic row for id, or false when id is outside
 // [1, ScratchRows] or was deleted.
+//
+// The row is a COPY (memory-arc milestone ①). The overlay is store state; the
+// caller must never be able to mutate it by writing through a returned field
+// table, and the store must never be able to mutate a value the caller still
+// holds. The same rule applies to the freshly generated base row so every path
+// through this method has one shape. See docs/MEMORY-AUDIT.md.
 func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
 	if d.deleted[id] {
 		return nil, false
 	}
 	if row, ok := d.overrides[id]; ok {
-		return row, true
+		return cloneRow(row), true
 	}
 	if id < 1 || id > d.count {
 		return nil, false
@@ -84,14 +90,14 @@ func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
 	tag := scratchTags[(mix(d.seed^n^0x746167)>>33)%uint64(len(scratchTags))]
 	value := int64(mix(d.seed^n^0x76616c75) % 1000)
 	owner, school := OwnerSchool(id)
-	return &RowValue{Fields: map[string]Value{
+	return cloneRow(&RowValue{Fields: map[string]Value{
 		"id":     IntValue(id),
 		"name":   StringValue(name),
 		"tag":    AtomValue(tag),
 		"value":  IntValue(value),
 		"owner":  AtomValue("." + owner),
 		"school": AtomValue("." + school),
-	}}, true
+	}}), true
 }
 
 // Rows returns every live row in id order.
@@ -112,6 +118,15 @@ func (d *ScratchDB) Rows() []*RowValue {
 // partial update can never silently drop `tag`/`value`. The provider pins the
 // identity columns: an update that tries to change `owner` or `school` reports
 // denied at the call site.
+//
+// COPY-ON-BOUNDARY (memory-arc milestone ①): the merged row is STORE-OWNED.
+// Every field value is cloned out of the caller's row, and the stored map is
+// never the program's map. The return value is a second clone, so mutating
+// either the program's input or the returned row cannot reach the stored
+// overlay (and mutating the overlay cannot reach a value the program holds).
+// This is the named retention site from the aliasing correction; it must hold
+// before any region exists, because the overlay outlives the program's
+// statement.
 func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 	if id < 1 || id > d.count || d.deleted[id] {
 		return nil, false
@@ -134,14 +149,14 @@ func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 	}
 	merged := make(map[string]Value, len(base.Fields)+len(row.Fields))
 	for k, v := range base.Fields {
-		merged[k] = v
+		merged[k] = cloneValue(v)
 	}
 	for k, v := range row.Fields {
-		merged[k] = v
+		merged[k] = cloneValue(v)
 	}
 	stored := &RowValue{Fields: merged}
 	d.overrides[id] = stored
-	return stored, true
+	return cloneRow(stored), true
 }
 
 // Delete removes a row from the live set.

@@ -25,6 +25,15 @@ package interp
 // The foreign backend pushes the same filter into SQL (the WHERE clause) and
 // keeps an in-memory belt check on the returned rows. The interface is what
 // makes both implementations interchangeable without changing the language.
+//
+// COPY-ON-BOUNDARY CONTRACT (memory-arc milestone ①). Every method that accepts
+// a *RowValue owns a copy of it, and every method that returns one hands out a
+// copy: the store never retains a caller's pointer and never exposes an
+// interior pointer to its own state. ScratchDB deep-copies every field value;
+// the SQLite client copies at the JSON wire in both directions. This is the
+// store-side instance of the interpreter's rule (docs/MEMORY-AUDIT.md): the
+// runtime never retains a program-owned pointer, so a region can be freed
+// without the store noticing.
 type RowStore interface {
 	// Row returns one row by id, or false when it is outside the table or was
 	// deleted. It is the unscoped `db.row` verb. The unscoped verbs are the

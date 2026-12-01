@@ -1,0 +1,156 @@
+# Auditing retention sites (the copy-on-boundary rule)
+
+> **The runtime never retains a program-owned pointer; it copies at the
+> boundary — region memory can be freed without the runtime noticing.**
+> This is the memory arc's first milestone (M-arc①), landed before any region
+> exists. It is a correctness precondition, not a speedup: the interpreter's
+> own store, channels, and task table outlive the statement that produced the
+> value they hold, so they must never hold a program-owned pointer. When a
+> value is GC-owned (today) an alias is merely a latent bug; once a value can
+> be region-owned and freed by `free_region`, the same alias is a dangling
+> read. Copying at every retention boundary removes the choice.
+
+Belay's default memory model is unchanged: the GC owns every value, and a
+program never thinks about memory. The opt-in arena (milestone ②) is a second
+pool, confined and quota-bounded. The **two-pool cooperation rule** is what
+keeps them apart: the GC never traces region memory, regions never hold
+GC-owned values without copying, and a value crossing between the pools is a
+copy at a named boundary. This document audits the interpreter side of that
+rule at its existing retention sites.
+
+## The rule, stated once
+
+- **The runtime never retains a program-owned pointer.** If an interpreter
+  component keeps a value past the statement that produced it — the mutation
+  overlay, a channel buffer, a parked rendezvous, a spawned task's argument
+  list — it keeps a **copy**, not the program's map/slice/pointer.
+- **The runtime never hands out an interior pointer.** A store returns a copy
+  of its state, not a pointer into its overlay, so a program cannot mutate the
+  store by writing through a returned field table.
+- **Copying is structural.** A row's fields, a record's field table, an enum's
+  payloads, a list's elements, a map's keys and values, and an audit entry's
+  event are deep-copied. Scalars (`Int`, `String`, `Atom`, `Bool`, `Unit`) are
+  immutable Go values; identity handles (capability, channel, task) are copied
+  by value on purpose, because their semantics *are* shared identity.
+- **Why this is enough.** The checker's escape rule (milestone ②) refuses a
+  region value at these sinks before the runtime ever sees it. Copy-on-boundary
+  is the belt behind that proof: even a checker bypass that reaches a retention
+  site cannot make the runtime alias region memory.
+
+The implementation is `cloneValue` / `cloneRow` in `interp/value.go`; the
+RowStore seam's contract in `interp/rowstore.go` states the same rule.
+
+## The retention-site table
+
+Verdicts:
+
+- **SAFE-GC-ONLY** — the site cannot retain a program-owned aggregate pointer
+  (immutable scalar, value copy, identity handle, or a copy made earlier at the
+  wire/boundary). Safe under the GC and, because nothing program-owned is
+  retained, safe if the value were region-owned.
+- **RETAINS-PROGRAM-OWNED** — the site held a caller's pointer/reference past
+  the producing statement. Safe today only because values are GC-owned and
+  immutable; unsafe under region ownership (would dangle after
+  `free_region`).
+- **MUST-COPY** — the action taken: deep-copy the value at retention so the
+  site owns its state.
+
+| Site | Direction | What it held | Verdict | Action |
+|---|---|---|---|---|
+| `ScratchDB.overrides` (`interp/scratchdb.go`) | program → store | The merged field map built from the program's row. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** `Update` clones every base and request field value into a store-owned map; the program's row is never stored. |
+| `ScratchDB.Update` return (`interp/scratchdb.go`) | store → program | The store's `*RowValue` itself. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** Returns `cloneRow(stored)`, so mutating the result cannot reach the overlay. |
+| `ScratchDB.Row` (`interp/scratchdb.go`) | store → program | `d.overrides[id]` pointer, or the generated row. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** Both paths return a clone. |
+| `ScratchDB.Rows` (`interp/scratchdb.go`) | store → program | The slice of `Row` values. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed transitively.** Builds from `Row`, which clones each row. |
+| `ScratchDB.RowsFor` (`interp/scratchdb.go`) | store → program | The filtered slice of `Rows` values. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed transitively.** Filters `Rows` copies; never holds an overlay pointer. |
+| `ScratchDB.RowFor` (`interp/scratchdb.go`) | store → program | A row from `RowsFor`. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed transitively.** Returns one of the `RowsFor` copies. |
+| `ScratchDB.UpdateFor` (`interp/scratchdb.go`) | program ↔ store | Delegates to `RowFor` + `Update`. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed transitively.** Copies in through `Update`, copies out through `Update`/`RowFor`. |
+| `ScratchDB.Delete` / `DeleteFor` / `Count` / `CountFor` / `AggregateFor` | store internal | Only ids, flags, and folded integers. | SAFE-GC-ONLY | No value retained or handed out. `AggregateFor` reads `RowsFor` copies. |
+| `sqliteStore` (`interp/dbcore.go`) | program ↔ store | Rows are serialized to `dbWireValue` on the way in and rebuilt from wire on the way out. | SAFE-GC-ONLY | Already copy-in/copy-out at the JSON wire; no overlay map retains a Go pointer. |
+| `gym.callDBInner` `rows` / `rows_for` lists (`interp/gym.go`) | store → program | A `ListValue` of `*RowValue`, each produced by the store. | SAFE-GC-ONLY | The elements are store copies (see the RowStore rows), and the list is a GC container the program owns. No store pointer escapes. |
+| `gym.callDBInner` `update_for` argument (`interp/gym.go`) | program → store | The program's `*RowValue` passed to `UpdateFor`. | SAFE-GC-ONLY | The store clones it (`ScratchDB.Update`) or serializes it (`sqliteStore.UpdateFor`); the call does not retain the argument. |
+| `chanState.buf` (`interp/gym.go`) | program → runtime | The buffered FIFO of sent values. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** `send` appends `cloneValue(args[1])`. |
+| `parkedSend.value` / `parkedRecv.value` (`interp/gym.go`) | program → runtime | A value parked at an unbuffered rendezvous. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** `rendezvousSend` receives the clone made by `send`; the parked struct never sees the sender's pointer. |
+| Channel receive (`recv`) | runtime → program | The buffered/parked value. | SAFE-GC-ONLY | The value was cloned when the channel retained it; handing the clone out ends the runtime's retention, so no program pointer is shared with the runtime. |
+| `taskState.args` (`interp/sched.go`) | program → runtime | The spawn arguments, retained for the whole run. | RETAINS-PROGRAM-OWNED | **MUST-COPY — fixed.** `newTask` clones every argument into its own slice. |
+| `spawn` handle (`TaskValue`) | runtime → program | A task id. | SAFE-GC-ONLY | Identity handle, no payload. |
+| `poll` `TaskStatus` (`interp/sched.go`) | runtime → program | A freshly built enum; crash reason is a string. | SAFE-GC-ONLY | Fresh value; the task body's return value is discarded, not retained. |
+| `Gym.audit` (`interp/gym.go`) | program → runtime | `AuditEntryValue{Seq, Event}`. | SAFE-GC-ONLY | `audit.record` accepts only `Atom` or `String`; both are immutable scalars, so the slice retains no aggregate pointer. |
+| `audit.entries` (`interp/gym.go`) | runtime → program | A `ListValue` of audit entries. | SAFE-GC-ONLY | Copies the value structs; their event is an immutable scalar. |
+| `Gym.fs` (virtual scratch fs, `interp/gym.go`) | program → runtime | `map[string]string` contents. | SAFE-GC-ONLY | Go strings are immutable; no in-place byte mutation exists in the language. |
+| Real fs tier (`interp/fsreal.go`) | program ↔ disk | Serialized bytes. | SAFE-GC-ONLY | The write serializes to the host; the read builds a fresh string. No interpreter retention. |
+| Route return / `RouteResponse` (`interp/route.go`, `cmd/belay/serve.go`) | program → handler | The route's final `Value`. | SAFE-GC-ONLY for the adapter | The adapter maps and *renders* it (`Render`/`RenderJSON`) and writes the bytes; it retains no value past the response. A region value is refused at check time (milestone ②). |
+| Foreign harness (`interp/foreign.go`) | program ↔ foreign | JSON-encoded arguments and a decoded response. | SAFE-GC-ONLY | Marshal/unmarshal copies both directions; the request map is transient. |
+| Identity / session stores (`interp/identity.go`, `interp/identity_core.go`, `interp/gym.go`) | runtime → program | `SessionValue` / `PrincipalValue` flat structs over strings and ints. | SAFE-GC-ONLY | Sealed, scalar-only value structs; no program aggregate is retained. |
+| `print`, clocks, `random`, fuel/step counters | — | Nothing value-shaped is retained. | SAFE-GC-ONLY | Effect-only or scalar state. |
+| Collections (`ListValue`, `MapValue`, `RecordValue`, enums) | program internal | Program-owned containers. | SAFE-GC-ONLY | These are the program's own GC values, not runtime retention; they are copied if they cross a retention boundary. |
+
+## The fixed sites in one list
+
+The memory arc named `ScratchDB.Update` as the known violation; the audit found
+the same shape at the store's read path and at the two asynchronous retention
+sites (channels and tasks).
+
+1. **`ScratchDB.Update`** — the merged row is a copy (base + overlay), never
+   the program's record pointer. Every field value is cloned; the returned row
+   is a second clone.
+2. **`ScratchDB.Row` / `Rows` / `RowsFor` / `RowFor` / `UpdateFor`** — every
+   read returns a copy, so the program cannot mutate the overlay and a later
+   store update cannot rewrite a row the program still holds.
+3. **Channel send** — a buffered value and both rendezvous park forms retain a
+   channel-owned clone.
+4. **Spawn** — `taskState.args` is a task-owned clone, not the caller's slice.
+
+The SQLite backend needed no change: `rowToWire` / `wireRowToValue` already
+copy at the JSON wire in both directions. The gym's `rows`/`rows_for` list is
+safe because its elements are the store's copies.
+
+## Tests
+
+The exit tests live beside the code they pin:
+
+- `TestScratchDBUpdateCopiesProgramRow` — mutates the program's input (including
+  a nested list) after `Update`, then proves the overlay and the returned row
+  are independent.
+- `TestScratchDBRowCopiesOut` — mutates a returned row, re-reads the store, and
+  proves a held row is unchanged by a later update; covers the override path.
+- `TestScratchDBRowsForCopiesOut` — mutates a scoped `RowsFor` result and
+  proves the next read is unaffected.
+- `TestChanSendCopiesProgramValue` — mutates a sent value after `send` and
+  proves the received value is the clone.
+- `TestSpawnCopiesArguments` — mutates a spawn argument after `spawn` and
+  proves the task table holds the clone.
+- The existing merge tests (`TestScratchDBUpdateMergesPartialRow`,
+  `TestScratchDBUpdateForMergesPartialRow`) remain green: copy-on-boundary is
+  semantics-preserving.
+
+## What this milestone does not do
+
+- It adds **no language surface, no new diagnostic, and no arena**. The GC
+  remains the only allocator.
+- It does **not** cap GC memory. The quota arrives with the region capability
+  and applies only to region memory.
+- It does **not** prove the checker's escape rule. That is milestone ②; this
+  audit is the runtime invariant the rule will rely on.
+
+## Milestone ② forward pointer
+
+`ArenaCapability` (`arena.new` / `alloc` / `free_region`, the quota, the
+`region_id`, and `E_REGION_ESCAPE` / `E_REGION_QUOTA` / `E_REGION_CONTAINER` /
+`E_REGION_DEAD` / `E_REGION_FORGE`) depends on this invariant in one direction:
+
+> **The sink refuses the region value at check time, and the runtime copies at
+> the boundary.** A region value that reaches a retention site after a checker
+> bypass is still copied, so `free_region` can free the region without the
+> store, a channel, or a task noticing.
+
+The checker will prove the common case (`E_REGION_ESCAPE` for a return, field,
+container, send, spawn, DB write, audit record, or opaque destination); the
+copy-on-boundary rule is the belt for what the checker cannot see. The two
+tiers are the same discipline the arena's C backend states in the design note:
+the checker's proof is an optimization, the runtime's copy/check is the safety
+mechanism.
+
+The audit should be re-read with every new retention site. A new `map[...]Value`,
+`[]Value`, or struct field that survives a statement is a candidate; the
+question is always the same: *does the runtime now hold a pointer the program
+still owns?* If yes, clone it or refuse it.

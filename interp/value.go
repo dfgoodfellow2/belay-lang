@@ -44,6 +44,97 @@ import (
 // handle supplied by the gym.
 type Value interface{ isValue() }
 
+// cloneValue is the interpreter's copy-on-boundary primitive (memory-arc
+// milestone ①). The runtime NEVER retains a program-owned pointer, and it never
+// hands one out: every retention site (the ScratchDB overlay, a channel buffer,
+// a parked rendezvous, a spawned task's argument list) stores or returns a
+// clone built here instead.
+//
+// The copy is structural and complete for the aggregate values: a Row/Record
+// field table, an enum's payloads, a List's elements, a Map's keys and values,
+// and an audit entry's event are all copied. Scalars (Int, String, Atom, Bool,
+// Unit) are immutable Go values and are returned as-is; FsNode and the sealed
+// identity values are flat structs over immutable strings; capability, channel,
+// and task values are identity handles, and copying one aliases the same
+// capability/channel/task deliberately (that is their value semantics).
+//
+// This is what lets region memory be freed without the runtime noticing: after
+// free_region, no retained state can point into the freed region, because the
+// state was copied when it crossed the boundary.
+func cloneValue(v Value) Value {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case *RowValue:
+		if x == nil {
+			return (*RowValue)(nil)
+		}
+		fields := make(map[string]Value, len(x.Fields))
+		for k, f := range x.Fields {
+			fields[k] = cloneValue(f)
+		}
+		return &RowValue{Fields: fields}
+	case *RecordValue:
+		if x == nil {
+			return (*RecordValue)(nil)
+		}
+		fields := make(map[string]Value, len(x.Fields))
+		for k, f := range x.Fields {
+			fields[k] = cloneValue(f)
+		}
+		var order []string
+		if x.Order != nil {
+			order = append([]string(nil), x.Order...)
+		}
+		return &RecordValue{Type: x.Type, Order: order, Fields: fields}
+	case EnumValue:
+		var payload Value
+		if x.Payload != nil {
+			payload = cloneValue(x.Payload)
+		}
+		var payloads []Value
+		if x.Payloads != nil {
+			payloads = make([]Value, len(x.Payloads))
+			for i, p := range x.Payloads {
+				payloads[i] = cloneValue(p)
+			}
+		}
+		return EnumValue{Type: x.Type, Case: x.Case, Payload: payload, Payloads: payloads}
+	case ListValue:
+		if x == nil {
+			return ListValue(nil)
+		}
+		out := make(ListValue, len(x))
+		for i, item := range x {
+			out[i] = cloneValue(item)
+		}
+		return out
+	case MapValue:
+		if x == nil {
+			return MapValue(nil)
+		}
+		out := make(MapValue, len(x))
+		for i, e := range x {
+			out[i] = MapEntryValue{Key: cloneValue(e.Key), Value: cloneValue(e.Value)}
+		}
+		return out
+	case AuditEntryValue:
+		return AuditEntryValue{Seq: x.Seq, Event: cloneValue(x.Event)}
+	default:
+		// Immutable scalars, flat structs over immutable strings, and identity
+		// handles. None of these can alias program-owned aggregate memory.
+		return v
+	}
+}
+
+// cloneRow is cloneValue narrowed to the row type the RowStore seam speaks.
+func cloneRow(row *RowValue) *RowValue {
+	if row == nil {
+		return nil
+	}
+	return cloneValue(row).(*RowValue)
+}
+
 // IntValue is a 64-bit signed integer.
 type IntValue int64
 
