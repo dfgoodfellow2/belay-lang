@@ -95,13 +95,52 @@ fn main(mem: ArenaCapability) -> Int {
 func TestArenaQuotaLiteral(t *testing.T) {
 	src := `
 fn main(mem: ArenaCapability) -> Int {
-  let a: Arena = mem.new(4)
-  let b: RegionBuf = a.alloc(10)
+  let a: Arena = mem.new(1024)
+  let b: RegionBuf = a.alloc(2048)
   a.free_region()
   0
 }
 `
 	wantCode(t, arenaCheck(t, src), belayerr.ERegionQuota)
+}
+
+// TestArenaAllocNonPositive pins P7-006: a negative or zero literal allocation
+// is refused at check, before the runtime belt. `-1` is a UnaryExpr, so this
+// also pins that intLiteralValue folds unary negation.
+func TestArenaAllocNonPositive(t *testing.T) {
+	for _, size := range []string{"-1", "0"} {
+		src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let b: RegionBuf = a.alloc(` + size + `)
+  a.free_region()
+  0
+}
+`
+		wantCode(t, arenaCheck(t, src), belayerr.ERegionQuota)
+	}
+}
+
+// TestArenaQuotaBelowFloor pins P7-006's sealed floor: the smallest viable
+// region is 1 KiB, so a literal quota below it is E_REGION_QUOTA at check. The
+// boundary (exactly 1024) is accepted.
+func TestArenaQuotaBelowFloor(t *testing.T) {
+	for _, quota := range []string{"0", "-1", "1023"} {
+		src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(` + quota + `)
+  0
+}
+`
+		wantCode(t, arenaCheck(t, src), belayerr.ERegionQuota)
+	}
+	ok := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(1024)
+  0
+}
+`
+	wantClean(t, arenaCheck(t, ok))
 }
 
 func TestArenaQuotaCeiling(t *testing.T) {

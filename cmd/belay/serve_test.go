@@ -859,6 +859,124 @@ func TestServePreAuthOracleCollapsesToTwoWay(t *testing.T) {
 	}
 }
 
+// preAuthUniformProgram carries one private route of each transport kind:
+// a JSON-body route, a form-body route, and a query route. The pre-auth
+// regression below proves every kind refuses before parsing.
+const preAuthUniformProgram = `role Student
+
+body Payload {
+  name: Tainted<String>
+  value: Int
+}
+
+route POST /secure/json
+  (p: Principal<Student, Write>)
+  body Payload
+  -> Int
+{
+  body.value
+}
+
+route POST /secure/form
+  (p: Principal<Student, Write>, id: Int) -> Int
+{
+  id
+}
+
+route GET /secure/query
+  (p: Principal<Student>, id: Int) -> Int
+{
+  id
+}
+`
+
+// TestPreAuthUniformEverywhere closes R-13: on EVERY route kind the principal
+// preflight runs before any body or query parse, so a malformed body/param
+// without a live session is the one uniform 401 body, never a credential-free
+// 400/415/500. A transport miss stays 404. This is the regression pin for the
+// pass-6 JSON ordering and the pass-7 form/query audit.
+func TestPreAuthUniformEverywhere(t *testing.T) {
+	path := writeRepoProgram(t, "preauth.belay", preAuthUniformProgram, "--listen")
+	var out, errText bytes.Buffer
+	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
+	}
+	base := startHandler(t, rt)
+
+	// The baseline: a well-formed private request with no session.
+	baseResp, err := http.Get(base + "/secure/query?id=1")
+	if err != nil {
+		t.Fatalf("baseline GET: %v", err)
+	}
+	baseBody, _ := io.ReadAll(baseResp.Body)
+	baseResp.Body.Close()
+	if baseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("baseline status = %d, want 401 (body %q)", baseResp.StatusCode, baseBody)
+	}
+
+	send := func(kind, path, contentType, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s: new request: %v", kind, err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: do: %v", kind, err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(got)
+	}
+
+	// A malformed body on an existing private route of each kind must answer
+	// the baseline 401 byte-for-byte, never a parser diagnostic.
+	cases := []struct {
+		kind        string
+		path        string
+		contentType string
+		body        string
+	}{
+		{"json", "/secure/json", "application/json", `{"name":`},
+		{"json-wrong-content-type", "/secure/json", "text/plain", `{"name":`},
+		{"form", "/secure/form", "application/x-www-form-urlencoded", "id=%zz"},
+		{"form-oversized", "/secure/form", "application/x-www-form-urlencoded", strings.Repeat("a", serveMaxFormBytes+1024)},
+	}
+	for _, c := range cases {
+		status, got := send(c.kind, c.path, c.contentType, c.body)
+		if status != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want the uniform 401 (body %q)", c.kind, status, got)
+		}
+		if got != string(baseBody) {
+			t.Fatalf("%s: pre-auth body %q differs from baseline %q (an oracle)", c.kind, got, baseBody)
+		}
+	}
+
+	// The query kind: a malformed query param is still parsed after preflight.
+	resp, err := http.Get(base + "/secure/query?id=%zz")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || string(got) != string(baseBody) {
+		t.Fatalf("query: status %d body %q, want the uniform 401 %q", resp.StatusCode, got, baseBody)
+	}
+
+	// A transport miss is the only 404, and it is not the pre-auth body.
+	missStatus, miss := send("miss", "/nope", "application/json", `{"name":`)
+	if missStatus != http.StatusNotFound {
+		t.Fatalf("transport miss status = %d, want 404 (body %q)", missStatus, miss)
+	}
+	if miss == string(baseBody) {
+		t.Fatalf("transport miss body equals the pre-auth 401 body (an oracle)")
+	}
+}
+
 // TestServeUnknownParamIs400 pins P6-014: an undeclared parameter from an
 // authenticated client is a client fault (400), not a 500, and the operator log
 // names the offending parameter while the client body stays fixed-literal.

@@ -41,14 +41,33 @@ fn main(mem: ArenaCapability) -> String {
 func TestArenaQuotaRuntime(t *testing.T) {
 	src := `
 fn main(mem: ArenaCapability) -> Int {
-  let a: Arena = mem.new(4)
-  let buf: RegionBuf = a.alloc(8)
+  let a: Arena = mem.new(1024)
+  let buf: RegionBuf = a.alloc(2048)
   0
 }
 `
 	res := runSource(t, src, 1, Options{})
 	if res.err == nil || res.err.Code != belayerr.ERegionQuota {
 		t.Fatalf("err = %v, want E_REGION_QUOTA", res.err)
+	}
+}
+
+// TestArenaQuotaBelowFloorRuntime pins P7-006's runtime half: a quota below the
+// sealed 1 KiB floor is E_REGION_QUOTA even when it reaches the registry
+// symbolically (the check-time fold covers literals; this is the belt).
+func TestArenaQuotaBelowFloorRuntime(t *testing.T) {
+	src := `
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(512)
+  0
+}
+`
+	res := runSource(t, src, 1, Options{})
+	if res.err == nil || res.err.Code != belayerr.ERegionQuota {
+		t.Fatalf("err = %v, want E_REGION_QUOTA", res.err)
+	}
+	if !strings.Contains(res.err.Msg, "floor") {
+		t.Fatalf("msg = %q, want the floor wording", res.err.Msg)
 	}
 }
 

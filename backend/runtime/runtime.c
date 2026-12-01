@@ -224,11 +224,14 @@ void *bel_arena_alloc(bel_arena *a, size_t n) {
 bel_arena *bel_arena_new(bel_gym *g, int64_t quota, int line, int col) {
     bel_arena *a;
     const char *hints[3];
-    if (quota <= 0) {
-        hints[0] = "a quota is the region's spatial bound: zero or negative cannot hold a value";
+    /* P7-006: the sealed region floor is 1 KiB (RegionMinQuotaBytes); keep this
+     * INT64_C(1024) in step with check/defaults.go. */
+    if (quota < INT64_C(1024)) {
+        hints[0] = "the smallest viable region is 1 KiB: below it the bump block is useless";
         hints[1] = "omit the argument to take the sealed 1 MiB default";
+        hints[2] = "request at least 1 KiB";
         bel_die("E_REGION_QUOTA", line, col,
-                "region quota must be positive", hints, 2);
+                "region quota is below the 1 KiB floor", hints, 3);
     }
     if (quota > INT64_C(67108864)) {
         hints[0] = "the 64 MiB ceiling is the sealed org-wide bound (CWE-770 narrowed for region memory)";

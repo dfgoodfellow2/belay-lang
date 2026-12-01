@@ -3,9 +3,9 @@
 Belay is a security-first, agent-first language for backends. The unit of
 review is the **signature**: parameter types name the authority a body holds,
 and the contract block names what the body promises. Every `belay` block in this
-file is a complete program; `cmd/belay/skills_test.go` extracts each one and
-runs `belay check` (or `belay run`) against it, so this card cannot drift from
-the compiler.
+file is a complete program; `cmd/belay/skills_test.go` checks that every snippet
+compiles, runs, and pins its named errors, so the card cannot drift from the
+compiler. That verifies the snippets, not the language's safety properties.
 
 ## 1. The shape of a program
 

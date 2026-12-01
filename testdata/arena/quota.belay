@@ -1,8 +1,8 @@
 # testdata/arena/quota.belay — an allocation above the region's remaining bound
-# is E_REGION_QUOTA. The static fold sees the literal 10 against quota 4.
+# is E_REGION_QUOTA. The static fold sees the literal 2048 against quota 1024.
 fn main(mem: ArenaCapability) -> Int {
-  let a: Arena = mem.new(4)
-  let buf: RegionBuf = a.alloc(10)
+  let a: Arena = mem.new(1024)
+  let buf: RegionBuf = a.alloc(2048)
   a.free_region()
   0
 }

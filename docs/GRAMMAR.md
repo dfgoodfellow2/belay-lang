@@ -5202,20 +5202,26 @@ per-object `free`, in v1 or later.
 
 The quota is spatial safety's allocation half and narrows CWE-770 **for region
 memory** (the GC's own heap stays uncapped). The sealed register lives in
-`check/defaults.go` and is pinned by a test:
+`check/defaults.go` and is pinned by a test. The four sealed numbers, stated
+once:
 
 | Sealed constant | Value | Meaning |
 |---|---|---|
+| `RegionMinQuotaBytes` | 1 KiB | the floor on any declared quota: smaller regions are useless bump blocks |
 | `DefaultRegionQuotaBytes` | 1 MiB | the quota when `arena.new` omits it; matches the transport's request-body bound |
 | `RegionQuotaCeilingBytes` | 64 MiB | the hard ceiling for any declared quota |
 | `RegionMaxAllocBytes` | 1 MiB | the largest single allocation |
 
-Three enforcement points: declaration (`arena.new` validates the quota), per
-allocation (`alloc`/`copy` check `sz >= 0`, `sz <= max-alloc`, and
-`sz <= quota - used`), and a static fold for literal sizes (a fast path, never
-the mechanism; the interpreter registry re-checks every case). Allocation is
-charged as fuel (one tick plus one per 64 bytes); `free_region` charges one
-fixed tick and refunds nothing, so a loop cannot allocate-and-free for free.
+A literal quota below the floor or above the ceiling is `E_REGION_QUOTA` at
+check; a symbolic quota is the same refusal at run time. Three enforcement
+points: declaration (`arena.new` validates the quota), per allocation
+(`alloc`/`copy` check `sz > 0`, `sz <= max-alloc`, and `sz <= quota - used`), and
+a static fold for literal sizes (a fast path, never the mechanism; the
+interpreter registry re-checks every case). A literal `alloc` size that is zero
+or negative is `E_REGION_QUOTA` at check even when no `arena.new` registered the
+handle; a symbolic size waits for the runtime belt. Allocation is charged as
+fuel (one tick plus one per 64 bytes); `free_region` charges one fixed tick and
+refunds nothing, so a loop cannot allocate-and-free for free.
 
 ### The escape checks
 
@@ -5229,7 +5235,7 @@ arena, or inside a flat record obtained by `a.copy(record)`.
 |---|---|---|
 | `E_REGION_ESCAPE` | a region value is returned, stored in a GC record field, passed as a call argument, sent, spawned, written, audited, or flows into an untyped/opaque destination | copy out with an ordinary constructor first, or keep it body-local and free after the last read |
 | `E_REGION_CONTAINER` | a region value is placed in a GC `List`/`Map`, or a value enters a region container of a different region (phase a/b) | copy out, or build a same-region container with `a.list(...)`/`a.map(...)` (M-arc④) |
-| `E_REGION_QUOTA` | a non-positive quota, a quota above the ceiling, a negative/oversized allocation, or an allocation past the remaining bound | request a larger quota (≤ ceiling), or free and start fresh |
+| `E_REGION_QUOTA` | a quota below the 1 KiB floor or above the ceiling, a zero/negative/oversized literal allocation, or an allocation past the remaining bound | request a quota in [1 KiB, 64 MiB], or free and start fresh |
 | `E_REGION_DEAD` | a read or allocation after `free_region()`, or a second `free_region()` | copy out before freeing; write the free once |
 | `E_REGION_FORGE` | an attempt to name or construct an `Arena` outside `arena.new` | take `mem: ArenaCapability` and call `mem.new(quota)` |
 

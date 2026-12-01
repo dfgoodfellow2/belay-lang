@@ -39,6 +39,7 @@ func TestM42SealedDefaultsAreStructurallyPinned(t *testing.T) {
 		want int64
 	}{
 		{"DefaultRegionQuotaBytes", check.DefaultRegionQuotaBytes, 1 << 20},
+		{"RegionMinQuotaBytes", check.RegionMinQuotaBytes, 1 << 10},
 		{"RegionQuotaCeilingBytes", check.RegionQuotaCeilingBytes, 64 << 20},
 		{"RegionMaxAllocBytes", check.RegionMaxAllocBytes, 1 << 20},
 	}

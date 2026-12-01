@@ -6,7 +6,8 @@ permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
 **Start here:** [`docs/SKILLS.md`](docs/SKILLS.md) — the agent's golden path to
-a Belay backend, end to end; every fenced snippet is machine-checked.
+a Belay backend, end to end; every snippet compiles, runs, and pins its named
+errors.
 
 This repository is the compiler. It implements the surface grammar and the
 arcs recorded in `docs/GRAMMAR.md` through M44 and the RUN-1–RUN-4 run door:

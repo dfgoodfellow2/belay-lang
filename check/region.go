@@ -309,11 +309,12 @@ func (c *checker) checkArenaNew(fs *FunctionSummary, scope *Scope, x *syntax.Cal
 		got := c.checkExpr(fs, scope, x.Args[0], IntType(), "quota of `arena.new`")
 		c.checkFlowAt(scope, x.Args[0], got, IntType(), x.Line, x.Col, "quota of `arena.new`")
 		if q, lit := intLiteralValue(x.Args[0]); lit {
-			if q <= 0 {
+			if q < RegionMinQuotaBytes {
 				c.add(belayerr.RegionQuota(x.Line, x.Col,
-					fmt.Sprintf("region quota must be positive, got %d bytes", q),
-					"a quota is the region's spatial bound: zero or negative cannot hold a value",
-					"omit the argument to take the sealed 1 MiB default"))
+					fmt.Sprintf("region quota %d bytes is below the %d-byte floor", q, RegionMinQuotaBytes),
+					"the smallest viable region is 1 KiB: below it the bump block is useless",
+					"omit the argument to take the sealed 1 MiB default",
+					"request at least 1 KiB"))
 			} else if q > RegionQuotaCeilingBytes {
 				c.add(belayerr.RegionQuota(x.Line, x.Col,
 					fmt.Sprintf("region quota %d bytes exceeds the %d-byte ceiling", q, RegionQuotaCeilingBytes),
@@ -579,6 +580,16 @@ func (c *checker) foldAlloc(r *regionCheck, e syntax.BodyExpr, line, col int) {
 		if r != nil {
 			r.unknown = true
 		}
+		return
+	}
+	// Fail closed before touching the region: a zero or negative size can never
+	// be a byte count, even when no `arena.new` registered the handle. This is
+	// the static obligation; the runtime registry repeats it for symbolic sizes.
+	if sz <= 0 {
+		c.add(belayerr.RegionQuota(line, col,
+			fmt.Sprintf("allocation size %d is not positive", sz),
+			"a size is a byte count: it must be at least one byte",
+			"allocate at least one byte, or skip the allocation"))
 		return
 	}
 	c.foldKnownSize(r, sz, line, col)

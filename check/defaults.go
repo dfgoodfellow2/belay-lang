@@ -71,6 +71,13 @@ const (
 	// this value, and the preamble names it as a sealed default.
 	DefaultRegionQuotaBytes int64 = 1 << 20
 
+	// RegionMinQuotaBytes seals the floor on any declared region quota
+	// (maintainer decision, P7-005/P7-006): 1 KiB. The smallest technically
+	// viable region is one byte, but a region smaller than a meaningful bump
+	// block is useless; the floor keeps every minted region honest. A literal
+	// quota below it is refused at check and a symbolic one at run time.
+	RegionMinQuotaBytes int64 = 1 << 10
+
 	// RegionQuotaCeilingBytes seals the hard ceiling on any declared region
 	// quota (maintainer decision, M-arc②): 64 MiB. A larger request is refused
 	// loudly; a deployment policy cannot exceed it. The ceiling is what keeps

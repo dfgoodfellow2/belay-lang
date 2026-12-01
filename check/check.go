@@ -3176,17 +3176,32 @@ func listLiteralLen(scope *Scope, e syntax.BodyExpr) (int, bool) {
 	return 0, false
 }
 
-// intLiteralValue reads an integer literal body expression.
+// intLiteralValue reads an integer literal body expression, folding unary
+// negation over a literal. A negative size is written `-1` (a UnaryExpr, not a
+// LitBodyExpr), so without this fold a negative literal would look symbolic and
+// escape the check-time allocation guard.
 func intLiteralValue(e syntax.BodyExpr) (int64, bool) {
-	lit, ok := unparen(e).(*syntax.LitBodyExpr)
-	if !ok || lit.Kind != syntax.LitInt {
-		return 0, false
+	switch x := unparen(e).(type) {
+	case *syntax.UnaryExpr:
+		if x.Op != "-" {
+			return 0, false
+		}
+		n, ok := intLiteralValue(x.Operand)
+		if !ok {
+			return 0, false
+		}
+		return -n, true
+	case *syntax.LitBodyExpr:
+		if x.Kind != syntax.LitInt {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(x.Text, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
 	}
-	n, err := strconv.ParseInt(lit.Text, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
+	return 0, false
 }
 
 // builtinCallee classifies a callee as a built-in method call. A dotted symbol

@@ -21,6 +21,7 @@ import (
 // The sealed quota posture lives in check/defaults.go:
 //
 //	DefaultRegionQuotaBytes = 1 MiB
+//	RegionMinQuotaBytes     = 1 KiB
 //	RegionQuotaCeilingBytes = 64 MiB
 //	RegionMaxAllocBytes     = 1 MiB
 //
@@ -226,11 +227,12 @@ func (c *gymCap) callArena(method string, args []Value, line, col int) (Value, *
 		}
 		quota = int64(n)
 	}
-	if quota <= 0 {
+	if quota < check.RegionMinQuotaBytes {
 		return nil, belayerr.RegionQuota(line, col,
-			fmt.Sprintf("region quota must be positive, got %d bytes", quota),
-			"a quota is the region's spatial bound: zero or negative cannot hold a value",
-			"omit the argument to take the sealed 1 MiB default")
+			fmt.Sprintf("region quota %d bytes is below the %d-byte floor", quota, check.RegionMinQuotaBytes),
+			"the smallest viable region is 1 KiB: below it the bump block is useless",
+			"omit the argument to take the sealed 1 MiB default",
+			"request at least 1 KiB")
 	}
 	if quota > check.RegionQuotaCeilingBytes {
 		return nil, belayerr.RegionQuota(line, col,
