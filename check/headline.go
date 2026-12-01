@@ -253,6 +253,8 @@ func capabilityPlain(head string) string {
 		return "network (" + head + ")"
 	case strings.HasPrefix(head, "Clock"):
 		return "logical clock (" + head + ")"
+	case strings.HasPrefix(head, "Time"):
+		return "time source (" + head + ")"
 	case strings.HasPrefix(head, "Random"):
 		return "random source (" + head + ")"
 	case strings.HasPrefix(head, "Spawn"):

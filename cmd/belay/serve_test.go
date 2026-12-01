@@ -396,10 +396,10 @@ func TestServeBannerAlwaysPrinted(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	var banner, errText bytes.Buffer
+	var progOut, banner bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &banner, &errText)
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &progOut, &banner)
 	}()
 
 	// Wait for the listener to accept, then shut it down.
@@ -413,13 +413,16 @@ func TestServeBannerAlwaysPrinted(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			cancel()
-			t.Fatalf("listener did not accept: %v (stderr %q)", err, errText.String())
+			t.Fatalf("listener did not accept: %v (stderr %q)", err, banner.String())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	if code := <-done; code != 0 {
-		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, errText.String())
+		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, banner.String())
+	}
+	if progOut.Len() != 0 {
+		t.Errorf("stdout is not pure program output; the banner leaked onto it:\n%s", progOut.String())
 	}
 
 	got := banner.String()
@@ -428,6 +431,9 @@ func TestServeBannerAlwaysPrinted(t *testing.T) {
 	}
 	if !strings.Contains(got, "listen: "+ln.Addr().String()) {
 		t.Errorf("banner does not name the listen address:\n%s", got)
+	}
+	if !strings.Contains(got, "time: deployment wall clock") {
+		t.Errorf("banner does not state the time tier:\n%s", got)
 	}
 	if !strings.Contains(got, "serve: listening on http://"+ln.Addr().String()) {
 		t.Errorf("banner does not announce the serving address:\n%s", got)
@@ -920,10 +926,10 @@ func TestServeBannerEscapesControlBytes(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	var banner, errText bytes.Buffer
+	var progOut, banner bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &banner, &errText)
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, &progOut, &banner)
 	}()
 
 	base := "http://" + ln.Addr().String()
@@ -936,13 +942,13 @@ func TestServeBannerEscapesControlBytes(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			cancel()
-			t.Fatalf("listener did not accept: %v (stderr %q)", err, errText.String())
+			t.Fatalf("listener did not accept: %v (stderr %q)", err, banner.String())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	if code := <-done; code != 0 {
-		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, errText.String())
+		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, banner.String())
 	}
 
 	got := banner.String()
@@ -951,6 +957,82 @@ func TestServeBannerEscapesControlBytes(t *testing.T) {
 	}
 	if !strings.Contains(got, `\u001b`) {
 		t.Fatalf("banner does not escape the control byte as \\u001b:\n%s", got)
+	}
+}
+
+// TestServeConsentOnStderr pins the P7-B4b consent channel: the banner (and the
+// time tier) is operator-facing and must arrive on stderr, while stdout carries
+// ONLY the program's own print output. A stdout-only capture can no longer
+// conflate consent with program data.
+func TestServeConsentOnStderr(t *testing.T) {
+	const program = `role Student
+
+route GET /hello public
+  (out: PrintCapability) -> Int
+{
+  let _ = out.print("hello-from-program")
+  0
+}
+`
+	path := writeRepoProgram(t, "consent.belay", program, "--listen")
+	var progOut, loadErr bytes.Buffer
+	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &progOut, &loadErr)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, loadErr.String())
+	}
+	t.Cleanup(rt.gym.Close)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var banner bytes.Buffer
+	done := make(chan int, 1)
+	// stdout (the serve channel) is a discard: any consent text that leaked
+	// there would be missing from the stderr assertions below.
+	go func() {
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}, io.Discard, &banner)
+	}()
+
+	base := "http://" + ln.Addr().String()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp, err := http.Get(base + "/hello")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("listener did not accept: %v (stderr %q)", err, banner.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, banner.String())
+	}
+
+	consent := banner.String()
+	for _, want := range []string{
+		"headline: ",
+		"listen: ",
+		"time: deployment wall clock",
+		"transport: deployment-owned HTTP",
+		"sessions: per-process",
+	} {
+		if !strings.Contains(consent, want) {
+			t.Errorf("stderr consent is missing %q:\n%s", want, consent)
+		}
+	}
+
+	programOutput := progOut.String()
+	if strings.Contains(programOutput, "headline: ") || strings.Contains(programOutput, "listening on http://") {
+		t.Errorf("stdout carries consent text, want program output only:\n%s", programOutput)
+	}
+	if !strings.Contains(programOutput, "hello-from-program") {
+		t.Errorf("stdout is missing the program's print output:\n%s", programOutput)
 	}
 }
 

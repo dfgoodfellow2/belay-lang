@@ -3359,9 +3359,16 @@ before its TTL, which contradicts TTL-only revocation and the logout path.
 Logout deletes the server record; the cookie becomes inert on the next request.
 
 **The headline is unconditional.** `belay serve` always prints the M42 claim
-headline, the listen address, and the D-NET/D-SESS lines at startup — there is
-no "only when a governed flag is present" condition, because the listener
-itself is the deployment act. Running the server IS the consent.
+headline, the listen address, the time tier, and the D-NET/D-SESS lines at
+startup — there is no "only when a governed flag is present" condition, because
+the listener itself is the deployment act. Running the server IS the consent.
+
+**Consent is stderr; stdout is program output.** The banner, the policy
+preamble, the routes/listening lines, and the tier-override WARNING all go to
+**stderr** (P7-B4b). Stdout is reserved for the program's own `print` output, so
+one capture of stderr shows the complete consent story (including the effective
+tier and the time source) and a stdout redirect can neither hide consent nor
+inject operator text into a consumer of program data.
 
 **Testing boundary.** `belay serve` is integration-tested only (real loopback
 sockets, a cookie-jar client, real timing). The deterministic, byte-identical

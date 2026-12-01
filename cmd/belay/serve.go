@@ -608,6 +608,7 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 	port := listenerPortString(addr)
 	head := []string{
 		"  listen: " + addr + " — loopback only in v1 (deployment transport, D-NET)",
+		"  time: " + rt.gym.TimeSource(),
 		escapeBanner(rt.dataBannerLine()),
 		"  " + rt.dataTier,
 		rt.confinementBannerLine(conf, port),
@@ -788,22 +789,28 @@ func (rt *serveRuntime) flushTelemetry() {
 
 // serve announces the consent banner, then serves until ctx is cancelled or the
 // listener fails. A clean signal shutdown is exit 0; a serving fault is exit 1.
+//
+// P7-B4b: the consent channel is stderr. The banner, the policy preamble, and
+// the routes/listening lines are operator-facing consent, so they are written
+// to stderr; stdout is reserved for the program's own `print` output. One
+// capture of stderr therefore shows the complete consent story (including the
+// tier-override WARNING, which datatier.go already writes to stderr).
 func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.SelfConfinement, stdout, stderr io.Writer) int {
 	// M44: the per-process counters are flushed exactly once, on shutdown.
 	defer rt.flushTelemetry()
 	for _, line := range rt.bannerLines(ln.Addr().String(), conf) {
-		if _, err := fmt.Fprintln(stdout, line); err != nil {
+		if _, err := fmt.Fprintln(stderr, line); err != nil {
 			fmt.Fprintf(stderr, "belay serve: write banner: %v\n", err)
 			_ = ln.Close()
 			return 1
 		}
 	}
 	for _, line := range policyPreambleLines(rt.policy, rt.governed, rt.authCore) {
-		fmt.Fprintln(stdout, line)
+		fmt.Fprintln(stderr, line)
 	}
-	fmt.Fprintf(stdout, "routes: %d checked and dispatchable [%s]\n",
+	fmt.Fprintf(stderr, "routes: %d checked and dispatchable [%s]\n",
 		len(rt.prog.Routes), strings.Join(escapedRouteNames(rt.prog), ", "))
-	fmt.Fprintf(stdout, "serve: listening on http://%s (loopback only; sessions are per-process)\n", ln.Addr())
+	fmt.Fprintf(stderr, "serve: listening on http://%s (loopback only; sessions are per-process)\n", ln.Addr())
 
 	srv := &http.Server{
 		Handler:           rt.handler(),
