@@ -21,6 +21,24 @@
 typedef struct bel_gym bel_gym;
 typedef struct bel_val bel_val;
 typedef struct bel_field bel_field;
+typedef struct bel_arena bel_arena;
+
+/* M-arc③: the C backend's arena is a real bump allocator. `id` is the debug
+ * tag (monotonic, never reused); `cap`/`used` are the spatial bound; `base` is
+ * the backing block and `alive` is the wholesale-free flag.
+ *
+ * The two rules are deliberately asymmetric:
+ *   - the spatial bound (`used + n <= cap`) is checked in EVERY build;
+ *   - liveness (`alive`) is checked only under BEL_REGION_DEBUG.
+ * That is the D-M-8 "bounds, not promises" claim: the C allocator never trusts
+ * the checker's proof for a bound. A dead arena has cap = used = 0, so even a
+ * release build refuses every non-zero allocation after free_region. */
+struct bel_arena {
+    uint32_t id;            /* the debug tag; never reused */
+    size_t cap, used;       /* the spatial bound */
+    unsigned char *base;    /* the bump block */
+    int alive;              /* wholesale lifetime flag */
+};
 
 typedef enum {
     BEL_UNIT = 0,
@@ -35,7 +53,8 @@ typedef enum {
     BEL_MAP,
     BEL_RECORD,
     BEL_ENUM,
-    BEL_CAP
+    BEL_CAP,
+    BEL_ARENA
 } bel_tag;
 
 struct bel_field {
@@ -45,6 +64,11 @@ struct bel_field {
 
 struct bel_val {
     bel_tag tag;
+    /* M-arc③: the region tag in the value header. NULL means the GC tier
+     * (malloc, never freed); a non-NULL arena means every owned byte of this
+     * value lives in that bump block. The region is threaded explicitly
+     * through construction; it is never ambient runtime state. */
+    bel_arena *region;
     int64_t i;          /* Int */
     int b;              /* Bool */
     char *s;            /* String, Atom, capability kind */
@@ -90,6 +114,7 @@ struct bel_gym {
     bel_audit *audit;
     int naudit;
     int capaudit;
+    uint32_t region_next;   /* M-arc③ monotonic region id; never reused */
 };
 
 /* Lifecycle and evaluation guards. */
@@ -98,22 +123,41 @@ void bel_enter(bel_gym *g, int line, int col);
 void bel_leave(bel_gym *g);
 void bel_tick(bel_gym *g, int line, int col);
 
-/* Value constructors. */
-bel_val bel_unit(void);
-bel_val bel_int(int64_t n);
-bel_val bel_bool(int b);
-bel_val bel_string(const char *s);
-bel_val bel_atom(const char *s);
-bel_val bel_cap(const char *kind, const char *label);
+/* Value constructors. M-arc③: every constructor takes the explicit owning
+ * arena FIRST. NULL is the GC tier (malloc, never freed); a non-NULL arena
+ * allocates every owned byte from that bump block and stamps the tag into the
+ * value header. The region is threaded by the emitter; there is no ambient
+ * current arena. */
+bel_val bel_unit(bel_arena *a);
+bel_val bel_int(bel_arena *a, int64_t n);
+bel_val bel_bool(bel_arena *a, int b);
+bel_val bel_string(bel_arena *a, const char *s);
+bel_val bel_atom(bel_arena *a, const char *s);
+bel_val bel_cap(bel_arena *a, const char *kind, const char *label);
+
+/* M-arc③ arena primitives. bel_arena_new validates the quota and prints the
+ * interpreter's `region:` preamble line; bel_arena_alloc is the bump allocator
+ * (spatial bound checked in every build, liveness under BEL_REGION_DEBUG);
+ * bel_arena_free is the wholesale reset; bel_arena_copy deep-copies a value
+ * INTO the arena, which is the GC-interop boundary (a region allocation is
+ * never traced by the host allocator). */
+bel_arena *bel_arena_new(bel_gym *g, int64_t quota, int line, int col);
+bel_val bel_arena_handle(bel_arena *a);
+void *bel_arena_alloc(bel_arena *a, size_t n);
+bel_val bel_arena_alloc_val(bel_gym *g, bel_arena *a, int64_t sz, int line,
+                            int col);
+void bel_arena_free(bel_arena *a);
+bel_val bel_arena_free_region(bel_gym *g, bel_arena *a, int line, int col);
+bel_val bel_arena_copy(bel_arena *a, bel_val v);
 
 /* M14b user-defined values. Records carry their declared type and field table
  * (declaration order); enums carry type, case, and an optional payload. */
-bel_val bel_record(const char *type, const char *const *names,
+bel_val bel_record(bel_arena *a, const char *type, const char *const *names,
                    bel_val *vals, int n);
 bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
                         bel_val *vals, int n, int line, int col);
-bel_val bel_enum(const char *type, const char *case_name, int has_payload,
-                 bel_val payload);
+bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
+                 int has_payload, bel_val payload);
 int bel_enum_is(bel_gym *g, bel_val v, const char *case_name, int line, int col);
 bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
@@ -190,10 +234,10 @@ bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
  * (parallel key/value arrays), so `keys()`/`values()` and rendering agree with
  * the interpreter without a hash order. `push` and `set` are immutable: they
  * return a new collection. malloc-never-free applies as everywhere. */
-bel_val bel_list(bel_val *items, int n);
-bel_val bel_list_empty(void);
+bel_val bel_list(bel_arena *a, bel_val *items, int n);
+bel_val bel_list_empty(bel_arena *a);
 bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col);
-bel_val bel_map(bel_val *keys, bel_val *values, int n);
+bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n);
 bel_val bel_list_len(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col);
 bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col);

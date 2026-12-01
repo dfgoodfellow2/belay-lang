@@ -1881,10 +1881,29 @@ allocates exactly as before. An `Arena` is a sealed handle minted by
 | Loud `E_REGION_DEAD`: same-body use-after-free and double free at check; the registry belt (`region_id`, monotonic and never reused) makes a runtime dead read, allocation, or free loud too | done (M-arc②) |
 | Copy survival: a value copied out with an ordinary constructor before `free_region` is a fresh GC value (M1's invariant proven at the arena level) | done (M-arc②) |
 | Tests: check positives/negatives, `testdata/arena/` fixtures with sidecars, runtime quota/double-free/alloc-after-free/dead-read/copy-survival/determinism | done (M-arc②) |
-| C bump allocation and explicit region threading; region-typed containers (`R<@a, T>`); deep region tags; cross-region copies; thread transfer; a process-wide heap quota | named future (③/④), not this milestone |
+| C bump allocation and explicit region threading | landed (M-arc③) |
+| Region-typed containers (`R<@a, T>`); deep region tags; cross-region copies; thread transfer; a process-wide heap quota | named future (④), not this milestone |
 
 The interpreter arena is a contract and a diagnostic surface, not a speedup;
-the host GC still owns the heap. The C backend's longevity win is milestone ③.
+the host GC still owns the heap. The C backend's longevity win landed in
+milestone ③.
+
+## Status: M-arc③ (the C backend's region — bump allocation, explicit threading)
+
+The memory arc's third milestone makes the arena survive compilation. The two
+tiers keep one contract — **bounds, not promises** — with the tools each
+runtime has: the interpreter uses tagged values plus a registry, the C backend
+uses a real bump allocator with the region threaded explicitly.
+
+| Piece | State |
+|---|---|
+| `bel_arena` (`id`, `cap`, `used`, `base`, `alive`) and `bel_arena_alloc`: a real bump allocator whose spatial bound (`sz <= cap - used`) is checked in **every** build, over-bound is a structured `E_REGION_QUOTA` exit 4, never a truncating allocation | done (M-arc③) |
+| `bel_arena_new` validates the quota and prints the interpreter's `region: arena_new …` preamble; `bel_arena_free` is the wholesale reset; `bel_arena_copy` deep-copies every owned byte into the arena (the GC-interop boundary) | done (M-arc③) |
+| Every value constructor takes the owning `bel_arena *` first (`NULL` = GC tier) and stamps it in the value header; the emitter threads the handle's pointer (`<a>.region`) — no ambient current arena, no global | done (M-arc③) |
+| Liveness is `BEL_REGION_DEBUG`-only; release (`-O2`, no debug flag) still fails closed because a freed arena has `cap = used = 0`. The checker's proof is an optimization; the allocator re-checks the bound | done (M-arc③) |
+| Differential parity: `arena_copy`, `arena_alloc`, `arena_preamble` fixtures run interpreted and compiled with byte-identical output, preamble included | done (M-arc③) |
+| Sanitizer: all three compiled fixtures pass ASan+UBSan with no findings (leak detection off — the GC tier is knowingly malloc-never-free) | done (M-arc③) |
+| Region-typed containers (`R<@a, T>`), deep region tags, cross-region copies, thread transfer, a process-wide heap quota | named future (④) |
 
 ## Status: the verb reference (machine-derived, cannot rot)
 

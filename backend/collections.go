@@ -18,23 +18,23 @@ import (
 // constructor so no zero-length array is declared.
 func (fe *fnEmitter) listLiteral(x *syntax.ListExpr) string {
 	if len(x.Elems) == 0 {
-		return "bel_list_empty()"
+		return "bel_list_empty(NULL)"
 	}
 	vals := fe.args(x.Elems)
 	arr := fmt.Sprintf("la%d", fe.arrs)
 	fe.arrs++
 	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", arr, len(vals), strings.Join(vals, ", "))
 	t := fe.temp()
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_list(%s, %d);\n", t, arr, len(vals))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_list(NULL, %s, %d);\n", t, arr, len(vals))
 	return t
 }
 
 // mapLiteral lowers `[k: v, ...]`. Keys and values are emitted into parallel
 // arrays in source order; the runtime copies them, preserving insertion order
-// and the last-wins duplicate-key rule. `[:]` is `bel_map(NULL, NULL, 0)`.
+// and the last-wins duplicate-key rule. `[:]` is `bel_map(NULL, NULL, NULL, 0)`.
 func (fe *fnEmitter) mapLiteral(x *syntax.MapExpr) string {
 	if len(x.Entries) == 0 {
-		return "bel_map(NULL, NULL, 0)"
+		return "bel_map(NULL, NULL, NULL, 0)"
 	}
 	keys := make([]string, len(x.Entries))
 	vals := make([]string, len(x.Entries))
@@ -48,7 +48,7 @@ func (fe *fnEmitter) mapLiteral(x *syntax.MapExpr) string {
 	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", keyArr, len(keys), strings.Join(keys, ", "))
 	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", valArr, len(vals), strings.Join(vals, ", "))
 	t := fe.temp()
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_map(%s, %s, %d);\n", t, keyArr, valArr, len(keys))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_map(NULL, %s, %s, %d);\n", t, keyArr, valArr, len(keys))
 	return t
 }
 
@@ -94,7 +94,7 @@ func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
 			idx, idx, idx, trips, idx)
 		fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
 		iv := fe.newLocal()
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_int(%s + %s);\n", iv, loName, idx)
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_int(NULL, %s + %s);\n", iv, loName, idx)
 		fe.withScope(func() {
 			fe.env[x.Var] = iv
 			fe.loopBody(x.Body)
@@ -122,7 +122,7 @@ func (fe *fnEmitter) forStmt(x *syntax.ForStmt) {
 			// A two-binder loop over a List cannot reach here through the
 			// checker; binding Unit keeps an unchecked program compilable.
 			u := fe.newLocal()
-			fmt.Fprintf(fe.w, "  bel_val %s = bel_unit();\n", u)
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_unit(NULL);\n", u)
 			fe.env[x.Var2] = u
 		}
 		fe.loopBody(x.Body)
@@ -177,7 +177,7 @@ func (fe *fnEmitter) comprehension(x *syntax.ComprehensionExpr) string {
 
 	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_expect_list(g, %s, %d, %d);\n",
 		srcName, src, x.Line, x.Col)
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_list_empty();\n", acc)
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_list_empty(NULL);\n", acc)
 	fmt.Fprintf(fe.w, "  { int %s; for (%s = 0; %s < %s.nitems; %s++) {\n",
 		idxName, idxName, idxName, srcName, idxName)
 	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)

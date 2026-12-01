@@ -34,12 +34,12 @@ func (fe *fnEmitter) construction(x *syntax.CallBodyExpr, t *interp.TypeInfo) st
 		if v, ok := vals[f.Name]; ok {
 			values = append(values, v)
 		} else {
-			values = append(values, "bel_unit()")
+			values = append(values, "bel_unit(NULL)")
 		}
 	}
 	rec := fe.temp()
 	if len(names) == 0 {
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_record(%s, NULL, NULL, 0);\n", rec, cString(t.Name))
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_record(NULL, %s, NULL, NULL, 0);\n", rec, cString(t.Name))
 		return rec
 	}
 	nameArr := fmt.Sprintf("rn%d", fe.arrs)
@@ -47,7 +47,7 @@ func (fe *fnEmitter) construction(x *syntax.CallBodyExpr, t *interp.TypeInfo) st
 	fe.arrs++
 	fmt.Fprintf(fe.w, "  const char *%s[%d] = {%s};\n", nameArr, len(names), cStringList(names))
 	fmt.Fprintf(fe.w, "  bel_val %s[%d] = {%s};\n", valArr, len(values), strings.Join(values, ", "))
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_record(%s, %s, %s, %d);\n",
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_record(NULL, %s, %s, %s, %d);\n",
 		rec, cString(t.Name), nameArr, valArr, len(names))
 	for _, f := range t.Fields {
 		if f.Claim == nil {
@@ -62,7 +62,7 @@ func (fe *fnEmitter) construction(x *syntax.CallBodyExpr, t *interp.TypeInfo) st
 		if cond == "" {
 			// Fail closed (M26): a recorded obligation the emitter cannot
 			// express must never become a silent no-op.
-			cond = "bel_bool(0)"
+			cond = "bel_bool(NULL, 0)"
 		}
 		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
 			cond, cString(f.ClaimText), line, col)
@@ -132,7 +132,7 @@ func (fe *fnEmitter) update(x *syntax.UpdateExpr) string {
 		}
 		cond := fe.claimCond(f.Claim, bind, line, col)
 		if cond == "" {
-			cond = "bel_bool(0)"
+			cond = "bel_bool(NULL, 0)"
 		}
 		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
 			cond, cString(f.ClaimText), line, col)
@@ -155,7 +155,7 @@ func (fe *fnEmitter) update(x *syntax.UpdateExpr) string {
 		}
 		cond := fe.claimCond(f.Claim, bind, x.Line, x.Col)
 		if cond == "" {
-			cond = "bel_bool(0)"
+			cond = "bel_bool(NULL, 0)"
 		}
 		fmt.Fprintf(fe.w, "  bel_rt_field_check(g, %s, %s, %d, %d);\n",
 			cond, cString(f.ClaimText), x.Line, x.Col)
@@ -189,17 +189,17 @@ func (fe *fnEmitter) enumConstruction(x *syntax.CallBodyExpr, t *interp.TypeInfo
 	cs := t.Case(caseName)
 	tmp := fe.temp()
 	if cs == nil || !cs.HasPayload {
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
 			tmp, cString(t.Name), cString(caseName))
 		return tmp
 	}
 	if len(x.Args) != 1 {
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
 			tmp, cString(t.Name), cString(caseName))
 		return tmp
 	}
 	payload := fe.expr(x.Args[0])
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 1, %s);\n",
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 1, %s);\n",
 		tmp, cString(t.Name), cString(caseName), payload)
 	return tmp
 }
@@ -226,7 +226,7 @@ func (fe *fnEmitter) enumDispatchChain(d *syntax.DispatchStmt, t *interp.TypeInf
 		if cs.Body.HasResult {
 			fmt.Fprintf(fe.w, "  %s = %s;\n", out, fe.expr(cs.Body.Result))
 		} else {
-			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", out)
+			fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", out)
 		}
 	})
 	fmt.Fprintf(fe.w, "  } else {\n")
@@ -277,11 +277,11 @@ func (fe *fnEmitter) claimTerm(e syntax.Expr, vals map[string]string) string {
 		if v, ok := vals[x.Name]; ok {
 			return v
 		}
-		return "bel_unit()"
+		return "bel_unit(NULL)"
 	case *syntax.LitExpr:
 		if x.Kind == syntax.LitInt {
 			if _, err := strconv.ParseInt(x.Text, 10, 64); err == nil {
-				return "bel_int(INT64_C(" + x.Text + "))"
+				return "bel_int(NULL, INT64_C(" + x.Text + "))"
 			}
 		}
 	case *syntax.NegExpr:
@@ -298,7 +298,7 @@ func (fe *fnEmitter) claimTerm(e syntax.Expr, vals map[string]string) string {
 			return fmt.Sprintf("bel_mul(g, %s, %s, 0, 0)", l, r)
 		}
 	}
-	return "bel_unit()"
+	return "bel_unit(NULL)"
 }
 
 // exprType infers the declared struct/enum type of a simple expression for
@@ -326,6 +326,12 @@ func (fe *fnEmitter) exprType(e syntax.BodyExpr) string {
 		}
 		head, rest, tail := splitSymbol(sym.Name)
 		if tail && !strings.Contains(rest, ".") {
+			// M-arc③: `arena.new(...)` has the handle type `Arena`, so an
+			// inferred `let a = mem.new(4096)` is recognized the same way an
+			// annotated binding is.
+			if fe.tenv[head] == "ArenaCapability" && rest == "new" {
+				return "Arena"
+			}
 			if t := fe.types[head]; t != nil && t.Enum {
 				return t.Name
 			}

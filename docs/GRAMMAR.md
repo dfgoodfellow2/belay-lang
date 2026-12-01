@@ -5222,8 +5222,62 @@ source.
 
 The Go interpreter's arena is a contract and a diagnostic surface, not a
 throughput win (`a.copy` is one copy) and the host GC still owns the heap. The C
-backend's real bump allocation and explicit region threading are milestone ③;
-region-typed containers (`R<@a, T>`) and deep region tags are milestone ④. GC
-memory is uncapped, cross-region copies do not exist, region transfer across
-threads is a named future, and there is no borrow checker anywhere in the
-design.
+backend's real bump allocation and explicit region threading landed in
+milestone ③ (below). Region-typed containers (`R<@a, T>`) and deep region tags
+are milestone ④. GC memory is uncapped, cross-region copies do not exist, region
+transfer across threads is a named future, and there is no borrow checker
+anywhere in the design.
+
+## M-arc③ the C backend's region (bump allocation, explicit threading)
+
+The memory arc's third milestone makes the arena survive compilation. The two
+tiers keep the same contract and the same diagnostics, but they implement it
+with the tools each runtime has:
+
+| | Go interpreter | C backend |
+|---|---|---|
+| What a region is | a registry entry (`id`, `quota`, `used`, `alive`, sites) | a `bel_arena` (`id`, `cap`, `used`, `base`, `alive`) |
+| How a value is tagged | a `RegionValue` wrapper; every read unwraps and checks liveness | the `bel_arena *region` header field threaded through construction |
+| Allocation | registry check `sz <= quota - used`, charged as fuel | real bump allocation; the **same** `sz <= cap - used` check, every build |
+| Liveness | always on: `E_REGION_DEAD` naming both sites | **debug-only** (`BEL_REGION_DEBUG`); release fails closed through the bound |
+| Free | mark the entry dead, keep it for diagnostics | `free(base)`, then `cap = used = 0` |
+| Copy into the region | `cloneValue` into a `RegionValue` | `bel_arena_copy` deep-copies every owned byte through arena-taking constructors |
+
+Both tiers are **bounds, not promises**. The checker proves the common case;
+neither runtime trusts that proof for an allocation. In C the spatial check is
+unconditional, and a freed arena (cap `0`, used `0`) refuses every non-zero
+allocation even without the liveness branch. `-O2` release builds carry no
+`BEL_REGION_DEBUG`; the sanitizer/debug build does, and turns a use-after-free
+into a loud `E_REGION_DEAD`.
+
+### Explicit threading
+
+There is no ambient current arena. Every value constructor takes the owning
+`bel_arena *` first (`NULL` = the GC tier), and the emitter threads the handle's
+pointer from the binding:
+
+```c
+static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0) {
+  bel_val b0 = bel_arena_handle(bel_arena_new(g, bel_int(NULL, INT64_C(4096)).i, 5, 18));
+  bel_val t1 = bel_arena_copy(b0.region, bel_string(NULL, "hello"));
+  bel_val t2 = bel_concat(g, t1, bel_string(NULL, "!"), 6, 14);
+  bel_val t3 = bel_arena_free_region(g, b0.region, 8, 3);
+  return t2;
+}
+```
+
+`a.copy(v)` is the GC-interop boundary: the argument is evaluated as a GC value,
+then `bel_arena_copy` rebuilds it entirely in the bump block. `free_region` is
+the one wholesale reset. The emitted runtime prints the interpreter's
+`region: arena_new quota … bytes — 0/… bytes used, id … (new at L:C)` line at
+mint, so compiled and interpreted output are byte-identical.
+
+### Fixtures and sanitizer
+
+`backend/testdata/differential/arena_{copy,alloc,preamble}.belay` join
+`differentialFixtures`; `TestDifferential` pins byte-identical output for both
+seeds. The compiled fixtures pass ASan+UBSan with no findings (leak detection
+off, because the GC tier is knowingly malloc-never-free). Milestone ③ adds the
+C bump allocator and the explicit threading; region-typed containers and deep
+region tags remain milestone ④, and the default GC path's leak-per-request
+limit is unchanged.

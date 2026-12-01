@@ -1,0 +1,10 @@
+# M-arc③ differential: explicit bump allocations are quota-checked by the C
+# allocator in release (bounds, not promises). Opaque RegionBuf values are
+# discarded; the final answer is a GC Int.
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(256)
+  let b: RegionBuf = a.alloc(64)
+  let c: RegionBuf = a.alloc(16)
+  a.free_region()
+  7
+}

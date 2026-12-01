@@ -214,7 +214,7 @@ func TestEmitSmokeOneFunction(t *testing.T) {
 		"#include \"belay_rt.h\"",
 		"static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0)",
 		"bel_enter(g, line, col);",
-		"bel_cap(\"print\", \"PrintCapability\")",
+		"bel_cap(NULL, \"print\", \"PrintCapability\")",
 	} {
 		if !strings.Contains(csrc, want) {
 			t.Errorf("emitted C missing %q:\n%s", want, csrc)

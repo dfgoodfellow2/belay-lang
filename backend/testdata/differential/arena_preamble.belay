@@ -1,0 +1,11 @@
+# M-arc③ differential: two regions, two preamble lines, distinct ids in mint
+# order. The compiled runtime prints the interpreter's exact preamble shape.
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let b: Arena = mem.new(1024)
+  let s: String = a.copy("x")
+  let out: String = s ++ "y"
+  b.free_region()
+  a.free_region()
+  3
+}

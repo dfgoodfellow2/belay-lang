@@ -1,0 +1,10 @@
+# M-arc③ differential: copy into a region, copy out with an ordinary
+# constructor, then free the region wholesale. The compiled binary must print
+# the same `region:` preamble line and the same result as `belay run`.
+fn main(mem: ArenaCapability) -> String {
+  let a: Arena = mem.new(4096)
+  let doc: String = a.copy("hello")
+  let out: String = doc ++ "!"
+  a.free_region()
+  out
+}

@@ -162,3 +162,112 @@ The audit should be re-read with every new retention site. A new `map[...]Value`
 `[]Value`, or struct field that survives a statement is a candidate; the
 question is always the same: *does the runtime now hold a pointer the program
 still owns?* If yes, clone it or refuse it.
+
+## Milestone ③ — the C backend's region (landed)
+
+The interpreter's arena is a tagged-value registry; the C backend's arena is a
+real bump allocator. Both obey the same recorded constraint — **bounds, not
+promises** — but they express it differently, because the C backend has no
+checker at runtime and no GC to lean on.
+
+### The C arena
+
+`bel_arena` (`backend/runtime/belay_rt.h`) is the whole object:
+
+```c
+struct bel_arena {
+    uint32_t id;          /* the debug tag; monotonic, never reused */
+    size_t   cap, used;   /* the spatial bound */
+    unsigned char *base;  /* the bump block */
+    int      alive;       /* the wholesale lifetime flag */
+};
+```
+
+`bel_arena_alloc` is the primitive. Every request is aligned and checked
+against `cap - used`; a request that would cross the bound is a structured
+`E_REGION_QUOTA` and `exit(4)` — **never a truncating allocation**. That check
+is compiled into every build.
+
+Liveness is deliberately split off. `alive` is consulted only under
+`BEL_REGION_DEBUG`; the release binary (`backend/cc.go` still compiles with
+`-O2` and no `-DBEL_REGION_DEBUG`) does not carry the liveness branch. This is
+not a hole:
+
+- after `free_region`, `bel_arena_free` sets `base = NULL`, `used = 0`, and
+  `cap = 0`, so **every non-zero allocation still fails the spatial bound** and
+  exits 4;
+- an ASan-built debug binary catches a use-after-free or double free loudly as
+  `E_REGION_DEAD`;
+- the checker's `E_REGION_DEAD` is still the primary proof (milestone ②).
+
+The union is exactly D-M-8: the emitted allocator re-checks every bound and
+fails closed; the checker's proof is an optimization, not the mechanism.
+
+### Explicit threading, no ambient context
+
+Every value constructor now takes the owning arena **first**:
+
+```c
+bel_val bel_string(bel_arena *a, const char *s);
+bel_val bel_record(bel_arena *a, const char *type, ...);
+```
+
+`NULL` is the GC tier (malloc, never freed); a non-NULL `bel_arena *` is the
+region tier and every owned byte of the value comes from that bump block. The
+region pointer is also stored in the value header (`bel_val.region`), so the
+tag travels with the value. The emitter threads it explicitly: `a.copy(v)` is
+lowered to `bel_arena_copy(<a>.region, v)`, `a.alloc(sz)` to
+`bel_arena_alloc_val(g, <a>.region, sz, ...)`, and `a.free_region()` to
+`bel_arena_free_region(g, <a>.region, ...)`. There is no current-arena global
+and no implicit context.
+
+`bel_arena_copy` is the GC-interop boundary. It walks the value and rebuilds
+every owned byte through the arena-taking constructors, so the copy is entirely
+region memory and the host allocator never learns about it. That is the C
+expression of the two-pool rule: the GC never traces region memory, and a value
+crossing into a region is a deep copy at a named boundary.
+
+### Differential parity
+
+`backend/testdata/differential/` gained three runnable fixtures, added to
+`differentialFixtures`:
+
+- `arena_copy.belay` — copy into a region, copy out with `++`, free;
+- `arena_alloc.belay` — two explicit `alloc`s and a wholesale free;
+- `arena_preamble.belay` — two regions, two preamble lines, distinct ids.
+
+`TestDifferential` runs each interpreted and compiled for seeds 1 and 42. Output
+is byte-identical, including the interpreter's
+`region: arena_new quota … bytes — 0/… bytes used, id … (new at L:C)` preamble:
+the C `bel_arena_new` prints that line at mint. The arena story survives
+compilation.
+
+### Sanitizer result
+
+The three compiled fixtures were built with
+`gcc -std=c11 -g -O1 -fsanitize=address,undefined` and run:
+
+```
+arena_copy       -> region preamble + "hello!"    exit 0
+arena_alloc      -> region preamble + 7           exit 0
+arena_preamble   -> two preamble lines + 3        exit 0
+```
+
+**No ASan or UBSan findings.** Region memory is allocated, copied into, freed
+wholesale, and never touched after the free. Leak detection was disabled
+(`detect_leaks=0`) for the run because the GC tier is deliberately
+malloc-never-free: the C backend leaks per request by design (`runtime.c`'s
+original contract), and a region program merely stops leaking the bytes it
+chose to put in a region. That limit is documented in §3.7 and is unchanged.
+
+A debug build (`-DBEL_REGION_DEBUG`) was also exercised with hand-written C:
+alloc-after-free exits 4 with `E_REGION_DEAD`; the release build of the same
+program exits 4 with `E_REGION_QUOTA` (cap `0`, used `0`), which is the same
+fail-closed outcome without the liveness branch.
+
+### What milestone ③ does not do
+
+The default path is still `malloc`-never-free, so a program that never opts into
+a region still leaks per request. Regions unlock long-running C programs that
+use them, and nothing more. Region-typed containers (`R<@a, T>`), deep region
+tags, cross-region copies, and thread transfer remain milestone ④ or later.

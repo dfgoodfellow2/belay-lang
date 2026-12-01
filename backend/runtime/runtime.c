@@ -75,6 +75,40 @@ static bel_val *bel_val_new(bel_val v) {
     return p;
 }
 
+static void *bel_arena_alloc_or_die(bel_arena *a, size_t n) {
+    return bel_arena_alloc(a, n);
+}
+
+/* bel_alloc is the one constructor allocation seam. NULL selects the GC tier
+ * (malloc, never freed); a non-NULL arena selects the bump allocator, whose
+ * spatial check runs in every build. */
+static void *bel_alloc(bel_arena *a, size_t n) {
+    if (a == NULL) {
+        return bel_xmalloc(n);
+    }
+    return bel_arena_alloc_or_die(a, n);
+}
+
+static char *bel_strdup_a(bel_arena *a, const char *s) {
+    size_t n = strlen(s == NULL ? "" : s) + 1;
+    char *p = bel_alloc(a, n);
+    memcpy(p, s == NULL ? "" : s, n);
+    return p;
+}
+
+static char *bel_strndup_a(bel_arena *a, const char *s, size_t n) {
+    char *p = bel_alloc(a, n + 1);
+    memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static bel_val *bel_val_new_a(bel_arena *a, bel_val v) {
+    bel_val *p = bel_alloc(a, sizeof *p);
+    *p = v;
+    return p;
+}
+
 /* ------------------------------------------------------------------ */
 /* Diagnostics                                                          */
 /* ------------------------------------------------------------------ */
@@ -143,6 +177,293 @@ static void bel_die(const char *code, int line, int col, const char *msg,
 }
 
 /* ------------------------------------------------------------------ */
+/* Arena (M-arc③)                                                      */
+/* ------------------------------------------------------------------ */
+
+/* The bump allocator. The spatial bound is checked unconditionally: a request
+ * larger than the remaining quota is a loud E_REGION_QUOTA (exit 4), never a
+ * truncating allocation. Liveness is checked only when BEL_REGION_DEBUG is
+ * defined; in release a dead arena has cap = used = 0, so every non-zero
+ * request still fails the spatial bound. That asymmetry is D-M-8: bounds are
+ * proven at runtime, liveness is the debug belt. */
+void *bel_arena_alloc(bel_arena *a, size_t n) {
+    size_t align, pad;
+#ifdef BEL_REGION_DEBUG
+    if (!a->alive) {
+        char msg[160];
+        const char *hints[2];
+        snprintf(msg, sizeof msg, "region #%u is dead (alloc after free_region)",
+                 a->id);
+        hints[0] = "allocation after `free_region()` is a lifetime bug";
+        hints[1] = "copy out and return a GC value before freeing, or allocate earlier";
+        bel_die("E_REGION_DEAD", 0, 0, msg, hints, 2);
+    }
+#endif
+    align = sizeof(void *);
+    pad = (align - (a->used % align)) % align;
+    if (a->used > a->cap || pad > a->cap - a->used ||
+        n > a->cap - a->used - pad) {
+        char msg[256];
+        const char *hints[3];
+        size_t remaining = (a->used <= a->cap) ? (a->cap - a->used) : 0;
+        snprintf(msg, sizeof msg,
+                 "allocation of %zu bytes exceeds region #%u's remaining %zu bytes (quota %zu, used %zu)",
+                 n, a->id, remaining, a->cap, a->used);
+        hints[0] = "the quota is the region's spatial bound; this allocation would cross it";
+        hints[1] = "request a larger quota at `arena.new`, or free the region and start fresh";
+        hints[2] = "the check is `size <= quota - used`, never a promise to the callee";
+        bel_die("E_REGION_QUOTA", 0, 0, msg, hints, 3);
+    }
+    {
+        void *p = a->base + a->used + pad;
+        a->used += pad + n;
+        return p;
+    }
+}
+
+bel_arena *bel_arena_new(bel_gym *g, int64_t quota, int line, int col) {
+    bel_arena *a;
+    const char *hints[3];
+    if (quota <= 0) {
+        hints[0] = "a quota is the region's spatial bound: zero or negative cannot hold a value";
+        hints[1] = "omit the argument to take the sealed 1 MiB default";
+        bel_die("E_REGION_QUOTA", line, col,
+                "region quota must be positive", hints, 2);
+    }
+    if (quota > INT64_C(67108864)) {
+        hints[0] = "the 64 MiB ceiling is the sealed org-wide bound (CWE-770 narrowed for region memory)";
+        hints[1] = "request less, or split the work across regions";
+        bel_die("E_REGION_QUOTA", line, col,
+                "region quota exceeds the 64 MiB ceiling", hints, 2);
+    }
+    if (g->region_next == UINT32_MAX) {
+        hints[0] = "region ids are monotonic and never reused: minting must stop here";
+        hints[1] = "a process that has minted 2^32 regions has a different problem";
+        bel_die("E_REGION_QUOTA", line, col,
+                "the region id space is exhausted (2^32 regions minted)", hints, 2);
+    }
+    a = bel_xmalloc(sizeof *a);
+    a->id = ++g->region_next;
+    a->cap = (size_t)quota;
+    a->used = 0;
+    a->alive = 1;
+    a->base = bel_xmalloc(a->cap == 0 ? 1 : a->cap);
+    printf("region: arena_new quota %" PRId64 " bytes — 0/%" PRId64
+           " bytes used, id %u (new at %d:%d)\n",
+           quota, quota, a->id, line, col);
+    fflush(stdout);
+    return a;
+}
+
+bel_val bel_arena_handle(bel_arena *a) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_ARENA;
+    v.region = a;
+    return v;
+}
+
+void bel_arena_free(bel_arena *a) {
+#ifdef BEL_REGION_DEBUG
+    if (!a->alive) {
+        char msg[160];
+        const char *hints[2];
+        snprintf(msg, sizeof msg, "region #%u was already freed (double free)",
+                 a->id);
+        hints[0] = "a second `free_region()` is a lifetime bug, not a no-op";
+        hints[1] = "there is no per-object free and no defer: write the free once";
+        bel_die("E_REGION_DEAD", 0, 0, msg, hints, 2);
+    }
+#endif
+    a->alive = 0;
+    free(a->base);
+    a->base = NULL;
+    a->used = 0;
+    a->cap = 0;
+}
+
+bel_val bel_arena_free_region(bel_gym *g, bel_arena *a, int line, int col) {
+    (void)g;
+#ifdef BEL_REGION_DEBUG
+    if (!a->alive) {
+        char msg[192];
+        const char *hints[3];
+        snprintf(msg, sizeof msg,
+                 "region #%u was already freed (double free)", a->id);
+        hints[0] = "a second `free_region()` is a lifetime bug, not a no-op";
+        hints[1] = "there is no per-object free and no defer: write the free once";
+        hints[2] = "remove the duplicate `a.free_region()`";
+        bel_die("E_REGION_DEAD", line, col, msg, hints, 3);
+    }
+#endif
+    (void)line;
+    (void)col;
+    bel_arena_free(a);
+    return bel_unit(NULL);
+}
+
+bel_val bel_arena_alloc_val(bel_gym *g, bel_arena *a, int64_t sz, int line,
+                            int col) {
+    const char *hints[3];
+#ifdef BEL_REGION_DEBUG
+    if (!a->alive) {
+        char msg[192];
+        hints[0] = "allocation after `free_region()` is a lifetime bug";
+        hints[1] = "copy out and return a GC value before freeing, or allocate earlier";
+        snprintf(msg, sizeof msg, "region #%u is dead", a->id);
+        bel_die("E_REGION_DEAD", line, col, msg, hints, 2);
+    }
+#endif
+    if (sz < 0) {
+        hints[0] = "a size is a byte count: it cannot be negative";
+        hints[1] = "check the arithmetic that produced it";
+        bel_die("E_REGION_QUOTA", line, col, "allocation size is negative", hints, 2);
+    }
+    if (sz > INT64_C(1048576)) {
+        hints[0] = "one allocation may not exceed 1 MiB (the sealed max-alloc)";
+        hints[1] = "split the value, or allocate it in the GC";
+        bel_die("E_REGION_QUOTA", line, col,
+                "allocation exceeds the 1 MiB max-alloc", hints, 2);
+    }
+    /* The per-allocation fuel charge mirrors interp.regionAlloc (Q-E). */
+    g->steps += 1 + (int)(sz / 64);
+    if (g->steps > g->fuel) {
+        char msg[128];
+        char hint[160];
+        const char *fh[2];
+        snprintf(msg, sizeof msg,
+                 "evaluation step budget exhausted after %" PRId64 " steps",
+                 g->fuel);
+        snprintf(hint, sizeof hint, "raise --fuel (currently %" PRId64 " steps)",
+                 g->fuel);
+        fh[0] = hint;
+        fh[1] = "or allocate less region memory: every allocation is a measured effect";
+        bel_die("E_FUEL", line, col, msg, fh, 2);
+    }
+    if (a->used > a->cap || (size_t)sz > a->cap - a->used) {
+        char msg[256];
+        size_t remaining = (a->used <= a->cap) ? (a->cap - a->used) : 0;
+        snprintf(msg, sizeof msg,
+                 "allocation of %" PRId64 " bytes exceeds region #%u's remaining %zu bytes (quota %zu, used %zu)",
+                 sz, a->id, remaining, a->cap, a->used);
+        hints[0] = "the quota is the region's spatial bound; this allocation would cross it";
+        hints[1] = "request a larger quota at `arena.new`, or free the region and start fresh";
+        hints[2] = "the check is `sz <= quota - used`, never a promise to the callee";
+        bel_die("E_REGION_QUOTA", line, col, msg, hints, 3);
+    }
+    (void)bel_arena_alloc(a, (size_t)sz);
+    return bel_unit(NULL);
+}
+
+/* bel_copy_value deep-copies one value into `a`. Every owned byte goes through
+ * a constructor taking `a`, so the region tag follows the copy and the host
+ * allocator never learns about region memory. */
+static bel_val bel_copy_value(bel_arena *a, bel_val v);
+
+bel_val bel_arena_copy(bel_arena *a, bel_val v) {
+#ifdef BEL_REGION_DEBUG
+    if (!a->alive) {
+        char msg[192];
+        const char *hints[2];
+        snprintf(msg, sizeof msg, "region #%u is dead (copy after free_region)",
+                 a->id);
+        hints[0] = "copying into a freed region is a lifetime bug";
+        hints[1] = "copy before `free_region()`, or mint a fresh region";
+        bel_die("E_REGION_DEAD", 0, 0, msg, hints, 2);
+    }
+#endif
+    return bel_copy_value(a, v);
+}
+
+static bel_val bel_copy_value(bel_arena *a, bel_val v) {
+    bel_val out;
+    int i;
+    switch (v.tag) {
+    case BEL_UNIT:
+        return bel_unit(a);
+    case BEL_INT:
+        return bel_int(a, v.i);
+    case BEL_BOOL:
+        return bel_bool(a, v.b);
+    case BEL_STRING:
+        return bel_string(a, v.s);
+    case BEL_ATOM:
+        return bel_atom(a, v.s);
+    case BEL_CAP:
+        return bel_cap(a, v.s, v.label);
+    case BEL_ROW:
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_ROW;
+        out.region = a;
+        out.nfields = v.nfields;
+        out.fields = bel_alloc(a, (size_t)v.nfields * sizeof *out.fields);
+        for (i = 0; i < v.nfields; i++) {
+            out.fields[i].name = bel_strdup_a(a, v.fields[i].name);
+            out.fields[i].val = bel_val_new_a(a, bel_copy_value(a, *v.fields[i].val));
+        }
+        return out;
+    case BEL_RECORD:
+        out = bel_record(a, v.type_name, NULL, NULL, 0);
+        out.nfields = v.nfields;
+        out.fields = bel_alloc(a, (size_t)v.nfields * sizeof *out.fields);
+        for (i = 0; i < v.nfields; i++) {
+            out.fields[i].name = bel_strdup_a(a, v.fields[i].name);
+            out.fields[i].val = bel_val_new_a(a, bel_copy_value(a, *v.fields[i].val));
+        }
+        return out;
+    case BEL_ENUM:
+        return bel_enum(a, v.type_name, v.case_name, v.nitems > 0,
+                        v.nitems > 0 ? bel_copy_value(a, v.items[0]) : bel_unit(NULL));
+    case BEL_LIST:
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_LIST;
+        out.region = a;
+        out.nitems = v.nitems;
+        if (v.nitems > 0) {
+            out.items = bel_alloc(a, (size_t)v.nitems * sizeof *out.items);
+            for (i = 0; i < v.nitems; i++) {
+                out.items[i] = bel_copy_value(a, v.items[i]);
+            }
+        }
+        return out;
+    case BEL_MAP:
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_MAP;
+        out.region = a;
+        out.nmap = v.nmap;
+        if (v.nmap > 0) {
+            out.keys = bel_alloc(a, (size_t)v.nmap * sizeof *out.keys);
+            out.values = bel_alloc(a, (size_t)v.nmap * sizeof *out.values);
+            for (i = 0; i < v.nmap; i++) {
+                out.keys[i] = bel_copy_value(a, v.keys[i]);
+                out.values[i] = bel_copy_value(a, v.values[i]);
+            }
+        }
+        return out;
+    case BEL_FSNODE:
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_FSNODE;
+        out.region = a;
+        out.path = bel_strdup_a(a, v.path);
+        out.content = bel_strdup_a(a, v.content);
+        return out;
+    case BEL_AUDIT:
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_AUDIT;
+        out.region = a;
+        out.seq = v.seq;
+        out.evtag = v.evtag;
+        out.evs = bel_strdup_a(a, v.evs);
+        return out;
+    case BEL_ARENA:
+        return v;
+    }
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_UNIT;
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
 /* Lifecycle and evaluation guards                                     */
 /* ------------------------------------------------------------------ */
 
@@ -199,66 +520,75 @@ void bel_leave(bel_gym *g) {
 /* Value constructors                                                  */
 /* ------------------------------------------------------------------ */
 
-bel_val bel_unit(void) {
+bel_val bel_unit(bel_arena *a) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_UNIT;
+    v.region = a;
     return v;
 }
 
-bel_val bel_int(int64_t n) {
+bel_val bel_int(bel_arena *a, int64_t n) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_INT;
+    v.region = a;
     v.i = n;
     return v;
 }
 
-bel_val bel_bool(int b) {
+bel_val bel_bool(bel_arena *a, int b) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_BOOL;
+    v.region = a;
     v.b = b ? 1 : 0;
     return v;
 }
 
-bel_val bel_string(const char *s) {
+bel_val bel_string(bel_arena *a, const char *s) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_STRING;
-    v.s = bel_xstrdup(s == NULL ? "" : s);
+    v.region = a;
+    v.s = bel_strdup_a(a, s);
     return v;
 }
 
-bel_val bel_atom(const char *s) {
+bel_val bel_atom(bel_arena *a, const char *s) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_ATOM;
-    v.s = bel_xstrdup(s == NULL ? "" : s);
+    v.region = a;
+    v.s = bel_strdup_a(a, s);
     return v;
 }
 
-bel_val bel_cap(const char *kind, const char *label) {
+bel_val bel_cap(bel_arena *a, const char *kind, const char *label) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_CAP;
-    v.s = bel_xstrdup(kind == NULL ? "" : kind);
-    v.label = bel_xstrdup(label == NULL ? "" : label);
+    v.region = a;
+    v.s = bel_strdup_a(a, kind);
+    v.label = bel_strdup_a(a, label);
     return v;
 }
 
-bel_val bel_record(const char *type, const char *const *names,
+bel_val bel_record(bel_arena *a, const char *type, const char *const *names,
                    bel_val *vals, int n) {
     bel_val v;
     int i;
     memset(&v, 0, sizeof v);
     v.tag = BEL_RECORD;
-    v.type_name = bel_xstrdup(type == NULL ? "" : type);
+    v.region = a;
+    v.type_name = bel_strdup_a(a, type);
     v.nfields = n;
-    v.fields = bel_xcalloc((size_t)n, sizeof *v.fields);
+    if (n > 0) {
+        v.fields = bel_alloc(a, (size_t)n * sizeof *v.fields);
+    }
     for (i = 0; i < n; i++) {
-        v.fields[i].name = bel_xstrdup(names[i]);
-        v.fields[i].val = bel_val_new(vals[i]);
+        v.fields[i].name = bel_strdup_a(a, names[i]);
+        v.fields[i].val = bel_val_new_a(a, vals[i]);
     }
     return v;
 }
@@ -288,8 +618,9 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
     }
     (void)g;
     (void)hints;
-    out = bel_record(rec.type_name, NULL, NULL, 0);
-    out.fields = bel_xcalloc((size_t)(rec.nfields + extra), sizeof *out.fields);
+    out = bel_record(rec.region, rec.type_name, NULL, NULL, 0);
+    out.fields = bel_alloc(rec.region,
+                           (size_t)(rec.nfields + extra) * sizeof *out.fields);
     out.nfields = 0;
     for (j = 0; j < rec.nfields; j++) {
         bel_val nv = *rec.fields[j].val;
@@ -299,8 +630,8 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
                 break;
             }
         }
-        out.fields[out.nfields].name = bel_xstrdup(rec.fields[j].name);
-        out.fields[out.nfields].val = bel_val_new(nv);
+        out.fields[out.nfields].name = bel_strdup_a(rec.region, rec.fields[j].name);
+        out.fields[out.nfields].val = bel_val_new_a(rec.region, nv);
         out.nfields++;
     }
     for (i = 0; i < n; i++) {
@@ -312,24 +643,25 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
             }
         }
         if (!found) {
-            out.fields[out.nfields].name = bel_xstrdup(names[i]);
-            out.fields[out.nfields].val = bel_val_new(vals[i]);
+            out.fields[out.nfields].name = bel_strdup_a(rec.region, names[i]);
+            out.fields[out.nfields].val = bel_val_new_a(rec.region, vals[i]);
             out.nfields++;
         }
     }
     return out;
 }
 
-bel_val bel_enum(const char *type, const char *case_name, int has_payload,
-                 bel_val payload) {
+bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
+                 int has_payload, bel_val payload) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_ENUM;
-    v.type_name = bel_xstrdup(type == NULL ? "" : type);
-    v.case_name = bel_xstrdup(case_name == NULL ? "" : case_name);
+    v.region = a;
+    v.type_name = bel_strdup_a(a, type);
+    v.case_name = bel_strdup_a(a, case_name);
     if (has_payload) {
         v.nitems = 1;
-        v.items = bel_xcalloc(1, sizeof *v.items);
+        v.items = bel_alloc(a, sizeof *v.items);
         v.items[0] = payload;
     }
     return v;
@@ -350,7 +682,7 @@ bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col) {
     if (v.tag == BEL_ENUM && v.nitems > 0) {
         return v.items[0];
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
@@ -365,7 +697,7 @@ bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
         hints[1] = "the constructed value does not satisfy the type's declared invariant";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col) {
@@ -374,7 +706,7 @@ bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col) {
     hints[0] = "the enum declaration is exhaustive in the checker; reaching here means the value was not a declared case";
     hints[1] = "check the value and the enum declaration";
     bel_die("E_RUNTIME", line, col, "dispatch fell through — enum violated?", hints, 2);
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -629,6 +961,13 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         bel_buf_puts(b, v.s);
         bel_buf_putc(b, '>');
         break;
+    case BEL_ARENA:
+        /* The checker refuses rendering an Arena; keep the shape honest if a
+         * bypass reaches the renderer. */
+        bel_buf_puts(b, "<arena ");
+        bel_buf_int(b, (int64_t)v.region->id);
+        bel_buf_putc(b, '>');
+        break;
     default:
         bel_buf_puts(b, "<value>");
         break;
@@ -656,7 +995,7 @@ bel_val bel_interp(bel_gym *g, bel_val v, int line, int col) {
     }
     bel_buf_init(&b);
     bel_render_buf(&b, v);
-    out = bel_string(bel_xstrndup(b.data, b.len));
+    out = bel_string(NULL, bel_xstrndup(b.data, b.len));
     free(b.data);
     return out;
 }
@@ -742,10 +1081,10 @@ static bel_val bel_db_row(bel_gym *g, int64_t id) {
     int64_t value = (int64_t)(bel_mix(g->seed ^ n ^ UINT64_C(0x76616c75)) % 1000);
     bel_val v;
     bel_field *fields = bel_xcalloc(4, sizeof *fields);
-    fields[0] = bel_mkfield("id", bel_int(id));
-    fields[1] = bel_mkfield("name", bel_string(bel_scratch_names[name_i]));
-    fields[2] = bel_mkfield("tag", bel_atom(bel_scratch_tags[tag_i]));
-    fields[3] = bel_mkfield("value", bel_int(value));
+    fields[0] = bel_mkfield("id", bel_int(NULL, id));
+    fields[1] = bel_mkfield("name", bel_string(NULL, bel_scratch_names[name_i]));
+    fields[2] = bel_mkfield("tag", bel_atom(NULL, bel_scratch_tags[tag_i]));
+    fields[3] = bel_mkfield("value", bel_int(NULL, value));
     memset(&v, 0, sizeof v);
     v.tag = BEL_ROW;
     v.fields = fields;
@@ -1106,19 +1445,19 @@ bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col
         bel_die("E_RUNTIME", line, col, msg, NULL, 0);
         break;
     case BEL_FSNODE:
-        if (strcmp(name, "path") == 0) return bel_string(v.path);
-        if (strcmp(name, "content") == 0) return bel_string(v.content);
+        if (strcmp(name, "path") == 0) return bel_string(NULL, v.path);
+        if (strcmp(name, "content") == 0) return bel_string(NULL, v.content);
         if (strcmp(name, "bytes") == 0)
-            return bel_int((int64_t)strlen(v.content == NULL ? "" : v.content));
+            return bel_int(NULL, (int64_t)strlen(v.content == NULL ? "" : v.content));
         snprintf(msg, sizeof msg, "value of type FsNode has no field `%s`", name);
         hints[0] = "fields available: bytes, content, path";
         bel_die("E_RUNTIME", line, col, msg, hints, 1);
         break;
     case BEL_AUDIT:
-        if (strcmp(name, "seq") == 0) return bel_int(v.seq);
+        if (strcmp(name, "seq") == 0) return bel_int(NULL, v.seq);
         if (strcmp(name, "event") == 0) {
-            if (v.evtag == BEL_STRING) return bel_string(v.evs);
-            return bel_atom(v.evs);
+            if (v.evtag == BEL_STRING) return bel_string(NULL, v.evs);
+            return bel_atom(NULL, v.evs);
         }
         snprintf(msg, sizeof msg, "value of type AuditEntry has no field `%s`", name);
         hints[0] = "fields available: event, seq";
@@ -1139,7 +1478,7 @@ bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col
         break;
     }
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col) {
@@ -1150,7 +1489,7 @@ bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col) {
     hints[1] = "fields are read with `.name`, not `(...)`";
     bel_die("E_RUNTIME", line, col, msg, hints, 2);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col) {
@@ -1158,7 +1497,7 @@ bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col) {
     hints[0] = "callees are capability methods, same-file function names, or fields";
     bel_die("E_RUNTIME", line, col, "expression is not callable", hints, 1);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_type_namespace(bel_gym *g, const char *ns, const char *method,
@@ -1174,7 +1513,7 @@ bel_val bel_rt_type_namespace(bel_gym *g, const char *ns, const char *method,
     hints[1] = hint;
     bel_die("E_RUNTIME", line, col, msg, hints, 2);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_unknown_symbol(bel_gym *g, const char *name, int line, int col) {
@@ -1185,7 +1524,7 @@ bel_val bel_rt_unknown_symbol(bel_gym *g, const char *name, int line, int col) {
     hints[1] = "add it as a parameter, or bind it with `let` before use";
     bel_die("E_RUNTIME", line, col, msg, hints, 2);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_unknown_call(bel_gym *g, const char *name, int line, int col) {
@@ -1195,7 +1534,7 @@ bel_val bel_rt_unknown_call(bel_gym *g, const char *name, int line, int col) {
     hints[0] = "call a same-file function by name, or a capability method as `cap.method(args)`";
     bel_die("E_RUNTIME", line, col, msg, hints, 1);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col) {
@@ -1205,7 +1544,7 @@ bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col) {
     hints[0] = "integer literals are 64-bit signed values";
     bel_die("E_RUNTIME", line, col, msg, hints, 1);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_hole(bel_gym *g, int line, int col) {
@@ -1215,7 +1554,7 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col) {
     bel_die("E_HOLE", line, col, "incomplete: this hole was never filled", hints,
             2);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
@@ -1227,7 +1566,7 @@ bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
     hints[0] = "check the declared signature; calls are positional";
     bel_die("E_RUNTIME", line, col, msg, hints, 1);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* bel_rt_when_fallthrough reports a `when` with no else whose condition was
@@ -1241,7 +1580,7 @@ bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col) {
     bel_die("E_RUNTIME", line, col, "when fell through — add an else branch",
             hints, 3);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* bel_rt_dispatch_fallthrough reports a dispatch whose cases were all false.
@@ -1255,7 +1594,7 @@ bel_val bel_rt_dispatch_fallthrough(bel_gym *g, int line, int col) {
     bel_die("E_RUNTIME", line, col, "dispatch fell through — partition violated?",
             hints, 3);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* bel_rt_condition_verb reports a condition verb the native backend cannot
@@ -1270,7 +1609,7 @@ bel_val bel_rt_condition_verb(bel_gym *g, const char *name, int line, int col) {
     hints[1] = "cite a Base condition verb, or bind a Bool and cite the symbol";
     bel_die("E_RUNTIME", line, col, msg, hints, 2);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1315,19 +1654,19 @@ static void bel_want_bool(bel_gym *g, bel_val v, const char *op, int line,
 bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_int(g, a, "+", line, col);
     bel_want_int(g, b, "+", line, col);
-    return bel_int((int64_t)((uint64_t)a.i + (uint64_t)b.i));
+    return bel_int(NULL, (int64_t)((uint64_t)a.i + (uint64_t)b.i));
 }
 
 bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_int(g, a, "-", line, col);
     bel_want_int(g, b, "-", line, col);
-    return bel_int((int64_t)((uint64_t)a.i - (uint64_t)b.i));
+    return bel_int(NULL, (int64_t)((uint64_t)a.i - (uint64_t)b.i));
 }
 
 bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_int(g, a, "*", line, col);
     bel_want_int(g, b, "*", line, col);
-    return bel_int((int64_t)((uint64_t)a.i * (uint64_t)b.i));
+    return bel_int(NULL, (int64_t)((uint64_t)a.i * (uint64_t)b.i));
 }
 
 /* bel_rt_div_zero is the structured E_RUNTIME for a zero divisor. Generated
@@ -1340,7 +1679,7 @@ bel_val bel_rt_div_zero(bel_gym *g, int line, int col) {
     hints[2] = "a symbolic divisor must be proven nonzero before dividing";
     bel_die("E_RUNTIME", line, col, "division by zero", hints, 3);
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* bel_div and bel_rem pin C99 truncating division to Go's semantics. Both
@@ -1355,9 +1694,9 @@ bel_val bel_div(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         return bel_rt_div_zero(g, line, col);
     }
     if (a.i == INT64_MIN && b.i == -1) {
-        return bel_int(INT64_MIN);
+        return bel_int(NULL, INT64_MIN);
     }
-    return bel_int(a.i / b.i);
+    return bel_int(NULL, a.i / b.i);
 }
 
 bel_val bel_rem(bel_gym *g, bel_val a, bel_val b, int line, int col) {
@@ -1367,14 +1706,14 @@ bel_val bel_rem(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         return bel_rt_div_zero(g, line, col);
     }
     if (a.i == INT64_MIN && b.i == -1) {
-        return bel_int(INT64_C(0));
+        return bel_int(NULL, INT64_C(0));
     }
-    return bel_int(a.i % b.i);
+    return bel_int(NULL, a.i % b.i);
 }
 
 bel_val bel_neg(bel_gym *g, bel_val a, int line, int col) {
     bel_want_int(g, a, "unary `-`", line, col);
-    return bel_int((int64_t)(UINT64_C(0) - (uint64_t)a.i));
+    return bel_int(NULL, (int64_t)(UINT64_C(0) - (uint64_t)a.i));
 }
 
 /* bel_lt/bel_le implement ordering for Int and String (M20). String ordering
@@ -1400,20 +1739,20 @@ static int bel_str_cmp(const char *a, const char *b) {
 
 bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
-        return bel_bool(bel_str_cmp(a.s, b.s) < 0);
+        return bel_bool(NULL, bel_str_cmp(a.s, b.s) < 0);
     }
     bel_want_int(g, a, "<", line, col);
     bel_want_int(g, b, "<", line, col);
-    return bel_bool(a.i < b.i);
+    return bel_bool(NULL, a.i < b.i);
 }
 
 bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
-        return bel_bool(bel_str_cmp(a.s, b.s) <= 0);
+        return bel_bool(NULL, bel_str_cmp(a.s, b.s) <= 0);
     }
     bel_want_int(g, a, "<=", line, col);
     bel_want_int(g, b, "<=", line, col);
-    return bel_bool(a.i <= b.i);
+    return bel_bool(NULL, a.i <= b.i);
 }
 
 /* bel_scalar_eq implements the same scalar equality as interp.equalValues.
@@ -1479,36 +1818,36 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
 }
 
 bel_val bel_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
-    return bel_bool(bel_scalar_eq(g, a, b, line, col));
+    return bel_bool(NULL, bel_scalar_eq(g, a, b, line, col));
 }
 
 bel_val bel_ne(bel_gym *g, bel_val a, bel_val b, int line, int col) {
-    return bel_bool(!bel_scalar_eq(g, a, b, line, col));
+    return bel_bool(NULL, !bel_scalar_eq(g, a, b, line, col));
 }
 
 bel_val bel_not(bel_gym *g, bel_val a, int line, int col) {
     (void)g;
     (void)line;
     (void)col;
-    return bel_bool(a.tag == BEL_BOOL && !a.b);
+    return bel_bool(NULL, a.tag == BEL_BOOL && !a.b);
 }
 
 bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_bool(g, a, "and", line, col);
     bel_want_bool(g, b, "and", line, col);
-    return bel_bool(a.b && b.b);
+    return bel_bool(NULL, a.b && b.b);
 }
 
 bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_bool(g, a, "or", line, col);
     bel_want_bool(g, b, "or", line, col);
-    return bel_bool(a.b || b.b);
+    return bel_bool(NULL, a.b || b.b);
 }
 
 bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     bel_want_bool(g, a, "implies", line, col);
     bel_want_bool(g, b, "implies", line, col);
-    return bel_bool(!a.b || b.b);
+    return bel_bool(NULL, !a.b || b.b);
 }
 
 /* bel_cond converts a Bool condition to a C control value. */
@@ -1662,7 +2001,7 @@ bel_val bel_concat(bel_gym *g, bel_val a, bel_val b, int line, int col) {
 
 bel_val bel_str_len(bel_gym *g, bel_val s, int line, int col) {
     bel_want_string_recv(g, s, "len", line, col);
-    return bel_int((int64_t)strlen(s.s == NULL ? "" : s.s));
+    return bel_int(NULL, (int64_t)strlen(s.s == NULL ? "" : s.s));
 }
 
 bel_val bel_str_prefix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
@@ -1673,12 +2012,12 @@ bel_val bel_str_prefix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
     k = n.i;
     len = strlen(s.s == NULL ? "" : s.s);
     if (k <= 0) {
-        return bel_string("");
+        return bel_string(NULL, "");
     }
     if ((uint64_t)k >= (uint64_t)len) {
-        return bel_string(s.s);
+        return bel_string(NULL, s.s);
     }
-    return bel_string(bel_xstrndup(s.s, (size_t)k));
+    return bel_string(NULL, bel_xstrndup(s.s, (size_t)k));
 }
 
 bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
@@ -1689,12 +2028,12 @@ bel_val bel_str_suffix(bel_gym *g, bel_val s, bel_val n, int line, int col) {
     k = n.i;
     len = strlen(s.s == NULL ? "" : s.s);
     if (k <= 0) {
-        return bel_string("");
+        return bel_string(NULL, "");
     }
     if ((uint64_t)k >= (uint64_t)len) {
-        return bel_string(s.s);
+        return bel_string(NULL, s.s);
     }
-    return bel_string(bel_xstrndup(s.s + (len - (size_t)k), (size_t)k));
+    return bel_string(NULL, bel_xstrndup(s.s + (len - (size_t)k), (size_t)k));
 }
 
 /* bel_bytes_contains is a plain byte search: a Belay string is bytes, so
@@ -1721,7 +2060,7 @@ bel_val bel_str_contains(bel_gym *g, bel_val s, bel_val sub, int line, int col) 
     bel_want_string_recv(g, s, "contains", line, col);
     bel_method_arg(g, BEL_STRING, "contains", "String", BEL_STRING, sub, 1,
                    line, col);
-    return bel_bool(bel_bytes_contains(s.s, sub.s));
+    return bel_bool(NULL, bel_bytes_contains(s.s, sub.s));
 }
 
 bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col) {
@@ -1729,7 +2068,7 @@ bel_val bel_str_quote(bel_gym *g, bel_val s, int line, int col) {
     bel_val v;
     bel_want_string_recv(g, s, "quote", line, col);
     q = bel_quote_string(s.s);
-    v = bel_string(q);
+    v = bel_string(NULL, q);
     free(q);
     (void)g;
     (void)line;
@@ -1755,7 +2094,7 @@ bel_val bel_str_trim(bel_gym *g, bel_val s, int line, int col) {
     while (end > start && bel_trim_byte(src[end - 1])) {
         end--;
     }
-    return bel_string(bel_xstrndup(src + start, end - start));
+    return bel_string(NULL, bel_xstrndup(src + start, end - start));
 }
 
 /* bel_str_split is the byte-level split (M17b), matching interp.splitStringValue:
@@ -1784,7 +2123,7 @@ bel_val bel_str_split(bel_gym *g, bel_val s, bel_val sep, int line, int col) {
     } while (0)
     if (m == 0) {
         for (i = 0; i < n; i++) {
-            BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + i, 1)));
+            BEL_SPLIT_PUSH(bel_string(NULL, bel_xstrndup(src + i, 1)));
         }
     } else {
         start = 0;
@@ -1798,15 +2137,15 @@ bel_val bel_str_split(bel_gym *g, bel_val s, bel_val sep, int line, int col) {
                 }
             }
             if (!hit) {
-                BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + start, n - start)));
+                BEL_SPLIT_PUSH(bel_string(NULL, bel_xstrndup(src + start, n - start)));
                 break;
             }
-            BEL_SPLIT_PUSH(bel_string(bel_xstrndup(src + start, p - start)));
+            BEL_SPLIT_PUSH(bel_string(NULL, bel_xstrndup(src + start, p - start)));
             start = p + m;
         }
     }
 #undef BEL_SPLIT_PUSH
-    out = bel_list(items, (int)count);
+    out = bel_list(NULL, items, (int)count);
     free(items);
     return out;
 }
@@ -1832,7 +2171,7 @@ bel_val bel_str_replace(bel_gym *g, bel_val s, bel_val from, bel_val to,
     m = strlen(needle);
     r = strlen(repl);
     if (m == 0) {
-        return bel_string(src);
+        return bel_string(NULL, src);
     }
     for (i = 0; i + m <= n;) {
         if (memcmp(src + i, needle, m) == 0) {
@@ -1871,7 +2210,7 @@ bel_val bel_str_starts_with(bel_gym *g, bel_val s, bel_val p, int line,
     prefix = p.s == NULL ? "" : p.s;
     n = strlen(src);
     m = strlen(prefix);
-    return bel_bool(m <= n && memcmp(src, prefix, m) == 0);
+    return bel_bool(NULL, m <= n && memcmp(src, prefix, m) == 0);
 }
 
 bel_val bel_str_ends_with(bel_gym *g, bel_val s, bel_val p, int line, int col) {
@@ -1884,7 +2223,7 @@ bel_val bel_str_ends_with(bel_gym *g, bel_val s, bel_val p, int line, int col) {
     suffix = p.s == NULL ? "" : p.s;
     n = strlen(src);
     m = strlen(suffix);
-    return bel_bool(m <= n && memcmp(src + n - m, suffix, m) == 0);
+    return bel_bool(NULL, m <= n && memcmp(src + n - m, suffix, m) == 0);
 }
 
 /* bel_ascii_case upper/lower-cases ASCII letters only, matching interp.mapASCII:
@@ -1957,7 +2296,7 @@ bel_val bel_list_join(bel_gym *g, bel_val list, bel_val sep, int line, int col) 
         }
         bel_buf_puts(&b, item.s);
     }
-    v = bel_string(bel_xstrndup(b.data, b.len));
+    v = bel_string(NULL, bel_xstrndup(b.data, b.len));
     free(b.data);
     (void)g;
     return v;
@@ -1969,26 +2308,27 @@ bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col) {
         bel_no_method(g, n, "to_str", line, col);
     }
     snprintf(buf, sizeof buf, "%" PRId64, n.i);
-    return bel_string(buf);
+    return bel_string(NULL, buf);
 }
 
 /* ------------------------------------------------------------------ */
 /* Collections (M15)                                                   */
 /* ------------------------------------------------------------------ */
 
-bel_val bel_list(bel_val *items, int n) {
+bel_val bel_list(bel_arena *a, bel_val *items, int n) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_LIST;
+    v.region = a;
     v.nitems = n;
     if (n > 0) {
-        v.items = bel_xcalloc((size_t)n, sizeof *v.items);
+        v.items = bel_alloc(a, (size_t)n * sizeof *v.items);
         memcpy(v.items, items, (size_t)n * sizeof *v.items);
     }
     return v;
 }
 
-bel_val bel_list_empty(void) { return bel_list(NULL, 0); }
+bel_val bel_list_empty(bel_arena *a) { return bel_list(a, NULL, 0); }
 
 bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) {
     bel_val out = list;
@@ -2002,14 +2342,15 @@ bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) 
     return out;
 }
 
-bel_val bel_map(bel_val *keys, bel_val *values, int n) {
+bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_MAP;
+    v.region = a;
     v.nmap = n;
     if (n > 0) {
-        v.keys = bel_xcalloc((size_t)n, sizeof *v.keys);
-        v.values = bel_xcalloc((size_t)n, sizeof *v.values);
+        v.keys = bel_alloc(a, (size_t)n * sizeof *v.keys);
+        v.values = bel_alloc(a, (size_t)n * sizeof *v.values);
         memcpy(v.keys, keys, (size_t)n * sizeof *v.keys);
         memcpy(v.values, values, (size_t)n * sizeof *v.values);
     }
@@ -2051,7 +2392,7 @@ bel_val bel_list_len(bel_gym *g, bel_val v, int line, int col) {
     (void)g;
     (void)line;
     (void)col;
-    return bel_int((int64_t)v.nitems);
+    return bel_int(NULL, (int64_t)v.nitems);
 }
 
 bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col) {
@@ -2083,10 +2424,10 @@ bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
     idx = i.i;
     if (idx < 0 || idx >= (int64_t)v.nitems) {
         /* Expected failure (M16): an index is data, so a miss is a value. */
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "out_of_bounds", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "out_of_bounds", 0, bel_unit(NULL)));
     }
-    return bel_enum("Result", "ok", 1, v.items[idx]);
+    return bel_enum(NULL, "Result", "ok", 1, v.items[idx]);
 }
 
 bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col) {
@@ -2095,10 +2436,10 @@ bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col) {
     (void)col;
     if (v.nitems == 0) {
         /* Expected failure (M16): emptiness is data, so a miss is a value. */
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "empty", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
-    return bel_enum("Result", "ok", 1, v.items[0]);
+    return bel_enum(NULL, "Result", "ok", 1, v.items[0]);
 }
 
 bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {
@@ -2118,7 +2459,7 @@ bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {
         }
         total += (uint64_t)v.items[i].i;
     }
-    return bel_int((int64_t)total);
+    return bel_int(NULL, (int64_t)total);
 }
 
 /* IT-3: the reduction family beside sum. An empty list has no value, so
@@ -2132,8 +2473,8 @@ bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col) {
     int i;
     (void)g;
     if (v.nitems == 0) {
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "empty", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
     for (i = 0; i < v.nitems; i++) {
         if (v.items[i].tag != BEL_INT) {
@@ -2146,8 +2487,8 @@ bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col) {
         }
         total += (uint64_t)v.items[i].i;
     }
-    return bel_enum("Result", "ok", 1,
-                    bel_int((int64_t)total / (int64_t)v.nitems));
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_int(NULL, (int64_t)total / (int64_t)v.nitems));
 }
 
 bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col) {
@@ -2157,8 +2498,8 @@ bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col) {
     int i;
     (void)g;
     if (v.nitems == 0) {
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "empty", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
     for (i = 0; i < v.nitems; i++) {
         if (v.items[i].tag != BEL_INT) {
@@ -2173,7 +2514,7 @@ bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col) {
             best = v.items[i].i;
         }
     }
-    return bel_enum("Result", "ok", 1, bel_int(best));
+    return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, best));
 }
 
 bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col) {
@@ -2183,8 +2524,8 @@ bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col) {
     int i;
     (void)g;
     if (v.nitems == 0) {
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "empty", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
     for (i = 0; i < v.nitems; i++) {
         if (v.items[i].tag != BEL_INT) {
@@ -2199,14 +2540,14 @@ bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col) {
             best = v.items[i].i;
         }
     }
-    return bel_enum("Result", "ok", 1, bel_int(best));
+    return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, best));
 }
 
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col) {
     (void)g;
     (void)line;
     (void)col;
-    return bel_int((int64_t)m.nmap);
+    return bel_int(NULL, (int64_t)m.nmap);
 }
 
 bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
@@ -2217,10 +2558,10 @@ bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
     i = bel_map_index(m, k);
     if (i < 0) {
         /* Expected failure (M16): the key is data, so a miss is a value. */
-        return bel_enum("Result", "err", 1,
-                        bel_enum("LookupError", "missing_key", 0, bel_unit()));
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "LookupError", "missing_key", 0, bel_unit(NULL)));
     }
-    return bel_enum("Result", "ok", 1, m.values[i]);
+    return bel_enum(NULL, "Result", "ok", 1, m.values[i]);
 }
 
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col) {
@@ -2509,7 +2850,7 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
         hints[1] = "collection methods resolve on the receiver's type";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* bel_builtin_call dispatches a type-directed method by the receiver's runtime
@@ -2578,7 +2919,7 @@ static bel_val bel_builtin_call(bel_gym *g, bel_val recv, const char *method,
     bel_no_method(g, recv, method, line, col);
     (void)args;
     (void)nargs;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2610,15 +2951,15 @@ static bel_val bel_call_fs(bel_gym *g, const char *method, bel_val *args,
         i = bel_fs_find(g, path);
         if (i < 0) {
             /* M22: a missing file is an expected failure value, not a crash. */
-            return bel_enum("Result", "err", 1,
-                            bel_enum("LookupError", "missing", 0, bel_unit()));
+            return bel_enum(NULL, "Result", "err", 1,
+                            bel_enum(NULL, "LookupError", "missing", 0, bel_unit(NULL)));
         }
-        return bel_enum("Result", "ok", 1, bel_string(g->files[i].content));
+        return bel_enum(NULL, "Result", "ok", 1, bel_string(NULL, g->files[i].content));
     }
     if (strcmp(method, "exists") == 0) {
         bel_want_args(g, "fs", method, nargs, 1, line, col);
         path = bel_arg_path(g, "fs", method, args, 0, line, col);
-        return bel_bool(bel_fs_find(g, path) >= 0);
+        return bel_bool(NULL, bel_fs_find(g, path) >= 0);
     }
     if (strcmp(method, "list") == 0) {
         char **keys;
@@ -2638,7 +2979,7 @@ static bel_val bel_call_fs(bel_gym *g, const char *method, bel_val *args,
         out.nitems = nkeys;
         out.items = bel_xcalloc((size_t)nkeys, sizeof *out.items);
         for (i = 0; i < nkeys; i++) {
-            out.items[i] = bel_string(keys[i]);
+            out.items[i] = bel_string(NULL, keys[i]);
         }
         free(keys);
         return out;
@@ -2658,9 +2999,9 @@ static bel_val bel_call_fs(bel_gym *g, const char *method, bel_val *args,
         memmove(&g->files[i], &g->files[i + 1],
                 (size_t)(g->nfiles - i - 1) * sizeof *g->files);
         g->nfiles--;
-        return bel_unit();
+        return bel_unit(NULL);
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
@@ -2671,14 +3012,14 @@ static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
         id = bel_arg_int(g, "db", method, args, 0, line, col);
         if (id < 1 || id > BEL_SCRATCH_ROWS) {
             /* M22: a missing row is an expected failure value, not a crash. */
-            return bel_enum("Result", "err", 1,
-                            bel_enum("LookupError", "missing", 0, bel_unit()));
+            return bel_enum(NULL, "Result", "err", 1,
+                            bel_enum(NULL, "LookupError", "missing", 0, bel_unit(NULL)));
         }
-        return bel_enum("Result", "ok", 1, bel_db_row(g, id));
+        return bel_enum(NULL, "Result", "ok", 1, bel_db_row(g, id));
     }
     if (strcmp(method, "count") == 0) {
         bel_want_args(g, "db", method, nargs, 0, line, col);
-        return bel_int(BEL_SCRATCH_ROWS);
+        return bel_int(NULL, BEL_SCRATCH_ROWS);
     }
     if (strcmp(method, "rows") == 0) {
         bel_val out;
@@ -2693,7 +3034,7 @@ static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
         }
         return out;
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 static bel_val bel_call_clock(bel_gym *g, const char *method, bel_val *args,
@@ -2703,7 +3044,7 @@ static bel_val bel_call_clock(bel_gym *g, const char *method, bel_val *args,
     ms = BEL_EPOCH_MS + g->clock_at * INT64_C(1000);
     g->clock_at++;
     if (strcmp(method, "now") == 0) {
-        return bel_int(ms);
+        return bel_int(NULL, ms);
     }
     if (strcmp(method, "iso") == 0) {
         time_t sec = (time_t)(ms / 1000);
@@ -2711,21 +3052,21 @@ static bel_val bel_call_clock(bel_gym *g, const char *method, bel_val *args,
         struct tm *tmp = gmtime(&sec);
         char buf[64];
         if (tmp == NULL) {
-            return bel_string("1970-01-01T00:00:00Z");
+            return bel_string(NULL, "1970-01-01T00:00:00Z");
         }
         tmv = *tmp;
         strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tmv);
-        return bel_string(buf);
+        return bel_string(NULL, buf);
     }
     (void)args;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 static bel_val bel_call_random(bel_gym *g, const char *method, bel_val *args,
                                int nargs, int line, int col) {
     if (strcmp(method, "next") == 0) {
         bel_want_args(g, "random", method, nargs, 0, line, col);
-        return bel_int((int64_t)(bel_uint64(g) >> 1));
+        return bel_int(NULL, (int64_t)(bel_uint64(g) >> 1));
     }
     if (strcmp(method, "int") == 0) {
         int64_t max;
@@ -2741,9 +3082,9 @@ static bel_val bel_call_random(bel_gym *g, const char *method, bel_val *args,
             hints[1] = "try `random.int(100)`";
             bel_die("E_RUNTIME", line, col, msg, hints, 2);
         }
-        return bel_int((int64_t)bel_uint64n(g, (uint64_t)max));
+        return bel_int(NULL, (int64_t)bel_uint64n(g, (uint64_t)max));
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 static bel_val bel_call_print(bel_gym *g, const char *method, bel_val *args,
@@ -2754,7 +3095,7 @@ static bel_val bel_call_print(bel_gym *g, const char *method, bel_val *args,
         fputc('\n', stdout);
     }
     (void)g;
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 static bel_val bel_call_audit(bel_gym *g, const char *method, bel_val *args,
@@ -2794,7 +3135,7 @@ static bel_val bel_call_audit(bel_gym *g, const char *method, bel_val *args,
     }
     if (strcmp(method, "count") == 0) {
         bel_want_args(g, "audit", method, nargs, 0, line, col);
-        return bel_int((int64_t)g->naudit);
+        return bel_int(NULL, (int64_t)g->naudit);
     }
     if (strcmp(method, "entries") == 0) {
         bel_val out;
@@ -2812,7 +3153,7 @@ static bel_val bel_call_audit(bel_gym *g, const char *method, bel_val *args,
         }
         return out;
     }
-    return bel_unit();
+    return bel_unit(NULL);
 }
 
 bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
@@ -2880,5 +3221,5 @@ bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
     }
     snprintf(msg, sizeof msg, "capability `%s` has no runtime", kind);
     bel_die("E_RUNTIME", line, col, msg, NULL, 0);
-    return bel_unit();
+    return bel_unit(NULL);
 }

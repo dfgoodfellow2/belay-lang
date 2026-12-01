@@ -30,6 +30,9 @@ var differentialFixtures = []string{
 	"records_runtime_check.belay",
 	"collections.belay",
 	"result.belay",
+	"arena_copy.belay",
+	"arena_alloc.belay",
+	"arena_preamble.belay",
 }
 
 // TestDifferential is the headline M5b promise: for each fixture and seed,

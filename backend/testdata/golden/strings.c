@@ -22,7 +22,7 @@ static bel_val fn_total(bel_gym *g, int line, int col, bel_val p0, bel_val p1) {
   bel_tick(g, 8, 14);
   bel_tick(g, 8, 14);
   bel_tick(g, 8, 21);
-  bel_val t3 = bel_add(g, b0, bel_int(INT64_C(1)), 8, 14);
+  bel_val t3 = bel_add(g, b0, bel_int(NULL, INT64_C(1)), 8, 14);
   bel_val b2 = t3;
   bel_tick(g, 9, 3);
   bel_leave(g);
@@ -34,7 +34,7 @@ static bel_val fn_main(bel_gym *g, int line, int col) {
   bel_tick(g, 14, 3);
   bel_tick(g, 14, 9);
   bel_tick(g, 14, 16);
-  bel_val t0 = fn_total(g, 14, 3, bel_string("h\303\251"), bel_int(INT64_C(41)));
+  bel_val t0 = fn_total(g, 14, 3, bel_string(NULL, "h\303\251"), bel_int(NULL, INT64_C(41)));
   bel_leave(g);
   return t0;
 }

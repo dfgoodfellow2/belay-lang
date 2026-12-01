@@ -10,11 +10,11 @@ static bel_val fn_clamp_low(bel_gym *g, int line, int col, bel_val p0) {
   bel_tick(g, 3, 3);
   bel_tick(g, 3, 8);
   bel_tick(g, 3, 8);
-  bel_val t0 = bel_lt(g, p0, bel_int(INT64_C(0)), 3, 8);
+  bel_val t0 = bel_lt(g, p0, bel_int(NULL, INT64_C(0)), 3, 8);
   bel_val t1;
   if (bel_cond(g, t0, 3, 3)) {
   bel_tick(g, 3, 25);
-  t1 = bel_int(INT64_C(0));
+  t1 = bel_int(NULL, INT64_C(0));
   } else {
   bel_tick(g, 3, 36);
   t1 = p0;
@@ -30,12 +30,12 @@ static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0) {
   bel_tick(g, 8, 11);
   bel_tick(g, 8, 21);
   bel_tick(g, 8, 22);
-  bel_val t0 = bel_neg(g, bel_int(INT64_C(5)), 8, 21);
+  bel_val t0 = bel_neg(g, bel_int(NULL, INT64_C(5)), 8, 21);
   bel_val t1 = fn_clamp_low(g, 8, 11, t0);
   bel_tick(g, 8, 27);
   bel_tick(g, 8, 27);
   bel_tick(g, 8, 31);
-  bel_val t2 = bel_mul(g, bel_int(INT64_C(2)), bel_int(INT64_C(3)), 8, 27);
+  bel_val t2 = bel_mul(g, bel_int(NULL, INT64_C(2)), bel_int(NULL, INT64_C(3)), 8, 27);
   bel_val t3 = bel_add(g, t1, t2, 8, 11);
   bel_val b0 = t3;
   bel_tick(g, 9, 3);
@@ -52,7 +52,7 @@ static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0) {
 int main(void) {
   bel_gym g;
   bel_gym_init(&g, INT64_C(5));
-  bel_val r = fn_main(&g, 7, 2, bel_cap("print", "PrintCapability"));
+  bel_val r = fn_main(&g, 7, 2, bel_cap(NULL, "print", "PrintCapability"));
   bel_render_value(stdout, r);
   fputc('\n', stdout);
   return 0;

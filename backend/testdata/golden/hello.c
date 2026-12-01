@@ -8,10 +8,10 @@ static bel_val fn_main(bel_gym *g, int line, int col) {
   bel_enter(g, line, col);
   bel_tick(g, 3, 3);
   bel_tick(g, 3, 11);
-  bel_val b0 = bel_int(INT64_C(40));
+  bel_val b0 = bel_int(NULL, INT64_C(40));
   bel_tick(g, 4, 3);
   bel_tick(g, 4, 11);
-  bel_val b1 = bel_int(INT64_C(2));
+  bel_val b1 = bel_int(NULL, INT64_C(2));
   bel_tick(g, 5, 3);
   bel_leave(g);
   return b0;

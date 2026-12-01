@@ -593,7 +593,7 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname str
 
 	fe.stmts(fn.Body.Stmts)
 
-	result := "bel_unit()"
+	result := "bel_unit(NULL)"
 	if fn.Body.HasResult {
 		result = fe.expr(fn.Body.Result)
 	}
@@ -667,7 +667,14 @@ func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
 			name := fe.newLocal()
 			fmt.Fprintf(fe.w, "  bel_val %s = %s;\n", name, v)
 			fe.env[st.Name] = name
-			fe.tenv[st.Name] = fe.exprType(st.Value)
+			// M-arc③: seed from the annotation when present so an `Arena`
+			// binding is recognized even though `mem.new` is not a record/
+			// enum construction. Inferred bindings fall back to exprType.
+			if st.Ann != nil {
+				fe.tenv[st.Name] = typeHead(st.Ann.String())
+			} else {
+				fe.tenv[st.Name] = fe.exprType(st.Value)
+			}
 		}
 	}
 }
@@ -702,13 +709,13 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		return t
 	case *syntax.LitBodyExpr:
 		if x.Kind == syntax.LitString {
-			return "bel_string(" + cString(x.Text) + ")"
+			return "bel_string(NULL, " + cString(x.Text) + ")"
 		}
 		if x.Kind == syntax.LitBool {
 			if x.Text == "true" {
-				return "bel_bool(1)"
+				return "bel_bool(NULL, 1)"
 			}
-			return "bel_bool(0)"
+			return "bel_bool(NULL, 0)"
 		}
 		if _, err := strconv.ParseInt(x.Text, 10, 64); err != nil {
 			t := fe.temp()
@@ -716,11 +723,11 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 				t, cString(x.Text), x.Line, x.Col)
 			return t
 		}
-		return "bel_int(INT64_C(" + x.Text + "))"
+		return "bel_int(NULL, INT64_C(" + x.Text + "))"
 	case *syntax.InterpStringExpr:
 		return fe.interp(x)
 	case *syntax.AtomExpr:
-		return "bel_atom(" + cString(x.Name) + ")"
+		return "bel_atom(NULL, " + cString(x.Name) + ")"
 	case *syntax.ParenBodyExpr:
 		return fe.expr(x.Inner)
 	case *syntax.SymExpr:
@@ -756,7 +763,7 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 		// statement).
 		return fe.dispatchStmt(x)
 	}
-	return "bel_unit()"
+	return "bel_unit(NULL)"
 }
 
 // binary evaluates both operands left to right, then applies the operator
@@ -793,7 +800,7 @@ func (fe *fnEmitter) ifExpr(x *syntax.IfExpr) string {
 		if x.Then.HasResult {
 			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Then.Result))
 		} else {
-			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+			fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 		}
 	})
 	fmt.Fprintf(fe.w, "  } else {\n")
@@ -803,11 +810,11 @@ func (fe *fnEmitter) ifExpr(x *syntax.IfExpr) string {
 			if x.Else.HasResult {
 				fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Else.Result))
 			} else {
-				fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+				fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 			}
 		})
 	} else {
-		fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+		fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 	}
 	fmt.Fprintf(fe.w, "  }\n")
 	return t
@@ -828,7 +835,7 @@ func (fe *fnEmitter) whenExpr(x *syntax.WhenExpr) string {
 		if x.Then.HasResult {
 			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Then.Result))
 		} else {
-			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+			fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 		}
 	})
 	fmt.Fprintf(fe.w, "  } else {\n")
@@ -838,7 +845,7 @@ func (fe *fnEmitter) whenExpr(x *syntax.WhenExpr) string {
 			if x.Else.HasResult {
 				fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(x.Else.Result))
 			} else {
-				fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+				fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 			}
 		})
 	} else {
@@ -881,7 +888,7 @@ func (fe *fnEmitter) dispatchChain(d *syntax.DispatchStmt, i int, t string) {
 		if cs.Body.HasResult {
 			fmt.Fprintf(fe.w, "  %s = %s;\n", t, fe.expr(cs.Body.Result))
 		} else {
-			fmt.Fprintf(fe.w, "  %s = bel_unit();\n", t)
+			fmt.Fprintf(fe.w, "  %s = bel_unit(NULL);\n", t)
 		}
 	})
 	fmt.Fprintf(fe.w, "  } else {\n")
@@ -919,15 +926,15 @@ func (fe *fnEmitter) conditionValue(name string, args []string, line, col int) s
 	switch name {
 	case "is_positive":
 		if need(1) {
-			return helper(fmt.Sprintf("bel_lt(g, bel_int(INT64_C(0)), %s, %d, %d)", args[0], line, col))
+			return helper(fmt.Sprintf("bel_lt(g, bel_int(NULL, INT64_C(0)), %s, %d, %d)", args[0], line, col))
 		}
 	case "is_negative":
 		if need(1) {
-			return helper(fmt.Sprintf("bel_lt(g, %s, bel_int(INT64_C(0)), %d, %d)", args[0], line, col))
+			return helper(fmt.Sprintf("bel_lt(g, %s, bel_int(NULL, INT64_C(0)), %d, %d)", args[0], line, col))
 		}
 	case "is_zero":
 		if need(1) {
-			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(INT64_C(0)), %d, %d)", args[0], line, col))
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(NULL, INT64_C(0)), %d, %d)", args[0], line, col))
 		}
 	case "is_less_than":
 		if need(2) {
@@ -958,7 +965,7 @@ func (fe *fnEmitter) conditionValue(name string, args []string, line, col int) s
 			// x % n == 0; bel_rem guards n == 0 with the runtime
 			// division-by-zero diagnostic, matching the interpreter.
 			rem := helper(fmt.Sprintf("bel_rem(g, %s, %s, %d, %d)", args[0], args[1], line, col))
-			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(INT64_C(0)), %d, %d)", rem, line, col))
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_int(NULL, INT64_C(0)), %d, %d)", rem, line, col))
 		}
 	case "in_range":
 		if need(3) {
@@ -974,11 +981,11 @@ func (fe *fnEmitter) conditionValue(name string, args []string, line, col int) s
 		}
 	case "is_empty":
 		if need(1) {
-			return helper(fmt.Sprintf("bel_eq(g, %s, bel_string(\"\"), %d, %d)", args[0], line, col))
+			return helper(fmt.Sprintf("bel_eq(g, %s, bel_string(NULL, \"\"), %d, %d)", args[0], line, col))
 		}
 	case "nonempty":
 		if need(1) {
-			return helper(fmt.Sprintf("bel_ne(g, %s, bel_string(\"\"), %d, %d)", args[0], line, col))
+			return helper(fmt.Sprintf("bel_ne(g, %s, bel_string(NULL, \"\"), %d, %d)", args[0], line, col))
 		}
 	}
 	t := fe.temp()
@@ -1028,7 +1035,7 @@ func (fe *fnEmitter) interp(x *syntax.InterpStringExpr) string {
 	for _, seg := range x.Segs {
 		var part string
 		if seg.Kind == syntax.InterpLit {
-			part = "bel_string(" + cString(seg.Lit) + ")"
+			part = "bel_string(NULL, " + cString(seg.Lit) + ")"
 		} else {
 			v := fe.expr(seg.Expr)
 			t := fe.temp()
@@ -1046,7 +1053,7 @@ func (fe *fnEmitter) interp(x *syntax.InterpStringExpr) string {
 		acc = t
 	}
 	if acc == "" {
-		return `bel_string("")`
+		return `bel_string(NULL, "")`
 	}
 	return acc
 }
@@ -1097,7 +1104,7 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 				if t := fe.types[item]; t != nil && t.Enum {
 					if cs := t.Case(caseName); cs != nil && !cs.HasPayload {
 						tmp := fe.temp()
-						fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+						fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
 							tmp, cString(t.Name), cString(cs.Name))
 						return tmp
 					}
@@ -1108,7 +1115,7 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 		if t := fe.types[head]; t != nil && t.Enum && tail && !strings.Contains(rest, ".") {
 			if cs := t.Case(rest); cs != nil && !cs.HasPayload {
 				tmp := fe.temp()
-				fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(%s, %s, 0, bel_unit());\n",
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
 					tmp, cString(t.Name), cString(cs.Name))
 				return tmp
 			}
@@ -1154,6 +1161,26 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 				fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_not_callable(g, %s, %d, %d);\n",
 					t, recv, x.Line, x.Col)
 				return t
+			}
+			// M-arc③: the Arena surface is lowered structurally, exactly as
+			// interp.dispatchArena dispatches on the handle. `arena.new` mints
+			// into the capability; the handle verbs thread the explicit
+			// `bel_arena *` from the binding's value header (recv.region), not
+			// an ambient context.
+			if !strings.Contains(rest, ".") {
+				if fe.tenv[head] == "ArenaCapability" && rest == "new" {
+					return fe.arenaNew(x)
+				}
+				if fe.tenv[head] == "Arena" {
+					switch rest {
+					case "alloc":
+						return fe.arenaAlloc(x, recv)
+					case "copy":
+						return fe.arenaCopy(x, recv)
+					case "free_region":
+						return fe.arenaFree(x, recv)
+					}
+				}
 			}
 			_, arr, n := fe.argArray(x.Args)
 			t := fe.temp()
@@ -1222,6 +1249,85 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 			t, x.Line, x.Col)
 		return t
 	}
+}
+
+// arenaNew lowers `arena.new([quota])`. The capability mints a bump arena and
+// wraps the pointer in an Arena handle value; the interpreter's `region:`
+// preamble is printed by the runtime at mint, so the compiled binary's stdout
+// carries the same line in the same position.
+func (fe *fnEmitter) arenaNew(x *syntax.CallBodyExpr) string {
+	args := fe.args(x.Args)
+	if len(args) > 1 {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString("arena.new"), 1, len(args), x.Line, x.Col)
+		return t
+	}
+	quota := "INT64_C(1048576)"
+	if len(args) == 1 {
+		quota = args[0] + ".i"
+	}
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_handle(bel_arena_new(g, %s, %d, %d));\n",
+		t, quota, x.Line, x.Col)
+	return t
+}
+
+// arenaAlloc lowers `a.alloc(sz)`. The size is checked by exactly one runtime
+// helper: negative, over max-alloc, or over the remaining quota is E_REGION_*
+// (exit 4), never a truncating allocation. Bounds are checked in release.
+func (fe *fnEmitter) arenaAlloc(x *syntax.CallBodyExpr, recv string) string {
+	if len(x.Args) != 1 {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString("alloc"), 1, len(x.Args), x.Line, x.Col)
+		return t
+	}
+	arg := fe.argExpr(x.Args[0])
+	val := fe.expr(arg)
+	sz := fe.newLocal()
+	fmt.Fprintf(fe.w, "  int64_t %s = bel_rt_expect_int(g, %s, %d, %d);\n",
+		sz, val, x.Line, x.Col)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_alloc_val(g, %s.region, %s, %d, %d);\n",
+		t, recv, sz, x.Line, x.Col)
+	return t
+}
+
+// arenaCopy lowers `a.copy(v)`: evaluate the GC value, then deep-copy it into
+// the arena. This is the GC-interop boundary — the copy's bytes are never
+// traced by the host allocator, so freeing the region later is invisible to it.
+func (fe *fnEmitter) arenaCopy(x *syntax.CallBodyExpr, recv string) string {
+	if len(x.Args) != 1 {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString("copy"), 1, len(x.Args), x.Line, x.Col)
+		return t
+	}
+	v := fe.expr(fe.argExpr(x.Args[0]))
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_copy(%s.region, %s);\n",
+		t, recv, v)
+	return t
+}
+
+// arenaFree lowers `a.free_region()`: one wholesale reset. The runtime refuses
+// a double free loudly in debug builds; in release the dead arena has
+// cap = used = 0, so a later allocation still fails the spatial bound.
+func (fe *fnEmitter) arenaFree(x *syntax.CallBodyExpr, recv string) string {
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_free_region(g, %s.region, %d, %d);\n",
+		t, recv, x.Line, x.Col)
+	return t
+}
+
+// argExpr unwraps a named argument to the body expression the emitter
+// evaluates, matching baseValueCall's handling.
+func (fe *fnEmitter) argExpr(a syntax.BodyExpr) syntax.BodyExpr {
+	if na, ok := a.(*syntax.NamedArgExpr); ok {
+		return na.Value
+	}
+	return a
 }
 
 // directCall lowers a call to a same-file function by name. It is shared by the
@@ -1299,7 +1405,7 @@ func emitMain(w *strings.Builder, entry *interp.Func, caps []capParam, seed int6
 			if kind == "" {
 				kind = "missing"
 			}
-			parts[i] = "bel_cap(" + cString(kind) + ", " + cString(c.label) + ")"
+			parts[i] = "bel_cap(NULL, " + cString(kind) + ", " + cString(c.label) + ")"
 		}
 		extra = ", " + strings.Join(parts, ", ")
 	}
