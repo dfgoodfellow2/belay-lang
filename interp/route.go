@@ -84,11 +84,13 @@ func (in *Interp) RunRouteAuthJSON(method, path string, params map[string]string
 	if berr != nil {
 		return nil, berr
 	}
-	// T-3: re-read the route's declared page bound as a runtime guard. The
-	// checker proves `requires at_most(N, subject)` over the signature; a
-	// request can still supply a subject above the cap, and an over-cap page is
-	// a client fault, never a silent clamp. This runs after binding and before
-	// any body effect, so the refusal is the same for `run` and `serve`.
+	// T-3: re-read the route's declared page bound as a runtime guard. A
+	// `requires` is a check-time assumption, not a proven claim (the prover
+	// emits no VC for it), so this guard is the enforcement for a concrete
+	// request: a client can still supply a subject above the cap, and an
+	// over-cap page is a client fault, never a silent clamp. This runs after
+	// binding and before any body effect, so the refusal is the same for `run`
+	// and `serve`.
 	if berr := in.enforceRouteBounds(rt, args); berr != nil {
 		return nil, berr
 	}
@@ -266,18 +268,21 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 }
 
 // enforceRouteBounds applies a route's declared `requires at_most(N, subject)`
-// policy as a fail-closed runtime guard (T-3). The checker proves the contract
-// over the signature, and IT-2 makes `at_most` a tested bound; this closes the
-// remaining gap between the proof and a concrete request: a client can supply a
-// subject above the cap, and an over-cap page is refused (a client fault → 400
-// over the socket, `E_RUNTIME` under `belay run`), never silently clamped.
+// policy as a fail-closed runtime guard (T-3). A bare `requires` is a
+// check-time ASSUMPTION, not a proven claim: the prover emits no VC for it (it
+// has nothing to refute). This guard is therefore the enforcement for the
+// concrete request. A client can supply a subject above the cap, and an
+// over-cap page is refused (a client fault → 400 over the socket, `E_RUNTIME`
+// under `belay run`), never silently clamped.
 //
-// The enforced shape is deliberately narrow: a plain citation (no compound
-// claim), the `at_most` verb, a literal integer cap, and a subject naming a
-// bound Int parameter. Anything else — a symbolic cap, a non-Int subject, a
-// named-argument form, a compound claim — is left to the checker and the prover;
-// this guard never evaluates an expression or guesses a subject. Skipping is
-// the honest answer for a shape it cannot decide.
+// The enforced shape is: a plain citation (no compound claim), the `at_most`
+// verb, and a cap and subject that each name either an integer literal or a
+// bound `Int` parameter. A symbolic cap (`at_most(limit, n)`) is resolved
+// against the concrete request values, because both operands are already bound
+// before the body runs. Named arguments are accepted when they spell the
+// conventional `cap`/`subject` labels. A compound claim, a non-`Int` operand,
+// or a cap that cannot be resolved is left unenforced by this guard; the
+// boundary is stated rather than claimed as proof.
 func (in *Interp) enforceRouteBounds(rt *Route, args []Value) *belayerr.Err {
 	for _, c := range rt.Contracts {
 		if c.Kind != syntax.ContractRequires || c.Claim != nil {
@@ -286,35 +291,25 @@ func (in *Interp) enforceRouteBounds(rt *Route, args []Value) *belayerr.Err {
 		if c.Verb.Name != "at_most" || !c.Verb.HasArgs || len(c.Verb.Args) != 2 {
 			continue
 		}
-		capArg, subjArg := c.Verb.Args[0], c.Verb.Args[1]
-		if capArg.Kind != syntax.ArgLiteral || capArg.Lit != syntax.LitInt {
+		capArg, subjArg, ok := atMostOperands(c.Verb.Args)
+		if !ok {
 			continue
 		}
 		if subjArg.Kind != syntax.ArgSym {
 			continue
 		}
-		cap, err := strconv.ParseInt(strings.TrimSpace(capArg.Value), 10, 64)
-		if err != nil {
-			continue
-		}
-		idx := -1
-		for i, p := range rt.Fn.Params {
-			if p.Name == subjArg.Value {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 || idx >= len(args) {
-			continue
-		}
-		bound, ok := args[idx].(IntValue)
+		subject, ok := routeIntParam(rt, args, subjArg.Value)
 		if !ok {
 			continue
 		}
-		if int64(bound) > cap {
+		cap, ok := routeCapValue(rt, args, capArg)
+		if !ok {
+			continue
+		}
+		if subject > cap {
 			return belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
 				"route `"+rt.Label()+"` parameter `"+subjArg.Value+"` = "+
-					strconv.FormatInt(int64(bound), 10)+
+					strconv.FormatInt(subject, 10)+
 					" exceeds its declared bound `at_most("+
 					strconv.FormatInt(cap, 10)+", "+subjArg.Value+")`",
 				"supply `"+subjArg.Value+"` at most "+strconv.FormatInt(cap, 10),
@@ -322,6 +317,60 @@ func (in *Interp) enforceRouteBounds(rt *Route, args []Value) *belayerr.Err {
 		}
 	}
 	return nil
+}
+
+// atMostOperands identifies the cap and subject arguments of an `at_most`
+// citation. Positional calls are `at_most(cap, subject)`; a named-argument call
+// must use the conventional `cap`/`subject` (or `limit`/`value`) labels. Any
+// other naming is outside the enforced shape.
+func atMostOperands(args []syntax.Arg) (capArg, subjArg syntax.Arg, ok bool) {
+	if args[0].Name == "" && args[1].Name == "" {
+		return args[0], args[1], true
+	}
+	haveCap, haveSubj := false, false
+	for _, a := range args {
+		switch a.Name {
+		case "cap", "limit", "bound":
+			capArg, haveCap = a, true
+		case "subject", "value", "subject_value":
+			subjArg, haveSubj = a, true
+		}
+	}
+	return capArg, subjArg, haveCap && haveSubj
+}
+
+// routeIntParam resolves a bound Int parameter to its concrete value.
+func routeIntParam(rt *Route, args []Value, name string) (int64, bool) {
+	for i, p := range rt.Fn.Params {
+		if p.Name != name || i >= len(args) {
+			continue
+		}
+		v, ok := args[i].(IntValue)
+		if !ok {
+			return 0, false
+		}
+		return int64(v), true
+	}
+	return 0, false
+}
+
+// routeCapValue reads the cap of an `at_most` citation: a positive integer
+// literal, or a bound Int parameter resolved against the concrete arguments.
+func routeCapValue(rt *Route, args []Value, capArg syntax.Arg) (int64, bool) {
+	switch capArg.Kind {
+	case syntax.ArgLiteral:
+		if capArg.Lit != syntax.LitInt {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(capArg.Value), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	case syntax.ArgSym:
+		return routeIntParam(rt, args, capArg.Value)
+	}
+	return 0, false
 }
 
 // bindBodyRecord binds one decoded JSON object to a declared body schema. It

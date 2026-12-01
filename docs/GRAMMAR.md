@@ -3559,21 +3559,25 @@ route GET /items
 The route decided `items`/`total`; the language supplies no `edges`/`nodes`/
 `cursor` vocabulary. The bound is inclusive (100 is allowed, 101 is not).
 
-**Over-cap is a client fault, never a clamp.** The checker proves the contract
-over the signature; T-3 also re-reads the narrow shape at the request seam as a
-fail-closed guard, because a concrete request can still carry a subject above
-the cap. An over-cap `limit` is refused before any page is built: over the
-socket it is `400 BadRequest.parameter`; `belay run` reports `E_RUNTIME`
-(exit 4). A clamp was deliberately rejected — it would hide a client bug and
-make the page size unpredictable.
+**Over-cap is a client fault, never a clamp.** A bare `requires` is a
+check-time assumption, not a proven claim: the prover emits no VC for it (there
+is nothing to refute), so the route does not claim it as "proved". T-3
+re-reads the narrow shape at the request seam as a fail-closed guard, because a
+concrete request can still carry a subject above the cap. An over-cap `limit`
+is refused before any page is built: over the socket it is `400
+BadRequest.parameter`; `belay run` reports `E_RUNTIME` (exit 4). A clamp was
+deliberately rejected — it would hide a client bug and make the page size
+unpredictable.
 
 The runtime guard is deliberately narrow and honest about its boundary. It
-enforces exactly `requires at_most(<int literal>, <subject>)` where `<subject>`
-names a bound `Int` parameter. A symbolic cap, a non-`Int` subject, a
-named-argument form, or a compound claim is left to the checker and the prover;
-the guard never evaluates an expression or guesses a subject. Skipping is the
-honest answer for a shape it cannot decide, and the contract remains the
-check-time claim either way.
+enforces `requires at_most(<cap>, <subject>)` where the cap is an integer
+literal or a bound `Int` parameter and the subject names a bound `Int`
+parameter. A symbolic cap (`at_most(limit, n)`) is resolved against the
+concrete request values, because both operands are bound before the body runs;
+the conventional named form (`cap:`/`subject:`) is accepted. A compound claim,
+a non-`Int` operand, or a cap that cannot be resolved is left unenforced by the
+runtime guard; the boundary is stated rather than claimed as proof, and the
+contract remains a check-time assumption either way.
 
 **Negotiation in v1: JSON in, JSON out, iff the body is declared.** A route that
 declares a `body` always answers `application/json` (200/201) and reads only

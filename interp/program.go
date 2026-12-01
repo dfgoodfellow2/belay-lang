@@ -32,10 +32,12 @@ type Route struct {
 	// a form route. The synthetic `body` parameter is the last entry of Fn.Params
 	// when this is non-nil.
 	BodyType *syntax.Type
-	// Contracts are the route's declared `requires`/`ensures` lines (T-3). The
-	// checker proves them over the signature; the runtime re-reads the narrow
-	// `requires at_most(N, subject)` shape as a fail-closed client-input guard
-	// (see enforceRouteBounds). Carrying them here keeps the declaration the one
+	// Contracts are the route's declared `requires`/`ensures` lines (T-3). A
+	// `requires` is a check-time assumption, not a proven claim: the prover
+	// emits no VC for it (there is nothing to refute). The runtime re-reads the
+	// narrow `requires at_most(N, subject)` shape as a fail-closed client-input
+	// guard (see enforceRouteBounds), resolving a symbolic cap against the
+	// concrete request values. Carrying them here keeps the declaration the one
 	// source of the page bound, instead of duplicating a cap in the adapter.
 	Contracts []syntax.Contract
 }
