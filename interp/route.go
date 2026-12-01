@@ -84,6 +84,14 @@ func (in *Interp) RunRouteAuthJSON(method, path string, params map[string]string
 	if berr != nil {
 		return nil, berr
 	}
+	// T-3: re-read the route's declared page bound as a runtime guard. The
+	// checker proves `requires at_most(N, subject)` over the signature; a
+	// request can still supply a subject above the cap, and an over-cap page is
+	// a client fault, never a silent clamp. This runs after binding and before
+	// any body effect, so the refusal is the same for `run` and `serve`.
+	if berr := in.enforceRouteBounds(rt, args); berr != nil {
+		return nil, berr
+	}
 	return in.runEntryFunc(rt.Fn, args)
 }
 
@@ -255,6 +263,65 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 			"supply only declared parameters with `--param name=value`").MarkClientFault()
 	}
 	return args, nil
+}
+
+// enforceRouteBounds applies a route's declared `requires at_most(N, subject)`
+// policy as a fail-closed runtime guard (T-3). The checker proves the contract
+// over the signature, and IT-2 makes `at_most` a tested bound; this closes the
+// remaining gap between the proof and a concrete request: a client can supply a
+// subject above the cap, and an over-cap page is refused (a client fault → 400
+// over the socket, `E_RUNTIME` under `belay run`), never silently clamped.
+//
+// The enforced shape is deliberately narrow: a plain citation (no compound
+// claim), the `at_most` verb, a literal integer cap, and a subject naming a
+// bound Int parameter. Anything else — a symbolic cap, a non-Int subject, a
+// named-argument form, a compound claim — is left to the checker and the prover;
+// this guard never evaluates an expression or guesses a subject. Skipping is
+// the honest answer for a shape it cannot decide.
+func (in *Interp) enforceRouteBounds(rt *Route, args []Value) *belayerr.Err {
+	for _, c := range rt.Contracts {
+		if c.Kind != syntax.ContractRequires || c.Claim != nil {
+			continue
+		}
+		if c.Verb.Name != "at_most" || !c.Verb.HasArgs || len(c.Verb.Args) != 2 {
+			continue
+		}
+		capArg, subjArg := c.Verb.Args[0], c.Verb.Args[1]
+		if capArg.Kind != syntax.ArgLiteral || capArg.Lit != syntax.LitInt {
+			continue
+		}
+		if subjArg.Kind != syntax.ArgSym {
+			continue
+		}
+		cap, err := strconv.ParseInt(strings.TrimSpace(capArg.Value), 10, 64)
+		if err != nil {
+			continue
+		}
+		idx := -1
+		for i, p := range rt.Fn.Params {
+			if p.Name == subjArg.Value {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || idx >= len(args) {
+			continue
+		}
+		bound, ok := args[idx].(IntValue)
+		if !ok {
+			continue
+		}
+		if int64(bound) > cap {
+			return belayerr.Runtime(rt.Fn.Line, rt.Fn.Col,
+				"route `"+rt.Label()+"` parameter `"+subjArg.Value+"` = "+
+					strconv.FormatInt(int64(bound), 10)+
+					" exceeds its declared bound `at_most("+
+					strconv.FormatInt(cap, 10)+", "+subjArg.Value+")`",
+				"supply `"+subjArg.Value+"` at most "+strconv.FormatInt(cap, 10),
+				"the bound is checked, not clamped: an over-cap page is a client fault").MarkClientFault()
+		}
+	}
+	return nil
 }
 
 // bindBodyRecord binds one decoded JSON object to a declared body schema. It

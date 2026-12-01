@@ -1,0 +1,16 @@
+# T-3 red-team pin: the offset/limit pagination pattern. The page size is a
+# declared `requires at_most(100, limit)`, so the bound is the contract the
+# checker reads; the route decides the `Page` envelope and the language invents
+# no pagination vocabulary. Cursor/keyset remains a named future.
+type Page {
+  items: List<Int>
+  total: Int
+}
+
+route GET /items public
+  (limit: Int, offset: Int)
+  -> Page
+  requires at_most(100, limit)
+{
+  Page(items: [limit], total: offset)
+}

@@ -3512,7 +3512,7 @@ less informative at the network than at the check door.
 `application/json` for 200/201; a form route keeps `text/plain; charset=utf-8`
 for its 200. A `Reply` on a form route is JSON by construction (the enum is the
 typed transport surface). A 204 has no body and no `Content-Type`. Every
-response — 200, 201, 204, 400, 401, 403, 404, 409, 413, 415, 422, 500 — sets
+response — including a 204, every mapped failure, and a transport miss — sets
 `X-Content-Type-Options: nosniff`, closing MIME-sniffing confusion.
 
 **`Location` is validated at the sink.** `created` carries a clean `String` (the
@@ -3527,6 +3527,111 @@ a logged 500 — a server bug refused loud, never a sanitized header.
 for 204, and prints the coarse `{"status":N,"error":"..."}` envelope for every
 mapped failure. The socket sends the header; the deterministic surface carries
 the same status choice.
+
+### T-3: pagination, negotiation, and the honesty pass
+
+T-3 closes the transport arc by pinning the read surface's bound, stating the
+negotiation rule v1 actually implements, and reconciling every doc claim with
+the code. It adds no new status and no new rendering path.
+
+**Pagination is offset/limit with the existing `at_most` verb.** The page bound
+is a declared contract on the route, not a framework envelope and not a silent
+server default:
+
+```belay
+type Page {
+  items: List<Int>
+  total: Int
+}
+
+route GET /items
+  (p: Principal<Student>, limit: Int, offset: Int)
+  -> Page
+  requires at_most(100, limit)
+{
+  let rows = db.rows_for(p, ...)   # the scope does the proving
+  Page(items: rows, total: db.count_for(p, ...))
+}
+```
+
+The route decided `items`/`total`; the language supplies no `edges`/`nodes`/
+`cursor` vocabulary. The bound is inclusive (100 is allowed, 101 is not).
+
+**Over-cap is a client fault, never a clamp.** The checker proves the contract
+over the signature; T-3 also re-reads the narrow shape at the request seam as a
+fail-closed guard, because a concrete request can still carry a subject above
+the cap. An over-cap `limit` is refused before any page is built: over the
+socket it is `400 BadRequest.parameter`; `belay run` reports `E_RUNTIME`
+(exit 4). A clamp was deliberately rejected — it would hide a client bug and
+make the page size unpredictable.
+
+The runtime guard is deliberately narrow and honest about its boundary. It
+enforces exactly `requires at_most(<int literal>, <subject>)` where `<subject>`
+names a bound `Int` parameter. A symbolic cap, a non-`Int` subject, a
+named-argument form, or a compound claim is left to the checker and the prover;
+the guard never evaluates an expression or guesses a subject. Skipping is the
+honest answer for a shape it cannot decide, and the contract remains the
+check-time claim either way.
+
+**Negotiation in v1: JSON in, JSON out, iff the body is declared.** A route that
+declares a `body` always answers `application/json` (200/201) and reads only
+`application/json` (or an absent `Content-Type`); a form route keeps
+`text/plain; charset=utf-8` for its 200 and reads query/form data. There is one
+rendering path per route kind, so the success body is never type-switched.
+
+- `Accept` is **ignored** in v1. There is no `406`, no q-value parsing, and no
+  representation matrix — a second rendering path is a named future, not a
+  one-line check.
+- `415` is **request-side only**: an explicit non-JSON `Content-Type` on a
+  declared-body route is refused; the response side never emits `415`.
+- `204` has no body and no `Content-Type`; `201` carries a validated `Location`.
+
+**The status vocabulary, stated once.** This is the complete closed set; a route
+selects one only through a declared `Result`/`Reply` case, and the adapter never
+invents a status:
+
+| Status | Selected by |
+|---|---|
+| `200` | `Result.ok` / `Reply.ok` (the success value) |
+| `201` | `Reply.created` (+ validated `Location`) |
+| `204` | `Reply.no_content` (no body, no `Content-Type`) |
+| `400` | a client fault: unknown/missing/mistyped parameter, `BadRequest.form`, `BadRequest.json`, an over-cap `at_most` subject |
+| `401` | `AuthError.denied` / `AuthError.expired` (the uniform re-authenticate answer) |
+| `403` | `AuthError.csrf` (authenticated, write not permitted) |
+| `404` | `LookupError.missing`, or a transport miss (unknown method/path) |
+| `409` | `DbError.conflict` / `DbError.stale`, or `Reply.conflict` |
+| `413` | a declared JSON body over the 1 MiB byte cap |
+| `415` | an explicit non-JSON `Content-Type` on a declared-body route |
+| `422` | `Reply.unprocessable` (syntactically fine, semantically invalid) |
+| `500` | everything unmapped (unknown `AuthError`, other `DbError`, raw runtime error, invalid `Location`), opaque body, detail logged only |
+
+### The transport arc's final state
+
+| Phase | State |
+|---|---|
+| T-1 JSON body binding | landed: a nominal `body` schema, `Tainted<String>` at every string leaf (`E_TAINT`), the shared binder for `run`/`serve`, fail-closed caps (1 MiB/413, depth 8 and array 1024/400, non-JSON/415), decode after the identity preflight |
+| T-2 response surface | landed: the closed `Reply<T,E>` enum, the two `DbError` rows, derived content types, validated `Location`, 204 no-body, unconditional `nosniff`, the coarse body for 409/422 with the reason logged only |
+| T-3 pagination, negotiation, honesty | landed: the `at_most` page bound with an over-cap client fault (no clamp), the JSON-iff-declared negotiation rule, this status vocabulary, the corpus fixtures below, and the README/GRAMMAR/taxonomy reconciliation |
+
+The transport fixtures join the existing waves. The corpus tools are `check`,
+`proof`, and `run`; the socket-only assertions (415, `nosniff`, the over-cap
+400) are Go integration tests in `cmd/belay/serve_json_test.go` and
+`serve_reply_test.go`, because the corpus has no socket runner.
+
+| Fixture | Gate | Pins |
+|---|---|---|
+| `t3_pagination_at_most` | `check` | the offset/limit pattern: a user-declared `Page` envelope bounded by `requires at_most(100, limit)` |
+| `t3_pagination_within_cap` | `run` | `limit=100` (the inclusive cap) binds and the route runs |
+| `t3_pagination_over_cap` | `run` | `limit=101` is a client fault (`E_RUNTIME`, exit 4), never a clamped page |
+
+**Named futures, not silent drops.** Cursor/keyset pagination (a stable total
+order, an opaque/signed token, a defined taint path for the client cursor),
+`Accept`/`406` negotiation, `application/problem+json`, optional/defaulted body
+fields, a decimal type for fractional JSON numbers, and the `TimeCapability`
+rider each have their own design question and are outside this arc. The
+remaining deferred transport work — public bind/TLS, streaming, multipart,
+compression, redirects, CORS, and cookies beyond `belay_session` — stays named
+in the design note.
 
 ### RUN-3: real data (the RowStore seam + belay-db)
 
@@ -4070,8 +4175,9 @@ obligation. The provider's filter is still the audited boundary.
   scoped reads fail closed as `LookupError.missing`.
 - `scoped_to` provenance is partial: it records the discharge and suppresses the
   matching obligation, but it does not prove the provider's predicate.
-- `at_most` is a known citation and a `public_write` requirement, but it remains
-  an opaque policy claim with no SMT encoding.
+- `at_most` is a known citation and a `public_write` requirement. T-3 gives the
+  literal-cap/Int-subject shape a narrow runtime guard (over-cap is a client
+  fault), but the policy claim still has no SMT encoding.
 
 ## M36c the production auth foreign
 

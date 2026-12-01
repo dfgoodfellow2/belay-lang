@@ -196,6 +196,31 @@ func TestServeReplyStatuses(t *testing.T) {
 	}
 }
 
+// TestServeAtMostOverCapIs400 pins the T-3 pagination bound over the socket:
+// the route's `requires at_most(10, n)` is a fail-closed runtime client guard,
+// not a clamp. n=10 (the cap) passes; n=11 is refused with the coarse 400
+// envelope and nosniff, and no bound detail reaches the client.
+func TestServeAtMostOverCapIs400(t *testing.T) {
+	base := startHandler(t, newReplyServeRuntime(t))
+	atCap, atCapBody := postReply(t, base, "/created?n=10", "", "")
+	if atCap.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /created?n=10 = %d, want 201 (body %q)", atCap.StatusCode, atCapBody)
+	}
+	over, overBody := postReply(t, base, "/created?n=11", "", "")
+	if over.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /created?n=11 = %d, want 400 (body %q)", over.StatusCode, overBody)
+	}
+	if !strings.Contains(overBody, "BadRequest.parameter") {
+		t.Fatalf("over-cap body = %q, want the coarse BadRequest.parameter envelope", overBody)
+	}
+	if strings.Contains(overBody, "at_most") || strings.Contains(overBody, "= 11") {
+		t.Fatalf("over-cap body leaked the bound detail: %q", overBody)
+	}
+	if got := over.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("over-cap X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
 // TestServeReplyJSONBodyRoute pins Content-Type derivation from the route kind:
 // a declared body makes the 200 application/json, and the bound Int is valid
 // JSON.

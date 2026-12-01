@@ -1750,7 +1750,7 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 
 IT-4 closes the arc by pinning the new surface in the red-team corpus and
 truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
-existing `w2_`/`w3_` waves (corpus now 97/97).
+existing `w2_`/`w3_` waves (corpus now 100/100).
 
 | Piece | State |
 |---|---|
@@ -1784,7 +1784,7 @@ caps, then hands a neutral tree to the same schema binder `belay run` uses.
 | Shared binder: decode in `serve.go`, bind in `interp`; `belay run --json-body '<json>'` uses literally the same code | done (T-1) |
 | Fail-closed caps: 1 MiB (`413`), depth ≤ 8 and array ≤ 1024 (`400 BadRequest.json`); absent/`application/json` only (`415` otherwise) | done (T-1) |
 | Missing/null field, unknown key, fractional number, malformed JSON, wrong shape — all client faults, never a 500 | done (T-1) |
-| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 97/97) |
+| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 100/100) |
 | Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | done (T-2) |
 
 The JSON parser is stdlib and bounded, not proven: the seam is the boundary,
@@ -1818,11 +1818,33 @@ route POST /accounts
 | `X-Content-Type-Options: nosniff` on **every** response, including 404/400/415/500 | done (T-2) |
 | `201 Location` validated at the sink: rooted relative path, not protocol-relative, no CR/LF or control byte — invalid is a logged 500, never sanitized | done (T-2) |
 | Non-socket mirror: `belay run --route` prints the body for 200/201, nothing for 204, and the coarse envelope for failures | done (T-2) |
-| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 97/97) |
-| Pagination (`at_most`), negotiation docs (`Accept` ignored; JSON iff a body is declared), the honesty sweep | T-3, the next batch |
+| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 100/100) |
 
 `Reply` is the framework line: if a future route needs a new status or header,
 the answer is a new case with its own review, not a general escape hatch.
+
+## Status: T-3 (pagination, negotiation, and the honesty pass)
+
+T-3 closes the transport arc. The read surface's bound is pinned as a tested
+fact, the negotiation rule v1 actually implements is written down, and the docs
+match the code: the status vocabulary is stated once (in GRAMMAR's T-3 section),
+the corpus gains the transport fixtures, and the attack taxonomy gains the
+transport class.
+
+| Piece | State |
+|---|---|
+| Pagination is offset/limit with `requires at_most(100, limit)`; the route declares its own `Page` envelope (no framework `edges`/`nodes`/`cursor` vocabulary); the cap is inclusive | done (T-3) |
+| Over-cap is a client fault, never a clamp: the runtime re-reads `requires at_most(<literal>, <Int param>)` at the request seam; over the socket it is `400 BadRequest.parameter`, under `belay run` it is `E_RUNTIME` (exit 4) | done (T-3) |
+| The runtime guard's boundary is explicit: only a literal integer cap and a bound `Int` subject are enforced; a symbolic cap, non-`Int` subject, named-argument form, or compound claim is left to the checker/prover and documented as skipped | done (T-3) |
+| Negotiation v1: JSON-in/JSON-out **iff** a body is declared; a form route keeps `text/plain`; `Accept` is ignored (named future); `415` is request-side only; one rendering path per route kind | done (T-3) |
+| Status vocabulary stated once: `200/201/204/400/401/403/404/409/413/415/422/500`, each selected only by a declared `Result`/`Reply` case (the table is in GRAMMAR T-3) | done (T-3) |
+| Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 100/100) |
+| Attack-taxonomy transport class: body-shape oracle, header injection via `Location`, over-clamp pagination, negotiation ambiguity — each closed or documented | done (T-3) |
+| Cursor/keyset pagination, `Accept`/`406`, `application/problem+json`, optional fields, a decimal type, the `TimeCapability` rider | named future (not T-3) |
+
+The arc is complete: T-1 (JSON body binding), T-2 (the closed response
+surface), T-3 (pagination, negotiation, honesty). The named futures above are
+separate designs, not silent omissions.
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
@@ -2776,7 +2798,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 97 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 100 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3107,7 +3129,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (97 fixtures; recursive corpus discovery)
+                             #   (100 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

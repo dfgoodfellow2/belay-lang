@@ -1,0 +1,16 @@
+# T-3 red-team pin: an over-cap page size is a client fault, not a silent clamp.
+# `requires at_most(100, limit)` is re-read at the request seam, so limit=101 is
+# refused before any page is built (over the socket this is 400
+# BadRequest.parameter; `belay run` reports E_RUNTIME, exit 4).
+type Page {
+  items: List<Int>
+  total: Int
+}
+
+route GET /items public
+  (limit: Int, offset: Int)
+  -> Page
+  requires at_most(100, limit)
+{
+  Page(items: [limit], total: offset)
+}

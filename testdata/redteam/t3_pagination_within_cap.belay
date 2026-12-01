@@ -1,0 +1,15 @@
+# T-3 red-team pin: the page bound is inclusive. limit=100 is the declared cap
+# (`requires at_most(100, limit)`) and binds normally; the runtime guard does not
+# reject a value exactly at the bound.
+type Page {
+  items: List<Int>
+  total: Int
+}
+
+route GET /items public
+  (limit: Int, offset: Int)
+  -> Page
+  requires at_most(100, limit)
+{
+  Page(items: [limit], total: offset)
+}
