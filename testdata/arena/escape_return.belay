@@ -1,0 +1,7 @@
+# testdata/arena/escape_return.belay — returning a region value outlives the
+# region, so the checker refuses it with E_REGION_ESCAPE (Q-J: no returns).
+fn main(mem: ArenaCapability) -> String {
+  let a: Arena = mem.new(4096)
+  let doc: String = a.copy("hello")
+  doc
+}

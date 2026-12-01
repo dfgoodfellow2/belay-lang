@@ -1,0 +1,12 @@
+# testdata/arena/positive.belay — the M-arc② green path.
+#
+# Mint a quota-bounded region, copy a value in, copy out with an ordinary
+# constructor (a GC allocation), then free the region wholesale. The returned
+# value is the GC copy, so it is legal.
+fn main(mem: ArenaCapability) -> String {
+  let a: Arena = mem.new(4096)
+  let doc: String = a.copy("hello")
+  let out: String = doc ++ "!"
+  a.free_region()
+  out
+}

@@ -108,6 +108,10 @@ func (c *checker) checkConstruction(fs *FunctionSummary, scope *Scope, x *syntax
 		}
 		where := "field `" + f.Name + "` of `" + td.Name + "`"
 		got := c.checkExpr(fs, scope, v, f.Type, where)
+		// M-arc②: a GC record must never retain region bytes; a field is a
+		// sink. A flat record copied whole by `a.copy(Row(...))` is legal: its
+		// fields are GC at construction time and the copy is region-owned.
+		c.regionSink(scope, v, where, "escape")
 		if !c.checkFlowAt(scope, v, got, f.Type, x.Line, x.Col, where) {
 			continue
 		}

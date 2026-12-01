@@ -120,6 +120,12 @@ func cloneValue(v Value) Value {
 		return out
 	case AuditEntryValue:
 		return AuditEntryValue{Seq: x.Seq, Event: cloneValue(x.Event)}
+	case RegionValue:
+		// A region value crossing a retention boundary (a checker bypass) is
+		// cloned so the runtime never aliases region memory; the region id is
+		// kept so the liveness belt can still name the region. This is the
+		// copy-on-boundary rule applied to the arena pool.
+		return RegionValue{ID: x.ID, Inner: cloneValue(x.Inner)}
 	default:
 		// Immutable scalars, flat structs over immutable strings, and identity
 		// handles. None of these can alias program-owned aggregate memory.
@@ -250,6 +256,35 @@ type TaskValue struct {
 	ID int64
 }
 
+// ArenaValue is the sealed handle `arena.new(quota)` returns (M-arc②). It is
+// the region's identity: a witness naming one region in the run's registry,
+// not a strategy object. It carries the monotonic region id and the owning gym
+// (which holds the quota, used bytes, liveness, and both sites). There is no
+// literal and no constructor; app code cannot mint one.
+type ArenaValue struct {
+	ID uint32
+	g  *Gym
+}
+
+// RegionValue is a region-owned value as it sits in a local between
+// `a.copy(v)` and the read that consumes it. Every symbol read unwraps it after
+// the registry's liveness check, so a use after `free_region` is a loud
+// E_REGION_DEAD rather than an aliased Go value. The inner value is a deep
+// clone, so it is safe to hand out once the region is proven live.
+type RegionValue struct {
+	ID    uint32
+	Inner Value
+}
+
+// RegionBufValue is the opaque, non-indexable buffer `a.alloc(sz)` returns
+// (M-arc②). Application code cannot index it, do pointer arithmetic on it, or
+// turn it into bytes; it exists so the allocation primitive and its quota
+// check are real, while `a.copy(v)` is the typed front door most code uses.
+type RegionBufValue struct {
+	ID   uint32
+	Size int64
+}
+
 func (IntValue) isValue()        {}
 func (StringValue) isValue()     {}
 func (AtomValue) isValue()       {}
@@ -265,6 +300,9 @@ func (MapValue) isValue()        {}
 func (CapValue) isValue()        {}
 func (ChanValue) isValue()       {}
 func (TaskValue) isValue()       {}
+func (ArenaValue) isValue()      {}
+func (RegionValue) isValue()     {}
+func (RegionBufValue) isValue()  {}
 func (PrincipalValue) isValue()  {}
 func (ScopeValue) isValue()      {}
 
@@ -400,6 +438,13 @@ func Render(v Value) string {
 		return "<scope " + x.Scope + "(" + x.User + ")>"
 	case SessionValue:
 		return "<session " + x.State + ">"
+	case ArenaValue:
+		return "<arena #" + strconv.FormatUint(uint64(x.ID), 10) + ">"
+	case RegionValue:
+		return Render(x.Inner)
+	case RegionBufValue:
+		return "<region-buf #" + strconv.FormatUint(uint64(x.ID), 10) +
+			", " + strconv.FormatInt(x.Size, 10) + " bytes>"
 	default:
 		return "<value>"
 	}
@@ -514,6 +559,10 @@ func writeJSONValue(b *strings.Builder, v Value) {
 		// A bare enum value has no natural JSON object shape; its canonical
 		// display string is the honest scalar rendering.
 		writeJSONString(b, Render(x))
+	case RegionValue:
+		// A region value unwraps for JSON; the wrapper is a liveness belt, not
+		// a distinct JSON shape.
+		writeJSONValue(b, x.Inner)
 	default:
 		writeJSONString(b, Render(v))
 	}
@@ -634,6 +683,12 @@ func TypeName(v Value) string {
 		return "DbScope"
 	case SessionValue:
 		return "Session"
+	case ArenaValue:
+		return "Arena"
+	case RegionValue:
+		return TypeName(x.Inner)
+	case RegionBufValue:
+		return "RegionBuf"
 	default:
 		return "value"
 	}

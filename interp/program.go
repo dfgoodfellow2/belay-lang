@@ -285,16 +285,17 @@ func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
 // The mapping is data, not a name scan: a capability's family comes from the
 // interfaces it declares, so dispatch follows the declared tables (M18b).
 var interfaceKinds = map[string]string{
-	"Audit":     "audit",
-	"ChanClose": "chan",
-	"ChanMake":  "chan",
-	"ChanRecv":  "chan",
-	"ChanSend":  "chan",
-	"Clock":     "clock",
-	"DbRead":    "db",
-	"DbWrite":   "db",
-	"FsRead":    "fs",
-	"FsWrite":   "fs",
+	"ArenaFactory": "arena",
+	"Audit":        "audit",
+	"ChanClose":    "chan",
+	"ChanMake":     "chan",
+	"ChanRecv":     "chan",
+	"ChanSend":     "chan",
+	"Clock":        "clock",
+	"DbRead":       "db",
+	"DbWrite":      "db",
+	"FsRead":       "fs",
+	"FsWrite":      "fs",
 	// M36a: the identity family. The declaration surface lands in batch 2;
 	// the seeded runtime (login/logout/current) lands in batch 3, so the stub
 	// below reports the gap honestly rather than binding a missing capability.

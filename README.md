@@ -1863,6 +1863,29 @@ selects the source at construction.
 | Clock reconciliation: `clock` is the gym-internal deterministic alias; `time` is the deployment-facing family; one shared source per tier, so they do not fork | documented (GRAMMAR T-4) |
 | Tests: gym logical replay (`interp/time_test.go`), serve live/monotonic wall time and the wall tier (`cmd/belay/serve_test.go`), attested anchor, the BUILTINS completeness pin | done (T-4) |
 
+## Status: M-arc② (the ArenaCapability — confined regions beside the GC)
+
+The memory arc's second milestone lands the opt-in second pool. The GC remains
+the default and is untouched; a program that never declares `ArenaCapability`
+allocates exactly as before. An `Arena` is a sealed handle minted by
+`arena.new(quota)`; its verbs are `alloc(sz)` (the opaque primitive) and
+`copy(v)` (the typed front door), and memory dies wholesale with
+`free_region()` — O(1), deterministic, no refund, and no per-object free ever.
+
+| Piece | State |
+|---|---|
+| `ArenaCapability` / `ArenaFactory` / sealed `Arena`, `RegionBuf` heads; demo-world entry; `arena` family in dispatch, signatures, and `belay verbs` (no `free` row) | done (M-arc②) |
+| The two-pool rule: the GC never traces region memory, regions never hold GC values unless copied, and crossing is a copy at a named boundary (allocation site decides ownership) | documented (GRAMMAR M-arc②; MEMORY-AUDIT) |
+| Sealed quota (1 MiB default, 64 MiB ceiling, 1 MiB max-alloc) in `check/defaults.go`, pinned by a test; allocation charged as fuel, `free_region` a fixed tick, no refund | done (M-arc②) |
+| Flow-tracked escape checks (no new type syntax): `E_REGION_ESCAPE` for return/field/argument/send/spawn/DB/audit, `E_REGION_CONTAINER` for a `List`/`Map` element (phase a), branch joins fail closed | done (M-arc②) |
+| Loud `E_REGION_DEAD`: same-body use-after-free and double free at check; the registry belt (`region_id`, monotonic and never reused) makes a runtime dead read, allocation, or free loud too | done (M-arc②) |
+| Copy survival: a value copied out with an ordinary constructor before `free_region` is a fresh GC value (M1's invariant proven at the arena level) | done (M-arc②) |
+| Tests: check positives/negatives, `testdata/arena/` fixtures with sidecars, runtime quota/double-free/alloc-after-free/dead-read/copy-survival/determinism | done (M-arc②) |
+| C bump allocation and explicit region threading; region-typed containers (`R<@a, T>`); deep region tags; cross-region copies; thread transfer; a process-wide heap quota | named future (③/④), not this milestone |
+
+The interpreter arena is a contract and a diagnostic surface, not a speedup;
+the host GC still owns the heap. The C backend's longevity win is milestone ③.
+
 ## Status: the verb reference (machine-derived, cannot rot)
 
 The primitives and built-in verbs used to be scattered across GRAMMAR prose,

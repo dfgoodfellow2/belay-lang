@@ -83,6 +83,9 @@ Verdicts:
 | Identity / session stores (`interp/identity.go`, `interp/identity_core.go`, `interp/gym.go`) | runtime → program | `SessionValue` / `PrincipalValue` flat structs over strings and ints. | SAFE-GC-ONLY | Sealed, scalar-only value structs; no program aggregate is retained. |
 | `print`, clocks, `random`, fuel/step counters | — | Nothing value-shaped is retained. | SAFE-GC-ONLY | Effect-only or scalar state. |
 | Collections (`ListValue`, `MapValue`, `RecordValue`, enums) | program internal | Program-owned containers. | SAFE-GC-ONLY | These are the program's own GC values, not runtime retention; they are copied if they cross a retention boundary. |
+| Region wrapper (`RegionValue{ID, Inner}`, `interp/value.go`, `interp/arena.go`) | program local → runtime | A region-owned value sitting in an environment slot. | SAFE-GC-ONLY (region pool) | `cloneValue` deep-copies `Inner` if the wrapper ever reaches a retention boundary; `evalSym` checks the registry and unwraps after a liveness check. A dead region is `E_REGION_DEAD`, never an alias. |
+| Region registry (`Gym.regions`, `interp/arena.go`) | runtime internal | `region{id, quota, used, alive, site, freeSite}` per minted arena. | SAFE-GC-ONLY | The registry holds no program value; it holds byte counts and sites. `free_region` marks the entry dead and keeps it (never reuses an id) so a later use can name both sites. |
+| Arena preamble (`Gym.newRegion` → `regionSummary`) | runtime → stdout | One line naming quota, id, and source at mint. | SAFE-GC-ONLY | Scalars only; printed before any allocation. The line is the run/serve record that a region exists and what bounds it. |
 
 ## The fixed sites in one list
 
@@ -123,32 +126,37 @@ The exit tests live beside the code they pin:
   `TestScratchDBUpdateForMergesPartialRow`) remain green: copy-on-boundary is
   semantics-preserving.
 
-## What this milestone does not do
+## What milestone ① does not do
 
 - It adds **no language surface, no new diagnostic, and no arena**. The GC
   remains the only allocator.
 - It does **not** cap GC memory. The quota arrives with the region capability
   and applies only to region memory.
-- It does **not** prove the checker's escape rule. That is milestone ②; this
-  audit is the runtime invariant the rule will rely on.
+- It does **not** prove the checker's escape rule. That is milestone ②, landed
+  below; this audit is the runtime invariant the rule relies on.
 
-## Milestone ② forward pointer
+## Milestone ② — landed
 
-`ArenaCapability` (`arena.new` / `alloc` / `free_region`, the quota, the
-`region_id`, and `E_REGION_ESCAPE` / `E_REGION_QUOTA` / `E_REGION_CONTAINER` /
-`E_REGION_DEAD` / `E_REGION_FORGE`) depends on this invariant in one direction:
+`ArenaCapability` (`arena.new` / `alloc` / `copy` / `free_region`, the quota,
+the `region_id`, and `E_REGION_ESCAPE` / `E_REGION_QUOTA` / `E_REGION_CONTAINER`
+/ `E_REGION_DEAD` / `E_REGION_FORGE`) is now implemented in the interpreter
+(`interp/arena.go`) and the checker (`check/region.go`). It depends on this
+invariant in one direction:
 
 > **The sink refuses the region value at check time, and the runtime copies at
 > the boundary.** A region value that reaches a retention site after a checker
-> bypass is still copied, so `free_region` can free the region without the
-> store, a channel, or a task noticing.
+> bypass is still copied (`cloneValue` now deep-copies a `RegionValue`'s inner
+> value), so `free_region` can free the region without the store, a channel, or
+> a task noticing.
 
-The checker will prove the common case (`E_REGION_ESCAPE` for a return, field,
-container, send, spawn, DB write, audit record, or opaque destination); the
-copy-on-boundary rule is the belt for what the checker cannot see. The two
-tiers are the same discipline the arena's C backend states in the design note:
-the checker's proof is an optimization, the runtime's copy/check is the safety
-mechanism.
+The checker proves the common case (`E_REGION_ESCAPE` for a return, field,
+argument, send, spawn, DB write, audit record, or opaque destination;
+`E_REGION_CONTAINER` for a `List`/`Map` element; `E_REGION_DEAD` for a read or
+allocation after free and a double free; `E_REGION_QUOTA` for the sealed
+posture). The runtime registry is the belt for what the checker cannot see: an
+`Arena` used after its free, an allocation after free, a double free, or a read
+of a region value after free is a loud `E_REGION_DEAD` naming both sites. Copy-on-
+boundary remains the safety mechanism: the checker's proof is an optimization.
 
 The audit should be re-read with every new retention site. A new `map[...]Value`,
 `[]Value`, or struct field that survives a statement is a candidate; the

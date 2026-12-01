@@ -1,0 +1,8 @@
+# testdata/arena/double_free.belay — a second free_region is a lifetime bug, not
+# a no-op: E_REGION_DEAD at check time.
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  a.free_region()
+  a.free_region()
+  0
+}

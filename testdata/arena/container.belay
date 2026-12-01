@@ -1,0 +1,9 @@
+# testdata/arena/container.belay — a region value tucked into a List (phase a)
+# cannot carry its tag on the element type, so it is E_REGION_CONTAINER.
+fn main(mem: ArenaCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let s: String = a.copy("hi")
+  let xs: List<String> = [s]
+  a.free_region()
+  0
+}

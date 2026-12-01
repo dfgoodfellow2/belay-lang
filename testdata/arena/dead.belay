@@ -1,0 +1,9 @@
+# testdata/arena/dead.belay — a read of a region value after free_region is
+# E_REGION_DEAD at check time.
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let s: String = a.copy("hi")
+  a.free_region()
+  let _ = out.print(s)
+  0
+}

@@ -266,6 +266,39 @@ const (
 	// check error, not an advisory. The hints name the collection loop and
 	// recursion as the two bounded alternatives.
 	ELoopUnbounded Code = "E_LOOP_UNBOUNDED"
+
+	// ERegionEscape reports a region-owned value flowing into a position that
+	// outlives its region (M-arc②): a return, a GC record field, a call
+	// argument, a channel send, a spawn argument, a DB write, an audit record,
+	// or any untyped/opaque destination. The one-directional DbScope escape
+	// rule is the pattern; there is no borrow checker.
+	ERegionEscape Code = "E_REGION_ESCAPE"
+
+	// ERegionQuota reports a region quota or allocation the sealed posture
+	// refuses (M-arc②, CWE-770 narrowed for region memory): a non-positive
+	// quota, a quota above the 64 MiB ceiling, a negative allocation, an
+	// allocation above the 1 MiB max-alloc, or an allocation that cannot fit
+	// in the region's remaining bound. Constant cases fire at check time;
+	// symbolic cases are refused by the registry at run time.
+	ERegionQuota Code = "E_REGION_QUOTA"
+
+	// ERegionContainer reports a region-owned value placed inside a container
+	// (M-arc②, phase a): a List/Map/chan/task element has no place on the
+	// element type to carry the region, so the shallow escape check cannot see
+	// it. Phase (b) lifts this with region-typed containers.
+	ERegionContainer Code = "E_REGION_CONTAINER"
+
+	// ERegionDead reports use after `free_region()` (M-arc②): a read of a
+	// region-owned value, an allocation, or a second free in the region's own
+	// body (check time), or any such use the checker could not see (the
+	// registry's runtime belt). A dangling read is a lifetime bug, so it is
+	// loud, never silently aliased.
+	ERegionDead Code = "E_REGION_DEAD"
+
+	// ERegionForge reports an attempt to name or construct a sealed `Arena`
+	// handle outside `arena.new` (M-arc②). The handle is the region's
+	// identity: an unforgeable witness, like `Principal` and `Session`.
+	ERegionForge Code = "E_REGION_FORGE"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -1456,6 +1489,36 @@ func IdentityForge(line, col int, msg string, hints ...string) *Err {
 // surface; the R5/R6 rules that emit it land with scoped authority (M36b).
 func Scope(line, col int, msg string, hints ...string) *Err {
 	return newErr(EScope, line, col, msg, hints)
+}
+
+// RegionEscape builds an E_REGION_ESCAPE diagnostic (M-arc②). Every call site
+// passes the one next move that fits: copy out with an ordinary constructor,
+// keep the value body-local, or free it before returning.
+func RegionEscape(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERegionEscape, line, col, msg, hints)
+}
+
+// RegionQuota builds an E_REGION_QUOTA diagnostic (M-arc②). quota, requested,
+// and remaining are in bytes; a negative quota is rendered verbatim.
+func RegionQuota(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERegionQuota, line, col, msg, hints)
+}
+
+// RegionContainer builds an E_REGION_CONTAINER diagnostic (M-arc② phase a).
+func RegionContainer(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERegionContainer, line, col, msg, hints)
+}
+
+// RegionDead builds an E_REGION_DEAD diagnostic (M-arc②). A dead read is a
+// lifetime bug: the message names the region and both sites where known.
+func RegionDead(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERegionDead, line, col, msg, hints)
+}
+
+// RegionForge builds an E_REGION_FORGE diagnostic (M-arc②). `Arena` has no
+// constructor; the only door is `arena.new(quota)`.
+func RegionForge(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERegionForge, line, col, msg, hints)
 }
 
 // SessionErr builds an E_SESSION diagnostic. M36a reserves the code and

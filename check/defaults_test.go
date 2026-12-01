@@ -31,6 +31,22 @@ func TestM42SealedDefaultsAreStructurallyPinned(t *testing.T) {
 			t.Errorf("%s = %d, want %d (a sealed default changed; a maintainer act must update this pin)", tc.name, tc.got, tc.want)
 		}
 	}
+	// M-arc②: the sealed arena posture is pinned by exact value. Moving any of
+	// these is a maintainer act, not a tuning edit.
+	regionCases := []struct {
+		name string
+		got  int64
+		want int64
+	}{
+		{"DefaultRegionQuotaBytes", check.DefaultRegionQuotaBytes, 1 << 20},
+		{"RegionQuotaCeilingBytes", check.RegionQuotaCeilingBytes, 64 << 20},
+		{"RegionMaxAllocBytes", check.RegionMaxAllocBytes, 1 << 20},
+	}
+	for _, tc := range regionCases {
+		if tc.got != tc.want {
+			t.Errorf("%s = %d, want %d (a sealed arena default changed; a maintainer act must update this pin)", tc.name, tc.got, tc.want)
+		}
+	}
 }
 
 // TestM42SealedDefaultsMatchAuthcore keeps the compiler's sealed register and

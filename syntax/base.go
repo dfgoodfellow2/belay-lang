@@ -167,7 +167,7 @@ func BaseTypeNames() []string {
 	// they are reserved so a user declaration cannot shadow the seal. A type
 	// named `Principal` would make the unforgeable token forgeable by naming,
 	// which is exactly the property the type exists to deny.
-	return []string{"AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "Reply", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "RegionBuf", "Reply", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -262,6 +262,11 @@ func dbScopeOf(name string, mode ...string) *Type {
 func taintedOf(name string) *Type {
 	return &Type{Kind: TypeName, Name: "Tainted", Args: []*Type{typeName(name)}}
 }
+
+// arenaOf builds `Arena`, the sealed handle `arena.new(quota)` returns. It is
+// the region's identity: an unforgeable witness naming one region's quota,
+// used bytes, and liveness. There is no literal and no constructor (M-arc②).
+func arenaOf() *Type { return typeName("Arena") }
 
 // Base capability interfaces (M18a). They ship in the Base position exactly as
 // BaseEnums do: every program has them without declaring them, and their names
@@ -529,6 +534,28 @@ func BaseInterfaces() []*InterfaceDecl {
 					Return: typeName("TaskStatus")},
 			},
 		},
+		{
+			// The memory-arc region authority (M-arc②). `new(quota)` mints an
+			// `Arena` handle: the sealed witness naming one region, its quota
+			// in bytes, its used bytes, and its liveness. One capability may
+			// mint many arenas (Q-B); the handle is not a strategy object a
+			// program can implement or forge.
+			//
+			// The handle's verbs (`alloc`, `copy`, `free_region`) are typed
+			// STRUCTURALLY, like the channel and spawn verbs: `Arena` is a
+			// sealed Base type, not an interface, so `alloc`/`copy` are not
+			// declared here. `copy` returns the argument's own type, which an
+			// interface grammar without type parameters cannot express.
+			//
+			// The quota is in bytes with the sealed defaults in
+			// check/defaults.go: 1 MiB default, 64 MiB ceiling, 1 MiB
+			// max-alloc. There is no per-object free, ever (D-M-5).
+			Name: "ArenaFactory",
+			Read: true,
+			Methods: []InterfaceMethod{
+				{Name: "new", Params: []Param{{Name: "quota", Type: typeName("Int")}}, Return: arenaOf()},
+			},
+		},
 	}
 }
 
@@ -675,6 +702,7 @@ func IsBaseName(name string) bool {
 // capability declarations; these are reserved and present everywhere.
 func BaseCapabilityDecls() []*CapabilityDecl {
 	return []*CapabilityDecl{
+		{Name: "ArenaCapability", Interfaces: []string{"ArenaFactory"}},
 		{Name: "AuditCapability", Interfaces: []string{"Audit"}},
 		{Name: "ChanCapability", Interfaces: []string{"ChanMake", "ChanSend", "ChanRecv", "ChanClose"}},
 		{Name: "ClockCapability", Interfaces: []string{"Clock"}},
@@ -729,6 +757,11 @@ func BaseWorlds() []*WorldDecl {
 			Name:       "demo",
 			Deployment: "local",
 			Capabilities: []WorldCapability{
+				// The memory-arc region authority (M-arc②): an opt-in,
+				// confined, quota-bounded second pool beside the GC. The GC
+				// stays the default; a program never thinks about memory
+				// unless it declares this capability.
+				{Name: "ArenaCapability", Interfaces: []string{"ArenaFactory"}},
 				{Name: "AuditCapability", Interfaces: []string{"Audit"}},
 				{Name: "ChanCapability", Interfaces: []string{"ChanMake", "ChanSend", "ChanRecv", "ChanClose"}},
 				{Name: "ClockCapability", Interfaces: []string{"Clock"}},

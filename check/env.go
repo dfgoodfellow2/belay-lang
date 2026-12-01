@@ -33,6 +33,11 @@ type Symbol struct {
 	// for parameters and for synthesized bindings. The field-claim prover
 	// inlines it so a claim over a computed value is decided on the terms.
 	Value syntax.BodyExpr
+	// Region is the M-arc② region membership tag: the arena local that owns
+	// this binding's value, or "" for a GC value. It is flow-tracked (no type
+	// syntax), exactly as a DbScope derivation is. A region-tagged symbol may
+	// not escape the body that owns its arena.
+	Region string
 }
 
 // Scope is a lexical environment. Scopes nest; a lookup that misses the

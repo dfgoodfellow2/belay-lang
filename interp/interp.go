@@ -978,6 +978,32 @@ func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 // evalSym resolves a symbol. The lexer merges dotted names, so `row.name` is
 // one SymExpr, not a FieldBodyExpr: resolve the first segment in the
 // environment, then read the remaining segments as fields.
+// unwrapRegion is the runtime liveness belt for region-owned locals (M-arc②).
+// A `RegionValue` sitting in an environment slot is checked against the run's
+// registry and unwrapped before use; a dead region is a loud E_REGION_DEAD
+// naming both sites. A `RegionBufValue` is checked the same way but returned
+// as-is (it is opaque by design). Non-region values pass through.
+func (in *Interp) unwrapRegion(v Value, line, col int) (Value, *belayerr.Err) {
+	switch rv := v.(type) {
+	case RegionValue:
+		if in.gym != nil {
+			if err := in.gym.regionLive(rv.ID, line, col); err != nil {
+				return nil, err
+			}
+		}
+		return rv.Inner, nil
+	case RegionBufValue:
+		if in.gym != nil {
+			if err := in.gym.regionLive(rv.ID, line, col); err != nil {
+				return nil, err
+			}
+		}
+		return rv, nil
+	}
+	return v, nil
+}
+
+// evalSym resolves one symbol name to its value.
 func (in *Interp) evalSym(env *Env, x *syntax.SymExpr) (Value, *belayerr.Err) {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := env.Lookup(head)
@@ -999,8 +1025,13 @@ func (in *Interp) evalSym(env *Env, x *syntax.SymExpr) (Value, *belayerr.Err) {
 		return nil, in.unknownSymbol(x, head, env)
 	}
 	if !tail {
-		return v, nil
+		return in.unwrapRegion(v, x.Line, x.Col)
 	}
+	unwrapped, err := in.unwrapRegion(v, x.Line, x.Col)
+	if err != nil {
+		return nil, err
+	}
+	v = unwrapped
 	for _, seg := range strings.Split(rest, ".") {
 		next, err := in.getField(v, seg, x.Line, x.Col)
 		if err != nil {
@@ -1193,6 +1224,16 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 				return nil, err
 			}
 			return in.dispatchScope(sv, method, args, line, col)
+		}
+		// M-arc②: an Arena handle is a sealed local witness with its own
+		// memory verbs. It is not authority (only `arena.new` is), so it
+		// dispatches here, beside DbScope.
+		if av, isArena := recv.(ArenaValue); isArena {
+			args, err := in.evalArgs(env, argExprs)
+			if err != nil {
+				return nil, err
+			}
+			return in.dispatchArena(av, method, args, line, col)
 		}
 		return nil, belayerr.Runtime(line, col,
 			"value of type "+TypeName(recv)+" is not callable", []string{

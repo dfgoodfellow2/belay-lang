@@ -490,6 +490,10 @@ type checker struct {
 	// once per file before body checking.
 	citationVocab []string
 	citationKnown map[string]bool
+	// regions is the M-arc② flow state for the body being checked: each arena
+	// local name maps to its region's check-time liveness and folded usage.
+	// It is reset per function and is the source of E_REGION_DEAD at check.
+	regions map[string]*regionCheck
 }
 
 // Instantiation is one call to a generic function at a concrete type
@@ -666,6 +670,7 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 	c.typeParams = make(map[string]*TypeParam, len(typeParams))
 	c.requiresDischarged = false
 	c.setPrincipalContext(params)
+	c.regions = make(map[string]*regionCheck)
 	for _, tp := range typeParams {
 		c.typeParams[tp.Name] = &TypeParam{Name: tp.Name, Bounds: append([]string(nil), tp.Bounds...)}
 	}
@@ -729,6 +734,9 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 
 	if body.HasResult {
 		got := c.checkExpr(fs, scope, body.Result, ret, "return position of `"+fs.Name+"`")
+		// M-arc②: a region-owned value must not be returned; it would outlive
+		// `free_region()`. This is the check-time escape the runtime belt backs.
+		c.regionSink(scope, body.Result, "return position of `"+fs.Name+"`", "escape")
 		// M26: a route with no declared return type used to erase taint: its
 		// result typed as Unknown, which flows into any clean String at the
 		// caller (Kimi #4). A value crossing the route boundary unannotated is
@@ -783,7 +791,16 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 				typ = expected
 				c.checkFlowAt(scope, st.Value, got, expected, st.AnnLine, st.AnnCol, where)
 			}
-			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col, Value: st.Value})
+			// M-arc②: an `arena.new` binding registers its region; any other
+			// initializer inherits the region tag of its source (a copy or a
+			// region-tagged symbol). A plain constructor is GC (copy-out).
+			region := ""
+			if quota, _, isNew := c.arenaNewCall(scope, st.Value); isNew {
+				c.registerRegion(st.Name, quota, st.Line, st.Col)
+			} else {
+				region = c.regionOfExpr(scope, st.Value)
+			}
+			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col, Value: st.Value, Region: region})
 		case syntax.StmtExpr:
 			// A bare call used for its effect: the value is discarded, so
 			// any type is acceptable.
@@ -1031,12 +1048,20 @@ func (c *checker) checkIf(fs *FunctionSummary, scope *Scope, x *syntax.IfExpr) T
 		c.add(operatorTypeError(line, col, cond, "Bool", "`if` conditions are Bool comparisons"))
 	}
 
+	// M-arc②: region liveness is per program point and joins fail-closed. A
+	// value is dead after the `if` if ANY path freed it.
+	pre := c.snapshotRegions()
 	thenT := c.checkBranch(fs, scope, x.Then, "then branch of `if`")
+	afterThen := c.snapshotRegions()
 	if x.Else == nil {
-		// Statement position: no value is produced.
+		// Statement position: no value is produced, but a free in the then
+		// branch must not be presumed not to have happened.
+		c.mergeRegions(pre, afterThen)
 		return UnitType()
 	}
+	c.restoreRegions(pre)
 	elseT := c.checkBranch(fs, scope, x.Else, "else branch of `if`")
+	c.mergeRegions(afterThen, c.snapshotRegions())
 	if joined, ok := joinIfBranches(thenT, elseT); ok {
 		return joined
 	}
@@ -1645,6 +1670,9 @@ func (c *checker) checkList(fs *FunctionSummary, scope *Scope, x *syntax.ListExp
 	}
 	for _, e := range x.Elems {
 		got := c.checkExpr(fs, scope, e, want, "list element of `"+expected.String()+"`")
+		// M-arc②: a container element has no place to carry a region tag
+		// (phase a), so a region value here is E_REGION_CONTAINER.
+		c.regionSink(scope, e, "list element", "container")
 		c.checkFlowAt(scope, e, got, want, x.Line, x.Col, "list element")
 	}
 	return expected
@@ -1670,8 +1698,10 @@ func (c *checker) checkMap(fs *FunctionSummary, scope *Scope, x *syntax.MapExpr,
 	}
 	for _, e := range x.Entries {
 		gk := c.checkExpr(fs, scope, e.Key, wk, "map key of `"+expected.String()+"`")
+		c.regionSink(scope, e.Key, "map key", "container")
 		c.checkFlowAt(scope, e.Key, gk, wk, x.Line, x.Col, "map key")
 		gv := c.checkExpr(fs, scope, e.Value, wv, "map value of `"+expected.String()+"`")
+		c.regionSink(scope, e.Value, "map value", "container")
 		c.checkFlowAt(scope, e.Value, gv, wv, x.Line, x.Col, "map value")
 	}
 	return expected
@@ -1786,6 +1816,9 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 		}
 		c.add(belayerr.UnmatchedSymbol(x.Line, x.Col, head, scope.Names()))
 		return UnknownType()
+	}
+	if sym.Region != "" {
+		c.regionRead(sym.Region, x.Line, x.Col)
 	}
 	if tail {
 		// `row.mastery`: a field access is typed when the receiver names a
@@ -2098,6 +2131,11 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				if s, found := scope.Lookup(head); found && dbScopeTypeInfo(s.Type.String()).OK {
 					capCall = true
 				}
+				// M-arc②: an Arena handle owns its memory verbs and their
+				// argument checking, exactly like a capability or a DbScope.
+				if c.isArenaHandle(scope, head) {
+					capCall = true
+				}
 			}
 		}
 	}
@@ -2161,6 +2199,9 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		}
 		got := c.checkExpr(fs, scope, arg, expected, "call argument to `"+callee+"`")
 		argTypes[i] = got
+		// M-arc②: a region value may not cross a call boundary (Q-J): the
+		// callee's parameter type is plain, so retention is unknowable.
+		c.regionSink(scope, arg, "call argument to `"+callee+"`", "escape")
 		// Capability parameters are owned by the project's E_NO_CAP check;
 		// flowing them here would double-report the same argument as E_TYPE.
 		if !expected.IsUnknown() && !c.auth.IsAuthority(expected) {
@@ -2221,6 +2262,11 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		if info := dbScopeTypeInfo(sym.Type.String()); info.OK {
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 			return c.checkScopeMethod(fs, scope, x, info, method)
+		}
+		// M-arc②: an Arena handle's verbs are structural, typed on the handle.
+		if c.isArenaHandle(scope, head) {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkArenaMethod(fs, scope, x, head, method)
 		}
 		if sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
 			fs.Effects = append(fs.Effects, Effect{
@@ -2395,6 +2441,13 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		}
 		return UnknownType()
 	}
+	// M-arc②: `arena.new([quota])` is the region authority's one verb. The
+	// sealed quota posture is checked on a literal; a symbolic quota is the
+	// runtime registry's job. The returned Arena handle is registered by the
+	// `let` that binds it (checkBodyStmts).
+	if head == "ArenaCapability" && method == "new" {
+		return c.checkArenaNew(fs, scope, x)
+	}
 	// M36b: the scoped db surface is typed structurally, because the concrete
 	// scope follows the principal argument's role and the interface grammar
 	// has no type parameters. R5 (unscoped verbs with a Principal) is emitted
@@ -2468,6 +2521,11 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		}
 		where := "argument " + strconv.Itoa(i+1) + " to `" + m.String(head) + "`"
 		got := c.checkExpr(fs, scope, arg, want, where)
+		// M-arc②: capability methods are call boundaries too. A region value
+		// may not be sent, spawned, written, audited, or printed: copy out
+		// first. This single sink covers chan send, spawn args, DB writes, and
+		// audit records, because they are all capability method arguments.
+		c.regionSink(scope, arg, where, "escape")
 		if want.IsUnknown() {
 			continue
 		}
@@ -2838,6 +2896,8 @@ func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 		want := sig.Params[i]
 		where := "argument " + strconv.Itoa(i+1) + " to task `" + name + "`"
 		got := c.checkExpr(fs, scope, a, want, where)
+		// M-arc②: a spawn argument outlives the enclosing body's arena.
+		c.regionSink(scope, a, where, "escape")
 		// M40 R6 rule 5: a DbScope is request-scoped authority. Spawning a
 		// task copies the value into a concurrent lifetime that can outlive
 		// the request (the F1 escape). The type-level doors already refuse

@@ -69,6 +69,13 @@ type Gym struct {
 	chans    map[int64]*chanState
 	chanNext int64
 
+	// M-arc②: the region registry. One Gym owns one run's arenas. IDs are a
+	// monotonic uint32 assigned at `arena.new`, never reused; a dead entry is
+	// kept (alive=false) so a later use can name the id and both sites. The
+	// registry is the deterministic interpreter's use-after-free belt.
+	regions    map[uint32]*region
+	regionNext uint32
+
 	// M28a: the deterministic scheduler's data. prog is the run's program, so
 	// `spawn` can resolve a task name to its function; in is the interpreter
 	// whose pump runs tasks (the same package, split as "state in the gym,
@@ -143,6 +150,8 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 		world:  world,
 		chans:  make(map[int64]*chanState),
+		// M-arc②: one region registry per run.
+		regions: make(map[uint32]*region),
 		// M36a: one session store per run. A fresh Guest session is bound at
 		// the harness boundary; login mints a new authenticated id.
 		sessions: make(map[int64]SessionValue),
@@ -186,7 +195,7 @@ func (g *Gym) ForeignHarness() *Harness { return g.foreign }
 // GymCapabilities returns the capability families the gym grants, in the order
 // used by diagnostics.
 func GymCapabilities() []string {
-	return []string{"fs", "db", "clock", "time", "random", "print", "audit", "chan", "spawn", "identity"}
+	return []string{"fs", "db", "clock", "time", "random", "print", "audit", "chan", "spawn", "identity", "arena"}
 }
 
 // CapabilityFor binds one declared capability-typed parameter to a gym object.
@@ -493,6 +502,8 @@ func capabilityKind(head string) string {
 	switch {
 	case strings.Contains(h, "audit"):
 		return "audit"
+	case strings.Contains(h, "arena"):
+		return "arena"
 	case strings.Contains(h, "clock"):
 		return "clock"
 	case strings.Contains(h, "time"):
@@ -550,6 +561,13 @@ func capabilityMethods(kind string) []string {
 	switch kind {
 	case "fs":
 		return []string{"delete", "exists", "list", "read", "write"}
+	case "arena":
+		// M-arc②: the allocator authority mints regions (`new`); the Arena
+		// handle it returns carries `alloc`, `copy`, and `free_region`. The
+		// handle verbs are listed here so the machine-derived reference shows
+		// them, but they are dispatched structurally by the Arena receiver,
+		// not by the capability handle. There is deliberately no `free`.
+		return []string{"alloc", "copy", "free_region", "new"}
 	case "db":
 		return append([]string{"count", "row", "rows"}, dbScopedVerbs...)
 	case "clock":
@@ -583,38 +601,47 @@ var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "upda
 
 func methodSignature(kind, method string) string {
 	sigs := map[string]string{
-		"fs.read":       "read(path: String) -> String",
-		"fs.write":      "write(path: String, content: String) -> FsNode",
-		"fs.exists":     "exists(path: String) -> Bool",
-		"fs.list":       "list(path: String) -> List<String>",
-		"fs.delete":     "delete(path: String) -> Unit",
-		"db.row":        "row(id: Int) -> Row",
-		"db.count":      "count() -> Int",
-		"db.rows":       "rows() -> List<Row>",
-		"db.scoped":     "scoped(p: Principal<R>) -> DbScope<R>",
-		"db.rows_for":   "rows_for(p: Principal<R>) -> List<Row>",
-		"db.row_for":    "row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>",
-		"db.count_for":  "count_for(p: Principal<R>) -> Int",
-		"db.sum_for":    "sum_for(p: Principal<R>, field: Atom) -> Int",
-		"db.avg_for":    "avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
-		"db.min_for":    "min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
-		"db.max_for":    "max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
-		"db.update_for": "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
-		"db.delete_for": "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
-		"clock.now":     "now() -> Int",
-		"clock.iso":     "iso() -> String",
-		"time.now":      "now() -> Int",
-		"random.next":   "next() -> Int",
-		"random.int":    "int(max: Int) -> Int",
-		"print.print":   "print(value) -> Unit",
-		"print.write":   "write(value) -> Unit",
-		"audit.record":  "record(event: Atom | String) -> AuditEntry",
-		"audit.count":   "count() -> Int",
-		"audit.entries": "entries() -> List<AuditEntry>",
-		"chan.new":      "new(capacity: Int) -> chan<T>",
-		"chan.send":     "send(ch: chan<T>, value: T) -> Result<Unit, ChanError>",
-		"chan.recv":     "recv(ch: chan<T>) -> Result<T, ChanError>",
-		"chan.close":    "close(ch: chan<T>) -> Result<Unit, ChanError>",
+		"fs.read":   "read(path: String) -> String",
+		"fs.write":  "write(path: String, content: String) -> FsNode",
+		"fs.exists": "exists(path: String) -> Bool",
+		"fs.list":   "list(path: String) -> List<String>",
+		"fs.delete": "delete(path: String) -> Unit",
+		// M-arc②: the region surface. `new` mints a sealed Arena handle; the
+		// quota is bytes (0 omits it and takes the sealed 1 MiB default). The
+		// handle verbs are structurally typed; `copy` returns the argument's
+		// own type as a region-owned value, `alloc` returns the opaque,
+		// non-indexable RegionBuf primitive. There is no per-object free.
+		"arena.new":         "new(quota: Int) -> Arena",
+		"arena.alloc":       "alloc(sz: Int) -> RegionBuf",
+		"arena.copy":        "copy(value: T) -> T",
+		"arena.free_region": "free_region() -> Unit",
+		"db.row":            "row(id: Int) -> Row",
+		"db.count":          "count() -> Int",
+		"db.rows":           "rows() -> List<Row>",
+		"db.scoped":         "scoped(p: Principal<R>) -> DbScope<R>",
+		"db.rows_for":       "rows_for(p: Principal<R>) -> List<Row>",
+		"db.row_for":        "row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>",
+		"db.count_for":      "count_for(p: Principal<R>) -> Int",
+		"db.sum_for":        "sum_for(p: Principal<R>, field: Atom) -> Int",
+		"db.avg_for":        "avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.min_for":        "min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.max_for":        "max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.update_for":     "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
+		"db.delete_for":     "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
+		"clock.now":         "now() -> Int",
+		"clock.iso":         "iso() -> String",
+		"time.now":          "now() -> Int",
+		"random.next":       "next() -> Int",
+		"random.int":        "int(max: Int) -> Int",
+		"print.print":       "print(value) -> Unit",
+		"print.write":       "write(value) -> Unit",
+		"audit.record":      "record(event: Atom | String) -> AuditEntry",
+		"audit.count":       "count() -> Int",
+		"audit.entries":     "entries() -> List<AuditEntry>",
+		"chan.new":          "new(capacity: Int) -> chan<T>",
+		"chan.send":         "send(ch: chan<T>, value: T) -> Result<Unit, ChanError>",
+		"chan.recv":         "recv(ch: chan<T>) -> Result<T, ChanError>",
+		"chan.close":        "close(ch: chan<T>) -> Result<Unit, ChanError>",
 		// spawn is structurally typed: the declared `name` parameter is
 		// documentation-shaped and the remaining arguments are checked
 		// positionally against the named task's own signature.
@@ -683,6 +710,8 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 	switch c.kind {
 	case "fs":
 		return c.callFS(method, args, line, col)
+	case "arena":
+		return c.callArena(method, args, line, col)
 	case "db":
 		return c.callDB(method, args, line, col)
 	case "clock":

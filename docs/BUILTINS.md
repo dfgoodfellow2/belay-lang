@@ -13,7 +13,7 @@ changes with it. Run `belay verbs` for the canonical list.
 
 Base types are reserved names present in every program (`syntax.BaseTypeNames`):
 
-`AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `Principal`, `Reply`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
+`Arena`, `AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `Principal`, `RegionBuf`, `Reply`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
 
 Base enums (`syntax.BaseEnums`):
 
@@ -107,6 +107,15 @@ sorts are declared in the same table the proof translator reads.
 
 Capability verbs dispatch through the gym's family tables. A family is the
 authority a capability parameter grants; `net` deliberately has no verbs in v1.
+
+### `arena`
+
+| Verb | Signature | Ensures |
+| --- | --- | --- |
+| `arena.alloc` | `alloc(sz: Int) -> RegionBuf` | - |
+| `arena.copy` | `copy(value: T) -> T` | - |
+| `arena.free_region` | `free_region() -> Unit` | - |
+| `arena.new` | `new(quota: Int) -> Arena` | - |
 
 ### `audit`
 

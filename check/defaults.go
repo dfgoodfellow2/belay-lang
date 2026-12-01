@@ -63,4 +63,22 @@ const (
 	// authcore.MaxSessionTTL. A larger request is refused loudly and the
 	// sealed default stays in force.
 	SessionTTLMaxSeconds = 86400
+
+	// DefaultRegionQuotaBytes seals the arena's default quota (maintainer
+	// decision, M-arc②). 1 MiB is the form/frame bound the language already
+	// uses (cmd/belay serveMaxFormBytes), so the default matches an existing
+	// bound rather than inventing a policy. An omitted `arena.new` quota takes
+	// this value, and the preamble names it as a sealed default.
+	DefaultRegionQuotaBytes int64 = 1 << 20
+
+	// RegionQuotaCeilingBytes seals the hard ceiling on any declared region
+	// quota (maintainer decision, M-arc②): 64 MiB. A larger request is refused
+	// loudly; a deployment policy cannot exceed it. The ceiling is what keeps
+	// "CWE-770 closed for region memory" a true statement.
+	RegionQuotaCeilingBytes int64 = 64 << 20
+
+	// RegionMaxAllocBytes seals the largest single allocation into a region
+	// (maintainer decision, M-arc②): 1 MiB. It bounds one allocation's spatial
+	// check and keeps a single request from consuming a region in one call.
+	RegionMaxAllocBytes int64 = 1 << 20
 )

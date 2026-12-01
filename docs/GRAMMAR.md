@@ -5126,3 +5126,104 @@ cross-scope reports remain out of the verb set. The C backend's aggregate
 surface is still the `List` reductions; scoped aggregates wait on backend
 identity support, a named limit.
 
+
+## M-arc② the ArenaCapability (confined regions beside the GC)
+
+The memory arc's second milestone lands the language's opt-in second pool. The
+GC stays the default and is untouched: a program that never declares
+`ArenaCapability` allocates exactly as before. The arena is for measured tasks —
+a request body, a parse pass, a render buffer — where one boundary dies all at
+once. The decision and its trade-offs are in the memory-arc design note; this
+section is the surface as implemented.
+
+### The two-pool cooperation rule
+
+- **The GC never traces region memory.** Regions are not roots and are never
+  reachable from the managed heap's graph.
+- **Regions never hold GC-owned values unless copied.** `a.copy(v)` deep-copies
+  a checked value into region memory; a copied-in value shares no bytes with
+  its GC original.
+- **Crossing is a copy at a named boundary.** Allocation site decides
+  ownership: an ordinary constructor always allocates in the GC, so copy-out
+  needs no verb (`doc ++ ""` is a GC copy even when `doc` is region-owned).
+- **Aliasing is unobservable.** There is no pointer or identity surface, so
+  region memory can be freed wholesale without a per-object ownership proof.
+
+### The surface
+
+```belay
+fn export(mem: ArenaCapability, db: DbRead, p: Principal<Student>)
+    -> Reply<String, DbError> {
+  let a: Arena = mem.new(4 * 1024)     # quota in bytes; omit for the sealed 1 MiB
+  let row: Row = a.copy(db.rows_for(p).first()?)
+  let doc: String = a.copy(row.name)
+  let out: String = doc ++ " (" ++ row.id.to_str() ++ ")"   # copy-out: GC
+  a.free_region()                       # wholesale, O(1), deterministic
+  Reply.ok(out)
+}
+```
+
+| Verb | Meaning |
+|---|---|
+| `arena.new([quota])` | mints an `Arena` handle: the region's sealed identity (id, quota, used, liveness). Omit the quota for the sealed 1 MiB default. One capability may mint many arenas. |
+| `a.alloc(sz)` | the primitive: reserves `sz` bytes, checked against the region's remaining bound. Returns the opaque, non-indexable `RegionBuf`. |
+| `a.copy(v)` | the typed front door: deep-copies a checked value into the region and returns a region-owned `v`. |
+| `a.free_region()` | frees the whole region in O(1). No refund, no destructors, no per-object free. |
+
+`Arena` is a sealed Base type in the `Principal`/`Session` family: there is no
+literal, no constructor, and no `impl`; app code cannot mint one. There is no
+per-object `free`, in v1 or later.
+
+### The quota (sealed)
+
+The quota is spatial safety's allocation half and narrows CWE-770 **for region
+memory** (the GC's own heap stays uncapped). The sealed register lives in
+`check/defaults.go` and is pinned by a test:
+
+| Sealed constant | Value | Meaning |
+|---|---|---|
+| `DefaultRegionQuotaBytes` | 1 MiB | the quota when `arena.new` omits it; matches the transport's request-body bound |
+| `RegionQuotaCeilingBytes` | 64 MiB | the hard ceiling for any declared quota |
+| `RegionMaxAllocBytes` | 1 MiB | the largest single allocation |
+
+Three enforcement points: declaration (`arena.new` validates the quota), per
+allocation (`alloc`/`copy` check `sz >= 0`, `sz <= max-alloc`, and
+`sz <= quota - used`), and a static fold for literal sizes (a fast path, never
+the mechanism; the interpreter registry re-checks every case). Allocation is
+charged as fuel (one tick plus one per 64 bytes); `free_region` charges one
+fixed tick and refunds nothing, so a loop cannot allocate-and-free for free.
+
+### The escape checks
+
+Region membership is **flow-tracked** (no new type syntax): a `let` whose
+initializer is `a.copy(...)` or `a.alloc(...)` is tagged `@a`, and the tag
+propagates through a plain symbol and a field read. An ordinary constructor is
+GC. In v1 a region value may be stored only in a local of the body that owns the
+arena, or inside a flat record obtained by `a.copy(record)`.
+
+| Diagnostic | Fires when | Next move |
+|---|---|---|
+| `E_REGION_ESCAPE` | a region value is returned, stored in a GC record field, passed as a call argument, sent, spawned, written, audited, or flows into an untyped/opaque destination | copy out with an ordinary constructor first, or keep it body-local and free after the last read |
+| `E_REGION_CONTAINER` | a region value is placed in a `List` or `Map` (phase a: the element type cannot carry the tag) | copy out, or wait for region-typed containers (phase b) |
+| `E_REGION_QUOTA` | a non-positive quota, a quota above the ceiling, a negative/oversized allocation, or an allocation past the remaining bound | request a larger quota (≤ ceiling), or free and start fresh |
+| `E_REGION_DEAD` | a read or allocation after `free_region()`, or a second `free_region()` | copy out before freeing; write the free once |
+| `E_REGION_FORGE` | an attempt to name or construct an `Arena` outside `arena.new` | take `mem: ArenaCapability` and call `mem.new(quota)` |
+
+Liveness is tracked per program point inside the owning body, and a branch join
+fails closed: a value is dead after an `if` if **any** path freed it. The
+interpreter's registry is the runtime belt: an `Arena` used after its free, a
+double free, an allocation after free, or a read of a region value after free
+is a loud `E_REGION_DEAD` naming the region and both sites, never a silent
+alias. The runtime keeps a monotonic, never-reused `region_id` for exactly this
+diagnostic; a mint also prints one loud preamble line naming the quota, id, and
+source.
+
+### What this milestone does not do
+
+The Go interpreter's arena is a contract and a diagnostic surface, not a
+throughput win (`a.copy` is one copy) and the host GC still owns the heap. The C
+backend's real bump allocation and explicit region threading are milestone ③;
+region-typed containers (`R<@a, T>`) and deep region tags are milestone ④. GC
+memory is uncapped, cross-region copies do not exist, region transfer across
+threads is a named future, and there is no borrow checker anywhere in the
+design.
