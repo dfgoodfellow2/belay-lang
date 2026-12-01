@@ -1,0 +1,10 @@
+# testdata/arena/channel_send_region.belay — P7-002: a channel send is a
+# retention boundary, so it is a region sink. A region-owned value cannot be
+# laundered across `channels.send`; it is E_REGION_ESCAPE unless copied out.
+fn main(mem: ArenaCapability, channels: ChanCapability) -> Int {
+  let a: Arena = mem.new(4096)
+  let s: String = a.copy("hi")
+  let ch: chan<String> = channels.new(1)
+  let r = channels.send(ch, s)
+  0
+}

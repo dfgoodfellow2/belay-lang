@@ -64,6 +64,44 @@ func (c *checker) isArenaHandle(scope *Scope, name string) bool {
 	return ok && typeHead(sym.Type.Text) == "Arena"
 }
 
+// regionKey resolves a name that may be an Arena handle alias to the region
+// key registered by the original `arena.new` binding. The root binding is
+// itself a key; an alias (`a2 = a`) carries ArenaRef naming the root. It
+// returns "" for a name that names no known region.
+func (c *checker) regionKey(scope *Scope, name string) string {
+	if _, ok := c.regions[name]; ok {
+		return name
+	}
+	if sym, ok := scope.Lookup(name); ok && sym.ArenaRef != "" {
+		if _, ok := c.regions[sym.ArenaRef]; ok {
+			return sym.ArenaRef
+		}
+	}
+	return ""
+}
+
+// arenaAliasKey returns the region key an initializer names when it is an
+// Arena handle (or an alias of one), for the alias-aware flow environment.
+// It is "" for every other expression. A handle is NOT a region-owned value:
+// this key is used only to resolve Arena verbs, never as a Region tag.
+func (c *checker) arenaAliasKey(scope *Scope, e syntax.BodyExpr) string {
+	sym, ok := unparen(e).(*syntax.SymExpr)
+	if !ok {
+		return ""
+	}
+	head, _, tail := splitHead(sym.Name)
+	if tail {
+		return ""
+	}
+	if _, ok := c.regions[head]; ok && c.isArenaHandle(scope, head) {
+		return head
+	}
+	if s, ok := scope.Lookup(head); ok && s.ArenaRef != "" {
+		return s.ArenaRef
+	}
+	return ""
+}
+
 // arenaNewCall recognizes `arena.new([quota])`. It returns the literal quota
 // when one is given and foldable, and known=false for a symbolic quota. The
 // caller registers the region under the binding's name.
@@ -122,6 +160,12 @@ func (c *checker) regionOfExpr(scope *Scope, e syntax.BodyExpr) string {
 	case *syntax.CallBodyExpr:
 		sym, ok := x.Callee.(*syntax.SymExpr)
 		if !ok {
+			// A field-shaped callee (`(xs).get(0)`, `a.list(..).first()`)
+			// is an element read when its method is one; the receiver
+			// supplies the tag.
+			if f, isField := x.Callee.(*syntax.FieldBodyExpr); isField && isRegionElementRead(f.Name) {
+				return c.regionOfExpr(scope, f.Recv)
+			}
 			return ""
 		}
 		head, method, tail := splitHead(sym.Name)
@@ -132,6 +176,17 @@ func (c *checker) regionOfExpr(scope *Scope, e syntax.BodyExpr) string {
 				// the region, so the flow tag is the receiver's region just
 				// as for `a.copy`/`a.alloc`.
 				return head
+			}
+		}
+		// M-arc④: an element read out of a region container
+		// (`xs.get(i)`, `xs.first()`) hands out region-owned memory. It
+		// carries the container's region tag so escape and post-free reads
+		// are refused at check time exactly as the container's own reads are.
+		// (There is no `xs[i]` index syntax in the body grammar; `get`/
+		// `first` are the element-read forms.)
+		if tail && isRegionElementRead(method) {
+			if rsym, ok := scope.Lookup(head); ok && rsym.Region != "" {
+				return rsym.Region
 			}
 		}
 		// An ordinary constructor allocates in the GC: copy-out, always.
@@ -148,8 +203,35 @@ func (c *checker) regionOfExpr(scope *Scope, e syntax.BodyExpr) string {
 			return c.regionOfExpr(scope, x.Else.Result)
 		}
 		return ""
+	case *syntax.WhenExpr:
+		// A `when` join is the same fail-closed join as `if`: the result is
+		// region-owned if EITHER arm produces a region value, so an escape
+		// through the join is refused. (P7-004.)
+		thenR := ""
+		if x.Then != nil && x.Then.HasResult {
+			thenR = c.regionOfExpr(scope, x.Then.Result)
+		}
+		if thenR != "" {
+			return thenR
+		}
+		if x.Else != nil && x.Else.HasResult {
+			return c.regionOfExpr(scope, x.Else.Result)
+		}
+		return ""
 	}
 	return ""
+}
+
+// isRegionElementRead reports the collection verbs that hand out an element
+// (rather than a copied scalar such as `len`/`sum` or a fresh GC container).
+// An element read out of a region container is region memory: it carries the
+// container's region tag.
+func isRegionElementRead(method string) bool {
+	switch method {
+	case "get", "first", "at", "last":
+		return true
+	}
+	return false
 }
 
 // regionSink refuses a region value at a retention destination. kind is
@@ -399,12 +481,13 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		return false
 	}
 
-	r := c.regions[recv]
+	key := c.regionKey(scope, recv)
+	r := c.regions[key]
 
 	switch method {
 	case "list", "map":
 		if r != nil && r.dead {
-			c.regionRead(recv, x.Line, x.Col)
+			c.regionRead(key, x.Line, x.Col)
 			for _, a := range x.Args {
 				c.checkExpr(fs, scope, a, UnknownType(), "argument to `"+method+"`")
 			}
@@ -416,7 +499,7 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 			return Type{Text: "RegionBuf"}
 		}
 		if r != nil && r.dead {
-			c.regionRead(recv, x.Line, x.Col)
+			c.regionRead(key, x.Line, x.Col)
 			c.checkExpr(fs, scope, x.Args[0], IntType(), "size of `alloc`")
 			return Type{Text: "RegionBuf"}
 		}
@@ -430,11 +513,11 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 			return UnknownType()
 		}
 		if r != nil && r.dead {
-			c.regionRead(recv, x.Line, x.Col)
+			c.regionRead(key, x.Line, x.Col)
 			c.checkExpr(fs, scope, x.Args[0], UnknownType(), "value of `copy`")
 			return UnknownType()
 		}
-		if src := c.regionOfExpr(scope, x.Args[0]); src != "" && src != recv {
+		if src := c.regionOfExpr(scope, x.Args[0]); src != "" && src != key {
 			line, col := exprPos(x.Args[0])
 			c.add(belayerr.RegionEscape(line, col,
 				"a region value cannot be copied into a different region (E_REGION_ESCAPE)",
@@ -464,7 +547,7 @@ func (c *checker) checkArenaMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		}
 		if r.dead {
 			c.add(belayerr.RegionDead(x.Line, x.Col,
-				"region `"+recv+"` was already freed at "+r.freeSite+" (double free, E_REGION_DEAD)",
+				"region `"+key+"` was already freed at "+r.freeSite+" (double free, E_REGION_DEAD)",
 				"a second `free_region()` is a lifetime bug, not a no-op",
 				"there is no per-object free and no defer: write the free once",
 				"remove the duplicate `"+recv+".free_region()`"))

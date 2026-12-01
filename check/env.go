@@ -38,6 +38,13 @@ type Symbol struct {
 	// syntax), exactly as a DbScope derivation is. A region-tagged symbol may
 	// not escape the body that owns its arena.
 	Region string
+	// ArenaRef is the check-time region key when this binding is an ALIAS of
+	// an `arena.new` handle (`a2 = a`), or "" otherwise. It is deliberately
+	// distinct from Region: Region marks a value OWNED by a region (a copy or
+	// a container), while ArenaRef marks the handle that NAMES the region.
+	// Treating a handle as a region-owned value would wrongly refuse returning
+	// it at a sink; the resolver follows ArenaRef only for Arena verbs.
+	ArenaRef string
 }
 
 // Scope is a lexical environment. Scopes nest; a lookup that misses the

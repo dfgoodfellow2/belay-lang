@@ -1,0 +1,15 @@
+# testdata/arena/flow_free_arm3.belay — P7-005: a free in ANY `when` arm marks
+# the region dead after the join (fail-closed). Here the else arm frees through
+# the alias `a2`, so the later read of `x` (from region `a`) is E_REGION_DEAD.
+fn main(mem: ArenaCapability, flag: Bool) -> Int {
+  let a: Arena = mem.new(4096)
+  let a2 = a
+  let x: Int = a.copy(1)
+  when flag {
+    0
+  } else {
+    a2.free_region()
+  }
+  let y = x + 1
+  0
+}

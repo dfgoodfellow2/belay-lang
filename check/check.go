@@ -794,13 +794,18 @@ func (c *checker) checkBodyStmts(fs *FunctionSummary, scope *Scope, stmts []synt
 			// M-arc②: an `arena.new` binding registers its region; any other
 			// initializer inherits the region tag of its source (a copy or a
 			// region-tagged symbol). A plain constructor is GC (copy-out).
+			// An alias of an Arena handle (`a2 = a`) records ArenaRef so an
+			// Arena verb through the alias resolves to the same region (P7-003).
 			region := ""
+			arenaRef := ""
 			if quota, _, isNew := c.arenaNewCall(scope, st.Value); isNew {
 				c.registerRegion(st.Name, quota, st.Line, st.Col)
+			} else if ref := c.arenaAliasKey(scope, st.Value); ref != "" {
+				arenaRef = ref
 			} else {
 				region = c.regionOfExpr(scope, st.Value)
 			}
-			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col, Value: st.Value, Region: region})
+			scope.Define(Symbol{Name: st.Name, Type: typ, Kind: SymLocal, Line: st.Line, Col: st.Col, Value: st.Value, Region: region, ArenaRef: arenaRef})
 		case syntax.StmtExpr:
 			// A bare call used for its effect: the value is discarded, so
 			// any type is acceptable.
@@ -1086,14 +1091,22 @@ func (c *checker) checkWhenStatement(fs *FunctionSummary, scope *Scope, x *synta
 		c.add(operatorTypeError(x.CondLine, x.CondCol, cond, "Bool",
 			"`when` conditions are Bool citations: a Bool verb or a Bool symbol"))
 	}
+	// M-arc②: region liveness joins fail-closed across `when` arms exactly as
+	// it does across `if`: a region is dead after the join if ANY arm freed it.
+	pre := c.snapshotRegions()
 	c.pushAssume(x.Cond, x.CondLine, x.CondCol, false)
 	c.checkBranch(fs, scope, x.Then, "when branch")
 	c.popAssume()
-	if x.Else != nil {
-		c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
-		c.checkBranch(fs, scope, x.Else, "else branch of `when`")
-		c.popAssume()
+	afterThen := c.snapshotRegions()
+	if x.Else == nil {
+		c.mergeRegions(pre, afterThen)
+		return
 	}
+	c.restoreRegions(pre)
+	c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
+	c.checkBranch(fs, scope, x.Else, "else branch of `when`")
+	c.popAssume()
+	c.mergeRegions(afterThen, c.snapshotRegions())
 }
 
 // checkWhen checks a `when` condition citation and its branches. The condition
@@ -1110,14 +1123,23 @@ func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExp
 	}
 
 	c.pushAssume(x.Cond, x.CondLine, x.CondCol, false)
+	pre := c.snapshotRegions()
 	thenT := c.checkBranchAs(fs, scope, x.Then, "when branch", expected)
+	afterThen := c.snapshotRegions()
 	c.popAssume()
 	if x.Else == nil {
+		// A value-position `when` without an `else` produces Unit; the
+		// region join still must not presume a then-arm free did not happen.
+		c.mergeRegions(pre, afterThen)
 		return UnitType()
 	}
+	c.restoreRegions(pre)
 	c.pushAssume(x.Cond, x.CondLine, x.CondCol, true)
 	elseT := c.checkBranchAs(fs, scope, x.Else, "else branch of `when`", expected)
 	c.popAssume()
+	// Fail-closed join: a region freed in either arm is dead after the join
+	// (P7-004/P7-005). This mirrors checkIf exactly.
+	c.mergeRegions(afterThen, c.snapshotRegions())
 
 	if joined, ok := joinIfBranches(thenT, elseT); ok {
 		return joined
@@ -2687,6 +2709,12 @@ func (c *checker) checkChanMethod(fs *FunctionSummary, scope *Scope, x *syntax.C
 			return unitResult
 		}
 		got := c.checkExpr(fs, scope, x.Args[1], elem, "value argument to `"+head+".send`")
+		// M-arc②: a channel is a retention boundary, so `send` is a region
+		// sink exactly as `print`, a field, or a spawn argument is. A region
+		// value may not be laundered across a channel; copy it out first.
+		// (The runtime still clones at send as defense-in-depth, but the
+		// checker is the enforcement. See P7-002.)
+		c.regionSink(scope, x.Args[1], "argument 2 to `"+head+".send`", "escape")
 		c.checkFlowAt(scope, x.Args[1], got, elem, x.Line, x.Col,
 			"the element sink of `chan<"+elem.String()+">`")
 		return unitResult

@@ -1,0 +1,9 @@
+# testdata/arena/region_element_dead.belay — P7-001: an element read after the
+# container's region is freed is E_REGION_DEAD at check time. The element read
+# is a read of the container, so it is liveness-checked exactly as `xs.len()`.
+fn main(mem: ArenaCapability) -> Result<String, LookupError> {
+  let a: Arena = mem.new(4096)
+  let xs: List<String> = a.list(["hi"])
+  a.free_region()
+  xs.first()
+}

@@ -2410,11 +2410,35 @@ bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col) {
     return out;
 }
 
+/* bel_region_element_out is the element-read boundary for an arena-tagged
+ * container. A read after `free_region` is a loud E_REGION_DEAD in EVERY build
+ * (not only under BEL_REGION_DEBUG), because the element lives in the freed
+ * bump block and reading it is a use-after-free. A live region's element is
+ * deep-copied into the GC tier before it is returned, so the Result wrapper
+ * never points into region memory and outlives the region safely. */
+static bel_val bel_region_element_out(bel_gym *g, bel_val container, bel_val elem,
+                                      int line, int col) {
+    (void)g;
+    if (container.region != NULL) {
+        if (!container.region->alive) {
+            char msg[192];
+            const char *hints[2];
+            snprintf(msg, sizeof msg,
+                     "region #%u is dead (element read after free_region)",
+                     container.region->id);
+            hints[0] = "a region's death is wholesale: every element read from it is refused";
+            hints[1] = "copy the element out before `free_region()`, or read it earlier";
+            bel_die("E_REGION_DEAD", line, col, msg, hints, 2);
+        }
+        return bel_copy_value(NULL, elem);
+    }
+    return elem;
+}
+
 bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
     char msg[160];
     const char *hints[1];
     int64_t idx;
-    (void)g;
     if (i.tag != BEL_INT) {
         snprintf(msg, sizeof msg,
                  "`get` expects an Int index, got %s", bel_type_name(i));
@@ -2427,19 +2451,18 @@ bel_val bel_list_get(bel_gym *g, bel_val v, bel_val i, int line, int col) {
         return bel_enum(NULL, "Result", "err", 1,
                         bel_enum(NULL, "LookupError", "out_of_bounds", 0, bel_unit(NULL)));
     }
-    return bel_enum(NULL, "Result", "ok", 1, v.items[idx]);
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_region_element_out(g, v, v.items[idx], line, col));
 }
 
 bel_val bel_list_first(bel_gym *g, bel_val v, int line, int col) {
-    (void)g;
-    (void)line;
-    (void)col;
     if (v.nitems == 0) {
         /* Expected failure (M16): emptiness is data, so a miss is a value. */
         return bel_enum(NULL, "Result", "err", 1,
                         bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
-    return bel_enum(NULL, "Result", "ok", 1, v.items[0]);
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_region_element_out(g, v, v.items[0], line, col));
 }
 
 bel_val bel_list_sum(bel_gym *g, bel_val v, int line, int col) {

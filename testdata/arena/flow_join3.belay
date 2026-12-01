@@ -1,0 +1,10 @@
+# testdata/arena/flow_join3.belay — P7-004: a `when`-expression join must keep
+# the region tag. `x` may come from region `a` or region `b`; a region wins over
+# GC (fail-closed), so returning `x` is E_REGION_ESCAPE.
+fn main(mem: ArenaCapability, flag: Bool) -> String {
+  let a: Arena = mem.new(4096)
+  let b: Arena = mem.new(4096)
+  let x: String = when flag { a.copy("a") } else { b.copy("b") }
+  b.free_region()
+  x
+}

@@ -1,0 +1,14 @@
+# testdata/arena/region_element_escape.belay — P7-001: an element read out of a
+# region container (`xs.get(i)`) hands out region-owned memory. It carries the
+# container's region tag, so returning it out of the owning body is
+# E_REGION_ESCAPE, exactly as returning the container itself is.
+#
+# Expressibility caveat: the body grammar has no `xs[i]` index form; `get`/
+# `first` (and the `at`/`last` spellings the flow tag recognizes) are the
+# element-read forms.
+fn main(mem: ArenaCapability) -> Result<String, LookupError> {
+  let a: Arena = mem.new(4096)
+  let xs: List<String> = a.list(["hi"])
+  let r: Result<String, LookupError> = xs.get(0)
+  r
+}
