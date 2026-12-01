@@ -110,6 +110,10 @@ func (p *parser) parseFile() *File {
 				if d := p.parseBodyDecl(); d != nil {
 					f.Decls = append(f.Decls, d)
 				}
+			case "rows":
+				if d := p.parseRowsDecl(); d != nil {
+					f.Decls = append(f.Decls, d)
+				}
 			default:
 				p.fail(p.peek(), "expected a declaration",
 					"expected one of: module, use, role, body, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
@@ -646,6 +650,26 @@ func (p *parser) parseBodyDecl() *BodyDecl {
 		return nil
 	}
 	return &BodyDecl{Name: name, Fields: fields}
+}
+
+// parseRowsDecl parses the optional aggregate row schema `rows NAME { field:
+// Type ... }`. It reuses the struct field grammar, exactly like `body`, so a
+// row schema is reviewed like a record. `rows` is contextual: a field or
+// parameter may still be named `rows`.
+func (p *parser) parseRowsDecl() *RowsDecl {
+	p.next() // rows
+	name := p.expectIdent("rows schema name")
+	text, line, col, ok := p.parseDeclBody("rows body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewBodyLexerAt([]byte(text), line, col)}
+	fields := sub.parseStructFields(name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return &RowsDecl{Name: name, Fields: fields}
 }
 
 // parseTypeDecl parses `type NAME { field: Type ... }`. The body is captured

@@ -95,6 +95,10 @@ type CheckOptions struct {
 	// checker collect f's own `scope ... for` declarations; a project passes
 	// the shared table so a scope declared in one file resolves in another.
 	Scopes map[string]*ScopeInfo
+	// Rows is the optional aggregate row schema (IT-3 phase 2). A nil schema
+	// makes the checker collect f's own `rows` declaration; a project passes
+	// the shared schema so a `rows` declared in one file validates every file.
+	Rows *RowsSchema
 }
 
 // ModuleContext is the checker's per-file view of M19 modules. Visibility is
@@ -259,6 +263,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if scopes == nil {
 		scopes = collectScopes(f.Decls)
 	}
+	rowsSchema := opts.Rows
+	if rowsSchema == nil {
+		rowsSchema = collectRowsSchema(f.Decls)
+	}
 	mod := opts.Module
 	if mod == nil {
 		mod = standaloneModuleContext(f)
@@ -278,6 +286,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		roles:       roles,
 		scopes:      scopes,
 		roleScope:   buildRoleScope(scopes),
+		rowsSchema:  rowsSchema,
 		module:      mod,
 		verbParams:  verbParams,
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
@@ -437,6 +446,10 @@ type checker struct {
 	// role -> scope map. The map is the only source of `db.scoped(p)`'s type.
 	scopes    map[string]*ScopeInfo
 	roleScope map[string]string
+	// rowsSchema is the optional `rows NAME { ... }` declaration (IT-3 phase
+	// 2). When present, every aggregate field atom is validated at check time;
+	// nil keeps the runtime fail-closed field guard.
+	rowsSchema *RowsSchema
 	// hasPrincipal, principalRoles, and principalWrite describe the
 	// declaration currently being checked. R5 reads them to refuse an
 	// unscoped row verb in a handler that has identity.

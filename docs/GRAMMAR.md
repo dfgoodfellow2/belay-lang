@@ -5109,6 +5109,69 @@ reductions; scoped aggregates arrive with backend identity support, a named
 limit — the C backend refuses identity-bound programs (`E_BUILD`) today, so a
 `DbScope` aggregate never reaches C and is not silently miscompiled.
 
+### The fused `*_by` family (group the scoped set — keys sorted)
+
+The aggregate family's grouped counterpart is fused, not a separate grouping
+pipeline: an aggregate verb and its group key are one call, and the result is a
+deterministic `Map<String, Int>`. There is no `group_by` combinator and no
+lambda; the closed family grows by named verbs.
+
+| Receiver | Verb | Type | Empty set |
+|---|---|---|---|
+| `DbScope<S>` | `count_by(group)` | `Map<String, Int>` | `[:]` |
+| `DbScope<S>` | `sum_by(group, field)` | `Map<String, Int>` | `[:]` |
+| `DbScope<S>` | `avg_by(group, field)` | `Map<String, Int>` | `[:]` |
+| `DbScope<S>` | `min_by(group, field)` | `Map<String, Int>` | `[:]` |
+| `DbScope<S>` | `max_by(group, field)` | `Map<String, Int>` | `[:]` |
+| `DbRead` (raw) | `count_by_for(p, group)` | `Map<String, Int>` | `[:]` |
+| `DbRead` (raw) | `sum_by_for(p, group, field)` / `avg_by_for` / `min_by_for` / `max_by_for` | `Map<String, Int>` | `[:]` |
+
+**The scope does the proving here too.** A `*_by` verb reads exactly `rows()`'s
+set — same provider predicate, same role → scope derivation, same `live(p)`
+check, reads only. The anti-oracle carries over unchanged: a row outside the
+scope is not in any group, so a grouped aggregate cannot test whether it exists.
+The raw one-shots take a `Principal` exactly like `count_for`; a raw grouped
+aggregate with a `Principal` is `E_SCOPE` and without one `E_NO_IDENTITY` (R3).
+
+**Grouping happens in Go after the scoped fetch.** The group field is a field
+*name*, never SQL: every backend's `RowsFor` result is folded in memory, so the
+field name is injection-proof and a bad field cannot be hidden by SQL `NULL`
+semantics. This is the same discipline the ungrouped pushdown uses (its field
+also never reaches SQL).
+
+**Keys are String or Atom values, sorted.** v1 supports the row fields' existing
+key shapes: an `AtomValue` renders to its canonical string form (leading dot
+kept, e.g. `".sch1"`) and a `StringValue` to its text. Any other key shape is a
+fail-closed runtime stop, never a stringified Int or record. Keys are sorted
+lexicographically, so the insertion-ordered `Map` is byte-deterministic across
+runs and platforms (the gym determinism thesis). An empty set is an empty map.
+
+**`avg_by` truncates per group.** All arithmetic is `Int`; each group's
+`avg_by` is that group's `total / count` with Go's truncation toward zero (Q6),
+computed after the group is complete, so it never divides by zero.
+
+**The compile-time field check has landed (E_AGG_FIELD).** An optional `rows`
+declaration names the opaque row's schema:
+
+```belay
+rows Entry { id: Int, name: String, amount: Int, owner: Atom, school: Atom }
+```
+
+With a declared schema, **every** aggregate field atom — the folded field and
+the `*_by` group key alike — is validated at check time: a field the schema does
+not declare is `E_AGG_FIELD` naming the verb and the field (with the declared
+fields as a did-you-mean list), and a declared field of the wrong type is
+`E_AGG_TYPE` (a value field must be `Int`; a group key must be `Atom` or
+`String`). Without a schema the field remains dynamic at the seam and a bad
+field is the existing fail-closed runtime `E_RUNTIME`. One schema is used per
+program (the lexicographically smallest name when several files declare one);
+the Q5 deferral is resolved.
+
+**C backend: interpreter-only, a named limit.** There is no C-side `*_by`
+implementation. The C backend refuses identity-bound programs (`E_BUILD`), so a
+`DbScope` grouped aggregate never reaches C and is not silently miscompiled; the
+C aggregate surface stays the `List<Int>` reductions.
+
 ## IT-4 the iteration arc's honesty pass (the bounded forms are the tested truth)
 
 IT-4 closes the iteration arc by pinning the new surface in the red-team corpus
@@ -5137,18 +5200,18 @@ typed values in Go). These are availability/omission properties, not CWE rows.
 |---|---|
 | IT-1 collection loop | landed: effect-only, bounded by `len`, no early exit, deterministic order |
 | IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a header-budget affordability check, and a fail-closed guard in the interpreter and C (body work charges global fuel; mid-loop `E_FUEL` possible) |
-| IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity |
+| IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity; the fused `*_by` family (`count_by`/`sum_by`/`avg_by`/`min_by`/`max_by` and `_by_for`) with sorted `Map<String, Int>` keys; the optional `rows` schema and the compile-time `E_AGG_FIELD`/`E_AGG_TYPE` field check |
 | IT-4 fixtures, taxonomy, docs | landed: the corpus pins above, the taxonomy class, this honesty pass |
 | IT-5 run loop | design-only with Option B ratified: no `runloop` token and no parse surface until its determinism-and-accounting note lands |
 
-**Named, not silently dropped.** `group_by` is the next aggregate shape (key
-selector + per-group aggregate + map result); the compile-time `E_AGG_FIELD`
-check arrives with the optional `rows` schema; and the aggregate lemma pack
-(`sum(xs ++ ys) == sum(xs) + sum(ys)`, `min(xs) <= x`, `avg == sum / count`) is
-a future P3-monotone extension designed with the SMT owner. Joins and
-cross-scope reports remain out of the verb set. The C backend's aggregate
-surface is still the `List` reductions; scoped aggregates wait on backend
-identity support, a named limit.
+**Named, not silently dropped.** SQL `GROUP BY` and cross-scope reports remain
+out of the verb set: the fused `*_by` family is the language's grouping surface,
+and a report over two scopes is still a future verb with its own checker work.
+The aggregate lemma pack (`sum(xs ++ ys) == sum(xs) + sum(ys)`, `min(xs) <= x`,
+`avg == sum / count`) is a future P3-monotone extension designed with the SMT
+owner. Joins remain out. The C backend's aggregate surface is still the `List`
+reductions; scoped aggregates (grouped or not) wait on backend identity support,
+a named limit.
 
 
 ## M-arc② the ArenaCapability (confined regions beside the GC)

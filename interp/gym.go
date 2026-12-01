@@ -621,7 +621,8 @@ func capabilityMethods(kind string) []string {
 // is not declared by the Base interfaces (the interface grammar has no type
 // parameters), so the world table adds it for every db head.
 var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "update_for", "delete_for",
-	"sum_for", "avg_for", "min_for", "max_for"}
+	"sum_for", "avg_for", "min_for", "max_for",
+	"count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for"}
 
 func methodSignature(kind, method string) string {
 	sigs := map[string]string{
@@ -650,6 +651,11 @@ func methodSignature(kind, method string) string {
 		"db.avg_for":        "avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
 		"db.min_for":        "min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
 		"db.max_for":        "max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>",
+		"db.count_by_for":   "count_by_for(p: Principal<R>, group: Atom) -> Map<String, Int>",
+		"db.sum_by_for":     "sum_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
+		"db.avg_by_for":     "avg_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
+		"db.min_by_for":     "min_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
+		"db.max_by_for":     "max_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
 		"db.update_for":     "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
 		"db.delete_for":     "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
 		"clock.now":         "now() -> Int",
@@ -937,6 +943,38 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		op := strings.TrimSuffix(method, "_for")
 		value, status := c.g.db.AggregateFor(c.g.scopeFromPrincipal(p), c.g.nowMillis(), op, field)
 		return aggValue(method, value, status, field, line, col)
+	case "count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for":
+		// IT-3 phase 2: the raw grouped one-shots beside count_for. R3 applies
+		// exactly as for the ungrouped one-shots: the Principal is mandatory,
+		// and the row set is the same scope-derived set rows_for uses. The
+		// grouping is the shared in-memory fold, never SQL.
+		op := strings.TrimSuffix(strings.TrimSuffix(method, "_for"), "_by")
+		want := 2
+		if op != "count" {
+			want = 3
+		}
+		if err := wantArgs(c.kind, method, args, want, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		group, err := aggFieldArg(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		valueField := ""
+		if want == 3 {
+			valueField, err = aggFieldArg(c.kind, method, args, 2, line, col)
+			if err != nil {
+				return nil, err
+			}
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		rows := c.g.db.RowsFor(sv, c.g.nowMillis())
+		groups, bad, status := groupScopedRows(rows, op, group, valueField)
+		return groupValue(method, groups, bad, status, line, col)
 	case "row_for":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err

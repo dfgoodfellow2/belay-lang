@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"sort"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -79,6 +80,36 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		}
 		value, status := g.db.AggregateFor(sv, g.nowMillis(), method, field)
 		return aggValue(method, value, status, field, line, col)
+	case "count_by", "sum_by", "avg_by", "min_by", "max_by":
+		// The fused grouped family (IT-3 phase 2): fold each group of the
+		// scoped set and return `Map<String, Int>` keyed by the group field's
+		// value. The grouping happens in Go after the scoped fetch, so the
+		// field name never touches SQL and the row set is exactly rows()'s
+		// set. Keys are sorted lexicographically for determinism (the gym
+		// thesis); an empty set is an empty map, and a bad group/value field
+		// is a fail-closed E_RUNTIME, never a silently skipped row.
+		op := strings.TrimSuffix(method, "_by")
+		want := 1
+		if op != "count" {
+			want = 2
+		}
+		if err := wantArgs("DbScope", method, args, want, line, col); err != nil {
+			return nil, err
+		}
+		group, err := aggFieldArg("DbScope", method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		valueField := ""
+		if want == 2 {
+			valueField, err = aggFieldArg("DbScope", method, args, 1, line, col)
+			if err != nil {
+				return nil, err
+			}
+		}
+		rows := g.db.RowsFor(sv, g.nowMillis())
+		groups, bad, status := groupScopedRows(rows, op, group, valueField)
+		return groupValue(method, groups, bad, status, line, col)
 	case "row":
 		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
 			return nil, err
@@ -130,7 +161,7 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 	}
 	return nil, belayerr.Runtime(line, col,
 		"`DbScope` has no method `"+method+"`",
-		"available: rows, row(id), count, sum(field), avg(field), min(field), max(field), update(id, row), delete(id), narrow")
+		"available: rows, row(id), count, sum(field), avg(field), min(field), max(field), count_by(group), sum_by(group, field), avg_by(group, field), min_by(group, field), max_by(group, field), update(id, row), delete(id), narrow")
 }
 
 // aggFieldArg reads the atom field selector of an aggregate verb. `sum(.amount)`
@@ -183,4 +214,110 @@ func aggValue(method string, value int64, status AggStatus, field string, line, 
 		return IntValue(value), nil
 	}
 	return resultOK(IntValue(value)), nil
+}
+
+// groupKeyString renders a row field value as a group key. v1 supports the
+// String and Atom shapes (the row fields' existing value shapes); an AtomValue
+// keeps its leading dot, its canonical string form. Any other shape is not a
+// key, so the caller fails closed rather than stringifying an Int or a record.
+func groupKeyString(v Value) (string, bool) {
+	switch x := v.(type) {
+	case StringValue:
+		return string(x), true
+	case AtomValue:
+		return string(x), true
+	}
+	return "", false
+}
+
+// groupScopedRows groups rows by groupField and folds aggField per group. It
+// is the shared in-memory grouped fold: every backend's RowsFor result goes
+// through it, so the row set is exactly the scoped set. op is one of count,
+// sum, avg, min, max. The returned bad field is empty on success; an empty row
+// set returns an empty map and AggEmpty. A missing/unsupported group field or a
+// non-Int value field is AggBadField with the offending field name — the fold
+// never skips a row, because skipping would turn a type error into a wrong
+// number. `avg` truncates toward zero per group (Q6), after the group's total
+// and count are known, so it never divides by zero.
+func groupScopedRows(rows []*RowValue, op, groupField, aggField string) (map[string]int64, string, AggStatus) {
+	groups := make(map[string]int64)
+	if len(rows) == 0 {
+		return groups, "", AggEmpty
+	}
+	counts := make(map[string]int64)
+	for _, row := range rows {
+		if row == nil {
+			return nil, groupField, AggBadField
+		}
+		gv, ok := row.Fields[groupField]
+		if !ok {
+			return nil, groupField, AggBadField
+		}
+		key, ok := groupKeyString(gv)
+		if !ok {
+			return nil, groupField, AggBadField
+		}
+		counts[key]++
+		if op == "count" {
+			groups[key] = counts[key]
+			continue
+		}
+		n, ok := rowInt(row, aggField)
+		if !ok {
+			return nil, aggField, AggBadField
+		}
+		cur, seen := groups[key]
+		if !seen {
+			groups[key] = n
+			continue
+		}
+		switch op {
+		case "sum", "avg":
+			groups[key] = int64(uint64(cur) + uint64(n))
+		case "min":
+			if n < cur {
+				groups[key] = n
+			}
+		case "max":
+			if n > cur {
+				groups[key] = n
+			}
+		}
+	}
+	if op == "avg" {
+		for key, total := range groups {
+			groups[key] = total / counts[key]
+		}
+	}
+	return groups, "", AggValue
+}
+
+// groupValue maps a grouped fold to a `Map<String, Int>`. Keys are sorted
+// lexicographically so the insertion-ordered map is deterministic across runs
+// and platforms. An empty set is an empty map (never a sentinel). A bad field
+// stops the run (E_RUNTIME) and names the verb and field; the runtime never
+// silently drops a row or a group.
+func groupValue(method string, groups map[string]int64, badField string, status AggStatus, line, col int) (Value, *belayerr.Err) {
+	if status == AggBadField {
+		return nil, belayerr.Runtime(line, col,
+			"`"+method+"` needs a String/Atom group field and an Int value field; `."+badField+"` is missing or has the wrong type", []string{
+				"the group field's value must be a String or an Atom: it becomes the map key",
+				"the folded value field must be Int on every in-scope row",
+				"aggregates never skip a non-conforming row: that would be a wrong number",
+				"declare a `rows` schema for a compile-time field check, or select declared fields",
+			}...)
+	}
+	if status == AggEmpty {
+		return MapValue{}, nil
+	}
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make(MapValue, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, MapEntryValue{Key: StringValue(key), Value: IntValue(groups[key])})
+	}
+	return out, nil
 }

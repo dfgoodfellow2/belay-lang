@@ -267,6 +267,20 @@ const (
 	// recursion as the two bounded alternatives.
 	ELoopUnbounded Code = "E_LOOP_UNBOUNDED"
 
+	// EAggField reports an aggregate field atom that is not in the declared
+	// row schema (IT-3 phase 2, the Q5 deferral resolved). Without a `rows`
+	// schema the field is dynamic and a bad field is a runtime stop; with one,
+	// the field reference is checked before the program runs. The diagnostic
+	// names the verb and the field, and lists the declared fields.
+	EAggField Code = "E_AGG_FIELD"
+
+	// EAggType reports an aggregate field that exists in the declared row
+	// schema but has the wrong type: a `sum`/`avg`/`min`/`max` value field
+	// must be `Int`, and a `*_by` group field must be `Atom` or `String` (the
+	// v1 key shapes). It is distinct from E_AGG_FIELD so an agent can tell a
+	// typo from a type error.
+	EAggType Code = "E_AGG_TYPE"
+
 	// ERegionEscape reports a region-owned value flowing into a position that
 	// outlives its region (M-arc②): a return, a GC record field, a call
 	// argument, a channel send, a spawn argument, a DB write, an audit record,
@@ -1461,6 +1475,34 @@ func NoIdentityAggregate(line, col int, capability, method string, hints ...stri
 	return newErr(ENoIdentity, line, col,
 		"`"+capability+"."+method+"` is an aggregate, but the declaration has no Principal to scope it (R3)",
 		hints)
+}
+
+// AggField builds E_AGG_FIELD for an aggregate field atom that is not in the
+// declared row schema (IT-3 phase 2). verb names the spelling (`sum_by`) and
+// field is the atom's bare field name. declared lists the schema's fields for a
+// did-you-mean repair.
+func AggField(line, col int, verb, field string, declared []string, hints ...string) *Err {
+	hs := make([]string, 0, len(hints)+2)
+	if len(declared) > 0 {
+		hs = append(hs, "declared fields: "+strings.Join(declared, ", "))
+	}
+	hs = append(hs, "name a field the `rows` schema declares, or add it to the schema")
+	hs = append(hs, hints...)
+	return newErr(EAggField, line, col,
+		"`"+verb+"` names field `."+field+"`, which the declared `rows` schema does not declare", hs)
+}
+
+// AggType builds E_AGG_TYPE for an aggregate field whose declared schema type
+// cannot serve the verb: a numeric aggregate needs `Int`, a grouped key needs
+// `Atom` or `String`.
+func AggType(line, col int, verb, field, got, want string, hints ...string) *Err {
+	hs := []string{
+		"`" + verb + "` requires `" + want + "` for `." + field + "`; the declared type is `" + got + "`",
+		"select a field of the right type, or change the schema",
+	}
+	hs = append(hs, hints...)
+	return newErr(EAggType, line, col,
+		"`"+verb+"` cannot use field `."+field+"` of declared type `"+got+"`", hs)
 }
 
 // NoIdentityRoute builds the M36b world-blanket E_NO_IDENTITY diagnostic: a

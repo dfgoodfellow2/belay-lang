@@ -268,3 +268,178 @@ func TestAggregateDeterministic(t *testing.T) {
 		t.Fatalf("nondeterministic fuel: %d vs %d", first.steps, second.steps)
 	}
 }
+
+// TestGroupedAggregatesOwnerCorrect pins the central grouped-family claim: the
+// groups are exactly the rows the scope already admits. s1 owns only sch1 rows;
+// admin sees both schools. Keys are sorted, so the rendered map is stable.
+func TestGroupedAggregatesOwnerCorrect(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	s2 := bindPrincipal(t, g, "other@demo.belay")
+	admin := bindPrincipal(t, g, "admin@demo.belay")
+
+	cases := []struct {
+		name string
+		p    PrincipalValue
+		want string
+	}{
+		{"s1", s1, `[".sch1": 4]`},
+		{"s2", s2, `[".sch1": 4, ".sch2": 2]`},
+		{"admin", admin, `[".sch1": 8, ".sch2": 2]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := db.Call("count_by_for", []Value{tc.p, AtomValue(".school")}, 1, 1)
+			if err != nil {
+				t.Fatalf("count_by_for: %v", err)
+			}
+			if got := Render(v); got != tc.want {
+				t.Fatalf("count_by(.school) = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGroupedAggregateAntiOracle pins the anti-oracle: a cross-scope row is not
+// in the set, so it cannot influence any group. s1's grouped sum equals the
+// manual fold of s1's own rows and never contains a sch2 key.
+func TestGroupedAggregateAntiOracle(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	sv := g.scopeFromPrincipal(s1)
+
+	var want int64
+	for _, row := range g.db.RowsFor(sv, g.nowMillis()) {
+		n, ok := rowInt(row, "value")
+		if !ok {
+			t.Fatalf("seed row lost its Int value field")
+		}
+		want += n
+	}
+	v, err := db.Call("sum_by_for", []Value{s1, AtomValue(".school"), AtomValue(".value")}, 1, 1)
+	if err != nil {
+		t.Fatalf("sum_by_for: %v", err)
+	}
+	m := v.(MapValue)
+	if len(m) != 1 || m[0].Key != StringValue(".sch1") {
+		t.Fatalf("s1 groups = %s, want only .sch1", Render(v))
+	}
+	if got := int64(m[0].Value.(IntValue)); got != want {
+		t.Fatalf("s1 sum_by(.school, .value) = %d, want %d (its own rows)", got, want)
+	}
+}
+
+// TestGroupedAggregateEmptySet pins the honest empty case: an expired scope sees
+// nothing, so every grouped verb returns an empty Map, never a sentinel.
+func TestGroupedAggregateEmptySet(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
+
+	for _, op := range []string{"count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for"} {
+		args := []Value{expired, AtomValue(".school")}
+		if op != "count_by_for" {
+			args = append(args, AtomValue(".value"))
+		}
+		v, err := db.Call(op, args, 1, 1)
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		if got := Render(v); got != "[:]" {
+			t.Fatalf("%s(empty) = %s, want [:]", op, got)
+		}
+	}
+}
+
+// TestGroupedAvgTruncatesPerGroup pins Q6 consistency: avg truncates toward
+// zero per group after that group's total/count are known. The synthetic rows
+// make the truncation explicit (7/2 -> 3 and -7/2 -> -3, not -4).
+func TestGroupedAvgTruncatesPerGroup(t *testing.T) {
+	rows := []*RowValue{
+		{Fields: map[string]Value{"g": AtomValue(".a"), "n": IntValue(7)}},
+		{Fields: map[string]Value{"g": AtomValue(".a"), "n": IntValue(4)}},
+		{Fields: map[string]Value{"g": AtomValue(".b"), "n": IntValue(-7)}},
+		{Fields: map[string]Value{"g": AtomValue(".b"), "n": IntValue(4)}},
+	}
+	groups, bad, status := groupScopedRows(rows, "avg", "g", "n")
+	if status != AggValue || bad != "" {
+		t.Fatalf("status = %v bad = %q, want AggValue", status, bad)
+	}
+	if groups[".a"] != 5 || groups[".b"] != -1 {
+		t.Fatalf("avg groups = %v, want .a=5 (11/2), .b=-1 (-3/2 truncated)", groups)
+	}
+}
+
+// TestGroupedAggregateSortedKeys pins the determinism thesis: map keys are
+// sorted lexicographically, not insertion- or hash-ordered.
+func TestGroupedAggregateSortedKeys(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	admin := bindPrincipal(t, g, "admin@demo.belay")
+
+	v, err := db.Call("sum_by_for", []Value{admin, AtomValue(".school"), AtomValue(".value")}, 1, 1)
+	if err != nil {
+		t.Fatalf("sum_by_for: %v", err)
+	}
+	m := v.(MapValue)
+	if len(m) != 2 {
+		t.Fatalf("groups = %s, want two schools", Render(v))
+	}
+	if m[0].Key != StringValue(".sch1") || m[1].Key != StringValue(".sch2") {
+		t.Fatalf("keys = %v, %v, want .sch1 then .sch2", m[0].Key, m[1].Key)
+	}
+	again, _ := db.Call("sum_by_for", []Value{admin, AtomValue(".school"), AtomValue(".value")}, 1, 1)
+	if Render(again) != Render(v) {
+		t.Fatalf("grouped aggregate is nondeterministic: %s vs %s", Render(v), Render(again))
+	}
+}
+
+// TestGroupedAggregateOneShotMatchesScope pins the receiver/one-shot agreement:
+// `s.count_by(g)` and `db.count_by_for(p, g)` are the same fold of the same set.
+func TestGroupedAggregateOneShotMatchesScope(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	sv := g.scopeFromPrincipal(s1)
+	in := &Interp{gym: g}
+
+	for _, op := range []string{"count_by", "sum_by", "avg_by", "min_by", "max_by"} {
+		args := []Value{AtomValue(".school")}
+		if op != "count_by" {
+			args = append(args, AtomValue(".value"))
+		}
+		recv, err := in.dispatchScope(sv, op, args, 1, 1)
+		if err != nil {
+			t.Fatalf("scope %s: %v", op, err)
+		}
+		forArgs := append([]Value{s1}, args...)
+		oneShot, err := db.Call(op+"_for", forArgs, 1, 1)
+		if err != nil {
+			t.Fatalf("%s_for: %v", op, err)
+		}
+		if Render(recv) != Render(oneShot) {
+			t.Fatalf("%s = %s, %s_for = %s", op, Render(recv), op, Render(oneShot))
+		}
+	}
+}
+
+// TestGroupedAggregateBadFieldFailsClosed pins the runtime field stop for the
+// grouped family: a non-Int value field and a non-key group field are
+// E_RUNTIME, never a skipped row or a stringified Int.
+func TestGroupedAggregateBadFieldFailsClosed(t *testing.T) {
+	g := NewGym(1, nil)
+	db := capOf(t, g, "DbCapability")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+
+	if _, err := db.Call("sum_by_for", []Value{s1, AtomValue(".school"), AtomValue(".name")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+		t.Fatalf("sum_by(.school, .name) = %v, want E_RUNTIME", err)
+	}
+	if _, err := db.Call("count_by_for", []Value{s1, AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+		t.Fatalf("count_by(.value) = %v, want E_RUNTIME (Int is not a key)", err)
+	}
+	if _, err := db.Call("sum_by_for", []Value{s1, AtomValue(".nonesuch"), AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+		t.Fatalf("sum_by(.nonesuch, .value) = %v, want E_RUNTIME", err)
+	}
+}

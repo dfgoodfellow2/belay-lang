@@ -144,3 +144,187 @@ func TestListAggregateRequiresIntElements(t *testing.T) {
 		})
 	}
 }
+
+// rowsSchema is the declaration every positive/negative field-check test uses.
+const rowsSchema = `rows Entry {
+  id: Int
+  name: String
+  value: Int
+  owner: Atom
+  school: Atom
+}
+`
+
+// TestGroupedAggregateSurfaceChecksClean is the positive control for the fused
+// `*_by` family: every verb types as Map<String, Int> on both the scope receiver
+// and the `_for` one-shots, and a declared schema accepts the real fields.
+func TestGroupedAggregateSurfaceChecksClean(t *testing.T) {
+	src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
+{
+  let s = db.scoped(p)
+  let a: Map<String, Int> = s.count_by(.school)
+  let b: Map<String, Int> = s.sum_by(.school, .value)
+  let c: Map<String, Int> = s.avg_by(.school, .value)
+  let d: Map<String, Int> = s.min_by(.school, .value)
+  let e: Map<String, Int> = s.max_by(.school, .value)
+  let f: Map<String, Int> = db.count_by_for(p, .school)
+  let g: Map<String, Int> = db.sum_by_for(p, .school, .value)
+  let h: Map<String, Int> = db.avg_by_for(p, .school, .value)
+  let i: Map<String, Int> = db.min_by_for(p, .school, .value)
+  let j: Map<String, Int> = db.max_by_for(p, .school, .value)
+  let _ = a
+  let _ = b
+  let _ = c
+  let _ = d
+  let _ = e
+  let _ = f
+  let _ = g
+  let _ = h
+  let _ = i
+  let _ = j
+  s.count_by(.school)
+}
+`
+	if res := checkSource(t, src); len(res.Errors) != 0 {
+		t.Fatalf("grouped aggregate surface errors = %v, want none", res.Errors)
+	}
+}
+
+// TestAggFieldUndeclaredIsCompileError pins E_AGG_FIELD: with a declared rows
+// schema, a field the schema does not declare is rejected at check time. Both
+// the value position and the group position are checked.
+func TestAggFieldUndeclaredIsCompileError(t *testing.T) {
+	cases := []struct {
+		name  string
+		call  string
+		field string
+	}{
+		{"value", "s.sum(.nonesuch)", "nonesuch"},
+		{"group", "s.count_by(.nonesuch)", "nonesuch"},
+		{"grouped_value", "s.sum_by(.school, .nonesuch)", "nonesuch"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  let _ = ` + tc.call + `
+  0
+}
+`
+			res := checkSource(t, src)
+			errs := errorsWithCode(res.Errors, belayerr.EAggField)
+			if len(errs) != 1 {
+				t.Fatalf("%s E_AGG_FIELD = %d, want 1: %v", tc.call, len(errs), res.Errors)
+			}
+			joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+			if !strings.Contains(joined, tc.field) {
+				t.Errorf("diagnostic should name field %q: %s", tc.field, joined)
+			}
+			if !strings.Contains(joined, "value") {
+				t.Errorf("diagnostic should list declared fields: %s", joined)
+			}
+		})
+	}
+}
+
+// TestAggFieldWrongTypeIsCompileError pins E_AGG_TYPE: a declared field of the
+// wrong type is a check-time type error, not a runtime surprise.
+func TestAggFieldWrongTypeIsCompileError(t *testing.T) {
+	cases := []struct {
+		name string
+		call string
+	}{
+		{"value_string", "s.sum(.name)"},
+		{"group_int", "s.count_by(.value)"},
+		{"grouped_value_string", "s.sum_by(.school, .name)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  let _ = ` + tc.call + `
+  0
+}
+`
+			res := checkSource(t, src)
+			if len(errorsWithCode(res.Errors, belayerr.EAggType)) != 1 {
+				t.Fatalf("%s E_AGG_TYPE = %v, want 1: %v", tc.call, errorsWithCode(res.Errors, belayerr.EAggType), res.Errors)
+			}
+		})
+	}
+}
+
+// TestAggFieldWithoutSchemaStaysDynamic pins the Q5 fallback: without a `rows`
+// declaration a bad field is not a check error; the runtime field guard owns it.
+func TestAggFieldWithoutSchemaStaysDynamic(t *testing.T) {
+	src := `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.sum(.nonesuch)
+}
+`
+	res := checkSource(t, src)
+	if hasCode(res.Errors, belayerr.EAggField) || hasCode(res.Errors, belayerr.EAggType) {
+		t.Fatalf("no schema must stay dynamic, got %v", res.Errors)
+	}
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected errors without a schema: %v", res.Errors)
+	}
+}
+
+// TestRawGroupedAggregateIdentity pins R3/R5 for the grouped family: without a
+// Principal a raw grouped aggregate is E_NO_IDENTITY; with one it is E_SCOPE.
+func TestRawGroupedAggregateIdentity(t *testing.T) {
+	t.Run("no_identity", func(t *testing.T) {
+		res := checkSource(t, `fn report(db: DbRead) -> Map<String, Int>
+{
+  db.count_by(.school)
+}
+`)
+		errs := errorsWithCode(res.Errors, belayerr.ENoIdentity)
+		var agg *belayerr.Err
+		for _, e := range errs {
+			if strings.Contains(e.Msg, "aggregate") {
+				agg = e
+				break
+			}
+		}
+		if agg == nil {
+			t.Fatalf("raw count_by E_NO_IDENTITY = %d, want the grouped-aggregate diagnostic: %v", len(errs), res.Errors)
+		}
+		joined := agg.Msg + "\n" + strings.Join(agg.Hints, "\n")
+		for _, want := range []string{"Principal", "scoped(p)", "count_by_for"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("diagnostic missing %q:\n%s", want, joined)
+			}
+		}
+	})
+	t.Run("scope", func(t *testing.T) {
+		res := checkSource(t, `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
+{
+  db.count_by(.school)
+}
+`)
+		errs := errorsWithCode(res.Errors, belayerr.EScope)
+		if len(errs) != 1 {
+			t.Fatalf("raw count_by with Principal E_SCOPE = %d, want 1: %v", len(errs), res.Errors)
+		}
+	})
+}

@@ -63,6 +63,53 @@ func mergeScopes(dst, other map[string]*ScopeInfo) {
 	}
 }
 
+// RowsSchema is the checker's view of an optional `rows NAME { ... }`
+// declaration (IT-3 phase 2). Fields maps each declared field name to its
+// canonical type; Order preserves declaration order for diagnostics. At most
+// one schema is used per program: collectRowsSchema and mergeRowsSchema pick
+// the lexicographically smallest name deterministically, so two files that
+// declare different schemas do not make the check nondeterministic.
+type RowsSchema struct {
+	Name   string
+	Fields map[string]Type
+	Order  []string
+}
+
+// collectRowsSchema indexes this file's rows declaration, if any. A nil result
+// means no schema is declared and aggregate field references stay dynamic.
+func collectRowsSchema(decls []syntax.Decl) *RowsSchema {
+	var out *RowsSchema
+	for _, d := range decls {
+		x, ok := d.(*syntax.RowsDecl)
+		if !ok {
+			continue
+		}
+		if out != nil && out.Name <= x.Name {
+			continue
+		}
+		fields := make(map[string]Type, len(x.Fields))
+		order := make([]string, 0, len(x.Fields))
+		for _, f := range x.Fields {
+			fields[f.Name] = FromSyntax(f.Type)
+			order = append(order, f.Name)
+		}
+		out = &RowsSchema{Name: x.Name, Fields: fields, Order: order}
+	}
+	return out
+}
+
+// mergeRowsSchema merges another file's schema into dst, keeping the
+// lexicographically smallest name so the project-wide choice is deterministic.
+func mergeRowsSchema(dst, other *RowsSchema) *RowsSchema {
+	if other == nil {
+		return dst
+	}
+	if dst == nil || other.Name < dst.Name {
+		return other
+	}
+	return dst
+}
+
 // buildRoleScope derives the role -> scope map. A role has at most one scope in
 // M36; a duplicate is a declaration defect reported by checkScopeDecls and the
 // lexicographically first name wins here, deterministically.
@@ -570,18 +617,36 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
 			return UnknownType(), true
 		}
-		c.checkAggField(fs, scope, x, 1, method)
+		c.checkAggField(fs, scope, x, 1, method, aggValueField)
 		if method == "sum_for" {
 			return IntType(), true
 		}
 		return ResultType(IntType(), LookupErrorType()), true
+	case "count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for":
+		// IT-3 phase 2: the raw grouped one-shots beside count_for. R3 applies
+		// exactly as for the ungrouped one-shots: the Principal scopes the set.
+		// The result is Map<String, Int>; the group field is checked before the
+		// folded value field.
+		if method == "count_by_for" {
+			c.expectArgs(x, method, 2)
+		} else {
+			c.expectArgs(x, method, 3)
+		}
+		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
+			return UnknownType(), true
+		}
+		c.checkAggField(fs, scope, x, 1, method, aggGroupField)
+		if method != "count_by_for" {
+			c.checkAggField(fs, scope, x, 2, method, aggValueField)
+		}
+		return MapType(StringType(), IntType()), true
 	case "sum", "avg", "min", "max":
 		// IT-3 Q12/R3: a raw aggregate has no scope, so it cannot prove its row
 		// set. With a Principal in the declaration the repair is the scoped
 		// receiver (E_SCOPE); without one the aggregate has no identity at all
 		// (E_NO_IDENTITY). There is no unscoped aggregate verb.
 		c.expectArgs(x, method, 1)
-		c.checkAggField(fs, scope, x, 0, method)
+		c.checkAggField(fs, scope, x, 0, method, aggValueField)
 		if c.hasPrincipal {
 			scopeHint := "scope: " + c.currentScopeHint()
 			if c.currentScopeHint() == "" {
@@ -602,6 +667,33 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 			return IntType(), true
 		}
 		return ResultType(IntType(), LookupErrorType()), true
+	case "count_by", "sum_by", "avg_by", "min_by", "max_by":
+		// A raw grouped aggregate has no scope to prove its set, exactly like
+		// `db.sum(...)`. With a Principal the repair is the scoped receiver or
+		// the `_by_for` one-shot (E_SCOPE); without one there is no identity
+		// (E_NO_IDENTITY). The grouped family is never a raw unscoped verb.
+		want := 1
+		if method != "count_by" {
+			want = 2
+		}
+		c.expectArgs(x, method, want)
+		c.checkAggField(fs, scope, x, 0, method, aggGroupField)
+		if method != "count_by" {
+			c.checkAggField(fs, scope, x, 1, method, aggValueField)
+		}
+		if c.hasPrincipal {
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"`"+head+"."+method+"(...)` is an unscoped grouped aggregate; `"+head+"` is identity-bound (R5)",
+				"`let s = db.scoped(p)` then `s."+method+"(...)`",
+				"or `db."+method+"_for(p, ...)` for a one-shot call",
+				"the aggregate's row set is the scope's set: there is no unscoped aggregate"))
+		} else {
+			c.add(belayerr.NoIdentityAggregate(x.Line, x.Col, head, method,
+				"a grouped aggregate reads rows, so it needs a Principal (R3)",
+				"add `p: Principal<Role>` and `let s = db.scoped(p)`; then `s."+method+"(...)`",
+				"or `db."+method+"_for(p, ...)` for a one-shot call"))
+		}
+		return MapType(StringType(), IntType()), true
 	case "row_for":
 		c.expectArgs(x, method, 2)
 		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
@@ -678,11 +770,24 @@ func (c *checker) checkPrincipalArg(fs *FunctionSummary, scope *Scope, x *syntax
 	return info, true
 }
 
+// aggFieldKind distinguishes the two field positions of the aggregate family:
+// a value field is folded and must be Int, while a group field becomes a map
+// key and must be Atom or String (the v1 key shapes).
+type aggFieldKind int
+
+const (
+	aggValueField aggFieldKind = iota
+	aggGroupField
+)
+
 // checkAggField checks the atom field selector of an aggregate verb (IT-3).
 // `s.sum(.amount)` names a row column with an atom, consistent with the
-// contract-arg discipline. A String expression is refused now; whether the atom
-// is a declared field is the optional schema's job (the named later phase).
-func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string) {
+// contract-arg discipline. A String expression is refused now. When a `rows`
+// schema is declared the atom is also validated at check time: an undeclared
+// field is E_AGG_FIELD and a wrongly typed field is E_AGG_TYPE. Without a
+// schema the field stays dynamic and a bad field is the runtime fail-closed
+// E_RUNTIME (the original IT-3 behavior).
+func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind) {
 	if idx >= len(x.Args) {
 		return
 	}
@@ -697,6 +802,38 @@ func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.Cal
 			"`"+method+"` selects a field with an atom literal, e.g. `s."+method+"(.amount)`",
 			"the field names a row column; it is not a String expression")
 		c.add(e)
+		return
+	}
+	c.checkAggSchema(x, idx, method, kind)
+}
+
+// checkAggSchema validates a literal atom field selector against the optional
+// `rows` schema. Only a literal is checkable: a variable Atom is dynamic by
+// construction and keeps the runtime guard. The group field is held to the v1
+// key shapes (Atom/String); a folded value field must be Int.
+func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind) {
+	if c.rowsSchema == nil || idx >= len(x.Args) {
+		return
+	}
+	atom, ok := x.Args[idx].(*syntax.AtomExpr)
+	if !ok {
+		return
+	}
+	field := strings.TrimPrefix(atom.Name, ".")
+	line, col := exprPos(x.Args[idx])
+	declared, ok := c.rowsSchema.Fields[field]
+	if !ok {
+		c.add(belayerr.AggField(line, col, method, field, c.rowsSchema.Order))
+		return
+	}
+	if kind == aggGroupField {
+		if declared.String() != "Atom" && declared.String() != "String" {
+			c.add(belayerr.AggType(line, col, method, field, declared.String(), "Atom or String"))
+		}
+		return
+	}
+	if declared.String() != "Int" {
+		c.add(belayerr.AggType(line, col, method, field, declared.String(), "Int"))
 	}
 }
 
@@ -782,14 +919,29 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	case "sum", "avg", "min", "max":
 		// IT-3: the aggregate family beside count. The receiver is the scope,
 		// so the scope does the proving; the field is an atom selector. A bad
-		// field is a runtime E_RUNTIME until the optional `rows` schema lands
-		// (the named later phase, Q5).
+		// field is a runtime E_RUNTIME until a `rows` schema is declared, when
+		// it becomes E_AGG_FIELD at check time (Q5 phase 2).
 		c.expectArgs(x, method, 1)
-		c.checkAggField(fs, scope, x, 0, method)
+		c.checkAggField(fs, scope, x, 0, method, aggValueField)
 		if method == "sum" {
 			return IntType()
 		}
 		return ResultType(IntType(), LookupErrorType())
+	case "count_by", "sum_by", "avg_by", "min_by", "max_by":
+		// IT-3 phase 2: the fused grouped family. The receiver is the scope, so
+		// the row set is exactly rows()'s set. The result is Map<String, Int>
+		// with keys sorted at run time; the group field is checked before the
+		// folded value field.
+		if method == "count_by" {
+			c.expectArgs(x, method, 1)
+		} else {
+			c.expectArgs(x, method, 2)
+		}
+		c.checkAggField(fs, scope, x, 0, method, aggGroupField)
+		if method != "count_by" {
+			c.checkAggField(fs, scope, x, 1, method, aggValueField)
+		}
+		return MapType(StringType(), IntType())
 	case "row":
 		c.expectArgs(x, method, 1)
 		c.checkScopedKey(fs, scope, x, 0, method, key, keyOK, UnknownType())

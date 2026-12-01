@@ -192,6 +192,28 @@ type BodyDecl struct {
 	Fields []FieldDecl
 }
 
+// RowsDecl is the optional row schema an aggregate field reference is checked
+// against (IT-3 phase 2):
+//
+//	rows Entry {
+//	  id: Int
+//	  name: String
+//	  amount: Int
+//	  owner: Atom
+//	  school: Atom
+//	}
+//
+// A rows schema is deliberately NOT a `type`: it describes the opaque `Row` the
+// data foreign returns, so it has no constructors and no values of its own. It
+// is dynamic at the seam without a declaration; with one, every aggregate field
+// atom is validated at check time (E_AGG_FIELD / E_AGG_TYPE). At most one rows
+// schema is used per program (the first in deterministic order when several are
+// declared); it is the row shape every DbScope sees.
+type RowsDecl struct {
+	Name   string
+	Fields []FieldDecl
+}
+
 func (*BodyDecl) declNode() {}
 
 // EnumDecl is a sum declaration (M14a):
@@ -398,6 +420,7 @@ func (*VerbDecl) declNode()       {}
 func (*LawDecl) declNode()        {}
 func (*RoleDecl) declNode()       {}
 func (*ScopeDecl) declNode()      {}
+func (*RowsDecl) declNode()       {}
 func (*TypeDecl) declNode()       {}
 func (*EnumDecl) declNode()       {}
 func (*InterfaceDecl) declNode()  {}

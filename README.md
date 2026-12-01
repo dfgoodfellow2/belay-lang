@@ -1742,7 +1742,9 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 | Raw `db.sum(...)` with a Principal is `E_SCOPE`; without one it is `E_NO_IDENTITY` — there is no unscoped aggregate | done (IT-3) |
 | Empty-set honesty (Q4): `sum=0`, `count=0`, `avg/min/max = Result.err(LookupError.empty)` — no null, no sentinel | done (IT-3) |
 | `avg` is truncating integer division pinned to Go (Q6), documented; no decimal type in this arc | done (IT-3) |
-| Atom field selector (`s.sum(.amount)`); a non-`Int`/missing field is a fail-closed runtime `E_RUNTIME` (the optional `rows` schema and `E_AGG_FIELD` are the named later phase, Q5) | done (IT-3) |
+| Atom field selector (`s.sum(.amount)`); without a `rows` schema a non-`Int`/missing field is a fail-closed runtime `E_RUNTIME`; with one it is a compile-time `E_AGG_FIELD`/`E_AGG_TYPE` | done (IT-3, Q5 resolved) |
+| Fused grouped family `count_by(g)` / `sum_by(g, f)` / `avg_by(g, f)` / `min_by(g, f)` / `max_by(g, f)` on `DbScope`, plus the `_by_for` one-shots; returns `Map<String, Int>` with keys sorted lexicographically; empty set is an empty map; `avg_by` truncates per group | done (IT-3) |
+| Optional `rows Entry { ... }` schema: every aggregate field atom (value and group) validated at check time; one schema per program; no schema keeps the runtime fail-closed guard | done (IT-3) |
 | Scope pushdown + in-memory belt in the SQLite foreign; the field name is never interpolated into SQL (JSON column folded in Go); pushdown-vs-scratch differential pinned | done (IT-3) |
 | `List<Int>` reductions `sum`/`avg`/`min`/`max` with the same empty-set Result semantics; C parity in the collections fixture | done (IT-3) |
 | Out-of-scope rows never enter the set (anti-oracle carries over); tests for owner-correct sums, empty scopes, bad fields, truncation, determinism | done (IT-3) |
@@ -1763,12 +1765,13 @@ existing `w2_`/`w3_` waves (corpus now 100/100).
 | Attack-taxonomy iteration class: unbounded iteration, silent truncation, early-exit property destruction, aggregate oracle/empty-set, field-name injection — closed by the bounded forms + the no-SQL-from-field-names fold | done (IT-4, taxonomy §10) |
 | C backend: aggregate surface is the `List` reductions; scoped aggregates wait on backend identity support (named limit, not a silent miscompile) | documented (IT-4) |
 | IT-5 run loop: design-only with Option B ratified; no `runloop` token or parse surface until the determinism-and-accounting note | deferred (IT-5, design-only) |
-| `group_by`, compile-time `E_AGG_FIELD` (optional `rows` schema), and the aggregate lemma pack | named later phases (not in IT-4) |
+| SQL `GROUP BY`, joins, cross-scope reports, and the aggregate lemma pack | named later phases (not in IT-4; the fused `*_by` family and `E_AGG_FIELD` are landed) |
 
 The arc's landed surface is IT-1 (collection loop), IT-2 (the `at_most` bound),
 IT-3 (the aggregate family), and IT-4 (fixtures, taxonomy, docs). IT-5 is the
-run loop, design-only; `group_by`, `E_AGG_FIELD`, and the lemma pack are the
-named deferred extensions.
+run loop, design-only; SQL `GROUP BY`, joins, cross-scope reports, and the
+lemma pack are the named deferred extensions (the fused `*_by` family and
+`E_AGG_FIELD` land in IT-3).
 
 ## Status: T-1 (JSON body binding — the declared request shape, taint-total)
 

@@ -419,6 +419,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	types := make(map[string]*TypeDeclInfo)
 	roles := make(map[string]bool)
 	scopes := make(map[string]*ScopeInfo)
+	var rowsSchema *RowsSchema
 	for _, pf := range p.Files {
 		if pf.AST == nil {
 			continue
@@ -429,6 +430,10 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		// M36b: scopes are project-wide too; the role -> scope map is derived
 		// from the shared table.
 		mergeScopes(scopes, collectScopes(pf.AST.Decls))
+		// IT-3 phase 2: the optional rows schema is project-wide too. When
+		// several files declare one, the lexicographically smallest name wins
+		// deterministically (collectRowsSchema already does this per file).
+		rowsSchema = mergeRowsSchema(rowsSchema, collectRowsSchema(pf.AST.Decls))
 	}
 	// M18a: capability interfaces and capability declarations are project-wide
 	// too. Build the authority table before body checking so a capability
@@ -472,6 +477,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			Authority:   auth,
 			Roles:       roles,
 			Scopes:      scopes,
+			Rows:        rowsSchema,
 			Module:      p.moduleContext(pf),
 			Verbs:       projectVerbs,
 			VerbParams:  projectVerbParams,

@@ -83,6 +83,8 @@ func formatDecl(d syntax.Decl) string {
 		return formatRole(x)
 	case *syntax.ScopeDecl:
 		return formatScope(x)
+	case *syntax.RowsDecl:
+		return formatRowsDecl(x)
 	case *syntax.TypeDecl:
 		return formatTypeDecl(x)
 	case *syntax.EnumDecl:
@@ -190,6 +192,25 @@ func formatScope(d *syntax.ScopeDecl) string {
 		line += " for " + d.For
 	}
 	return line
+}
+
+// formatRowsDecl renders the optional aggregate row schema: one field per line,
+// in declaration order, exactly like a struct declaration.
+func formatRowsDecl(d *syntax.RowsDecl) string {
+	lines := []string{"rows " + d.Name + " {"}
+	for _, f := range d.Fields {
+		line := "  "
+		if f.Taint {
+			line += "taint "
+		}
+		line += f.Name + ": " + formatType(f.Type)
+		if f.Claim != nil {
+			line += " where " + formatExpr(f.Claim, 0)
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
 }
 
 // formatTypeDecl renders a struct declaration: one field per line, in

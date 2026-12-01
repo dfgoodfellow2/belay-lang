@@ -145,17 +145,22 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 
 | Verb | Signature | Ensures |
 | --- | --- | --- |
+| `db.avg_by_for` | `avg_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |
 | `db.avg_for` | `avg_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
 | `db.count` | `count() -> Int` | - |
+| `db.count_by_for` | `count_by_for(p: Principal<R>, group: Atom) -> Map<String, Int>` | - |
 | `db.count_for` | `count_for(p: Principal<R>) -> Int` | - |
 | `db.delete_for` | `delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>` | - |
+| `db.max_by_for` | `max_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |
 | `db.max_for` | `max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
+| `db.min_by_for` | `min_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |
 | `db.min_for` | `min_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
 | `db.row` | `row(id: Int) -> Row` | - |
 | `db.row_for` | `row_for(p: Principal<R>, id: Int) -> Result<Row, LookupError>` | - |
 | `db.rows` | `rows() -> List<Row>` | - |
 | `db.rows_for` | `rows_for(p: Principal<R>) -> List<Row>` | - |
 | `db.scoped` | `scoped(p: Principal<R>) -> DbScope<R>` | - |
+| `db.sum_by_for` | `sum_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |
 | `db.sum_for` | `sum_for(p: Principal<R>, field: Atom) -> Int` | - |
 | `db.update_for` | `update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>` | - |
 
