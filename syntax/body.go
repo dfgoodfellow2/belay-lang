@@ -1896,6 +1896,14 @@ func BlockSites(src []byte) []BlockSite {
 			// statement body, so callers pairing blocks with fn/route stay
 			// aligned. `capability` has NO body and must not set this flag.
 			skipNextBody = true
+		case TokIdent:
+			// T-1: `body NAME { ... }` is a contextual declaration whose block
+			// is a schema body, not a statement body. It is recognized at
+			// column 1 (a top-level declaration), so the route clause
+			// `body NewClaim` inside a signature never sets this flag.
+			if t.Text == "body" && t.Col == 1 {
+				skipNextBody = true
+			}
 		case TokBody:
 			if skipNextBody {
 				skipNextBody = false
@@ -1935,7 +1943,12 @@ func DeclSites(src []byte) []DeclSite {
 			// declaration. A parameter, field, type name, or contract symbol
 			// named `role` never follows one of these terminators, so the
 			// spelling stays usable as an ordinary name.
-			if t.Text == "role" && (prev == TokInvalid || prev == TokRBrace || prev == TokRParen || prev == TokIdent) {
+			//
+			// T-1: `body` is contextual too. A top-level body declaration is
+			// at column 1; the `body NewClaim` clause inside a route signature
+			// is indented, so it never counts as a declaration here.
+			if (t.Text == "role" || (t.Text == "body" && t.Col == 1)) &&
+				(prev == TokInvalid || prev == TokRBrace || prev == TokRParen || prev == TokIdent) {
 				sites = append(sites, DeclSite{Kind: TokIdent, Line: t.Line, Col: t.Col})
 			}
 		}

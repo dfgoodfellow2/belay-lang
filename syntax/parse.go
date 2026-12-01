@@ -97,18 +97,24 @@ func (p *parser) parseFile() *File {
 				f.Decls = append(f.Decls, d)
 			}
 		case TokIdent:
-			// `role` is a contextual declaration keyword, not a reserved
-			// word (the `read`/`trusted` rule): a program may still name a
-			// parameter or field `role`. Only a top-level `role NAME` starts
-			// a declaration.
-			if p.peek().Text != "role" {
+			// `role` and `body` are contextual declaration keywords, not
+			// reserved words (the `read`/`trusted` rule): a program may still
+			// name a parameter or field `body`. Only a top-level
+			// `role NAME` / `body NAME { ... }` starts a declaration.
+			switch p.peek().Text {
+			case "role":
+				if d := p.parseRole(); d != nil {
+					f.Decls = append(f.Decls, d)
+				}
+			case "body":
+				if d := p.parseBodyDecl(); d != nil {
+					f.Decls = append(f.Decls, d)
+				}
+			default:
 				p.fail(p.peek(), "expected a declaration",
-					"expected one of: module, use, role, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
+					"expected one of: module, use, role, body, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
 					"found "+describeToken(p.peek()))
 				return f
-			}
-			if d := p.parseRole(); d != nil {
-				f.Decls = append(f.Decls, d)
 			}
 		case TokType:
 			if d := p.parseTypeDecl(); d != nil {
@@ -383,6 +389,23 @@ func (p *parser) parseRoute() *RouteDecl {
 		p.next()
 		r.Params = p.parseParamsAfterOpen(TokRParen)
 	}
+	// T-1: `body NewClaim` attaches a declared JSON body schema. `body` is a
+	// contextual identifier, so a route parameter or field may still use the
+	// name. Inline `body { ... }` sugar is deliberately not part of T-1: a
+	// named declaration is the reviewable shape.
+	if p.peek().Kind == TokIdent && p.peek().Text == "body" {
+		p.next()
+		if p.peek().Kind == TokLBrace {
+			p.fail(p.peek(), "inline body schemas are not supported",
+				"declare the schema once: `body NewClaim { name: Tainted<String> }`",
+				"then attach it: `route POST /claims body NewClaim`")
+			return nil
+		}
+		r.BodyType = p.parseType()
+		if p.err != nil {
+			return nil
+		}
+	}
 	if p.accept(TokArrow) {
 		r.Return = p.parseType()
 	}
@@ -603,6 +626,26 @@ func (p *parser) parseScope() *ScopeDecl {
 		}
 	}
 	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}, For: role}
+}
+
+// parseBodyDecl parses `body NAME { field: Type ... }` (T-1). The field grammar
+// is exactly the struct grammar, so a body schema is reviewed like a record;
+// the checker holds it to the total taint rule. `body` is contextual, so a
+// field or parameter may still be named `body`.
+func (p *parser) parseBodyDecl() *BodyDecl {
+	p.next() // body
+	name := p.expectIdent("body name")
+	text, line, col, ok := p.parseDeclBody("body body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewBodyLexerAt([]byte(text), line, col)}
+	fields := sub.parseStructFields(name)
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return &BodyDecl{Name: name, Fields: fields}
 }
 
 // parseTypeDecl parses `type NAME { field: Type ... }`. The body is captured

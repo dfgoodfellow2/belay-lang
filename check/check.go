@@ -327,8 +327,15 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// public_write are the enumerated exceptions, and the session write
 			// bit is CSRF-relevant by type.
 			c.checkRoutePolicy(x, site)
+			// T-1: a declared JSON body adds a synthetic `body` parameter whose
+			// type is the nominal schema. It is checked and bound exactly like a
+			// parameter, so taint and type rules have one implementation.
+			routeParams := x.Params
+			if x.BodyType != nil {
+				routeParams = c.routeBodyParams(x, site)
+			}
 			c.requires = requiresOnly(x.Contracts)
-			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, x.Params, x.Return, site, bs, ok)
+			c.checkFunction(syntax.EffectiveRouteName(x), "route", nil, routeParams, x.Return, site, bs, ok)
 			c.recordScopeProvenance(x.Contracts)
 			c.requires = nil
 			c.checkContractWords(x.Contracts, site)
@@ -393,6 +400,9 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 					"`"+x.Name+"` declares a `DbScope` field: a record is storage, and a scope dies with its request",
 					"pass the Principal and derive `db.scoped(p)` in the body; keep the record free of authority"))
 			}
+		case *syntax.BodyDecl:
+			// T-1: the total taint rule and the closed representation rule.
+			c.checkBodyDecl(x, site)
 		case *syntax.EnumDecl:
 			// M40/F1: an enum payload is a storage position exactly like a
 			// record field. The wrapper is copied by construction and dispatch.

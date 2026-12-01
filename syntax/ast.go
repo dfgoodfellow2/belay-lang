@@ -79,10 +79,15 @@ type RouteDecl struct {
 	// so and the M36b world policy can require rate limiting and audit.
 	PublicWrite bool
 	Params      []Param
-	Return      *Type // nil when the route declares no return type
-	Contracts   []Contract
-	Body        string
-	BodyParsed  *Body
+	// BodyType names the nominal `body` schema this route binds from its JSON
+	// request. nil means the route is a form route (the RUN-1 surface). A
+	// route is one kind or the other, never both.
+	BodyType *Type
+	Return   *Type // nil when the route declares no return type
+	// Contracts and Body follow the signature.
+	Contracts  []Contract
+	Body       string
+	BodyParsed *Body
 }
 
 // ForeignDecl is a quarantined foreign wrapper. M1 records the declared
@@ -169,6 +174,25 @@ type FieldDecl struct {
 	Type  *Type
 	Claim Expr
 }
+
+// BodyDecl is a nominal JSON request body schema (T-1):
+//
+//	body NewClaim {
+//	  name: Tainted<String>
+//	  value: Int
+//	}
+//
+// A body schema is deliberately NOT a `type`: every string leaf must be
+// `Tainted<String>`, which makes request shapes total at check time and keeps
+// them distinct from response records (whose fields are usually clean). A route
+// attaches one with `body NewClaim`; nesting is through named body references
+// and `List<...>` only.
+type BodyDecl struct {
+	Name   string
+	Fields []FieldDecl
+}
+
+func (*BodyDecl) declNode() {}
 
 // EnumDecl is a sum declaration (M14a):
 //

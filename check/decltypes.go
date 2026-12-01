@@ -16,8 +16,12 @@ type TypeDeclInfo struct {
 	TypeParams []string
 	Fields     []FieldInfo
 	Cases      []CaseInfo
-	Line       int
-	Col        int
+	// Body marks a nominal `body` schema (T-1). A body is a record for field
+	// access, but only a body may be attached to a route and only a body is
+	// held to the total taint rule.
+	Body bool
+	Line int
+	Col  int
 }
 
 // FieldInfo is one declared struct field. Claim is nil when the field carries
@@ -115,6 +119,20 @@ func collectTypes(decls []syntax.Decl) map[string]*TypeDeclInfo {
 				continue
 			}
 			info := &TypeDeclInfo{Name: x.Name, Kind: "struct"}
+			for _, f := range x.Fields {
+				info.Fields = append(info.Fields, FieldInfo{
+					Name:  f.Name,
+					Type:  FromSyntax(f.Type),
+					Taint: f.Taint,
+					Claim: f.Claim,
+				})
+			}
+			out[x.Name] = info
+		case *syntax.BodyDecl:
+			if _, exists := out[x.Name]; exists {
+				continue
+			}
+			info := &TypeDeclInfo{Name: x.Name, Kind: "struct", Body: true}
 			for _, f := range x.Fields {
 				info.Fields = append(info.Fields, FieldInfo{
 					Name:  f.Name,

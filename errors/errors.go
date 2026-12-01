@@ -1216,6 +1216,35 @@ func RouteParamTaint(line, col int, route, param string) *Err {
 		"route `"+route+"` parameter `"+param+"` is a clean `String`", hints)
 }
 
+// BodyFieldTaint builds an E_TAINT diagnostic for a clean `String` leaf in a
+// nominal `body` schema (T-1). The taint rule is total for request shapes: a
+// JSON string is hostile by definition, so the field must be declared
+// `Tainted<String>`. This is D-ROUTE's parameter rule extended to the nested
+// field, with the same repair.
+func BodyFieldTaint(line, col int, body, field string) *Err {
+	hints := []string{
+		"JSON request strings are hostile by definition: declare the field `Tainted<String>`",
+		"`" + field + ": Tainted<String>` keeps the taint until an explicit validate/sanitize step",
+		"typed fields (`Int`, `Bool`) parse from the request and need no taint mark",
+	}
+	return newErr(ETaint, line, col,
+		"body `"+body+"` field `"+field+"` is a clean `String`", hints)
+}
+
+// BodyFieldType builds an E_TYPE diagnostic for a body field whose type is not
+// JSON-representable (a capability, a Principal, an applied type other than
+// `Tainted<String>` or `List<...>`, or a non-body nested record). reason states
+// the specific shape violation so the repair is obvious.
+func BodyFieldType(line, col int, body, field, typ, reason string) *Err {
+	hints := []string{
+		"a body field is `Tainted<String>`, `Int`, `Bool`, `List<...>` of those, or a named body schema",
+		"nest through a nominal `body` declaration, never an anonymous object",
+		reason,
+	}
+	return newErr(EType, line, col,
+		"body `"+body+"` field `"+field+"` has type `"+typ+"`, which is not JSON-representable: "+reason, hints)
+}
+
 // GetSafety builds an E_GET_SAFETY diagnostic for a GET route that declares an
 // authority parameter whose interface closure is not read-authority (M18a:
 // structural, deny by default). writes names the interfaces that make the
