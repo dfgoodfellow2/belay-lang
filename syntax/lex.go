@@ -1,10 +1,14 @@
 package syntax
 
 import (
+	"strconv"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
+
+// maxInt64 is the bound of Belay's Int: a signed 64-bit integer.
+const maxInt64 = 1<<63 - 1
 
 // Lexer turns Belay source into tokens. It is a single-pass hand-rolled
 // scanner: whitespace and `#` comments are skipped, and a `{ ... }` body is
@@ -114,11 +118,7 @@ func (l *Lexer) Next() (tok Token) {
 	case isIdentStart(c):
 		return l.lexWord(startLine, startCol, startPos)
 	case isDigit(c):
-		start := l.off
-		for isDigit(l.cur()) {
-			l.advance()
-		}
-		return l.token(TokInt, string(l.src[start:l.off]), startLine, startCol, startPos)
+		return l.lexNumber(startLine, startCol, startPos)
 	case c == '"':
 		return l.lexString(startLine, startCol, startPos)
 	case c == '/' && !l.bodyMode && !l.termMode:
@@ -354,6 +354,73 @@ func (l *Lexer) lexWord(line, col, pos int) Token {
 		return l.token(TokPath, text, line, col, pos)
 	}
 	return l.token(TokIdent, text, line, col, pos)
+}
+
+// lexNumber scans a decimal integer. A digit run immediately followed — with
+// no whitespace between — by exactly one duration suffix (s/m/h/d/w) is a
+// duration literal: the suffix is absorbed and the token is the canonical Int
+// millisecond count (s=1000, m=60000, h=3600000, d=86400000, w=604800000) at
+// the literal's ORIGINAL position. The suffix is pure sugar, so downstream
+// sees an ordinary TokInt: `3d + 4h` and `1d * 365` are plain Int arithmetic.
+//
+// A digit run immediately followed by any other letter run is refused here,
+// not silently split into TokInt + TokIdent. `3mo`, `2q`, `1y`, and `3dx` are
+// mistakes: calendar units have no fixed length and a duration suffix is one
+// letter, so the whole contiguous letter run must be one of the five. The
+// diagnostic names the offending unit and the accepted set. Whitespace still
+// separates: `3 d` is TokInt + TokIdent, exactly as before (a parse error).
+func (l *Lexer) lexNumber(line, col, pos int) Token {
+	start := l.off
+	for isDigit(l.cur()) {
+		l.advance()
+	}
+	digits := string(l.src[start:l.off])
+	if !isIdentStart(l.cur()) {
+		return l.token(TokInt, digits, line, col, pos)
+	}
+	unitStart := l.off
+	for isIdentPart(l.cur()) {
+		l.advance()
+	}
+	unit := string(l.src[unitStart:l.off])
+	factor, ok := durationUnitMillis(unit)
+	if !ok {
+		l.setErr(line, col,
+			"`"+unit+"` is not a duration unit",
+			"duration suffixes are exactly `s`, `m`, `h`, `d`, `w` (s/m/h/d/w)",
+			"calendar units such as `mo`, `q`, and `y` have no fixed length: write the millisecond count instead",
+			"a duration suffix binds only with no whitespace: `3d`, never `3 d`")
+		return l.token(TokInvalid, "", line, col, pos)
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || n > maxInt64/factor {
+		l.setErr(line, col,
+			"duration literal `"+digits+unit+"` overflows Int",
+			"`Int` is a signed 64-bit integer",
+			"the largest `"+unit+"` duration is `"+
+				strconv.FormatUint(maxInt64/factor, 10)+unit+"`")
+		return l.token(TokInvalid, "", line, col, pos)
+	}
+	return l.token(TokInt, strconv.FormatInt(int64(n*factor), 10), line, col, pos)
+}
+
+// durationUnitMillis reports the canonical millisecond count of a duration
+// suffix. Only the five fixed-length units are durations; `mo`, `q`, and `y`
+// are calendar units and are refused rather than approximated.
+func durationUnitMillis(unit string) (uint64, bool) {
+	switch unit {
+	case "s":
+		return 1000, true
+	case "m":
+		return 60000, true
+	case "h":
+		return 3600000, true
+	case "d":
+		return 86400000, true
+	case "w":
+		return 604800000, true
+	}
+	return 0, false
 }
 
 // lexString scans a double-quoted string. Three forms are distinguished
