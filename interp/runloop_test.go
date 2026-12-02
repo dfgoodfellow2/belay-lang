@@ -411,6 +411,151 @@ func TestRunLoopDrainExceeded(t *testing.T) {
 	}
 }
 
+// TestServeLoopHandlesLiveInbox pins the serve mode's happy path (IT5-3a-i):
+// a harness goroutine pushes two events and then a Shutdown marker; ServeLoop
+// waits on the live queue, handles both through the shared transition, then
+// takes the drain (empty) and settle tail. The events handled before Shutdown
+// are not drain-counted, exactly as in the gym mode.
+func TestServeLoopHandlesLiveInbox(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	rl := prog.Runloops[0]
+	inbox := newLoopInbox(rl.Capacity)
+	go func() {
+		inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 2}})
+		inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 1}})
+		inbox.push(RawLoopEvent{Variant: "Shutdown"})
+	}()
+
+	out, err := in.ServeLoop(prog, rl, inbox, nil)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(out.Events) != 2 {
+		t.Fatalf("handled events = %d, want 2", len(out.Events))
+	}
+	for i, e := range out.Events {
+		if !e.OK {
+			t.Errorf("event %d (%s) was not ok: %+v", i, e.Variant, e)
+		}
+	}
+	if out.Drained != 0 {
+		t.Errorf("Drained = %d, want 0 (both events preceded Shutdown)", out.Drained)
+	}
+	if out.Settled < 0 {
+		t.Errorf("Settled = %d, want recorded (non-negative)", out.Settled)
+	}
+}
+
+// TestLoopInboxCapacity pins the capacity path: the declared bound is the
+// queue's bound, an over-capacity push reports AdmissionFull without queueing,
+// and after Shutdown every push reports AdmissionStopped.
+func TestLoopInboxCapacity(t *testing.T) {
+	inbox := newLoopInbox(2)
+	if got := inbox.push(RawLoopEvent{Variant: "Placed"}); got != AdmissionAdmitted {
+		t.Fatalf("push 1 = %v, want admitted", got)
+	}
+	if got := inbox.push(RawLoopEvent{Variant: "Placed"}); got != AdmissionAdmitted {
+		t.Fatalf("push 2 = %v, want admitted", got)
+	}
+	if got := inbox.push(RawLoopEvent{Variant: "Placed"}); got != AdmissionFull {
+		t.Fatalf("push 3 = %v, want full", got)
+	}
+	inbox.close()
+	if got := inbox.push(RawLoopEvent{Variant: "Placed"}); got != AdmissionStopped {
+		t.Fatalf("push after close = %v, want stopped", got)
+	}
+	if _, ok := inbox.pop(); ok {
+		t.Error("pop after close reported an event, want the closed signal")
+	}
+	// close leaves the admitted events for the drain; neither was dropped.
+	n := 0
+	for {
+		if _, ok := inbox.popReady(); !ok {
+			break
+		}
+		n++
+	}
+	if n != 2 {
+		t.Fatalf("drained after close = %d, want the 2 admitted events", n)
+	}
+}
+
+// TestServeLoopPostCloseDrains pins the drain path a harness stop takes:
+// closing the inbox with events still queued makes pop return closed, and the
+// bounded drain dispatches every admitted event FIFO.
+func TestServeLoopPostCloseDrains(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	rl := prog.Runloops[0]
+	inbox := newLoopInbox(rl.Capacity)
+	inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 1}})
+	inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 2}})
+	inbox.close()
+
+	out, err := in.ServeLoop(prog, rl, inbox, nil)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(out.Events) != 2 {
+		t.Fatalf("handled events = %d, want 2 drained", len(out.Events))
+	}
+	if out.Drained != 2 {
+		t.Errorf("Drained = %d, want 2", out.Drained)
+	}
+	for i, e := range out.Events {
+		if !e.OK {
+			t.Errorf("event %d (%s) was not ok: %+v", i, e.Variant, e)
+		}
+	}
+}
+
+// TestServeLoopStopChannel pins the harness stop seam: closing stop marks
+// Shutdown, so a queued event is still handled (normally or in the drain) and
+// ServeLoop returns without a waiting producer.
+func TestServeLoopStopChannel(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	rl := prog.Runloops[0]
+	inbox := newLoopInbox(rl.Capacity)
+	stop := make(chan struct{})
+	go func() {
+		inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 3}})
+		close(stop)
+	}()
+
+	out, err := in.ServeLoop(prog, rl, inbox, stop)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(out.Events) != 1 {
+		t.Fatalf("handled events = %d, want 1 (the queued event is never dropped)", len(out.Events))
+	}
+	if !out.Events[0].OK {
+		t.Errorf("event was not ok: %+v", out.Events[0])
+	}
+}
+
+// TestServeLoopDrainExceeded pins the fail-closed drain ceiling in serve mode:
+// the same at_most bound RunLoop enforces, and the same E_DRAIN_EXCEEDED
+// diagnostic, so shutdown semantics cannot drift between the two modes.
+func TestServeLoopDrainExceeded(t *testing.T) {
+	prog := loadSource(t, runloopGreenFixture)
+	rl := *prog.Runloops[0]
+	rl.Drain = 1
+	in := New(prog, NewGym(1, io.Discard), Options{})
+	inbox := newLoopInbox(rl.Capacity)
+	inbox.push(RawLoopEvent{Variant: "Shutdown"})
+	inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 1}})
+	inbox.push(RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": 2}})
+
+	out, err := in.ServeLoop(prog, &rl, inbox, nil)
+	if err == nil {
+		t.Fatalf("serve succeeded (outcome %+v), want E_DRAIN_EXCEEDED", out)
+	}
+	var be *belayerr.Err
+	if !errors.As(err, &be) || be.Code != belayerr.EDrainExceeded {
+		t.Fatalf("error = %v, want E_DRAIN_EXCEEDED", err)
+	}
+}
+
 // TestCaseInfoPayloadTypes pins the payload-type widening: a two-case enum with
 // payloads carries the declared syntax types aligned with the payload names.
 func TestCaseInfoPayloadTypes(t *testing.T) {

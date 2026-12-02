@@ -107,6 +107,24 @@ func bareVariantName(variant string) string {
 	return variant
 }
 
+// The loop runtime has TWO driving modes, and they share one handler
+// machinery (the IT-5 two-tier doctrine):
+//
+//   - RunLoop(p, rl, events) is the GYM mode: it folds a static event list.
+//     The event sequence is input, so replay is byte-identical.
+//   - ServeLoop(p, rl, inbox, stop) is the SERVE mode: it waits on a LIVE
+//     inbox the harness feeds. Each admitted event is handled identically
+//     (the same runloopHandleEvent, the same per-handler fuel reset, the same
+//     per-event mint); the harness blocks on the durable stream when the
+//     queue is at capacity, so the program seam is unaffected. Shutdown —
+//     whether a queued Shutdown marker or the harness's stop signal — takes
+//     the same bounded drain and settle.
+//
+// Both modes call runloopInit, runloopStep (runloopHandleEvent plus the fold),
+// and runloopFinish verbatim: there is no divergent semantics between them.
+// The gym's determinism story is untouched because ServeLoop is serve-only —
+// it never runs in the gym, so replay discipline is unaffected.
+
 // RunLoop executes the loop over the event sequence (IT-5 §4:
 // state(n) = fold(init, handle, events[0..n])). Fuel ruling (ratified, §11):
 // each handled event is an independently bounded unit — the per-handler
@@ -138,22 +156,125 @@ func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (L
 			}
 			drained++
 		}
-		le, nextState, ferr := in.runloopHandleEvent(p, rl, state, ev)
+		le, nextState, ferr := in.runloopStep(p, rl, state, ev)
 		if ferr != nil {
 			return out, ferr
 		}
 		out.Events = append(out.Events, le)
-		if le.OK {
-			state = nextState
-		}
+		state = nextState
 	}
 
-	// The drain phase: settle the loop's children (bounded by the in-flight
-	// work bound — the declared capacity, documented as such per IT-5 §3).
+	in.runloopFinish(loop, rl, &out, drained)
+	return out, nil
+}
+
+// ServeLoop executes the loop against a LIVE inbox (the serve mode). Events
+// are pulled from the harness-fed queue and dispatched through the same
+// runloopStep every gym event goes through; a queued Shutdown marker or the
+// harness's stop signal ends the wait, after which the same bounded drain and
+// settle run. It is serve-only: the gym never calls it, so the replay story
+// RunLoop carries is unaffected.
+func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop <-chan struct{}) (LoopOutcome, error) {
+	out := LoopOutcome{Events: []LoopEvent{}}
+	if rl == nil {
+		return out, fmt.Errorf("runloop: nil loop info")
+	}
+	if inbox == nil {
+		return out, fmt.Errorf("runloop: nil inbox")
+	}
+	loop := LoopID{Name: rl.Name}
+	restore := in.withLoop(&loop)
+	defer restore()
+
+	// The harness's stop channel is a Shutdown call: closing the inbox wakes
+	// the blocked pop and refuses further admission. The watcher exits with
+	// done so a loop that shuts down through the queue does not leak it.
+	done := make(chan struct{})
+	defer close(done)
+	if stop != nil {
+		go func() {
+			select {
+			case <-stop:
+				inbox.close()
+			case <-done:
+			}
+		}()
+	}
+
+	state, err := in.runloopInit(p, rl)
+	if err != nil {
+		return out, err
+	}
+
+	// The live wait: pop blocks until the harness admits an event or Shutdown
+	// closes the queue. Each admitted event takes the shared transition.
+	for {
+		ev, ok := inbox.pop()
+		if !ok {
+			break // closed: Shutdown arrived, so the drain phase follows
+		}
+		if ev.Variant == "Shutdown" {
+			break // the queued Shutdown marker: same drain phase
+		}
+		le, nextState, ferr := in.runloopStep(p, rl, state, ev)
+		if ferr != nil {
+			return out, ferr
+		}
+		out.Events = append(out.Events, le)
+		state = nextState
+	}
+
+	// The SAME bounded drain: events still queued at Shutdown are dispatched
+	// FIFO up to at_most(rl.Drain); one beyond is fail-closed, never a silent
+	// drop. A repeated Shutdown marker is skipped exactly as in RunLoop.
+	drained := 0
+	for {
+		ev, ok := inbox.popReady()
+		if !ok {
+			break
+		}
+		if ev.Variant == "Shutdown" {
+			continue
+		}
+		if drained >= rl.Drain {
+			return out, belayerr.DrainExceeded(rl.Line, rl.Col, rl.Name, drained, rl.Drain)
+		}
+		drained++
+		le, nextState, ferr := in.runloopStep(p, rl, state, ev)
+		if ferr != nil {
+			return out, ferr
+		}
+		out.Events = append(out.Events, le)
+		state = nextState
+	}
+
+	in.runloopFinish(loop, rl, &out, drained)
+	return out, nil
+}
+
+// runloopStep is the one transition both driving modes use: dispatch the event
+// through runloopHandleEvent and fold state on Result.ok. A handler rejection
+// (OK=false) leaves the folded state untouched (IT-5 §6); a dispatch error
+// aborts the loop.
+func (in *Interp) runloopStep(p *Program, rl *RunloopInfo, state Value, ev RawLoopEvent) (LoopEvent, Value, error) {
+	le, next, err := in.runloopHandleEvent(p, rl, state, ev)
+	if err != nil {
+		return le, state, err
+	}
+	if le.OK {
+		state = next
+	}
+	return le, state, nil
+}
+
+// runloopFinish is the shared drain-and-settle tail: settle the loop's
+// children (bounded by the in-flight work bound — the declared capacity,
+// documented as such per IT-5 §3) and record the accounting. Both modes call
+// it so shutdown semantics cannot drift.
+func (in *Interp) runloopFinish(loop LoopID, rl *RunloopInfo, out *LoopOutcome, drained int) {
 	in.settleChildren(loop, rl.Capacity, rl.Line, rl.Col)
 	out.Drained = drained
 	out.Settled = len(in.gym.childrenOf(loop))
-	return out, nil
 }
 
 // runloopInit invokes the loop's init (pure — no Principal, no fuel reset of
