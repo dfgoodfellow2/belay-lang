@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/pack"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -22,6 +23,13 @@ import (
 // Line format (whitespace-separated; `#` starts a comment):
 //
 //	trusted go.clean_attack hash <sha256-of-canonical-declaration> [binary_sha256 <sha256-of-binary>]
+//	pack acme/auth sha256:<pack-content-hash>
+//
+// The `pack` line is the consumer's explicit pin for one pack (PK-2, R5). It
+// names the pack's two-segment path and the content hash the consumer chose;
+// the resolver checks every node in the closure against these lines. A pin line
+// is not a grant: it confers no trust inside the pack, it is the trust root
+// outside it. See pack.ParsePins for the line grammar.
 //
 // The `hash` field is REQUIRED. It is the SHA-256 of the foreign declaration's
 // canonical text (ForeignHash). A grant whose hash does not match the current
@@ -98,6 +106,16 @@ func ParseAuditEntries(data []byte) map[string]AuditGrant {
 	return entries
 }
 
+// ParseAuditPins parses the `pack` lines of the same `.belay-audit` file into
+// the consumer's pack pin set (PK-2, R5). The pin grammar lives in the pack
+// package so the resolver and the audit surface cannot disagree about it. A
+// malformed `pack` line is E_PACK_MANIFEST; two lines pinning one name to
+// different hashes is E_PACK_DUPLICATE. Other directives are ignored, matching
+// the audit file's tolerant line convention.
+func ParseAuditPins(data []byte) (*pack.PinSet, error) {
+	return pack.ParsePins(data)
+}
+
 // parseAuditGrantsChecked parses the grant file and reports duplicate names.
 // A duplicated name is removed from the grant set (fail closed) and returned so
 // the caller can surface an E_FOREIGN ambiguity.
@@ -162,11 +180,16 @@ type AuditConfig struct {
 	// human pinned with `binary_sha256`. Absent means the grant is
 	// declaration-only (the harness records that loudly).
 	BinaryPins map[string]string
+	// PackPins is the consumer's pack pin set from the same file's `pack`
+	// lines (PK-2, R5). It is nil when the file could not be read or a pin
+	// line was malformed (the malformation is in Diagnostics).
+	PackPins *pack.PinSet
 	// Root is the directory the canonical `.belay-audit` was read from ("" if
 	// none was used).
 	Root string
 	// Diagnostics are enforcement failures in the grant file itself. A
 	// duplicated name is E_FOREIGN: the human line must be unique (rule 10).
+	// A malformed `pack` pin line is E_PACK_MANIFEST (PK-2).
 	Diagnostics belayerr.List
 	// RefusedSibling is the path of a `.belay-audit` sitting in the source
 	// file's own directory. It is agent-writable territory, so it is ignored
@@ -283,6 +306,14 @@ func loadAuditConfig(path, root string) AuditConfig {
 	}
 	for _, d := range dups {
 		cfg.Diagnostics = append(cfg.Diagnostics, belayerr.ForeignAmbiguous(d.Line, 1, d.Name, path))
+	}
+	if pins, pinErr := pack.ParsePins(data); pinErr != nil {
+		if e, ok := pinErr.(*belayerr.Err); ok {
+			cfg.Diagnostics = append(cfg.Diagnostics, e)
+		}
+	} else {
+		cfg.PackPins = pins
+		pins.Source = path
 	}
 	return cfg
 }

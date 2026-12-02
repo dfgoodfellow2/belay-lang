@@ -334,6 +334,28 @@ const (
 	// manifest is refused rather than silently admitted: a signature is
 	// provenance, and the consumer's pin remains the authority.
 	EPackUnsigned Code = "E_PACK_UNSIGNED"
+
+	// EPackUnpinned reports a pack in the consumer's closure — the root or a
+	// transitive dependency — for which the consumer's pin file has no line
+	// (PK-2, R5). An absent pin is a refusal, not a warning: every node in the
+	// closure is pinned whole, and the diagnostic names both the dependency
+	// and the parent that required it. A parent pack cannot smuggle a
+	// transitive dep past the consumer's pin file.
+	EPackUnpinned Code = "E_PACK_UNPINNED"
+
+	// EPackHashMismatch reports a pack whose recomputed content hash differs
+	// from the consumer's pin (PK-2, R2/R5). The pin is authority: the
+	// diagnostic names the pack and both hashes, so a changed byte (or a
+	// changed file name or selected world) is visible before the pack is
+	// admitted to the construct.
+	EPackHashMismatch Code = "E_PACK_HASH_MISMATCH"
+
+	// EPackDuplicate reports one pack name appearing at two different content
+	// hashes anywhere in the closure (PK-2, R5): two pin lines that disagree,
+	// two parents that require different versions, or a requirement that
+	// disagrees with the consumer's pin. One name resolves to one content
+	// hash; versions are labels, never resolution keys (R3).
+	EPackDuplicate Code = "E_PACK_DUPLICATE"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -1191,6 +1213,85 @@ func PackUnsigned(line, col int, name, version, detail string) *Err {
 		hints = append(hints, detail)
 	}
 	return newErr(EPackUnsigned, line, col, "manifest for "+who+" is not signed", hints)
+}
+
+// packRef renders a pack's D-P-6 reference: `name@version`, or just the name
+// when no version label is available. The label is for humans; the hash is the
+// identity (R3).
+func packRef(name, version string) string {
+	if version == "" {
+		return name
+	}
+	return name + "@" + version
+}
+
+// PackUnpinned builds an E_PACK_UNPINNED diagnostic (PK-2, R5). name/version
+// identify the dependency with no pin; parent names the pack that required it,
+// or "the project" for a direct consumer requirement. An absent pin is a
+// refusal, not a warning: the consumer's pin file lists every transitive hash,
+// and a parent pack cannot smuggle a dependency past it.
+func PackUnpinned(line, col int, name, version, parent string) *Err {
+	who := packRef(name, version)
+	if parent == "" {
+		parent = "the project"
+	}
+	hints := []string{
+		"add `pack " + name + " <sha256>` to `.belay-audit` in the project root (human-owned, above the source)",
+		"the pin is the consumer's explicit content-hash choice: every node in the closure is pinned whole",
+		"an absent pin is a refusal, not a warning; a parent pack cannot smuggle a transitive dep",
+		"required by: " + parent,
+	}
+	return newErr(EPackUnpinned, line, col,
+		"pack "+who+" has no consumer pin (required by "+parent+")", hints)
+}
+
+// PackHashMismatch builds an E_PACK_HASH_MISMATCH diagnostic (PK-2, R2/R5).
+// expected is the consumer's pinned hash; got is the hash recomputed over the
+// pack's admitted bytes and selected world. The diagnostic names both so a
+// changed byte, file name, or world is visible before admission.
+func PackHashMismatch(line, col int, name, version, expected, got string) *Err {
+	return newErr(EPackHashMismatch, line, col,
+		"pack "+packRef(name, version)+" content hash mismatch", []string{
+			"pinned:   " + expected,
+			"computed: " + got,
+			"the pin is authority: a signature is provenance, the consumer's hash is the trust root",
+			"re-vendor the exact pinned bytes, or update the pin if the new bytes are the truth",
+			"the content hash covers the sorted `(file name, exact bytes)` set plus the selected world",
+		})
+}
+
+// PackDuplicate builds an E_PACK_DUPLICATE diagnostic (PK-2, R5): one pack name
+// appears at two different content hashes anywhere in the closure. first and
+// second are the two hashes; hints, when present, name the parents or pin lines
+// that disagreed. Versions are labels, so a differing version is not a second
+// resolution key — it is exactly the duplicate this refusal rejects.
+func PackDuplicate(line, col int, name, first, second string, hints ...string) *Err {
+	hs := []string{
+		"first hash:  " + first,
+		"second hash: " + second,
+		"one name resolves to one content hash across the whole closure (R5)",
+		"choose one version, pin it once, and update the parent requirement",
+	}
+	hs = append(hs, hints...)
+	return newErr(EPackDuplicate, line, col,
+		"pack `"+name+"` appears at two content hashes in the closure", hs)
+}
+
+// PackPinMalformed builds an E_PACK_MANIFEST diagnostic for a malformed `pack`
+// line in the consumer's `.belay-audit` (PK-2). The pin file is the consumer's
+// config, not a pack manifest, but the pack layer owns the line's grammar, so
+// its parse refusal stays in the pack family rather than inventing a code. The
+// offending line and the canonical spelling are both named.
+func PackPinMalformed(line int, value, msg string) *Err {
+	hints := []string{
+		"a pack pin line is `pack <owner/ident> sha256:<64 lowercase hex>`",
+		"the name is exactly two segments (`acme/auth`); the hash is the pack's content hash",
+		"pins live in the consumer's `.belay-audit`, never inside a pack tree",
+	}
+	if value != "" {
+		hints = append(hints, "offending line: "+strconv.Quote(value))
+	}
+	return newErr(EPackManifest, line, 1, "malformed pack pin: "+msg, hints)
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
