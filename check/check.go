@@ -100,6 +100,12 @@ type CheckOptions struct {
 	// makes the checker collect f's own `rows` declaration; a project passes
 	// the shared schema so a `rows` declared in one file validates every file.
 	Rows *RowsSchema
+	// Pack is the `name@version` provenance of the pack file being checked, or
+	// empty for a consumer file (PK-6 / D-P-6). The checker uses it to name the
+	// pack on a refuted pack law: installation only proves the hash, so the
+	// refutation must point at the pack whose claim the consumer just
+	// discharged. A project populates it from the neutral construct's File.Pack.
+	Pack string
 }
 
 // standaloneModuleContext builds the single-file module view used by inline
@@ -200,6 +206,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
 		grantTokens:           opts.GrantTokens,
 		auditHint:             opts.AuditHint,
+		pack:                  opts.Pack,
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
@@ -378,6 +385,10 @@ type checker struct {
 	grantTokens []GrantToken
 	// auditHint explains a refused sibling grant on a ForeignUnaudited error.
 	auditHint string
+	// pack is the `name@version` provenance of the file being checked, or empty
+	// for a consumer file (PK-6 / D-P-6). A refuted law carried by a pack names
+	// this provenance, because the consumer's checker is what discharges it.
+	pack string
 	// assumes is the current path's branch-assumption stack. `when` pushes its
 	// condition (or negation) while checking a branch; the field-claim prover
 	// reads the stack at every construction site.

@@ -248,6 +248,10 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				AllowUnauditedTrusted: p.allowUnauditedTrusted,
 				GrantTokens:           p.grantTokens,
 				AuditHint:             p.auditHint,
+				// PK-6: carry the neutral construct's pack provenance into the
+				// per-file checker so a refuted pack law is named with its
+				// `name@version`, not as an anonymous consumer claim.
+				Pack: f.Pack,
 			})
 			pf.Errors = append(pf.Errors, pf.Result.Errors...)
 			pf.decls = collectDecls(f.Src, f.AST)

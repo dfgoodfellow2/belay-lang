@@ -1456,6 +1456,25 @@ func PackLawScope(line, col int, law, callee, pack string) *Err {
 		"pack law `"+law+"` cites `"+callee+"`, which the merged program does not declare", hints)
 }
 
+// PackLawCounterexample builds an E_COUNTEREXAMPLE diagnostic for a law a pack
+// ships that the CONSUMER's checker refutes (D-P-6). Installation proves
+// nothing beyond the hash: a pack is admitted because its bytes match the pin,
+// not because its laws hold. The consumer's own prover discharges the claim, so
+// a false pack law is a counterexample in the consumer's context, and the
+// diagnostic names both the law and the pack ref `name@version` that carried
+// it. law names the declaration; claim is the rendered claim the prover
+// refuted.
+func PackLawCounterexample(line, col int, law, claim, pack string) *Err {
+	hints := []string{
+		"pack law: " + law + " (" + pack + ")",
+		"the z3-free prover refuted this claim over every admitted input",
+		"installation proves nothing beyond the hash: the consumer's checker discharges the pack's claims",
+		"weaken the law with a premise that excludes this input, or fix the pack and re-pin it",
+	}
+	return newErr(ECounterexample, line, col,
+		"pack law `"+law+"` from "+pack+" violated: "+claim, hints)
+}
+
 // WorldDeclaredInPack builds an E_WORLD_DECLARED_IN_PACK diagnostic for a
 // `world` declaration inside a pack-admitted file (PK-3). Worlds are
 // consumer-owned capability profiles (D-P-4): a pack describes behavior, the

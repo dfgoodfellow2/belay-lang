@@ -232,7 +232,16 @@ func (c *checker) auditLaw(law *syntax.LawDecl, site syntax.DeclSite) {
 			Reason:   reason,
 		})
 		if tri == claimFalse {
-			c.add(refutedClaimError(site, "law "+law.Name+": "+syntax.RenderClaim(claim)))
+			// PK-6 / D-P-6: a pack-admitted law is refuted by the CONSUMER's
+			// checker, so the diagnostic names the pack ref that carried the
+			// claim. Installation proves nothing beyond the hash; the
+			// counterexample belongs to the consumer's context.
+			if c.pack != "" {
+				c.add(belayerr.PackLawCounterexample(
+					site.Line, site.Col, law.Name, syntax.RenderClaim(claim), c.pack))
+			} else {
+				c.add(refutedClaimError(site, "law "+law.Name+": "+syntax.RenderClaim(claim)))
+			}
 		}
 	}
 }
