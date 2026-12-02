@@ -100,6 +100,12 @@ type CheckOptions struct {
 	// makes the checker collect f's own `rows` declaration; a project passes
 	// the shared schema so a `rows` declared in one file validates every file.
 	Rows *RowsSchema
+	// LoopInboxes is the project-wide set of declared runloop inbox heads
+	// (IT5-3a-iii). A `LoopHandle<M>` is legal only when M names one of these:
+	// the handle's message type is the loop it may enqueue into. A nil set
+	// makes the checker collect f's own runloop declarations, so a standalone
+	// file resolves its own loops; a project passes the shared set.
+	LoopInboxes map[string]bool
 	// Pack is the `name@version` provenance of the pack file being checked, or
 	// empty for a consumer file (PK-6 / D-P-6). The checker uses it to name the
 	// pack on a refuted pack law: installation only proves the hash, so the
@@ -179,6 +185,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if rowsSchema == nil {
 		rowsSchema = collectRowsSchema(f.Decls)
 	}
+	loopInboxes := opts.LoopInboxes
+	if loopInboxes == nil {
+		loopInboxes = collectLoopInboxes(f.Decls)
+	}
 	mod := opts.Module
 	if mod == nil {
 		mod = standaloneModuleContext(f)
@@ -199,6 +209,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		scopes:      scopes,
 		roleScope:   buildRoleScope(scopes),
 		rowsSchema:  rowsSchema,
+		loopInboxes: loopInboxes,
 		module:      mod,
 		verbParams:  verbParams,
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
@@ -368,6 +379,9 @@ type checker struct {
 	// 2). When present, every aggregate field atom is validated at check time;
 	// nil keeps the runtime fail-closed field guard.
 	rowsSchema *RowsSchema
+	// loopInboxes is the set of declared runloop inbox heads (IT5-3a-iii).
+	// `LoopHandle<M>` is accepted only when M names one of them.
+	loopInboxes map[string]bool
 	// hasPrincipal, principalRoles, and principalWrite describe the
 	// declaration currently being checked. R5 reads them to refuse an
 	// unscoped row verb in a handler that has identity.
@@ -634,7 +648,10 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 	for _, p := range params {
 		typ := c.typeFromSyntax(p.Type)
 		sym := Symbol{Name: p.Name, Type: typ, Kind: SymParam, Line: site.Line, Col: site.Col}
-		if c.auth.IsAuthority(typ) {
+		// IT5-3a-iii: a `LoopHandle<M>` parameter is enqueue-only authority.
+		// It is marked SymCapability so the dotted-call branch types its one
+		// verb structurally, exactly as the other capability handles do.
+		if _, isHandle := isLoopHandleType(typ); c.auth.IsAuthority(typ) || isHandle {
 			sym.Kind = SymCapability
 			fs.Capabilities = append(fs.Capabilities, p.Name)
 		}
@@ -2282,7 +2299,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 			return c.checkArenaMethod(fs, scope, x, head, method, expected)
 		}
-		if sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
+		if _, isHandle := isLoopHandleType(sym.Type); isHandle || sym.Kind == SymCapability || c.auth.IsAuthority(sym.Type) {
 			fs.Effects = append(fs.Effects, Effect{
 				Function:   fs.Name,
 				Capability: head,
@@ -2430,7 +2447,17 @@ func (c *checker) authorityCall(scope *Scope, callee syntax.BodyExpr) bool {
 		return false
 	}
 	s, found := scope.Lookup(head)
-	return found && c.auth.IsAuthority(s.Type)
+	if !found {
+		return false
+	}
+	// IT5-3a-iii: a LoopHandle is enqueue-only authority even though it is not
+	// a declared capability interface. Its arguments are owned by
+	// checkCapabilityMethodCall (via checkLoopHandleMethod), so the generic
+	// argument pass must not type them a second time.
+	if _, isHandle := isLoopHandleType(s.Type); isHandle {
+		return true
+	}
+	return c.auth.IsAuthority(s.Type)
 }
 
 // checkCapabilityMethodCall types a method call on an authority value (M18a).
@@ -2448,6 +2475,13 @@ func (c *checker) authorityCall(scope *Scope, callee syntax.BodyExpr) bool {
 // argument typing is part of worlds/runtime dispatch (M18b), where declared
 // tables drive the runtime as well.
 func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, recv Type, method string, expected Type) Type {
+	// IT5-3a-iii: a `LoopHandle<M>` is enqueue-only authority. Its one verb is
+	// typed structurally from the handle's message type, before the capability
+	// interface machinery: the handle is not a declared interface and must not
+	// be treated as an opaque receiver.
+	if msg, isHandle := isLoopHandleType(recv); isHandle {
+		return c.checkLoopHandleMethod(fs, scope, x, msg, method)
+	}
 	head, ok := c.auth.HeadOf(recv)
 	if !ok {
 		for _, arg := range x.Args {
@@ -2574,6 +2608,58 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		c.checkFlowAt(scope, arg, got, want, x.Line, x.Col, where)
 	}
 	return m.Return
+}
+
+// checkLoopHandleMethod types the ONE verb of a `LoopHandle<M>` (IT5-3a-iii).
+// The handle is the program's enqueue-only authority into the runloop whose
+// declared inbox is M, so the surface is exact:
+//
+//	send(message: M) -> Result<Unit, EnqueueError>
+//
+// The message argument is flow-checked against M exactly like a declared
+// capability argument: a different enum, a tainted value, or a region-owned
+// value is refused. Admission (full/stopped) is a runtime VALUE, never a check
+// diagnostic. Any other verb is E_TYPE: the handle cannot pop, inspect, or stop
+// the loop, and there is no other declared method to fall back to.
+func (c *checker) checkLoopHandleMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, msg, method string) Type {
+	result := ResultType(UnitType(), Type{Text: "EnqueueError"})
+	signature := "send(message: " + msg + ") -> Result<Unit, EnqueueError>"
+
+	if method != "send" {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			"LoopHandle."+method, "a declared method of `LoopHandle`", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"signature: `"+signature+"`",
+			"a LoopHandle is enqueue-only authority: `send` is its only verb",
+			"the handle cannot pop, inspect, stop, or read the loop")
+		c.add(e)
+		for _, arg := range x.Args {
+			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `LoopHandle."+method+"`")
+		}
+		return UnknownType()
+	}
+
+	if len(x.Args) != 1 {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			strconv.Itoa(len(x.Args))+" argument(s)", "1 argument(s)", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"signature: `"+signature+"`",
+			"`send` offers exactly one message of the handle's declared type")
+		c.add(e)
+		for _, arg := range x.Args {
+			c.checkExpr(fs, scope, arg, UnknownType(), "argument to `LoopHandle.send`")
+		}
+		return result
+	}
+
+	want := Type{Text: msg}
+	where := "message argument to `LoopHandle.send`"
+	got := c.checkExpr(fs, scope, x.Args[0], want, where)
+	// The loop's inbox is a retention boundary: a region-owned value must not
+	// outlive the arena that owns it (the same sink as a capability argument).
+	c.regionSink(scope, x.Args[0], where, "escape")
+	c.checkFlowAt(scope, x.Args[0], got, want, x.Line, x.Col, where)
+	return result
 }
 
 // isPrintHead reports whether the authority head's interface closure includes

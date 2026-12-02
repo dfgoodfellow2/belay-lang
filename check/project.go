@@ -221,6 +221,20 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		foreignNames[name] = true
 	}
 
+	// IT5-3a-iii: the project-wide runloop inbox set. A `LoopHandle<M>` in any
+	// file is legal only when M names a runloop declared somewhere in the
+	// project, so the per-file checker receives the merged set rather than
+	// re-deriving a file-local one (which would refuse a cross-file handle).
+	loopInboxes := make(map[string]bool, len(prog.Runloops))
+	for _, rl := range prog.Runloops {
+		if rl == nil || rl.Decl == nil {
+			continue
+		}
+		if head := typeHead(renderType(FromSyntax(rl.Decl.Inbox))); head != "" {
+			loopInboxes[head] = true
+		}
+	}
+
 	for _, f := range prog.Files {
 		pf := &ProjectFile{File: f}
 		if f.AST != nil {
@@ -240,6 +254,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				Roles:       prog.Roles,
 				Scopes:      prog.Scopes,
 				Rows:        prog.Rows,
+				LoopInboxes: loopInboxes,
 				Module:      prog.Context(f),
 				Verbs:       prog.Verbs,
 				VerbParams:  prog.VerbParams,

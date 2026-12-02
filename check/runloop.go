@@ -77,6 +77,19 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 	grantTypes := []Type{}
 	for _, g := range x.Grants {
 		gt := c.typeFromSyntax(g.CapType)
+		// IT5-3a-iii: a loop may grant enqueue authority into ITSELF. The
+		// handle's message type must be this loop's inbox — a handle into
+		// another loop would declare authority the loop cannot exercise.
+		if msg, isHandle := isLoopHandleType(gt); isHandle {
+			if msg != inboxText {
+				c.add(belayerr.RunloopInbox(x.Line, x.Col,
+					fmt.Sprintf("runloop `%s` grant `%s` is `LoopHandle<%s>`, but this loop consumes `%s` (not this loop's inbox)", x.Name, g.Name, msg, inboxText),
+					"a handle may enqueue only into its own loop: its message type must be the loop's declared inbox"))
+				continue
+			}
+			grantTypes = append(grantTypes, gt)
+			continue
+		}
 		gh, _ := c.auth.HeadOf(gt)
 		if !c.auth.Declared(gh) {
 			c.add(belayerr.RunloopHandler(x.Line, x.Col, "grant `"+g.Name+"`",
@@ -162,6 +175,31 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 			}
 		}
 		for i := len(want) + principalOffset; i < len(sig.Params); i++ {
+			// IT5-3a-iii: a handler may take its own loop's handle as a
+			// trailing parameter (self-enqueue). Coverage is exact-message:
+			// the handle's M must be this loop's inbox, and the loop must
+			// grant `LoopHandle<M>` in `with`. There is no subtyping across
+			// inboxes.
+			if msg, isHandle := isLoopHandleType(sig.Params[i]); isHandle {
+				if msg != inboxText {
+					c.add(belayerr.RunloopInbox(arm.Line, arm.Col,
+						fmt.Sprintf("handler `%s` takes `LoopHandle<%s>`, but runloop `%s` consumes `%s` (not this loop's inbox)", arm.Handler, msg, x.Name, inboxText),
+						"a handler may enqueue only into its own loop: the handle's message type is the loop's inbox"))
+					continue
+				}
+				covered := false
+				for _, gt := range grantTypes {
+					if gm, ok := isLoopHandleType(gt); ok && gm == msg {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+						fmt.Sprintf("LoopHandle param %d is not covered by the runloop's `with` grants", i+1)))
+				}
+				continue
+			}
 			if !c.auth.IsAuthority(sig.Params[i]) {
 				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
 					fmt.Sprintf("trailing param %d must be a declared capability", i+1)))
@@ -202,6 +240,58 @@ func armVariant(spelling string) string {
 // carries the canonical rendering (and prints the Unknown sentinel).
 func renderType(t Type) string { return t.String() }
 
+// isLoopHandleType reports whether t is a single `LoopHandle<M>` application
+// and, if so, returns the canonical message type `M` (IT5-3a-iii). The handle's
+// message type IS the runloop inbox it may enqueue into, so every caller
+// compares this text against the loop's declared inbox exactly.
+//
+// The answer is ("", false) for the Unknown sentinel, a union or any other
+// multi-alternative text, a non-`LoopHandle` head, and a `LoopHandle` with the
+// wrong arity. An applied head with a missing or empty argument is likewise not
+// a handle here: checkLoopHandleTypeName reports that shape, so this helper
+// stays a pure classifier for the call and grant rows.
+func isLoopHandleType(t Type) (string, bool) {
+	if t.Unknown {
+		return "", false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return "", false
+	}
+	head, args := splitTypeApp(alts[0])
+	if strings.TrimSpace(head) != "LoopHandle" {
+		return "", false
+	}
+	parts := splitTypeArgs(args)
+	if len(parts) != 1 {
+		return "", false
+	}
+	msg := strings.TrimSpace(parts[0])
+	if msg == "" {
+		return "", false
+	}
+	return msg, true
+}
+
+// collectLoopInboxes returns the declared runloop inbox heads in decls
+// (IT5-3a-iii). A `LoopHandle<M>` is legal only when M names one of these: the
+// handle's message type is the loop it may enqueue into, so the set is the
+// project's whole enqueue vocabulary. A standalone file collects its own
+// runloops; a project supplies the merged set via CheckOptions.LoopInboxes.
+func collectLoopInboxes(decls []syntax.Decl) map[string]bool {
+	out := make(map[string]bool)
+	for _, d := range decls {
+		x, ok := d.(*syntax.RunloopDecl)
+		if !ok || x == nil {
+			continue
+		}
+		if head := typeHead(renderType(FromSyntax(x.Inbox))); head != "" {
+			out[head] = true
+		}
+	}
+	return out
+}
+
 // typesEqual is the exact canonical-type equality the runloop rows use: a
 // declared signature must name the state type it claims. The Unknown sentinel
 // never equals a concrete type — an unresolved signature row is not a pass.
@@ -215,12 +305,15 @@ func typesEqual(a, b Type) bool {
 // runloopAuthorityHeads are the sealed authority spellings the state row
 // refuses by name. The capability vocabulary is checked separately through the
 // authority table (a declared capability interface or Capability head).
+// LoopHandle joins them at IT5-3a-iii: a stored handle would carry enqueue
+// authority past the loop's own lifetime.
 var runloopAuthorityHeads = map[string]bool{
-	"Principal": true,
-	"Session":   true,
-	"DbScope":   true,
-	"RegionBuf": true,
-	"Arena":     true,
+	"Principal":  true,
+	"Session":    true,
+	"DbScope":    true,
+	"RegionBuf":  true,
+	"Arena":      true,
+	"LoopHandle": true,
 }
 
 // runloopValueHeads are the scalar Base spellings a state field may carry: they

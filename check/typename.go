@@ -140,6 +140,18 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	if t.Name == "" {
 		return
 	}
+	// IT5-3a-iii: `LoopHandle<M>` is the program's enqueue-only authority into
+	// one declared runloop. It is not a user-declarable type, so the checker
+	// special-cases the head exactly like the sealed identity heads. The single
+	// argument must name a declared ENUM that is ALSO a declared runloop inbox:
+	// the handle's message type IS the loop's inbox, so enqueue authority names
+	// a real loop. E_RUNLOOP_INBOX is reused deliberately (the sanctioned
+	// choice): both failures are inbox-shape mismatches rather than typos, and
+	// the runloop rows already carry this code for exactly that meaning.
+	if t.Name == "LoopHandle" {
+		c.checkLoopHandleTypeName(t, site, where)
+		return
+	}
 	if t.Name == "Principal" {
 		c.checkPrincipalType(t, site, where)
 		return
@@ -176,6 +188,44 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 	}
 	for _, arg := range t.Args {
 		c.checkTypeName(arg, known, candidates, site, where)
+	}
+}
+
+// checkLoopHandleTypeName validates the applied `LoopHandle<M>` head
+// (IT5-3a-iii). The row is deliberately narrow:
+//
+//   - exactly one type argument: a handle without a message type names no loop;
+//   - M's head must be a declared enum (an inbox is an enum of events);
+//   - M must be a declared runloop inbox, and the report is E_RUNLOOP_INBOX.
+//
+// The handle grants no ambient authority: it can only offer one value of M to
+// the loop that consumes M. `send` is typed structurally at the call site
+// (checkLoopHandleMethod), exactly like the channel and spawn verb families,
+// because the interface grammar has no type parameters.
+func (c *checker) checkLoopHandleTypeName(t *syntax.Type, site syntax.DeclSite, where string) {
+	if len(t.Args) != 1 {
+		c.add(belayerr.RunloopInbox(site.Line, site.Col,
+			"`LoopHandle` takes exactly one message type",
+			"write `LoopHandle<MessageEnum>` naming the runloop's declared inbox",
+			"the handle's message type is the loop it may enqueue into"))
+		return
+	}
+	msgT := c.typeFromSyntax(t.Args[0])
+	msgText := renderType(msgT)
+	msg := typeHead(msgText)
+	ti, ok := c.types[msg]
+	if !ok || ti.Kind != "enum" {
+		c.add(belayerr.RunloopInbox(site.Line, site.Col,
+			"`LoopHandle<"+msgText+">`: `"+msg+"` is not a declared enum",
+			"a runloop inbox is a declared enum: declare `enum "+msg+" { ... }`",
+			"the handle carries one message value of the loop's inbox type"))
+		return
+	}
+	if c.loopInboxes == nil || !c.loopInboxes[msg] {
+		c.add(belayerr.RunloopInbox(site.Line, site.Col,
+			"`LoopHandle<"+msgText+">`: no runloop consumes `"+msg+"`",
+			"declare a runloop `on inbox("+msg+")`, or name the message type it consumes",
+			"the handle's message type IS the loop's inbox: enqueue authority names one declared loop"))
 	}
 }
 
