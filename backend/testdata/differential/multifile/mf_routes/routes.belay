@@ -1,0 +1,8 @@
+module routes exposing ()
+
+use data
+
+route GET /value public () -> Int
+{
+  data.answer()
+}

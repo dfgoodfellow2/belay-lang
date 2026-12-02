@@ -1182,12 +1182,12 @@ Rules:
    project-level profiles; interfaces and capabilities are project-wide (M18).
    Exposing one is `E_UNMATCHED_WORD` with the kind's rationale; a qualified
    reference to one is `E_PRIVATE` with the same rationale.
-7. **The implicit legacy boundary.** A file with no module header is an
-   implicit module named by its basename that **exposes everything**. It keeps
-   the pre-M19 unqualified cross-file call and is exempt from qualification
-   enforcement; enforcement applies only between two explicit modules. This is
-   the M1–M19 back-compat boundary, mirroring the undeclared-capability
-   relaxation. The explicit header is the idiom; implicit is legacy.
+7. **Every file declares its module.** The implicit legacy module is **removed**
+   (MF-2/MF-3). A file with no header is `E_PARSE`; the explicit header is the
+   only module form. The pre-M19 unqualified cross-file call and its exemption
+   from qualification are gone with it, so there is no runtime exception to
+   mirror. Rule 2's basename match still applies to real `.belay` files; a
+   display name such as `<stdin>` has no basename to match.
 8. **One dictionary.** Modules add visibility and provenance, not a second
    declaration dictionary: the project keeps one shared top-level name table,
    so a duplicate item name across modules remains `E_COLLISION`. `use` changes
@@ -1198,11 +1198,54 @@ Rules:
    annotation remains allowed in M19 (the pre-M19 global type table). The
    intentional narrowing is deferred; function and route calls enforce
    qualification.
-10. **Runtime boundary.** The interpreter and C backend run one file, so they
-    resolve a **self-qualified** call or construction against that file's own
-    declarations; true cross-file runtime resolution is out of scope (there is
-    no multi-file runtime). The checker's project table owns cross-module
-    visibility.
+10. **Runtime boundary (MF-3).** The interpreter and the C backend run the
+    **whole project**, not one file. The CONSTRUCT resolves every file once;
+    the runtime tables (functions, types, routes, foreigns, worlds, interfaces,
+    and capabilities) are project-wide; and the C backend assembles one
+    translation unit. A self-qualified call, a cross-file qualified call, and a
+    cross-file construction are one mechanism. There is no one-file
+    approximation and no implicit-module exception left to mirror.
+
+## MF-3 — multi-file execution and the one translation unit
+
+MF-3 extends the runtime from "one file's program" to "the project's program."
+The CONSTRUCT layer (§M19, MF-1/MF-2) already resolves N sources into one
+neutral program; MF-3 makes the engines consume that program end to end.
+
+**One TU.** `backend.EmitProgram` lowers the whole construct to one C source
+string in deterministic load order: forward declarations, function bodies,
+type-namespace wrappers, and the dispatch preamble. `backend.Build` compiles
+that one source. The construct's one-dictionary rule means the unity build has
+no duplicate top-level symbols to resolve, so the one-TU shape adds no new
+linking rule.
+
+**Project-wide monomorphization.** The checker records generic instantiations
+per file. The build door concatenates every file's records (it does **not**
+deduplicate them: each call site still needs its own rewrite), and the backend
+plans one C function per distinct `(Function, TypeArgs)` combination, keyed by
+the project-global caller name and call position. Two files instantiating
+`same<T>` at `Int` therefore emit one `fn_same__Int`, and every call site in
+every file is rewritten to it. A generic with no recorded combination emits
+nothing.
+
+**Differential parity.** Multi-file differential fixtures are executed under
+the interpreter and as native binaries and compared byte-for-byte at seeds 1
+and 42, exactly as single-file fixtures are. Both engines receive the same
+construct, so the comparison tests execution semantics rather than a one-file
+approximation of resolution. The matrix covers cross-module types/enums,
+records, strings, the aggregate reductions, arena operations, routes present in
+another module, and a generic instantiated across files.
+
+**The digest pin.** `(*construct.Program).Digest()` is a SHA-256 over the
+**sorted** source set (each display name and exact bytes) plus the selected
+world. Two loads of the same file set produce the same digest regardless of the
+authored argument order; a changed byte, name, or world produces a different
+one. It is the cheap determinism pin now and the key a future build cache would
+use; the cache itself is not built.
+
+**Refusals are unchanged.** Channels, tasks, and foreigns remain
+interpreter-only; a multi-file project does not make any of them emittable. The
+C backend still refuses each with the same `E_BUILD` rationale.
 
 ## M20 parametric verbs and functions
 

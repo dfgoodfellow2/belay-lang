@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/syntax"
 )
 
 // MF-2/D-MF-6: the multi-file pins. Each case is a project the checker
@@ -257,5 +259,248 @@ func TestCrossFileSpawnRunAndBuildRefused(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "tasks are interpreter-only") {
 		t.Fatalf("build stderr = %q, want the task refusal", stderr)
+	}
+}
+
+// The two spawn tasks live in separate modules. A cross-file spawn resolves the
+// task name through the project-wide Fns table; the scheduler starts it by
+// declaration (the project Order table), not by a per-file table.
+const spawnTaskA = `module tasks_a exposing (alpha)
+
+fn alpha(out: PrintCapability, n: Int) -> Int
+{
+  let _ = out.print("a:" ++ n.to_str())
+  n
+}
+`
+
+const spawnTaskB = `module tasks_b exposing (beta)
+
+fn beta(out: PrintCapability, n: Int) -> Int
+{
+  let _ = out.print("b:" ++ n.to_str())
+  n
+}
+`
+
+const spawnBoth = `module spawnboth exposing (main)
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let ta: task = spawner.spawn("alpha", out, 7)
+  let tb: task = spawner.spawn("beta", out, 8)
+  let sa: TaskStatus = spawner.poll(ta)
+  let sb: TaskStatus = spawner.poll(tb)
+  0
+}
+`
+
+// TestCrossFileSpawnDeterministic pins the scheduler across a project boundary:
+// two tasks declared in two modules resolve from the project tables, and the
+// same seed produces byte-identical output across repeated runs. Both tasks
+// ran (the run drains the ready queue), so no task was silently dropped.
+func TestCrossFileSpawnDeterministic(t *testing.T) {
+	dir := writeProject(t, map[string]string{
+		"tasks_a.belay":   spawnTaskA,
+		"tasks_b.belay":   spawnTaskB,
+		"spawnboth.belay": spawnBoth,
+	})
+
+	// The resolved project carries both tasks in the shared Fns table, and the
+	// project Order lists them in declaration order (sorted file order, then
+	// declaration order), which is the deterministic start table.
+	sources, err := readSources([]string{dir}, strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("read sources: %v", err)
+	}
+	p := check.LoadProject(sources)
+	if errs := p.AllErrors(); len(errs) > 0 {
+		t.Fatalf("check: %v", errs)
+	}
+	prog, lerr := interp.LoadProgram(p.Program)
+	if lerr != nil {
+		t.Fatalf("load: %v", lerr)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if prog.Fns[name] == nil {
+			t.Fatalf("project Fns missing cross-file task %q", name)
+		}
+	}
+	if len(prog.Order) != 3 {
+		t.Fatalf("project Order = %d functions, want 3", len(prog.Order))
+	}
+	if prog.Order[0].Name != "main" || prog.Order[1].Name != "alpha" || prog.Order[2].Name != "beta" {
+		t.Fatalf("project Order = [%s %s %s], want the deterministic declaration order main, alpha, beta",
+			prog.Order[0].Name, prog.Order[1].Name, prog.Order[2].Name)
+	}
+
+	for _, seed := range []string{"1", "42"} {
+		code, want, stderr := runCLI(t, "", "run", "--seed", seed, dir)
+		if code != 0 {
+			t.Fatalf("seed %s: run exit = %d (stderr %q)", seed, code, stderr)
+		}
+		if !strings.Contains(want, "a:7") || !strings.Contains(want, "b:8") {
+			t.Fatalf("seed %s: stdout = %q, want both cross-file task prints", seed, want)
+		}
+		for i := 0; i < 3; i++ {
+			code, got, stderr := runCLI(t, "", "run", "--seed", seed, dir)
+			if code != 0 {
+				t.Fatalf("seed %s repeat %d: exit = %d (stderr %q)", seed, i, code, stderr)
+			}
+			if got != want {
+				t.Fatalf("seed %s repeat %d diverged:\n--- first ---\n%s\n--- again ---\n%s", seed, i, want, got)
+			}
+		}
+	}
+}
+
+// RUN-5 split across modules: the role, scope, foreign, capability, and world
+// live in domain.belay; the routes live in app.belay. The runtime tables are
+// project-wide, so serve must select the world, map the foreign, dispatch the
+// routes, and enforce the scope exactly as if one file declared them.
+const crossFileDomain = `module domain exposing ()
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+capability DbReadCapability: DbRead
+
+world local {
+  fs_root: "./data"
+  capability DbReadCapability: DbRead
+  capability IdentityCapability: Identity
+}
+`
+
+const crossFileServeApp = `module app exposing ()
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  identity.login(session, email, secret)
+}
+
+route GET /student/:id/report
+  (p: Principal<Student>, db: DbReadCapability, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+route GET /student/count
+  (p: Principal<Student>, db: DbReadCapability) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`
+
+// writeCrossFileAudit pins the go.sqlite foreign declared in domain.belay. The
+// human-owned .belay-audit lives above src/, exactly as the deployment resolves
+// it.
+func writeCrossFileAudit(t *testing.T, root, domainSrc string) {
+	t.Helper()
+	f, err := syntax.Parse("domain.belay", []byte(domainSrc))
+	if err != nil {
+		t.Fatalf("parse domain fixture: %v", err)
+	}
+	audit := ""
+	for _, d := range f.Decls {
+		if fd, ok := d.(*syntax.ForeignDecl); ok && fd.Name == "go.sqlite" {
+			audit = "trusted go.sqlite hash " + check.ForeignHash(fd) + "\n"
+		}
+	}
+	if audit == "" {
+		t.Fatal("domain fixture has no go.sqlite declaration")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".belay-audit"), []byte(audit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCrossFileServeProjectDB is the cross-file serve E2E: domain.belay's
+// world/interface/capability/foreign/scope and app.belay's routes form one
+// program, the listener selects world `local`, maps the audited go.sqlite
+// foreign, and serves the scoped read over HTTP.
+func TestCrossFileServeProjectDB(t *testing.T) {
+	src := writeProjectRepo(t, map[string]string{
+		"domain.belay": crossFileDomain,
+		"app.belay":    crossFileServeApp,
+	}, "--listen")
+	root := filepath.Dir(src)
+	writeCrossFileAudit(t, root, crossFileDomain)
+	dataDir := filepath.Join(src, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := belayDBBinary(t)
+
+	sources, err := readSources([]string{src}, strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("read sources: %v", err)
+	}
+	var out, errText strings.Builder
+	rt, code := loadServe(sources, filepath.Join(src, "app.belay"), serveConfig{
+		seed:     1,
+		fuel:     interp.DefaultFuel,
+		world:    "local",
+		foreigns: foreignFlag{"go.sqlite": bin},
+		dbPath:   "app.sqlite",
+	}, &out, &errText)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d (stderr %q)", code, errText.String())
+	}
+	t.Cleanup(rt.gym.Close)
+	if !rt.dbMapped {
+		t.Fatal("runtime did not map go.sqlite from the cross-file declaration")
+	}
+	if got, want := filepath.Clean(rt.dbPath), filepath.Clean(filepath.Join(dataDir, "app.sqlite")); got != want {
+		t.Fatalf("db path = %q, want %q beneath the cross-file world root", got, want)
+	}
+
+	base := startHandler(t, rt)
+	client := jarClient(t)
+	resp, body := login(t, client, base, "student@demo.belay", "demo-student")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
+	}
+	sessionCookie(t, resp)
+
+	resp, err = client.Get(base + "/student/1/report")
+	if err != nil {
+		t.Fatalf("GET own row: %v", err)
+	}
+	own, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("own row status = %d, body %q", resp.StatusCode, own)
+	}
+	if !strings.Contains(string(own), "id: 1") || !strings.Contains(string(own), "owner: .s1") {
+		t.Fatalf("own row = %q, want row 1 owned by s1", own)
+	}
+
+	// The anti-oracle survives the module split: another scope's row is the
+	// same 404 as a missing row.
+	resp, err = client.Get(base + "/student/5/report")
+	if err != nil {
+		t.Fatalf("GET other row: %v", err)
+	}
+	other, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(other), "LookupError.missing") {
+		t.Fatalf("other row = %d %q, want the coarse missing outcome", resp.StatusCode, other)
+	}
+
+	resp, err = client.Get(base + "/student/count")
+	if err != nil {
+		t.Fatalf("GET count: %v", err)
+	}
+	countBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(countBody)) != "4" {
+		t.Fatalf("count = %d %q, want 200 and 4", resp.StatusCode, countBody)
 	}
 }

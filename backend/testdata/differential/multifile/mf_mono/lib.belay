@@ -1,0 +1,10 @@
+module lib exposing (same)
+
+# MF-3 project-wide monomorphization: one generic fn declared here, instantiated
+# at Int from `left` and at Int+String from `app`. The merged project plan emits
+# exactly one C copy per combination no matter which file calls it.
+
+fn same<T>(x: T) -> T
+{
+  x
+}

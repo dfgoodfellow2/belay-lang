@@ -1,0 +1,15 @@
+module text exposing (shout, size)
+
+# MF-3 differential: string work in one module, called qualified from another.
+# Byte-length, concatenation, prefix/suffix, and quote stay identical in the
+# interpreter and the one-TU C program.
+
+fn shout(s: String) -> String
+{
+  s ++ "!"
+}
+
+fn size(s: String) -> Int
+{
+  s.len()
+}

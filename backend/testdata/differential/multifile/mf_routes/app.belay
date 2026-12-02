@@ -1,0 +1,10 @@
+module app exposing (main)
+
+use data
+
+fn main(out: PrintCapability) -> Int
+{
+  let _ = out.print(data.answer())
+  let _ = out.print(data.doubled(21))
+  data.answer()
+}

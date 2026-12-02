@@ -1,0 +1,21 @@
+module aggregates exposing (total, doubled, labels)
+
+# MF-3 differential: the aggregate surface in one module, used from another.
+# The C backend's aggregate surface is the List reductions (sum/avg/min/max);
+# the grouped `*_by` family is identity-bound and interpreter-only (GRAMMAR,
+# "C parity"), so it is pinned by the run/serve tests, not this C matrix.
+
+fn total(xs: List<Int>) -> Int
+{
+  xs.sum()
+}
+
+fn doubled(xs: List<Int>) -> List<Int>
+{
+  [x * 2 for x in xs]
+}
+
+fn labels() -> Map<String, Int>
+{
+  ["apsis": 1, "gemini": 2]
+}

@@ -1,0 +1,14 @@
+module people exposing (Person, birthday)
+
+# MF-3 differential: a record declared in one module, constructed/updated and
+# passed by value across the project boundary.
+
+type Person {
+  name: String
+  age: Int where age >= 0
+}
+
+fn birthday(p: Person) -> Person
+{
+  { p | age = p.age + 1 }
+}

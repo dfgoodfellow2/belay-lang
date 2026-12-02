@@ -1,0 +1,15 @@
+module shapes exposing (Account, SessionState)
+
+# MF-3 differential: a type and an enum declared in one module, constructed and
+# dispatched in another. The project is one TU and one runtime program.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+enum SessionState {
+  guest
+  authed(p: Account)
+  locked(until: Time)
+}

@@ -1,0 +1,15 @@
+module data exposing (answer, doubled)
+
+# MF-3 differential: the route lives in another module and calls this one. The
+# differential runs `main`; the route is present in the same project so the one
+# TU and the runtime program must both accept a cross-file declaration.
+
+fn answer() -> Int
+{
+  42
+}
+
+fn doubled(n: Int) -> Int
+{
+  n + n
+}

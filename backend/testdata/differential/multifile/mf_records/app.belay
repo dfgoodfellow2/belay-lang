@@ -1,0 +1,14 @@
+module app exposing (main)
+
+use people
+
+fn main(out: PrintCapability) -> Int
+{
+  let p = people.Person(name: "ada", age: 41)
+  let q = people.birthday(p)
+  let _ = out.print(p)
+  let _ = out.print(q)
+  let _ = out.print(p == q)
+  let _ = out.print(p.age)
+  q.age
+}

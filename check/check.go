@@ -1833,6 +1833,13 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 	switch kind {
 	case "fn":
 		sig := c.sigs[rest]
+		// A qualified generic call needs the same inference as a bare one:
+		// its declared parameters mention abstract type variables, so check
+		// the concrete arguments, infer the combination, and record the
+		// project-wide instantiation for monomorphization.
+		if sig != nil && len(sig.TypeParams) > 0 {
+			return true, c.checkGenericCall(fs, scope, x, sig, sym.Name, rest)
+		}
 		for i, arg := range x.Args {
 			want := UnknownType()
 			if sig != nil && i < len(sig.Params) {
@@ -2078,7 +2085,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// inferred concrete types, and the instantiation is recorded for
 	// monomorphization.
 	if sig != nil && len(sig.TypeParams) > 0 && !capCall {
-		return c.checkGenericCall(fs, scope, x, sig, callee)
+		return c.checkGenericCall(fs, scope, x, sig, callee, "")
 	}
 
 	argTypes := make([]Type, len(x.Args))
@@ -2228,8 +2235,8 @@ func (c *checker) opaqueCallResult(recvType Type, argTypes []Type) Type {
 // instantiation for the C monomorphizer, and returns the substituted return
 // type. Arguments are checked once, against an open expectation, so an abstract
 // parameter type never produces a spurious flow error.
-func (c *checker) checkGenericCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sig *FuncSignature, callee string) Type {
-	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+func (c *checker) checkGenericCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sig *FuncSignature, callee, target string) Type {
+	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Target: target, Line: x.Line, Col: x.Col})
 
 	argTypes := make([]Type, len(x.Args))
 	for i, arg := range x.Args {

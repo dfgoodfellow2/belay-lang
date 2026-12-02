@@ -1,0 +1,15 @@
+module regions exposing (roundtrip)
+
+# MF-3 differential: arena operations live in one module and the entry (which
+# binds the ArenaCapability) calls them across the project boundary.
+
+fn roundtrip(mem: ArenaCapability) -> Int
+{
+  let a: Arena = mem.new(4096)
+  let x: Int = a.copy(41)
+  let y: Int = a.copy(1)
+  let xs: List<Int> = a.list([x, y])
+  let total: Int = xs.sum()
+  a.free_region()
+  total
+}

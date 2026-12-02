@@ -1,0 +1,15 @@
+module app exposing (main)
+
+use lib
+use left
+
+fn main(out: PrintCapability) -> String
+{
+  let n = left.inc(41)
+  let again = lib.same(n)
+  let s = lib.same("hello")
+  let _ = out.print(n)
+  let _ = out.print(again)
+  let _ = out.print(s)
+  s
+}

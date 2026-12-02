@@ -1,0 +1,8 @@
+module left exposing (inc)
+
+use lib
+
+fn inc(n: Int) -> Int
+{
+  lib.same(n) + 1
+}

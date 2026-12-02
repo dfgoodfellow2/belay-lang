@@ -116,27 +116,21 @@ func backendInstantiations(res *check.Result) []backend.Instantiation {
 }
 
 // projectInstantiations merges the checker's per-file generic instantiations
-// into one project-wide monomorphization plan, deduplicated by (Function,
-// TypeArgs). The checker records instantiations per file; the backend emits one
-// C function per distinct combination no matter which file calls it.
+// into one project-wide monomorphization plan. Every recorded call site is
+// kept: the backend needs each (caller, line, col) to rewrite that call to its
+// concrete C function, while it deduplicates the emitted copies by
+// (Function, TypeArgs) itself. Deduplicating here would silently drop a call
+// site in a second file that shares a combination with the first.
 func projectInstantiations(p *check.Project) []backend.Instantiation {
 	if p == nil {
 		return nil
 	}
 	var out []backend.Instantiation
-	seen := make(map[string]bool)
 	for _, f := range p.Files {
 		if f.Result == nil {
 			continue
 		}
-		for _, in := range backendInstantiations(f.Result) {
-			key := in.Function + "\x00" + strings.Join(in.TypeArgs, ",")
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, in)
-		}
+		out = append(out, backendInstantiations(f.Result)...)
 	}
 	return out
 }

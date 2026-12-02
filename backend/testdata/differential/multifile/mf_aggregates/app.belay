@@ -1,0 +1,18 @@
+module app exposing (main)
+
+use aggregates
+
+fn main(out: PrintCapability) -> Int
+{
+  let xs: List<Int> = [3, 1, 4, 1, 5]
+  let _ = out.print(aggregates.total(xs))
+  let _ = out.print(aggregates.doubled(xs))
+  let _ = out.print(xs.avg())
+  let _ = out.print(xs.min())
+  let _ = out.print(xs.max())
+  let m = aggregates.labels()
+  let _ = out.print(m)
+  let _ = out.print(m.keys())
+  let _ = out.print(m.values())
+  aggregates.total(xs)
+}

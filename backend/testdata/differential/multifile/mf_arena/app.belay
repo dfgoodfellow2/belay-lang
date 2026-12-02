@@ -1,0 +1,10 @@
+module app exposing (main)
+
+use regions
+
+fn main(mem: ArenaCapability, out: PrintCapability) -> Int
+{
+  let n = regions.roundtrip(mem)
+  let _ = out.print(n)
+  n + 1
+}

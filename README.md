@@ -1940,6 +1940,23 @@ elements) and `free_region` frees the whole container in one step.
 | ④ (c) deep region tags | **named research, not scheduled** |
 | cross-region copies, thread transfer, process-wide heap quota | named future |
 
+## Status: MF-3 (C parity across the project — one TU, project-wide monomorphization, the digest)
+
+MF-3 makes the C backend and interpreter consume the whole CONSTRUCT project,
+not one file. The differential matrix now covers multi-file fixtures
+end-to-end.
+
+| Piece | State |
+|---|---|
+| `backend.EmitProgram` lowers the project construct to one C translation unit in deterministic load order | done (MF-3) |
+| Project-wide monomorphization: the door concatenates every file's instantiation records (preserving call sites), and the backend dedupes emitted copies by `(Function, TypeArgs)` — one `fn_same__Int` for every caller | done (MF-3) |
+| Qualified generic calls instantiate: `lib.same(x)` infers and records its concrete combination like the bare form | done (MF-3) |
+| Multi-file differential fixtures (`backend/testdata/differential/multifile/{mf_types,mf_records,mf_strings,mf_aggregates,mf_arena,mf_routes,mf_mono}`), interpreter vs native byte-identical at seeds 1 and 42 | done (MF-3) |
+| Cross-file spawn determinism pin: two tasks declared in two modules resolve from the project `Fns`/`Order` tables and repeat byte-identically at one seed; C still refuses tasks | done (MF-3) |
+| Cross-file serve E2E: `domain.belay` declares the role/scope/foreign/capability/world and `app.belay` the routes; world `local` + mapped `go.sqlite` serve the scoped read over HTTP | done (MF-3) |
+| `(*construct.Program).Digest()`: SHA-256 over the sorted `(name, bytes)` set + world; stable under reordering, different on a changed file | done (MF-3) |
+| Multi-file corpus fixture format and the full grammar rewrite | MF-4 remains |
+
 ## Status: the verb reference (machine-derived, cannot rot)
 
 The primitives and built-in verbs used to be scattered across GRAMMAR prose,

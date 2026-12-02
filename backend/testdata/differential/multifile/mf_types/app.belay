@@ -1,0 +1,23 @@
+module app exposing (main)
+
+use shapes
+
+fn main(out: PrintCapability) -> Int
+{
+  let acct = shapes.Account(owner: "ada", balance: 4)
+  let ev = shapes.SessionState.authed(acct)
+  let _ = out.print(acct)
+  let _ = out.print(ev)
+  dispatch ev on SessionState {
+    when guest {
+      let _ = out.print("guest")
+    }
+    when authed(p) {
+      let _ = out.print(p.owner)
+    }
+    when locked(t) {
+      let _ = out.print("locked")
+    }
+  }
+  0
+}

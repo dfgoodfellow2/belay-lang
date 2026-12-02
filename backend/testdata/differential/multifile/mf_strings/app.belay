@@ -1,0 +1,16 @@
+module app exposing (main)
+
+use text
+
+fn main(out: PrintCapability) -> String
+{
+  let head = "héllo"
+  let tail = "wörld"
+  let line = text.shout(head ++ " " ++ tail)
+  let _ = out.print(line)
+  let _ = out.print(text.size(line))
+  let _ = out.print(line.quote())
+  let _ = out.print(line.prefix(5))
+  let _ = out.print(line.suffix(6))
+  line
+}
