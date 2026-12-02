@@ -15,6 +15,7 @@ package fmt
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/belay-lang/belay/syntax"
@@ -90,6 +91,8 @@ func formatDecl(d syntax.Decl) string {
 		return formatScope(x)
 	case *syntax.RowsDecl:
 		return formatRowsDecl(x)
+	case *syntax.RunloopDecl:
+		return formatRunloopDecl(x)
 	case *syntax.TypeDecl:
 		return formatTypeDecl(x)
 	case *syntax.EnumDecl:
@@ -213,6 +216,35 @@ func formatRowsDecl(d *syntax.RowsDecl) string {
 			line += " where " + formatExpr(f.Claim, 0)
 		}
 		lines = append(lines, line)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
+}
+
+// formatRunloopDecl renders a runloop declaration: the fixed header clauses in
+// canonical order, each on its own line, then the closed handler set with one
+// arm per line in declaration order. The optional `invariant` clause is emitted
+// only when present.
+func formatRunloopDecl(d *syntax.RunloopDecl) string {
+	lines := []string{"runloop " + d.Name}
+	lines = append(lines, "  on inbox("+formatType(d.Inbox)+")")
+	lines = append(lines, "  capacity "+strconv.Itoa(d.Capacity))
+	lines = append(lines, "  drain at_most("+strconv.Itoa(d.Drain)+")")
+	lines = append(lines, "  state "+formatType(d.State))
+	lines = append(lines, "  init "+d.Init.Canonical())
+	if d.Invariant != "" {
+		lines = append(lines, "  invariant "+d.Invariant)
+	}
+	grants := make([]string, len(d.Grants))
+	for i, g := range d.Grants {
+		grants[i] = g.Name + ": " + formatType(g.CapType)
+	}
+	lines = append(lines, "  with "+strings.Join(grants, ", "))
+	lines = append(lines, "{")
+	for _, arm := range d.Arms {
+		lines = append(lines, "  when "+arm.Variant+
+			"("+syntax.CanonicalArgs(arm.Bindings)+") -> "+
+			arm.Handler+"("+syntax.CanonicalArgs(arm.Args)+")")
 	}
 	lines = append(lines, "}")
 	return strings.Join(lines, "\n")

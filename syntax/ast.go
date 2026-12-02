@@ -227,6 +227,88 @@ type RowsDecl struct {
 	Fields []FieldDecl
 }
 
+// RunloopDecl is the runloop declaration (IT5-1a): the closed handler set's
+// form.
+//
+//	runloop orders
+//	  on inbox(OrderMsg)
+//	  capacity 4096
+//	  drain at_most(8192)
+//	  state OrderDesk
+//	  init load_desk(config)
+//	  invariant desk_consistent
+//	  with record: DbCapability, audit: AuditCapability
+//	{
+//	  when OrderMsg.Placed(p) -> open_order(p)
+//	  when OrderMsg.Paid(id) -> settle(id)
+//	}
+//
+// Header clauses are fixed and appear in order: `on inbox(Type)`, `capacity`,
+// `drain at_most`, `state`, `init`, the optional `invariant`, and `with`. The
+// arms block is the closed handler set: each arm names one inbox variant and
+// the function that handles it. Nothing consumes the declaration yet; the
+// construct tables, checker rows, and door refusals are IT5-1b through IT5-1d.
+type RunloopDecl struct {
+	Name      string
+	Inbox     *Type
+	Capacity  int
+	Drain     int
+	State     *Type
+	Init      *RunloopCall
+	Invariant string
+	Grants    []RunloopGrant
+	Arms      []RunloopArm
+	Line, Col int
+}
+
+// RunloopCall is a handler or init call shape: a function name plus simple
+// symbol/literal arguments. It is deliberately not a general expression: a
+// runloop's init and handlers are named entry points, never computations.
+type RunloopCall struct {
+	Name string
+	Args []Arg
+}
+
+// Canonical renders the call shape in canonical form.
+func (c *RunloopCall) Canonical() string {
+	if c == nil {
+		return ""
+	}
+	return c.Name + "(" + CanonicalArgs(c.Args) + ")"
+}
+
+// RunloopGrant is one `name: CapType` entry of a runloop's `with` clause. The
+// name is the local binding the runloop body may use; CapType is the capability
+// type supplying its authority.
+type RunloopGrant struct {
+	Name    string
+	CapType *Type
+}
+
+// RunloopArm is one arm of a runloop's closed handler set:
+//
+//	when OrderMsg.Placed(p) -> open_order(p)
+//
+// Variant keeps the dotted source spelling (`Enum.Variant`) so the checker can
+// resolve the enum without re-reading source. Bindings are the names the arm
+// introduces (symbol arguments); Args are the handler's simple arguments.
+type RunloopArm struct {
+	Variant   string
+	Bindings  []Arg
+	Handler   string
+	Args      []Arg
+	Line, Col int
+}
+
+// CanonicalArgs renders a simple argument list in canonical form.
+func CanonicalArgs(args []Arg) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = a.Canonical()
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (*BodyDecl) declNode() {}
 
 // EnumDecl is a sum declaration (M14a):
@@ -434,6 +516,7 @@ func (*LawDecl) declNode()        {}
 func (*RoleDecl) declNode()       {}
 func (*ScopeDecl) declNode()      {}
 func (*RowsDecl) declNode()       {}
+func (*RunloopDecl) declNode()    {}
 func (*TypeDecl) declNode()       {}
 func (*EnumDecl) declNode()       {}
 func (*InterfaceDecl) declNode()  {}

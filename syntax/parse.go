@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -116,9 +117,16 @@ func (p *parser) parseFile() *File {
 				if d := p.parseRowsDecl(); d != nil {
 					f.Decls = append(f.Decls, d)
 				}
+			case "runloop":
+				// IT5-1a: `runloop NAME` is a contextual declaration keyword
+				// (the `role`/`body`/`rows` precedent). It stays usable as an
+				// ordinary name everywhere a declaration cannot begin.
+				if d := p.parseRunloopDecl(); d != nil {
+					f.Decls = append(f.Decls, d)
+				}
 			default:
 				p.fail(p.peek(), "expected a declaration",
-					"expected one of: module, use, role, body, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
+					"expected one of: module, use, role, body, rows, runloop, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
 					"found "+p.describeToken(p.peek()))
 				return f
 			}
@@ -152,7 +160,7 @@ func (p *parser) parseFile() *File {
 			return f
 		default:
 			p.fail(p.peek(), "expected a declaration",
-				"expected one of: module, use, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
+				"expected one of: module, use, role, body, rows, runloop, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
 				"found "+p.describeToken(p.peek()))
 		}
 	}
@@ -617,10 +625,11 @@ func (p *parser) parseLaw() *LawDecl {
 	var claims []Expr
 	for {
 		k := p.peek().Kind
-		// `role` is a contextual declaration keyword (not a reserved word),
-		// so the law body must stop before it just as it stops before a
-		// reserved-word declaration.
-		if k == TokEOF || isDeclStart(k) || (k == TokIdent && p.peek().Text == "role") {
+		// `role` and `runloop` are contextual declaration keywords (not
+		// reserved words), so the law body must stop before them just as it
+		// stops before a reserved-word declaration.
+		if k == TokEOF || isDeclStart(k) ||
+			(k == TokIdent && (p.peek().Text == "role" || p.peek().Text == "runloop")) {
 			break
 		}
 		if k == TokFor {
@@ -731,6 +740,285 @@ func (p *parser) parseRowsDecl() *RowsDecl {
 		return nil
 	}
 	return &RowsDecl{Name: name, Fields: fields}
+}
+
+// parseRunloopDecl parses the runloop surface (IT5-1a). Header clauses are
+// fixed and appear in order on their own lines; declaration mode has no
+// newline tokens, so the parser walks the clauses by their contextual names
+// exactly as parseInterfaceDecl walks its modifiers. The arms block is
+// captured by the lexer and re-lexed in declaration mode so each arm keeps
+// absolute source positions.
+func (p *parser) parseRunloopDecl() *RunloopDecl {
+	start := p.next() // runloop
+	d := &RunloopDecl{Line: start.Line, Col: start.Col}
+	d.Name = p.expectIdent("runloop name")
+	if p.err != nil {
+		return nil
+	}
+
+	// on inbox(<Type>)
+	if !p.want(TokOn, "`on inbox(Type)` after the runloop name",
+		"a runloop declares the inbox it consumes: `on inbox(MessageType)`") {
+		return nil
+	}
+	if !p.wantWord("inbox", "`inbox` after `on`") {
+		return nil
+	}
+	if !p.want(TokLParen, "`(` and the inbox type") {
+		return nil
+	}
+	d.Inbox = p.parseType()
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokRParen, "`)` closing the inbox type") {
+		return nil
+	}
+
+	// capacity <Int>
+	if !p.wantWord("capacity", "`capacity <Int>`") {
+		return nil
+	}
+	capacity, ok := p.parseRunloopInt("capacity")
+	if !ok {
+		return nil
+	}
+	d.Capacity = capacity
+
+	// drain at_most(<Int>)
+	if !p.wantWord("drain", "`drain at_most(<Int>)`") {
+		return nil
+	}
+	if !p.wantWord("at_most", "`at_most(<Int>)` after `drain`") {
+		return nil
+	}
+	if !p.want(TokLParen, "`(` and the drain bound") {
+		return nil
+	}
+	if d.Drain, _ = p.parseRunloopInt("drain at_most"); p.err != nil {
+		return nil
+	}
+	if !p.want(TokRParen, "`)` closing the drain bound") {
+		return nil
+	}
+
+	// state <Type>
+	if !p.wantWord("state", "`state <Type>`") {
+		return nil
+	}
+	d.State = p.parseType()
+	if p.err != nil {
+		return nil
+	}
+
+	// init <fn>(<args>)
+	if !p.wantWord("init", "`init <fn>(<args>)`") {
+		return nil
+	}
+	d.Init = p.parseRunloopCall("init")
+	if p.err != nil {
+		return nil
+	}
+
+	// invariant <fn> (optional)
+	if p.peek().Kind == TokIdent && p.peek().Text == "invariant" {
+		p.next()
+		d.Invariant = p.expectIdent("invariant function name")
+		if p.err != nil {
+			return nil
+		}
+	}
+
+	// with <name>: <CapType>, ...
+	if !p.wantWord("with", "`with <name>: <CapType>, ...`") {
+		return nil
+	}
+	for {
+		gname := p.expectIdent("capability parameter name in `with`")
+		if p.err != nil {
+			return nil
+		}
+		if !p.want(TokColon, "`:` after capability parameter `"+gname+"`") {
+			return nil
+		}
+		gtype := p.parseType()
+		if p.err != nil {
+			return nil
+		}
+		d.Grants = append(d.Grants, RunloopGrant{Name: gname, CapType: gtype})
+		if p.accept(TokComma) {
+			continue
+		}
+		break
+	}
+
+	text, line, col, ok := p.parseDeclBody("runloop body")
+	if !ok {
+		return nil
+	}
+	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
+	d.Arms = sub.parseRunloopArms()
+	if sub.err != nil {
+		p.err = sub.err
+		return nil
+	}
+	return d
+}
+
+// wantWord consumes a contextual keyword (a TokIdent with the exact spelling).
+func (p *parser) wantWord(word, what string) bool {
+	t := p.peek()
+	if t.Kind == TokIdent && t.Text == word {
+		p.next()
+		return true
+	}
+	p.fail(t, "expected "+what, "found "+p.describeToken(t))
+	return false
+}
+
+// parseRunloopInt consumes an integer literal and returns its value.
+func (p *parser) parseRunloopInt(what string) (int, bool) {
+	t := p.peek()
+	if t.Kind != TokInt {
+		p.fail(t, "expected an Int literal for `"+what+"`",
+			"capacity and drain bounds are plain integers, e.g. `4096`",
+			"found "+p.describeToken(t))
+		return 0, false
+	}
+	p.next()
+	n, err := strconv.ParseInt(t.Text, 10, 64)
+	if err != nil {
+		p.fail(t, "`"+what+"` is out of range for Int",
+			"Belay's Int is a signed 64-bit integer",
+			"found "+t.Text)
+		return 0, false
+	}
+	return int(n), true
+}
+
+// parseRunloopCall parses `<fn>(<args>)`.
+func (p *parser) parseRunloopCall(what string) *RunloopCall {
+	name := p.expectIdent("function name in runloop `" + what + "`")
+	if p.err != nil {
+		return nil
+	}
+	if !p.want(TokLParen, "`(` after `"+name+"`") {
+		return nil
+	}
+	args := p.parseRunloopArgs(TokRParen)
+	if p.err != nil {
+		return nil
+	}
+	return &RunloopCall{Name: name, Args: args}
+}
+
+// parseRunloopArgs parses a comma-separated list of simple arguments and
+// consumes the closing delimiter. A simple argument is an identifier/path, a
+// literal, or a call whose arguments are themselves simple.
+func (p *parser) parseRunloopArgs(close TokenKind) []Arg {
+	if p.peek().Kind == close {
+		p.next()
+		return nil
+	}
+	var args []Arg
+	for {
+		a, ok := p.parseRunloopArg()
+		if !ok {
+			return args
+		}
+		args = append(args, a)
+		if p.accept(TokComma) {
+			if p.peek().Kind == close {
+				p.next()
+				return args
+			}
+			continue
+		}
+		p.expect(close, "`,` or a closing delimiter after the argument")
+		return args
+	}
+}
+
+func (p *parser) parseRunloopArg() (Arg, bool) {
+	t := p.peek()
+	switch t.Kind {
+	case TokString:
+		if t.Segs != nil {
+			p.fail(t, "a runloop argument cannot use string interpolation",
+				"runloop arguments are symbols or literals only")
+			return Arg{}, false
+		}
+		p.next()
+		return Arg{Kind: ArgLiteral, Lit: LitString, Value: t.Text}, true
+	case TokInt:
+		p.next()
+		return Arg{Kind: ArgLiteral, Lit: LitInt, Value: t.Text}, true
+	case TokIdent, TokPath:
+		p.next()
+		text := t.Text
+		if p.peek().Kind == TokLParen {
+			p.next()
+			inner := p.parseRunloopArgs(TokRParen)
+			if p.err != nil {
+				return Arg{}, false
+			}
+			text += "(" + CanonicalArgs(inner) + ")"
+		}
+		return Arg{Kind: ArgSym, Value: text}, true
+	default:
+		p.fail(t, "expected a simple runloop argument",
+			"arguments are symbols, literals, or calls of those",
+			"runloop arms and handlers take no expression sub-language")
+		return Arg{}, false
+	}
+}
+
+// parseRunloopArms parses the closed handler set inside a runloop's arms block.
+func (p *parser) parseRunloopArms() []RunloopArm {
+	var arms []RunloopArm
+	for p.err == nil && p.peek().Kind != TokEOF {
+		w := p.peek()
+		if w.Kind != TokWhen {
+			p.fail(w, "expected a runloop arm",
+				"arms are `when Enum.Variant(bindings) -> handler(args)`",
+				"found "+p.describeToken(w))
+			return arms
+		}
+		p.next() // when
+		vt := p.peek()
+		if vt.Kind != TokIdent && vt.Kind != TokPath {
+			p.fail(vt, "expected `Enum.Variant` after `when`",
+				"an arm names one inbox variant, e.g. `when OrderMsg.Placed(p)`",
+				"found "+p.describeToken(vt))
+			return arms
+		}
+		p.next()
+		arm := RunloopArm{Variant: vt.Text, Line: vt.Line, Col: vt.Col}
+		if !p.want(TokLParen, "`(` and the arm's bindings") {
+			return arms
+		}
+		arm.Bindings = p.parseRunloopArgs(TokRParen)
+		if p.err != nil {
+			return arms
+		}
+		if !p.want(TokArrow, "`->` and the arm's handler",
+			"an arm is `when Enum.Variant(bindings) -> handler(args)`") {
+			return arms
+		}
+		arm.Handler = p.expectIdent("handler function name")
+		if p.err != nil {
+			return arms
+		}
+		if !p.want(TokLParen, "`(` and the handler's arguments") {
+			return arms
+		}
+		arm.Args = p.parseRunloopArgs(TokRParen)
+		if p.err != nil {
+			return arms
+		}
+		arms = append(arms, arm)
+	}
+	return arms
 }
 
 // parseTypeDecl parses `type NAME { field: Type ... }`. The body is captured

@@ -1901,7 +1901,12 @@ func BlockSites(src []byte) []BlockSite {
 			// is a schema body, not a statement body. It is recognized at
 			// column 1 (a top-level declaration), so the route clause
 			// `body NewClaim` inside a signature never sets this flag.
-			if (t.Text == "body" || t.Text == "rows") && t.Col == 1 {
+			//
+			// IT5-1a: `runloop NAME { ... }` is contextual too. Its arms block
+			// is a declaration body, not a statement body; recognizing it at
+			// column 1 keeps the arms TokBody from mispairing with the fn/route
+			// blocks callers walk.
+			if (t.Text == "body" || t.Text == "rows" || t.Text == "runloop") && t.Col == 1 {
 				skipNextBody = true
 			}
 		case TokBody:
@@ -1947,7 +1952,11 @@ func DeclSites(src []byte) []DeclSite {
 			// T-1: `body` is contextual too. A top-level body declaration is
 			// at column 1; the `body NewClaim` clause inside a route signature
 			// is indented, so it never counts as a declaration here.
-			if (t.Text == "role" || ((t.Text == "body" || t.Text == "rows") && t.Col == 1)) &&
+			//
+			// IT5-1a: `runloop` is contextual as well. A top-level runloop
+			// declaration sits at column 1; header clause words (`on`,
+			// `capacity`, ...) are indented, so they never count here.
+			if (t.Text == "role" || ((t.Text == "body" || t.Text == "rows" || t.Text == "runloop") && t.Col == 1)) &&
 				(prev == TokInvalid || prev == TokRBrace || prev == TokRParen || prev == TokIdent) {
 				sites = append(sites, DeclSite{Kind: TokIdent, Line: t.Line, Col: t.Col})
 			}
