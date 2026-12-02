@@ -2498,7 +2498,19 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   the agent surface, and `--markdown` regenerates `docs/BUILTINS.md`. A
   completeness test parses the interpreter's dispatch switches, so a new verb
   cannot be added without appearing in the reference.
-- **`belay packs lock` / `belay packs verify` (PK-4).** The consumer's
+- **`belay packs install` / `lock` / `verify` (PK-5, PK-4).** The human flow
+  is **install → lock → use**, and the trust events are deliberately separate.
+  `belay packs install <owner/ident> --from <local-dir>` copies a pack tree
+  into `<root>/packs/<owner>/<ident>/`, refuses a tree carrying
+  `.belay-policy`/`.belay-audit` (`E_PACK_TRUSTFILE`) before writing, reloads
+  the copied bytes, recomputes the content hash, and prints it as the consent
+  line: `packs install: acme/auth content_hash sha256:<hex> — pin it with:
+  belay packs lock`. Install writes **no** pin, so the installed tree is inert
+  until locked: `check` still refuses it with `E_PACK_UNPINNED`. `--force`
+  replaces an existing install and is the update event; the following lock
+  records the new hash. The v1 source is a local directory (remote fetch and the
+  curated index are deferred with Q1), and every install is unblessed, so the
+  command says so loudly: the pin is the trust root. The consumer's
   `.belay-audit` is both the audit file and the lockfile. `belay packs lock`
   resolves the project's `use pack` closure from the vendored
   `<root>/packs/<owner>/<ident>/` trees and writes every node's content hash as
@@ -2508,7 +2520,8 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   unchanged count. `belay packs verify` re-resolves strictly against those pins
   and prints `packs verify: … ok`; a missing pin is `E_PACK_UNPINNED` naming the
   dependency and its parent, and a changed byte is `E_PACK_HASH_MISMATCH` naming
-  both hashes. Neither command fetches, installs, or auto-updates a pin (R3).
+  both hashes. No command fetches during check, and none auto-updates a pin
+  (R3).
 - **String operations (M10).** `++` concatenates Strings at the additive
   tier and is left-associative, like `+`; `+` stays Int-only and rejects a
   String operand with the hint to use `++`. Built-in values expose

@@ -227,3 +227,269 @@ func TestPacksLockNoSources(t *testing.T) {
 		t.Fatalf("refusal does not explain the missing source:\n%s", stderr)
 	}
 }
+
+// packsInstallMintSrc is the pack module the install flow installs: its file
+// basename (auth.belay) matches the module header, and it exposes one item the
+// consumer cites through the alias.
+const packsInstallMintSrc = `module auth exposing (mint)
+
+fn mint() -> Int
+{
+  1
+}
+`
+
+// packsConsumerCallsPackItem is the consumer of the full install → lock → use
+// flow. It cites the pack item through the explicit alias, so the end-to-end
+// test proves admission, not merely that a tree landed on disk.
+const packsConsumerCallsPackItem = `module app exposing ()
+
+use pack acme/auth as auth
+
+fn main() -> Int
+{
+  auth.mint()
+}
+`
+
+// packsInstallFixture lays out a repository with a local source pack outside
+// the vendored store. The source is a complete pack: exact bytes plus a
+// canonical manifest whose hash covers them. It returns the repository root,
+// the source directory, and the content hash.
+func packsInstallFixture(t *testing.T, files map[string]string) (root, srcDir, hash string) {
+	t.Helper()
+	root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcDir = filepath.Join(root, "vendor-src", "acme-auth")
+	hash = writeVendoredPack(t, srcDir, "acme/auth", "v0.1.0", "", files, nil)
+	return root, srcDir, hash
+}
+
+// TestPacksInstallLocalSource pins PK-5's happy path: a local pack directory
+// lands at `<root>/packs/acme/auth/`, the printed consent line names the hash
+// recomputed from the installed bytes, and no pin is written.
+func TestPacksInstallLocalSource(t *testing.T) {
+	root, src, hash := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+
+	code, stdout, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root)
+	if code != 0 {
+		t.Fatalf("packs install: exit %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "content_hash "+hash) {
+		t.Fatalf("install did not print the recomputed content hash %s:\n%s", hash, stdout)
+	}
+	if !strings.Contains(stdout, "belay packs lock") {
+		t.Fatalf("install did not name the lock step as the pin event:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "source "+src) || !strings.Contains(stdout, filepath.Join(root, "packs", "acme", "auth")) {
+		t.Fatalf("install did not print source → destination:\n%s", stdout)
+	}
+
+	dest := filepath.Join(root, "packs", "acme", "auth")
+	got, err := os.ReadFile(filepath.Join(dest, "src", "auth.belay"))
+	if err != nil {
+		t.Fatalf("read installed pack file: %v", err)
+	}
+	if string(got) != packsInstallMintSrc {
+		t.Fatalf("installed bytes = %q, want %q", got, packsInstallMintSrc)
+	}
+	m, files, err := pack.LoadDir(dest)
+	if err != nil {
+		t.Fatalf("reload installed pack: %v", err)
+	}
+	if recomputed := pack.ContentHash(files, m.World); recomputed != hash {
+		t.Fatalf("recomputed installed hash = %s, want %s", recomputed, hash)
+	}
+	if _, err := os.Stat(filepath.Join(root, pack.TrustAuditFile)); !os.IsNotExist(err) {
+		t.Fatalf("install wrote a pin file (stat err %v); install must not grant trust", err)
+	}
+}
+
+// TestPacksInstallTrustFileRefused pins R2 at the install door: a source tree
+// carrying `.belay-audit` is refused as hostile before anything is written, and
+// a tree already installed by the consumer is left exactly as it was.
+func TestPacksInstallTrustFileRefused(t *testing.T) {
+	root, src, _ := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	writePackFixtureFile(t, filepath.Join(src, pack.TrustAuditFile), "pack evil/x sha256:"+strings.Repeat("a", 64)+"\n")
+
+	dest := filepath.Join(root, "packs", "acme", "auth")
+	writePackFixtureFile(t, filepath.Join(dest, "sentinel.txt"), "keep me\n")
+
+	code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root)
+	if code != 2 {
+		t.Fatalf("packs install exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_TRUSTFILE") {
+		t.Fatalf("refusal is not E_PACK_TRUSTFILE:\n%s", stderr)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "sentinel.txt"))
+	if err != nil || string(got) != "keep me\n" {
+		t.Fatalf("trust-file refusal changed the installed tree: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, pack.ManifestFile)); !os.IsNotExist(err) {
+		t.Fatalf("refused install wrote a manifest into the store (stat err %v)", err)
+	}
+}
+
+// TestPacksInstallRefusesOverwriteWithoutForce pins the update-event boundary:
+// re-installing over an existing pack is refused unless --force says the human
+// means to replace the bytes.
+func TestPacksInstallRefusesOverwriteWithoutForce(t *testing.T) {
+	root, src, hash := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root); code != 0 {
+		t.Fatalf("first install: exit %d, stderr %s", code, stderr)
+	}
+
+	code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root)
+	if code != 2 {
+		t.Fatalf("re-install exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "already installed") || !strings.Contains(stderr, "--force") {
+		t.Fatalf("refusal does not name the overwrite and the update event:\n%s", stderr)
+	}
+
+	dest := filepath.Join(root, "packs", "acme", "auth")
+	m, files, err := pack.LoadDir(dest)
+	if err != nil {
+		t.Fatalf("reload installed pack: %v", err)
+	}
+	if got := pack.ContentHash(files, m.World); got != hash {
+		t.Fatalf("refused re-install changed the tree: hash %s, want %s", got, hash)
+	}
+}
+
+// TestPacksInstallForceUpdates pins --force as the update event: the new bytes
+// replace the old tree and the new hash is printed, while the pin file is left
+// alone (locking, not install, records the new hash).
+func TestPacksInstallForceUpdates(t *testing.T) {
+	root, src, oldHash := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root); code != 0 {
+		t.Fatalf("initial install: exit %d, stderr %s", code, stderr)
+	}
+
+	const updated = `module auth exposing (mint)
+
+fn mint() -> Int
+{
+  2
+}
+`
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	newHash := writeVendoredPack(t, src, "acme/auth", "v0.2.0", "", map[string]string{"src/auth.belay": updated}, nil)
+	if newHash == oldHash {
+		t.Fatal("fixture did not change the content hash")
+	}
+
+	audit := filepath.Join(root, pack.TrustAuditFile)
+	pin := "pack acme/auth " + oldHash + "\n"
+	writePackFixtureFile(t, audit, pin)
+
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root); code != 2 {
+		t.Fatalf("update without --force exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+
+	code, stdout, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root, "--force")
+	if code != 0 {
+		t.Fatalf("force update: exit %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, newHash) {
+		t.Fatalf("force update did not print the new hash %s:\n%s", newHash, stdout)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "packs", "acme", "auth", "src", "auth.belay"))
+	if err != nil || string(got) != updated {
+		t.Fatalf("force update left old bytes: %q, %v", got, err)
+	}
+	pins, err := os.ReadFile(audit)
+	if err != nil {
+		t.Fatalf("read pin file: %v", err)
+	}
+	if string(pins) != pin {
+		t.Fatalf("install changed the pin file:\n%s\nwant:\n%s", pins, pin)
+	}
+}
+
+// TestPacksInstallLockThenCheckGreen pins the whole human flow in one test:
+// install materializes the bytes, lock records the pin, and the consumer's
+// check admits the pack and resolves `auth.mint()`.
+func TestPacksInstallLockThenCheckGreen(t *testing.T) {
+	root, src, hash := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	consumer := filepath.Join(root, "src", "app.belay")
+	writePackFixtureFile(t, consumer, packsConsumerCallsPackItem)
+
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root); code != 0 {
+		t.Fatalf("install: exit %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := runCLI(t, "", "packs", "lock", consumer); code != 0 {
+		t.Fatalf("lock: exit %d, stderr %s", code, stderr)
+	}
+	audit, err := os.ReadFile(filepath.Join(root, pack.TrustAuditFile))
+	if err != nil {
+		t.Fatalf("read pin file: %v", err)
+	}
+	if !strings.Contains(string(audit), "pack acme/auth "+hash) {
+		t.Fatalf("lock did not pin the installed hash %s:\n%s", hash, audit)
+	}
+
+	code, _, stderr := runCLI(t, "", "check", consumer)
+	if code != 0 {
+		t.Fatalf("consumer check after install+lock: exit %d, stderr %s", code, stderr)
+	}
+}
+
+// TestPacksInstallAloneIsInert pins the separation of the consent events: an
+// installed tree with no pin is still refused by check with E_PACK_UNPINNED.
+// Install materializes bytes; it grants no trust.
+func TestPacksInstallAloneIsInert(t *testing.T) {
+	root, src, _ := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	consumer := filepath.Join(root, "src", "app.belay")
+	writePackFixtureFile(t, consumer, packsConsumerCallsPackItem)
+
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", src, "--root", root); code != 0 {
+		t.Fatalf("install: exit %d, stderr %s", code, stderr)
+	}
+
+	code, _, stderr := runCLI(t, "", "check", consumer)
+	if code != 2 {
+		t.Fatalf("check exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_UNPINNED") {
+		t.Fatalf("installed-but-unpinned pack was not refused as unpinned:\n%s", stderr)
+	}
+}
+
+// TestPacksInstallRefusesRemoteSource pins the v1 source shape: install copies
+// a local directory and refuses a remote URL, because remote acquisition and
+// the curated index are deferred with Q1.
+func TestPacksInstallRefusesRemoteSource(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", "https://example.com/acme-auth", "--root", root)
+	if code != 2 {
+		t.Fatalf("remote install exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "local pack directory") {
+		t.Fatalf("refusal does not state the v1 source shape:\n%s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(root, "packs", "acme", "auth")); !os.IsNotExist(err) {
+		t.Fatalf("remote refusal created a store entry (stat err %v)", err)
+	}
+}
+
+// TestPacksInstallRequiresSource pins the argument rule: install names a pack
+// and a local source; a missing --from is a usage refusal, not a silent no-op.
+func TestPacksInstallRequiresSource(t *testing.T) {
+	code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth")
+	if code != 2 {
+		t.Fatalf("install without --from exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "--from is required") {
+		t.Fatalf("refusal does not name the missing source:\n%s", stderr)
+	}
+}

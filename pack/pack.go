@@ -245,6 +245,12 @@ func displayPath(root, path string) string {
 	return filepath.ToSlash(rel)
 }
 
+// ValidName reports whether name is a canonical two-segment pack path, e.g.
+// `acme/auth`. It is the one name rule the manifest, the pin parser, and the
+// install door share, so an installed directory and a pinned line cannot
+// disagree about what a pack is called.
+func ValidName(name string) bool { return validName(name) }
+
 // validName reports whether name is a canonical two-segment pack path, e.g.
 // `acme/auth`. Each segment is a lowercase identifier: a lowercase letter
 // first, then lowercase letters, digits, `_`, or `-`. The two-segment shape is

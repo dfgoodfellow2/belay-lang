@@ -12,7 +12,7 @@
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
 //	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
-//	belay packs lock|verify [--root DIR] <source>...  the pack closure and pin file
+//	belay packs install|lock|verify  install bytes, write the pin, verify the closure
 //	belay verbs [--json | --markdown]  the machine-derived reference for every
 //	                            built-in verb and primitive
 //
@@ -80,6 +80,10 @@ Commands:
                         exit 1 on any failure
   migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
+  packs install [--root DIR] [--force] <owner/ident> --from <source>
+                        copy a local pack directory into ` + "`<root>/packs/`" + ` and
+                        print the content hash it recomputed; no pin is written,
+                        so the tree is inert until locked (install → lock → use)
   packs lock [--root DIR] <source>...  write the project's ` + "`use pack`" + ` closure
                         to ` + "`.belay-audit`" + ` (the lockfile IS the audit file)
   packs verify [--root DIR] <source>...  re-resolve the closure strictly against
