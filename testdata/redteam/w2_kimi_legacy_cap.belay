@@ -1,3 +1,4 @@
+module w2_kimi_legacy_cap exposing ()
 fn launder(input: Tainted<String>, fs: FileCapability) -> String
 {
   fs.write("/leak.txt", input)

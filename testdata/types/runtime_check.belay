@@ -1,3 +1,4 @@
+module runtime_check exposing ()
 # M14a: the same field claim outside a proving branch is not statically
 # provable. The construction records a REQUIRED RUNTIME CHECK (an INFO
 # `field_checks` item in `belay check` output); M14b inserts the guard in the

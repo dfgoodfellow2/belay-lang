@@ -1,3 +1,4 @@
+module it2_loop_break_escape exposing ()
 # IT-4 red-team pin: the collection loop visits every element exactly once.
 # `break` is the early-exit surface that destroys that property by construction,
 # so it is E_LOOP_ESCAPE; a filtered comprehension is the bounded alternative.

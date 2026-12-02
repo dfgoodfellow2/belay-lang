@@ -1,3 +1,5 @@
+module laws exposing ()
+
 law no_unauth_student_data:
   for r: Route<StudentData>
   requires_identity_binding(r)

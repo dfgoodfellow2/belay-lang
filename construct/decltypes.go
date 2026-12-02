@@ -1,4 +1,4 @@
-package check
+package construct
 
 import (
 	"strings"
@@ -307,3 +307,12 @@ func typeHead(text string) string {
 	}
 	return text
 }
+
+// TypeHead returns the head of a declared type spelling (`List<Int>` -> `List`).
+func TypeHead(text string) string { return typeHead(text) }
+
+// CollectTypes indexes one file's type declarations.
+func CollectTypes(decls []syntax.Decl) map[string]*TypeDeclInfo { return collectTypes(decls) }
+
+// MergeTypes adds every type src does not already define.
+func MergeTypes(dst, src map[string]*TypeDeclInfo) { mergeTypes(dst, src) }

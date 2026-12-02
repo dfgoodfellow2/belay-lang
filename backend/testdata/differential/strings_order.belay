@@ -1,3 +1,4 @@
+module strings_order exposing ()
 # strings_order.belay — M20 differential fixture: String ordering is
 # BYTE-lexicographic in both the interpreter and the compiled C runtime.
 # A case where length order and lexicographic order differ (`"z"` vs `"aa"`)

@@ -1,3 +1,4 @@
+module foreign_net exposing ()
 # testdata/foreign_net.belay — the headline enforcement demo.
 # A sandboxed foreign declares no net bound, so the harness spawns it inside
 # `unshare -r -n`: the HTTP attempt inside `try_net` fails with E_FOREIGN.

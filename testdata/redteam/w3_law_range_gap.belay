@@ -1,3 +1,4 @@
+module w3_law_range_gap exposing ()
 # Law false-pass probe: the claim is true on {-2..2} and the int64 boundaries
 # (the sampler's exact domain) but false on every integer in 3..999999.
 law range_gap:

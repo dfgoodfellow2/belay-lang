@@ -26,7 +26,7 @@ func readRedteamFixture(t *testing.T, name string) []byte {
 // declaration rather than a brittle hard-coded digest.
 func foreignHashFor(t *testing.T, src []byte, name string) string {
 	t.Helper()
-	f, err := syntax.Parse("grant.belay", src)
+	f, err := parseTestSource("grant.belay", src)
 	if err != nil {
 		t.Fatalf("parse grant source: %v", err)
 	}
@@ -44,7 +44,7 @@ func foreignHashFor(t *testing.T, src []byte, name string) string {
 // `.belay-audit` file. Source alone cannot confer trust.
 func TestAuditedForeignsGateDenies(t *testing.T) {
 	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
-	f, err := syntax.Parse("trusted_selfdeclare.belay", src)
+	f, err := parseTestSource("trusted_selfdeclare.belay", src)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestAuditedForeignsGateDenies(t *testing.T) {
 func TestAuditedForeignsGateGrants(t *testing.T) {
 	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
 	hash := foreignHashFor(t, src, "host.clean_attack")
-	p := check.LoadProjectWithOptions([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
+	p := loadProjectOpts([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
 		AuditGrants: map[string]string{"host.clean_attack": hash},
 	})
 	if errs := p.AllErrors(); len(errs) != 0 {
@@ -83,7 +83,7 @@ func TestAuditedForeignsGateGrants(t *testing.T) {
 // auditing one declaration cannot trust a different one.
 func TestAuditedForeignsHashMismatch(t *testing.T) {
 	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
-	p := check.LoadProjectWithOptions([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
+	p := loadProjectOpts([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
 		AuditGrants: map[string]string{"host.clean_attack": strings.Repeat("0", 64)},
 	})
 	errs := errorsWithCode(p.AllErrors(), belayerr.EForeign)
@@ -99,7 +99,7 @@ func TestAuditedForeignsHashMismatch(t *testing.T) {
 // AllowUnauditedTrusted the declaration is accepted even without a grant.
 func TestAuditedForeignsEscape(t *testing.T) {
 	src := readRedteamFixture(t, "trusted_selfdeclare.belay")
-	p := check.LoadProjectWithOptions([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
+	p := loadProjectOpts([]check.Source{{Name: "trusted_selfdeclare.belay", Src: src}}, check.ProjectOptions{
 		AllowUnauditedTrusted: true,
 	})
 	if errs := p.AllErrors(); len(errs) != 0 {

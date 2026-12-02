@@ -1,3 +1,4 @@
+module channel_send_region exposing ()
 # testdata/arena/channel_send_region.belay — P7-002: a channel send is a
 # retention boundary, so it is a region sink. A region-owned value cannot be
 # laundered across `channels.send`; it is E_REGION_ESCAPE unless copied out.

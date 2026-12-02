@@ -1,3 +1,4 @@
+module generics exposing ()
 # generics.belay — M20 differential fixture: one generic fn used at Int AND at
 # String, and one bounded generic using `<` at both. The C backend emits
 # fn_same__Int / fn_same__String and fn_smaller__Int / fn_smaller__String and

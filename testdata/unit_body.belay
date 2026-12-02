@@ -1,3 +1,4 @@
+module unit_body exposing ()
 # M31: a Unit body ends with its effects. No sentinel return is needed.
 # The final statement is a `when`, so the body yields Unit implicitly; the
 # declared return type must accept it (it does).

@@ -1,3 +1,4 @@
+module widened exposing ()
 # testdata/worlds/widened.belay — a world may only NARROW a capability's
 # declared authority. DbCapability is declared `DbRead, DbWrite`; claiming
 # NetSend for it is E_WORLD.

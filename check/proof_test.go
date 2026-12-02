@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/belay-lang/belay/check"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // TestUnaryNegOverflowConditional pins Kimi #1 (M26): unary negation joins the
@@ -46,7 +45,7 @@ func readFixture(t *testing.T, name string) []byte {
 func proveFixture(t *testing.T, name string, solver check.Solver) *check.ProofResult {
 	t.Helper()
 	src := readFixture(t, name)
-	f, err := syntax.Parse(name, src)
+	f, err := parseTestSource(name, src)
 	if err != nil {
 		t.Fatalf("parse fixture %s: %v", name, err)
 	}
@@ -149,14 +148,14 @@ func TestProveViolationCarriesCounterexample(t *testing.T) {
 	if e == nil || e.Code != "E_COUNTEREXAMPLE" {
 		t.Fatalf("Err() = %v, want E_COUNTEREXAMPLE", e)
 	}
-	if e.Line != 5 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 5:1", e.Line, e.Col)
+	if e.Line != 6 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 6:1", e.Line, e.Col)
 	}
 }
 
 func TestProveCallsConsumesSummary(t *testing.T) {
 	src := readFixture(t, "proof_calls.belay")
-	f, err := syntax.Parse("proof_calls.belay", src)
+	f, err := parseTestSource("proof_calls.belay", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +167,8 @@ func TestProveCallsConsumesSummary(t *testing.T) {
 	if calls[0].Kind != "call" || calls[0].Function != "caller" {
 		t.Errorf("obligation = %+v, want caller/call", calls[0])
 	}
-	if calls[0].Line != 14 || calls[0].Col != 3 {
-		t.Errorf("position = %d:%d, want 14:3", calls[0].Line, calls[0].Col)
+	if calls[0].Line != 15 || calls[0].Col != 3 {
+		t.Errorf("position = %d:%d, want 15:3", calls[0].Line, calls[0].Col)
 	}
 }
 
@@ -200,7 +199,7 @@ func TestProveMonotoneProvability(t *testing.T) {
   a
 }
 `
-	f, err := syntax.Parse("monotone.belay", []byte(src))
+	f, err := parseTestSource("monotone.belay", []byte(src))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

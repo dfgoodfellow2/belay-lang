@@ -1,3 +1,4 @@
+module branch_proven exposing ()
 # M14a HEADLINE: field claims are proven at construction from branch
 # assumptions. `is_positive(x)` gives the checker `x >= 1`, so both
 # constructions satisfy `balance >= 0` with NO runtime check recorded.

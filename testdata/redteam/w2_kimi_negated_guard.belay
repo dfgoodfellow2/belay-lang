@@ -1,3 +1,4 @@
+module w2_kimi_negated_guard exposing ()
 type NonZero {
   n: Int where !(n == 0)
 }

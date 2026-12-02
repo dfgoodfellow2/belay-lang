@@ -1,3 +1,4 @@
+module proof_interp_len_opaque exposing ()
 # testdata/proof_interp_len_opaque.belay — the honest limit of the rewrite. A
 # NON-String part renders at run time, so its byte length is unrelated to any
 # value term (`len(7)` is not `len("7")`, and the rendered width varies). The

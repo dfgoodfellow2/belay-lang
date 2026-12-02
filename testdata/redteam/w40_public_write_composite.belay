@@ -1,3 +1,4 @@
+module w40_public_write_composite exposing ()
 # F1 (M40): "clean input" on an anonymous route is recursive. A bare `String`
 # is untrusted, and so is every composite that carries an untainted String leaf:
 # `List<String>` and a declared record whose field is `String` are just as

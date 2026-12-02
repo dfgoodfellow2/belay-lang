@@ -1,3 +1,4 @@
+module run_demo exposing ()
 # testdata/run_demo.belay — the first `belay run` program.
 # Exercises the gym end to end: a seeded ScratchDb row, field reads, a virtual
 # fs write/read/exists, an audit record, the logical clock, seeded randomness,

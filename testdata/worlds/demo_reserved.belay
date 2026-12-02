@@ -1,3 +1,4 @@
+module demo_reserved exposing ()
 # testdata/worlds/demo_reserved.belay — the Base world `demo` is reserved.
 
 world demo {

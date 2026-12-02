@@ -11,7 +11,6 @@ import (
 
 	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/interp"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // This file is the M11 differential harness. It answers three questions for
@@ -159,7 +158,7 @@ func selfhostProgram(t *testing.T, block string) string {
 func selfhostRun(t *testing.T, name, src string, seed int64) string {
 	t.Helper()
 	raw := []byte(src)
-	f, perr := syntax.Parse(name, raw)
+	f, perr := parseTestSource(name, raw)
 	if perr != nil {
 		t.Fatalf("parse generated emitter: %v\n%s", perr, src)
 	}
@@ -206,7 +205,7 @@ func selfhostRowTexts(rows []check.SMTRow) string {
 func TestSelfhostEmitterDifferential(t *testing.T) {
 	for _, fixture := range selfhostCorpus {
 		src := readFixture(t, fixture)
-		f, err := syntax.Parse(fixture, src)
+		f, err := parseTestSource(fixture, src)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fixture, err)
 		}
@@ -266,7 +265,7 @@ func TestSelfhostEmitterWideVC(t *testing.T) {
 	src.WriteString("}\n")
 
 	raw := []byte(src.String())
-	f, err := syntax.Parse("wide.belay", raw)
+	f, err := parseTestSource("wide.belay", raw)
 	if err != nil {
 		t.Fatalf("parse wide: %v", err)
 	}
@@ -311,7 +310,7 @@ func TestSelfhostEmitterFeedsZ3(t *testing.T) {
 	z := z3Solver()
 	for _, fixture := range selfhostCorpus {
 		src := readFixture(t, fixture)
-		f, err := syntax.Parse(fixture, src)
+		f, err := parseTestSource(fixture, src)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fixture, err)
 		}

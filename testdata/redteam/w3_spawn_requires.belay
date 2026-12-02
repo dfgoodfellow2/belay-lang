@@ -1,3 +1,4 @@
+module w3_spawn_requires exposing ()
 # A spawned call must discharge the same precondition as a direct call.
 fn guarded(n: Int) -> Int
   requires is_positive(n)

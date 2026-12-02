@@ -146,7 +146,7 @@ func TestTestCorpusPass(t *testing.T) {
 func TestTestCorpusMismatchFails(t *testing.T) {
 	dir := t.TempDir()
 	src := "fn main(out: Print) -> Unit {\n  out.print(\"ok\")\n}\n"
-	if err := os.WriteFile(filepath.Join(dir, "clean.belay"), []byte(src), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "clean.belay"), []byte(withModuleHeader("clean.belay", src)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "clean.belay.expect"), []byte(`{"tool":"check","expect":"E_TAINT"}`), 0o644); err != nil {
@@ -173,7 +173,7 @@ func TestTestCorpusMismatchFails(t *testing.T) {
 // failure, not a skipped file.
 func TestTestMissingExpectationFails(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "lonely.belay"), []byte("fn main() -> Int { 1 }\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "lonely.belay"), []byte(withModuleHeader("lonely.belay", "fn main() -> Int { 1 }\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, _ := runCLI(t, "", "test", "--corpus", dir)
@@ -199,10 +199,11 @@ func TestTestSeedDeterminism(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "concurrent.belay"), src, 0o644); err != nil {
+	name := "control_concurrent_determinism.belay"
+	if err := os.WriteFile(filepath.Join(dir, name), src, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "concurrent.belay.expect"), []byte(`{"tool":"run","expect":"ok"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name+".expect"), []byte(`{"tool":"run","expect":"ok"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	firstCode, firstOut, firstErr := runCLI(t, "", "test", "--seed", "7", "--corpus", dir)

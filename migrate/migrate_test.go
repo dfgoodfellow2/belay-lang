@@ -50,11 +50,11 @@ func TestMigrateFixture(t *testing.T) {
 // TestMigrateIdempotent checks that migrating migrated code is a no-op.
 func TestMigrateIdempotent(t *testing.T) {
 	src := readFixture(t, "legacy_ifelse.belay")
-	first, err := migrate.Migrate("x.belay", src)
+	first, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
-	second, err := migrate.Migrate("x.belay", first.Source)
+	second, err := migrate.Migrate("legacy_ifelse.belay", first.Source)
 	if err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestMigrateNamingRule(t *testing.T) {
   if a < b { 1 } else { 2 }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestMigrateArithmeticProposal(t *testing.T) {
   if a + 1 < b { a } else { b }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestMigrateBoolSymbolAndElseIf(t *testing.T) {
   if ok { 1 } else if n < 0 { 2 } else { 3 }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestMigrateEscapesDollars(t *testing.T) {
   a
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestMigrateEscapeScope(t *testing.T) {
 		"  \"\"\"\n" +
 		"  a ++ b\n" +
 		"}\n")
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestMigrateEscapesContractArguments(t *testing.T) {
   "ok"
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestMigrateDottedOperand(t *testing.T) {
   if r.balance < n { -1 } else { n }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestMigrateKeepsPostM17Interpolation(t *testing.T) {
   "hello $name"
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -396,7 +396,7 @@ fn g(rec_b: Int, c: Int) -> Int
   if rec_b < c { 1 } else { 0 }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -433,7 +433,7 @@ func TestMigrateReviewPlaceholder(t *testing.T) {
   if a + b > 0 { 1 } else { 0 }
 }
 `)
-	res, err := migrate.Migrate("x.belay", src)
+	res, err := migrate.Migrate("legacy_ifelse.belay", src)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

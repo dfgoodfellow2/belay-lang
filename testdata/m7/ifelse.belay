@@ -1,3 +1,4 @@
+module ifelse exposing ()
 # M9a when-form: condition citations, else-when chains, and a statement guard.
 
 fn classify(n: Int) -> Int

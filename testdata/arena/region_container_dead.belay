@@ -1,3 +1,4 @@
+module region_container_dead exposing ()
 # testdata/arena/region_container_dead.belay — the container's death is
 # wholesale: after `free_region` a read of the container is E_REGION_DEAD.
 fn main(mem: ArenaCapability) -> Int {

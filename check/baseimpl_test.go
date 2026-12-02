@@ -104,7 +104,7 @@ impl Box for Foo {
 // satisfy Ordered, while an unimpl'd type does not.
 func TestBaseOrderedSatisfactionRegistered(t *testing.T) {
 	src := []byte("fn f() -> Int {\n  1\n}\n")
-	p := check.LoadProject([]check.Source{{Name: "a.belay", Src: src}})
+	p := loadProject([]check.Source{{Name: "a.belay", Src: src}})
 	if p.Auth == nil {
 		t.Fatal("project has no authority table")
 	}
@@ -131,7 +131,7 @@ impl Ordered for Foo {
   }
 }
 `)
-	p := check.LoadProject([]check.Source{{Name: "a.belay", Src: src}})
+	p := loadProject([]check.Source{{Name: "a.belay", Src: src}})
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("project errors = %v", errs)
 	}

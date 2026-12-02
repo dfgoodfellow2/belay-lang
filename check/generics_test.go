@@ -115,7 +115,7 @@ func TestGenericProofOnce(t *testing.T) {
   a
 }
 `)
-	p := check.LoadProject([]check.Source{{Name: "generic.belay", Src: src}})
+	p := loadProject([]check.Source{{Name: "generic.belay", Src: src}})
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("project errors = %v", errs)
 	}

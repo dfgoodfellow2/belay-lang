@@ -1,3 +1,4 @@
+module w2_kimi_partition_type exposing ()
 law nonzero:
   for text: String
   is_positive(text) or is_negative(text)

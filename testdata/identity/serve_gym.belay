@@ -1,3 +1,4 @@
+module serve_gym exposing ()
 # testdata/identity/serve_gym.belay — the RUN-2 listener fixture.
 #
 # Two declared routes, both executed through the RUN-1 binder: the public login

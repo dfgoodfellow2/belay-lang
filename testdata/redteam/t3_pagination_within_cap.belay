@@ -1,3 +1,4 @@
+module t3_pagination_within_cap exposing ()
 # T-3 red-team pin: the page bound is inclusive. limit=100 is the declared cap
 # (`requires at_most(100, limit)`) and binds normally; the runtime guard does not
 # reject a value exactly at the bound.

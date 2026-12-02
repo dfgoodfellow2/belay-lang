@@ -1,3 +1,4 @@
+module control_clean_record_interp exposing ()
 # Negative control: interpolating a record with no taint field is clean.
 type Name {
   value: String

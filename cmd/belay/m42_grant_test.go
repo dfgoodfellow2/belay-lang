@@ -120,7 +120,7 @@ func TestM42T7TTLDeprecationAndPolicyForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	prog := filepath.Join(dir, "ttl.belay")
-	if err := os.WriteFile(prog, []byte("fn main() -> Int { 7 }\n"), 0o644); err != nil {
+	if err := os.WriteFile(prog, []byte(withModuleHeader(prog, "fn main() -> Int { 7 }\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BELAY_AUTH_TTL_SECONDS", "900")

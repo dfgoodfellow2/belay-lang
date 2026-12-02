@@ -1,3 +1,4 @@
+module branches_statements exposing ()
 # M7.2 differential fixture, migrated in M9a: statement-position when,
 # else-when chains, Bool-symbol conditions, and when-expressions in value
 # position.

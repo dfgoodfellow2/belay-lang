@@ -1,3 +1,4 @@
+module w2_kimi_print_record exposing ()
 type Secret {
   taint value: String
 }

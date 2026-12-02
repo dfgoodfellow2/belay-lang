@@ -219,7 +219,7 @@ fn f(p: Principal<Student>) -> Int
 		t.Fatalf("role+scope sharing a name = %v, want none", shared.Errors)
 	}
 
-	dup := check.LoadProject([]check.Source{{Name: "dup.belay", Src: []byte(`role Student
+	dup := loadProject([]check.Source{{Name: "dup.belay", Src: []byte(`role Student
 role Student
 `)}})
 	if errs := errorsWithCode(dup.AllErrors(), belayerr.ECollision); len(errs) != 1 {

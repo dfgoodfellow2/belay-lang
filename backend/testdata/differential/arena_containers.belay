@@ -1,3 +1,4 @@
+module arena_containers exposing ()
 # M-arc④ differential: a region-typed container. Build a List in the arena from
 # same-region values, iterate it, reduce it, then free the region wholesale. The
 # compiled binary must print the same preamble, the same iterated elements, and

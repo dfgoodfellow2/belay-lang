@@ -1,3 +1,4 @@
+module w2_h01_control_no_impl exposing ()
 role Student
 
 fn peek(p: Principal<Student>, db: DbRead) -> Int

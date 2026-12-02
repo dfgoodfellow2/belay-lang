@@ -1,3 +1,4 @@
+module proof_operators exposing ()
 # M7.2 proof fixture: the monotone-provability invariant. The requires-backed
 # claim is PROVEN while the nonlinear `a * b` claim is honestly UNKNOWN, in one
 # run, from one function.

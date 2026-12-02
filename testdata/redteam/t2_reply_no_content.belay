@@ -1,3 +1,4 @@
+module t2_reply_no_content exposing ()
 # T-2 red-team pin: Reply.no_content is a nullary 204 with no body.
 enum Conflict {
   duplicate

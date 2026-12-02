@@ -8,17 +8,17 @@ import (
 
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // checkSource parses and checks an inline source string.
 func checkSource(t *testing.T, src string) *check.Result {
 	t.Helper()
-	f, err := syntax.Parse("test.belay", []byte(src))
+	normalized := ensureModule("test.belay", []byte(src))
+	f, err := parseTestSource("test.belay", normalized)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	return check.Check([]byte(src), f)
+	return check.Check(normalized, f)
 }
 
 // checkFixture parses and checks a file from testdata.
@@ -28,7 +28,7 @@ func checkFixture(t *testing.T, name string) *check.Result {
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", name, err)
 	}
-	f, err := syntax.Parse(name, src)
+	f, err := parseTestSource(name, src)
 	if err != nil {
 		t.Fatalf("parse fixture %s: %v", name, err)
 	}
@@ -48,7 +48,7 @@ func checkProjectFixture(t *testing.T, names ...string) *check.Project {
 		}
 		sources = append(sources, check.Source{Name: path, Src: src})
 	}
-	return check.LoadProject(sources)
+	return loadProject(sources)
 }
 
 func TestUnify(t *testing.T) {
@@ -197,8 +197,8 @@ func TestUnknownSymbolWithCandidates(t *testing.T) {
 	if e.Code != belayerr.EUnmatchedWord {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnmatchedWord)
 	}
-	if e.Line != 3 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	if e.Line != 4 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 4:3", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "nn") {
 		t.Errorf("message = %q", e.Msg)
@@ -222,10 +222,10 @@ func TestReturnTypeMismatch(t *testing.T) {
 	if e.Code != belayerr.EType {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
 	}
-	if e.Line != 3 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	if e.Line != 4 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 4:3", e.Line, e.Col)
 	}
-	for _, want := range []string{"String", "Int", "got `String` at 3:3", "want `Int` at 1:1"} {
+	for _, want := range []string{"String", "Int", "got `String` at 4:3", "want `Int` at 2:1"} {
 		if !strings.Contains(e.Msg+strings.Join(e.Hints, "\n"), want) {
 			t.Errorf("diagnostic missing %q: %v", want, e)
 		}
@@ -246,11 +246,11 @@ func TestLetAnnotationMismatch(t *testing.T) {
 	if e.Code != belayerr.EType {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
 	}
-	if e.Line != 3 || e.Col != 16 {
-		t.Errorf("position = %d:%d, want 3:16", e.Line, e.Col)
+	if e.Line != 4 || e.Col != 16 {
+		t.Errorf("position = %d:%d, want 4:16", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{"got `String` at 3:16", "want `Int` at 3:10"} {
+	for _, want := range []string{"got `String` at 4:16", "want `Int` at 4:10"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hints missing %q:\n%s", want, joined)
 		}
@@ -267,14 +267,14 @@ func TestHolesFixture(t *testing.T) {
 	if argHole.Code != belayerr.EHole || retHole.Code != belayerr.EHole {
 		t.Fatalf("codes = %s, %s; want two %s", argHole.Code, retHole.Code, belayerr.EHole)
 	}
-	if argHole.Line != 8 || argHole.Col != 35 {
-		t.Errorf("call-argument hole at %d:%d, want 8:28", argHole.Line, argHole.Col)
+	if argHole.Line != 9 || argHole.Col != 35 {
+		t.Errorf("call-argument hole at %d:%d, want 10:35", argHole.Line, argHole.Col)
 	}
 	if !strings.Contains(argHole.Msg, "Int") {
 		t.Errorf("call-argument hole should carry the declared parameter type: %q", argHole.Msg)
 	}
-	if retHole.Line != 9 || retHole.Col != 3 {
-		t.Errorf("return hole at %d:%d, want 9:3", retHole.Line, retHole.Col)
+	if retHole.Line != 10 || retHole.Col != 3 {
+		t.Errorf("return hole at %d:%d, want 10:3", retHole.Line, retHole.Col)
 	}
 	if !strings.Contains(retHole.Msg, "Report<Private>") {
 		t.Errorf("return hole expected type missing: %q", retHole.Msg)
@@ -401,8 +401,8 @@ func TestBodyParseFailureReported(t *testing.T) {
 	if e.Code != belayerr.EParse {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EParse)
 	}
-	if e.Line != 3 {
-		t.Errorf("line = %d, want 3 (absolute body position)", e.Line)
+	if e.Line != 4 {
+		t.Errorf("line = %d, want 4 (absolute body position)", e.Line)
 	}
 }
 

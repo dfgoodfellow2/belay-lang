@@ -2,130 +2,46 @@ package check
 
 import (
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/belay-lang/belay/builtins"
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
 
-// Source is one file offered to a project check. Name is the display path used
-// in diagnostics; Src is the exact bytes that produced the parsed AST.
-type Source struct {
-	Name string
-	Src  []byte
-}
+// Source is one file offered to a project check.
+type Source = construct.Source
+
+// Module is the neutral module registration; the checker no longer owns it.
+type Module = construct.Module
+
+// ModuleContext is the neutral per-file resolution view.
+type ModuleContext = construct.FileContext
 
 // ProjectFile is one parsed file in a project, together with its own errors and
 // the declaration/position side tables extracted from its source.
 type ProjectFile struct {
-	Name   string
-	Src    []byte
-	AST    *syntax.File
-	Decls  int
-	Errors belayerr.List
+	*construct.File
 	Result *Result
 
 	decls []declInfo
-
-	// Module is the file's namespace registration (M19). Every parsed file
-	// belongs to exactly one module: the explicit header's name, or an
-	// implicit legacy module named by the file's basename.
-	Module *Module
-	// Imports maps each qualifier in this file (a `use` alias or the imported
-	// module's own name) to the imported module. A qualified reference
-	// resolves only through this table, or through the file's own module.
-	Imports map[string]*Module
 }
 
-// Module is one file's namespace (M19). An explicit module declares what it
-// exposes; an implicit legacy module (no header, M1-M19 back-compat) exposes
-// everything. Visibility is cross-module only: every item is visible inside its
-// own file, so "private" means file-visible.
-//
-// Modules add visibility and provenance, not a second declaration dictionary:
-// the project keeps one shared name table (`Project.Funcs`), so a duplicate item
-// name across two modules is still E_COLLISION. Qualification carries the
-// module in every name; the dictionary stays one.
-type Module struct {
-	Name     string
-	File     *ProjectFile
-	Explicit bool
-	Exposes  []string
-	Items    map[string]string // declared name -> declaration kind
-
-	exposeSet map[string]bool
-}
-
-// ExposesItem reports whether name is visible to another module. An implicit
-// module exposes all of its items; an explicit module exposes exactly its
-// header list.
-func (m *Module) ExposesItem(name string) bool {
-	if m == nil {
-		return false
-	}
-	if !m.Explicit {
-		return true
-	}
-	return m.exposeSet[name]
-}
-
-// ExposableItems returns the module's fn, type, and enum names in declaration
-// order. It is the candidate list for expose-list diagnostics.
-func (m *Module) ExposableItems() []string {
-	if m == nil {
-		return nil
-	}
-	var out []string
-	for name, kind := range m.Items {
-		switch kind {
-		case "fn", "type", "enum":
-			out = append(out, name)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// Project is a set of Belay files checked as one program. All top-level
-// declarations share one namespace and one function table; the registry and
-// foreign table are project-wide.
+// Project is the check-annotated view over the neutral resolved program. All
+// resolution facts come from construct.Program; the checker adds summaries,
+// claims, and judgment diagnostics.
 type Project struct {
+	*construct.Program
 	Files   []*ProjectFile
 	Funcs   map[string]*ProjectFunction
-	Foreign map[string]*syntax.ForeignDecl
 	Summary *ProjectSummary
-	// Auth is the project-wide capability interface and capability table
-	// (M18a). It is the source of truth for precise capability typing,
-	// capability compatibility, and structural GET-safety.
-	Auth *AuthorityTable
-	// Worlds is the project-wide capability profile table (M18b): the Base
-	// `demo` world plus the project's declared worlds.
-	Worlds *WorldTable
-	// World is the selected capability profile for this check. Empty means
-	// `demo`, the gym's profile and the default world.
-	World string
-	// RouteLaw is the derived M36b blanket law over every project route:
-	// `no_route_without_identity: N routes, M public, K public_write, all
-	// accounted`. It is computed, never authored.
+	// RouteLaw is the derived M36b blanket law over every project route.
 	RouteLaw string
-	// Modules maps a module name to its registration (M19). Every parsed file
-	// contributes one module; duplicates are E_COLLISION.
-	Modules map[string]*Module
-	// DeclModules maps a top-level declaration name to the module that owns
-	// it. It is the provenance side of the one shared dictionary: the name is
-	// looked up globally, and this table says which module must be used to
-	// reach it from another explicit module.
-	DeclModules map[string]string
-	// auditGrants is the human-owned `.belay-audit` grant set (M22), threaded
-	// into every per-file check so a `foreign trusted` without a grant is
-	// E_FOREIGN.
+	// auditGrants is the human-owned `.belay-audit` grant set (M22).
 	auditGrants map[string]string
-	// auditBinaryPins maps a foreign name to the executable SHA-256 the human
-	// pinned (M37). It is optional; the harness enforces it at exec time and
-	// records when a grant is declaration-only.
+	// auditBinaryPins maps a foreign name to the executable SHA-256 pinned.
 	auditBinaryPins       map[string]string
 	allowUnauditedTrusted bool
 	grantTokens           []GrantToken
@@ -133,44 +49,22 @@ type Project struct {
 	auditHint string
 }
 
-// ProjectFunction is one resolved function or route in the shared table. The
-// first declaration of a name wins; later duplicates are reported as
-// E_COLLISION.
+// ProjectFunction is one resolved function or route in the shared table.
 type ProjectFunction struct {
-	File    *ProjectFile
-	Fn      *FnLike
+	*construct.Function
 	Summary *FunctionSummary
 }
 
 // CalleeKind classifies a call after project resolution.
-type CalleeKind int
+type CalleeKind = construct.CalleeKind
 
 const (
-	// CalleeExternal is a callee the project does not declare. External calls
-	// are recorded, never rejected: the seam intentionally allows calls into
-	// the wider world.
-	CalleeExternal CalleeKind = iota
-	// CalleeFunction is a fn or route declared in this project.
-	CalleeFunction
-	// CalleeForeign is a quarantined foreign declared in this project.
-	CalleeForeign
+	CalleeExternal = construct.CalleeExternal
+	CalleeFunction = construct.CalleeFunction
+	CalleeForeign  = construct.CalleeForeign
 )
 
-// String renders the kind for summaries and tests.
-func (k CalleeKind) String() string {
-	switch k {
-	case CalleeFunction:
-		return "function"
-	case CalleeForeign:
-		return "foreign"
-	default:
-		return "external"
-	}
-}
-
-// ForeignSummary is the M4 view of a foreign seam: its bounds and the risks the
-// project has explicitly accepted. The body of the foreign remains outside the
-// language until the M5 sandbox harness.
+// ForeignSummary is the M4 view of a foreign seam.
 type ForeignSummary struct {
 	Name         string
 	Trusted      bool
@@ -179,7 +73,7 @@ type ForeignSummary struct {
 }
 
 // ResolvedCall is one call from a checked function, resolved against the
-// project table. Requirements records the capability arguments checked at that
+// program table. Requirements records the capability arguments checked at that
 // call site.
 type ResolvedCall struct {
 	Caller       string
@@ -231,9 +125,7 @@ func (p *Project) Function(name string) (*ProjectFunction, bool) {
 	return fn, ok
 }
 
-// AuditBinaryPins returns the optional per-foreign executable SHA-256 pins from
-// the human grant (M37). The returned map is a copy; an empty result means no
-// binary was pinned and the run preamble says so loudly.
+// AuditBinaryPins returns the optional per-foreign executable SHA-256 pins.
 func (p *Project) AuditBinaryPins() map[string]string {
 	if p == nil || len(p.auditBinaryPins) == 0 {
 		return nil
@@ -245,55 +137,34 @@ func (p *Project) AuditBinaryPins() map[string]string {
 	return out
 }
 
-// LoadProject parses and checks N files as one project in the default world
-// (`demo`, the gym's profile).
+// LoadProject parses and checks N files as one project in the default world.
 func LoadProject(sources []Source) *Project {
 	return LoadProjectInWorld(sources, "demo")
 }
 
-// ProjectOptions carries project-wide check settings. The audited-foreigns gate
-// (M22, trust-rooted M30) resolves `.belay-audit` from the canonical root above
-// the sources unless explicit AuditGrants are supplied.
+// ProjectOptions carries project-wide check settings.
 type ProjectOptions struct {
-	// AuditDir is the directory containing `.belay-audit` for the legacy
-	// explicit lookup. AuditAnchor supersedes it for command-line callers.
-	AuditDir string
-	// AuditAnchor is the source path used to resolve the canonical grant root
-	// UPWARD to the repo root (M30). A grant in the source's own directory is
-	// refused as agent-writable territory unless AllowUnauditedTrusted is set.
-	// Empty means no automatic lookup (tests supply AuditGrants directly).
-	AuditAnchor string
-	// AuditGrants overrides the file lookup (tests, embedded callers). A nil
-	// map still loads from AuditAnchor/AuditDir.
-	AuditGrants map[string]string
-	// AuditBinaryPins is the optional per-foreign executable SHA-256 pin
-	// (M37). It is only meaningful with AuditGrants; the resolved-file path
-	// fills it from the `binary_sha256` field automatically.
-	AuditBinaryPins map[string]string
-	// AllowUnauditedTrusted is the deliberate escape for `foreign trusted`
-	// without a grant; it also permits a sibling (agent-writable) grant file.
+	AuditDir              string
+	AuditAnchor           string
+	AuditGrants           map[string]string
+	AuditBinaryPins       map[string]string
 	AllowUnauditedTrusted bool
-	// GrantTokens are the valid per-run BELAY_GRANTS tokens (M42 b3). They
-	// satisfy audited-foreign needs for this run without a `.belay-audit`
-	// hash; the standing file remains the pinned tier.
-	GrantTokens []GrantToken
+	GrantTokens           []GrantToken
 }
 
-// LoadProjectInWorld loads a project targeting one capability world (M18b).
+// LoadProjectInWorld loads a project targeting one capability world.
 func LoadProjectInWorld(sources []Source, world string) *Project {
 	return LoadProjectInWorldWithOptions(sources, world, ProjectOptions{})
 }
 
-// LoadProjectWithOptions loads a project in the default world with explicit
-// options (the audited-foreigns gate).
+// LoadProjectWithOptions loads a project in the default world with options.
 func LoadProjectWithOptions(sources []Source, opts ProjectOptions) *Project {
 	return LoadProjectInWorldWithOptions(sources, "demo", opts)
 }
 
-// LoadProjectInWorldWithOptions loads a project targeting one capability world
-// with explicit options. Parsing failures are per-file errors; files that
-// parsed still participate in the shared symbol table. The returned project
-// always carries per-file diagnostics, even when the whole load failed.
+// LoadProjectInWorldWithOptions builds the neutral construct once, then
+// annotates it with the checker. Resolution diagnostics arrive from construct;
+// the checker adds judgment diagnostics only.
 func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectOptions) *Project {
 	if world == "" {
 		world = "demo"
@@ -305,7 +176,6 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	if grants == nil {
 		switch {
 		case opts.AuditAnchor != "":
-			// M30: one canonical, upward-resolved root for every subcommand.
 			cfg := ResolveAuditConfig(opts.AuditAnchor, opts.AllowUnauditedTrusted)
 			grants = cfg.Grants
 			binaryPins = cfg.BinaryPins
@@ -315,191 +185,61 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			grants = LoadAuditGrants(opts.AuditDir)
 		}
 	}
+
+	prog := construct.Construct(sources, world)
 	p := &Project{
-		Funcs:                 make(map[string]*ProjectFunction),
-		Foreign:               make(map[string]*syntax.ForeignDecl),
+		Program:               prog,
+		Funcs:                 make(map[string]*ProjectFunction, len(prog.Funcs)),
 		Summary:               &ProjectSummary{},
-		Modules:               make(map[string]*Module),
-		DeclModules:           make(map[string]string),
-		World:                 world,
 		auditGrants:           grants,
 		auditBinaryPins:       binaryPins,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
 		grantTokens:           opts.GrantTokens,
 		auditHint:             auditHint,
 	}
-	// Pass 1: parse every file so the foreign table is available to body
-	// checking in every other file.
-	for _, src := range sources {
-		pf := &ProjectFile{Name: src.Name, Src: src.Src}
-		f, err := syntax.Parse(src.Name, src.Src)
-		if err != nil {
-			if e, ok := err.(*belayerr.Err); ok {
-				pf.Errors = append(pf.Errors, e)
-			} else {
-				pf.Errors = append(pf.Errors, belayerr.Parse(1, 1, err.Error()))
-			}
-		} else {
-			pf.AST = f
-			pf.Decls = len(f.Decls)
-		}
-		p.Files = append(p.Files, pf)
-	}
-	// M19: register every file's module before any body checking, so a
-	// qualified reference resolves through the project's module table.
-	p.registerModules()
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		for _, d := range pf.AST.Decls {
-			if f, ok := d.(*syntax.ForeignDecl); ok {
-				p.Foreign[f.Name] = f
-			}
-		}
-	}
-	foreignNames := make(map[string]bool, len(p.Foreign))
-	for name := range p.Foreign {
+	foreignNames := make(map[string]bool, len(prog.Foreign))
+	for name := range prog.Foreign {
 		foreignNames[name] = true
 	}
 
-	// M8: body checking needs every function signature (call-argument flow and
-	// sanitizer return types reach callers) and every foreign signature (an
-	// untrusted result is Tainted by default). Build both before pass 2 so a
-	// cross-file sink, source, or sanitizer resolves.
-	sigs := make(map[string]*FuncSignature)
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		for name, sig := range buildSignatures(pf.Src, pf.AST) {
-			if _, exists := sigs[name]; !exists {
-				sigs[name] = sig
+	for _, f := range prog.Files {
+		pf := &ProjectFile{File: f}
+		if f.AST != nil {
+			if collisions := syntax.CheckRoutes(f.Src, f.AST); len(collisions) > 0 {
+				pf.Errors = append(pf.Errors, collisions...)
 			}
-		}
-	}
-	foreignSigs := make(map[string]ForeignSig, len(p.Foreign))
-	for name, fd := range p.Foreign {
-		foreignSigs[name] = foreignSigOf(fd)
-	}
-	// M23: composite verb declarations are project-wide name candidates. A
-	// file may cite a composite declared in the registry file, so the shared
-	// set is threaded into every per-file check.
-	projectVerbs := make(map[string]bool)
-	projectVerbParams := make(map[string][]string)
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		for name, params := range collectVerbParams(pf.AST.Decls) {
-			projectVerbParams[name] = params
-		}
-		for _, d := range pf.AST.Decls {
-			if v, ok := d.(*syntax.VerbDecl); ok {
-				projectVerbs[v.Name] = true
+			if registry := syntax.CheckRegistry(f.Src, f.AST); len(registry) > 0 {
+				pf.Errors = append(pf.Errors, registry...)
 			}
-		}
-	}
-	// Partition laws are project-wide: a dispatch may cite a law declared in
-	// another file, so index every file's laws before body checking.
-	partitions := make(map[string]*Partition)
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		for name, part := range collectPartitions(pf.AST.Decls) {
-			if _, exists := partitions[name]; !exists {
-				partitions[name] = part
-			}
-		}
-	}
-	// M14a: type declarations are project-wide too. A struct or enum declared
-	// in one file constructs and types in every other, so index them before
-	// body checking. Duplicate names are reported by checkNames below.
-	types := make(map[string]*TypeDeclInfo)
-	roles := make(map[string]bool)
-	scopes := make(map[string]*ScopeInfo)
-	var rowsSchema *RowsSchema
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		mergeTypes(types, collectTypes(pf.AST.Decls))
-		// M36a: roles are a project-wide nominal namespace, like types.
-		mergeRoles(roles, collectRoles(pf.AST.Decls))
-		// M36b: scopes are project-wide too; the role -> scope map is derived
-		// from the shared table.
-		mergeScopes(scopes, collectScopes(pf.AST.Decls))
-		// IT-3 phase 2: the optional rows schema is project-wide too. When
-		// several files declare one, the lexicographically smallest name wins
-		// deterministically (collectRowsSchema already does this per file).
-		rowsSchema = mergeRowsSchema(rowsSchema, collectRowsSchema(pf.AST.Decls))
-	}
-	// M18a: capability interfaces and capability declarations are project-wide
-	// too. Build the authority table before body checking so a capability
-	// declared in one file types precisely in another.
-	auth := newAuthorityTable()
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		mergeAuthority(auth, authorityFor(pf.AST.Decls, syntax.DeclSites(pf.Src)))
-	}
-	p.Auth = auth
-	// M18b: capability worlds are project-wide too. Base ships `demo`; the
-	// project may declare production profiles that `--world` can select.
-	worlds := newWorldTable()
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		mergeWorlds(worlds, worldsFor(pf.AST.Decls, syntax.DeclSites(pf.Src)))
-	}
-	p.Worlds = worlds
+			pf.Result = CheckWithOptions(f.Src, f.AST, CheckOptions{
+				Foreigns:    foreignNames,
+				ForeignSigs: prog.ForeignSigs,
+				Signatures:  prog.Signatures,
+				Partitions:  prog.Partitions,
+				Types:       prog.Types,
+				Authority:   prog.Auth,
+				Roles:       prog.Roles,
+				Scopes:      prog.Scopes,
+				Rows:        prog.Rows,
+				Module:      prog.Context(f),
+				Verbs:       prog.Verbs,
+				VerbParams:  prog.VerbParams,
 
-	// Pass 2: declaration checks and body checking for each parsed file.
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
+				AuditedForeigns:       p.auditGrants,
+				AllowUnauditedTrusted: p.allowUnauditedTrusted,
+				GrantTokens:           p.grantTokens,
+				AuditHint:             p.auditHint,
+			})
+			pf.Errors = append(pf.Errors, pf.Result.Errors...)
+			pf.decls = collectDecls(f.Src, f.AST)
 		}
-		if collisions := syntax.CheckRoutes(pf.Src, pf.AST); len(collisions) > 0 {
-			pf.Errors = append(pf.Errors, collisions...)
-		}
-		if registry := syntax.CheckRegistry(pf.Src, pf.AST); len(registry) > 0 {
-			pf.Errors = append(pf.Errors, registry...)
-		}
-		pf.Result = CheckWithOptions(pf.Src, pf.AST, CheckOptions{
-			Foreigns:    foreignNames,
-			ForeignSigs: foreignSigs,
-			Signatures:  sigs,
-			Partitions:  partitions,
-			Types:       types,
-			Authority:   auth,
-			Roles:       roles,
-			Scopes:      scopes,
-			Rows:        rowsSchema,
-			Module:      p.moduleContext(pf),
-			Verbs:       projectVerbs,
-			VerbParams:  projectVerbParams,
-			// M22 audited-foreigns gate.
-			AuditedForeigns:       p.auditGrants,
-			AllowUnauditedTrusted: p.allowUnauditedTrusted,
-			GrantTokens:           p.grantTokens,
-			AuditHint:             p.auditHint,
-		})
-		pf.Errors = append(pf.Errors, pf.Result.Errors...)
-		pf.decls = collectDecls(pf.Src, pf.AST)
+		p.Files = append(p.Files, pf)
 	}
-	// M30: a duplicate human grant line is an ambiguity in the trust root
-	// itself, not a per-body defect. Report it once, on the first file.
 	if len(auditDiags) > 0 && len(p.Files) > 0 {
 		p.Files[0].Errors = append(p.Files[0].Errors, auditDiags...)
 	}
 
 	p.checkNames()
-	// Registration diagnostics for the shared authority table are reported once,
-	// on the declaration's own file, so a project check never repeats them per
-	// file.
 	p.reportAuthorityDiagnostics()
 	p.checkWorldDeclCollisions()
 	p.checkWorldDecls()
@@ -510,12 +250,10 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	p.indexFunctions()
 	p.resolveCalls()
 	p.RouteLaw = projectRouteLaw(p.Files)
-
 	return p
 }
 
-// projectRouteLaw renders the derived blanket law over every parsed project
-// file.
+// projectRouteLaw renders the derived blanket law over every parsed file.
 func projectRouteLaw(files []*ProjectFile) string {
 	asts := make([]*syntax.File, 0, len(files))
 	for _, pf := range files {
@@ -525,194 +263,6 @@ func projectRouteLaw(files []*ProjectFile) string {
 	}
 	return RouteLaw(asts...)
 }
-
-// registerModules builds the M19 module table. Each parsed file contributes one
-// module: its explicit header name, or an implicit legacy module named by the
-// file's basename that exposes everything. Duplicate module names are
-// E_COLLISION; an unknown `use` is E_UNMATCHED_WORD; an expose-list entry that
-// names no exposable declaration is E_UNMATCHED_WORD.
-func (p *Project) registerModules() {
-	// First pass: reserve names so duplicate detection and use resolution see
-	// the whole project regardless of file order.
-	for _, pf := range p.Files {
-		if pf.AST == nil {
-			continue
-		}
-		m := &Module{
-			Name:      implicitModuleName(pf.Name),
-			File:      pf,
-			Items:     moduleItems(pf.AST.Decls),
-			Explicit:  pf.AST.Module != nil,
-			exposeSet: make(map[string]bool),
-		}
-		line, col := 1, 1
-		if pf.AST.Module != nil {
-			m.Name = pf.AST.Module.Name
-			m.Exposes = append([]string(nil), pf.AST.Module.Exposes...)
-			line, col = pf.AST.Module.Line, pf.AST.Module.Col
-			for _, item := range m.Exposes {
-				m.exposeSet[item] = true
-			}
-		}
-		pf.Module = m
-		if first, ok := p.Modules[m.Name]; ok {
-			pf.Errors = append(pf.Errors, belayerr.ModuleCollision(
-				line, col, m.Name, pf.Name, first.File.Name, first.moduleLine(), first.moduleCol()))
-			continue
-		}
-		p.Modules[m.Name] = m
-		// The shared dictionary keeps one entry per name; this table records
-		// the module that owns it (provenance, not a second namespace).
-		for name := range m.Items {
-			if _, exists := p.DeclModules[name]; !exists {
-				p.DeclModules[name] = m.Name
-			}
-		}
-	}
-
-	// Second pass: validate expose lists and resolve imports now that every
-	// module name is known.
-	for _, pf := range p.Files {
-		if pf.AST == nil || pf.Module == nil {
-			continue
-		}
-		m := pf.Module
-		if m.Explicit {
-			p.validateExposes(pf, m)
-		}
-		pf.Imports = make(map[string]*Module)
-		for _, u := range pf.AST.Uses {
-			imported, ok := p.Modules[u.Name]
-			if !ok {
-				pf.Errors = append(pf.Errors, belayerr.UnknownModule(
-					u.Line, u.Col, u.Name, p.moduleNames()))
-				continue
-			}
-			qual := u.Name
-			if u.Alias != "" {
-				qual = u.Alias
-			}
-			pf.Imports[qual] = imported
-		}
-	}
-}
-
-// validateExposes checks that every explicit expose-list entry names a
-// declaration of an exposable kind in the same file.
-func (p *Project) validateExposes(pf *ProjectFile, m *Module) {
-	candidates := m.ExposableItems()
-	for _, item := range m.Exposes {
-		kind, ok := m.Items[item]
-		if !ok {
-			pf.Errors = append(pf.Errors, belayerr.UnknownExpose(
-				m.moduleLine(), m.moduleCol(), m.Name, item, candidates))
-			continue
-		}
-		switch kind {
-		case "fn", "type", "enum":
-		default:
-			pf.Errors = append(pf.Errors, belayerr.NonExposableExpose(
-				m.moduleLine(), m.moduleCol(), m.Name, item, kind))
-		}
-	}
-}
-
-// moduleContext builds the checker's per-file module view: its own module, its
-// imports, and the shared provenance table.
-func (p *Project) moduleContext(pf *ProjectFile) *ModuleContext {
-	if pf == nil || pf.Module == nil {
-		return nil
-	}
-	return &ModuleContext{
-		Current:     pf.Module.Name,
-		Explicit:    pf.Module.Explicit,
-		Imports:     pf.Imports,
-		Modules:     p.Modules,
-		DeclModules: p.DeclModules,
-	}
-}
-
-// moduleNames returns every module name sorted, for did-you-mean candidates.
-func (p *Project) moduleNames() []string {
-	names := make([]string, 0, len(p.Modules))
-	for name := range p.Modules {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// implicitModuleName derives the namespace of a file without a module header:
-// the basename without `.belay`. A display name with no such shape (stdin, a
-// test label) is used as-is; only a real file name participates in the idiom.
-func implicitModuleName(display string) string {
-	base := filepath.Base(display)
-	if strings.HasSuffix(base, ".belay") {
-		return strings.TrimSuffix(base, ".belay")
-	}
-	return base
-}
-
-// moduleItems indexes a file's top-level names by declaration kind. It is the
-// module's item table: the expose list may name only fn, type, and enum, but
-// every kind is recorded so a qualified reference can explain why a route,
-// foreign, law, verb, world, interface, or capability is not exposed.
-func moduleItems(decls []syntax.Decl) map[string]string {
-	items := make(map[string]string)
-	add := func(name, kind string) {
-		if name == "" {
-			return
-		}
-		if _, exists := items[name]; !exists {
-			items[name] = kind
-		}
-	}
-	for _, d := range decls {
-		switch x := d.(type) {
-		case *syntax.FnDecl:
-			add(x.Name, "fn")
-		case *syntax.RouteDecl:
-			add(syntax.EffectiveRouteName(x), "route")
-		case *syntax.ForeignDecl:
-			add(x.Name, "foreign")
-		case *syntax.VerbDecl:
-			add(x.Name, "verb")
-		case *syntax.LawDecl:
-			add(x.Name, "law")
-		case *syntax.ScopeDecl:
-			add(x.Name, "scope")
-		case *syntax.TypeDecl:
-			add(x.Name, "type")
-		case *syntax.EnumDecl:
-			add(x.Name, "enum")
-		case *syntax.InterfaceDecl:
-			add(x.Name, "interface")
-		case *syntax.CapabilityDecl:
-			add(x.Name, "capability")
-		case *syntax.WorldDecl:
-			add(x.Name, "world")
-		}
-	}
-	return items
-}
-
-// moduleLine returns the module header's line, or 1 for an implicit module.
-func (m *Module) moduleLine() int {
-	if m != nil && m.File != nil && m.File.AST != nil && m.File.AST.Module != nil {
-		return m.File.AST.Module.Line
-	}
-	return 1
-}
-
-// moduleCol returns the module header name's column, or 1 for an implicit
-// module.
-func (m *Module) moduleCol() int {
-	if m != nil && m.File != nil && m.File.AST != nil && m.File.AST.Module != nil {
-		return m.File.AST.Module.Col
-	}
-	return 1
-}
-
 func (p *Project) reportAuthorityDiagnostics() {
 	if p.Auth == nil {
 		return
@@ -910,29 +460,6 @@ func (p *Project) checkImplDecls() {
 // indexFunctions fills the project-wide function table and the foreign table.
 // The first declaration of a name wins; a later duplicate has already been
 // reported by checkNames.
-func (p *Project) indexFunctions() {
-	for _, pf := range p.Files {
-		for _, d := range pf.decls {
-			if d.fn != nil {
-				if _, exists := p.Funcs[d.name]; exists {
-					continue
-				}
-				var summary *FunctionSummary
-				if pf.Result != nil {
-					summary = summaryPtr(pf.Result.Summary, d.name)
-				}
-				p.Funcs[d.name] = &ProjectFunction{File: pf, Fn: d.fn, Summary: summary}
-			}
-			if d.foreign != nil {
-				if _, exists := p.Foreign[d.name]; !exists {
-					p.Foreign[d.name] = d.foreign
-				}
-			}
-		}
-	}
-}
-
-// summaryPtr returns a mutable pointer to the named function summary.
 func summaryPtr(s *Summary, name string) *FunctionSummary {
 	if s == nil {
 		return nil
@@ -945,9 +472,31 @@ func summaryPtr(s *Summary, name string) *FunctionSummary {
 	return nil
 }
 
-// resolveCalls resolves every recorded call against the project table and
-// checks capability arguments at resolved function call sites. Unresolvable
-// callees are recorded as external and are not errors.
+// indexFunctions fills the project-wide function table and attaches the
+// checker's summaries to the neutral declaration table.
+func (p *Project) indexFunctions() {
+	for name, fn := range p.Program.Funcs {
+		p.Funcs[name] = &ProjectFunction{Function: fn}
+	}
+	for _, pf := range p.Files {
+		if pf.Result == nil {
+			continue
+		}
+		for _, d := range pf.decls {
+			if d.fn == nil {
+				continue
+			}
+			pfFn, ok := p.Funcs[d.name]
+			if !ok {
+				continue
+			}
+			pfFn.Summary = summaryPtr(pf.Result.Summary, d.name)
+		}
+	}
+}
+
+// resolveCalls resolves every recorded call through the neutral construct and
+// checks capability arguments at resolved function call sites.
 func (p *Project) resolveCalls() {
 	for _, pf := range p.Files {
 		if pf.Result == nil {
@@ -962,73 +511,28 @@ func (p *Project) resolveCalls() {
 				continue
 			}
 			for _, call := range summary.Calls {
+				res := p.Program.ResolveCallee(pf.File, call.Callee, call.Target)
 				rc := ResolvedCall{
-					Caller: d.name,
-					File:   pf.Name,
-					Call:   call,
+					Caller:     d.name,
+					File:       pf.Name,
+					Call:       call,
+					Kind:       res.Kind,
+					Target:     res.Target,
+					TargetFile: res.TargetFile,
 				}
-				// M19: a qualified callee resolves through its recorded bare
-				// target (or, as a fallback, this file's imports) so the
-				// resolved name in summaries stays the declared dictionary
-				// entry. The Call keeps the qualified spelling for provenance.
-				bare, resolved := p.resolveCallTarget(pf, call)
-				if resolved {
-					if target, ok := p.Funcs[bare]; ok {
-						rc.Kind = CalleeFunction
-						rc.Target = bare
-						rc.TargetFile = target.File.Name
+				switch res.Kind {
+				case CalleeFunction:
+					if target, ok := p.Funcs[res.Target]; ok {
 						p.checkCapabilityArgs(pf, d.fn, summary, call, target, &rc)
-						p.Summary.Calls = append(p.Summary.Calls, rc)
-						continue
 					}
-				}
-				if foreign, ok := p.Foreign[call.Callee]; ok {
-					rc.Kind = CalleeForeign
-					rc.Target = call.Callee
-					rc.Foreign = foreignSummary(foreign)
-				} else {
-					rc.Kind = CalleeExternal
-					rc.Target = call.Callee
+				case CalleeForeign:
+					rc.Foreign = foreignSummary(res.Foreign)
 				}
 				p.Summary.Calls = append(p.Summary.Calls, rc)
 			}
 		}
 	}
 }
-
-// resolveCallTarget reduces a recorded call to its shared-dictionary name. An
-// unqualified call is already bare. A qualified call uses the checker's
-// recorded Target; the import table is the fallback for a summary built without
-// it. ok is false when the qualifier does not name an imported (or own) module
-// exposing the item, in which case the call stays external (the checker has
-// already reported E_PRIVATE/E_UNMATCHED_WORD).
-func (p *Project) resolveCallTarget(pf *ProjectFile, call Call) (string, bool) {
-	if call.Target != "" {
-		return call.Target, true
-	}
-	bare := call.Callee
-	head, rest, hasDot := strings.Cut(bare, ".")
-	if !hasDot {
-		return bare, true
-	}
-	if rest == "" || strings.Contains(rest, ".") || pf == nil {
-		return bare, false
-	}
-	mod := pf.Imports[head]
-	if mod == nil && pf.Module != nil && pf.Module.Name == head {
-		mod = pf.Module
-	}
-	if mod == nil {
-		return bare, false
-	}
-	// Inside its own module every item is file-visible (M19 visibility is
-	// cross-module only); another module sees the expose list.
-	if !mod.ExposesItem(rest) && !(pf.Module != nil && pf.Module.Name == mod.Name) {
-		return bare, false
-	}
-	return rest, true
-}
-
 func (p *Project) checkCapabilityArgs(pf *ProjectFile, caller *FnLike, summary *FunctionSummary, call Call, target *ProjectFunction, rc *ResolvedCall) {
 	ce := findCall(caller.Body, call.Line, call.Col)
 	if ce == nil {
@@ -1591,7 +1095,7 @@ func (p *Project) requiresDischargeFor(callee string) bool {
 	}
 	prefixes := []string{callee + " for "}
 	if p.Auth != nil {
-		for _, iface := range p.Auth.closureNames(head) {
+		for _, iface := range p.Auth.ClosureNames(head) {
 			prefixes = append(prefixes, iface+"."+method+" for ")
 		}
 	}

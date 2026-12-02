@@ -14,7 +14,7 @@ func worldProject(world string, srcs ...string) *check.Project {
 	for i, src := range srcs {
 		sources = append(sources, check.Source{Name: "f" + string(rune('a'+i)) + ".belay", Src: []byte(src)})
 	}
-	return check.LoadProjectInWorld(sources, world)
+	return loadProjectWorld(sources, world)
 }
 
 const apsisWorld = `world apsis {

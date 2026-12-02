@@ -1,3 +1,4 @@
+module grok_interp_taint_field exposing ()
 # Grok #4.5: interpolating a record that carries a `taint` field spliced the
 # tainted value into a string. Interpolation is a sink; this is E_TAINT.
 type Secret {

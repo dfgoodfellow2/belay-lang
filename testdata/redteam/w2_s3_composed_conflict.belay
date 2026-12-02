@@ -1,3 +1,4 @@
+module w2_s3_composed_conflict exposing ()
 interface Alpha read {
   fn count() -> Int
 }

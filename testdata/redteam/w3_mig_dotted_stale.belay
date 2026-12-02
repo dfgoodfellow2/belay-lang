@@ -1,3 +1,4 @@
+module w3_mig_dotted_stale exposing ()
 verb is_r_balance_under_n(r_balance: Int, n: Int):
   ensures is_less_than(r.balance, n)
 

@@ -28,7 +28,7 @@ func fixture(name string) string {
 func writeTemp(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(withModuleHeader(name, content)), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 	return path
@@ -60,6 +60,8 @@ func writeRepoProgram(t *testing.T, name, content string, grants ...string) stri
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	content = withModuleHeader(name, content)
+	name = programDisplayName(name, content)
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -326,11 +328,11 @@ func TestRunCheckCollision(t *testing.T) {
 	if e.Code != belayerr.ECollision {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.ECollision)
 	}
-	if e.Line != 10 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 10:1", e.Line, e.Col)
+	if e.Line != 11 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 11:1", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{"as name", "first declared at 5:1"} {
+	for _, want := range []string{"as name", "first declared at 6:1"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hints missing %q:\n%s", want, joined)
 		}
@@ -357,7 +359,7 @@ func TestRunCheckAggregatesErrors(t *testing.T) {
 }
 
 func TestRunCheckStdin(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "scope S(id: I)\n", "check")
+	code, stdout, stderr := runCLI(t, withModuleHeader("stdin.belay", "scope S(id: I)\n"), "check")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -384,11 +386,11 @@ func TestRunCheckHoles(t *testing.T) {
 			t.Errorf("diagnostic %d code = %s, want %s", i, e.Code, belayerr.EHole)
 		}
 	}
-	if list[0].Line != 8 || list[0].Col != 35 {
-		t.Errorf("call-argument hole at %d:%d, want 8:28", list[0].Line, list[0].Col)
+	if list[0].Line != 9 || list[0].Col != 35 {
+		t.Errorf("call-argument hole at %d:%d, want 10:35", list[0].Line, list[0].Col)
 	}
-	if list[1].Line != 9 || list[1].Col != 3 {
-		t.Errorf("return hole at %d:%d, want 9:3", list[1].Line, list[1].Col)
+	if list[1].Line != 10 || list[1].Col != 3 {
+		t.Errorf("return hole at %d:%d, want 10:3", list[1].Line, list[1].Col)
 	}
 	if !strings.Contains(list[1].Msg, "Report<Private>") {
 		t.Errorf("return hole message missing expected type: %q", list[1].Msg)
@@ -421,11 +423,11 @@ func TestRunCheckTypeMismatch(t *testing.T) {
 	if e.Code != belayerr.EType {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EType)
 	}
-	if e.Line != 7 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 7:3", e.Line, e.Col)
+	if e.Line != 8 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 8:3", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{"got `String` at 7:3", "want `Int` at 5:1"} {
+	for _, want := range []string{"got `String` at 8:3", "want `Int` at 6:1"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hints missing %q:\n%s", want, joined)
 		}
@@ -450,8 +452,8 @@ func TestRunCheckUnknownSymbol(t *testing.T) {
 	if e.Code != belayerr.EUnmatchedWord {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnmatchedWord)
 	}
-	if e.Line != 3 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want 3:3", e.Line, e.Col)
+	if e.Line != 4 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want 4:3", e.Line, e.Col)
 	}
 	if !strings.Contains(strings.Join(e.Hints, "\n"), "`n`") {
 		t.Errorf("missing did-you-mean hint: %v", e.Hints)
@@ -512,8 +514,8 @@ func TestRunProofViolationCounterexample(t *testing.T) {
 	if e.Code != belayerr.ECounterexample {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.ECounterexample)
 	}
-	if e.Line != 5 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want law position 5:1", e.Line, e.Col)
+	if e.Line != 6 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want law position 7:1", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "nonnegative") {
 		t.Errorf("message = %q, want the violated law name", e.Msg)
@@ -543,8 +545,8 @@ func TestRunProofUnknownExitsThree(t *testing.T) {
 	if e.Code != belayerr.EUnknown {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EUnknown)
 	}
-	if e.Line != 6 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want law position 6:1", e.Line, e.Col)
+	if e.Line != 7 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want law position 7:1", e.Line, e.Col)
 	}
 	if !strings.Contains(strings.Join(e.Hints, "\n"), "opaque") {
 		t.Errorf("hints missing opacity explanation: %v", e.Hints)
@@ -565,8 +567,8 @@ func TestRunProofCallObligation(t *testing.T) {
 	if e.Code != belayerr.ECounterexample {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.ECounterexample)
 	}
-	if e.Line != 14 || e.Col != 3 {
-		t.Errorf("position = %d:%d, want call position 14:3", e.Line, e.Col)
+	if e.Line != 15 || e.Col != 3 {
+		t.Errorf("position = %d:%d, want call position 15:3", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "smt.le(0, n)") {
 		t.Errorf("message = %q, want the substituted requirement", e.Msg)
@@ -674,8 +676,8 @@ func TestRunCheckRegistryUseBeforeDefine(t *testing.T) {
 	if len(list) != 1 || list[0].Code != belayerr.EParse {
 		t.Fatalf("diagnostics = %v, want one E_PARSE", list)
 	}
-	if list[0].Line != 6 || list[0].Col != 1 {
-		t.Errorf("position = %d:%d, want 6:1", list[0].Line, list[0].Col)
+	if list[0].Line != 7 || list[0].Col != 1 {
+		t.Errorf("position = %d:%d, want 7:1", list[0].Line, list[0].Col)
 	}
 }
 
@@ -740,7 +742,7 @@ func TestRunCheckProjectGetSafety(t *testing.T) {
 		t.Fatalf("diagnostics = %v, want one E_GET_SAFETY", list)
 	}
 	if list[0].Line != 6 || list[0].Col != 1 {
-		t.Errorf("position = %d:%d, want 6:1", list[0].Line, list[0].Col)
+		t.Errorf("position = %d:%d, want 7:1", list[0].Line, list[0].Col)
 	}
 }
 
@@ -1063,7 +1065,7 @@ func decodeObligations(t *testing.T, path string) obligationsDoc {
 func TestRunCheckObligationsArtifact(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "obligations.belay")
-	if err := os.WriteFile(src, []byte(obligationsCLISource), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(withModuleHeader(src, obligationsCLISource)), 0o644); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
 	t.Chdir(dir)
@@ -1116,7 +1118,7 @@ func TestRunCheckObligationsArtifact(t *testing.T) {
 func TestRunCheckObligationsEmptyShape(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "clean.belay")
-	if err := os.WriteFile(src, []byte("fn one() -> Int { 1 }\n"), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(withModuleHeader(src, "fn one() -> Int { 1 }\n")), 0o644); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
 	t.Chdir(dir)
@@ -1260,4 +1262,45 @@ fn other() -> Int {
 			t.Errorf("record %d changed on append: %#v -> %#v", i, lines[i], again[i])
 		}
 	}
+}
+
+// withModuleHeader prepends the explicit module header the legacy-removal rule
+// requires when a CLI test writes an inline program. Temp files are test
+// artifacts, not authored programs; this is the migration boundary.
+func withModuleHeader(name, content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			return content
+		}
+	}
+	base := strings.TrimSuffix(filepath.Base(name), ".belay")
+	if base == "" {
+		base = "program"
+	}
+	base = strings.Map(func(r rune) rune {
+		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, base)
+	switch base {
+	case "fn", "all", "as", "when", "for", "in", "let", "if", "else", "module", "use", "type", "route", "law", "scope", "world":
+		base += "_mod"
+	}
+	return "module " + base + " exposing ()\n" + content
+}
+
+// programDisplayName returns a parse filename consistent with the program's
+// declared module, so the M19 basename rule holds for generated fixtures.
+func programDisplayName(name, content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) >= 2 {
+			return fields[1] + ".belay"
+		}
+	}
+	return name
 }

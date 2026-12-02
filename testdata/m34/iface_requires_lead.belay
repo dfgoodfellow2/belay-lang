@@ -1,3 +1,4 @@
+module iface_requires_lead exposing ()
 # M34 regression (wave-5 S1 lead): the interface method's `requires` is part of
 # the impl body's proof context, so the `balance >= 0` construction claim is
 # discharged with no runtime guard. Every caller must therefore establish

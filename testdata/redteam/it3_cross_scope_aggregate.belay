@@ -1,3 +1,4 @@
+module it3_cross_scope_aggregate exposing ()
 # IT-4 red-team pin: a scoped aggregate sees exactly `rows()`'s set. A student
 # cannot widen the aggregate toward another owner's rows: `s.sum(.value)` must
 # equal the manual fold of the same scope, and the student scope must be

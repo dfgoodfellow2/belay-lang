@@ -1,3 +1,4 @@
+module strings exposing ()
 # strings.belay — golden C for the M10 string surface: `++` lowers to
 # bel_concat; builtin methods dispatch by runtime tag through bel_dispatch.
 

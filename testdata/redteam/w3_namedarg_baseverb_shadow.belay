@@ -1,3 +1,4 @@
+module w3_namedarg_baseverb_shadow exposing ()
 # A user interface declares a method whose NAME collides with a Base condition
 # verb, but with different parameter names. M26 rule 3: "A user declaration
 # takes precedence over a same-named Base method" and "A label on a

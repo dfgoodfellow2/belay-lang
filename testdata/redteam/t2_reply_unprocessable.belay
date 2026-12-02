@@ -1,3 +1,4 @@
+module t2_reply_unprocessable exposing ()
 # T-2 red-team pin: Reply.unprocessable maps to a coarse 422; the reason is
 # logged, not sent.
 enum Conflict {

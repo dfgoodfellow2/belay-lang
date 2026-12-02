@@ -1,3 +1,4 @@
+module prog exposing ()
 # M30: a `.belay-audit` beside the source is agent-writable territory. The
 # grant must live above the source (project/repo root) or be accepted with
 # --allow-unaudited-trusted.

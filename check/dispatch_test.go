@@ -96,8 +96,8 @@ func TestDispatchMissingLaw(t *testing.T) {
 	if !strings.Contains(joined, "declare the partition law first") {
 		t.Errorf("hints missing the declaration prompt:\n%s", joined)
 	}
-	if e.Line != 3 || e.Col != 17 {
-		t.Errorf("position = %d:%d, want 3:17 (the partition name)", e.Line, e.Col)
+	if e.Line != 4 || e.Col != 17 {
+		t.Errorf("position = %d:%d, want 4:17 (the partition name)", e.Line, e.Col)
 	}
 }
 
@@ -184,14 +184,14 @@ func TestDispatchCrossFilePartition(t *testing.T) {
   0
 }
 `)
-	project := check.LoadProject([]check.Source{
+	project := loadProject([]check.Source{
 		{Name: "laws.belay", Src: lawSrc},
 		{Name: "fn.belay", Src: fnSrc},
 	})
 	if errs := project.AllErrors(); len(errs) != 0 {
 		t.Fatalf("project errors = %v, want none", errs)
 	}
-	f, err := syntax.Parse("fn.belay", fnSrc)
+	f, err := parseTestSource("fn.belay", fnSrc)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

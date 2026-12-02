@@ -1,3 +1,4 @@
+module t2_reply_created exposing ()
 # T-2 red-team pin: Reply.created carries its body and Location through the
 # non-socket mapping (the socket sends the header; run prints the value).
 enum Conflict {

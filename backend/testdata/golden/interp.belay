@@ -1,3 +1,4 @@
+module interp exposing ()
 # interp.belay — golden C for the M17b interpolation lowering: each part goes
 # through bel_interp and the parts fold with bel_concat, the same shape the VC
 # reasons about. A literal `\$` is a content byte.

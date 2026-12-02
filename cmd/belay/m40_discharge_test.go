@@ -133,7 +133,7 @@ fn main() -> Int {
 func TestM40SidecarWorldIsConsumed(t *testing.T) {
 	dir := t.TempDir()
 	const fixtureName = "local_world.belay"
-	if err := os.WriteFile(filepath.Join(dir, fixtureName), []byte(m40SidecarWorldFixture), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, fixtureName), []byte(withModuleHeader(fixtureName, m40SidecarWorldFixture)), 0o644); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
 	sidecar := filepath.Join(dir, fixtureName+".expect")

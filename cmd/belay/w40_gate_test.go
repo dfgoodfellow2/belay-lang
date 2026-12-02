@@ -102,7 +102,7 @@ func TestW40OuterGrantsOutsideRepoAreIgnored(t *testing.T) {
 		}
 	}
 
-	code, _, stderr := runCLI(t, "", "check", filepath.Join(repo, "foreign.belay"))
+	code, _, stderr := runCLI(t, "", "check", filepath.Join(repo, "foreign_prog.belay"))
 	if code != 2 {
 		t.Fatalf("check foreign exit = %d, want 2 (stderr %q)", code, stderr)
 	}
@@ -169,7 +169,7 @@ func TestW40NoRepoRefusedAtTheDoor(t *testing.T) {
 		t.Errorf("hints missing the no-root explanation: %v", diag.Hints)
 	}
 
-	code, _, stderr = runCLI(t, "", "check", filepath.Join(root, "src", "foreign.belay"))
+	code, _, stderr = runCLI(t, "", "check", filepath.Join(root, "src", "foreign_prog.belay"))
 	if code != 2 {
 		t.Fatalf("check foreign exit = %d, want 2 (stderr %q)", code, stderr)
 	}
@@ -208,7 +208,7 @@ func TestW40RepoRootGovernsOverOuter(t *testing.T) {
 		requireW40Code(t, stderr, "E_POLICY")
 	}
 
-	code, _, stderr = runCLI(t, "", "check", filepath.Join(repo, "foreign.belay"))
+	code, _, stderr = runCLI(t, "", "check", filepath.Join(repo, "foreign_prog.belay"))
 	if code != 2 {
 		t.Fatalf("check foreign exit = %d, want 2 (stderr %q)", code, stderr)
 	}

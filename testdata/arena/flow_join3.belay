@@ -1,3 +1,4 @@
+module flow_join3 exposing ()
 # testdata/arena/flow_join3.belay — P7-004: a `when`-expression join must keep
 # the region tag. `x` may come from region `a` or region `b`; a region wins over
 # GC (fail-closed), so returning `x` is E_REGION_ESCAPE.

@@ -28,6 +28,9 @@ func writeAt(t *testing.T, path, content string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if strings.HasSuffix(path, ".belay") {
+		content = withModuleHeader(path, content)
+	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -1,3 +1,4 @@
+module dispatch_expr exposing ()
 # M31 differential fixture: dispatch in value position. `classify` returns a
 # top-level trailing dispatch; `label` binds one with `let` and interpolates
 # its own state. Interpreted and compiled output must be byte-identical.

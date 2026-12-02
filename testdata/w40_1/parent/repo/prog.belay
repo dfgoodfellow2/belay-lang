@@ -1,3 +1,4 @@
+module prog exposing ()
 fn main() -> Int
 {
   7

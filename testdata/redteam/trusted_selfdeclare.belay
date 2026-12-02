@@ -1,3 +1,4 @@
+module trusted_selfdeclare exposing ()
 # Kimi K3.1 Pro #5 / Grok #5/#8: a `foreign trusted` declaration used to grant
 # itself the strongest foreign privilege from source alone. It now requires a
 # human-owned `.belay-audit` entry naming the foreign; without one it is

@@ -1,3 +1,4 @@
+module strings exposing ()
 # strings.belay — M10 differential fixture: byte concat, byte length, to_str,
 # quote over non-ASCII bytes, and clamped prefix/suffix. `belay run` and the
 # compiled binary must produce byte-identical stdout.

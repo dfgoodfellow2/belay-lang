@@ -1,3 +1,4 @@
+module w3_dup_fs_sink exposing ()
 # The same launder, but the sink is a capability write. The checker types the
 # argument against the FIRST `payload` (String), so the write is accepted; the
 # runtime executes the LAST body, which yields Tainted<String>.

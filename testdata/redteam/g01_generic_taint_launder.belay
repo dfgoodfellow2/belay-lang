@@ -1,3 +1,4 @@
+module g01_generic_taint_launder exposing ()
 # Grok g01: a generic identity preserves the Tainted wrapper; returning it as
 # String is E_TAINT.
 fn identity<T>(x: T) -> T {

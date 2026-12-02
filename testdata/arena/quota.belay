@@ -1,3 +1,4 @@
+module quota exposing ()
 # testdata/arena/quota.belay — an allocation above the region's remaining bound
 # is E_REGION_QUOTA. The static fold sees the literal 2048 against quota 1024.
 fn main(mem: ArenaCapability) -> Int {

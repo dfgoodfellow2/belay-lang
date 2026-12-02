@@ -1,3 +1,4 @@
+module login_gym exposing ()
 # testdata/identity/login_gym.belay — the positive control for the M36a
 # identity surface. The login route is `public` (no Principal), takes the
 # pre-login `Session<Guest>`, tainted credentials, and the Identity capability;

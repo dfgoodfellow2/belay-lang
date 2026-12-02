@@ -1,3 +1,4 @@
+module strings_m17 exposing ()
 # strings_m17.belay — M17 differential fixture: interpolation (bare and braced,
 # a literal `\$`, a nested-string hole), multi-line literals with indentation
 # stripping, the method surface (split/join/trim/replace/starts_with/ends_with/

@@ -1,3 +1,4 @@
+module w2_haiku_opaque_when exposing ()
 verb is_big(n: Int):
   ensures is_at_least(n, 100)
 

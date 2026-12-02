@@ -1792,18 +1792,6 @@ func firstReason(reason, fallback string) string {
 	return fallback
 }
 
-// FnLike is the declaration surface shared by fn and route for proof purposes.
-type FnLike struct {
-	Name       string
-	Kind       string
-	TypeParams []syntax.TypeParam // M20: non-empty for a generic fn
-	Params     []syntax.Param
-	Contracts  []syntax.Contract
-	Body       *syntax.Body // position-bearing parse, when the body parsed
-	Line       int
-	Col        int
-}
-
 // MethodResolver resolves a dotted capability/interface call to its declared
 // contract surface (M34). It returns nil for a call that carries no
 // obligations: an unresolved authority head, an unknown method, or a method

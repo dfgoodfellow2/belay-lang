@@ -1,3 +1,4 @@
+module grok_cap_arg_taint exposing ()
 # Grok #4.4: a tainted string written through a capability sink.
 fn stash(t: Tainted<String>, fs: FsCapability) -> FsNode {
   fs.write("/stash", t)

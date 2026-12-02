@@ -1,3 +1,4 @@
+module serve_project_db exposing ()
 # testdata/identity/serve_project_db.belay — RUN-5: the project-world serve E2E.
 #
 # Unlike the demo-world fixture (serve_db.belay), this program declares its own

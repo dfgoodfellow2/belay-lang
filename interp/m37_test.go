@@ -118,7 +118,7 @@ fn main(out: PrintCapability) -> Int
   0
 }
 `
-	f, perr := syntax.Parse("auth_core_m37.belay", []byte(program))
+	f, perr := syntax.Parse("auth_core.belay", []byte(program))
 	if perr != nil {
 		t.Fatalf("parse: %v", perr)
 	}

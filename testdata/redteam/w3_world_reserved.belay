@@ -1,3 +1,4 @@
+module w3_world_reserved exposing ()
 # Redeclaring the reserved Base world `demo`: `check` reports E_RESERVED.
 # `run` skips checkWorldDeclCollisions (WorldCheck does not call it).
 world demo {

@@ -1,3 +1,4 @@
+module region_container_cross exposing ()
 # testdata/arena/region_container_cross.belay — a container is monomorphic:
 # `b.list` cannot hold a value from region `a` (E_REGION_CONTAINER names both).
 fn main(mem: ArenaCapability) -> Int {

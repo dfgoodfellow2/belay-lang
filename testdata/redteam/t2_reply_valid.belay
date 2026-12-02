@@ -1,3 +1,4 @@
+module t2_reply_valid exposing ()
 # T-2 red-team pin: the closed Reply surface checks. `created` takes two
 # payloads, `no_content` is nullary, and every case maps to a declared status.
 enum Conflict {

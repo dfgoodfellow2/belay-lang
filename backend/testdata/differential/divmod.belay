@@ -1,3 +1,4 @@
+module divmod exposing ()
 # M13 differential fixture: `/` and `%` are Go truncation in the interpreter and
 # C99 truncation in the C backend. Negative operands, the INT64_MIN / -1 wrap,
 # and the divisible_by condition must all agree byte-for-byte.

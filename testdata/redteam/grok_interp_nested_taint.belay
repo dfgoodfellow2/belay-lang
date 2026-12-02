@@ -1,3 +1,4 @@
+module grok_interp_nested_taint exposing ()
 # Grok #4.5 (nested variant): a declared enum whose payload is Tainted<String>
 # renders the tainted payload. Interpolation rejects it at the sink.
 enum Box2<T> {

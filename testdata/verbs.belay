@@ -4,6 +4,7 @@
 # verbs that cite them: the registry is append-only, so use precedes define.
 
 registry acme/auth v0.4.1
+module verbs exposing ()
 
 verb audited(kind: Atom, by: Principal<Student>):
   ensures precedes(.effect, kind)

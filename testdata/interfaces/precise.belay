@@ -1,3 +1,4 @@
+module precise exposing ()
 # testdata/interfaces/precise.belay — the Unknown-retirement. `src.row(1)`
 # resolves through `RowSource`'s declared signature to `Row`, so it satisfies
 # `-> Row` and would NOT satisfy `-> String`. Before M18a both unified freely.

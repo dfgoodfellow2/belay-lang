@@ -1,3 +1,4 @@
+module region_container_escape exposing ()
 # testdata/arena/region_container_escape.belay — the container's region tag is
 # shallow: a region container cannot be returned out of the owning body.
 fn main(mem: ArenaCapability) -> List<Int> {

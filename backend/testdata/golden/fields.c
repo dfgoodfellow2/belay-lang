@@ -7,54 +7,54 @@ static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0, bel_val p1);
 
 static bel_val fn_get(bel_gym *g, int line, int col, bel_val p0) {
   bel_enter(g, line, col);
-  bel_tick(g, 3, 3);
-  bel_val t0 = bel_get_field(g, p0, "name", 3, 3);
+  bel_tick(g, 4, 3);
+  bel_val t0 = bel_get_field(g, p0, "name", 4, 3);
   bel_leave(g);
   return t0;
 }
 
 static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0, bel_val p1) {
   bel_enter(g, line, col);
-  bel_tick(g, 8, 3);
-  bel_tick(g, 8, 11);
-  bel_tick(g, 8, 18);
+  bel_tick(g, 9, 3);
+  bel_tick(g, 9, 11);
+  bel_tick(g, 9, 18);
   bel_val a0[1] = {bel_int(NULL, INT64_C(1))};
-  bel_val t0 = bel_dispatch(g, p0, "row", a0, 1, 8, 11);
+  bel_val t0 = bel_dispatch(g, p0, "row", a0, 1, 9, 11);
   bel_val b0 = t0;
-  bel_tick(g, 9, 3);
+  bel_tick(g, 10, 3);
   bel_val t1;
-  bel_tick(g, 9, 3);
-  if (bel_enum_is(g, b0, "ok", 10, 10)) {
-  bel_val t2 = bel_enum_payload(g, b0, 10, 10);
-  bel_tick(g, 11, 7);
-  bel_tick(g, 11, 18);
-  bel_tick(g, 11, 22);
-  bel_val t3 = fn_get(g, 11, 18, t2);
-  bel_val b1 = t3;
+  bel_tick(g, 10, 3);
+  if (bel_enum_is(g, b0, "ok", 11, 10)) {
+  bel_val t2 = bel_enum_payload(g, b0, 11, 10);
   bel_tick(g, 12, 7);
-  bel_tick(g, 12, 15);
-  bel_tick(g, 12, 25);
+  bel_tick(g, 12, 18);
+  bel_tick(g, 12, 22);
+  bel_val t3 = fn_get(g, 12, 18, t2);
+  bel_val b1 = t3;
+  bel_tick(g, 13, 7);
+  bel_tick(g, 13, 15);
+  bel_tick(g, 13, 25);
   bel_val a1[1] = {b1};
-  bel_val t4 = bel_dispatch(g, p1, "print", a1, 1, 12, 15);
+  bel_val t4 = bel_dispatch(g, p1, "print", a1, 1, 13, 15);
   bel_val b2 = t4;
   t1 = bel_unit(NULL);
   } else {
-  if (bel_enum_is(g, b0, "err", 14, 10)) {
-  bel_val t5 = bel_enum_payload(g, b0, 14, 10);
-  bel_tick(g, 15, 7);
-  bel_tick(g, 15, 15);
-  bel_tick(g, 15, 25);
+  if (bel_enum_is(g, b0, "err", 15, 10)) {
+  bel_val t5 = bel_enum_payload(g, b0, 15, 10);
+  bel_tick(g, 16, 7);
+  bel_tick(g, 16, 15);
+  bel_tick(g, 16, 25);
   bel_val a2[1] = {t5};
-  bel_val t6 = bel_dispatch(g, p1, "print", a2, 1, 15, 15);
+  bel_val t6 = bel_dispatch(g, p1, "print", a2, 1, 16, 15);
   bel_val b3 = t6;
   t1 = bel_unit(NULL);
   } else {
-  t1 = bel_rt_enum_dispatch_fallthrough(g, 9, 3);
+  t1 = bel_rt_enum_dispatch_fallthrough(g, 10, 3);
   }
   }
   (void)t1;
-  bel_tick(g, 18, 3);
-  bel_val t7 = bel_dispatch(g, p0, "count", NULL, 0, 18, 3);
+  bel_tick(g, 19, 3);
+  bel_val t7 = bel_dispatch(g, p0, "count", NULL, 0, 19, 3);
   bel_leave(g);
   return t7;
 }
@@ -62,7 +62,7 @@ static bel_val fn_main(bel_gym *g, int line, int col, bel_val p0, bel_val p1) {
 int main(void) {
   bel_gym g;
   bel_gym_init(&g, INT64_C(5));
-  bel_val r = fn_main(&g, 7, 2, bel_cap(NULL, "db", "DbCapability"), bel_cap(NULL, "print", "PrintCapability"));
+  bel_val r = fn_main(&g, 8, 2, bel_cap(NULL, "db", "DbCapability"), bel_cap(NULL, "print", "PrintCapability"));
   bel_render_value(stdout, r);
   fputc('\n', stdout);
   return 0;

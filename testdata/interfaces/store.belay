@@ -1,3 +1,4 @@
+module store exposing ()
 # testdata/interfaces/store.belay — an interface with a contract and two
 # explicit implementations. Explicit satisfaction is the ocap rule: a type
 # implements an interface only because an `impl` says so.

@@ -1,3 +1,4 @@
+module sanitized exposing ()
 # testdata/taint/sanitized.belay — the explicit sanitizer is the design: the
 # only way a Tainted value becomes Validated is a call whose declared result
 # says so. The cleanup is visible at the call site and the checker follows the

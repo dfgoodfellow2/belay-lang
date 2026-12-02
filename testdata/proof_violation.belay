@@ -1,3 +1,4 @@
+module proof_violation exposing ()
 # testdata/proof_violation.belay — a law z3 refutes with a counterexample.
 # `identity` accepts every Int, including negative ones, so the law fails at
 # n = -1. `belay proof` exits 2 and emits E_COUNTEREXAMPLE at the law position.

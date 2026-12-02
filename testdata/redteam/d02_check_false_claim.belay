@@ -1,3 +1,4 @@
+module d02_check_false_claim exposing ()
 # DeepSeek design finding #1/#2: a provably false contract used to check green.
 # The z3-free interval prover now decides it: under `is_positive(n)` (n >= 1),
 # `is_negative(n)` (n < 0) is false, so `belay check` reports a violated claim.

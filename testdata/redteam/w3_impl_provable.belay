@@ -1,3 +1,4 @@
+module w3_impl_provable exposing ()
 interface Alpha {
   fn f(n: Int) -> Int
     ensures is_positive(result)

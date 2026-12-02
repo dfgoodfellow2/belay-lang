@@ -1,3 +1,4 @@
+module arena_preamble exposing ()
 # M-arc③ differential: two regions, two preamble lines, distinct ids in mint
 # order. The compiled runtime prints the interpreter's exact preamble shape.
 fn main(mem: ArenaCapability) -> Int {

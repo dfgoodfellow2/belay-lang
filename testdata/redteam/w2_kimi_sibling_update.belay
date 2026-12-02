@@ -1,3 +1,4 @@
+module w2_kimi_sibling_update exposing ()
 type Bounded {
   low: Int
   high: Int where high >= low

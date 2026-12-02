@@ -2,6 +2,7 @@
 # `a` cites `b`, which is declared later, so `a` is a use-before-define.
 
 registry acme/auth v0.1.0
+module registry_use_before exposing ()
 
 verb a():
   ensures b()

@@ -1,3 +1,4 @@
+module w2_kimi_unary_neg exposing ()
 fn negate(n: Int) -> Int
   requires smt.lt(n, 0)
   ensures smt.gt(result, 0)

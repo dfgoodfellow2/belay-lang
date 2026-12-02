@@ -1,3 +1,4 @@
+module proof_divisible_by exposing ()
 # testdata/proof_divisible_by.belay — the M13 divisible_by condition verb.
 #
 # `divisible_by(x, n)` means `x % n == 0`. The Int path has no exact division

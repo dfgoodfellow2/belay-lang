@@ -18,7 +18,7 @@ func (fakeSolver) Check(vc *check.VC) (check.Verdict, *check.Counterexample) {
 
 func parse(t *testing.T, src string) *syntax.File {
 	t.Helper()
-	f, err := syntax.Parse("test.belay", []byte(src))
+	f, err := parseTestSource("test.belay", []byte(src))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

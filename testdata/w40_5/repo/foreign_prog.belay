@@ -1,3 +1,4 @@
+module foreign_prog exposing ()
 # The outer `.belay-audit` is ignored; this repository has no grant of its own.
 foreign trusted ext.fetch() -> String
 

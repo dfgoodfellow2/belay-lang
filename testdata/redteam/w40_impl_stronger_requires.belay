@@ -1,3 +1,4 @@
+module w40_impl_stronger_requires exposing ()
 capability AcctStore: AcctSource
 
 interface AcctSource read {

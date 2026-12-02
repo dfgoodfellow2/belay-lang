@@ -6,13 +6,13 @@ static bel_val fn_main(bel_gym *g, int line, int col);
 
 static bel_val fn_main(bel_gym *g, int line, int col) {
   bel_enter(g, line, col);
-  bel_tick(g, 3, 3);
-  bel_tick(g, 3, 11);
-  bel_val b0 = bel_int(NULL, INT64_C(40));
   bel_tick(g, 4, 3);
   bel_tick(g, 4, 11);
-  bel_val b1 = bel_int(NULL, INT64_C(2));
+  bel_val b0 = bel_int(NULL, INT64_C(40));
   bel_tick(g, 5, 3);
+  bel_tick(g, 5, 11);
+  bel_val b1 = bel_int(NULL, INT64_C(2));
+  bel_tick(g, 6, 3);
   bel_leave(g);
   return b0;
 }
@@ -20,7 +20,7 @@ static bel_val fn_main(bel_gym *g, int line, int col) {
 int main(void) {
   bel_gym g;
   bel_gym_init(&g, INT64_C(5));
-  bel_val r = fn_main(&g, 2, 2);
+  bel_val r = fn_main(&g, 3, 2);
   bel_render_value(stdout, r);
   fputc('\n', stdout);
   return 0;

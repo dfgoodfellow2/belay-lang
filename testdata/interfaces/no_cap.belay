@@ -1,3 +1,4 @@
+module no_cap exposing ()
 # testdata/interfaces/no_cap.belay — precise E_NO_CAP. The callee needs the
 # DbWrite interface; the caller holds only DbRead. The diagnostic names the
 # missing interface (`DbWrite`), because the requirement is now an interface

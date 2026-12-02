@@ -1,3 +1,4 @@
+module w3_call_requires exposing ()
 # `check` surfaces the definite call-requirement violation; `run` never runs
 # Project.CallObligations (documented open item) and executes anyway.
 fn guarded(x: Int) -> Int

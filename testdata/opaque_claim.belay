@@ -1,3 +1,4 @@
+module opaque_claim exposing ()
 # M31: an intentionally-opaque citation.
 #
 # `redacts` is core opaque contract vocabulary: it names a policy fact with no

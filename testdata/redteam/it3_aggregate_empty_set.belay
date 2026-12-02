@@ -1,3 +1,4 @@
+module it3_aggregate_empty_set exposing ()
 # IT-4 red-team pin: the empty set is decided, not inherited. A role with no
 # seeded owner has an empty scope, where sum and count are 0 and avg is
 # Result.err(LookupError.empty) — no null, no sentinel, no denial oracle.

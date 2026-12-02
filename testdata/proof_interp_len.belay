@@ -1,3 +1,4 @@
+module proof_interp_len exposing ()
 # testdata/proof_interp_len.belay — the M17b headline: interpolation is the
 # `++` chain it denotes, so a length claim over an interpolated string is
 # decided by the SAME len-concat lemma, by construction. `"$a$b"` carries

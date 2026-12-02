@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/check"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // TestM34DottedCallGeneratesObligation pins the generator half of the wave-5 S1
@@ -33,7 +32,7 @@ fn drain(src: AcctSource) -> Int {
   src.fetch(-5)
 }
 `)
-	f, err := syntax.Parse("m34.belay", src)
+	f, err := parseTestSource("m34.belay", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +68,7 @@ func TestM34ContractlessDottedCallGeneratesNothing(t *testing.T) {
   0
 }
 `)
-	f, err := syntax.Parse("m34_print.belay", src)
+	f, err := parseTestSource("m34_print.belay", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +92,7 @@ fn open(deposit: Int) -> Account
   Account(balance: deposit)
 }
 `)
-	f, err := syntax.Parse("m34_discharge.belay", discharged)
+	f, err := parseTestSource("m34_discharge.belay", discharged)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +112,7 @@ fn make(n: Int) -> Account {
   Account(balance: 0)
 }
 `)
-	f2, err := syntax.Parse("m34_plain.belay", plain)
+	f2, err := parseTestSource("m34_plain.belay", plain)
 	if err != nil {
 		t.Fatal(err)
 	}

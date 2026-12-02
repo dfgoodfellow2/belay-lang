@@ -1,3 +1,4 @@
+module w2_s11_namedarg_escape exposing ()
 interface A read { fn count(value: Int) -> Int }
 interface B read { fn count(v: Int) -> Int }
 

@@ -1,3 +1,4 @@
+module t1_body_run_fractional exposing ()
 # T-1 red-team pin: JSON numbers must be integer-valued. A fractional number is
 # a client fault, never a silent truncation (Belay has no Float).
 body NewClaim {

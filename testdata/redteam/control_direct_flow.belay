@@ -1,3 +1,4 @@
+module control_direct_flow exposing ()
 # Negative control: a direct tainted-to-clean return is still E_TAINT.
 fn leak(input: Tainted<String>) -> String {
   input

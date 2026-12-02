@@ -23,8 +23,8 @@ func TestTaintInjectionIsTypeError(t *testing.T) {
 		t.Fatalf("all diagnostics = %v, want exactly one E_TAINT", res.Errors)
 	}
 	e := errs[0]
-	if e.Line != 9 || e.Col != 13 {
-		t.Errorf("sink position = %d:%d, want 9:13", e.Line, e.Col)
+	if e.Line != 10 || e.Col != 13 {
+		t.Errorf("sink position = %d:%d, want 10:13", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "tainted value flows into validated position") {
 		t.Errorf("message = %q, want the taint repair sentence", e.Msg)
@@ -32,8 +32,8 @@ func TestTaintInjectionIsTypeError(t *testing.T) {
 	for _, want := range []string{
 		"`Tainted<String>`",
 		"`Validated<Sql>`",
-		"tainted source at 7:1",
-		"sink expects `Validated<Sql>` at 9:13",
+		"tainted source at 8:1",
+		"sink expects `Validated<Sql>` at 10:13",
 		"validate",
 	} {
 		if !strings.Contains(e.Msg+strings.Join(e.Hints, "\n"), want) {
@@ -76,11 +76,11 @@ type Sql {
 		t.Fatalf("E_TAINT diagnostics = %d, want 1: %v", len(errs), res.Errors)
 	}
 	e := errs[0]
-	if e.Line != 4 || e.Col != 13 {
-		t.Errorf("sink position = %d:%d, want 4:13", e.Line, e.Col)
+	if e.Line != 5 || e.Col != 13 {
+		t.Errorf("sink position = %d:%d, want 5:13", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	if !strings.Contains(joined, "tainted source at 3:3") {
+	if !strings.Contains(joined, "tainted source at 4:3") {
 		t.Errorf("hints should name the `let` binding as the source:\n%s", joined)
 	}
 }
@@ -115,7 +115,7 @@ fn validated(v: Validated<String>) -> String
 // E_TAINT; the trusted result into a plain sink is fine. The declarations are
 // in another file, so this also exercises the project-wide signature table.
 func TestTaintForeignSeam(t *testing.T) {
-	p := check.LoadProjectWithOptions([]check.Source{
+	p := loadProjectOpts([]check.Source{
 		{Name: "seam.belay", Src: []byte(`foreign ext.fetch (id: String) -> String
 foreign trusted ext.trusted_fetch (c: Tainted<String>) -> String
 `)},
@@ -148,8 +148,8 @@ fn good(c: Tainted<String>) -> Unit
 	if !strings.Contains(e.Msg, "`Tainted<String>`") || !strings.Contains(e.Msg, "`Validated<String>`") {
 		t.Errorf("message = %q, want Tainted<String> -> Validated<String>", e.Msg)
 	}
-	if e.Line != 3 {
-		t.Errorf("sink line = %d, want 3 (only the untrusted path)", e.Line)
+	if e.Line != 4 {
+		t.Errorf("sink line = %d, want 4 (only the untrusted path)", e.Line)
 	}
 	// The trusted path must not produce a taint error.
 	for _, other := range p.AllErrors() {
@@ -205,7 +205,7 @@ type Sql {
 // path: a trusted foreign may declare a Validated return, and that clean value
 // reaches a Validated sink.
 func TestTaintTrustedForeignCleanIntoValidated(t *testing.T) {
-	p := check.LoadProjectWithOptions([]check.Source{
+	p := loadProjectOpts([]check.Source{
 		{Name: "seam.belay", Src: []byte(`foreign trusted ext.checked_email (raw: Tainted<String>) -> Validated<Email>
 
 type Email {

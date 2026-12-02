@@ -1,3 +1,4 @@
+module holes exposing ()
 role Student
 # The first is a call argument (open expectation); the second is in return
 # position (expected `Report<Private>`). `belay check` reports both as E_HOLE

@@ -1,3 +1,4 @@
+module flow_free_arm3 exposing ()
 # testdata/arena/flow_free_arm3.belay — P7-005: a free in ANY `when` arm marks
 # the region dead after the join (fail-closed). Here the else arm frees through
 # the alias `a2`, so the later read of `x` (from region `a`) is E_REGION_DEAD.

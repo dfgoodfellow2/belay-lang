@@ -1,3 +1,4 @@
+module dead exposing ()
 # testdata/arena/dead.belay — a read of a region value after free_region is
 # E_REGION_DEAD at check time.
 fn main(mem: ArenaCapability, out: PrintCapability) -> Int {

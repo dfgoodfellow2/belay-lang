@@ -1,6 +1,7 @@
 # testdata/registry_bad_version.belay — the registry version must be vSEMVER.
 
 registry acme/auth 0.4.1
+module registry_bad_version exposing ()
 
 verb a():
   ensures b()

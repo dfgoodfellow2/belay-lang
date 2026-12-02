@@ -1,3 +1,4 @@
+module arithmetic_branches exposing ()
 role Student
 # and 64-bit wrap.
 fn double(n: Int) -> Int

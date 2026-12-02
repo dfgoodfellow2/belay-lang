@@ -1,3 +1,4 @@
+module proof_bitblast_ring exposing ()
 # testdata/proof_bitblast_ring.belay — the M13 ring identities.
 #
 # Both claims are true over every 64-bit bitvector because wrapping arithmetic

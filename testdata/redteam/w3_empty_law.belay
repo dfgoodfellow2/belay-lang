@@ -1,2 +1,3 @@
+module w3_empty_law exposing ()
 # Try a law with no claims (vacuous).
 law nothing: for x: Int

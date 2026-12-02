@@ -1,3 +1,4 @@
+module g01c_method_unknown_launder exposing ()
 # Grok g01c: the method-on-tainted laundering path.
 fn sink(s: Validated<String>) -> Int {
   1

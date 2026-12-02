@@ -1,3 +1,4 @@
+module g01d_field_unknown_launder exposing ()
 # Grok g01d: the field-on-tainted laundering path.
 type Account {
   secret: String

@@ -1,3 +1,4 @@
+module chan_roundtrip exposing ()
 # testdata/chan_roundtrip.belay — the M27 channel law.
 #
 # `chan_roundtrip` sends a value into a buffered channel and receives it back.

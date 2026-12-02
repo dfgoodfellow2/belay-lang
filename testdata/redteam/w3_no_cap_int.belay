@@ -1,3 +1,4 @@
+module w3_no_cap_int exposing ()
 role Student
 
 fn main(p: Principal<Student>, out: Print) -> Int {

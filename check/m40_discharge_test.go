@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/check"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // This file is M40 batch 3: the contract union and the order-independent
@@ -75,7 +74,7 @@ world local {
 // property rather than a malformed program.
 func loadM40Project(t *testing.T, src string) *check.Project {
 	t.Helper()
-	p := check.LoadProjectInWorld([]check.Source{{Name: "m40_discharge.belay", Src: []byte(src)}}, "local")
+	p := loadProjectWorld([]check.Source{{Name: "m40_discharge.belay", Src: []byte(src)}}, "local")
 	if len(p.Files) != 1 {
 		t.Fatalf("project has %d files, want 1", len(p.Files))
 	}
@@ -146,7 +145,7 @@ type Source {
 func m40UnionClaims(t *testing.T, impl, caller string) []string {
 	t.Helper()
 	src := append(m40UnionSource(t), []byte(impl+caller)...)
-	f, err := syntax.Parse("m40_union.belay", src)
+	f, err := parseTestSource("m40_union.belay", src)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

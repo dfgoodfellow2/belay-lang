@@ -1,3 +1,4 @@
+module kimi_box_field exposing ()
 # Kimi K3.1 Pro #1 (record-field variant): a field read on `Tainted<Box>` used
 # to yield Unknown, which flowed out as a clean String. It is now Tainted<String>.
 type Box {

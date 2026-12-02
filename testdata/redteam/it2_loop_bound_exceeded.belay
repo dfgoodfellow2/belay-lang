@@ -1,3 +1,4 @@
+module it2_loop_bound_exceeded exposing ()
 # IT-4 red-team pin: the declared `at_most` cap is a safety bound, not a
 # truncation point. Five real trips against `at_most(3)` must stop with
 # LoopError.bound_exceeded (E_RUNTIME, exit 4) BEFORE any body effect; it must

@@ -1,3 +1,4 @@
+module serve_db exposing ()
 # testdata/identity/serve_db.belay — RUN-4: the production data tier over the
 # listener.
 #

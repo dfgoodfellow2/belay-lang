@@ -1,3 +1,4 @@
+module render_shapes exposing ()
 # render_shapes.belay — the canonical-render parity fixture (M17b). Every value
 # shape the renderer knows prints through `out.print` (canonical form for a
 # non-String; `.quote()` for a String), so the compiled binary's

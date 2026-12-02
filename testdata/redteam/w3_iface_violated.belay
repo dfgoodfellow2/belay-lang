@@ -1,3 +1,4 @@
+module w3_iface_violated exposing ()
 # The impl returns 5 but the interface guarantees >= 10.
 interface Guard {
   fn count() -> Int

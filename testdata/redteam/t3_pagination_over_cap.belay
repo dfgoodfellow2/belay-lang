@@ -1,3 +1,4 @@
+module t3_pagination_over_cap exposing ()
 # T-3 red-team pin: an over-cap page size is a client fault, not a silent clamp.
 # `requires at_most(100, limit)` is re-read at the request seam, so limit=101 is
 # refused before any page is built (over the socket this is 400

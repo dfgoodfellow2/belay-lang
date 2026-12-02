@@ -1,3 +1,4 @@
+module iface_requires_ok exposing ()
 # M34 positive control: the same interface + impl as the lead, but the caller
 # passes a value that satisfies `smt.ge(n, 0)`. The impl's construction claim is
 # discharged by the interface precondition (no guard), and the dotted call

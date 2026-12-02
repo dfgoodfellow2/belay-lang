@@ -22,7 +22,7 @@ func projectFixture(t *testing.T, names ...string) *check.Project {
 		}
 		sources = append(sources, check.Source{Name: path, Src: src})
 	}
-	return check.LoadProject(sources)
+	return loadProject(sources)
 }
 
 func errorsWithCode(list belayerr.List, code belayerr.Code) []*belayerr.Err {

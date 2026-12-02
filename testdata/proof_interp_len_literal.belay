@@ -1,3 +1,4 @@
+module proof_interp_len_literal exposing ()
 # testdata/proof_interp_len_literal.belay — the same lemma with literal text
 # around the hole: `"Hi $a!"` is `"Hi " ++ a ++ "!"`, so its byte length is the
 # exact constant 3 + 1 = 4 plus len(a), decided by linear arithmetic: PROVEN.

@@ -1,3 +1,4 @@
+module records exposing ()
 # M14b differential: user-defined types at runtime. Field claims here are
 # statically proven at each construction/update site (literal 4; and
 # acct.balance >= 0 implies acct.balance + 1 >= 0), so no runtime guard is

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/belay-lang/belay/builtins"
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -101,105 +102,10 @@ type CheckOptions struct {
 	Rows *RowsSchema
 }
 
-// ModuleContext is the checker's per-file view of M19 modules. Visibility is
-// cross-module only: inside Current every item is in scope, while a qualified
-// reference resolves through Imports (or Current itself) and is gated by the
-// target module's expose list.
-type ModuleContext struct {
-	Current     string
-	Explicit    bool
-	Imports     map[string]*Module // qualifier -> imported module
-	Modules     map[string]*Module
-	DeclModules map[string]string // declaration name -> owning module
-}
-
-// qualifierModule resolves a qualifier (`users` or an alias from `use users as
-// u`) to the imported module. A file may always name its own module. An
-// unimported module is not addressable, exactly like a Go package that is not
-// imported.
-func (mc *ModuleContext) qualifierModule(head string) *Module {
-	if mc == nil {
-		return nil
-	}
-	if m := mc.Imports[head]; m != nil {
-		return m
-	}
-	if head == mc.Current {
-		return mc.Modules[head]
-	}
-	return nil
-}
-
-// knownModule reports whether head names a project module, imported or not. It
-// lets a diagnostic distinguish an unimported module from an unknown symbol.
-func (mc *ModuleContext) knownModule(head string) bool {
-	if mc == nil {
-		return false
-	}
-	_, ok := mc.Modules[head]
-	return ok
-}
-
-// owner returns the module that declares name, or "" when the name is not a
-// project declaration.
-func (mc *ModuleContext) owner(name string) string {
-	if mc == nil {
-		return ""
-	}
-	return mc.DeclModules[name]
-}
-
-// explicitModule reports whether the named module exists and has an explicit
-// header. An implicit legacy module is never a qualification boundary.
-func (mc *ModuleContext) explicitModule(name string) bool {
-	if mc == nil {
-		return false
-	}
-	m := mc.Modules[name]
-	return m != nil && m.Explicit
-}
-
-// standaloneModuleContext builds the single-file module view used by `belay
-// run`, `belay build`, and inline checks. Only explicit headers contribute: a
-// legacy file keeps the everything-visible implicit behavior.
+// standaloneModuleContext builds the single-file module view used by inline
+// checks and the one-file doors.
 func standaloneModuleContext(f *syntax.File) *ModuleContext {
-	if f == nil || f.Module == nil {
-		return nil
-	}
-	m := &Module{
-		Name:      f.Module.Name,
-		Explicit:  true,
-		Exposes:   append([]string(nil), f.Module.Exposes...),
-		Items:     moduleItems(f.Decls),
-		exposeSet: make(map[string]bool),
-	}
-	for _, item := range m.Exposes {
-		m.exposeSet[item] = true
-	}
-	imports := make(map[string]*Module, len(f.Uses))
-	for _, u := range f.Uses {
-		qual := u.Name
-		if u.Alias != "" {
-			qual = u.Alias
-		}
-		// Only the file's own module is loaded in a standalone check; an
-		// unresolvable import stays absent, exactly as in a project with a
-		// missing module.
-		if u.Name == m.Name {
-			imports[qual] = m
-		}
-	}
-	decls := make(map[string]string, len(m.Items))
-	for name := range m.Items {
-		decls[name] = m.Name
-	}
-	return &ModuleContext{
-		Current:     m.Name,
-		Explicit:    true,
-		Imports:     imports,
-		Modules:     map[string]*Module{m.Name: m},
-		DeclModules: decls,
-	}
+	return construct.StandaloneContext(f)
 }
 
 // Check checks every function and route body in f. src must be the source that
@@ -1278,20 +1184,20 @@ func joinIfBranches(thenT, elseT Type) (Type, bool) {
 // compatible payloads in both directions.
 func joinTaint(a, b Type) (Type, bool) {
 	if a.IsTainted() && b.IsTainted() {
-		ai, _ := a.taintInner()
-		bi, _ := b.taintInner()
-		if cleanFlow(ai, bi) == FlowOK && cleanFlow(bi, ai) == FlowOK {
+		ai, _ := a.TaintInner()
+		bi, _ := b.TaintInner()
+		if CleanFlow(ai, bi) == FlowOK && CleanFlow(bi, ai) == FlowOK {
 			return a, true
 		}
 		return Type{}, false
 	}
 	if a.IsTainted() {
-		if ai, ok := a.taintInner(); ok && cleanFlow(b, ai) == FlowOK {
+		if ai, ok := a.TaintInner(); ok && CleanFlow(b, ai) == FlowOK {
 			return a, true
 		}
 	}
 	if b.IsTainted() {
-		if bi, ok := b.taintInner(); ok && cleanFlow(a, bi) == FlowOK {
+		if bi, ok := b.TaintInner(); ok && CleanFlow(a, bi) == FlowOK {
 			return b, true
 		}
 	}
@@ -1803,11 +1709,11 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 	if c.module != nil {
 		if head, rest, tail := splitHead(x.Name); tail {
 			if _, inScope := scope.Lookup(head); !inScope {
-				if mod := c.module.qualifierModule(head); mod != nil {
+				if mod := c.module.QualifierModule(head); mod != nil {
 					if typ, handled := c.checkQualifiedValue(mod, head, rest, x); handled {
 						return typ
 					}
-				} else if c.module.knownModule(head) {
+				} else if c.module.KnownModule(head) {
 					c.add(belayerr.UnimportedModule(x.Line, x.Col, head))
 					return UnknownType()
 				}
@@ -1885,9 +1791,9 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 	if _, inScope := scope.Lookup(head); inScope {
 		return false, Type{}
 	}
-	mod := c.module.qualifierModule(head)
+	mod := c.module.QualifierModule(head)
 	if mod == nil {
-		if c.module.knownModule(head) {
+		if c.module.KnownModule(head) {
 			c.add(belayerr.UnimportedModule(sym.Line, sym.Col, head))
 			return true, UnknownType()
 		}
@@ -2266,14 +2172,12 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			// A bare call. A declared function or foreign types the result;
 			// anything else stays opaque, as before.
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
-			// M19: between two explicit modules, the shared dictionary is
-			// reached through a qualified name. An unqualified call to a
-			// function owned by another explicit module is E_PRIVATE, not a
-			// silent grant. Implicit legacy modules keep the old everything-
-			// visible rule, so M1-M19 programs are unchanged. Foreigns are
-			// project-scoped seams and are exempt.
-			if c.module != nil && c.module.Explicit && !c.foreigns[calleeExpr.Name] {
-				if owner := c.module.owner(calleeExpr.Name); owner != "" && owner != c.module.Current && c.module.explicitModule(owner) {
+			// The shared dictionary is reached through a qualified name. An
+			// unqualified call to a function owned by another module is
+			// E_PRIVATE, not a silent grant. Foreigns are project-scoped
+			// seams and are exempt.
+			if c.module != nil && !c.foreigns[calleeExpr.Name] {
+				if owner := c.module.Owner(calleeExpr.Name); owner != "" && owner != c.module.Current {
 					c.add(belayerr.UnqualifiedCrossModule(calleeExpr.Line, calleeExpr.Col, calleeExpr.Name, owner))
 				}
 			}
@@ -2617,7 +2521,7 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 // (the declared parameter type is String as a v0 stand-in for "any displayable
 // value"). It is used to exempt only the taint check from the exact-type rule.
 func (c *checker) isPrintHead(head string) bool {
-	for _, name := range c.auth.closureNames(head) {
+	for _, name := range c.auth.ClosureNames(head) {
 		if name == "Print" {
 			return true
 		}
@@ -2644,7 +2548,7 @@ func isChanVerb(method string) bool {
 // (see checkChanMethod) rather than from their declared, non-generic
 // signatures.
 func (c *checker) isChanHead(head string) bool {
-	for _, name := range c.auth.closureNames(head) {
+	for _, name := range c.auth.ClosureNames(head) {
 		switch name {
 		case "ChanMake", "ChanSend", "ChanRecv", "ChanClose":
 			return true
@@ -2796,7 +2700,7 @@ func isSpawnVerb(method string) bool { return method == "spawn" || method == "po
 // isSpawnHead reports whether a capability head's interface closure declares
 // the M28a Spawn interface.
 func (c *checker) isSpawnHead(head string) bool {
-	for _, name := range c.auth.closureNames(head) {
+	for _, name := range c.auth.ClosureNames(head) {
 		if name == "Spawn" {
 			return true
 		}
@@ -3014,7 +2918,7 @@ func (c *checker) spawnSameFile(name string) bool {
 	if c.module == nil {
 		return true
 	}
-	owner := c.module.owner(name)
+	owner := c.module.Owner(name)
 	return owner == "" || owner == c.module.Current
 }
 

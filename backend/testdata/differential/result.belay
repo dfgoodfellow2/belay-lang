@@ -1,3 +1,4 @@
+module result exposing ()
 # M16 differential: Result and the error philosophy. Pins the Base Result enum
 # (construction, dispatch, canonical rendering), the LookupError outcomes of
 # collection lookups (a miss is a value, not a crash), typed user errors, and

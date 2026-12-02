@@ -1,4 +1,4 @@
-package check
+package construct
 
 import (
 	"strings"
@@ -47,7 +47,7 @@ func (t Type) hasHead(head string) bool {
 }
 
 // TaintedInner returns the payload of a single top-level `Tainted<...>`. A
-// union is not unwrapped here: the caller uses taintInner for compatibility.
+// union is not unwrapped here: the caller uses TaintInner for compatibility.
 func (t Type) TaintedInner() (Type, bool) { return wrapperInner(t, taintHead) }
 
 // ValidatedInner returns the payload of a single top-level `Validated<...>`.
@@ -68,9 +68,9 @@ func wrapperInner(t Type, head string) (Type, bool) {
 	return typeFromCanonical(args), true
 }
 
-// taintInner returns the first Tainted payload in a type, including a union
+// TaintInner returns the first Tainted payload in a type, including a union
 // alternative. Compatibility uses it; value extraction never does.
-func (t Type) taintInner() (Type, bool) {
+func (t Type) TaintInner() (Type, bool) {
 	if t.Unknown {
 		return Type{}, false
 	}
@@ -166,25 +166,25 @@ func Flow(got, want Type) FlowKind {
 	}
 	if got.IsTainted() {
 		if want.IsTainted() {
-			gi, _ := got.taintInner()
-			wi, _ := want.taintInner()
-			return cleanFlow(gi, wi)
+			gi, _ := got.TaintInner()
+			wi, _ := want.TaintInner()
+			return CleanFlow(gi, wi)
 		}
 		return FlowTainted
 	}
 	if want.IsTainted() {
-		wi, ok := want.taintInner()
+		wi, ok := want.TaintInner()
 		if !ok {
 			return FlowMismatch
 		}
-		return cleanFlow(got, wi)
+		return CleanFlow(got, wi)
 	}
-	return cleanFlow(got, want)
+	return CleanFlow(got, want)
 }
 
-// cleanFlow compares a value known not to be tainted (it may be Validated)
+// CleanFlow compares a value known not to be tainted (it may be Validated)
 // with a position known not to be taint-accepting.
-func cleanFlow(got, want Type) FlowKind {
+func CleanFlow(got, want Type) FlowKind {
 	if got.Unknown || want.Unknown {
 		return FlowOK
 	}
@@ -203,9 +203,9 @@ func cleanFlow(got, want Type) FlowKind {
 			if !ok {
 				return FlowMismatch
 			}
-			return cleanFlow(gi, wi)
+			return CleanFlow(gi, wi)
 		}
-		return cleanFlow(gi, want)
+		return CleanFlow(gi, want)
 	}
 	if got.Text == want.Text {
 		return FlowOK
@@ -234,12 +234,12 @@ func Comparable(a, b Type) bool {
 		return true
 	}
 	if a.IsTainted() {
-		if ai, ok := a.taintInner(); ok && cleanFlow(ai, b) == FlowOK {
+		if ai, ok := a.TaintInner(); ok && CleanFlow(ai, b) == FlowOK {
 			return true
 		}
 	}
 	if b.IsTainted() {
-		if bi, ok := b.taintInner(); ok && cleanFlow(a, bi) == FlowOK {
+		if bi, ok := b.TaintInner(); ok && CleanFlow(a, bi) == FlowOK {
 			return true
 		}
 	}
@@ -358,3 +358,14 @@ func foreignSignatures(f *syntax.File) map[string]ForeignSig {
 	}
 	return out
 }
+
+// ForeignSigOf builds a seam signature from a foreign declaration.
+func ForeignSigOf(d *syntax.ForeignDecl) ForeignSig { return foreignSigOf(d) }
+
+// BuildSignatures indexes a file's fn and route declarations by call name.
+func BuildSignatures(src []byte, f *syntax.File) map[string]*FuncSignature {
+	return buildSignatures(src, f)
+}
+
+// ForeignSignatures indexes a file's foreign declarations.
+func ForeignSignatures(f *syntax.File) map[string]ForeignSig { return foreignSignatures(f) }

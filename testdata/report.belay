@@ -1,3 +1,4 @@
+module report exposing ()
 role Student
 role Teacher
 # arguments with a literal ("apsis"), symbol-citation contracts, and a body

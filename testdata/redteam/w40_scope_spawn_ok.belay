@@ -1,3 +1,4 @@
+module w40_scope_spawn_ok exposing ()
 # F1 positive control (M40): the compliant shape. The task takes the Principal
 # and the raw DbRead capability -- never the scope -- and derives its own
 # `db.scoped(p)` inside the task body, where the lifetime is the task's own.

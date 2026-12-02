@@ -22,9 +22,16 @@ func readFixture(t *testing.T, name string) []byte {
 	return src
 }
 
+func parseDisplayName(name string) string {
+	if name == "laws.expected.belay" {
+		return "laws.belay"
+	}
+	return name
+}
+
 func parseFixture(t *testing.T, name string) *syntax.File {
 	t.Helper()
-	f, err := syntax.Parse(name, readFixture(t, name))
+	f, err := syntax.Parse(parseDisplayName(name), readFixture(t, name))
 	if err != nil {
 		t.Fatalf("parse %s: %v", name, err)
 	}
@@ -194,13 +201,24 @@ func TestRoundTripFixtures(t *testing.T) {
 	for _, name := range []string{"report.belay", "verbs.belay", "laws.belay", "laws.expected.belay"} {
 		t.Run(name, func(t *testing.T) {
 			first := parseFixture(t, name)
+			normalized := *first
+			if normalized.Module != nil {
+				m := *normalized.Module
+				m.Line, m.Col = 0, 0
+				normalized.Module = &m
+			}
 			formatted := belayfmt.Format(first)
 
 			second, err := syntax.Parse(name+" (formatted)", formatted)
 			if err != nil {
 				t.Fatalf("reparse formatted %s: %v\n%s", name, err, formatted)
 			}
-			if !reflect.DeepEqual(first, second) {
+			if second.Module != nil {
+				m := *second.Module
+				m.Line, m.Col = 0, 0
+				second.Module = &m
+			}
+			if !reflect.DeepEqual(&normalized, second) {
 				t.Fatalf("AST changed after round trip for %s", name)
 			}
 			if again := belayfmt.Format(second); !bytes.Equal(formatted, again) {
@@ -423,8 +441,8 @@ func TestCheckRoutesCollision(t *testing.T) {
 	if infos[0].Name != "student_report" || infos[1].Name != "student_report" {
 		t.Errorf("derived names = %q, %q", infos[0].Name, infos[1].Name)
 	}
-	if infos[0].Line != 5 || infos[1].Line != 10 {
-		t.Errorf("declaration lines = %d, %d, want 5, 10", infos[0].Line, infos[1].Line)
+	if infos[0].Line != 6 || infos[1].Line != 11 {
+		t.Errorf("declaration lines = %d, %d, want 6, 11", infos[0].Line, infos[1].Line)
 	}
 
 	errs := syntax.CheckRoutes(src, f)
@@ -435,11 +453,11 @@ func TestCheckRoutesCollision(t *testing.T) {
 	if e.Code != belayerr.ECollision {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.ECollision)
 	}
-	if e.Line != 10 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 10:1", e.Line, e.Col)
+	if e.Line != 11 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 11:1", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{"as name", "first declared at 5:1", "/student/:id/report"} {
+	for _, want := range []string{"as name", "first declared at 6:1", "/student/:id/report"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("hints missing %q:\n%s", want, joined)
 		}

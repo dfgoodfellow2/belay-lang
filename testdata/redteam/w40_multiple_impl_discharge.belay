@@ -1,3 +1,4 @@
+module w40_multiple_impl_discharge exposing ()
 # Wave-5 slot-4 fixture: RequiresDischargeFor first-match bug across impls.
 #
 # Two types implement AcctSource.fetch. SourceA's body does not discharge a

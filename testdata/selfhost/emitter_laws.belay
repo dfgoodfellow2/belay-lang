@@ -1,3 +1,4 @@
+module emitter_laws exposing ()
 # testdata/selfhost/emitter_laws.belay — the emitter's quantified length laws,
 # stated in Belay and discharged by the M3 proof gate.
 #

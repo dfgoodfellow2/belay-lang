@@ -247,7 +247,7 @@ func TestSpawnTaskTypesAreKnown(t *testing.T) {
 // declared in another module resolves in the project table but is refused,
 // because `belay run` interprets one file.
 func TestSpawnCrossFileRefused(t *testing.T) {
-	p := check.LoadProject([]check.Source{
+	p := loadProject([]check.Source{
 		{Name: "tasks.belay", Src: []byte(`module tasks exposing (worker)
 
 fn worker(n: Int) -> Int

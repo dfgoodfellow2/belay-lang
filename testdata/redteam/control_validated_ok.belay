@@ -1,3 +1,4 @@
+module control_validated_ok exposing ()
 # Negative control: a Validated value flows into its payload type cleanly.
 fn take(s: Validated<String>) -> String {
   s

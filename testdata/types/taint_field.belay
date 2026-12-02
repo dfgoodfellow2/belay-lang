@@ -1,3 +1,4 @@
+module taint_field exposing ()
 # M14a: a `taint` field is an E_TAINT source. Reading `s.token` yields
 # `Tainted<String>`, so passing it to a validated sink is a compile-time error
 # with zero runtime cost.

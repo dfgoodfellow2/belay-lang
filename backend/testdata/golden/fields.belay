@@ -1,3 +1,4 @@
+module fields exposing ()
 fn get(row: Row) -> String
 {
   row.name

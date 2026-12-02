@@ -1,3 +1,4 @@
+module injection exposing ()
 # testdata/taint/injection.belay — THE flagship: user input is Tainted<String>
 # and reaches a sink that expects Validated<Sql> without sanitization. Injection
 # is a compile-time type error (E_TAINT), not a runtime check. The diagnostic

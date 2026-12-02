@@ -1,3 +1,4 @@
+module legacy_ifelse exposing ()
 # A legacy if/else fixture migrated by `belay migrate` (M9b).
 
 fn classify(n: Int) -> Int

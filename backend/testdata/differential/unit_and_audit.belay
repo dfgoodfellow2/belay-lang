@@ -1,3 +1,4 @@
+module unit_and_audit exposing ()
 # testdata/differential/unit_and_audit.belay — a body with no return
 # expression, string and atom audit events, entries(), and print escaping
 # (quotes, backslash, tab, newline). Differential fixture.

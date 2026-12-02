@@ -1,3 +1,4 @@
+module w3_get_safety exposing ()
 # A GET route taking write authority: `check`'s project pass reports
 # E_GET_SAFETY. `run` never calls checkGetSafety and `belay test <file>` uses
 # check.Check, which also omits the project pass. main itself is harmless.

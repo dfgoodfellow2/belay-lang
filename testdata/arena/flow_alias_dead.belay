@@ -1,3 +1,4 @@
+module flow_alias_dead exposing ()
 # testdata/arena/flow_alias_dead.belay — P7-003: an alias of an Arena handle
 # (`a2 = a`) names the SAME region. Freeing through the alias marks the region
 # dead, so a later read of a value from that region is E_REGION_DEAD at check.

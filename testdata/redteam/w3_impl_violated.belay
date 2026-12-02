@@ -1,3 +1,4 @@
+module w3_impl_violated exposing ()
 interface Alpha {
   fn bad() -> Int
     ensures smt.eq(result, 3)

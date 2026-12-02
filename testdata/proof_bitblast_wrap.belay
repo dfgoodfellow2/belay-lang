@@ -1,3 +1,4 @@
+module proof_bitblast_wrap exposing ()
 # testdata/proof_bitblast_wrap.belay — order is not preserved by wrapping.
 #
 # `a - 1 < a` is true over the true integers, but over 64-bit two's complement

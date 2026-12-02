@@ -1,3 +1,4 @@
+module t2_reply_ok exposing ()
 # T-2 red-team pin: Reply.ok reaches the deterministic run surface as a 200.
 enum Conflict {
   duplicate

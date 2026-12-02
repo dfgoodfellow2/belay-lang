@@ -1,3 +1,4 @@
+module proof_unknown exposing ()
 role Student
 # `live` is an opaque predicate: z3 can satisfy its negation, but the model is
 # not a counterexample because the predicate's meaning is unknown. The honest

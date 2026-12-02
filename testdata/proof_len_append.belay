@@ -1,3 +1,4 @@
+module proof_len_append exposing ()
 # testdata/proof_len_append.belay — the len-append rewrite at work.
 #
 # `ys` is `xs.push(x)`. Its length is `len(xs) + 1` BY CONSTRUCTION (the

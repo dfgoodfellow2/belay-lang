@@ -1,3 +1,4 @@
+module w40_scope_spawn_escape exposing ()
 # F1 (M40): a DbScope is request-scoped authority and may not escape into a
 # task. The task's parameter is the very same DbScope, so ordinary flow typing
 # sees no widening -- but sameness is not lifetime safety: the task can outlive

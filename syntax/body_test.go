@@ -208,8 +208,8 @@ func TestBlockAndDeclSites(t *testing.T) {
 	if sites[0].Kind != syntax.TokIdent || sites[2].Kind != syntax.TokScope || sites[4].Kind != syntax.TokFn {
 		t.Errorf("decl kinds = %v, %v, %v, %v, %v", sites[0].Kind, sites[1].Kind, sites[2].Kind, sites[3].Kind, sites[4].Kind)
 	}
-	if sites[4].Line != 9 || sites[4].Col != 1 {
-		t.Errorf("fn site = %d:%d, want 9:1", sites[4].Line, sites[4].Col)
+	if sites[4].Line != 10 || sites[4].Col != 1 {
+		t.Errorf("fn site = %d:%d, want 10:1", sites[4].Line, sites[4].Col)
 	}
 }
 

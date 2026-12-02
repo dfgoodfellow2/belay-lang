@@ -1,3 +1,4 @@
+module w2_grok_t10_legacy_cap exposing ()
 # w2-03 t10: bypass of the wave-1 fs.write/read roundtrip fix via the LEGACY
 # undeclared-capability boundary. FileCapability is not declared, so its methods
 # have no declared signatures (M2 name-dispatch, args unchecked, result Unknown)

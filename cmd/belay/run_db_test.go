@@ -58,7 +58,7 @@ func writeDBRepo(t *testing.T, name, content string, grants ...string) (program,
 	program = writeRepoProgram(t, name, content, grants...)
 	root = filepath.Dir(filepath.Dir(program))
 
-	f, err := syntax.Parse(name, []byte(content))
+	f, err := syntax.Parse(programDisplayName(name, content), []byte(content))
 	if err != nil {
 		t.Fatalf("parse fixture: %v", err)
 	}

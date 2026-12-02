@@ -1,3 +1,4 @@
+module p7_b4a_mass_expiry exposing ()
 # testdata/redteam/p7_b4a_mass_expiry/src/p7_b4a_mass_expiry.belay — the
 # pass-7 mass-expiry regression (P7-015 / D-T-c).
 #

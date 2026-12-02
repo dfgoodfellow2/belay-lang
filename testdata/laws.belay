@@ -1,3 +1,4 @@
+module laws exposing ()
 # testdata/laws.belay — central, human-owned law file.
 # The flagship law makes Apsis's no-auth default mode unrepresentable; the
 # audit law says every logged event names a real principal chain.

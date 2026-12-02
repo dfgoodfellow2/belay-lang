@@ -85,7 +85,7 @@ func TestCheckRegistryUseBeforeDefine(t *testing.T) {
 	if e.Code != belayerr.EParse {
 		t.Errorf("code = %s, want %s", e.Code, belayerr.EParse)
 	}
-	if e.Line != 6 || e.Col != 1 {
+	if e.Line != 7 || e.Col != 1 {
 		t.Errorf("position = %d:%d, want 6:1", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "use before define") {

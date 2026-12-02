@@ -1,3 +1,4 @@
+module precedence exposing ()
 # M7.1 precedence tricks. Right-associative `implies`; minimal parens.
 
 fn precedence(a: Int, b: Int, c: Int) -> Int

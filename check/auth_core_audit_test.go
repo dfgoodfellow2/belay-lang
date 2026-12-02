@@ -26,7 +26,7 @@ func authCoreFixture(t *testing.T) []byte {
 func TestAuthCoreAuditGrantIsGreen(t *testing.T) {
 	src := authCoreFixture(t)
 	hash := foreignHashFor(t, src, "go.auth_core")
-	p := check.LoadProjectInWorldWithOptions([]check.Source{{Name: "auth_core.belay", Src: src}}, "apsis_web", check.ProjectOptions{
+	p := loadProjectWorldOpts([]check.Source{{Name: "auth_core.belay", Src: src}}, "apsis_web", check.ProjectOptions{
 		AuditGrants: map[string]string{"go.auth_core": hash},
 	})
 	if errs := p.AllErrors(); len(errs) != 0 {
@@ -48,7 +48,7 @@ func TestAuthCoreTamperDemotes(t *testing.T) {
 	if tampered == string(src) {
 		t.Fatal("tamper did not change the declaration; fixture text moved")
 	}
-	p := check.LoadProjectInWorldWithOptions([]check.Source{{Name: "auth_core.belay", Src: []byte(tampered)}}, "apsis_web", check.ProjectOptions{
+	p := loadProjectWorldOpts([]check.Source{{Name: "auth_core.belay", Src: []byte(tampered)}}, "apsis_web", check.ProjectOptions{
 		AuditGrants: map[string]string{"go.auth_core": good},
 	})
 	errs := errorsWithCode(p.AllErrors(), belayerr.EForeign)
@@ -64,7 +64,7 @@ func TestAuthCoreTamperDemotes(t *testing.T) {
 // living in the repo: without a grant the trusted declaration is E_FOREIGN.
 func TestAuthCoreMissingGrantDenies(t *testing.T) {
 	src := authCoreFixture(t)
-	p := check.LoadProjectInWorldWithOptions([]check.Source{{Name: "auth_core.belay", Src: src}}, "apsis_web", check.ProjectOptions{})
+	p := loadProjectWorldOpts([]check.Source{{Name: "auth_core.belay", Src: src}}, "apsis_web", check.ProjectOptions{})
 	if errs := errorsWithCode(p.AllErrors(), belayerr.EForeign); len(errs) == 0 {
 		t.Fatalf("trusted auth_core without a grant should be E_FOREIGN, got %v", p.AllErrors())
 	}

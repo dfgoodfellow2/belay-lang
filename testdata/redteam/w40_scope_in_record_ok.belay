@@ -1,3 +1,4 @@
+module w40_scope_in_record_ok exposing ()
 # F1 positive control (M40): the compliant shape for storage. The declared
 # type carries only ordinary data (`String`, `Int`); the handler derives its
 # own `db.scoped(p)` and uses it immediately, so no authority is stored and no

@@ -1,3 +1,4 @@
+module w40_scope_in_record exposing ()
 # F1 (M40): a DbScope is request-scoped authority, and a declared type is
 # storage. Naming a scope in a record field, inside a generic argument
 # (`List<DbScope<Student>>`), or as an enum payload lets a value outlive the

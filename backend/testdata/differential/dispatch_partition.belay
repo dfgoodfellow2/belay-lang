@@ -1,3 +1,4 @@
+module dispatch_partition exposing ()
 # M9b differential fixture: dispatch over a law-declared partition. Each case
 # cites a partition verb; the first true case runs. Interpreted and compiled
 # output must match for the same seed.

@@ -1,3 +1,4 @@
+module g01e_cap_taint_launder exposing ()
 # Grok g01e: the capability-argument laundering path.
 fn launder_cap(input: Tainted<String>, fs: FsCapability) -> String {
   fs.write("/leak.txt", input)

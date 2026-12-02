@@ -1,3 +1,4 @@
+module functions_and_lists exposing ()
 role Student
 # capability passed as an argument, field chains, list values, and lexical
 # shadowing. Differential fixture.

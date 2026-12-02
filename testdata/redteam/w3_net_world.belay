@@ -1,3 +1,4 @@
+module w3_net_world exposing ()
 # The demo world provides no network. `belay check` and `belay run` report
 # E_WORLD; `belay test <file>` uses check.Check, which does not run the world
 # pass, and reports a clean pass.

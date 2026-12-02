@@ -1,3 +1,4 @@
+module t2_reply_500 exposing ()
 # T-2 red-team pin: a Reply.err the mapper does not recognize stays the opaque
 # coarse 500, naming nothing.
 enum Conflict {

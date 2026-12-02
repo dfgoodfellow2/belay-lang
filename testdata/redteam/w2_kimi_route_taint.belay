@@ -1,3 +1,4 @@
+module w2_kimi_route_taint exposing ()
 route GET /leak public
   (input: Tainted<String>)
 {

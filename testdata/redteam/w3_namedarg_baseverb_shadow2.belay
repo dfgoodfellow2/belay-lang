@@ -1,3 +1,4 @@
+module w3_namedarg_baseverb_shadow2 exposing ()
 interface A read { fn is_less_than(first: Int, second: Int) -> Bool }
 
 fn f(x: Int) -> Int

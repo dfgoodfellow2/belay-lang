@@ -21,7 +21,7 @@ const legacyMigrateSource = `fn f(n: Int) -> Int
 func TestMigrateCLIDryRunPrintsDiff(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legacy.belay")
-	if err := os.WriteFile(path, []byte(legacyMigrateSource), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(withModuleHeader(path, legacyMigrateSource)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
@@ -40,7 +40,7 @@ func TestMigrateCLIDryRunPrintsDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(after) != legacyMigrateSource {
+	if string(after) != withModuleHeader(path, legacyMigrateSource) {
 		t.Fatal("dry run modified the file")
 	}
 }
@@ -48,7 +48,7 @@ func TestMigrateCLIDryRunPrintsDiff(t *testing.T) {
 func TestMigrateCLIWriteIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legacy.belay")
-	if err := os.WriteFile(path, []byte(legacyMigrateSource), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(withModuleHeader(path, legacyMigrateSource)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

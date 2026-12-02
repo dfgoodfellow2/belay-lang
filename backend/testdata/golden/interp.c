@@ -7,28 +7,28 @@ static bel_val fn_main(bel_gym *g, int line, int col);
 
 static bel_val fn_greet(bel_gym *g, int line, int col, bel_val p0, bel_val p1) {
   bel_enter(g, line, col);
-  bel_tick(g, 7, 3);
-  bel_tick(g, 7, 3);
-  bel_val t0 = bel_interp(g, p0, 7, 3);
-  bel_val t1 = bel_concat(g, bel_string(NULL, "Hi "), t0, 7, 3);
-  bel_val t2 = bel_concat(g, t1, bel_string(NULL, ", n="), 7, 3);
-  bel_tick(g, 7, 3);
-  bel_tick(g, 7, 3);
-  bel_tick(g, 7, 7);
-  bel_val t3 = bel_add(g, p1, bel_int(NULL, INT64_C(1)), 7, 3);
-  bel_val t4 = bel_interp(g, t3, 7, 3);
-  bel_val t5 = bel_concat(g, t2, t4, 7, 3);
-  bel_val t6 = bel_concat(g, t5, bel_string(NULL, " \342\200\224 cost $5"), 7, 3);
+  bel_tick(g, 8, 3);
+  bel_tick(g, 8, 3);
+  bel_val t0 = bel_interp(g, p0, 8, 3);
+  bel_val t1 = bel_concat(g, bel_string(NULL, "Hi "), t0, 8, 3);
+  bel_val t2 = bel_concat(g, t1, bel_string(NULL, ", n="), 8, 3);
+  bel_tick(g, 8, 3);
+  bel_tick(g, 8, 3);
+  bel_tick(g, 8, 7);
+  bel_val t3 = bel_add(g, p1, bel_int(NULL, INT64_C(1)), 8, 3);
+  bel_val t4 = bel_interp(g, t3, 8, 3);
+  bel_val t5 = bel_concat(g, t2, t4, 8, 3);
+  bel_val t6 = bel_concat(g, t5, bel_string(NULL, " \342\200\224 cost $5"), 8, 3);
   bel_leave(g);
   return t6;
 }
 
 static bel_val fn_main(bel_gym *g, int line, int col) {
   bel_enter(g, line, col);
-  bel_tick(g, 12, 3);
-  bel_tick(g, 12, 9);
-  bel_tick(g, 12, 16);
-  bel_val t0 = fn_greet(g, 12, 3, bel_string(NULL, "ada"), bel_int(NULL, INT64_C(41)));
+  bel_tick(g, 13, 3);
+  bel_tick(g, 13, 9);
+  bel_tick(g, 13, 16);
+  bel_val t0 = fn_greet(g, 13, 3, bel_string(NULL, "ada"), bel_int(NULL, INT64_C(41)));
   bel_leave(g);
   return t0;
 }
@@ -36,7 +36,7 @@ static bel_val fn_main(bel_gym *g, int line, int col) {
 int main(void) {
   bel_gym g;
   bel_gym_init(&g, INT64_C(5));
-  bel_val r = fn_main(&g, 11, 2);
+  bel_val r = fn_main(&g, 12, 2);
   bel_render_value(stdout, r);
   fputc('\n', stdout);
   return 0;

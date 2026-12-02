@@ -1,3 +1,4 @@
+module dbread_entry exposing ()
 role Student
 # `db: DbRead` resolves through the demo world's declared table to the gym's db
 # family; the world provides exactly the read surface it uses.

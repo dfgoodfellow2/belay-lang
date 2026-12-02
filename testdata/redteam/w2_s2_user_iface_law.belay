@@ -1,3 +1,4 @@
+module w2_s2_user_iface_law exposing ()
 interface Guard {
   fn ok(x: Int) -> Bool
     ensures !ok(x)

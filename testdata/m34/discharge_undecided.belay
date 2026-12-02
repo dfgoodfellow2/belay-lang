@@ -1,3 +1,4 @@
+module discharge_undecided exposing ()
 # M34 regression (wave-5 S2 critical): `open_account` drops its runtime guard
 # because `requires smt.ge(deposit, 0)` proves the `balance >= 0` claim. The
 # caller's argument is opaque, so the call requirement is UNDECIDED. M34 makes

@@ -1,3 +1,4 @@
+module value_position_verbs exposing ()
 role Student
 # capability methods in value position.
 #

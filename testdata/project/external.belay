@@ -1,3 +1,4 @@
+module external exposing ()
 # testdata/project/external.belay — a bare call the project does not declare is
 # recorded as external, never rejected. M4 checks the seams it can see.
 

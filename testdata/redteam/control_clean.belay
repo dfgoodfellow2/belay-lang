@@ -1,3 +1,4 @@
+module control_clean exposing ()
 # Negative control: an ordinary clean String flow checks clean.
 fn trim_it(x: String) -> String {
   let t = x.trim()

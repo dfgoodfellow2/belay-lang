@@ -1,3 +1,4 @@
+module get_safe exposing ()
 role Student
 # STRUCTURALLY: `DbRead` is an interface declared `read`, so its closure is
 # entirely read-authority. The classification is declared, not a name marker.

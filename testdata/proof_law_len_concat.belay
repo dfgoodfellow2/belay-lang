@@ -1,3 +1,4 @@
+module proof_law_len_concat exposing ()
 # testdata/proof_law_len_concat.belay — the M12 flagship central law.
 #
 # A quantified law claim now carries the body term language: `len(a ++ b)` is a

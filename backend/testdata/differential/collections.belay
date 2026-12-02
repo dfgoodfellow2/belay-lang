@@ -1,3 +1,4 @@
+module collections exposing ()
 # M15 differential: collections as values. Pins list and map literals, the
 # method table (len/count/first/get/sum/push; get/set/len/keys/values), the
 # immutable push/set semantics, insertion-ordered maps, and comprehensions with

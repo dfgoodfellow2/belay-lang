@@ -219,7 +219,7 @@ fn leak(p: Principal<Student>, db: DbRead) -> Int
 }
 `)},
 	}
-	p := check.LoadProject(sources)
+	p := loadProject(sources)
 	if errs := errorsWithCode(p.AllErrors(), belayerr.EScope); len(errs) == 0 {
 		t.Fatalf("scope-to-authority call = %v, want E_SCOPE", p.AllErrors())
 	}
@@ -321,7 +321,7 @@ func TestLoginTemplateStaysPublic(t *testing.T) {
 }
 
 func TestRouteLawIsDerived(t *testing.T) {
-	p := check.LoadProject([]check.Source{{Name: "r.belay", Src: []byte(`role Student
+	p := loadProject([]check.Source{{Name: "r.belay", Src: []byte(`role Student
 route GET /health public () -> Int
 {
   0

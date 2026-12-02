@@ -1,3 +1,4 @@
+module open_account exposing ()
 # M33: caller-context claim propagation (the Dafny well-formedness model).
 #
 # The caller's `requires` is in scope at the construction site, so

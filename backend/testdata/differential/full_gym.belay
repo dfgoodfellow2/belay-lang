@@ -1,3 +1,4 @@
+module full_gym exposing ()
 role Teacher
 # This is a differential fixture: `belay run --seed N` and the compiled C
 # binary must agree byte for byte, including print order, audit order, clock

@@ -1,3 +1,4 @@
+module w40_multiple_impl_discharge_reordered exposing ()
 # Same as multiple_impl_discharge.belay but SourceB is declared BEFORE SourceA.
 # The gate's requiresDischargeFor now sees SourceB first (RequiresDischarge=true)
 # and rejects the undecided call obligation. This demonstrates that the outcome

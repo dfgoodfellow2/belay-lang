@@ -14,7 +14,7 @@ import (
 // .belay so an explicit module header must match its basename.
 func loadM19(t *testing.T, sources ...check.Source) *check.Project {
 	t.Helper()
-	return check.LoadProject(sources)
+	return loadProject(sources)
 }
 
 func m19Source(name, src string) check.Source {
@@ -186,20 +186,19 @@ fn helper() -> Int
 	}
 }
 
-// TestImplicitLegacyModulesUnqualified: files without headers are implicit
-// legacy modules that expose everything and keep the pre-M19 unqualified
-// cross-file call.
-func TestImplicitLegacyModulesUnqualified(t *testing.T) {
+// TestLegacyImplicitModuleRemoved: the implicit module is gone, so an
+// unqualified cross-file call is E_PRIVATE even without an explicit import.
+func TestLegacyImplicitModuleRemoved(t *testing.T) {
 	p := loadM19(t,
-		m19Source("a.belay", "fn callee() -> Int\n{\n  3\n}\n"),
-		m19Source("b.belay", "fn caller() -> Int\n{\n  callee()\n}\n"),
+		m19Source("a.belay", "module a exposing ()\n\nfn callee() -> Int\n{\n  3\n}\n"),
+		m19Source("b.belay", "module b exposing ()\n\nfn caller() -> Int\n{\n  callee()\n}\n"),
 	)
-	if errs := p.AllErrors(); len(errs) != 0 {
-		t.Fatalf("project errors = %v, want none (legacy boundary)", errs)
+	errs := errorsWithCode(p.AllErrors(), belayerr.EPrivate)
+	if len(errs) != 1 {
+		t.Fatalf("E_PRIVATE = %d, want 1 (all: %v)", len(errs), p.AllErrors())
 	}
-	rc := resolvedCall(t, p, "callee")
-	if rc.Kind != check.CalleeFunction {
-		t.Errorf("kind = %s, want function", rc.Kind)
+	if !strings.Contains(errs[0].Msg, "declared in module `a`") {
+		t.Errorf("message = %q", errs[0].Msg)
 	}
 }
 
@@ -375,8 +374,8 @@ func TestMigratedProjectFixturesDemonstrateTheIdiom(t *testing.T) {
 	if errs := p.AllErrors(); len(errs) != 0 {
 		t.Fatalf("migrated fixtures errors = %v, want none", errs)
 	}
-	if m, ok := p.Modules["callee"]; !ok || !m.Explicit {
-		t.Fatalf("callee module missing or implicit: %+v", m)
+	if m, ok := p.Modules["callee"]; !ok {
+		t.Fatalf("callee module missing: %+v", m)
 	}
 	if !p.Modules["callee"].ExposesItem("guarded") {
 		t.Error("callee.guarded should be exposed")

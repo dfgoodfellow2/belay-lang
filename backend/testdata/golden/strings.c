@@ -7,34 +7,34 @@ static bel_val fn_main(bel_gym *g, int line, int col);
 
 static bel_val fn_total(bel_gym *g, int line, int col, bel_val p0, bel_val p1) {
   bel_enter(g, line, col);
-  bel_tick(g, 6, 3);
-  bel_tick(g, 6, 14);
-  bel_val t0 = bel_dispatch(g, p0, "len", NULL, 0, 6, 14);
-  bel_val b0 = t0;
   bel_tick(g, 7, 3);
-  bel_tick(g, 7, 16);
-  bel_tick(g, 7, 16);
-  bel_tick(g, 7, 21);
-  bel_val t1 = bel_dispatch(g, p1, "to_str", NULL, 0, 7, 21);
-  bel_val t2 = bel_concat(g, p0, t1, 7, 16);
-  bel_val b1 = t2;
+  bel_tick(g, 7, 14);
+  bel_val t0 = bel_dispatch(g, p0, "len", NULL, 0, 7, 14);
+  bel_val b0 = t0;
   bel_tick(g, 8, 3);
-  bel_tick(g, 8, 14);
-  bel_tick(g, 8, 14);
+  bel_tick(g, 8, 16);
+  bel_tick(g, 8, 16);
   bel_tick(g, 8, 21);
-  bel_val t3 = bel_add(g, b0, bel_int(NULL, INT64_C(1)), 8, 14);
-  bel_val b2 = t3;
+  bel_val t1 = bel_dispatch(g, p1, "to_str", NULL, 0, 8, 21);
+  bel_val t2 = bel_concat(g, p0, t1, 8, 16);
+  bel_val b1 = t2;
   bel_tick(g, 9, 3);
+  bel_tick(g, 9, 14);
+  bel_tick(g, 9, 14);
+  bel_tick(g, 9, 21);
+  bel_val t3 = bel_add(g, b0, bel_int(NULL, INT64_C(1)), 9, 14);
+  bel_val b2 = t3;
+  bel_tick(g, 10, 3);
   bel_leave(g);
   return b1;
 }
 
 static bel_val fn_main(bel_gym *g, int line, int col) {
   bel_enter(g, line, col);
-  bel_tick(g, 14, 3);
-  bel_tick(g, 14, 9);
-  bel_tick(g, 14, 16);
-  bel_val t0 = fn_total(g, 14, 3, bel_string(NULL, "h\303\251"), bel_int(NULL, INT64_C(41)));
+  bel_tick(g, 15, 3);
+  bel_tick(g, 15, 9);
+  bel_tick(g, 15, 16);
+  bel_val t0 = fn_total(g, 15, 3, bel_string(NULL, "h\303\251"), bel_int(NULL, INT64_C(41)));
   bel_leave(g);
   return t0;
 }
@@ -42,7 +42,7 @@ static bel_val fn_main(bel_gym *g, int line, int col) {
 int main(void) {
   bel_gym g;
   bel_gym_init(&g, INT64_C(5));
-  bel_val r = fn_main(&g, 13, 2);
+  bel_val r = fn_main(&g, 14, 2);
   bel_render_value(stdout, r);
   fputc('\n', stdout);
   return 0;

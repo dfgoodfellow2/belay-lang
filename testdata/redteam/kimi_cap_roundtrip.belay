@@ -1,3 +1,4 @@
+module kimi_cap_roundtrip exposing ()
 # Kimi K3.1 Pro #2: capability arguments were unchecked, so a tainted string
 # written through `fs.write` was read back as a clean String.
 fn source() -> Tainted<String> {

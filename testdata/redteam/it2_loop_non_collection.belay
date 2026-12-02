@@ -1,3 +1,4 @@
+module it2_loop_non_collection exposing ()
 # IT-4 red-team pin: a collection loop source must be a finite List or Map.
 # An Int has no length to be the bound, so it is E_ITER_NOT_COLLECTION; the
 # diagnostic names the counted form for numeric iteration.

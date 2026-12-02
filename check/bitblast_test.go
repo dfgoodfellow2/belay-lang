@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/check"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // TestBitblastRingIdentities is the M13 headline: wrapping int64 arithmetic is
@@ -203,7 +202,7 @@ func TestOverflowGuardConditional(t *testing.T) {
 }
 `
 	for _, bitblast := range []bool{false, true} {
-		f, err := syntax.Parse("successor.belay", []byte(src))
+		f, err := parseTestSource("successor.belay", []byte(src))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -246,7 +245,7 @@ fn make_overflow() -> NonNegative {
   NonNegative(value: 9223372036854775807 + 1)
 }
 `)
-	f, err := syntax.Parse("overflow.belay", src)
+	f, err := parseTestSource("overflow.belay", src)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

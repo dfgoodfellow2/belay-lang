@@ -1,3 +1,4 @@
+module foreign_ping exposing ()
 # testdata/foreign_ping.belay — the M5a harness protocol end to end.
 # Build the fixture binary with `go build -o /tmp/foreign-demo ./cmd/foreign-demo`
 # and run: `belay run --foreign ping=/tmp/foreign-demo testdata/foreign_ping.belay`.

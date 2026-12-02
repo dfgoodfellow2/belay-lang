@@ -50,7 +50,7 @@ func TestArenaFixtures(t *testing.T) {
 			if exp.Tool != "check" {
 				t.Fatalf("%s: unsupported tool %q (fixtures are check verdicts)", name, exp.Tool)
 			}
-			p := check.LoadProject([]check.Source{{Name: name, Src: src}})
+			p := loadProject([]check.Source{{Name: name, Src: src}})
 			errs := p.AllErrors()
 			if exp.Expect == "ok" {
 				if len(errs) != 0 {

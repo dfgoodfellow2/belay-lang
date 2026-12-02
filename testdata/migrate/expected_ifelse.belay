@@ -1,4 +1,4 @@
-# A legacy if/else fixture migrated by `belay migrate` (M9b).
+module legacy_ifelse exposing ()
 
 verb is_n_equal_0(n: Int):
   ensures is_equal(n, 0)

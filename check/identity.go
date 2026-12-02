@@ -8,40 +8,6 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-// This file implements the M36a identity rule R3:
-//
-//	If a declaration has a parameter of a raw identity-bound capability or
-//	interface (its closure carries `binds_identity`), it must also have a
-//	top-level `Principal<...>` parameter.
-//
-// The rule is structural: it is decided from the signature at declaration
-// time, so the forgotten-login misconfiguration (CWE-306, the Apsis hole) is a
-// compile error. A scope carrier (`DbScope<S>`) is deliberately exempt: its
-// only producer is `db.scoped(p)`, so the scope itself is the proof (R4). The
-// exemption is shaped into RawBound now, before the scope verbs exist.
-
-// collectRoles returns the role names declared in decls. Roles are nominal and
-// carry no body, so the set is the whole declaration.
-func collectRoles(decls []syntax.Decl) map[string]bool {
-	roles := make(map[string]bool)
-	for _, d := range decls {
-		if r, ok := d.(*syntax.RoleDecl); ok {
-			roles[r.Name] = true
-		}
-	}
-	return roles
-}
-
-// mergeRoles adds every role in other that dst does not already have.
-func mergeRoles(dst, other map[string]bool) {
-	for name := range other {
-		dst[name] = true
-	}
-}
-
-// HasPrincipal reports whether params contains a top-level `Principal<...>`
-// parameter, possibly as a union alternative. A `List<Principal>` or a record
-// field is not a handler principal: identity enters at the parameter.
 func HasPrincipal(params []syntax.Param) bool {
 	for _, p := range params {
 		if hasPrincipalType(p.Type) {

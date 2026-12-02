@@ -1,3 +1,4 @@
+module t1_body_valid exposing ()
 # T-1 red-team pin: a nominal body schema is a request shape, checked once.
 # Every string leaf is Tainted<String>, nesting goes through a named body, and
 # the route reads the bound value like any other parameter.

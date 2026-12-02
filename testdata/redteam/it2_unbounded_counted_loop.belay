@@ -1,3 +1,4 @@
+module it2_unbounded_counted_loop exposing ()
 # IT-4 red-team pin: a counted loop with no `at_most(N)` is an unbounded
 # numeric loop — the omission the iteration arc exists to catch. The declared
 # cap IS the loop's fuel, so this is a hard check error, not an advisory.

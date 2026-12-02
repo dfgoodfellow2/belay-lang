@@ -1,3 +1,4 @@
+module emitter exposing ()
 # testdata/selfhost/emitter.belay — the SMT-LIB2 text emitter, written in Belay.
 #
 # This is the text-assembly half of `check.VC.SMT()` living in Belay instead of

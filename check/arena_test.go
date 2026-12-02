@@ -12,7 +12,7 @@ import (
 // diagnostics. It is the check-time half of the M-arc② fixtures.
 func arenaCheck(t *testing.T, src string) belayerr.List {
 	t.Helper()
-	p := check.LoadProject([]check.Source{{Name: "arena.belay", Src: []byte(src)}})
+	p := loadProject([]check.Source{{Name: "arena.belay", Src: []byte(src)}})
 	return p.AllErrors()
 }
 

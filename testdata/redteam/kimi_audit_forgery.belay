@@ -1,3 +1,4 @@
+module kimi_audit_forgery exposing ()
 # Kimi K3.1 Pro #2 (audit variant): a tainted value was accepted by
 # `Audit.record`, forging a log entry. The declared param type rejects it.
 fn source() -> Tainted<String> {

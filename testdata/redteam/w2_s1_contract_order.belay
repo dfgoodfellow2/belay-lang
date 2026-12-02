@@ -1,3 +1,4 @@
+module w2_s1_contract_order exposing ()
 interface Alpha read {
   fn count() -> Int
     ensures is_at_least(result, 0)

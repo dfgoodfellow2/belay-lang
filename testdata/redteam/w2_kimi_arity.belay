@@ -1,3 +1,4 @@
+module w2_kimi_arity exposing ()
 fn needs_clean(clean: String) -> String
 {
   clean

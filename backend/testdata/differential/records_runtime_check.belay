@@ -1,3 +1,4 @@
+module records_runtime_check exposing ()
 # M14b parity subtlety: this construction's claim is NOT provable at check
 # time (n is an unconstrained parameter), so the checker records a runtime
 # check and BOTH runtimes insert the guard. At runtime n is positive, so the

@@ -1,3 +1,4 @@
+module fs exposing ()
 world local {
   fs_root: "./data"
   capability FsCapability: FsRead, FsWrite

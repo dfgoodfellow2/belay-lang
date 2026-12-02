@@ -8,7 +8,6 @@ import (
 
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
-	"github.com/belay-lang/belay/syntax"
 )
 
 // interfacesProject loads named fixtures from testdata/interfaces as one
@@ -30,7 +29,7 @@ func interfacesProjectInWorld(t *testing.T, world string, names ...string) *chec
 		}
 		sources = append(sources, check.Source{Name: path, Src: src})
 	}
-	return check.LoadProjectInWorld(sources, world)
+	return loadProjectWorld(sources, world)
 }
 
 // requireCode asserts that list contains exactly want occurrences of code.
@@ -292,7 +291,7 @@ impl Reader for Mock {
   }
 }
 `
-	p := check.LoadProject([]check.Source{
+	p := loadProject([]check.Source{
 		{Name: "a.belay", Src: []byte(a)},
 		{Name: "b.belay", Src: []byte(b)},
 	})
@@ -347,8 +346,8 @@ func TestNoCapPreciseMissingInterface(t *testing.T) {
 	p := interfacesProject(t, "no_cap.belay")
 	errs := requireCode(t, p.AllErrors(), belayerr.ENoCap, 1)
 	e := errs[0]
-	if e.Line != 14 || e.Col != 3 {
-		t.Errorf("call position = %d:%d, want 14:3", e.Line, e.Col)
+	if e.Line != 15 || e.Col != 3 {
+		t.Errorf("call position = %d:%d, want 15:3", e.Line, e.Col)
 	}
 	if !strings.Contains(e.Msg, "DbWrite") || !strings.Contains(e.Msg, "DbRead") {
 		t.Errorf("message = %q, want both interfaces named", e.Msg)
@@ -376,8 +375,8 @@ func TestStructuralGetSafety(t *testing.T) {
 	unsafeProject := interfacesProject(t, "get_unsafe_readname.belay")
 	errs := requireCode(t, unsafeProject.AllErrors(), belayerr.EGetSafety, 1)
 	e := errs[0]
-	if e.Line != 8 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 8:1", e.Line, e.Col)
+	if e.Line != 9 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 9:1", e.Line, e.Col)
 	}
 	joined := e.Msg + "\n" + strings.Join(e.Hints, "\n")
 	for _, want := range []string{"FalseReadCapability", "DbWrite", "read-authority", "declared"} {
@@ -391,7 +390,7 @@ func TestStructuralGetSafety(t *testing.T) {
 
 	// A name-only read marker with no declaration at all is refused too:
 	// undeclared authority is deny-by-default. GET-safety is a project check.
-	nameOnly := check.LoadProject([]check.Source{{
+	nameOnly := loadProject([]check.Source{{
 		Name: "name_only.belay",
 		Src: []byte(`role Student
 
@@ -405,7 +404,7 @@ route GET /x (p: Principal<Student>, db: DbCapability<Read>) -> Int
 		t.Fatalf("a write head with a Read name should be E_GET_SAFETY: %v", nameOnly.AllErrors())
 	}
 
-	undeclared := check.LoadProject([]check.Source{{
+	undeclared := loadProject([]check.Source{{
 		Name: "undeclared.belay",
 		Src: []byte(`role Student
 
@@ -450,8 +449,8 @@ func TestImplContractObligations(t *testing.T) {
 	if !strings.Contains(c.Function, "BrokenCounter") {
 		t.Errorf("violation function = %q, want the broken impl", c.Function)
 	}
-	if c.Line != 16 || c.Col != 3 {
-		t.Errorf("violation position = %d:%d, want the impl method 16:3", c.Line, c.Col)
+	if c.Line != 17 || c.Col != 3 {
+		t.Errorf("violation position = %d:%d, want the impl method 17:3", c.Line, c.Col)
 	}
 }
 
@@ -585,7 +584,7 @@ func TestSyntaxParseOfFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := syntax.Parse(e.Name(), src); err != nil {
+		if _, err := parseTestSource(e.Name(), src); err != nil {
 			t.Errorf("%s: parse: %v", e.Name(), err)
 		}
 	}

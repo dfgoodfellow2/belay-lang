@@ -1,3 +1,4 @@
+module db_sqlite exposing ()
 # testdata/identity/db_sqlite.belay — the RUN-3 production data tier at the
 # CLI test surface.
 #

@@ -1,3 +1,4 @@
+module g01b_enum_taint exposing ()
 # Grok g01b: an enum payload keeps the Tainted wrapper through dispatch.
 enum Box<T> {
   wrap(v: T)

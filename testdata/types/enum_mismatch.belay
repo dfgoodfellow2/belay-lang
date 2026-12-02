@@ -1,3 +1,4 @@
+module enum_mismatch exposing ()
 # M14a: an enum dispatch must cover every declared case. `locked` is missing,
 # so this is E_DISPATCH naming the uncovered case.
 

@@ -223,6 +223,9 @@ func TestFormatAllTestdataFixtures(t *testing.T) {
 	for _, path := range paths {
 		path := path
 		t.Run(filepath.Base(path), func(t *testing.T) {
+			if filepath.Base(path) == "laws.expected.belay" {
+				t.Skip("expected output fixture, not a source")
+			}
 			src, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read: %v", err)
@@ -235,9 +238,19 @@ func TestFormatAllTestdataFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
+			if want.Module != nil {
+				m := *want.Module
+				m.Line, m.Col = 0, 0
+				want.Module = &m
+			}
 			got, err := syntax.Parse(path+" (formatted)", first)
 			if err != nil {
 				t.Fatalf("reparse formatted: %v\n%s", err, first)
+			}
+			if got.Module != nil {
+				m := *got.Module
+				m.Line, m.Col = 0, 0
+				got.Module = &m
 			}
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("AST changed after round trip")
@@ -295,6 +308,9 @@ func TestFormatM7Fixtures(t *testing.T) {
 	for _, path := range paths {
 		path := path
 		t.Run(filepath.Base(path), func(t *testing.T) {
+			if filepath.Base(path) == "laws.expected.belay" {
+				t.Skip("expected output fixture, not a source")
+			}
 			src, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read: %v", err)
@@ -303,6 +319,11 @@ func TestFormatM7Fixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
+			if want.Module != nil {
+				m := *want.Module
+				m.Line, m.Col = 0, 0
+				want.Module = &m
+			}
 			first, err := belayfmt.FormatSource(path, src)
 			if err != nil {
 				t.Fatalf("format: %v", err)
@@ -310,6 +331,11 @@ func TestFormatM7Fixtures(t *testing.T) {
 			got, err := syntax.Parse(path+" (formatted)", first)
 			if err != nil {
 				t.Fatalf("reparse formatted: %v\n%s", err, first)
+			}
+			if got.Module != nil {
+				m := *got.Module
+				m.Line, m.Col = 0, 0
+				got.Module = &m
 			}
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("AST changed after round trip:\n%s", first)

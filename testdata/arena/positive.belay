@@ -1,3 +1,4 @@
+module positive exposing ()
 # testdata/arena/positive.belay — the M-arc② green path.
 #
 # Mint a quota-bounded region, copy a value in, copy out with an ordinary

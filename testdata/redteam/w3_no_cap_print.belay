@@ -1,3 +1,4 @@
+module w3_no_cap_print exposing ()
 role Student
 
 fn main(p: Principal<Student>, out: Print) -> Unit {

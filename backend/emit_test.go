@@ -18,7 +18,17 @@ import (
 // parseFile parses src as one Belay file.
 func parseFile(t *testing.T, src string) *syntax.File {
 	t.Helper()
-	f, err := syntax.Parse("test.belay", []byte(src))
+	name := "test.belay"
+	for _, line := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) >= 2 {
+				name = fields[1] + ".belay"
+			}
+			break
+		}
+	}
+	f, err := syntax.Parse(name, []byte(src))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

@@ -1,3 +1,4 @@
+module auth_core exposing ()
 # testdata/identity/auth_core.belay — the production identity tier (M36c).
 #
 # This is the `fs` pattern applied to identity: the SAME `Identity` interface

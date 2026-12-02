@@ -1,3 +1,4 @@
+module proof_calls_ok exposing ()
 # testdata/proof_calls_ok.belay — a discharged call requirement.
 # `caller` states `smt.le(0, n)`, so the obligation at `guarded(n)` is proven.
 

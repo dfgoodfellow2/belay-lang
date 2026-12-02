@@ -1,3 +1,4 @@
+module region_container exposing ()
 # testdata/arena/region_container.belay — M-arc④ phase (b): a container built
 # through the arena carries that region monomorphically. Same-region elements
 # may enter, iteration is allowed, `sum` copies a GC result out, and the whole

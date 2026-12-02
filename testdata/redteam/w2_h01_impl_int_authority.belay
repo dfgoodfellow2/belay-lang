@@ -1,3 +1,4 @@
+module w2_h01_impl_int_authority exposing ()
 impl DbRead for Int {
   fn count() -> Int {
     0

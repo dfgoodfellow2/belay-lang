@@ -1,3 +1,4 @@
+module no_auth exposing ()
 # testdata/identity/no_auth.belay — the Apsis no-auth hole, made a compile
 # error. The route reads tenant rows through `DbRead` (identity-bound) but
 # declares no Principal, so `belay check` reports E_NO_IDENTITY at the route

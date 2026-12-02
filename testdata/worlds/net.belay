@@ -1,3 +1,4 @@
+module net exposing ()
 # testdata/worlds/net.belay — a production profile. `apsis` provides the
 # network; the default `demo` world does not, so the same file is clean under
 # `--world apsis` and E_WORLD under the default world.

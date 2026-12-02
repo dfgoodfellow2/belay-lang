@@ -10,7 +10,7 @@
 // in signatures and laws, where a human reviews it. Capability method calls
 // return Unknown, which unifies with anything, because the standard library
 // and foreign interfaces do not exist yet. Holes are reported, never filled.
-package check
+package construct
 
 import (
 	"strings"
@@ -542,4 +542,27 @@ func splitUnion(s string) []string {
 	}
 	out = append(out, strings.TrimSpace(s[start:]))
 	return out
+}
+
+// SplitTypeArgs splits a parameter list text by top-level commas.
+func SplitTypeArgs(s string) []string { return splitTypeArgs(s) }
+
+// SubstituteTypeVars substitutes concrete bindings into a type spelling.
+func SubstituteTypeVars(text string, bindings map[string]string) string {
+	return substituteTypeVars(text, bindings)
+}
+
+// MatchTypeVars matches a generic pattern against a concrete spelling.
+func MatchTypeVars(pattern, concrete string, tvars map[string]bool, bindings map[string]string) bool {
+	return matchTypeVars(pattern, concrete, tvars, bindings)
+}
+
+// SplitTypeApp splits `<head, args>` for a type application.
+func SplitTypeApp(s string) (head, args string) { return splitTypeApp(s) }
+
+// SplitUnion splits a union spelling into its alternatives.
+func SplitUnion(s string) []string { return splitUnion(s) }
+
+func isIdentByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }

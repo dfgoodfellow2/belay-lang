@@ -1,3 +1,4 @@
+module grok_cap_print_taint exposing ()
 # Print is value-polymorphic but never a taint sink.
 fn main(out: Print) -> Unit {
   let secret: Tainted<String> = "cookie"

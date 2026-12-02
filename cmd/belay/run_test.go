@@ -149,7 +149,9 @@ func TestRunHolesExitTwo(t *testing.T) {
 
 // TestRunStdin reads a program from standard input like the other commands.
 func TestRunStdin(t *testing.T) {
-	src := `fn main() -> Int
+	src := `module stdin exposing ()
+
+fn main() -> Int
 {
   5
 }

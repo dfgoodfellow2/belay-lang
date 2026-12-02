@@ -1,3 +1,4 @@
+module grok_field_tainted_record exposing ()
 # Grok #4.2: field access on a tainted record produced a clean value.
 type Account {
   balance: Int

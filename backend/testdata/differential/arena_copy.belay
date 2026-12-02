@@ -1,3 +1,4 @@
+module arena_copy exposing ()
 # M-arc③ differential: copy into a region, copy out with an ordinary
 # constructor, then free the region wholesale. The compiled binary must print
 # the same `region:` preamble line and the same result as `belay run`.

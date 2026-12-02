@@ -1,3 +1,4 @@
+module proof_len_concat_params exposing ()
 # testdata/proof_len_concat_params.belay — the len-concat lemma over params.
 #
 # `out.len()` on a concatenation rewrites to `len(a) + len(b)`, and the claim

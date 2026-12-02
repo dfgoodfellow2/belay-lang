@@ -38,7 +38,7 @@ fn verify(op: String, id: Tainted<String>) -> String
 
 func loadM42(t *testing.T, name, src, world string, opts check.ProjectOptions) *check.Project {
 	t.Helper()
-	p := check.LoadProjectInWorldWithOptions([]check.Source{{Name: name, Src: []byte(src)}}, world, opts)
+	p := loadProjectWorldOpts([]check.Source{{Name: name, Src: []byte(src)}}, world, opts)
 	return p
 }
 
@@ -106,7 +106,7 @@ func TestM42TrustedForeignRequest(t *testing.T) {
 // authority requests.
 func TestM42AllGrantsMeansNoRequests(t *testing.T) {
 	src := m42FSProgram + "\n" + m42ForeignProgram
-	f, err := syntax.Parse("all.belay", []byte(src))
+	f, err := parseTestSource("all.belay", []byte(src))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

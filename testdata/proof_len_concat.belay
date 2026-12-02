@@ -1,3 +1,4 @@
+module proof_len_concat exposing ()
 # testdata/proof_len_concat.belay — the len-concat rewrite at work.
 #
 # `out` is a concatenation of three string literals. Its byte length is known

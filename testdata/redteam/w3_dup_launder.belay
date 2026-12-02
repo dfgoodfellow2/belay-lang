@@ -1,3 +1,4 @@
+module w3_dup_launder exposing ()
 # w3-03 finding: duplicate top-level fn declarations are not caught by `run`
 # (run uses CheckWithOptions, not the project pass that runs checkNames). The
 # checker's signature table keeps the FIRST declaration; the interpreter's
