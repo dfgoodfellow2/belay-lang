@@ -102,6 +102,43 @@ const (
 	// Bool verbs), or the case set does not match the partition's verb set.
 	EDispatch Code = "E_DISPATCH"
 
+	// E_RUNLOOP_UNMATCHED reports an inbox enum variant with no arm. The
+	// derived dispatch is a structural law (the route-law shape): an unmatched
+	// event is a check-time error, never a runtime default branch.
+	ERunloopUnmatched Code = "E_RUNLOOP_UNMATCHED"
+
+	// E_RUNLOOP_DUP reports two arms for one inbox variant. One handler per
+	// event is the dispatch contract; a duplicate would make the derived table
+	// a choice the program did not write.
+	ERunloopDup Code = "E_RUNLOOP_DUP"
+
+	// E_RUNLOOP_WILDCARD reports an `else`/`_` arm. A wildcard hides a newly
+	// added event from exhaustiveness, so every variant must be named.
+	ERunloopWildcard Code = "E_RUNLOOP_WILDCARD"
+
+	// E_RUNLOOP_HANDLER reports an arm whose handler is missing, is not a
+	// declared fn, is arity/type-mismatched, or requests a capability the
+	// loop's `with` clause does not grant.
+	ERunloopHandler Code = "E_RUNLOOP_HANDLER"
+
+	// E_RUNLOOP_STATE_TYPE reports a state type that is not a declared
+	// record/enum, or an arm/init result that is not `Result<S,E>` (init:
+	// `S`). The state is one typed value threaded through the loop.
+	ERunloopStateType Code = "E_RUNLOOP_STATE_TYPE"
+
+	// E_RUNLOOP_STATE_AUTHORITY reports authority stored in the state type:
+	// a Principal, capability, region value, or foreign/opaque handle, found
+	// transitively. Replay re-mints identity per event; state is durable data.
+	ERunloopStateAuthority Code = "E_RUNLOOP_STATE_AUTHORITY"
+
+	// E_RUNLOOP_INBOX reports a non-enum inbox or a non-positive capacity.
+	// The inbox alphabet is a closed enum and its bound is a positive literal.
+	ERunloopInbox Code = "E_RUNLOOP_INBOX"
+
+	// E_RUNLOOP_DRAIN reports a missing or non-positive `drain at_most(D)`.
+	// Shutdown drains admitted events; the bound is required.
+	ERunloopDrain Code = "E_RUNLOOP_DRAIN"
+
 	// EClaim reports a field claim that the checker can prove false at a
 	// construction site. The context (branch assumptions, inlined lets, and
 	// previously proven field invariants) proves the negation of the claim;
@@ -908,6 +945,89 @@ func ConfinedBy(line, col int, method, path, reason string, roots []string) *Err
 // is missing/invalid or whose case set does not cover the partition.
 func Dispatch(line, col int, msg string, hints ...string) *Err {
 	return newErr(EDispatch, line, col, msg, hints)
+}
+
+// RunloopUnmatched builds an E_RUNLOOP_UNMATCHED diagnostic for an inbox
+// variant with no arm. declared carries the enum's variant names so the repair
+// is a copy away.
+func RunloopUnmatched(line, col int, inbox, variant string, declared []string) *Err {
+	return newErr(ERunloopUnmatched, line, col,
+		"runloop inbox `"+inbox+"` has no arm for variant `"+variant+"`", []string{
+			"the dispatch is total: exactly one arm per inbox variant",
+			"add `when " + inbox + "." + variant + "(...) -> <handler>(...)`",
+			"declared variants: " + strings.Join(declared, ", "),
+		})
+}
+
+// RunloopDup builds an E_RUNLOOP_DUP diagnostic for two arms naming one inbox
+// variant.
+func RunloopDup(line, col int, inbox, variant string) *Err {
+	return newErr(ERunloopDup, line, col,
+		"runloop inbox `"+inbox+"` has more than one arm for variant `"+variant+"`", []string{
+			"one handler per event: delete all but one arm",
+			"the derived dispatch table maps each variant to exactly one handler",
+		})
+}
+
+// RunloopWildcard builds an E_RUNLOOP_WILDCARD diagnostic for an `else`/`_`
+// arm. A wildcard hides a newly added event, so it is refused.
+func RunloopWildcard(line, col int, inbox, arm string) *Err {
+	return newErr(ERunloopWildcard, line, col,
+		"runloop arm `"+arm+"` is a wildcard over inbox `"+inbox+"`", []string{
+			"name every inbox variant; a wildcard hides a new event",
+			"the arm set must equal the enum's variant set",
+		})
+}
+
+// RunloopHandler builds an E_RUNLOOP_HANDLER diagnostic for an arm's handler:
+// missing, not a declared fn, arity/type-mismatched, or a capability request
+// outside the loop's `with` clause. what names the handler or arm; msg states
+// the specific defect.
+func RunloopHandler(line, col int, what, msg string, hints ...string) *Err {
+	hs := []string{
+		"a handler is an ordinary named fn: `(state: S, payload...) -> Result<S, E>`",
+		"an identity-bearing handler puts an optional `p: Principal<...>` first",
+		"capability parameters must be covered by the loop's `with` clause",
+	}
+	hs = append(hs, hints...)
+	return newErr(ERunloopHandler, line, col,
+		"invalid runloop handler `"+what+"`: "+msg, hs)
+}
+
+// RunloopStateType builds an E_RUNLOOP_STATE_TYPE diagnostic for a state type
+// that is not a declared record/enum, or a transition/init result that is not
+// the declared state.
+func RunloopStateType(line, col int, state, msg string) *Err {
+	return newErr(ERunloopStateType, line, col,
+		"invalid runloop state `"+state+"`: "+msg, []string{
+			"the state is one declared record or enum over durable values",
+			"every handler returns `Result<S, E>`; `init` returns `S`",
+			"`ok(s')` is the transition; `err` leaves the state unchanged",
+		})
+}
+
+// RunloopStateAuthority builds an E_RUNLOOP_STATE_AUTHORITY diagnostic for
+// authority stored in the state type. path names the path into the type (e.g.
+// `OrderBook.owner`), not just the offending head.
+func RunloopStateAuthority(line, col int, state, path string) *Err {
+	return newErr(ERunloopStateAuthority, line, col,
+		"runloop state `"+state+"` stores authority at `"+path+"`", []string{
+			"state is durable data: records, enums, Int, String, Bool, List, Map",
+			"authority (Principal, capabilities, regions, foreign handles) is per event, never stored",
+			"mint identity from the event and thread it through the handler call",
+		})
+}
+
+// RunloopInbox builds an E_RUNLOOP_INBOX diagnostic for a non-enum inbox or a
+// non-positive capacity literal.
+func RunloopInbox(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERunloopInbox, line, col, "invalid runloop inbox: "+msg, hints)
+}
+
+// RunloopDrain builds an E_RUNLOOP_DRAIN diagnostic for a missing or
+// non-positive drain bound.
+func RunloopDrain(line, col int, msg string, hints ...string) *Err {
+	return newErr(ERunloopDrain, line, col, "invalid runloop drain: "+msg, hints)
 }
 
 // ClaimViolated builds an E_CLAIM diagnostic for a construction whose field

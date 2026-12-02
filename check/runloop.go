@@ -1,0 +1,297 @@
+package check
+
+import (
+	"fmt"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// checkRunloop enforces every §2.1 row of the IT-5 note before any green.
+// Order: inbox/capacity/drain, state type, state authority, init, invariant,
+// grants, arm totality, handler signatures/returns.
+// live(p) obligations land with the runtime batch (IT5-2).
+func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
+	// --- inbox row ---
+	inboxT := c.typeFromSyntax(x.Inbox)
+	inboxText := renderType(inboxT)
+	ti, ok := c.types[typeHead(inboxText)]
+	if !ok || ti.Kind != "enum" {
+		c.add(belayerr.RunloopInbox(x.Line, x.Col,
+			fmt.Sprintf("runloop `%s` inbox `%s` is not a declared enum", x.Name, inboxText)))
+		return
+	}
+	if x.Capacity <= 0 {
+		c.add(belayerr.RunloopInbox(x.Line, x.Col,
+			fmt.Sprintf("runloop `%s` capacity must be a positive Int (got %d)", x.Name, x.Capacity)))
+	}
+	if x.Drain <= 0 {
+		c.add(belayerr.RunloopDrain(x.Line, x.Col,
+			fmt.Sprintf("runloop `%s` drain at_most must be a positive Int (got %d)", x.Name, x.Drain)))
+	}
+	// --- state row ---
+	stateT := c.typeFromSyntax(x.State)
+	stateText := renderType(stateT)
+	sti, ok := c.types[typeHead(stateText)]
+	if !ok || (sti.Kind != "struct" && sti.Kind != "enum") {
+		c.add(belayerr.RunloopStateType(x.Line, x.Col, stateText,
+			fmt.Sprintf("runloop `%s` state `%s` is not a declared record/enum", x.Name, stateText)))
+		return
+	}
+	// --- state-authority row ---
+	c.walkRunloopStateAuthority(x, stateT, stateText, sti, stateText, map[string]bool{})
+	// --- init row ---
+	if x.Init == nil {
+		c.add(belayerr.RunloopHandler(x.Line, x.Col, "init", "not declared"))
+	} else if initSig, ok := c.sigs[x.Init.Name]; !ok {
+		c.add(belayerr.RunloopHandler(x.Line, x.Col, "init `"+x.Init.Name+"`", "not declared"))
+	} else {
+		if len(initSig.Params) != len(x.Init.Args) {
+			c.add(belayerr.RunloopHandler(x.Line, x.Col, "init `"+x.Init.Name+"`",
+				fmt.Sprintf("arity: want %d, got %d", len(x.Init.Args), len(initSig.Params))))
+		}
+		if !typesEqual(initSig.Return, stateT) {
+			c.add(belayerr.RunloopStateType(x.Line, x.Col, stateText,
+				fmt.Sprintf("runloop `%s` init `%s` must return the state `%s`", x.Name, x.Init.Name, stateText)))
+		}
+	}
+	// --- invariant row (optional) ---
+	if x.Invariant != "" {
+		if invSig, ok := c.sigs[x.Invariant]; !ok {
+			c.add(belayerr.RunloopHandler(x.Line, x.Col, "invariant `"+x.Invariant+"`", "not declared"))
+		} else if len(invSig.Params) != 1 || !typesEqual(invSig.Params[0], stateT) || typeHead(renderType(invSig.Return)) != "Bool" {
+			c.add(belayerr.RunloopHandler(x.Line, x.Col, "invariant `"+x.Invariant+"`",
+				fmt.Sprintf("must be fn(state: %s) -> Bool", stateText)))
+		} else {
+			c.contractClaims = append(c.contractClaims, ContractClaim{
+				Function: x.Name,
+				Claim:    "init establishes " + x.Invariant,
+				Line:     x.Line, Col: x.Col,
+				Status: ClaimUnproven,
+				Reason: "citation enforced at belay proof",
+			})
+		}
+	}
+	// --- grants row ---
+	grantTypes := []Type{}
+	for _, g := range x.Grants {
+		gt := c.typeFromSyntax(g.CapType)
+		gh, _ := c.auth.HeadOf(gt)
+		if !c.auth.Declared(gh) {
+			c.add(belayerr.RunloopHandler(x.Line, x.Col, "grant `"+g.Name+"`",
+				fmt.Sprintf("undeclared authority `%s`", gh)))
+			continue
+		}
+		grantTypes = append(grantTypes, gt)
+	}
+	// --- arms totality ---
+	seen := map[string]bool{}
+	for _, arm := range x.Arms {
+		variant := armVariant(arm.Variant)
+		if variant == "_" || strings.EqualFold(variant, "else") {
+			c.add(belayerr.RunloopWildcard(arm.Line, arm.Col, inboxText, arm.Variant))
+			continue
+		}
+		if ti.Case(variant) == nil {
+			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "arm `"+arm.Variant+"`",
+				fmt.Sprintf("not a variant of inbox `%s`", inboxText)))
+			continue
+		}
+		if seen[variant] {
+			c.add(belayerr.RunloopDup(arm.Line, arm.Col, inboxText, variant))
+			continue
+		}
+		seen[variant] = true
+	}
+	for _, cn := range ti.CaseNames() {
+		if !seen[cn] {
+			c.add(belayerr.RunloopUnmatched(x.Line, x.Col, inboxText, cn, ti.CaseNames()))
+		}
+	}
+	// --- handler row ---
+	for _, arm := range x.Arms {
+		variant := armVariant(arm.Variant)
+		cs := ti.Case(variant)
+		if cs == nil || variant == "_" {
+			continue // already diagnosed
+		}
+		sig, ok := c.sigs[arm.Handler]
+		if !ok {
+			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`", "not declared"))
+			continue
+		}
+		want := []Type{stateT}
+		payloadTypes := ti.PayloadTypesFor(cs.Name, inboxT)
+		if len(payloadTypes) == 0 && cs.HasPayload {
+			payloadTypes = []Type{ti.PayloadType(cs.Name, inboxT)}
+		}
+		want = append(want, payloadTypes...)
+		if len(sig.Params) < len(want) {
+			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+				fmt.Sprintf("arity: want at least %d params (state + payload), got %d", len(want), len(sig.Params))))
+			continue
+		}
+		for i, w := range want {
+			if !typesEqual(sig.Params[i], w) {
+				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+					fmt.Sprintf("param %d: got %s, want %s", i+1, renderType(sig.Params[i]), renderType(w))))
+			}
+		}
+		for i := len(want); i < len(sig.Params); i++ {
+			if !c.auth.IsAuthority(sig.Params[i]) {
+				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+					fmt.Sprintf("trailing param %d must be a declared capability", i+1)))
+				continue
+			}
+			covered := false
+			for _, gt := range grantTypes {
+				if c.auth.Satisfies(gt, sig.Params[i]) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+					fmt.Sprintf("capability param %d is not covered by the runloop's `with` grants", i+1)))
+			}
+		}
+		if typeHead(renderType(sig.Return)) != "Result" {
+			c.add(belayerr.RunloopStateType(arm.Line, arm.Col, stateText,
+				fmt.Sprintf("handler `%s` must return Result<%s, E>", arm.Handler, stateText)))
+		} else if ta := sig.Return.TypeArgs(); len(ta) == 0 || ta[0] != stateText {
+			c.add(belayerr.RunloopStateType(arm.Line, arm.Col, stateText,
+				fmt.Sprintf("handler `%s` must return Result<%s, E>", arm.Handler, stateText)))
+		}
+	}
+}
+
+// armVariant strips the optional enum qualifier from an arm's source variant
+// spelling: `OrderMsg.Placed` and `Placed` both name the case `Placed`.
+func armVariant(spelling string) string {
+	if i := strings.LastIndex(spelling, "."); i >= 0 {
+		return spelling[i+1:]
+	}
+	return spelling
+}
+
+// renderType is the canonical text of a checker type. Type.String already
+// carries the canonical rendering (and prints the Unknown sentinel).
+func renderType(t Type) string { return t.String() }
+
+// typesEqual is the exact canonical-type equality the runloop rows use: a
+// declared signature must name the state type it claims. The Unknown sentinel
+// never equals a concrete type — an unresolved signature row is not a pass.
+func typesEqual(a, b Type) bool {
+	if a.Unknown || b.Unknown {
+		return false
+	}
+	return a.String() == b.String()
+}
+
+// runloopAuthorityHeads are the sealed authority spellings the state row
+// refuses by name. The capability vocabulary is checked separately through the
+// authority table (a declared capability interface or Capability head).
+var runloopAuthorityHeads = map[string]bool{
+	"Principal": true,
+	"Session":   true,
+	"DbScope":   true,
+	"RegionBuf": true,
+	"Arena":     true,
+}
+
+// runloopValueHeads are the scalar Base spellings a state field may carry: they
+// grant no authority and need no further walk. Anything not here, not a
+// declared type, and not a container is opaque and refused (deny-by-default).
+var runloopValueHeads = map[string]bool{
+	"Int":       true,
+	"Bool":      true,
+	"String":    true,
+	"Unit":      true,
+	"Float":     true,
+	"Bytes":     true,
+	"Json":      true,
+	"Timestamp": true,
+	"Duration":  true,
+	"Url":       true,
+}
+
+// runloopContainerHeads are the Base/structural wrappers whose authority, if
+// any, lives in their arguments. The walk recurses into every argument.
+var runloopContainerHeads = map[string]bool{
+	"List":      true,
+	"Map":       true,
+	"Set":       true,
+	"Result":    true,
+	"Option":    true,
+	"Tainted":   true,
+	"Validated": true,
+	"chan":      true,
+	"task":      true,
+}
+
+// walkRunloopStateAuthority mirrors the scope walk (check/scope.go): the state
+// type must not carry authority the runloop didn't declare. Authority heads:
+// Principal, Session, DbScope, RegionBuf, Arena, c.auth.IsAuthority, and
+// unknown/opaque heads.
+func (c *checker) walkRunloopStateAuthority(x *syntax.RunloopDecl, t Type, text string, ti *TypeDeclInfo, path string, seenMap map[string]bool) {
+	c.walkRunloopStateType(x, text, path, seenMap)
+}
+
+// walkRunloopStateType is the recursive authority walk over canonical type
+// text. It follows declared records (fields), enums (payloads), and container
+// arguments, and reports one E_RUNLOOP_STATE_AUTHORITY per offending path. The
+// seen guard is keyed by declared head so recursive records terminate.
+func (c *checker) walkRunloopStateType(x *syntax.RunloopDecl, text, path string, seen map[string]bool) {
+	if text == "" {
+		return
+	}
+	for _, alt := range splitUnion(text) {
+		head, args := splitTypeApp(alt)
+		head = strings.TrimSpace(head)
+		if head == "" {
+			continue
+		}
+		if runloopAuthorityHeads[head] || c.auth.IsAuthority(Type{Text: head}) {
+			c.add(belayerr.RunloopStateAuthority(x.Line, x.Col, renderType(c.typeFromSyntax(x.State)), path))
+			continue
+		}
+		if runloopValueHeads[head] {
+			continue
+		}
+		if di, ok := c.types[head]; ok {
+			if seen[head] {
+				continue
+			}
+			seen[head] = true
+			for _, f := range di.Fields {
+				c.walkRunloopStateType(x, f.Type.Text, path+"."+f.Name, seen)
+			}
+			for _, cs := range di.Cases {
+				if !cs.HasPayload {
+					continue
+				}
+				for i, pt := range cs.PayloadTypes {
+					name := cs.Name
+					if i < len(cs.PayloadNames) && cs.PayloadNames[i] != "" {
+						name += "." + cs.PayloadNames[i]
+					}
+					c.walkRunloopStateType(x, pt.Text, path+"."+name, seen)
+				}
+			}
+			for _, arg := range splitTypeArgs(args) {
+				c.walkRunloopStateType(x, arg, path+"."+head, seen)
+			}
+			continue
+		}
+		if runloopContainerHeads[head] {
+			for _, arg := range splitTypeArgs(args) {
+				c.walkRunloopStateType(x, arg, path+"."+head, seen)
+			}
+			continue
+		}
+		// An opaque head (a name with no declaration and no Base meaning) may
+		// hide authority; the row refuses it rather than guessing.
+		c.add(belayerr.RunloopStateAuthority(x.Line, x.Col, renderType(c.typeFromSyntax(x.State)), path))
+	}
+}

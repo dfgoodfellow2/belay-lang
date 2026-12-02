@@ -326,10 +326,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// T-1: the total taint rule and the closed representation rule.
 			c.checkBodyDecl(x, site)
 		case *syntax.RunloopDecl:
-			// IT5-1c: the checker rows. The declaration parses and resolves
-			// today; the handler-set, capacity, drain, state, and authority
-			// judgments land here. A no-op keeps the checker from crashing on a
-			// declaration it does not yet judge.
+			// IT5-1c: the checker rows. Every §2.1 row is enforced before any
+			// green: inbox/capacity/drain, state type, state authority, init,
+			// invariant, grants, arm totality, and handler signatures/returns.
+			c.checkRunloop(x)
 		case *syntax.EnumDecl:
 			// M40/F1: an enum payload is a storage position exactly like a
 			// record field. The wrapper is copied by construction and dispatch.
