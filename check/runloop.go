@@ -121,24 +121,47 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`", "not declared"))
 			continue
 		}
+		// A handler may lead with a Principal parameter (IT-5 §11): each
+		// handled event mints its identity fresh, so the handler receives the
+		// per-event proof ahead of the folded state. The offset shifts every
+		// positional comparison below; the role receipt is checked against the
+		// declared role table (the fn-decl check validates the Principal shape
+		// itself, so an undeclared role can surface as E_TYPE there too).
+		principalOffset := 0
+		if len(sig.Params) > 0 && typeHead(renderType(sig.Params[0])) == "Principal" {
+			principalOffset = 1
+		}
 		want := []Type{stateT}
 		payloadTypes := ti.PayloadTypesFor(cs.Name, inboxT)
 		if len(payloadTypes) == 0 && cs.HasPayload {
 			payloadTypes = []Type{ti.PayloadType(cs.Name, inboxT)}
 		}
 		want = append(want, payloadTypes...)
-		if len(sig.Params) < len(want) {
+		if len(sig.Params) < len(want)+principalOffset {
 			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
-				fmt.Sprintf("arity: want at least %d params (state + payload), got %d", len(want), len(sig.Params))))
+				fmt.Sprintf("arity: want at least %d params (principal + state + payload), got %d", len(want)+principalOffset, len(sig.Params))))
 			continue
 		}
 		for i, w := range want {
-			if !typesEqual(sig.Params[i], w) {
+			if !typesEqual(sig.Params[principalOffset+i], w) {
 				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
-					fmt.Sprintf("param %d: got %s, want %s", i+1, renderType(sig.Params[i]), renderType(w))))
+					fmt.Sprintf("param %d: got %s, want %s", principalOffset+i+1, renderType(sig.Params[principalOffset+i]), renderType(w))))
 			}
 		}
-		for i := len(want); i < len(sig.Params); i++ {
+		// The principal-role receipt: a handler that leads with a Principal
+		// must name roles this module declares. The per-event mint has no
+		// unique token by design (PrincipalValue), so the role is the honest
+		// observable the runtime records on each LoopEvent.
+		if principalOffset == 1 {
+			pinfo := principalTypeInfo(renderType(sig.Params[0]))
+			for _, role := range pinfo.Roles {
+				if c.roles == nil || !c.roles[role] {
+					c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
+						"principal role `"+role+"` is not declared"))
+				}
+			}
+		}
+		for i := len(want) + principalOffset; i < len(sig.Params); i++ {
 			if !c.auth.IsAuthority(sig.Params[i]) {
 				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
 					fmt.Sprintf("trailing param %d must be a declared capability", i+1)))

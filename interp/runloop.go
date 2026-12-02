@@ -38,6 +38,12 @@ type LoopEvent struct {
 	Variant  string
 	FuelUsed int
 	OK       bool
+	// PrincipalRole is the per-event fresh mint receipt per IT-5 §11; the loop
+	// itself has no Principal. It names the role this dispatch minted (empty
+	// when the handler takes no leading Principal). PrincipalValue carries no
+	// unique token by design, so the role — not the value — is the honest
+	// observable that every handled event minted its identity anew.
+	PrincipalRole string
 }
 
 // LoopOutcome is the result of running a loop over an event sequence.
@@ -186,7 +192,28 @@ func (in *Interp) runloopHandleEvent(p *Program, rl *RunloopInfo, state Value, e
 	in.steps = 0
 	restore := func() { in.fuel, in.steps = fuelSnap, stepsSnap }
 
-	args := []Value{state}
+	args := []Value{}
+	// Per-event mint (IT-5 §11): a handler whose leading parameter is a
+	// Principal receives a fresh proof minted for this event, prepended ahead
+	// of the folded state. A mint failure is a failed admission (§6): the
+	// event yields OK=false with the role receipt, the state is unchanged, and
+	// the loop continues — never a crash.
+	//
+	// KNOWN GAP (predates this batch, out of scope): invoke requires an exact
+	// arg count, so a handler with trailing capability params already receives
+	// too few arguments; this seam does not change that.
+	principal, role, minted := in.mintEventPrincipal(p, handlerName)
+	if !minted {
+		restore()
+		le.OK = false
+		le.PrincipalRole = role
+		return le, state, nil
+	}
+	if principal != nil {
+		le.PrincipalRole = role
+		args = append(args, principal)
+	}
+	args = append(args, state)
 	if ci != nil {
 		for i, pt := range ci.PayloadTypes {
 			key := ev.Variant
@@ -218,6 +245,31 @@ func (in *Interp) runloopHandleEvent(p *Program, rl *RunloopInfo, state Value, e
 	}
 	le.OK = true
 	return le, payload, nil
+}
+
+// mintEventPrincipal mints the per-event identity proof for a handler whose
+// leading parameter is a Principal (IT-5 §11). minted=false means the mint
+// failed — the declared role could not be read — which the caller treats as a
+// failed admission, never a crash. A nil principal with minted=true means the
+// handler takes no leading Principal (nothing was minted for this event).
+//
+// Distinct allocation across events is not observable: PrincipalValue has no
+// unique token by design, so the LoopEvent.PrincipalRole receipt is the only
+// honest witness that each dispatch minted afresh.
+func (in *Interp) mintEventPrincipal(p *Program, handlerName string) (Value, string, bool) {
+	fn := p.Fns[handlerName]
+	if fn == nil || len(fn.Params) == 0 {
+		return nil, "", true
+	}
+	t := fn.Params[0].Type
+	if t == nil || construct.TypeHead(t.String()) != "Principal" {
+		return nil, "", true
+	}
+	role, ok := principalRole(t)
+	if !ok || in.gym == nil {
+		return nil, role, false
+	}
+	return in.gym.principalForRole(role, principalWriteFlag(t)), role, true
 }
 
 // splitResult folds a handler's Result value: ok yields the new state, err is a

@@ -62,6 +62,8 @@ runloop orders
 // the baseline each row test mutates below.
 const runloopGreenProgram = `module orders exposing (boot, place, paid)
 
+role Student
+
 enum OrderMsg {
   Placed(p: Int)
   Paid(id: Int)
@@ -85,7 +87,7 @@ fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
   Result.ok(desk)
 }
 
-fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+fn paid(who: Principal<Student>, desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
 {
   Result.ok(desk)
 }
@@ -105,6 +107,9 @@ runloop orders
 
 // TestRunloopGreenProgram pins the fixture itself: a total arm set, matching
 // handler signatures, and a durable state type produce no diagnostics at all.
+// `paid` leads with `Principal<Student>` (IT-5 §11 per-event mint), so this is
+// also the positive control for the handler row's principal offset and role
+// receipt: a declared role is accepted with no diagnostic.
 // Without this, a row test could pass for the wrong reason.
 func TestRunloopGreenProgram(t *testing.T) {
 	p := loadProject([]check.Source{{Name: "orders.belay", Src: []byte(runloopGreenProgram)}})
@@ -164,6 +169,18 @@ func TestRunloopRows(t *testing.T) {
 				"fn place(p: Int) -> Result<OrderDesk, DeskError>\n{\n  Result.ok(OrderDesk(open: p))\n}"),
 			code: belayerr.ERunloopHandler,
 			msg:  "arity",
+		},
+		{
+			// The fn-decl principal check also emits E_TYPE for an undeclared
+			// role, so this row negative asserts the ROW code specifically:
+			// E_RUNLOOP_HANDLER with the role-receipt message. The pitfall is
+			// real — asserting E_TYPE here would pass before the row ever runs.
+			name: "principal role undeclared",
+			src: runloopMutated(t,
+				"fn paid(who: Principal<Student>, desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>",
+				"fn paid(who: Principal<Ghost>, desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>"),
+			code: belayerr.ERunloopHandler,
+			msg:  "principal role `Ghost` is not declared",
 		},
 		{
 			name: "handler return not Result",

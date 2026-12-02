@@ -184,6 +184,59 @@ runloop orders
 }
 `
 
+// runloopPrincipalFixture is the per-event mint fixture (IT5-2b-ii-b): both
+// handlers lead with `Principal<Student>`, so the runtime must prepend a fresh
+// minted proof ahead of the folded state on every dispatch. If it did not, the
+// exact-arity invoke would refuse the call (3 params, 2 args).
+const runloopPrincipalFixture = `module orders exposing (boot)
+
+role Student
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(who: Principal<Student>, desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  when is_negative(p) {
+    Result.err(DeskError.Busy)
+  } else {
+    Result.ok(OrderDesk(open: desk.open + p))
+  }
+}
+
+fn paid(who: Principal<Student>, desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
 // newRunloopInterp loads src and returns the program plus a fresh interpreter.
 func newRunloopInterp(t *testing.T, src string) (*Program, *Interp) {
 	t.Helper()
@@ -192,6 +245,36 @@ func newRunloopInterp(t *testing.T, src string) (*Program, *Interp) {
 		t.Fatalf("Runloops = %d, want 1", len(prog.Runloops))
 	}
 	return prog, New(prog, NewGym(1, io.Discard), Options{})
+}
+
+// TestRunLoopPerEventPrincipalMint pins IT5-2b-ii-b: each handled event mints
+// its Principal fresh and the LoopEvent receipt names the role. Two events
+// produce two receipts carrying the role every time. Distinct allocation is
+// not observable — PrincipalValue has no unique token by design — so the
+// receipt is the honest witness, not a token comparison. A successful dispatch
+// also proves the proof was prepended: invoke demands an exact arg count, so a
+// missing Principal would fail with an arity error.
+func TestRunLoopPerEventPrincipalMint(t *testing.T) {
+	prog := loadSource(t, runloopPrincipalFixture)
+	in := New(prog, NewGym(1, io.Discard), Options{})
+	out, err := in.RunLoop(prog, prog.Runloops[0], []RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": 2}},
+		{Variant: "Paid", Fields: map[string]any{"id": 7}},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(out.Events) != 2 {
+		t.Fatalf("events = %d, want 2", len(out.Events))
+	}
+	for i, e := range out.Events {
+		if !e.OK {
+			t.Fatalf("event %d (%s) was not ok: %+v", i, e.Variant, e)
+		}
+		if e.PrincipalRole != "Student" {
+			t.Errorf("event %d (%s) PrincipalRole = %q, want Student", i, e.Variant, e.PrincipalRole)
+		}
+	}
 }
 
 // TestRunLoopNilInfo pins the one honest refusal: a nil loop view has no
@@ -226,6 +309,13 @@ func TestRunLoopReplayDeterministic(t *testing.T) {
 	}
 	if len(first.Events) != 2 || !first.Events[0].OK || !first.Events[1].OK {
 		t.Fatalf("events = %+v, want two ok events", first.Events)
+	}
+	// No leading Principal on these handlers: nothing was minted, so the
+	// receipt is empty. The loop itself has no Principal (IT-5 §11).
+	for i, e := range first.Events {
+		if e.PrincipalRole != "" {
+			t.Errorf("event %d PrincipalRole = %q, want empty (no Principal param)", i, e.PrincipalRole)
+		}
 	}
 }
 
