@@ -43,6 +43,12 @@ type LoopInbox struct {
 	closed  bool
 }
 
+// NewLoopInbox builds a live inbox with the given capacity. Both the harness's
+// stream reader (IT5-3b) and the LoopHandle's `send` push through it, so the
+// bound is the loop's declared in-flight work bound (IT-5 §3). It is exported
+// so the serve harness and tests can construct one without a loaded program.
+func NewLoopInbox(capacity int) *LoopInbox { return newLoopInbox(capacity) }
+
 // newLoopInbox builds an inbox whose capacity is the runloop's declared
 // capacity. Both the harness's stream reader and the future send push through
 // it, so the bound is the loop's declared in-flight work bound (IT-5 §3).

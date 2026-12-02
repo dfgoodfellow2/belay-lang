@@ -11,25 +11,35 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
-// RawLoopEvent is one gym-tier event: the bare variant name and its payload
-// fields. Variant "Shutdown" (reserved, not app-visible) is the harness-only
+// RawLoopEvent is one gym-tier event: the bare variant name and its payload.
+// Payloads arrive either as raw transport fields (Fields, bound per the
+// declared payload types) or as already-typed Values (Values, from a
+// LoopHandle `send`). Values non-nil wins; Fields is the gym/replay path.
+// Variant "Shutdown" (reserved, not app-visible) is the harness-only
 // seam-close marker (IT-5 §3).
 type RawLoopEvent struct {
 	Variant string
 	Fields  map[string]any
+	Values  []Value
 }
 
 // RunloopInfo is the interpreter's view of one declared runloop.
 type RunloopInfo struct {
-	Name      string
-	Inbox     string // inbox enum type text
-	State     string // state type text
-	Capacity  int
-	Drain     int
-	InitFn    string
-	Arms      map[string]string // bare variant name -> handler fn name
-	Decl      *syntax.RunloopDecl
-	Line, Col int
+	Name string
+	// Inbox is the inbox enum type text (e.g. "OrderMsg"), the key a
+	// LoopHandle<M>'s message type resolves against.
+	Inbox string
+	// InboxQueue is the live event queue a serving loop consumes and a
+	// LoopHandle `send` pushes into. LoadProgram populates one bounded by
+	// Capacity; the gym fold path never touches it.
+	InboxQueue *LoopInbox
+	State      string // state type text
+	Capacity   int
+	Drain      int
+	InitFn     string
+	Arms       map[string]string // bare variant name -> handler fn name
+	Decl       *syntax.RunloopDecl
+	Line, Col  int
 }
 
 // LoopEvent records one handled event for the outcome (per-event mint receipt,
@@ -96,6 +106,23 @@ func buildRunloops(cp *construct.Program) []*RunloopInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// LoopInboxForMessage resolves a LoopHandle's message type text to the runloop
+// that consumes it. The declared inbox type is the join key: a handle over
+// `OrderMsg` may only enqueue into the loop whose inbox is `OrderMsg`. The
+// second result is the loop's live queue; ok is false when no declared runloop
+// consumes that message type, which the binding helper reports honestly.
+func (p *Program) LoopInboxForMessage(msg string) (*RunloopInfo, *LoopInbox, bool) {
+	if p == nil {
+		return nil, nil, false
+	}
+	for _, rl := range p.Runloops {
+		if rl != nil && rl.Inbox == msg {
+			return rl, rl.InboxQueue, true
+		}
+	}
+	return nil, nil, false
 }
 
 // bareVariantName strips the enum prefix from an arm's dotted source spelling:
@@ -336,17 +363,23 @@ func (in *Interp) runloopHandleEvent(p *Program, rl *RunloopInfo, state Value, e
 	}
 	args = append(args, state)
 	if ci != nil {
-		for i, pt := range ci.PayloadTypes {
-			key := ev.Variant
-			if i < len(ci.PayloadNames) && ci.PayloadNames[i] != "" {
-				key = ci.PayloadNames[i]
+		if ev.Values != nil {
+			// A LoopHandle `send` already carries typed payload Values;
+			// they are the event's payloads verbatim.
+			args = append(args, ev.Values...)
+		} else {
+			for i, pt := range ci.PayloadTypes {
+				key := ev.Variant
+				if i < len(ci.PayloadNames) && ci.PayloadNames[i] != "" {
+					key = ci.PayloadNames[i]
+				}
+				v, berr := bindEventPayload(pt, ev.Fields[key])
+				if berr != nil {
+					restore()
+					return le, state, berr
+				}
+				args = append(args, v)
 			}
-			v, berr := bindEventPayload(pt, ev.Fields[key])
-			if berr != nil {
-				restore()
-				return le, state, berr
-			}
-			args = append(args, v)
 		}
 	}
 	res, ierr := in.invokeByName(p, handlerName, args)

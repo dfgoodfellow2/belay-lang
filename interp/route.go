@@ -231,6 +231,13 @@ func (in *Interp) bindRouteArgs(rt *Route, req map[string]string, auth *RouteAut
 			args[i] = SessionValue{State: state}
 			continue
 		}
+		if v, handled, berr := in.bindLoopHandle(p.Type, p.Name, rt.Fn.Line, rt.Fn.Col); handled {
+			if berr != nil {
+				return nil, berr
+			}
+			args[i] = v
+			continue
+		}
 		if in.gym.Bindable(p.Type) {
 			if supplied {
 				return nil, routeParamErr(rt, p.Name,

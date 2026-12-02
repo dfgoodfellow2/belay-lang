@@ -152,6 +152,14 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 	}
 	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(decls, world)
 	p.FSRoots = worldFSRoots(decls, world)
+	// Every declared runloop owns one live inbox bounded by its declared
+	// capacity. The serve harness and a LoopHandle `send` share this queue;
+	// the gym fold path never reads it, so replay is unaffected.
+	for _, rl := range p.Runloops {
+		if rl != nil {
+			rl.InboxQueue = NewLoopInbox(rl.Capacity)
+		}
+	}
 
 	// M19: a module qualifier names a project module. Record every module name
 	// and every import alias any file binds, so a qualified reference to a

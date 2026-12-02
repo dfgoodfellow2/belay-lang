@@ -106,6 +106,13 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 			args[i] = SessionValue{State: state}
 			continue
 		}
+		if v, handled, berr := in.bindLoopHandle(p.Type, p.Name, fn.Line, fn.Col); handled {
+			if berr != nil {
+				return nil, berr
+			}
+			args[i] = v
+			continue
+		}
 		if !in.gym.Bindable(p.Type) {
 			return nil, belayerr.Runtime(fn.Line, fn.Col,
 				"cannot run `"+fn.Name+"`: parameter `"+p.Name+"` has type `"+typeLabel(p.Type)+"`",
