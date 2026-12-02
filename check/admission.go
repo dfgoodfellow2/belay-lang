@@ -92,7 +92,7 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 	if pins == nil {
 		pins = pack.NewPinSet(nil)
 	}
-	dirs := packDirs(cfg.Root)
+	dirs := PackStore(cfg.Root)
 	loc := pack.DirMap(dirs)
 
 	admitted := make(map[string]*pack.ResolvedPack)
@@ -197,11 +197,58 @@ func parseConsumerPacks(sources []Source) ([]consumerPack, map[string]consumerMo
 	return consumers, modules
 }
 
-// packDirs enumerates the vendored pack store beneath `<audit root>/packs/`:
+// PackUse is one `use pack` statement discovered in the consumer sources. It
+// carries the pack name, the explicit alias the consumer bound, and the source
+// position of the statement. PK-4's lock and verify doors consume this shape so
+// the command surface and the admission seam cannot disagree about which packs
+// a project uses.
+type PackUse struct {
+	Name  string
+	Alias string
+	File  string
+	Line  int
+	Col   int
+}
+
+// ConsumerPackUses discovers every `use pack` statement in the consumer
+// sources, sorted by (file, line, column). Pack-admitted sources are skipped
+// (they are not consumers). A source that fails to parse contributes nothing:
+// the construct re-parses it and reports the syntax diagnostic, so discovery
+// must not duplicate it. The admission seam and PK-4's `belay packs lock` /
+// `belay packs verify` share this one walk.
+func ConsumerPackUses(sources []Source) []PackUse {
+	uses, _ := parseConsumerPacks(sources)
+	out := make([]PackUse, 0, len(uses))
+	for _, u := range uses {
+		out = append(out, PackUse{
+			Name:  u.decl.Name,
+			Alias: u.decl.Alias,
+			File:  u.file,
+			Line:  u.decl.Line,
+			Col:   u.decl.Col,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].File != out[j].File {
+			return out[i].File < out[j].File
+		}
+		if out[i].Line != out[j].Line {
+			return out[i].Line < out[j].Line
+		}
+		if out[i].Col != out[j].Col {
+			return out[i].Col < out[j].Col
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// PackStore enumerates the vendored pack store beneath `<audit root>/packs/`:
 // exactly two levels, `<owner>/<ident>/`. The map is a pack.DirMap keyed by the
 // two-segment pack name. A missing or unreadable store is an empty map; a pin
 // that names no tree then fails at Locate with the resolver's own diagnostic.
-func packDirs(root string) pack.DirMap {
+// PK-4's lock and verify doors use the same store the admission seam uses.
+func PackStore(root string) pack.DirMap {
 	dirs := pack.DirMap{}
 	if root == "" {
 		return dirs

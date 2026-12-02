@@ -27,7 +27,7 @@ func (m DirMap) Locate(name, hash string) (string, error) {
 	dir, ok := m[name]
 	if !ok {
 		return "", belayerr.PackManifest(1, 1, "path", name,
-			"pinned pack `"+name+"` is not available to the resolver",
+			"pack `"+name+"` is not available to the resolver",
 			"provide the pack's directory; PK-5 (install) will supply an on-disk store")
 	}
 	return dir, nil
@@ -67,7 +67,8 @@ func (c *Closure) Hashes() map[string]string {
 }
 
 // Resolve resolves the consumer's pack closure given the root pack's directory,
-// the consumer's pin set, and a locator for transitive dependencies.
+// the consumer's pin set, and a locator for transitive dependencies. Every node
+// must be pinned: the pin is authority (R2, R5).
 //
 // The walk follows R5 exactly:
 //
@@ -92,6 +93,41 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 	if pins == nil {
 		pins = NewPinSet(nil)
 	}
+	return resolve(rootDir, pins, loc, true)
+}
+
+// ResolveForLock resolves a root pack's closure from the consumer's vendored
+// bytes WITHOUT consulting the consumer's pins. It is the read half of
+// `belay packs lock` (PK-4), and its behavior is the honest one for writing a
+// new pin:
+//
+//   - The manifest's declared `content_hash` must still equal the bytes
+//     (loadResolved): a pack cannot lie about its own content.
+//   - Every `requires` entry must name exactly the content hash of the child
+//     bytes the locator returns: a parent cannot smuggle a different child
+//     past the consumer by declaring one hash and vendoring another.
+//   - The consumer's pin is not consulted. Locking is where the human creates
+//     the pin from the bytes they vendored and approved; requiring a pin first
+//     would make a fresh dependency impossible to lock, and requiring the old
+//     pin to match would make an update impossible. The command prints the
+//     hashes it writes, and the audit file is the record (R3: updates are
+//     explicit human-approved events, never implicit in `check`).
+//
+// A chain that is internally inconsistent (manifest hash, required hash vs.
+// vendored bytes) is refused with the same diagnostics strict resolution uses.
+// Trust-file refusal and manifest parsing are identical to Resolve, because the
+// admission seam is the same seam.
+func ResolveForLock(rootDir string, loc Locator) (*Closure, error) {
+	return resolve(rootDir, NewPinSet(nil), loc, false)
+}
+
+// resolve is the one closure walk. requirePins selects strict resolution
+// (Resolve) or the pin-free lock read (ResolveForLock); every other step is
+// shared so the two doors cannot disagree about a tree.
+func resolve(rootDir string, pins *PinSet, loc Locator, requirePins bool) (*Closure, error) {
+	if pins == nil {
+		pins = NewPinSet(nil)
+	}
 	if loc == nil {
 		loc = DirMap(nil)
 	}
@@ -100,8 +136,10 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPin(pins, root, "the project"); err != nil {
-		return nil, err
+	if requirePins {
+		if err := checkPin(pins, root, "the project"); err != nil {
+			return nil, err
+		}
 	}
 
 	closure := &Closure{ByName: make(map[string]*ResolvedPack)}
@@ -128,14 +166,16 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 				continue // already resolved at this exact hash
 			}
 
-			pinHash, ok := pins.Lookup(r.Name)
-			if !ok {
-				return nil, belayerr.PackUnpinned(1, 1, r.Name, r.Version, parent)
-			}
-			if pinHash != r.ContentHash {
-				return nil, belayerr.PackDuplicate(pins.LineOf(r.Name), 1, r.Name, pinHash, r.ContentHash,
-					"required by "+parent+" at "+r.ContentHash,
-					"the consumer's pin and the parent requirement disagree on the content hash")
+			if requirePins {
+				pinHash, ok := pins.Lookup(r.Name)
+				if !ok {
+					return nil, belayerr.PackUnpinned(1, 1, r.Name, r.Version, parent)
+				}
+				if pinHash != r.ContentHash {
+					return nil, belayerr.PackDuplicate(pins.LineOf(r.Name), 1, r.Name, pinHash, r.ContentHash,
+						"required by "+parent+" at "+r.ContentHash,
+						"the consumer's pin and the parent requirement disagree on the content hash")
+				}
 			}
 
 			dir, err := loc.Locate(r.Name, r.ContentHash)
@@ -151,8 +191,15 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 					"the located pack is `"+child.Name+"`, but `"+r.Name+"` was required",
 					"a requirement resolves by `(name, content_hash)`; the directory must hold that pack")
 			}
-			if err := checkPin(pins, child, parent); err != nil {
-				return nil, err
+			if requirePins {
+				if err := checkPin(pins, child, parent); err != nil {
+					return nil, err
+				}
+			} else if child.Hash != r.ContentHash {
+				// Locking has no pin to compare against, so the requirement's
+				// declared hash IS the expectation. A parent that declares one
+				// child hash and vendors another is refused, never locked.
+				return nil, belayerr.PackHashMismatch(1, 1, r.Name, child.Version, r.ContentHash, child.Hash)
 			}
 			closure.add(child)
 			queue = append(queue, pending{node: child, parent: parent})

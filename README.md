@@ -2498,6 +2498,17 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   the agent surface, and `--markdown` regenerates `docs/BUILTINS.md`. A
   completeness test parses the interpreter's dispatch switches, so a new verb
   cannot be added without appearing in the reference.
+- **`belay packs lock` / `belay packs verify` (PK-4).** The consumer's
+  `.belay-audit` is both the audit file and the lockfile. `belay packs lock`
+  resolves the project's `use pack` closure from the vendored
+  `<root>/packs/<owner>/<ident>/` trees and writes every node's content hash as
+  a canonical `pack <owner/ident> sha256:<hex>` line, preserving every non-pack
+  line byte for byte and removing stale pins: locking is the explicit
+  human-approved event, and it prints the added/updated/removed lines plus the
+  unchanged count. `belay packs verify` re-resolves strictly against those pins
+  and prints `packs verify: … ok`; a missing pin is `E_PACK_UNPINNED` naming the
+  dependency and its parent, and a changed byte is `E_PACK_HASH_MISMATCH` naming
+  both hashes. Neither command fetches, installs, or auto-updates a pin (R3).
 - **String operations (M10).** `++` concatenates Strings at the additive
   tier and is left-associative, like `+`; `+` stays Int-only and rejects a
   String operand with the hint to use `++`. Built-in values expose

@@ -15,6 +15,12 @@
 //   - `requires` names direct dependencies by `(name, content_hash)` only.
 //     A version label may travel beside a requirement for humans, but it is not
 //     a key and is ignored by resolution (R5).
+//   - The consumer's `.belay-audit` is both the audit file and the lockfile:
+//     its canonical `pack <owner/ident> sha256:<hex>` lines pin the whole
+//     closure (R5). `belay packs lock` (PK-4) is the only write path and the
+//     explicit human-approved event; it authors those lines from the bytes the
+//     human vendored. `check` never fetches and never auto-updates a pin (R3),
+//     so a changed byte is E_PACK_HASH_MISMATCH, never a silent re-pin.
 //   - Any `.belay-policy` or `.belay-audit` anywhere in the pack tree refuses
 //     the pack as a hostile artifact (R2, E_PACK_TRUSTFILE). Nothing inside a
 //     pack tree is trusted: the consumer's pin resolves from consumer config.

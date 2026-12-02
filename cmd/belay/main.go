@@ -12,6 +12,7 @@
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
 //	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
+//	belay packs lock|verify [--root DIR] <source>...  the pack closure and pin file
 //	belay verbs [--json | --markdown]  the machine-derived reference for every
 //	                            built-in verb and primitive
 //
@@ -79,6 +80,10 @@ Commands:
                         exit 1 on any failure
   migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
+  packs lock [--root DIR] <source>...  write the project's ` + "`use pack`" + ` closure
+                        to ` + "`.belay-audit`" + ` (the lockfile IS the audit file)
+  packs verify [--root DIR] <source>...  re-resolve the closure strictly against
+                        the pins; never fetches, never updates
   verbs [--json | --markdown]  the machine-derived reference for every built-in
                         verb and primitive, derived from the dispatch tables
                         and Base registries; --markdown emits docs/BUILTINS.md
@@ -144,6 +149,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return measuredGate("build", func() int { return runBuild(args[1:], stdin, stdout, stderr) })
 	case "migrate":
 		return runMigrate(args[1:], stdin, stdout, stderr)
+	case "packs":
+		return runPacks(args[1:], stdin, stdout, stderr)
 	case "verbs":
 		return runVerbs(args[1:], stdout, stderr)
 	case "telemetry":
