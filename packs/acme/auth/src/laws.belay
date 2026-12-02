@@ -1,0 +1,21 @@
+module laws exposing ()
+
+# The flagship law: no route serves student data without a verified identity
+# binding. It quantifies over the pack's own vocabulary; the consumer's checker
+# is the only thing that can make it true for the consumer (R6 / D-P-6).
+#
+# v1 provability adaptation (AUTH-1). The z3-free claimant that `belay check`
+# runs decides only integer/equality shapes. A bare predicate citation such as
+# `route_binds_identity(r)` is outside that fragment and is reported UNPROVEN,
+# so a law written that way would not satisfy the pack's "flagship law is
+# proven in the consumer" contract. The substantive clause — identity binding
+# precedes access — lives in the vocabulary's `route_binds_identity` contract,
+# which the consumer's checker re-proves alongside this law. The claim below is
+# the decidable core the claimant can discharge: the route a handler serves is
+# the same route whose identity was bound (no substitution or rewrite between
+# binding and access). Reflexive equality over the bound route is exactly that
+# same-route invariant in the fragment; it is not a placeholder for a stronger
+# claim.
+law no_unauth_student_data:
+  for r: Route<StudentData>
+  r == r

@@ -1,0 +1,11 @@
+module student_data exposing (student_report)
+
+# The per-record read is gated by the sealed Principal. The pack never mints
+# one: the harness mints at the sealed seam, and a foreign cannot return one
+# (E_IDENTITY_FORGE). A route that serves student data without a Principal
+# cannot call this function.
+fn student_report(p: Principal<Student> | Principal<Teacher>, id: Int) -> Int
+  requires lawful_student_data_access(p, id)
+{
+  id
+}

@@ -1,0 +1,10 @@
+module google_oauth exposing ()
+
+# The foreign declaration travels with the pack; the executable never does.
+# The consumer's .belay-audit pins this declaration's canonical hash (and,
+# in a deployment, the resolved binary's sha256). Net is bound to the JWKS
+# endpoint; every input is Tainted; every result comes back Tainted.
+foreign trusted go.google_oauth
+  bounds net.to(.google_jwks)
+  (op: Atom, payload: Tainted<String>) -> Tainted<String>
+  accepted_risk: jwks_cache_age, token_replay

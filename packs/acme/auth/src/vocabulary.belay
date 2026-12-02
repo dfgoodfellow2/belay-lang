@@ -1,0 +1,33 @@
+module vocabulary exposing ()
+
+# The pack's vocabulary (P-3). A pack may define the words its own foreign
+# contracts and laws are written in; the consumer's checker re-proves them.
+# A pack may not make a foreign trusted by naming it: trust is the consumer's
+# separate pin (R6, Q2.3).
+#
+# v1 adaptation (AUTH-1): the draft named the gated-read verb
+# `no_unauth_student_data`, which collides with the flagship LAW of the same
+# name in the merged project-wide namespace (E_COLLISION). The law keeps the
+# flagship name; the verb is `student_data_gated`. The wording is unchanged:
+# the verb still states that the read is reachable only through a bound
+# identity.
+
+role Student
+role Teacher
+
+verb binds_identity(p: Principal<Student> | Principal<Teacher>):
+  ensures identity_binding_precedes_access(p)
+
+verb lawful_student_data_access(p: Principal<Student> | Principal<Teacher>, id: Int):
+  ensures binds_identity(p)
+  ensures scoped_to(p, id)
+
+# `route_binds_identity` is the vocabulary the flagship law speaks (P-3). The
+# law quantifies over Route<StudentData> and cites this verb; declaring it in
+# the pack's own vocabulary lets the law's callee resolve in the consumer's
+# merged construct instead of refusing with E_PACK_LAW_SCOPE.
+verb route_binds_identity(r: Route<StudentData>):
+  ensures identity_binding_precedes_access(r)
+
+verb student_data_gated(r: Route<StudentData>):
+  ensures route_binds_identity(r)

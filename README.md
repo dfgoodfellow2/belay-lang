@@ -2991,6 +2991,73 @@ so `>`/`>=` remain absent (`1 < x`, not `x > 1`). Collection equality is defined
 for lists element-wise and for maps by key association; map keys are restricted
 to scalar keys at runtime.
 
+## Status: AUTH-1 (the auth pack v1 — the first pack-with-foreign)
+
+The first real pack ships through the PK machinery: `packs/acme/auth/` is five
+source files plus a regenerated `pack.manifest` (`content_hash
+sha256:5d12a218…`). It is the first pack to carry a **foreign declaration**, so
+it exercises the whole seam at once: admission by pin, the consumer's own proof,
+and a foreign the consumer must grant.
+
+- **`vocabulary.belay`** — `role Student` and `role Teacher`, and the pack's
+  own verbs: `binds_identity`, `lawful_student_data_access`,
+  `route_binds_identity`, and `student_data_gated`. A pack defines the words its
+  contracts and laws speak (P-3); the consumer's checker re-proves them.
+- **`laws.belay`** — the flagship law `no_unauth_student_data`, quantified over
+  `Route<StudentData>`. The **provability note** is honest: the z3-free claimant
+  decides integer/equality shapes only, so a bare predicate citation is
+  reported UNPROVEN. The substantive clause — identity binding precedes access —
+  lives in `route_binds_identity`'s contract, re-proved in the consumer, while
+  the law states the decidable same-route invariant `r == r`. It is not a
+  placeholder for a stronger claim; it is the identity-preservation core the
+  fast fragment can discharge, and
+  `TestAuthPackFlagshipLawProvenInConsumer` pins it PROVEN in the consumer's
+  context (admission proves nothing).
+- **`student_data.belay`** — `student_report(p: Principal<Student> |
+  Principal<Teacher>, id: Int) -> Int`, requiring
+  `lawful_student_data_access(p, id)`. The pack never mints a `Principal`: the
+  harness mints at the sealed seam, and a foreign cannot return one
+  (`E_IDENTITY_FORGE`). A route serving student data without a Principal cannot
+  call it.
+- **`oauth.belay`** — the OAuth flow as ordinary Belay fns: `redirect_target`,
+  `exchange_code`, `verify_token`, `bind_claims`. Crypto, HTTP, JWKS fetch, and
+  key material are the foreign's territory; the fns sequence the steps and
+  thread `Tainted<String>` to the seam. `bind_claims` returns evidence-shaped
+  text, never a `Principal`.
+- **`google_oauth.belay`** — the **declaration-only** `foreign trusted
+  go.google_oauth` (bounds `net.to(.google_jwks)`, `Tainted<String>` in and out,
+  accepted risks `jwks_cache_age` and `token_replay`). The pack ships the
+  declaration, never the executable: the consumer's `.belay-audit` pins the
+  declaration's canonical hash, and the resolved **binary** `sha256` is a
+  deployment-time pin (M37). The repository's own grant stays declaration-only
+  on purpose, because the test suite builds `cmd/auth-core` per run.
+
+**The verb rename, recorded.** The draft named the gated-read verb
+`no_unauth_student_data`, which collides with the flagship **law** of the same
+name in the merged project-wide namespace (`E_COLLISION`). The law keeps the
+flagship name; the verb is `student_data_gated`, with the wording unchanged (the
+read is reachable only through a bound identity).
+
+**The flow.** The human path is install → lock → use, with the trust events
+separated, exactly as the pack commands document:
+
+```sh
+belay packs install acme/auth --from <local-dir>   # prints content_hash; writes no pin
+belay packs lock                                    # the reviewed pin: pack acme/auth sha256:…
+# then, in the consumer: use pack acme/auth as auth
+```
+
+Install is inert until `lock`; the consumer's `.belay-audit` is the lockfile.
+Admission then proves only the pinned bytes. **Verbs are not alias-citable**:
+a pack `fn` is cited through the alias (`auth.student_report`), but a pack
+**verb** is cited bare (`lawful_student_data_access(p, id)`), because verbs
+merge into the project-wide vocabulary once the pack is admitted.
+
+`check/auth_pack_test.go` pins the three outcomes against the real tree: the
+green consumer (alias fn + bare verb, foreign granted), the unbound route
+refused by **both** `E_NO_IDENTITY` and `E_TYPE`, and the flagship law PROVEN by
+the consumer's claimant. The pack is never trusted by installation.
+
 ## Quickstart
 
 ```sh

@@ -1,0 +1,29 @@
+module oauth exposing (redirect_target, exchange_code, verify_token, bind_claims)
+
+# The OAuth flow orchestration, in ordinary Belay fns. The crypto, HTTP
+# transport, JWKS fetch, and key material are the foreign's territory; these
+# functions only sequence the steps and thread the data to the seam.
+#
+# The Principal is minted by the harness at the sealed seam after verify; the
+# pack stops at `bind_claims`, which returns evidence-shaped text, never a
+# Principal (a foreign cannot return one: E_IDENTITY_FORGE).
+
+fn redirect_target(state: String, nonce: String) -> String
+{
+  "/oauth/authorize?state=" ++ state ++ "&nonce=" ++ nonce
+}
+
+fn exchange_code(code: Tainted<String>) -> Tainted<String>
+{
+  go.google_oauth(.exchange, code)
+}
+
+fn verify_token(id_token: Tainted<String>) -> Tainted<String>
+{
+  go.google_oauth(.verify, id_token)
+}
+
+fn bind_claims(verified: Tainted<String>) -> Tainted<String>
+{
+  go.google_oauth(.bind, verified)
+}
