@@ -456,10 +456,10 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		writeDiagnostics(stderr, errs)
 		return nil, 2
 	}
-	// IT5-1d: a check-clean runloop has no interpreter runtime until IT5-2.
-	// The listener refuses after the shared gate, so a served runloop cannot
-	// start with no semantics; `check` remains the green door.
-	if e := runloopRuntimeRefusal(project); e != nil {
+	// IT5-2b-iii: `run` executes a runloop now; serve has no stream reader
+	// yet, so the listener refuses after the shared gate rather than start a
+	// served runloop with no event input. IT5-3 lands the reader and enqueue.
+	if e := runloopDoorRefusal(project, "serve"); e != nil {
 		writeDiagnostics(stderr, e)
 		return nil, 2
 	}

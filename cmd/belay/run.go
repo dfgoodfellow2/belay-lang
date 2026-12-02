@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -154,8 +156,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	params := paramFlag{}
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
 	jsonBodyFlag := fs.String("json-body", "", "JSON body for a route declaring `body Schema` (raw JSON object, e.g. '{\"name\":\"ada\"}')")
+	eventsPath := fs.String("events", "", "the gym's event input for runloops — the trace is replayed deterministically; Shutdown is injected at the end if absent")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--events FILE] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -313,13 +316,10 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
-	// IT5-1d: a check-clean runloop has no interpreter runtime until IT5-2.
-	// The door refuses AFTER the shared gate, so `check` stays green and a
-	// program with a real defect keeps its own first diagnostic.
-	if e := runloopRuntimeRefusal(project); e != nil {
-		writeDiagnostics(stderr, e)
-		return 2
-	}
+	// IT5-2b-iii: `run` now executes a runloop, so the shared gate is the last
+	// stop for a check defect. The loop is the entry when one is declared
+	// (below, after the program loads); build and serve keep their own honest
+	// refusals in runloopgate.go.
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}
@@ -533,6 +533,29 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 
 	in := interp.New(prog, gym, interp.Options{Fuel: *fuel})
 
+	// IT5-2b-iii: a declared runloop is the program's entry. Route and main
+	// selection yield to the loop when one exists — a program with BOTH a
+	// runloop and routes runs the loop, because v1 is one loop per program and
+	// the loop's inbox is the only admitted input. The trace is replayed
+	// deterministically, so the same file yields the same outcome twice.
+	if len(prog.Runloops) > 0 {
+		code, exhausted := runRunloopTrace(in, prog, *eventsPath, stdout, stderr)
+		if exhausted {
+			fuelExhausted = true
+		}
+		return code
+	}
+	// `--events` without a loop has nothing to drive. Refuse rather than
+	// silently ignore the flag: a trace supplied to a plain entry is a
+	// mistaken invocation, not a no-op.
+	if *eventsPath != "" {
+		writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+			"--events needs a declared runloop",
+			"a runloop's `on inbox(...)` is the event input; this program declares none",
+			"add a `runloop` declaration, or drop `--events` to run the entry"))
+		return 2
+	}
+
 	if *routeSpec != "" {
 		rt := prog.Route(routeMethod, routePath)
 		if rt == nil {
@@ -604,6 +627,151 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 1
 	}
 	return 0
+}
+
+// runRunloopTrace executes the program's one runloop over the gym's event
+// trace and renders the per-event accounting. It reports whether a fuel
+// exhaustion caused the failure, so the run-door telemetry keeps E_FUEL in its
+// own outcome class exactly like a plain entry.
+//
+// v1 permits one loop per program: a second declaration has no defined
+// interleaving, so the door names every loop and refuses instead of picking
+// one. The events file is optional; an empty list runs init and the immediate
+// (empty) drain, which is the documented no-trace behavior.
+func runRunloopTrace(in *interp.Interp, prog *interp.Program, eventsPath string, stdout, stderr io.Writer) (code int, fuelExhausted bool) {
+	if len(prog.Runloops) > 1 {
+		names := make([]string, len(prog.Runloops))
+		for i, rl := range prog.Runloops {
+			names[i] = "`" + rl.Name + "`"
+		}
+		writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+			"the program declares "+strconv.Itoa(len(prog.Runloops))+" runloops; v1 runs one loop per program",
+			"declared runloops: "+strings.Join(names, ", "),
+			"split them into separate programs; a program's entry is its one runloop",
+			"the gym replays one deterministic trace against one loop"))
+		return 2, false
+	}
+	rl := prog.Runloops[0]
+	events, eerr := readRunloopEvents(eventsPath, rl)
+	if eerr != nil {
+		writeDiagnostics(stderr, eerr)
+		return 2, false
+	}
+	outcome, rerr := in.RunLoop(prog, rl, events)
+	if rerr != nil {
+		if be, ok := rerr.(*belayerr.Err); ok && be.Code == belayerr.EFuel {
+			fuelExhausted = true
+		}
+		writeDiagnostics(stderr, rerr)
+		return 4, fuelExhausted
+	}
+	for _, line := range renderRunloopOutcome(rl.Name, outcome) {
+		if _, werr := fmt.Fprintln(stdout, line); werr != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", werr)
+			return 1, false
+		}
+	}
+	return 0, false
+}
+
+// readRunloopEvents parses the gym's JSONL trace. Each non-blank line is one
+// event object `{"variant":"Placed","fields":{...}}`; `fields` is optional.
+// `Shutdown` is the reserved harness control event: a trace that does not end
+// with one gets it appended, so the bounded drain always runs.
+//
+// Every rejection names the trace line: a malformed object is an invocation
+// defect, not a program defect, and a variant the loop cannot handle would
+// otherwise surface as an internal interpreter error.
+func readRunloopEvents(path string, rl *interp.RunloopInfo) ([]interp.RawLoopEvent, *belayerr.Err) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, belayerr.Runtime(1, 1,
+			"cannot read --events trace: "+err.Error(),
+			"the trace is JSONL: one event per line, {\"variant\":\"Placed\",\"fields\":{\"p\":1}}",
+			"`fields` is optional; `{\"variant\":\"Shutdown\"}` is the reserved control event",
+			"Shutdown is injected at the end when the trace does not end with it")
+	}
+	defer f.Close()
+
+	var events []interp.RawLoopEvent
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var raw struct {
+			Variant string         `json:"variant"`
+			Fields  map[string]any `json:"fields"`
+		}
+		if derr := json.Unmarshal([]byte(line), &raw); derr != nil {
+			return nil, belayerr.Runtime(lineNo, 1,
+				"event trace line "+strconv.Itoa(lineNo)+": "+derr.Error(),
+				"each line is one JSON object: {\"variant\":\"Placed\",\"fields\":{\"p\":1}}",
+				"`fields` is optional; a blank line is ignored",
+				"`{\"variant\":\"Shutdown\"}` is the reserved harness control event")
+		}
+		if raw.Variant == "" {
+			return nil, belayerr.Runtime(lineNo, 1,
+				"event trace line "+strconv.Itoa(lineNo)+": missing `variant`",
+				"each event names a declared inbox variant, e.g. {\"variant\":\"Placed\"}",
+				"`{\"variant\":\"Shutdown\"}` is the reserved harness control event")
+		}
+		if raw.Variant != "Shutdown" {
+			if _, ok := rl.Arms[raw.Variant]; !ok {
+				declared := make([]string, 0, len(rl.Arms))
+				for name := range rl.Arms {
+					declared = append(declared, name)
+				}
+				sort.Strings(declared)
+				return nil, belayerr.Runtime(lineNo, 1,
+					"event trace line "+strconv.Itoa(lineNo)+": variant `"+raw.Variant+"` is not a `"+rl.Name+"` event",
+					"declared events: "+strings.Join(declared, ", "),
+					"`Shutdown` is the reserved harness control event, not an app event",
+					"a trace is replayed against one loop's declared inbox arms")
+			}
+		}
+		events = append(events, interp.RawLoopEvent{Variant: raw.Variant, Fields: raw.Fields})
+	}
+	if serr := sc.Err(); serr != nil {
+		return nil, belayerr.Runtime(lineNo, 1,
+			"event trace line "+strconv.Itoa(lineNo)+": "+serr.Error(),
+			"the trace is read line by line; a line longer than 4 MiB is refused",
+			"split the event payload into a smaller object")
+	}
+	if len(events) == 0 || events[len(events)-1].Variant != "Shutdown" {
+		events = append(events, interp.RawLoopEvent{Variant: "Shutdown"})
+	}
+	return events, nil
+}
+
+// renderRunloopOutcome is the deterministic printer for a loop run: one line
+// per handled event (variant, ok/err, per-handler fuel, minted principal role),
+// then the bounded-drain and child-settlement counts. The loop itself has no
+// Principal, so `-` is the honest role for a handler that takes none.
+func renderRunloopOutcome(name string, out interp.LoopOutcome) []string {
+	lines := []string{"runloop: " + name}
+	for _, ev := range out.Events {
+		status := "ok"
+		if !ev.OK {
+			status = "err"
+		}
+		role := ev.PrincipalRole
+		if role == "" {
+			role = "-"
+		}
+		lines = append(lines, fmt.Sprintf("event: %s %s fuel %d principal %s", ev.Variant, status, ev.FuelUsed, role))
+	}
+	lines = append(lines,
+		"drained: "+strconv.Itoa(out.Drained),
+		"settled: "+strconv.Itoa(out.Settled))
+	return lines
 }
 
 // sortedKeys returns a map's keys in sorted order for deterministic output.
