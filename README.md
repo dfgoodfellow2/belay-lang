@@ -2996,9 +2996,20 @@ to scalar keys at runtime.
 
 The first real pack ships through the PK machinery: `packs/acme/auth/` is five
 source files plus a regenerated `pack.manifest` (`content_hash
-sha256:5d12a218…`). It is the first pack to carry a **foreign declaration**, so
+sha256:b034515a…`). It is the first pack to carry a **foreign declaration**, so
 it exercises the whole seam at once: admission by pin, the consumer's own proof,
 and a foreign the consumer must grant.
+
+The pack is not the source of the identity floor. M36b's built-in **blanket**
+already requires every route to bind a Principal or declare
+`public`/`public_write`, and `check` derives that law by enumeration over the
+project, pack or no pack. What the pack adds is the **typed seam and its
+vocabulary**: `student_report` accepts only `Principal<Student> |
+Principal<Teacher>`, the pack speaks `Route<StudentData>` and its own verbs, and
+the consumer's checker **re-proves** the pack's contracts and flagship law
+instead of trusting the install. The pack cannot mint a Principal, widen a
+scope, or make its foreign trusted; those stay the consumer's and the runtime's
+business.
 
 - **`vocabulary.belay`** — `role Student` and `role Teacher`, and the pack's
   own verbs: `binds_identity`, `lawful_student_data_access`,
@@ -3006,20 +3017,25 @@ and a foreign the consumer must grant.
   contracts and laws speak (P-3); the consumer's checker re-proves them.
 - **`laws.belay`** — the flagship law `no_unauth_student_data`, quantified over
   `Route<StudentData>`. The **provability note** is honest: the z3-free claimant
-  decides integer/equality shapes only, so a bare predicate citation is
-  reported UNPROVEN. The substantive clause — identity binding precedes access —
-  lives in `route_binds_identity`'s contract, re-proved in the consumer, while
-  the law states the decidable same-route invariant `r == r`. It is not a
-  placeholder for a stronger claim; it is the identity-preservation core the
-  fast fragment can discharge, and
-  `TestAuthPackFlagshipLawProvenInConsumer` pins it PROVEN in the consumer's
-  context (admission proves nothing).
+  decides integer/equality shapes only, and a **verb citation is opaque** to it,
+  so a law whose claim cites `route_binds_identity(r)` is reported UNPROVEN. The
+  law therefore states the decidable **binding** core, not the whole policy: the
+  route a handler serves is the same route whose identity was bound — reflexive
+  equality `r == r`, with no substitution or rewrite between binding and access.
+  The substantive binding clause lives in `route_binds_identity`'s contract,
+  re-proved in the consumer alongside the law. This is a **binding** claim, not
+  a per-record **scoping** claim: `scoped_to(p, id)` stays a runtime obligation
+  (the named future seam), and this law does not pretend the claimant discharges
+  it. `TestAuthPackFlagshipLawProvenInConsumer` pins the core PROVEN in the
+  consumer's context (admission proves nothing).
 - **`student_data.belay`** — `student_report(p: Principal<Student> |
   Principal<Teacher>, id: Int) -> Int`, requiring
   `lawful_student_data_access(p, id)`. The pack never mints a `Principal`: the
   harness mints at the sealed seam, and a foreign cannot return one
   (`E_IDENTITY_FORGE`). A route serving student data without a Principal cannot
-  call it.
+  call it. The blanket guarantees a route *has* an identity; this typed
+  signature is what ties that identity to *this* read (per-record scoping is the
+  obligation seam noted below, not something the signature proves).
 - **`oauth.belay`** — the OAuth flow as ordinary Belay fns: `redirect_target`,
   `exchange_code`, `verify_token`, `bind_claims`. Crypto, HTTP, JWKS fetch, and
   key material are the foreign's territory; the fns sequence the steps and

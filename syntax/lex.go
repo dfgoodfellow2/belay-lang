@@ -385,11 +385,20 @@ func (l *Lexer) lexNumber(line, col, pos int) Token {
 	unit := string(l.src[unitStart:l.off])
 	factor, ok := durationUnitMillis(unit)
 	if !ok {
-		l.setErr(line, col,
-			"`"+unit+"` is not a duration unit",
+		hints := []string{
 			"duration suffixes are exactly `s`, `m`, `h`, `d`, `w` (s/m/h/d/w)",
-			"calendar units such as `mo`, `q`, and `y` have no fixed length: write the millisecond count instead",
+		}
+		// Only the three calendar units get calendar guidance. Any other run
+		// (`3and`, `3dx`) is a plain typo or a mis-split, and naming the
+		// calendar there would send the author looking for a conversion the
+		// language deliberately does not have.
+		if unit == "mo" || unit == "q" || unit == "y" {
+			hints = append(hints,
+				"calendar units such as `mo`, `q`, and `y` have no fixed length: compose exact durations, e.g. `1d * 365`, or pass the span as configuration")
+		}
+		hints = append(hints,
 			"a duration suffix binds only with no whitespace: `3d`, never `3 d`")
+		l.setErr(line, col, "`"+unit+"` is not a duration unit", hints...)
 		return l.token(TokInvalid, "", line, col, pos)
 	}
 	n, err := strconv.ParseUint(digits, 10, 64)

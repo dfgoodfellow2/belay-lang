@@ -245,3 +245,100 @@ func TestLexDurationPreservesSpan(t *testing.T) {
 		t.Errorf("duration span = %d:%d pos %d, want 7:7 pos 4", dur.Line, dur.Col, dur.Pos)
 	}
 }
+
+// TestLexDurationHintWordingIsConditional pins the hint split: only the three
+// calendar units steer toward the ratified composition (`1d * 365`) or
+// configuration; any other bad run stays neutral and names only the accepted
+// suffix set. Neither wording suggests writing a millisecond count by hand.
+func TestLexDurationHintWordingIsConditional(t *testing.T) {
+	for _, src := range []string{"3mo", "2q", "1y"} {
+		t.Run("calendar/"+src, func(t *testing.T) {
+			l := NewLexer([]byte(src))
+			l.Next()
+			err := l.Err()
+			if err == nil {
+				t.Fatalf("%s: no lexical error", src)
+			}
+			hints := strings.Join(err.Hints, " ")
+			if !strings.Contains(hints, "calendar units") {
+				t.Errorf("%s: hints %q do not name calendar units", src, hints)
+			}
+			if !strings.Contains(hints, "compose exact durations") {
+				t.Errorf("%s: hints %q do not steer to composition", src, hints)
+			}
+			if strings.Contains(hints, "millisecond count") {
+				t.Errorf("%s: hints %q still suggest a millisecond count", src, hints)
+			}
+		})
+	}
+	for _, src := range []string{"3dx", "3and", "3D", "3s2"} {
+		t.Run("neutral/"+src, func(t *testing.T) {
+			l := NewLexer([]byte(src))
+			l.Next()
+			err := l.Err()
+			if err == nil {
+				t.Fatalf("%s: no lexical error", src)
+			}
+			hints := strings.Join(err.Hints, " ")
+			if strings.Contains(hints, "calendar") {
+				t.Errorf("%s: hints %q mention the calendar for a non-calendar run", src, hints)
+			}
+			if !strings.Contains(hints, "s/m/h/d/w") {
+				t.Errorf("%s: hints %q do not state the accepted suffix set", src, hints)
+			}
+			if strings.Contains(hints, "millisecond count") {
+				t.Errorf("%s: hints %q still suggest a millisecond count", src, hints)
+			}
+		})
+	}
+}
+
+// TestDescribeTokenRecoversDurationSpelling pins span recovery: a duration
+// literal's canonical Text is its millisecond count, but a "found ..." hint
+// must name the spelling the author wrote.
+func TestDescribeTokenRecoversDurationSpelling(t *testing.T) {
+	cases := []struct {
+		name  string
+		src   string
+		parse func(string) *belayerr.Err
+	}{
+		{
+			name: "binding name",
+			src:  "let 3d = 1",
+			parse: func(src string) *belayerr.Err {
+				_, err := ParseBody(src, 1, 1)
+				return err
+			},
+		},
+		{
+			// A call expression (`School(3d)`) is valid in a body position, and
+			// `School(3d)` as a value is a call too. Type application in a return
+			// type is where `3d` sits in a position that demands a type, so the
+			// "expected a type" hint is the one that must name the source spelling.
+			name: "applied type argument",
+			src:  "fn f() -> School(3d) {}\n",
+			parse: func(src string) *belayerr.Err {
+				_, err := Parse("x.belay", []byte(src))
+				if err == nil {
+					return nil
+				}
+				return err.(*belayerr.Err)
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.parse(tt.src)
+			if err == nil {
+				t.Fatalf("%q must fail to parse", tt.src)
+			}
+			joined := err.Msg + " " + strings.Join(err.Hints, " ")
+			if !strings.Contains(joined, "3d") {
+				t.Errorf("diagnostic %q does not name the source spelling `3d`", joined)
+			}
+			if strings.Contains(joined, "259200000") {
+				t.Errorf("diagnostic %q leaks the canonical millisecond count", joined)
+			}
+		})
+	}
+}

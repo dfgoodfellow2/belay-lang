@@ -13,9 +13,11 @@ module laws exposing ()
 # which the consumer's checker re-proves alongside this law. The claim below is
 # the decidable core the claimant can discharge: the route a handler serves is
 # the same route whose identity was bound (no substitution or rewrite between
-# binding and access). Reflexive equality over the bound route is exactly that
-# same-route invariant in the fragment; it is not a placeholder for a stronger
-# claim.
+# binding and access). The discharged core is exactly the reflexive `r == r`
+# claim; the binding clause itself lives in the vocabulary's
+# `route_binds_identity` contract, re-proved alongside this law. This is not a
+# placeholder for a stronger claim — it is the identity-preservation core the
+# fast fragment can decide.
 law no_unauth_student_data:
   for r: Route<StudentData>
   r == r

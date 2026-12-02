@@ -98,6 +98,26 @@ func Construct(sources []Source, world string) *Program {
 		p.ForeignSigs[name] = ForeignSigOf(fd)
 	}
 
+	// Verb parameter names are project-wide and consumer-first, first-wins: a
+	// pack may declare a verb of the same name (its own vocabulary), but the
+	// consumer's declaration owns the named-argument contract for that
+	// citation. canonicalOrder sorts by display name, and a pack file's display
+	// name (`<owner/ident>/<file>`) may sort before a consumer path, so ordering
+	// alone does not put the consumer first. Iterate the consumer sources, then
+	// the admitted pack sources, and keep the first declaration seen (P8-S2-6).
+	for _, consumer := range []bool{true, false} {
+		for _, f := range p.Files {
+			if f.AST == nil || (f.Pack == "") != consumer {
+				continue
+			}
+			for name, params := range CollectVerbParams(f.AST.Decls) {
+				if _, ok := p.VerbParams[name]; !ok {
+					p.VerbParams[name] = params
+				}
+			}
+		}
+	}
+
 	// Signatures, verbs, partitions, and the declaration tables are all
 	// project-wide. File order is deterministic; the first declaration wins.
 	for _, f := range p.Files {
@@ -108,9 +128,6 @@ func Construct(sources []Source, world string) *Program {
 			if _, exists := p.Signatures[name]; !exists {
 				p.Signatures[name] = sig
 			}
-		}
-		for name, params := range CollectVerbParams(f.AST.Decls) {
-			p.VerbParams[name] = params
 		}
 		for _, d := range f.AST.Decls {
 			if v, ok := d.(*syntax.VerbDecl); ok {
@@ -250,6 +267,11 @@ func (p *Program) registerModules() {
 		// A pack alias is a citation door only for a pack that admission put
 		// in PackModules. An unpinned or refused pack leaves no modules, so
 		// its alias does not enter the qualifier namespace.
+		//
+		// Alias namespaces are per file (the ratified model): two admitted
+		// packs may carry an alias that coincides with another admitted pack's
+		// module name. They live in distinct tables (PackImports vs Modules),
+		// so a coincidence creates no runtime collision.
 		for _, u := range f.AST.UsePacks {
 			if _, ok := p.PackModules[u.Name]; !ok {
 				continue

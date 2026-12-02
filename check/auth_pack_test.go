@@ -43,9 +43,10 @@ fn main(p: Principal<Student>, id: Int) -> Int
 // student-data read without declaring a Principal. Two independent mechanisms
 // refuse it:
 //
-//   - E_NO_IDENTITY: the route law `no_route_without_identity` enumerates every
-//     route and refuses one that declares no Principal and is not public; this
-//     is the pack's own flagship intent enforced structurally.
+//   - E_NO_IDENTITY: the built-in blanket `no_route_without_identity` enumerates
+//     every route and refuses one that declares no Principal and is not public.
+//     That blanket is the floor; the pack adds the typed Principal seam, the
+//     vocabulary, and the re-provable core above it.
 //   - E_TYPE: the call `auth.student_report(id, id)` cannot satisfy the pack
 //     fn's `Principal<Student> | Principal<Teacher>` parameter.
 //

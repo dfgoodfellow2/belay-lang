@@ -158,7 +158,7 @@ func (p *parser) parseStmtList(term TokenKind, what string) *Body {
 				p.fail(t, "only a final expression can stand alone as a statement",
 					"a statement is `let name = expr`, a bare call, or an `if`",
 					"if you meant to return this value, move it to the end of the "+what,
-					"found "+describeToken(t)+" after the expression")
+					"found "+p.describeToken(t)+" after the expression")
 				return b
 			}
 		}
@@ -170,7 +170,7 @@ func (p *parser) parseLet() *Stmt {
 	lt := p.next() // let
 	st := &Stmt{Kind: StmtLet, Line: lt.Line, Col: lt.Col}
 	if p.peek().Kind != TokIdent {
-		p.fail(p.peek(), "expected a binding name after `let`", "found "+describeToken(p.peek()))
+		p.fail(p.peek(), "expected a binding name after `let`", "found "+p.describeToken(p.peek()))
 		return nil
 	}
 	st.Name = p.next().Text
@@ -448,7 +448,7 @@ func (p *parser) parseBodyAtom() BodyExpr {
 	default:
 		p.fail(t, "expected an expression",
 			"expressions are symbols, literals, atoms, calls, operators, `when`, or `...` holes",
-			"found "+describeToken(t))
+			"found "+p.describeToken(t))
 		return nil
 	}
 }
@@ -502,7 +502,7 @@ func parseSegmentExpr(text string, line, col int) (BodyExpr, *belayerr.Err) {
 	}
 	if sub.peek().Kind != TokEOF {
 		return nil, belayerr.Parse(sub.peek().Line, sub.peek().Col,
-			"unexpected "+describeToken(sub.peek())+" in a `${...}` interpolation",
+			"unexpected "+sub.describeToken(sub.peek())+" in a `${...}` interpolation",
 			"a hole holds exactly one expression",
 			"bind a computed value with `let` and interpolate the binding")
 	}
@@ -682,7 +682,7 @@ func (p *parser) parseForStmt() *ForStmt {
 		p.fail(p.peek(), "expected a loop variable after `for`",
 			"a collection loop is `for x in xs { ... }`",
 			"a counted loop is `for i in 0..n at_most(N) { ... }`",
-			"found "+describeToken(p.peek()))
+			"found "+p.describeToken(p.peek()))
 		return nil
 	}
 	fs.Var = p.next().Text
@@ -691,7 +691,7 @@ func (p *parser) parseForStmt() *ForStmt {
 		if p.peek().Kind != TokIdent {
 			p.fail(p.peek(), "expected the map value variable after the comma",
 				"a map loop is `for k, v in m { ... }`",
-				"found "+describeToken(p.peek()))
+				"found "+p.describeToken(p.peek()))
 			return nil
 		}
 		fs.Var2 = p.next().Text
@@ -1009,7 +1009,7 @@ func (p *parser) parseDispatchStmt() *DispatchStmt {
 		if p.peek().Kind != TokWhen {
 			p.fail(p.peek(), "expected a `when` case in the dispatch",
 				"each case is `when <partition-verb>(subject) { ... }`",
-				"found "+describeToken(p.peek()))
+				"found "+p.describeToken(p.peek()))
 			return nil
 		}
 		wt := p.next() // when

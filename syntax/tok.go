@@ -370,8 +370,12 @@ type Token struct {
 	Multi bool
 }
 
-// describeToken renders a token for "found ..." hints in parse errors.
-func describeToken(t Token) string {
+// describeTokenIn renders a token for "found ..." hints in parse errors. src is
+// the lexer's source, used to recover a spelling the canonical token text
+// loses: a duration literal's Text is its millisecond count, so `3d` would
+// otherwise be reported as `integer 259200000`. A nil or short src falls back
+// to the canonical Text.
+func describeTokenIn(src []byte, t Token) string {
 	switch t.Kind {
 	case TokEOF:
 		return "end of file"
@@ -382,8 +386,31 @@ func describeToken(t Token) string {
 	case TokString:
 		return "string literal " + strconv.Quote(t.Text)
 	case TokInt:
+		if spelling := sourceIntSpelling(src, t); spelling != "" && spelling != t.Text {
+			return "integer " + spelling
+		}
 		return "integer " + t.Text
 	default:
 		return t.Kind.String()
 	}
+}
+
+// sourceIntSpelling recovers the source spelling of an Int token: the digit run
+// at the token's position plus an immediately adjacent letter run, which is how
+// a duration literal (`3d`, `90m`) was written. It returns "" when Pos is
+// outside src.
+func sourceIntSpelling(src []byte, t Token) string {
+	if t.Pos < 0 || t.Pos >= len(src) {
+		return ""
+	}
+	i := t.Pos
+	for i < len(src) && isDigit(src[i]) {
+		i++
+	}
+	if i < len(src) && isIdentStart(src[i]) {
+		for i < len(src) && isIdentPart(src[i]) {
+			i++
+		}
+	}
+	return string(src[t.Pos:i])
 }

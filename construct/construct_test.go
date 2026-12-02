@@ -375,3 +375,32 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)
 	}
 }
+
+// TestVerbParamsConsumerWins pins the P8-S2-6 merge order: verb parameter
+// names are project-wide and consumer-first. A pack may declare a verb of the
+// same name (its own vocabulary), but the consumer's declaration owns the
+// named-argument contract for that citation. Because canonicalOrder sorts by
+// display name, the pack file here ("aaa/pack.belay") sorts before the
+// consumer file ("z.belay"); consumer-first merging must ignore that order.
+func TestVerbParamsConsumerWins(t *testing.T) {
+	consumer := Source{
+		Name: "z.belay",
+		Src:  []byte("verb greet(name: String):\n  ensures smt.is_true(name)\n"),
+	}
+	pack := Source{
+		Name:     "aaa/pack.belay",
+		Src:      []byte("verb greet(who: String):\n  ensures smt.is_true(who)\n"),
+		Pack:     "aaa/bbb@1.0.0",
+		PackName: "aaa/bbb",
+	}
+	// Authored pack-first to prove the guard is not argument order either.
+	p := Construct([]Source{pack, consumer}, "demo")
+	if got := p.Files[0].Name; got != "aaa/pack.belay" {
+		t.Fatalf("canonical first file = %q, want the pack file (sorts first)", got)
+	}
+	got := p.VerbParams["greet"]
+	want := []string{"name"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("VerbParams[greet] = %v, want the consumer's %v", got, want)
+	}
+}

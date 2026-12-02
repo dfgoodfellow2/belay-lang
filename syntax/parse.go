@@ -119,7 +119,7 @@ func (p *parser) parseFile() *File {
 			default:
 				p.fail(p.peek(), "expected a declaration",
 					"expected one of: module, use, role, body, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
-					"found "+describeToken(p.peek()))
+					"found "+p.describeToken(p.peek()))
 				return f
 			}
 		case TokType:
@@ -153,7 +153,7 @@ func (p *parser) parseFile() *File {
 		default:
 			p.fail(p.peek(), "expected a declaration",
 				"expected one of: module, use, fn, route, foreign, verb, law, scope, type, enum, interface, impl, capability, world",
-				"found "+describeToken(p.peek()))
+				"found "+p.describeToken(p.peek()))
 		}
 	}
 	if p.err == nil {
@@ -1484,7 +1484,7 @@ func (p *parser) parseTypeAtom() *Type {
 	default:
 		p.fail(t, "expected a type",
 			"types are `Name`, `Name<Arg>`, or a union `A | B`",
-			"found "+describeToken(t))
+			"found "+p.describeToken(t))
 		return nil
 	}
 }
@@ -1915,7 +1915,7 @@ func (p *parser) parseClaimAtom() Expr {
 	default:
 		p.fail(t, "expected a law claim value",
 			"claims compare symbols, literals, and verb results",
-			"found "+describeToken(t))
+			"found "+p.describeToken(t))
 		return nil
 	}
 }
@@ -1997,7 +1997,7 @@ func (p *parser) expect(k TokenKind, what string, hints ...string) Token {
 		return p.next()
 	}
 	hs := append([]string{}, hints...)
-	hs = append(hs, "found "+describeToken(t))
+	hs = append(hs, "found "+p.describeToken(t))
 	p.fail(t, "expected "+what, hs...)
 	return t
 }
@@ -2005,7 +2005,7 @@ func (p *parser) expect(k TokenKind, what string, hints ...string) Token {
 func (p *parser) expectIdent(what string) string {
 	t := p.peek()
 	if t.Kind != TokIdent {
-		p.fail(t, "expected "+what, "found "+describeToken(t))
+		p.fail(t, "expected "+what, "found "+p.describeToken(t))
 		return ""
 	}
 	p.next()
@@ -2018,7 +2018,7 @@ func (p *parser) expectQualified(what string) string {
 	t := p.peek()
 	ok := t.Kind == TokIdent || (t.Kind == TokPath && !strings.HasPrefix(t.Text, ".") && !strings.HasPrefix(t.Text, "/"))
 	if !ok {
-		p.fail(t, "expected "+what, "found "+describeToken(t))
+		p.fail(t, "expected "+what, "found "+p.describeToken(t))
 		return ""
 	}
 	p.next()
@@ -2030,6 +2030,13 @@ func (p *parser) expectQualified(what string) string {
 // application.
 func adjacent(prev, next Token) bool {
 	return next.Pos == prev.Pos+len(prev.Text)
+}
+
+// describeToken renders a token for "found ..." hints, using the parser's lexer
+// source so a duration literal reports the spelling that was written (`3d`)
+// rather than its canonical millisecond count.
+func (p *parser) describeToken(t Token) string {
+	return describeTokenIn(p.lx.src, t)
 }
 
 func (p *parser) fail(t Token, msg string, hints ...string) {

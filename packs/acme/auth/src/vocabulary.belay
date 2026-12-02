@@ -1,4 +1,4 @@
-module vocabulary exposing ()
+module vocabulary exposing (StudentData)
 
 # The pack's vocabulary (P-3). A pack may define the words its own foreign
 # contracts and laws are written in; the consumer's checker re-proves them.
@@ -14,6 +14,13 @@ module vocabulary exposing ()
 
 role Student
 role Teacher
+
+# The record the flagship law quantifies over (`Route<StudentData>`). Declaring
+# it in the pack vocabulary lets the law's quantifier name resolve in the
+# consumer's merged construct; the law's claim never inspects a field.
+type StudentData {
+  id: Int
+}
 
 verb binds_identity(p: Principal<Student> | Principal<Teacher>):
   ensures identity_binding_precedes_access(p)

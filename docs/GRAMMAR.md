@@ -1218,6 +1218,9 @@ neutral program; MF-3 makes the engines consume that program end to end.
 The construct sorts the merged source set (consumer files plus admitted packs)
 into one canonical order before any pass, so resolution, diagnostics, and the
 emitted C are a function of the file set and never of the authored order.
+A pack alias is a per-file namespace: an alias may coincide with another
+admitted pack's module name, because the alias table and the module table are
+distinct and the collision has no runtime effect.
 
 **One TU.** `backend.EmitProgram` lowers the whole construct to one C source
 string in deterministic load order: forward declarations, function bodies,
@@ -3862,8 +3865,12 @@ are durations. `mo`, `q`, `y`, and every other letter run (including a
 misspelling such as `3dx`, where the whole contiguous run `dx` is named) are
 refused with `E_PARSE`. The diagnostic is the lexer's, not the parser's generic
 "invalid token": it names the offending unit, states the accepted suffix set
-`s/m/h/d/w`, explains that calendar units have no fixed length, and repeats the
-adjacency rule. The parser defers to `lx.Err()` when the offending token is
+`s/m/h/d/w`, and repeats the adjacency rule. Calendar guidance is **conditional**:
+only the three calendar units (`mo`, `q`, `y`) get the "no fixed length" phrasing
+and the `1d * 365` composition steering. Any other run — a typo such as `3dx`, or
+a mis-split such as `3and` — gets the neutral suffix-set and adjacency hints,
+because naming the calendar there would send the author looking for a conversion
+the language deliberately does not have. The parser defers to `lx.Err()` when the offending token is
 `TokInvalid`, so `belay check` shows the unit-naming message (pinned by
 `TestParseDurationRefusalSurfacesSuffixSet`). Two more rules complete the
 shape: a suffix binds only with **no whitespace** (`3d` is a duration; `3 d` is
@@ -3882,8 +3889,9 @@ never guesses 30 days for a month or 365 for a year. This is the same boundary
 as **D-T-c**: authority time (session expiry, CSRF windows, login budgets)
 stays harness/foreign-owned, and a program's calendar arithmetic is its own
 policy, evaluated on values it already holds, never against the authority
-clock. The refusal message therefore points the author at the millisecond
-count or at their own calendar config, not at a hidden conversion.
+clock. For a calendar unit the refusal message therefore steers the author to
+compose exact durations (`1d * 365`) or to their own calendar config, never to a
+hidden conversion.
 
 **`Int.to_time_str`.** The formatting companion is the one new verb on the
 time surface and it reads no time source: `ms.to_time_str() -> String` renders
