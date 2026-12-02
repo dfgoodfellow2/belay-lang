@@ -149,8 +149,18 @@ func (p *Program) registerModules() {
 		}
 		f.Module = m
 		if first, ok := p.Modules[m.Name]; ok {
-			f.Errors = append(f.Errors, belayerr.ModuleCollision(
-				line, col, m.Name, f.Name, first.File.Name, first.Line(), first.Col()))
+			// A module collision has two provenances. When either side came
+			// from a pack, name both with their `pack@version (module, file)`
+			// identity: the reader must be able to tell a pack-carried module
+			// from a consumer file without following two paths (PK-3).
+			if m.PackRef() != "" || first.PackRef() != "" {
+				f.Errors = append(f.Errors, belayerr.PackCollision(
+					line, col, m.Name, "module", f.Name, first.File.Name, first.Line(), first.Col(),
+					m.PackRef(), m.Name, first.PackRef(), first.Name))
+			} else {
+				f.Errors = append(f.Errors, belayerr.ModuleCollision(
+					line, col, m.Name, f.Name, first.File.Name, first.Line(), first.Col()))
+			}
 			continue
 		}
 		p.Modules[m.Name] = m
@@ -363,6 +373,7 @@ func (p *Program) indexDeclarations() {
 // checker's existing judgment.
 func (p *Program) checkPackLawScope() {
 	universe := p.lawUniverse()
+	types := p.lawTypeUniverse()
 	for _, f := range p.Files {
 		if f.AST == nil || f.Pack == "" {
 			continue
@@ -377,6 +388,9 @@ func (p *Program) checkPackLawScope() {
 			if i < len(sites) {
 				line, col = sites[i].Line, sites[i].Col
 			}
+			for _, q := range law.For {
+				p.checkLawQuantifier(f, types, law.Name, line, col, q.Type)
+			}
 			for _, claim := range law.Claims {
 				p.walkLawClaim(f, universe, law.Name, line, col, claim)
 			}
@@ -384,9 +398,61 @@ func (p *Program) checkPackLawScope() {
 	}
 }
 
+// lawTypeUniverse is the set of unapplied type heads a pack law may quantify
+// over: language primitives and wrappers, the reserved Base types, every
+// declared struct/enum, and the project's interfaces and capability heads.
+// It mirrors the checker's signature-type rule so a quantifier that names
+// nothing is refused at the construct boundary (P8-S2-5).
+func (p *Program) lawTypeUniverse() map[string]bool {
+	known := make(map[string]bool, len(p.Types)+len(syntax.BaseTypeNames())+12)
+	for _, name := range []string{"Int", "String", "Bool", "Atom", "Unit", "List", "Map", "Tainted", "Validated"} {
+		known[name] = true
+	}
+	for _, name := range syntax.BaseTypeNames() {
+		known[name] = true
+	}
+	for name := range p.Types {
+		known[name] = true
+	}
+	if p.Auth != nil {
+		for name := range p.Auth.Ifaces {
+			known[name] = true
+		}
+		for name := range p.Auth.Caps {
+			known[name] = true
+		}
+	}
+	return known
+}
+
+// checkLawQuantifier applies the two-tier type rule to one `for id: Type`
+// binding. An unapplied unknown head is refused: the law would quantify over
+// nothing the merged program can honour. An applied head is an opaque type
+// scheme, so the walk does not descend into its arguments and
+// `Route<StudentData>` stays valid. A union walks each alternative.
+func (p *Program) checkLawQuantifier(f *File, known map[string]bool, law string, line, col int, t *syntax.Type) {
+	if t == nil {
+		return
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, alt := range t.Union {
+			p.checkLawQuantifier(f, known, law, line, col, alt)
+		}
+		return
+	}
+	if t.Kind != syntax.TypeName || t.Name == "" || len(t.Args) > 0 {
+		return
+	}
+	if known[t.Name] {
+		return
+	}
+	f.Errors = append(f.Errors, belayerr.PackLawTypeScope(line, col, law, t.Name, f.Pack))
+}
+
 // lawUniverse is the set of bare names a pack law may cite: every declared
 // verb, every module-owned declaration, and every builtin method name. Dotted
-// callees are excluded by the walker: they resolve on their receiver.
+// callees are refused by the walker: a receiver method is not vocabulary a
+// universally quantified law may cite.
 func (p *Program) lawUniverse() map[string]bool {
 	universe := make(map[string]bool, len(p.Verbs)+len(p.DeclModules))
 	for name := range p.Verbs {
@@ -399,12 +465,18 @@ func (p *Program) lawUniverse() map[string]bool {
 }
 
 // walkLawClaim descends the claim grammar (CallExpr/BinaryExpr/NegExpr/NotExpr)
-// and reports each bare callee the merged union does not declare. Args are
-// claims too, so a nested `f(g(x))` is visited in source order.
+// and reports each callee a pack law may not cite. A dotted callee is a member
+// call on a receiver, which is not vocabulary the merged union contains: it is
+// refused rather than silently skipped, so a law cannot smuggle a claim past
+// the scope check. A bare callee must be a declared verb/declaration or a
+// builtin method name. Args are claims too, so a nested `f(g(x))` is visited in
+// source order.
 func (p *Program) walkLawClaim(f *File, universe map[string]bool, law string, line, col int, e syntax.Expr) {
 	switch x := e.(type) {
 	case *syntax.CallExpr:
-		if !strings.Contains(x.Callee, ".") && !universe[x.Callee] && !builtins.IsMethodName(x.Callee) {
+		if strings.Contains(x.Callee, ".") {
+			f.Errors = append(f.Errors, belayerr.PackLawMemberCall(line, col, law, x.Callee, f.Pack))
+		} else if !universe[x.Callee] && !builtins.IsMethodName(x.Callee) {
 			f.Errors = append(f.Errors, belayerr.PackLawScope(line, col, law, x.Callee, f.Pack))
 		}
 		for _, arg := range x.Args {

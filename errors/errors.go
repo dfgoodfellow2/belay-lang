@@ -1502,10 +1502,43 @@ func PackLawScope(line, col int, law, callee, pack string) *Err {
 		"pack law: " + law + " (" + pack + ")",
 		"a pack law may cite verbs and declarations in the merged union; it may not invent vocabulary",
 		"declare `" + callee + "` in the consumer or in an admitted pack, or remove the claim",
-		"dotted member calls are not part of this scope: they resolve on their receiver",
+		"a member call is not a claim a pack law may make: laws quantify over verbs and declarations, not receiver methods",
 	}
 	return newErr(EPackLawScope, line, col,
 		"pack law `"+law+"` cites `"+callee+"`, which the merged program does not declare", hints)
+}
+
+// PackLawTypeScope builds an E_PACK_LAW_SCOPE diagnostic for a quantifier in a
+// law carried by a pack whose type names nothing in the merged construct union
+// (PK-3). law names the claim, typ is the unapplied head, pack is
+// `name@version`. The rule is two-tier, like signature resolution: an
+// UNAPPLIED unknown head is refused, because `Ghost` quantifies over nothing
+// the program can honour; an APPLIED head stays opaque, so an illustrative
+// scheme such as `Route<StudentData>` remains valid.
+func PackLawTypeScope(line, col int, law, typ, pack string) *Err {
+	return newErr(EPackLawScope, line, col,
+		"pack law `"+law+"` quantifies over `"+typ+"`, which the merged program does not declare", []string{
+			"pack law: " + law + " (" + pack + ")",
+			"declare type `" + typ + "` in the consumer or in an admitted pack, or quantify over a declared type",
+			"an unapplied head must name a declared type; an applied head is an opaque type scheme",
+			"builtin heads (`Int`, `String`, `Bool`, `List`, `Map`) are always in scope",
+		})
+}
+
+// PackLawMemberCall builds an E_PACK_LAW_SCOPE diagnostic for a pack law whose
+// claim is a dotted member call (`receiver.method(...)`) (PK-3). A law is a
+// universally quantified claim over verbs and declarations in the merged
+// union; a receiver method is not part of that vocabulary, so the claim is
+// refused instead of silently skipped. law and callee name the claim and the
+// dotted callee as written; pack is `name@version`.
+func PackLawMemberCall(line, col int, law, callee, pack string) *Err {
+	return newErr(EPackLawScope, line, col,
+		"pack law `"+law+"` cites `"+callee+"`, a member call the law scope cannot resolve", []string{
+			"pack law: " + law + " (" + pack + ")",
+			"a pack law quantifies over verbs and declarations; a receiver method is not in that vocabulary",
+			"state the claim over a declared verb, or remove the member call",
+			"the receiver's interface contracts are where method behavior is promised",
+		})
 }
 
 // PackLawCounterexample builds an E_COUNTEREXAMPLE diagnostic for a law a pack
