@@ -238,6 +238,7 @@ func (p *Program) indexDeclarations() {
 					Col:        site.Col,
 				}
 				if ok {
+					fn.BodyLine, fn.BodyCol = bs.Line, bs.Col
 					if body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col); err == nil {
 						fn.Body = body
 					}
@@ -275,6 +276,7 @@ func (p *Program) indexDeclarations() {
 					Col:         site.Col,
 				}
 				if ok {
+					rt.BodyLine, rt.BodyCol = bs.Line, bs.Col
 					if body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col); err == nil {
 						rt.Body = body
 					}
@@ -292,6 +294,8 @@ func (p *Program) indexDeclarations() {
 					Body:      rt.Body,
 					Line:      site.Line,
 					Col:       site.Col,
+					BodyLine:  rt.BodyLine,
+					BodyCol:   rt.BodyCol,
 				}
 				fn.Fn = &FnLike{
 					Name:      name,

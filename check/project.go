@@ -511,7 +511,7 @@ func (p *Project) resolveCalls() {
 				continue
 			}
 			for _, call := range summary.Calls {
-				res := p.Program.ResolveCallee(pf.File, call.Callee, call.Target)
+				res := p.Program.ResolveCalleeAt(pf.File, call.Callee, call.Target, call.Line, call.Col)
 				rc := ResolvedCall{
 					Caller:     d.name,
 					File:       pf.Name,

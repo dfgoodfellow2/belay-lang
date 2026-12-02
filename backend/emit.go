@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
@@ -78,47 +79,72 @@ func EmitWithInstantiations(src []byte, f *syntax.File, seed int64, obs []interp
 	return emit(src, f, seed, obs, true, insts)
 }
 
+// EmitProgram translates a neutral resolved project into one C translation
+// unit. src-derived adapters (Emit/EmitWithObligations/EmitWithInstantiations)
+// call it with a one-source construct; the build door calls it with the same
+// construct the checker consumed, so the emitted program and the checked
+// program are one resolved program.
+func EmitProgram(cp *construct.Program, seed int64, obs []interp.FieldObligation, insts []Instantiation) (string, error) {
+	return emitConstruct(cp, seed, obs, true, insts)
+}
+
 func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation) (string, error) {
-	prog, lerr := interp.Load(src, f)
+	name := "test.belay"
+	if f != nil && f.Module != nil {
+		name = f.Module.Name + ".belay"
+	}
+	return emitConstruct(construct.Construct([]construct.Source{{Name: name, Src: src}}, "demo"), seed, obs, summaryKnown, insts)
+}
+
+func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation) (string, error) {
+	prog, lerr := interp.LoadProgram(cp)
 	if lerr != nil {
 		return "", lerr
 	}
 
-	// M27: channels are interpreter-only. The C backend has no channel
-	// runtime, and emitting C with different semantics (or a stub) would break
-	// the differential contract. Refuse the program before any lowering.
-	if where, ok := channelUse(f); ok {
-		return "", belayerr.Build(1, 1,
-			"channels are interpreter-only at M27",
-			"the C backend does not implement the channel substrate",
-			"channel use: "+where,
-			"refusing to emit C whose channel semantics would differ from `belay run`",
-			"run the program with `belay run`, or remove the channel use")
-	}
+	for _, pf := range cp.Files {
+		f := pf.AST
+		if f == nil {
+			continue
+		}
+		// M27: channels are interpreter-only. The C backend has no channel
+		// runtime, and emitting C with different semantics (or a stub) would
+		// break the differential contract. Refuse the program before any
+		// lowering.
+		if where, ok := channelUse(f); ok {
+			return "", belayerr.Build(1, 1,
+				"channels are interpreter-only at M27",
+				"the C backend does not implement the channel substrate",
+				"channel use: "+where,
+				"refusing to emit C whose channel semantics would differ from `belay run`",
+				"run the program with `belay run`, or remove the channel use")
+		}
 
-	// M28a: the task scheduler is interpreter-only too, for the same reason.
-	// The deterministic model (the seeded pick, the pump, the rendezvous) has
-	// no C counterpart, so C for a spawn program would mean something else.
-	if where, ok := spawnUse(f); ok {
-		return "", belayerr.Build(1, 1,
-			"tasks are interpreter-only at M28a",
-			"the C backend does not implement the deterministic task scheduler",
-			"task use: "+where,
-			"refusing to emit C whose concurrency semantics would differ from `belay run`",
-			"run the program with `belay run`, or remove the task use")
-	}
+		// M28a: the task scheduler is interpreter-only too, for the same
+		// reason. The deterministic model (the seeded pick, the pump, the
+		// rendezvous) has no C counterpart, so C for a spawn program would mean
+		// something else.
+		if where, ok := spawnUse(f); ok {
+			return "", belayerr.Build(1, 1,
+				"tasks are interpreter-only at M28a",
+				"the C backend does not implement the deterministic task scheduler",
+				"task use: "+where,
+				"refusing to emit C whose concurrency semantics would differ from `belay run`",
+				"run the program with `belay run`, or remove the task use")
+		}
 
-	// M28b: declared-root real-fs worlds are interpreter-only. The C runtime's
-	// fs is not confined to declared roots (it is the M22-era unconfined fs), so
-	// emitting C for a world that promises root confinement would silently
-	// widen the program's authority.
-	if where, ok := fsRootUse(f); ok {
-		return "", belayerr.Build(1, 1,
-			"real-fs worlds are interpreter-only at M28b",
-			"the C backend does not confine fs I/O to declared roots",
-			"world use: "+where+" (declares `fs_root`)",
-			"refusing to emit C whose filesystem authority would differ from `belay run`",
-			"run the program with `belay run --fs-real`, or remove the fs_root declaration")
+		// M28b: declared-root real-fs worlds are interpreter-only. The C
+		// runtime's fs is not confined to declared roots (it is the M22-era
+		// unconfined fs), so emitting C for a world that promises root
+		// confinement would silently widen the program's authority.
+		if where, ok := fsRootUse(f); ok {
+			return "", belayerr.Build(1, 1,
+				"real-fs worlds are interpreter-only at M28b",
+				"the C backend does not confine fs I/O to declared roots",
+				"world use: "+where+" (declares `fs_root`)",
+				"refusing to emit C whose filesystem authority would differ from `belay run`",
+				"run the program with `belay run --fs-real`, or remove the fs_root declaration")
+		}
 	}
 
 	if names := foreignNames(prog); len(names) > 0 {

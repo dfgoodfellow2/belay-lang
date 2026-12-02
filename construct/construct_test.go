@@ -94,6 +94,74 @@ func TestMissingModuleHeader(t *testing.T) {
 	}
 }
 
+// TestResolveItemCentralizesExposureDiagnostics: the construct, not the
+// checker, renders the exposure diagnostics. An exposed item resolves; a
+// private one is E_PRIVATE; a non-exposable kind is E_PRIVATE with its
+// rationale; an unknown name is E_UNMATCHED_WORD.
+func TestResolveItemCentralizesExposureDiagnostics(t *testing.T) {
+	p := Construct([]Source{
+		src("users.belay", "module users exposing (Account, balance_of)\n\ntype Account {\n  owner: String\n}\n\nfn balance_of(id: Int) -> Int\n{\n  id\n}\n\nfn secret(id: Int) -> Int\n{\n  id\n}\n\nforeign ping (url: String) -> Int\n"),
+	}, "demo")
+	m := p.Modules["users"]
+	if m == nil {
+		t.Fatal("module users not registered")
+	}
+	if kind, err := m.ResolveItem("users", 1, 1, "users", "balance_of"); err != nil || kind != "fn" {
+		t.Fatalf("exposed ResolveItem = %q, %v; want fn, nil", kind, err)
+	}
+	if _, err := m.ResolveItem("report", 2, 2, "users", "secret"); err == nil || err.Code != belayerr.EPrivate {
+		t.Fatalf("private ResolveItem err = %v, want E_PRIVATE", err)
+	}
+	if _, err := m.ResolveItem("report", 3, 3, "users", "missing"); err == nil {
+		t.Fatal("unknown item must not resolve")
+	} else if err.Code != belayerr.EUnmatchedWord {
+		t.Fatalf("unknown item code = %s, want E_UNMATCHED_WORD", err.Code)
+	}
+	// A foreign is a non-exposable kind: qualified access is E_PRIVATE with the
+	// project-scoped seam rationale prepended.
+	_, err := m.ResolveItem("report", 4, 4, "users", "ping")
+	if err == nil || err.Code != belayerr.EPrivate {
+		t.Fatalf("foreign ResolveItem = %v, want E_PRIVATE", err)
+	}
+	if !strings.Contains(strings.Join(err.Hints, "\n"), "project-scoped seams") {
+		t.Fatalf("foreign hints = %v, want the kind rationale", err.Hints)
+	}
+	// `users` may self-qualify a private call: visibility is cross-module only.
+	if _, err := m.ResolveItem("users", 5, 5, "users", "secret"); err != nil {
+		t.Fatalf("self-qualified private ResolveItem = %v, want nil", err)
+	}
+}
+
+// TestResolveCalleeAtCarriesResolutionErrors: ResolveCallee returns the
+// exposure diagnostic instead of silently staying external. A cross-file
+// unqualified call resolves to its declaration but carries E_PRIVATE.
+func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
+	p := Construct([]Source{
+		src("users.belay", "module users exposing (balance_of)\n\nfn balance_of(id: Int) -> Int\n{\n  id\n}\n\nfn secret(id: Int) -> Int\n{\n  id\n}\n"),
+		src("report.belay", "module report exposing (total)\n\nuse users\n\nfn total(id: Int) -> Int\n{\n  users.secret(id)\n}\n\nfn bare(id: Int) -> Int\n{\n  balance_of(id)\n}\n"),
+	}, "demo")
+	report := p.Files[1]
+	res := p.ResolveCalleeAt(report, "users.secret", "", 7, 3)
+	if res.Err == nil || res.Err.Code != belayerr.EPrivate {
+		t.Fatalf("private ResolveCalleeAt = %+v, want E_PRIVATE", res)
+	}
+	if res.Err.Line != 7 || res.Err.Col != 3 {
+		t.Fatalf("diagnostic position = %d:%d, want 7:3", res.Err.Line, res.Err.Col)
+	}
+	res = p.ResolveCalleeAt(report, "balance_of", "", 11, 3)
+	if res.Kind != CalleeFunction || res.Target != "balance_of" {
+		t.Fatalf("unqualified resolution = %+v, want function balance_of", res)
+	}
+	if res.Err == nil || res.Err.Code != belayerr.EPrivate {
+		t.Fatalf("unqualified cross-module = %+v, want E_PRIVATE", res)
+	}
+	// The qualified, exposed spelling is clean.
+	res = p.ResolveCalleeAt(report, "users.balance_of", "", 4, 3)
+	if res.Err != nil || res.Kind != CalleeFunction || res.Target != "balance_of" {
+		t.Fatalf("exposed resolution = %+v, want clean function balance_of", res)
+	}
+}
+
 // TestCorpusFixturesDeclareModules is the legacy-removal migration assertion:
 // every committed red-team fixture now declares a module.
 func TestCorpusFixturesDeclareModules(t *testing.T) {

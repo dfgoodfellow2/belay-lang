@@ -1802,20 +1802,13 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 	// `module.Enum.case(...)`: the item is the enum, the tail names a case.
 	if strings.Contains(rest, ".") {
 		item, caseName, _ := splitHead(rest)
-		kind, ok := mod.Items[item]
-		if !ok {
-			c.add(belayerr.UnknownModuleItem(sym.Line, sym.Col, mod.Name, item, mod.ExposableItems()))
+		kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, head, item)
+		if rerr != nil {
+			c.add(rerr)
 			return true, UnknownType()
 		}
 		if kind != "enum" {
 			c.add(belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item))
-			return true, UnknownType()
-		}
-		// Visibility is cross-module only: inside its own module every item
-		// is file-visible, so a self-qualified private call is legal.
-		if !mod.ExposesItem(item) && mod.Name != c.module.Current {
-			e := belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item)
-			c.add(e)
 			return true, UnknownType()
 		}
 		td := c.types[item]
@@ -1831,17 +1824,9 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 		return true, c.checkEnumConstruction(fs, scope, inner, td, caseName, expected)
 	}
 
-	kind, ok := mod.Items[rest]
-	if !ok {
-		c.add(belayerr.UnknownModuleItem(sym.Line, sym.Col, mod.Name, rest, mod.ExposableItems()))
-		return true, UnknownType()
-	}
-	if !isModuleExposable(kind) {
-		c.add(nonExposedDiagnostic(sym.Line, sym.Col, head, mod.Name, rest, kind))
-		return true, UnknownType()
-	}
-	if !mod.ExposesItem(rest) && mod.Name != c.module.Current {
-		c.add(belayerr.Private(sym.Line, sym.Col, head+"."+rest, mod.Name, rest))
+	kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, head, rest)
+	if rerr != nil {
+		c.add(rerr)
 		return true, UnknownType()
 	}
 
@@ -1884,17 +1869,13 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *syntax.SymExpr) (Type, bool) {
 	if strings.Contains(rest, ".") {
 		item, caseName, _ := splitHead(rest)
-		kind, ok := mod.Items[item]
-		if !ok {
-			c.add(belayerr.UnknownModuleItem(x.Line, x.Col, mod.Name, item, mod.ExposableItems()))
+		kind, rerr := mod.ResolveItem(c.module.Current, x.Line, x.Col, qualifier, item)
+		if rerr != nil {
+			c.add(rerr)
 			return UnknownType(), true
 		}
-		if kind != "enum" || (!mod.ExposesItem(item) && mod.Name != c.module.Current) {
-			if kind == "enum" {
-				c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+item, mod.Name, item))
-			} else {
-				c.add(nonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, item, kind))
-			}
+		if kind != "enum" {
+			c.add(construct.NonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, item, kind))
 			return UnknownType(), true
 		}
 		td := c.types[item]
@@ -1922,55 +1903,13 @@ func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *sy
 		}
 		return Type{Text: td.Name}, true
 	}
-	kind, ok := mod.Items[rest]
-	if !ok {
-		c.add(belayerr.UnknownModuleItem(x.Line, x.Col, mod.Name, rest, mod.ExposableItems()))
-		return UnknownType(), true
-	}
-	if !isModuleExposable(kind) {
-		c.add(nonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, rest, kind))
-		return UnknownType(), true
-	}
-	if !mod.ExposesItem(rest) && mod.Name != c.module.Current {
-		c.add(belayerr.Private(x.Line, x.Col, qualifier+"."+rest, mod.Name, rest))
+	_, rerr := mod.ResolveItem(c.module.Current, x.Line, x.Col, qualifier, rest)
+	if rerr != nil {
+		c.add(rerr)
 		return UnknownType(), true
 	}
 	// A type used as a value stays opaque, exactly like the unqualified path.
 	return UnknownType(), true
-}
-
-// isModuleExposable reports whether a declaration kind may appear in an expose
-// list: fn, type, and enum are module items; everything else is project-scoped.
-func isModuleExposable(kind string) bool {
-	switch kind {
-	case "fn", "type", "enum":
-		return true
-	}
-	return false
-}
-
-// nonExposedDiagnostic explains why a qualified reference cannot reach a
-// declaration of a non-exposable kind. Routes are entry points; foreigns are
-// project-scoped seams; the rest are project-level vocabulary.
-func nonExposedDiagnostic(line, col int, qualifier, module, item, kind string) *belayerr.Err {
-	e := belayerr.Private(line, col, qualifier+"."+item, module, item)
-	why := "only fn, type, and enum declarations are module-exposed"
-	switch kind {
-	case "route":
-		why = "routes are HTTP entry points, not module items: call an exposed fn instead"
-	case "foreign":
-		why = "foreigns are project-scoped seams: cite the seam by its declared name, without a module qualifier"
-	case "law":
-		why = "laws are project-scoped claims, not module items"
-	case "verb":
-		why = "verbs are registry-level declarations, not module items"
-	case "world":
-		why = "worlds are project-level capability profiles, not module items"
-	case "interface", "capability":
-		why = "capability vocabulary is project-wide (M18), not module-scoped"
-	}
-	e.Hints = append([]string{why}, e.Hints...)
-	return e
 }
 
 // firstCaseName returns an enum's first declared case for a construction hint.
@@ -2176,10 +2115,8 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			// unqualified call to a function owned by another module is
 			// E_PRIVATE, not a silent grant. Foreigns are project-scoped
 			// seams and are exempt.
-			if c.module != nil && !c.foreigns[calleeExpr.Name] {
-				if owner := c.module.Owner(calleeExpr.Name); owner != "" && owner != c.module.Current {
-					c.add(belayerr.UnqualifiedCrossModule(calleeExpr.Line, calleeExpr.Col, calleeExpr.Name, owner))
-				}
+			if e := c.module.ResolveUnqualified(calleeExpr.Line, calleeExpr.Col, calleeExpr.Name, c.foreigns[calleeExpr.Name]); e != nil {
+				c.add(e)
 			}
 			if sig != nil {
 				return sig.Return

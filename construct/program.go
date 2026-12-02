@@ -102,8 +102,14 @@ type Function struct {
 	Return     *syntax.Type
 	Contracts  []syntax.Contract
 	Body       *syntax.Body
-	Line       int
-	Col        int
+	// Line/Col are the declaration keyword's position (provenance).
+	Line int
+	Col  int
+	// BodyLine/BodyCol are the body block's opening position, the positions
+	// the interpreter and emitter use so a runtime frame points where the old
+	// single-file loader pointed.
+	BodyLine int
+	BodyCol  int
 }
 
 // Route is one addressable route declaration in the neutral program.
@@ -123,6 +129,8 @@ type Route struct {
 	Body        *syntax.Body
 	Line        int
 	Col         int
+	BodyLine    int
+	BodyCol     int
 }
 
 // Program is the neutral resolved program: every declaration from every file,
@@ -208,6 +216,20 @@ func (mc *FileContext) Owner(name string) string {
 	return mc.DeclModules[name]
 }
 
+// ResolveUnqualified reports the provenance rule for a bare name: a name owned
+// by another module must carry its qualifier, so the unqualified spelling is
+// E_PRIVATE. Foreigns are project-scoped seams and are exempt. A nil context
+// (the legacy single-file view) never reports.
+func (mc *FileContext) ResolveUnqualified(line, col int, name string, foreign bool) *belayerr.Err {
+	if mc == nil || foreign {
+		return nil
+	}
+	if owner := mc.Owner(name); owner != "" && owner != mc.Current {
+		return belayerr.UnqualifiedCrossModule(line, col, name, owner)
+	}
+	return nil
+}
+
 // Context builds the neutral resolution view for one file.
 func (p *Program) Context(f *File) *FileContext {
 	if f == nil || f.Module == nil {
@@ -246,58 +268,139 @@ func (k CalleeKind) String() string {
 }
 
 // Resolution is the neutral answer to "which declaration does this call name
-// reach?". It is decided exactly once here and consumed by every engine.
+// reach?". It is decided exactly once here and consumed by every engine. Err
+// carries the resolution diagnostic when the spelling does not resolve: an
+// exposure failure is a fact about whether the program exists, so it is a
+// construct diagnostic, not a checker judgment.
 type Resolution struct {
 	Kind       CalleeKind
 	Target     string
 	TargetFile string
 	Foreign    *syntax.ForeignDecl
+	Err        *belayerr.Err
 }
 
 // ResolveCallee reduces a call spelling to its program declaration. targetHint
 // is the bare dictionary name a checker recorded while resolving a qualified
 // call; the import table is the fallback for a caller that has only the
 // spelling. An unqualified call is already bare. Unresolvable names stay
-// external: the seam intentionally allows calls into the wider world.
+// external: the seam intentionally allows calls into the wider world. A name
+// that resolves but violates exposure carries Err while still naming its
+// declaration.
 func (p *Program) ResolveCallee(f *File, callee, targetHint string) Resolution {
+	return p.ResolveCalleeAt(f, callee, targetHint, 0, 0)
+}
+
+// ResolveCalleeAt is ResolveCallee with the call's source position, so the
+// resolution diagnostic points at the use site.
+func (p *Program) ResolveCalleeAt(f *File, callee, targetHint string, line, col int) Resolution {
 	if p == nil {
 		return Resolution{Kind: CalleeExternal, Target: callee}
 	}
-	bare, ok := p.resolveTarget(f, callee, targetHint)
+	bare, ok, rerr := p.resolveTargetAt(f, callee, targetHint, line, col)
 	if ok {
 		if target, exists := p.Funcs[bare]; exists {
-			return Resolution{Kind: CalleeFunction, Target: bare, TargetFile: target.File.Name}
+			return Resolution{Kind: CalleeFunction, Target: bare, TargetFile: target.File.Name, Err: rerr}
 		}
 	}
 	if foreign, exists := p.Foreign[callee]; exists {
 		return Resolution{Kind: CalleeForeign, Target: callee, Foreign: foreign}
 	}
-	return Resolution{Kind: CalleeExternal, Target: callee}
+	return Resolution{Kind: CalleeExternal, Target: callee, Err: rerr}
 }
 
-func (p *Program) resolveTarget(f *File, callee, targetHint string) (string, bool) {
+func (p *Program) resolveTargetAt(f *File, callee, targetHint string, line, col int) (string, bool, *belayerr.Err) {
 	if targetHint != "" {
-		return targetHint, true
+		return targetHint, true, nil
 	}
 	bare := callee
 	head, rest, hasDot := strings.Cut(bare, ".")
 	if !hasDot {
-		return bare, true
+		// An unqualified name that belongs to another module is E_PRIVATE:
+		// the shared dictionary resolved it, and the provenance rule then
+		// requires the qualified spelling.
+		if f != nil && f.Module != nil {
+			if owner := p.DeclModules[bare]; owner != "" && owner != f.Module.Name {
+				return bare, true, belayerr.UnqualifiedCrossModule(line, col, bare, owner)
+			}
+		}
+		return bare, true, nil
 	}
 	if rest == "" || strings.Contains(rest, ".") || f == nil {
-		return bare, false
+		return bare, false, nil
 	}
 	mod := f.Imports[head]
 	if mod == nil && f.Module != nil && f.Module.Name == head {
 		mod = f.Module
 	}
 	if mod == nil {
-		return bare, false
+		if p.Modules[head] != nil {
+			return bare, false, belayerr.UnimportedModule(line, col, head)
+		}
+		return bare, false, nil
 	}
-	if !mod.ExposesItem(rest) && !(f.Module != nil && f.Module.Name == mod.Name) {
-		return bare, false
+	self := f.Module != nil && f.Module.Name == mod.Name
+	if !mod.ExposesItem(rest) && !self {
+		return bare, false, belayerr.Private(line, col, head+"."+rest, mod.Name, rest)
 	}
-	return rest, true
+	return rest, true, nil
+}
+
+// ResolveItem resolves one qualified item reference against m for a caller in
+// module current. It is the single construction of the exposure diagnostics:
+// an unknown item is E_UNMATCHED_WORD, a non-exposable kind is E_PRIVATE with
+// the kind's rationale, and an unexposed fn/type/enum is E_PRIVATE with the
+// expose-list repair. A self-qualified private reference is legal: visibility
+// is cross-module only.
+func (m *Module) ResolveItem(current string, line, col int, qualifier, item string) (string, *belayerr.Err) {
+	if m == nil {
+		return "", nil
+	}
+	kind, ok := m.Items[item]
+	if !ok {
+		return "", belayerr.UnknownModuleItem(line, col, m.Name, item, m.ExposableItems())
+	}
+	if !isModuleExposable(kind) {
+		return kind, NonExposedDiagnostic(line, col, qualifier, m.Name, item, kind)
+	}
+	if !m.ExposesItem(item) && m.Name != current {
+		return kind, belayerr.Private(line, col, qualifier+"."+item, m.Name, item)
+	}
+	return kind, nil
+}
+
+// isModuleExposable reports whether a declaration kind may appear in an expose
+// list: fn, type, and enum are module items; everything else is project-scoped.
+func isModuleExposable(kind string) bool {
+	switch kind {
+	case "fn", "type", "enum":
+		return true
+	}
+	return false
+}
+
+// NonExposedDiagnostic explains why a qualified reference cannot reach a
+// declaration of a non-exposable kind. Routes are entry points; foreigns are
+// project-scoped seams; the rest are project-level vocabulary.
+func NonExposedDiagnostic(line, col int, qualifier, module, item, kind string) *belayerr.Err {
+	e := belayerr.Private(line, col, qualifier+"."+item, module, item)
+	why := "only fn, type, and enum declarations are module-exposed"
+	switch kind {
+	case "route":
+		why = "routes are HTTP entry points, not module items: call an exposed fn instead"
+	case "foreign":
+		why = "foreigns are project-scoped seams: cite the seam by its declared name, without a module qualifier"
+	case "law":
+		why = "laws are project-scoped claims, not module items"
+	case "verb":
+		why = "verbs are registry-level declarations, not module items"
+	case "world":
+		why = "worlds are project-level capability profiles, not module items"
+	case "interface", "capability":
+		why = "capability vocabulary is project-wide (M18), not module-scoped"
+	}
+	e.Hints = append([]string{why}, e.Hints...)
+	return e
 }
 
 // ImplicitModuleName derives the recovery namespace of a file without a header:

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -90,127 +91,185 @@ type Program struct {
 	// stores those and confines every real-fs verb to them.
 	FSRoots []syntax.FSRoot
 
-	// Module is this file's explicit module name (M19). Qualifiers holds the
-	// names that resolve to this file: the module name itself and any
-	// self-import alias. They let a module file that self-qualifies a call
-	// (`users.balance_of(...)`) resolve. True cross-file runtime resolution is
-	// out of scope: the interpreter runs one file, and the checker owns the
-	// project-wide module table.
+	// Module is the program's one module name for a single-file program; it is
+	// informational. Qualifiers holds every module qualifier the program binds:
+	// every module name and every import alias any file declares. A qualified
+	// reference (`users.balance_of(...)`) resolves through this set against the
+	// project-wide tables, so self-qualification and cross-file qualification
+	// are the same mechanism.
 	Module     string
 	Qualifiers map[string]bool
 }
 
-// Load re-parses every function body from src at its real source position.
-// The AST stores position-free bodies for formatting equality; the interpreter
-// wants the positions, so it re-lexes the captured block exactly as the
-// checker does. A body that fails to parse is returned as E_PARSE: `belay run`
-// should have rejected it before interpretation, but the interpreter refuses
-// to guess.
+// Load is a single-source adapter over the CONSTRUCT layer: a one-file program
+// is a project of one. It exists for callers that already hold a parsed file
+// (the backend's test adapters); the door's path is LoadProgram.
 func Load(src []byte, f *syntax.File) (*Program, *belayerr.Err) {
 	return LoadInWorld(src, f, "demo")
 }
 
-// LoadInWorld loads a program targeting one capability world (M18b). The gym
-// implements `demo`; the tables still describe a project-declared world
-// honestly, so a caller can refuse an unimplemented world with a precise
-// diagnostic instead of guessing.
+// LoadInWorld is the single-source adapter targeting one capability world
+// (M18b). The neutral construct decides what the program contains; the runtime
+// only lowers it.
 func LoadInWorld(src []byte, f *syntax.File, world string) (*Program, *belayerr.Err) {
 	if world == "" {
 		world = "demo"
 	}
+	name := "test.belay"
+	if f != nil && f.Module != nil {
+		name = f.Module.Name + ".belay"
+	}
+	return LoadProgram(construct.Construct([]construct.Source{{Name: name, Src: src}}, world))
+}
+
+// LoadProgram builds the runtime tables from the neutral resolved program. Every
+// declaration comes from the construct, so the interpreter sees exactly what the
+// checker sees: cross-file functions, types, routes, foreigns, worlds, and
+// qualifiers are project-wide. The runtime resolves no name; it looks up the
+// construct's tables.
+func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
+	if cp == nil {
+		return nil, belayerr.Parse(1, 1, "no program to load")
+	}
+	world := cp.World
+	if world == "" {
+		world = "demo"
+	}
+	decls := projectDecls(cp)
 	p := &Program{
 		Fns:      make(map[string]*Func),
-		Foreigns: make(map[string]*syntax.ForeignDecl),
-		Types:    buildTypeInfo(f.Decls),
-		Bodies:   buildBodySchemas(f.Decls),
+		Foreigns: make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
+		Types:    buildTypeInfo(decls),
+		Bodies:   buildBodySchemas(decls),
 		World:    world,
 	}
-	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(f.Decls, world)
-	p.FSRoots = worldFSRoots(f.Decls, world)
-	// M19: a module file may qualify a reference to its own items. Record the
-	// name and any self-import alias; a call through them resolves to the
-	// same-file function. Cross-file runtime resolution does not exist because
-	// the interpreter loads exactly one file.
-	if f.Module != nil {
-		p.Module = f.Module.Name
-		p.Qualifiers = map[string]bool{p.Module: true}
-		for _, u := range f.Uses {
-			if u.Name != p.Module {
-				continue
-			}
-			qual := u.Name
-			if u.Alias != "" {
-				qual = u.Alias
-			}
+	for name, fd := range cp.Foreign {
+		p.Foreigns[name] = fd
+	}
+	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(decls, world)
+	p.FSRoots = worldFSRoots(decls, world)
+
+	// M19: a module qualifier names a project module. Record every module name
+	// and every import alias any file binds, so a qualified reference to a
+	// declaration in another module resolves exactly as the checker resolved
+	// it. A bare name is unaffected: the environment is consulted first.
+	p.Qualifiers = make(map[string]bool, len(cp.Modules))
+	for name := range cp.Modules {
+		p.Qualifiers[name] = true
+	}
+	for _, f := range cp.Files {
+		for qual := range f.Imports {
 			p.Qualifiers[qual] = true
 		}
 	}
-	blocks := syntax.BlockSites(src)
-	bi := 0
-	for _, d := range f.Decls {
-		switch x := d.(type) {
-		case *syntax.FnDecl:
-			bs, ok := takeBlock(blocks, &bi)
-			if !ok {
-				continue
+
+	seen := make(map[string]bool, len(cp.Funcs))
+	for _, f := range cp.Files {
+		if f.AST == nil {
+			continue
+		}
+		for _, d := range f.AST.Decls {
+			switch x := d.(type) {
+			case *syntax.FnDecl:
+				cf := cp.Funcs[x.Name]
+				if cf == nil || cf.File != f {
+					continue
+				}
+				fn, err := runtimeFunc(cf)
+				if err != nil {
+					return nil, err
+				}
+				if !seen[x.Name] {
+					p.Order = append(p.Order, fn)
+					seen[x.Name] = true
+				}
+				p.Fns[x.Name] = fn
+			case *syntax.RouteDecl:
+				name := syntax.EffectiveRouteName(x)
+				cf := cp.Funcs[name]
+				if cf == nil || cf.File != f {
+					continue
+				}
+				rt := projectRoute(cp, f, name)
+				if rt == nil {
+					continue
+				}
+				// A route is a function viewed from the HTTP altitude. Preserve
+				// its checked body with real positions, exactly as a fn body,
+				// so `belay run --route` executes through the same machinery.
+				params := cf.Params
+				if rt.BodyType != nil {
+					// T-1: the decoded JSON body binds as a synthetic parameter
+					// so the route body reads it like any other value.
+					params = append(append([]syntax.Param(nil), cf.Params...),
+						syntax.Param{Name: "body", Type: rt.BodyType})
+				}
+				rline, rcol := rt.BodyLine, rt.BodyCol
+				if rline == 0 {
+					rline, rcol = rt.Line, rt.Col
+				}
+				p.Routes = append(p.Routes, &Route{
+					Method:    rt.Method,
+					Path:      rt.Path,
+					BodyType:  rt.BodyType,
+					Contracts: rt.Contracts,
+					Fn: &Func{
+						Name:   name,
+						Params: params,
+						Return: rt.Return,
+						Body:   rt.Body,
+						Line:   rline,
+						Col:    rcol,
+					},
+				})
 			}
-			body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col)
-			if err != nil {
-				return nil, err
-			}
-			fn := &Func{
-				Name:       x.Name,
-				TypeParams: x.TypeParams,
-				Params:     x.Params,
-				Return:     x.Return,
-				Body:       body,
-				Line:       bs.Line,
-				Col:        bs.Col,
-			}
-			if _, seen := p.Fns[x.Name]; !seen {
-				p.Order = append(p.Order, fn)
-			}
-			p.Fns[x.Name] = fn
-		case *syntax.RouteDecl:
-			// A route is a function viewed from the HTTP altitude. Preserve
-			// its checked body with real positions, exactly as a fn body, so
-			// `belay run --route` executes through the same machinery.
-			bs, ok := takeBlock(blocks, &bi)
-			if !ok {
-				continue
-			}
-			body, err := syntax.ParseBody(bs.Text, bs.Line, bs.Col)
-			if err != nil {
-				return nil, err
-			}
-			params := x.Params
-			if x.BodyType != nil {
-				// T-1: the decoded JSON body binds as a synthetic parameter so
-				// the route body reads it like any other value. It is appended
-				// last; bindRouteArgs recognizes it by name and the declared
-				// schema, never by request text.
-				params = append(append([]syntax.Param(nil), x.Params...),
-					syntax.Param{Name: "body", Type: x.BodyType})
-			}
-			p.Routes = append(p.Routes, &Route{
-				Method:    x.Method,
-				Path:      x.Path,
-				BodyType:  x.BodyType,
-				Contracts: x.Contracts,
-				Fn: &Func{
-					Name:   syntax.EffectiveRouteName(x),
-					Params: params,
-					Return: x.Return,
-					Body:   body,
-					Line:   bs.Line,
-					Col:    bs.Col,
-				},
-			})
-		case *syntax.ForeignDecl:
-			p.Foreigns[x.Name] = x
 		}
 	}
 	return p, nil
+}
+
+// projectDecls flattens every parsed file's declarations in load order. The
+// project tables (types, bodies, worlds, authority) are built from it.
+func projectDecls(cp *construct.Program) []syntax.Decl {
+	var out []syntax.Decl
+	for _, f := range cp.Files {
+		if f.AST != nil {
+			out = append(out, f.AST.Decls...)
+		}
+	}
+	return out
+}
+
+// projectRoute finds the construct route named name declared in f.
+func projectRoute(cp *construct.Program, f *construct.File, name string) *construct.Route {
+	for _, rt := range cp.Routes {
+		if rt.File == f && rt.Name == name {
+			return rt
+		}
+	}
+	return nil
+}
+
+// runtimeFunc lowers one construct function into its runtime view. A body the
+// parser could not recover is refused here rather than executed as an empty
+// function.
+func runtimeFunc(cf *construct.Function) (*Func, *belayerr.Err) {
+	if cf.Body == nil {
+		return nil, belayerr.Parse(cf.Line, cf.Col, "function `"+cf.Name+"` has no parseable body")
+	}
+	line, col := cf.BodyLine, cf.BodyCol
+	if line == 0 {
+		line, col = cf.Line, cf.Col
+	}
+	return &Func{
+		Name:       cf.Name,
+		TypeParams: cf.TypeParams,
+		Params:     cf.Params,
+		Return:     cf.Return,
+		Body:       cf.Body,
+		Line:       line,
+		Col:        col,
+	}, nil
 }
 
 // Entry selects the run's entry point: the function named `main`, or the sole
@@ -268,19 +327,12 @@ func (p *Program) RouteNames() []string {
 	return names
 }
 
-// IsSelfQualifier reports whether name is this file's module name (or a
-// self-import alias). It is the runtime's one-file view of M19 qualification.
+// IsSelfQualifier reports whether name is a module qualifier in this program:
+// a module name or an import alias. The name is historical; the runtime no
+// longer distinguishes a self-qualifier from a cross-file one, because the
+// tables are project-wide.
 func (p *Program) IsSelfQualifier(name string) bool {
 	return p != nil && p.Qualifiers[name]
-}
-
-func takeBlock(blocks []syntax.BlockSite, i *int) (syntax.BlockSite, bool) {
-	if *i >= len(blocks) {
-		return syntax.BlockSite{}, false
-	}
-	bs := blocks[*i]
-	(*i)++
-	return bs, true
 }
 
 // interfaceKinds maps a Base interface to the gym family that implements it.
