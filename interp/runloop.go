@@ -2,9 +2,12 @@ package interp
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/belay-lang/belay/construct"
+	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -98,17 +101,261 @@ func bareVariantName(variant string) string {
 	return variant
 }
 
-// RunLoop executes the loop over the event sequence (IT-5 §4: state(n) =
-// fold(init, handle, events[0..n])). IMPLEMENTED IN THE NEXT INCREMENT —
-// this stub validates shapes and returns an honest not-implemented error.
+// RunLoop executes the loop over the event sequence (IT-5 §4:
+// state(n) = fold(init, handle, events[0..n])). Fuel ruling (ratified, §11):
+// each handled event is an independently bounded unit — the per-handler
+// budget resets around every handler invocation (option B).
 func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (LoopOutcome, error) {
-	out := LoopOutcome{}
+	out := LoopOutcome{Events: []LoopEvent{}}
 	if rl == nil {
 		return out, fmt.Errorf("runloop: nil loop info")
 	}
-	// FUEL RULING (ratified: "fuel per handler"): each handled event is an
-	// independently bounded unit — the per-handler budget resets at handler
-	// begin/end (option B); the run-wide counter is untouched for loops.
-	// Implemented in the next increment.
-	return out, fmt.Errorf("runloop %s: runtime not implemented yet (IT5-2b-ii)", rl.Name)
+	loop := LoopID{Name: rl.Name}
+	restore := in.withLoop(&loop)
+	defer restore()
+
+	state, err := in.runloopInit(p, rl)
+	if err != nil {
+		return out, err
+	}
+
+	draining := false
+	drained := 0
+	for _, ev := range events {
+		if ev.Variant == "Shutdown" {
+			draining = true
+			continue
+		}
+		if draining {
+			if drained >= rl.Drain {
+				return out, belayerr.DrainExceeded(rl.Line, rl.Col, rl.Name, drained, rl.Drain)
+			}
+			drained++
+		}
+		le, nextState, ferr := in.runloopHandleEvent(p, rl, state, ev)
+		if ferr != nil {
+			return out, ferr
+		}
+		out.Events = append(out.Events, le)
+		if le.OK {
+			state = nextState
+		}
+	}
+
+	// The drain phase: settle the loop's children (bounded by the in-flight
+	// work bound — the declared capacity, documented as such per IT-5 §3).
+	in.settleChildren(loop, rl.Capacity, rl.Line, rl.Col)
+	out.Drained = drained
+	out.Settled = len(in.gym.childrenOf(loop))
+	return out, nil
+}
+
+// runloopInit invokes the loop's init (pure — no Principal, no fuel reset of
+// its own beyond the run budget).
+func (in *Interp) runloopInit(p *Program, rl *RunloopInfo) (Value, error) {
+	var args []Value
+	if rl.Decl != nil && rl.Decl.Init != nil {
+		for _, a := range rl.Decl.Init.Args {
+			v, err := runloopLiteral(a)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, v)
+		}
+	}
+	return in.invokeByName(p, rl.InitFn, args)
+}
+
+// runloopHandleEvent dispatches one event: per-handler fuel reset (option B),
+// payload binding, invoke, Result ok/err folding.
+func (in *Interp) runloopHandleEvent(p *Program, rl *RunloopInfo, state Value, ev RawLoopEvent) (LoopEvent, Value, error) {
+	le := LoopEvent{Variant: ev.Variant}
+	handlerName, ok := rl.Arms[ev.Variant]
+	if !ok {
+		return le, state, fmt.Errorf("internal: runloop %s has no arm for variant %s (checker-guaranteed)", rl.Name, ev.Variant)
+	}
+	ti := p.Types[rl.Inbox]
+	if ti == nil {
+		return le, state, fmt.Errorf("internal: runloop %s inbox type %s is not indexed", rl.Name, rl.Inbox)
+	}
+	ci := ti.Case(ev.Variant)
+
+	// Per-handler fuel reset (option B, IT-5 §11): snapshot both, zero the
+	// steps (keep the configured fuel), invoke, capture the used delta, restore.
+	fuelSnap, stepsSnap := in.fuel, in.steps
+	in.steps = 0
+	restore := func() { in.fuel, in.steps = fuelSnap, stepsSnap }
+
+	args := []Value{state}
+	if ci != nil {
+		for i, pt := range ci.PayloadTypes {
+			key := ev.Variant
+			if i < len(ci.PayloadNames) && ci.PayloadNames[i] != "" {
+				key = ci.PayloadNames[i]
+			}
+			v, berr := bindEventPayload(pt, ev.Fields[key])
+			if berr != nil {
+				restore()
+				return le, state, berr
+			}
+			args = append(args, v)
+		}
+	}
+	res, ierr := in.invokeByName(p, handlerName, args)
+	used := in.steps
+	restore()
+	if ierr != nil {
+		return le, state, ierr
+	}
+	le.FuelUsed = used
+	ok, payload, rerr := splitResult(res)
+	if rerr != nil {
+		return le, state, rerr
+	}
+	if !ok {
+		le.OK = false // terminal rejection per §6: state unchanged, folding continues
+		return le, state, nil
+	}
+	le.OK = true
+	return le, payload, nil
+}
+
+// splitResult folds a handler's Result value: ok yields the new state, err is a
+// terminal rejection whose state is unchanged (IT-5 §6).
+func splitResult(v Value) (bool, Value, error) {
+	ev, ok := v.(EnumValue)
+	if !ok || ev.Type != baseResultType {
+		return false, nil, fmt.Errorf("internal: runloop handler returned %s, not Result<state, E> (checker-guaranteed)", typeLabelOf(v))
+	}
+	switch ev.Case {
+	case "ok":
+		ps := ev.PayloadValues()
+		if len(ps) == 0 {
+			return false, nil, fmt.Errorf("internal: Result.ok carried no payload (checker-guaranteed)")
+		}
+		return true, ps[0], nil
+	case "err":
+		return false, nil, nil
+	default:
+		return false, nil, fmt.Errorf("internal: Result carried case %q (checker-guaranteed)", ev.Case)
+	}
+}
+
+// typeLabelOf names a value's runtime shape for an internal-diagnostic message.
+func typeLabelOf(v Value) string {
+	if v == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+// runloopLiteral materializes one simple init argument (a string or integer
+// literal, syntax.Arg's only literal kinds).
+func runloopLiteral(a syntax.Arg) (Value, error) {
+	if a.Kind == syntax.ArgLiteral && a.Lit == syntax.LitString {
+		return StringValue(a.Value), nil
+	}
+	if a.Kind == syntax.ArgLiteral && a.Lit == syntax.LitInt {
+		n, err := strconv.ParseInt(a.Value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("runloop init argument %q is not a 64-bit integer", a.Value)
+		}
+		return IntValue(n), nil
+	}
+	return nil, fmt.Errorf("runloop init argument %q is not a literal; init binds literals only", a.Canonical())
+}
+
+// bindEventPayload converts one raw JSON field into the typed Value the
+// payload's *syntax.Type demands. Model: bindRequestValue (interp/route.go).
+func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
+	if pt == nil {
+		return nil, fmt.Errorf("runloop event payload has no declared type")
+	}
+	if pt.Kind != syntax.TypeName || len(pt.Args) == 0 {
+		switch {
+		case pt.Kind == syntax.TypeName && pt.Name == "Int":
+			return bindEventInt(raw)
+		case pt.Kind == syntax.TypeName && pt.Name == "String":
+			s, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("runloop event payload is not a String: %T", raw)
+			}
+			return StringValue(s), nil
+		case pt.Kind == syntax.TypeName && pt.Name == "Bool":
+			b, ok := raw.(bool)
+			if !ok {
+				return nil, fmt.Errorf("runloop event payload is not a Bool: %T", raw)
+			}
+			return BoolValue(b), nil
+		case pt.Kind == syntax.TypeName && pt.Name == "Time":
+			s, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("runloop event payload is not a Time string: %T", raw)
+			}
+			return StringValue(s), nil
+		}
+		return nil, fmt.Errorf("runloop event payload has type `%s`, which is not event-bindable", pt.String())
+	}
+	// A named generic head: unwrap Tainted<T>, and bind List<T> elementwise.
+	switch pt.Name {
+	case "Tainted":
+		return bindEventPayload(pt.Args[0], raw)
+	case "List":
+		items, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("runloop event payload is not a List: %T", raw)
+		}
+		out := make(ListValue, 0, len(items))
+		for i, item := range items {
+			v, err := bindEventPayload(pt.Args[0], item)
+			if err != nil {
+				return nil, fmt.Errorf("runloop event payload element %d: %w", i, err)
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("runloop event payload has type `%s`, which is not event-bindable", pt.String())
+}
+
+// bindEventInt accepts the integer shapes a JSON decoder can hand over.
+func bindEventInt(raw any) (Value, error) {
+	switch n := raw.(type) {
+	case int:
+		return IntValue(n), nil
+	case int64:
+		return IntValue(n), nil
+	case float64:
+		if math.Trunc(n) != n || n < math.MinInt64 || n > math.MaxInt64 {
+			return nil, fmt.Errorf("runloop event payload is not an integer: %v", n)
+		}
+		return IntValue(int64(n)), nil
+	case string:
+		v, err := strconv.ParseInt(n, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("runloop event payload is not an Int: %q", n)
+		}
+		return IntValue(v), nil
+	default:
+		return nil, fmt.Errorf("runloop event payload is not an Int: %T", raw)
+	}
+}
+
+// invokeByName invokes a named fn with positional Values through the one
+// function-call path (invoke).
+func (in *Interp) invokeByName(p *Program, name string, args []Value) (Value, error) {
+	if name == "" {
+		return nil, fmt.Errorf("runloop: empty function name")
+	}
+	fn := p.Fns[name]
+	if fn == nil {
+		return nil, belayerr.Runtime(0, 0,
+			"runloop names `"+name+"`, which is not a declared function",
+			"the checker validates runloop handler and init names; this is an internal seam")
+	}
+	v, err := in.invoke(fn, args, fn.Line, fn.Col)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
 }

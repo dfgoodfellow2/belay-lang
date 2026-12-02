@@ -1,9 +1,13 @@
 package interp
 
 import (
+	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
+
+	belayerr "github.com/belay-lang/belay/errors"
 )
 
 // runloopFixture is one complete declared runloop: a declared inbox enum, a
@@ -80,26 +84,240 @@ func TestProgramRunloopsWiring(t *testing.T) {
 	}
 }
 
-// TestRunLoopStubIsHonest pins the typed seam end-to-end: the stub accepts the
-// shapes, rejects nil loop info, and otherwise names the runloop in an honest
-// not-implemented error rather than pretending to have run the events.
-func TestRunLoopStubIsHonest(t *testing.T) {
+// runloopGreenFixture is the runtime fixture: an inbox with two payload
+// variants, a durable state record, an init, and handlers that fold state
+// through Result.ok or reject with Result.err. `place` adds a non-negative p;
+// a negative p is a terminal rejection. `paid` succeeds only against the
+// initial state (open == 0), so it can observe whether a rejection moved it.
+const runloopGreenFixture = `module orders exposing (boot)
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  when is_negative(p) {
+    Result.err(DeskError.Busy)
+  } else {
+    Result.ok(OrderDesk(open: desk.open + p))
+  }
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  when is_zero(desk.open) {
+    Result.ok(desk)
+  } else {
+    Result.err(DeskError.Busy)
+  }
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// runloopFuelFixture adds a recursive burn so one handler can exhaust the
+// per-handler budget deterministically while the run's own budget is small.
+const runloopFuelFixture = `module orders exposing (boot)
+
+enum OrderMsg {
+  Placed(p: Int)
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn burn(n: Int) -> Int
+{
+  when is_zero(n) { 0 } else { burn(n - 1) }
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  let n = burn(p)
+  Result.ok(desk)
+}
+
+enum DeskError {
+  Busy
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+}
+`
+
+// newRunloopInterp loads src and returns the program plus a fresh interpreter.
+func newRunloopInterp(t *testing.T, src string) (*Program, *Interp) {
+	t.Helper()
+	prog := loadSource(t, src)
+	if len(prog.Runloops) != 1 {
+		t.Fatalf("Runloops = %d, want 1", len(prog.Runloops))
+	}
+	return prog, New(prog, NewGym(1, io.Discard), Options{})
+}
+
+// TestRunLoopNilInfo pins the one honest refusal: a nil loop view has no
+// declared arguments to run.
+func TestRunLoopNilInfo(t *testing.T) {
 	prog := &Program{Runloops: []*RunloopInfo{{Name: "orders"}}}
 	in := New(prog, NewGym(1, io.Discard), Options{})
-
 	if _, err := in.RunLoop(prog, nil, nil); err == nil || !strings.Contains(err.Error(), "nil loop info") {
 		t.Fatalf("RunLoop(nil) error = %v, want nil loop info refusal", err)
 	}
+}
 
-	out, err := in.RunLoop(prog, prog.Runloops[0], []RawLoopEvent{{Variant: "Placed"}})
+// TestRunLoopReplayDeterministic pins IT-5 §4: the same event trace folds to a
+// byte-identical outcome on every replay.
+func TestRunLoopReplayDeterministic(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	events := []RawLoopEvent{
+		{Variant: "Paid", Fields: map[string]any{"id": 9}},
+		{Variant: "Placed", Fields: map[string]any{"p": 2}},
+		{Variant: "Shutdown"},
+	}
+	first, err := in.RunLoop(prog, prog.Runloops[0], events)
+	if err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	second, err := in.RunLoop(prog, prog.Runloops[0], events)
+	if err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("replay diverged:\nfirst  = %+v\nsecond = %+v", first, second)
+	}
+	if len(first.Events) != 2 || !first.Events[0].OK || !first.Events[1].OK {
+		t.Fatalf("events = %+v, want two ok events", first.Events)
+	}
+}
+
+// TestRunLoopBoundedDrain pins the drain phase: events after Shutdown are
+// dispatched up to at_most(D), and the outcome records them.
+func TestRunLoopBoundedDrain(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	events := []RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": 1}},
+		{Variant: "Shutdown"},
+		{Variant: "Placed", Fields: map[string]any{"p": 2}},
+		{Variant: "Placed", Fields: map[string]any{"p": 3}},
+	}
+	out, err := in.RunLoop(prog, prog.Runloops[0], events)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(out.Events) != 3 {
+		t.Fatalf("handled events = %d, want 3 (one before shutdown, two drained)", len(out.Events))
+	}
+	if out.Drained != 2 {
+		t.Errorf("Drained = %d, want 2", out.Drained)
+	}
+	if out.Settled < 0 {
+		t.Errorf("Settled = %d, want recorded (non-negative)", out.Settled)
+	}
+	for _, e := range out.Events {
+		if !e.OK {
+			t.Errorf("event %s was not ok", e.Variant)
+		}
+	}
+}
+
+// TestRunLoopHandlerErrKeepsState pins §6: a handler rejection is terminal for
+// that event and leaves the folded state untouched, so the next handler still
+// sees it.
+func TestRunLoopHandlerErrKeepsState(t *testing.T) {
+	prog, in := newRunloopInterp(t, runloopGreenFixture)
+	events := []RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": -5}}, // rejected
+		{Variant: "Paid", Fields: map[string]any{"id": 1}},   // ok only if state is still 0
+	}
+	out, err := in.RunLoop(prog, prog.Runloops[0], events)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(out.Events) != 2 {
+		t.Fatalf("events = %d, want 2", len(out.Events))
+	}
+	if out.Events[0].OK {
+		t.Fatal("rejecting handler reported OK")
+	}
+	if !out.Events[1].OK {
+		t.Fatal("state moved on rejection: the next handler saw a non-initial state")
+	}
+}
+
+// TestRunLoopPerHandlerFuel pins option B: a handler that exhausts the fresh
+// per-handler budget surfaces E_FUEL rather than borrowing the run's budget.
+func TestRunLoopPerHandlerFuel(t *testing.T) {
+	prog := loadSource(t, runloopFuelFixture)
+	in := New(prog, NewGym(1, io.Discard), Options{Fuel: 20})
+	out, err := in.RunLoop(prog, prog.Runloops[0], []RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": 100}},
+	})
 	if err == nil {
-		t.Fatal("RunLoop succeeded over a not-implemented runtime")
+		t.Fatalf("run succeeded (outcome %+v), want a fuel exhaustion", out)
 	}
-	if !strings.Contains(err.Error(), "orders") || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("error = %q, want the loop name and not-implemented marker", err)
+	var be *belayerr.Err
+	if !errors.As(err, &be) || be.Code != belayerr.EFuel {
+		t.Fatalf("error = %v, want E_FUEL", err)
 	}
-	if len(out.Events) != 0 {
-		t.Errorf("stub outcome carried %d events, want none", len(out.Events))
+}
+
+// TestRunLoopDrainExceeded pins the fail-closed drain ceiling: a third arrival
+// after Shutdown with at_most(1) is E_DRAIN_EXCEEDED, never a silent drop.
+func TestRunLoopDrainExceeded(t *testing.T) {
+	prog := loadSource(t, runloopGreenFixture)
+	rl := *prog.Runloops[0]
+	rl.Drain = 1
+	in := New(prog, NewGym(1, io.Discard), Options{})
+	out, err := in.RunLoop(prog, &rl, []RawLoopEvent{
+		{Variant: "Shutdown"},
+		{Variant: "Placed", Fields: map[string]any{"p": 1}},
+		{Variant: "Placed", Fields: map[string]any{"p": 2}},
+	})
+	if err == nil {
+		t.Fatalf("run succeeded (outcome %+v), want E_DRAIN_EXCEEDED", out)
+	}
+	var be *belayerr.Err
+	if !errors.As(err, &be) || be.Code != belayerr.EDrainExceeded {
+		t.Fatalf("error = %v, want E_DRAIN_EXCEEDED", err)
 	}
 }
 

@@ -146,6 +146,12 @@ const (
 	// `check` remains the only green door in this batch.
 	ERunloopRuntime Code = "E_RUNLOOP_RUNTIME"
 
+	// EDrainExceeded reports a shutdown drain that admitted more event
+	// arrivals than the loop's declared `drain at_most(D)` bound. The bound is
+	// a fail-closed ceiling, not a clamp: the run stops rather than silently
+	// dropping admitted events.
+	EDrainExceeded Code = "E_DRAIN_EXCEEDED"
+
 	// EClaim reports a field claim that the checker can prove false at a
 	// construction site. The context (branch assumptions, inlined lets, and
 	// previously proven field invariants) proves the negation of the claim;
@@ -1049,6 +1055,17 @@ func RunloopRuntime(line, col int, name string) *Err {
 			"`belay check` is the only green door today: it validates every runloop row (IT5-1c)",
 			"`run`, `build`, and `serve` refuse a runloop rather than execute a declaration with no runtime",
 			"the runtime batch (IT5-2) lifts this refusal; use `belay check` until then",
+		})
+}
+
+// DrainExceeded builds the E_DRAIN_EXCEEDED diagnostic for a runloop whose
+// bounded shutdown drain admitted more events than `at_most(bound)` allows.
+func DrainExceeded(line, col int, name string, drained, bound int) *Err {
+	return newErr(EDrainExceeded, line, col,
+		"runloop `"+name+"`: the bounded drain exceeded `at_most("+strconv.Itoa(bound)+")` ("+strconv.Itoa(drained)+" drained)", []string{
+			"the drain bound is the declared `drain at_most(D)` ceiling on events admitted after Shutdown",
+			"every admitted event is handled deterministically; the bound is never a silent drop",
+			"raise the loop's `drain at_most(...)` bound if the arrival rate is genuinely higher",
 		})
 }
 
