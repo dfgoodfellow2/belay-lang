@@ -44,6 +44,11 @@ type File struct {
 	// module's own name) to the imported module. A qualified reference
 	// resolves only through this table, or through the file's own module.
 	Imports map[string]*Module
+	// PackImports maps each `use pack ... as ALIAS` qualifier to the pack's
+	// two-segment name. A pack is a unit of modules, not one module, so its
+	// alias cannot live in Imports; a citation `alias.item` resolves through
+	// this table and then through the pack's own modules (PK-3).
+	PackImports map[string]string
 }
 
 // Module is one file's namespace. Exposure is explicit only: a module exposes
@@ -55,7 +60,37 @@ type Module struct {
 	Exposes []string
 	Items   map[string]string // declared name -> declaration kind
 
+	// Pack and PackName carry pack provenance for a module admitted from a
+	// pack: Pack is `name@version`, PackName is the two-segment name. Both are
+	// empty for a consumer module. Resolution diagnostics read them to name the
+	// pack that owns an exposure or collision (PK-3).
+	Pack     string
+	PackName string
+
 	exposeSet map[string]bool
+}
+
+// AnnotatePack records the pack a module was admitted from. A consumer module
+// leaves both fields empty; calling AnnotatePack with empty strings is a no-op
+// that preserves the consumer provenance.
+func (m *Module) AnnotatePack(pack, packName string) {
+	if m == nil {
+		return
+	}
+	m.Pack = pack
+	m.PackName = packName
+}
+
+// PackRef returns the module's `name@version` provenance, falling back to the
+// two-segment pack name when the version is unknown.
+func (m *Module) PackRef() string {
+	if m == nil {
+		return ""
+	}
+	if m.Pack != "" {
+		return m.Pack
+	}
+	return m.PackName
 }
 
 // ExposesItem reports whether name is visible to another module.
@@ -154,6 +189,10 @@ type Program struct {
 	// Modules maps a module name to its registration. Duplicates are
 	// E_COLLISION and the first declaration wins.
 	Modules map[string]*Module
+	// PackModules maps a pack's two-segment name to the modules admitted from
+	// that pack. A pack is a unit of modules; an alias resolves to the set,
+	// and ResolvePackItem picks the module that declares the cited item.
+	PackModules map[string][]*Module
 	// DeclModules maps a top-level declaration name to the module that owns
 	// it: the provenance side of the one shared dictionary.
 	DeclModules map[string]string
@@ -192,6 +231,11 @@ type FileContext struct {
 	Imports     map[string]*Module
 	Modules     map[string]*Module
 	DeclModules map[string]string
+	// PackImports maps a `use pack ... as ALIAS` qualifier to the pack's
+	// two-segment name; PackModules maps that name to the pack's modules.
+	// Together they are the citation door for `<alias>.<item>` (PK-3).
+	PackImports map[string]string
+	PackModules map[string][]*Module
 }
 
 // QualifierModule resolves a qualifier (`users` or an alias from `use users as
@@ -218,6 +262,100 @@ func (mc *FileContext) KnownModule(head string) bool {
 	return ok
 }
 
+// IsPackAlias reports whether head is a `use pack ... as ALIAS` qualifier in
+// this file. A pack alias is a citation door, not a module import: the pack is
+// a unit of modules, so the alias never appears in Imports.
+func (mc *FileContext) IsPackAlias(head string) bool {
+	if mc == nil {
+		return false
+	}
+	_, ok := mc.PackImports[head]
+	return ok
+}
+
+// PackAliasOf returns the two-segment pack name a qualifier names, or "" when
+// the qualifier is not a pack alias.
+func (mc *FileContext) PackAliasOf(head string) string {
+	if mc == nil {
+		return ""
+	}
+	return mc.PackImports[head]
+}
+
+// packAliasIn returns the alias a file uses for the named pack, or "". When a
+// file somehow admits one pack under two aliases the lexicographically first
+// wins, so diagnostics are deterministic.
+func packAliasIn(imports map[string]string, packName string) string {
+	best := ""
+	for alias, pn := range imports {
+		if pn != packName {
+			continue
+		}
+		if best == "" || alias < best {
+			best = alias
+		}
+	}
+	return best
+}
+
+// ResolvePackItem resolves one `<alias>.<item>` citation against the pack the
+// alias names. A pack is a unit of modules, so resolution searches every module
+// admitted from that pack and the first that declares item owns it.
+//
+// The alias is the only door to a pack's items. Exposure is still the pack
+// author's decision: an unexposed item is E_PRIVATE carrying the pack
+// provenance (only the pack author can widen the expose list). A name no module
+// in the pack declares is E_UNMATCHED_WORD naming the pack and its exposed
+// candidates. A qualifier that is not a pack alias in this file returns
+// (nil, "", nil), letting the caller fall through to ordinary module resolution.
+func (mc *FileContext) ResolvePackItem(alias, item string, line, col int) (*Module, string, *belayerr.Err) {
+	if mc == nil {
+		return nil, "", nil
+	}
+	packName, ok := mc.PackImports[alias]
+	if !ok {
+		return nil, "", nil
+	}
+	mods := mc.PackModules[packName]
+
+	var declaring *Module
+	candidates := make([]string, 0)
+	for _, m := range mods {
+		if m == nil {
+			continue
+		}
+		for _, exposed := range m.ExposableItems() {
+			if m.ExposesItem(exposed) {
+				candidates = append(candidates, exposed)
+			}
+		}
+		if declaring == nil {
+			if _, exists := m.Items[item]; exists {
+				declaring = m
+			}
+		}
+	}
+	sort.Strings(candidates)
+
+	if declaring == nil {
+		ref := packName
+		if len(mods) > 0 {
+			ref = mods[0].PackRef()
+		}
+		return nil, "", belayerr.UnknownPackItem(line, col, alias, ref, item, candidates)
+	}
+	kind := declaring.Items[item]
+	if !isModuleExposable(kind) {
+		return declaring, kind, NonExposedPackDiagnostic(
+			line, col, alias, declaring.Name, item, kind, declaring.PackRef())
+	}
+	if !declaring.ExposesItem(item) {
+		return declaring, kind, belayerr.PackPrivate(
+			line, col, alias+"."+item, declaring.Name, item, declaring.PackRef())
+	}
+	return declaring, kind, nil
+}
+
 // Owner returns the module that declares name, or "" when the name is not a
 // project declaration.
 func (mc *FileContext) Owner(name string) string {
@@ -231,14 +369,23 @@ func (mc *FileContext) Owner(name string) string {
 // by another module must carry its qualifier, so the unqualified spelling is
 // E_PRIVATE. Foreigns are project-scoped seams and are exempt. A nil context
 // (the legacy single-file view) never reports.
+//
+// A name owned by a pack module keeps the refusal but names the pack and the
+// alias that is the only legal citation: a bare pack item does not resolve even
+// when the shared dictionary knows it (PK-3).
 func (mc *FileContext) ResolveUnqualified(line, col int, name string, foreign bool) *belayerr.Err {
 	if mc == nil || foreign {
 		return nil
 	}
-	if owner := mc.Owner(name); owner != "" && owner != mc.Current {
-		return belayerr.UnqualifiedCrossModule(line, col, name, owner)
+	owner := mc.Owner(name)
+	if owner == "" || owner == mc.Current {
+		return nil
 	}
-	return nil
+	if mod := mc.Modules[owner]; mod != nil && mod.PackRef() != "" {
+		return belayerr.PackUnqualified(
+			line, col, name, mod.Name, mod.PackRef(), packAliasIn(mc.PackImports, mod.PackName))
+	}
+	return belayerr.UnqualifiedCrossModule(line, col, name, owner)
 }
 
 // Context builds the neutral resolution view for one file.
@@ -251,6 +398,8 @@ func (p *Program) Context(f *File) *FileContext {
 		Imports:     f.Imports,
 		Modules:     p.Modules,
 		DeclModules: p.DeclModules,
+		PackImports: f.PackImports,
+		PackModules: p.PackModules,
 	}
 }
 
@@ -329,9 +478,15 @@ func (p *Program) resolveTargetAt(f *File, callee, targetHint string, line, col 
 	if !hasDot {
 		// An unqualified name that belongs to another module is E_PRIVATE:
 		// the shared dictionary resolved it, and the provenance rule then
-		// requires the qualified spelling.
+		// requires the qualified spelling. A pack-owned name keeps the refusal
+		// but names the pack alias, the only legal citation (PK-3).
 		if f != nil && f.Module != nil {
 			if owner := p.DeclModules[bare]; owner != "" && owner != f.Module.Name {
+				if mod := p.Modules[owner]; mod != nil && mod.PackRef() != "" {
+					return bare, true, belayerr.PackUnqualified(
+						line, col, bare, mod.Name, mod.PackRef(),
+						packAliasIn(f.PackImports, mod.PackName))
+				}
 				return bare, true, belayerr.UnqualifiedCrossModule(line, col, bare, owner)
 			}
 		}
@@ -369,12 +524,19 @@ func (m *Module) ResolveItem(current string, line, col int, qualifier, item stri
 	}
 	kind, ok := m.Items[item]
 	if !ok {
+		if m.PackRef() != "" {
+			return "", belayerr.UnknownPackItem(
+				line, col, m.Name, m.PackRef(), item, m.ExposableItems())
+		}
 		return "", belayerr.UnknownModuleItem(line, col, m.Name, item, m.ExposableItems())
 	}
 	if !isModuleExposable(kind) {
-		return kind, NonExposedDiagnostic(line, col, qualifier, m.Name, item, kind)
+		return kind, NonExposedPackDiagnostic(line, col, qualifier, m.Name, item, kind, m.PackRef())
 	}
 	if !m.ExposesItem(item) && m.Name != current {
+		if m.PackRef() != "" {
+			return kind, belayerr.PackPrivate(line, col, qualifier+"."+item, m.Name, item, m.PackRef())
+		}
 		return kind, belayerr.Private(line, col, qualifier+"."+item, m.Name, item)
 	}
 	return kind, nil
@@ -411,6 +573,17 @@ func NonExposedDiagnostic(line, col int, qualifier, module, item, kind string) *
 		why = "capability vocabulary is project-wide (M18), not module-scoped"
 	}
 	e.Hints = append([]string{why}, e.Hints...)
+	return e
+}
+
+// NonExposedPackDiagnostic is NonExposedDiagnostic with the pack provenance
+// prepended: a non-exposable item cited through a pack alias names the pack, so
+// the reader can see whose declaration it is and why it is not a module item.
+func NonExposedPackDiagnostic(line, col int, qualifier, module, item, kind, pack string) *belayerr.Err {
+	e := NonExposedDiagnostic(line, col, qualifier, module, item, kind)
+	if pack != "" {
+		e.Hints = append([]string{"pack item: " + pack + " (module " + module + ")"}, e.Hints...)
+	}
 	return e
 }
 

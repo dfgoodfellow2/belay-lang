@@ -1709,6 +1709,11 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 	if c.module != nil {
 		if head, rest, tail := splitHead(x.Name); tail {
 			if _, inScope := scope.Lookup(head); !inScope {
+				if c.module.IsPackAlias(head) {
+					if typ, handled := c.checkPackQualifiedValue(scope, head, rest, x); handled {
+						return typ
+					}
+				}
 				if mod := c.module.QualifierModule(head); mod != nil {
 					if typ, handled := c.checkQualifiedValue(mod, head, rest, x); handled {
 						return typ
@@ -1774,8 +1779,9 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 }
 
 // checkQualifiedCall resolves a call whose callee is `module.item` or
-// `module.Enum.case` (M19). It reports the qualified-access diagnostics itself
-// and returns handled=true when the callee is module-shaped; handled=false lets
+// `module.Enum.case` (M19), or a pack citation `alias.item` / `alias.Enum.case`
+// (PK-3). It reports the qualified-access diagnostics itself and returns
+// handled=true when the callee is module- or pack-shaped; handled=false lets
 // the ordinary paths handle a capability method, a field path, or a type
 // namespace.
 func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, expected Type) (bool, Type) {
@@ -1791,6 +1797,13 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 	if _, inScope := scope.Lookup(head); inScope {
 		return false, Type{}
 	}
+	// A pack alias is a citation door, not a module import: route it through
+	// the pack's admitted modules before the module import table can see the
+	// qualifier. The alias and a module import cannot share one head (the
+	// parser reserves the qualifier namespace), so this order is exact.
+	if c.module.IsPackAlias(head) {
+		return c.checkPackQualifiedCall(fs, scope, x, sym, head, rest, expected)
+	}
 	mod := c.module.QualifierModule(head)
 	if mod == nil {
 		if c.module.KnownModule(head) {
@@ -1799,46 +1812,96 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 		}
 		return false, Type{}
 	}
+	return c.checkQualifiedMember(fs, scope, x, sym, mod, head, rest, expected)
+}
+
+// checkQualifiedMember resolves `module.item` or `module.Enum.case` against an
+// already-resolved module. Both the ordinary import path and the pack citation
+// path share it: only the door differs, the item rules are one dictionary.
+func (c *checker) checkQualifiedMember(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, mod *Module, qualifier, rest string, expected Type) (bool, Type) {
 	// `module.Enum.case(...)`: the item is the enum, the tail names a case.
 	if strings.Contains(rest, ".") {
 		item, caseName, _ := splitHead(rest)
-		kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, head, item)
+		kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, qualifier, item)
 		if rerr != nil {
 			c.add(rerr)
 			return true, UnknownType()
 		}
 		if kind != "enum" {
-			c.add(belayerr.Private(sym.Line, sym.Col, head+"."+item, mod.Name, item))
+			c.add(belayerr.Private(sym.Line, sym.Col, qualifier+"."+item, mod.Name, item))
 			return true, UnknownType()
 		}
-		td := c.types[item]
-		if td == nil || td.Kind != "enum" {
-			return true, UnknownType()
-		}
-		inner := &syntax.CallBodyExpr{
-			Callee: &syntax.SymExpr{Name: item + "." + caseName, Line: sym.Line, Col: sym.Col},
-			Args:   x.Args,
-			Line:   x.Line,
-			Col:    x.Col,
-		}
-		return true, c.checkEnumConstruction(fs, scope, inner, td, caseName, expected)
+		return c.checkQualifiedEnumCase(fs, scope, x, sym, qualifier, item, caseName, expected)
 	}
 
-	kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, head, rest)
+	kind, rerr := mod.ResolveItem(c.module.Current, sym.Line, sym.Col, qualifier, rest)
 	if rerr != nil {
 		c.add(rerr)
 		return true, UnknownType()
 	}
+	return true, c.checkQualifiedItem(fs, scope, x, sym, mod, qualifier, rest, kind, expected)
+}
 
+// checkPackQualifiedCall resolves a call cited through a pack alias. The alias
+// names the pack, not a module; ResolvePackItem finds the admitted module that
+// declares the item and enforces that pack author's expose list. Once the
+// module is known, dispatch is identical to an imported module's.
+func (c *checker) checkPackQualifiedCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, alias, rest string, expected Type) (bool, Type) {
+	if strings.Contains(rest, ".") {
+		item, caseName, _ := splitHead(rest)
+		mod, kind, rerr := c.module.ResolvePackItem(alias, item, sym.Line, sym.Col)
+		if rerr != nil {
+			c.add(rerr)
+			return true, UnknownType()
+		}
+		if kind != "enum" {
+			c.add(belayerr.Private(sym.Line, sym.Col, alias+"."+item, mod.Name, item))
+			return true, UnknownType()
+		}
+		return c.checkQualifiedEnumCase(fs, scope, x, sym, alias, item, caseName, expected)
+	}
+
+	mod, kind, rerr := c.module.ResolvePackItem(alias, rest, sym.Line, sym.Col)
+	if rerr != nil {
+		c.add(rerr)
+		return true, UnknownType()
+	}
+	if mod == nil {
+		return true, UnknownType()
+	}
+	return true, c.checkQualifiedItem(fs, scope, x, sym, mod, alias, rest, kind, expected)
+}
+
+// checkQualifiedEnumCase constructs `qualifier.Enum.case(...)` once the item is
+// known to be an exposed enum. The qualified spelling stays in the diagnostic
+// hint, so a pack citation names the alias the reader wrote.
+func (c *checker) checkQualifiedEnumCase(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, qualifier, item, caseName string, expected Type) (bool, Type) {
+	td := c.types[item]
+	if td == nil || td.Kind != "enum" {
+		return true, UnknownType()
+	}
+	inner := &syntax.CallBodyExpr{
+		Callee: &syntax.SymExpr{Name: item + "." + caseName, Line: sym.Line, Col: sym.Col},
+		Args:   x.Args,
+		Line:   x.Line,
+		Col:    x.Col,
+	}
+	return true, c.checkEnumConstruction(fs, scope, inner, td, caseName, expected)
+}
+
+// checkQualifiedItem dispatches one resolved module item. `qualifier` is the
+// spelling the source used (`module` or a pack alias); `item` is the bare
+// declaration name.
+func (c *checker) checkQualifiedItem(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, mod *Module, qualifier, item, kind string, expected Type) Type {
 	switch kind {
 	case "fn":
-		sig := c.sigs[rest]
+		sig := c.sigs[item]
 		// A qualified generic call needs the same inference as a bare one:
 		// its declared parameters mention abstract type variables, so check
 		// the concrete arguments, infer the combination, and record the
 		// project-wide instantiation for monomorphization.
 		if sig != nil && len(sig.TypeParams) > 0 {
-			return true, c.checkGenericCall(fs, scope, x, sig, sym.Name, rest)
+			return c.checkGenericCall(fs, scope, x, sig, sym.Name, item)
 		}
 		for i, arg := range x.Args {
 			want := UnknownType()
@@ -1852,27 +1915,31 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 		}
 		// Callee keeps the qualified spelling (provenance); Target is the bare
 		// shared-dictionary entry the project resolves.
-		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: sym.Name, Target: rest, Line: x.Line, Col: x.Col})
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: sym.Name, Target: item, Line: x.Line, Col: x.Col})
 		if sig != nil {
-			return true, sig.Return
+			return sig.Return
 		}
-		return true, UnknownType()
+		return UnknownType()
 	case "type":
-		if td := c.types[rest]; td != nil && td.Kind == "struct" {
-			return true, c.checkConstruction(fs, scope, x, td)
+		if td := c.types[item]; td != nil && td.Kind == "struct" {
+			return c.checkConstruction(fs, scope, x, td)
 		}
-		return true, UnknownType()
+		return UnknownType()
 	case "enum":
-		c.add(belayerr.Construction(x.Line, x.Col, rest,
-			"`"+rest+"` is an enum; construct one of its cases",
-			"write `"+head+"."+rest+"."+firstCaseName(c.types[rest])+"(...)`"))
-		return true, UnknownType()
+		c.add(belayerr.Construction(x.Line, x.Col, item,
+			"`"+item+"` is an enum; construct one of its cases",
+			"write `"+qualifier+"."+item+"."+firstCaseName(c.types[item])+"(...)`"))
+		return UnknownType()
 	}
-	return true, UnknownType()
+	return UnknownType()
 }
 
 // checkQualifiedValue resolves a module-qualified value symbol (M19), such as a
 // nullary enum case `module.State.guest` or a type name used as a value.
+//
+// A pack citation (`alias.item`) resolves the item through FileContext, which
+// finds the admitted module and enforces that pack author's expose list. The
+// resulting enum/type handling is the same one-dictionary rule as an import.
 func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *syntax.SymExpr) (Type, bool) {
 	if strings.Contains(rest, ".") {
 		item, caseName, _ := splitHead(rest)
@@ -1882,7 +1949,7 @@ func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *sy
 			return UnknownType(), true
 		}
 		if kind != "enum" {
-			c.add(construct.NonExposedDiagnostic(x.Line, x.Col, qualifier, mod.Name, item, kind))
+			c.add(construct.NonExposedPackDiagnostic(x.Line, x.Col, qualifier, mod.Name, item, kind, mod.PackRef()))
 			return UnknownType(), true
 		}
 		td := c.types[item]
@@ -1917,6 +1984,26 @@ func (c *checker) checkQualifiedValue(mod *Module, qualifier, rest string, x *sy
 	}
 	// A type used as a value stays opaque, exactly like the unqualified path.
 	return UnknownType(), true
+}
+
+// checkPackQualifiedValue resolves `alias.item` (and `alias.Enum.case`) as a
+// value cited through a pack alias. The alias is resolved first: a citation
+// that no admitted module owns is the pack's E_UNMATCHED_WORD, not a generic
+// unmatched symbol. An unexposed item keeps the pack provenance on E_PRIVATE.
+func (c *checker) checkPackQualifiedValue(scope *Scope, qualifier, rest string, x *syntax.SymExpr) (Type, bool) {
+	item := rest
+	if i := strings.Index(rest, "."); i >= 0 {
+		item = rest[:i]
+	}
+	mod, _, rerr := c.module.ResolvePackItem(qualifier, item, x.Line, x.Col)
+	if rerr != nil {
+		c.add(rerr)
+		return UnknownType(), true
+	}
+	if mod == nil {
+		return UnknownType(), false
+	}
+	return c.checkQualifiedValue(mod, qualifier, rest, x)
 }
 
 // firstCaseName returns an enum's first declared case for a construction hint.

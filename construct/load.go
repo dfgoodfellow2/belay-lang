@@ -1,6 +1,9 @@
 package construct
 
 import (
+	"strings"
+
+	"github.com/belay-lang/belay/builtins"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -14,6 +17,7 @@ func Construct(sources []Source, world string) *Program {
 	}
 	p := &Program{
 		Modules:     make(map[string]*Module),
+		PackModules: make(map[string][]*Module),
 		DeclModules: make(map[string]string),
 		Funcs:       make(map[string]*Function),
 		Foreign:     make(map[string]*syntax.ForeignDecl),
@@ -111,6 +115,8 @@ func Construct(sources []Source, world string) *Program {
 	}
 
 	p.indexDeclarations()
+	p.checkPackLawScope()
+	p.checkPackWorlds()
 	return p
 }
 
@@ -127,6 +133,7 @@ func (p *Program) registerModules() {
 			Items:     ModuleItems(f.AST.Decls),
 			exposeSet: make(map[string]bool),
 		}
+		m.AnnotatePack(f.Pack, f.PackName)
 		line, col := 1, 1
 		if f.AST.Module != nil {
 			m.Name = f.AST.Module.Name
@@ -154,6 +161,20 @@ func (p *Program) registerModules() {
 		}
 	}
 
+	// Group the admitted modules by pack once every module name is reserved.
+	// A pack is a unit of modules, so PackModules is the set a pack alias
+	// resolves against. A module whose name collided above is not registered
+	// and so is not grouped: resolution must see exactly the shared dictionary.
+	for _, f := range p.Files {
+		if f.Module == nil || f.PackName == "" {
+			continue
+		}
+		if p.Modules[f.Module.Name] != f.Module {
+			continue
+		}
+		p.PackModules[f.PackName] = append(p.PackModules[f.PackName], f.Module)
+	}
+
 	// Second pass: validate expose lists and resolve imports.
 	for _, f := range p.Files {
 		if f.AST == nil || f.Module == nil {
@@ -164,6 +185,7 @@ func (p *Program) registerModules() {
 			p.validateExposes(f, m)
 		}
 		f.Imports = make(map[string]*Module)
+		f.PackImports = make(map[string]string)
 		for _, u := range f.AST.Uses {
 			imported, ok := p.Modules[u.Name]
 			if !ok {
@@ -175,6 +197,15 @@ func (p *Program) registerModules() {
 				qual = u.Alias
 			}
 			f.Imports[qual] = imported
+		}
+		// A pack alias is a citation door only for a pack that admission put
+		// in PackModules. An unpinned or refused pack leaves no modules, so
+		// its alias does not enter the qualifier namespace.
+		for _, u := range f.AST.UsePacks {
+			if _, ok := p.PackModules[u.Name]; !ok {
+				continue
+			}
+			f.PackImports[u.Alias] = u.Name
 		}
 	}
 }
@@ -310,6 +341,96 @@ func (p *Program) indexDeclarations() {
 					p.Funcs[name] = fn
 				}
 			}
+		}
+	}
+}
+
+// checkPackLawScope enforces the citation boundary for laws a pack ships. A
+// law is universally quantified over the merged construct: it may cite every
+// verb and declaration the consumer and the admitted packs contribute, plus
+// the builtin method vocabulary. It may not invent names the merged union does
+// not declare, because such a law quantifies over nothing the program can
+// honour. Only pack-carried laws are checked here; consumer laws keep the
+// checker's existing judgment.
+func (p *Program) checkPackLawScope() {
+	universe := p.lawUniverse()
+	for _, f := range p.Files {
+		if f.AST == nil || f.Pack == "" {
+			continue
+		}
+		sites := syntax.DeclSites(f.Src)
+		for i, d := range f.AST.Decls {
+			law, ok := d.(*syntax.LawDecl)
+			if !ok {
+				continue
+			}
+			line, col := 1, 1
+			if i < len(sites) {
+				line, col = sites[i].Line, sites[i].Col
+			}
+			for _, claim := range law.Claims {
+				p.walkLawClaim(f, universe, law.Name, line, col, claim)
+			}
+		}
+	}
+}
+
+// lawUniverse is the set of bare names a pack law may cite: every declared
+// verb, every module-owned declaration, and every builtin method name. Dotted
+// callees are excluded by the walker: they resolve on their receiver.
+func (p *Program) lawUniverse() map[string]bool {
+	universe := make(map[string]bool, len(p.Verbs)+len(p.DeclModules))
+	for name := range p.Verbs {
+		universe[name] = true
+	}
+	for name := range p.DeclModules {
+		universe[name] = true
+	}
+	return universe
+}
+
+// walkLawClaim descends the claim grammar (CallExpr/BinaryExpr/NegExpr/NotExpr)
+// and reports each bare callee the merged union does not declare. Args are
+// claims too, so a nested `f(g(x))` is visited in source order.
+func (p *Program) walkLawClaim(f *File, universe map[string]bool, law string, line, col int, e syntax.Expr) {
+	switch x := e.(type) {
+	case *syntax.CallExpr:
+		if !strings.Contains(x.Callee, ".") && !universe[x.Callee] && !builtins.IsMethodName(x.Callee) {
+			f.Errors = append(f.Errors, belayerr.PackLawScope(line, col, law, x.Callee, f.Pack))
+		}
+		for _, arg := range x.Args {
+			p.walkLawClaim(f, universe, law, line, col, arg)
+		}
+	case *syntax.BinaryExpr:
+		p.walkLawClaim(f, universe, law, line, col, x.Left)
+		p.walkLawClaim(f, universe, law, line, col, x.Right)
+	case *syntax.NegExpr:
+		p.walkLawClaim(f, universe, law, line, col, x.Operand)
+	case *syntax.NotExpr:
+		p.walkLawClaim(f, universe, law, line, col, x.Operand)
+	}
+}
+
+// checkPackWorlds refuses a `world` declaration carried by a pack. Worlds are
+// consumer-owned capability profiles (D-P-4): a pack describes behavior, the
+// consumer chooses the deployment. The refusal is structural and does not
+// merge the world into the consumer's table.
+func (p *Program) checkPackWorlds() {
+	for _, f := range p.Files {
+		if f.AST == nil || f.Pack == "" {
+			continue
+		}
+		sites := syntax.DeclSites(f.Src)
+		for i, d := range f.AST.Decls {
+			w, ok := d.(*syntax.WorldDecl)
+			if !ok {
+				continue
+			}
+			line, col := 1, 1
+			if i < len(sites) {
+				line, col = sites[i].Line, sites[i].Col
+			}
+			f.Errors = append(f.Errors, belayerr.WorldDeclaredInPack(line, col, w.Name, f.Pack))
 		}
 	}
 }

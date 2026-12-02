@@ -98,13 +98,16 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 	admitted := make(map[string]*pack.ResolvedPack)
 	for _, c := range consumers {
 		u := c.decl
+		hash, pinned := pins.Lookup(u.Name)
+		// A pack alias is the citation door for the pack's items
+		// (`alias.item`), so it lives in the same qualifier namespace as an
+		// explicitly declared consumer module. The diagnostic names both the
+		// pack (with the pin hash, its content identity) and the module site.
 		if m, ok := modules[u.Alias]; ok {
-			add(c.file, belayerr.NameCollision(u.Line, u.Col, u.Alias,
-				"use pack alias", c.file, m.file, m.line, m.col))
+			add(c.file, belayerr.PackAliasCollision(u.Line, u.Col, u.Alias, u.Name, hash,
+				c.file, m.file, m.line, m.col))
 			continue
 		}
-
-		hash, pinned := pins.Lookup(u.Name)
 		if !pinned {
 			add(c.file, belayerr.PackUnpinned(u.Line, u.Col, u.Name, "", "the project"))
 			continue

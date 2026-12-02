@@ -61,12 +61,20 @@ func writeAdmissionPackTree(t *testing.T, dir, name, version, world string, file
 // written by each case, because their defects are what each case proves.
 func admissionFixture(t *testing.T) (root, hash string) {
 	t.Helper()
+	return admissionFixtureFiles(t, map[string]string{"src/auth.belay": authPackSrc})
+}
+
+// admissionFixtureFiles is admissionFixture with the pack's file set chosen by
+// the case. The manifest hash is recomputed over exactly those bytes, so a case
+// may add a second source (a private item, a world) without hand-maintaining a
+// pin.
+func admissionFixtureFiles(t *testing.T, files map[string]string) (root, hash string) {
+	t.Helper()
 	root = t.TempDir()
 	writeRepo(t, root)
 	hash = writeAdmissionPackTree(t,
 		filepath.Join(root, "packs", "acme", "auth"),
-		"acme/auth", "v0.1.0", "",
-		map[string]string{"src/auth.belay": authPackSrc})
+		"acme/auth", "v0.1.0", "", files)
 	return root, hash
 }
 
@@ -225,5 +233,185 @@ func TestAdmissionAliasCollision(t *testing.T) {
 	}
 	if !strings.Contains(text, modulePath+":1:") {
 		t.Errorf("diagnostic does not name the module's first site %s:1:*:\n%s", modulePath, text)
+	}
+}
+
+// consumerCallsPackItem cites an exposed pack item through the alias: the
+// citation door PK-3 opens.
+const consumerCallsPackItem = `module app exposing ()
+
+use pack acme/auth as auth
+
+fn main() -> Int
+{
+  auth.mint()
+}
+`
+
+// authPackPrivateSrc adds a declaration the pack module does not expose.
+const authPackPrivateSrc = `module auth exposing (mint)
+
+fn mint() -> Int
+{
+  1
+}
+
+fn secret() -> Int
+{
+  2
+}
+`
+
+// consumerCallsPrivatePackItem cites the unexposed declaration through the
+// alias, so the diagnostic is the pack's E_PRIVATE.
+const consumerCallsPrivatePackItem = `module app exposing ()
+
+use pack acme/auth as auth
+
+fn main() -> Int
+{
+  auth.secret()
+}
+`
+
+// consumerCallsPackItemBare drops the alias qualifier. A pack item never
+// resolves unqualified, even though the shared dictionary knows the name.
+const consumerCallsPackItemBare = `module app exposing ()
+
+use pack acme/auth as auth
+
+fn main() -> Int
+{
+  mint()
+}
+`
+
+// consumerDeclaresPackItemName makes the consumer's fn share the pack fn's
+// name: one dictionary, so the collision names both provenances.
+const consumerDeclaresPackItemName = `module app exposing ()
+
+use pack acme/auth as auth
+
+fn mint() -> Int
+{
+  9
+}
+
+fn main() -> Int
+{
+  auth.mint()
+}
+`
+
+// packWorldSrc is a pack source that ships a world. Worlds are consumer-owned,
+// so admission keeps the file but the construct refuses the declaration.
+const packWorldSrc = `module auth exposing (mint)
+
+fn mint() -> Int
+{
+  1
+}
+
+world local {
+  fs_root: "./data"
+}
+`
+
+// TestAdmissionPackCitationIsGreen pins the alias citation happy path: a
+// consumer that calls an exposed pack item through `alias.item` checks clean.
+func TestAdmissionPackCitationIsGreen(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerCallsPackItem)
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("exposed pack citation should be green, got:\n%s", errs)
+	}
+}
+
+// TestAdmissionPackCitationPrivate pins the expose boundary across the alias:
+// an item the pack module does not expose is E_PRIVATE, and the diagnostic
+// names the pack provenance the consumer cannot change.
+func TestAdmissionPackCitationPrivate(t *testing.T) {
+	root, hash := admissionFixtureFiles(t, map[string]string{"src/auth.belay": authPackPrivateSrc})
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerCallsPrivatePackItem)
+	e := findCode(p.AllErrors(), belayerr.EPrivate)
+	if e == nil {
+		t.Fatalf("want E_PRIVATE, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	if !strings.Contains(text, "acme/auth@v0.1.0") {
+		t.Errorf("diagnostic does not name the pack provenance:\n%s", text)
+	}
+	if !strings.Contains(text, "auth.secret") {
+		t.Errorf("diagnostic does not name the qualified citation:\n%s", text)
+	}
+}
+
+// TestAdmissionPackItemUnqualified pins the alias as the only door: a bare
+// reference to a pack item keeps E_PRIVATE and the hint names the exact
+// `alias.item` repair.
+func TestAdmissionPackItemUnqualified(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerCallsPackItemBare)
+	e := findCode(p.AllErrors(), belayerr.EPrivate)
+	if e == nil {
+		t.Fatalf("want E_PRIVATE, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	if !strings.Contains(text, "auth.mint") {
+		t.Errorf("hint does not name the alias citation `auth.mint`:\n%s", text)
+	}
+	if !strings.Contains(text, "acme/auth@v0.1.0") {
+		t.Errorf("diagnostic does not name the pack provenance:\n%s", text)
+	}
+}
+
+// TestAdmissionPackCollisionNamesBoth pins the one-dictionary rule: a consumer
+// fn that shares a pack fn's name is E_COLLISION, and both provenances (the
+// consumer file and the pack ref) appear in the diagnostic.
+func TestAdmissionPackCollisionNamesBoth(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerDeclaresPackItemName)
+	e := findCode(p.AllErrors(), belayerr.ECollision)
+	if e == nil {
+		t.Fatalf("want E_COLLISION, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	if !strings.Contains(text, "acme/auth@v0.1.0") {
+		t.Errorf("diagnostic does not name the pack provenance:\n%s", text)
+	}
+	if !strings.Contains(text, "app.belay") {
+		t.Errorf("diagnostic does not name the consumer file:\n%s", text)
+	}
+	if !strings.Contains(text, "one dictionary") {
+		t.Errorf("diagnostic does not state the one-dictionary rule:\n%s", text)
+	}
+}
+
+// TestAdmissionPackWorldRefused pins D-P-4: a pack that ships a world is
+// E_WORLD_DECLARED_IN_PACK, because worlds are consumer-owned deployment
+// choices.
+func TestAdmissionPackWorldRefused(t *testing.T) {
+	root, hash := admissionFixtureFiles(t, map[string]string{"src/auth.belay": packWorldSrc})
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerSource)
+	e := findCode(p.AllErrors(), belayerr.EWorldDeclaredInPack)
+	if e == nil {
+		t.Fatalf("want E_WORLD_DECLARED_IN_PACK, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	if !strings.Contains(text, "acme/auth@v0.1.0") {
+		t.Errorf("diagnostic does not name the pack provenance:\n%s", text)
+	}
+	if !strings.Contains(text, "local") {
+		t.Errorf("diagnostic does not name the world:\n%s", text)
 	}
 }

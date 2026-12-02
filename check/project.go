@@ -322,9 +322,27 @@ func (p *Project) fileAtPosition(line, col int) *ProjectFile {
 // syntax.CheckRegistry, so those pairs are skipped here to avoid duplicates.
 func (p *Project) checkNames() {
 	type first struct {
-		file string
-		kind string
-		site syntax.DeclSite
+		file   string
+		kind   string
+		site   syntax.DeclSite
+		pack   string
+		module string
+	}
+	// packOf and moduleOf read the file's pack provenance from the neutral
+	// construct. Both are empty for a consumer file; one dictionary means a
+	// pack-carried declaration collides with a consumer declaration exactly
+	// as two consumer declarations do.
+	packOf := func(pf *ProjectFile) string {
+		if pf.Module != nil {
+			return pf.Module.PackRef()
+		}
+		return ""
+	}
+	moduleOf := func(pf *ProjectFile) string {
+		if pf.Module != nil {
+			return pf.Module.Name
+		}
+		return ""
 	}
 	seen := make(map[string]first)
 	// M36a: roles and scopes share one concept but are two declarations, so a
@@ -333,6 +351,15 @@ func (p *Project) checkNames() {
 	// `seen` map still catches a role/scope colliding with a fn, type, etc.
 	identitySeen := make(map[string]first)
 	report := func(pf *ProjectFile, d declInfo, prev first) {
+		pack, module := packOf(pf), moduleOf(pf)
+		if pack != "" || prev.pack != "" {
+			pf.Errors = append(pf.Errors, belayerr.PackCollision(
+				d.site.Line, d.site.Col, d.name, d.kind,
+				pf.Name, prev.file, prev.site.Line, prev.site.Col,
+				pack, module, prev.pack, prev.module,
+			))
+			return
+		}
 		pf.Errors = append(pf.Errors, belayerr.NameCollision(
 			d.site.Line, d.site.Col, d.name, d.kind,
 			pf.Name, prev.file, prev.site.Line, prev.site.Col,
@@ -358,7 +385,7 @@ func (p *Project) checkNames() {
 					report(pf, d, prev)
 					continue
 				}
-				identitySeen[key] = first{file: pf.Name, kind: d.kind, site: d.site}
+				identitySeen[key] = first{file: pf.Name, kind: d.kind, site: d.site, pack: packOf(pf), module: moduleOf(pf)}
 				continue
 			}
 			// A non-identity declaration collides with either half of a
@@ -396,16 +423,13 @@ func (p *Project) checkNames() {
 			}
 			prev, ok := seen[d.name]
 			if !ok {
-				seen[d.name] = first{file: pf.Name, kind: d.kind, site: d.site}
+				seen[d.name] = first{file: pf.Name, kind: d.kind, site: d.site, pack: packOf(pf), module: moduleOf(pf)}
 				continue
 			}
 			if prev.file == pf.Name && prev.kind == d.kind && (d.kind == "route" || d.kind == "verb") {
 				continue
 			}
-			pf.Errors = append(pf.Errors, belayerr.NameCollision(
-				d.site.Line, d.site.Col, d.name, d.kind,
-				pf.Name, prev.file, prev.site.Line, prev.site.Col,
-			))
+			report(pf, d, prev)
 		}
 	}
 }

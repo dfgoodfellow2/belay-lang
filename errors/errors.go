@@ -364,6 +364,20 @@ const (
 	// It is distinct from E_PARSE because the shape is recognizable: the
 	// statement is a pack use that needs its notation corrected.
 	EPackNotation Code = "E_PACK_NOTATION"
+
+	// EPackLawScope reports a law carried by a pack that cites vocabulary the
+	// merged construct union does not declare (PK-3). A law is a universally
+	// quantified claim over verbs and declarations; a pack may cite the union
+	// (consumer declarations and every admitted pack), but it may not invent
+	// names the consumer never declared. Owned by the construct layer: it is a
+	// fact about whether the merged program exists, not a checker judgment.
+	EPackLawScope Code = "E_PACK_LAW_SCOPE"
+
+	// EWorldDeclaredInPack reports a pack-admitted file declaring a `world`
+	// (PK-3). Worlds are consumer-owned capability profiles: the consumer's
+	// deployment choices stay outside the pack. A pack that ships a world is
+	// refused rather than merged, strengthening D-P-4.
+	EWorldDeclaredInPack Code = "E_WORLD_DECLARED_IN_PACK"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -1319,6 +1333,140 @@ func PackNotation(line, col int, offending string) *Err {
 		hints = append(hints, "offending form: "+strconv.Quote(offending))
 	}
 	return newErr(EPackNotation, line, col, "malformed pack use: "+offending, hints)
+}
+
+// UnknownPackItem builds an E_UNMATCHED_WORD diagnostic for `<alias>.<item>`
+// where the alias names an admitted pack but no module in that pack declares
+// the item (PK-3). The diagnostic names the alias, the pack's two-segment name,
+// and the candidates the pack exposes, so the citation repair is one edit. A
+// pack's two-segment name is never the qualifier: the alias is the only door.
+func UnknownPackItem(line, col int, alias, pack, item string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+3)
+	for _, cand := range DidYouMean(item, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "items exposed by pack `"+pack+"`: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"cite a pack item as `<alias>.<item>`; `"+alias+"` is this pack's alias",
+		"a pack's items are reachable only through the alias, never by the owner/ident path")
+	return newErr(EUnmatchedWord, line, col,
+		"unknown name `"+item+"` in pack `"+pack+"` (alias `"+alias+"`)", hints)
+}
+
+// PackPrivate builds an E_PRIVATE diagnostic for a qualified reference to a
+// pack item the pack's own module does not expose (PK-3). qualified is the
+// reference as written (`auth.mint`); pack is the D-P-6 provenance ref
+// `name@version`. The repair is still an expose-list append inside the pack,
+// which is why the diagnostic carries the pack provenance: the consumer cannot
+// change it, only the pack author can.
+func PackPrivate(line, col int, qualified, module, item, pack string) *Err {
+	e := Private(line, col, qualified, module, item)
+	if pack != "" {
+		e.Hints = append([]string{
+			"pack item: " + pack + " (module " + module + ")",
+			"exposure is the pack author's decision: the pack's `module " + module + " exposing (...)` governs it",
+		}, e.Hints...)
+	}
+	return e
+}
+
+// PackUnqualified builds an E_PRIVATE diagnostic for a bare reference to an
+// item a pack declares (PK-3). Unqualified references to pack items do not
+// resolve: the alias is the only door. alias is the pack's qualifier, so the
+// repair names the exact citation `<alias>.<name>`. pack is `name@version`.
+func PackUnqualified(line, col int, name, module, pack, alias string) *Err {
+	cite := name
+	if alias != "" {
+		cite = alias + "." + name
+	}
+	hints := []string{
+		"pack item: " + pack + " (module " + module + ")",
+		"cite it as `" + cite + "`: a pack's alias is the only door to its items",
+		"unqualified pack items do not resolve, even when the name is otherwise in the shared dictionary",
+		"add `use pack <owner/ident> as " + alias + "` if the alias is not yet in scope",
+	}
+	if alias == "" {
+		hints[1] = "cite it as `<alias>." + name + "` through the pack's `use pack ... as <alias>` statement"
+	}
+	return newErr(EPrivate, line, col,
+		"`"+name+"` is declared in pack "+pack+" (module `"+module+"`)", hints)
+}
+
+// PackCollision builds an E_COLLISION diagnostic naming BOTH provenances when
+// one side of a top-level name collision is pack-carried (PK-3). There is one
+// dictionary: a consumer declaration and a pack declaration share the same
+// top-level namespace, so the diagnostic names the consumer file and the pack
+// ref `name@version` (with its module), not just two file paths.
+func PackCollision(line, col int, name, kind, file, firstFile string, firstLine, firstCol int, pack, module, firstPack, firstModule string) *Err {
+	later := file
+	if pack != "" {
+		later = pack + " (module " + module + ", " + file + ")"
+	} else {
+		later = "consumer file " + file
+	}
+	first := firstFile
+	if firstPack != "" {
+		first = firstPack + " (module " + firstModule + ", " + firstFile + ")"
+	} else {
+		first = "consumer file " + firstFile
+	}
+	return newErr(ECollision, line, col,
+		"name collision: "+kind+" `"+name+"`", []string{
+			"one side: " + later,
+			fmt.Sprintf("other side: %s, first declared as %s `%s` at %s:%d:%d", first, kind, name, firstFile, firstLine, firstCol),
+			"one dictionary: consumer and pack declarations share one top-level namespace",
+			"rename one declaration, or give a route an explicit `as name` override",
+		})
+}
+
+// PackAliasCollision builds an E_COLLISION diagnostic for a `use pack ... as`
+// alias that shadows an explicitly declared consumer module (PK-3). The alias
+// lives in the same qualifier namespace as an imported module, so it names the
+// pack and the consumer module's site. A pin hash, when known, is included as
+// the pack's content identity (versions are labels; the hash is the identity).
+func PackAliasCollision(line, col int, alias, pack, pin, file, moduleFile string, moduleLine, moduleCol int) *Err {
+	prov := pack
+	if pin != "" {
+		prov = pack + " (pin " + pin + ")"
+	}
+	return newErr(ECollision, line, col,
+		"name collision: use pack alias `"+alias+"`", []string{
+			"pack: " + prov,
+			fmt.Sprintf("the consumer module named `%s` is declared at %s:%d:%d", alias, moduleFile, moduleLine, moduleCol),
+			"a pack alias is how the pack's items are cited (`" + alias + ".item`), so it shares the qualifier namespace with imported modules",
+			"rename the alias, or rename the consumer module",
+		})
+}
+
+// PackLawScope builds an E_PACK_LAW_SCOPE diagnostic for a law carried by a
+// pack whose claim cites a bare callee absent from the merged construct union
+// (PK-3). law and callee name the claim's subject and the unresolvable verb;
+// pack is `name@version`. A law may quantify over the merged union (consumer
+// declarations and every admitted pack) but it may not invent vocabulary.
+func PackLawScope(line, col int, law, callee, pack string) *Err {
+	hints := []string{
+		"pack law: " + law + " (" + pack + ")",
+		"a pack law may cite verbs and declarations in the merged union; it may not invent vocabulary",
+		"declare `" + callee + "` in the consumer or in an admitted pack, or remove the claim",
+		"dotted member calls are not part of this scope: they resolve on their receiver",
+	}
+	return newErr(EPackLawScope, line, col,
+		"pack law `"+law+"` cites `"+callee+"`, which the merged program does not declare", hints)
+}
+
+// WorldDeclaredInPack builds an E_WORLD_DECLARED_IN_PACK diagnostic for a
+// `world` declaration inside a pack-admitted file (PK-3). Worlds are
+// consumer-owned capability profiles (D-P-4): a pack describes behavior, the
+// consumer chooses the deployment. pack is `name@version`.
+func WorldDeclaredInPack(line, col int, world, pack string) *Err {
+	return newErr(EWorldDeclaredInPack, line, col,
+		"pack "+pack+" declares world `"+world+"`", []string{
+			"worlds are consumer-owned capability profiles: the consumer chooses the deployment",
+			"a pack may declare capabilities and behaviors, never a world",
+			"remove the `world` declaration from the pack, and let the consumer declare it",
+		})
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
