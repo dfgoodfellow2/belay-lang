@@ -31,7 +31,7 @@ func serveDBFixture(t *testing.T) string {
 func loadDBRuntime(t *testing.T, program string, cfg serveConfig) *serveRuntime {
 	t.Helper()
 	var out, errText bytes.Buffer
-	rt, code := loadServe(program, cfg, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(program), program, cfg, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}

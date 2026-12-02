@@ -64,7 +64,7 @@ func newServeRuntime(t *testing.T, grants ...string) *serveRuntime {
 	t.Helper()
 	path := writeRepoProgram(t, "serve.belay", serveProgram, grants...)
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}
@@ -89,7 +89,7 @@ func newServeRuntimeWithPolicy(t *testing.T, policyLines []string, grants ...str
 		t.Fatalf("rewrite policy: %v", err)
 	}
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}
@@ -356,7 +356,7 @@ func TestServeRestartForgetsSessions(t *testing.T) {
 	path := writeRepoProgram(t, "serve.belay", serveProgram, "--listen")
 	load := func() *serveRuntime {
 		var out, errText bytes.Buffer
-		rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+		rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 		if rt == nil {
 			t.Fatalf("loadServe = code %d (stderr %q)", code, errText.String())
 		}
@@ -898,7 +898,7 @@ route GET /secure/query
 func TestPreAuthUniformEverywhere(t *testing.T) {
 	path := writeRepoProgram(t, "preauth.belay", preAuthUniformProgram, "--listen")
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}
@@ -1094,7 +1094,7 @@ route GET /hello public
 `
 	path := writeRepoProgram(t, "consent.belay", program, "--listen")
 	var progOut, loadErr bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &progOut, &loadErr)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &progOut, &loadErr)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, loadErr.String())
 	}

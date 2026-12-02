@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	belayfmt "github.com/belay-lang/belay/fmt"
 )
@@ -23,6 +24,17 @@ func runCLI(t *testing.T, stdin string, args ...string) (code int, stdout, stder
 
 func fixture(name string) string {
 	return filepath.Join("..", "..", "testdata", name)
+}
+
+// oneSourceFile reads path into the one-source project list the serve loader
+// now takes. Tests that load a program directly use it to keep the call site a
+// project, exactly like the door.
+func oneSourceFile(path string) []check.Source {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return []check.Source{{Name: path, Src: src}}
 }
 
 func writeTemp(t *testing.T, name, content string) string {

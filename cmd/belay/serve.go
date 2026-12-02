@@ -171,7 +171,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -203,12 +203,13 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	paths := fs.Args()
-	if len(paths) > 1 {
-		fmt.Fprintln(stderr, "belay serve: expected at most one file")
-		return 2
+	sources, rerr := readSources(paths, stdin)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "belay serve: %v\n", rerr)
+		return 1
 	}
 	path := ""
-	if len(paths) == 1 {
+	if len(paths) > 0 {
 		path = paths[0]
 	}
 
@@ -232,7 +233,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			cfg.deploymentSet = true
 		}
 	})
-	rt, code := loadServe(path, cfg, stdin, stdout, stderr)
+	rt, code := loadServe(sources, path, cfg, stdout, stderr)
 	if rt == nil {
 		return code
 	}
@@ -386,11 +387,14 @@ func boundAddrIsLoopback(addr net.Addr) bool {
 // load, root resolution, world verification — then builds the demo gym. The
 // policy gate is the listener's authority: `--listen` is a selection among the
 // human's grants, never the grant itself.
-func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.Writer) (*serveRuntime, int) {
-	name, src, err := readInput(path, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "belay serve: read %s: %v\n", name, err)
-		return nil, 1
+func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, stderr io.Writer) (*serveRuntime, int) {
+	baseDir := "."
+	displayName := path
+	if len(sources) > 0 {
+		baseDir = filepath.Dir(sources[0].Name)
+		if displayName == "" {
+			displayName = sources[0].Name
+		}
 	}
 
 	// RUN-2/D-NET: the listener is a governed deployment flag. RUN-4 adds the
@@ -410,7 +414,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	// explicit --deployment/BELAY_DEPLOYMENT is an override, printed loudly on
 	// a contradiction.
 	choice := chooseTier(cfg.world,
-		declaredWorldDeployment([]check.Source{{Name: name, Src: src}}, cfg.world),
+		declaredWorldDeployment(sources, cfg.world),
 		cfg.deployment, cfg.deploymentSet, strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
 	// TR-3/TR-4: the effective tier and its key provenance come first, because
 	// the key verifies signed BELAY_GRANTS tokens. `local` is the keyless
@@ -443,7 +447,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		return nil, 2
 	}
 
-	project := gateProject([]check.Source{{Name: name, Src: src}}, cfg.world, check.ProjectOptions{
+	project := gateProject(sources, cfg.world, check.ProjectOptions{
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: cfg.allowUnaudited,
 		GrantTokens:           policy.Tokens,
@@ -455,15 +459,12 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}
-	pf := project.Files[0]
-	f := pf.AST
-
-	prog, lerr := interp.LoadInWorld(src, f, cfg.world)
+	prog, lerr := interp.LoadProgram(project.Program)
 	if lerr != nil {
 		writeDiagnostics(stderr, lerr)
 		return nil, 2
 	}
-	prog.SetFieldObligations(fieldObligations(pf.Result))
+	prog.SetFieldObligations(projectFieldObligations(project))
 
 	// M28b: a world that declares fs roots is runtime-backed by the gym. A
 	// world with no roots stays check-time only, exactly as `run` refuses it,
@@ -476,7 +477,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 			"the demo world and declared-root worlds are the runtime-backed profiles")})
 		return nil, 2
 	}
-	roots, rerr := prog.ResolveFSRoots(filepath.Dir(path))
+	roots, rerr := prog.ResolveFSRoots(baseDir)
 	if rerr != nil {
 		writeDiagnostics(stderr, rerr)
 		return nil, 2
@@ -581,7 +582,7 @@ func loadServe(path string, cfg serveConfig, stdin io.Reader, stdout, stderr io.
 		policy:     policy,
 		opts:       interp.Options{Fuel: cfg.fuel},
 		defaults:   defaults,
-		file:       name,
+		file:       displayName,
 		roots:      roots,
 		dbMapped:   dbMapped,
 		dbPath:     dbPath,

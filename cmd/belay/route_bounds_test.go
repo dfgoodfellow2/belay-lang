@@ -45,7 +45,7 @@ func TestRunSymbolicCapOverCapIsClientFault(t *testing.T) {
 func TestServeSymbolicCapOverCapIs400(t *testing.T) {
 	path := writeRepoProgram(t, "symbolic_bounds.belay", symbolicBoundsProgram, "--listen")
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}

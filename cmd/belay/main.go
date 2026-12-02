@@ -35,6 +35,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -215,6 +217,22 @@ func fieldObligations(res *check.Result) []interp.FieldObligation {
 	return out
 }
 
+// projectFieldObligations merges every project file's runtime field-check set.
+// An empty, non-nil result means "the project needs no guards", never "check
+// every claim".
+func projectFieldObligations(p *check.Project) []interp.FieldObligation {
+	out := []interp.FieldObligation{}
+	if p == nil {
+		return out
+	}
+	for _, f := range p.Files {
+		if f.Result != nil {
+			out = append(out, fieldObligations(f.Result)...)
+		}
+	}
+	return out
+}
+
 // runFmt formats files (or stdin) canonically. With -w the result is written
 // back to each named file; otherwise it goes to stdout.
 func runFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -352,7 +370,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	headlineJSON := fs.Bool("headline-json", false, "print the M42 claim headline as machine-readable JSON")
 	diagLog := fs.String("diag-log", "", "append check diagnostics to a local JSONL file: {id, code, surface} (M33; opt-in, local-only)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -362,22 +380,13 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	paths := fs.Args()
-	if len(paths) == 0 {
-		paths = []string{""}
+	sources, rerr := readSources(paths, stdin)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "belay check: %v\n", rerr)
+		return 1
 	}
 
 	code := 0
-	sources := make([]check.Source, 0, len(paths))
-	for _, path := range paths {
-		name, src, err := readInput(path, stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "belay check: read %s: %v\n", name, err)
-			code = atLeast(code, 1)
-			continue
-		}
-		sources = append(sources, check.Source{Name: name, Src: src})
-	}
-
 	anchor := ""
 	if len(sources) > 0 {
 		anchor = sources[0].Name
@@ -625,7 +634,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
 	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -639,21 +648,12 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	paths := fs.Args()
-	if len(paths) == 0 {
-		paths = []string{""}
+	sources, rerr := readSources(paths, stdin)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "belay proof: %v\n", rerr)
+		return 1
 	}
-
 	code := 0
-	sources := make([]check.Source, 0, len(paths))
-	for _, path := range paths {
-		name, src, err := readInput(path, stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "belay proof: read %s: %v\n", name, err)
-			code = mergeProofCode(code, 1)
-			continue
-		}
-		sources = append(sources, check.Source{Name: name, Src: src})
-	}
 	if len(sources) == 0 {
 		return code
 	}
@@ -838,6 +838,62 @@ func mergeProofCode(a, b int) int {
 		return b
 	}
 	return a
+}
+
+// readSources reads the door's positional arguments into one project source
+// list. An empty argument list reads stdin as a single anonymous source (the
+// check/proof convention). A directory expands to its immediately contained
+// `*.belay` files in sorted order; nested directories are not followed — a
+// project is an explicit list, not a directory walk that guesses a closure.
+func readSources(paths []string, stdin io.Reader) ([]check.Source, error) {
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+	var sources []check.Source
+	for _, path := range paths {
+		expanded, err := expandSourcePath(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range expanded {
+			name, src, rerr := readInput(p, stdin)
+			if rerr != nil {
+				return nil, fmt.Errorf("read %s: %v", name, rerr)
+			}
+			sources = append(sources, check.Source{Name: name, Src: src})
+		}
+	}
+	return sources, nil
+}
+
+// expandSourcePath expands one `<source>` argument. A `.belay` file (or the
+// empty stdin path) passes through; a directory becomes its contained
+// `*.belay` files sorted by name. An empty directory is an explicit error
+// rather than a silently empty program.
+func expandSourcePath(path string) ([]string, error) {
+	if path == "" {
+		return []string{""}, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return []string{path}, nil
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, fmt.Errorf("read directory %s: %v", path, err)
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".belay") {
+			continue
+		}
+		out = append(out, filepath.Join(path, e.Name()))
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("directory %s contains no .belay files", path)
+	}
+	return out, nil
 }
 
 // readInput returns a display name and bytes for path, or reads stdin when

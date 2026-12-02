@@ -35,7 +35,7 @@ func newJSONServeRuntime(t *testing.T) *serveRuntime {
 	t.Helper()
 	path := writeRepoProgram(t, "json.belay", jsonServeProgram, "--listen")
 	var out, errText bytes.Buffer
-	rt, code := loadServe(path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, strings.NewReader(""), &out, &errText)
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}

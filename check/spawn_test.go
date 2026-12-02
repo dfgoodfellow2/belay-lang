@@ -243,10 +243,10 @@ func TestSpawnTaskTypesAreKnown(t *testing.T) {
 	}
 }
 
-// TestSpawnCrossFileRefused pins the one-file runtime boundary: a task
-// declared in another module resolves in the project table but is refused,
-// because `belay run` interprets one file.
-func TestSpawnCrossFileRefused(t *testing.T) {
+// TestSpawnCrossFileAllowed pins MF-2/D-MF-5: a task declared in another
+// module resolves through the shared dictionary and checks clean. Cross-file
+// spawn is a positive case now, not a one-file refusal.
+func TestSpawnCrossFileAllowed(t *testing.T) {
 	p := loadProject([]check.Source{
 		{Name: "tasks.belay", Src: []byte(`module tasks exposing (worker)
 
@@ -265,13 +265,42 @@ fn main(spawner: SpawnCapability) -> task
 }
 `)},
 	})
+	if errs := errorsWithCode(p.AllErrors(), belayerr.EPrivate); len(errs) != 0 {
+		t.Fatalf("cross-file spawn E_PRIVATE = %v, want none", errs)
+	}
 	found := false
-	for _, e := range p.AllErrors() {
-		if e.Code == belayerr.EType && hasHintContains(e, "interprets one file") {
+	for _, rc := range p.Summary.Calls {
+		if rc.Call.Callee == "worker" && rc.Kind == check.CalleeFunction && rc.Target == "worker" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("cross-file spawn errors = %v, want an E_TYPE same-file refusal", p.AllErrors())
+		t.Fatalf("cross-file spawn did not resolve to the project task: %+v", p.Summary.Calls)
+	}
+}
+
+// TestSpawnCrossFilePrivateRefused: exposure still governs a cross-module
+// spawn. A task that is not exposed is E_PRIVATE with the expose repair.
+func TestSpawnCrossFilePrivateRefused(t *testing.T) {
+	p := loadProject([]check.Source{
+		{Name: "tasks.belay", Src: []byte(`module tasks exposing ()
+
+fn worker(n: Int) -> Int
+{
+  n
+}
+`)},
+		{Name: "main.belay", Src: []byte(`module main exposing (main)
+
+use tasks
+
+fn main(spawner: SpawnCapability) -> task
+{
+  spawner.spawn("worker", 1)
+}
+`)},
+	})
+	if errs := errorsWithCode(p.AllErrors(), belayerr.EPrivate); len(errs) != 1 {
+		t.Fatalf("cross-file private spawn E_PRIVATE = %v, want 1", p.AllErrors())
 	}
 }

@@ -126,7 +126,7 @@ func runTest(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	seed := fs.Int64("seed", defaultTestSeed, "sampling and scheduler seed; the default is fixed so CI is reproducible")
 	corpus := fs.String("corpus", defaultCorpusDir, "red-team corpus directory with .belay fixtures and .belay.expect sidecars")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay test [--seed N] [--corpus DIR] [file ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay test [--seed N] [--corpus DIR] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -144,8 +144,11 @@ func runTest(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	paths := fs.Args()
 	var tests []testRecord
-	for _, path := range paths {
-		tests = append(tests, testOneFile(path, *seed)...)
+	if len(paths) > 0 {
+		// MF-2/D-MF-4: named files (or a directory) are ONE project for the
+		// gate and the claims. Each file's laws and contract claims are still
+		// reported per file, so single-file records and counts are unchanged.
+		tests = append(tests, testProject(paths, stdin, *seed)...)
 	}
 
 	// No arguments means the default corpus. With named files, the corpus is
@@ -210,27 +213,54 @@ func countTests(tests []testRecord) testCounts {
 	return c
 }
 
-// testOneFile parses one file, records its check claims, and samples every
-// central law. It runs the SAME project gate as `belay check`/`belay run`
-// (M30), so a program the static gate rejects is a failing test record — not a
-// green one produced by a weaker checker configuration. A parse or check
-// failure is an explicit failing record; the law samples still run when parsing
-// succeeded, because each law is an independent test.
-func testOneFile(path string, seed int64) []testRecord {
-	src, err := os.ReadFile(path)
+// testProject parses a named source list (or directory) as ONE project, runs
+// the SAME project gate as `belay check`/`belay run` (M30), and reports each
+// file's check claims and sampled laws. A program the static gate rejects is a
+// failing test record — not a green one produced by a weaker checker
+// configuration — and a cross-file claim is visible because the files are one
+// project, not N independent programs.
+func testProject(paths []string, stdin io.Reader, seed int64) []testRecord {
+	sources, err := readSources(paths, stdin)
 	if err != nil {
 		return []testRecord{{
-			Name:    path,
+			Name:    strings.Join(paths, " "),
 			Kind:    testClaim,
 			Verdict: testFail,
-			Reason:  "read: " + err.Error(),
+			Reason:  err.Error(),
 		}}
 	}
-	name := path
-	project := gateProject([]check.Source{{Name: name, Src: src}}, "demo", check.ProjectOptions{
-		AuditAnchor: path,
+	if len(sources) == 0 {
+		return nil
+	}
+	project := gateProject(sources, "demo", check.ProjectOptions{
+		AuditAnchor: sources[0].Name,
 	})
-	pf := project.Files[0]
+	var tests []testRecord
+	for _, pf := range project.Files {
+		tests = append(tests, testProjectFile(pf, seed)...)
+	}
+	if len(tests) == 0 {
+		// A project with no law and no contract claim tested nothing. Say so
+		// honestly (rule 10): a synthetic `pass` would hide an empty suite.
+		name := sources[0].Name
+		if len(sources) > 1 {
+			name = "project"
+		}
+		tests = append(tests, testRecord{
+			Name:    name,
+			Kind:    testClaim,
+			Verdict: testUnsampleable,
+			Reason:  "no laws or contract claims were selected",
+		})
+	}
+	return tests
+}
+
+// testProjectFile records one project file's check claims and samples every
+// central law it declares. Empty files contribute no record; testProject owns
+// the "tested nothing" record for the whole project.
+func testProjectFile(pf *check.ProjectFile, seed int64) []testRecord {
+	name := pf.Name
 
 	var tests []testRecord
 	if len(pf.Errors) > 0 {
@@ -299,17 +329,6 @@ func testOneFile(path string, seed int64) []testRecord {
 		}
 	}
 
-	if len(tests) == 0 {
-		// A named file with no law and no contract claim tested nothing. Say so
-		// honestly (rule 10): a synthetic `pass` would hide an empty or
-		// accidentally filtered suite (Kimi wave-3 F4).
-		tests = append(tests, testRecord{
-			Name:    name,
-			Kind:    testClaim,
-			Verdict: testUnsampleable,
-			Reason:  "no laws or contract claims were selected",
-		})
-	}
 	return tests
 }
 

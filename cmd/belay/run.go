@@ -155,7 +155,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
 	jsonBodyFlag := fs.String("json-body", "", "JSON body for a route declaring `body Schema` (raw JSON object, e.g. '{\"name\":\"ada\"}')")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [file]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -216,14 +216,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		asRole, asUser = role, user.ID
 	}
 	paths := fs.Args()
-	if len(paths) > 1 {
-		fmt.Fprintln(stderr, "belay run: expected at most one file")
-		return 2
+	sources, rerr := readSources(paths, stdin)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "belay run: %v\n", rerr)
+		return 1
 	}
-
 	path := ""
-	if len(paths) == 1 {
+	if len(paths) > 0 {
 		path = paths[0]
+	}
+	baseDir := "."
+	if len(sources) > 0 {
+		baseDir = filepath.Dir(sources[0].Name)
 	}
 
 	// M39/S2: a governed flag only SELECTS among the grants a human
@@ -252,11 +256,6 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// explicit --deployment/BELAY_DEPLOYMENT is an override, printed loudly on
 	// a contradiction. Read the source first so the declaration is available;
 	// the gate below still owns parse diagnostics.
-	name, src, err := readInput(path, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "belay run: read %s: %v\n", name, err)
-		return 1
-	}
 	flagExplicit := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "deployment" {
@@ -264,7 +263,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		}
 	})
 	choice := chooseTier(*world,
-		declaredWorldDeployment([]check.Source{{Name: name, Src: src}}, *world),
+		declaredWorldDeployment(sources, *world),
 		*deployment, flagExplicit, strings.TrimSpace(os.Getenv("BELAY_DEPLOYMENT")) != "", stderr)
 	// TR-3/TR-4: the effective tier and its key provenance come first, because
 	// the key verifies signed BELAY_GRANTS tokens. `local` is the keyless
@@ -303,7 +302,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// LoadInWorld, so the execute surface cannot be weaker than the static
 	// gate (declaration collisions, GET-safety, reserved worlds, call and
 	// spawn requirements, refuted contracts).
-	project := gateProject([]check.Source{{Name: name, Src: src}}, *world, check.ProjectOptions{
+	project := gateProject(sources, *world, check.ProjectOptions{
 		// M30: resolve the canonical, human-owned `.belay-audit` upward from
 		// the source file, not from the caller's working directory.
 		AuditAnchor:           path,
@@ -317,15 +316,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}
-	pf := project.Files[0]
-	f := pf.AST
-
-	prog, lerr := interp.LoadInWorld(src, f, *world)
+	prog, lerr := interp.LoadProgram(project.Program)
 	if lerr != nil {
 		writeDiagnostics(stderr, lerr)
 		return 2
 	}
-	prog.SetFieldObligations(fieldObligations(pf.Result))
+	prog.SetFieldObligations(projectFieldObligations(project))
 
 	// M28b: a world that declares fs roots is runtime-backed by the gym (its
 	// sandbox tier is the M18b virtual filesystem). A world with no roots stays
@@ -340,9 +336,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 			"the demo world and declared-root worlds are the runtime-backed profiles")})
 		return 2
 	}
-	roots, rerr := prog.ResolveFSRoots(filepath.Dir(path))
-	if rerr != nil {
-		writeDiagnostics(stderr, rerr)
+	roots, fserr := prog.ResolveFSRoots(baseDir)
+	if fserr != nil {
+		writeDiagnostics(stderr, fserr)
 		return 2
 	}
 	if *fsReal && len(roots) == 0 {
@@ -588,12 +584,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 0
 	}
 
-	value, rerr := in.RunEntry()
-	if rerr != nil {
-		if rerr.Code == belayerr.EFuel {
+	value, runErr := in.RunEntry()
+	if runErr != nil {
+		if runErr.Code == belayerr.EFuel {
 			fuelExhausted = true
 		}
-		writeDiagnostics(stderr, rerr)
+		writeDiagnostics(stderr, runErr)
 		return 4
 	}
 	if _, err := fmt.Fprintln(stdout, interp.Render(value)); err != nil {

@@ -2724,7 +2724,7 @@ func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 		if found {
 			kind = "a route, not a fn"
 		}
-		e := belayerr.TypeMismatch(line, col, "the task name `"+name+"`", "a same-file fn", line, col)
+		e := belayerr.TypeMismatch(line, col, "the task name `"+name+"`", "a declared fn", line, col)
 		e.Hints = []string{"the name resolves to " + kind}
 		cands := c.spawnCandidates()
 		for _, cand := range belayerr.DidYouMean(name, cands) {
@@ -2732,21 +2732,24 @@ func (c *checker) checkSpawnCall(fs *FunctionSummary, scope *Scope, x *syntax.Ca
 		}
 		e.Hints = append(e.Hints,
 			"available tasks: "+strings.Join(cands, ", "),
-			"a task is a same-file `fn` (`fn worker(...) -> ...`)")
+			"a task is a declared `fn` (`fn worker(...) -> ...`)")
 		c.add(e)
 		checkRest()
 		return TaskType()
 	}
-	if !c.spawnSameFile(name) {
-		line, col := exprPos(x.Args[0])
-		e := belayerr.TypeMismatch(line, col, "the task name `"+name+"`", "a same-file fn", line, col)
-		e.Hints = append(e.Hints,
-			"`belay run` interprets one file, so a task must be declared in it",
-			"move the task into this file, or call it directly",
-			"cross-file spawn is deferred with the multi-file runtime")
-		c.add(e)
-		checkRest()
-		return TaskType()
+	// MF-2/D-MF-5: a cross-module task resolves through the shared dictionary
+	// like any other fn. It must be exposed: a task is an fn, so the qualified
+	// visibility rule applies to the bare task-name literal.
+	if c.module != nil {
+		if owner := c.module.Owner(name); owner != "" && owner != c.module.Current {
+			if mod := c.module.Modules[owner]; mod != nil {
+				if _, rerr := mod.ResolveItem(c.module.Current, x.Line, x.Col, owner, name); rerr != nil {
+					c.add(rerr)
+					checkRest()
+					return TaskType()
+				}
+			}
+		}
 	}
 	if len(sig.TypeParams) > 0 {
 		line, col := exprPos(x.Args[0])
@@ -2831,32 +2834,19 @@ func spawnNameLiteral(e syntax.BodyExpr) (string, bool) {
 	return lit.Text, true
 }
 
-// spawnCandidates lists the same-file fn names, sorted, for a did-you-mean and
-// the "available tasks" hint.
+// spawnCandidates lists the project's declared fn names, sorted, for a
+// did-you-mean and the "available tasks" hint. A task may live in any module
+// the program declares; the runtime tables are project-wide.
 func (c *checker) spawnCandidates() []string {
 	out := make([]string, 0, len(c.sigs))
 	for name, sig := range c.sigs {
 		if sig.Kind != "fn" {
 			continue
 		}
-		if !c.spawnSameFile(name) {
-			continue
-		}
 		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
-}
-
-// spawnSameFile reports whether the task name resolves to a declaration in
-// this file. A nil module context is the legacy single-file boundary, where
-// every signature already comes from this file.
-func (c *checker) spawnSameFile(name string) bool {
-	if c.module == nil {
-		return true
-	}
-	owner := c.module.Owner(name)
-	return owner == "" || owner == c.module.Current
 }
 
 // funcSigText renders a function signature for a spawn diagnostic.

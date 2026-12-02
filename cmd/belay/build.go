@@ -26,7 +26,7 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	seed := fs.Int64("seed", 1, "gym seed baked into the binary: same seed as `belay run --seed` gives identical output")
 	out := fs.String("o", "", "output binary path (default: the input file's basename without extension)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [file] -o out\n")
+		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [source ...] -o out\n")
 	}
 	if err := fs.Parse(reorderBuildArgs(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -35,19 +35,14 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	paths := fs.Args()
-	if len(paths) > 1 {
-		fmt.Fprintln(stderr, "belay build: expected at most one file")
-		return 2
+	sources, rerr := readSources(paths, stdin)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "belay build: %v\n", rerr)
+		return 1
 	}
 	path := ""
-	if len(paths) == 1 {
+	if len(paths) > 0 {
 		path = paths[0]
-	}
-
-	name, src, err := readInput(path, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "belay build: read %s: %v\n", name, err)
-		return 1
 	}
 
 	// M40/F4: build is the fourth door of the one gate (M30). A program that
@@ -67,7 +62,7 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// trust is moot for build. Accepting any tier here lets the backend's
 	// foreign refusal stay the single, honest diagnostic and keeps build from
 	// emitting an audit hint advertising a flag it does not accept (M30).
-	project := gateProject([]check.Source{{Name: name, Src: src}}, "demo", check.ProjectOptions{
+	project := gateProject(sources, "demo", check.ProjectOptions{
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: true,
 	})
@@ -75,11 +70,8 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
-	pf := project.Files[0]
-	f := pf.AST
-	res := pf.Result
 
-	cSource, berr := backend.EmitWithInstantiations(src, f, *seed, fieldObligations(res), backendInstantiations(res))
+	cSource, berr := backend.EmitProgram(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project))
 	if berr != nil {
 		writeDiagnostics(stderr, berr)
 		return 2
@@ -88,6 +80,9 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	outPath := *out
 	if outPath == "" {
 		outPath = defaultBinaryName(path)
+		if path == "" && len(sources) > 0 {
+			outPath = defaultBinaryName(sources[0].Name)
+		}
 	}
 	if err := backend.Build(cSource, outPath); err != nil {
 		if errors.Is(err, backend.ErrNoCC) {
@@ -115,6 +110,32 @@ func backendInstantiations(res *check.Result) []backend.Instantiation {
 			Line:     in.Line,
 			Col:      in.Col,
 			TypeArgs: append([]string(nil), in.TypeArgs...),
+		}
+	}
+	return out
+}
+
+// projectInstantiations merges the checker's per-file generic instantiations
+// into one project-wide monomorphization plan, deduplicated by (Function,
+// TypeArgs). The checker records instantiations per file; the backend emits one
+// C function per distinct combination no matter which file calls it.
+func projectInstantiations(p *check.Project) []backend.Instantiation {
+	if p == nil {
+		return nil
+	}
+	var out []backend.Instantiation
+	seen := make(map[string]bool)
+	for _, f := range p.Files {
+		if f.Result == nil {
+			continue
+		}
+		for _, in := range backendInstantiations(f.Result) {
+			key := in.Function + "\x00" + strings.Join(in.TypeArgs, ",")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, in)
 		}
 	}
 	return out
