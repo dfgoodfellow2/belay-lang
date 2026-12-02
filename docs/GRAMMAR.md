@@ -5423,7 +5423,7 @@ typed values in Go). These are availability/omission properties, not CWE rows.
 | IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a header-budget affordability check, and a fail-closed guard in the interpreter and C (body work charges global fuel; mid-loop `E_FUEL` possible) |
 | IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity; the fused `*_by` family (`count_by`/`sum_by`/`avg_by`/`min_by`/`max_by` and `_by_for`) with sorted `Map<String, Int>` keys; the optional `rows` schema and the compile-time `E_AGG_FIELD`/`E_AGG_TYPE` field check |
 | IT-4 fixtures, taxonomy, docs | landed: the corpus pins above, the taxonomy class, this honesty pass |
-| IT-5 run loop | design-only with Option B ratified: no `runloop` token and no parse surface until its determinism-and-accounting note lands |
+| IT-5 run loop | landed: the `runloop` form, its check-time rows, the two-mode runtime (gym fold / serve live inbox), per-handler fuel, per-event identity, the bounded drain, `LoopHandle.send`, and the doors — see the IT-5 section below; `build` waits on C-1 |
 
 **Named, not silently dropped.** SQL `GROUP BY` and cross-scope reports remain
 out of the verb set: the fused `*_by` family is the language's grouping surface,
@@ -5434,6 +5434,157 @@ owner. Joins remain out. The C backend's aggregate surface is still the `List`
 reductions; scoped aggregates (grouped or not) wait on backend identity support,
 a named limit.
 
+## IT-5 the runloop
+
+A Belay service is a closed handler loop over a durable input stream: typed
+state proven by contracts, pinned identity, pulled metrics. IT-5 makes that
+shape a declaration, a set of check-time rows, and one runtime shared by the
+gym and a serving process. This section states the surface as implemented
+(IT5-1 through IT5-4).
+
+### The form
+
+```
+runloop orders
+  on inbox(OrderMsg)
+  capacity 1024
+  drain at_most(4096)
+  state OrderBook
+  init empty_book()
+  invariant book_consistent
+  with record: DbCapability
+{
+  when OrderMsg.Placed(order) -> on_placed(book, order)
+  when OrderMsg.Paid(id) -> on_paid(book, id)
+  when OrderMsg.Shipped(id) -> on_shipped(book, id)
+  when OrderMsg.Cancelled(id, reason) -> on_cancelled(book, id, reason)
+}
+```
+
+Header clauses are fixed and appear in this order:
+
+| Clause | Law |
+|---|---|
+| `on inbox(Type)` | `Type` is a declared `enum`; its variants are the whole admitted vocabulary |
+| `capacity N` | a positive `Int` literal: the live queue's bound (harness backpressure, never a drop) |
+| `drain at_most(D)` | a positive `Int` literal: the shutdown drain's ceiling |
+| `state Type` | a declared record (`type`) or `enum`; the value threaded through every handler |
+| `init fn(args...)` | a declared function returning the state; arguments are literals only |
+| `invariant fn` (optional) | `fn(state: Type) -> Bool`; the induction every `ok` must preserve. The checker records the claim `init establishes <invariant>` as unproven with `citation enforced at belay proof` — it is a contract, not a runtime check |
+| `with name: CapType, ...` | declared grants; the only authority the handlers may name, plus an optional `LoopHandle<inbox>` for self-enqueue |
+
+The arms block is the **closed handler set**: one `when Enum.Variant(bindings...)
+-> handler(args...)` per inbox variant. The dotted enum qualifier is source
+spelling; the variant name is the runtime key. There is no `else`, no `_`, and
+no catch-all — a new inbox variant must break the program at check time.
+
+A handler's signature is positional: an **optional leading `Principal`** of a
+role this module declares, then the folded state, then the variant's payload
+parameters in declared order, then trailing capabilities covered by the `with`
+grants, and optionally the loop's own `LoopHandle<inbox>` as a trailing
+parameter. It must return `Result<state, E>`. `ok` folds the new state; `err` is
+a terminal rejection for that event — the state is unchanged and the loop
+continues (§6). `init` is pure: no `Principal`, no loop identity.
+
+### Checker rows (all check-time)
+
+Every row below is decided before any green; there is no runtime probing and no
+"try it and see". Dispatch totality in particular is a **check-time law**, so a
+missing arm is a compile-time rejection even when the trace would never carry
+that variant.
+
+| Code | Rejects |
+|---|---|
+| `E_RUNLOOP_INBOX` | an inbox type that is not a declared enum; a non-positive `capacity`; a `LoopHandle<M>` whose `M` is not the running loop's inbox |
+| `E_RUNLOOP_DRAIN` | a missing or non-positive `drain at_most(D)` |
+| `E_RUNLOOP_STATE_TYPE` | a state that is not a declared record/enum; an `init` whose return is not the state; a handler whose return is not `Result<state, E>` |
+| `E_RUNLOOP_STATE_AUTHORITY` | authority stored in the state: `Principal`, `Session`, `DbScope`, `RegionBuf`, `Arena`, or `LoopHandle`, including inside a nested state field. State is durable data, never authority retained past a handler |
+| `E_RUNLOOP_HANDLER` | a missing handler/init/invariant; wrong arity or parameter types; a capability parameter not covered by `with`; an `invariant` that is not `fn(state) -> Bool`; an undeclared grant or a principal role the module does not declare |
+| `E_RUNLOOP_UNMATCHED` | an inbox variant with no arm (dispatch is total) |
+| `E_RUNLOOP_DUP` | two arms for one variant |
+| `E_RUNLOOP_WILDCARD` | an `else`/`_` arm — a wildcard would hide a newly added variant |
+
+The `LoopHandle` rows are exact-message: the handle's `M` must be the declared
+inbox of the loop it enqueues into. There is no subtyping across inboxes, and
+the handle is legal only when the loop grants `LoopHandle<M>` in `with`.
+
+### Two modes, one machinery
+
+The event sequence is **input**, not an ambient clock. Both driving modes call
+the same `init`, the same per-event transition, and the same finish tail; there
+is no divergent semantics to audit twice.
+
+- **Gym fold (`run --events`)** — a static event list is folded in order:
+  `state(n) = fold(init, handle, events[0..n])`. The same trace replays to the
+  same state and the same per-event accounting, so loop behavior is
+  deterministic and testable like any other interpreter entry.
+- **Serve live inbox (`serve --loop-events`)** — the harness feeds a durable,
+  append-only JSONL stream and blocks when the bounded queue is at capacity.
+  Each admitted event takes the identical transition. Shutdown — a queued
+  `Shutdown` marker or the harness's stop signal — runs the same bounded drain
+  and settle.
+
+`Shutdown` is a reserved, harness-only control event; it is not an app-visible
+inbox variant and cannot be handled. The event stream's file, offsets, fsync,
+and process lifetime belong to the deployment.
+
+### Fuel and identity
+
+Fuel follows **option B**: each handled event is an independently bounded unit.
+The per-handler budget resets around every handler invocation, the delta is
+recorded per event, and a handler that exhausts its fresh budget fails the loop
+with `E_FUEL` (exit 4) — never an unbounded fold.
+
+Identity is **per-event**: each handled event mints a fresh `Principal` for a
+handler's leading `Principal` parameter. The loop itself has no identity. The
+mint has no unique token by design (`PrincipalValue`), so the honest observable
+is the per-event role receipt recorded on each `LoopEvent`; a mint that cannot
+read its declared role is a failed admission (the event is `ok=false`, the state
+is unchanged), never a crash.
+
+### Shutdown and the bounded drain
+
+After `Shutdown`, events still queued are dispatched FIFO up to the declared
+`drain at_most(D)`. One event beyond the ceiling is fail-closed: it is
+`E_DRAIN_EXCEEDED` (`E_RUNTIME`, exit 4), never a silent truncation. Children are
+settled at shutdown bounded by the declared capacity (the in-flight work bound).
+A repeated `Shutdown` marker is skipped, not counted.
+
+### The stream contract
+
+The language owns the shape; the deployment owns the plumbing. A Belay service
+declares the inbox enum, the durable state, the init, the invariant, the grants,
+and the closed handler set; the trace or the served stream supplies the ordered
+events. The deployment supplies the bytes, the durability, and the process—the
+language does not grow a scheduler, a wall clock, or an ambient cadence. A
+`Timer(now)` is an ordinary inbox variant the deployment produces; due-ness is
+data compared by a handler, not a runtime retry or a stored "due" flag.
+
+### `LoopHandle.send`: enqueue-only authority
+
+`LoopHandle<M>` is the program's authority to offer one message to a loop's
+inbox. Its complete verb set is `send(message)`. It cannot pop, inspect, read,
+stop, or drain the loop, and it cannot be stored (the state-authority row
+refuses it). `send` reports admission as a **value**:
+
+```
+send(msg) -> Result.ok(())                       admitted
+send(msg) -> Result.err(EnqueueError.full)       queue at capacity
+send(msg) -> Result.err(EnqueueError.stopped)    loop stopped/closed
+```
+
+A full queue or a stopped loop is expected, data-dependent behavior, never an
+`E_` runtime fault and never a crash. A wrong argument shape is a type-law
+violation at the call site.
+
+### The doors
+
+| Door | Truth |
+|---|---|
+| `belay check` | validates every row above and stays green on a valid loop; it never needs a trace |
+| `belay run --events <file>` | **executes** the loop as the program's entry (gym fold); `--events` is JSONL, `Shutdown` is injected at the end when absent, and no trace runs `init` plus an empty drain. v1 runs one loop per program; a second loop is refused with the declaration names |
+| `belay serve --loop-events <file>` | **hosts** the loop against the live append-only stream; the stream is required when a loop is declared and refused when none is; a mapped database on a live loop is refused for now |
+| `belay build` | **refuses** a runloop with `E_RUNLOOP_RUNTIME` until the C tier gains identity lowering (C-1); the message names `run`, `serve`, and `check` as the doors that do work |
 
 ## M-arc② the ArenaCapability (confined regions beside the GC)
 

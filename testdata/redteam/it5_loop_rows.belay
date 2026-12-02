@@ -1,0 +1,43 @@
+module it5_loop_rows exposing ()
+
+# IT-5 red-team negative pin: dispatch totality is a check-time law. `Inbox`
+# declares two variants but the loop's closed handler set names only `Seen`,
+# so the checker must reject the program with E_RUNLOOP_UNMATCHED before any
+# runtime is considered. The other rows (inbox enum, positive capacity and
+# drain, durable state, init signature, declared grant) are green on purpose:
+# the one deliberate defect is the missing arm, so the pinned verdict is the
+# dispatch row and nothing earlier.
+
+enum Inbox {
+  Seen(v: Int)
+  Unseen(v: Int)
+}
+
+enum LoopError {
+  No
+}
+
+type Desk {
+  n: Int
+}
+
+fn boot() -> Desk
+{
+  Desk(n: 0)
+}
+
+fn seen(d: Desk, v: Int) -> Result<Desk, LoopError>
+{
+  Result.ok(d)
+}
+
+runloop rows
+  on inbox(Inbox)
+  capacity 8
+  drain at_most(16)
+  state Desk
+  init boot()
+  with record: DbCapability
+{
+  when Inbox.Seen(v) -> seen(desk, v)
+}

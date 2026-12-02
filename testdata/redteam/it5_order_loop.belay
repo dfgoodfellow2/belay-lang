@@ -1,0 +1,92 @@
+module it5_order_loop exposing ()
+
+# IT-5 red-team pin: the order-processing loop is the runloop form's
+# generality proof (the IT-5 note §15). It is deliberately not education and
+# not HTTP; it pins the shape the checker must accept:
+#
+#   - a closed inbox enum with one arm per variant (dispatch is total);
+#   - one durable state record threaded through every handler;
+#   - a pure init that establishes the optional invariant;
+#   - handlers that lead with a per-event Principal (the runtime mints one
+#     fresh for each handled event; the loop itself has no identity);
+#   - a required bounded inbox (capacity) and a required typed drain
+#     (drain at_most), both positive literals.
+#
+# The corpus pins this as `check`-green, not as a `run --events` fixture: the
+# corpus sidecar's args are static, while a trace path must resolve from both
+# the repo root (`go run ./cmd/belay test`) and the package directory
+# (`go test ./...`), so a fixture-adjacent trace path is not expressible
+# without runner-specific path rewriting. The run path (the gym fold, the
+# per-handler fuel reset, the per-event mint, the bounded drain) is already
+# pinned by the interpreter and run-door tests; this fixture pins the form and
+# every check-time row, including the ones a green program can exercise.
+
+role Clerk
+
+enum OrderMsg {
+  Placed(order: Int)
+  Paid(id: Int)
+  Shipped(id: Int)
+  Cancelled(id: Int, reason: String)
+}
+
+enum OrderError {
+  Duplicate
+  Unknown
+  AlreadyPaid
+  NotOpen
+}
+
+type OrderBook {
+  open: Int
+  shipped: Int
+  seq: Int
+}
+
+fn empty_book() -> OrderBook
+{
+  OrderBook(open: 0, shipped: 0, seq: 0)
+}
+
+fn book_consistent(b: OrderBook) -> Bool
+{
+  is_at_least(b.seq, 0)
+}
+
+fn on_placed(p: Principal<Clerk>, b: OrderBook, order: Int)
+  -> Result<OrderBook, OrderError>
+{
+  Result.ok(b)
+}
+
+fn on_paid(p: Principal<Clerk>, b: OrderBook, id: Int)
+  -> Result<OrderBook, OrderError>
+{
+  Result.ok(b)
+}
+
+fn on_shipped(b: OrderBook, id: Int) -> Result<OrderBook, OrderError>
+{
+  Result.ok(b)
+}
+
+fn on_cancelled(b: OrderBook, id: Int, reason: String)
+  -> Result<OrderBook, OrderError>
+{
+  Result.ok(b)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 1024
+  drain at_most(4096)
+  state OrderBook
+  init empty_book()
+  invariant book_consistent
+  with record: DbCapability
+{
+  when OrderMsg.Placed(order) -> on_placed(book, order)
+  when OrderMsg.Paid(id) -> on_paid(book, id)
+  when OrderMsg.Shipped(id) -> on_shipped(book, id)
+  when OrderMsg.Cancelled(id, reason) -> on_cancelled(book, id, reason)
+}

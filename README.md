@@ -1754,7 +1754,7 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 
 IT-4 closes the arc by pinning the new surface in the red-team corpus and
 truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
-existing `w2_`/`w3_` waves (corpus now 111/111).
+existing `w2_`/`w3_` waves (corpus now 114/114).
 
 | Piece | State |
 |---|---|
@@ -1764,14 +1764,37 @@ existing `w2_`/`w3_` waves (corpus now 111/111).
 | `it3_aggregate_bad_field` → fail-closed `E_RUNTIME`, never a skipped row; `it3_aggregate_empty_set` → `sum=0`, `count=0`, `avg=err(empty)` | done (IT-4, `run` pins) |
 | Attack-taxonomy iteration class: unbounded iteration, silent truncation, early-exit property destruction, aggregate oracle/empty-set, field-name injection — closed by the bounded forms + the no-SQL-from-field-names fold | done (IT-4, taxonomy §10) |
 | C backend: aggregate surface is the `List` reductions; scoped aggregates wait on backend identity support (named limit, not a silent miscompile) | documented (IT-4) |
-| IT-5 run loop: design-only with Option B ratified; no `runloop` token or parse surface until the determinism-and-accounting note | deferred (IT-5, design-only) |
+| IT-5 run loop: the `runloop` form, its check-time rows, the two-mode runtime, `LoopHandle.send`, and the doors | landed (IT5-1 through IT5-4; see below) |
 | SQL `GROUP BY`, joins, cross-scope reports, and the aggregate lemma pack | named later phases (not in IT-4; the fused `*_by` family and `E_AGG_FIELD` are landed) |
 
 The arc's landed surface is IT-1 (collection loop), IT-2 (the `at_most` bound),
-IT-3 (the aggregate family), and IT-4 (fixtures, taxonomy, docs). IT-5 is the
-run loop, design-only; SQL `GROUP BY`, joins, cross-scope reports, and the
-lemma pack are the named deferred extensions (the fused `*_by` family and
-`E_AGG_FIELD` land in IT-3).
+IT-3 (the aggregate family), IT-4 (fixtures, taxonomy, docs), and IT-5 (the run
+loop); SQL `GROUP BY`, joins, cross-scope reports, and the lemma pack are the
+named deferred extensions (the fused `*_by` family and `E_AGG_FIELD` land in
+IT-3).
+
+## Status: IT-5 (the runloop — the loop runs end to end)
+
+IT-5 is the service shape: a Belay service is a **closed handler loop over a
+durable input stream** — typed state proven by contracts, pinned identity, and
+pulled metrics. The loop runs end to end today: `check`, `run --events`, and
+`serve --loop-events` are green, and only `build` waits for the C-1 identity
+arc (it refuses a loop with `E_RUNLOOP_RUNTIME` rather than miscompiling it).
+
+| Piece | State |
+|---|---|
+| IT5-1 — the form and its checker rows | landed: `runloop NAME` is a contextual declaration with fixed header clauses (`on inbox`, `capacity`, `drain at_most`, `state`, `init`, optional `invariant`, `with` grants) and a closed arm set; eight check-time codes (`E_RUNLOOP_INBOX`/`_DRAIN`/`_STATE_TYPE`/`_STATE_AUTHORITY`/`_HANDLER`/`_UNMATCHED`/`_DUP`/`_WILDCARD`), with dispatch totality decided at check time |
+| IT5-2 — the gym fold and the run door | landed: `RunLoop` folds a static event sequence (`state(n) = fold(init, handle, events[0..n])`); `belay run --events <jsonl>` executes it, `Shutdown` is injected at the end when absent, the trace replays byte-identically, per-handler fuel resets around each event (option B), and each handled event mints a fresh `Principal` |
+| IT5-3 — the live loop, `LoopHandle`, and serve | landed: `ServeLoop` consumes a harness-fed inbox with the same transition, fuel reset, and mint; `LoopHandle<M>.send` is enqueue-only authority returning `Result<Unit, EnqueueError>`; the checker pins the handle's message type to the loop's inbox and the `with` grant; `belay serve --loop-events <file>` hosts the loop |
+| IT5-4 — the honesty pass | landed: three corpus pins (`it5_order_loop` and `it5_cadence_loop` check-green; `it5_loop_rows` `E_RUNLOOP_UNMATCHED`), the count sweep to 114/114, and the GRAMMAR IT-5 section stating the form, rows, runtime, drain, stream contract, handle, and door truth |
+
+The bounded drain is part of the contract: after `Shutdown`, queued events are
+dispatched FIFO up to `drain at_most(D)`, and one beyond is `E_DRAIN_EXCEEDED`
+(exit 4), never a silent truncation. The stream is input, not a scheduler: the
+deployment owns the bytes, durability, and process, while the language owns the
+shape. The general shape is the point — the loop is not education- or
+HTTP-specific; the order desk and the review cadence are two instances of the
+same closed handler loop.
 
 ## Status: T-1 (JSON body binding — the declared request shape, taint-total)
 
@@ -1789,7 +1812,7 @@ caps, then hands a neutral tree to the same schema binder `belay run` uses.
 | Shared binder: decode in `serve.go`, bind in `interp`; `belay run --json-body '<json>'` uses literally the same code | done (T-1) |
 | Fail-closed caps: 1 MiB (`413`), depth ≤ 8 and array ≤ 1024 (`400 BadRequest.json`); absent/`application/json` only (`415` otherwise) | done (T-1) |
 | Missing/null field, unknown key, fractional number, malformed JSON, wrong shape — all client faults, never a 500 | done (T-1) |
-| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 111/111) |
+| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 114/114) |
 | Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | done (T-2) |
 
 The JSON parser is stdlib and bounded, not proven: the seam is the boundary,
@@ -1823,7 +1846,7 @@ route POST /accounts
 | `X-Content-Type-Options: nosniff` on **every** response, including 404/400/415/500 | done (T-2) |
 | `201 Location` validated at the sink: rooted relative path, not protocol-relative, no CR/LF or control byte — invalid is a logged 500, never sanitized | done (T-2) |
 | Non-socket mirror: `belay run --route` prints the body for 200/201, nothing for 204, and the coarse envelope for failures | done (T-2) |
-| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 111/111) |
+| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 114/114) |
 
 `Reply` is the framework line: if a future route needs a new status or header,
 the answer is a new case with its own review, not a general escape hatch.
@@ -1843,7 +1866,7 @@ transport class.
 | The runtime guard's boundary is explicit: only a literal integer cap and a bound `Int` subject are enforced; a symbolic cap, non-`Int` subject, named-argument form, or compound claim is left to the checker/prover and documented as skipped | done (T-3) |
 | Negotiation v1: JSON-in/JSON-out **iff** a body is declared; a form route keeps `text/plain`; `Accept` is ignored (named future); `415` is request-side only; one rendering path per route kind | done (T-3) |
 | Status vocabulary stated once: `200/201/204/400/401/403/404/409/413/415/422/500`, each selected only by a declared `Result`/`Reply` case (the table is in GRAMMAR T-3) | done (T-3) |
-| Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 111/111) |
+| Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 114/114) |
 | Attack-taxonomy transport class: body-shape oracle, header injection via `Location`, over-clamp pagination, negotiation ambiguity — each closed or documented | done (T-3) |
 | Cursor/keyset pagination, `Accept`/`406`, `application/problem+json`, optional fields, a decimal type | named future (not T-3) |
 | The `TimeCapability` rider | landed as T-4 (below) |
@@ -2016,7 +2039,7 @@ escape (`E_PRIVATE`), the duplicate module (`E_COLLISION`, two same-named files
 named by `sources`), and the missing header (`E_PARSE`). The grammar's M19
 section states the final runtime rule, the door contract, and this fixture
 format; README and GRAMMAR match the shipped behavior. The corpus is
-**111/111**.
+**114/114**.
 
 ### The arc's final state
 
@@ -2414,7 +2437,7 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   same-file one does. Duplicate module names are `E_COLLISION`; a qualified
   private reference is `E_PRIVATE`; the C backend emits one translation unit
   with project-wide monomorphization. The corpus runs a project directory as
-  one fixture (`testdata/redteam/mf_*`), pinned at **111/111**.
+  one fixture (`testdata/redteam/mf_*`), pinned at **114/114**.
 - Body checking is bidirectional and local: parameters and earlier `let`
   bindings form a lexical environment; literals, symbols, field selections,
   and calls infer against the declared return type and `let` annotations.
@@ -3106,7 +3129,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 111 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 114 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3437,7 +3460,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (111 fixtures; recursive corpus discovery)
+                             #   (114 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

@@ -1,0 +1,74 @@
+module it5_cadence_loop exposing ()
+
+# IT-5 red-team pin: the Apsis case-reviewer cadence is the loop's timer shape
+# (the IT-5 note §16). It is a `check`-green control for the second worked
+# example, and it pins the ruling that there is no ambient cadence:
+#
+#   - `Timer(now)` is an ordinary variant of the app's closed inbox enum, not
+#     a keyword and not a scheduler pulse; the deployment produces it;
+#   - due-ness is data: `sweep_due` compares `now` to the threaded ladder rows
+#     and never consults a stored "due" flag or a wall clock;
+#   - the "on-demand after three failures" rule is app logic in a handler, not
+#     a runtime retry or dead-letter directive;
+#   - the state is durable data (no authority), with an optional invariant as
+#     the induction every `ok` must preserve.
+
+enum ReviewMsg {
+  GateFailed(student: Int, skill: Int, item: Int)
+  ReviewDue(student: Int, skill: Int)
+  Timer(now: Int)
+}
+
+enum ReviewError {
+  NoEvidence
+  BadRung
+}
+
+type ReviewDesk {
+  due: Int
+  failures: Int
+  proposals: Int
+  next_due_ts: Int
+}
+
+fn load_desk() -> ReviewDesk
+{
+  ReviewDesk(due: 0, failures: 0, proposals: 0, next_due_ts: 0)
+}
+
+fn desk_consistent(d: ReviewDesk) -> Bool
+{
+  is_at_least(d.failures, 0)
+}
+
+fn note_failure(d: ReviewDesk, s: Int, k: Int, i: Int)
+  -> Result<ReviewDesk, ReviewError>
+{
+  Result.ok(d)
+}
+
+fn queue_review(d: ReviewDesk, s: Int, k: Int)
+  -> Result<ReviewDesk, ReviewError>
+{
+  Result.ok(d)
+}
+
+fn sweep_due(d: ReviewDesk, now: Int)
+  -> Result<ReviewDesk, ReviewError>
+{
+  Result.ok(d)
+}
+
+runloop review_desk
+  on inbox(ReviewMsg)
+  capacity 4096
+  drain at_most(8192)
+  state ReviewDesk
+  init load_desk()
+  invariant desk_consistent
+  with record: DbCapability
+{
+  when ReviewMsg.GateFailed(s, k, i) -> note_failure(desk, s, k, i)
+  when ReviewMsg.ReviewDue(s, k) -> queue_review(desk, s, k)
+  when ReviewMsg.Timer(now) -> sweep_due(desk, now)
+}
