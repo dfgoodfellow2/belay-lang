@@ -179,6 +179,21 @@ type Route struct {
 	BodyCol     int
 }
 
+// Runloop is one runloop declaration in the neutral program (IT5-1b). It
+// carries the parsed declaration and its provenance; nothing interprets the
+// handler set yet. The arms block is a declaration body, not a statement body,
+// so the construct indexes the declaration without touching the body-block
+// stream that fn and route bodies walk.
+type Runloop struct {
+	Name   string
+	File   *File
+	Module *Module
+	Decl   *syntax.RunloopDecl
+	// Line/Col are the runloop keyword's position (provenance).
+	Line int
+	Col  int
+}
+
 // Program is the neutral resolved program: every declaration from every file,
 // the module table, exposure, provenance, and the merged project tables. It
 // carries no verdict.
@@ -202,6 +217,10 @@ type Program struct {
 	Funcs map[string]*Function
 	// Routes lists every route in declaration order.
 	Routes []*Route
+	// Runloops lists every runloop in declaration order (IT5-1b). A runloop is
+	// a process-level entry point: non-exposable and in the shared top-level
+	// namespace, so the checker refuses a collision with any other declaration.
+	Runloops []*Runloop
 	// Foreign is the project-wide foreign table.
 	Foreign map[string]*syntax.ForeignDecl
 
@@ -600,6 +619,8 @@ func NonExposedDiagnostic(line, col int, qualifier, module, item, kind string) *
 	switch kind {
 	case "route":
 		why = "routes are HTTP entry points, not module items: call an exposed fn instead"
+	case "runloop":
+		why = "runloops are process-level entry points, not module items: their handlers are the module surface"
 	case "foreign":
 		why = "foreigns are project-scoped seams: cite the seam by its declared name, without a module qualifier"
 	case "law":
@@ -654,6 +675,8 @@ func ModuleItems(decls []syntax.Decl) map[string]string {
 			add(x.Name, "fn")
 		case *syntax.RouteDecl:
 			add(syntax.EffectiveRouteName(x), "route")
+		case *syntax.RunloopDecl:
+			add(x.Name, "runloop")
 		case *syntax.ForeignDecl:
 			add(x.Name, "foreign")
 		case *syntax.VerbDecl:

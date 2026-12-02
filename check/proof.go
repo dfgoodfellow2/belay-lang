@@ -679,6 +679,14 @@ func collectDecls(src []byte, f *syntax.File) []declInfo {
 				info.implSites = implSites[ii]
 			}
 			ii++
+		case *syntax.RunloopDecl:
+			// IT5-1b: a runloop is a top-level name in the shared namespace, so
+			// the collision machinery must see it. Its arms block is a
+			// declaration body BlockSites already skips: consume no statement
+			// body here or the next fn/route body would pair with the wrong
+			// block.
+			info.kind = "runloop"
+			info.name = x.Name
 		case *syntax.WorldDecl:
 			info.kind = "world"
 			info.name = x.Name

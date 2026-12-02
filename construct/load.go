@@ -51,6 +51,7 @@ func Construct(sources []Source, world string) *Program {
 		DeclModules: make(map[string]string),
 		Funcs:       make(map[string]*Function),
 		Foreign:     make(map[string]*syntax.ForeignDecl),
+		Runloops:    make([]*Runloop, 0),
 		Signatures:  make(map[string]*FuncSignature),
 		ForeignSigs: make(map[string]ForeignSig),
 		Partitions:  make(map[string]*Partition),
@@ -414,6 +415,21 @@ func (p *Program) indexDeclarations() {
 				if _, exists := p.Funcs[name]; !exists {
 					p.Funcs[name] = fn
 				}
+			case *syntax.RunloopDecl:
+				// IT5-1b: a runloop is construct-visible but not callable. Its
+				// arms block is captured as a declaration body by the lexer, so
+				// BlockSites already skips it; calling takeBlock here would
+				// desynchronize every later fn/route body, so do not consume a
+				// block. The declaration joins Program.Runloops in declaration
+				// order with its module and keyword provenance.
+				p.Runloops = append(p.Runloops, &Runloop{
+					Name:   x.Name,
+					File:   f,
+					Module: f.Module,
+					Decl:   x,
+					Line:   site.Line,
+					Col:    site.Col,
+				})
 			}
 		}
 	}

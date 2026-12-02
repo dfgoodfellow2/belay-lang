@@ -340,6 +340,11 @@ func buildSignatures(src []byte, f *syntax.File) map[string]*FuncSignature {
 			if _, exists := sigs[name]; !exists {
 				sigs[name] = signatureOfFn(name, "route", nil, x.Params, x.Return, site)
 			}
+		case *syntax.RunloopDecl:
+			// IT5-1b: a runloop is not a function signature. It is an entry
+			// point whose `on`/`init`/`invariant` names are handler references,
+			// not parameters; its callable surface is IT5-1c's concern, so it
+			// contributes no entry to the signature table.
 		}
 	}
 	return sigs
