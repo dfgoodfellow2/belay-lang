@@ -462,3 +462,46 @@ func TestLoadDir(t *testing.T) {
 		}
 	}
 }
+
+// TestScanTrustFilesRefusesSymlinkRoot pins P8-S1-2: a pack root that is a
+// symlink is refused rather than walked. filepath.WalkDir does not descend a
+// symlinked root, so admitting one would silently hash an empty file set.
+func TestScanTrustFilesRefusesSymlinkRoot(t *testing.T) {
+	real := t.TempDir()
+	writePackFile(t, real, "src/a.belay", "module a exposing ()\n")
+	link := filepath.Join(t.TempDir(), "linked-pack")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	err := ScanTrustFiles(link)
+	e := requireCode(t, err, belayerr.EPackManifest)
+	if !strings.Contains(e.Error(), "symlink") {
+		t.Fatalf("diagnostic does not say symlink:\n%s", e.Error())
+	}
+}
+
+// TestLoadDirRefusesSymlinkRoot pins the same refusal through the directory
+// entry point: a valid tree reached through a symlink is refused before it is
+// hashed, never admitted as the empty file set.
+func TestLoadDirRefusesSymlinkRoot(t *testing.T) {
+	real := t.TempDir()
+	writePackFile(t, real, "src/a.belay", "module a exposing ()\n")
+	m := &Manifest{Name: "acme/auth", Version: "v0.4.1", ContentHash: digest('a'), World: "demo"}
+	raw, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePackFile(t, real, ManifestFile, string(raw))
+
+	link := filepath.Join(t.TempDir(), "linked-pack")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	_, _, err = LoadDir(link)
+	e := requireCode(t, err, belayerr.EPackManifest)
+	if !strings.Contains(e.Error(), "symlink") {
+		t.Fatalf("diagnostic does not say symlink:\n%s", e.Error())
+	}
+}

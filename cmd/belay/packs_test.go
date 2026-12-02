@@ -493,3 +493,77 @@ func TestPacksInstallRequiresSource(t *testing.T) {
 		t.Fatalf("refusal does not name the missing source:\n%s", stderr)
 	}
 }
+
+// TestPacksLockRefusesRenamedStoreTree is the P8-S1-1 repro: the consumer asks
+// for acme/auth, but the vendored directory `packs/acme/auth/` holds a tree
+// whose manifest names acme/evil. Locking must refuse with E_PACK_MANIFEST
+// naming BOTH names, and the pre-existing pin for acme/auth must survive
+// byte-for-byte: a requested-but-failed pack is never treated as removed.
+func TestPacksLockRefusesRenamedStoreTree(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The store path says acme/auth; the manifest inside says acme/evil.
+	writeVendoredPack(t, filepath.Join(root, "packs", "acme", "auth"),
+		"acme/evil", "v0.1.0", "",
+		map[string]string{"src/auth.belay": "module auth exposing ()\n"}, nil)
+
+	src := filepath.Join(root, "src", "app.belay")
+	writePackFixtureFile(t, src, packsConsumerSrc)
+
+	// A pre-existing pin for the name the project actually uses. The tree's own
+	// hash is irrelevant: resolution must refuse on the name before any pin is
+	// consulted or rewritten.
+	pin := "pack acme/auth sha256:" + strings.Repeat("a", 64) + "\n"
+	audit := filepath.Join(root, pack.TrustAuditFile)
+	writePackFixtureFile(t, audit, pin)
+
+	code, _, stderr := runCLI(t, "", "packs", "lock", src)
+	if code != 2 {
+		t.Fatalf("packs lock exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_MANIFEST") {
+		t.Fatalf("refusal is not E_PACK_MANIFEST:\n%s", stderr)
+	}
+	for _, want := range []string{"acme/auth", "acme/evil"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("refusal does not name %q:\n%s", want, stderr)
+		}
+	}
+
+	after, err := os.ReadFile(audit)
+	if err != nil {
+		t.Fatalf("read audit file after refused lock: %v", err)
+	}
+	if string(after) != pin {
+		t.Fatalf("refused lock changed the audit file:\ngot:\n%s\nwant:\n%s", after, pin)
+	}
+}
+
+// TestPacksInstallRefusesSymlinkedSource pins P8-S1-2 at the install door: a
+// symlinked --from is refused as E_PACK_MANIFEST (a pack is a file set, not a
+// set of links) and nothing lands at the destination, because install loads and
+// validates the source before writing.
+func TestPacksInstallRefusesSymlinkedSource(t *testing.T) {
+	root, srcReal, _ := packsInstallFixture(t, map[string]string{"src/auth.belay": packsInstallMintSrc})
+	link := filepath.Join(root, "vendor-link")
+	if err := os.Symlink(srcReal, link); err != nil {
+		t.Fatalf("symlink %s -> %s: %v", link, srcReal, err)
+	}
+
+	dest := filepath.Join(root, "packs", "acme", "auth")
+	code, _, stderr := runCLI(t, "", "packs", "install", "acme/auth", "--from", link, "--root", root)
+	if code != 2 {
+		t.Fatalf("symlinked install exit = %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_MANIFEST") {
+		t.Fatalf("refusal is not E_PACK_MANIFEST:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "symlink") {
+		t.Fatalf("refusal does not explain the symlinked root:\n%s", stderr)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("symlinked install created a destination (stat err %v)", err)
+	}
+}

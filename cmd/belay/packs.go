@@ -75,7 +75,9 @@ func runPacks(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // vendored trees and writes the resolved content hashes as the pins. It is the
 // explicit human-approved event: the pins come from the bytes the human
 // vendored, the diff names every change, and the audit file is the record.
-// Nothing is written unless the whole closure resolves.
+// Nothing is written unless the whole closure resolves AND every requested
+// `use pack` name is present in it: a requested-but-failed pack is refused,
+// never treated as removed, so its pin survives a failed lock (P8-S1-1).
 func runPacksLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("packs lock", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -105,9 +107,27 @@ func runPacksLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	}
 
 	store := check.PackStore(root)
-	closure, code := resolveClosureForLock(check.ConsumerPackUses(sources), store, pack.DirMap(store), stderr)
+	uses := check.ConsumerPackUses(sources)
+	closure, code := resolveClosureForLock(uses, store, pack.DirMap(store), stderr)
 	if code != 0 {
 		// A partial lock is not a lock. Refuse before touching the audit file.
+		return code
+	}
+	// Every requested `use pack` name must be present in the merged closure.
+	// Resolution already refuses a store tree that names a different pack, but
+	// this guard is the lock's own promise: a requested name that failed for
+	// any reason is never silently dropped, so its existing pin is never
+	// removed as if the project no longer used it.
+	for _, name := range packNames(uses) {
+		if _, ok := closure.ByName[name]; !ok {
+			writeDiagnostics(stderr, belayerr.PackManifest(1, 1, "name", name,
+				"requested pack `"+name+"` is absent from the resolved closure",
+				"locking writes only the resolved closure; a requested pack that did not resolve is refused, never unpinned",
+				"fix the pack's tree or manifest, then lock again"))
+			code = atLeast(code, 2)
+		}
+	}
+	if code != 0 {
 		return code
 	}
 
@@ -145,9 +165,11 @@ func runPacksLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 }
 
 // runPacksVerify resolves the project's `use pack` roots against the consumer's
-// pins strictly (PK-2 semantics). It never fetches and never updates: an absent
-// pin is E_PACK_UNPINNED naming the dependency and its parent, and a changed
-// byte is E_PACK_HASH_MISMATCH naming both hashes.
+// pins strictly (PK-2 semantics). Each root is resolved under the name the
+// statement asked for, so a vendored tree whose manifest names a different pack
+// is E_PACK_MANIFEST before any pin comparison. It never fetches and never
+// updates: an absent pin is E_PACK_UNPINNED naming the dependency and its
+// parent, and a changed byte is E_PACK_HASH_MISMATCH naming both hashes.
 func runPacksVerify(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("packs verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -208,7 +230,7 @@ func runPacksVerify(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 			code = atLeast(code, 2)
 			continue
 		}
-		closure, cerr := pack.Resolve(dir, pins, loc)
+		closure, cerr := pack.Resolve(dir, name, pins, loc)
 		if cerr != nil {
 			writeDiagnostics(stderr, cerr)
 			code = atLeast(code, 2)
@@ -241,7 +263,9 @@ func runPacksVerify(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 }
 
 // resolveClosureForLock resolves every distinct `use pack` root without
-// consulting the pins (pack.ResolveForLock). A root with no vendored tree, or
+// consulting the pins (pack.ResolveForLock). Each tree is resolved under the
+// name its statement requested, so a store directory holding a different pack
+// is refused before a lock can move the pin. A root with no vendored tree, or
 // any manifest/requirement inconsistency, is a refusal; the returned code is
 // non-zero and the caller must not write.
 func resolveClosureForLock(uses []check.PackUse, store pack.DirMap, loc pack.Locator, stderr io.Writer) (*pack.Closure, int) {
@@ -256,7 +280,7 @@ func resolveClosureForLock(uses []check.PackUse, store pack.DirMap, loc pack.Loc
 			code = atLeast(code, 2)
 			continue
 		}
-		closure, err := pack.ResolveForLock(dir, loc)
+		closure, err := pack.ResolveForLock(dir, name, loc)
 		if err != nil {
 			writeDiagnostics(stderr, err)
 			code = atLeast(code, 2)

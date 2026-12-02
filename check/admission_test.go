@@ -591,3 +591,74 @@ func TestAdmissionPackWorldRefused(t *testing.T) {
 		t.Errorf("diagnostic does not name the world:\n%s", text)
 	}
 }
+
+// TestAdmissionPackNameMismatchRefused pins P8-S1-1 at the admission seam: the
+// consumer asks for acme/auth, the store directory `packs/acme/auth/` holds a
+// tree whose manifest names acme/evil, and the pin matches the bytes. Admission
+// must refuse with E_PACK_MANIFEST at the `use pack` statement, naming both the
+// requested name and the manifest's own name; the pin never renames the tree.
+func TestAdmissionPackNameMismatchRefused(t *testing.T) {
+	root := t.TempDir()
+	writeRepo(t, root)
+	hash := writeAdmissionPackTree(t,
+		filepath.Join(root, "packs", "acme", "auth"),
+		"acme/evil", "v0.1.0", "", map[string]string{"src/auth.belay": authPackSrc})
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerSource)
+	e := findCode(p.AllErrors(), belayerr.EPackManifest)
+	if e == nil {
+		t.Fatalf("want E_PACK_MANIFEST, got:\n%s", p.AllErrors())
+	}
+	if e.Line != 3 || e.Col != 1 {
+		t.Errorf("diagnostic at %d:%d, want 3:1 (the use pack statement)", e.Line, e.Col)
+	}
+	text := e.Error()
+	for _, want := range []string{"acme/auth", "acme/evil"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnostic does not name %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestAdmissionDisplayNameCollisionRefused pins P8-S1-3: a consumer source whose
+// name is literally `acme/auth/src/auth.belay` already owns the display name an
+// admitted pack file would take. Admission refuses that pack file with
+// E_COLLISION naming both provenances, rather than letting the construct report
+// a module collision naming the same file twice.
+func TestAdmissionDisplayNameCollisionRefused(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	// The module basename is auth.belay, so `module auth` keeps the
+	// file-is-the-namespace rule; the alias is pkg, so this is not an alias
+	// collision. The name alone is the defect under test.
+	const clashingSource = `module auth exposing ()
+
+use pack acme/auth as pkg
+
+fn main() -> Int
+{
+  1
+}
+`
+	display := "acme/auth/src/auth.belay"
+	anchor := filepath.Join(root, "src", "app.belay")
+	writeFile(t, anchor, consumerSource)
+	sources := normalizeSources([]check.Source{{Name: display, Src: []byte(clashingSource)}})
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{AuditAnchor: anchor})
+
+	e := findCode(p.AllErrors(), belayerr.ECollision)
+	if e == nil {
+		t.Fatalf("want E_COLLISION, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	for _, want := range []string{
+		"pack source", "consumer source",
+		"acme/auth@v0.1.0", display,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnostic does not contain %q:\n%s", want, text)
+		}
+	}
+}

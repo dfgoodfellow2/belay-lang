@@ -1198,6 +1198,56 @@ func PackManifest(line, col int, field, value, msg string, hints ...string) *Err
 	return newErr(EPackManifest, line, col, msg, hs)
 }
 
+// PackNameMismatch builds an E_PACK_MANIFEST diagnostic for a located pack
+// tree whose manifest `name` differs from the name the consumer requested
+// (P8-S1-1). requested is the `use pack` name, the requirement name, or the
+// store key; actual is the manifest's own `name`; location names the tree that
+// was read (a directory, or a display path). The same manifest/name family is
+// used because the defect IS the manifest's name field: the tree at that
+// location does not hold the pack that was asked for. Naming both values makes
+// the repair one edit, and the refusal happens before a pin can be moved.
+func PackNameMismatch(line, col int, requested, actual, location string) *Err {
+	hints := []string{
+		"a pack's store directory, `use pack` name, requirement, and manifest `name` are the same two-segment path",
+		"the located tree must hold the pack that was requested; a manifest cannot rename it",
+	}
+	if location != "" {
+		hints = append(hints, "located at: "+location)
+	}
+	return PackManifest(line, col, "name", actual,
+		"the tree at this location names `"+actual+"`, but `"+requested+"` was requested",
+		hints...)
+}
+
+// PackRootSymlink builds an E_PACK_MANIFEST diagnostic for a pack root that is
+// itself a symlink (P8-S1-2). A pack is an exact-bytes file set, not a set of
+// links: filepath.WalkDir does not descend a symlinked root, so admitting one
+// would silently hash an empty file set. The `path` field keeps the refusal in
+// the existing manifest/trust-path family rather than inventing a new code.
+func PackRootSymlink(line, col int, root string) *Err {
+	return PackManifest(line, col, "path", root,
+		"the pack root is a symlink; a pack is a file set, not a set of links",
+		"open the real pack directory and install/read that path",
+		"a symlinked root would admit an empty file set, so it is refused rather than hashed")
+}
+
+// PackSourceNameCollision builds an E_COLLISION diagnostic for a pack source
+// whose admission display name (`<owner/ident>/<file>`) equals a consumer
+// source's name (P8-S1-3). display is the shared name; pack is the pack ref
+// (`name@version`), packFile is the pack-relative file, and consumerFile is the
+// consumer source that already owns the name. The construct would otherwise
+// report a module collision naming the same file twice; this refusal names both
+// provenances instead.
+func PackSourceNameCollision(line, col int, display, pack, packFile, consumerFile string) *Err {
+	return newErr(ECollision, line, col,
+		"source name collision: `"+display+"`", []string{
+			"pack source: " + pack + " (file " + packFile + ")",
+			"consumer source: " + consumerFile,
+			"a pack source's display name is `<owner/ident>/<file>`; a consumer file with that name would shadow it",
+			"rename the consumer file, or install the pack under a different owner/ident",
+		})
+}
+
 // PackTrustFile builds an E_PACK_TRUSTFILE diagnostic for a `.belay-policy` or
 // `.belay-audit` found anywhere in a pack tree (PK-1, R2). path is the
 // offending file relative to the pack root; name/version identify the pack for

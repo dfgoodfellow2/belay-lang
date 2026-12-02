@@ -21,7 +21,7 @@ func TestResolveForLockFreshDependency(t *testing.T) {
 		[]Requirement{{Name: "acme/http", ContentHash: httpHash, Version: "v0.2.0"}})
 
 	// No PinSet is supplied at all: ResolveForLock must not consult pins.
-	closure, err := ResolveForLock(rootDir, DirMap{"acme/http": httpDir})
+	closure, err := ResolveForLock(rootDir, "acme/auth", DirMap{"acme/http": httpDir})
 	if err != nil {
 		t.Fatalf("ResolveForLock: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestResolveForLockTransitiveRequires(t *testing.T) {
 		map[string]string{"src/auth.belay": "module auth exposing ()\n"},
 		[]Requirement{{Name: "acme/mid", ContentHash: midHash}})
 
-	closure, err := ResolveForLock(rootDir, DirMap{"acme/mid": midDir, "acme/leaf": leafDir})
+	closure, err := ResolveForLock(rootDir, "acme/auth", DirMap{"acme/mid": midDir, "acme/leaf": leafDir})
 	if err != nil {
 		t.Fatalf("ResolveForLock: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestResolveForLockRequiresHashMismatch(t *testing.T) {
 		map[string]string{"src/auth.belay": "module auth exposing ()\n"},
 		[]Requirement{{Name: "acme/http", ContentHash: declared}})
 
-	_, err := ResolveForLock(rootDir, DirMap{"acme/http": httpDir})
+	_, err := ResolveForLock(rootDir, "acme/auth", DirMap{"acme/http": httpDir})
 	e := requireCode(t, err, belayerr.EPackHashMismatch)
 	if !strings.Contains(e.Error(), "acme/http") {
 		t.Fatalf("diagnostic does not name the child:\n%s", e.Error())
@@ -106,9 +106,25 @@ func TestResolveForLockTrustFileRefusal(t *testing.T) {
 		map[string]string{"src/auth.belay": "module auth exposing ()\n"}, nil)
 	writePackFile(t, rootDir, "nested/.belay-audit", "pack acme/auth "+rootHash+"\n")
 
-	_, err := ResolveForLock(rootDir, DirMap{})
+	_, err := ResolveForLock(rootDir, "acme/auth", DirMap{})
 	e := requireCode(t, err, belayerr.EPackTrustFile)
 	if !strings.Contains(e.Error(), "nested/.belay-audit") {
 		t.Fatalf("diagnostic does not name the trust file:\n%s", e.Error())
+	}
+}
+
+// TestResolveForLockRootNameMismatch pins P8-S1-1 at the lock door: a vendored
+// tree whose manifest names a different pack is refused before any pin could be
+// written, naming both the requested and the actual name.
+func TestResolveForLockRootNameMismatch(t *testing.T) {
+	rootDir := t.TempDir()
+	writePackTree(t, rootDir, "acme/evil", "v1.0.0", "demo",
+		map[string]string{"src/evil.belay": "module evil exposing ()\n"}, nil)
+
+	_, err := ResolveForLock(rootDir, "acme/auth", DirMap{})
+	e := requireCode(t, err, belayerr.EPackManifest)
+	text := e.Error()
+	if !strings.Contains(text, "acme/auth") || !strings.Contains(text, "acme/evil") {
+		t.Fatalf("diagnostic does not name both names:\n%s", text)
 	}
 }

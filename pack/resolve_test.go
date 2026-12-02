@@ -58,7 +58,7 @@ func TestResolveClosure(t *testing.T) {
 		"acme/auth": rootHash,
 		"acme/http": httpHash,
 	})
-	closure, err := Resolve(rootDir, pins, DirMap{"acme/http": httpDir})
+	closure, err := Resolve(rootDir, "acme/auth", pins, DirMap{"acme/http": httpDir})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestResolveHashMismatch(t *testing.T) {
 		t.Fatal("test needs two different hashes")
 	}
 	pins := NewPinSet(map[string]string{"acme/auth": pinned})
-	_, err := Resolve(rootDir, pins, DirMap{})
+	_, err := Resolve(rootDir, "acme/auth", pins, DirMap{})
 	e := requireCode(t, err, belayerr.EPackHashMismatch)
 	if !strings.Contains(e.Error(), "acme/auth") {
 		t.Fatalf("diagnostic does not name the pack:\n%s", e.Error())
@@ -118,7 +118,7 @@ func TestResolveUnpinnedDirect(t *testing.T) {
 	writePackTree(t, rootDir, "acme/auth", "v0.4.1", "demo",
 		map[string]string{"src/auth.belay": "module auth exposing ()\n"}, nil)
 
-	_, err := Resolve(rootDir, NewPinSet(nil), DirMap{})
+	_, err := Resolve(rootDir, "acme/auth", NewPinSet(nil), DirMap{})
 	e := requireCode(t, err, belayerr.EPackUnpinned)
 	if !strings.Contains(e.Msg, "acme/auth") {
 		t.Fatalf("message = %q, want the dep name", e.Msg)
@@ -142,7 +142,7 @@ func TestResolveUnpinnedTransitive(t *testing.T) {
 		[]Requirement{{Name: "acme/http", ContentHash: httpHash, Version: "v0.2.0"}})
 
 	pins := NewPinSet(map[string]string{"acme/auth": rootHash}) // child deliberately absent
-	_, err := Resolve(rootDir, pins, DirMap{"acme/http": httpDir})
+	_, err := Resolve(rootDir, "acme/auth", pins, DirMap{"acme/http": httpDir})
 	e := requireCode(t, err, belayerr.EPackUnpinned)
 	if !strings.Contains(e.Msg, "acme/http") {
 		t.Fatalf("message %q does not name the unpinned dep", e.Msg)
@@ -185,7 +185,7 @@ func TestResolveDuplicate(t *testing.T) {
 			"acme/dep":  dHash,
 		})
 		loc := DirMap{"acme/b": bDir, "acme/c": cDir, "acme/dep": dDir}
-		_, err := Resolve(rootDir, pins, loc)
+		_, err := Resolve(rootDir, "acme/root", pins, loc)
 		e := requireCode(t, err, belayerr.EPackDuplicate)
 		if !strings.Contains(e.Error(), "acme/dep") {
 			t.Fatalf("diagnostic does not name the duplicated pack:\n%s", e.Error())
@@ -210,7 +210,7 @@ func TestResolveDuplicate(t *testing.T) {
 			"acme/auth": rootHash,
 			"acme/http": otherHash,
 		})
-		_, err := Resolve(rootDir, pins, DirMap{"acme/http": childDir})
+		_, err := Resolve(rootDir, "acme/auth", pins, DirMap{"acme/http": childDir})
 		e := requireCode(t, err, belayerr.EPackDuplicate)
 		if !strings.Contains(e.Error(), "acme/http") ||
 			!strings.Contains(e.Error(), otherHash) || !strings.Contains(e.Error(), childHash) {
@@ -229,7 +229,7 @@ func TestResolveTrustFileRefusal(t *testing.T) {
 	writePackFile(t, rootDir, "nested/.belay-audit", "pack acme/auth "+rootHash+"\n")
 
 	pins := NewPinSet(map[string]string{"acme/auth": rootHash})
-	_, err := Resolve(rootDir, pins, DirMap{})
+	_, err := Resolve(rootDir, "acme/auth", pins, DirMap{})
 	e := requireCode(t, err, belayerr.EPackTrustFile)
 	if !strings.Contains(e.Error(), "nested/.belay-audit") {
 		t.Fatalf("diagnostic does not name the trust file:\n%s", e.Error())
@@ -274,9 +274,55 @@ func TestResolveRequiresValidation(t *testing.T) {
 		"acme/auth":  rootHash,
 		"acme/child": childHash,
 	})
-	_, err = Resolve(rootDir, pins, DirMap{"acme/child": childDir})
+	_, err = Resolve(rootDir, "acme/auth", pins, DirMap{"acme/child": childDir})
 	e := requireCode(t, err, belayerr.EPackManifest)
 	if !strings.Contains(e.Error(), "requires.content_hash") {
 		t.Fatalf("diagnostic does not name the malformed field:\n%s", e.Error())
+	}
+}
+
+// TestResolveRootNameMismatch pins P8-S1-1 at the strict door: the root tree's
+// manifest name must equal the name the consumer asked for, and the refusal
+// happens before the pin is consulted, naming both names. A mismatched tree can
+// never move `acme/auth`'s pin to the manifest's own name.
+func TestResolveRootNameMismatch(t *testing.T) {
+	rootDir := t.TempDir()
+	rootHash := writePackTree(t, rootDir, "acme/evil", "v1.0.0", "demo",
+		map[string]string{"src/evil.belay": "module evil exposing ()\n"}, nil)
+
+	pins := NewPinSet(map[string]string{"acme/auth": rootHash})
+	_, err := Resolve(rootDir, "acme/auth", pins, DirMap{})
+	e := requireCode(t, err, belayerr.EPackManifest)
+	text := e.Error()
+	if !strings.Contains(text, "acme/auth") || !strings.Contains(text, "acme/evil") {
+		t.Fatalf("diagnostic does not name both names:\n%s", text)
+	}
+	if !strings.Contains(text, "field: `name`") {
+		t.Fatalf("diagnostic does not name the manifest field:\n%s", text)
+	}
+}
+
+// TestResolveTransitiveNameMismatch pins that the transitive call passes the
+// requirement's name (not the child's own): a located tree that names another
+// pack is refused, naming the required and actual names.
+func TestResolveTransitiveNameMismatch(t *testing.T) {
+	rootDir := t.TempDir()
+	childDir := t.TempDir()
+
+	evilHash := writePackTree(t, childDir, "acme/evil", "v1.0.0", "demo",
+		map[string]string{"src/evil.belay": "module evil exposing ()\n"}, nil)
+	rootHash := writePackTree(t, rootDir, "acme/auth", "v0.4.1", "demo",
+		map[string]string{"src/auth.belay": "module auth exposing ()\n"},
+		[]Requirement{{Name: "acme/http", ContentHash: evilHash}})
+
+	pins := NewPinSet(map[string]string{
+		"acme/auth": rootHash,
+		"acme/http": evilHash,
+	})
+	_, err := Resolve(rootDir, "acme/auth", pins, DirMap{"acme/http": childDir})
+	e := requireCode(t, err, belayerr.EPackManifest)
+	text := e.Error()
+	if !strings.Contains(text, "acme/http") || !strings.Contains(text, "acme/evil") {
+		t.Fatalf("diagnostic does not name both names:\n%s", text)
 	}
 }

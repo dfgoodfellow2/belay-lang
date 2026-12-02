@@ -123,9 +123,17 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 			continue
 		}
 
-		closure, err := pack.Resolve(dir, pins, loc)
+		closure, err := pack.Resolve(dir, u.Name, pins, loc)
 		if err != nil {
 			add(c.file, atPackStatement(err, u))
+			continue
+		}
+		// The resolver already refuses a root whose manifest names a different
+		// pack (loadResolved's name check). This is a defensive post-check:
+		// admission keys on the requested name, so a closure that somehow lacks
+		// it must refuse rather than admit a node under the wrong name.
+		if _, ok := closure.ByName[u.Name]; !ok {
+			add(c.file, atPackStatement(belayerr.PackNameMismatch(1, 1, u.Name, "", dir), u))
 			continue
 		}
 		for _, node := range closure.Packs {
@@ -141,6 +149,12 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 	}
 
 	var out []Source
+	consumerNames := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		if src.PackName == "" {
+			consumerNames[src.Name] = true
+		}
+	}
 	names := make([]string, 0, len(admitted))
 	for name := range admitted {
 		names = append(names, name)
@@ -156,8 +170,19 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 			if !isBelaySource(f.Name) {
 				continue
 			}
+			display := name + "/" + f.Name
+			// A pack source's display name is `<owner/ident>/<file>`. If a
+			// consumer source already owns that name, admitting the pack file
+			// would shadow it (and the construct would later report a module
+			// collision naming the same file twice). Refuse here, naming both
+			// provenances, and skip only the colliding file.
+			if consumerNames[display] {
+				diags[display] = append(diags[display],
+					belayerr.PackSourceNameCollision(1, 1, display, ref, f.Name, display))
+				continue
+			}
 			out = append(out, Source{
-				Name:     name + "/" + f.Name,
+				Name:     display,
 				Src:      f.Bytes,
 				Pack:     ref,
 				PackName: name,

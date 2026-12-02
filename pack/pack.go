@@ -145,7 +145,24 @@ func writeLenPrefixed(h interface{ Write([]byte) (int, error) }, data []byte) {
 // The walk does not follow symlinks (filepath.WalkDir uses Lstat). A symlink
 // named like a trust file is still refused by name; LoadDir refuses every
 // other symlink because a pack is a file set, not a set of links.
+//
+// The root itself is checked with Lstat: a symlinked root is refused rather
+// than walked. WalkDir does not descend a symlinked root, and readFileSet
+// treats it as a no-op, so without this check the pack would silently admit
+// zero files and hash as the empty set (P8-S1-2).
 func ScanTrustFiles(root string) error {
+	// filepath.Clean strips a trailing separator, which os.Lstat would
+	// otherwise follow through a symlinked directory.
+	clean := filepath.Clean(root)
+	info, lerr := os.Lstat(clean)
+	if lerr != nil {
+		return belayerr.PackManifest(1, 1, "path", root,
+			"cannot read the pack tree: "+lerr.Error())
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return belayerr.PackRootSymlink(1, 1, root)
+	}
+
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -172,7 +189,9 @@ func ScanTrustFiles(root string) error {
 //
 // Only ordinary files are admitted. Symlinks, FIFOs, sockets, and devices are
 // refused: a pack is an exact-bytes file set, and following a link would let
-// the tree escape its own boundary.
+// the tree escape its own boundary. A symlinked ROOT is refused too (by
+// ScanTrustFiles), because the walk cannot descend it and the silent result
+// would be an empty file set rather than an honest error.
 func LoadDir(dir string) (*Manifest, []File, error) {
 	if err := ScanTrustFiles(dir); err != nil {
 		return nil, nil, err

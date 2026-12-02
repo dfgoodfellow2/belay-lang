@@ -86,14 +86,20 @@ func (c *Closure) Hashes() map[string]string {
 //     name already resolved at another hash, or a requirement that disagrees
 //     with the consumer's pin, is E_PACK_DUPLICATE.
 //
+// expected is the name the consumer asked for: the `use pack` name, or the
+// store key a caller located the tree by. The root manifest's `Name` must
+// equal it; a tree that names a different pack is E_PACK_MANIFEST with field
+// `name`, naming both names. The check runs before the pin is consulted, so a
+// mismatched tree can never move a pin from the requested name to its own.
+//
 // The returned Closure is deterministic and sorted by pack name. Resolution
 // performs no I/O beyond reading the pack trees through the locator; it never
 // fetches (R3).
-func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
+func Resolve(rootDir, expected string, pins *PinSet, loc Locator) (*Closure, error) {
 	if pins == nil {
 		pins = NewPinSet(nil)
 	}
-	return resolve(rootDir, pins, loc, true)
+	return resolve(rootDir, expected, pins, loc, true)
 }
 
 // ResolveForLock resolves a root pack's closure from the consumer's vendored
@@ -101,6 +107,11 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 // `belay packs lock` (PK-4), and its behavior is the honest one for writing a
 // new pin:
 //
+//   - The root manifest's `name` must equal expected, exactly as in Resolve.
+//     `packs lock` passes the `use pack` name it found, so a vendored directory
+//     whose manifest names a different pack is refused before any pin is
+//     written (P8-S1-1). Without this check locking would write the manifest's
+//     name as a NEW pin and remove the requested name's existing pin.
 //   - The manifest's declared `content_hash` must still equal the bytes
 //     (loadResolved): a pack cannot lie about its own content.
 //   - Every `requires` entry must name exactly the content hash of the child
@@ -117,14 +128,15 @@ func Resolve(rootDir string, pins *PinSet, loc Locator) (*Closure, error) {
 // vendored bytes) is refused with the same diagnostics strict resolution uses.
 // Trust-file refusal and manifest parsing are identical to Resolve, because the
 // admission seam is the same seam.
-func ResolveForLock(rootDir string, loc Locator) (*Closure, error) {
-	return resolve(rootDir, NewPinSet(nil), loc, false)
+func ResolveForLock(rootDir, expected string, loc Locator) (*Closure, error) {
+	return resolve(rootDir, expected, NewPinSet(nil), loc, false)
 }
 
 // resolve is the one closure walk. requirePins selects strict resolution
 // (Resolve) or the pin-free lock read (ResolveForLock); every other step is
-// shared so the two doors cannot disagree about a tree.
-func resolve(rootDir string, pins *PinSet, loc Locator, requirePins bool) (*Closure, error) {
+// shared so the two doors cannot disagree about a tree. expected is the name
+// the caller asked for; loadResolved verifies the tree's manifest carries it.
+func resolve(rootDir, expected string, pins *PinSet, loc Locator, requirePins bool) (*Closure, error) {
 	if pins == nil {
 		pins = NewPinSet(nil)
 	}
@@ -132,7 +144,7 @@ func resolve(rootDir string, pins *PinSet, loc Locator, requirePins bool) (*Clos
 		loc = DirMap(nil)
 	}
 
-	root, err := loadResolved(rootDir)
+	root, err := loadResolved(rootDir, expected)
 	if err != nil {
 		return nil, err
 	}
@@ -182,14 +194,9 @@ func resolve(rootDir string, pins *PinSet, loc Locator, requirePins bool) (*Clos
 			if err != nil {
 				return nil, err
 			}
-			child, err := loadResolved(dir)
+			child, err := loadResolved(dir, r.Name)
 			if err != nil {
 				return nil, err
-			}
-			if child.Name != r.Name {
-				return nil, belayerr.PackManifest(1, 1, "name", child.Name,
-					"the located pack is `"+child.Name+"`, but `"+r.Name+"` was required",
-					"a requirement resolves by `(name, content_hash)`; the directory must hold that pack")
 			}
 			if requirePins {
 				if err := checkPin(pins, child, parent); err != nil {
@@ -215,10 +222,19 @@ func resolve(rootDir string, pins *PinSet, loc Locator, requirePins bool) (*Clos
 // loadResolved reads one pack directory and verifies its manifest's declared
 // content hash against the bytes. It does not consult the pin set; the caller
 // does. LoadDir is the entry point, so the trust-file refusal stays first.
-func loadResolved(dir string) (*ResolvedPack, error) {
+//
+// expected is the name the caller asked for: the `use pack` name, the
+// requirement name, or the store key the tree was located by. The manifest's
+// `name` must equal it before any hashing or pin work happens, so a tree that
+// names a different pack can never move a pin from the requested name to its
+// own (P8-S1-1).
+func loadResolved(dir, expected string) (*ResolvedPack, error) {
 	m, files, err := LoadDir(dir)
 	if err != nil {
 		return nil, err
+	}
+	if m.Name != expected {
+		return nil, belayerr.PackNameMismatch(1, 1, expected, m.Name, dir)
 	}
 	computed := ContentHash(files, m.World)
 	if m.ContentHash != computed {
