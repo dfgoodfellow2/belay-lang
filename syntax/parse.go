@@ -64,8 +64,10 @@ func (p *parser) parseFile() *File {
 	for p.err == nil && p.peek().Kind != TokEOF {
 		switch p.peek().Kind {
 		case TokUse:
-			if d := p.parseUse(); d != nil {
+			if d, pack := p.parseUse(); d != nil {
 				f.Uses = append(f.Uses, *d)
+			} else if pack != nil {
+				f.UsePacks = append(f.UsePacks, *pack)
 			}
 		case TokModule:
 			p.fail(p.peek(), "the module header must be the first declaration",
@@ -155,7 +157,7 @@ func (p *parser) parseFile() *File {
 		}
 	}
 	if p.err == nil {
-		p.checkUseImports(f.Uses)
+		p.checkUseImports(f.Uses, f.UsePacks)
 	}
 	return f
 }
@@ -226,29 +228,76 @@ func (p *parser) checkModuleFilename(d *ModuleDecl, tok Token) {
 }
 
 // parseUse parses one namespace import (M19): `use NAME` or `use NAME as
-// ALIAS`. Imports are conventionally grouped after the module header, but the
-// parser accepts them anywhere at the top level and the formatter emits them
-// as one header block.
-func (p *parser) parseUse() *UseDecl {
+// ALIAS`, or one pack admission (PK-3): `use pack OWNER/IDENT as ALIAS`. The
+// pack form is recognized by the `pack` identifier followed by a slash-bearing
+// path; it returns a UsePackDecl instead of a UseDecl. Imports are
+// conventionally grouped after the module header, but the parser accepts them
+// anywhere at the top level and the formatter emits them as one header block.
+func (p *parser) parseUse() (*UseDecl, *UsePackDecl) {
 	t := p.next() // use
+	if p.peek().Kind == TokIdent && p.peek().Text == "pack" &&
+		p.peekN(1).Kind == TokPath && strings.Contains(p.peekN(1).Text, "/") {
+		return nil, p.parseUsePack(t)
+	}
 	d := &UseDecl{Line: t.Line, Col: t.Col}
 	d.Name = p.expectIdent("module name after `use`")
 	if p.err != nil {
-		return nil
+		return nil, nil
 	}
 	if p.accept(TokAs) {
 		d.Alias = p.expectIdent("import alias after `as`")
 		if p.err != nil {
-			return nil
+			return nil, nil
 		}
 	}
+	return d, nil
+}
+
+// parseUsePack parses `use pack OWNER/IDENT as ALIAS` (PK-3). The shape is
+// fixed: the name is exactly two segments and the alias is mandatory. A
+// deviation is E_PACK_NOTATION, assigned directly to p.err: p.fail always
+// yields E_PARSE, and a malformed pack use is a recognizable notation defect,
+// not an unknown token stream.
+func (p *parser) parseUsePack(useTok Token) *UsePackDecl {
+	p.next() // pack
+	pathTok := p.peek()
+	if pathTok.Kind != TokPath {
+		p.err = belayerr.PackNotation(pathTok.Line, pathTok.Col,
+			strings.TrimSpace("use pack "+pathTok.Text))
+		return nil
+	}
+	p.next()
+	d := &UsePackDecl{Name: pathTok.Text, Line: useTok.Line, Col: useTok.Col}
+	if len(strings.Split(pathTok.Text, "/")) != 2 ||
+		strings.HasPrefix(pathTok.Text, "/") || strings.HasSuffix(pathTok.Text, "/") {
+		p.err = belayerr.PackNotation(pathTok.Line, pathTok.Col,
+			"use pack "+pathTok.Text)
+		return nil
+	}
+	if !p.accept(TokAs) {
+		p.err = belayerr.PackNotation(useTok.Line, useTok.Col,
+			"use pack "+pathTok.Text)
+		return nil
+	}
+	aliasTok := p.peek()
+	if aliasTok.Kind != TokIdent {
+		p.err = belayerr.PackNotation(aliasTok.Line, aliasTok.Col,
+			"use pack "+pathTok.Text+" as "+aliasTok.Text)
+		return nil
+	}
+	p.next()
+	d.Alias = aliasTok.Text
 	return d
 }
 
 // checkUseImports rejects two imports bound to the same qualifier. The alias is
 // the qualifier when present, otherwise the module's own name; `use users as u`
-// followed by `use users as u` is a typo, not a useful second import.
-func (p *parser) checkUseImports(uses []UseDecl) {
+// followed by `use users as u` is a typo, not a useful second import. Pack uses
+// participate in the same qualifier namespace (a pack alias is how its items
+// are cited), but a pack NAME never does: `use acme` and `use pack acme/auth as
+// auth` coexist, because the pack is cited as `auth.item`, never `acme.item`.
+// A duplicate alias involving a pack use is E_PACK_NOTATION.
+func (p *parser) checkUseImports(uses []UseDecl, packs []UsePackDecl) {
 	seen := make(map[string]Token)
 	for _, u := range uses {
 		qual := u.Name
@@ -263,6 +312,18 @@ func (p *parser) checkUseImports(uses []UseDecl) {
 			return
 		}
 		seen[qual] = Token{Line: u.Line, Col: u.Col}
+	}
+	for _, u := range packs {
+		if first, ok := seen[u.Alias]; ok {
+			e := belayerr.PackNotation(u.Line, u.Col, "use pack "+u.Name+" as "+u.Alias)
+			e.Hints = append([]string{
+				fmt.Sprintf("the alias `%s` is already bound at %d:%d", u.Alias, first.Line, first.Col),
+				"give one use a distinct alias",
+			}, e.Hints...)
+			p.err = e
+			return
+		}
+		seen[u.Alias] = Token{Line: u.Line, Col: u.Col}
 	}
 }
 

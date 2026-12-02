@@ -13,6 +13,7 @@ type File struct {
 	Registry *RegistryDecl
 	Module   *ModuleDecl
 	Uses     []UseDecl
+	UsePacks []UsePackDecl
 	Decls    []Decl
 }
 
@@ -36,6 +37,18 @@ type ModuleDecl struct {
 type UseDecl struct {
 	Name  string // the imported module's name
 	Alias string // "" when the import uses the module's own name
+	Line  int
+	Col   int
+}
+
+// UsePackDecl is one pack admission statement (PK-3): `use pack OWNER/IDENT as
+// ALIAS`. The pack is a content-addressed unit of modules, not a local file;
+// admission resolves the consumer's pin and expands the pack's files into the
+// construct before it is built. The alias is mandatory and is the only
+// qualifier: a pack's two-segment name is never spelled in a citation.
+type UsePackDecl struct {
+	Name  string // the pack's two-segment name, e.g. `acme/auth`
+	Alias string // the qualifier, e.g. `auth`
 	Line  int
 	Col   int
 }

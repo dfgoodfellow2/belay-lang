@@ -38,10 +38,12 @@ func Format(f *syntax.File) []byte {
 	return []byte(strings.Join(blocks, "\n\n") + "\n")
 }
 
-// formatModuleHeader renders the M19 module header and its imports as one
-// block. The expose list keeps authored order: growing the visibility of a
-// module is an append, which is the free operation; reordering the list would
-// turn growth into a review event it is not meant to be.
+// formatModuleHeader renders the M19 module header, its imports, and its pack
+// admissions (PK-3) as one block. The expose list keeps authored order: growing
+// the visibility of a module is an append, which is the free operation;
+// reordering the list would turn growth into a review event it is not meant to
+// be. Pack uses follow module uses so the header reads local namespaces first,
+// then content-addressed ones.
 func formatModuleHeader(f *syntax.File) string {
 	var lines []string
 	if f.Module != nil {
@@ -53,6 +55,9 @@ func formatModuleHeader(f *syntax.File) string {
 			line += " as " + u.Alias
 		}
 		lines = append(lines, line)
+	}
+	for _, u := range f.UsePacks {
+		lines = append(lines, "use pack "+u.Name+" as "+u.Alias)
 	}
 	return strings.Join(lines, "\n")
 }

@@ -84,7 +84,12 @@ func normalizeSources(sources []check.Source) []check.Source {
 				name = filepath.Join(filepath.Dir(name), base+".belay")
 			}
 		}
-		out[i] = check.Source{Name: name, Src: ensureModule(name, s.Src)}
+		out[i] = check.Source{
+			Name:     name,
+			Src:      ensureModule(name, s.Src),
+			Pack:     s.Pack,
+			PackName: s.PackName,
+		}
 	}
 	return out
 }

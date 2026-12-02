@@ -1,0 +1,251 @@
+// Package check turns source files into a checked project: it parses, resolves
+// modules, and adds judgment diagnostics. Pack admission (PK-3) is part of the
+// same door.
+//
+// # Pack admission
+//
+// A consumer admits a pack with `use pack <owner/ident> as <alias>`. Admission
+// is a check-time step that runs after the consumer files and the audit config
+// are parsed, and before the construct is built: it resolves the consumer's
+// pin against `<audit root>/packs/<owner>/<ident>/`, expands the resolved
+// closure's `.belay` files into the project's source list, and tags every such
+// source with its pack provenance.
+//
+// The consumer-config choice is deliberate: `<audit root>/packs/<owner>/<ident>/`
+// is the vendored layout, where `<audit root>` is the directory holding the
+// canonical `.belay-audit` (the human-owned file that carries the `pack` pin
+// lines). The pack trees live under that same root, so the pin and the bytes it
+// names are reviewed together, above agent-writable source directories. The
+// resolver never fetches and never trusts a pack tree: the pin is authority and
+// every explicit byte is re-hashed before admission.
+//
+// A pack source's display name is `<owner/ident>/<file path>` (for example
+// `acme/auth/src/auth.belay`). Keeping the pack-relative path means the file's
+// basename still matches the pack module's header, so the M19
+// file-is-the-namespace rule holds for pack modules exactly as it does for
+// consumer files.
+package check
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/pack"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// consumerPack is one parsed `use pack` statement and the consumer file that
+// wrote it. The file name is the source's display name, which is also the key
+// the check project uses to attach diagnostics.
+type consumerPack struct {
+	file string
+	decl syntax.UsePackDecl
+}
+
+// consumerModule is one explicitly declared consumer module, the namespace a
+// pack alias must not shadow.
+type consumerModule struct {
+	file string
+	line int
+	col  int
+}
+
+// admitPacks resolves every `use pack` statement in the consumer sources and
+// returns the admitted pack sources plus diagnostics keyed by the consumer
+// file's display name.
+//
+// The order is fixed by PK-3:
+//
+//   - The pin is checked BEFORE pack.Resolve. Resolve loads the tree before it
+//     checks the pin, so an absent pin must be refused here or a pinned-looking
+//     project would do the work before failing. An absent pin is
+//     E_PACK_UNPINNED naming the project as the parent, attached at the
+//     `use pack` statement.
+//   - The pack tree is located at `<audit root>/packs/<owner>/<ident>/`. A
+//     pinned pack with no tree is the resolver's structured refusal.
+//   - pack.Resolve verifies the recomputed content hash and the whole closure's
+//     pins. Its E_PACK_HASH_MISMATCH / E_PACK_DUPLICATE / E_PACK_UNPINNED
+//     refusals are attached at the use-pack statement that required the root.
+//   - Closures are merged by `(name, hash)`: one name at two hashes is
+//     E_PACK_DUPLICATE (the resolver catches this within one closure; the merge
+//     catches it across two roots).
+//   - An alias that shadows an explicitly declared consumer module is a
+//     collision naming both sites. A pack alias is how its items are cited, so
+//     it lives in the same qualifier namespace as an imported module.
+//
+// A source without `use pack` statements returns no extra sources and no
+// diagnostics.
+func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayerr.List) {
+	consumers, modules := parseConsumerPacks(sources)
+	if len(consumers) == 0 {
+		return nil, nil
+	}
+
+	diags := make(map[string]belayerr.List)
+	add := func(file string, e *belayerr.Err) {
+		diags[file] = append(diags[file], e)
+	}
+
+	pins := cfg.PackPins
+	if pins == nil {
+		pins = pack.NewPinSet(nil)
+	}
+	dirs := packDirs(cfg.Root)
+	loc := pack.DirMap(dirs)
+
+	admitted := make(map[string]*pack.ResolvedPack)
+	for _, c := range consumers {
+		u := c.decl
+		if m, ok := modules[u.Alias]; ok {
+			add(c.file, belayerr.NameCollision(u.Line, u.Col, u.Alias,
+				"use pack alias", c.file, m.file, m.line, m.col))
+			continue
+		}
+
+		hash, pinned := pins.Lookup(u.Name)
+		if !pinned {
+			add(c.file, belayerr.PackUnpinned(u.Line, u.Col, u.Name, "", "the project"))
+			continue
+		}
+
+		dir, ok := dirs[u.Name]
+		if !ok {
+			// Locate owns the "not available to the resolver" wording and
+			// hints; use it rather than inventing a second spelling.
+			if _, err := loc.Locate(u.Name, hash); err != nil {
+				add(c.file, atPackStatement(err, u))
+			}
+			continue
+		}
+
+		closure, err := pack.Resolve(dir, pins, loc)
+		if err != nil {
+			add(c.file, atPackStatement(err, u))
+			continue
+		}
+		for _, node := range closure.Packs {
+			if prev, ok := admitted[node.Name]; ok {
+				if prev.Hash != node.Hash {
+					add(c.file, belayerr.PackDuplicate(u.Line, u.Col, node.Name,
+						prev.Hash, node.Hash, "required by "+u.Name))
+				}
+				continue
+			}
+			admitted[node.Name] = node
+		}
+	}
+
+	var out []Source
+	names := make([]string, 0, len(admitted))
+	for name := range admitted {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		node := admitted[name]
+		ref := name
+		if node.Version != "" {
+			ref = name + "@" + node.Version
+		}
+		for _, f := range node.Files {
+			if !isBelaySource(f.Name) {
+				continue
+			}
+			out = append(out, Source{
+				Name:     name + "/" + f.Name,
+				Src:      f.Bytes,
+				Pack:     ref,
+				PackName: name,
+			})
+		}
+	}
+	return out, diags
+}
+
+// parseConsumerPacks parses every consumer source for `use pack` statements and
+// explicit module headers. Pack-admitted sources are skipped (they are not
+// consumers). A source that fails to parse contributes nothing here: the
+// construct re-parses it and reports the syntax diagnostic, so admission must
+// not duplicate it.
+func parseConsumerPacks(sources []Source) ([]consumerPack, map[string]consumerModule) {
+	var consumers []consumerPack
+	modules := make(map[string]consumerModule)
+	for _, src := range sources {
+		if src.PackName != "" {
+			continue
+		}
+		f, err := syntax.Parse(src.Name, src.Src)
+		if err != nil || f == nil {
+			continue
+		}
+		if f.Module != nil {
+			modules[f.Module.Name] = consumerModule{
+				file: src.Name,
+				line: f.Module.Line,
+				col:  f.Module.Col,
+			}
+		}
+		for _, u := range f.UsePacks {
+			consumers = append(consumers, consumerPack{file: src.Name, decl: u})
+		}
+	}
+	return consumers, modules
+}
+
+// packDirs enumerates the vendored pack store beneath `<audit root>/packs/`:
+// exactly two levels, `<owner>/<ident>/`. The map is a pack.DirMap keyed by the
+// two-segment pack name. A missing or unreadable store is an empty map; a pin
+// that names no tree then fails at Locate with the resolver's own diagnostic.
+func packDirs(root string) pack.DirMap {
+	dirs := pack.DirMap{}
+	if root == "" {
+		return dirs
+	}
+	store := filepath.Join(root, "packs")
+	owners, err := os.ReadDir(store)
+	if err != nil {
+		return dirs
+	}
+	for _, owner := range owners {
+		if !owner.IsDir() {
+			continue
+		}
+		ownerDir := filepath.Join(store, owner.Name())
+		idents, err := os.ReadDir(ownerDir)
+		if err != nil {
+			continue
+		}
+		for _, ident := range idents {
+			if !ident.IsDir() {
+				continue
+			}
+			name := owner.Name() + "/" + ident.Name()
+			dirs[name] = filepath.Join(ownerDir, ident.Name())
+		}
+	}
+	return dirs
+}
+
+// atPackStatement attaches a resolver diagnostic to the `use pack` statement
+// that required the root. The resolver reports at 1:1 because it reasons about
+// bytes, not source positions; the admission seam knows the statement.
+func atPackStatement(err error, u syntax.UsePackDecl) *belayerr.Err {
+	e, ok := err.(*belayerr.Err)
+	if !ok {
+		return belayerr.PackManifest(u.Line, u.Col, "path", u.Name,
+			err.Error(),
+			"the pack could not be admitted",
+			"check the vendored tree under `<audit root>/packs/`")
+	}
+	e.Line, e.Col = u.Line, u.Col
+	return e
+}
+
+// isBelaySource reports whether a pack-relative path is a Belay source file.
+// A pack may carry supporting files; only `.belay` files become construct
+// sources.
+func isBelaySource(name string) bool {
+	return len(name) > len(".belay") && name[len(name)-len(".belay"):] == ".belay"
+}

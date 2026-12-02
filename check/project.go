@@ -173,16 +173,35 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	binaryPins := opts.AuditBinaryPins
 	var auditDiags belayerr.List
 	auditHint := ""
+	var cfg AuditConfig
+	haveCfg := false
 	if grants == nil {
 		switch {
 		case opts.AuditAnchor != "":
-			cfg := ResolveAuditConfig(opts.AuditAnchor, opts.AllowUnauditedTrusted)
+			cfg = ResolveAuditConfig(opts.AuditAnchor, opts.AllowUnauditedTrusted)
+			haveCfg = true
 			grants = cfg.Grants
 			binaryPins = cfg.BinaryPins
 			auditDiags = cfg.Diagnostics
 			auditHint = cfg.RefusalHint()
 		default:
 			grants = LoadAuditGrants(opts.AuditDir)
+		}
+	}
+
+	// PK-3 admission: resolve `use pack` statements against the consumer's
+	// pins and append the admitted pack sources before the construct is built.
+	// Root (and thus the vendored `<root>/packs/` store) is only available in
+	// the AuditAnchor branch; a project without that config admits no packs.
+	var packDiags map[string]belayerr.List
+	if haveCfg {
+		packSources, diags := admitPacks(sources, cfg)
+		packDiags = diags
+		if len(packSources) > 0 {
+			merged := make([]Source, 0, len(sources)+len(packSources))
+			merged = append(merged, sources...)
+			merged = append(merged, packSources...)
+			sources = merged
 		}
 	}
 
@@ -237,6 +256,13 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 	}
 	if len(auditDiags) > 0 && len(p.Files) > 0 {
 		p.Files[0].Errors = append(p.Files[0].Errors, auditDiags...)
+	}
+	// Pack-admission diagnostics belong to the consumer file that wrote the
+	// `use pack` statement, not to the first file in the project.
+	for _, pf := range p.Files {
+		if diags := packDiags[pf.Name]; len(diags) > 0 {
+			pf.Errors = append(pf.Errors, diags...)
+		}
 	}
 
 	p.checkNames()

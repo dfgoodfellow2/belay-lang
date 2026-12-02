@@ -11,19 +11,30 @@ import (
 
 // Source is one file offered to the construct. Name is the display path used in
 // diagnostics; Src is the exact bytes that produced the parsed AST.
+//
+// Pack and PackName tag a source admitted from a pack (PK-3). Pack is the
+// provenance ref `name@version`; PackName is the pack's two-segment name. Both
+// are empty for consumer files. The display Name of a pack source stays
+// `<pack>/<file path>` so its basename still matches the pack module's header
+// (the M19 file-is-the-namespace rule).
 type Source struct {
-	Name string
-	Src  []byte
+	Name     string
+	Src      []byte
+	Pack     string
+	PackName string
 }
 
 // File is one parsed file in the resolved program, with its module registration
-// and the resolution diagnostics that belong to it.
+// and the resolution diagnostics that belong to it. Pack and PackName mirror
+// the Source provenance for a file admitted from a pack.
 type File struct {
-	Name   string
-	Src    []byte
-	AST    *syntax.File
-	Decls  int
-	Errors belayerr.List
+	Name     string
+	Src      []byte
+	AST      *syntax.File
+	Decls    int
+	Errors   belayerr.List
+	Pack     string
+	PackName string
 
 	// Module is the file's namespace. Every valid file declares one; a file
 	// without a header receives the missing-header E_PARSE and a recovery

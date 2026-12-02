@@ -30,7 +30,7 @@ func Construct(sources []Source, world string) *Program {
 
 	// Pass 1: parse every file.
 	for _, src := range sources {
-		f := &File{Name: src.Name, Src: src.Src}
+		f := &File{Name: src.Name, Src: src.Src, Pack: src.Pack, PackName: src.PackName}
 		ast, err := syntax.Parse(src.Name, src.Src)
 		if err != nil {
 			if e, ok := err.(*belayerr.Err); ok {

@@ -356,6 +356,14 @@ const (
 	// disagrees with the consumer's pin. One name resolves to one content
 	// hash; versions are labels, never resolution keys (R3).
 	EPackDuplicate Code = "E_PACK_DUPLICATE"
+
+	// EPackNotation reports a malformed `use pack` statement (PK-3): a missing
+	// alias, a name that is not exactly two segments, or a duplicate alias.
+	// A pack use is `use pack <owner/ident> as <alias>`; the diagnostic names
+	// the offending form and the canonical spelling so the repair is one edit.
+	// It is distinct from E_PARSE because the shape is recognizable: the
+	// statement is a pack use that needs its notation corrected.
+	EPackNotation Code = "E_PACK_NOTATION"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -1292,6 +1300,25 @@ func PackPinMalformed(line int, value, msg string) *Err {
 		hints = append(hints, "offending line: "+strconv.Quote(value))
 	}
 	return newErr(EPackManifest, line, 1, "malformed pack pin: "+msg, hints)
+}
+
+// PackNotation builds an E_PACK_NOTATION diagnostic for a malformed `use pack`
+// statement (PK-3). offending is the authored form (for example
+// `use pack acme/auth` or `use pack acme/auth as auth`); the message and hints
+// name the canonical spelling `use pack <owner/ident> as <alias>`. An alias is
+// mandatory: a pack is a namespace whose items are cited through it, and the
+// pack's two-segment name is never a qualifier.
+func PackNotation(line, col int, offending string) *Err {
+	hints := []string{
+		"a pack use is `use pack <owner/ident> as <alias>`",
+		"the pack name is exactly two segments: `owner/ident`, e.g. `acme/auth`",
+		"the alias is the qualifier: cite exposed items as `<alias>.<item>`",
+		"an alias is mandatory; the owner/ident path is never itself a qualifier",
+	}
+	if offending != "" {
+		hints = append(hints, "offending form: "+strconv.Quote(offending))
+	}
+	return newErr(EPackNotation, line, col, "malformed pack use: "+offending, hints)
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
