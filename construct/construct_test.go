@@ -163,12 +163,14 @@ func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
 }
 
 // TestCorpusFixturesDeclareModules is the legacy-removal migration assertion:
-// every committed red-team fixture now declares a module.
+// every committed red-team source declares a module, except the one fixture
+// whose entire point is the missing-header refusal (`mf_missing_header`). The
+// count pins source files; the corpus runner counts door records instead.
 func TestCorpusFixturesDeclareModules(t *testing.T) {
 	dir := filepath.Join("..", "testdata", "redteam")
 	n := 0
-	var err error
-	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	headerless := 0
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -180,7 +182,11 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(string(data), "module ") {
+		if strings.Contains(string(data), "module ") {
+			return nil
+		}
+		headerless++
+		if !strings.Contains(filepath.ToSlash(path), "/mf_missing_header/") {
 			t.Errorf("%s declares no module header", path)
 		}
 		return nil
@@ -188,7 +194,10 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk corpus: %v", err)
 	}
-	if n != 102 {
-		t.Errorf("corpus fixtures = %d, want 102", n)
+	if n != 113 {
+		t.Errorf("corpus source files = %d, want 113", n)
+	}
+	if headerless != 1 {
+		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)
 	}
 }

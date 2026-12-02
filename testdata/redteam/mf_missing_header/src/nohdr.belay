@@ -1,0 +1,4 @@
+fn callee() -> Int
+{
+  3
+}

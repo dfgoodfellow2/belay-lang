@@ -1,0 +1,6 @@
+module data exposing (answer)
+
+fn answer() -> Int
+{
+  42
+}

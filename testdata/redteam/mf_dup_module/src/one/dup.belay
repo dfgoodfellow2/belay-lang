@@ -1,0 +1,6 @@
+module dup exposing (a)
+
+fn a() -> Int
+{
+  1
+}

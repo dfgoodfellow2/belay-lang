@@ -1183,11 +1183,11 @@ Rules:
    Exposing one is `E_UNMATCHED_WORD` with the kind's rationale; a qualified
    reference to one is `E_PRIVATE` with the same rationale.
 7. **Every file declares its module.** The implicit legacy module is **removed**
-   (MF-2/MF-3). A file with no header is `E_PARSE`; the explicit header is the
-   only module form. The pre-M19 unqualified cross-file call and its exemption
-   from qualification are gone with it, so there is no runtime exception to
-   mirror. Rule 2's basename match still applies to real `.belay` files; a
-   display name such as `<stdin>` has no basename to match.
+   (MF-1). A file with no header is `E_PARSE`; the explicit header is the only
+   module form. The pre-M19 unqualified cross-file call and its exemption from
+   qualification are gone with it, so there is no runtime exception to mirror.
+   Rule 2's basename match still applies to real `.belay` files; a display name
+   such as `<stdin>` has no basename to match.
 8. **One dictionary.** Modules add visibility and provenance, not a second
    declaration dictionary: the project keeps one shared top-level name table,
    so a duplicate item name across modules remains `E_COLLISION`. `use` changes
@@ -1198,13 +1198,14 @@ Rules:
    annotation remains allowed in M19 (the pre-M19 global type table). The
    intentional narrowing is deferred; function and route calls enforce
    qualification.
-10. **Runtime boundary (MF-3).** The interpreter and the C backend run the
-    **whole project**, not one file. The CONSTRUCT resolves every file once;
-    the runtime tables (functions, types, routes, foreigns, worlds, interfaces,
-    and capabilities) are project-wide; and the C backend assembles one
-    translation unit. A self-qualified call, a cross-file qualified call, and a
-    cross-file construction are one mechanism. There is no one-file
-    approximation and no implicit-module exception left to mirror.
+10. **The runtime is the project (MF-1..MF-4).** The interpreter and the C
+    backend run the **whole project**, not one file. The CONSTRUCT resolves
+    every file once; the runtime tables (functions, types, routes, foreigns,
+    worlds, interfaces, and capabilities) are project-wide; and the C backend
+    assembles one translation unit. A self-qualified call, a cross-file
+    qualified call, and a cross-file construction are one mechanism. There is no
+    one-file approximation and no implicit-module exception left to mirror. The
+    file is a source; the construct is the program.
 
 ## MF-3 — multi-file execution and the one translation unit
 
@@ -1246,6 +1247,78 @@ use; the cache itself is not built.
 **Refusals are unchanged.** Channels, tasks, and foreigns remain
 interpreter-only; a multi-file project does not make any of them emittable. The
 C backend still refuses each with the same `E_BUILD` rationale.
+
+## The multi-file project format (MF-4)
+
+The arc's artifact is the **project**, not the file. The CONSTRUCT resolves N
+sources once (MF-1); the checker judges them (MF-2); the interpreter, the C
+backend, and the listener consume the same resolved program (MF-3); and the
+corpus pins the input format (MF-4).
+
+**The door contract.** Every door takes one explicit source list:
+
+```ebnf
+Door   := ("check" | "proof" | "run" | "build" | "serve" | "test") Flag* Source*
+Source := FILE | DIR
+```
+
+A `Source` is a `.belay` file or a directory. A directory expands to its
+**immediately contained** `*.belay` files, sorted by name; nested directories
+are not followed (recursion is a named future, not a silent walk). The list is
+sorted canonically before any pass, so the authored order never changes the
+digest, the diagnostics, or the emitted C. A single file is a project of one:
+`belay check a.belay` and `belay check .` (when `.` holds only `a.belay`) are
+the same program. `belay test` treats named sources as one project while
+keeping its single-file records. Stdin is one anonymous source for
+`check`/`proof`; it must carry a module header, and its `<stdin>` display name
+has no basename to match.
+
+**The deterministic artifact.** `(*construct.Program).Digest()` is a SHA-256
+over the sorted `(display name, exact bytes)` set plus the selected world. Two
+loads of the same file set produce the same digest regardless of argument
+order; a changed byte, name, or world produces a different one. Diagnostics
+sort by `(canonical file order, line, column, code)`. The shuffle test permutes
+the source list and asserts identical digest, diagnostics, and C.
+
+**The corpus fixture format.** A directory fixture is one project:
+
+```text
+testdata/redteam/<name>/
+  .belay-policy     # optional: the human grant a door needs (p7_b4a)
+  sources           # optional: one relative source path per line, `#` comments
+  src/*.belay       # the project when `sources` is absent (immediately contained)
+  check.expect      # one sidecar per door
+  run.expect
+```
+
+A directory containing `src/` is **one project fixture**, not one fixture per
+source. The corpus runner reads the explicit `sources` manifest when present
+(the duplicate-module fixture needs two same-named files in distinct
+directories), else the immediately contained `src/*.belay` files, sorts the
+list, and runs each root `*.expect` sidecar as one door over that one project.
+Sidecars keep the records-with-`tool` shape
+(`{"tool":"check","expect":"ok"}`, `E_CODE` for a refusal, optional `world` and
+`args`). A project with no root sidecar, an unreadable source list, a missing
+source, and an orphaned sidecar are all explicit `fail` records. The `mf_*`
+fixtures pin the matrix: the cross-file qualified call (`check`), the cross-file
+spawn (`run`), the cross-file route (`check`, serve-shaped), the qualified
+private escape (`E_PRIVATE`), the duplicate module (`E_COLLISION` through a
+`sources` manifest), and the missing header (`E_PARSE`).
+
+**The arc's final state.**
+
+| Batch | Landed | State |
+|---|---|---|
+| **MF-1** | the CONSTRUCT layer (`construct.Program`); the legacy implicit module removed; the checker consumes the neutral program | landed |
+| **MF-2** | the five doors take the explicit sorted source list; `belay test` project mode; cross-file spawn checks; the exposure diagnostics centralize | landed |
+| **MF-3** | the interpreter and emitter execute the project; C parity multi-file with one TU and a project-wide monomorphization plan; the qualified-generic fix; `Digest()` | landed |
+| **MF-4** | the corpus covers the project format (dir-as-project, per-door sidecars); the grammar and README truth the arc | landed |
+
+Deferred and named, not hidden: the **type-reference narrowing** (rule 9 —
+unqualified cross-module type references in signatures stay allowed); **nested
+directory recursion** for a door's source expansion; the **typed-keys note**;
+and the **pack redesign against MF's reality** (packs remain unloaded; MF makes
+code libraries designable).
 
 ## M20 parametric verbs and functions
 
@@ -2427,6 +2500,15 @@ Counts      := "{" "pass" ":" INT "," "fail" ":" INT
    compares. `ok` means exit 0; `E_CODE` means nonzero with that first code.
    A missing sidecar, an undecodable sidecar, an empty `expect`, and an orphaned
    sidecar (no matching fixture) are all `fail` records.
+   **A directory fixture is one project (MF-4).** A directory containing `src/`
+   is executed once over its whole source list (an explicit `sources` manifest
+   when present, else the immediately contained `src/*.belay` files, sorted),
+   and its door sidecars are the root `*.expect` files (`check.expect`,
+   `run.expect`, ...) in the same records-with-`tool` shape. The record name is
+   the sidecar's path relative to the corpus root (`mf_cross_call/check.expect`),
+   so a project's several doors stay distinct. A project with no root sidecar or
+   an unreadable source list is an explicit `fail`; nested sources never become
+   independent fixtures.
    **`world` (M40) is an optional capability world** for the gate, defaulting
    to `demo` exactly as the CLI does: `{"tool": "check", "expect": "E_UNKNOWN",
    "world": "local"}` runs `belay check --world local <fixture>`. A fixture that
@@ -2525,6 +2607,10 @@ SourceGrant := ".belay-audit"                       # grant transport, ABOVE the
 9. **Corpus discovery is recursive.** `belay test --corpus DIR` walks
    subdirectories. A nested fixture is executed; a nested missing sidecar or an
    orphaned sidecar is an explicit `fail` at any depth, never a silent skip.
+   A subdirectory containing `src/` is a project fixture (rule 5): the walk
+   stops there, its sources are one project, and its root sidecars are the
+   doors. This is how a multi-file project joins the corpus without its files
+   being mistaken for N one-file fixtures.
 10. **Three doors agree.** The wave-3 family (`testdata/redteam/w3_*`) rejects
     identically at every door: `check` exit 2 with the code, `run` exit 2
     before executing, `test` exit 1. Positive controls (`w3_impl_provable`, a

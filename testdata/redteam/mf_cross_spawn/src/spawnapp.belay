@@ -1,0 +1,10 @@
+module spawnapp exposing (main)
+
+use tasks
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let t: task = spawner.spawn("worker", out, 7)
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

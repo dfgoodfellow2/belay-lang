@@ -1,0 +1,11 @@
+module users exposing (balance_of)
+
+fn balance_of(id: Int) -> Int
+{
+  id
+}
+
+fn secret(id: Int) -> Int
+{
+  id + 1
+}

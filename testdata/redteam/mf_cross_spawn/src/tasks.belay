@@ -1,0 +1,7 @@
+module tasks exposing (worker)
+
+fn worker(out: PrintCapability, n: Int) -> Int
+{
+  let u: Unit = out.print("cross")
+  n
+}

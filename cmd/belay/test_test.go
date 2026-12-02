@@ -246,7 +246,7 @@ func TestTestCorpusExpectations(t *testing.T) {
 				t.Fatalf("decode %s: %v", sidecar, err)
 			}
 		}
-		actual, _, _, _, ok := runCorpusTool(exp.Tool, path, defaultTestSeed, exp.World, exp.Args)
+		actual, _, _, _, ok := runCorpusTool(exp.Tool, []string{path}, defaultTestSeed, exp.World, exp.Args)
 		if !ok {
 			t.Fatalf("%s: unknown tool %q", sidecar, exp.Tool)
 		}
@@ -260,6 +260,48 @@ func TestTestCorpusExpectations(t *testing.T) {
 		}
 		if err := os.WriteFile(sidecar, append(data, '\n'), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestTestCorpusProjectFixture: a fixture directory containing `src/` is ONE
+// project, not one fixture per source. The root door sidecar names the record,
+// and the nested sources never become independent corpus entries.
+func TestTestCorpusProjectFixture(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "mf_demo", "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"math.belay": "module math exposing (double)\n\nfn double(n: Int) -> Int\n{\n  n + n\n}\n",
+		"app.belay":  "module app exposing (main)\n\nuse math\n\nfn main() -> Int\n{\n  math.double(21)\n}\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := filepath.Join(dir, "mf_demo", "check.expect")
+	if err := os.WriteFile(expect, []byte(`{"tool":"check","expect":"ok"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runCLI(t, "", "test", "--corpus", dir)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)\n%s", code, stderr, stdout)
+	}
+	sum := decodeTestSummary(t, stdout)
+	if sum.Counts.Total != 1 {
+		t.Fatalf("total = %d, want 1 project record (one directory, one project)\n%s", sum.Counts.Total, stdout)
+	}
+	rec := sum.Tests[0]
+	if rec.Name != "mf_demo/check.expect" || rec.Verdict != testPass {
+		t.Fatalf("record = %+v, want the project door sidecar to pass", rec)
+	}
+	for _, r := range sum.Tests {
+		if strings.Contains(r.Name, "src/") {
+			t.Fatalf("project source became an independent fixture: %+v", r)
 		}
 	}
 }

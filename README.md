@@ -1754,7 +1754,7 @@ aggregate, and a new aggregation is a named verb — never a user-facing `fold`.
 
 IT-4 closes the arc by pinning the new surface in the red-team corpus and
 truthting the docs to the code. The seven `it2_`/`it3_` fixtures join the
-existing `w2_`/`w3_` waves (corpus now 100/100).
+existing `w2_`/`w3_` waves (corpus now 108/108).
 
 | Piece | State |
 |---|---|
@@ -1789,7 +1789,7 @@ caps, then hands a neutral tree to the same schema binder `belay run` uses.
 | Shared binder: decode in `serve.go`, bind in `interp`; `belay run --json-body '<json>'` uses literally the same code | done (T-1) |
 | Fail-closed caps: 1 MiB (`413`), depth ≤ 8 and array ≤ 1024 (`400 BadRequest.json`); absent/`application/json` only (`415` otherwise) | done (T-1) |
 | Missing/null field, unknown key, fractional number, malformed JSON, wrong shape — all client faults, never a 500 | done (T-1) |
-| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 100/100) |
+| Corpus pins: valid body (`check`), clean-String body leaf (`E_TAINT`), and `run --route`/`--json-body` success plus unknown-key and fractional faults | done (T-1, corpus now 108/108) |
 | Response surface (201/204/409/422, `Location`, `nosniff`, `Reply<T,E>`) | done (T-2) |
 
 The JSON parser is stdlib and bounded, not proven: the seam is the boundary,
@@ -1823,7 +1823,7 @@ route POST /accounts
 | `X-Content-Type-Options: nosniff` on **every** response, including 404/400/415/500 | done (T-2) |
 | `201 Location` validated at the sink: rooted relative path, not protocol-relative, no CR/LF or control byte — invalid is a logged 500, never sanitized | done (T-2) |
 | Non-socket mirror: `belay run --route` prints the body for 200/201, nothing for 204, and the coarse envelope for failures | done (T-2) |
-| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 100/100) |
+| Corpus pins: `t2_reply_valid` (`check`), `t2_reply_arity` (`E_TYPE`), and `t2_reply_ok`/`created`/`no_content`/`conflict`/`unprocessable`/`500` (`run`) | done (T-2, corpus now 108/108) |
 
 `Reply` is the framework line: if a future route needs a new status or header,
 the answer is a new case with its own review, not a general escape hatch.
@@ -1843,7 +1843,7 @@ transport class.
 | The runtime guard's boundary is explicit: only a literal integer cap and a bound `Int` subject are enforced; a symbolic cap, non-`Int` subject, named-argument form, or compound claim is left to the checker/prover and documented as skipped | done (T-3) |
 | Negotiation v1: JSON-in/JSON-out **iff** a body is declared; a form route keeps `text/plain`; `Accept` is ignored (named future); `415` is request-side only; one rendering path per route kind | done (T-3) |
 | Status vocabulary stated once: `200/201/204/400/401/403/404/409/413/415/422/500`, each selected only by a declared `Result`/`Reply` case (the table is in GRAMMAR T-3) | done (T-3) |
-| Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 100/100) |
+| Corpus pins: `t3_pagination_at_most` (`check`), `t3_pagination_within_cap` (`run`, limit=100), `t3_pagination_over_cap` (`run`, limit=101 → `E_RUNTIME`); socket 400/nosniff/415 assertions live in the Go serve tests | done (T-3, corpus now 108/108) |
 | Attack-taxonomy transport class: body-shape oracle, header injection via `Location`, over-clamp pagination, negotiation ambiguity — each closed or documented | done (T-3) |
 | Cursor/keyset pagination, `Accept`/`406`, `application/problem+json`, optional fields, a decimal type | named future (not T-3) |
 | The `TimeCapability` rider | landed as T-4 (below) |
@@ -1940,11 +1940,37 @@ elements) and `free_region` frees the whole container in one step.
 | ④ (c) deep region tags | **named research, not scheduled** |
 | cross-region copies, thread transfer, process-wide heap quota | named future |
 
-## Status: MF-3 (C parity across the project — one TU, project-wide monomorphization, the digest)
+## Status: MF (the multi-file arc — one construct, three consumers)
 
-MF-3 makes the C backend and interpreter consume the whole CONSTRUCT project,
-not one file. The differential matrix now covers multi-file fixtures
-end-to-end.
+MF turns the file into a source and the **project** into the program. The arc
+is one construction and three consumers: the CONSTRUCT resolves N sources once
+(the module table, exposure, qualified calls, provenance, one dictionary), the
+checker judges that resolved program, and `run`/`build`/`serve` execute or emit
+it. The invariant is structural — the runtime sees what the checker sees
+because they consume one artifact, not because two code paths promise to agree.
+
+**MF-1 (the construct, the legacy removal).** `construct.Program` is the
+neutral resolved program. The checker consumes it; no engine re-resolves. The
+implicit legacy module (a headerless file exposing everything) is deleted: a
+missing header is `E_PARSE`, and an unqualified cross-file reference is always
+`E_PRIVATE`. There is no runtime exception left to mirror. `go test ./construct`
+pins determinism, the duplicate-module collision, the private boundary, and the
+missing-header repair.
+
+**MF-2 (the doors consume).** `check`, `run`, `build`, `serve`, and `test` take
+one explicit sorted source list (`belay check a.belay b.belay`,
+`belay run src/`). A directory expands to its immediately contained `*.belay`
+files; a single file is a project of one. `belay test` gains project mode while
+keeping single-file records. Cross-file spawn checks (the run pin is MF-3), and
+the exposure diagnostics centralize in resolution.
+
+**MF-3 (the engines).** The interpreter builds its tables from the project, the
+C backend lowers the project to one translation unit, and monomorphization is
+project-wide: two files instantiating `same<T>` at `Int` emit one
+`fn_same__Int`. Qualified generic calls instantiate like the bare form. The
+runtime tables are project-wide for functions, types, routes, foreigns, worlds,
+interfaces, and capabilities. `Digest()` pins the sorted source set + world, and
+multi-file differential fixtures run byte-identical at seeds 1 and 42.
 
 | Piece | State |
 |---|---|
@@ -1955,7 +1981,34 @@ end-to-end.
 | Cross-file spawn determinism pin: two tasks declared in two modules resolve from the project `Fns`/`Order` tables and repeat byte-identically at one seed; C still refuses tasks | done (MF-3) |
 | Cross-file serve E2E: `domain.belay` declares the role/scope/foreign/capability/world and `app.belay` the routes; world `local` + mapped `go.sqlite` serve the scoped read over HTTP | done (MF-3) |
 | `(*construct.Program).Digest()`: SHA-256 over the sorted `(name, bytes)` set + world; stable under reordering, different on a changed file | done (MF-3) |
-| Multi-file corpus fixture format and the full grammar rewrite | MF-4 remains |
+
+**MF-4 (the honesty pass).** The corpus now covers the project format: a
+`testdata/redteam/<name>/` directory with `src/` (or an explicit `sources`
+manifest) is one fixture, and its root per-door sidecars (`check.expect`,
+`run.expect`) pin one verdict each. Six `mf_*` fixtures join the corpus — the
+cross-file qualified call (`check`), the cross-file spawn (`run`, prints
+`cross`), the cross-file route (`check`, serve-shaped), the qualified private
+escape (`E_PRIVATE`), the duplicate module (`E_COLLISION`, two same-named files
+named by `sources`), and the missing header (`E_PARSE`). The grammar's M19
+section states the final runtime rule, the door contract, and this fixture
+format; README and GRAMMAR match the shipped behavior. The corpus is
+**108/108**.
+
+### The arc's final state
+
+| Batch | Landed | State |
+|---|---|---|
+| **MF-1** | the CONSTRUCT + the legacy implicit module removed | landed |
+| **MF-2** | the doors consume the construct (explicit sorted source lists, project-mode `test`, cross-file spawn check) | landed |
+| **MF-3** | C parity multi-file (one TU, project-wide monomorphization, the qualified-generic fix, `Digest()`) | landed |
+| **MF-4** | the corpus covers the project format; the docs truth the arc | landed |
+
+Deferred and named: the **type-reference narrowing** (rule 9 — unqualified
+cross-module type references in signatures stay allowed), **nested directory
+recursion** for door expansion, the **typed-keys note**, and the **pack redesign
+against MF's reality** (packs are still not loaded; MF makes code libraries
+designable). Incremental checking and separate compilation remain named
+futures; the construct digest is their hook.
 
 ## Status: the verb reference (machine-derived, cannot rot)
 
@@ -2326,6 +2379,18 @@ interpreter or the C backend — taint is static, so it costs zero at runtime.
   with `-w`; `belay parse` prints a one-line JSON summary per file; `belay
   check` parses, reports route-name collisions (`E_COLLISION`), and checks
   every body.
+- **Multi-file projects (MF).** Every door takes an explicit sorted source
+  list: `belay check|run|build|serve|test [flags] <source>...`, where a source
+  is a `.belay` file or a directory that expands to its immediately contained
+  `*.belay` files. Files declare `module NAME exposing (...)`; a headerless file
+  is `E_PARSE`. One construct resolves the project once (one dictionary, one
+  exposure table, provenance), and `check`, `run`, `build`, `serve`, and `test`
+  all consume it, so a cross-file qualified call, a cross-file construction, a
+  cross-file route, and a cross-file spawn resolve and execute the same way a
+  same-file one does. Duplicate module names are `E_COLLISION`; a qualified
+  private reference is `E_PRIVATE`; the C backend emits one translation unit
+  with project-wide monomorphization. The corpus runs a project directory as
+  one fixture (`testdata/redteam/mf_*`), pinned at **108/108**.
 - Body checking is bidirectional and local: parameters and earlier `let`
   bindings form a lexical environment; literals, symbols, field selections,
   and calls infer against the declared return type and `let` annotations.
@@ -2910,7 +2975,7 @@ go run ./cmd/belay proof testdata/proof_law_len_concat.belay # M12 central law: 
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay # reproducible; run twice, compare
 go run ./cmd/belay test testdata/proof_violation.belay # law fails: sampled n = -2
 go run ./cmd/belay test testdata/proof_ok.belay        # sampled pass + honest unsampleable
-go run ./cmd/belay test                               # the red-team corpus: 100 pinned verdicts
+go run ./cmd/belay test                               # the red-team corpus: 108 pinned verdicts
 go run ./cmd/belay test --seed 7 --corpus testdata/redteam testdata/laws.belay
 go run ./cmd/belay run --fuel 1000 testdata/run_demo.belay # small step budget
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
@@ -3241,7 +3306,7 @@ belay/
                              #   (delivery is runtime-tested, not proof-modeled)
   testdata/redteam/          # M22 soundness regressions: every attacker bypass,
                              #   plus M29/M30 `.belay.expect` sidecars `{tool, expect}`
-                             #   (100 fixtures; recursive corpus discovery)
+                             #   (108 fixtures; recursive corpus discovery)
   testdata/foreign_ping.belay # mapped foreign: protocol round-trip
   testdata/foreign_net.belay  # sandboxed try_net: the network is absent
   testdata/verbs.belay       # registry acme/auth v0.4.1 + three composites

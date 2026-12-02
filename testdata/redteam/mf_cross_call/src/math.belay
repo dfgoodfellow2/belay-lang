@@ -1,0 +1,6 @@
+module math exposing (double)
+
+fn double(n: Int) -> Int
+{
+  n + n
+}

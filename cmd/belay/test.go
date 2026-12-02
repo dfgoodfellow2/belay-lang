@@ -347,10 +347,18 @@ func renderErrorCodes(errs belayerr.List) string {
 // silently skipped: a missing sidecar or an orphaned sidecar at any depth is an
 // explicit fail record (rule 10). Display names are relative to dir so nested
 // entries stay unambiguous.
+//
+// MF-4: a directory fixture (one containing `src/`) is ONE project, not one
+// fixture per contained source. Its door sidecars live at the directory root
+// (`check.expect`, `run.expect`, ...), and its sources come from an explicit
+// `sources` manifest when present, else from the immediately contained
+// `src/*.belay` files in sorted order. The corpus never guesses a source
+// closure; the manifest is the explicit list, and `src/` is the default one.
 func runCorpus(dir string, seed int64) []testRecord {
 	type fixture struct {
-		path string
-		rel  string
+		path    string
+		rel     string
+		project bool
 	}
 	var fixtures []fixture
 	sidecars := make(map[string]bool)
@@ -359,6 +367,17 @@ func runCorpus(dir string, seed int64) []testRecord {
 			return err
 		}
 		if d.IsDir() {
+			if path == dir {
+				return nil
+			}
+			rel, rerr := filepath.Rel(dir, path)
+			if rerr != nil {
+				rel = d.Name()
+			}
+			if isProjectFixture(path) {
+				fixtures = append(fixtures, fixture{path: path, rel: rel, project: true})
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		rel, rerr := filepath.Rel(dir, path)
@@ -387,6 +406,10 @@ func runCorpus(dir string, seed int64) []testRecord {
 	var tests []testRecord
 	seen := make(map[string]bool, len(fixtures))
 	for _, f := range fixtures {
+		if f.project {
+			tests = append(tests, runCorpusProject(f.path, f.rel, seed, seen)...)
+			continue
+		}
 		seen[f.rel+".expect"] = true
 		tests = append(tests, runCorpusEntry(f.path, f.rel, seed))
 	}
@@ -410,34 +433,149 @@ func runCorpus(dir string, seed int64) []testRecord {
 	return tests
 }
 
-// runCorpusEntry reads one fixture's sidecar and executes the chosen gate. name
-// is the fixture's path relative to the corpus root (used in records and
-// reasons); path is the filesystem path (used to read the fixture and sidecar).
+// isProjectFixture reports whether dir is a multi-file project fixture. The
+// marker is a `src/` subdirectory: that is the p7_b4a layout (policy above,
+// sources beneath), and it keeps a single-file fixture and a project
+// unambiguous without a second naming convention.
+func isProjectFixture(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "src"))
+	return err == nil && info.IsDir()
+}
+
+// projectFixtureSources returns the source list for one project fixture. An
+// explicit `sources` manifest at the fixture root wins: one relative path per
+// line, blank lines and `#` comments ignored, sorted before use. Without a
+// manifest the project is the immediately contained `src/*.belay` files,
+// matching the door's directory-expansion rule (no recursion, no guessing).
+func projectFixtureSources(root string) ([]string, error) {
+	manifest := filepath.Join(root, "sources")
+	data, err := os.ReadFile(manifest)
+	if err == nil {
+		var out []string
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			out = append(out, filepath.Join(root, filepath.FromSlash(line)))
+		}
+		sort.Strings(out)
+		if len(out) == 0 {
+			return nil, fmt.Errorf("%s lists no sources", manifest)
+		}
+		return out, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read %s: %v", manifest, err)
+	}
+	srcDir := filepath.Join(root, "src")
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %v", srcDir, err)
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".belay") {
+			continue
+		}
+		out = append(out, filepath.Join(srcDir, e.Name()))
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s contains no .belay files", srcDir)
+	}
+	return out, nil
+}
+
+// runCorpusProject executes one project fixture: the whole source list is one
+// project, and each root `*.expect` sidecar selects one door over it. Every
+// root sidecar is marked in seen so the orphan check treats it as claimed; a
+// project with no sidecar is an explicit fail, never a silent skip.
+func runCorpusProject(root, rel string, seed int64, seen map[string]bool) []testRecord {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return []testRecord{{
+			Name:    rel,
+			Kind:    testCorpus,
+			Verdict: testFail,
+			Reason:  "read project fixture: " + err.Error(),
+		}}
+	}
+	var sidecars []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".expect") {
+			continue
+		}
+		sidecars = append(sidecars, e.Name())
+	}
+	sort.Strings(sidecars)
+
+	sources, srcErr := projectFixtureSources(root)
+	if len(sidecars) == 0 {
+		return []testRecord{{
+			Name:    rel,
+			Kind:    testCorpus,
+			Verdict: testFail,
+			Reason:  "project fixture has no door sidecar (*.expect at the fixture root)",
+		}}
+	}
+	var tests []testRecord
+	if srcErr != nil {
+		for _, name := range sidecars {
+			seen[filepath.Join(rel, name)] = true
+			tests = append(tests, testRecord{
+				Name:    rel + "/" + name,
+				Kind:    testCorpus,
+				Verdict: testFail,
+				Reason:  "project sources: " + srcErr.Error(),
+			})
+		}
+		return tests
+	}
+	for _, name := range sidecars {
+		seen[filepath.Join(rel, name)] = true
+		tests = append(tests, runCorpusExpectation(
+			filepath.Join(root, name), rel+"/"+name, sources, seed))
+	}
+	return tests
+}
+
+// runCorpusEntry reads one file fixture's sidecar and executes the chosen gate
+// over that one source. name is the fixture's path relative to the corpus root
+// (used in records and reasons); path is the filesystem path (used to read the
+// fixture and sidecar).
 func runCorpusEntry(path, name string, seed int64) testRecord {
-	sidecarPath := path + ".expect"
+	return runCorpusExpectation(path+".expect", name, []string{path}, seed)
+}
+
+// runCorpusExpectation reads one sidecar and executes its gate over the given
+// source list. A single-file fixture passes one path; a project fixture passes
+// its whole explicit source list. Both share one expectation and one
+// determinism rule.
+func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64) testRecord {
 	rec := testRecord{Name: name, Kind: testCorpus}
 	data, err := os.ReadFile(sidecarPath)
 	if err != nil {
 		rec.Verdict = testFail
-		rec.Reason = "missing expectation sidecar " + name + ".expect"
+		rec.Reason = "missing expectation sidecar " + filepath.Base(sidecarPath)
 		return rec
 	}
 	var exp corpusExpectation
 	if err := json.Unmarshal(data, &exp); err != nil {
 		rec.Verdict = testFail
-		rec.Reason = "decode " + name + ".expect: " + err.Error()
+		rec.Reason = "decode " + filepath.Base(sidecarPath) + ": " + err.Error()
 		return rec
 	}
 	if exp.Expect == "" {
 		rec.Verdict = testFail
-		rec.Reason = name + ".expect has no `expect` value"
+		rec.Reason = filepath.Base(sidecarPath) + " has no `expect` value"
 		return rec
 	}
 
-	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, path, seed, exp.World, exp.Args)
+	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, sources, seed, exp.World, exp.Args)
 	if !ok {
 		rec.Verdict = testFail
-		rec.Reason = "unknown tool in " + name + ".expect: " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
+		rec.Reason = "unknown tool in " + filepath.Base(sidecarPath) + ": " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
 		return rec
 	}
 
@@ -445,7 +583,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 	// corpus's concurrency check: a task program that interleaves differently
 	// on a second execution is a determinism bug, even if both runs exit 0.
 	if exp.Tool == "run" {
-		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, path, seed, exp.World, exp.Args)
+		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, sources, seed, exp.World, exp.Args)
 		if actual2 != actual || code2 != code || out2 != out || errOut2 != errOut {
 			rec.Verdict = testFail
 			rec.Reason = fmt.Sprintf("non-deterministic at seed %d: first %s (exit %d), second %s (exit %d)",
@@ -485,7 +623,7 @@ func runCorpusEntry(path, name string, seed int64) testRecord {
 // world's declared deployment (primary) with BELAY_DEPLOYMENT as a loud
 // override, exactly as a direct invocation would, so `belay test` inherits one
 // consistent tier/source across check, proof, and run.
-func runCorpusTool(tool, path string, seed int64, world string, extra []string) (actual string, code int, stdout, stderr string, ok bool) {
+func runCorpusTool(tool string, paths []string, seed int64, world string, extra []string) (actual string, code int, stdout, stderr string, ok bool) {
 	var out, errOut strings.Builder
 	withWorld := func(args []string) []string {
 		if world == "" {
@@ -497,13 +635,13 @@ func runCorpusTool(tool, path string, seed int64, world string, extra []string) 
 	}
 	switch tool {
 	case "check":
-		code = runCheck(withWorld([]string{path}), strings.NewReader(""), &out, &errOut)
+		code = runCheck(withWorld(append([]string(nil), paths...)), strings.NewReader(""), &out, &errOut)
 	case "proof":
-		code = runProof([]string{path}, strings.NewReader(""), &out, &errOut)
+		code = runProof(append([]string(nil), paths...), strings.NewReader(""), &out, &errOut)
 	case "run":
 		args := []string{"--seed", strconv.FormatInt(seed, 10)}
 		args = append(args, extra...)
-		args = append(args, path)
+		args = append(args, paths...)
 		code = runRun(withWorld(args), strings.NewReader(""), &out, &errOut)
 	default:
 		return "", 0, "", "", false

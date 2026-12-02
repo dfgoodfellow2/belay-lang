@@ -1,0 +1,8 @@
+module app exposing (main)
+
+use math
+
+fn main() -> Int
+{
+  math.double(21)
+}

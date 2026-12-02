@@ -1,0 +1,5 @@
+# The two files share a basename and a module name; the directory layout keeps
+# both namespaces addressable, so the duplicate is E_COLLISION rather than an
+# unrelated basename mismatch.
+src/one/dup.belay
+src/two/dup.belay

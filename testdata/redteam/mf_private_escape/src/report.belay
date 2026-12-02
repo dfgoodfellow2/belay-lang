@@ -1,0 +1,8 @@
+module report exposing (total)
+
+use users
+
+fn total(id: Int) -> Int
+{
+  users.secret(id)
+}
