@@ -1,0 +1,11 @@
+module t4_duration_refuse_mo exposing ()
+# testdata/redteam/t4_duration_refuse_mo.belay — T-4's refusal control: `mo` is
+# a calendar unit with no fixed length, so the lexer refuses the contiguous
+# `3mo` rather than approximating 30 days. The diagnostic names the offending
+# unit and the accepted suffix set; the code is E_PARSE like every lexical
+# mistake. (Exactly one bad literal: this fixture is about `mo` alone.)
+fn main() -> Int
+{
+  let months: Int = 3mo
+  months
+}

@@ -48,11 +48,18 @@ const (
 // Method is one type-directed method signature. A parametric collection method
 // stores `$E`/`$K`/`$V` in Params and Return; Lookup substitutes them from the
 // receiver's type arguments.
+//
+// Ensures carries the method's stated guarantees for the generated reference
+// (`belay verbs --markdown`). It is a documentation contract, not a proof
+// obligation: a primitive has no Base interface for `ensures` lines, so this
+// is where a total behavior such as Int.to_time_str's fixed shape and
+// saturation is stated beside its signature and cannot drift from the table.
 type Method struct {
-	Recv   string   // receiver type: String, Int, List, or Map
-	Name   string   // method name
-	Params []string // parameter types, in order
-	Return string   // result type
+	Recv    string   // receiver type: String, Int, List, or Map
+	Name    string   // method name
+	Params  []string // parameter types, in order
+	Return  string   // result type
+	Ensures []string // stated guarantees, rendered in the reference
 }
 
 // Methods is the complete built-in method table. Entries are grouped by
@@ -80,7 +87,12 @@ var Methods = []Method{
 	// above), so every Int has a representable, fixed-shape rendering. The
 	// interpreter and the C runtime share one civil-date algorithm so their
 	// output is byte-identical by construction.
-	{Recv: Int, Name: "to_time_str", Return: String},
+	{Recv: Int, Name: "to_time_str", Return: String, Ensures: []string{
+		"fixed shape `YYYY-MM-DDTHH:MM:SSZ`",
+		"UTC-only (no locale, no host clock)",
+		"total: values outside year 0001-9999 saturate at 0001-01-01T00:00:00Z / 9999-12-31T23:59:59Z",
+		"reverse-parse is deferred (no parse method in this arc)",
+	}},
 
 	// List<T>. `push` is immutable: it returns a new list. `get`/`first` are
 	// data-dependent lookups, so they return Result values (M16): an
@@ -160,6 +172,7 @@ func Substitute(m Method, head, args string) Method {
 	for i, p := range m.Params {
 		out.Params[i] = expand(subs, p)
 	}
+	out.Ensures = append([]string(nil), m.Ensures...)
 	return out
 }
 

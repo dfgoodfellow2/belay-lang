@@ -79,6 +79,7 @@ func primitiveVerbs() []BuiltinVerb {
 			Signature: primitiveSignature(m),
 			Source:    "primitive",
 			Family:    m.Recv,
+			Ensures:   append([]string(nil), m.Ensures...),
 		})
 	}
 	return out

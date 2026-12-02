@@ -1,0 +1,41 @@
+module t4_duration_ladder exposing ()
+# testdata/redteam/t4_duration_ladder.belay — T-4's positive control for the
+# time follow-on arc. Duration literals are pure sugar: the lexer absorbs the
+# suffix and the token is an ordinary Int carrying canonical milliseconds, so
+# durations compose with plain Int arithmetic, compare like Ints, and format
+# with the same `Int.to_time_str` verb.
+#
+#   s=1000  m=60000  h=3600000  d=86400000  w=604800000
+#
+# The gym's logical clock starts at 1767225600000 (2026-01-01T00:00:00Z) and
+# advances 1000 ms per `clock.now()` observation, so this fixture is
+# byte-identical across the two runs `belay test` performs at the pinned seed.
+#
+# 9w  = 5443200000 ms. `last_ts + 9w` is therefore 63 days after the epoch,
+# 2026-03-05T00:00:00Z; `last_ts - 1d` is 2025-12-31T00:00:00Z. The first
+# observation (now = epoch) is not after next_due_ts, so `expired` is false;
+# the next (now = epoch + 1s) is after yesterday, so it is true.
+fn main(clock: ClockCapability, out: Print) -> Int
+{
+  let retention: Int = 9w
+  let grace: Int = 2h + 30m
+  let last_ts: Int = clock.now()
+  let next_due_ts: Int = last_ts + retention
+  let due: Bool = expired(clock.now(), next_due_ts)
+  let past: Bool = expired(clock.now(), last_ts - 1d)
+  let _ = out.print(due)
+  let _ = out.print(past)
+  let _ = out.print(grace.to_time_str())
+  let _ = out.print(last_ts.to_time_str())
+  let _ = out.print(next_due_ts.to_time_str())
+  closure_control()
+}
+
+# A closed control that uses no capability: the same sugar in pure Int land.
+# `belay test` runs this alongside main and the result must be 0 either way.
+fn closure_control() -> Int
+{
+  let span: Int = 9w
+  let grace: Int = 2h + 30m
+  when is_greater_than(span, grace) { 0 } else { 1 }
+}

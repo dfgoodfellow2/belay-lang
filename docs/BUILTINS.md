@@ -37,6 +37,7 @@ table across the checker, interpreter, and C backend.
 | Method | Signature | Ensures |
 | --- | --- | --- |
 | `Int.to_str` | `to_str() -> String` | - |
+| `Int.to_time_str` | `to_time_str() -> String` | fixed shape `YYYY-MM-DDTHH:MM:SSZ`; UTC-only (no locale, no host clock); total: values outside year 0001-9999 saturate at 0001-01-01T00:00:00Z / 9999-12-31T23:59:59Z; reverse-parse is deferred (no parse method in this arc) |
 
 ### `List`
 

@@ -1,0 +1,10 @@
+module t4_duration_refuse_y exposing ()
+# testdata/redteam/t4_duration_refuse_y.belay — T-4's second refusal control:
+# `y` is a calendar unit (365 days is not a year), so `1y` is refused instead
+# of approximated. Same E_PARSE shape and the same honest suffix-set hint.
+# (Exactly one bad literal: this fixture is about `y` alone.)
+fn main() -> Int
+{
+  let years: Int = 1y
+  years
+}

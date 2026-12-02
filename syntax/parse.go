@@ -1975,6 +1975,17 @@ func (p *parser) fail(t Token, msg string, hints ...string) {
 	if p.err != nil {
 		return
 	}
+	// A TokInvalid token already carries a specific lexer diagnostic — an
+	// ill-formed duration suffix, an unterminated string, a bare `$` — and the
+	// parser can only see the generic "invalid token" name. Surfacing the
+	// lexer's message keeps the honest refusal (`mo` is not a duration unit,
+	// with the accepted suffix set) instead of a generic grammar error.
+	if t.Kind == TokInvalid {
+		if lexErr := p.lx.Err(); lexErr != nil {
+			p.err = lexErr
+			return
+		}
+	}
 	p.err = belayerr.Parse(t.Line, t.Col, msg, hints...)
 }
 

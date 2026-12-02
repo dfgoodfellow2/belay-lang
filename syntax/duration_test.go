@@ -144,6 +144,36 @@ func TestLexDurationRefusesCalendarUnits(t *testing.T) {
 	}
 }
 
+// TestParseDurationRefusalSurfacesSuffixSet pins the diagnostic handoff at the
+// body-lex/parse level: an ill-formed duration must surface the lexer's
+// unit-naming message (and its accepted suffix set), never the parser's
+// generic "expected an expression / found invalid token" preemption. This is
+// the honest-refusal value the arc ratified, and it is observable through
+// `belay check`.
+func TestParseDurationRefusalSurfacesSuffixSet(t *testing.T) {
+	for _, unit := range []string{"mo", "q", "y"} {
+		t.Run(unit, func(t *testing.T) {
+			src := "let span: Int = 3" + unit + "\n  span"
+			_, err := ParseBody(src, 1, 1)
+			if err == nil {
+				t.Fatalf("`3%s` must fail to parse", unit)
+			}
+			if err.Code != belayerr.EParse {
+				t.Errorf("code = %s, want E_PARSE", err.Code)
+			}
+			if !strings.Contains(err.Msg, "`"+unit+"` is not a duration unit") {
+				t.Errorf("message %q does not surface the lexer's unit diagnostic", err.Msg)
+			}
+			if strings.Contains(err.Msg, "expected an expression") {
+				t.Errorf("message %q is the parser's generic error, not the lexer's", err.Msg)
+			}
+			if hints := strings.Join(err.Hints, " "); !strings.Contains(hints, "s/m/h/d/w") {
+				t.Errorf("hints %q do not state the accepted suffix set", hints)
+			}
+		})
+	}
+}
+
 // TestLexDurationOverflow pins the multiply-time range check: the digits and
 // the product must both fit the signed 64-bit Int bound, and the boundary
 // (maxInt64/unit) still lexes.

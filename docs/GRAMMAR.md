@@ -193,7 +193,9 @@ RouteAlias     := "route" HTTPVERB PATH ["as" ident] ...
   term positions). `++` is a single concatenation token; `+ +` stays two
   additive tokens, and `+++` is `++` followed by `+`. At the top level `++` is
   a lexical error.
-- **Integers.** Decimal digits.
+- **Integers.** Decimal digits. A digit run immediately followed (no
+  whitespace) by `s`, `m`, `h`, `d`, or `w` is a duration literal and lexes to
+  the canonical millisecond `Int` (see "T-4 follow-on").
 - **Bodies.** A body is a statement list plus an optional final expression
   (see "M7 body grammar"). An empty body is legal. The lexer captures each
   `{ ... }` as one brace-balanced, comment-and-string-aware token internally,
@@ -3819,6 +3821,84 @@ are Go tests: the gym tier pins the replayable logical sequence
 (`interp/time_test.go`), and the socket test pins that `time.now` is live wall
 time and monotonic (`cmd/belay/serve_test.go`). `belay verbs` lists
 `time.now`, and `docs/BUILTINS.md` is generated from the same table.
+
+### T-4 follow-on: durations are sugar, the calendar is configuration
+
+The fate-of-the-rider round closed T-4 by answering two questions T-4 left
+open: how a program writes a duration, and what happens to calendar spans the
+language cannot represent exactly. Both answers keep the authority story of
+`time` unchanged — the capability still only observes, and nothing here can
+read or move the harness clock.
+
+**Ruling A: durations are pure sugar over `Int`.** A contiguous run of digits
+immediately followed by one of five fixed-length suffixes lexes to a single
+`TokInt` whose decimal text is the canonical **millisecond** count. There is no
+`Duration` type, no conversion verb, and no new expression grammar: after the
+lexer the value is an ordinary `Int`, so it composes with plain arithmetic,
+compares like an `Int`, and formats through `Int.to_time_str` (below). The
+rejected alternative — a nominal `Duration` type — would have added a type, a
+conversion surface, and a second cross-engine representation for a value that
+is already an integer count of milliseconds.
+
+| Suffix | Meaning | Canonical millis |
+|---|---|---|
+| `s` | seconds | 1000 |
+| `m` | minutes | 60000 |
+| `h` | hours | 3600000 |
+| `d` | days | 86400000 |
+| `w` | weeks | 604800000 |
+
+Downstream everything is canonical millis: `9w` is the `Int` literal
+`5443200000`, `2h + 30m` is an ordinary addition of two `Int` literals, and the
+suffix never reaches the parser. The C runtime and the interpreter therefore
+agree on the value by construction, not by a shared duration library.
+
+**The refusals are honest, not approximations.** Only the five suffixes above
+are durations. `mo`, `q`, `y`, and every other letter run (including a
+misspelling such as `3dx`, where the whole contiguous run `dx` is named) are
+refused with `E_PARSE`. The diagnostic is the lexer's, not the parser's generic
+"invalid token": it names the offending unit, states the accepted suffix set
+`s/m/h/d/w`, explains that calendar units have no fixed length, and repeats the
+adjacency rule. The parser defers to `lx.Err()` when the offending token is
+`TokInvalid`, so `belay check` shows the unit-naming message (pinned by
+`TestParseDurationRefusalSurfacesSuffixSet`). Two more rules complete the
+shape: a suffix binds only with **no whitespace** (`3d` is a duration; `3 d` is
+`Int` + identifier and remains a parse error), and the range check happens **at
+multiply time** — the digits must fit and `digits × factor` must fit the signed
+64-bit `Int`, so `9223372036854775807w` is refused rather than wrapping, while
+the largest fitting duration of each unit still lexes.
+
+**The calendar is configuration, not a primitive.** A month, a quarter, and a
+year have no fixed length: they depend on a start date, a time zone, and a
+business calendar. Rather than bake one approximation into the language, the
+ruling is that **calendar spans are app-owned `Int` configuration** — a
+day-count table, a month list, a billing-period policy that the program reads
+as ordinary data and applies with the sugar and arithmetic above. The compiler
+never guesses 30 days for a month or 365 for a year. This is the same boundary
+as **D-T-c**: authority time (session expiry, CSRF windows, login budgets)
+stays harness/foreign-owned, and a program's calendar arithmetic is its own
+policy, evaluated on values it already holds, never against the authority
+clock. The refusal message therefore points the author at the millisecond
+count or at their own calendar config, not at a hidden conversion.
+
+**`Int.to_time_str`.** The formatting companion is the one new verb on the
+time surface and it reads no time source: `ms.to_time_str() -> String` renders
+an `Int` as UTC in the fixed shape `YYYY-MM-DDTHH:MM:SSZ`. It is pure (no
+locale, no host clock, no capability), fixed-shape (one output form, no
+fractional seconds), and **total**: values outside year 0001-9999 saturate at
+`0001-01-01T00:00:00Z` / `9999-12-31T23:59:59Z` rather than producing year 0,
+a negative year, or an error. Reverse-parsing (`String` → epoch millis) is
+deferred to a later arc; there is no parse method on this surface. The
+interpreter and the C runtime share one civil-date algorithm, so the string is
+byte-identical across engines.
+
+**Fixtures.** `t4_duration_ladder` pins the positive control: the five suffixes
+lex to canonical millis, compose with `Int` arithmetic and comparison, and feed
+`Int.to_time_str` (a `run` fixture whose output is byte-identical across the
+gym's two passes). `t4_duration_refuse_mo` and `t4_duration_refuse_y` pin the
+honest refusal for a calendar unit each (`check`, `E_PARSE`). The lexer and
+parser rules are unit-pinned in `syntax/duration_test.go`, including the
+diagnostic handoff above.
 
 ### RUN-3: real data (the RowStore seam + belay-db)
 
