@@ -60,6 +60,9 @@ type Program struct {
 	Routes   []*Route
 	Foreigns map[string]*syntax.ForeignDecl
 	Types    map[string]*TypeInfo
+	// Runloops is the interpreter's view of every declared runloop (IT5-2b),
+	// in declaration order. The declaration is the source of every field.
+	Runloops []*RunloopInfo
 	// Bodies index the nominal `body` request schemas (T-1). The binder walks a
 	// declared schema by name; the transport never invents a shape.
 	Bodies map[string]*syntax.BodyDecl
@@ -141,6 +144,7 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 		Foreigns: make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
 		Types:    buildTypeInfo(decls),
 		Bodies:   buildBodySchemas(decls),
+		Runloops: buildRunloops(cp),
 		World:    world,
 	}
 	for name, fd := range cp.Foreign {

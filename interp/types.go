@@ -28,12 +28,15 @@ type FieldInfo struct {
 
 // CaseInfo is one enum case. HasPayload distinguishes `authed(p)` from
 // `guest`. PayloadNames lists every payload in declaration order; PayloadName is
-// the first, kept for single-payload consumers.
+// the first, kept for single-payload consumers. PayloadTypes is aligned with
+// PayloadNames and carries the declared payload syntax types (IT5-2b), so a
+// runloop inbox arm can bind its payload by the declaration's own shape.
 type CaseInfo struct {
 	Name         string
 	HasPayload   bool
 	PayloadName  string
 	PayloadNames []string
+	PayloadTypes []*syntax.Type
 }
 
 // Field returns the field named name, or nil.
@@ -132,6 +135,7 @@ func enumTypeInfo(x *syntax.EnumDecl) *TypeInfo {
 		for _, p := range c.CaseParams() {
 			ci.HasPayload = true
 			ci.PayloadNames = append(ci.PayloadNames, p.Name)
+			ci.PayloadTypes = append(ci.PayloadTypes, p.Type)
 		}
 		if ci.HasPayload {
 			ci.PayloadName = ci.PayloadNames[0]

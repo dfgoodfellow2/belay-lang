@@ -199,9 +199,14 @@ func (g *Gym) childrenSettled(loop LoopID) bool {
 // terminal. The IT5-2b drain consumes this as §3.2 step 3: children are never
 // cancelled, and a child blocked with no runnable task is the deterministic
 // E_DEADLOCK rather than a hang. Order is the scheduler's ready-queue order.
-func (in *Interp) settleChildren(loop LoopID, line, col int) *belayerr.Err {
-	return in.pumpUntil(func() bool { return in.gym.childrenSettled(loop) },
-		"runloop `"+loop.Name+"` children to settle", line, col)
+//
+// budget is the settle-phase bound on pump iterations, distinct from the
+// run-wide fuel counter (IT-5 §11.3): a loop's shutdown must not consume the
+// program's budget, and a settle that cannot reach its done-predicate within
+// the bound exits honestly instead of running forever.
+func (in *Interp) settleChildren(loop LoopID, budget, line, col int) *belayerr.Err {
+	return in.pumpUntilBudget(func() bool { return in.gym.childrenSettled(loop) },
+		"runloop `"+loop.Name+"` children to settle", budget, line, col)
 }
 
 // taskID is the id of the task currently executing, or 0 outside a task body.
@@ -269,12 +274,31 @@ func fatalTaskErr(err *belayerr.Err) bool {
 // alive while other tasks run. When nothing is ready and done() is still false,
 // no future event can unblock the task, so the run fails with E_DEADLOCK rather
 // than hanging. waiting names the blocked operation for that diagnostic.
+//
+// It is the unbounded form (budget 0); the settle path passes an explicit
+// budget through pumpUntilBudget.
 func (in *Interp) pumpUntil(done func() bool, waiting string, line, col int) *belayerr.Err {
+	return in.pumpUntilBudget(done, waiting, 0, line, col)
+}
+
+// pumpUntilBudget is pumpUntil with a bound on pump iterations. A non-positive
+// budget means unbounded. A budget that runs out before done() reports true is
+// a scheduler guard failure: the settle phase cannot silently succeed or hang,
+// so it exits with E_DEADLOCK naming the exhausted budget. (The dedicated
+// drain code E_DRAIN_EXCEEDED lands with the IT5-2b-ii drain mechanics.)
+func (in *Interp) pumpUntilBudget(done func() bool, waiting string, budget, line, col int) *belayerr.Err {
 	if in.current != nil {
 		in.current.waiting = waiting
 		defer func() { in.current.waiting = "" }()
 	}
-	for !done() {
+	for i := 0; !done(); i++ {
+		if budget > 0 && i >= budget {
+			return belayerr.Deadlock(line, col,
+				"deadlock: "+waiting+" exceeded its settle budget of "+strconv.Itoa(budget)+" scheduled tasks", []string{
+					"the settle phase is bounded so a loop shutdown cannot run forever",
+					"a child that never reaches a terminal status is a scheduler deadlock, not a waitable state",
+				}...)
+		}
 		t := in.nextReady()
 		if t == nil {
 			who := "a task"

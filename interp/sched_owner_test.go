@@ -7,6 +7,11 @@ import (
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
+// settleBudget is a generous settle-phase bound for the tests: the fixtures
+// schedule a handful of tasks, so the budget is only there to satisfy the
+// bounded API, never to fire.
+const settleBudget = 10000
+
 // TestSpawnOwnerTag pins the IT5-2a attribution rule: a spawn made while a
 // loop context is installed carries that loop's tag, and a spawn made outside
 // one carries nil (the main/top-level case).
@@ -138,7 +143,7 @@ fn main(spawner: SpawnCapability) -> Int
 		t.Fatal("childrenSettled(orders) = true before the parent ran")
 	}
 
-	if err := in.settleChildren(orders, 1, 1); err != nil {
+	if err := in.settleChildren(orders, settleBudget, 1, 1); err != nil {
 		t.Fatalf("settleChildren(orders): %s", err.Error())
 	}
 	if !gym.childrenSettled(orders) {
@@ -200,7 +205,7 @@ fn main(spawner: SpawnCapability) -> Int
 		t.Fatalf("spawn parent: %s", err.Error())
 	}
 
-	err = in.settleChildren(orders, 1, 1)
+	err = in.settleChildren(orders, settleBudget, 1, 1)
 	if err == nil {
 		t.Fatal("settling a loop with a blocked child succeeded")
 	}
