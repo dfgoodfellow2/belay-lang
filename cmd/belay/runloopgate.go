@@ -7,10 +7,11 @@ import (
 )
 
 // runloopDoorRefusal is the post-gate door check for a runloop declaration.
-// `run` executes a runloop now (IT5-2b-iii), so only the other two runtime
-// doors refuse one: build has no C lowering and serve has no stream reader yet.
-// Each refusal names what is missing and the door that does work today, so the
-// message is honest rather than a generic "not implemented".
+// `run` executes a runloop (IT5-2b-iii) and `serve` hosts one against a live
+// event stream (IT5-3b), so only build refuses one today: the C tier has no
+// runloop lowering (the C-1 identity arc). The refusal names what is missing
+// and the doors that do work, so the message is honest rather than a generic
+// "not implemented".
 //
 // It is deliberately NOT part of gateProject: `belay check` shares that gate
 // and must stay green on a valid runloop program. Each refusing door calls this
@@ -35,19 +36,8 @@ func runloopDoorRefusal(project *check.Project, door string) *belayerr.Err {
 			Msg:  "runloop `" + rl.Name + "`: build does not compile runloops yet",
 			Hints: []string{
 				"the C tier does not compile runloops yet (the C-1 identity arc)",
-				"`belay run --events <file>` is the green door: the interpreter replays the trace",
-				"`belay check` stays green: it validates every runloop row (IT5-1c)",
-			},
-		}
-	case "serve":
-		return &belayerr.Err{
-			Code: belayerr.ERunloopRuntime,
-			Line: rl.Line,
-			Col:  rl.Col,
-			Msg:  "runloop `" + rl.Name + "`: serve cannot host a runloop yet",
-			Hints: []string{
-				"serve hosts runloops when the stream reader lands (IT5-3)",
-				"`belay run --events <file>` is the green door today: the interpreter replays the trace",
+				"`belay run --events <file>` replays a finite trace through the interpreter",
+				"`belay serve --loop-events <file>` hosts the loop against a live append-only stream",
 				"`belay check` stays green: it validates every runloop row (IT5-1c)",
 			},
 		}

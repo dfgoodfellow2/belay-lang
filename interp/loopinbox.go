@@ -49,6 +49,13 @@ type LoopInbox struct {
 // so the serve harness and tests can construct one without a loaded program.
 func NewLoopInbox(capacity int) *LoopInbox { return newLoopInbox(capacity) }
 
+// Offer is the HARNESS admission seam (IT5-3b): the serve stream reader offers
+// one event and reads the Admission to decide whether to keep reading or block
+// on the durable stream. It is the same non-blocking push a program's
+// LoopHandle `send` performs; only the harness calls it, and it confers no
+// program-visible authority (the program cannot reach the inbox itself).
+func (b *LoopInbox) Offer(ev RawLoopEvent) Admission { return b.push(ev) }
+
 // newLoopInbox builds an inbox whose capacity is the runloop's declared
 // capacity. Both the harness's stream reader and the future send push through
 // it, so the bound is the loop's declared in-flight work bound (IT-5 §3).

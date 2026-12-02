@@ -1,21 +1,28 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/interp"
 )
 
 // runloopGateGreenProgram is the IT5-1c green-loop fixture copied from
 // check/runloop_test.go so this door test is self-contained: a runloop with two
 // variants, one arm each, a state record of durable values, a grant the demo
 // world provides, and handlers returning `Result<state, _>`. Every check row
-// passes, so this is exactly the program `run` executes (IT5-2b-iii) while
-// build and serve keep their honest refusals.
+// passes, so this is exactly the program `run` executes (IT5-2b-iii) and
+// `serve` hosts against a live stream (IT5-3b), while build keeps its honest
+// refusal (the C-1 identity arc).
 const runloopGateGreenProgram = `module orders exposing (boot, place, paid)
 
 enum OrderMsg {
@@ -94,43 +101,36 @@ func writeEvents(t *testing.T, content string) string {
 	return path
 }
 
-// requireRunloopDoorRefusal asserts one refusing door emitted exactly the
-// honest E_RUNLOOP_RUNTIME diagnostic for its own missing capability, naming
-// the runloop.
-func requireRunloopDoorRefusal(t *testing.T, door string, code int, stdout, stderr string) {
+// requireRunloopBuildRefusal asserts the build door emitted exactly the honest
+// E_RUNLOOP_RUNTIME diagnostic for its missing capability, naming the runloop
+// and both green doors (`run --events` and `serve --loop-events`).
+func requireRunloopBuildRefusal(t *testing.T, code int, stdout, stderr string) {
 	t.Helper()
 	if code != 2 {
-		t.Fatalf("%s exit = %d, want 2 (stdout %q stderr %q)", door, code, stdout, stderr)
+		t.Fatalf("build exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
 	}
 	if stdout != "" {
-		t.Errorf("%s stdout = %q, want empty (a refusal is not a result)", door, stdout)
+		t.Errorf("build stdout = %q, want empty (a refusal is not a result)", stdout)
 	}
 	var e belayerr.Err
 	if err := json.Unmarshal([]byte(stderr), &e); err != nil {
-		t.Fatalf("%s stderr is not a diagnostic: %v\n%s", door, err, stderr)
+		t.Fatalf("build stderr is not a diagnostic: %v\n%s", err, stderr)
 	}
 	if e.Code != belayerr.ERunloopRuntime {
-		t.Fatalf("%s code = %s, want %s", door, e.Code, belayerr.ERunloopRuntime)
+		t.Fatalf("build code = %s, want %s", e.Code, belayerr.ERunloopRuntime)
 	}
 	if !strings.Contains(e.Msg, "runloop `orders`") {
-		t.Errorf("%s message = %q, want the runloop named", door, e.Msg)
+		t.Errorf("build message = %q, want the runloop named", e.Msg)
 	}
 	joined := strings.Join(e.Hints, "\n")
-	switch door {
-	case "build":
-		for _, want := range []string{"the C tier does not compile runloops yet (the C-1 identity arc)", "`belay run --events <file>` is the green door"} {
-			if !strings.Contains(joined, want) {
-				t.Errorf("%s hints missing %q:\n%s", door, want, joined)
-			}
+	for _, want := range []string{
+		"the C tier does not compile runloops yet (the C-1 identity arc)",
+		"`belay run --events <file>`",
+		"`belay serve --loop-events <file>`",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("build hints missing %q:\n%s", want, joined)
 		}
-	case "serve":
-		for _, want := range []string{"serve hosts runloops when the stream reader lands (IT5-3)", "`belay run --events <file>` is the green door"} {
-			if !strings.Contains(joined, want) {
-				t.Errorf("%s hints missing %q:\n%s", door, want, joined)
-			}
-		}
-	default:
-		t.Fatalf("unknown refusing door %q", door)
 	}
 }
 
@@ -233,16 +233,178 @@ func TestRunloopBuildDoorRefuses(t *testing.T) {
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
 	out := filepath.Join(t.TempDir(), "orders.bin")
 	code, stdout, stderr := runCLI(t, "", "build", path, "-o", out)
-	requireRunloopDoorRefusal(t, "build", code, stdout, stderr)
+	requireRunloopBuildRefusal(t, code, stdout, stderr)
 }
 
-// TestRunloopServeDoorRefuses pins `serve`: the listener refuses after the
-// shared gate, before any program loads, because the stream reader that feeds a
-// served loop lands in IT5-3. The fixture sits in a repository whose human
-// policy grants the governed `--listen` flag, so the runloop refusal is what
-// the door reaches (an ungranted listen would stop earlier at E_POLICY).
-func TestRunloopServeDoorRefuses(t *testing.T) {
+// syncBuffer is a mutex-guarded writer for concurrently-produced stderr. The
+// serve host, its runloop goroutine, and the stream reader all append while the
+// test polls, so a plain bytes.Buffer would race.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitForStderr polls a live stderr buffer until it contains want, failing the
+// test when the deadline passes.
+func waitForStderr(t *testing.T, buf *syncBuffer, want string, limit time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		if strings.Contains(buf.String(), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stderr did not contain %q within %s:\n%s", want, limit, buf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// appendEvents grows a JSONL stream file in place, exactly as a deployment
+// appends durable input. It leaves any prior bytes untouched.
+func appendEvents(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open events %s: %v", path, err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		t.Fatalf("append events %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close events %s: %v", path, err)
+	}
+}
+
+// TestServeRunloopWithoutStreamRefuses pins the served-loop input contract: a
+// declared runloop with no --loop-events would never receive an event, so the
+// door refuses with E_RUNLOOP_RUNTIME and names the missing flag rather than
+// inventing a default stream. The refusal happens in loadServe, before any
+// socket binds.
+func TestServeRunloopWithoutStreamRefuses(t *testing.T) {
 	path := writeRepoProgram(t, "orders.belay", runloopGateGreenProgram, "--listen")
 	code, stdout, stderr := runCLI(t, "", "serve", "--listen", "127.0.0.1:0", path)
-	requireRunloopDoorRefusal(t, "serve", code, stdout, stderr)
+	if code != 2 {
+		t.Fatalf("serve exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("serve stdout = %q, want empty (a refusal is not a result)", stdout)
+	}
+	var e belayerr.Err
+	if err := json.Unmarshal([]byte(stderr), &e); err != nil {
+		t.Fatalf("serve stderr is not a diagnostic: %v\n%s", err, stderr)
+	}
+	if e.Code != belayerr.ERunloopRuntime {
+		t.Fatalf("serve code = %s, want %s", e.Code, belayerr.ERunloopRuntime)
+	}
+	if !strings.Contains(e.Msg, "runloop `orders`") {
+		t.Errorf("serve message = %q, want the runloop named", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "--loop-events") {
+		t.Errorf("serve hints do not name --loop-events:\n%s", joined)
+	}
+	if !strings.Contains(joined, "JSONL") {
+		t.Errorf("serve hints do not describe the JSONL stream shape:\n%s", joined)
+	}
+}
+
+// TestServeHostsRunloop is the IT5-3b end-to-end pin: a checked green-loop
+// program is loaded with a durable --loop-events stream, served on a real
+// ephemeral listener, fed two JSONL event lines through the file, and stopped
+// through the ctx-cancel (SIGINT) path. The loop handles both events live and
+// the same drain/settle accounting `belay run` prints arrives on stderr.
+//
+// The post-Shutdown Offer assertion sits here because it needs a runtime that
+// has actually settled; offering to the (now closed) inbox must report
+// AdmissionStopped, never queue the event (IT5-3b's four-line seam).
+func TestServeHostsRunloop(t *testing.T) {
+	program := writeRepoProgram(t, "orders.belay", runloopGateGreenProgram, "--listen")
+	// Start with an empty stream: the reader tails a file that grows, so the
+	// two events are appended only after the host is listening.
+	stream := writeEvents(t, "")
+
+	var loadOut, loadErr bytes.Buffer
+	rt, code := loadServe(oneSourceFile(program), program, serveConfig{
+		seed:       1,
+		fuel:       interp.DefaultFuel,
+		world:      "demo",
+		loopEvents: stream,
+	}, &loadOut, &loadErr)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, loadErr.String())
+	}
+	defer rt.close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var progOut, log syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- rt.serve(ctx, ln, interp.SelfConfinement{}, &progOut, &log)
+	}()
+
+	// The host announces the bound listener, then boots the loop goroutine and
+	// its stream reader.
+	waitForStderr(t, &log, "serve: listening on http://", 5*time.Second)
+	appendEvents(t, stream, runloopGateTrace)
+
+	// The reader polls every serveLoopPollInterval; give it several ticks to
+	// admit both lines before SIGINT. Admitted-but-unprocessed events are still
+	// covered by the bounded drain, so this only has to beat the stop.
+	time.Sleep(4 * serveLoopPollInterval)
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serve exit = %d, want 0 (stderr %q)", code, log.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("serve did not return after cancel (stderr %q)", log.String())
+	}
+
+	got := log.String()
+	for _, want := range []string{
+		"serve: listening on http://",
+		"loop: orders",
+		"stream " + stream,
+		"runloop: orders",
+		"event: Placed ok",
+		"event: Paid ok",
+		"drained: ",
+		"settled: 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("serve stderr missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "did not settle within") {
+		t.Errorf("loop did not settle before the harness bound:\n%s", got)
+	}
+	if progOut.String() != "" {
+		t.Errorf("stdout carries non-program output:\n%s", progOut.String())
+	}
+
+	// (c) Post-Shutdown Offer: the settled inbox refuses admission.
+	if adm := rt.loop.InboxQueue.Offer(interp.RawLoopEvent{Variant: "Placed"}); adm != interp.AdmissionStopped {
+		t.Errorf("post-Shutdown Offer = %v, want AdmissionStopped", adm)
+	}
 }

@@ -14,9 +14,11 @@ package main
 // cannot be revoked before its TTL.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -74,6 +76,23 @@ const (
 	// cookie-token cap, exceeding it evicts the least-recently-attempted client
 	// loudly (operator log) rather than growing without a stated maximum.
 	serveMaxLoginClients = 1_000
+
+	// IT5-3b: the durable stream reader's poll interval. The stream is an
+	// append-only JSONL file a deployment writes; serve tails it by polling
+	// because a file is the honest v1 durable input (no broker, no socket, no
+	// new program capability). 200 ms is the deployment knob: it bounds the
+	// tail latency and costs one open/seek/read per tick when idle.
+	serveLoopPollInterval = 200 * time.Millisecond
+
+	// serveLoopReadChunk bounds how much of a growing stream one poll consumes.
+	// A 4 MiB chunk is the same per-line ceiling the run door's trace reader
+	// applies, and it keeps one poll's allocation bounded on a large backlog.
+	serveLoopReadChunk = 4 << 20
+
+	// serveLoopSettleWait bounds the harness's wait for a served loop to fold
+	// the shutdown drain. It is a liveness bound, not a program limit: a loop
+	// still draining after it is named loudly and the process exits.
+	serveLoopSettleWait = 30 * time.Second
 )
 
 // loginBudgetEntry is one client's consecutive failed-login count. seq is the
@@ -125,6 +144,27 @@ type serveRuntime struct {
 	telMu     sync.Mutex
 	telCounts map[string]int64
 	telRunID  string
+
+	// IT5-3b: the served loop. loop is the program's one declared runloop,
+	// loopEvents the durable JSONL stream the harness tails, and loopGym the
+	// loop's OWN deterministic runtime. The loop runtime is single-threaded
+	// (one goroutine owns it), so it is never shared with the serialized
+	// request runtime — see startServeLoop.
+	loop       *interp.RunloopInfo
+	loopEvents string
+	loopGym    *interp.Gym
+}
+
+// close releases both serve-tier runtimes. The request runtime and, when a
+// runloop is served, the loop runtime each own a Gym (and any foreign children
+// that Gym spawned).
+func (rt *serveRuntime) close() {
+	if rt.loopGym != nil {
+		rt.loopGym.Close()
+	}
+	if rt.gym != nil {
+		rt.gym.Close()
+	}
 }
 
 // serveConfig is the parsed deployment surface loadServe consumes. It mirrors
@@ -145,6 +185,10 @@ type serveConfig struct {
 	deploymentSet  bool
 	keyFD          int
 	keyMount       string
+	// loopEvents is the durable event stream that feeds a declared runloop.
+	// It is REQUIRED when the program declares a runloop and refused when it
+	// declares none (the stream would have no consumer).
+	loopEvents string
 }
 
 // runServe implements `belay serve`. It validates deployment transport
@@ -168,10 +212,11 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	deployment := fs.String("deployment", defaultDeployment(), "declared data tier: local (trusted consumer, v1) | ci | shared (attested v2 scope)")
 	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
 	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
+	loopEvents := fs.String("loop-events", "", "append-only JSONL event stream that feeds a declared runloop (required when the program declares one)")
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--loop-events FILE] [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -227,6 +272,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		deployment:     *deployment,
 		keyFD:          *keyFD,
 		keyMount:       *keyMount,
+		loopEvents:     *loopEvents,
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "deployment" {
@@ -239,7 +285,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	// The persistent data child is spawned once; it is closed when serving
 	// ends, exactly like `belay run`.
-	defer rt.gym.Close()
+	defer rt.close()
 
 	// Bind FIRST, so `:0` announces the real port and a bad address fails
 	// before the consent banner claims the server is up.
@@ -456,13 +502,6 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		writeDiagnostics(stderr, errs)
 		return nil, 2
 	}
-	// IT5-2b-iii: `run` executes a runloop now; serve has no stream reader
-	// yet, so the listener refuses after the shared gate rather than start a
-	// served runloop with no event input. IT5-3 lands the reader and enqueue.
-	if e := runloopDoorRefusal(project, "serve"); e != nil {
-		writeDiagnostics(stderr, e)
-		return nil, 2
-	}
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}
@@ -515,6 +554,69 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		}
 	}
 
+	authCore := false
+	if decl, ok := prog.Foreigns["go.auth_core"]; ok {
+		if _, mapped := cfg.foreigns[decl.Name]; mapped {
+			authCore = true
+		}
+	}
+	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	if gym == nil {
+		return nil, gcode
+	}
+	// IT5-3b: a declared runloop is hosted by this serve process. The plan
+	// validates the v1 rules (one loop, a named stream) and builds the loop's
+	// own runtime; a failure closes the request runtime before returning.
+	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	if lcode != 0 {
+		gym.Close()
+		return nil, lcode
+	}
+
+	defaults := make(map[string]string, len(cfg.params))
+	for k, v := range cfg.params {
+		defaults[k] = v
+	}
+	return &serveRuntime{
+		prog:       prog,
+		gym:        gym,
+		project:    project,
+		policy:     policy,
+		opts:       interp.Options{Fuel: cfg.fuel},
+		defaults:   defaults,
+		file:       displayName,
+		roots:      roots,
+		dbMapped:   dbMapped,
+		dbPath:     dbPath,
+		governed:   governed,
+		authCore:   authCore,
+		dataTier:   dataTierLine(choice, trust),
+		loop:       loop,
+		loopEvents: cfg.loopEvents,
+		loopGym:    loopGym,
+		cookies:    make(map[string]int64),
+		cookieBorn: make(map[string]uint64),
+		cookieCap:  serveMaxCookieTokens,
+		loginFail:  make(map[string]*loginBudgetEntry),
+		loginCap:   serveMaxLoginClients,
+		log:        stderr,
+		telCounts:  make(map[string]int64),
+		telRunID:   tel.NewRunID(),
+	}, 0
+}
+
+// buildServeGym constructs one serve-tier Gym: the deterministic runtime that
+// executes a program's handlers. serve builds TWO when the program declares a
+// runloop — one for the serialized request runtime and one owned solely by the
+// loop goroutine (see startServeLoop) — so construction lives here rather than
+// inline in loadServe.
+//
+// The setup is otherwise identical for both runtimes: the same seed, world,
+// data trust, wall clock, fs roots, session TTL, foreign harness, identity core,
+// and (when mapped) database foreign. Each Gym owns its own state, which is what
+// lets the loop run concurrently with requests without sharing unsynchronized
+// harness state.
+func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, stdout, stderr io.Writer) (*interp.Gym, int) {
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetDataTrust(trust)
 	// T-4: serve is the deployment tier for the `time` family. The harness
@@ -560,12 +662,8 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		ExpectedBinaryHash: project.AuditBinaryPins(),
 	}
 	gym.SetForeignHarness(harness)
-	authCore := false
-	if decl, ok := prog.Foreigns["go.auth_core"]; ok {
-		if _, mapped := cfg.foreigns[decl.Name]; mapped {
-			authCore = true
-			gym.SetIdentityCore(decl)
-		}
+	if authCore {
+		gym.SetIdentityCore(prog.Foreigns["go.auth_core"])
 	}
 	// The persistent data child is spawned once, before the socket opens, so a
 	// missing binary, failed audit pin, or unopenable database is loud at
@@ -577,34 +675,81 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 			return nil, 4
 		}
 	}
+	return gym, 0
+}
 
-	defaults := make(map[string]string, len(cfg.params))
-	for k, v := range cfg.params {
-		defaults[k] = v
+// serveLoopPlan validates the serve door's runloop requirements and, when the
+// program declares one loop, builds the loop's own deterministic runtime.
+//
+// The v1 rules are refusals, never guesses:
+//   - one loop per program: v1 defines no interleaving between two loops, and a
+//     served process hosts one durable stream;
+//   - a declared loop REQUIRES --loop-events: a served loop with no stream
+//     would never receive an event, and no default input is invented;
+//   - --loop-events with no declared loop names a stream with no consumer;
+//   - a mapped go.sqlite foreign is refused with a served loop: the loop's
+//     runtime is its own Gym (so it never shares unsynchronized harness state
+//     with requests), and each Gym opens its own db client. The served-loop
+//     tier is therefore the ScratchDB demo tier; a persistent db plus a live
+//     loop is a later wiring, not a silently double-opened file.
+func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
+	if len(prog.Runloops) > 1 {
+		names := make([]string, len(prog.Runloops))
+		for i, rl := range prog.Runloops {
+			names[i] = "`" + rl.Name + "`"
+		}
+		writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+			"the program declares "+strconv.Itoa(len(prog.Runloops))+" runloops; v1 serves one loop per program",
+			"declared runloops: "+strings.Join(names, ", "),
+			"split them into separate programs; a served process hosts one durable stream",
+			"one stream, one loop, one file-order admission"))
+		return nil, nil, 2
 	}
-	return &serveRuntime{
-		prog:       prog,
-		gym:        gym,
-		project:    project,
-		policy:     policy,
-		opts:       interp.Options{Fuel: cfg.fuel},
-		defaults:   defaults,
-		file:       displayName,
-		roots:      roots,
-		dbMapped:   dbMapped,
-		dbPath:     dbPath,
-		governed:   governed,
-		authCore:   authCore,
-		dataTier:   dataTierLine(choice, trust),
-		cookies:    make(map[string]int64),
-		cookieBorn: make(map[string]uint64),
-		cookieCap:  serveMaxCookieTokens,
-		loginFail:  make(map[string]*loginBudgetEntry),
-		loginCap:   serveMaxLoginClients,
-		log:        stderr,
-		telCounts:  make(map[string]int64),
-		telRunID:   tel.NewRunID(),
-	}, 0
+	if len(prog.Runloops) == 0 {
+		if cfg.loopEvents != "" {
+			writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+				"--loop-events "+cfg.loopEvents+": the program declares no runloop",
+				"a stream feeds a declared `runloop`; this program has no consumer for it",
+				"omit --loop-events for a route-only program"))
+			return nil, nil, 2
+		}
+		return nil, nil, 0
+	}
+	rl := prog.Runloops[0]
+	if cfg.loopEvents == "" {
+		writeDiagnostics(stderr, &belayerr.Err{
+			Code: belayerr.ERunloopRuntime,
+			Line: rl.Line,
+			Col:  rl.Col,
+			Msg:  "runloop `" + rl.Name + "`: serve needs a durable input stream, but --loop-events was not given",
+			Hints: []string{
+				"`belay serve --listen HOST:PORT --loop-events <file>` tails an append-only JSONL stream",
+				"each line is one event: {\"variant\":\"Placed\",\"fields\":{\"p\":1}}; `fields` is optional",
+				"`{\"variant\":\"Shutdown\"}` is the reserved control line: the loop drains and settles",
+				"`belay run --events <file>` replays a finite trace instead",
+			},
+		})
+		return nil, nil, 2
+	}
+	if dbMapped {
+		writeDiagnostics(stderr, &belayerr.Err{
+			Code: belayerr.ERunloopRuntime,
+			Line: rl.Line,
+			Col:  rl.Col,
+			Msg:  "runloop `" + rl.Name + "`: cannot serve a live loop with a mapped database yet",
+			Hints: []string{
+				"the loop's runtime is its own deterministic Gym, so it would open a second db client on the same file",
+				"the served-loop tier is the ScratchDB demo tier in v1",
+				"`belay run --events <file>` replays a trace on the db tier",
+			},
+		})
+		return nil, nil, 2
+	}
+	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	if loopGym == nil {
+		return nil, nil, code
+	}
+	return rl, loopGym, 0
 }
 
 // bannerLines is the startup consent surface. The M42 headline is printed
@@ -620,6 +765,13 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 		escapeBanner(rt.dataBannerLine()),
 		"  " + rt.dataTier,
 		rt.confinementBannerLine(conf, port),
+	}
+	// IT5-3b: a served loop is consent surface too. The stream file is the
+	// durable input the harness tails; naming it (and its poll interval) tells
+	// the operator exactly where events enter and how they leave.
+	if rt.loop != nil {
+		head = append(head, "  loop: "+escapeBanner(rt.loop.Name)+" — stream "+escapeBanner(rt.loopEvents)+
+			" (tail "+serveLoopPollInterval.String()+"; `{\"variant\":\"Shutdown\"}` settles it)")
 	}
 	out := make([]string, 0, len(base)+len(head)+3)
 	if len(base) > 0 {
@@ -827,10 +979,32 @@ func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	// IT5-3b: the serve process hosts the declared loop. The loop runtime runs
+	// on its own goroutine against its own Gym; the stream reader tails the
+	// durable file and admits events FIFO into the program's LoopInbox. Both
+	// stop on shutdown: closing the stop channel is ServeLoop's recorded
+	// Shutdown (the same bounded drain and settle), and the reader exits with
+	// the loop.
+	var loop *serveLoopRun
+	if rt.loop != nil {
+		loop = rt.startServeLoop(ctx, stderr)
+		defer func() {
+			loop.shutdown()
+			if !loop.wait(serveLoopSettleWait) {
+				fmt.Fprintf(stderr, "belay serve: runloop `%s` did not settle within %s\n", rt.loop.Name, serveLoopSettleWait)
+			}
+		}()
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
+		// Inject Shutdown BEFORE the HTTP shutdown so the loop begins its
+		// bounded drain while in-flight requests finish. The defer above is
+		// the safety net (idempotent) for every other exit path.
+		if loop != nil {
+			loop.shutdown()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -844,6 +1018,224 @@ func (rt *serveRuntime) serve(ctx context.Context, ln net.Listener, conf interp.
 		}
 		fmt.Fprintf(stderr, "belay serve: %v\n", err)
 		return 1
+	}
+}
+
+// serveLoopRun is the harness handle on a served loop: stop injects Shutdown
+// (closing the inbox ServeLoop waits on) and done closes when the loop has
+// drained and settled.
+type serveLoopRun struct {
+	stop chan struct{}
+	done chan struct{}
+	once sync.Once
+}
+
+// shutdown injects the harness Shutdown exactly once. It is the recorded control
+// event (IT-5 §3): closing the inbox wakes the blocked pop, refuses further
+// admission, and leaves queued events for the same bounded drain a stream
+// `{"variant":"Shutdown"}` line produces.
+func (r *serveLoopRun) shutdown() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() { close(r.stop) })
+}
+
+// wait blocks until the loop goroutine has drained and settled, or the bound
+// expires (a liveness bound, reported loudly by the caller).
+func (r *serveLoopRun) wait(limit time.Duration) bool {
+	if r == nil {
+		return true
+	}
+	if limit <= 0 {
+		<-r.done
+		return true
+	}
+	select {
+	case <-r.done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
+// startServeLoop boots the one declared runloop in serve mode and the stream
+// reader that feeds it, returning the shutdown handle.
+//
+// Serialization: the loop runtime is a dedicated Interp over a dedicated Gym,
+// owned by this one goroutine. It never shares mutable harness state with the
+// serialized request runtime (rt.mu and rt.gym), so no lock ordering exists
+// between them; the two meet only at the program's LoopInbox, which is
+// internally synchronized. Requests therefore cannot stall the loop's wait for
+// events, and the loop's dispatch cannot stall a request.
+//
+// Observability: the loop's handling is internal, so serve renders the SAME
+// per-event/drain/settle accounting `belay run` prints, on shutdown. That is the
+// harness surface the operator and the gate test observe.
+func (rt *serveRuntime) startServeLoop(ctx context.Context, stderr io.Writer) *serveLoopRun {
+	run := &serveLoopRun{stop: make(chan struct{}), done: make(chan struct{})}
+	in := interp.New(rt.prog, rt.loopGym, rt.opts)
+	go func() {
+		defer close(run.done)
+		out, err := in.ServeLoop(rt.prog, rt.loop, rt.loop.InboxQueue, run.stop)
+		if err != nil {
+			fmt.Fprintf(stderr, "belay serve: runloop `%s` stopped on error: %v\n", rt.loop.Name, err)
+			return
+		}
+		for _, line := range renderRunloopOutcome(rt.loop.Name, out) {
+			fmt.Fprintln(stderr, line)
+		}
+	}()
+	go rt.readLoopStream(ctx, run.done, stderr)
+	return run
+}
+
+// readLoopStream tails the durable stream until the loop settles, the process
+// shuts down, or the stream's Shutdown line is admitted. Polling a file is the
+// honest v1 durable input: file order is admission order, a missing file is
+// simply "no events yet" (the stream may appear or grow later), and a partial
+// trailing line waits for its newline so a mid-write append is never mis-parsed.
+func (rt *serveRuntime) readLoopStream(ctx context.Context, done <-chan struct{}, stderr io.Writer) {
+	r := &loopStreamReader{
+		path:  rt.loopEvents,
+		loop:  rt.loop,
+		inbox: rt.loop.InboxQueue,
+		log:   stderr,
+	}
+	ticker := time.NewTicker(serveLoopPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		stop, err := r.poll(ctx, done)
+		if err != nil {
+			fmt.Fprintf(stderr, "belay serve: --loop-events %s: %v\n", r.path, err)
+		}
+		if stop {
+			return
+		}
+	}
+}
+
+// loopStreamReader is the harness-side tail state: the byte offset of consumed
+// complete lines and the bytes of a not-yet-terminated trailing line.
+type loopStreamReader struct {
+	path   string
+	loop   *interp.RunloopInfo
+	inbox  *interp.LoopInbox
+	log    io.Writer
+	offset int64
+	rest   []byte
+	lineNo int
+}
+
+// poll consumes every newly completed line, in file order. It reports stop when
+// the stream is finished (the Shutdown control line was admitted, or the inbox
+// already stopped) so the reader goroutine can exit.
+func (r *loopStreamReader) poll(ctx context.Context, done <-chan struct{}) (stop bool, err error) {
+	f, err := os.Open(r.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil // the stream may appear: an absent file is not EOF-forever
+		}
+		return false, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(r.offset+int64(len(r.rest)), io.SeekStart); err != nil {
+		return false, err
+	}
+	chunk, rerr := io.ReadAll(io.LimitReader(f, serveLoopReadChunk))
+	if rerr != nil {
+		return false, rerr
+	}
+	candidate := append(r.rest, chunk...)
+	last := bytes.LastIndexByte(candidate, '\n')
+	if last < 0 {
+		r.rest = candidate
+		return false, nil
+	}
+	// Only complete lines are events; the remainder is the partial tail and is
+	// re-read on the next poll (rest has no newline, so `last` never precedes
+	// it).
+	for _, raw := range strings.Split(string(candidate[:last]), "\n") {
+		r.lineNo++
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if stop := r.admitLine(ctx, done, line); stop {
+			r.offset += int64(last + 1)
+			r.rest = append([]byte(nil), candidate[last+1:]...)
+			return true, nil
+		}
+	}
+	r.offset += int64(last + 1)
+	r.rest = append([]byte(nil), candidate[last+1:]...)
+	return false, nil
+}
+
+// admitLine parses and admits one stream line. Its shape is exactly the run
+// door's trace shape: {"variant": ..., "fields": {...}}, with `Shutdown` the
+// reserved harness control event. A malformed or undeclared line is logged with
+// its line number and skipped, so one bad line cannot stall the stream forever;
+// an admission wait is the harness blocking (the program seam never sees it).
+func (r *loopStreamReader) admitLine(ctx context.Context, done <-chan struct{}, line string) bool {
+	var raw struct {
+		Variant string         `json:"variant"`
+		Fields  map[string]any `json:"fields"`
+	}
+	if derr := json.Unmarshal([]byte(line), &raw); derr != nil {
+		fmt.Fprintf(r.log, "belay serve: --loop-events %s line %d: %v (line skipped)\n", r.path, r.lineNo, derr)
+		return false
+	}
+	if raw.Variant == "" {
+		fmt.Fprintf(r.log, "belay serve: --loop-events %s line %d: missing `variant` (line skipped)\n", r.path, r.lineNo)
+		return false
+	}
+	if raw.Variant == "Shutdown" {
+		// The reserved control line: the marker is admitted like an event, and
+		// the loop's pop turns it into the same close the process stop uses.
+		r.admit(ctx, done, interp.RawLoopEvent{Variant: "Shutdown"})
+		return true
+	}
+	if _, ok := r.loop.Arms[raw.Variant]; !ok {
+		declared := make([]string, 0, len(r.loop.Arms))
+		for name := range r.loop.Arms {
+			declared = append(declared, name)
+		}
+		sort.Strings(declared)
+		fmt.Fprintf(r.log, "belay serve: --loop-events %s line %d: variant %q is not an `%s` event (declared: %s; line skipped)\n",
+			r.path, r.lineNo, raw.Variant, r.loop.Name, strings.Join(declared, ", "))
+		return false
+	}
+	r.admit(ctx, done, interp.RawLoopEvent{Variant: raw.Variant, Fields: raw.Fields})
+	return false
+}
+
+// admit offers one event to the loop's inbox, blocking while the inbox is at
+// capacity. This wait is the harness blocking: the loop keeps draining, the
+// program seam's `send` still reports `full` immediately, and shutdown ends
+// the wait. It reports false only when the inbox has stopped.
+func (r *loopStreamReader) admit(ctx context.Context, done <-chan struct{}, ev interp.RawLoopEvent) bool {
+	for {
+		switch r.inbox.Offer(ev) {
+		case interp.AdmissionAdmitted:
+			return true
+		case interp.AdmissionStopped:
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-done:
+			return false
+		case <-time.After(serveLoopPollInterval):
+		}
 	}
 }
 
