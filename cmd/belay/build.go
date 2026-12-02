@@ -70,6 +70,13 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
+	// IT5-1d: a check-clean runloop has no interpreter runtime until IT5-2, so
+	// build refuses after the shared gate and before lowering. The backend's
+	// E_BUILD surface is unaffected: this is the door's own refusal.
+	if e := runloopRuntimeRefusal(project); e != nil {
+		writeDiagnostics(stderr, e)
+		return 2
+	}
 
 	cSource, berr := backend.EmitProgram(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project))
 	if berr != nil {

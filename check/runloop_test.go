@@ -55,6 +55,197 @@ runloop orders
 }
 `
 
+// runloopGreenProgram is the IT5-1c green-loop fixture: a runloop with two
+// variants, one arm each, a state record of durable values, a grant the demo
+// world provides, and handlers returning `Result<state, _>`. Every check row
+// passes, so this is the program the runtime doors must refuse (IT5-1d) and
+// the baseline each row test mutates below.
+const runloopGreenProgram = `module orders exposing (boot, place, paid)
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// TestRunloopGreenProgram pins the fixture itself: a total arm set, matching
+// handler signatures, and a durable state type produce no diagnostics at all.
+// Without this, a row test could pass for the wrong reason.
+func TestRunloopGreenProgram(t *testing.T) {
+	p := loadProject([]check.Source{{Name: "orders.belay", Src: []byte(runloopGreenProgram)}})
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("green runloop program errors = %v, want none", errs)
+	}
+}
+
+// runloopMutated applies one exact substitution to the green fixture. Each row
+// test names the unique fragment it changes, so the rest of the green program
+// (and therefore the unrelated rows) stays intact.
+func runloopMutated(t *testing.T, old, new string) string {
+	t.Helper()
+	if !strings.Contains(runloopGreenProgram, old) {
+		t.Fatalf("fixture does not contain %q", old)
+	}
+	return strings.Replace(runloopGreenProgram, old, new, 1)
+}
+
+// TestRunloopRows covers every §2.1 row IT5-1c enforces: the checker gaps the
+// batch report named. Each case mutates exactly one part of the green fixture
+// and asserts the row's stable code.
+func TestRunloopRows(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		code belayerr.Code
+		msg  string
+	}{
+		{
+			name: "unmatched variant",
+			src: runloopMutated(t,
+				"  when OrderMsg.Paid(id) -> paid(desk, id)\n", ""),
+			code: belayerr.ERunloopUnmatched,
+			msg:  "no arm for variant `Paid`",
+		},
+		{
+			name: "duplicate arm",
+			src: runloopMutated(t,
+				"  when OrderMsg.Paid(id) -> paid(desk, id)",
+				"  when OrderMsg.Placed(p) -> place(desk, p)"),
+			code: belayerr.ERunloopDup,
+			msg:  "more than one arm for variant `Placed`",
+		},
+		{
+			name: "wildcard arm",
+			src: runloopMutated(t,
+				"  when OrderMsg.Paid(id) -> paid(desk, id)",
+				"  when _() -> place(desk, p)"),
+			code: belayerr.ERunloopWildcard,
+			msg:  "is a wildcard",
+		},
+		{
+			name: "handler arity mismatch",
+			src: runloopMutated(t,
+				"fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>\n{\n  Result.ok(desk)\n}",
+				"fn place(p: Int) -> Result<OrderDesk, DeskError>\n{\n  Result.ok(OrderDesk(open: p))\n}"),
+			code: belayerr.ERunloopHandler,
+			msg:  "arity",
+		},
+		{
+			name: "handler return not Result",
+			src: runloopMutated(t,
+				"fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>\n{\n  Result.ok(desk)\n}",
+				"fn place(desk: OrderDesk, p: Int) -> Int\n{\n  p\n}"),
+			code: belayerr.ERunloopStateType,
+			msg:  "must return Result<OrderDesk, E>",
+		},
+		{
+			name: "unknown state type",
+			src: runloopMutated(t,
+				"  state OrderDesk", "  state MissingDesk"),
+			code: belayerr.ERunloopStateType,
+			msg:  "is not a declared record/enum",
+		},
+		{
+			name: "init return mismatch",
+			src: runloopMutated(t,
+				"fn boot() -> OrderDesk\n{\n  OrderDesk(open: 0)\n}",
+				"fn boot() -> Int\n{\n  0\n}"),
+			code: belayerr.ERunloopStateType,
+			msg:  "must return the state `OrderDesk`",
+		},
+		{
+			name: "unknown grant",
+			src: runloopMutated(t,
+				"with record: DbCapability", "with record: MissingCapability"),
+			code: belayerr.ERunloopHandler,
+			msg:  "undeclared authority `MissingCapability`",
+		},
+		{
+			name: "zero capacity",
+			src: runloopMutated(t,
+				"capacity 8", "capacity 0"),
+			code: belayerr.ERunloopInbox,
+			msg:  "capacity must be a positive Int",
+		},
+		{
+			name: "zero drain",
+			src: runloopMutated(t,
+				"drain at_most(16)", "drain at_most(0)"),
+			code: belayerr.ERunloopDrain,
+			msg:  "drain at_most must be a positive Int",
+		},
+		{
+			name: "non-enum inbox",
+			src: runloopMutated(t,
+				"on inbox(OrderMsg)", "on inbox(OrderDesk)"),
+			code: belayerr.ERunloopInbox,
+			msg:  "is not a declared enum",
+		},
+		{
+			name: "state authority",
+			src: runloopMutated(t,
+				"type OrderDesk {\n  open: Int\n}",
+				"type OrderDesk {\n  owner: Principal<Student>,\n  open: Int\n}"),
+			code: belayerr.ERunloopStateAuthority,
+			msg:  "stores authority at `OrderDesk.owner`",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := loadProject([]check.Source{{Name: "orders.belay", Src: []byte(tc.src)}})
+			errs := errorsWithCode(p.AllErrors(), tc.code)
+			if len(errs) == 0 {
+				t.Fatalf("%s = 0, want at least 1 (all: %v)", tc.code, p.AllErrors())
+			}
+			found := false
+			for _, e := range errs {
+				if strings.Contains(e.Msg, tc.msg) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s messages do not contain %q: %v", tc.code, tc.msg, errs)
+			}
+		})
+	}
+}
+
 // TestRunloopNameCollision pins IT5-1b at the checker seam: a runloop is a
 // top-level name, so a second declaration of that name is E_COLLISION naming
 // both provenances (the duplicate site, and the first declaration's file:line:col

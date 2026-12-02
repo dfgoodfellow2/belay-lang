@@ -313,6 +313,13 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
+	// IT5-1d: a check-clean runloop has no interpreter runtime until IT5-2.
+	// The door refuses AFTER the shared gate, so `check` stays green and a
+	// program with a real defect keeps its own first diagnostic.
+	if e := runloopRuntimeRefusal(project); e != nil {
+		writeDiagnostics(stderr, e)
+		return 2
+	}
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}

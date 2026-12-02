@@ -139,6 +139,13 @@ const (
 	// Shutdown drains admitted events; the bound is required.
 	ERunloopDrain Code = "E_RUNLOOP_DRAIN"
 
+	// E_RUNLOOP_RUNTIME reports a runloop met by a runtime door (`run`,
+	// `build`, `serve`) before the interpreter runtime lands (IT5-2). The
+	// declaration is check-complete — every IT5-1c row is enforced — but it
+	// has no execution semantics yet, so the doors refuse rather than pretend.
+	// `check` remains the only green door in this batch.
+	ERunloopRuntime Code = "E_RUNLOOP_RUNTIME"
+
 	// EClaim reports a field claim that the checker can prove false at a
 	// construction site. The context (branch assumptions, inlined lets, and
 	// previously proven field invariants) proves the negation of the claim;
@@ -1028,6 +1035,21 @@ func RunloopInbox(line, col int, msg string, hints ...string) *Err {
 // non-positive drain bound.
 func RunloopDrain(line, col int, msg string, hints ...string) *Err {
 	return newErr(ERunloopDrain, line, col, "invalid runloop drain: "+msg, hints)
+}
+
+// RunloopRuntime builds an E_RUNLOOP_RUNTIME diagnostic for a runtime door
+// (`run`, `build`, `serve`) that meets a runloop declaration before the
+// interpreter runtime lands (IT5-2). The program may be fully check-green: the
+// refusal is about execution semantics, not a defect in the declaration, so
+// the hints name `check` as the door that does evaluate the runloop rows and
+// the batch that lifts the refusal.
+func RunloopRuntime(line, col int, name string) *Err {
+	return newErr(ERunloopRuntime, line, col,
+		"runloop `"+name+"`: the interpreter runtime for runloops is not landed yet (IT5-2)", []string{
+			"`belay check` is the only green door today: it validates every runloop row (IT5-1c)",
+			"`run`, `build`, and `serve` refuse a runloop rather than execute a declaration with no runtime",
+			"the runtime batch (IT5-2) lifts this refusal; use `belay check` until then",
+		})
 }
 
 // ClaimViolated builds an E_CLAIM diagnostic for a construction whose field
