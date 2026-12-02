@@ -395,6 +395,182 @@ func TestAdmissionPackCollisionNamesBoth(t *testing.T) {
 	}
 }
 
+// utilPackSrc adds a second module to the pack. It exists so the ordinary-use
+// door can be tested across consumer files: one file cites the pack through
+// its alias, another tries `use util`.
+const utilPackSrc = `module util exposing (twice)
+
+fn twice(n: Int) -> Int
+{
+  n + n
+}
+`
+
+// consumerPackModuleCrossFileUse is the P8-S2-1 repro. File A admits the pack
+// and cites it correctly through `auth`; file B reaches for the pack's `util`
+// module through the ordinary import door. The pack door must refuse it.
+const consumerPackModuleCrossFileUse = `module other exposing (calc)
+
+use util
+
+fn calc() -> Int
+{
+  1
+}
+`
+
+// consumerPackModuleDirectUse names the pack's module directly (`auth`), with
+// no `use pack` statement at all. The shared dictionary knows the module, but
+// the alias is the only door.
+const consumerPackModuleDirectUse = `module other exposing ()
+
+use auth
+
+fn calc() -> Int
+{
+  1
+}
+`
+
+// consumerPackModuleBareQualifier admits the pack under alias `a` but cites
+// the pack module by its module name `auth`. A qualifier that names a
+// pack-carried module is refused even though the pack is admitted.
+const consumerPackModuleBareQualifier = `module app exposing ()
+
+use pack acme/auth as a
+
+fn main() -> Int
+{
+  auth.mint()
+}
+`
+
+// TestAdmissionPackModuleOrdinaryUseRefused pins P8-S2-1 across files: an
+// ordinary `use` of a pack module (here `util`, while another file cites the
+// same pack through its alias) is E_PACK_MODULE_USE naming the module, the
+// pack ref, and the canonical `use pack ... as ...` repair.
+func TestAdmissionPackModuleOrdinaryUseRefused(t *testing.T) {
+	root, hash := admissionFixtureFiles(t, map[string]string{
+		"src/auth.belay": authPackSrc,
+		"src/util.belay": utilPackSrc,
+	})
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	appPath := filepath.Join(root, "src", "app.belay")
+	otherPath := filepath.Join(root, "src", "other.belay")
+	writeFile(t, appPath, consumerSource)
+	writeFile(t, otherPath, consumerPackModuleCrossFileUse)
+
+	sources := normalizeSources([]check.Source{
+		{Name: appPath, Src: []byte(consumerSource)},
+		{Name: otherPath, Src: []byte(consumerPackModuleCrossFileUse)},
+	})
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{AuditAnchor: appPath})
+
+	e := findCode(p.AllErrors(), belayerr.EPackModuleUse)
+	if e == nil {
+		t.Fatalf("want E_PACK_MODULE_USE, got:\n%s", p.AllErrors())
+	}
+	if e.Line != 3 || e.Col != 1 {
+		t.Errorf("diagnostic at %d:%d, want 3:1 (the use statement)", e.Line, e.Col)
+	}
+	text := e.Error()
+	for _, want := range []string{"util", "acme/auth@v0.1.0", "use pack acme/auth as util"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnostic does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestAdmissionPackModuleDirectUseRefused pins the direct spelling: `use auth`
+// names the pack module itself, so the same refusal applies. The pack is
+// admitted by another file (app.belay cites it through its alias); other.belay
+// then reaches for the module through the ordinary import door. Admission is
+// project-wide, so the pack is in the module table when other.belay loads.
+func TestAdmissionPackModuleDirectUseRefused(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	appPath := filepath.Join(root, "src", "app.belay")
+	otherPath := filepath.Join(root, "src", "other.belay")
+	writeFile(t, appPath, consumerSource)
+	writeFile(t, otherPath, consumerPackModuleDirectUse)
+
+	sources := normalizeSources([]check.Source{
+		{Name: appPath, Src: []byte(consumerSource)},
+		{Name: otherPath, Src: []byte(consumerPackModuleDirectUse)},
+	})
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{AuditAnchor: appPath})
+	e := findCode(p.AllErrors(), belayerr.EPackModuleUse)
+	if e == nil {
+		t.Fatalf("want E_PACK_MODULE_USE, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	for _, want := range []string{"auth", "acme/auth@v0.1.0", "use pack acme/auth as auth"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnostic does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestAdmissionPackModuleBareQualifierRefused pins qualifier resolution: with
+// the pack admitted as `a`, the spelling `auth.mint()` names the pack's module
+// rather than its alias, so it is E_PACK_MODULE_USE and resolves nothing.
+func TestAdmissionPackModuleBareQualifierRefused(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	p := loadAdmissionProject(t, root, consumerPackModuleBareQualifier)
+	e := findCode(p.AllErrors(), belayerr.EPackModuleUse)
+	if e == nil {
+		t.Fatalf("want E_PACK_MODULE_USE, got:\n%s", p.AllErrors())
+	}
+	text := e.Error()
+	for _, want := range []string{"auth.mint", "acme/auth@v0.1.0", "use pack acme/auth as auth"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnostic does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestAdmissionGenuineAliasStillGreen pins the other side of P8-S2-1: the
+// alias door is untouched. The consumer admits the pack as `a` and cites
+// `a.mint()`, while another file imports an ordinary consumer module.
+func TestAdmissionGenuineAliasStillGreen(t *testing.T) {
+	root, hash := admissionFixture(t)
+	writeFile(t, filepath.Join(root, ".belay-audit"), "pack acme/auth "+hash+"\n")
+
+	appSrc := `module app exposing ()
+
+use pack acme/auth as a
+
+fn main() -> Int
+{
+  a.mint()
+}
+`
+	helperSrc := `module helper exposing (one)
+
+fn one() -> Int
+{
+  1
+}
+`
+	appPath := filepath.Join(root, "src", "app.belay")
+	helperPath := filepath.Join(root, "src", "helper.belay")
+	writeFile(t, appPath, appSrc)
+	writeFile(t, helperPath, helperSrc)
+
+	sources := normalizeSources([]check.Source{
+		{Name: appPath, Src: []byte(appSrc)},
+		{Name: helperPath, Src: []byte(helperSrc)},
+	})
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{AuditAnchor: appPath})
+	if errs := p.AllErrors(); len(errs) != 0 {
+		t.Fatalf("ordinary modules and genuine pack aliases must stay green, got:\n%s", errs)
+	}
+}
+
 // TestAdmissionPackWorldRefused pins D-P-4: a pack that ships a world is
 // E_WORLD_DECLARED_IN_PACK, because worlds are consumer-owned deployment
 // choices.

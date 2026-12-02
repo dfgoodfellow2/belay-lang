@@ -245,6 +245,11 @@ func (mc *FileContext) QualifierModule(head string) *Module {
 		return nil
 	}
 	if m := mc.Imports[head]; m != nil {
+		// A pack-carried module never reaches an ordinary import in a fresh
+		// construct; the guard keeps a stale table from reopening the door.
+		if m.PackRef() != "" {
+			return nil
+		}
 		return m
 	}
 	if head == mc.Current {
@@ -260,6 +265,27 @@ func (mc *FileContext) KnownModule(head string) bool {
 	}
 	_, ok := mc.Modules[head]
 	return ok
+}
+
+// PackModuleNamed returns the pack-carried module head names when head is
+// neither the file's own module nor a pack alias in this file. Such a module
+// sits behind the pack door: only `<alias>.<item>` cites it, so a bare
+// qualifier that names it is refused with the pack provenance (P8-S2-1).
+func (mc *FileContext) PackModuleNamed(head string) *Module {
+	if mc == nil {
+		return nil
+	}
+	if head == mc.Current {
+		return nil
+	}
+	if _, ok := mc.PackImports[head]; ok {
+		return nil
+	}
+	m := mc.Modules[head]
+	if m == nil || m.PackRef() == "" {
+		return nil
+	}
+	return m
 }
 
 // IsPackAlias reports whether head is a `use pack ... as ALIAS` qualifier in
@@ -500,10 +526,23 @@ func (p *Program) resolveTargetAt(f *File, callee, targetHint string, line, col 
 		mod = f.Module
 	}
 	if mod == nil {
+		// A qualifier that names a pack-carried module without being a pack
+		// alias is refused outright: the alias is the only door, so no
+		// resolution happens (P8-S2-1).
+		if pm := p.Modules[head]; pm != nil && pm.PackRef() != "" {
+			return bare, false, belayerr.PackModuleQualified(
+				line, col, head, pm.Name, pm.PackRef())
+		}
 		if p.Modules[head] != nil {
 			return bare, false, belayerr.UnimportedModule(line, col, head)
 		}
 		return bare, false, nil
+	}
+	// Defense in depth: even a stale import table entry for a pack module is
+	// refused before exposure rules could resolve it.
+	if mod.PackRef() != "" {
+		return bare, false, belayerr.PackModuleQualified(
+			line, col, head, mod.Name, mod.PackRef())
 	}
 	self := f.Module != nil && f.Module.Name == mod.Name
 	if !mod.ExposesItem(rest) && !self {

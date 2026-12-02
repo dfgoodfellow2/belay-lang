@@ -365,6 +365,14 @@ const (
 	// statement is a pack use that needs its notation corrected.
 	EPackNotation Code = "E_PACK_NOTATION"
 
+	// EPackModuleUse reports an ordinary `use <module>` binding that names a
+	// module carried by an admitted pack (P8-S2-1). A pack is cited through
+	// its alias — `use pack <owner/ident> as <alias>` then `<alias>.<item>` —
+	// and never through the module import door. Admitting the module into
+	// `f.Imports` would let a consumer reach pack items without the alias, so
+	// the binding is refused instead of silently populated.
+	EPackModuleUse Code = "E_PACK_MODULE_USE"
+
 	// EPackLawScope reports a law carried by a pack that cites vocabulary the
 	// merged construct union does not declare (PK-3). A law is a universally
 	// quantified claim over verbs and declarations; a pack may cite the union
@@ -1333,6 +1341,50 @@ func PackNotation(line, col int, offending string) *Err {
 		hints = append(hints, "offending form: "+strconv.Quote(offending))
 	}
 	return newErr(EPackNotation, line, col, "malformed pack use: "+offending, hints)
+}
+
+// packUseName returns the two-segment pack name from a `name@version` ref.
+// Version-less refs pass through unchanged, so the repair spelling stays exact.
+func packUseName(ref string) string {
+	if i := strings.Index(ref, "@"); i > 0 {
+		return ref[:i]
+	}
+	return ref
+}
+
+// PackModuleImported builds an E_PACK_MODULE_USE diagnostic for an ordinary
+// `use <module>` binding whose module is carried by an admitted pack (P8-S2-1).
+// A pack module is not an ordinary import: the alias is the only door. The
+// message and hints name the module, the pack ref `name@version`, and the
+// canonical repair `use pack <owner/ident> as <alias>`.
+func PackModuleImported(line, col int, module, pack string) *Err {
+	name := packUseName(pack)
+	repair := "use pack " + name + " as " + module
+	return newErr(EPackModuleUse, line, col,
+		"module `"+module+"` is carried by pack "+pack+"; ordinary `use` cannot import it", []string{
+			"pack module: " + pack + " (module " + module + ")",
+			"the alias is the only door: write `" + repair + "`, then cite `" + module + ".<item>`",
+			"a pack's modules never enter the shared module import table",
+			"`use " + module + "` names a module import, not a pack citation",
+		})
+}
+
+// PackModuleQualified builds an E_PACK_MODULE_USE diagnostic for a qualifier
+// that resolves to a pack-carried module without being a `use pack ... as`
+// alias in this file (P8-S2-1). qualified is the citation as written (for
+// example `util.balance_of`); module is the pack module behind it; pack is the
+// `name@version` provenance. The refusal never resolves the target: the alias
+// door is the only way to cite a pack item.
+func PackModuleQualified(line, col int, qualified, module, pack string) *Err {
+	name := packUseName(pack)
+	repair := "use pack " + name + " as " + module
+	return newErr(EPackModuleUse, line, col,
+		"`"+qualified+"` names module `"+module+"`, carried by pack "+pack+"; cite it through the pack alias", []string{
+			"pack module: " + pack + " (module " + module + ")",
+			"the alias is the only door: write `" + repair + "`, then cite `" + module + ".<item>`",
+			"a qualifier that names a pack module is refused, even when the module is in the shared dictionary",
+			"consumer modules and genuine pack aliases are unaffected",
+		})
 }
 
 // UnknownPackItem builds an E_UNMATCHED_WORD diagnostic for `<alias>.<item>`

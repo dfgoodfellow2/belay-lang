@@ -192,6 +192,15 @@ func (p *Program) registerModules() {
 				f.Errors = append(f.Errors, belayerr.UnknownModule(u.Line, u.Col, u.Name, p.moduleNames()))
 				continue
 			}
+			// A module carried by an admitted pack is behind the pack door.
+			// Ordinary `use` must not populate the import table: the alias
+			// (`use pack ... as ALIAS`, then `ALIAS.item`) is the only legal
+			// citation, so the binding is refused here (P8-S2-1).
+			if imported.PackRef() != "" {
+				f.Errors = append(f.Errors, belayerr.PackModuleImported(
+					u.Line, u.Col, imported.Name, imported.PackRef()))
+				continue
+			}
 			qual := u.Name
 			if u.Alias != "" {
 				qual = u.Alias

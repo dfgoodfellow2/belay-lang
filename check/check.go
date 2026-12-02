@@ -1729,6 +1729,12 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 					if typ, handled := c.checkQualifiedValue(mod, head, rest, x); handled {
 						return typ
 					}
+				} else if pm := c.module.PackModuleNamed(head); pm != nil {
+					// A pack-carried module reached without its alias: the
+					// alias door is the only door, so the value does not
+					// resolve (P8-S2-1).
+					c.add(belayerr.PackModuleQualified(x.Line, x.Col, x.Name, pm.Name, pm.PackRef()))
+					return UnknownType()
 				} else if c.module.KnownModule(head) {
 					c.add(belayerr.UnimportedModule(x.Line, x.Col, head))
 					return UnknownType()
@@ -1817,6 +1823,13 @@ func (c *checker) checkQualifiedCall(fs *FunctionSummary, scope *Scope, x *synta
 	}
 	mod := c.module.QualifierModule(head)
 	if mod == nil {
+		if pm := c.module.PackModuleNamed(head); pm != nil {
+			// The qualifier names a pack module, not an alias: refuse rather
+			// than resolve, so the caller must use the pack's alias door
+			// (P8-S2-1).
+			c.add(belayerr.PackModuleQualified(sym.Line, sym.Col, sym.Name, pm.Name, pm.PackRef()))
+			return true, UnknownType()
+		}
 		if c.module.KnownModule(head) {
 			c.add(belayerr.UnimportedModule(sym.Line, sym.Col, head))
 			return true, UnknownType()
