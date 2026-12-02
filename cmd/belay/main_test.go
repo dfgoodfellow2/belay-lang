@@ -352,21 +352,33 @@ func TestRunCheckCollision(t *testing.T) {
 }
 
 func TestRunCheckAggregatesErrors(t *testing.T) {
+	// The construct sorts the merged source set canonically, so this
+	// unordered fixture trio now registers `collision.belay` before
+	// `report.belay`: the two files genuinely share `role Student` and
+	// `fn student_report` in one project namespace, and the canonical
+	// (second) declaration is `report.belay`'s. Aggregation still holds —
+	// failing files never suppress a passing file's summary — with
+	// `verbs.belay` as the one clean file.
 	code, stdout, stderr := runCLI(t, "", "check", fixture("report.belay"), fixture("verbs.belay"), fixture("collision.belay"))
 	if code != 2 {
 		t.Errorf("exit = %d, want 2", code)
 	}
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("stdout = %q, want two passing summaries", stdout)
+	if len(lines) != 1 {
+		t.Fatalf("stdout = %q, want one passing summary", stdout)
 	}
-	for _, line := range lines {
-		if s := decodeSummary(t, line); !s.OK {
-			t.Errorf("passing file should still report ok: %#v", s)
-		}
+	s := decodeSummary(t, lines[0])
+	if !s.OK || s.File != fixture("verbs.belay") {
+		t.Errorf("passing summary = %#v, want the clean verbs.belay", s)
 	}
 	if !strings.Contains(stderr, "E_COLLISION") {
 		t.Errorf("stderr = %q, want a collision diagnostic", stderr)
+	}
+	if !strings.Contains(stderr, "collision.belay:2:1") {
+		t.Errorf("stderr = %q, want the canonical first declaration to own the role", stderr)
+	}
+	if got := strings.Count(stderr, "\"code\":\"E_COLLISION\""); got != 3 {
+		t.Errorf("E_COLLISION count = %d, want 3 (one route-local, two cross-file): %s", got, stderr)
 	}
 }
 

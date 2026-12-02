@@ -1,12 +1,41 @@
 package construct
 
 import (
+	"bytes"
+	"sort"
 	"strings"
 
 	"github.com/belay-lang/belay/builtins"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
+
+// canonicalOrder returns the final source set in the construct's one canonical
+// order: sorted by display name, tie-broken by exact bytes and then by pack
+// provenance. Every door funnels its files through Construct, and pack
+// admission appends pack sources after the consumer sources, so this is the
+// single choke point over the *merged* set. Sorting here makes the program, its
+// diagnostics, and its emitted C a function of the file set, never of the
+// authored argument order (MF-3, D-MF-9). The caller's slice is copied, never
+// mutated.
+func canonicalOrder(sources []Source) []Source {
+	ordered := make([]Source, len(sources))
+	copy(ordered, sources)
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if c := bytes.Compare(a.Src, b.Src); c != 0 {
+			return c < 0
+		}
+		if a.Pack != b.Pack {
+			return a.Pack < b.Pack
+		}
+		return a.PackName < b.PackName
+	})
+	return ordered
+}
 
 // Construct parses and resolves N sources into one neutral program. It performs
 // no semantic judgment: no summaries, no claims, no obligations, no diagnostics
@@ -15,6 +44,7 @@ func Construct(sources []Source, world string) *Program {
 	if world == "" {
 		world = "demo"
 	}
+	sources = canonicalOrder(sources)
 	p := &Program{
 		Modules:     make(map[string]*Module),
 		PackModules: make(map[string][]*Module),
@@ -255,7 +285,10 @@ func (p *Program) moduleNames() []string {
 }
 
 // indexDeclarations fills the neutral function table and parses every body once
-// at its real source position. The first declaration of a name wins.
+// at its real source position. The first declaration of a name wins: duplicate
+// top-level items resolve to the first declaration in the canonical file order
+// (P8-S3-1) and are dropped here. The construct makes no collision judgment;
+// the checker owns E_COLLISION and reports it once, not once per table.
 func (p *Program) indexDeclarations() {
 	for _, f := range p.Files {
 		if f.AST == nil {

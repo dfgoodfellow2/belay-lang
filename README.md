@@ -2004,6 +2004,7 @@ multi-file differential fixtures run byte-identical at seeds 1 and 42.
 | Cross-file spawn determinism pin: two tasks declared in two modules resolve from the project `Fns`/`Order` tables and repeat byte-identically at one seed; C still refuses tasks | done (MF-3) |
 | Cross-file serve E2E: `domain.belay` declares the role/scope/foreign/capability/world and `app.belay` the routes; world `local` + mapped `go.sqlite` serve the scoped read over HTTP | done (MF-3) |
 | `(*construct.Program).Digest()`: SHA-256 over the sorted `(name, bytes)` set + world; stable under reordering, different on a changed file | done (MF-3) |
+| Permutation pin: the construct sorts the merged consumer + admitted-pack set canonically before any pass — diagnostics, `Digest()`, and emitted C are byte-identical under every authorship order (construct + backend tests, three orders) | done (MF-3) |
 
 **MF-4 (the honesty pass).** The corpus now covers the project format: a
 `testdata/redteam/<name>/` directory with `src/` (or an explicit `sources`

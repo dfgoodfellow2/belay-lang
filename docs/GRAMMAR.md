@@ -1215,6 +1215,10 @@ MF-3 extends the runtime from "one file's program" to "the project's program."
 The CONSTRUCT layer (§M19, MF-1/MF-2) already resolves N sources into one
 neutral program; MF-3 makes the engines consume that program end to end.
 
+The construct sorts the merged source set (consumer files plus admitted packs)
+into one canonical order before any pass, so resolution, diagnostics, and the
+emitted C are a function of the file set and never of the authored order.
+
 **One TU.** `backend.EmitProgram` lowers the whole construct to one C source
 string in deterministic load order: forward declarations, function bodies,
 type-namespace wrappers, and the dispatch preamble. `backend.Build` compiles

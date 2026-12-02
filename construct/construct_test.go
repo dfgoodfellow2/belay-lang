@@ -14,6 +14,28 @@ func src(name, text string) Source {
 	return Source{Name: name, Src: []byte(text)}
 }
 
+// fileNamed returns the construct file with the given display name. The
+// construct sorts its source set canonically (P8-S3-1), so tests must not
+// assume the authored argument order when asserting per-file diagnostics.
+func fileNamed(t *testing.T, p *Program, name string) *File {
+	t.Helper()
+	for _, f := range p.Files {
+		if f.Name == name {
+			return f
+		}
+	}
+	t.Fatalf("file %q not in construct %v", name, fileNames(p))
+	return nil
+}
+
+func fileNames(p *Program) []string {
+	names := make([]string, len(p.Files))
+	for i, f := range p.Files {
+		names[i] = f.Name
+	}
+	return names
+}
+
 func hasCode(errs belayerr.List, code belayerr.Code) bool {
 	for _, e := range errs {
 		if e.Code == code {
@@ -25,7 +47,11 @@ func hasCode(errs belayerr.List, code belayerr.Code) bool {
 
 // TestConstructDeterministic: two loads of the same file set produce identical
 // neutral programs. Determinism is a property of the construct, pinned here.
+// The construct sorts the final source set, so Files is canonical order — not
+// the authored argument order (P8-S3-1).
 func TestConstructDeterministic(t *testing.T) {
+	// Authored users-first on purpose: the construct must reorder to report,
+	// users because `report.belay` sorts before `users.belay`.
 	sources := []Source{
 		src("users.belay", "module users exposing (balance_of)\n\nfn balance_of(id: Int) -> Int\n{\n  id\n}\n"),
 		src("report.belay", "module report exposing (total)\n\nuse users\n\nfn total(id: Int) -> Int\n{\n  users.balance_of(id)\n}\n"),
@@ -35,11 +61,158 @@ func TestConstructDeterministic(t *testing.T) {
 	if !reflect.DeepEqual(one, two) {
 		t.Fatal("two constructs of the same file set are not identical")
 	}
-	if len(one.Files) != 2 || one.Files[0].Name != "users.belay" {
-		t.Fatalf("files = %v, want stable load order", one.Files)
+	if len(one.Files) != 2 || one.Files[0].Name != "report.belay" || one.Files[1].Name != "users.belay" {
+		t.Fatalf("files = %v, want canonical sorted order (report, users)", one.Files)
 	}
 	if one.DeclModules["balance_of"] != "users" || one.DeclModules["total"] != "report" {
 		t.Fatalf("decl provenance = %v", one.DeclModules)
+	}
+}
+
+// permutationFixture carries a cross-file qualified call, a route, a cross-file
+// unqualified call (E_PRIVATE), a duplicate top-level item (the checker's
+// E_COLLISION), and a construct-level E_UNMATCHED_WORD. It is the P8-S3-1
+// repro A shape: whichever file is registered first owns the collision and the
+// E_PRIVATE repair names the exposing module.
+func permutationFixture() []Source {
+	return []Source{
+		src("alpha.belay", `module alpha exposing (one)
+
+fn helper() -> Int
+{
+  1
+}
+
+fn one() -> Int
+{
+  helper()
+}
+`),
+		src("beta.belay", `module beta exposing (two)
+
+fn helper() -> Int
+{
+  2
+}
+
+fn two() -> Int
+{
+  helper()
+}
+`),
+		src("main.belay", `module main exposing (main)
+
+use alpha
+use ghost
+
+route GET /health public () -> Int
+{
+  200
+}
+
+fn main() -> Int
+{
+  alpha.one()
+}
+
+fn loose() -> Int
+{
+  one()
+}
+`),
+	}
+}
+
+// renderErrors flattens a diagnostic list to its observable text, in order. It
+// keeps provenance (line, column, code, message, hints) so an order flip that
+// merely changes which file owns a diagnostic still fails the comparison.
+func renderErrors(errs belayerr.List) []string {
+	out := make([]string, 0, len(errs))
+	for _, e := range errs {
+		if e == nil {
+			continue
+		}
+		out = append(out, e.Error())
+	}
+	return out
+}
+
+// TestConstructPermutationInvariant is the genuine P8-S3-1 determinism pin: one
+// file set loaded in three authored orders yields the same canonical Files
+// order, the same Digest, the same routes, and byte-identical construct
+// diagnostics (including the first-declared collision provenance).
+func TestConstructPermutationInvariant(t *testing.T) {
+	files := permutationFixture()
+	orders := [][]int{
+		{0, 1, 2}, // natural
+		{2, 1, 0}, // reversed
+		{1, 0, 2}, // shuffled
+	}
+	var wantNames, wantDiags, wantRoutes []string
+	var wantDigest string
+	for i, order := range orders {
+		srcs := make([]Source, 0, len(order))
+		for _, idx := range order {
+			srcs = append(srcs, files[idx])
+		}
+		p := Construct(srcs, "demo")
+		var names, diags, routes []string
+		for _, f := range p.Files {
+			names = append(names, f.Name)
+			diags = append(diags, renderErrors(f.Errors)...)
+		}
+		for _, rt := range p.Routes {
+			routes = append(routes, rt.Method+" "+rt.Path)
+		}
+		if i == 0 {
+			wantNames, wantDiags, wantRoutes, wantDigest = names, diags, routes, p.Digest()
+			if len(wantNames) != 3 || wantNames[0] != "alpha.belay" || wantNames[1] != "beta.belay" || wantNames[2] != "main.belay" {
+				t.Fatalf("canonical files = %v, want alpha, beta, main", wantNames)
+			}
+			if len(wantRoutes) != 1 || wantRoutes[0] != "GET /health" {
+				t.Fatalf("routes = %v, want GET /health", wantRoutes)
+			}
+			// The construct's one diagnostic is the unknown `use ghost`.
+			if len(wantDiags) != 1 || !strings.Contains(wantDiags[0], "E_UNMATCHED_WORD") {
+				t.Fatalf("construct diagnostics = %v, want the unknown module", wantDiags)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(names, wantNames) {
+			t.Fatalf("order %d files = %v, want %v", i, names, wantNames)
+		}
+		if !reflect.DeepEqual(diags, wantDiags) {
+			t.Fatalf("order %d diagnostics flipped:\n got %v\nwant %v", i, diags, wantDiags)
+		}
+		if !reflect.DeepEqual(routes, wantRoutes) {
+			t.Fatalf("order %d routes = %v, want %v", i, routes, wantRoutes)
+		}
+		if got := p.Digest(); got != wantDigest {
+			t.Fatalf("order %d digest = %s, want %s", i, got, wantDigest)
+		}
+	}
+}
+
+// TestConstructCollisionAttributionIsCanonical pins the S3 finding's repro A:
+// with sorting, "first declared" is the canonically-first file in every authored
+// order, so the E_PRIVATE repair and the E_COLLISION provenance never flip.
+func TestConstructCollisionAttributionIsCanonical(t *testing.T) {
+	files := permutationFixture()
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 0, 2}} {
+		srcs := make([]Source, 0, len(order))
+		for _, idx := range order {
+			srcs = append(srcs, files[idx])
+		}
+		p := Construct(srcs, "demo")
+		// Register order is canonical: alpha owns `helper`; beta is the
+		// duplicate. DeclModules is the first-wins dictionary, and the module
+		// for every shared name is stable.
+		if owner := p.DeclModules["helper"]; owner != "alpha" {
+			t.Fatalf("order %v: helper owner = %q, want alpha", order, owner)
+		}
+		if beta := p.Modules["beta"]; beta == nil || beta.File.Name != "beta.belay" {
+			t.Fatalf("order %v: module beta not canonically registered", order)
+		}
 	}
 }
 
@@ -50,8 +223,9 @@ func TestModuleCollisionPreserved(t *testing.T) {
 		src("one/users.belay", "module users exposing ()\n"),
 		src("two/users.belay", "module users exposing ()\n"),
 	}, "demo")
-	if !hasCode(p.Files[1].Errors, belayerr.ECollision) {
-		t.Fatalf("second file errors = %v, want E_COLLISION", p.Files[1].Errors)
+	two := fileNamed(t, p, "two/users.belay")
+	if !hasCode(two.Errors, belayerr.ECollision) {
+		t.Fatalf("second file errors = %v, want E_COLLISION", two.Errors)
 	}
 }
 
@@ -63,7 +237,7 @@ func TestPrivateResolutionPreserved(t *testing.T) {
 		src("users.belay", "module users exposing (balance_of)\n\nfn balance_of(id: Int) -> Int\n{\n  id\n}\n\nfn secret(id: Int) -> Int\n{\n  id\n}\n"),
 		src("report.belay", "module report exposing (total)\n\nuse users\n\nfn total(id: Int) -> Int\n{\n  users.balance_of(id)\n}\n"),
 	}, "demo")
-	report := p.Files[1]
+	report := fileNamed(t, p, "report.belay")
 	exposed := p.ResolveCallee(report, "users.balance_of", "")
 	if exposed.Kind != CalleeFunction || exposed.Target != "balance_of" {
 		t.Fatalf("exposed resolution = %+v, want function balance_of", exposed)
@@ -140,7 +314,7 @@ func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
 		src("users.belay", "module users exposing (balance_of)\n\nfn balance_of(id: Int) -> Int\n{\n  id\n}\n\nfn secret(id: Int) -> Int\n{\n  id\n}\n"),
 		src("report.belay", "module report exposing (total)\n\nuse users\n\nfn total(id: Int) -> Int\n{\n  users.secret(id)\n}\n\nfn bare(id: Int) -> Int\n{\n  balance_of(id)\n}\n"),
 	}, "demo")
-	report := p.Files[1]
+	report := fileNamed(t, p, "report.belay")
 	res := p.ResolveCalleeAt(report, "users.secret", "", 7, 3)
 	if res.Err == nil || res.Err.Code != belayerr.EPrivate {
 		t.Fatalf("private ResolveCalleeAt = %+v, want E_PRIVATE", res)

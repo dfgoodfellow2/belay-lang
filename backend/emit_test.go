@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/belay-lang/belay/check"
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
@@ -705,5 +706,113 @@ fn main(p: Principal<Student>, db: DbCapability) -> Int
 	}
 	if !strings.Contains(e.Msg, "cannot bind a Principal") {
 		t.Errorf("message = %q, want the identity refusal", e.Msg)
+	}
+}
+
+// permFixture is the P8-S3-1 permutation fixture: a cross-file qualified call,
+// a route, a cross-file unqualified call (E_PRIVATE), a duplicate top-level
+// item (checker E_COLLISION), and a construct-level unknown module.
+func permFixture() []construct.Source {
+	return []construct.Source{
+		{Name: "alpha.belay", Src: []byte(`module alpha exposing (one)
+
+fn helper() -> Int
+{
+  1
+}
+
+fn one() -> Int
+{
+  helper()
+}
+`)},
+		{Name: "beta.belay", Src: []byte(`module beta exposing (two)
+
+fn helper() -> Int
+{
+  2
+}
+
+fn two() -> Int
+{
+  helper()
+}
+`)},
+		{Name: "main.belay", Src: []byte(`module main exposing (main)
+
+use alpha
+use ghost
+
+route GET /health public () -> Int
+{
+  200
+}
+
+fn main() -> Int
+{
+  alpha.one()
+}
+
+fn loose() -> Int
+{
+  one()
+}
+`)},
+	}
+}
+
+// TestEmitProgramPermutationInvariant is the genuine MF-3 determinism pin
+// (P8-S3-1): one file set loaded in three authored orders must yield one
+// construct digest, one diagnostic stream, and byte-identical C. The fixture
+// carries a cross-file call, a route, and a deliberate collision so a sort
+// regression shows up in the check stream and in the emitted bytes at once.
+func TestEmitProgramPermutationInvariant(t *testing.T) {
+	files := permFixture()
+	orders := [][]int{
+		{0, 1, 2}, // natural
+		{2, 1, 0}, // reversed
+		{1, 0, 2}, // shuffled
+	}
+	var wantC, wantDigest, wantErrors string
+	for i, order := range orders {
+		srcs := make([]construct.Source, 0, len(order))
+		for _, idx := range order {
+			srcs = append(srcs, files[idx])
+		}
+		cp := construct.Construct(srcs, "demo")
+		c, err := EmitProgram(cp, 1, nil, nil)
+		if err != nil {
+			t.Fatalf("order %v: EmitProgram: %v", order, err)
+		}
+		p := check.LoadProject(srcs)
+		var rendered []string
+		for _, f := range p.Files {
+			for _, e := range f.Errors {
+				rendered = append(rendered, f.Name+": "+e.Error())
+			}
+		}
+		gotErrors := strings.Join(rendered, "\x00")
+
+		if i == 0 {
+			wantC, wantDigest, wantErrors = c, cp.Digest(), gotErrors
+			if wantC == "" {
+				t.Fatal("emitted C is empty")
+			}
+			for _, want := range []string{"E_PRIVATE", "declared in module `alpha`", "E_COLLISION", "first declared as fn `helper` at alpha.belay", "E_UNMATCHED_WORD"} {
+				if !strings.Contains(gotErrors, want) {
+					t.Fatalf("baseline diagnostics missing %q:\n%s", want, wantErrors)
+				}
+			}
+			continue
+		}
+		if c != wantC {
+			t.Fatalf("order %v: emitted C differs from the canonical order", order)
+		}
+		if gotErrors != wantErrors {
+			t.Fatalf("order %v: diagnostics flipped:\n--- got ---\n%s\n--- want ---\n%s", order, gotErrors, wantErrors)
+		}
+		if cp.Digest() != wantDigest {
+			t.Fatalf("order %v: digest = %s, want %s", order, cp.Digest(), wantDigest)
+		}
 	}
 }

@@ -56,7 +56,7 @@ func packItemProgram(t *testing.T) *Program {
 // resolves to its declaring module and carries the pack provenance.
 func TestResolvePackItemExposed(t *testing.T) {
 	p := packItemProgram(t)
-	ctx := p.Context(p.Files[0])
+	ctx := p.Context(fileNamed(t, p, "app.belay"))
 	if ctx == nil {
 		t.Fatal("consumer file has no resolution context")
 	}
@@ -84,7 +84,7 @@ func TestResolvePackItemExposed(t *testing.T) {
 // only the pack author can widen the expose list.
 func TestResolvePackItemUnexposed(t *testing.T) {
 	p := packItemProgram(t)
-	ctx := p.Context(p.Files[0])
+	ctx := p.Context(fileNamed(t, p, "app.belay"))
 
 	mod, _, err := ctx.ResolvePackItem("auth", "secret", 6, 3)
 	if err == nil {
@@ -109,7 +109,7 @@ func TestResolvePackItemUnexposed(t *testing.T) {
 // E_UNMATCHED_WORD, and the candidates name what the pack does expose.
 func TestResolvePackItemUnknown(t *testing.T) {
 	p := packItemProgram(t)
-	ctx := p.Context(p.Files[0])
+	ctx := p.Context(fileNamed(t, p, "app.belay"))
 
 	_, _, err := ctx.ResolvePackItem("auth", "missing", 6, 3)
 	if err == nil {
