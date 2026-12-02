@@ -61,6 +61,16 @@ import (
 //     hang; a crashed task is a TaskStatus value; a crash nobody polled fails
 //     the run closed.
 
+// LoopID is the scheduler-level identity of a runloop instance (IT5-2a). Its
+// name is the loop declaration's name, which is also the loop's partition key;
+// a run declares at most one instance per loop and nested loops are refused, so
+// the name identifies the owner. The tag is scheduling metadata only: no
+// Value, capability, or diagnostic surface renders it to the program, and the
+// language accounting is unchanged.
+type LoopID struct {
+	Name string
+}
+
 // taskStatus is a task's lifecycle state. It mirrors the Base TaskStatus enum:
 // running -> ok, or running -> crashed.
 type taskStatus int
@@ -94,6 +104,12 @@ type taskState struct {
 	// waiting names the operation a parked task is blocked on, for the
 	// deadlock diagnostic. Empty when the task is not blocked.
 	waiting string
+	// owner is the runloop whose handler (transitively) spawned this task, or
+	// nil for main/top-level spawns. IT5-2a attaches the tag so the IT5-2b
+	// drain can join the loop's child closure; nothing reads it yet, so the
+	// tag is inert and programs without runloops behave exactly as before.
+	// It is scheduling metadata, never a program value.
+	owner *LoopID
 }
 
 // newTask appends a task to the run's table. Ids start at 1 and are the
@@ -104,9 +120,21 @@ type taskState struct {
 // statement (it is picked up at a later schedule point), so a region-owned
 // argument must not be reachable through taskState.args.
 func (g *Gym) newTask(name string, fn *Func, args []Value, line, col int) *taskState {
+	return g.newTaskOwnedBy(nil, name, fn, args, line, col)
+}
+
+// newTaskOwnedBy is newTask with the scheduler's owner-loop tag (IT5-2a). The
+// tag is copied so a later mutation of the caller's LoopID cannot retag a task
+// that is already attributed.
+func (g *Gym) newTaskOwnedBy(owner *LoopID, name string, fn *Func, args []Value, line, col int) *taskState {
 	owned := make([]Value, len(args))
 	for i, arg := range args {
 		owned[i] = cloneValue(arg)
+	}
+	var tag *LoopID
+	if owner != nil {
+		copied := *owner
+		tag = &copied
 	}
 	t := &taskState{
 		id:     int64(len(g.tasks)) + 1,
@@ -116,6 +144,7 @@ func (g *Gym) newTask(name string, fn *Func, args []Value, line, col int) *taskS
 		line:   line,
 		col:    col,
 		status: taskRunning,
+		owner:  tag,
 	}
 	g.tasks = append(g.tasks, t)
 	return t
@@ -131,6 +160,49 @@ func (g *Gym) task(id int64) *taskState {
 
 // enqueue makes an unstarted task ready.
 func (g *Gym) enqueue(t *taskState) { g.ready = append(g.ready, t.id) }
+
+// withLoop installs loop as the dynamic owner-loop tag and returns a restore
+// function. The IT5-2b runtime wraps a handler call in it, so every task the
+// handler spawns — and every task those tasks spawn, transitively — carries the
+// tag. It is scheduling metadata only; no program surface reads it.
+func (in *Interp) withLoop(loop *LoopID) func() {
+	prev := in.loop
+	in.loop = loop
+	return func() { in.loop = prev }
+}
+
+// childrenOf returns every task the scheduler attributed to loop, in creation
+// order. This is the set the IT5-2b drain settles (§3.2 step 3); the returned
+// slice is fresh, so a caller cannot retag the table through it.
+func (g *Gym) childrenOf(loop LoopID) []*taskState {
+	var out []*taskState
+	for _, t := range g.tasks {
+		if t.owner != nil && t.owner.Name == loop.Name {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// childrenSettled reports whether every task attributed to loop has reached a
+// terminal status. It is the done-predicate for the drain's join.
+func (g *Gym) childrenSettled(loop LoopID) bool {
+	for _, t := range g.tasks {
+		if t.owner != nil && t.owner.Name == loop.Name && t.status == taskRunning {
+			return false
+		}
+	}
+	return true
+}
+
+// settleChildren runs ready tasks until every task attributed to loop is
+// terminal. The IT5-2b drain consumes this as §3.2 step 3: children are never
+// cancelled, and a child blocked with no runnable task is the deterministic
+// E_DEADLOCK rather than a hang. Order is the scheduler's ready-queue order.
+func (in *Interp) settleChildren(loop LoopID, line, col int) *belayerr.Err {
+	return in.pumpUntil(func() bool { return in.gym.childrenSettled(loop) },
+		"runloop `"+loop.Name+"` children to settle", line, col)
+}
 
 // taskID is the id of the task currently executing, or 0 outside a task body.
 func (in *Interp) taskID() int64 {
@@ -165,8 +237,13 @@ func (in *Interp) nextReady() *taskState {
 func (in *Interp) runTask(t *taskState) *belayerr.Err {
 	t.started = true
 	prev := in.current
+	prevLoop := in.loop
 	in.current = t
+	// A task inherits its owner loop for the duration of its body, so a spawn
+	// inside it is attributed transitively (§3.2 step 3).
+	in.loop = t.owner
 	_, err := in.invoke(t.fn, t.args, t.line, t.col)
+	in.loop = prevLoop
 	in.current = prev
 	if err != nil {
 		t.status = taskCrashed
@@ -293,7 +370,7 @@ func (in *Interp) spawnTask(name string, args []Value, line, col int) (Value, *b
 			"spawn: `"+name+"` expects "+strconv.Itoa(len(fn.Params))+" argument(s), got "+strconv.Itoa(len(args)),
 			hints...)
 	}
-	t := in.gym.newTask(name, fn, args, line, col)
+	t := in.gym.newTaskOwnedBy(in.loop, name, fn, args, line, col)
 	in.gym.enqueue(t)
 	return TaskValue{ID: t.id}, nil
 }

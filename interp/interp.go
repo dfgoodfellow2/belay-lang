@@ -38,6 +38,12 @@ type Interp struct {
 	// runs it. Channel rendezvous and poll read it for the parked-task identity
 	// and the deadlock diagnostic.
 	current *taskState
+	// loop is the dynamic owner-loop tag (IT5-2a), set while a runloop
+	// handler runs and restored when it returns. Every spawn attributed while
+	// it is set carries the loop; a task inherits its owner's tag for as long
+	// as it executes, so spawns made by its children are attributed
+	// transitively. Nil outside a loop (main and top-level spawns).
+	loop *LoopID
 }
 
 // New builds an interpreter. The gym supplies capability values and the print
