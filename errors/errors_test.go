@@ -24,6 +24,15 @@ func TestCodesAreStable(t *testing.T) {
 	if belayerr.EHole != "E_HOLE" {
 		t.Errorf("EHole = %q", belayerr.EHole)
 	}
+	if belayerr.EPackManifest != "E_PACK_MANIFEST" {
+		t.Errorf("EPackManifest = %q", belayerr.EPackManifest)
+	}
+	if belayerr.EPackTrustFile != "E_PACK_TRUSTFILE" {
+		t.Errorf("EPackTrustFile = %q", belayerr.EPackTrustFile)
+	}
+	if belayerr.EPackUnsigned != "E_PACK_UNSIGNED" {
+		t.Errorf("EPackUnsigned = %q", belayerr.EPackUnsigned)
+	}
 }
 
 func TestErrJSON(t *testing.T) {

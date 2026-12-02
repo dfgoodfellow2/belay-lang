@@ -313,6 +313,27 @@ const (
 	// handle outside `arena.new` (M-arc②). The handle is the region's
 	// identity: an unforgeable witness, like `Principal` and `Session`.
 	ERegionForge Code = "E_REGION_FORGE"
+
+	// EPackManifest reports a malformed `pack/v1` manifest: a missing or
+	// invalid field, a non-canonical encoding, an unknown content kind, or a
+	// bad name/version/hash shape. A pack manifest is the identity record the
+	// consumer pins, so its defects are their own code and always name the
+	// field and the offending value (PK-1, pack-ecosystem-redesign §3.1).
+	EPackManifest Code = "E_PACK_MANIFEST"
+
+	// EPackTrustFile reports a `.belay-policy` or `.belay-audit` anywhere in a
+	// pack tree (PK-1, R2). A pack that carries a trust file is a hostile
+	// artifact: it is trying to bring its own authority. The consumer's pin
+	// resolves from the consumer's own config, and nothing in the pack tree is
+	// trusted. A signature is provenance; the pin is authority.
+	EPackTrustFile Code = "E_PACK_TRUSTFILE"
+
+	// EPackUnsigned reports a pack manifest with no author signature (PK-1,
+	// R2). The manifest's canonical `pack/v1` bytes are the signature input;
+	// the verifier itself lands with PK-5 (install and consent). An unsigned
+	// manifest is refused rather than silently admitted: a signature is
+	// provenance, and the consumer's pin remains the authority.
+	EPackUnsigned Code = "E_PACK_UNSIGNED"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -1101,6 +1122,75 @@ func Canon(line, col int, msg string, hints ...string) *Err {
 		"the domain label is grant/v1 or scope/v1 and is part of the MAC input",
 	}, hints...)
 	return newErr(ECanon, line, col, msg, hs)
+}
+
+// PackManifest builds an E_PACK_MANIFEST diagnostic (PK-1). field names the
+// malformed manifest field and value is the offending spelling, so a repair is
+// possible without re-reading the whole manifest. msg states the shape the
+// field must have. Hints state the canonical manifest order and, when present,
+// the exact value the parser refused.
+func PackManifest(line, col int, field, value, msg string, hints ...string) *Err {
+	hs := []string{
+		"a pack/v1 manifest is `pack/v1` then name, version, content_hash, world, contents, requires",
+	}
+	if field != "" {
+		hs = append(hs, "field: `"+field+"`")
+	}
+	if value != "" {
+		hs = append(hs, "offending value: "+strconv.Quote(value))
+	}
+	hs = append(hs, hints...)
+	if field != "" {
+		msg = "pack/v1 manifest field `" + field + "`: " + msg
+	}
+	return newErr(EPackManifest, line, col, msg, hs)
+}
+
+// PackTrustFile builds an E_PACK_TRUSTFILE diagnostic for a `.belay-policy` or
+// `.belay-audit` found anywhere in a pack tree (PK-1, R2). path is the
+// offending file relative to the pack root; name/version identify the pack for
+// D-P-6 (`pack@version`). The refusal is structural: a pack may not carry its
+// own authority, and the consumer's pin never resolves from the pack tree.
+func PackTrustFile(line, col int, path, name, version string) *Err {
+	hints := []string{
+		"a pack that carries `.belay-policy` or `.belay-audit` is a hostile artifact: a trust file in the pack tree is an attempt to bring its own authority",
+		"the consumer's pin resolves from the consumer's own config, never from the pack tree",
+		"nothing inside a pack tree is trusted; remove the trust file from the pack",
+		"a signature is provenance; the pin is authority",
+	}
+	if name != "" {
+		who := name
+		if version != "" {
+			who += " " + version
+		}
+		hints = append(hints, "pack: "+who)
+	}
+	return newErr(EPackTrustFile, line, col,
+		"pack tree contains the trust file "+strconv.Quote(path), hints)
+}
+
+// PackUnsigned builds an E_PACK_UNSIGNED diagnostic for a pack manifest with
+// no author signature (PK-1, R2). name/version identify the pack for D-P-6;
+// detail, when non-empty, names the seam or the missing element. Signature
+// verification itself is PK-5; PK-1 defines the canonical bytes the signature
+// covers and refuses an unsigned manifest honestly.
+func PackUnsigned(line, col int, name, version, detail string) *Err {
+	who := name
+	if version != "" {
+		who += " " + version
+	}
+	if who == "" {
+		who = "the pack"
+	}
+	hints := []string{
+		"an author signs the canonical pack/v1 bytes; a signature is provenance, not authority",
+		"the consumer's pin remains the authority; it resolves from the consumer's own config",
+		"signature verification lands with PK-5 (install and consent)",
+	}
+	if detail != "" {
+		hints = append(hints, detail)
+	}
+	return newErr(EPackUnsigned, line, col, "manifest for "+who+" is not signed", hints)
 }
 
 // ForeignUnaudited builds an E_FOREIGN diagnostic for a `foreign trusted`
