@@ -73,6 +73,14 @@ var Methods = []Method{
 	{Recv: String, Name: "trim", Return: String},
 	{Recv: String, Name: "upper", Return: String},
 	{Recv: Int, Name: "to_str", Return: String},
+	// Int.to_time_str formats milliseconds since the Unix epoch as UTC in the
+	// fixed shape YYYY-MM-DDTHH:MM:SSZ. It is pure and total: no capability,
+	// no locale, no host clock. Values outside year 0001-9999 SATURATE at the
+	// representable bounds (0001-01-01T00:00:00Z below, 9999-12-31T23:59:59Z
+	// above), so every Int has a representable, fixed-shape rendering. The
+	// interpreter and the C runtime share one civil-date algorithm so their
+	// output is byte-identical by construction.
+	{Recv: Int, Name: "to_time_str", Return: String},
 
 	// List<T>. `push` is immutable: it returns a new list. `get`/`first` are
 	// data-dependent lookups, so they return Result values (M16): an

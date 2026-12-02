@@ -229,6 +229,7 @@ bel_val bel_str_lower(bel_gym *g, bel_val s, int line, int col);
 bel_val bel_list_join(bel_gym *g, bel_val list, bel_val sep, int line, int col);
 bel_val bel_interp(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
+bel_val bel_int_to_time_str(bel_gym *g, bel_val n, int line, int col);
 
 /* Collections (M15). Lists are ordered sequences; maps are insertion-ordered
  * (parallel key/value arrays), so `keys()`/`values()` and rendering agree with

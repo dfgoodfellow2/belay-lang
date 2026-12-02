@@ -1,0 +1,24 @@
+module times exposing ()
+# times.belay — time follow-on pass B differential fixture: Int.to_time_str is
+# a pure UTC formatter. Epoch zero, a known mid date, leap-year February 29,
+# floor-to-the-second, a pre-epoch instant, and both ratified saturation bounds
+# (very negative and very large) must agree byte-for-byte across engines.
+
+fn main(out: PrintCapability) -> String
+{
+  let epoch = 0
+  let mid = 946684800000
+  let leap = 1709210096000
+  let same = 1709210096999
+  let pre = 0 - 1000
+  let low = 0 - 9223372036854775807 - 1
+  let high = 9223372036854775807
+  let _ = out.print(epoch.to_time_str())
+  let _ = out.print(mid.to_time_str())
+  let _ = out.print(leap.to_time_str())
+  let _ = out.print(same.to_time_str())
+  let _ = out.print(pre.to_time_str())
+  let _ = out.print(low.to_time_str())
+  let _ = out.print(high.to_time_str())
+  "done"
+}

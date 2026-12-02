@@ -87,6 +87,8 @@ func (in *Interp) callBuiltin(recv Value, method string, args []Value, line, col
 		return StringValue(mapASCII(string(recv.(StringValue)), false)), nil
 	case "Int.to_str":
 		return StringValue(strconv.FormatInt(int64(recv.(IntValue)), 10)), nil
+	case "Int.to_time_str":
+		return StringValue(formatMillisUTC(int64(recv.(IntValue)))), nil
 	}
 	// The shared table and this switch must stay in step; reaching here is a
 	// compiler bug, reported rather than guessed.

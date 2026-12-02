@@ -1898,6 +1898,8 @@ static const char *bel_builtin_sig(bel_tag tag, const char *method) {
         if (strcmp(method, "lower") == 0) return "String.lower() -> String";
     } else if (tag == BEL_INT) {
         if (strcmp(method, "to_str") == 0) return "Int.to_str() -> String";
+        if (strcmp(method, "to_time_str") == 0)
+            return "Int.to_time_str() -> String";
     }
     return "";
 }
@@ -1910,7 +1912,8 @@ static void bel_no_method(bel_gym *g, bel_val v, const char *method, int line,
     snprintf(msg, sizeof msg, "value of type %s has no method `%s`",
              bel_type_name(v), method);
     if (v.tag == BEL_INT) {
-        snprintf(hint, sizeof hint, "available methods on `Int`: to_str");
+        snprintf(hint, sizeof hint,
+                 "available methods on `Int`: to_str, to_time_str");
     } else {
         snprintf(hint, sizeof hint,
                  "available methods on `String`: contains, ends_with, len, "
@@ -2311,6 +2314,85 @@ bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col) {
         bel_no_method(g, n, "to_str", line, col);
     }
     snprintf(buf, sizeof buf, "%" PRId64, n.i);
+    return bel_string(NULL, buf);
+}
+
+/* Int.to_time_str: milliseconds since the Unix epoch as UTC in the fixed
+ * shape YYYY-MM-DDTHH:MM:SSZ. Pure and total: no gmtime, no locale, no
+ * platform time. Values outside year 0001-9999 SATURATE at the representable
+ * bounds (the ratified edge ruling): below renders 0001-01-01T00:00:00Z,
+ * above renders 9999-12-31T23:59:59Z. This is the same civil-date arithmetic
+ * as interp/timeformat.go (Hinnant's days/civil conversion), so the two
+ * engines are byte-identical by construction. */
+
+static int64_t bel_floor_div(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    if (a % b != 0 && ((a < 0) != (b < 0))) {
+        q--;
+    }
+    return q;
+}
+
+static int64_t bel_days_from_civil(int64_t y, int64_t m, int64_t d) {
+    int64_t era, yoe, mp, doy, doe;
+    if (m <= 2) {
+        y--;
+    }
+    era = bel_floor_div(y, 400);
+    yoe = y - era * 400; /* [0, 399] */
+    mp = (m > 2) ? m - 3 : m + 9; /* March = 0 */
+    doy = (153 * mp + 2) / 5 + d - 1; /* [0, 365] */
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; /* [0, 146096] */
+    return era * 146097 + doe - 719468;
+}
+
+static void bel_civil_from_days(int64_t days, int64_t *yp, int64_t *mp,
+                                int64_t *dp) {
+    int64_t z, era, doe, yoe, y, doy, m, d;
+    z = days + 719468;
+    era = bel_floor_div(z, 146097);
+    doe = z - era * 146097; /* [0, 146096] */
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; /* [0, 399] */
+    y = yoe + era * 400;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100); /* [0, 365] */
+    m = (5 * doy + 2) / 153; /* [0, 11], March = 0 */
+    d = doy - (153 * m + 2) / 5 + 1;
+    m = (m < 10) ? m + 3 : m - 9;
+    if (m <= 2) {
+        y++;
+    }
+    *yp = y;
+    *mp = m;
+    *dp = d;
+}
+
+bel_val bel_int_to_time_str(bel_gym *g, bel_val n, int line, int col) {
+    int64_t ms, secs, days, sod, hour, minute, second, y, m, d;
+    int64_t lower = bel_days_from_civil(1, 1, 1) * INT64_C(86400000);
+    int64_t upper = bel_days_from_civil(9999, 12, 31) * INT64_C(86400000) +
+                    INT64_C(86399) * 1000 + 999;
+    char buf[32];
+    if (n.tag != BEL_INT) {
+        bel_no_method(g, n, "to_time_str", line, col);
+    }
+    ms = n.i;
+    if (ms < lower) {
+        ms = lower;
+    }
+    if (ms > upper) {
+        ms = upper;
+    }
+    secs = bel_floor_div(ms, 1000);
+    days = bel_floor_div(secs, INT64_C(86400));
+    sod = secs - days * INT64_C(86400);
+    hour = sod / 3600;
+    minute = (sod % 3600) / 60;
+    second = sod % 60;
+    bel_civil_from_days(days, &y, &m, &d);
+    snprintf(buf, sizeof buf,
+             "%04" PRId64 "-%02" PRId64 "-%02" PRId64 "T%02" PRId64
+             ":%02" PRId64 ":%02" PRId64 "Z",
+             y, m, d, hour, minute, second);
     return bel_string(NULL, buf);
 }
 
@@ -2942,6 +3024,10 @@ static bel_val bel_builtin_call(bel_gym *g, bel_val recv, const char *method,
         if (strcmp(method, "to_str") == 0) {
             bel_builtin_arity(g, BEL_INT, method, nargs, 0, line, col);
             return bel_int_to_str(g, recv, line, col);
+        }
+        if (strcmp(method, "to_time_str") == 0) {
+            bel_builtin_arity(g, BEL_INT, method, nargs, 0, line, col);
+            return bel_int_to_time_str(g, recv, line, col);
         }
         bel_no_method(g, recv, method, line, col);
     }
