@@ -4,17 +4,22 @@ Belay is a security-first, agent-first language for backends. The unit of
 review is the **signature**: parameter types name the authority a body holds,
 and the contract block names what the body promises. Every `belay` block in this
 file is a complete program; `cmd/belay/skills_test.go` checks that every snippet
-compiles, runs, and pins its named errors, so the card cannot drift from the
-compiler. That verifies the snippets, not the language's safety properties.
+is check-green, runs the entry programs, and pins each named error, so the card
+cannot drift from the compiler. "Compiles" here means **check-green**: the
+checker accepts the program. The verifier never invokes the C compiler; the
+compiled tier is proven separately by the C-arc parity net, which compares the
+emitted binary's behaviour to the interpreter's. Either way, this verifies the
+snippets, not the language's safety properties.
 
 ## 1. The shape of a program
 
-A backend has four kinds of declaration: `fn` (a checked body), `route` (an HTTP
-entry point), `law` (a claim quantified over values), and contract lines
-(`requires` / `ensures`) that cite verbs. Declare roles and data scopes first.
-Read a signature top to bottom: the parameters are the authority the body may
-use, the contract is what it must prove, and the body is the only unchecked
-part. If the signature is right, the body has nowhere to hide.
+A backend has five kinds of declaration: `fn` (a checked body), `route` (an HTTP
+entry point), `law` (a claim quantified over values), `runloop` (a closed handler
+loop over a durable inbox), and contract lines (`requires` / `ensures`) that cite
+verbs. Declare roles and data scopes first. Read a signature top to bottom: the
+parameters are the authority the body may use, the contract is what it must
+prove, and the body is the only unchecked part. If the signature is right, the
+body has nowhere to hide.
 
 ```belay
 role Student
@@ -45,6 +50,62 @@ route GET /students/count (p: Principal<Student>, db: DbRead) -> Int
 `requires is_at_least(deposit, 0)` gives the construction site the fact it
 needs to discharge `balance >= 0`; the field guard is proved, not deferred to
 the runtime. `law add_commutes` is proved by the z3-free prover.
+
+`runloop` is the service shape: a closed inbox enum, one durable state record
+threaded through every handler, a pure `boot`, and a total arm set — one arm per
+variant. A handler leads with a per-event `Principal` that the runtime mints;
+the loop itself has no identity. The fence below omits the module line because
+the verifier prepends `module <basename> exposing ()`. Each `OrderMsg` variant
+carries exactly one `Int` payload, so one `step` handler serves every arm; a
+multi-payload variant would demand a wider handler.
+
+```belay
+role Clerk
+
+enum OrderMsg {
+  Placed(id: Int)
+  Paid(id: Int)
+  Shipped(id: Int)
+  Cancelled(id: Int)
+}
+
+enum OrderError {
+  Duplicate
+  Unknown
+  AlreadyPaid
+  NotOpen
+}
+
+type Desk {
+  open: Int
+  shipped: Int
+  seq: Int
+}
+
+fn boot() -> Desk
+{
+  Desk(open: 0, shipped: 0, seq: 0)
+}
+
+fn step(p: Principal<Clerk>, d: Desk, id: Int) -> Result<Desk, OrderError>
+{
+  Result.ok(d)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 16
+  drain at_most(64)
+  state Desk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(id) -> step(desk, id)
+  when OrderMsg.Paid(id) -> step(desk, id)
+  when OrderMsg.Shipped(id) -> step(desk, id)
+  when OrderMsg.Cancelled(id) -> step(desk, id)
+}
+```
 
 ## 2. Identity: login -> principal -> scoped queries
 
@@ -86,6 +147,16 @@ Run the login without a socket:
 belay run login.belay --route 'POST /login' \
   --param email=student@demo.belay --param secret=demo-student
 ```
+
+The serve adapter is not one implementation. There are two serve tiers: the
+**interpreted** `belay serve`, and the **pure-C compiled** serve that
+`belay build` emits. The compiled tier hosts its own sockets, a vendored
+picohttpparser, Monocypher for the session MAC, and Landlock self-confinement:
+it applies the ruleset after `bind` and before `accept`, so no request is served
+unconfined. Its wire behaviour is byte-identical to the interpreter's, pinned by
+the serve parity net. The named limitation: `identity.login` is **not** compiled.
+The session-store primitive is the proven seam — the compiled tier reads the
+session the interpreter minted — and a compiled login route is future work.
 
 ## 3. Data: scoped verbs and aggregates
 
@@ -169,16 +240,38 @@ The counted loop records the derived claim `ensures at_most(100, s.count())`; a
 symbolic trip count is an honest proof-gate UNKNOWN and the runtime guard
 enforces it.
 
+## Aside: memory — the value graph and the receipt
+
+Belay's ownership model is Perceus-style reference counting over a
+**well-founded acyclic DAG**: construction is the only way to build a value and a
+value cannot contain itself, so cycles are unconstructible and no cycle
+collector is needed. Big data lives in regions — an arena whose lifetime is the
+handler's — so bulk allocation is reclaimed in one step. The receipt from the
+1M-transition benchmark: 1,000,000 transitions, **2 mallocs**, **999,999 reuse
+hits**, and a peak of **12,856 KB that stays flat**, against **501,784 KB** with
+no free. The argument is `docs/RC-SOUNDNESS.md`; the measurements are
+`docs/MEMORY-AUDIT.md`.
+
 ## 5. Running: check, route, serve, headline
 
 | Command | What it does |
 |---|---|
 | `belay check FILE` | parse, check, and report obligations; exit 2 on a program error |
 | `belay check --headline FILE` | print the deterministic claim headline (the consent surface) |
+| `belay proof FILE` | generate verification conditions and decide them with z3; exit 3 is an undecided gate |
 | `belay run FILE` | execute `main` in the sandboxed gym |
 | `belay run FILE --route 'POST /login' --param name=value` | execute one declared route without a socket |
+| `belay run --events FILE FILE` | replay a finite runloop trace in the gym (the runloop trace replay) |
 | `belay serve --listen 127.0.0.1:8080 FILE` | open the deployment listener (governed flag) |
+| `belay serve --loop-events FILE FILE` | host the live loop against an append-only JSONL stream |
+| `belay build FILE` | lower the program to C and emit a binary — the C-arc: identity, foreigns, the runloop, and the serve harness |
 | `belay test FILE` | run laws, contract claims, and the red-team corpus |
+
+A `build` binary's entry is chosen by what the program declares: routes become
+the listener, a runloop becomes the loop, and both become the combined main
+(`--serve` hosts the live loop and answers the route table; otherwise the baked
+replay). Flags precede the source: `belay build -o out FILE`,
+`belay run --events trace FILE`, `belay serve --loop-events stream FILE`.
 
 The **headline** is the consent surface: routes, world/tier, capabilities, needs,
 laws, and obligation counts, all projected from the program and its grants. It is
@@ -223,6 +316,12 @@ authority through `obligations.json` and never grants it.
 - `docs/GRAMMAR.md` — the normative grammar and the arc decisions.
 - `docs/AUTH-AUDIT.md` and `docs/DATA-PLANE-AUDIT.md` — the deployment trust
   checklists for identity and the data plane.
+- `docs/RC-SOUNDNESS.md` — the ownership soundness argument: why the value graph
+  is acyclic and the reference count is exact.
+- `docs/MEMORY-AUDIT.md` — the measured receipt (transitions, mallocs, reuse
+  hits, peak residency).
+- `docs/VENDORED.md` — the vendored C dependencies (picohttpparser, Monocypher)
+  and their provenance.
 - Diagnostics are structured JSON on stderr with a stable `code` and teaching
   `hints`. Exit 2 is a program error, 3 an undecided proof, 4 a stopped runtime.
 
@@ -234,9 +333,10 @@ authority through `obligations.json` and never grants it.
 | `E_TAINT` | clean `String` from a request, or tainted data in a clean sink | declare request strings `Tainted<String>`; sanitize explicitly before a clean position |
 | `E_LOOP_UNBOUNDED` | a counted loop with no `at_most(N)` | add `at_most(N)`, or iterate a collection whose length is the bound |
 | `E_LOOP_ESCAPE` | `break`/`continue`/early `return` in a loop | remove the exit, filter first with a comprehension, or use recursion |
+| `E_BUILD` | a program the checker accepts but the C backend cannot lower yet | run it on the interpreter (`belay run`/`belay serve`), or remove the uncompiled feature; the diagnostic names the seam |
 | `E_POLICY` | a governed flag (`--fs-real`, `--listen`, and the rest) without its grant | ask the human to add `grant <flag>` to the repository's `.belay-policy` |
 
-These four programs are the exact failures `TestSkillsSnippets` pins:
+These five programs are the exact failures `TestSkillsSnippets` pins:
 
 ```belay error=E_NO_IDENTITY
 role Student
@@ -285,3 +385,20 @@ fn main(out: PrintCapability) -> Int {
 
 Repair: filter first — `[x for x in xs where is_positive(x)]` — and let the loop
 visit every remaining element exactly once.
+
+```belay error=E_BUILD
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+}
+
+route POST /claims public_write (id: Int) body NewClaim -> Int
+  requires at_most(10, id)
+{
+  body.value
+}
+```
+
+Repair: the checker accepts this route, but the compiled serve tier has no JSON
+body binder yet, so `belay build` refuses it. Run it on the interpreter with
+`belay serve`, or drop the `body` declaration.
