@@ -1885,8 +1885,13 @@ static const confine_grant system_grants[] = {
 
 static char landlock_err[512];
 
-static int landlock_apply(const char *scratch, const char *exe, char **extra,
-                          int nextra) {
+/* landlock_confine builds and applies one ruleset. It is shared by two
+ * callers: the foreign exec shim (which may add declared extra roots) and
+ * bel_rt_self_confine (which does not). The ruleset is intentionally the same
+ * in both: scratch RW, the binary RX, the read-only system runtime grants,
+ * no_new_privs, then landlock_restrict_self. */
+static int landlock_confine(const char *scratch, const char *exe, char **extra,
+                            int nextra) {
     long create, add, restrict_self;
     int abi;
     uint64_t handled;
@@ -1978,6 +1983,50 @@ static int landlock_apply(const char *scratch, const char *exe, char **extra,
     return 0;
 }
 
+/* C3-4c: the reusable self-confinement entry. The compiled serve calls this
+ * against ITSELF — the same Landlock confinement the interpreter's serve
+ * applies (scratch RW, the running binary RX, the read-only system runtime
+ * grants, no_new_privs, landlock_restrict_self), now in the compiled tier.
+ *
+ * The caller MUST invoke this only after the listener is bound and before the
+ * first accept. Binding first is what removes the need for a bind-port rule:
+ * the socket already exists, and accept/recv/send are not file operations
+ * Landlock restricts. Confining before the first accept fixes the ruleset
+ * before a single request byte is parsed, so no handler can race it.
+ *
+ * Returns 0 when the ruleset is applied, or when this kernel has no Landlock
+ * at all (the serve tier degrades loudly, exactly like interp.SelfConfine's
+ * Applied=false; the note names the degradation). Returns -1 when a kernel
+ * that supports Landlock refuses the ruleset: that is fatal, because a serve
+ * must never claim confinement it does not have. */
+int bel_rt_self_confine(const char *scratch_path, const char *binary_path) {
+    landlock_err[0] = '\0';
+    if (scratch_path == NULL || scratch_path[0] == '\0') {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "self-confine: no scratch path");
+        errno = EINVAL;
+        return -1;
+    }
+    if (binary_path == NULL || binary_path[0] == '\0') {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "self-confine: no running binary path");
+        errno = EINVAL;
+        return -1;
+    }
+    if (!landlock_available()) {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "landlock is unavailable on this kernel; serving unconfined");
+        return 0;
+    }
+    return landlock_confine(scratch_path, binary_path, NULL, 0);
+}
+
+/* The note or failure text from the last bel_rt_self_confine call. Empty after
+ * a clean application; a degradation note when Landlock is unavailable; the
+ * reason on failure. The returned pointer is process-global and valid until the
+ * next call. */
+const char *bel_rt_self_confine_note(void) { return landlock_err; }
+
 /* The hidden argv[1] the compiled binary dispatches before bel_gym_init. */
 #define FOREIGN_SANDBOX_ARG "__belay-fs-sandbox"
 
@@ -1993,7 +2042,7 @@ int bel_rt_foreign_sandbox_main(int argc, char **argv) {
     }
     scratch = argv[2];
     target = argv[3];
-    if (landlock_apply(scratch, target, argv + 4, argc - 4) != 0) {
+    if (landlock_confine(scratch, target, argv + 4, argc - 4) != 0) {
         fprintf(stderr, "belay fs sandbox: %s\n", landlock_err);
         return FOREIGN_SANDBOX_EXIT_BAD_SETUP;
     }

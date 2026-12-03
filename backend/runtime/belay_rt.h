@@ -484,6 +484,25 @@ bel_val bel_rt_foreign_decode_response(const char *json, const char *name,
  * A successful call replaces the process, exactly as interp.RunForeignSandbox. */
 int bel_rt_foreign_sandbox_main(int argc, char **argv);
 
+/* C3-4: the compiled serve confines ITSELF — the same Landlock ruleset the
+ * foreign shim applies (scratch RW, the running binary RX, the read-only system
+ * runtime grants) with no_new_privs and landlock_restrict_self. `scratch_path`
+ * is the server's writable root and `binary_path` is the running executable.
+ *
+ * The pinned startup order is gym init -> bind the listener -> this call ->
+ * first accept. Binding first means the ruleset needs no bind-port rule (the
+ * listener already exists and accept/recv/send are not file operations), and
+ * confining before accept means the ruleset is fixed before any request byte is
+ * parsed. Returns 0 when applied or when Landlock is unavailable (degraded,
+ * noted), and -1 when a capable kernel refuses. The caller must treat -1 as
+ * fatal: never serve while claiming confinement. */
+int bel_rt_self_confine(const char *scratch_path, const char *binary_path);
+
+/* The note or failure text from the last bel_rt_self_confine call. Empty after
+ * a clean application; a degradation note when Landlock is unavailable; the
+ * failure reason when the call returned -1. */
+const char *bel_rt_self_confine_note(void);
+
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);

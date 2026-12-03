@@ -309,6 +309,24 @@ func emitRouteServeMain(w *strings.Builder, rp *routePlan, seed int64, foreignDe
 	w.WriteString("    bel_rt_session_store_free(sessions);\n")
 	w.WriteString("    return 1;\n")
 	w.WriteString("  }\n")
+	// C3-4c: the pinned startup order. The gym is initialized and the listener
+	// is BOUND, so the kernel-chosen port is known and no bind-port rule is
+	// needed. The compiled serve now restricts ITSELF — the same Landlock
+	// confinement the interpreter's serve applies after its bind — and only
+	// then enters the accept loop (bel_rt_serve_run). A capable kernel that
+	// refuses the ruleset is fatal; an unavailable kernel degrades with a note,
+	// never silently claiming confinement. There is deliberately no opt-out:
+	// serve.go's serve path always calls interp.SelfConfine, so the compiled
+	// tier mirrors it by always confining.
+	w.WriteString("  if (bel_rt_self_confine(\".\", argv[0]) != 0) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
+	w.WriteString("    bel_rt_serve_free(srv);\n")
+	w.WriteString("    bel_rt_session_store_free(sessions);\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  if (bel_rt_self_confine_note()[0] != '\\0') {\n")
+	w.WriteString("    fprintf(stderr, \"serve: %s\\n\", bel_rt_self_confine_note());\n")
+	w.WriteString("  }\n")
 	w.WriteString("  fprintf(stderr, \"serve: listening on http://%s:%d (loopback only; sessions are per-process)\\n\", host, bel_rt_serve_port(srv));\n")
 	w.WriteString("  fflush(stderr);\n")
 	w.WriteString("  int rc = bel_rt_serve_run(srv);\n")

@@ -102,6 +102,8 @@ func TestRouteOnlyEmitsServeMain(t *testing.T) {
 		"int main(int argc, char **argv)",
 		`strcmp(argv[i], "--port")`,
 		"bel_rt_serve_open(host, port, bel_route_serve_dispatch, &ctx)",
+		"bel_rt_self_confine(\".\", argv[0])",
+		"bel_rt_self_confine_note()",
 		`fprintf(stderr, "serve: listening on http://%s:%d`,
 		"bel_rt_session_store_new()",
 		"/* seed: 1 */",
@@ -117,6 +119,18 @@ func TestRouteOnlyEmitsServeMain(t *testing.T) {
 		if !strings.Contains(csrc, inc) {
 			t.Errorf("route-only emitted C missing %q:\n%s", inc, csrc)
 		}
+	}
+
+	// C3-4c: the startup order is pinned in the artifact itself. The listener
+	// is bound first (so no bind-port rule is needed), self-confinement is
+	// applied second (before any request is parsed), and the accept loop is
+	// entered last.
+	iBind := strings.Index(csrc, "bel_rt_serve_open(host, port")
+	iConfine := strings.Index(csrc, "bel_rt_self_confine(\".\", argv[0])")
+	iRun := strings.Index(csrc, "bel_rt_serve_run(srv)")
+	if iBind < 0 || iConfine < 0 || iRun < 0 || !(iBind < iConfine && iConfine < iRun) {
+		t.Errorf("route-only serve main lost the pinned order bind < confine < accept (bind=%d confine=%d accept=%d):\n%s",
+			iBind, iConfine, iRun, csrc)
 	}
 
 	// The emitted unit compiles against the shipped runtime. This is the

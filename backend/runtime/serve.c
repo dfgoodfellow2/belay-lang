@@ -2053,6 +2053,23 @@ static void serve_connection(bel_serve_server *srv, int fd) {
     }
 }
 
+/* C3-4c: THE PINNED STARTUP ORDER. A compiled serve initializes the gym, then
+ * binds and listens (bel_rt_serve_open), then confines ITSELF
+ * (bel_rt_self_confine), and only then enters this accept loop. The order is
+ * load-bearing twice:
+ *
+ *   - bind BEFORE confine: the listener already exists, so the ruleset needs
+ *     no bind-port rule. accept/recv/send are not file operations Landlock
+ *     restricts, so a socket created before the ruleset keeps working under
+ *     it. This is also why the compiled tier needs no ABI >= 4 network rule.
+ *   - confine BEFORE the first accept: the ruleset is fixed before a single
+ *     request byte is parsed or dispatched, so no handler can race the
+ *     confinement.
+ *
+ * The generated route-serve main wires the middle call and refuses to enter
+ * this loop when bel_rt_self_confine failed. The TCP loopback-only policy is
+ * this unit's (bel_rt_serve_open); the confinement is the caller's, because
+ * only the caller knows the binary path and the writable scratch root. */
 int bel_rt_serve_run(bel_serve_server *srv) {
     if (srv == NULL || srv->fd < 0) {
         errno = EINVAL;
