@@ -394,6 +394,20 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         return bel_atom(a, v.s);
     case BEL_CAP:
         return bel_cap(a, v.s, v.label);
+    case BEL_PRINCIPAL:
+        /* A principal is an index plus a role tag for rendering; it owns no
+         * authority bytes. In the GC tier the value is trivially copyable and
+         * the role string is never freed; in an arena the tag string is copied
+         * into the bump block so no pointer escapes the region. */
+        if (a == NULL) {
+            return v;
+        }
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_PRINCIPAL;
+        out.region = a;
+        out.i = v.i;
+        out.s = bel_strdup_a(a, v.s);
+        return out;
     case BEL_ROW:
         memset(&out, 0, sizeof out);
         out.tag = BEL_ROW;
@@ -480,6 +494,8 @@ void bel_gym_init(bel_gym *g, int64_t seed) {
     g->fuel = INT64_C(100000);
     g->depth = 0;
     g->max_depth = 256;
+    /* C-1: handle 0 is Guest and is never minted; the first mint is h=1. */
+    g->principal_next = 1;
 }
 
 void bel_tick(bel_gym *g, int line, int col) {
@@ -519,6 +535,222 @@ void bel_leave(bel_gym *g) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Identity (C-1)                                                      */
+/* ------------------------------------------------------------------ */
+
+/* The seed table is a CONSTANT, not seed-derived: the compiled runtime carries
+ * the same five rows in the same declaration order as interp/identity.go's
+ * SeededUsers. `--seed` changes the scratch DB and the random stream, never
+ * the user table. `school` is schoolForUser(scope): only a Teacher has one,
+ * and it is the scope's parenthesised interior (`School(sch1)` -> `sch1`). */
+typedef struct {
+    const char *id;
+    const char *email;
+    const char *secret;
+    const char *role;
+    const char *scope;
+    const char *school;
+} bel_seed_user;
+
+static const bel_seed_user bel_seed_users[] = {
+    {"s1", "student@demo.belay", "demo-student", "Student", "Student(s1)", ""},
+    {"s2", "other@demo.belay", "demo-other", "Student", "Student(s2)", ""},
+    {"t1", "teacher@demo.belay", "demo-teacher", "Teacher", "School(sch1)", "sch1"},
+    {"t2", "teacher2@demo.belay", "demo-teacher2", "Teacher", "School(sch2)", "sch2"},
+    {"a1", "admin@demo.belay", "demo-admin", "Admin", "All", ""},
+};
+
+#define BEL_SEED_NUSERS ((int)(sizeof bel_seed_users / sizeof bel_seed_users[0]))
+
+/* Dead rows keep their index but lose their role. Expiry marks a row dead on
+ * observation, mirroring ResolveSessionAuth's delete-on-expiry: a stale handle
+ * resolves to nothing, not to a rebound identity. */
+static void bel_principal_kill(bel_principal_row *row) {
+    row->role = NULL;
+}
+
+static const bel_principal_row *bel_principal_row_of(bel_gym *g, bel_principal p,
+                                                     int line, int col) {
+    const char *hints[3];
+    if (p.idx == 0) {
+        hints[0] = "the zero handle is Guest: it names no identity";
+        hints[1] = "a Principal enters at a parameter (or the entry binder mints it)";
+        hints[2] = "application code has no constructor; this is a bypassed checker";
+        bel_die("E_IDENTITY_INVALID", line, col,
+                "principal handle is the zero handle (Guest)", hints, 3);
+    }
+    if (p.idx > g->nprincipals) {
+        char msg[160];
+        snprintf(msg, sizeof msg,
+                 "principal handle %u is outside the live table (0..%u)", p.idx,
+                 g->nprincipals);
+        hints[0] = "handles are minted by the runtime only; a guessed index is a bypass";
+        hints[1] = "indexes are monotonic and never reused, so out-of-range is never stale-but-valid";
+        hints[2] = "this is a runtime fault, not an AuthError value";
+        bel_die("E_IDENTITY_INVALID", line, col, msg, hints, 3);
+    }
+    {
+        const bel_principal_row *row = &g->principals[p.idx - 1];
+        if (row->role == NULL) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "principal handle %u names a dead row", p.idx);
+            hints[0] = "expiry marks a row dead; a dead handle is rejected, never rebound";
+            hints[1] = "re-acquire identity through the audited mint, do not reuse the handle";
+            bel_die("E_IDENTITY_INVALID", line, col, msg, hints, 2);
+        }
+        return row;
+    }
+}
+
+/* The canonical receipt formatter. Declared here because the mint prints the
+ * receipt for the row it just appended; the validating public wrapper is below
+ * the readers. */
+static char *bel_receipt_row(const bel_principal_row *row, uint32_t idx);
+
+bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
+                                    const char *school, int write,
+                                    int64_t expires_at) {
+    bel_principal zero;
+    bel_principal_row *row;
+    uint32_t idx;
+    zero.idx = 0;
+
+    /* One mint costs one fuel step, exactly as interpreter allocation does:
+     * the fuel budget is the bound on the table, and exhaustion is E_FUEL. */
+    bel_tick(g, 0, 0);
+
+    /* WHY the latch: with a uint32_t index starting at 1 the space is 2^32-1
+     * handles. On the increment that would wrap we latch and return the zero
+     * handle; no wraparound, ever. Fuel makes this unreachable normally, so
+     * the latch is the belt for a runtime bug, not a user-visible path. */
+    if (g->principal_exhausted || g->principal_next == UINT32_MAX) {
+        g->principal_exhausted = 1;
+        return zero;
+    }
+    if (g->nprincipals == g->capprincipals) {
+        uint32_t cap = g->capprincipals ? g->capprincipals * 2 : 8;
+        g->principals = bel_xrealloc(g->principals,
+                                     (size_t)cap * sizeof *g->principals);
+        g->capprincipals = cap;
+    }
+    idx = g->principal_next++;
+    row = &g->principals[g->nprincipals];
+    row->role = bel_xstrdup(role == NULL ? "" : role);
+    row->user = bel_xstrdup(user == NULL ? "" : user);
+    row->school = bel_xstrdup(school == NULL ? "" : school);
+    row->write = (uint8_t)(write != 0);
+    row->expires_at = expires_at;
+    g->nprincipals++;
+    {
+        char *receipt;
+        receipt = bel_receipt_row(row, idx);
+        printf("%s\n", receipt);
+        free(receipt);
+        fflush(stdout);
+    }
+    zero.idx = idx;
+    return zero;
+}
+
+bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
+                              int col) {
+    const bel_seed_user *user = NULL;
+    bel_principal p;
+    bel_val v;
+    int i;
+    for (i = 0; i < BEL_SEED_NUSERS; i++) {
+        /* The FIRST seeded user with the role, exactly the interpreter's
+         * SeededUserForRole scan; two runs observe the same handle contents. */
+        if (strcmp(bel_seed_users[i].role, role == NULL ? "" : role) == 0) {
+            user = &bel_seed_users[i];
+            break;
+        }
+    }
+    p = bel_rt_principal_mint(g, role, user == NULL ? "" : user->id,
+                              user == NULL ? "" : user->school, write, 0);
+    if (p.idx == 0) {
+        const char *hints[2];
+        hints[0] = "the handle space is exhausted and latched; the mint refuses forever";
+        hints[1] = "a program that mints 2^32 identities has a different problem";
+        bel_die("E_IDENTITY_EXHAUSTED", line, col,
+                "the principal handle space is exhausted (2^32-1 minted)", hints, 2);
+    }
+    /* Boxing the handle for the bel_val ABI is not a constructor: it copies an
+     * index the runtime just minted. The role string is carried only so the
+     * renderer can print <principal Role> without an ambient gym pointer. */
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_PRINCIPAL;
+    v.i = (int64_t)p.idx;
+    v.s = (char *)(user == NULL ? "" : role);
+    return v;
+}
+
+int bel_rt_principal_live(bel_gym *g, bel_principal p, int64_t now, int line,
+                          int col) {
+    bel_principal_row *row;
+    const bel_principal_row *checked = bel_principal_row_of(g, p, line, col);
+    /* `now` is the recorded authority step, never a wall clock. A nonzero
+     * expiry is compared with `now > expires_at`, exactly interp/gym.go. */
+    if (checked->expires_at != 0 && now > checked->expires_at) {
+        row = &g->principals[p.idx - 1];
+        bel_principal_kill(row);
+        return 0;
+    }
+    return 1;
+}
+
+int bel_rt_principal_has_role(bel_gym *g, bel_principal p, const char *role,
+                              int line, int col) {
+    const bel_principal_row *row = bel_principal_row_of(g, p, line, col);
+    /* A belt over the type: the checker already typed p, and this is the
+     * runtime net for a bypassed checker or a union narrowing. */
+    return strcmp(row->role, role == NULL ? "" : role) == 0;
+}
+
+const char *bel_rt_principal_role_name(bel_gym *g, bel_principal p, int line,
+                                       int col) {
+    return bel_principal_row_of(g, p, line, col)->role;
+}
+
+int bel_rt_principal_write(bel_gym *g, bel_principal p, int line, int col) {
+    return bel_principal_row_of(g, p, line, col)->write != 0;
+}
+
+const char *bel_rt_principal_user(bel_gym *g, bel_principal p, int line, int col) {
+    return bel_principal_row_of(g, p, line, col)->user;
+}
+
+const char *bel_rt_principal_school(bel_gym *g, bel_principal p, int line,
+                                    int col) {
+    return bel_principal_row_of(g, p, line, col)->school;
+}
+
+int bel_rt_principal_exhausted(bel_gym *g) {
+    return g->principal_exhausted;
+}
+
+char *bel_rt_principal_receipt(bel_gym *g, bel_principal p, int line, int col);
+
+/* Formatting is split from validation so the mint can print the receipt for a
+ * row it just appended before the index/bounds invariant is observed by a
+ * reader. The public receipt validates first; the mint already owns the row. */
+static char *bel_receipt_row(const bel_principal_row *row, uint32_t idx) {
+    int n = snprintf(NULL, 0,
+                     "mint: h=%u role=%s user=%s school=%s write=%d exp=%" PRId64,
+                     idx, row->role, row->user, row->school,
+                     (int)row->write, row->expires_at);
+    char *out = bel_xmalloc((size_t)n + 1);
+    snprintf(out, (size_t)n + 1,
+             "mint: h=%u role=%s user=%s school=%s write=%d exp=%" PRId64,
+             idx, row->role, row->user, row->school, (int)row->write,
+             row->expires_at);
+    return out;
+}
+
+char *bel_rt_principal_receipt(bel_gym *g, bel_principal p, int line, int col) {
+    return bel_receipt_row(bel_principal_row_of(g, p, line, col), p.idx);
+}
 /* ------------------------------------------------------------------ */
 /* Value constructors                                                  */
 /* ------------------------------------------------------------------ */
@@ -964,6 +1196,14 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         bel_buf_puts(b, v.s);
         bel_buf_putc(b, '>');
         break;
+    case BEL_PRINCIPAL:
+        /* interp/value.go renders PrincipalValue as `<principal Role>`. The
+         * role is the only field the value model exposes; the handle itself is
+         * not a token and never prints. */
+        bel_buf_puts(b, "<principal ");
+        bel_buf_puts(b, v.s == NULL ? "" : v.s);
+        bel_buf_putc(b, '>');
+        break;
     case BEL_ARENA:
         /* The checker refuses rendering an Arena; keep the shape honest if a
          * bypass reaches the renderer. */
@@ -1038,6 +1278,8 @@ static const char *bel_type_name(bel_val v) {
         return v.type_name == NULL ? "value" : v.type_name;
     case BEL_CAP:
         return "Capability";
+    case BEL_PRINCIPAL:
+        return "Principal";
     default:
         return "value";
     }

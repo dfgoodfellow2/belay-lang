@@ -54,6 +54,11 @@ typedef enum {
     BEL_RECORD,
     BEL_ENUM,
     BEL_CAP,
+    /* C-1: a Principal is an opaque handle, never a field bag. The tag exists
+     * only so a principal can travel through the bel_val ABI (a parameter, a
+     * return) and be rendered; the authority behind the handle is the runtime
+     * table, and `i` holds the index. There is no emitted constructor. */
+    BEL_PRINCIPAL,
     BEL_ARENA
 } bel_tag;
 
@@ -100,6 +105,28 @@ typedef struct {
     char *evs;
 } bel_audit;
 
+/* C-1: the identity surface. `bel_principal` is opaque: an index into the
+ * gym's table. 0 is "no principal" (Guest). Indices start at 1 and are
+ * monotonic within a process; they are never reused. This is the seL4
+ * capability trick at user level: application code can hold the integer, but
+ * it cannot make the table contain a row it did not earn.
+ *
+ * WHY the handle and not the row: a plain struct by value would make
+ * E_IDENTITY_FORGE a check that can drift (any byte writer builds a principal);
+ * a struct+MAC moves a key into the TCB and leaks it once. The only writer of
+ * the table is the runtime, so forgery holds by representation. */
+typedef struct {
+    uint32_t idx;
+} bel_principal;
+
+typedef struct {
+    const char *role;       /* interned role name, e.g. "Student" */
+    const char *user;       /* subject id from the seed table or evidence */
+    const char *school;     /* "" when the role has no school */
+    uint8_t write;          /* the CSRF write bit */
+    int64_t expires_at;     /* harness-clock millis; 0 = no expiry */
+} bel_principal_row;
+
 struct bel_gym {
     uint64_t seed;
     uint64_t pcg_hi, pcg_lo;
@@ -115,7 +142,51 @@ struct bel_gym {
     int naudit;
     int capaudit;
     uint32_t region_next;   /* M-arc③ monotonic region id; never reused */
+    bel_principal_row *principals; /* C-1 identity table */
+    uint32_t nprincipals;
+    uint32_t capprincipals;
+    uint32_t principal_next;      /* monotonic; starts at 1 */
+    int principal_exhausted;      /* latched, fail-closed */
 };
+
+/* C-1 identity. `bel_rt_principal_mint` is THE ONLY WRITER: it appends a row
+ * and returns its monotonic index. The entry binder and the identity
+ * capability call it; application code never can, because the emitter has no
+ * symbol for it and the language has no constructor.
+ *
+ * WHY monotonic and never reused: a wrapped or recycled index would alias a
+ * new identity onto an old handle — identity forgery through arithmetic. This
+ * is the same rule the region-id allocator states (runtime.c, region_next):
+ * a stale handle must be rejected, never silently rebound to new authority.
+ *
+ * `bel_rt_principal_bind` is the compiled entry binder: it scans the constant
+ * seed table for the declared role and mints (readers below are the only
+ * operations application code can emit). `expires_at` is always 0 at bind. */
+bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
+                                    const char *school, int write, int64_t expires_at);
+bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
+                              int col);
+
+/* Readers emitted from app code. Each validates the index (bounds + row alive)
+ * and fails closed with E_IDENTITY_INVALID on a bypassed handle. `live` reads
+ * the recorded authority step (`now`), never a wall clock; `expires_at == 0`
+ * means no expiry, matching interp/gym.go's nowMillis comparison. */
+int         bel_rt_principal_live(bel_gym *g, bel_principal p, int64_t now, int line, int col);
+int         bel_rt_principal_has_role(bel_gym *g, bel_principal p, const char *role, int line, int col);
+const char *bel_rt_principal_role_name(bel_gym *g, bel_principal p, int line, int col);
+int         bel_rt_principal_write(bel_gym *g, bel_principal p, int line, int col);
+const char *bel_rt_principal_user(bel_gym *g, bel_principal p, int line, int col);
+const char *bel_rt_principal_school(bel_gym *g, bel_principal p, int line, int col);
+
+/* The 2^32-1 handle latch. Fuel makes it unreachable in a normal run; it is
+ * the belt for a runtime bug, never a wraparound. */
+int bel_rt_principal_exhausted(bel_gym *g);
+
+/* The canonical mint receipt (`mint: h=… role=… user=… school=… write=… exp=…`).
+ * Evidence, not a bearer credential: no secret, no token, no wall time. The
+ * string is malloc'd; both renderers share this exact shape so a diff is a
+ * parity break. */
+char *bel_rt_principal_receipt(bel_gym *g, bel_principal p, int line, int col);
 
 /* Lifecycle and evaluation guards. */
 void bel_gym_init(bel_gym *g, int64_t seed);
