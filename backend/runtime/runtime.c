@@ -176,6 +176,15 @@ static void bel_die(const char *code, int line, int col, const char *msg,
     exit(4);
 }
 
+/* C1-2a-i: the public die wrapper. The harness entry points live in this same
+ * TU today, but generated code and any future separated harness unit must raise
+ * the exact structured diagnostic the rest of the runtime raises without
+ * depending on the internal hints ABI. One wrapper, one exit path, one shape —
+ * that is the identical-harness contract (β2) holding across the boundary. */
+void bel_rt_die(const char *code, const char *msg) {
+    bel_die(code, 0, 0, msg, NULL, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Arena (M-arc③)                                                      */
 /* ------------------------------------------------------------------ */
@@ -1820,6 +1829,57 @@ bel_val bel_rt_foreign_pending(bel_gym *g, const char *name, int line, int col) 
     hints[2] = "`belay run` executes the foreign today; C1-2 ports the subprocess harness";
     bel_die("E_FOREIGN", line, col, msg, hints, 3);
     (void)g;
+    return bel_unit(NULL);
+}
+
+/* C1-2a-i: the harness entry points exist so the emitter's target is a real
+ * symbol and the declaration layout is exercised at compile time. The bodies
+ * are C1-2a-ii; until they land each stub dies naming that increment. WHY die
+ * rather than return: the runtime has no subprocess protocol yet, so a value
+ * here would be a forged foreign reply (the same reason
+ * bel_rt_foreign_pending dies). WHY define them at all: the third translation
+ * unit and the declaration tables are the increment's deliverable, and a
+ * missing symbol would hide the chain position instead of naming it. */
+void bel_rt_foreign_preamble(bel_gym *g, const bel_foreign_decl *d, int line,
+                             int col) {
+    const char *hints[2];
+    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
+    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
+    bel_die("E_FOREIGN", line, col,
+            "foreign preamble is C1-2a-ii — the harness body is not compiled yet",
+            hints, 2);
+    (void)g;
+    (void)d;
+}
+
+bel_val bel_rt_foreign_call(bel_gym *g, const bel_foreign_decl *d,
+                            bel_val *args, int nargs, int line, int col) {
+    const char *hints[2];
+    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
+    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
+    bel_die("E_FOREIGN", line, col,
+            "foreign call is C1-2a-ii — the harness body is not compiled yet",
+            hints, 2);
+    (void)g;
+    (void)d;
+    (void)args;
+    (void)nargs;
+    return bel_unit(NULL);
+}
+
+bel_val bel_rt_foreign_sandbox_dispatch(bel_gym *g, const bel_foreign_decl *d,
+                                        bel_val *args, int nargs, int line,
+                                        int col) {
+    const char *hints[2];
+    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
+    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
+    bel_die("E_FOREIGN", line, col,
+            "foreign sandbox dispatch is C1-2a-ii — the harness body is not compiled yet",
+            hints, 2);
+    (void)g;
+    (void)d;
+    (void)args;
+    (void)nargs;
     return bel_unit(NULL);
 }
 

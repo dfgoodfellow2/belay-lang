@@ -257,6 +257,73 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col);
  * the subprocess harness port. Emitting a success value here would forge a
  * foreign reply; refusing at build time would hide the chain position. */
 bel_val bel_rt_foreign_pending(bel_gym *g, const char *name, int line, int col);
+
+/* C1-2: the foreign declaration table. One static bel_foreign_decl per declared
+ * foreign is emitted into main.c, so a compiled program carries the same
+ * declaration surface the checker audited — there is no runtime registry and no
+ * name lookup that could disagree with the source.
+ *
+ * WHY this lives in the runtime header and not in generated code: the harness
+ * body is C (runtime.c, C1-2a-ii), and generated code and the runtime must agree
+ * on the exact layout, byte for byte, or the declaration the auditor read is not
+ * the declaration the harness executes. That identity is the β2 identical-harness
+ * contract: `belay run` and the compiled tier drive the same fields, so a foreign
+ * cannot behave differently just because it was compiled.
+ *
+ * String fields point at string literals in the emitted translation unit and
+ * live for the whole (short-lived) process. Counts are int because they bound
+ * loop indices in the harness and the declaration arrays are compile-time
+ * constants. timeout_ms is the resolved budget; timeout_str is the human form
+ * the preamble records. trusted/enforce/net_bound are the tier decisions, not
+ * promises: the harness body re-derives isolation and records what it actually
+ * applied. */
+typedef struct bel_foreign_decl {
+    const char *name;                 /* the declared foreign name */
+    const char *binary;               /* resolved executable path */
+    const char *binary_sha256;        /* pinned lowercase-hex digest, or NULL */
+    const char *timeout_str;          /* human form of the budget, for the preamble */
+    int timeout_ms;                   /* resolved per-call budget in milliseconds */
+    int trusted;                      /* declared trusted tier (audit-facing) */
+    int enforce;                      /* apply OS isolation to the sandboxed tier */
+    int net_bound;                    /* the declaration grants the network */
+    const char *const *bounds;        /* rendered declared bounds (e.g. "net.allow .x") */
+    int nbounds;
+    const char *const *risks;         /* accepted risks named by the declaration */
+    int nrisks;
+    const char *const *env_names;     /* trusted-tier env allowlist names */
+    const char *const *env_values;    /* ...and their values (never in the preamble) */
+    int nenv;
+    const char *const *params;        /* declared parameter names, in order */
+    int nparams;
+} bel_foreign_decl;
+
+/* The compiled tier's harness entry points (C1-2). They are the stable ABI the
+ * emitter targets in C1-2a-ii: the declaration tables and the third translation
+ * unit land now, the bodies next. Until then each is an honest stub that dies
+ * naming C1-2a-ii — returning a success value would forge a foreign reply, and
+ * omitting the symbol would make the emitter's target invisible.
+ *
+ * bel_rt_foreign_preamble records the tier/isolation plan for one declaration
+ * (WHAT the run will actually apply, not what was declared). It returns no value
+ * because a preamble is a diagnostic side effect; the harness call follows it.
+ * bel_rt_foreign_call is the sandboxed dispatch for a normal call.
+ * bel_rt_foreign_sandbox_dispatch is the explicit sandbox path (used when the
+ * declaration is trusted but the run was asked to confine it anyway). */
+void bel_rt_foreign_preamble(bel_gym *g, const bel_foreign_decl *d, int line,
+                             int col);
+bel_val bel_rt_foreign_call(bel_gym *g, const bel_foreign_decl *d,
+                            bel_val *args, int nargs, int line, int col);
+bel_val bel_rt_foreign_sandbox_dispatch(bel_gym *g, const bel_foreign_decl *d,
+                                        bel_val *args, int nargs, int line,
+                                        int col);
+
+/* The public die wrapper. Generated code and the harness entry points above must
+ * raise the same structured E_* diagnostic (JSON on stderr, exit 4) that every
+ * other runtime helper raises, without depending on the internal bel_die's
+ * hints machinery. It keeps the identical-harness contract (β2) true across the
+ * TU boundary: one die path, one diagnostic shape. */
+void bel_rt_die(const char *code, const char *msg);
+
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);
