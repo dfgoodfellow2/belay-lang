@@ -84,24 +84,30 @@ func TestBuildHolesExitsTwo(t *testing.T) {
 	}
 }
 
-// TestBuildForeignExitsTwoWithHarnessHint rejects foreigns in C v1 and points
-// at the sandboxed harness.
-func TestBuildForeignExitsTwoWithHarnessHint(t *testing.T) {
+// TestBuildForeignCompilesPending pins the C1-1b foreign boundary through the
+// real driver: the declaration compiles (a call is the only pending part), so
+// build succeeds; running the binary dies naming C1-2, never forging a reply.
+func TestBuildForeignCompilesPending(t *testing.T) {
 	requireCCCLI(t)
 	out := filepath.Join(t.TempDir(), "prog")
 	code, stdout, stderr := runCLI(t, "", "build", fixture("foreign_ping.belay"), "-o", out)
-	if code != 2 {
-		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stderr %q)", code, stderr)
 	}
 	if stdout != "" {
-		t.Fatalf("stdout = %q, want empty", stdout)
+		t.Fatalf("build stdout = %q, want empty", stdout)
 	}
-	e := decodeErr(t, stderr)
-	if e.Code != "E_BUILD" {
-		t.Fatalf("code = %s, want E_BUILD", e.Code)
+	cmd := exec.Command(out)
+	var runErr strings.Builder
+	cmd.Stderr = &runErr
+	if err := cmd.Run(); err == nil {
+		t.Fatal("compiled foreign call exited 0; want it to die naming C1-2")
 	}
-	if !strings.Contains(strings.Join(e.Hints, "\n"), "sandboxed harness") {
-		t.Fatalf("hints missing sandboxed-harness hint: %v", e.Hints)
+	if !strings.Contains(runErr.String(), "C1-2") {
+		t.Fatalf("stderr = %q, want it to name C1-2", runErr.String())
+	}
+	if !strings.Contains(runErr.String(), "E_FOREIGN") {
+		t.Fatalf("stderr = %q, want E_FOREIGN", runErr.String())
 	}
 }
 
@@ -123,10 +129,11 @@ func TestBuildMissingCCExitsOne(t *testing.T) {
 	}
 }
 
-// TestBuildChannelsInterpreterOnly pins the M27 C boundary through the real
-// driver: a checked channel program is refused before lowering with E_BUILD.
-// No C compiler is required because the rejection happens before compilation.
-func TestBuildChannelsInterpreterOnly(t *testing.T) {
+// TestBuildChannelsLaterChainLink pins the channel chain position through the
+// real driver: a checked channel program is refused before lowering with
+// E_BUILD, naming the later link. No C compiler is required because the
+// rejection happens before compilation.
+func TestBuildChannelsLaterChainLink(t *testing.T) {
 	path := writeTemp(t, "chan.belay", `fn main(channels: ChanCapability) -> Result<Int, ChanError>
 {
   let ch: chan<Int> = channels.new(2)
@@ -146,8 +153,11 @@ func TestBuildChannelsInterpreterOnly(t *testing.T) {
 	if e.Code != "E_BUILD" {
 		t.Fatalf("code = %s, want E_BUILD (stderr %q)", e.Code, stderr)
 	}
-	if !strings.Contains(e.Msg+"\n"+strings.Join(e.Hints, "\n"), "interpreter-only") {
-		t.Fatalf("diagnostic missing the interpreter-only boundary: %s %v", e.Msg, e.Hints)
+	diag := e.Msg + "\n" + strings.Join(e.Hints, "\n")
+	for _, want := range []string{"later chain link", "channel use"} {
+		if !strings.Contains(diag, want) {
+			t.Fatalf("diagnostic missing the chain-position boundary %q: %s %v", want, e.Msg, e.Hints)
+		}
 	}
 }
 

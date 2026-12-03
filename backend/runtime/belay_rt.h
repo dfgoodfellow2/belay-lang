@@ -249,6 +249,14 @@ bel_val bel_rt_not_callable(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_rt_not_a_callable_expr(bel_gym *g, int line, int col);
 bel_val bel_rt_bad_int(bel_gym *g, const char *text, int line, int col);
 bel_val bel_rt_hole(bel_gym *g, int line, int col);
+
+/* A called foreign in the compiled tier. The sandboxed harness is a subprocess
+ * protocol the C runtime does not host, so this is an HONEST PENDING LIMIT,
+ * never a silent stub: the program compiles (so an unused declaration costs
+ * nothing and the diff stays truthful), but a call dies loudly, naming C1-2 —
+ * the subprocess harness port. Emitting a success value here would forge a
+ * foreign reply; refusing at build time would hide the chain position. */
+bel_val bel_rt_foreign_pending(bel_gym *g, const char *name, int line, int col);
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);
 bel_val bel_rt_when_fallthrough(bel_gym *g, int line, int col);

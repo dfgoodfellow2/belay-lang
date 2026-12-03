@@ -257,8 +257,10 @@ func TestCrossFileSpawnRunAndBuildRefused(t *testing.T) {
 	if code == 0 {
 		t.Fatal("build exit = 0, want the task refusal")
 	}
-	if !strings.Contains(stderr, "tasks are interpreter-only") {
-		t.Fatalf("build stderr = %q, want the task refusal", stderr)
+	for _, want := range []string{"later chain link", "task use"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("build stderr = %q, want the task refusal naming %q", stderr, want)
+		}
 	}
 }
 

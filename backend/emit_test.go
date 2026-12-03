@@ -256,24 +256,61 @@ func TestEmitHoleIsEHole(t *testing.T) {
 	}
 }
 
-// TestEmitForeignIsEBuild rejects a foreign declaration with the harness hint.
-func TestEmitForeignIsEBuild(t *testing.T) {
-	src := `foreign ping() -> Int
+// TestEmitForeignPending pins C1-1b's foreign boundary: a declaration emits
+// nothing, so an unused foreign costs nothing; a CALLED foreign lowers to
+// bel_rt_foreign_pending, which dies naming C1-2 rather than forging a reply.
+func TestEmitForeignPending(t *testing.T) {
+	unused := `foreign ping() -> Int
 
 fn main() -> Int
 {
   1
 }
 `
-	f := parseFile(t, src)
-	_, err := Emit([]byte(src), f, 1)
-	e := asErr(t, err)
-	if e.Code != belayerr.EBuild {
-		t.Fatalf("code = %s, want E_BUILD", e.Code)
+	f := parseFile(t, unused)
+	csrc, err := Emit([]byte(unused), f, 1)
+	if err != nil {
+		t.Fatalf("Emit rejected an unused foreign: %v", err)
 	}
-	joined := strings.Join(e.Hints, "\n")
-	if !strings.Contains(joined, "sandboxed harness") {
-		t.Fatalf("hints missing sandboxed-harness hint:\n%s", joined)
+	if strings.Contains(csrc, "bel_rt_foreign_pending") {
+		t.Fatal("an unused foreign emitted a pending call")
+	}
+	if got := runCompiled(t, unused, 1); got != "1\n" {
+		t.Fatalf("compiled stdout = %q, want the final value 1", got)
+	}
+
+	called := `foreign ping() -> Int
+
+fn main() -> Int
+{
+  ping()
+}
+`
+	cf := parseFile(t, called)
+	csrc2, err := Emit([]byte(called), cf, 1)
+	if err != nil {
+		t.Fatalf("Emit rejected a called foreign: %v", err)
+	}
+	if !strings.Contains(csrc2, "bel_rt_foreign_pending") {
+		t.Fatalf("a called foreign did not emit bel_rt_foreign_pending:\n%s", csrc2)
+	}
+	requireCC(t)
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc2, out); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatalf("compiled binary exited 0; want the foreign call to die\nstdout: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "C1-2") {
+		t.Fatalf("stderr = %q, want it to name C1-2", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "E_FOREIGN") {
+		t.Fatalf("stderr = %q, want E_FOREIGN", stderr.String())
 	}
 }
 
@@ -634,10 +671,11 @@ func sourcePos(t *testing.T, src, needle string) (srcPos, bool) {
 	return srcPos{line: line, col: col}, true
 }
 
-// TestEmitRefusesAuthForeignFixture pins the M36c production-identity boundary:
-// the audited go.auth_core world is interpreter + foreign-harness only. The C
-// backend refuses the fixture with E_BUILD rather than compiling a program
-// whose identity silently does not exist.
+// TestEmitRefusesAuthForeignFixture pins that the audited go.auth_core fixture
+// is refused at its chain position, not because it declares a foreign. The
+// fixture's world declares fs_root, and the C tier does not confine fs I/O to
+// declared roots; that is the frontier the emitter names. A foreign declaration
+// alone is no longer a refusal (an unused one compiles; a call dies pending).
 func TestEmitRefusesAuthForeignFixture(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "testdata", "identity", "auth_core.belay"))
 	if err != nil {
@@ -653,59 +691,43 @@ func TestEmitRefusesAuthForeignFixture(t *testing.T) {
 		t.Fatalf("error = %v, want E_BUILD", emitErr)
 	}
 	joined := e.Msg + "\n" + strings.Join(e.Hints, "\n")
-	if !strings.Contains(joined, "interpreter-only") {
-		t.Errorf("message = %q, want an interpreter-only refusal", joined)
+	for _, want := range []string{
+		"later chain link",
+		"fs_root",
+		"confining a child is not confining the program",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("message missing %q:\n%s", want, joined)
+		}
 	}
-
-	// A minimal auth foreign with no fs_root pins the foreign refusal itself.
-	minimal := `role Student
-
-type AuthEvidence {
-  status: String
-  subject: String
+	if strings.Contains(strings.ToLower(joined), "foreign") {
+		t.Errorf("refusal still mentions foreign; it should name the fs_root chain position:\n%s", joined)
+	}
 }
-foreign trusted go.auth_core
-  (op: String, id: Tainted<String>, secret: Tainted<String>) -> AuthEvidence
 
-fn check_identity(p: Principal<Student>) -> Int
+// TestEmitPrincipalEntryLowers pins C1-1b: identity lowers. The entry binder
+// mints the Principal through the runtime's monotonic table, so the minimal
+// identity program compiles and runs and its mint receipt precedes body output.
+func TestEmitPrincipalEntryLowers(t *testing.T) {
+	src := `role Student
+
+fn main(p: Principal<Student>, out: PrintCapability) -> Int
 {
+  let _ = out.print(p)
   0
 }
 `
-	mf := parseFile(t, minimal)
-	_, err2 := Emit([]byte(minimal), mf, 1)
-	e2, ok := err2.(*belayerr.Err)
-	if !ok || e2.Code != belayerr.EBuild {
-		t.Fatalf("minimal auth foreign error = %v, want E_BUILD", err2)
+	got := runCompiled(t, src, 1)
+	for _, want := range []string{
+		"mint: h=1 role=Student user=s1 school= write=0 exp=0",
+		"<principal Student>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("compiled stdout missing %q:\n%s", want, got)
+		}
 	}
-	if !strings.Contains(e2.Msg, "foreign") {
-		t.Errorf("message = %q, want the foreign refusal", e2.Msg)
-	}
-}
-
-// TestEmitRefusesPrincipalEntry pins the M36a C-backend boundary: identity is
-// interpreter-only, because the backend has no audited Auth/Identity core to
-// mint a Principal. A build fails with E_BUILD rather than compiling a program
-// whose identity silently does not exist.
-func TestEmitRefusesPrincipalEntry(t *testing.T) {
-	src := `role Student
-
-fn main(p: Principal<Student>, db: DbCapability) -> Int
-{
-  db.count()
-}
-`
-	f := parseFile(t, src)
-	_, err := Emit([]byte(src), f, 1)
-	if err == nil {
-		t.Fatal("Emit accepted a Principal entry parameter, want E_BUILD")
-	}
-	e, ok := err.(*belayerr.Err)
-	if !ok || e.Code != belayerr.EBuild {
-		t.Fatalf("error = %v, want E_BUILD", err)
-	}
-	if !strings.Contains(e.Msg, "cannot bind a Principal") {
-		t.Errorf("message = %q, want the identity refusal", e.Msg)
+	if !strings.HasSuffix(got, "\n0\n") {
+		t.Errorf("compiled stdout = %q, want the final value 0", got)
 	}
 }
 

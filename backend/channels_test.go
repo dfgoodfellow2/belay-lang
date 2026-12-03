@@ -19,11 +19,11 @@ const channelProgram = `fn main(channels: ChanCapability) -> Result<Int, ChanErr
 }
 `
 
-// TestEmitRejectsChannels pins the M27 backend boundary. Channels have no C
-// runtime, so Emit refuses the program rather than emitting C whose semantics
-// would diverge from `belay run`. This is also why the differential harness
-// does not carry channel fixtures: there is no second implementation to
-// compare against at M27 (the boundary test below is the substitute).
+// TestEmitRejectsChannels pins the channel chain position. Channels are a later
+// link than the C tier, so Emit refuses the program rather than emitting C
+// whose semantics would diverge from `belay run`. This is also why the
+// differential harness does not carry channel fixtures: there is no second
+// implementation to compare against yet (the boundary test below substitutes).
 func TestEmitRejectsChannels(t *testing.T) {
 	f := parseFile(t, channelProgram)
 	_, err := Emit([]byte(channelProgram), f, 1)
@@ -38,7 +38,7 @@ func TestEmitRejectsChannels(t *testing.T) {
 		t.Fatalf("code = %s, want E_BUILD", be.Code)
 	}
 	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
-	for _, want := range []string{"interpreter-only", "channel use", "`belay run`"} {
+	for _, want := range []string{"later chain link", "channel use", "`belay run`"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("diagnostic missing %q:\n%s", want, joined)
 		}
@@ -84,9 +84,9 @@ fn main(spawner: SpawnCapability) -> TaskStatus
 }
 `
 
-// TestEmitRejectsTasks pins the M28a backend boundary. The deterministic task
-// scheduler has no C counterpart, so Emit refuses the program rather than
-// emitting C whose concurrency semantics would diverge from `belay run`.
+// TestEmitRejectsTasks pins the task chain position. The deterministic task
+// scheduler is a later link than the C tier, so Emit refuses the program rather
+// than emitting C whose concurrency semantics would diverge from `belay run`.
 func TestEmitRejectsTasks(t *testing.T) {
 	f := parseFile(t, spawnProgram)
 	_, err := Emit([]byte(spawnProgram), f, 1)
@@ -101,7 +101,7 @@ func TestEmitRejectsTasks(t *testing.T) {
 		t.Fatalf("code = %s, want E_BUILD", be.Code)
 	}
 	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
-	for _, want := range []string{"interpreter-only", "task use", "`belay run`", "M28a"} {
+	for _, want := range []string{"later chain link", "task use", "`belay run`"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("diagnostic missing %q:\n%s", want, joined)
 		}
@@ -136,10 +136,11 @@ fn main() -> Int
 	}
 }
 
-// TestEmitRejectsRealFSWorld pins the M28b backend boundary. A world that
-// declares fs_root promises root-confined filesystem authority; the C runtime
-// has no such confinement, so Emit refuses rather than emitting C with wider
-// authority than `belay run --fs-real`.
+// TestEmitRejectsRealFSWorld pins the declared-root chain position. A world
+// that declares fs_root promises root-confined filesystem authority; the C
+// runtime has no such confinement, so Emit refuses rather than emitting C with
+// wider authority than `belay run --fs-real`. Confining a child is not
+// confining the program, and the refusal says exactly that.
 func TestEmitRejectsRealFSWorld(t *testing.T) {
 	src := `world local {
   fs_root: "./data"
@@ -164,7 +165,12 @@ fn main(fs: FsRead) -> Bool
 		t.Fatalf("code = %s, want E_BUILD", be.Code)
 	}
 	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
-	for _, want := range []string{"interpreter-only", "fs_root", "M28b", "`belay run`"} {
+	for _, want := range []string{
+		"later chain link",
+		"fs_root",
+		"confining a child is not confining the program",
+		"`belay run`",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("diagnostic missing %q:\n%s", want, joined)
 		}

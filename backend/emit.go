@@ -15,10 +15,14 @@
 // wrapping arithmetic); an `if` lowers to a C `if` statement that assigns an
 // outer temporary, so only the taken branch is evaluated and charged.
 //
-// Foreigns are rejected: they run through the sandboxed harness, and C backend
-// v1 supports pure Belay only. The C backend does not emit routes as entry
-// points (the interpreter runs them: RUN-1 `--route`, RUN-2 `serve`, RUN-4 real
-// data); `Emit` emits functions.
+// Foreigns and identity now lower. An entry Principal is minted by the runtime
+// binder (bel_rt_principal_bind), exactly the identity the interpreter supplies;
+// a foreign declaration emits nothing, and a CALLED foreign lowers to
+// bel_rt_foreign_pending, which names C1-2 (the subprocess harness port) rather
+// than forging a reply. Channels, tasks, and declared-root fs worlds are later
+// links in the same chain; their refusals name that position. The C backend does
+// not emit routes as entry points (the interpreter runs them: RUN-1 `--route`,
+// RUN-2 `serve`, RUN-4 real data); `Emit` emits functions.
 package backend
 
 import (
@@ -107,52 +111,45 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		if f == nil {
 			continue
 		}
-		// M27: channels are interpreter-only. The C backend has no channel
+		// M27: channels are a later chain link. The C backend has no channel
 		// runtime, and emitting C with different semantics (or a stub) would
 		// break the differential contract. Refuse the program before any
-		// lowering.
+		// lowering, naming the chain position rather than a bare "not yet".
 		if where, ok := channelUse(f); ok {
 			return "", belayerr.Build(1, 1,
-				"channels are interpreter-only at M27",
-				"the C backend does not implement the channel substrate",
+				"channels are a later chain link (the C tier does not implement them yet)",
+				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
 				"channel use: "+where,
 				"refusing to emit C whose channel semantics would differ from `belay run`",
 				"run the program with `belay run`, or remove the channel use")
 		}
 
-		// M28a: the task scheduler is interpreter-only too, for the same
+		// M28a: the task scheduler is a later chain link too, for the same
 		// reason. The deterministic model (the seeded pick, the pump, the
 		// rendezvous) has no C counterpart, so C for a spawn program would mean
 		// something else.
 		if where, ok := spawnUse(f); ok {
 			return "", belayerr.Build(1, 1,
-				"tasks are interpreter-only at M28a",
-				"the C backend does not implement the deterministic task scheduler",
+				"tasks are a later chain link (the C tier does not implement them yet)",
+				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
 				"task use: "+where,
 				"refusing to emit C whose concurrency semantics would differ from `belay run`",
 				"run the program with `belay run`, or remove the task use")
 		}
 
-		// M28b: declared-root real-fs worlds are interpreter-only. The C
+		// M28b: declared-root real-fs worlds are a later chain link. The C
 		// runtime's fs is not confined to declared roots (it is the M22-era
 		// unconfined fs), so emitting C for a world that promises root
-		// confinement would silently widen the program's authority.
+		// confinement would silently widen the program's authority. The point is
+		// not the child's cwd: confining a child is not confining the program.
 		if where, ok := fsRootUse(f); ok {
 			return "", belayerr.Build(1, 1,
-				"real-fs worlds are interpreter-only at M28b",
+				"real-fs worlds are a later chain link: confining a child is not confining the program",
 				"the C backend does not confine fs I/O to declared roots",
 				"world use: "+where+" (declares `fs_root`)",
 				"refusing to emit C whose filesystem authority would differ from `belay run`",
 				"run the program with `belay run --fs-real`, or remove the fs_root declaration")
 		}
-	}
-
-	if names := foreignNames(prog); len(names) > 0 {
-		return "", belayerr.Build(1, 1,
-			"foreign declarations are not supported by the C backend",
-			"foreigns run via the sandboxed harness; C backend v1 supports pure Belay only",
-			"declared foreign(s): "+strings.Join(names, ", "),
-			"remove the foreign declarations, or run the program with `belay run`")
 	}
 
 	for _, fn := range prog.Order {
@@ -175,35 +172,40 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 
 	caps := make([]capParam, len(entry.Params))
 	for i, p := range entry.Params {
-		// M36a: the C backend has no identity core, so it cannot mint the
-		// Principal an identity-bound entry requires. Refuse honestly rather
-		// than compile a program that silently lacks its identity.
-		if _, isPrincipal := interp.PrincipalRole(p.Type); isPrincipal {
-			return "", belayerr.Build(entry.Line, entry.Col,
-				"the C backend cannot bind a Principal",
-				fmt.Sprintf("entry parameter `%s` has type `%s`", p.Name, typeLabel(p.Type)),
-				"identity requires the interpreter's audited Auth/Identity core",
-				"run the program with `belay run`")
+		// C1-1b: identity lowers. The entry binder mints the Principal the
+		// annotation declares, through the runtime's monotonic mint — the same
+		// value the interpreter binds. The role/write split comes from the SAME
+		// exported accessors the interpreter uses, so the two tiers cannot drift.
+		if role, isPrincipal := interp.PrincipalRole(p.Type); isPrincipal {
+			caps[i] = capParam{
+				principal: true,
+				role:      role,
+				write:     interp.PrincipalWrite(p.Type),
+				label:     typeLabel(p.Type),
+			}
+			continue
 		}
 		kind, ok := prog.CapabilityKind(p.Type)
 		if !ok {
 			return "", belayerr.Build(entry.Line, entry.Col,
 				fmt.Sprintf("cannot build `%s`: parameter `%s` has type `%s`",
 					entry.Name, p.Name, typeLabel(p.Type)),
-				"the gym can bind capability parameters only",
+				"the gym can bind capability and Principal parameters only",
 				"declare the entry point with capability parameters, or run the program with `belay run`")
 		}
 		if kind == "chan" {
 			return "", belayerr.Build(entry.Line, entry.Col,
-				"channels are interpreter-only at M27",
+				"channels are a later chain link (the C tier does not implement them yet)",
 				fmt.Sprintf("entry parameter `%s` binds the channel capability `%s`", p.Name, typeLabel(p.Type)),
-				"the C backend does not implement channels; run the program with `belay run`")
+				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
+				"run the program with `belay run`")
 		}
 		if kind == "spawn" {
 			return "", belayerr.Build(entry.Line, entry.Col,
-				"tasks are interpreter-only at M28a",
+				"tasks are a later chain link (the C tier does not implement them yet)",
 				fmt.Sprintf("entry parameter `%s` binds the task capability `%s`", p.Name, typeLabel(p.Type)),
-				"the C backend does not implement the deterministic task scheduler; run the program with `belay run`")
+				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
+				"run the program with `belay run`")
 		}
 		caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 	}
@@ -271,10 +273,14 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	return b.String(), nil
 }
 
-// capParam is one entry-point capability binding.
+// capParam is one entry-point binding. A capability binds a gym handle; a
+// Principal binds the runtime's minted identity proof (role + write bit).
 type capParam struct {
-	kind  string
-	label string
+	kind      string
+	label     string
+	principal bool
+	role      string
+	write     bool
 }
 
 // namespace is one `Type.method(...)` call lowered to a C function by
@@ -588,15 +594,6 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 		return findHoleExpr(x.Where)
 	}
 	return nil
-}
-
-func foreignNames(prog *interp.Program) []string {
-	names := make([]string, 0, len(prog.Foreigns))
-	for name := range prog.Foreigns {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // emitFn lowers one Belay function. Every subexpression is materialized into a
@@ -1180,6 +1177,19 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 				return fe.enumConstruction(x, t, rest)
 			}
 		}
+		// C1-1b: a declared foreign lowers to the honest pending limit. The
+		// arguments are still evaluated left to right first: interp.callForeign
+		// evaluates them before the seam, so their effects and fuel must happen
+		// even though the call itself cannot cross. The runtime dies naming
+		// C1-2; it never fabricates a reply (representation-level forgery) and
+		// the declaration itself emitted no code, so an unused foreign is free.
+		if _, ok := fe.prog.Foreigns[callee.Name]; ok {
+			fe.args(x.Args)
+			t := fe.temp()
+			fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_foreign_pending(g, %s, %d, %d);\n",
+				t, cString(callee.Name), x.Line, x.Col)
+			return t
+		}
 		head, rest, tail := splitSymbol(callee.Name)
 		if recv, ok := fe.env[head]; ok {
 			if !tail {
@@ -1452,10 +1462,30 @@ func emitMain(w *strings.Builder, entry *interp.Func, caps []capParam, seed int6
 	w.WriteString("int main(void) {\n")
 	w.WriteString("  bel_gym g;\n")
 	fmt.Fprintf(w, "  bel_gym_init(&g, INT64_C(%d));\n", seed)
+	// C1-1b: bind identity BEFORE the entry call, in parameter order, so the
+	// mint receipt (printed by the runtime mint) precedes any body output —
+	// exactly the interpreter's harness-boundary order. A compiled program with
+	// no Principal entry parameter emits none of these lines, so every golden C
+	// file is unchanged.
+	for i, c := range caps {
+		if !c.principal {
+			continue
+		}
+		write := 0
+		if c.write {
+			write = 1
+		}
+		fmt.Fprintf(w, "  bel_val principal%d = bel_rt_principal_bind(&g, %s, %d, %d, %d);\n",
+			i, cString(c.role), write, entry.Line, entry.Col)
+	}
 	extra := ""
 	if len(caps) > 0 {
 		parts := make([]string, len(caps))
 		for i, c := range caps {
+			if c.principal {
+				parts[i] = fmt.Sprintf("principal%d", i)
+				continue
+			}
 			kind := c.kind
 			if kind == "" {
 				kind = "missing"

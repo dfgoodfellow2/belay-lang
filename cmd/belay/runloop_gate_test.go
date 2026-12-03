@@ -22,7 +22,7 @@ import (
 // world provides, and handlers returning `Result<state, _>`. Every check row
 // passes, so this is exactly the program `run` executes (IT5-2b-iii) and
 // `serve` hosts against a live stream (IT5-3b), while build keeps its honest
-// refusal (the C-1 identity arc).
+// refusal (the runloop is a later chain link in the C tier).
 const runloopGateGreenProgram = `module orders exposing (boot, place, paid)
 
 enum OrderMsg {
@@ -124,7 +124,7 @@ func requireRunloopBuildRefusal(t *testing.T, code int, stdout, stderr string) {
 	}
 	joined := strings.Join(e.Hints, "\n")
 	for _, want := range []string{
-		"the C tier does not compile runloops yet (the C-1 identity arc)",
+		"the runloop lowering is a later chain link in the C tier (identity landed at C1-1; the loop follows the subprocess harness, C1-2)",
 		"`belay run --events <file>`",
 		"`belay serve --loop-events <file>`",
 	} {

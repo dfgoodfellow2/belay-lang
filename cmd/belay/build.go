@@ -18,8 +18,8 @@ import (
 //
 // Exit codes follow the driver's split: 0 success, 1 I/O or environment
 // failure (no C compiler), 2 a program error (parse/check, E_HOLE, E_BUILD for
-// foreigns or a failing compiler). Compiler stderr is attached to E_BUILD as a
-// hint, so a backend bug is diagnosable from JSON.
+// out-of-fragment programs or a failing compiler). Compiler stderr is attached
+// to E_BUILD as a hint, so a backend bug is diagnosable from JSON.
 func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -51,17 +51,18 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// and spawn requirements, M34 discharge, GET-route write safety, and
 	// E_NO_CAP are enforced before lowering.
 	//
-	// TR-5: build is deliberately NOT a data door. The C backend takes no
-	// foreigns (it refuses every one with E_BUILD), so there is no scope claim
-	// and no BELAY_GRANTS grant to resolve; requiring a tier/key here would
-	// demand attestation for a binary that can never carry a data claim. The
+	// TR-5: build is deliberately NOT a data door. The C backend compiles a
+	// foreign DECLARATION but cannot CALL one: a compiled call dies at runtime
+	// naming C1-2 (the subprocess harness port). No foreign therefore executes
+	// through a compiled binary, so there is no scope claim to resolve and no
+	// BELAY_GRANTS grant to load; requiring a tier/key here would demand
+	// attestation for a binary that cannot carry a data claim. The
 	// world-deployment validation still runs through gateProject.
 	//
-	// AllowUnauditedTrusted preserves the old build intent: the C backend
-	// takes no foreigns at all and refuses every one with E_BUILD, so audit
-	// trust is moot for build. Accepting any tier here lets the backend's
-	// foreign refusal stay the single, honest diagnostic and keeps build from
-	// emitting an audit hint advertising a flag it does not accept (M30).
+	// AllowUnauditedTrusted preserves the old build intent: audit trust is moot
+	// for build because no foreign executes in the compiled tier. Accepting any
+	// tier here keeps build from emitting an audit hint advertising a flag it
+	// does not accept (M30).
 	project := gateProject(sources, "demo", check.ProjectOptions{
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: true,

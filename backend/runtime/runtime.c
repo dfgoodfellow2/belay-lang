@@ -1802,6 +1802,27 @@ bel_val bel_rt_hole(bel_gym *g, int line, int col) {
     return bel_unit(NULL);
 }
 
+/* The compiled tier's honest pending limit for a called foreign. WHY die rather
+ * than return: the runtime has no subprocess protocol, and a fabricated value
+ * would be a forged foreign reply — representation-level forgery. WHY compile at
+ * all: an unused declaration emits no call, so the compiler stays honest about
+ * what it can lower while a real call names exactly the missing link (C1-2, the
+ * subprocess harness port). The message is stable so a parity fixture can pin
+ * it. */
+bel_val bel_rt_foreign_pending(bel_gym *g, const char *name, int line, int col) {
+    char msg[256];
+    const char *hints[3];
+    snprintf(msg, sizeof msg,
+             "foreign `%s` requires the subprocess harness (C1-2) — the compiled tier cannot call foreigns yet",
+             name == NULL ? "" : name);
+    hints[0] = "a foreign runs through the sandboxed harness, a subprocess protocol this runtime does not host";
+    hints[1] = "the declaration compiles; only a call is pending, so an unused foreign costs nothing";
+    hints[2] = "`belay run` executes the foreign today; C1-2 ports the subprocess harness";
+    bel_die("E_FOREIGN", line, col, msg, hints, 3);
+    (void)g;
+    return bel_unit(NULL);
+}
+
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
                      int col) {
     char msg[256];

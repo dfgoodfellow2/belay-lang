@@ -406,6 +406,11 @@ func principalWriteFlag(t *syntax.Type) bool {
 	return mode.Kind == syntax.TypeName && mode.Name == "Write"
 }
 
+// PrincipalWrite is the exported form of principalWriteFlag for the build
+// gate. The emitter consults the SAME annotation the interpreter does, so the
+// compiled entry binder mints exactly the identity `belay run` would.
+func PrincipalWrite(t *syntax.Type) bool { return principalWriteFlag(t) }
+
 // Bindable reports whether the gym can bind a parameter of this type: a
 // capability head or interface the selected world provides. M26: an undeclared
 // `*Capability` head is NOT bindable. The old M2 fallback bound it by name
