@@ -814,11 +814,38 @@ typedef bel_val (*bel_loop_arm_fn)(bel_gym *g, bel_val state, bel_val *payloads,
  * charges the call-entry tick before invoking it. */
 typedef bel_val (*bel_loop_init_fn)(bel_gym *g, int line, int col);
 
+/* C3-4: the per-arm payload DESCRIPTORS. The static trace binds payloads at
+ * compile time (the emitter knows every type), but the live serve path reads
+ * JSON lines at run time and must bind them generically. Rather than teach the
+ * generated C a second binder, the dispatch table carries the type shape of
+ * each arm: one descriptor per declared payload, in declaration order, with the
+ * JSON field name. `elem` is non-NULL only for BEL_PAYLOAD_LIST and describes
+ * the element type (nested lists are a chain of descriptors). Tainted<T> is
+ * static-only at run time, so the emitter unwraps it and no TAINTED kind
+ * exists: the descriptor is exactly the runtime shape. */
+typedef enum {
+    BEL_PAYLOAD_INT = 0,
+    BEL_PAYLOAD_STRING = 1,
+    BEL_PAYLOAD_BOOL = 2,
+    BEL_PAYLOAD_TIME = 3,
+    BEL_PAYLOAD_LIST = 4
+} bel_payload_kind;
+
+typedef struct bel_loop_payload_desc {
+    bel_payload_kind kind;            /* the runtime shape to bind */
+    const char *name;                 /* JSON field name; NULL for list elems */
+    const struct bel_loop_payload_desc *elem; /* LIST element, else NULL */
+} bel_loop_payload_desc;
+
 typedef struct bel_loop_dispatch_entry {
     const char *variant;        /* the bare inbox variant, e.g. "Placed" */
     const char *principal_role; /* role to mint, or NULL when the handler takes
                                  * no leading Principal */
     bel_loop_arm_fn arm_fn;     /* the emitted handler wrapper */
+    const bel_loop_payload_desc *payloads; /* declaration-order descriptors, or
+                                            * NULL when the arm takes none */
+    int npayloads;              /* the descriptor count (payloads may be NULL
+                                 * only when this is 0) */
 } bel_loop_dispatch_entry;
 
 /* One event in the input trace. Payloads are already typed Values: the
@@ -878,6 +905,70 @@ int bel_rt_loop_fold_result(bel_gym *g, bel_val res, bel_val *state, int line,
 bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
                                  const bel_loop_trace_event *events, int nevents,
                                  FILE *out);
+
+/* ------------------------------------------------------------------ */
+/* C3-4: the live loop host (the serve substrate)                      */
+/* ------------------------------------------------------------------ */
+/* A host is one long-lived loop: it owns its scheduler, its live inbox, and the
+ * folded state, initialized ONCE from the spec (the init runs at new, exactly
+ * bel_rt_loop_run's init). The serve tick feeds it; the host pumps. There is no
+ * second init and no re-entry: a host handles many events over the listener's
+ * lifetime.
+ *
+ * Backpressure never drops. The inbox is bounded by the loop's declared
+ * capacity, so feed pumps already-admitted events when it finds the inbox FULL
+ * and retries the push. That pump is single-threaded and safe: the same caller
+ * owns the scheduler, so the only work it can do is the program's own. A feed
+ * whose variant is the reserved "Shutdown" is admitted like any event; when it
+ * leaves the FIFO it stops admission and the pump takes the bounded drain.
+ * bel_rt_loop_host_shutdown is the process-stop seam: it closes the inbox the
+ * way the interpreter's harness does, leaving admitted events for the drain.
+ *
+ * pump_live dispatches ahead-of-Shutdown events. Only after a Shutdown marker
+ * (or a close) does it take the bounded drain, the settle, and the outcome
+ * render — byte-identical to bel_rt_loop_run. It returns 1 once the loop has
+ * completed (and rendered), 0 while it is still live. A later call is
+ * idempotent: the outcome is rendered once and the loop stays done. */
+typedef struct bel_loop_host bel_loop_host;
+
+bel_loop_host *bel_rt_loop_host_new(bel_gym *g, const bel_runloop_spec *spec);
+void bel_rt_loop_host_free(bel_loop_host *h);
+
+/* Admit one event. The host COPIES the payloads (a bel_val is a value), so the
+ * caller's array may die when feed returns. Returns ADMITTED, or STOPPED when
+ * the loop has shut down (the caller logs/skips, matching the stream reader).
+ * FULL is never returned: feed pumps to make room, then retries. */
+bel_admission bel_rt_loop_host_feed(bel_loop_host *h, const char *variant,
+                                    const bel_val *payloads, int np);
+
+/* Run the loop forward as far as the queued events allow. Returns 1 when the
+ * loop is done (Shutdown or close was observed and the drain/settle/render
+ * completed), 0 while live. `out` NULL means stdout at render time. */
+int bel_rt_loop_host_pump_live(bel_loop_host *h, FILE *out);
+
+/* The process-stop seam: mark Shutdown by closing the inbox. Idempotent. */
+void bel_rt_loop_host_shutdown(bel_loop_host *h);
+
+int bel_rt_loop_host_done(const bel_loop_host *h);
+bel_val bel_rt_loop_host_state(const bel_loop_host *h);
+
+/* ------------------------------------------------------------------ */
+/* C3-4: the generic JSON event binder                                */
+/* ------------------------------------------------------------------ */
+/* Bind one --loop-events line into a typed event, using the arm's descriptors.
+ * The line shape is the run door's: {"variant": "...", "fields": {...}}.
+ * Int/String/Bool/Time bind directly; List binds elementwise through its
+ * descriptor chain. This is NON-FATAL by contract: a malformed line, a missing
+ * field, or a wrong shape returns -1 and writes a human message retrievable
+ * from bel_rt_json_bind_last_error. The caller logs the message and skips the
+ * line, exactly the Go reader's "line N: ... (line skipped)" discipline. On
+ * success (0), out_event owns a malloc'd variant string and payload array:
+ * release both with bel_rt_json_bind_event_free. */
+int bel_rt_json_bind_loop_event(const bel_loop_payload_desc *descs, int ndescs,
+                                const char *line_json,
+                                bel_loop_trace_event *out_event);
+void bel_rt_json_bind_event_free(bel_loop_trace_event *event);
+const char *bel_rt_json_bind_last_error(void);
 
 /* ------------------------------------------------------------------ */
 /* C3-3: the opaque session store (D-SESS)                             */
@@ -1122,6 +1213,17 @@ int bel_rt_serve_run(bel_serve_server *srv);
 /* Graceful stop: the loop finishes the in-flight connection, then exits at the
  * next poll boundary. Idempotent and safe to call from a dispatch handler. */
 void bel_rt_serve_stop(bel_serve_server *srv);
+
+/* C3-4: the serve tick hook — the stream advances the loop. The hook is called
+ * at the TOP of each poll iteration, BEFORE the listener is polled, so a tick
+ * that feeds and pumps the loop cannot be starved by a busy listener. It
+ * returns nonzero once the loop has shut down; the runtime then stops calling
+ * it, but the LISTENER KEEPS RUNNING — a loop Shutdown ends the stream, not the
+ * server, exactly the interpreter's --serve + --loop-events behaviour. `ctx` is
+ * opaque to the runtime. Passing hook == NULL clears the hook. */
+typedef int (*bel_serve_tick_fn)(void *ctx);
+void bel_rt_serve_set_tick(bel_serve_server *srv, bel_serve_tick_fn hook,
+                           void *ctx);
 
 /* SIGINT/SIGTERM install a process-wide stop flag the loop polls, and SIGPIPE
  * is ignored. The flag is checked on every poll wakeup, so a signal is the

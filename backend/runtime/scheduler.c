@@ -668,6 +668,31 @@ static void loop_dispatch(bel_gym *g, bel_sched *sched,
     rec->ok = bel_rt_loop_fold_result(g, res, state, spec->line, spec->col);
 }
 
+/* loop_render is renderRunloopOutcome in C form. It is factored so the static
+ * trace runner and the live host render through ONE printer: the compiled tier's
+ * output parity is a byte claim, and two printers would be two chances to
+ * diverge. Callers pass the already-buffered records; nothing here runs handler
+ * code, which is why it is safe after the loop's effects. */
+static void loop_render(FILE *dst, const bel_runloop_spec *spec,
+                        const bel_loop_event_record *records, int nrecords,
+                        int drained, int settled) {
+    int i;
+    fprintf(dst, "runloop: %s\n", spec->name != NULL ? spec->name : "");
+    for (i = 0; i < nrecords; i++) {
+        const bel_loop_event_record *r = &records[i];
+        const char *role =
+            (r->principal_role != NULL && r->principal_role[0] != '\0')
+                ? r->principal_role
+                : "-";
+        fprintf(dst, "event: %s %s fuel %lld principal %s\n",
+                r->variant != NULL ? r->variant : "", r->ok ? "ok" : "err",
+                (long long)r->fuel, role);
+    }
+    fprintf(dst, "drained: %d\n", drained);
+    fprintf(dst, "settled: %d\n", settled);
+    fflush(dst);
+}
+
 bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
                                  const bel_loop_trace_event *events, int nevents,
                                  FILE *out) {
@@ -788,23 +813,345 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
     /* Buffer first, print last. renderRunloopOutcome emits the header, events,
      * drain and settle counts only after every handler effect, so the compiled
      * tier must too — this is the output-parity hinge. */
-    fprintf(dst, "runloop: %s\n", spec->name != NULL ? spec->name : "");
-    for (i = 0; i < nrecords; i++) {
-        const bel_loop_event_record *r = &result.events[i];
-        const char *role =
-            (r->principal_role != NULL && r->principal_role[0] != '\0')
-                ? r->principal_role
-                : "-";
-        fprintf(dst, "event: %s %s fuel %lld principal %s\n",
-                r->variant != NULL ? r->variant : "", r->ok ? "ok" : "err",
-                (long long)r->fuel, role);
-    }
-    fprintf(dst, "drained: %d\n", result.drained);
-    fprintf(dst, "settled: %d\n", result.settled);
-    fflush(dst);
+    loop_render(dst, spec, result.events, nrecords, result.drained,
+                result.settled);
 
     bel_rt_sched_restore_loop(sched, &mark);
     bel_inbox_free(inbox);
     bel_rt_sched_free(sched);
     return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* C3-4: the live loop host                                           */
+/* ------------------------------------------------------------------ */
+/* WHY a host and not repeated bel_rt_loop_run calls: a serve process lives
+ * across many events, and the interpreter's loop folds ONE state over its whole
+ * lifetime. The host therefore owns the scheduler, inbox, and folded state from
+ * new to free, and init runs exactly once — re-running init per event would
+ * reset the fold and diverge from `belay run`.
+ *
+ * A queued event's payloads are COPIED. The caller (the stream reader / the
+ * generated serve wiring) owns its payload array for only the duration of the
+ * feed call; the inbox may serve the event on a later pump, so a borrowed
+ * pointer would dangle. Variant strings are copied too and kept for the host's
+ * lifetime because the rendered record points at them. */
+
+typedef struct host_event {
+    bel_loop_trace_event tev;
+    bel_val *payloads; /* owned copy; NULL when np == 0 */
+} host_event;
+
+struct bel_loop_host {
+    bel_gym *gym;                  /* borrowed */
+    const bel_runloop_spec *spec;  /* borrowed; emitted static spec */
+    bel_sched *sched;              /* owned */
+    bel_inbox *inbox;              /* owned */
+    bel_loop_id loop;
+    bel_loop_mark mark;
+    bel_val state;                 /* the fold */
+    bel_loop_event_record *records;
+    int nrecords, caprecords;
+    char **variants;               /* owned variant strings, lifetime of host */
+    int nvariants, capvariants;
+    int shutdown;
+    int done;
+    int rendered;
+    int drained;
+    int settled;
+};
+
+/* host_strdup exists because -std=c11 does not declare POSIX strdup; the host
+ * is the only scheduler-side duplicator, so one local helper keeps the TU
+ * self-contained rather than dipping into a feature-test macro. */
+static char *host_strdup(const char *s) {
+    size_t n;
+    char *p;
+
+    if (s == NULL) {
+        s = "";
+    }
+    n = strlen(s);
+    p = malloc(n + 1);
+    if (p == NULL) {
+        return NULL;
+    }
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+static void host_own_variant(bel_loop_host *h, const char *s) {
+    if (h->nvariants == h->capvariants) {
+        int cap = h->capvariants ? h->capvariants * 2 : 8;
+        char **next = realloc(h->variants, (size_t)cap * sizeof *next);
+        if (next == NULL) {
+            bel_rt_die("E_RUNTIME", "loop host: cannot grow the variant table");
+        }
+        h->variants = next;
+        h->capvariants = cap;
+    }
+    h->variants[h->nvariants] = host_strdup(s);
+    if (h->variants[h->nvariants] == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: cannot copy the event variant");
+    }
+    h->nvariants++;
+}
+
+/* host_record reserves the next outcome slot and returns it. The pointer is
+ * valid only until the next reservation, so callers fill it immediately. */
+static bel_loop_event_record *host_record(bel_loop_host *h) {
+    if (h->nrecords == h->caprecords) {
+        int cap = h->caprecords ? h->caprecords * 2 : 8;
+        bel_loop_event_record *next =
+            realloc(h->records, (size_t)cap * sizeof *next);
+        if (next == NULL) {
+            bel_rt_die("E_RUNTIME",
+                       "loop host: cannot grow the event record table");
+        }
+        h->records = next;
+        h->caprecords = cap;
+    }
+    return &h->records[h->nrecords++];
+}
+
+bel_loop_host *bel_rt_loop_host_new(bel_gym *g, const bel_runloop_spec *spec) {
+    bel_loop_host *h;
+    int capacity;
+
+    if (spec == NULL || spec->init == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: a host needs a spec and an init");
+    }
+    h = calloc(1, sizeof *h);
+    if (h == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: cannot allocate the host");
+    }
+    h->gym = g;
+    h->spec = spec;
+    h->sched = bel_rt_sched_new(g);
+    if (h->sched == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: cannot allocate the scheduler");
+    }
+    h->loop.name = spec->name;
+    /* withLoop for the host's whole life: every task a handler spawns carries
+     * the loop tag, which is the drain/settle join key. */
+    bel_rt_sched_with_loop(h->sched, &h->loop, &h->mark);
+
+    /* Init once, through the normal fn path: one call-entry tick, then the
+     * emitted init wrapper's body ticks. Identical to bel_rt_loop_run. */
+    bel_tick(g, spec->line, spec->col);
+    h->state = spec->init(g, spec->line, spec->col);
+
+    /* The live inbox must be able to hold at least one event, or feed's
+     * "pump then retry" could never make progress. A declared capacity below 1
+     * is clamped here rather than spinning; the bound still governs admission
+     * from the second event on. */
+    capacity = spec->capacity < 1 ? 1 : spec->capacity;
+    h->inbox = bel_inbox_new(capacity);
+    if (h->inbox == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: cannot allocate the inbox");
+    }
+    return h;
+}
+
+void bel_rt_loop_host_free(bel_loop_host *h) {
+    int i;
+    bel_loop_event ev;
+
+    if (h == NULL) {
+        return;
+    }
+    /* Queued events still own their payload copies. Serve the queue's storage
+     * through pop_ready so a host freed before Shutdown leaks nothing. */
+    while (bel_inbox_pop_ready(h->inbox, &ev) == BEL_POP_EVENT) {
+        host_event *he = ev.payload;
+        if (he != NULL) {
+            free(he->payloads);
+            free(he);
+        }
+    }
+    for (i = 0; i < h->nvariants; i++) {
+        free(h->variants[i]);
+    }
+    free(h->variants);
+    free(h->records);
+    bel_rt_sched_restore_loop(h->sched, &h->mark);
+    bel_inbox_free(h->inbox);
+    bel_rt_sched_free(h->sched);
+    free(h);
+}
+
+/* host_pump_events dispatches queued events up to (but not through) Shutdown.
+ * It returns 1 when the loop must move to the drain phase: a Shutdown marker
+ * was popped, or the inbox was closed by host_shutdown. 0 means the queue ran
+ * dry while still live — the caller keeps the loop open. */
+static int host_pump_events(bel_loop_host *h) {
+    for (;;) {
+        bel_loop_event ev;
+        host_event *he;
+        bel_pop_status st = bel_inbox_pop(h->inbox, &ev);
+        if (st == BEL_POP_CLOSED) {
+            return 1;
+        }
+        if (st != BEL_POP_EVENT) {
+            return 0;
+        }
+        he = ev.payload;
+        if (ev.variant != NULL && strcmp(ev.variant, "Shutdown") == 0) {
+            if (he != NULL) {
+                free(he->payloads);
+                free(he);
+            }
+            return 1;
+        }
+        loop_dispatch(h->gym, h->sched, h->spec, &he->tev, &h->state,
+                      host_record(h));
+        free(he->payloads);
+        free(he);
+    }
+}
+
+/* host_pump_complete runs the post-Shutdown phase: the bounded drain (repeated
+ * Shutdown markers are skipped and not counted), the settle, and the counts.
+ * It is the clause-for-clause tail of bel_rt_loop_run. */
+static void host_pump_complete(bel_loop_host *h) {
+    int drained = 0;
+
+    for (;;) {
+        bel_loop_event ev;
+        host_event *he;
+        bel_pop_status st = bel_inbox_pop_ready(h->inbox, &ev);
+        if (st != BEL_POP_EVENT) {
+            break;
+        }
+        he = ev.payload;
+        if (ev.variant != NULL && strcmp(ev.variant, "Shutdown") == 0) {
+            if (he != NULL) {
+                free(he->payloads);
+                free(he);
+            }
+            continue;
+        }
+        if (drained >= h->spec->drain) {
+            char msg[320];
+            snprintf(msg, sizeof msg,
+                     "runloop `%s`: the bounded drain exceeded `at_most(%d)` "
+                     "(%d drained)",
+                     h->spec->name != NULL ? h->spec->name : "", h->spec->drain,
+                     drained);
+            if (he != NULL) {
+                free(he->payloads);
+                free(he);
+            }
+            bel_rt_die_at("E_DRAIN_EXCEEDED", h->spec->line, h->spec->col, msg);
+        }
+        drained++;
+        loop_dispatch(h->gym, h->sched, h->spec, &he->tev, &h->state,
+                      host_record(h));
+        free(he->payloads);
+        free(he);
+    }
+    h->drained = drained;
+    bel_rt_sched_settle(h->sched, &h->loop, h->spec->capacity, h->spec->line,
+                        h->spec->col);
+    h->settled = bel_rt_sched_children_count(h->sched, &h->loop);
+}
+
+bel_admission bel_rt_loop_host_feed(bel_loop_host *h, const char *variant,
+                                    const bel_val *payloads, int np) {
+    host_event *he;
+    bel_loop_event ev;
+
+    if (h == NULL) {
+        return BEL_INBOX_STOPPED;
+    }
+    if (h->shutdown || h->done) {
+        return BEL_INBOX_STOPPED;
+    }
+    if (np < 0) {
+        np = 0;
+    }
+    he = calloc(1, sizeof *he);
+    if (he == NULL) {
+        bel_rt_die("E_RUNTIME", "loop host: cannot allocate the queued event");
+    }
+    if (np > 0) {
+        he->payloads = malloc((size_t)np * sizeof *he->payloads);
+        if (he->payloads == NULL) {
+            bel_rt_die("E_RUNTIME",
+                       "loop host: cannot copy the event payloads");
+        }
+        memcpy(he->payloads, payloads, (size_t)np * sizeof *he->payloads);
+    }
+    /* Own the variant for the host's lifetime: the rendered record points at
+     * it, and rendering happens after the event's own storage is gone. */
+    host_own_variant(h, variant);
+    he->tev.variant = h->variants[h->nvariants - 1];
+    he->tev.payloads = he->payloads;
+    he->tev.np = np;
+
+    ev.variant = he->tev.variant;
+    ev.payload = he;
+    for (;;) {
+        bel_admission adm = bel_inbox_push(h->inbox, ev);
+        if (adm != BEL_INBOX_FULL) {
+            if (adm != BEL_ADMITTED) {
+                free(he->payloads);
+                free(he);
+            }
+            return adm;
+        }
+        /* Backpressure, never a drop: dispatch already-admitted events so the
+         * FIFO makes room, then retry this push. Single-threaded, so this is
+         * the program's own work, not a wait on another producer. */
+        if (host_pump_events(h)) {
+            /* Shutdown (or close) reached while making room: this event can
+             * never be admitted, and admitting it past the marker would break
+             * the drain's ordering. */
+            free(he->payloads);
+            free(he);
+            return BEL_INBOX_STOPPED;
+        }
+    }
+}
+
+int bel_rt_loop_host_pump_live(bel_loop_host *h, FILE *out) {
+    FILE *dst = out != NULL ? out : stdout;
+
+    if (h == NULL) {
+        return 1;
+    }
+    if (!h->done) {
+        if (host_pump_events(h)) {
+            host_pump_complete(h);
+            h->done = 1;
+        }
+    }
+    if (h->done && !h->rendered) {
+        loop_render(dst, h->spec, h->records, h->nrecords, h->drained,
+                    h->settled);
+        h->rendered = 1;
+    }
+    return h->done;
+}
+
+void bel_rt_loop_host_shutdown(bel_loop_host *h) {
+    if (h == NULL) {
+        return;
+    }
+    /* The process-stop seam is the interpreter's harness close: stop admission,
+     * keep admitted events for the drain. A fed Shutdown marker reaches the same
+     * place when it is popped. */
+    h->shutdown = 1;
+    bel_inbox_close(h->inbox);
+}
+
+int bel_rt_loop_host_done(const bel_loop_host *h) {
+    return h != NULL && h->done;
+}
+
+bel_val bel_rt_loop_host_state(const bel_loop_host *h) {
+    if (h == NULL) {
+        return bel_unit(NULL);
+    }
+    return h->state;
 }

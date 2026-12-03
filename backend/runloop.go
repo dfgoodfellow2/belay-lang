@@ -51,10 +51,101 @@ type loopLowering struct {
 	initFn   string
 	initArgs []string // C expressions for the init call's literal arguments
 	arms     []loopArm
+	armDescs [][]*loopPayloadDesc // parallel to arms: each arm's payload shape
 	capacity int
 	drain    int
 	line     int
 	col      int
+}
+
+// loopPayloadDesc is the compile-time shape of one arm payload: the runtime
+// bel_loop_payload_desc in Go form. The live serve path binds JSON with these,
+// so they must be exactly the runtime shape (Int/String/Bool/Time/List, with
+// Tainted<T> unwrapped). `name` is the JSON field name; list elements carry no
+// name (the descriptor's NULL). `cname` is assigned when the descriptor is
+// emitted, so nested list elements declare before the parents that point at
+// them.
+type loopPayloadDesc struct {
+	kind  string
+	name  string
+	elem  *loopPayloadDesc
+	cname string
+}
+
+// payloadDescOf derives one arm's payload descriptors from the inbox case's
+// declared types and names — the same sources the interpreter's
+// bindEventPayload reads, so the compiled binder cannot drift from `belay run`.
+// The field name is PayloadNames[k] when declared, else the bare variant (the
+// interpreter's own fallback).
+func payloadDescOf(prog *interp.Program, rl *interp.RunloopInfo, arm loopArm) ([]*loopPayloadDesc, error) {
+	var names []string
+	if prog != nil && rl != nil {
+		if ti := prog.Types[rl.Inbox]; ti != nil {
+			if ci := ti.Case(arm.variant); ci != nil {
+				names = ci.PayloadNames
+			}
+		}
+	}
+	descs := make([]*loopPayloadDesc, 0, len(arm.payloads))
+	for k, pt := range arm.payloads {
+		name := arm.variant
+		if k < len(names) && names[k] != "" {
+			name = names[k]
+		}
+		d, err := payloadDescForType(pt, name, arm.variant, k, rl)
+		if err != nil {
+			return nil, err
+		}
+		descs = append(descs, d)
+	}
+	return descs, nil
+}
+
+// payloadDescForType maps one declared type to the runtime descriptor shape.
+// Nested lists recurse through elem; every other bindable type is a leaf. An
+// unbindable type is the same honest E_BUILD loopPayloadBinder.value reports,
+// so a serve program cannot advertise a descriptor its binder cannot fill.
+func payloadDescForType(pt *syntax.Type, name, variant string, index int, rl *interp.RunloopInfo) (*loopPayloadDesc, error) {
+	line, col := 1, 1
+	if rl != nil {
+		line, col = rl.Line, rl.Col
+	}
+	if pt == nil {
+		return nil, belayerr.Build(line, col,
+			"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" has no declared type",
+			"the inbox enum declares every payload; this is an internal seam")
+	}
+	if pt.Kind == syntax.TypeName {
+		if len(pt.Args) == 0 {
+			switch pt.Name {
+			case "Int":
+				return &loopPayloadDesc{kind: "BEL_PAYLOAD_INT", name: name}, nil
+			case "String":
+				return &loopPayloadDesc{kind: "BEL_PAYLOAD_STRING", name: name}, nil
+			case "Bool":
+				return &loopPayloadDesc{kind: "BEL_PAYLOAD_BOOL", name: name}, nil
+			case "Time":
+				return &loopPayloadDesc{kind: "BEL_PAYLOAD_TIME", name: name}, nil
+			}
+		} else {
+			switch pt.Name {
+			case "Tainted":
+				// Taint is static-only at run time: the descriptor is the inner
+				// shape, exactly the runtime value.
+				return payloadDescForType(pt.Args[0], name, variant, index, rl)
+			case "List":
+				elem, err := payloadDescForType(pt.Args[0], "", variant, index, rl)
+				if err != nil {
+					return nil, err
+				}
+				return &loopPayloadDesc{kind: "BEL_PAYLOAD_LIST", name: name, elem: elem}, nil
+			}
+		}
+	}
+	return nil, belayerr.Build(line, col,
+		"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" has type `"+pt.String()+"`, which the live binder cannot bind",
+		"bindable payloads are Int, String, Bool, Time, Tainted<T>, and List<T>",
+		"the serve path binds JSON through these descriptors")
 }
 
 // deriveRunloop turns the interpreter's RunloopInfo into the lowering, reading
@@ -108,7 +199,12 @@ func deriveRunloop(index int, prog *interp.Program, rl *interp.RunloopInfo) (*lo
 			if ci := ti.Case(variant); ci != nil {
 				la.payloads = ci.PayloadTypes
 			}
+			descs, derr := payloadDescOf(prog, rl, la)
+			if derr != nil {
+				return nil, derr
+			}
 			ll.arms = append(ll.arms, la)
+			ll.armDescs = append(ll.armDescs, descs)
 		}
 	}
 
@@ -213,21 +309,56 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 	fmt.Fprintf(w, "  return %s(g, line, col%s);\n", fnCName(ll.initFn), initArgs)
 	w.WriteString("}\n\n")
 
+	// The per-arm payload descriptors. Nested list elements must be declared
+	// before the descriptors that point at them, so each arm's shape is emitted
+	// post-order (child first, then parent) and only then the top-level array.
+	// The emitted C names are stable: tests and the dispatch table key on them.
+	for i := range ll.arms {
+		descs := ll.armDescs[i]
+		if len(descs) == 0 {
+			continue
+		}
+		counter := 0
+		var walk func(d *loopPayloadDesc)
+		walk = func(d *loopPayloadDesc) {
+			if d.elem != nil {
+				walk(d.elem)
+			}
+			d.cname = fmt.Sprintf("bel_loop_%d_arm_%d_d%d", ll.index, i, counter)
+			counter++
+			fmt.Fprintf(w, "static const bel_loop_payload_desc %s = {%s, %s, %s};\n",
+				d.cname, d.kind, descName(d), descElem(d))
+		}
+		for _, d := range descs {
+			walk(d)
+		}
+		fmt.Fprintf(w, "static const bel_loop_payload_desc bel_loop_%d_arm_%d_payloads[] = {\n", ll.index, i)
+		for _, d := range descs {
+			fmt.Fprintf(w, "  {%s, %s, %s},\n", d.kind, descName(d), descElem(d))
+		}
+		w.WriteString("};\n\n")
+	}
+
 	// The dispatch table. WHY there is no write flag: bel_loop_dispatch_entry
-	// carries only variant, principal_role, and arm_fn. The runner mints every
-	// per-event Principal with write=0. The declaration's write authority is a
-	// C-3 store concern; adding a field here would invent a bit the runtime
-	// never reads (and would silently disagree with the interpreter).
+	// carries variant, principal_role, arm_fn, and the payload descriptors. The
+	// runner mints every per-event Principal with write=0. The declaration's
+	// write authority is a C-3 store concern; adding a field here would invent a
+	// bit the runtime never reads (and would silently disagree with the
+	// interpreter).
 	fmt.Fprintf(w, "/* Write authority is not in this table: the runtime mints each\n")
 	fmt.Fprintf(w, " * per-event Principal with write=0. The C-3 store decides it. */\n")
 	fmt.Fprintf(w, "static const bel_loop_dispatch_entry bel_loop_%d_dispatch[] = {\n", ll.index)
-	for _, arm := range ll.arms {
+	for i, arm := range ll.arms {
 		role := "NULL"
 		if arm.role != "" {
 			role = cString(arm.role)
 		}
-		fmt.Fprintf(w, "  {%s, %s, bel_loop_%d_arm_%d},\n",
-			cString(arm.variant), role, ll.index, indexOfArm(ll, arm))
+		payloads := "NULL"
+		if len(ll.armDescs[i]) > 0 {
+			payloads = fmt.Sprintf("bel_loop_%d_arm_%d_payloads", ll.index, i)
+		}
+		fmt.Fprintf(w, "  {%s, %s, bel_loop_%d_arm_%d, %s, %d},\n",
+			cString(arm.variant), role, ll.index, i, payloads, len(ll.armDescs[i]))
 	}
 	w.WriteString("};\n\n")
 
@@ -238,14 +369,20 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 	return nil
 }
 
-// indexOfArm returns the position of arm in ll.arms (identity by value fields).
-func indexOfArm(ll *loopLowering, arm loopArm) int {
-	for i := range ll.arms {
-		if ll.arms[i].variant == arm.variant && ll.arms[i].handler == arm.handler {
-			return i
-		}
+// descName renders a descriptor's JSON field name, or NULL for list elements.
+func descName(d *loopPayloadDesc) string {
+	if d.name == "" {
+		return "NULL"
 	}
-	return 0
+	return cString(d.name)
+}
+
+// descElem renders a descriptor's element pointer, or NULL for a leaf.
+func descElem(d *loopPayloadDesc) string {
+	if d.elem == nil {
+		return "NULL"
+	}
+	return "&" + d.elem.cname
 }
 
 // normalizeLoopEvents returns the trace the loop main must bake, appending the

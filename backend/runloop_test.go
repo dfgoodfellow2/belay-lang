@@ -204,8 +204,8 @@ func TestRunloopPrincipalLowersPayloadProof(t *testing.T) {
 		// The plain arm: state then payload at payloads[0], no proof.
 		"return fn_on_shipped(g, line, col, state, payloads[0]);",
 		// The declaration's role is what the table mints.
-		`{"Placed", "Clerk", bel_loop_0_arm_0}`,
-		`{"Shipped", NULL, bel_loop_0_arm_1}`,
+		`{"Placed", "Clerk", bel_loop_0_arm_0, bel_loop_0_arm_0_payloads, 1}`,
+		`{"Shipped", NULL, bel_loop_0_arm_1, bel_loop_0_arm_1_payloads, 1}`,
 	} {
 		if !strings.Contains(csrc, want) {
 			t.Errorf("emitted C missing %q:\n%s", want, csrc)

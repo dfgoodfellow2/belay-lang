@@ -1486,6 +1486,279 @@ bel_val bel_rt_foreign_decode_response(const char *json, const char *name,
 }
 
 /* ------------------------------------------------------------------ */
+/* C3-4: the generic JSON event binder                                */
+/* ------------------------------------------------------------------ */
+/* The live serve path reads JSONL lines at run time, so it cannot bake typed
+ * payload locals the way the static trace does (runloop.go). The dispatch
+ * table carries each arm's payload SHAPE as bel_loop_payload_desc; this binder
+ * walks that shape into typed Values. It is deliberately non-fatal: the stream
+ * reader logs and skips a bad line ("line N: ... skipped"), and the serve loop
+ * must survive it. Errors land in one static buffer, overwritten per call. */
+
+static char bind_last_error[512];
+
+const char *bel_rt_json_bind_last_error(void) {
+    return bind_last_error[0] == '\0' ? NULL : bind_last_error;
+}
+
+static void bind_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(bind_last_error, sizeof bind_last_error, fmt, ap);
+    va_end(ap);
+}
+
+/* bind_object_get is the last-key-wins member lookup. The parser preserves
+ * duplicate keys in order, and Go's json.Unmarshal into a map keeps the last,
+ * so the binder must too (exactly jto_val's object rule above). */
+static jvalue *bind_object_get(jvalue *obj, const char *key) {
+    long found = -1;
+    size_t i;
+    if (obj == NULL || obj->kind != J_OBJ || key == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < obj->n; i++) {
+        if (obj->keys[i] != NULL && strcmp(obj->keys[i], key) == 0) {
+            found = (long)i;
+        }
+    }
+    return found < 0 ? NULL : obj->items[found];
+}
+
+/* bind_int_text accepts the integer shapes a JSON reader can yield: an exact
+ * 64-bit integer, or an integral float (json.Unmarshal decodes every number as
+ * float64, so "2", "2.0", and "2e0" are all the Int 2). Full consumption is
+ * required in both passes, and the double fallback is range-checked BEFORE the
+ * cast so the conversion is never undefined. */
+static int bind_int_text(const char *text, int64_t *out) {
+    char *end = NULL;
+    long long n;
+    double d;
+
+    if (text == NULL) {
+        return 0;
+    }
+    errno = 0;
+    n = strtoll(text, &end, 10);
+    if (end != text && end != NULL && *end == '\0' && errno != ERANGE) {
+        *out = (int64_t)n;
+        return 1;
+    }
+    errno = 0;
+    end = NULL;
+    d = strtod(text, &end);
+    if (end == text || end == NULL || *end != '\0' || errno == ERANGE) {
+        return 0;
+    }
+    if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) {
+        return 0;
+    }
+    n = (long long)d;
+    if ((double)n != d) {
+        return 0;
+    }
+    *out = (int64_t)n;
+    return 1;
+}
+
+/* bind_json_value binds one JSON value against one descriptor. Lists recurse
+ * through their element descriptor chain, exactly loopPayloadBinder.value. The
+ * returned values own no arena (NULL = the GC tier); the caller's event free
+ * releases only the payload array and the variant string, which is the
+ * runtime's malloc-never-free value discipline. */
+static int bind_json_value(const bel_loop_payload_desc *d, jvalue *v,
+                           bel_val *out, const char *variant) {
+    int64_t n;
+
+    if (d == NULL || v == NULL || out == NULL) {
+        bind_error("event `%s`: invalid binding target", variant);
+        return -1;
+    }
+    switch (d->kind) {
+    case BEL_PAYLOAD_INT:
+        if (v->kind != J_NUM || !bind_int_text(v->text, &n)) {
+            bind_error("event `%s` field `%s` is not a 64-bit integer",
+                       variant, d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        *out = bel_int(NULL, n);
+        return 0;
+    case BEL_PAYLOAD_STRING:
+        if (v->kind != J_STR) {
+            bind_error("event `%s` field `%s` is not a JSON string", variant,
+                       d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        *out = bel_string(NULL, v->text != NULL ? v->text : "");
+        return 0;
+    case BEL_PAYLOAD_TIME:
+        if (v->kind != J_STR) {
+            bind_error("event `%s` field `%s` is not a Time string", variant,
+                       d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        *out = bel_string(NULL, v->text != NULL ? v->text : "");
+        return 0;
+    case BEL_PAYLOAD_BOOL:
+        if (v->kind != J_BOOL) {
+            bind_error("event `%s` field `%s` is not JSON true or false",
+                       variant, d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        *out = bel_bool(NULL, v->boolean);
+        return 0;
+    case BEL_PAYLOAD_LIST: {
+        bel_val *items = NULL;
+        size_t i;
+        int rc = 0;
+
+        if (d->elem == NULL) {
+            bind_error("event `%s` field `%s`: list has no element descriptor",
+                       variant, d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        if (v->kind != J_ARR) {
+            bind_error("event `%s` field `%s` is not a JSON array", variant,
+                       d->name != NULL ? d->name : "?");
+            return -1;
+        }
+        if (v->n > 0) {
+            items = xcalloc(v->n, sizeof *items);
+            for (i = 0; i < v->n; i++) {
+                if (bind_json_value(d->elem, v->items[i], &items[i],
+                                    variant) != 0) {
+                    rc = -1;
+                    break;
+                }
+            }
+        }
+        if (rc == 0) {
+            *out = bel_list(NULL, items, (int)v->n);
+        }
+        free(items);
+        return rc;
+    }
+    }
+    bind_error("event `%s`: unknown payload kind %d", variant, (int)d->kind);
+    return -1;
+}
+
+int bel_rt_json_bind_loop_event(const bel_loop_payload_desc *descs, int ndescs,
+                                const char *line_json,
+                                bel_loop_trace_event *out_event) {
+    jparser js;
+    jvalue *root = NULL;
+    jvalue *fields = NULL;
+    bel_val *payloads = NULL;
+    const char *variant = "";
+    int rc = -1;
+    int k;
+
+    bind_last_error[0] = '\0';
+    if (out_event == NULL) {
+        bind_error("event binder: no output event");
+        return -1;
+    }
+    memset(out_event, 0, sizeof *out_event);
+    if (line_json == NULL) {
+        bind_error("event binder: null line");
+        return -1;
+    }
+    if (ndescs < 0 || (ndescs > 0 && descs == NULL)) {
+        bind_error("event binder: invalid descriptor array");
+        return -1;
+    }
+
+    js.p = line_json;
+    js.end = line_json + strlen(line_json);
+    js.err = NULL;
+    js.depth = 0;
+    root = jparse_value(&js);
+    if (root == NULL) {
+        bind_error("invalid JSON: %s", js.err != NULL ? js.err : "invalid value");
+        goto done;
+    }
+    jskip(&js);
+    if (js.p != js.end) {
+        bind_error("invalid JSON: trailing data after the object");
+        goto done;
+    }
+    if (root->kind != J_OBJ) {
+        bind_error("event line is not a JSON object");
+        goto done;
+    }
+
+    /* The variant is the arm key; without it nothing can be bound. */
+    {
+        jvalue *v = bind_object_get(root, "variant");
+        if (v == NULL) {
+            bind_error("event line has no `variant`");
+            goto done;
+        }
+        if (v->kind != J_STR) {
+            bind_error("event `variant` is not a JSON string");
+            goto done;
+        }
+        variant = v->text != NULL ? v->text : "";
+    }
+
+    /* The run door's shape is {"variant": "...", "fields": {...}}. A flat line
+     * (payload fields at the top level, beside "variant") is also accepted so
+     * the binder survives both stream dialects; "fields" wins when present. */
+    fields = bind_object_get(root, "fields");
+    if (fields != NULL && fields->kind != J_OBJ) {
+        bind_error("event `%s`: `fields` is not a JSON object", variant);
+        goto done;
+    }
+    if (fields == NULL) {
+        fields = root;
+    }
+
+    if (ndescs > 0) {
+        payloads = xcalloc((size_t)ndescs, sizeof *payloads);
+        for (k = 0; k < ndescs; k++) {
+            jvalue *v;
+            if (descs[k].name == NULL) {
+                bind_error("event `%s`: payload descriptor %d has no field name",
+                           variant, k);
+                goto done;
+            }
+            v = bind_object_get(fields, descs[k].name);
+            if (v == NULL) {
+                bind_error("event `%s` is missing field `%s`", variant,
+                           descs[k].name);
+                goto done;
+            }
+            if (bind_json_value(&descs[k], v, &payloads[k], variant) != 0) {
+                goto done;
+            }
+        }
+    }
+
+    out_event->variant = xstrdup(variant);
+    out_event->payloads = payloads;
+    out_event->np = ndescs;
+    payloads = NULL;
+    rc = 0;
+
+done:
+    free(payloads);
+    jfree(root);
+    return rc;
+}
+
+void bel_rt_json_bind_event_free(bel_loop_trace_event *event) {
+    if (event == NULL) {
+        return;
+    }
+    free((char *)event->variant);
+    free(event->payloads);
+    event->variant = NULL;
+    event->payloads = NULL;
+    event->np = 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Landlock probe and shim ruleset                                     */
 /* ------------------------------------------------------------------ */
 
