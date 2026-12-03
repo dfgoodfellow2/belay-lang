@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"strings"
+
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -70,12 +72,68 @@ type RCSite struct {
 	Reason  string
 }
 
+// RCKind is the payload class a fresh aggregate allocates. It is a bitmask so a
+// branch (or a map, which owns two arrays) can name every class its value may
+// carry; the runtime's stash is keyed by the same distinction (C2-3).
+//
+// The classes follow the ELEMENT type, not the aggregate tag: a list and an enum
+// payload both hold `bel_val` slots (Items), while a map owns a keys array and a
+// parallel values array. A record owns a fields array, whose slots are structs
+// rather than values, so it is never interchangeable with a list.
+type RCKind uint8
+
+const (
+	// RCKindNone is the unknown class: a call result, a borrowed value, or a
+	// nullary enum case with no payload. No reuse is ever proved for it.
+	RCKindNone RCKind = 0
+	// RCKindFields is a record's `bel_field` array.
+	RCKindFields RCKind = 1 << 0
+	// RCKindItems is a list's (or enum payload's) `bel_val` array.
+	RCKindItems RCKind = 1 << 1
+	// RCKindKeys is a map's key array.
+	RCKindKeys RCKind = 1 << 2
+	// RCKindValues is a map's value array, parallel to Keys.
+	RCKindValues RCKind = 1 << 3
+)
+
+// Intersects reports whether two kind sets share a payload class. Reuse is
+// proved only when the dropped value's class and the next construction's class
+// intersect: a fields array is never handed to an items allocation.
+func (k RCKind) Intersects(o RCKind) bool { return k&o != 0 }
+
+// String renders a kind set for the analyzer's audit surface.
+func (k RCKind) String() string {
+	if k == RCKindNone {
+		return "none"
+	}
+	var parts []string
+	for _, p := range []struct {
+		bit  RCKind
+		name string
+	}{
+		{RCKindFields, "fields"},
+		{RCKindItems, "items"},
+		{RCKindKeys, "keys"},
+		{RCKindValues, "values"},
+	} {
+		if k&p.bit != 0 {
+			parts = append(parts, p.name)
+		}
+	}
+	return strings.Join(parts, "|")
+}
+
 // RCBody is the per-function, per-body verdict.
 type RCBody struct {
 	// Drops maps a top-level statement index to the binding names to drop
 	// immediately after that statement. A dead binding drops at its own
 	// defining index.
 	Drops map[int][]string
+	// Reuse marks the drops that are immediately followed by a fresh
+	// construction of the same payload class (C2-3). A marked drop lowers to
+	// bel_rc_reuse, which stashes the block for that construction instead of
+	// freeing it.
+	Reuse map[int]map[string]bool
 	// Dups is the set of SymExpr nodes at which emission must duplicate
 	// before the consuming use (all but the last use of a linear binding).
 	Dups map[*syntax.SymExpr]bool
@@ -94,6 +152,10 @@ type RCBinding struct {
 	Uses   []rcUse
 	Escape bool
 	Reason string
+	// Kind is the payload class set the binding's initializer allocates. It is
+	// inferred from the fresh-aggregate shape, never from a runtime value; a
+	// fresh-call result is unknown (RCKindNone) and never reuses.
+	Kind RCKind
 }
 
 type rcUse struct {
@@ -140,6 +202,7 @@ func AnalyzeRC(prog *interp.Program) []RCSummary {
 			ParamsBorrowed: true,
 			Body: RCBody{
 				Drops: make(map[int][]string),
+				Reuse: make(map[int]map[string]bool),
 				Dups:  make(map[*syntax.SymExpr]bool),
 			},
 		}
@@ -191,6 +254,7 @@ func summarizeRC(prog *interp.Program) map[string]*RCSummary {
 func analyzeRCFn(prog *interp.Program, fn *interp.Func, sums map[string]*RCSummary) RCSummary {
 	sum := RCSummary{Func: fn.Name, ParamsBorrowed: true, Body: RCBody{
 		Drops: make(map[int][]string),
+		Reuse: make(map[int]map[string]bool),
 		Dups:  make(map[*syntax.SymExpr]bool),
 	}}
 	if fn == nil || fn.Body == nil {
@@ -217,7 +281,8 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func, sums map[string]*RCSumma
 			// Shadowing in one body is not proved; leave both COUNT.
 			continue
 		}
-		b := &RCBinding{Name: st.Name, Stmt: i, Line: st.Line, Col: st.Col}
+		b := &RCBinding{Name: st.Name, Stmt: i, Line: st.Line, Col: st.Col,
+			Kind: freshKind(prog, nil, st.Value)}
 		bindings[st.Name] = b
 		tracked[st.Name] = true
 		trackedList = append(trackedList, b)
@@ -270,11 +335,32 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func, sums map[string]*RCSumma
 	// Finalize: only an escaped-free binding is dropped. Dups land on every
 	// consuming use except the last (the shared prefix); the last use consumes
 	// the original reference and the drop follows its statement.
+	//
+	// C2-3 adjacency: a drop whose NEXT top-level statement is a fresh
+	// construction of an intersecting payload class is a reuse site. The proof
+	// is the emitter's stage order (the drop is emitted after statement i, the
+	// construction evaluates during statement i+1), not anything about the
+	// values themselves, so it is decided here from the AST alone.
+	kinds := make(map[string]RCKind, len(trackedList))
+	for _, b := range trackedList {
+		kinds[b.Name] = b.Kind
+	}
+	adj := rcAdjacency{prog: prog, kinds: kinds}
+	markReuse := func(stmt int, name string, kind RCKind) {
+		if !adj.dropFollowedBySameKindAlloc(fn.Body, stmt, kind) {
+			return
+		}
+		if sum.Body.Reuse[stmt] == nil {
+			sum.Body.Reuse[stmt] = make(map[string]bool)
+		}
+		sum.Body.Reuse[stmt][name] = true
+	}
 	for _, b := range trackedList {
 		b.Uses = dedupeUses(b.Uses)
 		if len(b.Uses) == 0 {
 			// Dead binding: reclaim immediately after its definition.
 			sum.Body.Drops[b.Stmt] = append(sum.Body.Drops[b.Stmt], b.Name)
+			markReuse(b.Stmt, b.Name, b.Kind)
 			continue
 		}
 		if b.Escape {
@@ -297,6 +383,7 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func, sums map[string]*RCSumma
 			Class: lu.class, Reason: lu.reason,
 		})
 		sum.Body.Drops[last] = append(sum.Body.Drops[last], b.Name)
+		markReuse(last, b.Name, b.Kind)
 	}
 	return sum
 }
@@ -392,7 +479,27 @@ func (w *rcWalker) expr(e syntax.BodyExpr, escape bool, reason string) {
 		w.nestedExpr(x.Where)
 		w.nestedExpr(x.Body)
 	case *syntax.UpdateExpr:
-		w.expr(x.Recv, true, "constructor operand")
+		// THE UPDATE-RECEIVER RULING (C2-3-i). A record update READS its
+		// receiver: bel_record_with copies every field into the fresh record and
+		// the stored slots gain their own owner through bel_store_update, so the
+		// receiver's own block is never retained past the call. A last-use
+		// receiver is therefore consuming, and the finalize pass drops it after
+		// this statement — which is what makes `let b = a with …` a reuse site.
+		//
+		// THE RISK (documented, not hidden): the emitter stores values that may
+		// include the receiver itself (`{ a | self = a }`) or a child of it, so a
+		// naive "consume the receiver" rule could free a block a stored field
+		// still reads. Two runtime/analyzer guards carry that: a stored field
+		// goes through bel_store_update/bel_rc_dup, which raises the count, and
+		// bel_rc_reuse falls back to an ordinary decrement whenever rc > 1; and
+		// any alias of the receiver in the body marks it escape (Unproven), so no
+		// drop — and therefore no reuse — is emitted at all. The ASan
+		// shared/alias fixtures pin both guards.
+		//
+		// The ambient escape flag is propagated, not cleared: an update nested in
+		// a call argument or a branch body still escapes its receiver. Only a
+		// top-level consuming update may drop.
+		w.expr(x.Recv, escape, "update receiver")
 		for _, f := range x.Fields {
 			w.expr(f.Value, true, "constructor operand")
 		}
@@ -610,6 +717,136 @@ func bodyReturnsFresh(prog *interp.Program, sums map[string]*RCSummary, tracked 
 		return false
 	}
 	return isFreshValue(prog, sums, tracked, b.Result)
+}
+
+// rcAdjacency decides C2-3 site-directed reuse from the AST alone. A drop is a
+// reuse site when the very next top-level statement constructs a fresh
+// aggregate whose payload class intersects the dropped value's class: the
+// emitter's stage order (drop after statement i, construction during i+1) is
+// the proof, so no value flow analysis is needed. `kinds` carries the classes
+// of the body's tracked locals, so a branch that returns a tracked aggregate
+// can name the class it carries.
+type rcAdjacency struct {
+	prog  *interp.Program
+	kinds map[string]RCKind
+}
+
+// dropFollowedBySameKindAlloc reports whether the drop at statement `stmt` of
+// `body` is immediately followed by a fresh construction of an intersecting
+// payload class. Bounds are checked here because a last use may be the final
+// statement (there is then no construction to reuse into).
+func (a rcAdjacency) dropFollowedBySameKindAlloc(body *syntax.Body, stmt int, kind RCKind) bool {
+	if body == nil || kind == RCKindNone || stmt < 0 || stmt+1 >= len(body.Stmts) {
+		return false
+	}
+	return kind.Intersects(stmtFreshKind(a.prog, a.kinds, body, stmt+1))
+}
+
+// freshKind names the payload classes a fresh construction allocates. It is
+// deliberately conservative: a call result is RCKindNone (the callee's kind is
+// not in the summary), as is a nullary enum case (no payload array at all).
+// A branch unions its arms, because the taken arm decides which class the
+// construction actually mints.
+func freshKind(prog *interp.Program, kinds map[string]RCKind, e syntax.BodyExpr) RCKind {
+	switch x := e.(type) {
+	case nil:
+		return RCKindNone
+	case *syntax.ParenBodyExpr:
+		return freshKind(prog, kinds, x.Inner)
+	case *syntax.ListExpr:
+		return RCKindItems
+	case *syntax.MapExpr:
+		return RCKindKeys | RCKindValues
+	case *syntax.ComprehensionExpr:
+		return RCKindItems
+	case *syntax.UpdateExpr:
+		return RCKindFields
+	case *syntax.CallBodyExpr:
+		callee, ok := x.Callee.(*syntax.SymExpr)
+		if !ok || prog == nil {
+			return RCKindNone
+		}
+		if !stringsContainsDot(callee.Name) {
+			// Record construction: a declared non-enum type.
+			if t := prog.Types[callee.Name]; t != nil && !t.Enum {
+				return RCKindFields
+			}
+			return RCKindNone
+		}
+		head, rest, tail := splitSymbol(callee.Name)
+		if !tail || stringsContainsDot(rest) {
+			return RCKindNone
+		}
+		t := prog.Types[head]
+		if t == nil || !t.Enum {
+			return RCKindNone
+		}
+		cs := t.Case(rest)
+		if cs == nil || !cs.HasPayload {
+			return RCKindNone
+		}
+		return RCKindItems
+	case *syntax.SymExpr:
+		head, rest, tail := splitSymbol(x.Name)
+		if !tail {
+			// A tracked local carries the class of its initializer.
+			return kinds[head]
+		}
+		if prog == nil || stringsContainsDot(rest) {
+			return RCKindNone
+		}
+		// A dotted nullary enum case mints no payload array.
+		t := prog.Types[head]
+		if t == nil || !t.Enum {
+			return RCKindNone
+		}
+		if cs := t.Case(rest); cs != nil && !cs.HasPayload {
+			return RCKindNone
+		}
+		return RCKindNone
+	case *syntax.IfExpr:
+		return bodyResultKind(prog, kinds, x.Then) | bodyResultKind(prog, kinds, x.Else)
+	case *syntax.WhenExpr:
+		return bodyResultKind(prog, kinds, x.Then) | bodyResultKind(prog, kinds, x.Else)
+	case *syntax.DispatchStmt:
+		if len(x.Cases) == 0 {
+			return RCKindNone
+		}
+		var out RCKind
+		for _, c := range x.Cases {
+			out |= bodyResultKind(prog, kinds, c.Body)
+		}
+		return out
+	}
+	return RCKindNone
+}
+
+// bodyResultKind names the class a branch body's trailing value constructs. A
+// body without a result (or with no body at all, as in a one-armed `when`)
+// constructs nothing on that path, so it contributes RCKindNone.
+func bodyResultKind(prog *interp.Program, kinds map[string]RCKind, b *syntax.Body) RCKind {
+	if b == nil || !b.HasResult {
+		return RCKindNone
+	}
+	return freshKind(prog, kinds, b.Result)
+}
+
+// stmtFreshKind names the class of a statement's TOP-LEVEL fresh construction.
+// Only a `let` initializer or a discarded expression constructs at the point
+// the emitter reaches it; a branch or loop constructs conditionally (or many
+// times), so it is RCKindNone here. That is what keeps the reuse proof to the
+// straight-line adjacency the emitter can actually order.
+func stmtFreshKind(prog *interp.Program, kinds map[string]RCKind, body *syntax.Body, stmt int) RCKind {
+	if body == nil || stmt < 0 || stmt >= len(body.Stmts) {
+		return RCKindNone
+	}
+	st := &body.Stmts[stmt]
+	switch st.Kind {
+	case syntax.StmtLet, syntax.StmtExpr:
+		return freshKind(prog, kinds, st.Value)
+	default:
+		return RCKindNone
+	}
 }
 
 // calleeFuncName resolves a call's callee to a declared function name. It

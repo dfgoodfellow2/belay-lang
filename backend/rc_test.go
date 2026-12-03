@@ -338,9 +338,137 @@ fn main() -> Int
 	}
 }
 
-// A parameter is BORROWED: the caller owns it, so the callee neither tracks it
-// nor emits a drop. Dropping a parameter would free a value the caller may
-// still read (a use-after-free the analyzer must never introduce).
+// C2-3: a last-use update receiver is a consuming use, and the very next
+// statement constructs the same payload class (a record's fields array). That
+// adjacency is exactly the site-directed reuse proof: the drop after stmt 1 is
+// emitted as bel_rc_reuse so the stmt-2 construction can take the block.
+func TestRCReuseAfterUpdateReceiver(t *testing.T) {
+	src := `type Box {
+  v: Int
+}
+
+fn f() -> Int
+{
+  let a = Box(v: 1)
+  let b = { a | v = 2 }
+  let c = Box(v: 3)
+  c.v
+}
+`
+	s := rcSummaryOf(t, rcProgram(t, src), "f")
+
+	if got := rcDroppedAt(s.Body, 1); !got["a"] {
+		t.Fatalf("the update receiver must drop after its last use: %v", s.Body.Drops)
+	}
+	if !s.Body.Reuse[1]["a"] {
+		t.Fatalf("a fields drop followed by a fields construction must be a reuse site: %v", s.Body.Reuse)
+	}
+	if rcHasName(s.Body.Unproven, "a") {
+		t.Fatalf("the update receiver is consuming, so a must be proven: %v", s.Body.Unproven)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if !strings.Contains(csrc, "(void)bel_rc_reuse(b0);") {
+		t.Fatalf("expected the update receiver's drop to lower to bel_rc_reuse:\n%s", csrc)
+	}
+	if strings.Contains(csrc, "(void)bel_rc_drop(b0);") {
+		t.Fatalf("a reuse site must not also emit a plain drop:\n%s", csrc)
+	}
+}
+
+// A branch use is conditional, so the binding escapes before any drop can be
+// placed. No drop means no adjacency and therefore no reuse.
+func TestRCReuseNegativeBranch(t *testing.T) {
+	src := `type Box {
+  v: Int
+}
+
+fn f() -> Int
+{
+  let n = 1
+  let a = Box(v: 1)
+  when is_positive(n) {
+    let _ = a.v
+  } else {
+    let _ = a.v
+  }
+  0
+}
+`
+	s := rcSummaryOf(t, rcProgram(t, src), "f")
+
+	if !rcHasName(s.Body.Unproven, "a") {
+		t.Fatalf("a branch use must leave a unproven: %v", s.Body.Unproven)
+	}
+	if len(s.Body.Drops) != 0 {
+		t.Fatalf("a branch use must emit no drop: %v", s.Body.Drops)
+	}
+	if len(s.Body.Reuse) != 0 {
+		t.Fatalf("a branch use must emit no reuse: %v", s.Body.Reuse)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if strings.Contains(csrc, "bel_rc_reuse") {
+		t.Fatalf("a branch use must not emit reuse:\n%s", csrc)
+	}
+}
+
+// A loop source outlives the iterations: it escapes, so there is no drop and
+// no reuse for it.
+func TestRCReuseNegativeLoop(t *testing.T) {
+	src := `fn f() -> Int
+{
+  let xs: List<Int> = [1, 2, 3]
+  for x in xs { let _ = x }
+  0
+}
+`
+	s := rcSummaryOf(t, rcProgram(t, src), "f")
+
+	if !rcHasName(s.Body.Unproven, "xs") {
+		t.Fatalf("a loop source must leave xs unproven: %v", s.Body.Unproven)
+	}
+	if len(s.Body.Reuse) != 0 {
+		t.Fatalf("a loop source must emit no reuse: %v", s.Body.Reuse)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if strings.Contains(csrc, "bel_rc_reuse") {
+		t.Fatalf("a loop source must not emit reuse:\n%s", csrc)
+	}
+}
+
+// An alias shares ownership, so the original binding escapes even when a
+// same-kind construction follows. The alias guard is what keeps reuse from
+// turning a shared block into a use-after-free.
+func TestRCReuseNegativeAlias(t *testing.T) {
+	src := `type Box {
+  v: Int
+}
+
+fn f() -> Int
+{
+  let a = Box(v: 1)
+  let y = a
+  let c = Box(v: 2)
+  0
+}
+`
+	s := rcSummaryOf(t, rcProgram(t, src), "f")
+
+	if !rcHasName(s.Body.Unproven, "a") {
+		t.Fatalf("an aliased binding must be unproven: %v", s.Body.Unproven)
+	}
+	if len(s.Body.Reuse) != 0 {
+		t.Fatalf("an aliased binding must emit no reuse: %v", s.Body.Reuse)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if strings.Contains(csrc, "bel_rc_reuse") {
+		t.Fatalf("an aliased binding must not emit reuse:\n%s", csrc)
+	}
+}
+
 func TestRCParamNotTrackedOrDropped(t *testing.T) {
 	src := `type Box {
   v: Int

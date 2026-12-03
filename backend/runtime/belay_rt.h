@@ -270,7 +270,7 @@ bel_val bel_arena_copy(bel_arena *a, bel_val v);
 
 /* C2-1: the Perceus memory primitives (design §3.4).
  *
- * There are exactly three emitted operations and no collector:
+ * There are exactly four operations and no collector:
  *
  *   bel_rc_dup(v)   — v gains one live owning reference. This is the ONLY place
  *                     the count word is incremented, and the analyzer emits it
@@ -278,14 +278,20 @@ bel_val bel_arena_copy(bel_arena *a, bel_val v);
  *   bel_rc_drop(v)  — v loses one owning reference; at zero the block is the
  *                     deterministic reclamation point. A region-owned value is
  *                     never touched: its death is wholesale (`bel_arena_free`).
- *   bel_rc_reuse(v) — the site-directed reuse hook (Perceus's token). C2-1
- *                     reserves the seam; C2-3 pairs a drop with a same-shape
- *                     construction and updates the block in place.
+ *   bel_rc_reuse(v) — the site-directed reuse token (design §7). It is the drop
+ *                     at a site the analyzer proved is immediately followed by a
+ *                     same-kind construction. At zero the block is STASHED, not
+ *                     freed: the next same-kind `bel_agg_alloc` consumes it. A
+ *                     shared value (count > 1) falls back to an ordinary
+ *                     decrement. There is NO global free list.
+ *   bel_agg_alloc   — the aggregate allocation seam, internal to runtime.c. It
+ *                     consults the same-kind one-slot stash before malloc.
  *
- * FUEL NEUTRALITY (design §8.4, ratified δ.iii): none of the three charges a
- * tick. Fuel is a deterministic program budget, not an allocation meter; if RC
- * charged fuel the E_FUEL boundary could move between tiers and the differential
- * net would report a memory artifact as a divergence.
+ * FUEL NEUTRALITY (design §8.4, ratified δ.iii): none of the three emitted
+ * primitives charges a tick. Fuel is a deterministic program budget, not an
+ * allocation meter; if RC charged fuel the E_FUEL boundary could move between
+ * tiers and the differential net would report a memory artifact as a
+ * divergence.
  *
  * C2-1 is the analyzer and the emission. Reclamation itself is armed behind
  * BEL_RC_FREE, because the two-pool fixes (C2-2) are the ratified prerequisite
@@ -296,6 +302,31 @@ bel_val bel_arena_copy(bel_arena *a, bel_val v);
 bel_val bel_rc_dup(bel_val v);
 bel_val bel_rc_drop(bel_val v);
 bel_val bel_rc_reuse(bel_val v);
+
+/* C2-3: the payload classes the site-directed stash distinguishes. A stash slot
+ * is per class, so an items array is never handed to a fields allocation. The
+ * classes follow the element type, not the aggregate tag: a list and an enum
+ * payload both hold `bel_val` slots, while a map needs a keys slot and a values
+ * slot. `BEL_RC_KIND_NONE` is the default for headerless/scratch payloads. */
+typedef enum {
+    BEL_RC_KIND_NONE = 0,
+    BEL_RC_KIND_FIELDS = 1,
+    BEL_RC_KIND_ITEMS = 2,
+    BEL_RC_KIND_KEYS = 3,
+    BEL_RC_KIND_VALUES = 4,
+    BEL_RC_KIND_COUNT = 5
+} bel_rc_kind;
+
+/* C2-3 benchmark instrumentation. Compiled only under BEL_RC_STATS so the
+ * production runtime keeps its four-primitive surface. The counters are plain
+ * increments on the allocation path; the benchmark harness compiles both arms
+ * with the flag and reports the difference as the reuse evidence. */
+#ifdef BEL_RC_STATS
+uint64_t bel_rc_stat_allocs(void);
+uint64_t bel_rc_stat_mallocs(void);
+uint64_t bel_rc_stat_reuse_hits(void);
+uint64_t bel_rc_stat_stashes(void);
+#endif
 
 /* M14b user-defined values. Records carry their declared type and field table
  * (declaration order); enums carry type, case, and an optional payload. */

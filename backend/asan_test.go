@@ -62,7 +62,11 @@ func asanRunEnv() []string {
 // foreign.c), but with the sanitizer flags instead of the ordinary -O2 build.
 // Mirroring Build matters: a sanitizer-only include or link difference would
 // make the audit evidence describe a different artifact than the one shipped.
-func buildASanHarness(t *testing.T, harnessC, name string) string {
+// buildASanHarness takes optional extra compiler flags. The C2-3 stats modes
+// need -DBEL_RC_STATS, and the ASan target must audit the same instrumentation
+// the benchmark and the ordinary stats test compile, so the flag travels
+// through this one seam instead of a second near-identical builder.
+func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) string {
 	t.Helper()
 	requireCC(t)
 	cc, ok := FindCC()
@@ -90,10 +94,13 @@ func buildASanHarness(t *testing.T, harnessC, name string) string {
 	// -g/-O1/-fno-omit-frame-pointer are the sanitizer-recommended shape: line
 	// information and a walkable stack for the report, at a cost that keeps the
 	// target usable. C11 and the TU list match backend.Build.
-	cmd := exec.Command(cc,
+	args := []string{
 		"-std=c11", "-g", "-O1", "-fno-omit-frame-pointer",
 		"-fsanitize=address,undefined",
-		"-o", bin, "harness.c", "runtime.c", "foreign.c")
+	}
+	args = append(args, extra...)
+	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c")
+	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("compile ASan harness %s: %v\n%s", name, err, out)
@@ -268,23 +275,42 @@ func TestASanForeignSurface(t *testing.T) {
 // mode must exit 0 with no sanitizer diagnostic; a smuggled pointer would be a
 // use-after-free the moment the bump block is freed, which is exactly what the
 // sanitizer sees.
+//
+// C2-3 adds two passes. The ordinary bin runs every rcHarnessModes mode
+// (including "reuse", the semantic stash/construct path). A second bin built
+// with -DBEL_RC_STATS runs rcStatsModes, which read the instrumentation
+// counters: the stats build must be as memory-honest as the production build,
+// and the record stash additionally frees metadata (`bel_rc_reuse_release`) that
+// only this surface exercises.
 func TestASanRCSurface(t *testing.T) {
 	requireASan(t)
-	bin := buildASanHarness(t, rcHarnessC, "asan_rc")
 
-	for _, mode := range rcHarnessModes {
-		mode := mode
-		t.Run(mode, func(t *testing.T) {
-			stdout, stderr, code := runASanHarness(t, bin, mode)
-			assertASanClean(t, "rc/"+mode, stderr)
-			if code != 0 {
-				t.Fatalf("rc/%s exit = %d, want 0\nstdout:\n%s\nstderr:\n%s",
-					mode, code, stdout, stderr)
-			}
-			if !strings.Contains(stdout, rcModeMarker[mode]) {
-				t.Fatalf("rc/%s missing canonical evidence %q:\n%s",
-					mode, rcModeMarker[mode], stdout)
-			}
-		})
+	runModes := func(t *testing.T, bin string, modes []string) {
+		t.Helper()
+		for _, mode := range modes {
+			mode := mode
+			t.Run(mode, func(t *testing.T) {
+				stdout, stderr, code := runASanHarness(t, bin, mode)
+				assertASanClean(t, "rc/"+mode, stderr)
+				if code != 0 {
+					t.Fatalf("rc/%s exit = %d, want 0\nstdout:\n%s\nstderr:\n%s",
+						mode, code, stdout, stderr)
+				}
+				if !strings.Contains(stdout, rcModeMarker[mode]) {
+					t.Fatalf("rc/%s missing canonical evidence %q:\n%s",
+						mode, rcModeMarker[mode], stdout)
+				}
+			})
+		}
 	}
+
+	t.Run("modes", func(t *testing.T) {
+		bin := buildASanHarness(t, rcHarnessC, "asan_rc")
+		runModes(t, bin, rcHarnessModes)
+	})
+
+	t.Run("stats", func(t *testing.T) {
+		bin := buildASanHarness(t, rcHarnessC, "asan_rc_stats", "-DBEL_RC_STATS")
+		runModes(t, bin, rcStatsModes)
+	})
 }

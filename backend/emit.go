@@ -761,6 +761,12 @@ func (fe *fnEmitter) stmt(st *syntax.Stmt) {
 // binding. A binding's drop is emitted only when the analyzer proved every use
 // consuming; the name is looked up in the current environment, so it is the
 // same C local the uses read.
+//
+// C2-3: when the analyzer proved the drop is immediately followed by a
+// same-kind construction, the drop lowers to bel_rc_reuse. That token stashes
+// the still-owned block for the next same-kind allocation instead of releasing
+// it; a shared block (count > 1) falls back to an ordinary decrement inside the
+// runtime.
 func (fe *fnEmitter) emitRCDrops(stmt int) {
 	if fe.rc == nil {
 		return
@@ -768,6 +774,10 @@ func (fe *fnEmitter) emitRCDrops(stmt int) {
 	for _, name := range fe.rc.Body.Drops[stmt] {
 		v, ok := fe.env[name]
 		if !ok {
+			continue
+		}
+		if fe.rc.Body.Reuse[stmt] != nil && fe.rc.Body.Reuse[stmt][name] {
+			fmt.Fprintf(fe.w, "  (void)bel_rc_reuse(%s);\n", v)
 			continue
 		}
 		fmt.Fprintf(fe.w, "  (void)bel_rc_drop(%s);\n", v)

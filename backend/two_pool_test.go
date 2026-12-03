@@ -31,7 +31,18 @@ import (
 // rcHarnessModes is every mode the two-pool harness understands. The ASan
 // target, the no-free identity test, and the behavioral tests all drive this
 // same set, so a new seam is added in exactly one place.
-var rcHarnessModes = []string{"out", "in", "append", "get", "set", "drop"}
+//
+// C2-3 adds "reuse": the semantic path (a stashed block feeds the next
+// same-kind construction). It is byte-identity safe, so it stays in the no-free
+// comparison. The evidence modes that need the BEL_RC_STATS counters live in
+// rcStatsModes instead: they are excluded from byte identity (the counters are
+// a compile-time instrumentation, not program behavior) but included in ASan.
+var rcHarnessModes = []string{"out", "in", "append", "get", "set", "drop", "reuse"}
+
+// rcStatsModes are the BEL_RC_STATS-only evidence modes: stash proves a hit,
+// shared and alias prove the rc>1 fallback never reuses a block another owner
+// can still read.
+var rcStatsModes = []string{"stash", "shared", "alias"}
 
 // rcModeMarker is the canonical evidence line for each mode. A sanitizer run
 // that silently returned before doing the work would still be "clean"; the
@@ -43,6 +54,10 @@ var rcModeMarker = map[string]string{
 	"get":    "get distinct=1",
 	"set":    "set_in distinct=1",
 	"drop":   "drop value=5",
+	"reuse":  "reuse value=7",
+	"stash":  "stash list=7 stashes=1 hits=1",
+	"shared": "shared value=7 stashes=0 hits=0",
+	"alias":  "alias type=Box value=21 stashes=0 hits=0",
 }
 
 // rcHarnessC is a direct C harness over the region/RC boundary. Modes:
@@ -250,6 +265,86 @@ static void mode_drop(void) {
     bel_arena_free_region(&G, a, 0, 0);
 }
 
+/* reuse: the semantic C2-3 path. A proven drop stashes a uniquely owned block;
+ * the next same-kind construction takes it back instead of allocating. The
+ * output is value-only, so the free and no-free builds stay byte-identical. */
+static void mode_reuse(void) {
+    bel_val a = mk_list(NULL, 7);
+    a = bel_rc_reuse(a);          /* proven site: stash the items block */
+    bel_val b = mk_list(NULL, 7); /* next same-kind construction: reuse */
+    printf("reuse value=%" PRId64 "\n", b.items[0].i);
+    b = bel_rc_reuse(b);
+    bel_val c = mk_list(NULL, 9);
+    printf("reuse again=%" PRId64 "\n", c.items[0].i);
+    bel_rc_drop(c);
+    (void)a;
+}
+
+/* stash: BEL_RC_STATS evidence for a real reuse hit. The list path proves the
+ * items stash; the record path additionally exercises the metadata free in
+ * bel_rc_reuse_release (type/field names and child nodes), which ASan audits. */
+static void mode_stash(void) {
+#ifdef BEL_RC_STATS
+    bel_val a = mk_list(NULL, 7);
+    a = bel_rc_reuse(a);
+    bel_val b = mk_list(NULL, 7);
+    printf("stash list=%" PRId64 " stashes=%" PRIu64 " hits=%" PRIu64 "\n",
+           b.items[0].i, bel_rc_stat_stashes(), bel_rc_stat_reuse_hits());
+    bel_rc_drop(b);
+
+    const char *names[] = {"v"};
+    bel_val vals[1];
+    vals[0] = bel_int(NULL, 11);
+    bel_val r = bel_record(NULL, "Box", names, vals, 1);
+    r = bel_rc_reuse(r);
+    vals[0] = bel_int(NULL, 12);
+    bel_val r2 = bel_record(NULL, "Box", names, vals, 1);
+    printf("stash record=%" PRId64 " stashes=%" PRIu64 " hits=%" PRIu64 "\n",
+           r2.fields[0].val->i, bel_rc_stat_stashes(), bel_rc_stat_reuse_hits());
+    bel_rc_drop(r2);
+    (void)a;
+    (void)r;
+#else
+    printf("stash disabled\n");
+#endif
+}
+
+/* shared: a block with two owners must NOT reuse. bel_rc_reuse falls back to an
+ * ordinary decrement, so the aliased block stays readable and is not stashed. */
+static void mode_shared(void) {
+#ifdef BEL_RC_STATS
+    bel_val a = mk_list(NULL, 7);
+    bel_val alias = bel_rc_dup(a);
+    a = bel_rc_reuse(a); /* count > 1: decrement, never stash */
+    printf("shared value=%" PRId64 " stashes=%" PRIu64 " hits=%" PRIu64 "\n",
+           alias.items[0].i, bel_rc_stat_stashes(), bel_rc_stat_reuse_hits());
+    bel_rc_drop(alias);
+    (void)a;
+#else
+    printf("shared disabled\n");
+#endif
+}
+
+/* alias: the record form of the shared guard. Reusing a record with rc > 1
+ * must not free its type/field metadata, because the alias still reads it. */
+static void mode_alias(void) {
+#ifdef BEL_RC_STATS
+    const char *names[] = {"v"};
+    bel_val vals[1];
+    vals[0] = bel_int(NULL, 21);
+    bel_val a = bel_record(NULL, "Box", names, vals, 1);
+    bel_val alias = bel_rc_dup(a);
+    a = bel_rc_reuse(a); /* rc > 1: the metadata must remain alive for alias */
+    printf("alias type=%s value=%" PRId64 " stashes=%" PRIu64 " hits=%" PRIu64 "\n",
+           alias.type_name, alias.fields[0].val->i,
+           bel_rc_stat_stashes(), bel_rc_stat_reuse_hits());
+    bel_rc_drop(alias);
+    (void)a;
+#else
+    printf("alias disabled\n");
+#endif
+}
+
 int main(int argc, char **argv) {
     const char *mode;
     if (argc < 2) {
@@ -270,6 +365,14 @@ int main(int argc, char **argv) {
         mode_set();
     } else if (strcmp(mode, "drop") == 0) {
         mode_drop();
+    } else if (strcmp(mode, "reuse") == 0) {
+        mode_reuse();
+    } else if (strcmp(mode, "stash") == 0) {
+        mode_stash();
+    } else if (strcmp(mode, "shared") == 0) {
+        mode_shared();
+    } else if (strcmp(mode, "alias") == 0) {
+        mode_alias();
     } else {
         fprintf(stderr, "harness: unknown mode %s\n", mode);
         return 64;
@@ -442,6 +545,47 @@ func TestTwoPoolSurvivesFreeRegion(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			stdout := assertHarnessClean(t, bin, mode)
 			assertLines(t, mode, stdout, want)
+		})
+	}
+}
+
+// TestRCStatsStashEvidence compiles the harness with -DBEL_RC_STATS and reads
+// the instrumentation counters. The stats build is the benchmark's measurement
+// arm, so its evidence is pinned here rather than inferred from the benchmark:
+//
+//   - stash: the list reuse stashes one items block and the next list
+//     construction hits it (stashes=1, hits=1); the record pair adds exactly
+//     one more of each (stashes=2, hits=2).
+//   - shared: a block with rc > 1 falls back to a decrement, so the counters
+//     must stay at zero and the alias remains readable.
+//   - alias: the record form of the same guard — no stash, no hit, and the
+//     metadata the alias still reads must survive the reuse token.
+//
+// The counters are cumulative within one process, which is why the record line
+// reports 2 rather than 1; the harness is the only writer of these counters.
+func TestRCStatsStashEvidence(t *testing.T) {
+	bin := buildRuntimeHarness(t, rcHarnessC, "rc_stats", "-DBEL_RC_STATS")
+
+	cases := []struct {
+		mode string
+		want []string
+	}{
+		{"stash", []string{
+			"stash list=7 stashes=1 hits=1",
+			"stash record=12 stashes=2 hits=2",
+		}},
+		{"shared", []string{
+			"shared value=7 stashes=0 hits=0",
+		}},
+		{"alias", []string{
+			"alias type=Box value=21 stashes=0 hits=0",
+		}},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.mode, func(t *testing.T) {
+			stdout := assertHarnessClean(t, bin, c.mode)
+			assertLines(t, c.mode, stdout, c.want...)
 		})
 	}
 }
