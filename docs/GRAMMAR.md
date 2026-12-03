@@ -5831,3 +5831,118 @@ literal rule); an unannotated call is `E_TYPE` with the annotate hint.
   interpreter's `containerElem` still refuses one if it reaches it, and C's
   bounds remain unconditional.
 - **No GC-memory cap.** The quota still applies only to region memory.
+
+## C-2 the memory model (Perceus RC in the codegen)
+
+The C-2 arc gives the compiled tier deterministic lifetime management without a
+collector: C2-1 lands the analyzer and the emission, C2-2 the two-pool fix, and
+C2-3 site-directed reuse. The written soundness argument — the theorem, the four
+obligations, the counted/unproven boundary, the reuse ruling, and the TCB-shrink
+claim with its measurements — is `docs/RC-SOUNDNESS.md`. This section is the
+surface as implemented: what the model is, and what each door says about it.
+
+### The value graph is well-founded and acyclic
+
+A value-graph edge points from a container to a child (a record field, a list
+element, a map key or value, an enum payload). Construction evaluates operands
+before allocating the parent, `let` is non-recursive, and there is no mutation
+surface, so every edge points at a strictly older value: cycles are not
+constructible. The graph is a well-founded DAG, not a tree — sharing is real
+(`bel_record_with` reuses unchanged payloads) — but every edge is acyclic. This
+is the premise that makes recursive drop terminate: a drop that descends into a
+payload cannot revisit a block. There is no cycle collector because no
+primitive can build a cycle.
+
+### Perceus-style RC, placed by the compiler
+
+`backend/rc.go` proves linearity for one body at a time and consumes
+whole-program freshness summaries; `backend/emit.go` places the operations. The
+rule is one sentence: **where the analyzer proves, it moves and drops; where it
+cannot prove, it counts and never leaks.** `bel_rc_dup` is the only increment
+and is emitted only for a value the analyzer proved RC-managed, at every read
+but the last; `bel_rc_drop` follows the statement of the last use, and a binding
+with zero uses is dropped right after its defining statement. An **escaping**
+use — call argument or receiver, constructor operand, list/map element, alias,
+loop source, branch body, returned result — sets the binding's escape flag and
+makes it COUNT: the count word is left untouched and no drop is emitted.
+Parameters are always borrowed, and a call result is owned only when the callee
+proves `ResultFresh`. There is no inference and no ownership type in the
+surface: the proof is a static, per-body fact.
+
+### The reserved `rc` word lives on the block
+
+The count lives on the payload block (`bel_rc_hdr`, prepended by
+`bel_agg_alloc` only when the arena is `NULL`), never in the `bel_val`
+descriptor: a descriptor is copied by value, and a copied counter counts
+nothing. `uint32_t rc` is reserved in every shareable payload header even where
+the linear path never touches it — one layout and one audit surface, with no ABI
+fork at the first counted site. `bel_rc_primary` names the one header-bearing
+block a value owns: an aggregate's `fields` / `items` / `keys` / `values` array.
+Scalars, strings, atoms, capabilities, principals, runtime projections, and
+region blocks have no counted block and are never touched. Under
+`BEL_RC_DEBUG`, a drop below zero, a dup of a zero count, or an operation on a
+block the allocator did not make dies with `E_RC_LEDGER`.
+
+### The two-pool rule: the region tag is the dispatch key
+
+There is one rule, no third state, and no retag:
+
+> A value is either region-owned (freed as a unit, never counted) or RC-managed
+> (counted where shared, dropped at last use). Crossing the boundary is a copy
+> at a named site.
+
+Every aggregate store dispatches on the tag. `bel_pool_store` — the construction
+seam — copies a region value **out** and a foreign-pool value **in**, and shares
+a value the destination pool already owns. `bel_store_update` — the update seam
+(push/set/record_with) — `dup`s an RC value because the old aggregate is still
+live, and copies a region value across the boundary exactly as above.
+`bel_val_new_a` stamps the destination tag so a child slot never inherits the
+source's. This is what makes arming reclamation sound: a region aggregate may
+not hold an RC child (its wholesale free would dangle the child), and an RC
+aggregate may not alias a region child (the bump block's death would dangle it).
+Region blocks stay headerless and uncounted; `bel_arena_free` is their only
+reclamation.
+
+### Site-directed reuse
+
+Reuse is a compiler decision, not a runtime policy. `rcAdjacency` marks a drop
+as a reuse site when the very next top-level statement constructs a fresh
+aggregate whose payload class intersects the dropped value's class. The
+emitter's stage order is the proof — the drop is emitted after statement `i`,
+the construction evaluates during statement `i+1` — so no value-flow analysis is
+needed. At run time, `bel_rc_reuse` stashes a uniquely owned block (count 1) in
+a one-slot-per-class stash that the next same-kind `bel_agg_alloc` drains; a
+shared block (count > 1) falls back to the ordinary decrement, because reusing
+a block another owner still reads would be a use-after-free; and a region block
+is never reused. There is no free list and no size class, so the allocation
+profile remains a function of the code, not of allocation history. A top-level,
+last-use update receiver is a reuse site (`let b = a with ...` hands the old
+fields block to the new record's construction), which is sound only with the
+alias discipline: a stored field that is the receiver or a child of it raises
+the count, and any alias of the receiver in the body marks it escape, so no drop
+— and therefore no reuse — is emitted.
+
+### Fuel neutrality
+
+The three primitives charge **zero fuel** and print nothing. They are memory
+operations placed between the program's steps, not steps: the compiled tier's
+observable event sequence (ticks, output, receipts, errors) is identical with
+reclamation armed, disarmed, and absent. `TestRCNoFreeByteIdentity` pins the
+strongest form — the default and `-DBEL_RC_NO_FREE` builds are byte-identical —
+and the differential corpus pins interpreted-vs-compiled parity over the same
+programs.
+
+### The door-truth table
+
+| Door | Truth |
+|---|---|
+| `belay check` | validates the program; the memory model is invisible. There is no RC diagnostic and no syntax to write one: the analyzer counts, reuses, or moves, and the program never names a count. A check-clean program stays clean. |
+| `belay run` | executes in the interpreter's own Go-heap semantics; it does not consume the RC analysis. Its output is byte-identical to the compiled tier's (the differential net). |
+| `belay test` | runs the differential corpus: 114/114, byte-identical interpreted vs compiled. `TestRCNoFreeByteIdentity`, `TestTwoPool*`, and the ASan RC surface run in the same gate. |
+| `belay proof` | unaffected: the RC analysis is a lifetime analysis, not a contract VC, so no claim changes verdict. |
+| `belay build` | lowers the same checked bodies to C, emits `dup` / `drop` / `reuse`, and links the runtime's four primitives. Reclamation is armed by default (`BEL_RC_FREE`); `-DBEL_RC_NO_FREE` exists only as the benchmark comparison arm. |
+| `belay build` (a runloop) | **still refuses** with `E_RUNLOOP_RUNTIME`: the compiled scheduler is the next arc. The runloop's accumulator is a caller-owned root the compiled tier will own then; today `run --events` and `serve --loop-events` execute the loop. |
+
+The compiled tier's memory is invisible to programs: no program can observe a
+free, a stash, or a count, and no reclaim decision depends on timing or heap
+pressure. That invisibility is proved by the differential net, not asserted.

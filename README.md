@@ -1986,6 +1986,74 @@ elements) and `free_region` frees the whole container in one step.
 | ④ (c) deep region tags | **named research, not scheduled** |
 | cross-region copies, thread transfer, process-wide heap quota | named future |
 
+## Status: C-2 (the TCB shrink — memory management moves into the compiler)
+
+C-2 gives the compiled tier deterministic lifetime management without adding a
+collector, a root scanner, a write barrier, a heap layout, or a tuning parameter
+to `belay_rt`. The lifetime **decisions** are compiler decisions; the runtime
+keeps four local primitives and the region-tag dispatch. The written argument —
+the theorem, the four obligations, the counted/unproven boundary, the reuse
+ruling, and the TCB-shrink claim — is [`docs/RC-SOUNDNESS.md`](docs/RC-SOUNDNESS.md).
+
+**C2-1 — the analyzer and the emission.** `backend/rc.go` proves per-body
+linearity over aggregates the body constructs, consuming whole-program
+freshness summaries (`ResultFresh`) for call results. `backend/emit.go` places
+`bel_rc_dup` at sharing sites and `bel_rc_drop` after the last use. Anything it
+cannot prove — parameters, aliases, escaping uses, condition-named bindings,
+scalars, region values — is COUNT: the count word is untouched and no drop is
+emitted, so the mechanism never leaks and never guesses linear. `uint32_t rc` is
+reserved on every shareable payload header from the start, so the counted and
+linear paths share one layout.
+
+**C2-2 — the two-pool fix.** The region tag is the dispatch key. Every
+aggregate store goes through `bel_pool_store` / `bel_store_update` /
+`bel_val_new_a`: crossing the boundary is a deep copy, never an alias and never
+a retag. A region aggregate may not hold an RC child and an RC aggregate may not
+alias a region child, so reclamation is armed: `bel_rc_drop` at zero frees the
+counted payload block. The three C-1 §10.2 violations (`bel_record_with`,
+`bel_map_set` / `bel_list_push`, `bel_val_new_a`) are closed; `TestTwoPool*` and
+the ASan `rc` modes drive both directions.
+
+**C2-3 — site-directed reuse.** A drop is a reuse site when the next top-level
+statement constructs a fresh same-kind aggregate (`rcAdjacency`); the emitter's
+stage order is the proof. `bel_rc_reuse` stashes a uniquely owned block in a
+one-slot-per-class stash drained by the next same-kind `bel_agg_alloc`; a shared
+block falls back to the decrement (the correctness guard), and a region block is
+never reused. No free list, no size classes: the profile stays a function of the
+code.
+
+**Measured at N = 1,000,000 transitions** (`TestC2FoldBenchmark`):
+
+| Arm | Peak RSS | Aggregate allocs | Payload mallocs | Reuse hits |
+|---|---|---|---|---|
+| compiled default (`BEL_RC_FREE`, reuse armed) | **12,856 KB** | 1,000,001 | **2** | **999,999** |
+| compiled no-free (`-DBEL_RC_NO_FREE`) | 501,784 KB | 1,000,001 | 1,000,001 | 0 |
+| interpreter baseline (the tracing-GC reference) | 14,116 KB | — | — | — |
+
+The default arm is flat — 12,856 KB at N = 100,000 and at N = 1,000,000, a delta
+of 0 KB — while the no-free arm grows past 500 MB: reclamation is real, and it
+is invisible. `TestRCNoFreeByteIdentity` pins that the free and no-free builds
+are byte-identical, and the differential corpus is 114/114 interpreted vs
+compiled. The interpreter figure is labeled honestly: `belay run` on a bounded
+recursive fold capped by the call-depth guard (K = 200), not an RC measurement.
+
+**The TCB-shrink statement.** Memory management moved out of the runtime and
+into the compiler. The runtime's memory surface is now `bel_rc_dup`,
+`bel_rc_drop`, `bel_rc_reuse` (local count operations on one block — no
+traversal of the live set, no root scan, no policy), `bel_agg_alloc` with its
+one-slot-per-class stash (bounded state, no free list), and
+`bel_pool_store` / `bel_store_update` (the two-pool dispatch C-1 §10.2 already
+ratified). Lifetime decisions are all analyzer proofs plus those primitives —
+not a collector whose behavior depends on timing, heap pressure, and a tuning
+parameter. The C-1 audit artifact's §7 records the claim against the audit's TCB
+table; the artifact is outside the repository and is never staged.
+
+What C-2 deliberately does not do is named, not omitted: deep payload
+reclamation outside a reuse site, ownership beyond freshness (a
+consumed/borrowed summary pair), region memory beyond wholesale free, and
+channels/tasks in the compiled tier. The runloop still refuses `build` with
+`E_RUNLOOP_RUNTIME` until the compiled scheduler owns its accumulator root.
+
 ## Status: MF (the multi-file arc — one construct, three consumers)
 
 MF turns the file into a source and the **project** into the program. The arc
