@@ -68,8 +68,23 @@ func Build(cSource, outPath string) error {
 	if err := os.WriteFile(filepath.Join(dir, "scheduler.c"), schedulerSource, 0o644); err != nil {
 		return err
 	}
+	// The vendored TCB (C3-1): verbatim upstream sources, compiled as their own
+	// translation units with the vendor directory on the include path. They are
+	// not reachable from the emitted program yet — C3-2 wires the HTTP harness —
+	// but linking them here is what makes the pin a build fact rather than a
+	// document claim.
+	if err := os.MkdirAll(filepath.Join(dir, "vendor"), 0o755); err != nil {
+		return err
+	}
+	for _, f := range VendoredFiles() {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f.Name)), f.Data, 0o644); err != nil {
+			return err
+		}
+	}
 
-	cmd := exec.Command(cc, "-std=c11", "-O2", "-o", absOut, "main.c", "runtime.c", "foreign.c", "scheduler.c")
+	cmd := exec.Command(cc, "-std=c11", "-O2", "-I", "vendor", "-o", absOut,
+		"main.c", "runtime.c", "foreign.c", "scheduler.c",
+		"vendor/monocypher.c", "vendor/picohttpparser.c")
 	cmd.Dir = dir
 	var output bytes.Buffer
 	cmd.Stdout = &output
