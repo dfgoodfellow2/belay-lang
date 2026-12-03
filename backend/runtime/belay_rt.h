@@ -546,6 +546,204 @@ int64_t bel_rt_loop_trips(bel_gym *g, int64_t lo, int64_t hi, int64_t at_most,
                           int line, int col);
 void bel_rt_loop_unbounded(bel_gym *g, int line, int col);
 
+/* ------------------------------------------------------------------ */
+/* CS-1: the compiled scheduler substrate (IT-5 §3/§5/§11)             */
+/* ------------------------------------------------------------------ */
+/* The runloop's C port, part 1. This is the scheduler *substrate*, not the
+ * runloop lowering: a task table with owner-loop tags, the live inbox, the
+ * bounded settle, and the per-handler fuel seam. CS-2 emits the derived
+ * dispatch over this surface; CS-3 adds the compiled serve harness. Until then
+ * nothing in the emitter names these symbols, so a program without runloops
+ * compiles exactly as before.
+ *
+ * The model mirrors interp/sched.go and interp/loopinbox.go clause for clause:
+ *
+ *   - A TASK IS NAMED, NOT CAPTURED. Belay has no function values and no
+ *     closures, so a task is a C function pointer (the emitted named fn) plus
+ *     an opaque context the emitter owns. spawn appends the task and returns;
+ *     the body starts at the next step (spawn does not preempt).
+ *   - THE OWNER TAG IS SCHEDULING METADATA. Every task records the loop whose
+ *     handler (transitively) spawned it, or nil for a main/top-level spawn. The
+ *     tag is copied on spawn, never rendered to the program, and is what the
+ *     drain's join reads. It is the interp/sched.go taskState.owner port.
+ *   - THE PICK IS FIFO. The interpreter's seeded pick is its one model choice
+ *     (M28a); the compiled tier has one deterministic order and says so:
+ *     ready tasks run in creation order. There is no PRNG in the scheduler, so
+ *     replay needs no pick trace on this tier.
+ *   - FUEL IS THE GYM'S. A body receives the bel_gym and charges bel_tick like
+ *     any other emitted code; the per-handler reset is a separate seam
+ *     (bel_rt_sched_fuel_begin/end) that CS-2 wraps around each dispatch,
+ *     exactly as interp.runloopHandleEvent snapshots fuel/steps.
+ *   - THE SETTLE IS BOUNDED AND NEVER HANGS. Pump ready tasks until the loop's
+ *     children are terminal; an exhausted budget or an empty ready queue with
+ *     live children is E_DEADLOCK (exit 4), the same deterministic failure the
+ *     interpreter's pumpUntilBudget raises.
+ *
+ * SINGLE-THREADED, DELIBERATELY. C2 §10 rules that RC is single-threaded and
+ * that threads/atomics belong to the concurrency arc; CS-1 does not add a
+ * thread. The inbox's "blocking" pop is therefore a *scheduler* operation
+ * (IT-5 §3.2: "block on receive (a scheduler operation, not a busy loop)"):
+ * it pumps ready tasks and fails closed if nothing can ever produce. A real
+ * OS-blocking wait belongs to the compiled serve harness (CS-3), not here. */
+
+/* bel_loop_id is the scheduler-level identity of a runloop instance: its name,
+ * which is also its partition key. A loop declares at most one instance and
+ * nested loops are refused, so the name identifies the owner. NULL means
+ * main/top-level. The struct is copied by spawn so a later mutation of the
+ * caller's value cannot retag an attributed task (interp/sched.go does the
+ * same). */
+typedef struct bel_loop_id {
+    const char *name;
+} bel_loop_id;
+
+typedef struct bel_sched bel_sched;
+typedef struct bel_inbox bel_inbox;
+
+/* A task body's outcome. DONE is the ordinary return; PARKED is a rendezvous
+ * the task cannot satisfy yet (it stays RUNNING and leaves the ready queue);
+ * FAILED is a value-level crash (terminal CRASHED). Run-wide guards (E_FUEL,
+ * E_DEADLOCK) never travel through FAILED: they die through bel_rt_die, the
+ * same fail-closed path as every other runtime guard. */
+typedef enum {
+    BEL_TASK_DONE = 0,
+    BEL_TASK_PARKED = 1,
+    BEL_TASK_FAILED = 2
+} bel_task_result;
+
+typedef enum {
+    BEL_TASK_RUNNING = 0,
+    BEL_TASK_OK = 1,
+    BEL_TASK_CRASHED = 2
+} bel_task_status;
+
+typedef bel_task_result (*bel_task_body)(bel_gym *g, bel_sched *s, void *ctx);
+
+/* The dynamic owner-loop tag and the fuel snapshot are opaque marks: the
+ * caller holds one on the C stack, the runtime fills it, and the restore call
+ * puts the saved value back. This is withLoop's save/restore in C form. */
+typedef struct bel_loop_mark {
+    int has_loop;
+    bel_loop_id loop;
+} bel_loop_mark;
+
+typedef struct bel_fuel_mark {
+    int64_t fuel;
+    int64_t steps;
+} bel_fuel_mark;
+
+/* Scheduler lifecycle. The scheduler borrows the gym (it does not own it), so
+ * the harness initializes the gym first and keeps it alive for the scheduler's
+ * lifetime. bel_rt_sched_free releases the task table and ready queue; task
+ * contexts are caller-owned and are not freed. */
+bel_sched *bel_rt_sched_new(bel_gym *g);
+void bel_rt_sched_free(bel_sched *s);
+
+/* spawn appends one task and returns its 1-based id (ids are stable for the
+ * scheduler's lifetime; there is no reuse). The tag comes from the dynamic
+ * owner (bel_rt_sched_with_loop) or from an explicit owner. body must be
+ * non-NULL. */
+int64_t bel_rt_sched_spawn(bel_sched *s, const char *name, bel_task_body body,
+                           void *ctx, int line, int col);
+int64_t bel_rt_sched_spawn_owned(bel_sched *s, const bel_loop_id *owner,
+                                 const char *name, bel_task_body body,
+                                 void *ctx, int line, int col);
+
+/* The dynamic owner tag. with_loop installs loop (NULL clears the tag) and
+ * saves the previous tag in mark; restore_loop puts it back. The loop runtime
+ * wraps a handler dispatch in with/restore so every task the handler spawns —
+ * and every task those spawn, transitively — carries the tag. */
+void bel_rt_sched_with_loop(bel_sched *s, const bel_loop_id *loop,
+                            bel_loop_mark *mark);
+void bel_rt_sched_restore_loop(bel_sched *s, const bel_loop_mark *mark);
+
+/* step runs one ready task in FIFO creation order and returns its id, or 0
+ * when nothing is ready. This is the pump's unit. */
+int64_t bel_rt_sched_step(bel_sched *s);
+
+/* Diagnostics. task_owner returns 1 and fills *out when the task is tagged;
+ * 0 for main/top-level or an unknown id. task_status returns the
+ * bel_task_status value, or -1 for an unknown id. */
+int bel_rt_sched_task_owner(bel_sched *s, int64_t id, bel_loop_id *out);
+int bel_rt_sched_task_status(bel_sched *s, int64_t id);
+
+/* The loop's child closure, in creation order. children_of writes up to cap
+ * ids and returns the TOTAL child count, so a caller sizes a buffer with
+ * ids == NULL, cap == 0. children_settled is the drain's done-predicate: every
+ * child of loop has reached OK or CRASHED. A NULL loop names no one (count 0,
+ * settled true). */
+int bel_rt_sched_children_count(bel_sched *s, const bel_loop_id *loop);
+int bel_rt_sched_children_of(bel_sched *s, const bel_loop_id *loop,
+                             int64_t *ids, int cap);
+int bel_rt_sched_children_settled(bel_sched *s, const bel_loop_id *loop);
+
+/* The settle: pump ready tasks until the loop's children are terminal
+ * (IT-5 §3.2 step 3; interp.settleChildren). budget bounds the number of
+ * scheduled tasks; a non-positive budget is unbounded, mirroring
+ * pumpUntilBudget. Exhaustion and an empty ready queue with live children are
+ * E_DEADLOCK at line:col, never a hang. Returns 0 when settled. */
+int bel_rt_sched_settle(bel_sched *s, const bel_loop_id *loop, int budget,
+                        int line, int col);
+
+/* The per-handler fuel discipline (IT-5 §11). fuel_begin snapshots the gym's
+ * fuel and steps and zeroes steps (keeping the configured budget); fuel_end
+ * restores both and returns the steps the handler used. CS-2 wraps each
+ * handler dispatch in these two calls. A handler that exhausts the budget dies
+ * E_FUEL inside bel_tick, so fuel_end is never reached on that path. */
+void bel_rt_sched_fuel_begin(bel_sched *s, bel_fuel_mark *mark);
+int64_t bel_rt_sched_fuel_end(bel_sched *s, const bel_fuel_mark *mark);
+
+/* The inbox — the LoopInbox port, the serve seam. It is a bounded FIFO whose
+ * capacity is the runloop's declared capacity; the program never sees it. The
+ * harness's stream reader is the only producer in serve (the LoopHandle send
+ * path is CS-2). push is non-blocking and reports admitted / full / stopped.
+ * close is Shutdown: it refuses all later pushes and leaves the already-
+ * admitted events for the bounded drain (the drain's primitive is
+ * bel_inbox_pop_ready). A popped event whose variant is the reserved
+ * "Shutdown" also stops admission, matching interp/loopinbox.go. */
+typedef enum {
+    BEL_ADMITTED = 0,
+    BEL_INBOX_FULL = 1,
+    BEL_INBOX_STOPPED = 2
+} bel_admission;
+
+typedef struct bel_loop_event {
+    const char *variant; /* the message variant; "Shutdown" is reserved */
+    void *payload;       /* opaque; owned by the harness/lowering */
+} bel_loop_event;
+
+typedef enum {
+    BEL_POP_EVENT = 0,
+    BEL_POP_CLOSED = 1,
+    BEL_POP_EMPTY = 2
+} bel_pop_status;
+
+bel_inbox *bel_inbox_new(int capacity);
+void bel_inbox_free(bel_inbox *b);
+bel_admission bel_inbox_push(bel_inbox *b, bel_loop_event ev);
+
+/* The polled pop: EVENT, CLOSED (closed, even if events remain — the drain
+ * uses pop_ready), or EMPTY (open and empty: the would-block point). */
+bel_pop_status bel_inbox_pop(bel_inbox *b, bel_loop_event *out);
+
+/* The drain's non-blocking pop. It serves events even after close, so a
+ * Shutdown never drops admitted work; empty (open or closed) reports a
+ * non-event status. */
+bel_pop_status bel_inbox_pop_ready(bel_inbox *b, bel_loop_event *out);
+
+void bel_inbox_close(bel_inbox *b);
+int bel_inbox_closed(const bel_inbox *b);
+int bel_inbox_stopped(const bel_inbox *b);
+int bel_inbox_len(const bel_inbox *b);
+int bel_inbox_capacity(const bel_inbox *b);
+
+/* The blocking-or-polled pop. The polled form is bel_inbox_pop. The blocking
+ * form is a scheduler operation, not a busy loop (IT-5 §3.2): while the inbox
+ * is open and empty it runs one ready task; if no task is ready and no event
+ * arrived, no future event can be produced from inside the program, so it is
+ * the deterministic E_DEADLOCK at line:col (exit 4). */
+bel_pop_status bel_inbox_pop_blocking(bel_sched *s, bel_inbox *b,
+                                      bel_loop_event *out, int line, int col);
+
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
  * to print. */

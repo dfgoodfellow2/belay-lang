@@ -65,8 +65,11 @@ func Build(cSource, outPath string) error {
 	if err := os.WriteFile(filepath.Join(dir, "foreign.c"), foreignSource, 0o644); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(dir, "scheduler.c"), schedulerSource, 0o644); err != nil {
+		return err
+	}
 
-	cmd := exec.Command(cc, "-std=c11", "-O2", "-o", absOut, "main.c", "runtime.c", "foreign.c")
+	cmd := exec.Command(cc, "-std=c11", "-O2", "-o", absOut, "main.c", "runtime.c", "foreign.c", "scheduler.c")
 	cmd.Dir = dir
 	var output bytes.Buffer
 	cmd.Stdout = &output

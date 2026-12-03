@@ -82,6 +82,7 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 		{"belay_rt.h", runtimeHeader},
 		{"runtime.c", runtimeSource},
 		{"foreign.c", foreignSource},
+		{"scheduler.c", schedulerSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
@@ -99,7 +100,7 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 		"-fsanitize=address,undefined",
 	}
 	args = append(args, extra...)
-	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c")
+	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c", "scheduler.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {

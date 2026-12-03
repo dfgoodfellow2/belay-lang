@@ -15,6 +15,9 @@ var runtimeSource []byte
 //go:embed runtime/foreign.c
 var foreignSource []byte
 
+//go:embed runtime/scheduler.c
+var schedulerSource []byte
+
 // RuntimeFiles returns the embedded C runtime header, source, and foreign
 // harness unit. It exists for tests and for tooling that wants the exact
 // runtime the compiler compiles.
@@ -26,3 +29,10 @@ var foreignSource []byte
 func RuntimeFiles() (header, source, foreign []byte) {
 	return runtimeHeader, runtimeSource, foreignSource
 }
+
+// SchedulerSource returns the CS-1 scheduler translation unit. It is a fourth
+// TU compiled beside runtime.c and foreign.c by Build; RuntimeFiles keeps its
+// historical three-value shape for the harness builders that do not link the
+// scheduler. The bytes returned here are the canonical runtime/scheduler.c the
+// compiler ships.
+func SchedulerSource() []byte { return schedulerSource }
