@@ -94,6 +94,35 @@ struct bel_val {
     char *evs;          /* AuditEntry event payload */
 };
 
+/* C2-1: the RC payload header.
+ *
+ * The counted unit is the shareable payload block — an aggregate's `fields` /
+ * `items` / `keys` / `values` array, a value's `s` buffer, a `bel_val` child
+ * node, or a name/type string. The header is prepended by `bel_agg_alloc` when
+ * the arena is NULL (the RC tier); region allocations are bump-allocated with no
+ * header and are never counted. The `rc` word lives on the BLOCK, never in the
+ * `bel_val` descriptor: a descriptor is copied by value, and a copied counter
+ * counts nothing (design §3.2).
+ *
+ * WHY the word is reserved even when the linear path never touches it: one
+ * layout and one audit surface now beats an ABI fork at the first counted site
+ * (design §3.4, ratified at C2-1).
+ *
+ * `magic` identifies a block allocated by the RC allocator. The drop/dup
+ * primitives are emitted ONLY on values the analyzer proved RC-managed, so they
+ * may read the header without probing; `magic` is the debug belt that catches a
+ * compiler bug rather than a program bug. `bytes` makes the header-aware free
+ * possible; `kind` is reserved for the C2-3 reuse policy. */
+typedef struct bel_rc_hdr {
+    uint32_t rc;      /* the reserved count word: maintained at dup/drop only */
+    uint32_t magic;   /* BEL_RC_MAGIC: an RC-allocator block */
+    uint32_t kind;    /* BEL_RC_KIND_*: payload class (reuse policy, C2-3) */
+    uint32_t pad_;
+    size_t bytes;     /* payload size, for the header-aware free */
+} bel_rc_hdr;
+
+#define BEL_RC_MAGIC 0xB1A7C0DEu
+
 typedef struct {
     char *path;
     char *content;
@@ -220,6 +249,35 @@ bel_val bel_arena_alloc_val(bel_gym *g, bel_arena *a, int64_t sz, int line,
 void bel_arena_free(bel_arena *a);
 bel_val bel_arena_free_region(bel_gym *g, bel_arena *a, int line, int col);
 bel_val bel_arena_copy(bel_arena *a, bel_val v);
+
+/* C2-1: the Perceus memory primitives (design §3.4).
+ *
+ * There are exactly three emitted operations and no collector:
+ *
+ *   bel_rc_dup(v)   — v gains one live owning reference. This is the ONLY place
+ *                     the count word is incremented, and the analyzer emits it
+ *                     only at a sharing site it could not prove linear.
+ *   bel_rc_drop(v)  — v loses one owning reference; at zero the block is the
+ *                     deterministic reclamation point. A region-owned value is
+ *                     never touched: its death is wholesale (`bel_arena_free`).
+ *   bel_rc_reuse(v) — the site-directed reuse hook (Perceus's token). C2-1
+ *                     reserves the seam; C2-3 pairs a drop with a same-shape
+ *                     construction and updates the block in place.
+ *
+ * FUEL NEUTRALITY (design §8.4, ratified δ.iii): none of the three charges a
+ * tick. Fuel is a deterministic program budget, not an allocation meter; if RC
+ * charged fuel the E_FUEL boundary could move between tiers and the differential
+ * net would report a memory artifact as a divergence.
+ *
+ * C2-1 is the analyzer and the emission. Reclamation itself is armed behind
+ * BEL_RC_FREE, because the two-pool fixes (C2-2) are the ratified prerequisite
+ * for turning on any free (design §15 δ.i). In the default build the primitives
+ * maintain the count word and the debug ledger but do not release payload
+ * bytes; the linear subset's release path is compiled and tested under
+ * BEL_RC_FREE, and C2-2 flips the default once the pools cannot smuggle. */
+bel_val bel_rc_dup(bel_val v);
+bel_val bel_rc_drop(bel_val v);
+bel_val bel_rc_reuse(bel_val v);
 
 /* M14b user-defined values. Records carry their declared type and field table
  * (declaration order); enums carry type, case, and an optional payload. */

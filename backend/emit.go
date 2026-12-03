@@ -619,6 +619,11 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname str
 	fe := &fnEmitter{w: w, prog: prog, env: make(map[string]string, len(fn.Params)),
 		tenv: make(map[string]string), checks: checks, fn: fn.Name, mono: mono, types: prog.Types,
 		foreignDecls: foreignDecls}
+	// C2-1: prove the body's linear aggregates before emitting it. The
+	// summary is computed from the same AST pointers the emitter walks, so a
+	// Dup site in sym() is the exact occurrence the analyzer classified.
+	rc := analyzeRCFn(prog, fn)
+	fe.rc = &rc
 	if len(fn.Params) > 0 {
 		for i, p := range fn.Params {
 			fe.env[p.Name] = fmt.Sprintf("p%d", i)
@@ -631,7 +636,12 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname str
 		cname, paramDefs(fn.Params))
 	w.WriteString("  bel_enter(g, line, col);\n")
 
-	fe.stmts(fn.Body.Stmts)
+	// Top-level statements carry the only drop sites: a drop is never placed
+	// inside a branch or a loop (the analyzer classified those as escapes).
+	for i := range fn.Body.Stmts {
+		fe.stmt(&fn.Body.Stmts[i])
+		fe.emitRCDrops(i)
+	}
 
 	result := "bel_unit(NULL)"
 	if fn.Body.HasResult {
@@ -662,6 +672,9 @@ type fnEmitter struct {
 	tmps         int
 	loops        int
 	arrs         int
+	// rc is the C2-1 per-body summary. Nil means "prove nothing": every
+	// emitted primitive is skipped, which is the pre-C2-1 shape.
+	rc *RCSummary
 }
 
 func (fe *fnEmitter) temp() string {
@@ -680,26 +693,34 @@ func (fe *fnEmitter) newLocal() string {
 // binds the value's temp; a discarded expression or statement `if` charges the
 // same steps as its expression, matching interp.evalStmts.
 func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
-	for _, st := range stmts {
+	for i := range stmts {
+		fe.stmt(&stmts[i])
+	}
+}
+
+// stmt emits one statement. It is the unit the top-level loop pairs with a
+// drop site; nested bodies call stmts and never emit drops.
+func (fe *fnEmitter) stmt(st *syntax.Stmt) {
+	{
 		switch st.Kind {
 		case syntax.StmtExpr:
 			v := fe.expr(st.Value)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
 		case syntax.StmtIf:
 			if st.If == nil {
-				continue
+				return
 			}
 			v := fe.expr(st.If)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
 		case syntax.StmtWhen:
 			if st.When == nil {
-				continue
+				return
 			}
 			v := fe.expr(st.When)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
 		case syntax.StmtDispatch:
 			if st.Dispatch == nil {
-				continue
+				return
 			}
 			v := fe.dispatchStmt(st.Dispatch)
 			fmt.Fprintf(fe.w, "  (void)%s;\n", v)
@@ -720,6 +741,23 @@ func (fe *fnEmitter) stmts(stmts []syntax.Stmt) {
 				fe.tenv[st.Name] = fe.exprType(st.Value)
 			}
 		}
+	}
+}
+
+// emitRCDrops places the C2-1 drops after the last statement that consumes a
+// binding. A binding's drop is emitted only when the analyzer proved every use
+// consuming; the name is looked up in the current environment, so it is the
+// same C local the uses read.
+func (fe *fnEmitter) emitRCDrops(stmt int) {
+	if fe.rc == nil {
+		return
+	}
+	for _, name := range fe.rc.Body.Drops[stmt] {
+		v, ok := fe.env[name]
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(fe.w, "  (void)bel_rc_drop(%s);\n", v)
 	}
 }
 
@@ -1168,6 +1206,15 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_unknown_symbol(g, %s, %d, %d);\n",
 			t, cString(x.Name), x.Line, x.Col)
 		return t
+	}
+	// C2-1: a shared consuming use of a proven-linear binding duplicates the
+	// reference before the use. The last use consumes the original, so only
+	// the shared prefix carries a dup; a single-use binding (the linear path)
+	// never touches the count word here.
+	if fe.rc != nil && fe.rc.Body.Dups[x] {
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rc_dup(%s);\n", t, v)
+		v = t
 	}
 	if !tail {
 		return v

@@ -79,12 +79,42 @@ static void *bel_arena_alloc_or_die(bel_arena *a, size_t n) {
     return bel_arena_alloc(a, n);
 }
 
-/* bel_alloc is the one constructor allocation seam. NULL selects the GC tier
- * (malloc, never freed); a non-NULL arena selects the bump allocator, whose
- * spatial check runs in every build. */
+/* bel_rc_payload_alloc is the RC-tier half of the one allocation seam. It
+ * prepends the reserved count header (C2-1) to every value payload so the
+ * count lives on the block, not in the by-value descriptor. Internal scratch
+ * buffers keep using bel_xmalloc: they are not values and are never counted. */
+static void *bel_rc_payload_alloc(size_t n) {
+    bel_rc_hdr *h = bel_xmalloc(sizeof *h + (n == 0 ? 1 : n));
+    h->rc = 1;
+    h->magic = BEL_RC_MAGIC;
+    h->kind = 0;
+    h->pad_ = 0;
+    h->bytes = n;
+    return (void *)(h + 1);
+}
+
+#define BEL_RC_HDR(p) (((bel_rc_hdr *)(p)) - 1)
+
+/* bel_alloc is the scalar/scratch allocation seam: headerless bytes, never
+ * counted. NULL is plain malloc (immortal in C2-1); a non-NULL arena is the
+ * bump allocator, whose spatial check runs in every build. */
 static void *bel_alloc(bel_arena *a, size_t n) {
     if (a == NULL) {
         return bel_xmalloc(n);
+    }
+    return bel_arena_alloc_or_die(a, n);
+}
+
+/* bel_agg_alloc is the AGGREGATE allocation seam (C2-1 narrow schema): only an
+ * aggregate payload array is a counted block, and only in the RC tier. A NULL
+ * arena prepends bel_rc_hdr; a region allocation is bump-allocated headerless
+ * and is never counted. Constructors use this and nothing else: name strings,
+ * scalar buffers, and bel_val child nodes use bel_alloc and stay headerless,
+ * which is why reclamation is shallow (drop_contents frees the array, never a
+ * payload). */
+static void *bel_agg_alloc(bel_arena *a, size_t n) {
+    if (a == NULL) {
+        return bel_rc_payload_alloc(n);
     }
     return bel_arena_alloc_or_die(a, n);
 }
@@ -108,6 +138,144 @@ static bel_val *bel_val_new_a(bel_arena *a, bel_val v) {
     *p = v;
     return p;
 }
+
+/* ------------------------------------------------------------------ */
+/* C2-1: the Perceus memory primitives                                  */
+/* ------------------------------------------------------------------ */
+
+/* bel_rc_primary names the counted block for a value: the one header-bearing
+ * payload the whole graph hangs from. The analyzer emits dup/drop only for
+ * values it proved are RC-managed (constructed in the body, region NULL), so
+ * this never probes a region block or a runtime scratch buffer. A scalar has no
+ * block and is never counted (design §3.4). */
+static void *bel_rc_primary(bel_val v) {
+    if (v.region != NULL) {
+        return NULL; /* region-owned: wholesale lifetime, never counted */
+    }
+    switch (v.tag) {
+    case BEL_RECORD:
+    case BEL_ROW:
+        return v.fields; /* the aggregate array: null when the record is empty */
+    case BEL_LIST:
+        return v.items;
+    case BEL_MAP:
+        return v.keys != NULL ? (void *)v.keys : (void *)v.values;
+    case BEL_ENUM:
+        return v.items; /* null when the case carries no payload */
+    default:
+        /* Scalars, strings, atoms, capabilities, principals and the runtime's
+         * headerless projections are never counted in the narrow schema. Their
+         * buffers are immortal in C2-1; C2-3's reuse refines the payloads. */
+        return NULL;
+    }
+}
+
+#ifdef BEL_RC_FREE
+/* Reclamation is compiled only when the C2-2 pool fixes are in force (δ.i).
+ * C2-1's reclamation is SHALLOW: only the aggregate array itself was allocated
+ * through bel_agg_alloc(NULL, …) and carries a header. Field names, type/case
+ * names, string buffers, and bel_val child nodes are headerless by design and
+ * are immortal here; C2-3's reuse refines the payloads. */
+static void bel_rc_free_block(void *p) {
+    bel_rc_hdr *h;
+    if (p == NULL) {
+        return;
+    }
+    h = BEL_RC_HDR(p);
+#ifdef BEL_RC_DEBUG
+    if (h->magic != BEL_RC_MAGIC) {
+        bel_die("E_RC_LEDGER", 0, 0,
+                "bel_rc_drop reached a block that the RC allocator did not make",
+                NULL, 0);
+    }
+#endif
+    free(h);
+}
+
+static void bel_rc_drop_contents(bel_val v) {
+    if (v.region != NULL) {
+        return; /* wholesale lifetime: never touched by RC */
+    }
+    switch (v.tag) {
+    case BEL_RECORD:
+    case BEL_ROW:
+        bel_rc_free_block(v.fields);
+        break;
+    case BEL_ENUM:
+        bel_rc_free_block(v.items);
+        break;
+    case BEL_LIST:
+        bel_rc_free_block(v.items);
+        break;
+    case BEL_MAP:
+        bel_rc_free_block(v.keys);
+        bel_rc_free_block(v.values);
+        break;
+    default:
+        /* Scalars/strings/caps have no counted block; their payloads are
+         * headerless and immortal in C2-1. */
+        break;
+    }
+}
+#endif /* BEL_RC_FREE */
+
+/* bel_rc_dup increments the count word at a sharing site. Zero fuel. */
+bel_val bel_rc_dup(bel_val v) {
+    void *p = bel_rc_primary(v);
+    if (p != NULL) {
+        bel_rc_hdr *h = BEL_RC_HDR(p);
+#ifdef BEL_RC_DEBUG
+        if (h->magic != BEL_RC_MAGIC) {
+            bel_die("E_RC_LEDGER", 0, 0,
+                    "bel_rc_dup reached a block that the RC allocator did not make",
+                    NULL, 0);
+        }
+        if (h->rc == 0) {
+            bel_die("E_RC_LEDGER", 0, 0,
+                    "bel_rc_dup of a zero-count block (resurrection)",
+                    NULL, 0);
+        }
+#endif
+        h->rc++;
+    }
+    return v;
+}
+
+/* bel_rc_drop removes one owning reference at a provably-last-use point. Zero
+ * fuel. At zero the block is reclaimed when BEL_RC_FREE is in force; otherwise
+ * the count word reaches zero honestly and the bytes remain until C2-2 enables
+ * the free (the ratified order, design §15 δ.i). */
+bel_val bel_rc_drop(bel_val v) {
+    void *p = bel_rc_primary(v);
+    if (p != NULL) {
+        bel_rc_hdr *h = BEL_RC_HDR(p);
+#ifdef BEL_RC_DEBUG
+        if (h->magic != BEL_RC_MAGIC) {
+            bel_die("E_RC_LEDGER", 0, 0,
+                    "bel_rc_drop reached a block that the RC allocator did not make",
+                    NULL, 0);
+        }
+        if (h->rc == 0) {
+            bel_die("E_RC_LEDGER", 0, 0, "bel_rc_drop below zero", NULL, 0);
+        }
+#endif
+        if (h->rc > 0) {
+            h->rc--;
+        }
+#ifdef BEL_RC_FREE
+        if (h->rc == 0) {
+            bel_rc_drop_contents(v);
+            free(h);
+        }
+#endif
+    }
+    return v;
+}
+
+/* bel_rc_reuse is the site-directed reuse hook. C2-1 reserves the seam and
+ * returns the value unchanged; C2-3 consumes a just-dropped same-shape block
+ * here, never through a global free list (design §7). Zero fuel. */
+bel_val bel_rc_reuse(bel_val v) { return v; }
 
 /* ------------------------------------------------------------------ */
 /* Diagnostics                                                          */
@@ -430,7 +598,7 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         out.tag = BEL_ROW;
         out.region = a;
         out.nfields = v.nfields;
-        out.fields = bel_alloc(a, (size_t)v.nfields * sizeof *out.fields);
+        out.fields = bel_agg_alloc(a, (size_t)v.nfields * sizeof *out.fields);
         for (i = 0; i < v.nfields; i++) {
             out.fields[i].name = bel_strdup_a(a, v.fields[i].name);
             out.fields[i].val = bel_val_new_a(a, bel_copy_value(a, *v.fields[i].val));
@@ -439,7 +607,7 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
     case BEL_RECORD:
         out = bel_record(a, v.type_name, NULL, NULL, 0);
         out.nfields = v.nfields;
-        out.fields = bel_alloc(a, (size_t)v.nfields * sizeof *out.fields);
+        out.fields = bel_agg_alloc(a, (size_t)v.nfields * sizeof *out.fields);
         for (i = 0; i < v.nfields; i++) {
             out.fields[i].name = bel_strdup_a(a, v.fields[i].name);
             out.fields[i].val = bel_val_new_a(a, bel_copy_value(a, *v.fields[i].val));
@@ -454,7 +622,7 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         out.region = a;
         out.nitems = v.nitems;
         if (v.nitems > 0) {
-            out.items = bel_alloc(a, (size_t)v.nitems * sizeof *out.items);
+            out.items = bel_agg_alloc(a, (size_t)v.nitems * sizeof *out.items);
             for (i = 0; i < v.nitems; i++) {
                 out.items[i] = bel_copy_value(a, v.items[i]);
             }
@@ -466,8 +634,8 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         out.region = a;
         out.nmap = v.nmap;
         if (v.nmap > 0) {
-            out.keys = bel_alloc(a, (size_t)v.nmap * sizeof *out.keys);
-            out.values = bel_alloc(a, (size_t)v.nmap * sizeof *out.values);
+            out.keys = bel_agg_alloc(a, (size_t)v.nmap * sizeof *out.keys);
+            out.values = bel_agg_alloc(a, (size_t)v.nmap * sizeof *out.values);
             for (i = 0; i < v.nmap; i++) {
                 out.keys[i] = bel_copy_value(a, v.keys[i]);
                 out.values[i] = bel_copy_value(a, v.values[i]);
@@ -836,7 +1004,7 @@ bel_val bel_record(bel_arena *a, const char *type, const char *const *names,
     v.type_name = bel_strdup_a(a, type);
     v.nfields = n;
     if (n > 0) {
-        v.fields = bel_alloc(a, (size_t)n * sizeof *v.fields);
+        v.fields = bel_agg_alloc(a, (size_t)n * sizeof *v.fields);
     }
     for (i = 0; i < n; i++) {
         v.fields[i].name = bel_strdup_a(a, names[i]);
@@ -871,8 +1039,8 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
     (void)g;
     (void)hints;
     out = bel_record(rec.region, rec.type_name, NULL, NULL, 0);
-    out.fields = bel_alloc(rec.region,
-                           (size_t)(rec.nfields + extra) * sizeof *out.fields);
+    out.fields = bel_agg_alloc(rec.region,
+                               (size_t)(rec.nfields + extra) * sizeof *out.fields);
     out.nfields = 0;
     for (j = 0; j < rec.nfields; j++) {
         bel_val nv = *rec.fields[j].val;
@@ -913,7 +1081,7 @@ bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
     v.case_name = bel_strdup_a(a, case_name);
     if (has_payload) {
         v.nitems = 1;
-        v.items = bel_alloc(a, sizeof *v.items);
+        v.items = bel_agg_alloc(a, sizeof *v.items);
         v.items[0] = payload;
     }
     return v;
@@ -2692,7 +2860,7 @@ bel_val bel_list(bel_arena *a, bel_val *items, int n) {
     v.region = a;
     v.nitems = n;
     if (n > 0) {
-        v.items = bel_alloc(a, (size_t)n * sizeof *v.items);
+        v.items = bel_agg_alloc(a, (size_t)n * sizeof *v.items);
         memcpy(v.items, items, (size_t)n * sizeof *v.items);
     }
     return v;
@@ -2702,12 +2870,24 @@ bel_val bel_list_empty(bel_arena *a) { return bel_list(a, NULL, 0); }
 
 bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) {
     bel_val out = list;
+    bel_val *fresh;
+    size_t bytes;
     (void)g;
     (void)line;
     (void)col;
-    out.items = bel_xrealloc(out.items,
-                             (size_t)(out.nitems + 1) * sizeof *out.items);
-    out.items[out.nitems] = v;
+    /* Never realloc a header-offset pointer: the RC-tier array carries a
+     * bel_rc_hdr immediately before it, and realloc may move/free the block
+     * out from under that offset. C2-1 allocates a FRESH aggregate array and
+     * copies; the old block leaks here, and C2-3's site-directed reuse pairs
+     * the drop with this construction to reclaim it in place. */
+    bytes = (size_t)(out.nitems + 1) * sizeof *out.items;
+    fresh = out.region == NULL ? bel_agg_alloc(NULL, bytes)
+                               : bel_arena_alloc_or_die(out.region, bytes);
+    if (out.nitems > 0 && out.items != NULL) {
+        memcpy(fresh, out.items, (size_t)out.nitems * sizeof *fresh);
+    }
+    fresh[out.nitems] = v;
+    out.items = fresh;
     out.nitems++;
     return out;
 }
@@ -2719,8 +2899,8 @@ bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     v.region = a;
     v.nmap = n;
     if (n > 0) {
-        v.keys = bel_alloc(a, (size_t)n * sizeof *v.keys);
-        v.values = bel_alloc(a, (size_t)n * sizeof *v.values);
+        v.keys = bel_agg_alloc(a, (size_t)n * sizeof *v.keys);
+        v.values = bel_agg_alloc(a, (size_t)n * sizeof *v.values);
         memcpy(v.keys, keys, (size_t)n * sizeof *v.keys);
         memcpy(v.values, values, (size_t)n * sizeof *v.values);
     }
