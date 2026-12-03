@@ -314,6 +314,75 @@ fn main() -> Int
 	}
 }
 
+// TestEmitForeignConfigLowers is the C1-2b sibling of TestEmitForeignPending:
+// with a ForeignConfig every declaration emits its table, a CALLED foreign
+// lowers to the harness entry point, and the preamble is emitted only for a
+// mapped declaration. The compiled program then executes the mapped binary.
+func TestEmitForeignConfigLowers(t *testing.T) {
+	requireCC(t)
+	src := `foreign ping() -> Bool
+foreign unused() -> Bool
+
+fn main() -> Tainted<Bool>
+{
+  ping()
+}
+`
+	srcBytes := []byte(src)
+	f := parseFile(t, src)
+	res := check.CheckWithExternals(srcBytes, f, map[string]bool{"ping": true, "unused": true})
+	if len(res.Errors) != 0 {
+		t.Fatalf("check errors = %v", res.Errors)
+	}
+	cp := construct.Construct([]construct.Source{{Name: "test.belay", Src: srcBytes}}, "demo")
+	fc := &ForeignConfig{
+		Specs: map[string]ForeignSpec{
+			"ping": {Name: "ping", Binary: foreignDemo(t)},
+		},
+		Enforce: false,
+	}
+	csrc, err := EmitProgramWithForeigns(cp, 1, obligationsFromResult(res), instantiationsFromResult(res), fc)
+	if err != nil {
+		t.Fatalf("EmitProgramWithForeigns: %v", err)
+	}
+	for _, want := range []string{
+		"static const bel_foreign_decl bel_foreign_ping = {",
+		"static const bel_foreign_decl bel_foreign_unused = {",
+		"bel_rt_foreign_call(g, &bel_foreign_ping, NULL, 0",
+		`strcmp(argv[1], "__belay-fs-sandbox")`,
+	} {
+		if !strings.Contains(csrc, want) {
+			t.Errorf("emitted C missing %q:\n%s", want, csrc)
+		}
+	}
+	if strings.Contains(csrc, "bel_rt_foreign_pending") {
+		t.Error("a configured foreign call kept the pending boundary")
+	}
+	if got := strings.Count(csrc, "bel_rt_foreign_preamble(&g, &bel_foreign_ping,"); got != 1 {
+		t.Errorf("mapped foreign preamble calls = %d, want 1", got)
+	}
+	if strings.Contains(csrc, "bel_rt_foreign_preamble(&g, &bel_foreign_unused,") {
+		t.Error("an unmapped declaration emitted a preamble line")
+	}
+
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run compiled: %v\nstderr: %s", err, stderr.String())
+	}
+	for _, want := range []string{"harness: foreign ping tier=sandboxed", "true\n"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("compiled stdout missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 // TestEmitNonCapabilityEntry rejects an entry point the gym cannot bind.
 func TestEmitNonCapabilityEntry(t *testing.T) {
 	src := `fn main(n: Int) -> Int

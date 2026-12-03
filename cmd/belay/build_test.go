@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/belay-lang/belay/backend"
 )
@@ -84,10 +85,149 @@ func TestBuildHolesExitsTwo(t *testing.T) {
 	}
 }
 
-// TestBuildForeignCompilesPending pins the C1-1b foreign boundary through the
-// real driver: the declaration compiles (a call is the only pending part), so
-// build succeeds; running the binary dies naming C1-2, never forging a reply.
-func TestBuildForeignCompilesPending(t *testing.T) {
+// TestBuildForeignLowers pins C1-2b through the real driver: a mapped foreign
+// is lowered to the compiled harness, so the binary runs the foreign and prints
+// its result behind the harness preamble rather than dying at a pending
+// boundary.
+func TestBuildForeignLowers(t *testing.T) {
+	requireCCCLI(t)
+	bin := demoForeign(t)
+	out := filepath.Join(t.TempDir(), "prog")
+	code, stdout, stderr := runCLI(t, "", "build", "--foreign", "ping="+bin, fixture("foreign_ping.belay"), "-o", out)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("build stdout = %q, want empty", stdout)
+	}
+	cmd := exec.Command(out)
+	var runOut, runErr strings.Builder
+	cmd.Stdout = &runOut
+	cmd.Stderr = &runErr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run compiled: %v\nstderr: %s", err, runErr.String())
+	}
+	for _, want := range []string{"harness: foreign ping tier=sandboxed", "true\n"} {
+		if !strings.Contains(runOut.String(), want) {
+			t.Fatalf("compiled stdout missing %q:\n%s", want, runOut.String())
+		}
+	}
+	if strings.Contains(runErr.String(), "C1-2") {
+		t.Fatalf("compiled foreign still names the pending boundary: %s", runErr.String())
+	}
+}
+
+// TestBuildForeignRunParity is the headline: for the same mapping, `belay run`
+// and `belay build` + executing the binary produce byte-identical stdout,
+// including the harness preamble. The preamble is the enforcement plan, not
+// decoration, so a divergence there is a real tier mismatch.
+func TestBuildForeignRunParity(t *testing.T) {
+	requireCCCLI(t)
+	bin := demoForeign(t)
+	program := fixture("foreign_ping.belay")
+	code, want, stderr := runCLI(t, "", "run", "--foreign", "ping="+bin, program)
+	if code != 0 {
+		t.Fatalf("run exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	code, stdout, stderr := runCLI(t, "", "build", "--foreign", "ping="+bin, program, "-o", out)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	got, err := exec.Command(out).Output()
+	if err != nil {
+		t.Fatalf("run compiled binary: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("run and compiled diverged:\n--- run ---\n%s\n--- compiled ---\n%s", want, got)
+	}
+}
+
+// TestBuildForeignTimeoutKill bakes the per-call budget into the binary: a
+// foreign that sleeps past --foreign-timeout is killed with E_FOREIGN, just as
+// the interpreter's harness kills it.
+func TestBuildForeignTimeoutKill(t *testing.T) {
+	requireCCCLI(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "slow.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nread line\nsleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	path := writeTemp(t, "slow.belay", `foreign ping() -> Bool
+
+fn main() -> Tainted<Bool>
+{
+  ping()
+}
+`)
+	out := filepath.Join(dir, "prog")
+	code, stdout, stderr := runCLI(t, "", "build", "--foreign", "ping="+script, "--foreign-timeout", "200ms", path, "-o", out)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	start := time.Now()
+	cmd := exec.Command(out)
+	var runErr strings.Builder
+	cmd.Stderr = &runErr
+	err := cmd.Run()
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("compiled foreign call exited 0; want a timeout")
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 4 {
+		t.Fatalf("compiled exit = %v, want 4 (stderr %q)", err, runErr.String())
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("compiled timeout took %s, want a prompt kill", elapsed)
+	}
+	if !strings.Contains(runErr.String(), "timeout") || !strings.Contains(runErr.String(), "E_FOREIGN") {
+		t.Fatalf("stderr = %q, want a timeout E_FOREIGN", runErr.String())
+	}
+}
+
+// TestBuildForeignPinRefusal keeps pin-before-exec true in the compiled tier: a
+// correct declaration hash admits the build, and the wrong binary digest baked
+// from `.belay-audit` refuses the call before the foreign runs.
+func TestBuildForeignPinRefusal(t *testing.T) {
+	requireCCCLI(t)
+	bin := demoForeign(t)
+	path := writeRepoProgram(t, "pinned.belay", auditProg)
+	root := filepath.Dir(filepath.Dir(path))
+	wrong := strings.Repeat("0", 64)
+	audit := strings.TrimSuffix(auditGrant, "\n") + " binary_sha256 " + wrong + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".belay-audit"), []byte(audit), 0o644); err != nil {
+		t.Fatalf("write audit: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	code, stdout, stderr := runCLI(t, "", "build", "--foreign", "ext.fetch="+bin, path, "-o", out)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	cmd := exec.Command(out)
+	var runOut, runErr strings.Builder
+	cmd.Stdout = &runOut
+	cmd.Stderr = &runErr
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("compiled foreign call exited 0; want the audit pin to refuse it")
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 4 {
+		t.Fatalf("compiled exit = %v, want 4 (stderr %q)", err, runErr.String())
+	}
+	if !strings.Contains(runErr.String(), "does not match its audit pin") {
+		t.Fatalf("stderr = %q, want the audit-pin refusal", runErr.String())
+	}
+	if !strings.Contains(runOut.String(), "binary pinned sha256="+wrong) {
+		t.Fatalf("stdout = %q, want the pinned digest in the preamble", runOut.String())
+	}
+}
+
+// TestBuildForeignSandboxDispatch pins the hidden shim entry in the compiled
+// main: argv[1] == "__belay-fs-sandbox" dispatches before bel_gym_init, and a
+// call with no scratch/target is the fail-closed 125.
+func TestBuildForeignSandboxDispatch(t *testing.T) {
 	requireCCCLI(t)
 	out := filepath.Join(t.TempDir(), "prog")
 	code, stdout, stderr := runCLI(t, "", "build", fixture("foreign_ping.belay"), "-o", out)
@@ -97,17 +237,16 @@ func TestBuildForeignCompilesPending(t *testing.T) {
 	if stdout != "" {
 		t.Fatalf("build stdout = %q, want empty", stdout)
 	}
-	cmd := exec.Command(out)
+	cmd := exec.Command(out, "__belay-fs-sandbox")
 	var runErr strings.Builder
 	cmd.Stderr = &runErr
-	if err := cmd.Run(); err == nil {
-		t.Fatal("compiled foreign call exited 0; want it to die naming C1-2")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("compiled sandbox dispatch with no args exited 0; want 125")
 	}
-	if !strings.Contains(runErr.String(), "C1-2") {
-		t.Fatalf("stderr = %q, want it to name C1-2", runErr.String())
-	}
-	if !strings.Contains(runErr.String(), "E_FOREIGN") {
-		t.Fatalf("stderr = %q, want E_FOREIGN", runErr.String())
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 125 {
+		t.Fatalf("compiled sandbox dispatch exit = %v, want 125 (stderr %q)", err, runErr.String())
 	}
 }
 

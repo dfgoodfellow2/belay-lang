@@ -5,12 +5,47 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/belay-lang/belay/backend"
 	"github.com/belay-lang/belay/check"
+	"github.com/belay-lang/belay/interp"
 )
+
+// foreignEnvFlag collects repeatable `--foreign-env KEY=VALUE` pairs. A value
+// is baked into the trusted declaration table so the compiled harness forwards
+// exactly the allowlist `belay run --foreign-env` would read from its own
+// environment. The sandboxed tier never receives these variables.
+type foreignEnvFlag map[string]string
+
+func (f foreignEnvFlag) String() string {
+	if len(f) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(f))
+	for name := range f {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+f[name])
+	}
+	return strings.Join(parts, ",")
+}
+
+func (f foreignEnvFlag) Set(s string) error {
+	name, value, ok := strings.Cut(s, "=")
+	if !ok || name == "" {
+		return fmt.Errorf("want KEY=VALUE, got %q", s)
+	}
+	f[name] = value
+	return nil
+}
 
 // runBuild parses, checks, lowers to C, and compiles the program to a native
 // binary with the system C compiler. The check pipeline is identical to
@@ -25,13 +60,23 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	seed := fs.Int64("seed", 1, "gym seed baked into the binary: same seed as `belay run --seed` gives identical output")
 	out := fs.String("o", "", "output binary path (default: the input file's basename without extension)")
+	foreigns := foreignFlag{}
+	fs.Var(foreigns, "foreign", "map a declared foreign to its binary: NAME=path (repeatable)")
+	noEnforce := fs.Bool("no-enforce", false, "skip OS isolation for sandboxed foreigns in the compiled harness (degraded mode)")
+	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout baked into the compiled binary")
+	foreignEnv := foreignEnvFlag{}
+	fs.Var(foreignEnv, "foreign-env", "forward KEY=VALUE to TRUSTED foreigns in the compiled harness (repeatable; the value is baked into the binary)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [source ...] -o out\n")
+		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [--foreign NAME=path]... [--foreign-timeout 5s] [--foreign-env KEY=VALUE]... [--no-enforce] [source ...] -o out\n")
 	}
 	if err := fs.Parse(reorderBuildArgs(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	if *foreignTimeout <= 0 {
+		fmt.Fprintln(stderr, "belay build: --foreign-timeout must be positive")
 		return 2
 	}
 	paths := fs.Args()
@@ -51,21 +96,19 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// and spawn requirements, M34 discharge, GET-route write safety, and
 	// E_NO_CAP are enforced before lowering.
 	//
-	// TR-5: build is deliberately NOT a data door. The C backend compiles a
-	// foreign DECLARATION but cannot CALL one: a compiled call dies at runtime
-	// naming C1-2 (the subprocess harness port). No foreign therefore executes
-	// through a compiled binary, so there is no scope claim to resolve and no
-	// BELAY_GRANTS grant to load; requiring a tier/key here would demand
-	// attestation for a binary that cannot carry a data claim. The
-	// world-deployment validation still runs through gateProject.
-	//
-	// AllowUnauditedTrusted preserves the old build intent: audit trust is moot
-	// for build because no foreign executes in the compiled tier. Accepting any
-	// tier here keeps build from emitting an audit hint advertising a flag it
-	// does not accept (M30).
+	// C1-2b: a compiled program can now CALL a declared foreign through the
+	// out-of-process harness, so build no longer compiles a declaration it
+	// cannot execute. It still does not carry a data claim — there is no scope
+	// to resolve and no BELAY_GRANTS to load — but the binary does carry the
+	// declaration table the auditor reviewed. --foreign bakes the resolved
+	// executable path, project.AuditBinaryPins() bakes the human's executable
+	// digest, and the runtime enforces that pin before exec. A `foreign
+	// trusted` seam therefore needs the same `.belay-audit` grant here that it
+	// needs at `run`; build no longer accepts an unaudited trusted seam,
+	// because the compiled call can reach it. The world-deployment validation
+	// still runs through gateProject.
 	project := gateProject(sources, "demo", check.ProjectOptions{
-		AuditAnchor:           path,
-		AllowUnauditedTrusted: true,
+		AuditAnchor: path,
 	})
 	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)
@@ -79,7 +122,47 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	cSource, berr := backend.EmitProgram(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project))
+	// C1-2b: a mapping for an undeclared foreign is a typo, not a plan. Reject
+	// it before lowering, exactly as `belay run` does.
+	for _, name := range sortedKeys(foreigns) {
+		if _, ok := project.Program.Foreign[name]; !ok {
+			fmt.Fprintf(stderr, "belay build: --foreign %s: no foreign declaration named %q\n", name, name)
+			return 2
+		}
+	}
+
+	// C1-2b: resolve every mapping now, at build time. The harness runs each
+	// foreign from a fresh scratch cwd, so a path with a separator is made
+	// absolute and stat'ed here; a bare name is looked up on PATH. The result
+	// is baked into the declaration table, together with the audit pin the
+	// human wrote in `.belay-audit`. A nil config is byte-for-byte the old
+	// emitter: a program with no foreign declarations emits no tables, no
+	// preamble, and no argv-taking main.
+	var foreignConfig *backend.ForeignConfig
+	if project.Program != nil && len(project.Program.Foreign) > 0 {
+		pins := project.AuditBinaryPins()
+		specs := make(map[string]backend.ForeignSpec, len(foreigns))
+		for _, name := range sortedKeys(foreigns) {
+			binary, rerr := resolveBuildForeignBinary(foreigns[name])
+			if rerr != nil {
+				fmt.Fprintf(stderr, "belay build: --foreign %s: %v\n", name, rerr)
+				return 2
+			}
+			specs[name] = backend.ForeignSpec{
+				Name:           name,
+				Binary:         binary,
+				ExpectedSHA256: strings.ToLower(pins[name]),
+			}
+		}
+		foreignConfig = &backend.ForeignConfig{
+			Specs:   specs,
+			Enforce: !*noEnforce,
+			Timeout: *foreignTimeout,
+			Env:     map[string]string(foreignEnv),
+		}
+	}
+
+	cSource, berr := backend.EmitProgramWithForeigns(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project), foreignConfig)
 	if berr != nil {
 		writeDiagnostics(stderr, berr)
 		return 2
@@ -159,21 +242,74 @@ func defaultBinaryName(path string) string {
 	return base
 }
 
+// resolveBuildForeignBinary turns a `--foreign NAME=path` value into the
+// executable path baked into the compiled declaration table. A bare name is
+// looked up on PATH; a path is made absolute and stat'ed because the harness
+// runs the foreign from a fresh scratch working directory. This mirrors
+// interp.resolveForeignBinary at the build door, so a mapping that `belay run`
+// would reject is rejected before a binary exists.
+func resolveBuildForeignBinary(bin string) (string, error) {
+	if strings.ContainsRune(bin, os.PathSeparator) {
+		abs, err := filepath.Abs(bin)
+		if err != nil {
+			return "", fmt.Errorf("resolve %q: %w", bin, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return "", fmt.Errorf("foreign binary %q: %w", bin, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("foreign binary %q is a directory", bin)
+		}
+		return abs, nil
+	}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return "", fmt.Errorf("foreign binary %q not found on PATH: %w", bin, err)
+	}
+	return path, nil
+}
+
 // reorderBuildArgs moves flags in front of positional arguments. Go's flag
 // package stops parsing at the first non-flag, but `belay build FILE -o out`
 // is the documented form, so the driver accepts flags in either position.
 func reorderBuildArgs(args []string) []string {
+	// Flags that take a separate value must consume the following argument
+	// even when it does not start with "-" (a foreign path or an env value).
+	takesValue := func(a string) bool {
+		switch a {
+		case "-o", "--seed", "-seed",
+			"--foreign", "-foreign",
+			"--foreign-timeout", "-foreign-timeout",
+			"--foreign-env", "-foreign-env":
+			return true
+		}
+		return false
+	}
+	hasInlineValue := func(a string) bool {
+		for _, prefix := range []string{
+			"-o=", "--seed=", "-seed=",
+			"--foreign=", "-foreign=",
+			"--foreign-timeout=", "-foreign-timeout=",
+			"--foreign-env=", "-foreign-env=",
+		} {
+			if strings.HasPrefix(a, prefix) {
+				return true
+			}
+		}
+		return false
+	}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-o" || a == "--seed" || a == "-seed":
+		case takesValue(a):
 			flags = append(flags, a)
 			if i+1 < len(args) {
 				i++
 				flags = append(flags, args[i])
 			}
-		case strings.HasPrefix(a, "-o=") || strings.HasPrefix(a, "--seed=") || strings.HasPrefix(a, "-seed="):
+		case hasInlineValue(a):
 			flags = append(flags, a)
 		case strings.HasPrefix(a, "-") && a != "-":
 			flags = append(flags, a)
