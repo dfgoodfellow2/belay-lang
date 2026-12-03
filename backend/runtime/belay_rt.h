@@ -317,12 +317,33 @@ bel_val bel_rt_foreign_sandbox_dispatch(bel_gym *g, const bel_foreign_decl *d,
                                         bel_val *args, int nargs, int line,
                                         int col);
 
-/* The public die wrapper. Generated code and the harness entry points above must
- * raise the same structured E_* diagnostic (JSON on stderr, exit 4) that every
- * other runtime helper raises, without depending on the internal bel_die's
- * hints machinery. It keeps the identical-harness contract (β2) true across the
- * TU boundary: one die path, one diagnostic shape. */
+/* The public die wrappers. Generated code and the harness entry points above
+ * must raise the same structured E_* diagnostic (JSON on stderr, exit 4) that
+ * every other runtime helper raises, without depending on the internal
+ * bel_die's hints machinery. bel_rt_die_at keeps the call-site position the
+ * harness is given; bel_rt_die is the position-free spelling. They keep the
+ * identical-harness contract (β2) true across the TU boundary: one die path,
+ * one diagnostic shape. */
+void bel_rt_die_at(const char *code, int line, int col, const char *msg);
 void bel_rt_die(const char *code, const char *msg);
+
+/* C1-2a-ii harness primitives. The call itself is the two entry points above;
+ * these are the pieces it is built from, exposed so the runtime tests can pin
+ * the FIPS SHA-256 vectors, the byte-identical request builder, and the
+ * response shapes directly rather than through a spawned process. */
+char *bel_rt_foreign_sha256_hex(const void *data, size_t n);
+char *bel_rt_foreign_sha256_file(const char *path);
+char *bel_rt_foreign_request_json(const bel_foreign_decl *d, bel_val *args,
+                                  int nargs, int line, int col);
+bel_val bel_rt_foreign_decode_response(const char *json, const char *name,
+                                       int line, int col);
+
+/* The Landlock exec shim. The compiled binary's main MUST dispatch
+ * argv[1] == "__belay-fs-sandbox" to this function BEFORE bel_gym_init; the
+ * shim applies the ruleset to itself and execs argv[3] (the foreign), returning
+ * only on failure (125 = ruleset could not be applied, 126 = exec failed).
+ * A successful call replaces the process, exactly as interp.RunForeignSandbox. */
+int bel_rt_foreign_sandbox_main(int argc, char **argv);
 
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got,
                      int line, int col);

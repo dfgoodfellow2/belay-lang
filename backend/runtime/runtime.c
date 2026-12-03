@@ -176,13 +176,21 @@ static void bel_die(const char *code, int line, int col, const char *msg,
     exit(4);
 }
 
-/* C1-2a-i: the public die wrapper. The harness entry points live in this same
- * TU today, but generated code and any future separated harness unit must raise
- * the exact structured diagnostic the rest of the runtime raises without
- * depending on the internal hints ABI. One wrapper, one exit path, one shape —
- * that is the identical-harness contract (β2) holding across the boundary. */
+/* C1-2a-i: the public die wrapper. Generated code and the separated harness
+ * unit (foreign.c) must raise the exact structured diagnostic the rest of the
+ * runtime raises without depending on the internal hints ABI. One wrapper, one
+ * exit path, one shape — that is the identical-harness contract (β2) holding
+ * across the TU boundary.
+ *
+ * C1-2a-ii: bel_rt_die_at keeps the call-site position the harness entry points
+ * are given. bel_rt_die remains the position-free spelling for callers that
+ * have no source location. */
+void bel_rt_die_at(const char *code, int line, int col, const char *msg) {
+    bel_die(code, line, col, msg, NULL, 0);
+}
+
 void bel_rt_die(const char *code, const char *msg) {
-    bel_die(code, 0, 0, msg, NULL, 0);
+    bel_rt_die_at(code, 0, 0, msg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1832,56 +1840,10 @@ bel_val bel_rt_foreign_pending(bel_gym *g, const char *name, int line, int col) 
     return bel_unit(NULL);
 }
 
-/* C1-2a-i: the harness entry points exist so the emitter's target is a real
- * symbol and the declaration layout is exercised at compile time. The bodies
- * are C1-2a-ii; until they land each stub dies naming that increment. WHY die
- * rather than return: the runtime has no subprocess protocol yet, so a value
- * here would be a forged foreign reply (the same reason
- * bel_rt_foreign_pending dies). WHY define them at all: the third translation
- * unit and the declaration tables are the increment's deliverable, and a
- * missing symbol would hide the chain position instead of naming it. */
-void bel_rt_foreign_preamble(bel_gym *g, const bel_foreign_decl *d, int line,
-                             int col) {
-    const char *hints[2];
-    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
-    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
-    bel_die("E_FOREIGN", line, col,
-            "foreign preamble is C1-2a-ii — the harness body is not compiled yet",
-            hints, 2);
-    (void)g;
-    (void)d;
-}
-
-bel_val bel_rt_foreign_call(bel_gym *g, const bel_foreign_decl *d,
-                            bel_val *args, int nargs, int line, int col) {
-    const char *hints[2];
-    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
-    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
-    bel_die("E_FOREIGN", line, col,
-            "foreign call is C1-2a-ii — the harness body is not compiled yet",
-            hints, 2);
-    (void)g;
-    (void)d;
-    (void)args;
-    (void)nargs;
-    return bel_unit(NULL);
-}
-
-bel_val bel_rt_foreign_sandbox_dispatch(bel_gym *g, const bel_foreign_decl *d,
-                                        bel_val *args, int nargs, int line,
-                                        int col) {
-    const char *hints[2];
-    hints[0] = "the declaration tables, the third translation unit, and bel_rt_die landed in C1-2a-i";
-    hints[1] = "C1-2a-ii ports the sandboxed subprocess harness body behind these entry points";
-    bel_die("E_FOREIGN", line, col,
-            "foreign sandbox dispatch is C1-2a-ii — the harness body is not compiled yet",
-            hints, 2);
-    (void)g;
-    (void)d;
-    (void)args;
-    (void)nargs;
-    return bel_unit(NULL);
-}
+/* C1-2a-ii: the harness entry points (preamble, call, sandbox dispatch) now
+ * live in foreign.c, the third translation unit. runtime.c keeps
+ * bel_rt_foreign_pending above as the compiled tier's honest boundary for a
+ * called foreign until the emitter lowers calls to bel_rt_foreign_call. */
 
 bel_val bel_rt_arity(bel_gym *g, const char *fn, int want, int got, int line,
                      int col) {
