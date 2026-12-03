@@ -1018,22 +1018,27 @@ static const bel_principal_row *bel_principal_row_of(bel_gym *g, bel_principal p
  * the readers. */
 static char *bel_receipt_row(const bel_principal_row *row, uint32_t idx);
 
-bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
-                                    const char *school, int write,
-                                    int64_t expires_at) {
+/* principal_append is the one row-append primitive. It is PURE with respect to
+ * fuel and output: it neither ticks nor prints a receipt. Its two callers own
+ * those decisions. bel_rt_principal_mint (the harness-boundary mint) ticks and
+ * prints the canonical receipt; bel_rt_principal_mint_event (the runloop's
+ * per-event identity proof) does neither, because interp.Gym.principalForRole
+ * is a pure value builder and the compiled tier must match its fuel accounting
+ * above the cut line as well as its output.
+ *
+ * WHY the latch: with a uint32_t index starting at 1 the space is 2^32-1
+ * handles. On the increment that would wrap we latch and return the zero
+ * handle; no wraparound, ever. Fuel makes this unreachable normally, so the
+ * latch is the belt for a runtime bug, not a user-visible path.
+ * Returns the monotonic index, or 0 when the space is latched exhausted. */
+static bel_principal principal_append(bel_gym *g, const char *role,
+                                     const char *user, const char *school,
+                                     int write, int64_t expires_at) {
     bel_principal zero;
     bel_principal_row *row;
     uint32_t idx;
     zero.idx = 0;
 
-    /* One mint costs one fuel step, exactly as interpreter allocation does:
-     * the fuel budget is the bound on the table, and exhaustion is E_FUEL. */
-    bel_tick(g, 0, 0);
-
-    /* WHY the latch: with a uint32_t index starting at 1 the space is 2^32-1
-     * handles. On the increment that would wrap we latch and return the zero
-     * handle; no wraparound, ever. Fuel makes this unreachable normally, so
-     * the latch is the belt for a runtime bug, not a user-visible path. */
     if (g->principal_exhausted || g->principal_next == UINT32_MAX) {
         g->principal_exhausted = 1;
         return zero;
@@ -1052,15 +1057,34 @@ bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *us
     row->write = (uint8_t)(write != 0);
     row->expires_at = expires_at;
     g->nprincipals++;
+    zero.idx = idx;
+    return zero;
+}
+
+bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
+                                    const char *school, int write,
+                                    int64_t expires_at) {
+    bel_principal p;
+
+    /* One mint costs one fuel step, exactly as interpreter allocation does:
+     * the fuel budget is the bound on the table, and exhaustion is E_FUEL. */
+    bel_tick(g, 0, 0);
+
+    p = principal_append(g, role, user, school, write, expires_at);
+    if (p.idx == 0) {
+        return p;
+    }
     {
         char *receipt;
-        receipt = bel_receipt_row(row, idx);
+        /* The appended row is the LAST row, not necessarily `idx - 1`: the
+         * handle index and the table length are independent counters (the latch
+         * test deliberately pokes next past the table). */
+        receipt = bel_receipt_row(&g->principals[g->nprincipals - 1], p.idx);
         printf("%s\n", receipt);
         free(receipt);
         fflush(stdout);
     }
-    zero.idx = idx;
-    return zero;
+    return p;
 }
 
 bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
@@ -1095,6 +1119,48 @@ bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
     /* The role is part of the identity proof, not of the seeded-user lookup:
      * a role with no seeded user still renders `<principal Role>`, exactly as
      * interp/value.go's PrincipalValue does. */
+    v.s = (char *)(role == NULL ? "" : role);
+    return v;
+}
+
+/* The runloop's per-event identity proof (IT-5 §11). interp.principalForRole
+ * is a PURE value builder — it ticks nothing and prints nothing — so the
+ * compiled event mint must be equally invisible: the same output above the cut
+ * line and the same fuel accounting. It therefore appends through
+ * principal_append directly, skipping the harness mint's tick and receipt.
+ *
+ * WHY a table row at all when the interpreter builds a bare value: the C
+ * identity model is a validated handle, not a value bag. A handler's reader
+ * (live/has_role/user/school) must be able to validate the handle it is
+ * handed, so the runtime records one row per dispatch. The row append is
+ * program-invisible; it is the representation the compiled tier needs to make
+ * the interpreter's pure value semantics work behind a capability handle.
+ *
+ * A latched handle space returns the zero handle (Guest); a reader rejects it
+ * with E_IDENTITY_INVALID. That path is unreachable under the fuel budget (one
+ * row per handled event, bounded by fuel), so no receipt/die is added here:
+ * the mint itself stays pure. */
+bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write) {
+    const bel_seed_user *user = NULL;
+    bel_principal p;
+    bel_val v;
+    int i;
+
+    for (i = 0; i < BEL_SEED_NUSERS; i++) {
+        /* The FIRST seeded user with the role, exactly
+         * bel_rt_principal_bind's scan and interp.SeededUserForRole. */
+        if (strcmp(bel_seed_users[i].role, role == NULL ? "" : role) == 0) {
+            user = &bel_seed_users[i];
+            break;
+        }
+    }
+    p = principal_append(g, role, user == NULL ? "" : user->id,
+                         user == NULL ? "" : user->school, write, 0);
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_PRINCIPAL;
+    v.i = (int64_t)p.idx;
+    /* The role travels so the renderer can print `<principal Role>` without an
+     * ambient gym pointer; it is identity proof, never lookup input. */
     v.s = (char *)(role == NULL ? "" : role);
     return v;
 }

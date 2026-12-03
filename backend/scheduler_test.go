@@ -343,6 +343,204 @@ static void mode_status(void) {
     bel_rt_sched_free(s);
 }
 
+/* ---- CS-2: the loop runner and the fold ---- */
+
+static bel_val init_zero(bel_gym *g, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_int(NULL, 0);
+}
+
+static bel_val arm_add(bel_gym *g, bel_val state, bel_val *payloads, int np,
+                       int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    if (np < 1) {
+        return bel_enum(NULL, "Result", "err", 0, bel_unit(NULL));
+    }
+    printf("handler: add state=%" PRId64 " payload=%" PRId64 "\n",
+           state.i, payloads[0].i);
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_int(NULL, state.i + payloads[0].i));
+}
+
+/* A role arm: the runtime prepends the minted principal, so payloads[0] is the
+ * Principal and payloads[1] is the declared event payload. */
+static bel_val arm_principal(bel_gym *g, bel_val state, bel_val *payloads,
+                             int np, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    if (np < 2) {
+        return bel_enum(NULL, "Result", "err", 0, bel_unit(NULL));
+    }
+    printf("handler: principal h=%" PRId64 " role=%s state=%" PRId64
+           " payload=%" PRId64 "\n",
+           payloads[0].i, payloads[0].s != NULL ? payloads[0].s : "",
+           state.i, payloads[1].i);
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_int(NULL, state.i + payloads[1].i));
+}
+
+static void fill_spec(bel_runloop_spec *spec, const bel_loop_dispatch_entry *arms,
+                      int narms, int capacity, int drain) {
+    memset(spec, 0, sizeof *spec);
+    spec->name = "orders";
+    spec->init = init_zero;
+    spec->arms = arms;
+    spec->narms = narms;
+    spec->capacity = capacity;
+    spec->drain = drain;
+    spec->line = 2;
+    spec->col = 3;
+}
+
+static void mode_fold(void) {
+    bel_val state = bel_int(NULL, 7);
+    bel_val res;
+    int ok;
+
+    res = bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, 42));
+    ok = bel_rt_loop_fold_result(&G, res, &state, 1, 1);
+    printf("fold ok=%d state=%" PRId64 "\n", ok, state.i);
+
+    res = bel_enum(NULL, "Result", "err", 0, bel_unit(NULL));
+    ok = bel_rt_loop_fold_result(&G, res, &state, 1, 1);
+    printf("fold err=%d state=%" PRId64 "\n", ok, state.i);
+}
+
+static void mode_fold_other(void) {
+    bel_val state = bel_int(NULL, 7);
+    bel_val res = bel_enum(NULL, "Result", "weird", 0, bel_unit(NULL));
+
+    bel_rt_loop_fold_result(&G, res, &state, 3, 4);
+    printf("FOLD RETURNED\n");
+}
+
+static void mode_loop(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"Placed", NULL, arm_add},
+        {"Paid", NULL, arm_add},
+    };
+    bel_loop_trace_event events[2];
+    bel_val p1[1], p2[1];
+    bel_runloop_spec spec;
+    bel_loop_outcome out;
+
+    p1[0] = bel_int(NULL, 5);
+    p2[0] = bel_int(NULL, 7);
+    events[0].variant = "Placed";
+    events[0].payloads = p1;
+    events[0].np = 1;
+    events[1].variant = "Paid";
+    events[1].payloads = p2;
+    events[1].np = 1;
+
+    fill_spec(&spec, arms, 2, 4, 2);
+    out = bel_rt_loop_run(&G, &spec, events, 2, stdout);
+    printf("outcome n=%d drained=%d settled=%d ok=%d,%d fuel=%" PRId64
+           ",%" PRId64 "\n",
+           out.nevents, out.drained, out.settled, out.events[0].ok,
+           out.events[1].ok, out.events[0].fuel, out.events[1].fuel);
+}
+
+static void mode_loop_role(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"Placed", "Student", arm_principal},
+    };
+    bel_loop_trace_event events[1];
+    bel_val p1[1];
+    bel_runloop_spec spec;
+    bel_loop_outcome out;
+
+    p1[0] = bel_int(NULL, 3);
+    events[0].variant = "Placed";
+    events[0].payloads = p1;
+    events[0].np = 1;
+
+    fill_spec(&spec, arms, 1, 2, 1);
+    out = bel_rt_loop_run(&G, &spec, events, 1, stdout);
+    printf("outcome n=%d drained=%d settled=%d ok=%d fuel=%" PRId64
+           " principals=%u\n",
+           out.nevents, out.drained, out.settled, out.events[0].ok,
+           out.events[0].fuel, G.nprincipals);
+}
+
+static void mode_loop_drain(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"A", NULL, arm_add},
+        {"B", NULL, arm_add},
+    };
+    bel_loop_trace_event events[3];
+    bel_val pa[1], pb[1];
+    bel_runloop_spec spec;
+    bel_loop_outcome out;
+
+    pa[0] = bel_int(NULL, 1);
+    pb[0] = bel_int(NULL, 2);
+    events[0].variant = "A";
+    events[0].payloads = pa;
+    events[0].np = 1;
+    events[1].variant = "Shutdown";
+    events[1].payloads = NULL;
+    events[1].np = 0;
+    events[2].variant = "B";
+    events[2].payloads = pb;
+    events[2].np = 1;
+
+    fill_spec(&spec, arms, 2, 4, 1);
+    out = bel_rt_loop_run(&G, &spec, events, 3, stdout);
+    printf("outcome n=%d drained=%d settled=%d ok=%d,%d\n", out.nevents,
+           out.drained, out.settled, out.events[0].ok, out.events[1].ok);
+}
+
+static void mode_loop_drain_exceeded(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"A", NULL, arm_add},
+        {"B", NULL, arm_add},
+    };
+    bel_loop_trace_event events[3];
+    bel_val pa[1], pb[1];
+    bel_runloop_spec spec;
+
+    pa[0] = bel_int(NULL, 1);
+    pb[0] = bel_int(NULL, 2);
+    events[0].variant = "A";
+    events[0].payloads = pa;
+    events[0].np = 1;
+    events[1].variant = "Shutdown";
+    events[1].payloads = NULL;
+    events[1].np = 0;
+    events[2].variant = "B";
+    events[2].payloads = pb;
+    events[2].np = 1;
+
+    fill_spec(&spec, arms, 2, 4, 0);
+    (void)bel_rt_loop_run(&G, &spec, events, 3, stdout);
+    printf("DRAIN RETURNED\n");
+}
+
+/* One handler effect and the after-effects printer: the header must not
+ * appear before "handler: fire" (renderRunloopOutcome's ordering). */
+static void mode_loop_order(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"Placed", NULL, arm_add},
+    };
+    bel_loop_trace_event events[1];
+    bel_val p1[1];
+    bel_runloop_spec spec;
+
+    p1[0] = bel_int(NULL, 9);
+    events[0].variant = "Placed";
+    events[0].payloads = p1;
+    events[0].np = 1;
+
+    fill_spec(&spec, arms, 1, 1, 1);
+    (void)bel_rt_loop_run(&G, &spec, events, 1, stdout);
+}
+
 int main(int argc, char **argv) {
     const char *mode;
 
@@ -372,6 +570,20 @@ int main(int argc, char **argv) {
         mode_fuel();
     } else if (strcmp(mode, "status") == 0) {
         mode_status();
+    } else if (strcmp(mode, "fold") == 0) {
+        mode_fold();
+    } else if (strcmp(mode, "fold_other") == 0) {
+        mode_fold_other();
+    } else if (strcmp(mode, "loop") == 0) {
+        mode_loop();
+    } else if (strcmp(mode, "loop_role") == 0) {
+        mode_loop_role();
+    } else if (strcmp(mode, "loop_drain") == 0) {
+        mode_loop_drain();
+    } else if (strcmp(mode, "loop_drain_exceeded") == 0) {
+        mode_loop_drain_exceeded();
+    } else if (strcmp(mode, "loop_order") == 0) {
+        mode_loop_order();
     } else {
         fprintf(stderr, "harness: unknown mode %s\n", mode);
         return 64;
@@ -604,6 +816,148 @@ func TestSchedulerTaskStatus(t *testing.T) {
 	}
 }
 
+// TestLoopFoldResult pins splitResult: Result.ok copies its payload into the
+// folded state; Result.err leaves the state untouched and continues.
+func TestLoopFoldResult(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "fold")
+	if code != 0 {
+		t.Fatalf("fold exit = %d, stderr: %s", code, stderr)
+	}
+	want := "fold ok=1 state=42\nfold err=0 state=42\n"
+	if stdout != want {
+		t.Fatalf("fold output:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
+// TestLoopFoldResultOther pins the internal seam: a value that is not
+// Result<state, E> is E_RUNTIME, never a silent fold.
+func TestLoopFoldResultOther(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "fold_other")
+	if code != 4 {
+		t.Fatalf("fold_other exit = %d, want 4\nstdout: %s\nstderr: %s",
+			code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, `"code":"E_RUNTIME"`) {
+		t.Errorf("fold_other stderr missing E_RUNTIME:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "Result carried case `weird`") {
+		t.Errorf("fold_other stderr missing the carried-case message:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "FOLD RETURNED") {
+		t.Error("fold_result returned for a non-Result case")
+	}
+}
+
+// TestLoopRunTwoEvents pins the runloop fold: init once, two events through
+// their arms, ok folds state forward (0+5=5, 5+7=12), err would freeze it, and
+// the per-event records carry the handler's fuel (one call-entry tick; the
+// test arms tick nothing else). The outcome prints after the handler effects.
+func TestLoopRunTwoEvents(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop")
+	if code != 0 {
+		t.Fatalf("loop exit = %d, stderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"handler: add state=0 payload=5",
+		"handler: add state=5 payload=7",
+		"runloop: orders",
+		"event: Placed ok fuel 1 principal -",
+		"event: Paid ok fuel 1 principal -",
+		"drained: 0",
+		"settled: 0",
+		"outcome n=2 drained=0 settled=0 ok=1,1 fuel=1,1",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Fatalf("loop output:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
+// TestLoopPerEventMint pins the pure per-event mint: the runtime appends one
+// invisible identity row and prepends it as payloads[0]; the receipt is NOT
+// printed (interp.principalForRole is a pure builder), and the outcome records
+// the role. The handler sees h=1 and Student; the table grew by one.
+func TestLoopPerEventMint(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_role")
+	if code != 0 {
+		t.Fatalf("loop_role exit = %d, stderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"handler: principal h=1 role=Student state=0 payload=3",
+		"runloop: orders",
+		"event: Placed ok fuel 1 principal Student",
+		"drained: 0",
+		"settled: 0",
+		"outcome n=1 drained=0 settled=0 ok=1 fuel=1 principals=1",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Fatalf("loop_role output:\n%s\nwant:\n%s", stdout, want)
+	}
+	if strings.Contains(stdout, "mint:") {
+		t.Errorf("the per-event mint printed a receipt; it must be invisible:\n%s", stdout)
+	}
+}
+
+// TestLoopBoundedDrain pins the drain: an event queued behind Shutdown is
+// still handled FIFO (state continues 1+2=3) and counted once.
+func TestLoopBoundedDrain(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_drain")
+	if code != 0 {
+		t.Fatalf("loop_drain exit = %d, stderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"handler: add state=0 payload=1",
+		"handler: add state=1 payload=2",
+		"runloop: orders",
+		"event: A ok fuel 1 principal -",
+		"event: B ok fuel 1 principal -",
+		"drained: 1",
+		"settled: 0",
+		"outcome n=2 drained=1 settled=0 ok=1,1",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Fatalf("loop_drain output:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
+// TestLoopDrainExceeded pins the fail-closed drain ceiling: with at_most(0), a
+// single event queued behind Shutdown is E_DRAIN_EXCEEDED naming the loop,
+// never a silent drop.
+func TestLoopDrainExceeded(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_drain_exceeded")
+	if code != 4 {
+		t.Fatalf("loop_drain_exceeded exit = %d, want 4\nstdout: %s\nstderr: %s",
+			code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, `"code":"E_DRAIN_EXCEEDED"`) {
+		t.Errorf("stderr missing E_DRAIN_EXCEEDED:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "runloop `orders`: the bounded drain exceeded `at_most(0)` (0 drained)") {
+		t.Errorf("stderr missing the drain message naming the loop:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "DRAIN RETURNED") {
+		t.Error("the runner returned past an exceeded drain")
+	}
+}
+
+// TestLoopOutcomeOrdering pins the byte-parity hinge: handler effects print
+// BEFORE the buffered runloop header/records (renderRunloopOutcome ordering).
+func TestLoopOutcomeOrdering(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_order")
+	if code != 0 {
+		t.Fatalf("loop_order exit = %d, stderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"handler: add state=0 payload=9",
+		"runloop: orders",
+		"event: Placed ok fuel 1 principal -",
+		"drained: 0",
+		"settled: 0",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Fatalf("loop_order output:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
 // TestASanSchedulerSurface runs the new CS-1 surface under ASan+UBSan: the task
 // table's realloc/growth, the ready queue's growth, the inbox ring's wrap and
 // refusal paths, and the settle's traversal. Every mode must be
@@ -615,7 +969,8 @@ func TestASanSchedulerSurface(t *testing.T) {
 
 	for _, mode := range []string{
 		"attribution", "children_order", "settle", "inbox", "blocking",
-		"fuel", "status",
+		"fuel", "status", "fold", "loop", "loop_role", "loop_drain",
+		"loop_order",
 	} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {

@@ -214,6 +214,13 @@ bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *us
 bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
                               int col);
 
+/* CS-2: the runloop's per-event mint. It has NO tick and NO receipt because
+ * interp.Gym.principalForRole is a pure value builder: the compiled tier must
+ * match the interpreter's output and fuel accounting above the cut line. It
+ * appends one invisible table row (so the handle validates) and boxes it as a
+ * BEL_PRINCIPAL. A latched space yields the zero handle; a reader rejects it. */
+bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write);
+
 /* Readers emitted from app code. Each validates the index (bounds + row alive)
  * and fails closed with E_IDENTITY_INVALID on a bypassed handle. `live` reads
  * the recorded authority step (`now`), never a wall clock; `expires_at == 0`
@@ -743,6 +750,109 @@ int bel_inbox_capacity(const bel_inbox *b);
  * the deterministic E_DEADLOCK at line:col (exit 4). */
 bel_pop_status bel_inbox_pop_blocking(bel_sched *s, bel_inbox *b,
                                       bel_loop_event *out, int line, int col);
+
+/* ------------------------------------------------------------------ */
+/* CS-2: the runloop runtime layer (IT-5 §3/§4/§11)                    */
+/* ------------------------------------------------------------------ */
+/* The lowering (CS-2-ii) derives one bel_runloop_spec from a declaration and
+ * one arm function per inbox variant; this layer runs it. The semantics are a
+ * clause-for-clause port of interp.RunLoop / runloopHandleEvent:
+ *
+ *   - init is invoked once through the normal fn path. The runner charges the
+ *     call-entry tick (interp.invoke ticks at entry) before the init wrapper,
+ *     which then ticks its own body exactly like any emitted fn.
+ *   - each event: snapshot/zero fuel (option B), charge the call-entry tick,
+ *     mint the per-event Principal when the arm names a role, dispatch, restore
+ *     fuel, capture the used delta, then fold the Result. Rejections (err)
+ *     leave the state untouched and the loop continues.
+ *   - Shutdown is the reserved harness marker: events queued behind it are
+ *     drained FIFO up to `drain`, and one beyond is E_DRAIN_EXCEEDED naming the
+ *     loop. The children settle bounded by `capacity`.
+ *   - the outcome is BUFFERED, because renderRunloopOutcome prints the header,
+ *     events, drain and settle counts only after handler effects have run. The
+ *     runner prints at the end for byte parity with the interpreter.
+ *
+ * WHY the arm carries the role and not a value: the role is compile-time
+ * metadata from the handler's leading Principal annotation, so it lives in the
+ * dispatch table. The runner mints with bel_rt_principal_mint_event (pure) and,
+ * when the role is non-NULL, PREPENDS the principal to the arm's payload array.
+ * The emitted arm therefore treats payloads[0] as the leading Principal and
+ * state separately, exactly interp.runloopHandleEvent's arg order. */
+
+/* One arm call. `payloads` are the typed event payloads in declaration order;
+ * when the dispatch entry names a principal role the runtime prepends the
+ * minted principal, so payloads[0] is that Principal and np includes it. The
+ * arm's own body must not charge the call-entry tick: the runner does. */
+typedef bel_val (*bel_loop_arm_fn)(bel_gym *g, bel_val state, bel_val *payloads,
+                                   int np, int line, int col);
+/* The init wrapper. It receives the loop's provenance position; the runner
+ * charges the call-entry tick before invoking it. */
+typedef bel_val (*bel_loop_init_fn)(bel_gym *g, int line, int col);
+
+typedef struct bel_loop_dispatch_entry {
+    const char *variant;        /* the bare inbox variant, e.g. "Placed" */
+    const char *principal_role; /* role to mint, or NULL when the handler takes
+                                 * no leading Principal */
+    bel_loop_arm_fn arm_fn;     /* the emitted handler wrapper */
+} bel_loop_dispatch_entry;
+
+/* One event in the input trace. Payloads are already typed Values: the
+ * lowering binds them (the compiled analogue of bindEventPayload), so this
+ * layer never parses JSON. A Shutdown trace entry carries no payloads. */
+typedef struct bel_loop_trace_event {
+    const char *variant;
+    bel_val *payloads;
+    int np;
+} bel_loop_trace_event;
+
+/* The derivation the emitter hands the runner. `name` is the compile-time
+ * partition key AND the name E_DRAIN_EXCEEDED reports; `drain`/`capacity` are
+ * the declared at_most bounds; `line`/`col` are the declaration's provenance. */
+typedef struct bel_runloop_spec {
+    const char *name;
+    bel_loop_init_fn init;
+    const bel_loop_dispatch_entry *arms;
+    int narms;
+    int capacity;
+    int drain;
+    int line, col;
+} bel_runloop_spec;
+
+/* One handled event's accounting, exactly interp.LoopEvent: the variant, the
+ * fold outcome, the handler's fresh-budget usage, and the role the dispatch
+ * minted (NULL/"" when the handler has no leading Principal). */
+typedef struct bel_loop_event_record {
+    const char *variant;
+    int ok;
+    int64_t fuel;
+    const char *principal_role;
+} bel_loop_event_record;
+
+/* The run's outcome, exactly interp.LoopOutcome. `events` is malloc'd in
+ * creation order; the process is short-lived, matching the runtime's arena
+ * ethos. */
+typedef struct bel_loop_outcome {
+    bel_loop_event_record *events;
+    int nevents;
+    int drained;
+    int settled;
+} bel_loop_outcome;
+
+/* Fold one handler Result. Returns 1 and copies items[0] into *state for
+ * Result.ok; 0 for Result.err (state unchanged); anything else is the
+ * checker-guaranteed internal E_RUNTIME, never a silent fold. */
+int bel_rt_loop_fold_result(bel_gym *g, bel_val res, bel_val *state, int line,
+                            int col);
+
+/* Run one loop over a static trace (the gym fold). Creates its own scheduler,
+ * installs the loop's owner tag, pushes the trace, dispatches through the arms,
+ * takes the bounded drain and settle, then prints the outcome to `out` (NULL
+ * means stdout) IN THE INTERPRETER'S ORDER: handler effects first, then
+ * `runloop:`/`event:` lines/`drained:`/`settled:`. Returns the buffered
+ * outcome for the caller (and tests). */
+bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
+                                 const bel_loop_trace_event *events, int nevents,
+                                 FILE *out);
 
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal

@@ -544,3 +544,264 @@ bel_pop_status bel_inbox_pop_blocking(bel_sched *s, bel_inbox *b,
         }
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* CS-2: the loop runner and the fold                                 */
+/* ------------------------------------------------------------------ */
+
+/* fold_result is interp.splitResult verbatim. The checker guarantees the
+ * handler returns Result<state, E>, so anything else here is an internal
+ * seam failure: fail closed rather than fold a value the type system did not
+ * promise. */
+int bel_rt_loop_fold_result(bel_gym *g, bel_val res, bel_val *state, int line,
+                            int col) {
+    char msg[256];
+    (void)g;
+
+    if (res.tag != BEL_ENUM || res.type_name == NULL ||
+        strcmp(res.type_name, "Result") != 0) {
+        bel_rt_die_at("E_RUNTIME", line, col,
+                      "internal: runloop handler returned a value that is not "
+                      "Result<state, E> (checker-guaranteed)");
+    }
+    if (res.case_name != NULL && strcmp(res.case_name, "ok") == 0) {
+        if (res.nitems == 0 || res.items == NULL) {
+            bel_rt_die_at("E_RUNTIME", line, col,
+                          "internal: Result.ok carried no payload "
+                          "(checker-guaranteed)");
+        }
+        if (state != NULL) {
+            *state = res.items[0];
+        }
+        return 1;
+    }
+    if (res.case_name != NULL && strcmp(res.case_name, "err") == 0) {
+        /* A terminal rejection: the folded state is unchanged and the loop
+         * continues (IT-5 §6). */
+        return 0;
+    }
+    snprintf(msg, sizeof msg,
+             "internal: Result carried case `%s` (checker-guaranteed)",
+             res.case_name != NULL ? res.case_name : "");
+    bel_rt_die_at("E_RUNTIME", line, col, msg);
+    return 0; /* unreachable; keeps the compiler honest */
+}
+
+static const bel_loop_dispatch_entry *loop_find_arm(const bel_runloop_spec *spec,
+                                                    const char *variant) {
+    int i;
+    for (i = 0; i < spec->narms; i++) {
+        if (spec->arms[i].variant != NULL && variant != NULL &&
+            strcmp(spec->arms[i].variant, variant) == 0) {
+            return &spec->arms[i];
+        }
+    }
+    return NULL;
+}
+
+/* loop_dispatch is interp.runloopHandleEvent in C form. Order matters:
+ *   fuel snapshot/zero -> call-entry tick -> per-event pure mint -> arm call ->
+ *   fuel restore + used delta -> fold.
+ * interp.invoke charges one tick at entry, so the runner charges it here; the
+ * emitted arm/init wrappers charge only their body's ticks. The mint is inside
+ * the fuel window but charges nothing, exactly principalForRole. */
+static void loop_dispatch(bel_gym *g, bel_sched *sched,
+                          const bel_runloop_spec *spec,
+                          const bel_loop_trace_event *tev, bel_val *state,
+                          bel_loop_event_record *rec) {
+    const bel_loop_dispatch_entry *arm;
+    bel_fuel_mark mark;
+    bel_val res;
+    bel_val *args;
+    int nargs;
+    int64_t used;
+
+    arm = loop_find_arm(spec, tev->variant);
+    if (arm == NULL || arm->arm_fn == NULL) {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "internal: runloop `%s` has no arm for variant `%s` "
+                 "(checker-guaranteed)",
+                 spec->name != NULL ? spec->name : "",
+                 tev->variant != NULL ? tev->variant : "");
+        bel_rt_die_at("E_RUNTIME", spec->line, spec->col, msg);
+    }
+
+    rec->variant = tev->variant;
+    rec->principal_role = arm->principal_role;
+
+    bel_rt_sched_fuel_begin(sched, &mark);
+    /* interp.invoke's one call-entry tick, inside the fresh handler budget. */
+    bel_tick(g, spec->line, spec->col);
+
+    args = tev->payloads;
+    nargs = tev->np;
+    if (arm->principal_role != NULL) {
+        /* The per-event proof is minted by the runtime, never the arm, so the
+         * mint is uniform across every handler shape. It is prepended to the
+         * payload array; the emitted arm reads payloads[0] as the leading
+         * Principal, exactly runloopHandleEvent's arg order. */
+        bel_val principal = bel_rt_principal_mint_event(g, arm->principal_role, 0);
+        int i;
+        args = malloc((size_t)(nargs + 1) * sizeof *args);
+        if (args == NULL) {
+            bel_rt_die_at("E_RUNTIME", spec->line, spec->col,
+                          "runloop: cannot allocate the per-event argument list");
+        }
+        args[0] = principal;
+        for (i = 0; i < nargs; i++) {
+            args[i + 1] = tev->payloads[i];
+        }
+        nargs++;
+    }
+
+    res = arm->arm_fn(g, *state, args, nargs, spec->line, spec->col);
+    used = bel_rt_sched_fuel_end(sched, &mark);
+    if (args != tev->payloads) {
+        free(args);
+    }
+    rec->fuel = used;
+    /* splitResult runs after the fuel restore, exactly interp.runloopHandleEvent. */
+    rec->ok = bel_rt_loop_fold_result(g, res, state, spec->line, spec->col);
+}
+
+bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
+                                 const bel_loop_trace_event *events, int nevents,
+                                 FILE *out) {
+    bel_loop_outcome result;
+    bel_sched *sched;
+    bel_inbox *inbox;
+    bel_loop_id loop;
+    bel_loop_mark mark;
+    bel_val state;
+    FILE *dst;
+    int capacity, i, nrecords, drained;
+
+    memset(&result, 0, sizeof result);
+    dst = out != NULL ? out : stdout;
+    if (spec == NULL || spec->init == NULL) {
+        bel_rt_die("E_RUNTIME", "runloop: a loop run needs a spec and an init");
+    }
+    sched = bel_rt_sched_new(g);
+    if (sched == NULL) {
+        bel_rt_die("E_RUNTIME", "runloop: cannot allocate the scheduler");
+    }
+    loop.name = spec->name;
+    /* withLoop: every task a handler spawns — and every task those spawn —
+     * carries the loop tag, which is the drain/settle join key. */
+    bel_rt_sched_with_loop(sched, &loop, &mark);
+
+    /* Init runs once, through the normal fn path: one call-entry tick, then the
+     * emitted init wrapper's body ticks, all on the run budget (no reset). */
+    bel_tick(g, spec->line, spec->col);
+    state = spec->init(g, spec->line, spec->col);
+
+    capacity = spec->capacity;
+    if (capacity < nevents) {
+        capacity = nevents;
+    }
+    if (capacity < 0) {
+        capacity = 0;
+    }
+    inbox = bel_inbox_new(capacity);
+    if (inbox == NULL) {
+        bel_rt_die("E_RUNTIME", "runloop: cannot allocate the inbox");
+    }
+    if (nevents > 0) {
+        result.events = calloc((size_t)nevents, sizeof *result.events);
+        if (result.events == NULL) {
+            bel_rt_die("E_RUNTIME",
+                       "runloop: cannot allocate the per-event outcome records");
+        }
+    }
+
+    /* Push the whole trace. capacity >= nevents makes every push admissible;
+     * a refusal would break that invariant, so it is an internal fault. The
+     * payload pointer carries the trace entry so the pop recovers np. */
+    for (i = 0; i < nevents; i++) {
+        bel_loop_event ev;
+        ev.variant = events[i].variant;
+        ev.payload = (void *)&events[i];
+        if (bel_inbox_push(inbox, ev) != BEL_ADMITTED) {
+            bel_rt_die_at("E_RUNTIME", spec->line, spec->col,
+                          "runloop: the trace did not fit the inbox "
+                          "(internal capacity invariant)");
+        }
+    }
+
+    /* The dispatch loop. A Shutdown marker (or a closed inbox) ends the wait;
+     * the drain phase follows. */
+    nrecords = 0;
+    for (;;) {
+        bel_loop_event ev;
+        const bel_loop_trace_event *tev;
+        bel_pop_status st = bel_inbox_pop(inbox, &ev);
+        if (st != BEL_POP_EVENT) {
+            break;
+        }
+        if (ev.variant != NULL && strcmp(ev.variant, "Shutdown") == 0) {
+            break;
+        }
+        tev = (const bel_loop_trace_event *)ev.payload;
+        loop_dispatch(g, sched, spec, tev, &state, &result.events[nrecords]);
+        nrecords++;
+    }
+
+    /* The bounded drain: events queued at Shutdown are dispatched FIFO; one
+     * beyond at_most(drain) is fail-closed, never a silent drop. A repeated
+     * Shutdown marker is skipped and not counted (interp.RunLoop). */
+    drained = 0;
+    for (;;) {
+        bel_loop_event ev;
+        const bel_loop_trace_event *tev;
+        bel_pop_status st = bel_inbox_pop_ready(inbox, &ev);
+        if (st != BEL_POP_EVENT) {
+            break;
+        }
+        if (ev.variant != NULL && strcmp(ev.variant, "Shutdown") == 0) {
+            continue;
+        }
+        if (drained >= spec->drain) {
+            char msg[320];
+            snprintf(msg, sizeof msg,
+                     "runloop `%s`: the bounded drain exceeded `at_most(%d)` "
+                     "(%d drained)",
+                     spec->name != NULL ? spec->name : "", spec->drain, drained);
+            bel_rt_die_at("E_DRAIN_EXCEEDED", spec->line, spec->col, msg);
+        }
+        drained++;
+        tev = (const bel_loop_trace_event *)ev.payload;
+        loop_dispatch(g, sched, spec, tev, &state, &result.events[nrecords]);
+        nrecords++;
+    }
+    result.nevents = nrecords;
+    result.drained = drained;
+
+    /* The shared settle tail: children terminal, bounded by the declared
+     * capacity (the in-flight work bound), then the settled accounting. */
+    bel_rt_sched_settle(sched, &loop, spec->capacity, spec->line, spec->col);
+    result.settled = bel_rt_sched_children_count(sched, &loop);
+
+    /* Buffer first, print last. renderRunloopOutcome emits the header, events,
+     * drain and settle counts only after every handler effect, so the compiled
+     * tier must too — this is the output-parity hinge. */
+    fprintf(dst, "runloop: %s\n", spec->name != NULL ? spec->name : "");
+    for (i = 0; i < nrecords; i++) {
+        const bel_loop_event_record *r = &result.events[i];
+        const char *role =
+            (r->principal_role != NULL && r->principal_role[0] != '\0')
+                ? r->principal_role
+                : "-";
+        fprintf(dst, "event: %s %s fuel %lld principal %s\n",
+                r->variant != NULL ? r->variant : "", r->ok ? "ok" : "err",
+                (long long)r->fuel, role);
+    }
+    fprintf(dst, "drained: %d\n", result.drained);
+    fprintf(dst, "settled: %d\n", result.settled);
+    fflush(dst);
+
+    bel_rt_sched_restore_loop(sched, &mark);
+    bel_inbox_free(inbox);
+    bel_rt_sched_free(sched);
+    return result;
+}
