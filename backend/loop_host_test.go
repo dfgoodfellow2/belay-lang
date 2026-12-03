@@ -24,6 +24,8 @@ package backend
 // audits the memory-honest compiled artifact, not the reasoning about it.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -280,5 +282,344 @@ func TestASanLoopHost(t *testing.T) {
 					mode, code, stdout, stderr)
 			}
 		})
+	}
+}
+
+// serveTickHarnessC is the C3-4b wiring harness: the live loop host, the
+// generic JSON binder, and the serialized listener in one process. The tick
+// hook reads a --loop-events-style JSONL stream one line at a time, binds each
+// event, feeds the host, and pumps it; a Shutdown marker ends the loop. The
+// listener answers requests throughout and keeps answering after the loop is
+// done, until the dispatch calls bel_rt_serve_stop.
+//
+// The client sends five requests sequentially and the hook reads one line per
+// already-served request (gated on `served > lines_read`). That makes the
+// interleaving deterministic even if a poll times out: the stream can never be
+// consumed ahead of the requests, so request N always observes exactly the
+// folds produced by the first N-1 lines. The expected map is therefore:
+//
+//	req1 state 0        (no line read yet)
+//	req2 state 5        (Placed p=5)
+//	req3 state 12       (Paid p=7)
+//	req4 state 12 done 1    (Shutdown consumed, loop drained)
+//	req5 state 12 done 1    (listener still answering after Shutdown; stop)
+const serveTickHarnessC = `#include "belay_rt.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static bel_gym G;
+
+/* ---- the hand-built loop spec ---- */
+
+static bel_val tick_init_zero(bel_gym *g, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_int(NULL, 0);
+}
+
+static bel_val tick_arm_add(bel_gym *g, bel_val state, bel_val *payloads, int np,
+                            int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    if (np < 1) {
+        return bel_enum(NULL, "Result", "err", 0, bel_unit(NULL));
+    }
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_int(NULL, state.i + payloads[0].i));
+}
+
+static const bel_loop_payload_desc tick_payloads[] = {
+    {BEL_PAYLOAD_INT, "p", NULL},
+};
+
+static const bel_loop_dispatch_entry tick_arms[] = {
+    {"Placed", NULL, tick_arm_add, tick_payloads, 1},
+    {"Paid", NULL, tick_arm_add, tick_payloads, 1},
+};
+
+static const bel_runloop_spec tick_spec = {
+    "tickloop", tick_init_zero, tick_arms, 2, 2, 8, 4, 5,
+};
+
+typedef struct tick_ctx {
+    bel_serve_server *srv;
+    bel_loop_host *host;
+    FILE *stream;
+    char line[1024];
+    int served;
+    int ticks;
+    int lines_read;
+    int feeds;
+    int pumps;
+    int done;
+} tick_ctx;
+
+/* The stream advances the loop: one line per already-served request, read at
+ * the top of the poll iteration, before the listener is polled. Returning
+ * nonzero latches "the loop is done"; the runtime then stops calling the hook
+ * but leaves the listener running. */
+static int tick_hook(void *vctx) {
+    tick_ctx *c = (tick_ctx *)vctx;
+    char *nl;
+
+    c->ticks++;
+    if (c->done) {
+        return 1;
+    }
+    /* Deterministic ordering: never consume the stream ahead of the listener.
+     * A poll timeout leaves served unchanged, so the next iteration reads the
+     * same would-be line once a request has actually been answered. */
+    if (c->served <= c->lines_read) {
+        return 0;
+    }
+    if (fgets(c->line, sizeof c->line, c->stream) == NULL) {
+        return 0;
+    }
+    nl = strchr(c->line, '\n');
+    if (nl != NULL) {
+        *nl = '\0';
+    }
+    c->lines_read++;
+    if (strstr(c->line, "\"Shutdown\"") != NULL) {
+        c->feeds++;
+        (void)bel_rt_loop_host_feed(c->host, "Shutdown", NULL, 0);
+    } else {
+        bel_loop_trace_event ev;
+        if (bel_rt_json_bind_loop_event(tick_payloads, 1, c->line, &ev) == 0) {
+            c->feeds++;
+            (void)bel_rt_loop_host_feed(c->host, ev.variant, ev.payloads, ev.np);
+            bel_rt_json_bind_event_free(&ev);
+        } else {
+            printf("binderr=%s\n", bel_rt_json_bind_last_error());
+        }
+    }
+    c->pumps++;
+    if (bel_rt_loop_host_pump_live(c->host, stdout)) {
+        c->done = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int tick_dispatch(void *vctx, const bel_http_request *req,
+                         bel_http_response *resp) {
+    tick_ctx *c = (tick_ctx *)vctx;
+    (void)req;
+    c->served++;
+    printf("served=%d state=%" PRId64 " done=%d\n", c->served,
+           bel_rt_loop_host_state(c->host).i, bel_rt_loop_host_done(c->host));
+    fflush(stdout);
+    resp->status = 200;
+    resp->body = "ok";
+    resp->body_len = 2;
+    /* The listener lives until an explicit stop. The loop's Shutdown does not
+     * end the server (requests 4 and 5 are both answered after it). */
+    if (c->served >= 5) {
+        bel_rt_serve_stop(c->srv);
+    }
+    return 0;
+}
+
+static int tick_client_send_all(int fd, const char *p, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = send(fd, p + off, n - off, 0);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (w == 0) {
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+static void tick_client(int port) {
+    int i;
+    for (i = 0; i < 5; i++) {
+        struct sockaddr_in a;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        char req[128];
+        char buf[4096];
+        size_t used = 0;
+        ssize_t n;
+        int len = snprintf(req, sizeof req,
+                           "GET /r%d HTTP/1.1\r\nHost: x\r\n"
+                           "Connection: close\r\n\r\n",
+                           i);
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons((unsigned short)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+            perror("connect");
+            _exit(2);
+        }
+        if (tick_client_send_all(fd, req, (size_t)len) != 0) {
+            perror("send");
+            _exit(2);
+        }
+        while ((n = recv(fd, buf + used, sizeof buf - 1 - used, 0)) > 0) {
+            used += (size_t)n;
+        }
+        buf[used] = '\0';
+        if (strstr(buf, " 200 ") == NULL) {
+            printf("client_bad=%d\n", i);
+        }
+        close(fd);
+    }
+    fflush(stdout);
+    _exit(0);
+}
+
+static void mode_tick(const char *path) {
+    tick_ctx ctx;
+    bel_serve_server *srv;
+    FILE *stream;
+    pid_t pid;
+    int port;
+    int rc;
+    int status = 0;
+
+    memset(&ctx, 0, sizeof ctx);
+    stream = fopen(path, "r");
+    if (stream == NULL) {
+        printf("stream_open=0\n");
+        return;
+    }
+    ctx.host = bel_rt_loop_host_new(&G, &tick_spec);
+    ctx.stream = stream;
+    srv = bel_rt_serve_open("127.0.0.1", 0, tick_dispatch, &ctx);
+    if (srv == NULL) {
+        printf("open=0 errno=%d\n", errno);
+        return;
+    }
+    ctx.srv = srv;
+    bel_rt_serve_set_tick(srv, tick_hook, &ctx);
+    port = bel_rt_serve_port(srv);
+    printf("port=%d\n", port);
+    fflush(stdout);
+
+    pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        exit(2);
+    }
+    if (pid == 0) {
+        tick_client(port);
+    }
+
+    rc = bel_rt_serve_run(srv);
+    (void)waitpid(pid, &status, 0);
+    printf("run=%d child=%d\n", rc,
+           WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+    printf("summary ticks=%d lines=%d feeds=%d pumps=%d done=%d served=%d\n",
+           ctx.ticks, ctx.lines_read, ctx.feeds, ctx.pumps, ctx.done,
+           ctx.served);
+    bel_rt_serve_free(srv);
+    bel_rt_loop_host_free(ctx.host);
+    fclose(stream);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s tick <stream-path>\n",
+                argc > 0 ? argv[0] : "harness");
+        return 2;
+    }
+    bel_gym_init(&G, 1);
+    if (strcmp(argv[1], "tick") == 0) {
+        mode_tick(argv[2]);
+    } else {
+        fprintf(stderr, "unknown mode %s\n", argv[1]);
+        return 2;
+    }
+    return 0;
+}
+`
+
+// serveTickStream is the JSONL stream the harness consumes: two folds and the
+// reserved Shutdown marker, exactly the run door's line shape.
+const serveTickStream = `{"variant":"Placed","fields":{"p":5}}
+{"variant":"Paid","fields":{"p":7}}
+{"variant":"Shutdown"}
+`
+
+// TestServeTickHarness is the C3-4b gate: the serve tick hook advances the loop
+// host from a stream while the listener answers, and the listener survives the
+// stream's Shutdown until an explicit stop.
+func TestServeTickHarness(t *testing.T) {
+	bin := buildServeBinary(t, serveTickHarnessC, "serve_tick", false)
+	stream := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(stream, []byte(serveTickStream), 0o644); err != nil {
+		t.Fatalf("write stream: %v", err)
+	}
+
+	stdout, stderr, code := runServeProcess(t, bin, nil, "tick", stream)
+	if code != 0 {
+		t.Fatalf("tick exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	for _, want := range []string{
+		// The interleaving: each request sees the folds of the lines read
+		// before it. req1 precedes the first event; req2 sees Placed(5);
+		// req3 sees Placed+Paid(12); req4 and req5 are both answered AFTER
+		// the Shutdown marker drained the loop.
+		"served=1 state=0 done=0",
+		"served=2 state=5 done=0",
+		"served=3 state=12 done=0",
+		"served=4 state=12 done=1",
+		"served=5 state=12 done=1",
+		// The one shared renderer fired at Shutdown, from the stream's events.
+		"runloop: tickloop",
+		"event: Placed ok fuel 0 principal -",
+		"event: Paid ok fuel 0 principal -",
+		"drained: 0",
+		"settled: 0",
+		// The hook read exactly the three stream lines, fed three, pumped
+		// three, and was not called after it reported done (four tick calls:
+		// the no-op first one and one per line).
+		"run=0 child=0",
+		"summary ticks=4 lines=3 feeds=3 pumps=3 done=1 served=5",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("tick output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestASanServeTick recompiles the wiring harness with ASan+UBSan and re-runs
+// it. The tick path reads a file, binds malloc'd events, feeds the host (which
+// copies payloads and owns variants), and drives a real socket, so it is in the
+// sanitizer target with the rest of the C3 memory-touching paths.
+func TestASanServeTick(t *testing.T) {
+	requireASan(t)
+	bin := buildServeBinary(t, serveTickHarnessC, "serve_tick_asan", true)
+	stream := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(stream, []byte(serveTickStream), 0o644); err != nil {
+		t.Fatalf("write stream: %v", err)
+	}
+
+	stdout, stderr, code := runServeProcess(t, bin, asanRunEnv(), "tick", stream)
+	assertASanClean(t, "serve_tick", stderr)
+	if code != 0 {
+		t.Fatalf("serve_tick exit = %d\nstdout:\n%s\nstderr:\n%s",
+			code, stdout, stderr)
 	}
 }

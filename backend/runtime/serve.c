@@ -1778,6 +1778,14 @@ struct bel_serve_server {
     void *ctx;
     char *buf;
     size_t bufcap;
+    /* C3-4b: the stream tick. `tick` runs at the top of each poll iteration,
+     * before the listener is polled, so the loop is never starved by accepts.
+     * `tick_done` latches the hook's nonzero return: the runtime stops calling
+     * it but the listener keeps running, because a loop Shutdown ends the
+     * stream, not the server. */
+    bel_serve_tick_fn tick;
+    void *tick_ctx;
+    int tick_done;
 };
 
 static volatile sig_atomic_t bel_serve_signal_stop = 0;
@@ -1915,6 +1923,19 @@ void bel_rt_serve_stop(bel_serve_server *srv) {
     }
 }
 
+void bel_rt_serve_set_tick(bel_serve_server *srv, bel_serve_tick_fn hook,
+                           void *ctx) {
+    if (srv == NULL) {
+        return;
+    }
+    /* A set (or clear) starts a fresh stream: the latch belongs to the hook it
+     * was armed for, never to a later one. Passing NULL clears both the hook
+     * and its context. */
+    srv->tick = hook;
+    srv->tick_ctx = hook != NULL ? ctx : NULL;
+    srv->tick_done = 0;
+}
+
 void bel_rt_serve_free(bel_serve_server *srv) {
     if (srv == NULL) {
         return;
@@ -2041,6 +2062,15 @@ int bel_rt_serve_run(bel_serve_server *srv) {
         struct pollfd pfd;
         int pr;
         int c;
+        /* C3-4b: advance the stream BEFORE polling the listener. A tick that
+         * feeds and pumps the loop therefore cannot be starved by a busy
+         * accept queue. Once the hook reports the loop is done we stop calling
+         * it but keep serving: Shutdown ends the stream, not the listener. */
+        if (srv->tick != NULL && !srv->tick_done) {
+            if (srv->tick(srv->tick_ctx) != 0) {
+                srv->tick_done = 1;
+            }
+        }
         pfd.fd = srv->fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
