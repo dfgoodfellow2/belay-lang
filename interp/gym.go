@@ -52,6 +52,13 @@ type Gym struct {
 	reqSteps int64 // harness request steps (expiry authority)
 	obsSteps int64 // program clock observations (presented to the program)
 
+	// principalNext is the next harness-bound principal handle. Handle 0 is
+	// Guest and is never minted, so the first mint is h=1 — exactly the C
+	// runtime's bel_gym_init (runtime.c). It exists only to print the receipt:
+	// a Go PrincipalValue carries no handle, and nothing in the language may
+	// observe this counter.
+	principalNext uint32
+
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
 
 	// wallClock, when non-nil, is the deployment's wall-clock source injected
@@ -153,13 +160,14 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		world = "demo"
 	}
 	return &Gym{
-		seed:   seed,
-		stdout: stdout,
-		db:     NewScratchDB(seed),
-		fs:     make(map[string]string),
-		rng:    rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
-		world:  world,
-		chans:  make(map[int64]*chanState),
+		seed:          seed,
+		stdout:        stdout,
+		principalNext: 1, // handle 0 is Guest; the first mint is h=1 (C-1)
+		db:            NewScratchDB(seed),
+		fs:            make(map[string]string),
+		rng:           rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
+		world:         world,
+		chans:         make(map[int64]*chanState),
 		// M-arc②: one region registry per run.
 		regions: make(map[uint32]*region),
 		// M36a: one session store per run. A fresh Guest session is bound at
@@ -232,7 +240,35 @@ func (g *Gym) CapabilityFor(t *syntax.Type, param string) Value {
 // bit comes from the annotation's second argument.
 func (g *Gym) PrincipalFor(t *syntax.Type, param string) Value {
 	role, _ := principalRole(t)
-	return g.principalForRole(role, principalWriteFlag(t))
+	return g.mintPrincipal(role, principalWriteFlag(t))
+}
+
+// mintPrincipal is the harness-boundary mint AND its receipt. The compiled
+// tier's bel_rt_principal_mint prints the canonical line for every row it
+// appends; the interpreter prints the identical line at the identical boundary
+// (before the body runs, in parameter order), so a divergence in identity is
+// visible in the output rather than hidden behind two plausible values.
+//
+// WHY cross-tier receipt parity per C-1 §6.2: the checker teaches, and the
+// receipt is the evidence both tiers agree. The format is copied from
+// runtime.c's bel_receipt_row: `mint: h=%u role=%s user=%s school=%s
+// write=%d exp=%d`.
+//
+// principalForRole stays a pure value builder: session reads, route binds, and
+// loop-event mints reuse it without printing a receipt, because the compiled
+// tier has no corresponding mint row for those paths. This helper is the one
+// receipt-emitting mint, called by the entry binder and the `--as` bypass.
+func (g *Gym) mintPrincipal(role string, write bool) PrincipalValue {
+	p := g.principalForRole(role, write)
+	idx := g.principalNext
+	g.principalNext++
+	w := 0
+	if write {
+		w = 1
+	}
+	fmt.Fprintf(g.stdout, "mint: h=%d role=%s user=%s school=%s write=%d exp=%d\n",
+		idx, p.Role, p.User, p.School, w, p.ExpiresAt)
+	return p
 }
 
 // principalForRole builds a PrincipalValue for a role, using the fixed seeded

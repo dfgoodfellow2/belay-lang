@@ -170,6 +170,46 @@ func runCompiledProject(t *testing.T, sources []construct.Source, seed int64) st
 	return stdout.String()
 }
 
+// identityEntrySrc is the C1-1b minimal identity program. It is the smallest
+// program whose output witnesses the harness boundary: the mint receipt, the
+// rendered Principal, and the returned Int. C1-3 pins that the interpreter and
+// the compiled tier produce the same bytes for it — the receipt is the
+// evidence, not a debug aid.
+const identityEntrySrc = `role Student
+
+fn main(p: Principal<Student>, out: PrintCapability) -> Int
+{
+  let _ = out.print(p)
+  0
+}
+`
+
+// TestIdentityReceiptParity is C1-3a: the minimal identity program through the
+// interpreter and through the compiled C tier must be byte-identical. Before
+// C1-3 only the compiled tier printed the receipt, so this test would have
+// failed on a missing line rather than a different value.
+func TestIdentityReceiptParity(t *testing.T) {
+	requireCC(t)
+	for _, seed := range []int64{1, 42} {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			want := runInterpreted(t, identityEntrySrc, seed)
+			got := runCompiled(t, identityEntrySrc, seed)
+			if got != want {
+				t.Fatalf("identity output diverged:\n--- interpreted ---\n%q\n--- compiled ---\n%q", want, got)
+			}
+			for _, line := range []string{
+				"mint: h=1 role=Student user=s1 school= write=0 exp=0\n",
+				"<principal Student>\n",
+				"0\n",
+			} {
+				if !strings.Contains(got, line) {
+					t.Errorf("identity output missing %q:\n%s", line, got)
+				}
+			}
+		})
+	}
+}
+
 // TestDifferential is the headline M5b promise: for each fixture and seed,
 // `belay run` and the compiled C binary produce byte-identical stdout.
 func TestDifferential(t *testing.T) {

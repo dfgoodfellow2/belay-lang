@@ -93,7 +93,10 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 			// annotation; without it the annotation's role is the demo default.
 			write := principalWriteFlag(p.Type)
 			if in.gym.asRole != "" {
-				args[i] = in.gym.principalForRole(in.gym.asRole, write)
+				// --as is the harness's explicit identity; it still goes
+				// through the receipt-emitting mint so the delegated bind is
+				// as loud as the annotation-derived one.
+				args[i] = in.gym.mintPrincipal(in.gym.asRole, write)
 			} else {
 				args[i] = in.gym.PrincipalFor(p.Type, p.Name)
 			}
