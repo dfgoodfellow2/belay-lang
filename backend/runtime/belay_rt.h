@@ -986,6 +986,17 @@ bel_val bel_rt_loop_host_state(const bel_loop_host *h);
 int bel_rt_json_bind_loop_event(const bel_loop_payload_desc *descs, int ndescs,
                                 const char *line_json,
                                 bel_loop_trace_event *out_event);
+
+/* C3-4d: bind one stream line against a whole loop SPEC. The compiled combined
+ * main knows the spec (the emitted dispatch table), not which arm a line names,
+ * so it cannot hand the binder one descriptor array. This looks the arm up by
+ * the line's `variant`, handles the reserved `Shutdown` marker (no arm, no
+ * payloads), and delegates to bel_rt_json_bind_loop_event with that arm's
+ * descriptors. An unknown variant is a normal non-fatal error: -1 with the
+ * message in bel_rt_json_bind_last_error, exactly the stream reader's contract. */
+int bel_rt_json_bind_loop_event_spec(const bel_runloop_spec *spec,
+                                     const char *line_json,
+                                     bel_loop_trace_event *out_event);
 void bel_rt_json_bind_event_free(bel_loop_trace_event *event);
 const char *bel_rt_json_bind_last_error(void);
 

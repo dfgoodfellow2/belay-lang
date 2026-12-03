@@ -20,6 +20,7 @@ package backend
 // and depth the interpreter charges (`invoke`).
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -334,4 +335,205 @@ func emitRouteServeMain(w *strings.Builder, rp *routePlan, seed int64, foreignDe
 	w.WriteString("  bel_rt_session_store_free(sessions);\n")
 	w.WriteString("  return rc == 0 ? 0 : 1;\n")
 	w.WriteString("}\n")
+}
+
+// emitCombinedLoopServeMain writes the combined main for a program that
+// declares one runloop AND routes (C3-4d). The entry has two modes:
+//
+//   - `--serve --port N --loop-events FILE`: the LIVE loop. The emitted spec's
+//     host is created once (its init runs at new), the route table is bound to
+//     the landed dispatcher, and a serve tick reads the durable stream. Each
+//     complete line binds through bel_rt_json_bind_loop_event_spec, feeds the
+//     host, and pumps it — so the loop handles events while the listener
+//     answers routes. The startup order is the route-only main's: init the gym,
+//     bind (bel_rt_serve_open), confine itself, then accept
+//     (bel_rt_serve_run). The stream is opened before confinement so its
+//     already-open descriptor keeps working under the ruleset.
+//
+//   - default / no --serve: the baked replay, through the same emitLoopReplay
+//     the loop-only main uses. `build --events` parity is therefore preserved
+//     byte for byte; the combined entry adds only the argv parse above it.
+//
+// A malformed stream line is non-fatal: the bind reports it, the line is
+// skipped, and the listener keeps serving — the interpreter's
+// "(line skipped)" discipline. A Shutdown line ends the loop, not the listener,
+// exactly as the serve tick's contract states.
+func emitCombinedLoopServeMain(w *strings.Builder, prog *interp.Program, ll *loopLowering, rp *routePlan, events []interp.RawLoopEvent, seed int64, foreignDecls map[string]string, foreignPreamble []string) error {
+	idx := strconv.Itoa(ll.index)
+
+	// The route dispatch context, shared with the route-only main's shape.
+	w.WriteString("typedef struct bel_route_serve_ctx {\n")
+	w.WriteString("  bel_gym *gym;\n")
+	w.WriteString("  const bel_route_table *table;\n")
+	w.WriteString("} bel_route_serve_ctx;\n\n")
+	w.WriteString("static int bel_route_serve_dispatch(void *ctx, const bel_http_request *req, bel_http_response *resp) {\n")
+	w.WriteString("  bel_route_serve_ctx *c = (bel_route_serve_ctx *)ctx;\n")
+	w.WriteString("  return bel_rt_serve_route_dispatch(c->gym, req, c->table, resp);\n")
+	w.WriteString("}\n\n")
+
+	// The live-loop tick state: the host, the stream, and the partial line a
+	// mid-write append leaves behind. Only complete lines are bound, exactly as
+	// the interpreter's stream reader waits for its newline.
+	w.WriteString("typedef struct bel_combined_loop_ctx {\n")
+	w.WriteString("  bel_loop_host *host;\n")
+	w.WriteString("  FILE *stream;\n")
+	w.WriteString("  const char *path;\n")
+	w.WriteString("  int done;\n")
+	w.WriteString("  char partial[4096];\n")
+	w.WriteString("  size_t npartial;\n")
+	w.WriteString("} bel_combined_loop_ctx;\n\n")
+
+	w.WriteString("static void bel_combined_handle_line(bel_combined_loop_ctx *c, const char *line) {\n")
+	w.WriteString("  bel_loop_trace_event ev;\n")
+	fmt.Fprintf(w, "  if (bel_rt_json_bind_loop_event_spec(&bel_loop_%s_spec, line, &ev) != 0) {\n", idx)
+	w.WriteString("    fprintf(stderr, \"serve: --loop-events %s: %s (line skipped)\\n\", c->path, bel_rt_json_bind_last_error());\n")
+	w.WriteString("    return;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  bel_rt_loop_host_feed(c->host, ev.variant, ev.payloads, ev.np);\n")
+	w.WriteString("  bel_rt_json_bind_event_free(&ev);\n")
+	w.WriteString("}\n\n")
+
+	w.WriteString("static int bel_combined_loop_tick(void *opaque) {\n")
+	w.WriteString("  bel_combined_loop_ctx *c = (bel_combined_loop_ctx *)opaque;\n")
+	w.WriteString("  char buf[4096];\n")
+	w.WriteString("  if (c->done) {\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  while (fgets(buf, (int)sizeof buf, c->stream) != NULL) {\n")
+	w.WriteString("    size_t n = strlen(buf);\n")
+	w.WriteString("    int complete = n > 0 && buf[n - 1] == '\\n';\n")
+	w.WriteString("    if (c->npartial + n > sizeof(c->partial) - 1) {\n")
+	w.WriteString("      fprintf(stderr, \"serve: --loop-events %s: line longer than %d bytes (line skipped)\\n\", c->path, (int)sizeof(c->partial) - 1);\n")
+	w.WriteString("      c->npartial = 0;\n")
+	w.WriteString("      continue;\n")
+	w.WriteString("    }\n")
+	w.WriteString("    memcpy(c->partial + c->npartial, buf, n);\n")
+	w.WriteString("    c->npartial += n;\n")
+	w.WriteString("    if (!complete) {\n")
+	w.WriteString("      continue;\n")
+	w.WriteString("    }\n")
+	w.WriteString("    c->partial[c->npartial] = '\\0';\n")
+	w.WriteString("    while (c->npartial > 0 && (c->partial[c->npartial - 1] == '\\n' || c->partial[c->npartial - 1] == '\\r')) {\n")
+	w.WriteString("      c->partial[--c->npartial] = '\\0';\n")
+	w.WriteString("    }\n")
+	w.WriteString("    if (c->partial[0] != '\\0') {\n")
+	w.WriteString("      bel_combined_handle_line(c, c->partial);\n")
+	w.WriteString("    }\n")
+	w.WriteString("    c->npartial = 0;\n")
+	w.WriteString("  }\n")
+	// A regular-file read at EOF stays at EOF; clearerr lets a later append be
+	// seen on the next poll without reopening the stream under the ruleset.
+	w.WriteString("  clearerr(c->stream);\n")
+	w.WriteString("  if (bel_rt_loop_host_pump_live(c->host, stdout)) {\n")
+	w.WriteString("    c->done = 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  return c->done;\n")
+	w.WriteString("}\n\n")
+
+	w.WriteString("int main(int argc, char **argv) {\n")
+	if len(foreignDecls) > 0 {
+		w.WriteString("  if (argc > 1 && strcmp(argv[1], \"__belay-fs-sandbox\") == 0) {\n")
+		w.WriteString("    return bel_rt_foreign_sandbox_main(argc, argv);\n")
+		w.WriteString("  }\n")
+	}
+	w.WriteString("  int serve = 0;\n")
+	w.WriteString("  int port = 0;\n")
+	w.WriteString("  const char *loop_events = NULL;\n")
+	w.WriteString("  for (int i = 1; i < argc; i++) {\n")
+	w.WriteString("    if (strcmp(argv[i], \"--serve\") == 0) {\n")
+	w.WriteString("      serve = 1;\n")
+	w.WriteString("    } else if (strcmp(argv[i], \"--port\") == 0 && i + 1 < argc) {\n")
+	w.WriteString("      port = atoi(argv[++i]);\n")
+	w.WriteString("    } else if (strcmp(argv[i], \"--loop-events\") == 0 && i + 1 < argc) {\n")
+	w.WriteString("      loop_events = argv[++i];\n")
+	w.WriteString("    }\n")
+	w.WriteString("  }\n")
+
+	// Default: the baked replay, exactly the loop-only main's body. It owns its
+	// own gym init, so the serve branch below stays a separate scope.
+	w.WriteString("  if (!serve) {\n")
+	if err := emitLoopReplay(w, prog, ll, events, seed, foreignPreamble); err != nil {
+		return err
+	}
+	w.WriteString("    return 0;\n")
+	w.WriteString("  }\n")
+
+	// Serve: the live loop. A program with a declared runloop cannot be served
+	// without a stream; refusing here mirrors the interpreter's serve gate
+	// rather than inventing an idle loop.
+	fmt.Fprintf(w, "  if (loop_events == NULL) {\n")
+	fmt.Fprintf(w, "    fprintf(stderr, \"serve: runloop `%%s`: --serve needs --loop-events FILE\\n\", %s);\n", cString(ll.name))
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+
+	w.WriteString("  const char *listen_host = \"127.0.0.1\";\n")
+	w.WriteString("  bel_gym g;\n")
+	fmt.Fprintf(w, "  bel_gym_init(&g, INT64_C(%d));\n", seed)
+	for _, cname := range foreignPreamble {
+		fmt.Fprintf(w, "  bel_rt_foreign_preamble(&g, &%s, 1, 1);\n", cname)
+	}
+	w.WriteString("  bel_session_store *sessions = bel_rt_session_store_new();\n")
+	w.WriteString("  if (sessions == NULL) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: session store allocation failed\\n\");\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  bel_route_table table;\n")
+	w.WriteString("  table.entries = bel_route_entries;\n")
+	fmt.Fprintf(w, "  table.nentries = %s;\n", strconv.Itoa(len(rp.routes)))
+	w.WriteString("  table.sessions = sessions;\n")
+	w.WriteString("  bel_route_serve_ctx ctx;\n")
+	w.WriteString("  ctx.gym = &g;\n")
+	w.WriteString("  ctx.table = &table;\n")
+	w.WriteString("  bel_loop_host *loop_host = bel_rt_loop_host_new(&g, &bel_loop_" + idx + "_spec);\n")
+	w.WriteString("  if (loop_host == NULL) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: runloop host allocation failed\\n\");\n")
+	w.WriteString("    bel_rt_session_store_free(sessions);\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  FILE *stream = fopen(loop_events, \"r\");\n")
+	w.WriteString("  if (stream == NULL) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: --loop-events %s: cannot open for reading\\n\", loop_events);\n")
+	w.WriteString("    bel_rt_loop_host_free(loop_host);\n")
+	w.WriteString("    bel_rt_session_store_free(sessions);\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  bel_combined_loop_ctx lctx;\n")
+	w.WriteString("  lctx.host = loop_host;\n")
+	w.WriteString("  lctx.stream = stream;\n")
+	w.WriteString("  lctx.path = loop_events;\n")
+	w.WriteString("  lctx.done = 0;\n")
+	w.WriteString("  lctx.npartial = 0;\n")
+	w.WriteString("  bel_rt_serve_install_signal_handlers();\n")
+	w.WriteString("  bel_serve_server *srv = bel_rt_serve_open(listen_host, port, bel_route_serve_dispatch, &ctx);\n")
+	w.WriteString("  if (srv == NULL) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: could not listen on %s:%d\\n\", listen_host, port);\n")
+	w.WriteString("    fclose(stream);\n")
+	w.WriteString("    bel_rt_loop_host_free(loop_host);\n")
+	w.WriteString("    bel_rt_session_store_free(sessions);\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	// The tick is installed after bind and before accept. The loop's stream is
+	// read on the listener's own thread at the top of every poll iteration.
+	w.WriteString("  bel_rt_serve_set_tick(srv, bel_combined_loop_tick, &lctx);\n")
+	w.WriteString("  if (bel_rt_self_confine(\".\", argv[0]) != 0) {\n")
+	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
+	w.WriteString("    bel_rt_serve_free(srv);\n")
+	w.WriteString("    fclose(stream);\n")
+	w.WriteString("    bel_rt_loop_host_free(loop_host);\n")
+	w.WriteString("    bel_rt_session_store_free(sessions);\n")
+	w.WriteString("    return 1;\n")
+	w.WriteString("  }\n")
+	w.WriteString("  if (bel_rt_self_confine_note()[0] != '\\0') {\n")
+	w.WriteString("    fprintf(stderr, \"serve: %s\\n\", bel_rt_self_confine_note());\n")
+	w.WriteString("  }\n")
+	w.WriteString("  fprintf(stderr, \"serve: listening on http://%s:%d (loopback only; sessions are per-process)\\n\", listen_host, bel_rt_serve_port(srv));\n")
+	w.WriteString("  fflush(stderr);\n")
+	w.WriteString("  int rc = bel_rt_serve_run(srv);\n")
+	w.WriteString("  bel_rt_serve_free(srv);\n")
+	w.WriteString("  fclose(stream);\n")
+	w.WriteString("  bel_rt_loop_host_free(loop_host);\n")
+	w.WriteString("  bel_rt_session_store_free(sessions);\n")
+	w.WriteString("  return rc == 0 ? 0 : 1;\n")
+	w.WriteString("}\n")
+	return nil
 }

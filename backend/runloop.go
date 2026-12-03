@@ -401,19 +401,12 @@ func normalizeLoopEvents(events []interp.RawLoopEvent) []interp.RawLoopEvent {
 	return out
 }
 
-// emitLoopMain writes the program's main for a runloop program: the typed trace
-// payloads as locals, the trace array, the gym init, the runner call, and a
-// zero exit. The runner prints the outcome itself, so main adds nothing.
-func emitLoopMain(w *strings.Builder, prog *interp.Program, ll *loopLowering, events []interp.RawLoopEvent, seed int64, foreignDecls map[string]string, foreignPreamble []string) error {
-	hasForeigns := len(foreignDecls) > 0
-	if hasForeigns {
-		w.WriteString("int main(int argc, char **argv) {\n")
-		w.WriteString("  if (argc > 1 && strcmp(argv[1], \"__belay-fs-sandbox\") == 0) {\n")
-		w.WriteString("    return bel_rt_foreign_sandbox_main(argc, argv);\n")
-		w.WriteString("  }\n")
-	} else {
-		w.WriteString("int main(void) {\n")
-	}
+// emitLoopReplay writes the statements that replay one baked trace against the
+// loop: gym init, foreign preamble, the typed payload locals, the trace array,
+// and the runner call. It owns no braces: the caller supplies the surrounding
+// main (or, for the C3-4d combined main, the non-serve branch of it) and the
+// exit. The runner prints the outcome itself, so the caller adds nothing.
+func emitLoopReplay(w *strings.Builder, prog *interp.Program, ll *loopLowering, events []interp.RawLoopEvent, seed int64, foreignPreamble []string) error {
 	w.WriteString("  bel_gym g;\n")
 	fmt.Fprintf(w, "  bel_gym_init(&g, INT64_C(%d));\n", seed)
 	for _, cname := range foreignPreamble {
@@ -488,6 +481,28 @@ func emitLoopMain(w *strings.Builder, prog *interp.Program, ll *loopLowering, ev
 		// renders the same `runloop:`/`drained:`/`settled:` lines `belay run`
 		// prints for an empty trace.
 		fmt.Fprintf(w, "  bel_rt_loop_run(&g, &bel_loop_%d_spec, NULL, 0, stdout);\n", ll.index)
+	}
+	return nil
+}
+
+// emitLoopMain writes a runloop-only program's main: the baked trace replay and
+// a zero exit. C3-4d makes the signature argv-taking even without routes so the
+// loop main has one shape; a runloop-only program simply ignores the arguments.
+// (A program that ALSO declares routes gets the combined main instead, which
+// switches this same replay into serve mode.)
+func emitLoopMain(w *strings.Builder, prog *interp.Program, ll *loopLowering, events []interp.RawLoopEvent, seed int64, foreignDecls map[string]string, foreignPreamble []string) error {
+	hasForeigns := len(foreignDecls) > 0
+	w.WriteString("int main(int argc, char **argv) {\n")
+	if hasForeigns {
+		w.WriteString("  if (argc > 1 && strcmp(argv[1], \"__belay-fs-sandbox\") == 0) {\n")
+		w.WriteString("    return bel_rt_foreign_sandbox_main(argc, argv);\n")
+		w.WriteString("  }\n")
+	} else {
+		w.WriteString("  (void)argc;\n")
+		w.WriteString("  (void)argv;\n")
+	}
+	if err := emitLoopReplay(w, prog, ll, events, seed, foreignPreamble); err != nil {
+		return err
 	}
 	w.WriteString("  return 0;\n")
 	w.WriteString("}\n")

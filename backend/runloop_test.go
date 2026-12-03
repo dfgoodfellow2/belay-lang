@@ -164,7 +164,11 @@ func TestRunloopOrderEmitsLoopMain(t *testing.T) {
 		t.Fatalf("emit runloop: %v (want a loop main, not E_NO_MAIN)", err)
 	}
 	for _, want := range []string{
-		"int main(void)",
+		// C3-4d made the loop main argv-taking so every runloop-capable entry
+		// has one shape; a runloop-only program ignores the arguments.
+		"int main(int argc, char **argv)",
+		"(void)argc;",
+		"(void)argv;",
 		"bel_loop_0_init(bel_gym *g",
 		"bel_loop_0_dispatch",
 		"bel_loop_0_spec",

@@ -188,6 +188,11 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	// the checked routes are one inventory.
 	serveRoutes := len(prog.Routes) > 0
 	routeOnly := serveRoutes && prog.Fns["main"] == nil && len(prog.Runloops) == 0
+	// C3-4d: a runloop program that ALSO declares routes gets one combined main
+	// with two modes (--serve = live loop + route serving; otherwise the baked
+	// replay). A runloop-only program keeps the loop main, and a route-only
+	// program keeps the serve main.
+	combined := serveRoutes && len(prog.Runloops) == 1
 	var rpPlan *routePlan
 	if serveRoutes {
 		rp, rerr := deriveRoutePlan(prog)
@@ -292,8 +297,8 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	// Neither include is emitted for a plain program, so every golden C file
 	// stays byte-identical.
 	var foreignDecls map[string]string
-	needString := fc != nil || routeOnly
-	needStdlib := routeOnly
+	needString := fc != nil || routeOnly || combined
+	needStdlib := routeOnly || combined
 	if needString {
 		b.WriteString("#include <string.h>\n")
 	}
@@ -381,6 +386,16 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		}
 		if err := emitRunloopLowering(&b, prog, ll); err != nil {
 			return "", err
+		}
+		if combined {
+			// C3-4d: a runloop program that also declares routes gets one main
+			// with two modes. --serve hosts the live loop and serves the table;
+			// otherwise the baked replay runs exactly as `build --events` always
+			// did.
+			if err := emitCombinedLoopServeMain(&b, prog, ll, rpPlan, events, seed, foreignDecls, foreignPreambleNames(prog, fc)); err != nil {
+				return "", err
+			}
+			return b.String(), nil
 		}
 		if err := emitLoopMain(&b, prog, ll, events, seed, foreignDecls, foreignPreambleNames(prog, fc)); err != nil {
 			return "", err

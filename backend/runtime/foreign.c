@@ -1747,6 +1747,44 @@ done:
     return rc;
 }
 
+int bel_rt_json_bind_loop_event_spec(const bel_runloop_spec *spec,
+                                     const char *line_json,
+                                     bel_loop_trace_event *out_event) {
+    bel_loop_trace_event probe;
+    int i;
+
+    bind_last_error[0] = '\0';
+    if (spec == NULL) {
+        bind_error("event binder: no runloop spec");
+        return -1;
+    }
+    /* A zero-descriptor bind is a pure variant probe: it parses the line and
+     * copies the variant, leaving the payload array NULL. */
+    if (bel_rt_json_bind_loop_event(NULL, 0, line_json, &probe) != 0) {
+        return -1;
+    }
+    /* Shutdown is the reserved harness marker, not an arm: it carries no
+     * payloads and the host's feed performs the bounded drain. */
+    if (probe.variant != NULL && strcmp(probe.variant, "Shutdown") == 0) {
+        *out_event = probe;
+        return 0;
+    }
+    for (i = 0; i < spec->narms; i++) {
+        const bel_loop_dispatch_entry *arm = &spec->arms[i];
+        if (arm->variant != NULL && probe.variant != NULL &&
+            strcmp(arm->variant, probe.variant) == 0) {
+            bel_rt_json_bind_event_free(&probe);
+            return bel_rt_json_bind_loop_event(arm->payloads, arm->npayloads,
+                                               line_json, out_event);
+        }
+    }
+    bind_error("event variant `%s` is not an arm of runloop `%s`",
+               probe.variant != NULL ? probe.variant : "",
+               spec->name != NULL ? spec->name : "");
+    bel_rt_json_bind_event_free(&probe);
+    return -1;
+}
+
 void bel_rt_json_bind_event_free(bel_loop_trace_event *event) {
     if (event == NULL) {
         return;

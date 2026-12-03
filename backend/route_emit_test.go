@@ -18,17 +18,22 @@ package backend
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/interp"
 )
 
 // routeOnlyProgram is the smallest useful route-only program: no `fn main`,
@@ -285,5 +290,316 @@ func TestRouteOnlyBinaryServes(t *testing.T) {
 	}
 	if !strings.Contains(wire, `{"status":"ok"}`) {
 		t.Fatalf("response body is not the handler's record:\n%s", wire)
+	}
+}
+
+// combinedLoopRouteProgram is the C3-4d shape: one declared runloop AND one
+// route in the same program. Before this increment such a program was accepted
+// by the checker but the emitter had no entry for it; now the combined main
+// carries both the loop lowering and the route table.
+const combinedLoopRouteProgram = runloopOrderProgram + `
+type Health {
+  status: String
+}
+
+route GET /health public () -> Health
+{
+  Health(status: "ok")
+}
+`
+
+// combinedProject loads src as one construct and checks it. A check failure is
+// a fixture bug, not the behavior under test.
+func combinedProject(t *testing.T, src string) *check.Project {
+	t.Helper()
+	name := "orders.belay"
+	for _, line := range strings.Split(src, "\n") {
+		if fields := strings.Fields(strings.TrimSpace(line)); len(fields) >= 2 && fields[0] == "module" {
+			name = fields[1] + ".belay"
+			break
+		}
+	}
+	p := check.LoadProject([]construct.Source{{Name: name, Src: []byte(src)}})
+	if errs := p.AllErrors(); len(errs) > 0 {
+		t.Fatalf("check: %v", errs)
+	}
+	return p
+}
+
+// emitCombined lowers the combined fixture with the given baked trace, exactly
+// as `belay build --events` would.
+func emitCombined(t *testing.T, src string, events []interp.RawLoopEvent) (string, error) {
+	t.Helper()
+	p := combinedProject(t, src)
+	return EmitProgramWithForeignsAndEvents(p.Program, 1, projectObligations(p), projectInstantiations(p), nil, events)
+}
+
+// combinedLoopEvents is the two-event trace used by the parity test. The
+// emitter appends the reserved Shutdown marker itself.
+func combinedLoopEvents() []interp.RawLoopEvent {
+	return []interp.RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": 2}},
+		{Variant: "Paid", Fields: map[string]any{"id": 7}},
+	}
+}
+
+// runInterpretedCombinedLoop executes the same loop in the interpreter and
+// renders the outcome exactly as `belay run --events` does, so the compiled
+// replay can be compared byte for byte.
+func runInterpretedCombinedLoop(t *testing.T, src string, events []interp.RawLoopEvent) string {
+	t.Helper()
+	p := combinedProject(t, src)
+	prog, lerr := interp.LoadProgram(p.Program)
+	if lerr != nil {
+		t.Fatalf("load: %v", lerr)
+	}
+	prog.SetFieldObligations(projectObligations(p))
+	var out bytes.Buffer
+	gym := interp.NewGym(1, &out)
+	in := interp.New(prog, gym, interp.Options{})
+	outcome, err := in.RunLoop(prog, prog.Runloops[0], events)
+	if err != nil {
+		t.Fatalf("RunLoop: %v", err)
+	}
+	fmt.Fprintf(&out, "runloop: %s\n", prog.Runloops[0].Name)
+	for _, ev := range outcome.Events {
+		status := "ok"
+		if !ev.OK {
+			status = "err"
+		}
+		role := ev.PrincipalRole
+		if role == "" {
+			role = "-"
+		}
+		fmt.Fprintf(&out, "event: %s %s fuel %d principal %s\n", ev.Variant, status, ev.FuelUsed, role)
+	}
+	fmt.Fprintf(&out, "drained: %d\nsettled: %d\n", outcome.Drained, outcome.Settled)
+	return out.String()
+}
+
+// TestCombinedLoopEmitsServeAndReplay pins the combined emission: the same
+// translation unit carries the route table AND the loop lowering (spec, arms,
+// init), and its single main has the two modes — the live serve branch and the
+// baked replay branch.
+func TestCombinedLoopEmitsServeAndReplay(t *testing.T) {
+	csrc, err := emitCombined(t, combinedLoopRouteProgram, combinedLoopEvents())
+	if err != nil {
+		t.Fatalf("emit combined: %v (want the combined main, not a refusal)", err)
+	}
+	for _, want := range []string{
+		"static const bel_route_entry bel_route_entries[] = {",
+		`{"GET", "/health", "GET /health"`,
+		"bel_loop_0_dispatch",
+		"bel_loop_0_init",
+		"bel_loop_0_spec",
+		"int main(int argc, char **argv)",
+		`strcmp(argv[i], "--serve")`,
+		`strcmp(argv[i], "--port")`,
+		`strcmp(argv[i], "--loop-events")`,
+		"bel_rt_serve_set_tick(srv, bel_combined_loop_tick, &lctx)",
+		"bel_rt_json_bind_loop_event_spec(&bel_loop_0_spec, line, &ev)",
+		"bel_rt_loop_host_new(&g, &bel_loop_0_spec)",
+		"bel_rt_loop_host_feed(c->host, ev.variant, ev.payloads, ev.np)",
+		"bel_rt_loop_host_pump_live(c->host, stdout)",
+		"bel_rt_serve_route_dispatch(c->gym, req, c->table, resp)",
+		"bel_rt_self_confine(\".\", argv[0])",
+		// The default branch is the loop-only replay, with the trace baked and
+		// the Shutdown marker the emitter appends.
+		"if (!serve) {",
+		"bel_rt_loop_run(&g, &bel_loop_0_spec, bel_trace, 3, stdout)",
+		`bel_trace[0].variant = "Placed"`,
+		`bel_trace[1].variant = "Paid"`,
+		`bel_trace[2].variant = "Shutdown"`,
+	} {
+		if !strings.Contains(csrc, want) {
+			t.Errorf("combined emitted C missing %q:\n%s", want, csrc)
+		}
+	}
+	for _, inc := range []string{"#include <string.h>", "#include <stdlib.h>"} {
+		if !strings.Contains(csrc, inc) {
+			t.Errorf("combined emitted C missing %q:\n%s", inc, csrc)
+		}
+	}
+}
+
+// lockedLog is a concurrency-safe sink for the served program's stdout and
+// stderr (exec writes them from separate goroutines).
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// waitForListenAddr polls the log until the serve announcement names the
+// kernel-chosen loopback address.
+func waitForListenAddr(t *testing.T, log *lockedLog, d time.Duration) string {
+	t.Helper()
+	const prefix = "serve: listening on http://"
+	deadline := time.Now().Add(d)
+	for {
+		s := log.String()
+		if i := strings.Index(s, prefix); i >= 0 {
+			rest := s[i+len(prefix):]
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				rest = rest[:sp]
+			} else if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+				rest = rest[:nl]
+			}
+			return rest
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the listen announcement; log:\n%s", s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitForLog polls until the log contains want.
+func waitForLog(t *testing.T, log *lockedLog, want string, d time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		s := log.String()
+		if strings.Contains(s, want) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q; log:\n%s", want, s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestCombinedLoopBinaryServesLiveLoop is the C3-4d end-to-end pin: a compiled
+// program that declares both a runloop and a route is served with a real
+// --loop-events stream. The stream's events are handled by the live loop while
+// the same listener answers the route — the compiled scheduler arc's last
+// evidence.
+func TestCombinedLoopBinaryServesLiveLoop(t *testing.T) {
+	requireCC(t)
+	csrc, err := emitCombined(t, combinedLoopRouteProgram, nil)
+	if err != nil {
+		t.Fatalf("emit combined: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "combined_serve")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v\nC source:\n%s", err, csrc)
+	}
+
+	stream := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(stream, nil, 0o644); err != nil {
+		t.Fatalf("create stream: %v", err)
+	}
+
+	log := &lockedLog{}
+	cmd := exec.Command(out, "--serve", "--port", "0", "--loop-events", stream)
+	cmd.Stdout = log
+	cmd.Stderr = log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	addr := waitForListenAddr(t, log, 10*time.Second)
+	if !strings.HasPrefix(addr, "127.0.0.1:") {
+		t.Fatalf("listen address = %q, want 127.0.0.1:<port>", addr)
+	}
+
+	// Feed the durable stream only after the host is listening, so the events
+	// are consumed by the serve tick rather than a startup read.
+	f, err := os.OpenFile(stream, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatalf("open stream for append: %v", err)
+	}
+	lines := "{\"variant\":\"Placed\",\"fields\":{\"p\":2}}\n" +
+		"{\"variant\":\"Paid\",\"fields\":{\"id\":7}}\n" +
+		"{\"variant\":\"Shutdown\"}\n"
+	if _, err := f.WriteString(lines); err != nil {
+		f.Close()
+		t.Fatalf("append events: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close stream: %v", err)
+	}
+
+	served := waitForLog(t, log, "settled: 0", 10*time.Second)
+	for _, want := range []string{
+		"runloop: orders",
+		"event: Placed ok",
+		"event: Paid ok",
+		"drained: 0",
+	} {
+		if !strings.Contains(served, want) {
+			t.Errorf("live loop output missing %q:\n%s", want, served)
+		}
+	}
+
+	// The listener keeps serving after the stream's Shutdown: the route answers
+	// on the same process.
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: "+addr+"\r\n\r\n"); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	resp, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	wire := string(resp)
+	if !strings.HasPrefix(wire, "HTTP/1.1 200 OK") {
+		t.Fatalf("response is not 200:\n%s", wire)
+	}
+	if !strings.Contains(wire, `{"status":"ok"}`) {
+		t.Fatalf("response body is not the handler's record:\n%s", wire)
+	}
+}
+
+// TestCombinedLoopDefaultReplaysBakedTrace pins the other mode: with no
+// --serve, the combined binary runs the baked replay byte-identically to the
+// interpreter's `run --events`, so adding routes did not disturb build parity.
+func TestCombinedLoopDefaultReplaysBakedTrace(t *testing.T) {
+	requireCC(t)
+	events := combinedLoopEvents()
+	csrc, err := emitCombined(t, combinedLoopRouteProgram, events)
+	if err != nil {
+		t.Fatalf("emit combined: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "combined_replay")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v\nC source:\n%s", err, csrc)
+	}
+
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run compiled default: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// The interpreter's trace needs the reserved Shutdown marker the emitter
+	// appends when the build door read a non-empty trace.
+	trace := append(append([]interp.RawLoopEvent(nil), events...), interp.RawLoopEvent{Variant: "Shutdown"})
+	want := runInterpretedCombinedLoop(t, combinedLoopRouteProgram, trace)
+	if stdout.String() != want {
+		t.Fatalf("combined replay diverged:\n--- interpreted ---\n%q\n--- compiled ---\n%q", want, stdout.String())
 	}
 }

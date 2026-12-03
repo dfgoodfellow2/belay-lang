@@ -319,7 +319,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// IT5-2b-iii: `run` now executes a runloop, so the shared gate is the last
 	// stop for a check defect. The loop is the entry when one is declared
 	// (below, after the program loads); build and serve keep their own honest
-	// refusals in runloopgate.go.
+	// refusals in build.go and serve.go.
 	for _, line := range unusedGrantLines(project, policy, governed) {
 		fmt.Fprintln(stderr, line)
 	}
