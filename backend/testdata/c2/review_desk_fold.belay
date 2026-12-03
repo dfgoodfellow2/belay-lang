@@ -1,0 +1,29 @@
+module review_desk_fold exposing ()
+# C2-3-ii parity fixture: the smallest update chain whose drops are proven
+# drop-then-construct adjacent. Each `{ d | ... }` reads the previous desk and
+# builds a fresh one in the same fields class, so the analyzer lowers the old
+# binding's release to bel_rc_reuse and the next construction drains the stash.
+# `step` is the same transition as one update; the fold_harness includes this
+# emitted program and calls it once per transition.
+
+type Desk {
+  open: Int
+  served: Int
+}
+
+role Staff
+
+fn step(d: Desk) -> Desk
+{
+  { d | open = d.open + 1, served = d.served + 1 }
+}
+
+fn main(p: Principal<Staff>, out: PrintCapability) -> Int
+{
+  let d0 = Desk(open: 0, served: 0)
+  let d1 = { d0 | open = d0.open + 3 }
+  let d2 = { d1 | served = d1.served + 1 }
+  let _ = out.print(p)
+  let _ = out.print(d2)
+  0
+}

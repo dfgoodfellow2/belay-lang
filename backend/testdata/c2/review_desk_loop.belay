@@ -1,0 +1,30 @@
+module review_desk_loop exposing ()
+# C2-3-ii interpreter baseline: a bounded recursive fold over the same Desk
+# transition. This is a DIFFERENT runtime (the tree-walking interpreter, which
+# keeps every call frame live), so its peak is reported as a caveat-labeled
+# baseline, not as an RC measurement. The interpreter's call-depth guard (256)
+# bounds a recursive fold, so K is necessarily small; the compiled harness owns
+# the 10^6-transition run. The caveat is part of the reported number, not a
+# reason to hide it.
+
+type Desk {
+  open: Int
+  served: Int
+}
+
+role Staff
+
+fn fold(desk: Desk, n: Int, out: PrintCapability) -> Int
+{
+  when is_zero(n) {
+    let _ = out.print(desk)
+    0
+  } else {
+    fold({ desk | open = desk.open + 1, served = desk.served + 1 }, n - 1, out)
+  }
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  fold(Desk(open: 0, served: 0), 200, out)
+}

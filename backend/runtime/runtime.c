@@ -1092,7 +1092,10 @@ bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
     memset(&v, 0, sizeof v);
     v.tag = BEL_PRINCIPAL;
     v.i = (int64_t)p.idx;
-    v.s = (char *)(user == NULL ? "" : role);
+    /* The role is part of the identity proof, not of the seeded-user lookup:
+     * a role with no seeded user still renders `<principal Role>`, exactly as
+     * interp/value.go's PrincipalValue does. */
+    v.s = (char *)(role == NULL ? "" : role);
     return v;
 }
 
