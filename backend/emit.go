@@ -214,6 +214,11 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 
 	mono, copies := planMonomorphization(prog, insts)
 
+	// C2-2: one whole-program fixpoint, consumed by every body. The emitter and
+	// the analyzer walk the SAME AST, so a summary's drop site is the exact
+	// occurrence emitted here.
+	summaries := summarizeRC(prog)
+
 	wrappers := collectNamespaces(prog.Order)
 	checks := make(map[string]bool, len(obs))
 	for _, o := range obs {
@@ -269,11 +274,11 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	for _, fn := range prog.Order {
 		if len(fn.TypeParams) > 0 {
 			for _, c := range copies[fn.Name] {
-				emitFn(&b, prog, fn, c.cname, mono, checkSet, foreignDecls)
+				emitFn(&b, prog, fn, c.cname, mono, checkSet, foreignDecls, summaries)
 			}
 			continue
 		}
-		emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet, foreignDecls)
+		emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet, foreignDecls, summaries)
 	}
 
 	for _, ns := range wrappers {
@@ -615,14 +620,22 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 // emitFn lowers one Belay function. Every subexpression is materialized into a
 // fresh C local so evaluation order is C-order independent and matches the
 // interpreter: callee/receiver first, then arguments left to right.
-func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname string, mono map[callSite]string, checks map[string]bool, foreignDecls map[string]string) {
+func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname string, mono map[callSite]string, checks map[string]bool, foreignDecls map[string]string, summaries map[string]*RCSummary) {
 	fe := &fnEmitter{w: w, prog: prog, env: make(map[string]string, len(fn.Params)),
 		tenv: make(map[string]string), checks: checks, fn: fn.Name, mono: mono, types: prog.Types,
 		foreignDecls: foreignDecls}
-	// C2-1: prove the body's linear aggregates before emitting it. The
-	// summary is computed from the same AST pointers the emitter walks, so a
-	// Dup site in sym() is the exact occurrence the analyzer classified.
-	rc := analyzeRCFn(prog, fn)
+	// C2-1/C2-2: prove the body's linear aggregates before emitting it. The
+	// summary comes from the one whole-program fixpoint in emitConstruct, so
+	// the emitter and analyzer walk the SAME AST and every caller sees the
+	// same result-freshness facts. A missing entry (only possible for an
+	// unreachable/degenerate body) falls back to an isolated walk rather than
+	// silently proving nothing.
+	var rc RCSummary
+	if sum, ok := summaries[fn.Name]; ok && sum != nil {
+		rc = *sum
+	} else {
+		rc = analyzeRCFn(prog, fn, summaries)
+	}
 	fe.rc = &rc
 	if len(fn.Params) > 0 {
 		for i, p := range fn.Params {

@@ -133,9 +133,64 @@ static char *bel_strndup_a(bel_arena *a, const char *s, size_t n) {
     return p;
 }
 
+static bel_val bel_copy_value(bel_arena *a, bel_val v);
+
+/* bel_pool_store places a value into an aggregate slot whose owning pool is `a`
+ * (C2-2, design §6). It is THE dispatch point for the two-pool rule:
+ *
+ *   - a == NULL (RC slot): a region-owned value is deep-copied OUT, because an
+ *     RC aggregate must never hold a pointer into a bump block (the block's
+ *     wholesale free would dangle it). An RC value is shared by descriptor —
+ *     the constructor takes ownership of the operand.
+ *   - a != NULL (region slot): a value from another pool (RC or another live
+ *     arena) is deep-copied IN, because a region's wholesale free may only
+ *     touch its own bump block. A value already in this arena is shared: the
+ *     arena dies as one unit, so an intra-arena alias is safe.
+ *
+ * WHY this cannot be a retag: retagging claims a block belongs to a pool whose
+ * lifetime it does not share; the copy is the only operation that makes the
+ * ownership true (design §6.1). */
+static bel_val bel_pool_store(bel_arena *a, bel_val v) {
+    if (a == NULL) {
+        if (v.region != NULL) {
+            return bel_copy_value(NULL, v);
+        }
+        return v;
+    }
+    if (v.region != a) {
+        return bel_copy_value(a, v);
+    }
+    return v;
+}
+
+/* bel_store_update is the UPDATE-site store (push/set/record_with): the old
+ * aggregate is still live, so an RC value gains a second owning reference
+ * (bel_rc_dup) rather than a plain transfer; a region value is copied across
+ * the pool boundary exactly as bel_pool_store does. WHY the dup: both the old
+ * and the new aggregate can read the child, so both own it until their own
+ * last-use drop (design §6.1/§6.2). */
+static bel_val bel_store_update(bel_arena *a, bel_val v) {
+    if (a != NULL) {
+        if (v.region == a) {
+            return v;
+        }
+        return bel_copy_value(a, v);
+    }
+    if (v.region != NULL) {
+        return bel_copy_value(NULL, v);
+    }
+    return bel_rc_dup(v);
+}
+
 static bel_val *bel_val_new_a(bel_arena *a, bel_val v) {
     bel_val *p = bel_alloc(a, sizeof *p);
-    *p = v;
+    /* C2-2 (§6.3): never inherit the source header's region tag. A slot in
+     * arena A must hold either an A-owned value or a deep copy made into A;
+     * an RC slot must hold an RC value, with a region value copied OUT. The
+     * old `*p = v` copied `v.region` verbatim — the header smuggle that made
+     * §6.1/§6.2 possible. */
+    *p = bel_pool_store(a, v);
+    p->region = a;
     return p;
 }
 
@@ -264,8 +319,11 @@ bel_val bel_rc_drop(bel_val v) {
         }
 #ifdef BEL_RC_FREE
         if (h->rc == 0) {
+            /* C2-2: drop_contents already releases the primary block (v.fields,
+             * v.items, or the map's keys/values — `p` is one of them). Freeing
+             * `h` here again would be a double free; the trailing free(h) that
+             * C2-1 left behind is the latent bug this commit removes. */
             bel_rc_drop_contents(v);
-            free(h);
         }
 #endif
     }
@@ -566,6 +624,19 @@ bel_val bel_arena_copy(bel_arena *a, bel_val v) {
 static bel_val bel_copy_value(bel_arena *a, bel_val v) {
     bel_val out;
     int i;
+    /* C2-2 (§6.1): copying out of a dead region is the dangling-read bug, not a
+     * value copy. The check is unconditional (release included), because the
+     * source bytes live in a block that `free_region` already returned. An
+     * arena handle is exempt: the handle itself is an RC-tier descriptor. */
+    if (v.region != NULL && v.tag != BEL_ARENA && !v.region->alive) {
+        char msg[192];
+        const char *hints[2];
+        snprintf(msg, sizeof msg,
+                 "region #%u is dead (copy from a freed region)", v.region->id);
+        hints[0] = "a region's death is wholesale: every value read from it is refused";
+        hints[1] = "copy the value out before `free_region()`, or read it earlier";
+        bel_die("E_REGION_DEAD", 0, 0, msg, hints, 2);
+    }
     switch (v.tag) {
     case BEL_UNIT:
         return bel_unit(a);
@@ -1051,7 +1122,17 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
             }
         }
         out.fields[out.nfields].name = bel_strdup_a(rec.region, rec.fields[j].name);
-        out.fields[out.nfields].val = bel_val_new_a(rec.region, nv);
+        /* C2-2 (§6): the slot belongs to rec.region's pool. A region dest
+         * copies a foreign value IN (bel_pool_store); an RC dest is an
+         * UPDATE-site store, so an RC value gains a second owner (bel_rc_dup)
+         * because the old record still holds its field (bel_store_update). */
+        if (rec.region != NULL) {
+            out.fields[out.nfields].val =
+                bel_val_new_a(rec.region, bel_pool_store(rec.region, nv));
+        } else {
+            out.fields[out.nfields].val =
+                bel_val_new_a(NULL, bel_store_update(NULL, nv));
+        }
         out.nfields++;
     }
     for (i = 0; i < n; i++) {
@@ -1064,7 +1145,13 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
         }
         if (!found) {
             out.fields[out.nfields].name = bel_strdup_a(rec.region, names[i]);
-            out.fields[out.nfields].val = bel_val_new_a(rec.region, vals[i]);
+            if (rec.region != NULL) {
+                out.fields[out.nfields].val =
+                    bel_val_new_a(rec.region, bel_pool_store(rec.region, vals[i]));
+            } else {
+                out.fields[out.nfields].val =
+                    bel_val_new_a(NULL, bel_store_update(NULL, vals[i]));
+            }
             out.nfields++;
         }
     }
@@ -1082,7 +1169,10 @@ bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
     if (has_payload) {
         v.nitems = 1;
         v.items = bel_agg_alloc(a, sizeof *v.items);
-        v.items[0] = payload;
+        /* C2-2 (§6.3): a constructor element-store dispatches on the owning
+         * pool, so a region enum never holds an RC pointer and an RC enum
+         * copies a region payload out. */
+        v.items[0] = bel_pool_store(a, payload);
     }
     return v;
 }
@@ -2855,13 +2945,19 @@ bel_val bel_int_to_time_str(bel_gym *g, bel_val n, int line, int col) {
 
 bel_val bel_list(bel_arena *a, bel_val *items, int n) {
     bel_val v;
+    int i;
     memset(&v, 0, sizeof v);
     v.tag = BEL_LIST;
     v.region = a;
     v.nitems = n;
     if (n > 0) {
         v.items = bel_agg_alloc(a, (size_t)n * sizeof *v.items);
-        memcpy(v.items, items, (size_t)n * sizeof *v.items);
+        /* C2-2 (§6.3): every constructor element crosses the pool boundary
+         * through the one dispatch point. A construction TRANSFERS ownership,
+         * so bel_pool_store (not bel_store_update) is the right seam. */
+        for (i = 0; i < n; i++) {
+            v.items[i] = bel_pool_store(a, items[i]);
+        }
     }
     return v;
 }
@@ -2881,12 +2977,16 @@ bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) 
      * copies; the old block leaks here, and C2-3's site-directed reuse pairs
      * the drop with this construction to reclaim it in place. */
     bytes = (size_t)(out.nitems + 1) * sizeof *out.items;
-    fresh = out.region == NULL ? bel_agg_alloc(NULL, bytes)
-                               : bel_arena_alloc_or_die(out.region, bytes);
+    /* C2-2 (§6): the fresh array belongs to the list's pool, so the counted
+     * header is minted in the RC tier and the bump block in a region. The old
+     * elements are already in that pool (a list never smuggles across it), so
+     * the prefix is copied verbatim; only the new element crosses the boundary
+     * and must dispatch. */
+    fresh = bel_agg_alloc(out.region, bytes);
     if (out.nitems > 0 && out.items != NULL) {
         memcpy(fresh, out.items, (size_t)out.nitems * sizeof *fresh);
     }
-    fresh[out.nitems] = v;
+    fresh[out.nitems] = bel_store_update(out.region, v);
     out.items = fresh;
     out.nitems++;
     return out;
@@ -2894,6 +2994,7 @@ bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) 
 
 bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     bel_val v;
+    int i;
     memset(&v, 0, sizeof v);
     v.tag = BEL_MAP;
     v.region = a;
@@ -2901,8 +3002,14 @@ bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     if (n > 0) {
         v.keys = bel_agg_alloc(a, (size_t)n * sizeof *v.keys);
         v.values = bel_agg_alloc(a, (size_t)n * sizeof *v.values);
-        memcpy(v.keys, keys, (size_t)n * sizeof *v.keys);
-        memcpy(v.values, values, (size_t)n * sizeof *v.values);
+        /* C2-2 (§6.3): a construction TRANSFERS ownership of each key and
+         * value, so every element crosses the pool boundary through
+         * bel_pool_store — never a raw memcpy that would copy a foreign
+         * region tag into this map's slots. */
+        for (i = 0; i < n; i++) {
+            v.keys[i] = bel_pool_store(a, keys[i]);
+            v.values[i] = bel_pool_store(a, values[i]);
+        }
     }
     return v;
 }
@@ -2951,11 +3058,17 @@ bel_val bel_list_push(bel_gym *g, bel_val v, bel_val x, int line, int col) {
     (void)line;
     (void)col;
     out = v;
-    out.items = bel_xcalloc((size_t)(v.nitems + 1), sizeof *out.items);
+    /* C2-2 (§6): push is an UPDATE — the old list stays live and both it and
+     * the new list read the prefix, so the fresh array is allocated in the
+     * list's pool and the appended element is a bel_store_update store (an RC
+     * element gains a second owning reference; a region element is copied
+     * across the boundary). A raw bel_xcalloc would mint a headerless array
+     * that the RC free path then mistakes for an uncounted block. */
+    out.items = bel_agg_alloc(v.region, (size_t)(v.nitems + 1) * sizeof *out.items);
     if (v.nitems > 0) {
         memcpy(out.items, v.items, (size_t)v.nitems * sizeof *out.items);
     }
-    out.items[v.nitems] = x;
+    out.items[v.nitems] = bel_store_update(v.region, x);
     out.nitems = v.nitems + 1;
     return out;
 }
@@ -3134,7 +3247,12 @@ bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
         return bel_enum(NULL, "Result", "err", 1,
                         bel_enum(NULL, "LookupError", "missing_key", 0, bel_unit(NULL)));
     }
-    return bel_enum(NULL, "Result", "ok", 1, m.values[i]);
+    /* C2-2 (§6): the Result is an RC value, so a value read from a region map
+     * must be copied OUT of the bump block before it is wrapped; otherwise the
+     * Result dangles the moment `free_region` runs. An RC map's value is
+     * already RC and is shared into the Result by descriptor. */
+    return bel_enum(NULL, "Result", "ok", 1,
+                    bel_region_element_out(g, m, m.values[i], line, col));
 }
 
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col) {
@@ -3143,23 +3261,27 @@ bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int c
     (void)g;
     (void)line;
     (void)col;
+    /* C2-2 (§6): set is an UPDATE. The fresh arrays live in the map's pool and
+     * every inserted key/value is a bel_store_update store: the old map still
+     * holds the previous pair, so an RC child gains a second owning reference
+     * and a region child from another pool is copied IN. */
     i = bel_map_index(m, k);
     if (i >= 0) {
-        out.values = bel_xcalloc((size_t)out.nmap, sizeof *out.values);
+        out.values = bel_agg_alloc(m.region, (size_t)out.nmap * sizeof *out.values);
         memcpy(out.values, m.values, (size_t)m.nmap * sizeof *out.values);
-        out.values[i] = v;
-        out.keys = bel_xcalloc((size_t)out.nmap, sizeof *out.keys);
+        out.values[i] = bel_store_update(m.region, v);
+        out.keys = bel_agg_alloc(m.region, (size_t)out.nmap * sizeof *out.keys);
         memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
         return out;
     }
-    out.keys = bel_xcalloc((size_t)(m.nmap + 1), sizeof *out.keys);
-    out.values = bel_xcalloc((size_t)(m.nmap + 1), sizeof *out.values);
+    out.keys = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.keys);
+    out.values = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.values);
     if (m.nmap > 0) {
         memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
         memcpy(out.values, m.values, (size_t)m.nmap * sizeof *out.values);
     }
-    out.keys[m.nmap] = k;
-    out.values[m.nmap] = v;
+    out.keys[m.nmap] = bel_store_update(m.region, k);
+    out.values[m.nmap] = bel_store_update(m.region, v);
     out.nmap = m.nmap + 1;
     return out;
 }
@@ -3172,11 +3294,15 @@ bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col) {
     (void)col;
     memset(&out, 0, sizeof out);
     out.tag = BEL_LIST;
+    /* C2-2 (§6): the projection lives in the SAME pool as the map, so the
+     * list's items array is allocated there and each key is stored through the
+     * pool dispatch (an intra-pool alias is safe; a foreign pool would copy). */
+    out.region = m.region;
     out.nitems = m.nmap;
     if (m.nmap > 0) {
-        out.items = bel_xcalloc((size_t)m.nmap, sizeof *out.items);
+        out.items = bel_agg_alloc(m.region, (size_t)m.nmap * sizeof *out.items);
         for (i = 0; i < m.nmap; i++) {
-            out.items[i] = m.keys[i];
+            out.items[i] = bel_pool_store(m.region, m.keys[i]);
         }
     }
     return out;
@@ -3190,11 +3316,12 @@ bel_val bel_map_values(bel_gym *g, bel_val m, int line, int col) {
     (void)col;
     memset(&out, 0, sizeof out);
     out.tag = BEL_LIST;
+    out.region = m.region;
     out.nitems = m.nmap;
     if (m.nmap > 0) {
-        out.items = bel_xcalloc((size_t)m.nmap, sizeof *out.items);
+        out.items = bel_agg_alloc(m.region, (size_t)m.nmap * sizeof *out.items);
         for (i = 0; i < m.nmap; i++) {
-            out.items[i] = m.values[i];
+            out.items[i] = bel_pool_store(m.region, m.values[i]);
         }
     }
     return out;

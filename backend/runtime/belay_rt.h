@@ -23,6 +23,24 @@ typedef struct bel_val bel_val;
 typedef struct bel_field bel_field;
 typedef struct bel_arena bel_arena;
 
+/* C2-2: reclamation is ON by default.
+ *
+ * C2-1 compiled the dup/drop primitives but left the actual free disabled,
+ * because the pools could still smuggle a payload across the region/RC
+ * boundary (the three violations §6 in `.redteam/c2-memory-design.md`). C2-2
+ * makes every store dispatch on the region tag, so a region aggregate can no
+ * longer alias the RC heap and an RC aggregate can no longer hide a region
+ * pointer. With that invariant true, the free path is safe to arm.
+ *
+ * WHY the flag survives: the no-free build is the comparison arm. Compiling the
+ * runtime with `-DBEL_RC_NO_FREE` keeps the count word and the debug ledger but
+ * suppresses the release, so a test can prove the two builds are byte-identical
+ * (reclamation is program-invisible, design §8.3) while the sanitizer still
+ * sees the release path under the default build. */
+#ifndef BEL_RC_NO_FREE
+#define BEL_RC_FREE 1
+#endif
+
 /* M-arc③: the C backend's arena is a real bump allocator. `id` is the debug
  * tag (monotonic, never reused); `cap`/`used` are the spatial bound; `base` is
  * the backing block and `alive` is the wholesale-free flag.

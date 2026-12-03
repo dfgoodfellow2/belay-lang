@@ -260,3 +260,31 @@ func TestASanForeignSurface(t *testing.T) {
 		}
 	})
 }
+
+// TestASanRCSurface runs the two-pool harness under ASan+UBSan. C2-2 is the
+// commit that arms reclamation, so this is the first sanitizer pass over the
+// release path: dup/drop, the copy-out that must survive `free_region`, and
+// every constructor/update store that crosses the region/RC boundary. Each
+// mode must exit 0 with no sanitizer diagnostic; a smuggled pointer would be a
+// use-after-free the moment the bump block is freed, which is exactly what the
+// sanitizer sees.
+func TestASanRCSurface(t *testing.T) {
+	requireASan(t)
+	bin := buildASanHarness(t, rcHarnessC, "asan_rc")
+
+	for _, mode := range rcHarnessModes {
+		mode := mode
+		t.Run(mode, func(t *testing.T) {
+			stdout, stderr, code := runASanHarness(t, bin, mode)
+			assertASanClean(t, "rc/"+mode, stderr)
+			if code != 0 {
+				t.Fatalf("rc/%s exit = %d, want 0\nstdout:\n%s\nstderr:\n%s",
+					mode, code, stdout, stderr)
+			}
+			if !strings.Contains(stdout, rcModeMarker[mode]) {
+				t.Fatalf("rc/%s missing canonical evidence %q:\n%s",
+					mode, rcModeMarker[mode], stdout)
+			}
+		})
+	}
+}

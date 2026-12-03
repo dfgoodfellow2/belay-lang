@@ -117,21 +117,78 @@ type RCSummary struct {
 	ResultFresh bool
 }
 
-// AnalyzeRC builds the whole-program summaries for prog in declaration order.
+// AnalyzeRC builds the whole-program summaries for prog as a monotone
+// fixpoint. A function's ResultFresh starts false (the sound default: a caller
+// may not drop a fresh-or-borrowed result) and is upgraded to true only when
+// EVERY return path is proved to mint or transfer a fresh aggregate. Because
+// the proof for one function can consult another's summary (a direct call
+// returning a fresh aggregate), a single declaration-order pass is not enough:
+// a callee summarized later may upgrade a caller that was already walked. The
+// iteration relaxes to the least fixed point and terminates because freshness
+// only ever moves false -> true, and there are finitely many functions.
 func AnalyzeRC(prog *interp.Program) []RCSummary {
 	if prog == nil {
 		return nil
 	}
+	// index holds the current (monotone) summaries by function name. A call
+	// names its callee through this map; an absent entry is a foreign/unknown
+	// call and is treated as not fresh.
+	index := make(map[string]*RCSummary, len(prog.Order))
+	for _, fn := range prog.Order {
+		index[fn.Name] = &RCSummary{
+			Func:           fn.Name,
+			ParamsBorrowed: true,
+			Body: RCBody{
+				Drops: make(map[int][]string),
+				Dups:  make(map[*syntax.SymExpr]bool),
+			},
+		}
+	}
+	for {
+		changed := false
+		for _, fn := range prog.Order {
+			prev := index[fn.Name]
+			next := analyzeRCFn(prog, fn, index)
+			// Monotone join: freshness is never withdrawn. A true verdict was
+			// derived under summaries that are themselves true only when
+			// proved, so keeping it is sound, and this is what makes the loop
+			// converge instead of oscillating.
+			if prev.ResultFresh {
+				next.ResultFresh = true
+			}
+			if next.ResultFresh != prev.ResultFresh {
+				changed = true
+			}
+			*prev = next
+		}
+		if !changed {
+			break
+		}
+	}
 	out := make([]RCSummary, 0, len(prog.Order))
 	for _, fn := range prog.Order {
-		out = append(out, analyzeRCFn(prog, fn))
+		out = append(out, *index[fn.Name])
+	}
+	return out
+}
+
+// summarizeRC indexes AnalyzeRC's declaration-order slice by function name. The
+// emitter consumes this map so it walks each body with the exact summaries the
+// fixpoint settled on, rather than analyzing in isolation.
+func summarizeRC(prog *interp.Program) map[string]*RCSummary {
+	sums := AnalyzeRC(prog)
+	out := make(map[string]*RCSummary, len(sums))
+	for i := range sums {
+		out[sums[i].Func] = &sums[i]
 	}
 	return out
 }
 
 // analyzeRCFn is the per-function body walk mirroring emitFn: it walks the
-// same top-level statement list and result, in the same order.
-func analyzeRCFn(prog *interp.Program, fn *interp.Func) RCSummary {
+// same top-level statement list and result, in the same order. `sums` is the
+// current whole-program summary map; it is consulted only to decide whether a
+// called function transfers a fresh aggregate.
+func analyzeRCFn(prog *interp.Program, fn *interp.Func, sums map[string]*RCSummary) RCSummary {
 	sum := RCSummary{Func: fn.Name, ParamsBorrowed: true, Body: RCBody{
 		Drops: make(map[int][]string),
 		Dups:  make(map[*syntax.SymExpr]bool),
@@ -140,17 +197,20 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func) RCSummary {
 		return sum
 	}
 
-	// Pass 1: the bindings this body PROVES it owns. A binding is tracked only
-	// when its initializer is a fresh aggregate construction in the RC tier.
-	// Aliases and call results are excluded: their ownership is not proven.
+	// Pass 1: the bindings this body PROVES it owns. A binding is tracked when
+	// its initializer is a fresh aggregate in the RC tier: a literal
+	// construction, a branch whose every arm constructs, or a call whose callee
+	// summary says the result is fresh. Aliases are excluded: their ownership
+	// is shared, not transferred.
 	bindings := make(map[string]*RCBinding)
-	var tracked []*RCBinding
+	tracked := make(map[string]bool, len(fn.Body.Stmts))
+	var trackedList []*RCBinding
 	for i := range fn.Body.Stmts {
 		st := &fn.Body.Stmts[i]
 		if st.Kind != syntax.StmtLet || st.Value == nil {
 			continue
 		}
-		if !isFreshAggregate(prog, st.Value) {
+		if !isFreshValue(prog, sums, nil, st.Value) {
 			continue
 		}
 		if _, exists := bindings[st.Name]; exists {
@@ -159,7 +219,8 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func) RCSummary {
 		}
 		b := &RCBinding{Name: st.Name, Stmt: i, Line: st.Line, Col: st.Col}
 		bindings[st.Name] = b
-		tracked = append(tracked, b)
+		tracked[st.Name] = true
+		trackedList = append(trackedList, b)
 	}
 
 	// Pass 2: classify every use. Top-level positions are precise; branch and
@@ -198,17 +259,18 @@ func analyzeRCFn(prog *interp.Program, fn *interp.Func) RCSummary {
 			w.forStmt(st.For)
 		}
 	}
-	// The returned result is always an escape: ownership leaves the body.
+	// The returned result is always an escape: ownership leaves the body. Its
+	// freshness is proved separately over every return path.
 	if fn.Body.HasResult {
 		w.stmt = len(fn.Body.Stmts)
 		w.expr(fn.Body.Result, true, "returned result")
-		sum.ResultFresh = isFreshAggregate(prog, fn.Body.Result)
+		sum.ResultFresh = isFreshValue(prog, sums, tracked, fn.Body.Result)
 	}
 
 	// Finalize: only an escaped-free binding is dropped. Dups land on every
 	// consuming use except the last (the shared prefix); the last use consumes
 	// the original reference and the drop follows its statement.
-	for _, b := range tracked {
+	for _, b := range trackedList {
 		b.Uses = dedupeUses(b.Uses)
 		if len(b.Uses) == 0 {
 			// Dead binding: reclaim immediately after its definition.
@@ -433,10 +495,11 @@ func (w *rcWalker) name(raw string) {
 	}
 }
 
-// isFreshAggregate reports whether e mints an aggregate block in the RC tier:
-// one of the five constructors, with no region arena. A record update and a
-// comprehension also mint a fresh aggregate. A let-bound call result is NOT
-// fresh here: the callee's summary is fresh-or-borrowed until C2-2.
+// isFreshAggregate reports whether e mints an aggregate block in the RC tier
+// with no region arena: one of the five constructors, a record update, or a
+// comprehension. It deliberately does NOT look at call summaries or tracked
+// locals; isFreshValue layers those on. A let-bound call result is not fresh
+// here: the callee's summary decides that.
 func isFreshAggregate(prog *interp.Program, e syntax.BodyExpr) bool {
 	switch x := e.(type) {
 	case *syntax.ListExpr:
@@ -482,6 +545,92 @@ func isFreshAggregate(prog *interp.Program, e syntax.BodyExpr) bool {
 		return cs != nil && !cs.HasPayload
 	}
 	return false
+}
+
+// isFreshValue is the C2-2 freshness proof used for both a let initializer
+// (`tracked == nil`) and a returned result (`tracked` = this body's proved
+// bindings). True means the value is a fresh aggregate whose ownership is
+// transferred:
+//
+//   - a literal construction (isFreshAggregate);
+//   - a call to a function whose summary says its result is fresh — bare or
+//     self-qualified (`fn(...)` / `Module.fn(...)`);
+//   - a returned tracked local (a last-use move: the return is its last use);
+//   - a branch whose EVERY arm (if/when/dispatch) returns a fresh value.
+//
+// Anything else — a parameter, an alias, a foreign call, a scalar — is
+// borrowed, and the caller must not drop it.
+func isFreshValue(prog *interp.Program, sums map[string]*RCSummary, tracked map[string]bool, e syntax.BodyExpr) bool {
+	switch x := e.(type) {
+	case nil:
+		return false
+	case *syntax.SymExpr:
+		head, _, tail := splitSymbol(x.Name)
+		if tracked != nil && !tail && tracked[head] {
+			return true
+		}
+		return isFreshAggregate(prog, e)
+	case *syntax.ParenBodyExpr:
+		return isFreshValue(prog, sums, tracked, x.Inner)
+	case *syntax.CallBodyExpr:
+		if isFreshAggregate(prog, e) {
+			return true
+		}
+		name, ok := calleeFuncName(x)
+		if !ok {
+			return false
+		}
+		s := sums[name]
+		return s != nil && s.ResultFresh
+	case *syntax.IfExpr:
+		return bodyReturnsFresh(prog, sums, tracked, x.Then) &&
+			bodyReturnsFresh(prog, sums, tracked, x.Else)
+	case *syntax.WhenExpr:
+		return bodyReturnsFresh(prog, sums, tracked, x.Then) &&
+			bodyReturnsFresh(prog, sums, tracked, x.Else)
+	case *syntax.DispatchStmt:
+		if len(x.Cases) == 0 {
+			return false
+		}
+		for _, c := range x.Cases {
+			if !bodyReturnsFresh(prog, sums, tracked, c.Body) {
+				return false
+			}
+		}
+		return true
+	}
+	return isFreshAggregate(prog, e)
+}
+
+// bodyReturnsFresh says a branch body's trailing value is fresh. A body with no
+// result, or no body at all (a one-armed `when`), has a return path that is not
+// a fresh aggregate, so the branch as a whole is not fresh.
+func bodyReturnsFresh(prog *interp.Program, sums map[string]*RCSummary, tracked map[string]bool, b *syntax.Body) bool {
+	if b == nil || !b.HasResult {
+		return false
+	}
+	return isFreshValue(prog, sums, tracked, b.Result)
+}
+
+// calleeFuncName resolves a call's callee to a declared function name. It
+// accepts a bare name and a self-qualified `Module.fn`, matching the two
+// spellings the emitter resolves to the same C function.
+func calleeFuncName(x *syntax.CallBodyExpr) (string, bool) {
+	if x == nil {
+		return "", false
+	}
+	callee, ok := x.Callee.(*syntax.SymExpr)
+	if !ok {
+		return "", false
+	}
+	if !stringsContainsDot(callee.Name) {
+		return callee.Name, true
+	}
+	_, rest, tail := splitSymbol(callee.Name)
+	if !tail || stringsContainsDot(rest) {
+		return "", false
+	}
+	return rest, true
 }
 
 func stringsContainsDot(s string) bool {

@@ -287,3 +287,96 @@ fn f() -> Int
 		t.Fatalf("aliased binding must not be dropped:\n%s", csrc)
 	}
 }
+
+// C2-2's interprocedural step: a caller of a function whose result is fresh
+// owns that result and drops it at its last use. The caller is declared BEFORE
+// the callee, so this also pins the whole-program fixpoint: a single
+// declaration-order pass would see make() unproven and never track b.
+func TestRCFreshResultCallerDrops(t *testing.T) {
+	src := `type Box {
+  v: Int
+}
+
+fn consumer() -> Int
+{
+  let b = make()
+  let c = b.v
+  0
+}
+
+fn make() -> Box
+{
+  Box(v: 1)
+}
+
+fn main() -> Int
+{
+  consumer()
+}
+`
+	sums := rcProgram(t, src)
+
+	makeSum := rcSummaryOf(t, sums, "make")
+	if !makeSum.ResultFresh {
+		t.Fatalf("make must prove a fresh result: %+v", makeSum)
+	}
+
+	useSum := rcSummaryOf(t, sums, "consumer")
+	if got := rcDroppedAt(useSum.Body, 1); !got["b"] {
+		t.Fatalf("a caller of a fresh-result fn must drop the binding at its last use: %v", useSum.Body.Drops)
+	}
+	if len(useSum.Body.Unproven) != 0 {
+		t.Fatalf("the fresh result is owned, so the caller proves it: %v", useSum.Body.Unproven)
+	}
+	if len(useSum.Body.Dups) != 0 {
+		t.Fatalf("a single-use fresh result must not dup: %v", useSum.Body.Dups)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if !strings.Contains(csrc, "(void)bel_rc_drop(b0);") {
+		t.Fatalf("expected the fresh-result binding to be dropped:\n%s", csrc)
+	}
+}
+
+// A parameter is BORROWED: the caller owns it, so the callee neither tracks it
+// nor emits a drop. Dropping a parameter would free a value the caller may
+// still read (a use-after-free the analyzer must never introduce).
+func TestRCParamNotTrackedOrDropped(t *testing.T) {
+	src := `type Box {
+  v: Int
+}
+
+fn f(b: Box) -> Int
+{
+  let c = b.v
+  0
+}
+
+fn main() -> Int
+{
+  f(Box(v: 1))
+}
+`
+	s := rcSummaryOf(t, rcProgram(t, src), "f")
+
+	if !s.ParamsBorrowed {
+		t.Fatalf("params must be borrowed")
+	}
+	if len(s.Body.Drops) != 0 {
+		t.Fatalf("a parameter must never be dropped: %v", s.Body.Drops)
+	}
+	if len(s.Body.Sites) != 0 {
+		t.Fatalf("a parameter is never a tracked binding, so it has no sites: %v", s.Body.Sites)
+	}
+	if len(s.Body.Unproven) != 0 {
+		t.Fatalf("a parameter is not a local the body must prove: %v", s.Body.Unproven)
+	}
+	if len(s.Body.Dups) != 0 {
+		t.Fatalf("a parameter must not dup: %v", s.Body.Dups)
+	}
+
+	csrc := emitProgram(t, src, 1)
+	if strings.Contains(csrc, "bel_rc_drop") {
+		t.Fatalf("a parameter use must emit no drop:\n%s", csrc)
+	}
+}
