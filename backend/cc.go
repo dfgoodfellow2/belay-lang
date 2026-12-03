@@ -68,11 +68,18 @@ func Build(cSource, outPath string) error {
 	if err := os.WriteFile(filepath.Join(dir, "scheduler.c"), schedulerSource, 0o644); err != nil {
 		return err
 	}
+	// C3-2: the serve perimeter. The emitted program does not route into it yet
+	// (C3-3 adds the route table), but compiling it in every build makes the
+	// shipped binary and the C3-2 harness the same C, so a harness pass is
+	// evidence about the artifact rather than a parallel build.
+	if err := os.WriteFile(filepath.Join(dir, "serve.c"), serveSource, 0o644); err != nil {
+		return err
+	}
 	// The vendored TCB (C3-1): verbatim upstream sources, compiled as their own
-	// translation units with the vendor directory on the include path. They are
-	// not reachable from the emitted program yet — C3-2 wires the HTTP harness —
-	// but linking them here is what makes the pin a build fact rather than a
-	// document claim.
+	// translation units with the vendor directory on the include path. C3-2's
+	// serve.c is the first in-tree caller: picohttpparser is the request parser
+	// (docs/VENDORED.md records the call sites). Linking them here is what makes
+	// the pin a build fact rather than a document claim.
 	if err := os.MkdirAll(filepath.Join(dir, "vendor"), 0o755); err != nil {
 		return err
 	}
@@ -83,7 +90,7 @@ func Build(cSource, outPath string) error {
 	}
 
 	cmd := exec.Command(cc, "-std=c11", "-O2", "-I", "vendor", "-o", absOut,
-		"main.c", "runtime.c", "foreign.c", "scheduler.c",
+		"main.c", "runtime.c", "foreign.c", "scheduler.c", "serve.c",
 		"vendor/monocypher.c", "vendor/picohttpparser.c")
 	cmd.Dir = dir
 	var output bytes.Buffer

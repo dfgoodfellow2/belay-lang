@@ -859,4 +859,171 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
  * to print. */
 void bel_render_value(FILE *out, bel_val v);
 
+/* ------------------------------------------------------------------ */
+/* C3-2: the serve perimeter (sockets + HTTP parsing)                  */
+/* ------------------------------------------------------------------ */
+/* The compiled serve tier's lowest layer: a loopback listener, a serialized
+ * one-connection-at-a-time accept loop, picohttpparser for the request, and the
+ * interpreter's response-rendering discipline ported into C. This is the
+ * transport/parse surface only; routes, sessions, cookies, the loop host, and
+ * Landlock self-confinement are C3-3/C3-4. `serve.c` is the translation unit.
+ *
+ * WHY picohttpparser and not a hand parser: it allocates nothing and returns
+ * slices into the caller's receive buffer (c3-serve-design §1). Every input
+ * bound is therefore the caller's: the header count, the header byte cap, the
+ * body cap, and the receive-buffer cap are all enforced around it. The vendored
+ * pin and call sites are recorded in docs/VENDORED.md.
+ *
+ * THE REQUEST MODEL. `bel_http_request` is a borrowed view: every pointer
+ * points into the caller's buffer and is valid only until that buffer is
+ * reused. That is exactly the lifetime the socket loop and the replay driver
+ * give it — parse, dispatch, render, reuse — and it keeps the parser
+ * allocation-free. C3-3's route dispatch consumes these slices to match paths
+ * and bind parameters.
+ *
+ * Response rendering ports cmd/belay/serve.go's writeRouteResult exactly:
+ *   - 204: no body and no Content-Type (and no Content-Length, RFC 9110);
+ *   - 201: a validated Location, Content-Type application/json;
+ *   - 200: application/json for a JSON route/Reply, else text/plain; charset=utf-8;
+ *   - every other status: the D-RESP coarse error JSON;
+ *   - every response: X-Content-Type-Options: nosniff.
+ * Content-Type is DERIVED, never chosen by the handler; a 201 with an invalid
+ * Location is refused as a 500 internal (defense in depth), exactly as the Go
+ * renderer does.
+ *
+ * DETERMINISM. The renderer emits a canonical, sorted-header HTTP/1.1 response
+ * with no Date header (the Go harness's replay renderer matches this shape).
+ * The replay driver is the differential net's serve extension: the same
+ * recorded request sequence through both implementations must produce
+ * byte-identical framed responses (c3-serve-design §7). */
+
+#define BEL_HTTP_MAX_HEADERS 64
+#define BEL_HTTP_MAX_HEADER_BYTES (64u * 1024u)
+#define BEL_HTTP_MAX_BODY (1u * 1024u * 1024u)
+#define BEL_HTTP_MAX_REQUEST (BEL_HTTP_MAX_HEADER_BYTES + BEL_HTTP_MAX_BODY)
+
+/* Parse outcomes. Positive values are the total bytes consumed (status line +
+ * headers + body); the negative values are the bounded failure classes. They
+ * deliberately do not collide with picohttpparser's -1/-2. */
+#define BEL_HTTP_PARSE_MALFORMED (-1)
+#define BEL_HTTP_PARSE_INCOMPLETE (-2)
+#define BEL_HTTP_PARSE_TOO_LARGE (-3)
+
+typedef struct bel_http_header {
+    const char *name;
+    size_t name_len;
+    const char *value;
+    size_t value_len;
+} bel_http_header;
+
+typedef struct bel_http_request {
+    const char *method;
+    size_t method_len;
+    const char *path;       /* request-target as sent, query included */
+    size_t path_len;
+    int minor_version;      /* the HTTP/1.x minor digit */
+    bel_http_header *headers;
+    size_t nheaders;
+    const char *body;       /* borrowed; NULL-safe with body_len == 0 */
+    size_t body_len;
+    int chunked;            /* Transfer-Encoding: chunked (body NOT decoded) */
+    const char *raw;        /* the whole request bytes, borrowed */
+    size_t raw_len;
+} bel_http_request;
+
+/* Parse one complete request from buf[0..len). Returns the total consumed
+ * bytes, or BEL_HTTP_PARSE_INCOMPLETE when more input is needed (headers or a
+ * Content-Length body), BEL_HTTP_PARSE_MALFORMED for an unparseable or
+ * ambiguous framing (Content-Length + Transfer-Encoding, conflicting duplicate
+ * Content-Length values), or BEL_HTTP_PARSE_TOO_LARGE when the header block,
+ * declared body, or total request exceeds the caps above. `headers` is
+ * caller-owned storage; at most max_headers entries are written. `consumed`,
+ * when non-NULL, receives the same total on success. */
+int bel_rt_http_parse(const char *buf, size_t len, bel_http_request *out,
+                      bel_http_header *headers, size_t max_headers,
+                      size_t *consumed);
+
+/* Case-insensitive first-match header lookup. Returns NULL when absent. */
+const bel_http_header *bel_rt_http_header(const bel_http_request *req,
+                                          const char *name);
+
+/* One response as the handler produces it. `body` is borrowed (valid only for
+ * the formatting call). `json` is the Reply/MappedResponse JSON shape;
+ * `body_type_json` is the route's declared JSON body (either makes a 200
+ * application/json). `error` is the coarse D-RESP literal used by every status
+ * other than 200/201/204; it is never request data. */
+typedef struct bel_http_response {
+    int status;
+    const char *location;   /* 201 only; validated by the renderer */
+    const char *body;
+    size_t body_len;
+    int json;
+    int body_type_json;
+    const char *error;
+} bel_http_response;
+
+/* Render one canonical HTTP/1.1 response. Returns a malloc'd buffer and its
+ * length in *out_len, or NULL on allocation failure. The caller owns the
+ * buffer. The status line, the sorted headers, the Content-Length framing, the
+ * 201 Location validation, the derived Content-Type, and the always-present
+ * X-Content-Type-Options: nosniff are the whole discipline; the body is
+ * followed by exactly one '\n' for every non-204 response, matching the Go
+ * renderer's Fprintln/Fprintf. */
+char *bel_rt_serve_format_response(const bel_http_response *resp,
+                                   size_t *out_len);
+
+/* The serialized listener. `dispatch` is the route seam C3-3 fills: it receives
+ * the parsed request and produces a response; a non-zero return is a server
+ * fault rendered as 500 internal. `ctx` is opaque to the runtime. */
+typedef struct bel_serve_server bel_serve_server;
+typedef int (*bel_serve_dispatch)(void *ctx, const bel_http_request *req,
+                                  bel_http_response *resp);
+
+/* Bind and listen on host:port. Only loopback addresses are accepted, matching
+ * serve.go's RUN-2 v1 policy; a non-loopback resolved address is refused. Port
+ * 0 lets the kernel choose and bel_rt_serve_port reports the real one. Returns
+ * NULL on failure (errno set). */
+bel_serve_server *bel_rt_serve_open(const char *host, int port,
+                                    bel_serve_dispatch dispatch, void *ctx);
+
+/* The serialized accept loop: poll with a bounded timeout, accept one
+ * connection, read one request, dispatch, write one response, close, repeat.
+ * One connection at a time is deliberate (the interpreter serializes the run;
+ * c3-serve-design §8 refuses threads). Returns 0 after a graceful stop and -1
+ * on a listener fault (errno set). */
+int bel_rt_serve_run(bel_serve_server *srv);
+
+/* Graceful stop: the loop finishes the in-flight connection, then exits at the
+ * next poll boundary. Idempotent and safe to call from a dispatch handler. */
+void bel_rt_serve_stop(bel_serve_server *srv);
+
+/* SIGINT/SIGTERM install a process-wide stop flag the loop polls, and SIGPIPE
+ * is ignored. The flag is checked on every poll wakeup, so a signal is the
+ * same graceful stop as bel_rt_serve_stop. */
+void bel_rt_serve_install_signal_handlers(void);
+
+/* The kernel-assigned port, or -1. */
+int bel_rt_serve_port(const bel_serve_server *srv);
+
+/* Close the listener and release the server. Safe on NULL. */
+void bel_rt_serve_free(bel_serve_server *srv);
+
+/* One entry in a recorded request trace: the exact bytes a client sent. The
+ * driver owns the bytes; the request view is valid only for its turn. */
+typedef struct bel_serve_replay_request {
+    const char *data;
+    size_t len;
+} bel_serve_replay_request;
+
+/* The replay driver (test-only mode; c3-serve-design §7). It feeds each trace
+ * entry through the SAME parse → dispatch → respond pipeline as the socket
+ * loop, then writes a frame to out: a 4-byte big-endian length followed by the
+ * canonical response bytes. No socket, no clock, no Date header, no reused
+ * state. A malformed/incomplete trace entry becomes a 400 BadRequest frame and
+ * a too-large one a 413 PayloadTooLarge frame, so the driver is total over the
+ * trace. Returns 0 on success and -1 on an I/O or allocation failure. */
+int bel_rt_serve_replay(bel_serve_dispatch dispatch, void *ctx,
+                        const bel_serve_replay_request *trace, int nrequests,
+                        FILE *out);
+
 #endif /* BELAY_RT_H */

@@ -18,6 +18,16 @@ var foreignSource []byte
 //go:embed runtime/scheduler.c
 var schedulerSource []byte
 
+// C3-2: the serve perimeter translation unit — the loopback listener, the
+// serialized accept loop, the picohttpparser request view, the response-rendering
+// discipline, and the request-sequence replay driver. It is compiled beside the
+// scheduler and the vendored TCB by Build; the emitted program does not route
+// into it until C3-3, but the build pins the unit so the shipped binary and the
+// harness compile the identical C.
+//
+//go:embed runtime/serve.c
+var serveSource []byte
+
 // The vendored TCB additions (C3-1). These are verbatim upstream files, pinned
 // by SHA-256 in docs/VENDORED.md; they are embedded so a build needs nothing
 // outside the compiler binary. Keep the bytes byte-identical to upstream — the
@@ -53,6 +63,10 @@ func RuntimeFiles() (header, source, foreign []byte) {
 // scheduler. The bytes returned here are the canonical runtime/scheduler.c the
 // compiler ships.
 func SchedulerSource() []byte { return schedulerSource }
+
+// ServeSource returns the C3-2 serve perimeter translation unit. It is the
+// canonical runtime/serve.c the compiler ships and the C3-2 harness compiles.
+func ServeSource() []byte { return serveSource }
 
 // VendoredFile is one vendored translation unit or header, named relative to
 // the vendored directory a build writes into (e.g. "vendor/monocypher.c").

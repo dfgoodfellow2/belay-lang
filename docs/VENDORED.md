@@ -88,8 +88,26 @@ a new pin with a new hash and a note here, never an in-place edit.
   nothing, trusts nothing, and every parse is bounded by the caller's buffer.
   We audit our *use* (buffer bounds, header-count caps, request-size limits) and
   the pin.
-- **Call-site inventory (C3-1):** none yet. C3-2 adds the parse loop and must
-  extend this list.
+- **Call-site inventory (C3-2):** exactly one call site, `phr_parse_request`,
+  in `backend/runtime/serve.c`'s `bel_rt_http_parse` (the only function in the
+  runtime that names the parser). The header is included only by that
+  translation unit; the public `belay_rt.h` never includes it. Every input
+  bound is enforced by the caller around the allocation-free parse:
+  - at most `BEL_HTTP_MAX_HEADERS` (64) entries: pico writes into a local
+    `struct phr_header raw[BEL_HTTP_MAX_HEADERS]` and returns -1 past the cap,
+    which `bel_rt_http_parse` maps to `BEL_HTTP_PARSE_MALFORMED`; the borrowed
+    name/value slices are then copied into the public `bel_http_header` view.
+  - at most `BEL_HTTP_MAX_HEADER_BYTES` (64 KiB) of header block: the parsed
+    header length is checked after a successful parse.
+  - at most `BEL_HTTP_MAX_BODY` (1 MiB) declared `Content-Length`, and at most
+    `BEL_HTTP_MAX_REQUEST` (header + body cap) total: both checked before the
+    body is accepted.
+  - at most `BEL_HTTP_MAX_REQUEST` bytes in the socket receive buffer; the
+    listener stops reading at the cap and answers 413.
+  Framing ambiguities (`Content-Length` together with `Transfer-Encoding`, or
+  conflicting duplicate `Content-Length` values) fail closed as malformed
+  rather than picking an interpretation. The same bounded parse is used by the
+  socket loop and the replay driver.
 
 ## Verification
 
