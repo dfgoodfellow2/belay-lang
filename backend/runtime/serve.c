@@ -295,6 +295,120 @@ const bel_http_header *bel_rt_http_header(const bel_http_request *req,
 }
 
 /* ------------------------------------------------------------------ */
+/* C3-3 cookies                                                        */
+/* ------------------------------------------------------------------ */
+
+/* A cookie name/value byte that cannot split a header: no controls, no
+ * semicolon, comma, quote, or space. The token is hex, so this is a belt. */
+static int cookie_atom_ok(const char *s) {
+    const unsigned char *p;
+    for (p = (const unsigned char *)s; *p != '\0'; p++) {
+        if (*p <= 0x20 || *p == 0x7f || *p == ';' || *p == ',' || *p == '"') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Parse the exact cookie `name` from the request's Cookie header. The header is
+ * a semicolon-separated list of name=value pairs; surrounding whitespace is
+ * trimmed and the first exact match wins. Returns a malloc'd value (caller
+ * owns) or NULL when absent/malformed. A suffix or prefix is never a match. */
+char *bel_rt_cookie_get(const bel_http_request *req, const char *name) {
+    size_t nlen;
+    size_t i;
+    if (req == NULL || name == NULL) {
+        return NULL;
+    }
+    nlen = strlen(name);
+    if (nlen == 0) {
+        return NULL;
+    }
+    for (i = 0; i < req->nheaders; i++) {
+        const bel_http_header *h = &req->headers[i];
+        const char *p;
+        const char *end;
+        if (h->name == NULL ||
+            !ascii_ieq(h->name, h->name_len, "Cookie", sizeof "Cookie" - 1)) {
+            continue;
+        }
+        p = h->value;
+        end = h->value + h->value_len;
+        while (p < end) {
+            const char *seg;
+            const char *eq = NULL;
+            const char *nm_end;
+            const char *val_start;
+            const char *val_end;
+            while (p < end && (*p == ' ' || *p == '\t' || *p == ';')) {
+                p++;
+            }
+            seg = p;
+            while (p < end && *p != ';') {
+                if (*p == '=' && eq == NULL) {
+                    eq = p;
+                }
+                p++;
+            }
+            if (eq == NULL) {
+                continue; /* a valueless pair is ignored */
+            }
+            nm_end = eq;
+            while (nm_end > seg && (nm_end[-1] == ' ' || nm_end[-1] == '\t')) {
+                nm_end--;
+            }
+            val_start = eq + 1;
+            while (val_start < p && (*val_start == ' ' || *val_start == '\t')) {
+                val_start++;
+            }
+            val_end = p;
+            while (val_end > val_start &&
+                   (val_end[-1] == ' ' || val_end[-1] == '\t')) {
+                val_end--;
+            }
+            if ((size_t)(nm_end - seg) == nlen &&
+                memcmp(seg, name, nlen) == 0) {
+                size_t vn = (size_t)(val_end - val_start);
+                char *out = (char *)malloc(vn + 1);
+                if (out == NULL) {
+                    return NULL;
+                }
+                memcpy(out, val_start, vn);
+                out[vn] = '\0';
+                return out;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Render Set-Cookie's value: `name=value; Path=/; HttpOnly; SameSite=Lax`.
+ * Returns a malloc'd string (caller owns) or NULL when a part is invalid. */
+char *bel_rt_cookie_render(const char *name, const char *value) {
+    static const char suffix[] = "; Path=/; HttpOnly; SameSite=Lax";
+    size_t nl;
+    size_t vl;
+    char *out;
+    if (name == NULL || value == NULL) {
+        return NULL;
+    }
+    if (!cookie_atom_ok(name) || !cookie_atom_ok(value)) {
+        return NULL;
+    }
+    nl = strlen(name);
+    vl = strlen(value);
+    out = (char *)malloc(nl + 1 + vl + (sizeof suffix - 1) + 1);
+    if (out == NULL) {
+        return NULL;
+    }
+    memcpy(out, name, nl);
+    out[nl] = '=';
+    memcpy(out + nl + 1, value, vl);
+    memcpy(out + nl + 1 + vl, suffix, sizeof suffix); /* includes NUL */
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
 /* Response rendering (the serve.go writeRouteResult port)             */
 /* ------------------------------------------------------------------ */
 
@@ -500,8 +614,8 @@ static int build_error_body(bel_buf *b, int status, const char *msg) {
  * payload bytes; callers pass the rendered value WITHOUT a trailing newline,
  * and the renderer appends exactly one (the Go Fprintln contract). */
 static char *render_response(int status, const char *content_type,
-                             const char *location, const char *body,
-                             size_t body_len, int emit_length,
+                             const char *location, const char *set_cookie,
+                             const char *body, size_t body_len, int emit_length,
                              size_t *out_len) {
     bel_buf b;
     size_t wire_body_len = body_len + 1; /* the appended newline */
@@ -531,6 +645,16 @@ static char *render_response(int status, const char *content_type,
     if (location != NULL) {
         if (buf_puts(&b, "Location: ") != 0 ||
             buf_puts(&b, location) != 0 ||
+            buf_puts(&b, "\r\n") != 0) {
+            goto fail;
+        }
+    }
+    /* C3-3: Set-Cookie sorts after Location and before
+     * X-Content-Type-Options. The value is already the finished
+     * `name=value; Path=/; HttpOnly; SameSite=Lax` text. */
+    if (set_cookie != NULL) {
+        if (buf_puts(&b, "Set-Cookie: ") != 0 ||
+            buf_puts(&b, set_cookie) != 0 ||
             buf_puts(&b, "\r\n") != 0) {
             goto fail;
         }
@@ -576,7 +700,7 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
         *out_len = 0;
     }
     if (resp == NULL) {
-        return render_response(500, "application/json", NULL, NULL, 0, 1,
+        return render_response(500, "application/json", NULL, NULL, NULL, 0, 1,
                                out_len);
     }
 
@@ -587,8 +711,10 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
     error = resp->error != NULL ? resp->error : "internal";
 
     if (status == 204) {
-        /* No body, no Content-Type, no Content-Length (RFC 9110). */
-        return render_response(204, NULL, NULL, NULL, 0, 0, out_len);
+        /* No body, no Content-Type, no Content-Length (RFC 9110). A Set-Cookie,
+         * when present, is still a response header and is emitted. */
+        return render_response(204, NULL, NULL, resp->set_cookie, NULL, 0, 0,
+                               out_len);
     }
 
     if (status == 201) {
@@ -604,19 +730,20 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
             }
             /* b.p already ends with '\n'; pass len-1 because render_response
              * appends the one newline. */
-            wire = render_response(500, "application/json", NULL, b.p, b.len - 1,
-                                   1, out_len);
+            wire = render_response(500, "application/json", NULL,
+                                   resp->set_cookie, b.p, b.len - 1, 1, out_len);
             free(b.p);
             return wire;
         }
-        return render_response(201, "application/json", resp->location, body,
-                               body_len, 1, out_len);
+        return render_response(201, "application/json", resp->location,
+                               resp->set_cookie, body, body_len, 1, out_len);
     }
 
     if (status == 200) {
         const char *ct = json ? "application/json"
                               : "text/plain; charset=utf-8";
-        return render_response(200, ct, NULL, body, body_len, 1, out_len);
+        return render_response(200, ct, NULL, resp->set_cookie, body, body_len,
+                               1, out_len);
     }
 
     /* Every other status is the coarse D-RESP error shape. */
@@ -630,8 +757,8 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
         }
         /* build_error_body ends with '\n'; render_response adds one more, so
          * pass the body without its final byte. */
-        wire = render_response(status, "application/json", NULL, b.p, b.len - 1,
-                               1, out_len);
+        wire = render_response(status, "application/json", NULL,
+                               resp->set_cookie, b.p, b.len - 1, 1, out_len);
         free(b.p);
         return wire;
     }

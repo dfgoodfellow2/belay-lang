@@ -818,6 +818,21 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         out.i = v.i;
         out.s = bel_strdup_a(a, v.s);
         return out;
+    case BEL_SESSION:
+        /* C3-3: a Session owns three scalar fields and its strings; copy them
+         * into the target pool. There is no authority behind the value (the
+         * token lives only in the transport), so a copy is a value copy. */
+        if (a == NULL) {
+            return v;
+        }
+        memset(&out, 0, sizeof out);
+        out.tag = BEL_SESSION;
+        out.region = a;
+        out.s = bel_strdup_a(a, v.s);
+        out.label = bel_strdup_a(a, v.label);
+        out.b = v.b;
+        out.i = v.i;
+        return out;
     case BEL_ROW:
         memset(&out, 0, sizeof out);
         out.tag = BEL_ROW;
@@ -1165,6 +1180,26 @@ bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write) {
     return v;
 }
 
+/* C3-3: the dispatch's session-principal mint. The row is already resolved from
+ * the cookie token by the transport; this is the sealed conversion into the
+ * validated Principal handle. It is PURE like the event mint (no tick, no
+ * receipt): resolving a stored session is not a program-visible effect, and the
+ * compiled tier must not add fuel the interpreter's socket binder does not. The
+ * row's `user`/`school` are authoritative; nothing here is request-derived. */
+bel_val bel_rt_principal_mint_session(bel_gym *g, const char *role,
+                                      const char *user, const char *school,
+                                      int write, int64_t expires_at) {
+    bel_principal p = principal_append(g, role, user, school, write, expires_at);
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_PRINCIPAL;
+    v.i = (int64_t)p.idx;
+    /* The role travels for rendering and for the reader backstop, exactly as
+     * the other mints carry it. */
+    v.s = (char *)(role == NULL ? "" : role);
+    return v;
+}
+
 int bel_rt_principal_live(bel_gym *g, bel_principal p, int64_t now, int line,
                           int col) {
     bel_principal_row *row;
@@ -1285,6 +1320,23 @@ bel_val bel_cap(bel_arena *a, const char *kind, const char *label) {
     v.region = a;
     v.s = bel_strdup_a(a, kind);
     v.label = bel_strdup_a(a, label);
+    return v;
+}
+
+/* C3-3: the Session value. State is the renderable text; user is the subject
+ * id; write is the CSRF bit; expires is the harness-clock expiry (0 = none).
+ * The bearer token is NOT a value field — it stays in the transport's
+ * server-side table (D-SESS). */
+bel_val bel_session(bel_arena *a, const char *state, const char *user, int write,
+                    int64_t expires_at) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_SESSION;
+    v.region = a;
+    v.s = bel_strdup_a(a, state == NULL ? "" : state);
+    v.label = bel_strdup_a(a, user == NULL ? "" : user);
+    v.b = write ? 1 : 0;
+    v.i = expires_at;
     return v;
 }
 
@@ -1702,6 +1754,14 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         bel_buf_puts(b, v.s == NULL ? "" : v.s);
         bel_buf_putc(b, '>');
         break;
+    case BEL_SESSION:
+        /* C3-3: interp.Render renders a Session by its state text:
+         * SessionValue{State: "Guest"} -> `<session Guest>`. The token is never
+         * part of the value and never prints. */
+        bel_buf_puts(b, "<session ");
+        bel_buf_puts(b, v.s == NULL ? "" : v.s);
+        bel_buf_putc(b, '>');
+        break;
     case BEL_ARENA:
         /* The checker refuses rendering an Arena; keep the shape honest if a
          * bypass reaches the renderer. */
@@ -1778,6 +1838,8 @@ static const char *bel_type_name(bel_val v) {
         return "Capability";
     case BEL_PRINCIPAL:
         return "Principal";
+    case BEL_SESSION:
+        return "Session";
     default:
         return "value";
     }

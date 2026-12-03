@@ -28,6 +28,14 @@ var schedulerSource []byte
 //go:embed runtime/serve.c
 var serveSource []byte
 
+// C3-3: the opaque session store — the server-side revocation table. A separate
+// translation unit so the session substrate (entropy, BLAKE2b-256 digests, the
+// bounded table) is audited independently of the transport and the route
+// dispatch. It is compiled beside serve.c by Build and the serve harness.
+//
+//go:embed runtime/session.c
+var sessionSource []byte
+
 // The vendored TCB additions (C3-1). These are verbatim upstream files, pinned
 // by SHA-256 in docs/VENDORED.md; they are embedded so a build needs nothing
 // outside the compiler binary. Keep the bytes byte-identical to upstream — the
@@ -67,6 +75,11 @@ func SchedulerSource() []byte { return schedulerSource }
 // ServeSource returns the C3-2 serve perimeter translation unit. It is the
 // canonical runtime/serve.c the compiler ships and the C3-2 harness compiles.
 func ServeSource() []byte { return serveSource }
+
+// SessionSource returns the C3-3 session store translation unit. It is the
+// canonical runtime/session.c the compiler ships and the session harness
+// compiles.
+func SessionSource() []byte { return sessionSource }
 
 // VendoredFile is one vendored translation unit or header, named relative to
 // the vendored directory a build writes into (e.g. "vendor/monocypher.c").

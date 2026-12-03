@@ -77,6 +77,13 @@ typedef enum {
      * return) and be rendered; the authority behind the handle is the runtime
      * table, and `i` holds the index. There is no emitted constructor. */
     BEL_PRINCIPAL,
+    /* C3-3: an opaque session value. `s` is the state text (e.g. "Guest"),
+     * `label` is the user id, `b` is the write/CSRF bit, and `i` is the expiry
+     * (harness-clock millis; 0 = no expiry). The value never carries the cookie
+     * token: the transport owns the token and resolves it server-side (D-SESS).
+     * Like BEL_PRINCIPAL there is no emitted constructor; the dispatch and the
+     * harness mint it. */
+    BEL_SESSION,
     BEL_ARENA
 } bel_tag;
 
@@ -220,6 +227,24 @@ bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
  * appends one invisible table row (so the handle validates) and boxes it as a
  * BEL_PRINCIPAL. A latched space yields the zero handle; a reader rejects it. */
 bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write);
+
+/* C3-3: the session-principal mint. It is the dispatch's identity path: a live
+ * server-side session row (already resolved from the opaque cookie token) is
+ * turned into a validated Principal handle. Like the runloop event mint it is
+ * PURE — no fuel tick, no receipt — because minting from a stored row is not a
+ * program-visible effect. `user` and `school` come from the row, never from
+ * request data. A latched handle space yields the zero handle, which a reader
+ * rejects. */
+bel_val bel_rt_principal_mint_session(bel_gym *g, const char *role,
+                                      const char *user, const char *school,
+                                      int write, int64_t expires_at);
+
+/* C3-3: the Session value constructor. `state` is the state text the renderer
+ * prints; `user` is the subject id (label); `write` is the CSRF bit; `expires`
+ * is the harness-clock expiry (0 = none). The value owns its strings in the
+ * value's pool; it never carries the bearer token. */
+bel_val bel_session(bel_arena *a, const char *state, const char *user, int write,
+                    int64_t expires_at);
 
 /* Readers emitted from app code. Each validates the index (bounds + row alive)
  * and fails closed with E_IDENTITY_INVALID on a bypassed handle. `live` reads
@@ -854,6 +879,70 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
                                  const bel_loop_trace_event *events, int nevents,
                                  FILE *out);
 
+/* ------------------------------------------------------------------ */
+/* C3-3: the opaque session store (D-SESS)                             */
+/* ------------------------------------------------------------------ */
+/* Sessions are an opaque random bearer token backed by a server-side,
+ * per-process revocation table. The table stores the BLAKE2b-256 DIGEST of the
+ * token, never the token itself: a memory disclosure of the table does not
+ * yield a usable credential. The token is minted from OS entropy
+ * (`getrandom(2)`, falling back to `/dev/urandom`), and the vendored Monocypher
+ * provides the hash and the constant-time compare. The γ split is explicit:
+ * "Monocypher supplies integrity; the OS supplies entropy (getrandom)."
+ *
+ * The design is D-SESS preserved: the store is in memory and per process, so a
+ * restart forgets every session. Rotation mints a fresh token for the SAME row
+ * and revokes the old one; a revoked, unknown, or expired token resolves to
+ * "denied"/"expired" and is deleted on observation, so the table cannot retain
+ * dead handles. At the 10000-slot cap the OLDEST-BORN row is evicted.
+ *
+ * `bel_session_row` is the row a resolved token yields. Its strings point into
+ * the store and are valid only while the row is live (until the next mutation
+ * that frees it). The dispatcher copies what it needs before the next call. */
+#define BEL_SESSION_CAP 10000
+#define BEL_SESSION_TOKEN_BYTES 32u
+#define BEL_SESSION_TOKEN_HEX (BEL_SESSION_TOKEN_BYTES * 2u)
+
+typedef struct bel_session_row {
+    const char *role;       /* the resolved role, e.g. "Student" */
+    const char *user;       /* subject id from the store's row */
+    const char *school;     /* "" when the role has no school */
+    uint8_t write;          /* the CSRF write bit */
+    int64_t expires_at;     /* harness-clock millis; 0 = no expiry */
+} bel_session_row;
+
+typedef struct bel_session_store bel_session_store;
+
+/* Allocate an empty store (the cap is fixed at BEL_SESSION_CAP). NULL on
+ * allocation failure. */
+bel_session_store *bel_rt_session_store_new(void);
+void bel_rt_session_store_free(bel_session_store *st);
+
+/* Mint a fresh token for `row`. Returns a malloc'd NUL-terminated token the
+ * caller owns, or NULL on an entropy/allocation failure (fail closed: a caller
+ * must never substitute a predictable token). */
+char *bel_rt_session_mint(bel_session_store *st, const bel_session_row *row);
+
+/* Rotate: mint a fresh token for the row behind `token`, then revoke `token`.
+ * Returns the new token, or NULL when `token` is not live. A rotation is
+ * atomic from the caller's view: the new token is inserted before the old is
+ * revoked, so the row has at least one live token at every instant. */
+char *bel_rt_session_rotate(bel_session_store *st, const char *token);
+
+/* Resolve `token` at `now`. Returns "" (live), "denied" (absent/revoked), or
+ * "expired" (TTL passed). On live the row is copied into *out (when non-NULL).
+ * A revoked or expired slot is deleted on observation. The returned strings
+ * are static literals; the row's strings alias the store. */
+const char *bel_rt_session_resolve(bel_session_store *st, const char *token,
+                                   int64_t now, bel_session_row *out);
+
+/* Revoke `token` if present. A revoked slot is deleted on the next observation
+ * (or reclaimed for a new mint). */
+void bel_rt_session_revoke(bel_session_store *st, const char *token);
+
+/* The number of live (non-revoked, used) slots. Diagnostics only. */
+int bel_rt_session_count(const bel_session_store *st);
+
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
  * to print. */
@@ -947,6 +1036,20 @@ int bel_rt_http_parse(const char *buf, size_t len, bel_http_request *out,
 const bel_http_header *bel_rt_http_header(const bel_http_request *req,
                                           const char *name);
 
+/* C3-3 cookie helpers. `bel_rt_cookie_get` parses the exact cookie `name` out
+ * of the request's `Cookie:` header (semicolon-separated `name=value` pairs,
+ * surrounding whitespace trimmed) and returns a malloc'd NUL-terminated value
+ * the caller owns, or NULL when the cookie is absent or malformed. The match
+ * is on the exact name; a suffix or prefix is not a match.
+ *
+ * `bel_rt_cookie_render` builds the Set-Cookie header VALUE
+ * `name=value; Path=/; HttpOnly; SameSite=Lax`, malloc'd and caller-owned, or
+ * NULL when either part contains a byte that could split the header. The
+ * transport stores the result in bel_http_response.set_cookie and the renderer
+ * emits it. */
+char *bel_rt_cookie_get(const bel_http_request *req, const char *name);
+char *bel_rt_cookie_render(const char *name, const char *value);
+
 /* One response as the handler produces it. `body` is borrowed (valid only for
  * the formatting call). `json` is the Reply/MappedResponse JSON shape;
  * `body_type_json` is the route's declared JSON body (either makes a 200
@@ -955,6 +1058,10 @@ const bel_http_header *bel_rt_http_header(const bel_http_request *req,
 typedef struct bel_http_response {
     int status;
     const char *location;   /* 201 only; validated by the renderer */
+    /* C3-3: the Set-Cookie header value (e.g. the bel_rt_cookie_render result),
+     * or NULL. The renderer emits it in sorted order after Location and before
+     * X-Content-Type-Options. */
+    const char *set_cookie;
     const char *body;
     size_t body_len;
     int json;

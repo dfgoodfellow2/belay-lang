@@ -315,3 +315,32 @@ func TestASanRCSurface(t *testing.T) {
 		runModes(t, bin, rcStatsModes)
 	})
 }
+
+// TestASanSessionSurface is the sanitizer pass over the C3-3 session store: the
+// mint/verify/rotate/revoke/expiry paths, the bounded table's eviction at the
+// cap, the restart-forgets-everything path, and the BEL_SESSION value/render
+// surface. These are the allocation, free, and digest-comparison paths where an
+// overrun, double-free, or use-after-free would hide. The build reuses
+// buildServeBinary's sanitized shape (which includes session.c and the vendored
+// Monocypher), so a pass describes the same C the ordinary serve harness
+// compiles. Leak detection stays off by the established C-1 policy: the runtime
+// is deliberately malloc-never-free for long-lived values.
+func TestASanSessionSurface(t *testing.T) {
+	requireASan(t)
+	bin := buildServeBinary(t, sessionHarnessC, "session_asan", true)
+
+	for _, mode := range []string{"session", "cap", "restart", "value"} {
+		mode := mode
+		t.Run(mode, func(t *testing.T) {
+			stdout, stderr, code := runServeProcess(t, bin, asanRunEnv(), mode)
+			assertASanClean(t, "session/"+mode, stderr)
+			if code != 0 {
+				t.Fatalf("session/%s exit = %d, want 0\nstdout:\n%s\nstderr:\n%s",
+					mode, code, stdout, stderr)
+			}
+			if strings.Contains(stdout, "FAIL ") {
+				t.Fatalf("session/%s reported a failed assertion:\n%s", mode, stdout)
+			}
+		})
+	}
+}

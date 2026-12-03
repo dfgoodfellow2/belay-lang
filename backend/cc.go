@@ -75,6 +75,12 @@ func Build(cSource, outPath string) error {
 	if err := os.WriteFile(filepath.Join(dir, "serve.c"), serveSource, 0o644); err != nil {
 		return err
 	}
+	// C3-3: the session store (the opaque-token revocation table). Separated
+	// from serve.c so the entropy/hash/table substrate has its own audit
+	// surface; it is linked into every build for the same reason serve.c is.
+	if err := os.WriteFile(filepath.Join(dir, "session.c"), sessionSource, 0o644); err != nil {
+		return err
+	}
 	// The vendored TCB (C3-1): verbatim upstream sources, compiled as their own
 	// translation units with the vendor directory on the include path. C3-2's
 	// serve.c is the first in-tree caller: picohttpparser is the request parser
@@ -90,7 +96,7 @@ func Build(cSource, outPath string) error {
 	}
 
 	cmd := exec.Command(cc, "-std=c11", "-O2", "-I", "vendor", "-o", absOut,
-		"main.c", "runtime.c", "foreign.c", "scheduler.c", "serve.c",
+		"main.c", "runtime.c", "foreign.c", "scheduler.c", "serve.c", "session.c",
 		"vendor/monocypher.c", "vendor/picohttpparser.c")
 	cmd.Dir = dir
 	var output bytes.Buffer

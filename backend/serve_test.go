@@ -395,6 +395,7 @@ func buildServeBinary(t *testing.T, harnessC, name string, sanitize bool) string
 		{"foreign.c", foreignSource},
 		{"scheduler.c", schedulerSource},
 		{"serve.c", serveSource},
+		{"session.c", sessionSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
@@ -421,7 +422,7 @@ func buildServeBinary(t *testing.T, harnessC, name string, sanitize bool) string
 	}
 	args = append(args, "-o", bin,
 		"harness.c", "runtime.c", "foreign.c", "scheduler.c", "serve.c",
-		"vendor/monocypher.c", "vendor/picohttpparser.c")
+		"session.c", "vendor/monocypher.c", "vendor/picohttpparser.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
