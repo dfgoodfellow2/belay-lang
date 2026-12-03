@@ -1787,6 +1787,7 @@ replays one baked trace; the C-3 arc (below) carries the compiled serve tier.
 | IT5-2 — the gym fold and the run door | landed: `RunLoop` folds a static event sequence (`state(n) = fold(init, handle, events[0..n])`); `belay run --events <jsonl>` executes it, `Shutdown` is injected at the end when absent, the trace replays byte-identically, per-handler fuel resets around each event (option B), and each handled event mints a fresh `Principal` |
 | IT5-3 — the live loop, `LoopHandle`, and serve | landed: `ServeLoop` consumes a harness-fed inbox with the same transition, fuel reset, and mint; `LoopHandle<M>.send` is enqueue-only authority returning `Result<Unit, EnqueueError>`; the checker pins the handle's message type to the loop's inbox and the `with` grant; `belay serve --loop-events <file>` hosts the loop |
 | IT5-4 — the honesty pass | landed: three corpus pins (`it5_order_loop` and `it5_cadence_loop` check-green; `it5_loop_rows` `E_RUNLOOP_UNMATCHED`), the count sweep to 114/114, and the GRAMMAR IT-5 section stating the form, rows, runtime, drain, stream contract, handle, and door truth |
+| Reference workload: testdata/apsis_spine.belay (the Apsis mastery spine dogfood fixture; check-green — 4 field_checks, 1 honest unproven invariant). | the IT-5 dogfood reference (SP-1..SP-5) |
 
 The bounded drain is part of the contract: after `Shutdown`, queued events are
 dispatched FIFO up to `drain at_most(D)`, and one beyond is `E_DRAIN_EXCEEDED`
