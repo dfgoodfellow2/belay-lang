@@ -1067,6 +1067,19 @@ typedef struct bel_http_response {
     int json;
     int body_type_json;
     const char *error;
+
+    /* C3-3b-i: ownership for a dispatch-built response. The borrowed pointers
+     * above stay the renderer's read path; a caller that MANUFACTURED a string
+     * (the JSON body, a copied 201 Location, the rendered Set-Cookie, or an
+     * error literal) also records the allocation here, so the transport can
+     * release exactly what it owns. A borrowed literal (a static error string,
+     * a stack buffer) leaves the matching owned field NULL. The two pointers
+     * name the same bytes when both are set; `bel_rt_http_response_free` frees
+     * only the owned field and clears both. */
+    char *body_owned;
+    char *location_owned;
+    char *set_cookie_owned;
+    char *error_owned;
 } bel_http_response;
 
 /* Render one canonical HTTP/1.1 response. Returns a malloc'd buffer and its
@@ -1078,6 +1091,12 @@ typedef struct bel_http_response {
  * renderer's Fprintln/Fprintf. */
 char *bel_rt_serve_format_response(const bel_http_response *resp,
                                    size_t *out_len);
+
+/* Release the owned strings of a response and clear every borrowed pointer.
+ * Safe on NULL and on a response whose owned fields are NULL (a borrowed
+ * literal). The transport calls it after rendering; it never frees a borrowed
+ * pointer. */
+void bel_rt_http_response_free(bel_http_response *resp);
 
 /* The serialized listener. `dispatch` is the route seam C3-3 fills: it receives
  * the parsed request and produces a response; a non-zero return is a server
@@ -1132,5 +1151,104 @@ typedef struct bel_serve_replay_request {
 int bel_rt_serve_replay(bel_serve_dispatch dispatch, void *ctx,
                         const bel_serve_replay_request *trace, int nrequests,
                         FILE *out);
+
+/* ------------------------------------------------------------------ */
+/* C3-3b-i: the route dispatch (the compiled serve answers)            */
+/* ------------------------------------------------------------------ */
+/* The compiled tier's route table is a hand-built (and, from C3-3b-ii, emitted)
+ * array of entries. One request is matched by exact method and `:param` path
+ * segments, its parameters are bound by kind, its handler runs, and the
+ * handler's value is mapped through D-RESP exactly as interp.MapRouteResponse
+ * and serve.go's writeRouteResult do. The dispatcher is transport-free: the
+ * replay driver and the socket loop call it through bel_serve_dispatch.
+ *
+ * PATH MATCHING is the serve.go port: `:name` binds exactly one non-empty
+ * segment, every other segment is literal, no globbing and no optional
+ * segments. Segments are percent-decoded BEFORE matching, so `%2F` stays inside
+ * one segment instead of forging a new one.
+ *
+ * AUTH is the transport preflight: a route with `needs_principal` resolves the
+ * request's opaque `belay_session` cookie against the table's session store and
+ * refuses a missing/expired handle with 401 and a live handle missing the
+ * required role or write bit with the documented AuthError status (401 denied /
+ * 403 csrf) BEFORE the handler runs. A route with no Principal needs no store
+ * (`sessions` may be NULL).
+ *
+ * RESPONSE MAPPING is the D-RESP table: Result.ok -> 200/body; Result.err and
+ * Reply.err -> the AuthError/LookupError/DbError mapping; Reply.ok -> 200,
+ * Reply.created -> 201 + a validated Location, Reply.no_content -> 204,
+ * Reply.conflict -> 409, Reply.unprocessable -> 422; anything unmapped -> a
+ * coarse 500. A 200/201 body is interp.RenderJSON's deterministic encoder
+ * (record DECLARATION order, Row key SORT, List order, Map INSERTION order,
+ * encoding/json string escaping), bounded by BEL_HTTP_MAX_BODY.
+ *
+ * LOGIN SHAPE: a route that `accepts_guest` and whose 200 value is a Session
+ * mints (or rotates) a session-store token and sets the `belay_session` cookie
+ * through bel_rt_cookie_render. The token never enters the value model (D-SESS).
+ *
+ * OWNERSHIP: strings the dispatcher manufactures are recorded in the response's
+ * owned fields; the transport frees them with bel_rt_http_response_free after
+ * rendering. A borrowed literal leaves the owned field NULL. */
+
+typedef enum bel_param_kind {
+    BEL_PARAM_STRING = 0,   /* Tainted<String>: the decoded segment as a String */
+    BEL_PARAM_INT,          /* Int: a 64-bit signed decimal */
+    BEL_PARAM_BOOL,         /* Bool: exactly "true" or "false" */
+    BEL_PARAM_PRINCIPAL,    /* Principal<Role[, Write]>: the live session's row */
+    BEL_PARAM_SESSION,      /* Session<State>: the live session, else Guest */
+    BEL_PARAM_CAP           /* a declared capability handle */
+} bel_param_kind;
+
+/* One declared route parameter. `role`/`write` are the identity requirements of
+ * a PRINCIPAL parameter; `cap_kind`/`cap_label` describe a CAP parameter. A
+ * SESSION parameter uses `role` as the state/role it binds when live. */
+typedef struct bel_route_param {
+    const char *name;
+    bel_param_kind kind;
+    const char *role;
+    int write;
+    const char *cap_kind;
+    const char *cap_label;
+} bel_route_param;
+
+/* One route handler. It receives the gym and the bound parameters in the
+ * entry's declared order and returns the route body's value. The dispatcher owns
+ * the parameter array; the handler must not free or retain it. A handler builds
+ * its result with the ordinary value constructors (bel_record, bel_enum,
+ * bel_session, ...). */
+typedef bel_val (*bel_route_handler)(bel_gym *g, bel_val *params, int nparams);
+
+/* One route table entry. `needs_principal`/`accepts_guest` are the precomputed
+ * signature facts (interp.RoutePrincipalNeeds / RouteAcceptsGuestSession) so the
+ * transport does not walk the parameter list to decide whether to preflight or
+ * to mint a login cookie. */
+typedef struct bel_route_entry {
+    const char *method;   /* exact, case-sensitive: "GET", "POST", ... */
+    const char *path;     /* "/items", "/widgets/:id", ... */
+    const char *name;     /* the declared route label, for diagnostics */
+    const bel_route_param *params;
+    int nparams;
+    int needs_principal;
+    int accepts_guest;
+    bel_route_handler handler;
+} bel_route_entry;
+
+/* The dispatch table. `sessions` is the per-process session store the Principal
+ * preflight and the login cookie mint resolve against; it may be NULL for a
+ * program with no auth-bearing routes. */
+typedef struct bel_route_table {
+    const bel_route_entry *entries;
+    int nentries;
+    bel_session_store *sessions;
+} bel_route_table;
+
+/* Dispatch one parsed request. Fills `resp` (which the caller then renders and
+ * frees). Returns 0 on a completed dispatch (including a mapped 4xx/5xx); a
+ * non-zero return means the dispatcher could not produce a response at all and
+ * the caller must render its own 500 internal. `g` is the run's gym (used by
+ * Principal minting and the handler). */
+int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
+                                const bel_route_table *table,
+                                bel_http_response *resp);
 
 #endif /* BELAY_RT_H */

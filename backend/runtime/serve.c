@@ -416,6 +416,7 @@ typedef struct bel_buf {
     char *p;
     size_t len;
     size_t cap;
+    size_t limit; /* 0 = unbounded; the JSON encoder sets BEL_HTTP_MAX_BODY */
 } bel_buf;
 
 static int buf_reserve(bel_buf *b, size_t extra) {
@@ -426,6 +427,9 @@ static int buf_reserve(bel_buf *b, size_t extra) {
         return -1;
     }
     need = b->len + extra;
+    if (b->limit != 0 && need > b->limit) {
+        return -1; /* a bounded renderer refuses to grow past its cap */
+    }
     if (need <= b->cap) {
         return 0;
     }
@@ -765,6 +769,1004 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
 }
 
 /* ------------------------------------------------------------------ */
+/* C3-3b-i: the route dispatch                                        */
+/* ------------------------------------------------------------------ */
+
+/* The opaque session cookie name. It matches serve.go's serveCookieName, so a
+ * token minted by either tier is addressed the same way by a client. */
+#define BEL_ROUTE_COOKIE "belay_session"
+
+/* Segment matching is bounded. A path with more segments than this cannot match
+ * any table entry; the bound is far above a realistic route and keeps the
+ * matcher allocation-light. */
+#define BEL_ROUTE_MAX_SEGMENTS 128
+
+/* The JSON body cap: a rendered route body is bounded like an inbound request
+ * body, so a malformed/oversized value cannot grow the renderer without a
+ * stated maximum. */
+#define BEL_ROUTE_JSON_MAX BEL_HTTP_MAX_BODY
+
+void bel_rt_http_response_free(bel_http_response *resp) {
+    if (resp == NULL) {
+        return;
+    }
+    free(resp->body_owned);
+    free(resp->location_owned);
+    free(resp->set_cookie_owned);
+    free(resp->error_owned);
+    resp->body_owned = NULL;
+    resp->location_owned = NULL;
+    resp->set_cookie_owned = NULL;
+    resp->error_owned = NULL;
+    /* The borrowed views named the freed bytes; drop them so a later reader
+     * cannot reach them. */
+    resp->body = NULL;
+    resp->body_len = 0;
+    resp->location = NULL;
+    resp->set_cookie = NULL;
+    resp->error = NULL;
+}
+
+static int bel_hex_val(int c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/* Length of a valid UTF-8 sequence at p (n bytes available), or 0 when the
+ * bytes are not a well-formed scalar. Mirrors Go's utf8.DecodeRune, so an
+ * invalid byte becomes one U+FFFD, never a raw ill-formed byte. */
+static size_t bel_utf8_seq(const unsigned char *p, size_t n) {
+    unsigned c = p[0];
+    size_t len;
+    size_t i;
+    uint32_t cp;
+    if (c < 0x80) {
+        return 1;
+    }
+    if (c >= 0xc2 && c <= 0xdf) {
+        len = 2;
+        cp = c & 0x1f;
+    } else if (c >= 0xe0 && c <= 0xef) {
+        len = 3;
+        cp = c & 0x0f;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        len = 4;
+        cp = c & 0x07;
+    } else {
+        return 0;
+    }
+    if (len > n) {
+        return 0;
+    }
+    for (i = 1; i < len; i++) {
+        if ((p[i] & 0xc0) != 0x80) {
+            return 0;
+        }
+        cp = (cp << 6) | (p[i] & 0x3f);
+    }
+    if (len == 2 && cp < 0x80) {
+        return 0;
+    }
+    if (len == 3 && cp < 0x800) {
+        return 0;
+    }
+    if (len == 4 && cp < 0x10000) {
+        return 0;
+    }
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+        return 0;
+    }
+    if (cp > 0x10ffff) {
+        return 0;
+    }
+    return len;
+}
+
+/* JSON-escape one string as encoding/json does: the short control escapes, the
+ * HTML-safe `<`, `>`, `&`, U+2028/U+2029, `\u00XX` for the remaining controls,
+ * and U+FFFD for each invalid UTF-8 byte. */
+static int json_escape(bel_buf *b, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s == NULL ? "" : s);
+    size_t n = strlen((const char *)p);
+    size_t i = 0;
+    if (buf_putc(b, '"') != 0) {
+        return -1;
+    }
+    while (i < n) {
+        unsigned char c = p[i];
+        if (c < 0x80) {
+            switch (c) {
+            case '"':
+                if (buf_puts(b, "\\\"") != 0) return -1;
+                break;
+            case '\\':
+                if (buf_puts(b, "\\\\") != 0) return -1;
+                break;
+            case '\n':
+                if (buf_puts(b, "\\n") != 0) return -1;
+                break;
+            case '\r':
+                if (buf_puts(b, "\\r") != 0) return -1;
+                break;
+            case '\t':
+                if (buf_puts(b, "\\t") != 0) return -1;
+                break;
+            case '\b':
+                if (buf_puts(b, "\\b") != 0) return -1;
+                break;
+            case '\f':
+                if (buf_puts(b, "\\f") != 0) return -1;
+                break;
+            case '<':
+                if (buf_puts(b, "\\u003c") != 0) return -1;
+                break;
+            case '>':
+                if (buf_puts(b, "\\u003e") != 0) return -1;
+                break;
+            case '&':
+                if (buf_puts(b, "\\u0026") != 0) return -1;
+                break;
+            default:
+                if (c < 0x20) {
+                    if (buf_printf(b, "\\u%04x", (unsigned)c) != 0) return -1;
+                } else if (buf_putc(b, (char)c) != 0) {
+                    return -1;
+                }
+                break;
+            }
+            i++;
+        } else {
+            size_t len = bel_utf8_seq(p + i, n - i);
+            if (len == 0) {
+                if (buf_puts(b, "\\ufffd") != 0) return -1;
+                i++;
+            } else if (len == 3 && p[i] == 0xe2 && p[i + 1] == 0x80 &&
+                       (p[i + 2] == 0xa8 || p[i + 2] == 0xa9)) {
+                if (buf_puts(b, p[i + 2] == 0xa8 ? "\\u2028" : "\\u2029") != 0) {
+                    return -1;
+                }
+                i += 3;
+            } else {
+                if (buf_append(b, (const char *)(p + i), len) != 0) return -1;
+                i += len;
+            }
+        }
+    }
+    return buf_putc(b, '"');
+}
+
+static int field_name_cmp(const void *pa, const void *pb) {
+    const bel_field *a = *(const bel_field *const *)pa;
+    const bel_field *b = *(const bel_field *const *)pb;
+    return strcmp(a->name == NULL ? "" : a->name, b->name == NULL ? "" : b->name);
+}
+
+/* A map key as a JSON object key: a String/Atom is its own text; every other
+ * value keeps its canonical Render text (interp.RenderJSON's jsonKey). */
+static int json_key(bel_gym *g, bel_buf *b, bel_val k) {
+    if (k.tag == BEL_STRING || k.tag == BEL_ATOM) {
+        return json_escape(b, k.s);
+    }
+    {
+        bel_val s = bel_interp(g, k, 0, 0);
+        return json_escape(b, s.s);
+    }
+}
+
+/* One value as JSON, matching interp.RenderJSON:
+ *   - Unit -> null; Int/Bool scalar; String/Atom JSON string;
+ *   - List in order; Map in INSERTION order; Row keys SORTED; Record fields in
+ *     DECLARATION order;
+ *   - enums and opaque runtime values render their canonical text as a JSON
+ *     string (no unrepresentable value ever enters the body unescaped). */
+static int json_value(bel_gym *g, bel_buf *b, bel_val v) {
+    int i;
+    switch (v.tag) {
+    case BEL_UNIT:
+        return buf_puts(b, "null");
+    case BEL_INT:
+        return buf_printf(b, "%lld", (long long)v.i);
+    case BEL_BOOL:
+        return buf_puts(b, v.b ? "true" : "false");
+    case BEL_STRING:
+    case BEL_ATOM:
+        return json_escape(b, v.s);
+    case BEL_LIST:
+        if (buf_putc(b, '[') != 0) {
+            return -1;
+        }
+        for (i = 0; i < v.nitems; i++) {
+            if (i > 0 && buf_putc(b, ',') != 0) {
+                return -1;
+            }
+            if (json_value(g, b, v.items[i]) != 0) {
+                return -1;
+            }
+        }
+        return buf_putc(b, ']');
+    case BEL_MAP:
+        if (buf_putc(b, '{') != 0) {
+            return -1;
+        }
+        for (i = 0; i < v.nmap; i++) {
+            if (i > 0 && buf_putc(b, ',') != 0) {
+                return -1;
+            }
+            if (json_key(g, b, v.keys[i]) != 0 ||
+                buf_putc(b, ':') != 0 ||
+                json_value(g, b, v.values[i]) != 0) {
+                return -1;
+            }
+        }
+        return buf_putc(b, '}');
+    case BEL_ROW: {
+        bel_field **sorted;
+        if (v.nfields <= 0) {
+            return buf_puts(b, "{}");
+        }
+        sorted = (bel_field **)calloc((size_t)v.nfields, sizeof *sorted);
+        if (sorted == NULL) {
+            return -1;
+        }
+        for (i = 0; i < v.nfields; i++) {
+            sorted[i] = &v.fields[i];
+        }
+        qsort(sorted, (size_t)v.nfields, sizeof *sorted, field_name_cmp);
+        if (buf_putc(b, '{') != 0) {
+            free(sorted);
+            return -1;
+        }
+        for (i = 0; i < v.nfields; i++) {
+            if ((i > 0 && buf_putc(b, ',') != 0) ||
+                json_escape(b, sorted[i]->name) != 0 ||
+                buf_putc(b, ':') != 0 ||
+                json_value(g, b, *sorted[i]->val) != 0) {
+                free(sorted);
+                return -1;
+            }
+        }
+        free(sorted);
+        return buf_putc(b, '}');
+    }
+    case BEL_RECORD:
+        if (v.nfields <= 0) {
+            return buf_puts(b, "{}");
+        }
+        if (buf_putc(b, '{') != 0) {
+            return -1;
+        }
+        for (i = 0; i < v.nfields; i++) {
+            if ((i > 0 && buf_putc(b, ',') != 0) ||
+                json_escape(b, v.fields[i].name) != 0 ||
+                buf_putc(b, ':') != 0 ||
+                json_value(g, b, *v.fields[i].val) != 0) {
+                return -1;
+            }
+        }
+        return buf_putc(b, '}');
+    default: {
+        /* Enum, FsNode, AuditEntry, Cap, Principal, Session, Arena: the
+         * canonical display text as a JSON string (RenderJSON's default). */
+        bel_val s = bel_interp(g, v, 0, 0);
+        return json_escape(b, s.s);
+    }
+    }
+}
+
+/* The bounded JSON document. Returns a malloc'd NUL-terminated body and its
+ * length (excluding the NUL), or NULL when it would exceed BEL_ROUTE_JSON_MAX. */
+static char *bel_render_json(bel_gym *g, bel_val v, size_t *out_len) {
+    bel_buf b;
+    memset(&b, 0, sizeof b);
+    b.limit = BEL_ROUTE_JSON_MAX;
+    if (json_value(g, &b, v) != 0) {
+        free(b.p);
+        return NULL;
+    }
+    if (buf_reserve(&b, 1) != 0) {
+        free(b.p);
+        return NULL;
+    }
+    b.p[b.len] = '\0';
+    if (out_len != NULL) {
+        *out_len = b.len;
+    }
+    return b.p;
+}
+
+/* ------------------------------------------------------------------ */
+/* The route matcher (serve.go's requestSegments + matchRoutePath)     */
+/* ------------------------------------------------------------------ */
+
+typedef struct bel_path_seg {
+    const char *p;
+    size_t n;
+} bel_path_seg;
+
+/* Copy the request-target without its query/fragment. The caller owns the
+ * buffer; the returned length is the path portion. */
+static char *request_path_copy(const bel_http_request *req, size_t *out_len) {
+    size_t n = req->path_len;
+    size_t i;
+    char *copy;
+    if (req->path == NULL) {
+        n = 0;
+    }
+    for (i = 0; i < n; i++) {
+        if (req->path[i] == '?' || req->path[i] == '#') {
+            n = i;
+            break;
+        }
+    }
+    copy = (char *)malloc(n + 1);
+    if (copy == NULL) {
+        return NULL;
+    }
+    if (n > 0) {
+        memcpy(copy, req->path, n);
+    }
+    copy[n] = '\0';
+    if (out_len != NULL) {
+        *out_len = n;
+    }
+    return copy;
+}
+
+/* Split a mutable path on '/' into (start,len) segments. One leading slash is
+ * trimmed; an empty path has no segments. Returns (size_t)-1 when the segment
+ * cap is exceeded. */
+static size_t path_split(char *s, bel_path_seg *out, size_t max) {
+    char *start;
+    char *p;
+    size_t n = 0;
+    if (s == NULL) {
+        return 0;
+    }
+    start = s;
+    if (*start == '/') {
+        start++;
+    }
+    if (*start == '\0') {
+        return 0;
+    }
+    p = start;
+    for (;;) {
+        if (*p == '/' || *p == '\0') {
+            if (n >= max) {
+                return (size_t)-1;
+            }
+            out[n].p = start;
+            out[n].n = (size_t)(p - start);
+            n++;
+            if (*p == '\0') {
+                break;
+            }
+            start = p + 1;
+        }
+        p++;
+    }
+    return n;
+}
+
+/* Split a read-only pattern the same way (no decoding, no mutation). */
+static size_t pattern_split(const char *s, bel_path_seg *out, size_t max) {
+    const char *start;
+    const char *p;
+    size_t n = 0;
+    if (s == NULL) {
+        return 0;
+    }
+    start = s;
+    if (*start == '/') {
+        start++;
+    }
+    if (*start == '\0') {
+        return 0;
+    }
+    p = start;
+    for (;;) {
+        if (*p == '/' || *p == '\0') {
+            if (n >= max) {
+                return (size_t)-1;
+            }
+            out[n].p = start;
+            out[n].n = (size_t)(p - start);
+            n++;
+            if (*p == '\0') {
+                break;
+            }
+            start = p + 1;
+        }
+        p++;
+    }
+    return n;
+}
+
+/* Percent-decode one segment in place. Mirrors url.PathUnescape: if any `%` is
+ * not followed by two hex digits the WHOLE segment keeps its raw bytes (the Go
+ * helper falls back to the raw segment on a decode error). Decoding only shrinks
+ * the segment, so writing within its original bounds is safe and cannot forge a
+ * new `/`. */
+static void decode_segment(bel_path_seg *seg) {
+    const char *src = seg->p;
+    size_t n = seg->n;
+    size_t i;
+    size_t o = 0;
+    for (i = 0; i < n; i++) {
+        if (src[i] == '%') {
+            if (i + 2 >= n || bel_hex_val(src[i + 1]) < 0 ||
+                bel_hex_val(src[i + 2]) < 0) {
+                return; /* invalid escape: keep the raw segment */
+            }
+            i += 2;
+        }
+    }
+    for (i = 0; i < n;) {
+        if (src[i] == '%') {
+            ((char *)seg->p)[o++] =
+                (char)((bel_hex_val(src[i + 1]) << 4) | bel_hex_val(src[i + 2]));
+            i += 3;
+        } else {
+            ((char *)seg->p)[o++] = src[i++];
+        }
+    }
+    seg->n = o;
+}
+
+/* Match one entry's pattern against the decoded request segments. On success,
+ * fills the `:name` bindings in declaration-free segment order and returns 1. */
+static int match_pattern(const bel_path_seg *actual, size_t nactual,
+                         const bel_path_seg *pat, size_t npat,
+                         bel_path_seg *bname, bel_path_seg *bval,
+                         int *nbound) {
+    size_t i;
+    int nb = 0;
+    if (npat != nactual) {
+        return 0;
+    }
+    for (i = 0; i < npat; i++) {
+        if (pat[i].n > 1 && pat[i].p[0] == ':') {
+            if (actual[i].n == 0) {
+                return 0;
+            }
+            if (nb >= BEL_ROUTE_MAX_SEGMENTS) {
+                return 0;
+            }
+            bname[nb].p = pat[i].p + 1;
+            bname[nb].n = pat[i].n - 1;
+            bval[nb] = actual[i];
+            nb++;
+        } else if (pat[i].n != actual[i].n ||
+                   memcmp(pat[i].p, actual[i].p, pat[i].n) != 0) {
+            return 0;
+        }
+    }
+    *nbound = nb;
+    return 1;
+}
+
+static const bel_route_entry *match_entry(const bel_route_table *table,
+                                          const bel_http_request *req,
+                                          char *pathbuf,
+                                          bel_path_seg *bname,
+                                          bel_path_seg *bval, int *nbound) {
+    bel_path_seg actual[BEL_ROUTE_MAX_SEGMENTS];
+    bel_path_seg pat[BEL_ROUTE_MAX_SEGMENTS];
+    size_t nactual;
+    size_t i;
+    int e;
+
+    nactual = path_split(pathbuf, actual, BEL_ROUTE_MAX_SEGMENTS);
+    if (nactual == (size_t)-1) {
+        return NULL;
+    }
+    for (i = 0; i < nactual; i++) {
+        decode_segment(&actual[i]);
+    }
+    for (e = 0; e < table->nentries; e++) {
+        const bel_route_entry *entry = &table->entries[e];
+        size_t npat;
+        size_t mlen;
+        if (entry->method == NULL) {
+            continue;
+        }
+        mlen = strlen(entry->method);
+        if (req->method == NULL || req->method_len != mlen ||
+            memcmp(req->method, entry->method, mlen) != 0) {
+            continue;
+        }
+        npat = pattern_split(entry->path, pat, BEL_ROUTE_MAX_SEGMENTS);
+        if (npat == (size_t)-1) {
+            continue;
+        }
+        if (match_pattern(actual, nactual, pat, npat, bname, bval, nbound)) {
+            return entry;
+        }
+    }
+    return NULL;
+}
+
+static int find_bound(const bel_path_seg *names, int n, const char *name) {
+    size_t nl = strlen(name == NULL ? "" : name);
+    int i;
+    for (i = 0; i < n; i++) {
+        if (names[i].n == nl &&
+            memcmp(names[i].p, name == NULL ? "" : name, nl) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* A NUL-terminated copy of one bound segment, or NULL. */
+static char *bound_dup(const bel_path_seg *names, const bel_path_seg *vals,
+                       int n, const char *name) {
+    int i = find_bound(names, n, name);
+    char *out;
+    if (i < 0) {
+        return NULL;
+    }
+    out = (char *)malloc(vals[i].n + 1);
+    if (out == NULL) {
+        return NULL;
+    }
+    memcpy(out, vals[i].p, vals[i].n);
+    out[vals[i].n] = '\0';
+    return out;
+}
+
+/* A strict 64-bit signed decimal, matching strconv.ParseInt(raw, 10, 64):
+ * optional sign, digits only, no whitespace, no overflow. */
+static int parse_int64(const char *s, int64_t *out) {
+    const char *p = s == NULL ? "" : s;
+    int neg = 0;
+    int any = 0;
+    uint64_t v = 0;
+    if (*p == '+' || *p == '-') {
+        neg = (*p == '-');
+        p++;
+    }
+    while (*p >= '0' && *p <= '9') {
+        unsigned d = (unsigned)(*p - '0');
+        if (v > (UINT64_MAX - d) / 10) {
+            return -1;
+        }
+        v = v * 10 + d;
+        any = 1;
+        p++;
+    }
+    if (!any || *p != '\0') {
+        return -1;
+    }
+    if (neg) {
+        if (v > (uint64_t)INT64_MAX + 1) {
+            return -1;
+        }
+        *out = (v == (uint64_t)INT64_MAX + 1) ? INT64_MIN : -(int64_t)v;
+    } else {
+        if (v > (uint64_t)INT64_MAX) {
+            return -1;
+        }
+        *out = (int64_t)v;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The D-RESP response mapping (interp.MapRouteResponse)               */
+/* ------------------------------------------------------------------ */
+
+typedef struct route_result {
+    int status;
+    int has_value;
+    bel_val value;
+    const char *error;
+    const char *location;
+} route_result;
+
+static bel_val enum_payload(bel_val v, int i) {
+    if (v.tag == BEL_ENUM && i >= 0 && i < v.nitems) {
+        return v.items[i];
+    }
+    return bel_unit(NULL);
+}
+
+static const char *enum_payload_string(bel_val v, int i) {
+    bel_val p = enum_payload(v, i);
+    return p.tag == BEL_STRING ? p.s : "";
+}
+
+static int enum_is(bel_val v, const char *type, const char *cas) {
+    return v.tag == BEL_ENUM && v.type_name != NULL && v.case_name != NULL &&
+           strcmp(v.type_name, type) == 0 && strcmp(v.case_name, cas) == 0;
+}
+
+static void map_route_err(bel_val p, route_result *rr) {
+    memset(rr, 0, sizeof *rr);
+    rr->status = 500;
+    rr->error = "internal";
+    if (p.tag == BEL_ENUM && p.type_name != NULL && p.case_name != NULL) {
+        const char *t = p.type_name;
+        const char *c = p.case_name;
+        if (strcmp(t, "AuthError") == 0) {
+            if (strcmp(c, "denied") == 0) {
+                rr->status = 401;
+                rr->error = "AuthError.denied";
+            } else if (strcmp(c, "expired") == 0) {
+                rr->status = 401;
+                rr->error = "AuthError.expired";
+            } else if (strcmp(c, "csrf") == 0) {
+                rr->status = 403;
+                rr->error = "AuthError.csrf";
+            }
+        } else if (strcmp(t, "LookupError") == 0 && strcmp(c, "missing") == 0) {
+            rr->status = 404;
+            rr->error = "LookupError.missing";
+        } else if (strcmp(t, "DbError") == 0 &&
+                   (strcmp(c, "conflict") == 0 || strcmp(c, "stale") == 0)) {
+            rr->status = 409;
+            rr->error = "Conflict";
+        }
+    }
+}
+
+/* Map one route value through D-RESP. A non-Result, non-Reply value is a 200
+ * body. A conflict/unprocessable reason is operator-only and never enters the
+ * outward body (the anti-oracle rule). */
+static void map_route_value(bel_val v, route_result *rr) {
+    memset(rr, 0, sizeof *rr);
+    rr->status = 200;
+    rr->has_value = 1;
+    rr->value = v;
+    if (v.tag == BEL_ENUM && v.type_name != NULL) {
+        if (strcmp(v.type_name, "Result") == 0) {
+            if (enum_is(v, "Result", "ok")) {
+                rr->value = enum_payload(v, 0);
+            } else if (enum_is(v, "Result", "err")) {
+                map_route_err(enum_payload(v, 0), rr);
+            } else {
+                rr->status = 500;
+                rr->error = "internal";
+                rr->has_value = 0;
+            }
+            return;
+        }
+        if (strcmp(v.type_name, "Reply") == 0) {
+            const char *c = v.case_name == NULL ? "" : v.case_name;
+            if (strcmp(c, "ok") == 0) {
+                rr->status = 200;
+                rr->value = enum_payload(v, 0);
+            } else if (strcmp(c, "created") == 0) {
+                rr->status = 201;
+                rr->value = enum_payload(v, 0);
+                rr->location = enum_payload_string(v, 1);
+            } else if (strcmp(c, "no_content") == 0) {
+                rr->status = 204;
+                rr->has_value = 0;
+            } else if (strcmp(c, "conflict") == 0) {
+                rr->status = 409;
+                rr->error = "Conflict";
+                rr->has_value = 0;
+            } else if (strcmp(c, "unprocessable") == 0) {
+                rr->status = 422;
+                rr->error = "Unprocessable";
+                rr->has_value = 0;
+            } else if (strcmp(c, "err") == 0) {
+                map_route_err(enum_payload(v, 0), rr);
+            } else {
+                rr->status = 500;
+                rr->error = "internal";
+                rr->has_value = 0;
+            }
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The dispatcher                                                     */
+/* ------------------------------------------------------------------ */
+
+static void set_owned_error(bel_http_response *resp, int status,
+                            const char *msg) {
+    bel_rt_http_response_free(resp);
+    resp->status = status;
+    if (msg != NULL) {
+        char *copy = strdup(msg);
+        if (copy != NULL) {
+            resp->error_owned = copy;
+            resp->error = copy;
+            return;
+        }
+    }
+    resp->error = "internal";
+}
+
+/* Bind one declared parameter. Returns 0 on success and -1 on a client fault
+ * (reported through *bad as "BadRequest.parameter"). `bname`/`bval` carry the
+ * path bindings; `row`/`have_row` carry the resolved session. */
+static int bind_param(bel_gym *g, const bel_route_param *p,
+                      const bel_path_seg *bname, const bel_path_seg *bval,
+                      int nbound, const bel_session_row *row, int have_row,
+                      bel_val *out) {
+    char *raw;
+    int bad = 0;
+    switch (p->kind) {
+    case BEL_PARAM_STRING:
+        raw = bound_dup(bname, bval, nbound, p->name);
+        *out = bel_string(NULL, raw == NULL ? "" : raw);
+        free(raw);
+        return 0;
+    case BEL_PARAM_INT: {
+        int64_t n = 0;
+        raw = bound_dup(bname, bval, nbound, p->name);
+        if (raw == NULL || parse_int64(raw, &n) != 0) {
+            bad = 1;
+        }
+        free(raw);
+        if (bad) {
+            return -1;
+        }
+        *out = bel_int(NULL, n);
+        return 0;
+    }
+    case BEL_PARAM_BOOL:
+        raw = bound_dup(bname, bval, nbound, p->name);
+        if (raw != NULL && strcmp(raw, "true") == 0) {
+            *out = bel_bool(NULL, 1);
+        } else if (raw != NULL && strcmp(raw, "false") == 0) {
+            *out = bel_bool(NULL, 0);
+        } else {
+            bad = 1;
+        }
+        free(raw);
+        return bad ? -1 : 0;
+    case BEL_PARAM_PRINCIPAL:
+        if (g == NULL || !have_row) {
+            return -1;
+        }
+        *out = bel_rt_principal_mint_session(
+            g, row->role == NULL ? "" : row->role,
+            row->user == NULL ? "" : row->user,
+            row->school == NULL ? "" : row->school, row->write,
+            row->expires_at);
+        return 0;
+    case BEL_PARAM_SESSION:
+        if (have_row) {
+            *out = bel_session(NULL, row->role == NULL ? "" : row->role,
+                               row->user == NULL ? "" : row->user, row->write,
+                               row->expires_at);
+        } else {
+            *out = bel_session(NULL, "Guest", "", 0, 0);
+        }
+        return 0;
+    case BEL_PARAM_CAP:
+        *out = bel_cap(NULL, p->cap_kind == NULL ? "" : p->cap_kind,
+                       p->cap_label == NULL ? "" : p->cap_label);
+        return 0;
+    default:
+        *out = bel_unit(NULL);
+        return 0;
+    }
+}
+
+int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
+                                const bel_route_table *table,
+                                bel_http_response *resp) {
+    char *pathbuf = NULL;
+    bel_path_seg bname[BEL_ROUTE_MAX_SEGMENTS];
+    bel_path_seg bval[BEL_ROUTE_MAX_SEGMENTS];
+    int nbound = 0;
+    const bel_route_entry *entry;
+    char *token = NULL;
+    bel_session_row row;
+    int have_row = 0;
+    const char *resolve_status = NULL;
+    bel_val *vals = NULL;
+    bel_val outv;
+    route_result rr;
+    char *body = NULL;
+    size_t body_len = 0;
+    int i;
+
+    if (resp == NULL) {
+        return -1;
+    }
+    memset(resp, 0, sizeof *resp);
+    if (request == NULL || table == NULL || table->entries == NULL) {
+        set_owned_error(resp, 500, "internal");
+        return 0;
+    }
+    memset(&row, 0, sizeof row);
+
+    pathbuf = request_path_copy(request, NULL);
+    if (pathbuf == NULL) {
+        set_owned_error(resp, 500, "internal");
+        return 0;
+    }
+
+    entry = match_entry(table, request, pathbuf, bname, bval, &nbound);
+    if (entry == NULL) {
+        /* serve.go's handle: an unknown method/path is a coarse 404, never a
+         * route inventory or a method list. */
+        set_owned_error(resp, 404, "LookupError.missing");
+        free(pathbuf);
+        return 0;
+    }
+
+    /* The session preflight. Resolving the cookie is transport, and a route
+     * with no Principal needs no store at all. */
+    if (table->sessions != NULL) {
+        token = bel_rt_cookie_get(request, BEL_ROUTE_COOKIE);
+    }
+    if (table->sessions != NULL && token != NULL) {
+        resolve_status = bel_rt_session_resolve(
+            table->sessions, token, g != NULL ? g->clock_at : 0, &row);
+        if (resolve_status != NULL && resolve_status[0] == '\0') {
+            have_row = 1;
+        }
+    }
+
+    if (entry->needs_principal) {
+        const char *fail = NULL;
+        int fail_status = 401;
+        if (table->sessions == NULL || token == NULL) {
+            fail = "AuthError.denied";
+        } else if (!have_row) {
+            fail = (resolve_status != NULL &&
+                    strcmp(resolve_status, "expired") == 0)
+                       ? "AuthError.expired"
+                       : "AuthError.denied";
+        } else {
+            /* The principalFailure port: a wrong role is denied (401); a live
+             * session missing a required write bit is csrf (403). */
+            for (i = 0; i < entry->nparams; i++) {
+                const bel_route_param *p = &entry->params[i];
+                if (p->kind != BEL_PARAM_PRINCIPAL) {
+                    continue;
+                }
+                if (row.role == NULL ||
+                    strcmp(row.role, p->role == NULL ? "" : p->role) != 0) {
+                    fail = "AuthError.denied";
+                    break;
+                }
+                if (p->write && !row.write) {
+                    fail = "AuthError.csrf";
+                    fail_status = 403;
+                    break;
+                }
+            }
+        }
+        if (fail != NULL) {
+            set_owned_error(resp, fail_status, fail);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    }
+
+    /* Bind every declared parameter in declaration order. A bad typed value is
+     * a client fault, never a 500. */
+    if (entry->nparams > 0) {
+        vals = (bel_val *)calloc((size_t)entry->nparams, sizeof *vals);
+        if (vals == NULL) {
+            set_owned_error(resp, 500, "internal");
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    }
+    for (i = 0; i < entry->nparams; i++) {
+        if (bind_param(g, &entry->params[i], bname, bval, nbound, &row, have_row,
+                       &vals[i]) != 0) {
+            set_owned_error(resp, 400, "BadRequest.parameter");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    }
+
+    if (entry->handler == NULL) {
+        set_owned_error(resp, 500, "internal");
+        free(vals);
+        free(token);
+        free(pathbuf);
+        return 0;
+    }
+    outv = entry->handler(g, vals, entry->nparams);
+    map_route_value(outv, &rr);
+
+    /* Build the body. A 200/201 body is the bounded JSON encoder; 204 carries
+     * none; every other status is the coarse D-RESP error JSON. */
+    if ((rr.status == 200 || rr.status == 201) && rr.has_value) {
+        body = bel_render_json(g, rr.value, &body_len);
+        if (body == NULL) {
+            set_owned_error(resp, 500, "internal");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+        resp->body_owned = body;
+        resp->body = body;
+        resp->body_len = body_len;
+        resp->json = 1;
+        body = NULL; /* ownership moved to resp */
+    }
+
+    resp->status = rr.status;
+    if (rr.status == 201 && rr.location != NULL) {
+        char *loc = strdup(rr.location);
+        if (loc == NULL) {
+            set_owned_error(resp, 500, "internal");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+        resp->location_owned = loc;
+        resp->location = loc;
+        resp->json = 1;
+    }
+
+    /* Login shape: a guest-accepting route whose 200 value is a Session mints
+     * (or rotates) an opaque token and sets the cookie. The token stays in the
+     * server-side table; it never enters the value model (D-SESS). */
+    if (rr.status == 200 && rr.has_value && rr.value.tag == BEL_SESSION &&
+        entry->accepts_guest && table->sessions != NULL) {
+        bel_session_row srow;
+        char *fresh = NULL;
+        char *cookie = NULL;
+        memset(&srow, 0, sizeof srow);
+        srow.role = rr.value.s == NULL ? "" : rr.value.s;
+        srow.user = rr.value.label == NULL ? "" : rr.value.label;
+        srow.school = "";
+        srow.write = (uint8_t)(rr.value.b != 0);
+        srow.expires_at = rr.value.i;
+        if (token != NULL) {
+            fresh = bel_rt_session_rotate(table->sessions, token);
+        }
+        if (fresh == NULL) {
+            fresh = bel_rt_session_mint(table->sessions, &srow);
+        }
+        if (fresh == NULL) {
+            set_owned_error(resp, 500, "internal");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+        cookie = bel_rt_cookie_render(BEL_ROUTE_COOKIE, fresh);
+        free(fresh);
+        if (cookie == NULL) {
+            set_owned_error(resp, 500, "internal");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+        resp->set_cookie_owned = cookie;
+        resp->set_cookie = cookie;
+    } else if (rr.status != 200 && rr.status != 201 && rr.status != 204) {
+        set_owned_error(resp, rr.status, rr.error != NULL ? rr.error : "internal");
+    }
+
+    free(vals);
+    free(token);
+    free(pathbuf);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* The serialized listener                                             */
 /* ------------------------------------------------------------------ */
 
@@ -994,10 +1996,13 @@ static void serve_connection(bel_serve_server *srv, int fd) {
             bel_http_response resp;
             memset(&resp, 0, sizeof resp);
             if (srv->dispatch(srv->ctx, &req, &resp) != 0) {
+                /* The dispatcher could not answer; a borrowed literal is the
+                 * caller's coarse 500 (no owned string to release). */
                 resp.status = 500;
                 resp.error = "internal";
             }
             send_response(fd, &resp);
+            bel_rt_http_response_free(&resp);
             return;
         }
         if (parsed != BEL_HTTP_PARSE_INCOMPLETE) {
@@ -1108,19 +2113,23 @@ int bel_rt_serve_replay(bel_serve_dispatch dispatch, void *ctx,
 
         wire = bel_rt_serve_format_response(&resp, &wire_len);
         if (wire == NULL) {
+            bel_rt_http_response_free(&resp);
             return -1;
         }
         if (wire_len > 0xffffffffu) {
             free(wire);
+            bel_rt_http_response_free(&resp);
             errno = EOVERFLOW;
             return -1;
         }
         if (write_u32_be(out, (unsigned int)wire_len) != 0 ||
             fwrite(wire, 1, wire_len, out) != wire_len) {
             free(wire);
+            bel_rt_http_response_free(&resp);
             return -1;
         }
         free(wire);
+        bel_rt_http_response_free(&resp);
     }
     if (fflush(out) != 0) {
         return -1;
