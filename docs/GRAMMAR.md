@@ -8,7 +8,8 @@ not be edited by hand. `docs/SKILLS.md` is the agent-facing golden path; its
 fenced programs are machine-checked by `TestSkillsSnippets`. The interpreter and
 C backend
 execute the *runnable* subset (the C backend takes no
-foreigns, does not emit routes as entry points, and rejects channels) and share
+foreigns, emits routes as entry points through the C3-3b route emission, and
+rejects channels) and share
 the value, rendering, branch, collection, record/enum, and interpolation
 semantics. It
 covers declarations, signatures, contract
@@ -5423,7 +5424,7 @@ typed values in Go). These are availability/omission properties, not CWE rows.
 | IT-2 counted loop | landed: `at_most(N)` is a hard requirement, a derived claim, a header-budget affordability check, and a fail-closed guard in the interpreter and C (body work charges global fuel; mid-loop `E_FUEL` possible) |
 | IT-3 aggregate verbs | landed: `count`/`sum`/`avg`/`min`/`max` on `DbScope` and `_for`, `List<Int>` reductions, empty-set `Result`s, pushdown parity; the fused `*_by` family (`count_by`/`sum_by`/`avg_by`/`min_by`/`max_by` and `_by_for`) with sorted `Map<String, Int>` keys; the optional `rows` schema and the compile-time `E_AGG_FIELD`/`E_AGG_TYPE` field check |
 | IT-4 fixtures, taxonomy, docs | landed: the corpus pins above, the taxonomy class, this honesty pass |
-| IT-5 run loop | landed: the `runloop` form, its check-time rows, the two-mode runtime (gym fold / serve live inbox), per-handler fuel, per-event identity, the bounded drain, `LoopHandle.send`, and the doors — see the IT-5 section below; `build` waits on C-1 |
+| IT-5 run loop | landed: the `runloop` form, its check-time rows, the two-mode runtime (gym fold / serve live inbox), per-handler fuel, per-event identity, the bounded drain, `LoopHandle.send`, and the doors — see the IT-5 section below; the compiled scheduler lands in C-3 (the runloop lowers and `build` replays one baked trace) |
 
 **Named, not silently dropped.** SQL `GROUP BY` and cross-scope reports remain
 out of the verb set: the fused `*_by` family is the language's grouping surface,
@@ -5583,8 +5584,8 @@ violation at the call site.
 |---|---|
 | `belay check` | validates every row above and stays green on a valid loop; it never needs a trace |
 | `belay run --events <file>` | **executes** the loop as the program's entry (gym fold); `--events` is JSONL, `Shutdown` is injected at the end when absent, and no trace runs `init` plus an empty drain. v1 runs one loop per program; a second loop is refused with the declaration names |
-| `belay serve --loop-events <file>` | **hosts** the loop against the live append-only stream; the stream is required when a loop is declared and refused when none is; a mapped database on a live loop is refused for now |
-| `belay build` | **refuses** a runloop with `E_RUNLOOP_RUNTIME` until the C tier gains identity lowering (C-1); the message names `run`, `serve`, and `check` as the doors that do work |
+| `belay serve --loop-events <file>` | **hosts** the loop against the live append-only stream; a declared loop with no `--loop-events` stream is `E_RUNLOOP_RUNTIME` (the stream is its only producer), the stream is refused when no loop is declared, and a mapped database on a live loop is refused for now with `E_RUNLOOP_RUNTIME` |
+| `belay build` | **lowers and executes** a runloop: the compiled main bakes the arm table, the init wrapper, and the trace, then replays it. A program that also declares routes gets the combined main (C3-4d): `--serve` hosts the live loop and answers the route table |
 
 ## M-arc② the ArenaCapability (confined regions beside the GC)
 
@@ -5941,8 +5942,73 @@ programs.
 | `belay test` | runs the differential corpus: 114/114, byte-identical interpreted vs compiled. `TestRCNoFreeByteIdentity`, `TestTwoPool*`, and the ASan RC surface run in the same gate. |
 | `belay proof` | unaffected: the RC analysis is a lifetime analysis, not a contract VC, so no claim changes verdict. |
 | `belay build` | lowers the same checked bodies to C, emits `dup` / `drop` / `reuse`, and links the runtime's four primitives. Reclamation is armed by default (`BEL_RC_FREE`); `-DBEL_RC_NO_FREE` exists only as the benchmark comparison arm. |
-| `belay build` (a runloop) | **still refuses** with `E_RUNLOOP_RUNTIME`: the compiled scheduler is the next arc. The runloop's accumulator is a caller-owned root the compiled tier will own then; today `run --events` and `serve --loop-events` execute the loop. |
+| `belay build` (a runloop) | **lowers and executes** the loop: the compiled scheduler owns the accumulator root and replays the baked trace. `run --events` and `serve --loop-events` execute the same loop. The only remaining `E_RUNLOOP_RUNTIME` cases are `serve` refusing a declared loop with no `--loop-events` stream (`cmd/belay/serve.go:721`) and refusing a live loop with a mapped database (`:736`, a second db client would contend with the loop's own Gym). |
 
 The compiled tier's memory is invisible to programs: no program can observe a
 free, a stash, or a count, and no reclaim decision depends on timing or heap
 pressure. That invisibility is proved by the differential net, not asserted.
+
+## C-3 the compiled serve tier (a Belay web backend compiled to C)
+
+C-3 closes the compiled target: **a Belay web backend compiled to C — proofs,
+Perceus-RC stability, sealed identity, pure-C serve, Landlock-confined.** A
+checked program with routes compiles to one C binary that listens on loopback,
+parses HTTP with a vendored parser, binds parameters and the session principal,
+renders the response, hosts a runloop against a durable stream, and applies a
+kernel-enforced Landlock ruleset to itself after bind. Nothing about the
+language changes: the listener is deployment transport, the program never
+receives a socket, and outbound net stays NONE. Every route and loop body was
+checked before it lowered, and the compiled tier consumes the same checked
+artifacts (`Program.Routes`, the runloop spec) the interpreter dispatches over.
+
+### The arc
+
+| Link | What landed |
+|---|---|
+| C3-1 — the vendored TCB | Monocypher 4.0.3 (BLAKE2b, ChaCha20/Poly1305, constant-time compare, wipe) and picohttpparser at commit `dd573d8`, taken verbatim and pinned by SHA-256 in [`docs/VENDORED.md`](VENDORED.md). The audit claim is by reference: the Cure53 report audited Monocypher 3.1.1, and the 3.1.1→4.0.3 delta is named rather than inherited silently. No crypto or HTTP parser is written in-tree. |
+| C3-2 — the serve perimeter | `backend/runtime/serve.c`: the loopback socket loop, the bounded allocation-free picohttpparser call, request limits (headers, header bytes, body, total), the canonical response renderer, and the replay driver the differential net uses. Framing ambiguity (double `Content-Length`, `Content-Length` + `Transfer-Encoding`) fails closed as malformed. |
+| C3-3 — sessions, dispatch, route emission | `backend/runtime/session.c` is the opaque session store (D-SESS): OS entropy (`getrandom`, `/dev/urandom` fallback) minted into a bearer token, only a BLAKE2b-256 digest kept at rest, constant-time lookup, bounded oldest-born eviction, rotation, revoke, delete-on-expiry. `bel_rt_serve_route_dispatch` matches method+path, binds path parameters, and runs the session preflight. `backend/route_emit.go` derives the C route table from `Program.Routes` and emits each checked body — **routes-as-entry lands here**. |
+| C3-4 — the live loop, confinement, combined main | `bel_rt_loop_host_*` (`scheduler.c`) feeds the live inbox and pumps the loop; the serve tick hook advances it between requests. The compiled server confines **itself** (`bel_rt_self_confine`): the startup order is pinned **bind, confine, accept** — the listener exists before the ruleset is applied, so the ruleset needs no bind rule, and no request is accepted before confinement. A program that declares both routes and a runloop gets one combined main (`--serve` hosts the live loop and answers routes; otherwise the baked replay). |
+| C3-5 — parity and audit | `TestServeParity` drives the compiled serve and the interpreter's `belay serve` through real loopback sockets and compares canonicalized wire bytes; the C-3 serve surfaces join the C-1 audit (see the artifact outside the repository). |
+
+### The wire-parity claim
+
+For the sequences both tiers answer, the compiled serve is **indistinguishable
+from the interpreter at the wire**. `TestServeParity` runs three sequences
+against each tier:
+
+1. `GET /health` → `200` `{"status":"ok"}` (public route).
+2. `GET /me` with the tier's own token → `200` `{"status":"ok"}` (a
+   `Principal<Student>` parameter binds through the auth preflight).
+3. `GET /me` with a bogus token → `401` `{"status":401,"error":"AuthError.denied"}`.
+
+The comparison is deliberately explicit. The status line is kept byte-identical;
+`Date` and `Connection` are dropped (Go adds `Date`, the C loop adds
+`Connection: close`, and neither is part of the program's contract); the
+surviving header lines are **sorted**, because Go and the C renderer order them
+differently; the body is kept byte-identical. Status line + sorted headers +
+body match across tiers for all three sequences, including the negative one.
+
+### The named limitation
+
+**`identity.login` is not compiled.** The login route remains interpreter-only;
+the compiled tier does not lower the login verb. What the compiled serve does
+prove is the seam beneath it: the opaque session store primitive
+(`bel_rt_session_mint`/`resolve`/`rotate`/`revoke`, shared by both tiers) is
+exercised — each tier mints its **own** token and then serves its own
+`Principal` route with it, which is why the parity test compares responses per
+tier rather than asserting one shared token. Rotated-token parity is proven per
+tier at each tier's own harness. The compiled serve is the ScratchDB demo tier:
+a live loop with a mapped database is refused with `E_RUNLOOP_RUNTIME` (a
+second db client would contend with the loop's own Gym), and real-data C
+bindings remain future work.
+
+### The doors
+
+| Door | Truth |
+|---|---|
+| `belay check` | unchanged: validates routes, loops, contracts, and the memory model; it never needs a socket or a trace |
+| `belay run` | the interpreter executes routes deterministically (`--route`) and a runloop from a finite trace (`--events`) |
+| `belay serve` | the interpreter serves routes over loopback HTTP and hosts a runloop against `--loop-events`; the stream is required for a declared loop and refused without one |
+| `belay build` | emits a C binary. A plain program has its `main`; a route program is served; a runloop program replays its baked trace; a program with both gets the combined main (`--serve` = live loop + routes) |
+| the compiled binary | binds loopback, confines itself (Landlock), then accepts; parses with the vendored parser; dispatches the checker's route table; keeps sessions per process. It does not lower `identity.login`, and it has no mapped-db live loop |

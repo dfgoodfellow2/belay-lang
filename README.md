@@ -1777,9 +1777,9 @@ IT-3).
 
 IT-5 is the service shape: a Belay service is a **closed handler loop over a
 durable input stream** — typed state proven by contracts, pinned identity, and
-pulled metrics. The loop runs end to end today: `check`, `run --events`, and
-`serve --loop-events` are green, and only `build` waits for the C-1 identity
-arc (it refuses a loop with `E_RUNLOOP_RUNTIME` rather than miscompiling it).
+pulled metrics. The loop runs end to end today: `check`, `run --events`,
+`serve --loop-events`, and `build` are green. `build` lowers the loop to C and
+replays one baked trace; the C-3 arc (below) carries the compiled serve tier.
 
 | Piece | State |
 |---|---|
@@ -2051,8 +2051,78 @@ table; the artifact is outside the repository and is never staged.
 What C-2 deliberately does not do is named, not omitted: deep payload
 reclamation outside a reuse site, ownership beyond freshness (a
 consumed/borrowed summary pair), region memory beyond wholesale free, and
-channels/tasks in the compiled tier. The runloop still refuses `build` with
-`E_RUNLOOP_RUNTIME` until the compiled scheduler owns its accumulator root.
+channels/tasks in the compiled tier. The compiled scheduler that followed
+(C-3) owns the runloop accumulator root: `build` now lowers a runloop to C and
+replays a baked trace, and `serve` hosts it against the live stream.
+
+## Status: C-3 (a Belay web backend compiled to C)
+
+**A checked Belay web backend compiles to one C binary: proofs, Perceus-RC
+stability, sealed identity, pure-C serve, Landlock-confined.** C-3 is the arc
+that makes the compiled tier a server, not just a batch process. A program that
+declares routes compiles to a listener; a program that declares a runloop
+compiles to a loop; a program that declares both gets one combined main that
+serves routes and hosts the live loop. The language does not change: the
+listener is deployment transport, the program never receives a socket, and
+outbound net stays NONE. Every route and loop body was checked before it
+lowered, and the compiled tier consumes the same checked artifacts
+(`Program.Routes`, the runloop spec) the interpreter dispatches over.
+
+**C3-1 — the vendored TCB.** Two third-party components, taken verbatim and
+pinned by SHA-256: Monocypher 4.0.3 (BLAKE2b, ChaCha20/Poly1305, constant-time
+compare, wipe) and picohttpparser at commit `dd573d8`. The manifest and the
+audit claim are [`docs/VENDORED.md`](docs/VENDORED.md); the claim is by
+reference, and the Cure53 report's 3.1.1→4.0.3 delta is named rather than
+inherited silently. No crypto or HTTP parser is written in-tree.
+
+**C3-2 — the serve perimeter.** `backend/runtime/serve.c` adds the loopback
+socket loop, the bounded allocation-free picohttpparser call, request limits
+(header count, header bytes, body, total), the canonical response renderer, and
+the replay driver. Framing ambiguity fails closed as malformed rather than
+picking an interpretation; the accept loop is serialized and loopback-only.
+
+**C3-3 — sessions, dispatch, route emission.** `backend/runtime/session.c` is
+the opaque session store (D-SESS): OS entropy into a bearer token, only a
+BLAKE2b-256 digest kept at rest, constant-time lookup, bounded oldest-born
+eviction, rotation, revoke, and delete-on-expiry. `bel_rt_serve_route_dispatch`
+matches method+path, binds path parameters, and runs the session preflight;
+`backend/route_emit.go` derives the C route table from `Program.Routes` and
+emits each checked body. **Routes-as-entry lands here:** the compiled serve
+answers the same route inventory the checker audited, with no second table to
+drift.
+
+**C3-4 — the live loop, confinement, combined main.** `bel_rt_loop_host_*`
+feeds the live inbox and pumps the loop; the serve tick advances it between
+requests. The compiled server confines **itself** with Landlock, and the
+startup order is pinned **bind, confine, accept**: the listener exists before
+the ruleset is applied (so the ruleset needs no bind rule), and no request is
+accepted before confinement. A runloop+routes program gets one combined main:
+`--serve` hosts the live loop and answers routes, otherwise the baked trace
+replays.
+
+**C3-5 — parity and audit.** `TestServeParity` drives the compiled serve and
+the interpreter's `belay serve` through real loopback sockets and compares
+canonicalized wire bytes. For the three sequences both tiers answer — public
+`/health`, `/me` with a valid token, `/me` with a bogus token — the status
+line, sorted headers, and body are byte-identical (with `Date`/`Connection`
+dropped because they are transport bookkeeping, not the program's contract).
+The C-3 serve surfaces join the C-1 audit; the audit artifact is outside the
+repository and is never staged.
+
+**The named limitation, stated plainly:** `identity.login` is **not compiled**.
+The login route stays interpreter-only. What is proven is the seam beneath it:
+the opaque session store primitive is shared by both tiers, so each tier mints
+its own token and then serves its own `Principal` route with it. Rotated-token
+parity is proven per tier. The compiled serve is also the ScratchDB demo tier:
+a live loop with a mapped database is refused with `E_RUNLOOP_RUNTIME` (a
+second db client would contend with the loop's own Gym), and real-data C
+bindings remain future work. The only other `E_RUNLOOP_RUNTIME` case is `serve`
+refusing a declared loop with no `--loop-events` stream — a loop with no
+producer would never receive an event.
+
+The C-2 memory model is unchanged underneath the serve tier: the request path
+allocates through the same arena/RC discipline, and the listener is a
+short-lived, fuel-bounded process. C-3 adds surface, not a new runtime policy.
 
 ## Status: MF (the multi-file arc — one construct, three consumers)
 
@@ -2884,8 +2954,8 @@ element for element. The test suite compares the two implementations directly.
 the sandboxed harness); channels are rejected too (`E_BUILD` "channels are
 interpreter-only at M27") because there is no C channel runtime; `NetCapability`
 compiles but any call reports "no network", exactly as the gym; the C backend
-does not emit routes as entry points (the interpreter runs them: RUN-1
-`--route`, RUN-2 `serve`, RUN-4 real data under self-Landlock); allocation is
+emits routes as entry points (the C3-3b route emission: the compiled `serve`
+answers the checker's route table over loopback HTTP); allocation is
 malloc-and-never-free for a short-lived, fuel-bounded process;
 and string rendering is byte-level and shared with the interpreter (M10 retired
 the old ASCII-only `strconv.Quote` limit). Real-data C runs and a virtual-tree
@@ -3066,8 +3136,9 @@ until a scheduler lands in M28. The proof fragment has no channel theory, so
 the round-trip law proves the helper's value contract while FIFO ordering and
 the `full`/`empty`/`closed` outcomes are runtime-tested. The C backend targets
 the same fragment and
-the same limits: no foreigns, no net, no channels, no routes as entry points,
-and no real-data bindings in v1. The foreign harness is out of process and
+the same limits: no foreigns, no net, no channels, and no real-data bindings in
+v1 (routes are compiled as entry points — the C3-3b route emission serves them
+over loopback HTTP). The foreign harness is out of process and
 enforces net absence and `cwd` scoping, but it does not yet map a virtual file
 tree into the sandbox (absolute paths are not confined), does not enforce
 per-endpoint net grants, and has no in-process trusted tier. Capability
@@ -3766,8 +3837,8 @@ Lean-formalizable kernel behind it is not built yet.
 - The C backend has the same entry restriction and the same fragment. Foreigns
   are rejected at build time (`E_BUILD`), channels are rejected too
   (`E_BUILD` "channels are interpreter-only at M27"), `NetCapability` compiles
-  but its first call reports "no network", routes are not emitted as entry
-  points, allocated values are never freed (the process is short-lived and
+  but its first call reports "no network", routes are emitted as entry points
+  (the compiled serve answers them), allocated values are never freed (the process is short-lived and
   fuel-bounded), and string rendering is ASCII-faithful `strconv.Quote`
   (non-ASCII bytes are escaped bytewise). Real-data C runs and the virtual
   tree mapping are future work. A missing C compiler makes `belay build` exit
