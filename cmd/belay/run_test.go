@@ -42,8 +42,15 @@ func TestRunDemoHappyPath(t *testing.T) {
 	if !strings.HasSuffix(stdout, "\n8\n") {
 		t.Fatalf("stdout = %q, want the rendered final value 8", stdout)
 	}
-	if got := strings.Count(strings.TrimSuffix(stdout, "\n"), "\n"); got != 7 {
-		t.Fatalf("effect lines = %d, want 7\nstdout = %q", got, stdout)
+	// C1-3a: the entry binder mints the canonical `mint:` receipt ahead of the
+	// program's effects (both tiers, cross-tier parity). The output is now the
+	// mint line, 7 effect lines, and the final value; TrimSuffix drops the final
+	// newline, leaving 8 separators.
+	if !strings.HasPrefix(stdout, "mint: h=1 role=Teacher user=t1 school=sch1 write=0 exp=0\n") {
+		t.Fatalf("stdout = %q, want the entry mint receipt first", stdout)
+	}
+	if got := strings.Count(strings.TrimSuffix(stdout, "\n"), "\n"); got != 8 {
+		t.Fatalf("lines before the final value = %d, want 8\nstdout = %q", got, stdout)
 	}
 }
 
@@ -91,8 +98,14 @@ fn main(p: Principal<Student>, db: DbCapability<Int>) -> Int
 	if code != 4 {
 		t.Fatalf("exit = %d, want 4 (stderr %q)", code, stderr)
 	}
-	if stdout != "" {
-		t.Fatalf("stdout = %q, want empty", stdout)
+	// C1-3a: the entry binder mints the Principal receipt before the body runs,
+	// so the mint line legitimately precedes the fuel exit. The binder is
+	// identity infrastructure, not program work, and charges no fuel; `spin(1)`
+	// then exhausts the budget before producing any effect. Adapting to the real
+	// behavior here, not weakening it: the fuel stop still wins the exit code.
+	wantMint := "mint: h=1 role=Student user=s1 school= write=0 exp=0\n"
+	if stdout != wantMint {
+		t.Fatalf("stdout = %q, want the entry mint receipt %q", stdout, wantMint)
 	}
 	err := decodeErr(t, stderr)
 	if err.Code != "E_FUEL" {

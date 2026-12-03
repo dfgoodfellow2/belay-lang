@@ -1,0 +1,13 @@
+module identity_entry exposing ()
+# identity_entry.belay — the C1-3a minimal identity program as a differential
+# fixture. It is the smallest program whose output witnesses the harness
+# boundary: the mint receipt, the rendered Principal, and the returned Int.
+# The receipt is evidence, not a debug aid.
+
+role Student
+
+fn main(p: Principal<Student>, out: PrintCapability) -> Int
+{
+  let _ = out.print(p)
+  0
+}

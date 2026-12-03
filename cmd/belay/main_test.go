@@ -963,9 +963,17 @@ func TestRunInterfaceTypedEntry(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
+	// C1-3a: the entry binder mints a Principal receipt before the body runs, so
+	// the default output carries the canonical `mint:` line ahead of the result.
+	// Both tiers print it (cross-tier parity); the receipt is evidence, not an
+	// effect, so the scoped count remains the final line.
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "mint: h=1 role=Student user=s1 school= write=0 exp=0") {
+		t.Fatalf("stdout = %q, want the entry mint receipt then the result", stdout)
+	}
 	// M36b: the student scope sees 4 rows (s1 owns 1-4); the scoped count is
 	// the honest result, not a regression from the unscoped 10.
-	if strings.TrimSpace(stdout) != "4" {
+	if lines[1] != "4" {
 		t.Errorf("stdout = %q, want the student scoped count 4", stdout)
 	}
 }

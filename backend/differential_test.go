@@ -2,6 +2,8 @@ package backend
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -40,6 +42,7 @@ var differentialFixtures = []string{
 	"arena_alloc.belay",
 	"arena_preamble.belay",
 	"arena_containers.belay",
+	"identity_entry.belay",
 }
 
 // differentialProjects are multi-file project fixtures under
@@ -204,6 +207,149 @@ func TestIdentityReceiptParity(t *testing.T) {
 			} {
 				if !strings.Contains(got, line) {
 					t.Errorf("identity output missing %q:\n%s", line, got)
+				}
+			}
+		})
+	}
+}
+
+// sortedForeignNames returns the program's declared foreign names in the
+// sorted order both tiers use for their preamble (`belay run`'s sortedKeys and
+// the compiled emitter's foreignPreambleNames).
+func sortedForeignNames(prog *interp.Program) []string {
+	names := make([]string, 0, len(prog.Foreigns))
+	for name := range prog.Foreigns {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// foreignDemoHash returns the lowercase-hex SHA-256 of the fixture foreign
+// binary. It is the audit pin the compiled tier enforces before exec.
+func foreignDemoHash(t *testing.T, bin string) string {
+	t.Helper()
+	body, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("read foreign demo: %v", err)
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// runInterpretedForeign runs src with the harness installed, writing the
+// mapped foreigns' audit lines in sorted-name order BEFORE RunEntry. That is
+// the order `belay run` writes and the order emitMain lowers: preamble, then
+// the principal mint receipt, then the body. Without the preamble here the
+// interpreter would differ from the compiled tier by a whole line.
+func runInterpretedForeign(t *testing.T, src string, seed int64) string {
+	t.Helper()
+	sources := []construct.Source{{Name: "identity_foreign.belay", Src: []byte(src)}}
+	p := check.LoadProject(sources)
+	if errs := p.AllErrors(); len(errs) > 0 {
+		t.Fatalf("check: %v", errs)
+	}
+	prog, lerr := interp.LoadProgram(p.Program)
+	if lerr != nil {
+		t.Fatalf("load: %v", lerr)
+	}
+	prog.SetFieldObligations(projectObligations(p))
+	bin := foreignDemo(t)
+	pin := foreignDemoHash(t, bin)
+	var out bytes.Buffer
+	gym := interp.NewGym(seed, &out)
+	h := &interp.Harness{
+		Binaries:           map[string]string{"ping": bin},
+		Enforce:            false,
+		Timeout:            interp.DefaultForeignTimeout,
+		ExpectedBinaryHash: map[string]string{"ping": pin},
+	}
+	gym.SetForeignHarness(h)
+	for _, name := range sortedForeignNames(prog) {
+		if !h.Has(name) {
+			continue
+		}
+		for _, line := range h.Records(prog.Foreigns[name]) {
+			fmt.Fprintln(&out, line)
+		}
+	}
+	in := interp.New(prog, gym, interp.Options{})
+	v, rerr := in.RunEntry()
+	if rerr != nil {
+		t.Fatalf("run: %v", rerr)
+	}
+	fmt.Fprintln(&out, interp.Render(v))
+	return out.String()
+}
+
+// runCompiledForeign is the native half of the foreign differential: construct
+// the program, emit its foreign declaration tables with the demo binary's real
+// digest as the pin, build, and run. The pin is enforced by the harness body,
+// not by emission; TestForeignPinRefusal and TestBuildForeignPinRefusal cover
+// the refusal path (both tiers), so this test only needs the honest pin.
+func runCompiledForeign(t *testing.T, src string, seed int64) string {
+	t.Helper()
+	requireCC(t)
+	sources := []construct.Source{{Name: "identity_foreign.belay", Src: []byte(src)}}
+	p := check.LoadProject(sources)
+	if errs := p.AllErrors(); len(errs) > 0 {
+		t.Fatalf("check: %v", errs)
+	}
+	bin := foreignDemo(t)
+	pin := foreignDemoHash(t, bin)
+	fc := &ForeignConfig{
+		Specs: map[string]ForeignSpec{
+			"ping": {Name: "ping", Binary: bin, ExpectedSHA256: pin},
+		},
+		Enforce: false,
+		Timeout: interp.DefaultForeignTimeout,
+	}
+	csrc, err := EmitProgramWithForeigns(p.Program, seed, projectObligations(p), projectInstantiations(p), fc)
+	if err != nil {
+		t.Fatalf("EmitProgramWithForeigns: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "prog")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v\nC source:\n%s", err, csrc)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run compiled: %v\nstderr: %s\nC source:\n%s", err, stderr.String(), csrc)
+	}
+	return stdout.String()
+}
+
+// TestDifferentialForeign is C1-3b: identity and a foreign seam cross tiers.
+// The program binds a Principal, calls the mapped `ping` foreign, and returns
+// its Tainted<Bool>; both tiers must emit the harness preamble, the mint
+// receipt, the rendered Principal, and the rendered Bool in byte-identical
+// order at both seeds. Pin and timeout refusals are covered by C1-2's
+// TestForeignPinRefusal (harness) and TestBuildForeignPinRefusal (build door).
+func TestDifferentialForeign(t *testing.T) {
+	requireCC(t)
+	srcBytes, err := os.ReadFile(filepath.Join("testdata", "differential", "identity_foreign.belay"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	src := string(srcBytes)
+	for _, seed := range []int64{1, 42} {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			want := runInterpretedForeign(t, src, seed)
+			got := runCompiledForeign(t, src, seed)
+			if got != want {
+				t.Fatalf("foreign differential diverged:\n--- interpreted ---\n%q\n--- compiled ---\n%q", want, got)
+			}
+			for _, line := range []string{
+				"harness: foreign ping tier=sandboxed ",
+				"mint: h=1 role=Student user=s1 school= write=0 exp=0\n",
+				"<principal Student>\n",
+				"true\n",
+			} {
+				if !strings.Contains(got, line) {
+					t.Errorf("foreign output missing %q:\n%s", line, got)
 				}
 			}
 		})

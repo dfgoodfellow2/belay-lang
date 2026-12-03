@@ -1,0 +1,17 @@
+module identity_foreign exposing ()
+# identity_foreign.belay — identity and a foreign seam in one program.
+# The entry binds a Principal (mint receipt + rendered Principal), then calls
+# the mapped `ping` foreign; the foreign returns Tainted<Bool> and the entry
+# returns it, exactly as testdata/foreign_ping.belay does. Both tiers must
+# print the preamble, the receipt, the principal, and the rendered Bool in the
+# same order and with the same bytes.
+
+role Student
+
+foreign ping() -> Bool
+
+fn main(p: Principal<Student>, out: PrintCapability) -> Tainted<Bool>
+{
+  let _ = out.print(p)
+  ping()
+}
