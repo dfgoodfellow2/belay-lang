@@ -180,13 +180,32 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 			"the compiled binary replays one deterministic trace against one loop")
 	}
 
+	// C3-3b-ii: a program that declares routes is served, not run. The route
+	// plan is derived BEFORE entry resolution because a route-only program has
+	// no `main` fn and no loop: asking prog.Entry() would refuse it with
+	// E_NO_MAIN (the very refusal this increment lifts). The plan is the same
+	// table the interpreter dispatches over (Program.Routes), so the C table and
+	// the checked routes are one inventory.
+	serveRoutes := len(prog.Routes) > 0
+	routeOnly := serveRoutes && prog.Fns["main"] == nil && len(prog.Runloops) == 0
+	var rpPlan *routePlan
+	if serveRoutes {
+		rp, rerr := deriveRoutePlan(prog)
+		if rerr != nil {
+			return "", rerr
+		}
+		rpPlan = rp
+	}
+
 	// A runloop program's entry is its loop, not a `main` fn. Resolving
 	// prog.Entry() here would demand a function such a program does not have
 	// (E_NO_MAIN), so the entry binding is derived only for a plain program.
-	// The loop lowering below owns the main instead.
+	// The loop lowering below owns the main instead. A route-only program has
+	// the same shape: the socket is its entry, and emitting the serve main
+	// below owns it.
 	var entry *interp.Func
 	var caps []capParam
-	if len(prog.Runloops) == 0 {
+	if len(prog.Runloops) == 0 && !routeOnly {
 		e, eerr := prog.Entry()
 		if eerr != nil {
 			return "", eerr
@@ -247,7 +266,8 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	// occurrence emitted here.
 	summaries := summarizeRC(prog)
 
-	wrappers := collectNamespaces(prog.Order)
+	routeFns := routeBodyFns(rpPlan)
+	wrappers := collectNamespaces(append(append([]*interp.Func(nil), prog.Order...), routeFns...))
 	checks := make(map[string]bool, len(obs))
 	for _, o := range obs {
 		checks[obligationKey(o.Function, o.Construction, o.Field, o.Line, o.Col)] = true
@@ -266,9 +286,19 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	// filesystem sandbox before bel_gym_init, and its main therefore needs
 	// argv. strcmp is the only libc call the generated unit adds. With no
 	// foreign config the prelude is byte-identical to the pre-C1-2 output.
+	//
+	// C3-3b-ii: a route-only program's main parses `--port` (atoi/strcmp) and
+	// prints the listening address, so it needs <string.h> and <stdlib.h>.
+	// Neither include is emitted for a plain program, so every golden C file
+	// stays byte-identical.
 	var foreignDecls map[string]string
-	if fc != nil {
+	needString := fc != nil || routeOnly
+	needStdlib := routeOnly
+	if needString {
 		b.WriteString("#include <string.h>\n")
+	}
+	if needStdlib {
+		b.WriteString("#include <stdlib.h>\n")
 	}
 	b.WriteString("\n")
 
@@ -290,7 +320,15 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		fmt.Fprintf(&b, "static bel_val %s(bel_gym *g, int line, int col%s);\n",
 			fnCName(fn.Name), paramDecls(len(fn.Params)))
 	}
-	if len(prog.Order) > 0 && len(wrappers) > 0 {
+	// C3-3b-ii: every route body is a same-file fn the dispatch wrapper calls,
+	// so it is forward-declared beside the ordinary fns.
+	if rpPlan != nil {
+		for _, re := range rpPlan.routes {
+			fmt.Fprintf(&b, "static bel_val %s(bel_gym *g, int line, int col%s);\n",
+				re.bodyCName, paramDecls(len(re.route.Fn.Params)))
+		}
+	}
+	if (len(prog.Order) > 0 || (rpPlan != nil && len(rpPlan.routes) > 0)) && len(wrappers) > 0 {
 		b.WriteString("\n")
 	}
 	for _, ns := range wrappers {
@@ -309,6 +347,15 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet, foreignDecls, summaries)
 	}
 
+	// C3-3b-ii: the route bodies. Each is a normal emitted fn (same call-entry
+	// tick, fuel, and depth as the interpreter's `invoke`); the wrapper below
+	// forwards the dispatcher-bound parameters positionally.
+	if rpPlan != nil {
+		for _, re := range rpPlan.routes {
+			emitFn(&b, prog, re.route.Fn, re.bodyCName, mono, checkSet, foreignDecls, summaries)
+		}
+	}
+
 	for _, ns := range wrappers {
 		fmt.Fprintf(&b, "static bel_val %s(bel_gym *g, int line, int col, bel_val *args, int nargs) {\n",
 			ns.cname)
@@ -316,6 +363,12 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		fmt.Fprintf(&b, "  return bel_rt_type_namespace(g, %s, %s, line, col);\n",
 			cString(ns.head), cString(ns.method))
 		b.WriteString("}\n\n")
+	}
+
+	// C3-3b-ii: the dispatch wrappers and the table name the emitted bodies, so
+	// they follow the bodies and precede the entry the program actually gets.
+	if rpPlan != nil {
+		emitRouteWrappersAndTable(&b, rpPlan)
 	}
 
 	// A runloop program's main is the lowering's: the arm table, the init
@@ -332,6 +385,15 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		if err := emitLoopMain(&b, prog, ll, events, seed, foreignDecls, foreignPreambleNames(prog, fc)); err != nil {
 			return "", err
 		}
+		return b.String(), nil
+	}
+
+	// A route-only program's entry is the socket: the serve main opens the
+	// listener and hands the emitted table to the landed dispatcher. A program
+	// with both a `main` and routes keeps its ordinary main (the table above is
+	// additive; the serve tier links it in the next chain step).
+	if routeOnly {
+		emitRouteServeMain(&b, rpPlan, seed, foreignDecls, foreignPreambleNames(prog, fc))
 		return b.String(), nil
 	}
 

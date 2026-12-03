@@ -343,6 +343,16 @@ func argPrincipal(kind, method string, args []Value, idx, line, col int) (Princi
 	return p, nil
 }
 
+// SessionState reports the state text of a `Session<State>` parameter and
+// whether the type is a session at all. It is the exported form of the
+// classifier the binder uses, so the compiled route table and the interpreter
+// derive the same `Session<...>` binding from one rule. A bare Session (no
+// state) is Guest; a non-session is "".
+func SessionState(t *syntax.Type) string {
+	s, _ := sessionState(t)
+	return s
+}
+
 // sessionState extracts the state argument of a `Session<State>` parameter. A
 // bare Session (no state) is Guest.
 func sessionState(t *syntax.Type) (string, bool) {
