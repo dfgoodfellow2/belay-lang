@@ -30,18 +30,12 @@ func runloopDoorRefusal(project *check.Project, door string) *belayerr.Err {
 	}
 	switch door {
 	case "build":
-		return &belayerr.Err{
-			Code: belayerr.ERunloopRuntime,
-			Line: rl.Line,
-			Col:  rl.Col,
-			Msg:  "runloop `" + rl.Name + "`: build does not compile runloops yet",
-			Hints: []string{
-				"the runloop lowering is a later chain link in the C tier (identity landed at C1-1; the loop follows the subprocess harness, C1-2)",
-				"`belay run --events <file>` replays a finite trace through the interpreter",
-				"`belay serve --loop-events <file>` hosts the loop against a live append-only stream",
-				"`belay check` stays green: it validates every runloop row (IT5-1c)",
-			},
-		}
+		// CS-2-ii: build now lowers a runloop — the emitter owns the loop main
+		// (the arm table, the init wrapper, and the baked trace) — so this door
+		// no longer refuses one. Serve keeps its own refusal because a hosted
+		// loop needs a durable --loop-events stream; serveLoopPlan names that
+		// requirement after the same shared gate.
+		return nil
 	}
 	return nil
 }

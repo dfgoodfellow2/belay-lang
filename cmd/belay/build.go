@@ -13,6 +13,7 @@ import (
 
 	"github.com/belay-lang/belay/backend"
 	"github.com/belay-lang/belay/check"
+	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 )
 
@@ -66,8 +67,9 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	foreignTimeout := fs.Duration("foreign-timeout", interp.DefaultForeignTimeout, "per-call foreign timeout baked into the compiled binary")
 	foreignEnv := foreignEnvFlag{}
 	fs.Var(foreignEnv, "foreign-env", "forward KEY=VALUE to TRUSTED foreigns in the compiled harness (repeatable; the value is baked into the binary)")
+	events := fs.String("events", "", "JSONL event trace baked into the compiled loop main: one {variant,fields} object per line (Shutdown is appended when absent)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [--foreign NAME=path]... [--foreign-timeout 5s] [--foreign-env KEY=VALUE]... [--no-enforce] [source ...] -o out\n")
+		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [--events FILE] [--foreign NAME=path]... [--foreign-timeout 5s] [--foreign-env KEY=VALUE]... [--no-enforce] [source ...] -o out\n")
 	}
 	if err := fs.Parse(reorderBuildArgs(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -114,12 +116,48 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, errs)
 		return 2
 	}
-	// IT5-2b-iii: `run` executes a runloop now; build still has no C lowering
-	// for one, so it refuses after the shared gate and before lowering. The
-	// backend's E_BUILD surface is unaffected: this is the door's own refusal.
-	if e := runloopDoorRefusal(project, "build"); e != nil {
-		writeDiagnostics(stderr, e)
-		return 2
+	// IT5-2b-iii: `run` executes a runloop and CS-2-ii makes build lower one:
+	// the loop main carries the arm table, the init wrapper, and the baked
+	// trace. The one-loop rule and the trace itself are applied below, before
+	// lowering, so a program with an undefined interleaving or an unreadable
+	// trace never produces a binary.
+
+	// CS-2-ii: a runloop program's entry is its loop, not a `main` fn. Load
+	// the resolved program once to apply v1's one-loop rule and to read the
+	// trace; the emitter loads the same construct again for lowering.
+	var loopEvents []interp.RawLoopEvent
+	if project.Program != nil {
+		prog, lerr := interp.LoadProgram(project.Program)
+		if lerr != nil {
+			writeDiagnostics(stderr, lerr)
+			return 2
+		}
+		if len(prog.Runloops) > 1 {
+			names := make([]string, len(prog.Runloops))
+			for i, rl := range prog.Runloops {
+				names[i] = "`" + rl.Name + "`"
+			}
+			writeDiagnostics(stderr, belayerr.Build(1, 1,
+				fmt.Sprintf("the program declares %d runloops; v1 builds one loop per program", len(prog.Runloops)),
+				"declared runloops: "+strings.Join(names, ", "),
+				"split them into separate programs; a program's entry is its one runloop",
+				"the compiled binary replays one deterministic trace against one loop"))
+			return 2
+		}
+		if len(prog.Runloops) == 1 {
+			ev, eerr := readRunloopEvents(*events, prog.Runloops[0])
+			if eerr != nil {
+				writeDiagnostics(stderr, eerr)
+				return 2
+			}
+			loopEvents = ev
+		} else if *events != "" {
+			writeDiagnostics(stderr, belayerr.Build(1, 1,
+				"--events "+*events+": the program declares no runloop",
+				"a trace is replayed against one declared runloop; this program has no consumer for it",
+				"omit --events for a plain program"))
+			return 2
+		}
 	}
 
 	// C1-2b: a mapping for an undeclared foreign is a typo, not a plan. Reject
@@ -162,7 +200,7 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	cSource, berr := backend.EmitProgramWithForeigns(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project), foreignConfig)
+	cSource, berr := backend.EmitProgramWithForeignsAndEvents(project.Program, *seed, projectFieldObligations(project), projectInstantiations(project), foreignConfig, loopEvents)
 	if berr != nil {
 		writeDiagnostics(stderr, berr)
 		return 2
@@ -281,7 +319,8 @@ func reorderBuildArgs(args []string) []string {
 		case "-o", "--seed", "-seed",
 			"--foreign", "-foreign",
 			"--foreign-timeout", "-foreign-timeout",
-			"--foreign-env", "-foreign-env":
+			"--foreign-env", "-foreign-env",
+			"--events", "-events":
 			return true
 		}
 		return false
@@ -292,6 +331,7 @@ func reorderBuildArgs(args []string) []string {
 			"--foreign=", "-foreign=",
 			"--foreign-timeout=", "-foreign-timeout=",
 			"--foreign-env=", "-foreign-env=",
+			"--events=", "-events=",
 		} {
 			if strings.HasPrefix(a, prefix) {
 				return true

@@ -849,9 +849,12 @@ func TestLoopFoldResultOther(t *testing.T) {
 }
 
 // TestLoopRunTwoEvents pins the runloop fold: init once, two events through
-// their arms, ok folds state forward (0+5=5, 5+7=12), err would freeze it, and
-// the per-event records carry the handler's fuel (one call-entry tick; the
-// test arms tick nothing else). The outcome prints after the handler effects.
+// their arms, ok folds state forward (0+5=5, 5+7=12), err would freeze it. The
+// runner charges no call-entry tick — the emitted handler fn's own bel_enter is
+// that tick — and these hand-written arms call bel_enter nowhere, so they
+// report 0 fuel. That is the arms' actual behavior, pinned honestly (CS-2-ii
+// removed the double charge at the source). The outcome prints after the
+// handler effects.
 func TestLoopRunTwoEvents(t *testing.T) {
 	stdout, stderr, code := runSchedulerHarness(t, "loop")
 	if code != 0 {
@@ -861,11 +864,11 @@ func TestLoopRunTwoEvents(t *testing.T) {
 		"handler: add state=0 payload=5",
 		"handler: add state=5 payload=7",
 		"runloop: orders",
-		"event: Placed ok fuel 1 principal -",
-		"event: Paid ok fuel 1 principal -",
+		"event: Placed ok fuel 0 principal -",
+		"event: Paid ok fuel 0 principal -",
 		"drained: 0",
 		"settled: 0",
-		"outcome n=2 drained=0 settled=0 ok=1,1 fuel=1,1",
+		"outcome n=2 drained=0 settled=0 ok=1,1 fuel=0,0",
 	}, "\n") + "\n"
 	if stdout != want {
 		t.Fatalf("loop output:\n%s\nwant:\n%s", stdout, want)
@@ -875,7 +878,8 @@ func TestLoopRunTwoEvents(t *testing.T) {
 // TestLoopPerEventMint pins the pure per-event mint: the runtime appends one
 // invisible identity row and prepends it as payloads[0]; the receipt is NOT
 // printed (interp.principalForRole is a pure builder), and the outcome records
-// the role. The handler sees h=1 and Student; the table grew by one.
+// the role. The handler sees h=1 and Student; the table grew by one. The arm
+// calls bel_enter nowhere, so its fuel is 0 (the runner charges none).
 func TestLoopPerEventMint(t *testing.T) {
 	stdout, stderr, code := runSchedulerHarness(t, "loop_role")
 	if code != 0 {
@@ -884,10 +888,10 @@ func TestLoopPerEventMint(t *testing.T) {
 	want := strings.Join([]string{
 		"handler: principal h=1 role=Student state=0 payload=3",
 		"runloop: orders",
-		"event: Placed ok fuel 1 principal Student",
+		"event: Placed ok fuel 0 principal Student",
 		"drained: 0",
 		"settled: 0",
-		"outcome n=1 drained=0 settled=0 ok=1 fuel=1 principals=1",
+		"outcome n=1 drained=0 settled=0 ok=1 fuel=0 principals=1",
 	}, "\n") + "\n"
 	if stdout != want {
 		t.Fatalf("loop_role output:\n%s\nwant:\n%s", stdout, want)
@@ -898,7 +902,8 @@ func TestLoopPerEventMint(t *testing.T) {
 }
 
 // TestLoopBoundedDrain pins the drain: an event queued behind Shutdown is
-// still handled FIFO (state continues 1+2=3) and counted once.
+// still handled FIFO (state continues 1+2=3) and counted once. The hand-written
+// arms tick nothing, so each record's fuel is 0.
 func TestLoopBoundedDrain(t *testing.T) {
 	stdout, stderr, code := runSchedulerHarness(t, "loop_drain")
 	if code != 0 {
@@ -908,8 +913,8 @@ func TestLoopBoundedDrain(t *testing.T) {
 		"handler: add state=0 payload=1",
 		"handler: add state=1 payload=2",
 		"runloop: orders",
-		"event: A ok fuel 1 principal -",
-		"event: B ok fuel 1 principal -",
+		"event: A ok fuel 0 principal -",
+		"event: B ok fuel 0 principal -",
 		"drained: 1",
 		"settled: 0",
 		"outcome n=2 drained=1 settled=0 ok=1,1",
@@ -941,6 +946,7 @@ func TestLoopDrainExceeded(t *testing.T) {
 
 // TestLoopOutcomeOrdering pins the byte-parity hinge: handler effects print
 // BEFORE the buffered runloop header/records (renderRunloopOutcome ordering).
+// The arm ticks nothing, so its fuel is 0.
 func TestLoopOutcomeOrdering(t *testing.T) {
 	stdout, stderr, code := runSchedulerHarness(t, "loop_order")
 	if code != 0 {
@@ -949,7 +955,7 @@ func TestLoopOutcomeOrdering(t *testing.T) {
 	want := strings.Join([]string{
 		"handler: add state=0 payload=9",
 		"runloop: orders",
-		"event: Placed ok fuel 1 principal -",
+		"event: Placed ok fuel 0 principal -",
 		"drained: 0",
 		"settled: 0",
 	}, "\n") + "\n"

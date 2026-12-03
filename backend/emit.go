@@ -91,7 +91,7 @@ func EmitWithInstantiations(src []byte, f *syntax.File, seed int64, obs []interp
 // construct the checker consumed, so the emitted program and the checked
 // program are one resolved program.
 func EmitProgram(cp *construct.Program, seed int64, obs []interp.FieldObligation, insts []Instantiation) (string, error) {
-	return emitConstruct(cp, seed, obs, true, insts, nil)
+	return emitConstruct(cp, seed, obs, true, insts, nil, nil)
 }
 
 func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation) (string, error) {
@@ -99,10 +99,14 @@ func emit(src []byte, f *syntax.File, seed int64, obs []interp.FieldObligation, 
 	if f != nil && f.Module != nil {
 		name = f.Module.Name + ".belay"
 	}
-	return emitConstruct(construct.Construct([]construct.Source{{Name: name, Src: src}}, "demo"), seed, obs, summaryKnown, insts, nil)
+	return emitConstruct(construct.Construct([]construct.Source{{Name: name, Src: src}}, "demo"), seed, obs, summaryKnown, insts, nil, nil)
 }
 
-func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation, fc *ForeignConfig) (string, error) {
+// emitConstruct lowers one resolved program. events is the runloop trace the
+// build door read from --events; it is baked into the loop main as typed
+// payload locals. A non-runloop program ignores it (the door never supplies one
+// for such a program).
+func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligation, summaryKnown bool, insts []Instantiation, fc *ForeignConfig, events []interp.RawLoopEvent) (string, error) {
 	prog, lerr := interp.LoadProgram(cp)
 	if lerr != nil {
 		return "", lerr
@@ -160,56 +164,80 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		}
 	}
 
-	entry, eerr := prog.Entry()
-	if eerr != nil {
-		return "", eerr
-	}
-	if len(entry.TypeParams) > 0 {
-		return "", belayerr.Build(entry.Line, entry.Col,
-			"the entry point cannot be generic",
-			"a monomorphized function needs a concrete instantiation, and the entry has none",
-			"make `main` a monomorphic fn that calls the generic helper",
-			"or run the program with `belay run`")
+	// v1 builds one loop per program: two declarations have no defined
+	// interleaving, so the honest refusal names every loop instead of picking
+	// one. This is the same rule the interpreter's run door enforces; the
+	// compiled binary replays one deterministic trace against one loop.
+	if len(prog.Runloops) > 1 {
+		names := make([]string, len(prog.Runloops))
+		for i, rl := range prog.Runloops {
+			names[i] = "`" + rl.Name + "`"
+		}
+		return "", belayerr.Build(1, 1,
+			"the program declares "+strconv.Itoa(len(prog.Runloops))+" runloops; v1 builds one loop per program",
+			"declared runloops: "+strings.Join(names, ", "),
+			"split them into separate programs; a program's entry is its one runloop",
+			"the compiled binary replays one deterministic trace against one loop")
 	}
 
-	caps := make([]capParam, len(entry.Params))
-	for i, p := range entry.Params {
-		// C1-1b: identity lowers. The entry binder mints the Principal the
-		// annotation declares, through the runtime's monotonic mint — the same
-		// value the interpreter binds. The role/write split comes from the SAME
-		// exported accessors the interpreter uses, so the two tiers cannot drift.
-		if role, isPrincipal := interp.PrincipalRole(p.Type); isPrincipal {
-			caps[i] = capParam{
-				principal: true,
-				role:      role,
-				write:     interp.PrincipalWrite(p.Type),
-				label:     typeLabel(p.Type),
+	// A runloop program's entry is its loop, not a `main` fn. Resolving
+	// prog.Entry() here would demand a function such a program does not have
+	// (E_NO_MAIN), so the entry binding is derived only for a plain program.
+	// The loop lowering below owns the main instead.
+	var entry *interp.Func
+	var caps []capParam
+	if len(prog.Runloops) == 0 {
+		e, eerr := prog.Entry()
+		if eerr != nil {
+			return "", eerr
+		}
+		if len(e.TypeParams) > 0 {
+			return "", belayerr.Build(e.Line, e.Col,
+				"the entry point cannot be generic",
+				"a monomorphized function needs a concrete instantiation, and the entry has none",
+				"make `main` a monomorphic fn that calls the generic helper",
+				"or run the program with `belay run`")
+		}
+		entry = e
+		caps = make([]capParam, len(entry.Params))
+		for i, p := range entry.Params {
+			// C1-1b: identity lowers. The entry binder mints the Principal the
+			// annotation declares, through the runtime's monotonic mint — the same
+			// value the interpreter binds. The role/write split comes from the SAME
+			// exported accessors the interpreter uses, so the two tiers cannot drift.
+			if role, isPrincipal := interp.PrincipalRole(p.Type); isPrincipal {
+				caps[i] = capParam{
+					principal: true,
+					role:      role,
+					write:     interp.PrincipalWrite(p.Type),
+					label:     typeLabel(p.Type),
+				}
+				continue
 			}
-			continue
+			kind, ok := prog.CapabilityKind(p.Type)
+			if !ok {
+				return "", belayerr.Build(entry.Line, entry.Col,
+					fmt.Sprintf("cannot build `%s`: parameter `%s` has type `%s`",
+						entry.Name, p.Name, typeLabel(p.Type)),
+					"the gym can bind capability and Principal parameters only",
+					"declare the entry point with capability parameters, or run the program with `belay run`")
+			}
+			if kind == "chan" {
+				return "", belayerr.Build(entry.Line, entry.Col,
+					"channels are a later chain link (the C tier does not implement them yet)",
+					fmt.Sprintf("entry parameter `%s` binds the channel capability `%s`", p.Name, typeLabel(p.Type)),
+					"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
+					"run the program with `belay run`")
+			}
+			if kind == "spawn" {
+				return "", belayerr.Build(entry.Line, entry.Col,
+					"tasks are a later chain link (the C tier does not implement them yet)",
+					fmt.Sprintf("entry parameter `%s` binds the task capability `%s`", p.Name, typeLabel(p.Type)),
+					"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
+					"run the program with `belay run`")
+			}
+			caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 		}
-		kind, ok := prog.CapabilityKind(p.Type)
-		if !ok {
-			return "", belayerr.Build(entry.Line, entry.Col,
-				fmt.Sprintf("cannot build `%s`: parameter `%s` has type `%s`",
-					entry.Name, p.Name, typeLabel(p.Type)),
-				"the gym can bind capability and Principal parameters only",
-				"declare the entry point with capability parameters, or run the program with `belay run`")
-		}
-		if kind == "chan" {
-			return "", belayerr.Build(entry.Line, entry.Col,
-				"channels are a later chain link (the C tier does not implement them yet)",
-				fmt.Sprintf("entry parameter `%s` binds the channel capability `%s`", p.Name, typeLabel(p.Type)),
-				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
-				"run the program with `belay run`")
-		}
-		if kind == "spawn" {
-			return "", belayerr.Build(entry.Line, entry.Col,
-				"tasks are a later chain link (the C tier does not implement them yet)",
-				fmt.Sprintf("entry parameter `%s` binds the task capability `%s`", p.Name, typeLabel(p.Type)),
-				"the compiled tier lands in chain order: identity, then the subprocess harness (C1-2), then channels and tasks",
-				"run the program with `belay run`")
-		}
-		caps[i] = capParam{kind: kind, label: interp.CapabilityLabel(p.Type)}
 	}
 
 	mono, copies := planMonomorphization(prog, insts)
@@ -288,6 +316,23 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		fmt.Fprintf(&b, "  return bel_rt_type_namespace(g, %s, %s, line, col);\n",
 			cString(ns.head), cString(ns.method))
 		b.WriteString("}\n\n")
+	}
+
+	// A runloop program's main is the lowering's: the arm table, the init
+	// wrapper, and the baked trace. It replaces the plain entry main (which a
+	// runloop program does not have).
+	if len(prog.Runloops) == 1 {
+		ll, derr := deriveRunloop(0, prog, prog.Runloops[0])
+		if derr != nil {
+			return "", derr
+		}
+		if err := emitRunloopLowering(&b, prog, ll); err != nil {
+			return "", err
+		}
+		if err := emitLoopMain(&b, prog, ll, events, seed, foreignDecls, foreignPreambleNames(prog, fc)); err != nil {
+			return "", err
+		}
+		return b.String(), nil
 	}
 
 	emitMain(&b, entry, caps, seed, foreignDecls, foreignPreambleNames(prog, fc))

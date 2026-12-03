@@ -56,7 +56,16 @@ type ForeignConfig struct {
 // Emission is a pure function of the config, so a program with no foreigns (or
 // a build that passes nil) produces byte-identical C to the pre-C1-2 output.
 func EmitProgramWithForeigns(cp *construct.Program, seed int64, obs []interp.FieldObligation, insts []Instantiation, fc *ForeignConfig) (string, error) {
-	return emitConstruct(cp, seed, obs, true, insts, fc)
+	return emitConstruct(cp, seed, obs, true, insts, fc, nil)
+}
+
+// EmitProgramWithForeignsAndEvents is EmitProgramWithForeigns plus the
+// runloop trace the build door read from `--events`. The C differs from the
+// foreign-only form only when the program declares a runloop: the trace is
+// baked into the loop main as typed payload locals. A plain program ignores
+// events exactly as it ignores a ForeignConfig it does not use.
+func EmitProgramWithForeignsAndEvents(cp *construct.Program, seed int64, obs []interp.FieldObligation, insts []Instantiation, fc *ForeignConfig, events []interp.RawLoopEvent) (string, error) {
+	return emitConstruct(cp, seed, obs, true, insts, fc, events)
 }
 
 // emitForeignTables writes one static declaration table per declared foreign

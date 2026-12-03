@@ -91,13 +91,14 @@ Commands:
   verbs [--json | --markdown]  the machine-derived reference for every built-in
                         verb and primitive, derived from the dispatch tables
                         and Base registries; --markdown emits docs/BUILTINS.md
-  build [--seed N] [--foreign NAME=path]... [file] -o out
+  build [--seed N] [--events FILE] [--foreign NAME=path]... [file] -o out
                         parse, check, lower to C, and compile a native binary
                         with cc/gcc/clang; the binary's output is
                         byte-identical to ` + "`belay run --seed N`" + ` for the
-                        supported fragment (body operators and when
-                        included; declared foreigns run through the compiled
-                        harness, but the C tier still serves no routes/net)
+                        supported fragment (body operators, when, and one
+                        declared runloop; --events bakes its trace). Declared
+                        foreigns run through the compiled harness, but the C
+                        tier still serves no routes/net)
   telemetry [--json]    local summary of measured feedback: gate verdicts,
                         run-door outcomes, budget/cap events; zero egress, so
                         nothing is ever uploaded

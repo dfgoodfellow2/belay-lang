@@ -600,11 +600,14 @@ static const bel_loop_dispatch_entry *loop_find_arm(const bel_runloop_spec *spec
 }
 
 /* loop_dispatch is interp.runloopHandleEvent in C form. Order matters:
- *   fuel snapshot/zero -> call-entry tick -> per-event pure mint -> arm call ->
+ *   fuel snapshot/zero -> per-event pure mint -> arm call ->
  *   fuel restore + used delta -> fold.
- * interp.invoke charges one tick at entry, so the runner charges it here; the
- * emitted arm/init wrappers charge only their body's ticks. The mint is inside
- * the fuel window but charges nothing, exactly principalForRole. */
+ * WHY there is no call-entry tick here: interp.invoke charges exactly one tick
+ * per fn call, and the emitted handler fn opens with bel_enter at body start —
+ * that bel_enter IS the one tick. The runner must not add a second, or every
+ * compiled event charges one step more than the interpreter and the fuel
+ * column diverges. The mint is inside the fuel window but charges nothing,
+ * exactly principalForRole. */
 static void loop_dispatch(bel_gym *g, bel_sched *sched,
                           const bel_runloop_spec *spec,
                           const bel_loop_trace_event *tev, bel_val *state,
@@ -631,8 +634,8 @@ static void loop_dispatch(bel_gym *g, bel_sched *sched,
     rec->principal_role = arm->principal_role;
 
     bel_rt_sched_fuel_begin(sched, &mark);
-    /* interp.invoke's one call-entry tick, inside the fresh handler budget. */
-    bel_tick(g, spec->line, spec->col);
+    /* No call-entry tick: the emitted handler fn's own bel_enter at body start
+     * is interp.invoke's single tick. Adding one here double-charges the event. */
 
     args = tev->payloads;
     nargs = tev->np;

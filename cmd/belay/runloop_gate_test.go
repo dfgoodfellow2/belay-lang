@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,9 +21,9 @@ import (
 // check/runloop_test.go so this door test is self-contained: a runloop with two
 // variants, one arm each, a state record of durable values, a grant the demo
 // world provides, and handlers returning `Result<state, _>`. Every check row
-// passes, so this is exactly the program `run` executes (IT5-2b-iii) and
-// `serve` hosts against a live stream (IT5-3b), while build keeps its honest
-// refusal (the runloop is a later chain link in the C tier).
+// passes, so this is exactly the program `run` executes (IT5-2b-iii),
+// `serve` hosts against a live stream (IT5-3b), and `build --events` lowers to
+// a native binary (CS-2-ii) whose output is byte-identical to `run --events`.
 const runloopGateGreenProgram = `module orders exposing (boot, place, paid)
 
 enum OrderMsg {
@@ -101,42 +102,9 @@ func writeEvents(t *testing.T, content string) string {
 	return path
 }
 
-// requireRunloopBuildRefusal asserts the build door emitted exactly the honest
-// E_RUNLOOP_RUNTIME diagnostic for its missing capability, naming the runloop
-// and both green doors (`run --events` and `serve --loop-events`).
-func requireRunloopBuildRefusal(t *testing.T, code int, stdout, stderr string) {
-	t.Helper()
-	if code != 2 {
-		t.Fatalf("build exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
-	}
-	if stdout != "" {
-		t.Errorf("build stdout = %q, want empty (a refusal is not a result)", stdout)
-	}
-	var e belayerr.Err
-	if err := json.Unmarshal([]byte(stderr), &e); err != nil {
-		t.Fatalf("build stderr is not a diagnostic: %v\n%s", err, stderr)
-	}
-	if e.Code != belayerr.ERunloopRuntime {
-		t.Fatalf("build code = %s, want %s", e.Code, belayerr.ERunloopRuntime)
-	}
-	if !strings.Contains(e.Msg, "runloop `orders`") {
-		t.Errorf("build message = %q, want the runloop named", e.Msg)
-	}
-	joined := strings.Join(e.Hints, "\n")
-	for _, want := range []string{
-		"the runloop lowering is a later chain link in the C tier (identity landed at C1-1; the loop follows the subprocess harness, C1-2)",
-		"`belay run --events <file>`",
-		"`belay serve --loop-events <file>`",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("build hints missing %q:\n%s", want, joined)
-		}
-	}
-}
-
 // TestRunloopCheckDoorStaysGreen pins the shared gate: the check door evaluates
-// the runloop rows and passes, so the build/serve refusals are not a check
-// defect leaking out of the shared gate.
+// the runloop rows and passes, so the serve refusal is not a check defect
+// leaking out of the shared gate.
 func TestRunloopCheckDoorStaysGreen(t *testing.T) {
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
 	code, stdout, stderr := runCLI(t, "", "check", path)
@@ -227,13 +195,44 @@ func TestRunloopRunDoorMultipleLoopsRefuses(t *testing.T) {
 	}
 }
 
-// TestRunloopBuildDoorRefuses pins `build`: the C tier never lowers a runloop,
-// so the door refuses after the shared gate and before lowering.
-func TestRunloopBuildDoorRefuses(t *testing.T) {
+// TestRunloopBuildDoorLowers is the CS-2-ii flip: `build --events` now lowers
+// the runloop to C — the emitter owns the loop main, the arm table, and the
+// baked trace — and the binary's stdout is FULLY byte-identical to
+// `run --events`. The per-event fuel is compared as bytes (no normalization):
+// both tiers charge exactly 3 steps per handler (interp.invoke's one call-entry
+// tick plus the two body ticks of `Result.ok(desk)`). Asserting the literal
+// fuel 3 as well keeps a future equal-but-wrong regression from hiding behind
+// the byte comparison.
+func TestRunloopBuildDoorLowers(t *testing.T) {
+	requireCCCLI(t)
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
+	events := writeEvents(t, runloopGateTrace)
+
+	code, want, stderr := runCLI(t, "", "run", "--events", events, path)
+	if code != 0 {
+		t.Fatalf("run exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	for _, line := range []string{"event: Placed ok fuel 3", "event: Paid ok fuel 3"} {
+		if !strings.Contains(want, line) {
+			t.Fatalf("run output missing %q:\n%s", line, want)
+		}
+	}
+
 	out := filepath.Join(t.TempDir(), "orders.bin")
-	code, stdout, stderr := runCLI(t, "", "build", path, "-o", out)
-	requireRunloopBuildRefusal(t, code, stdout, stderr)
+	code, stdout, stderr := runCLI(t, "", "build", "--events", events, path, "-o", out)
+	if code != 0 {
+		t.Fatalf("build exit = %d, want 0 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("build stdout = %q, want empty", stdout)
+	}
+	got, err := exec.Command(out).Output()
+	if err != nil {
+		t.Fatalf("run compiled binary: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("runloop parity diverged:\n--- run --events ---\n%q\n--- compiled ---\n%q", want, got)
+	}
 }
 
 // syncBuffer is a mutex-guarded writer for concurrently-produced stderr. The

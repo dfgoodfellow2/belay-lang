@@ -1,0 +1,487 @@
+package backend
+
+// The CS-2-ii lowering: one declared runloop becomes one dispatch table, one
+// init wrapper, and one loop main. The runtime layer (CS-2-i, scheduler.c)
+// owns the semantics — the fold, the per-event mint, the bounded drain, the
+// settle. This file owns only the compile-time derivation: the handler arms in
+// DECLARATION order, the per-event Principal role read from the handler's own
+// leading parameter, and the trace payloads materialized as ordinary C locals
+// in main (they call bel_int/bel_string/bel_list, so they cannot be static
+// initializers).
+//
+// Two deliberate gaps are recorded here rather than papered over:
+//
+//   - bel_loop_dispatch_entry has no write bit. The runtime mints every
+//     per-event Principal with write=0 (bel_rt_principal_mint_event(g, role,
+//     0)). The declaration's write authority belongs to the C-3 store; this
+//     table must not invent a field the runtime does not read.
+//   - Each emitted handler fn opens with bel_enter, which charges the single
+//     call-entry tick interp.invoke charges per call. The runner adds none
+//     (scheduler.c loop_dispatch), so a compiled event's fuel is exactly the
+//     interpreter's. CS-2-ii fixed an earlier double charge here at the source.
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/syntax"
+)
+
+// loopArm is one lowered inbox arm: the bare variant, the handler it names,
+// the compile-time role to mint (empty when the handler takes no leading
+// Principal), and the declared payload types in declaration order.
+type loopArm struct {
+	variant  string
+	handler  string
+	cname    string
+	role     string
+	payloads []*syntax.Type
+}
+
+// loopLowering is the complete compile-time derivation of one runloop. It is
+// built once, emitted once, and then referenced by the loop main so the trace
+// and the table cannot disagree.
+type loopLowering struct {
+	index    int
+	name     string
+	initFn   string
+	initArgs []string // C expressions for the init call's literal arguments
+	arms     []loopArm
+	capacity int
+	drain    int
+	line     int
+	col      int
+}
+
+// deriveRunloop turns the interpreter's RunloopInfo into the lowering, reading
+// payload types from the inbox enum's declaration (the same CaseInfo the
+// interpreter's bindEventPayload consumes) and the Principal role from the
+// handler function's own leading parameter. A handler that cannot be named or
+// a payload type that cannot be built is an honest E_BUILD, never a stub.
+func deriveRunloop(index int, prog *interp.Program, rl *interp.RunloopInfo) (*loopLowering, error) {
+	if prog == nil || rl == nil {
+		return nil, belayerr.Build(1, 1,
+			"internal: runloop lowering needs a loaded program and a declared loop",
+			"the checker guarantees a runloop row before lowering; this is an internal seam")
+	}
+	ll := &loopLowering{
+		index:    index,
+		name:     rl.Name,
+		initFn:   rl.InitFn,
+		capacity: rl.Capacity,
+		drain:    rl.Drain,
+		line:     rl.Line,
+		col:      rl.Col,
+	}
+	ti := prog.Types[rl.Inbox]
+	if ti == nil {
+		return nil, belayerr.Build(rl.Line, rl.Col,
+			"runloop `"+rl.Name+"`: inbox type `"+rl.Inbox+"` is not indexed",
+			"the checker validates every runloop inbox; this is an internal seam")
+	}
+
+	// Declaration order is the emitted order: the table is the checker's closed
+	// set, not a map iteration.
+	if rl.Decl != nil {
+		for _, arm := range rl.Decl.Arms {
+			variant := bareLoopVariant(arm.Variant)
+			handler := arm.Handler
+			if handler == "" {
+				handler = rl.Arms[variant]
+			}
+			fn := prog.Fns[handler]
+			if fn == nil {
+				return nil, belayerr.Build(arm.Line, arm.Col,
+					"runloop `"+rl.Name+"`: arm `"+arm.Variant+"` names `"+handler+"`, which is not a declared function",
+					"the checker validates every runloop handler name; this is an internal seam")
+			}
+			la := loopArm{
+				variant: variant,
+				handler: handler,
+				cname:   fnCName(handler),
+				role:    principalRoleOf(fn),
+			}
+			if ci := ti.Case(variant); ci != nil {
+				la.payloads = ci.PayloadTypes
+			}
+			ll.arms = append(ll.arms, la)
+		}
+	}
+
+	if rl.Decl != nil && rl.Decl.Init != nil {
+		for _, a := range rl.Decl.Init.Args {
+			expr, err := loopLiteralExpr(a, rl.Line, rl.Col)
+			if err != nil {
+				return nil, err
+			}
+			ll.initArgs = append(ll.initArgs, expr)
+		}
+	}
+	return ll, nil
+}
+
+// principalRoleOf reads the leading-Principal role from the handler's own
+// signature. This is the one source of truth the interpreter also uses
+// (mintEventPrincipal), so the compiled table cannot name a different role.
+func principalRoleOf(fn *interp.Func) string {
+	if fn == nil || len(fn.Params) == 0 || fn.Params[0].Type == nil {
+		return ""
+	}
+	role, ok := interp.PrincipalRole(fn.Params[0].Type)
+	if !ok {
+		return ""
+	}
+	return role
+}
+
+// bareLoopVariant strips an arm's dotted enum prefix (`OrderMsg.Placed` ->
+// `Placed`), exactly interp.bareVariantName: the runtime key is the bare name.
+func bareLoopVariant(variant string) string {
+	if i := strings.LastIndexByte(variant, '.'); i >= 0 {
+		return variant[i+1:]
+	}
+	return variant
+}
+
+// loopLiteralExpr materializes one init argument as a C expression. The
+// interpreter's runloopLiteral binds string and integer literals only, so a
+// richer argument is refused here for the same reason it would be refused
+// there.
+func loopLiteralExpr(a syntax.Arg, line, col int) (string, error) {
+	if a.Kind == syntax.ArgLiteral && a.Lit == syntax.LitString {
+		return "bel_string(NULL, " + cString(a.Value) + ")", nil
+	}
+	if a.Kind == syntax.ArgLiteral && a.Lit == syntax.LitInt {
+		n, err := strconv.ParseInt(a.Value, 10, 64)
+		if err != nil {
+			return "", belayerr.Build(line, col,
+				"runloop init argument `"+a.Value+"` is not a 64-bit integer",
+				"the compiled init wrapper binds the same literals the interpreter does")
+		}
+		return fmt.Sprintf("bel_int(NULL, INT64_C(%d))", n), nil
+	}
+	return "", belayerr.Build(line, col,
+		"runloop init argument `"+a.Canonical()+"` is not a literal",
+		"init binds string and integer literals only, exactly as `belay run` does",
+		"declare the value inside the init function instead")
+}
+
+// emitRunloopLowering writes the arm wrappers, the init wrapper, the static
+// dispatch table, and the static spec for one loop. It runs after the function
+// bodies (the wrappers call them) and before the loop main (which references
+// the spec and the trace).
+func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLowering) error {
+	// Arm wrappers. Declaration order is preserved so the table is stable.
+	for i, arm := range ll.arms {
+		fmt.Fprintf(w, "static bel_val bel_loop_%d_arm_%d(bel_gym *g, bel_val state, bel_val *payloads, int np, int line, int col) {\n",
+			ll.index, i)
+		w.WriteString("  (void)np;\n")
+		// The emitted handler fn opens with bel_enter — the single call-entry
+		// tick interp.invoke charges. The runner adds none (scheduler.c
+		// loop_dispatch), and this wrapper ticks nothing, so the event's fuel is
+		// exactly the handler body's, matching interp.runloopHandleEvent.
+		args := make([]string, 0, len(arm.payloads)+2)
+		if arm.role != "" {
+			// The runtime minted the Principal and PREPENDED it: payloads[0] IS
+			// that proof. The arm never mints — the mint is uniform across every
+			// handler shape.
+			args = append(args, "payloads[0]", "state")
+			for k := range arm.payloads {
+				args = append(args, fmt.Sprintf("payloads[%d]", k+1))
+			}
+		} else {
+			args = append(args, "state")
+			for k := range arm.payloads {
+				args = append(args, fmt.Sprintf("payloads[%d]", k))
+			}
+		}
+		fmt.Fprintf(w, "  return %s(g, line, col, %s);\n", arm.cname, strings.Join(args, ", "))
+		w.WriteString("}\n\n")
+	}
+
+	// Init wrapper. It runs through the normal fn path; the runner charges the
+	// call-entry tick, exactly as interp.invoke does for runloopInit.
+	fmt.Fprintf(w, "static bel_val bel_loop_%d_init(bel_gym *g, int line, int col) {\n", ll.index)
+	initArgs := ""
+	if len(ll.initArgs) > 0 {
+		initArgs = ", " + strings.Join(ll.initArgs, ", ")
+	}
+	fmt.Fprintf(w, "  return %s(g, line, col%s);\n", fnCName(ll.initFn), initArgs)
+	w.WriteString("}\n\n")
+
+	// The dispatch table. WHY there is no write flag: bel_loop_dispatch_entry
+	// carries only variant, principal_role, and arm_fn. The runner mints every
+	// per-event Principal with write=0. The declaration's write authority is a
+	// C-3 store concern; adding a field here would invent a bit the runtime
+	// never reads (and would silently disagree with the interpreter).
+	fmt.Fprintf(w, "/* Write authority is not in this table: the runtime mints each\n")
+	fmt.Fprintf(w, " * per-event Principal with write=0. The C-3 store decides it. */\n")
+	fmt.Fprintf(w, "static const bel_loop_dispatch_entry bel_loop_%d_dispatch[] = {\n", ll.index)
+	for _, arm := range ll.arms {
+		role := "NULL"
+		if arm.role != "" {
+			role = cString(arm.role)
+		}
+		fmt.Fprintf(w, "  {%s, %s, bel_loop_%d_arm_%d},\n",
+			cString(arm.variant), role, ll.index, indexOfArm(ll, arm))
+	}
+	w.WriteString("};\n\n")
+
+	fmt.Fprintf(w, "static const bel_runloop_spec bel_loop_%d_spec = {\n", ll.index)
+	fmt.Fprintf(w, "  %s, bel_loop_%d_init, bel_loop_%d_dispatch, %d, %d, %d, %d, %d\n",
+		cString(ll.name), ll.index, ll.index, len(ll.arms), ll.capacity, ll.drain, ll.line, ll.col)
+	w.WriteString("};\n\n")
+	return nil
+}
+
+// indexOfArm returns the position of arm in ll.arms (identity by value fields).
+func indexOfArm(ll *loopLowering, arm loopArm) int {
+	for i := range ll.arms {
+		if ll.arms[i].variant == arm.variant && ll.arms[i].handler == arm.handler {
+			return i
+		}
+	}
+	return 0
+}
+
+// normalizeLoopEvents returns the trace the loop main must bake, appending the
+// reserved Shutdown marker when the caller supplied a non-empty trace without
+// one. readRunloopEvents already appends it for the build door, so this is the
+// emitter's own guarantee for direct callers. An empty trace stays empty (the
+// loop still runs init and the immediate drain).
+func normalizeLoopEvents(events []interp.RawLoopEvent) []interp.RawLoopEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := append([]interp.RawLoopEvent(nil), events...)
+	if out[len(out)-1].Variant != "Shutdown" {
+		out = append(out, interp.RawLoopEvent{Variant: "Shutdown"})
+	}
+	return out
+}
+
+// emitLoopMain writes the program's main for a runloop program: the typed trace
+// payloads as locals, the trace array, the gym init, the runner call, and a
+// zero exit. The runner prints the outcome itself, so main adds nothing.
+func emitLoopMain(w *strings.Builder, prog *interp.Program, ll *loopLowering, events []interp.RawLoopEvent, seed int64, foreignDecls map[string]string, foreignPreamble []string) error {
+	hasForeigns := len(foreignDecls) > 0
+	if hasForeigns {
+		w.WriteString("int main(int argc, char **argv) {\n")
+		w.WriteString("  if (argc > 1 && strcmp(argv[1], \"__belay-fs-sandbox\") == 0) {\n")
+		w.WriteString("    return bel_rt_foreign_sandbox_main(argc, argv);\n")
+		w.WriteString("  }\n")
+	} else {
+		w.WriteString("int main(void) {\n")
+	}
+	w.WriteString("  bel_gym g;\n")
+	fmt.Fprintf(w, "  bel_gym_init(&g, INT64_C(%d));\n", seed)
+	for _, cname := range foreignPreamble {
+		fmt.Fprintf(w, "  bel_rt_foreign_preamble(&g, &%s, 1, 1);\n", cname)
+	}
+
+	trace := normalizeLoopEvents(events)
+	if len(trace) > 0 {
+		// Payload locals: the trace is a value, so it is built with the same
+		// bel_int/bel_string/bel_list calls any body uses — never a static
+		// initializer (those cannot call the runtime).
+		types := make(map[string][]*syntax.Type, len(ll.arms))
+		for _, arm := range ll.arms {
+			types[arm.variant] = arm.payloads
+		}
+		ci := make(map[string]*interp.CaseInfo, len(ll.arms))
+		if ti := prog.Types[inboxOf(ll, prog)]; ti != nil {
+			for _, arm := range ll.arms {
+				ci[arm.variant] = ti.Case(arm.variant)
+			}
+		}
+
+		pb := &loopPayloadBinder{w: w}
+		for i, ev := range trace {
+			if ev.Variant == "Shutdown" {
+				continue
+			}
+			pts, ok := types[ev.Variant]
+			if !ok {
+				return belayerr.Build(ll.line, ll.col,
+					"runloop `"+ll.name+"`: trace variant `"+ev.Variant+"` is not a declared inbox arm",
+					"the trace must use the loop's declared variants; `Shutdown` is the reserved marker",
+					"the checker validates the arm set; the trace is an invocation input")
+			}
+			name := fmt.Sprintf("bel_ev_%d_payloads", i)
+			if len(pts) == 0 {
+				fmt.Fprintf(w, "  bel_val *%s = NULL;\n", name)
+				continue
+			}
+			fmt.Fprintf(w, "  bel_val %s[%d];\n", name, len(pts))
+			for k, pt := range pts {
+				key := ev.Variant
+				if info := ci[ev.Variant]; info != nil && k < len(info.PayloadNames) && info.PayloadNames[k] != "" {
+					key = info.PayloadNames[k]
+				}
+				var raw any
+				if ev.Fields != nil {
+					raw = ev.Fields[key]
+				}
+				expr, err := pb.value(pt, raw, ev.Variant, k, ll.line, ll.col)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "  %s[%d] = %s;\n", name, k, expr)
+			}
+		}
+
+		fmt.Fprintf(w, "  bel_loop_trace_event bel_trace[%d];\n", len(trace))
+		for i, ev := range trace {
+			fmt.Fprintf(w, "  bel_trace[%d].variant = %s;\n", i, cString(ev.Variant))
+			if ev.Variant == "Shutdown" {
+				fmt.Fprintf(w, "  bel_trace[%d].payloads = NULL;\n", i)
+				fmt.Fprintf(w, "  bel_trace[%d].np = 0;\n", i)
+				continue
+			}
+			fmt.Fprintf(w, "  bel_trace[%d].payloads = bel_ev_%d_payloads;\n", i, i)
+			fmt.Fprintf(w, "  bel_trace[%d].np = %d;\n", i, len(types[ev.Variant]))
+		}
+		fmt.Fprintf(w, "  bel_rt_loop_run(&g, &bel_loop_%d_spec, bel_trace, %d, stdout);\n", ll.index, len(trace))
+	} else {
+		// No trace: still run init and the immediate (empty) drain. The runner
+		// renders the same `runloop:`/`drained:`/`settled:` lines `belay run`
+		// prints for an empty trace.
+		fmt.Fprintf(w, "  bel_rt_loop_run(&g, &bel_loop_%d_spec, NULL, 0, stdout);\n", ll.index)
+	}
+	w.WriteString("  return 0;\n")
+	w.WriteString("}\n")
+	return nil
+}
+
+// inboxOf returns the loop's inbox type text (used to reach the enum's
+// CaseInfo for payload names).
+func inboxOf(ll *loopLowering, prog *interp.Program) string {
+	for _, rl := range prog.Runloops {
+		if rl != nil && rl.Name == ll.name {
+			return rl.Inbox
+		}
+	}
+	return ""
+}
+
+// loopPayloadBinder builds one trace payload as a C expression, emitting any
+// temporary arrays the expression needs into the main body. It mirrors
+// interp.bindEventPayload: Int/String/Bool/Time bind directly, Tainted unwraps,
+// and List binds elementwise. Anything else is an honest E_BUILD naming the
+// type — a compiled trace cannot invent a binding the interpreter refuses.
+type loopPayloadBinder struct {
+	w    *strings.Builder
+	temp int
+}
+
+func (pb *loopPayloadBinder) value(pt *syntax.Type, raw any, variant string, index, line, col int) (string, error) {
+	if pt == nil {
+		return "", belayerr.Build(line, col,
+			"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" has no declared type",
+			"the inbox enum declares every payload; this is an internal seam")
+	}
+	if pt.Kind == syntax.TypeName && len(pt.Args) == 0 {
+		switch pt.Name {
+		case "Int":
+			n, err := loopEventInt(raw)
+			if err != nil {
+				return "", belayerr.Build(line, col,
+					"runloop event `"+variant+"` payload "+strconv.Itoa(index)+": "+err.Error(),
+					"the compiled trace binds the same Int shapes `belay run` accepts")
+			}
+			return fmt.Sprintf("bel_int(NULL, INT64_C(%d))", n), nil
+		case "String":
+			s, ok := raw.(string)
+			if !ok {
+				return "", belayerr.Build(line, col,
+					"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" is not a String",
+					"a String payload must be a JSON string in the --events trace")
+			}
+			return "bel_string(NULL, " + cString(s) + ")", nil
+		case "Bool":
+			b, ok := raw.(bool)
+			if !ok {
+				return "", belayerr.Build(line, col,
+					"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" is not a Bool",
+					"a Bool payload must be JSON true or false in the --events trace")
+			}
+			if b {
+				return "bel_bool(NULL, 1)", nil
+			}
+			return "bel_bool(NULL, 0)", nil
+		case "Time":
+			s, ok := raw.(string)
+			if !ok {
+				return "", belayerr.Build(line, col,
+					"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" is not a Time string",
+					"a Time payload is a string in the --events trace, exactly as `belay run` binds it")
+			}
+			return "bel_string(NULL, " + cString(s) + ")", nil
+		}
+		return "", belayerr.Build(line, col,
+			"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" has type `"+pt.String()+"`, which the compiled tier cannot bind",
+			"bindable trace payloads are Int, String, Bool, Time, Tainted<T>, and List<T>",
+			"run the program with `belay run --events`, or use a bindable payload type")
+	}
+	if pt.Kind == syntax.TypeName && len(pt.Args) > 0 {
+		switch pt.Name {
+		case "Tainted":
+			// Taint is static-only at runtime: unwrap and bind the inner type.
+			return pb.value(pt.Args[0], raw, variant, index, line, col)
+		case "List":
+			items, ok := raw.([]any)
+			if !ok {
+				return "", belayerr.Build(line, col,
+					"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" is not a List",
+					"a List payload must be a JSON array in the --events trace")
+			}
+			if len(items) == 0 {
+				return "bel_list(NULL, NULL, 0)", nil
+			}
+			name := fmt.Sprintf("bel_evpay_%d", pb.temp)
+			pb.temp++
+			fmt.Fprintf(pb.w, "  bel_val %s[%d];\n", name, len(items))
+			for i, item := range items {
+				expr, err := pb.value(pt.Args[0], item, variant, index, line, col)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(pb.w, "  %s[%d] = %s;\n", name, i, expr)
+			}
+			return fmt.Sprintf("bel_list(NULL, %s, %d)", name, len(items)), nil
+		}
+	}
+	return "", belayerr.Build(line, col,
+		"runloop event `"+variant+"` payload "+strconv.Itoa(index)+" has type `"+pt.String()+"`, which the compiled tier cannot bind",
+		"bindable trace payloads are Int, String, Bool, Time, Tainted<T>, and List<T>",
+		"run the program with `belay run --events`, or use a bindable payload type")
+}
+
+// loopEventInt accepts the integer shapes a JSON decoder can hand over, exactly
+// interp.bindEventInt (json.Unmarshal yields float64, so an integral float is a
+// valid Int trace value).
+func loopEventInt(raw any) (int64, error) {
+	switch n := raw.(type) {
+	case int:
+		return int64(n), nil
+	case int64:
+		return n, nil
+	case float64:
+		if math.Trunc(n) != n || n < math.MinInt64 || n > math.MaxInt64 {
+			return 0, fmt.Errorf("not an integer: %v", n)
+		}
+		return int64(n), nil
+	case string:
+		v, err := strconv.ParseInt(n, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("not an Int: %q", n)
+		}
+		return v, nil
+	default:
+		return 0, fmt.Errorf("not an Int (%T)", raw)
+	}
+}
