@@ -2120,6 +2120,16 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		}
 	}
 
+	// Chained field-then-method calls (M14b follow-on): `r.xs.len()` resolves
+	// the intermediate field path against declared types before the method, so
+	// a field typo is caught at check time and a built-in method on the
+	// resolved field type is typed exactly as the direct spelling.
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		if typ, handled := c.checkChainedMethod(fs, scope, x, sym, callee); handled {
+			return typ
+		}
+	}
+
 	// Type-directed built-in methods (M10): `s.len()`, `n.to_str()`. The
 	// receiver's inferred type decides; an Unknown receiver keeps the M2 rule
 	// and falls through to the opaque paths below.
@@ -3100,6 +3110,15 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 	if !ok {
 		return UnknownType(), false
 	}
+	return c.checkBuiltinMethodOn(fs, scope, x, callee, method, recvType)
+}
+
+// checkBuiltinMethodOn types one method call on an already-resolved receiver
+// type through the shared builtins table, reporting whether it handled the
+// call. checkBuiltinCall reaches it from a direct receiver; checkChainedMethod
+// reaches it from a resolved field path (`r.xs.len()`), so both spellings share
+// one method dictionary.
+func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, callee, method string, recvType Type) (Type, bool) {
 	// The identity proof is sealed, so its only method surface is the read-only
 	// role reader: an authorization check must be able to name the role it was
 	// handed. `p.role()` returns that role as a String; any other spelling is a
@@ -3128,6 +3147,8 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 		return StringType(), true
 	}
 	if !builtins.IsRecv(recvType.Text) {
+		// Not a built-in receiver: the caller must resolve the call as a
+		// capability, foreign, namespace, or (generic) function call.
 		return UnknownType(), false
 	}
 	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
@@ -3222,6 +3243,57 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 		c.expectType(scope, m.Name, arg, got, want, "signature: `"+m.Signature()+"`")
 	}
 	return Type{Text: m.Return}, true
+}
+
+// checkChainedMethod resolves a chained field-then-method call, `r.xs.len()`.
+// The intermediate field path is resolved against declared types by the same
+// walk a field read uses, so a field typo is an honest check-time diagnostic.
+// A resolved built-in receiver is typed through the shared table; a declared
+// struct/enum receiver has no methods and is refused; anything opaque or
+// undeclared (a law over a foreign/opaque value, `e.by.has_provenance()`)
+// keeps the pre-existing opaque handling untouched.
+func (c *checker) checkChainedMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr, callee string) (Type, bool) {
+	head, rest, tail := splitHead(sym.Name)
+	if !tail || !strings.Contains(rest, ".") {
+		return UnknownType(), false
+	}
+	if _, ok := scope.Lookup(head); !ok {
+		// A module or type qualifier, not a value path. Qualified calls were
+		// already offered to checkQualifiedCall; namespace spelling keeps its
+		// existing handling.
+		return UnknownType(), false
+	}
+	segs := strings.Split(rest, ".")
+	method := segs[len(segs)-1]
+	path := head + "." + strings.Join(segs[:len(segs)-1], ".")
+	recvType := c.fieldAccessType(scope, path, x.Line, x.Col)
+	if builtins.IsRecv(recvType.Text) {
+		if typ, handled := c.checkBuiltinMethodOn(fs, scope, x, callee, method, recvType); handled {
+			return typ, true
+		}
+	}
+	if recvType.Unknown {
+		// The path did not resolve to a declared shape. Either the receiver is
+		// opaque (the call stays opaque) or a declared struct is missing the
+		// named field, which fieldAccessType already reported; in both cases
+		// the existing paths below own the call.
+		return UnknownType(), false
+	}
+	shape := recvType
+	if inner, ok := shape.TaintedInner(); ok {
+		shape = inner
+	}
+	if td := c.types[typeHead(shape.Text)]; td != nil && (td.Kind == "struct" || td.Kind == "enum") {
+		line, col := exprPos(x.Callee)
+		e := belayerr.TypeMismatch(line, col,
+			recvType.Text+"."+method, "a method of a declared type", line, col)
+		e.Hints = append(e.Hints,
+			"`"+recvType.Text+"` is a declared "+td.Kind+"; fields are read with `.name` and declared types have no methods",
+			"call a built-in method on the field value itself, e.g. `r.xs.len()`")
+		c.add(e)
+		return UnknownType(), true
+	}
+	return UnknownType(), false
 }
 
 // builtinReceiverExpr returns the receiver expression of a built-in method

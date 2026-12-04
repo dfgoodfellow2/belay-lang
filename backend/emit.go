@@ -1423,6 +1423,32 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 					t, recv, x.Line, x.Col)
 				return t
 			}
+			// A field path callee (`r.xs.len()`): read the intermediate
+			// segments as fields, then dispatch the final segment on the
+			// resolved value, exactly like sym's field walk and
+			// interp.dispatchChained.
+			if segs := strings.Split(rest, "."); len(segs) > 1 {
+				// C2-1: the callee symbol is a consuming use of the head
+				// binding, exactly as sym's field walk. A shared prefix carries
+				// the dup before the read; the last use consumes the original.
+				if fe.rc != nil && fe.rc.Body.Dups[callee] {
+					t := fe.temp()
+					fmt.Fprintf(fe.w, "  bel_val %s = bel_rc_dup(%s);\n", t, recv)
+					recv = t
+				}
+				v := recv
+				for _, seg := range segs[:len(segs)-1] {
+					t := fe.temp()
+					fmt.Fprintf(fe.w, "  bel_val %s = bel_get_field(g, %s, %s, %d, %d);\n",
+						t, v, cString(seg), x.Line, x.Col)
+					v = t
+				}
+				_, arr, n := fe.argArray(x.Args)
+				t := fe.temp()
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_dispatch(g, %s, %s, %s, %d, %d, %d);\n",
+					t, v, cString(segs[len(segs)-1]), arr, n, x.Line, x.Col)
+				return t
+			}
 			// C1: the Principal's only read-only verb. `p.role()` reads the
 			// granted role as a String; the index is the sealed handle the
 			// runtime minted, and the reader validates it against the table.

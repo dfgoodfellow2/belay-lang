@@ -1154,6 +1154,9 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 						"same-file functions are called by name",
 					}...)
 			}
+			if strings.Contains(rest, ".") {
+				return in.dispatchChained(recv, callee.Name, rest, env, x.Args, x.Line, x.Col)
+			}
 			return in.dispatch(recv, rest, env, x.Args, x.Line, x.Col)
 		}
 		if tail && in.prog.IsSelfQualifier(head) && !strings.Contains(rest, ".") {
@@ -1303,6 +1306,36 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 		return nil, err
 	}
 	return capv.Cap.Call(method, args, line, col)
+}
+
+// dispatchChained lowers a method call whose callee is a field path,
+// `r.xs.len()`. The head is already resolved to a value; the intermediate
+// segments are field reads (mirroring evalSym's walk), and the final segment
+// is dispatched as a method on the value the path names. A failed field read
+// names the full callee path so the diagnostic points at the call, not just
+// the segment.
+func (in *Interp) dispatchChained(recv Value, full, rest string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err) {
+	unwrapped, err := in.unwrapRegion(recv, line, col)
+	if err != nil {
+		return nil, err
+	}
+	recv = unwrapped
+	segs := strings.Split(rest, ".")
+	for _, seg := range segs[:len(segs)-1] {
+		next, ferr := in.getField(recv, seg, line, col)
+		if ferr != nil {
+			ferr.Msg = "cannot resolve `" + full + "`: " + ferr.Msg
+			return nil, ferr
+		}
+		// A region-owned field reads through the registry before the next
+		// segment, exactly as evalSym unwraps the head before its walk.
+		next, err = in.unwrapRegion(next, line, col)
+		if err != nil {
+			return nil, err
+		}
+		recv = next
+	}
+	return in.dispatch(recv, segs[len(segs)-1], env, argExprs, line, col)
 }
 
 func (in *Interp) evalArgs(env *Env, argExprs []syntax.BodyExpr) ([]Value, *belayerr.Err) {

@@ -1,0 +1,28 @@
+module chained_calls exposing ()
+# Dotted-call differential: a method call whose callee is a field path
+# (`r.xs.len()`) reads the intermediate field and dispatches the method on the
+# field value. The interpreter and the C backend must print the same bytes,
+# including the multi-segment walk (`p.bag.xs.len()`) and an arg-taking method
+# (`r.xs.get(1)`). The record is shared before the chained call so the RC tier
+# also exercises the callee-symbol dup on this path.
+
+type Bag {
+  label: String
+  xs: List<Int>
+}
+
+type Pair {
+  bag: Bag
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let r = Bag(label: "box", xs: [3, 1, 4, 1, 5])
+  let _ = out.print(r.label)
+  let _ = out.print(r.xs)
+  let _ = out.print(r.xs.len())
+  let _ = out.print(r.xs.get(1))
+  let p = Pair(bag: r)
+  let _ = out.print(p.bag.xs.len())
+  p.bag.xs.len()
+}

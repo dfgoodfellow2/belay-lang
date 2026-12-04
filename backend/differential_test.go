@@ -36,6 +36,7 @@ var differentialFixtures = []string{
 	"divmod.belay",
 	"records.belay",
 	"records_runtime_check.belay",
+	"chained_calls.belay",
 	"collections.belay",
 	"result.belay",
 	"arena_copy.belay",
