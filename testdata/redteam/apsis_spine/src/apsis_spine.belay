@@ -61,6 +61,34 @@ type MasteryState {
   surfaced_count: Int
 }
 
+# The decidable laws. Every claim here is a CLOSED Int comparison, so the
+# z3-free prover decides it (and the law's one concrete sample is the same
+# constant fold). These are the only shape of law this fixture may state: a
+# claim that names a call is opaque to both the prover and the sampler, so it
+# would be reported unproven and would be decoration, not a checked claim.
+#
+# UNPROVEN OBLIGATIONS (deliberately NOT declared as laws; a call is opaque):
+#   - band_for is monotone nondecreasing in mastery;
+#   - interval_for(m) == ladder()[band_for(m)] for every m;
+#   - clamp_mastery(n) is in 0..100 for every n;
+#   - init establishes spine_consistent (recorded unproven at `check` with
+#     "citation enforced at belay proof" — the induction, not a runtime scan);
+#   - every handler arm preserves spine_consistent.
+# Those remain obligations of the design and of `belay proof`; encoding them as
+# laws here would produce `unproven` rows that assert nothing.
+law ladder_ascending:
+  3d < 1w
+  1w < 3w
+  3w < 9w
+
+law mastery_delta_ascending:
+  0 <= 6
+  6 < 12
+
+law band_thresholds_ascending:
+  40 < 70
+  70 < 90
+
 # 3d / 1w / 3w / 9w are ordinary Int literals in canonical millis (T-4
 # follow-on): the retention ladder is arithmetic the app owns, never a
 # calendar unit the kernel guesses.
@@ -214,6 +242,9 @@ fn on_judged(p: Principal<Teacher>,
              verdict: Int,
              score: Int,
              judged_at: Int) -> Result<MasteryState, SpineError>
+  requires is_at_least(skill, 0)
+  requires is_at_least(student, 0)
+  requires is_at_most(verdict, 2)
 {
   let v_result: Result<Verdict, SpineError> = to_verdict(verdict)
   dispatch v_result on Result {
