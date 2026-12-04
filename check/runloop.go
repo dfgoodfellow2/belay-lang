@@ -57,6 +57,7 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 		}
 	}
 	// --- invariant row (optional) ---
+	invariantOK := false
 	if x.Invariant != "" {
 		if invSig, ok := c.sigs[x.Invariant]; !ok {
 			c.add(belayerr.RunloopHandler(x.Line, x.Col, "invariant `"+x.Invariant+"`", "not declared"))
@@ -64,6 +65,7 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 			c.add(belayerr.RunloopHandler(x.Line, x.Col, "invariant `"+x.Invariant+"`",
 				fmt.Sprintf("must be fn(state: %s) -> Bool", stateText)))
 		} else {
+			invariantOK = true
 			c.contractClaims = append(c.contractClaims, ContractClaim{
 				Function: x.Name,
 				Claim:    "init establishes " + x.Invariant,
@@ -100,18 +102,22 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 	}
 	// --- arms totality ---
 	seen := map[string]bool{}
+	armsOK := true
 	for _, arm := range x.Arms {
 		variant := armVariant(arm.Variant)
 		if variant == "_" || strings.EqualFold(variant, "else") {
+			armsOK = false
 			c.add(belayerr.RunloopWildcard(arm.Line, arm.Col, inboxText, arm.Variant))
 			continue
 		}
 		if ti.Case(variant) == nil {
+			armsOK = false
 			c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "arm `"+arm.Variant+"`",
 				fmt.Sprintf("not a variant of inbox `%s`", inboxText)))
 			continue
 		}
 		if seen[variant] {
+			armsOK = false
 			c.add(belayerr.RunloopDup(arm.Line, arm.Col, inboxText, variant))
 			continue
 		}
@@ -119,6 +125,7 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 	}
 	for _, cn := range ti.CaseNames() {
 		if !seen[cn] {
+			armsOK = false
 			c.add(belayerr.RunloopUnmatched(x.Line, x.Col, inboxText, cn, ti.CaseNames()))
 		}
 	}
@@ -224,6 +231,14 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 			c.add(belayerr.RunloopStateType(arm.Line, arm.Col, stateText,
 				fmt.Sprintf("handler `%s` must return Result<%s, E>", arm.Handler, stateText)))
 		}
+	}
+	// --- preservation row (the induction's step) ---
+	// Only after the invariant resolves to a well-typed fn(state) -> Bool AND
+	// the arm set is total: an unfinished row above is the better diagnostic,
+	// and an obligation against an invalid arm set would name a shape the
+	// program did not declare.
+	if invariantOK && armsOK {
+		c.checkRunloopLaws(x)
 	}
 }
 

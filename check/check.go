@@ -212,6 +212,8 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		loopInboxes: loopInboxes,
 		module:      mod,
 		verbParams:  verbParams,
+		bodies:      make(map[string]*syntax.Body),
+		fnParams:    make(map[string][]syntax.Param),
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
@@ -395,6 +397,14 @@ type checker struct {
 	module       *ModuleContext
 	// verbParams indexes composite verbs by declared parameter names (M24).
 	verbParams map[string][]string
+	// bodies and fnParams retain each fn's parsed body and declared parameters
+	// after checkFunction. The runloop-laws adapter (checkRunlooplaw.go) reads a
+	// handler's final `Result.ok(payload)` and the invariant fn's parameter to
+	// decompose the preservation induction. The maps are populated for every
+	// fn whether or not a runloop names it; the adapter only looks up names a
+	// declaration actually cites.
+	bodies   map[string]*syntax.Body
+	fnParams map[string][]syntax.Param
 	// auditedForeigns is the human-owned `.belay-audit` grant set (M22). A
 	// `foreign trusted` name not in it is E_FOREIGN unless the escape is set.
 	auditedForeigns       map[string]string
@@ -668,6 +678,8 @@ func (c *checker) checkFunction(name, kind string, typeParams []syntax.TypeParam
 		if err != nil {
 			c.add(err)
 		} else if body != nil {
+			c.bodies[name] = body
+			c.fnParams[name] = params
 			c.checkBody(&fs, scope, body, fs.Return, site)
 		}
 	}
