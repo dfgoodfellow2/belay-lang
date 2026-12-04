@@ -5553,7 +5553,7 @@ changes the fold visible without replaying by eye.
 |---|---|
 | `check` | refuses an unpinned loop (`E_RUNLOOP_UNPINNED`), verifies the record exists/parses (`E_PIN_MALFORMED`) and covers every arm (`E_PIN_ARM_UNCOVERED`), and resolves the `ensures` law. It does **not** replay. |
 | `run` | replays the stream (or the committed record when `--events` is absent) and compares event-by-event against the record. The **first** differing event is `E_REPLAY_DIVERGENCE` (index, arm, record-vs-replay state-digest delta), exit 2. The `ensures` law is evaluated over the final state; false is `E_PIN_ENSURES`, exit 4. `run` **never rewrites** the record. |
-| `build` | TP-3: a pinned loop default-bakes the committed record; the compiled replay carries the same invariant/ensures obligations. |
+| `build` | a pinned loop **default-bakes the committed record** (an explicit `--events` still wins). The compiled static replay evaluates the invariant per event and the `ensures` once over the final state; a false verdict stops the process with `E_PIN_ENSURES` (same fail-closed class as `E_RUNLOOP_INVARIANT`). Unpinned build behavior is unchanged. |
 | `serve` | **never loads a pin.** The live `--loop-events` stream is unchanged; production pays nothing for the gym artifact. |
 
 WHY run's diagnosis names the first differing event: a divergent pin is
@@ -5563,6 +5563,22 @@ what a human can audit; a whole-record diff buries the relevant edit. WHY
 `belay pin --update` is mechanically always green and the review convention is
 pure trust. WHY serve never loads: pins are gym artifacts for CI and review,
 not production machinery — the trace-bloat pitfall stays closed.
+
+The build door's fallback discipline is a **separate seam**, never a silent
+drop: an explicit `--events` wins; otherwise a pinned loop bakes its committed
+record; an unpinned loop keeps its existing behavior. The compiled tier cannot
+detect source-vs-record divergence, because the record is the bake input — it
+replays exactly what it was given, and its verdict is the invariant/ensures
+check over that replay. Divergence detection belongs to the run door's compare
+and to a deliberate re-bake.
+
+The compiled and interpreter evaluators share an explicit claim fragment:
+closed Int claims, one quantifier bound to the state, record Int fields,
+arithmetic, and `and`/`or`/`implies`. A predicate call (for example
+`is_at_least(...)`), a string term, or a nested non-Int term is outside that
+fragment; build refuses it with `E_BUILD` naming the claim, and the interpreter
+run door fails closed with `E_PIN_ENSURES`. A binary that could never pass is
+worse than an honest refusal, so there is no silent compiled pass.
 
 ### Two modes, one machinery
 

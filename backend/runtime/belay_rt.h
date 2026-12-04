@@ -842,6 +842,16 @@ typedef bel_val (*bel_loop_init_fn)(bel_gym *g, int line, int col);
 typedef bel_val (*bel_loop_invariant_fn)(bel_gym *g, bel_val state, int line,
                                          int col);
 
+/* The ensures wrapper (TP-3). It is the declared `ensures` law compiled into
+ * the static replay's calling shape: it binds the law's single state
+ * quantifier to the final folded state and returns Bool. `bel_rt_loop_run`
+ * calls it once after the baked trace and before rendering; a false verdict
+ * stops the process with E_PIN_ENSURES. The live host never calls it: serve
+ * never loads a pin, so a served loop pays nothing for a gym artifact. NULL
+ * when the loop declares no ensures. */
+typedef bel_val (*bel_loop_ensures_fn)(bel_gym *g, bel_val state, int line,
+                                       int col);
+
 /* C3-4: the per-arm payload DESCRIPTORS. The static trace binds payloads at
  * compile time (the emitter knows every type), but the live serve path reads
  * JSON lines at run time and must bind them generically. Rather than teach the
@@ -901,6 +911,13 @@ typedef struct bel_runloop_spec {
      * zero fill covers it). The runner calls it after every `ok` fold and stops
      * the run on a false verdict. */
     bel_loop_invariant_fn invariant;
+    /* TP-3: the compiled ensures wrapper and the law name it reports, or
+     * NULL/NULL when the loop declares no ensures. Trailing so positional
+     * initializers that predate the field still compile (zero fill covers it).
+     * The static replay evaluates it once over the final state; the live host
+     * never does (serve never loads a pin). */
+    bel_loop_ensures_fn ensures;
+    const char *ensures_law;
 } bel_runloop_spec;
 
 /* One handled event's accounting, exactly interp.LoopEvent: the variant, the

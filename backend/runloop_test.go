@@ -300,8 +300,9 @@ func TestRunloopInvariantLowered(t *testing.T) {
 		// declared fn (the one call-entry tick lives in that fn's bel_enter).
 		"static bel_val bel_loop_0_invariant(bel_gym *g, bel_val state, int line, int col) {",
 		"return fn_book_consistent(g, line, col, state);",
-		// The spec's trailing invariant field holds the wrapper.
-		"bel_loop_0_invariant\n};",
+		// The spec's trailing invariant field holds the wrapper; the TP-3
+		// ensures fields are NULL when the loop declares none.
+		"bel_loop_0_invariant, NULL, NULL\n};",
 	} {
 		if !strings.Contains(csrc, want) {
 			t.Errorf("emitted C missing %q:\n%s", want, csrc)

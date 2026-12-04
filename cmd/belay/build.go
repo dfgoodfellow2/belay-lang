@@ -145,12 +145,32 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if len(prog.Runloops) == 1 {
-			ev, eerr := readRunloopEvents(*events, prog.Runloops[0])
-			if eerr != nil {
-				writeDiagnostics(stderr, eerr)
-				return 2
+			rl := prog.Runloops[0]
+			if *events != "" {
+				ev, eerr := readRunloopEvents(*events, rl)
+				if eerr != nil {
+					writeDiagnostics(stderr, eerr)
+					return 2
+				}
+				loopEvents = ev
+			} else if rl.Decl != nil && rl.Decl.Pin != "" {
+				// TP-3: a pinned loop default-bakes the committed record. CS-2-ii
+				// proved the compiled replay is byte-identical to the
+				// interpreter's, so the record is a valid bake input and no
+				// --events is needed. An explicit --events still wins: it is the
+				// author's chosen trace, and the run door compares it.
+				baseDir := "."
+				if len(sources) > 0 {
+					baseDir = filepath.Dir(sources[0].Name)
+				}
+				recordPath := filepath.Join(baseDir, filepath.FromSlash(rl.Decl.Pin))
+				ev, eerr := readPinRecordEvents(recordPath, rl)
+				if eerr != nil {
+					writeDiagnostics(stderr, eerr)
+					return 2
+				}
+				loopEvents = ev
 			}
-			loopEvents = ev
 		} else if *events != "" {
 			writeDiagnostics(stderr, belayerr.Build(1, 1,
 				"--events "+*events+": the program declares no runloop",

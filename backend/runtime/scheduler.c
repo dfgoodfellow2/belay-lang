@@ -843,6 +843,29 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
     bel_rt_sched_settle(sched, &loop, spec->capacity, spec->line, spec->col);
     result.settled = bel_rt_sched_children_count(sched, &loop);
 
+    /* TP-3: the compiled ensures is the final-state row, evaluated once over
+     * the state the baked replay produced. It is the exact mirror of
+     * interp.verifyPinEnsures: a false verdict is fail-closed, the same process
+     * stop class as the runtime invariant. The plus-one tick is the wrapper's
+     * own call-entry charge (the wrapper body adds none), so a compiled
+     * regeneration/runtime verdict matches the interpreter's evaluator shape.
+     * The live host never calls this: serve never loads a pin. */
+    if (spec->ensures != NULL) {
+        bel_val verdict = spec->ensures(g, state, spec->line, spec->col);
+        if (verdict.tag != BEL_BOOL) {
+            bel_rt_die_at("E_RUNTIME", spec->line, spec->col,
+                          "internal: runloop ensures did not return Bool (checker-guaranteed)");
+        }
+        if (!verdict.b) {
+            char msg[512];
+            snprintf(msg, sizeof msg,
+                     "runloop `%s` ensures `%s` failed over the final replayed state",
+                     spec->name != NULL ? spec->name : "",
+                     spec->ensures_law != NULL ? spec->ensures_law : "");
+            bel_rt_die_at("E_PIN_ENSURES", spec->line, spec->col, msg);
+        }
+    }
+
     /* Buffer first, print last. renderRunloopOutcome emits the header, events,
      * drain and settle counts only after every handler effect, so the compiled
      * tier must too — this is the output-parity hinge. */

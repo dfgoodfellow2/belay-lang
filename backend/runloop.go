@@ -51,12 +51,18 @@ type loopLowering struct {
 	initFn      string
 	initArgs    []string // C expressions for the init call's literal arguments
 	invariantFn string   // the declared invariant fn, or "" when none
-	arms        []loopArm
-	armDescs    [][]*loopPayloadDesc // parallel to arms: each arm's payload shape
-	capacity    int
-	drain       int
-	line        int
-	col         int
+	// ensuresLaw is the declared law named by the runloop's `ensures`, already
+	// resolved by interp.LoadProgram. nil when the loop declares no ensures.
+	// The static replay evaluates it after the baked trace; the live host does
+	// not (serve never loads a pin).
+	ensuresLaw *syntax.LawDecl
+	stateType  string
+	arms       []loopArm
+	armDescs   [][]*loopPayloadDesc // parallel to arms: each arm's payload shape
+	capacity   int
+	drain      int
+	line       int
+	col        int
 }
 
 // loopPayloadDesc is the compile-time shape of one arm payload: the runtime
@@ -161,13 +167,14 @@ func deriveRunloop(index int, prog *interp.Program, rl *interp.RunloopInfo) (*lo
 			"the checker guarantees a runloop row before lowering; this is an internal seam")
 	}
 	ll := &loopLowering{
-		index:    index,
-		name:     rl.Name,
-		initFn:   rl.InitFn,
-		capacity: rl.Capacity,
-		drain:    rl.Drain,
-		line:     rl.Line,
-		col:      rl.Col,
+		index:     index,
+		name:      rl.Name,
+		initFn:    rl.InitFn,
+		stateType: rl.State,
+		capacity:  rl.Capacity,
+		drain:     rl.Drain,
+		line:      rl.Line,
+		col:       rl.Col,
 	}
 	ti := prog.Types[rl.Inbox]
 	if ti == nil {
@@ -235,6 +242,17 @@ func deriveRunloop(index int, prog *interp.Program, rl *interp.RunloopInfo) (*lo
 				"the checker validates every runloop invariant; this is an internal seam")
 		}
 		ll.invariantFn = inv.Name
+	}
+	// TP-3: a declared ensures law is compiled beside the invariant. The
+	// interpreter resolved the law in LoadProgram; a missing one is an honest
+	// E_BUILD, never a loop that silently forgets the check it promised.
+	if rl.Decl != nil && rl.Decl.Ensures != "" {
+		if rl.EnsuresLaw == nil {
+			return nil, belayerr.Build(rl.Line, rl.Col,
+				"runloop `"+rl.Name+"`: ensures `"+rl.Decl.Ensures+"` did not resolve to a declared law",
+				"the checker validates every runloop ensures; this is an internal seam")
+		}
+		ll.ensuresLaw = rl.EnsuresLaw
 	}
 	return ll, nil
 }
@@ -338,6 +356,17 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 		w.WriteString("}\n\n")
 	}
 
+	// Ensures wrapper (TP-3). The static replay calls it once after the baked
+	// trace completes, over the final state. It mirrors interp.EvaluateLawOnState:
+	// closed Int claims, one quantifier bound to the state, record Int fields as
+	// dotted terms, arithmetic, and and/or/implies. A shape outside that fragment
+	// is an honest E_BUILD here, never a compiled silent pass.
+	if ll.ensuresLaw != nil {
+		if err := emitEnsuresLowering(w, ll); err != nil {
+			return err
+		}
+	}
+
 	// The per-arm payload descriptors. Nested list elements must be declared
 	// before the descriptors that point at them, so each arm's shape is emitted
 	// post-order (child first, then parent) and only then the top-level array.
@@ -395,11 +424,182 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 	if ll.invariantFn != "" {
 		invariant = fmt.Sprintf("bel_loop_%d_invariant", ll.index)
 	}
+	ensures := "NULL"
+	ensuresLaw := "NULL"
+	if ll.ensuresLaw != nil {
+		ensures = fmt.Sprintf("bel_loop_%d_ensures", ll.index)
+		ensuresLaw = cString(ll.ensuresLaw.Name)
+	}
 	fmt.Fprintf(w, "static const bel_runloop_spec bel_loop_%d_spec = {\n", ll.index)
-	fmt.Fprintf(w, "  %s, bel_loop_%d_init, bel_loop_%d_dispatch, %d, %d, %d, %d, %d, %s\n",
-		cString(ll.name), ll.index, ll.index, len(ll.arms), ll.capacity, ll.drain, ll.line, ll.col, invariant)
+	fmt.Fprintf(w, "  %s, bel_loop_%d_init, bel_loop_%d_dispatch, %d, %d, %d, %d, %d, %s, %s, %s\n",
+		cString(ll.name), ll.index, ll.index, len(ll.arms), ll.capacity, ll.drain, ll.line, ll.col, invariant, ensures, ensuresLaw)
 	w.WriteString("};\n\n")
 	return nil
+}
+
+// emitEnsuresLowering emits the static replay's final-state law check. The
+// wrapper is a loop spec field, not a handler: the static runner calls it once
+// after the bake replay and stops on false; the live host never calls it, so a
+// served loop pays nothing for a pin (trace-bloat closure).
+func emitEnsuresLowering(w *strings.Builder, ll *loopLowering) error {
+	law := ll.ensuresLaw
+	if law == nil {
+		return nil
+	}
+	var quant string
+	switch len(law.For) {
+	case 0:
+		// A closed law: claims mention literals only.
+	case 1:
+		q := law.For[0]
+		qt := ""
+		if q.Type != nil {
+			qt = q.Type.String()
+		}
+		if qt != ll.stateType {
+			return belayerr.Build(ll.line, ll.col,
+				"runloop `"+ll.name+"` ensures `"+law.Name+"`: quantifier `"+q.Name+": "+qt+"` does not bind the loop state `"+ll.stateType+"`",
+				"the compiled ensures evaluates one loop state; bind the law's quantifier to the state type")
+		}
+		quant = q.Name
+	default:
+		return belayerr.Build(ll.line, ll.col,
+			"runloop `"+ll.name+"` ensures `"+law.Name+"`: the law has "+strconv.Itoa(len(law.For))+" quantifiers",
+			"the compiled ensures evaluates one loop state; use a single state quantifier (or a closed law)")
+	}
+
+	fmt.Fprintf(w, "static bel_val bel_loop_%d_ensures(bel_gym *g, bel_val state, int line, int col) {\n", ll.index)
+	if quant == "" {
+		w.WriteString("  (void)state;\n")
+	}
+	tmp := 0
+	for _, claim := range law.Claims {
+		expr, err := emitLawExpr(w, claim, quant, ll, &tmp)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "  if (!bel_cond(g, %s, line, col)) return bel_bool(NULL, 0);\n", expr)
+	}
+	w.WriteString("  return bel_bool(NULL, 1);\n}\n\n")
+	return nil
+}
+
+// emitLawExpr is the compiled mirror of evalClaimBool/evalClaimInt's supported
+// fragment. It emits temporaries as it walks and returns the C expression for
+// the claim's bel_val. A call, a string term, a nested field, or a second
+// variable is refused with E_BUILD naming the claim: the compiled tier never
+// pretends to evaluate a shape it does not implement.
+func emitLawExpr(w *strings.Builder, e syntax.Expr, quant string, ll *loopLowering, tmp *int) (string, error) {
+	next := func() string {
+		s := "t" + strconv.Itoa(*tmp)
+		*tmp = *tmp + 1
+		return s
+	}
+	switch x := e.(type) {
+	case *syntax.LitExpr:
+		switch x.Kind {
+		case syntax.LitInt:
+			n, err := strconv.ParseInt(x.Text, 10, 64)
+			if err != nil {
+				return "", belayerr.Build(ll.line, ll.col,
+					"runloop `"+ll.name+"` ensures `"+ll.ensuresLaw.Name+"`: integer literal `"+x.Text+"` is out of range",
+					"the compiled ensures uses signed 64-bit Int terms")
+			}
+			return "bel_int(NULL, INT64_C(" + strconv.FormatInt(n, 10) + "))", nil
+		case syntax.LitBool:
+			if x.Text == "true" {
+				return "bel_bool(NULL, 1)", nil
+			}
+			return "bel_bool(NULL, 0)", nil
+		}
+		return "", unsupportedEnsures(ll, x)
+	case *syntax.NameExpr:
+		if quant == "" {
+			return "", unsupportedEnsures(ll, x)
+		}
+		if x.Name == quant {
+			return "state", nil
+		}
+		if !strings.HasPrefix(x.Name, quant+".") {
+			return "", unsupportedEnsures(ll, x)
+		}
+		recv := "state"
+		for _, field := range strings.Split(strings.TrimPrefix(x.Name, quant+"."), ".") {
+			t := next()
+			fmt.Fprintf(w, "  bel_val %s = bel_get_field(g, %s, %s, line, col);\n", t, recv, cString(field))
+			recv = t
+		}
+		return recv, nil
+	case *syntax.NegExpr:
+		v, err := emitLawExpr(w, x.Operand, quant, ll, tmp)
+		if err != nil {
+			return "", err
+		}
+		t := next()
+		fmt.Fprintf(w, "  bel_val %s = bel_neg(g, %s, line, col);\n", t, v)
+		return t, nil
+	case *syntax.NotExpr:
+		v, err := emitLawExpr(w, x.Operand, quant, ll, tmp)
+		if err != nil {
+			return "", err
+		}
+		t := next()
+		fmt.Fprintf(w, "  bel_val %s = bel_not(g, %s, line, col);\n", t, v)
+		return t, nil
+	case *syntax.BinaryExpr:
+		l, err := emitLawExpr(w, x.Left, quant, ll, tmp)
+		if err != nil {
+			return "", err
+		}
+		r, err := emitLawExpr(w, x.Right, quant, ll, tmp)
+		if err != nil {
+			return "", err
+		}
+		fn := ""
+		switch x.Op {
+		case "+":
+			fn = "bel_add"
+		case "-":
+			fn = "bel_sub"
+		case "*":
+			fn = "bel_mul"
+		case "==":
+			fn = "bel_eq"
+		case "!=":
+			fn = "bel_ne"
+		case "<":
+			fn = "bel_lt"
+		case "<=":
+			fn = "bel_le"
+		case ">":
+			l, r, fn = r, l, "bel_lt"
+		case ">=":
+			l, r, fn = r, l, "bel_le"
+		case "and":
+			fn = "bel_and"
+		case "or":
+			fn = "bel_or"
+		case "implies":
+			fn = "bel_implies"
+		default:
+			return "", unsupportedEnsures(ll, x)
+		}
+		t := next()
+		fmt.Fprintf(w, "  bel_val %s = %s(g, %s, %s, line, col);\n", t, fn, l, r)
+		return t, nil
+	}
+	return "", unsupportedEnsures(ll, e)
+}
+
+func unsupportedEnsures(ll *loopLowering, e syntax.Expr) error {
+	law := ""
+	if ll.ensuresLaw != nil {
+		law = ll.ensuresLaw.Name
+	}
+	return belayerr.Build(ll.line, ll.col,
+		"runloop `"+ll.name+"` ensures `"+law+"`: claim `"+syntax.RenderClaim(e)+"` is outside the compiled evaluator",
+		"the compiled ensures supports closed Int claims, one state quantifier, record Int fields, arithmetic, and and/or/implies",
+		"a predicate call (for example `is_at_least`) is not compiled yet; keep the law in the comparable fragment, or use the interpreter run door")
 }
 
 // descName renders a descriptor's JSON field name, or NULL for list elements.
