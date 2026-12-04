@@ -907,6 +907,9 @@ typedef struct bel_loop_outcome {
     int nevents;
     int drained;
     int settled;
+    /* The fold's final state, exactly interp.LoopOutcome.State; both printers
+     * render it through bel_render_value. */
+    bel_val state;
 } bel_loop_outcome;
 
 /* Fold one handler Result. Returns 1 and copies items[0] into *state for
@@ -919,8 +922,8 @@ int bel_rt_loop_fold_result(bel_gym *g, bel_val res, bel_val *state, int line,
  * installs the loop's owner tag, pushes the trace, dispatches through the arms,
  * takes the bounded drain and settle, then prints the outcome to `out` (NULL
  * means stdout) IN THE INTERPRETER'S ORDER: handler effects first, then
- * `runloop:`/`event:` lines/`drained:`/`settled:`. Returns the buffered
- * outcome for the caller (and tests). */
+ * `runloop:`/`event:` lines/`drained:`/`settled:`/`state:`. Returns the
+ * buffered outcome for the caller (and tests). */
 bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
                                  const bel_loop_trace_event *events, int nevents,
                                  FILE *out);

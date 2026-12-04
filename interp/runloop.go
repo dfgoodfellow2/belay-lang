@@ -59,9 +59,14 @@ type LoopEvent struct {
 // LoopOutcome is the result of running a loop over an event sequence.
 type LoopOutcome struct {
 	Events  []LoopEvent
-	Drained int   // events drained during the bounded drain
-	Settled int   // children settled at shutdown
-	Err     error // drain_exceeded / internal — never silent
+	Drained int // events drained during the bounded drain
+	Settled int // children settled at shutdown
+	// State is the fold's final state after the last handled (or drained)
+	// event. A refused event leaves it unchanged, exactly runloopStep's fold
+	// rule. Both doors render it through interp.Render, so the run door shows
+	// what the fold produced instead of only that events were processed.
+	State Value
+	Err   error // drain_exceeded / internal — never silent
 }
 
 // buildRunloops lowers the construct's runloop declarations into the
@@ -192,6 +197,7 @@ func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (L
 	}
 
 	in.runloopFinish(loop, rl, &out, drained)
+	out.State = state
 	return out, nil
 }
 
@@ -276,6 +282,7 @@ func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop 
 	}
 
 	in.runloopFinish(loop, rl, &out, drained)
+	out.State = state
 	return out, nil
 }
 

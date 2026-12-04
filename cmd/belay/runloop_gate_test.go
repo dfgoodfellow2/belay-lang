@@ -91,6 +91,106 @@ const runloopGateTrace = `{"variant":"Placed","fields":{"p":2}}
 {"variant":"Paid","fields":{"id":7}}
 `
 
+// runloopGateAllErrProgram is the green fixture with both handlers returning
+// Result.err: every event is refused, so the fold never advances and the final
+// state is the init record. The run still runs the loop to completion; the
+// refusal is a recorded outcome, not a stopped program.
+const runloopGateAllErrProgram = `module orders exposing (boot, place, paid)
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.err(DeskError.Busy)
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.err(DeskError.Busy)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// runloopGateMixedProgram folds on success (Placed adds p to open) and refuses
+// on Paid. The state must advance only over the ok events, so a refused event
+// leaves the last successful fold in place.
+const runloopGateMixedProgram = `module orders exposing (boot, place, paid)
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open + p))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.err(DeskError.Busy)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// runloopGateMixedTrace interleaves ok and refused events: Placed(2) folds,
+// Paid(7) is refused, Placed(3) folds, so the final state is open = 2 + 3.
+const runloopGateMixedTrace = `{"variant":"Placed","fields":{"p":2}}
+{"variant":"Paid","fields":{"id":7}}
+{"variant":"Placed","fields":{"p":3}}
+`
+
 // writeEvents writes a JSONL trace file. It is not writeTemp: a trace must stay
 // raw JSONL, with no module header prepended.
 func writeEvents(t *testing.T, content string) string {
@@ -140,6 +240,9 @@ func TestRunloopRunDoorExecutes(t *testing.T) {
 		"principal -",
 		"drained: 0",
 		"settled: 0",
+		// The final fold state; both handlers return the desk unchanged, so
+		// it is the initial record.
+		"state: OrderDesk{open: 0}",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("run stdout missing %q:\n%s", want, stdout)
@@ -166,13 +269,89 @@ func TestRunloopRunDoorWithoutEvents(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("run stderr = %q, want empty", stderr)
 	}
-	for _, want := range []string{"runloop: orders", "drained: 0", "settled: 0"} {
+	for _, want := range []string{"runloop: orders", "drained: 0", "settled: 0", "state: OrderDesk{open: 0}"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("run stdout missing %q:\n%s", want, stdout)
 		}
 	}
 	if strings.Contains(stdout, "event:") {
 		t.Errorf("no-trace run handled an event:\n%s", stdout)
+	}
+}
+
+// TestRunloopRunDoorExitSemantics pins the run door's completed-outcome exit
+// class. A loop that handles every event exits 0. A loop that refuses at least
+// one event COMPLETED but recorded a failure, so it exits 1 — the same class as
+// a failing `belay test` record, not 4 (the program stopped) and not 2 (the
+// program is wrong). The per-event `err` lines and the final state are the
+// evidence, and the state advances only over the ok events.
+func TestRunloopRunDoorExitSemantics(t *testing.T) {
+	cases := []struct {
+		name     string
+		program  string
+		trace    string
+		wantCode int
+		want     []string
+	}{
+		{
+			name:     "all-ok",
+			program:  runloopGateGreenProgram,
+			trace:    runloopGateTrace,
+			wantCode: 0,
+			want: []string{
+				"event: Placed ok",
+				"event: Paid ok",
+				"state: OrderDesk{open: 0}",
+			},
+		},
+		{
+			name:     "all-err",
+			program:  runloopGateAllErrProgram,
+			trace:    runloopGateTrace,
+			wantCode: 1,
+			want: []string{
+				"event: Placed err",
+				"event: Paid err",
+				// Nothing folded: the state is the init record.
+				"state: OrderDesk{open: 0}",
+			},
+		},
+		{
+			name:     "mixed",
+			program:  runloopGateMixedProgram,
+			trace:    runloopGateMixedTrace,
+			wantCode: 1,
+			want: []string{
+				"event: Placed ok",
+				"event: Paid err",
+				"event: Placed ok",
+				// The fold advanced over ok events only: 2 + 3.
+				"state: OrderDesk{open: 5}",
+			},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTemp(t, "orders.belay", tc.program)
+			events := writeEvents(t, tc.trace)
+			code, stdout, stderr := runCLI(t, "", "run", "--events", events, path)
+			if code != tc.wantCode {
+				t.Fatalf("run exit = %d, want %d (stdout %q stderr %q)",
+					code, tc.wantCode, stdout, stderr)
+			}
+			if stderr != "" {
+				t.Errorf("run stderr = %q, want empty", stderr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("run stdout missing %q:\n%s", want, stdout)
+				}
+			}
+			if tc.name == "all-ok" && strings.Contains(stdout, "err") {
+				t.Errorf("all-ok run rendered a refused event:\n%s", stdout)
+			}
+		})
 	}
 }
 

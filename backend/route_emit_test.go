@@ -374,6 +374,7 @@ func runInterpretedCombinedLoop(t *testing.T, src string, events []interp.RawLoo
 		fmt.Fprintf(&out, "event: %s %s fuel %d principal %s\n", ev.Variant, status, ev.FuelUsed, role)
 	}
 	fmt.Fprintf(&out, "drained: %d\nsettled: %d\n", outcome.Drained, outcome.Settled)
+	fmt.Fprintf(&out, "state: %s\n", interp.Render(outcome.State))
 	return out.String()
 }
 
@@ -542,6 +543,7 @@ func TestCombinedLoopBinaryServesLiveLoop(t *testing.T) {
 		"event: Placed ok",
 		"event: Paid ok",
 		"drained: 0",
+		"state: OrderDesk{open: 0}",
 	} {
 		if !strings.Contains(served, want) {
 			t.Errorf("live loop output missing %q:\n%s", want, served)

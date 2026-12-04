@@ -109,6 +109,15 @@ func (f foreignFlag) Set(s string) error {
 // program stopped". Proof obligations are not re-run here: the M3 gate remains
 // a separate step, and running a program should not depend on z3.
 //
+// A runloop run whose loop refused at least one event exits 1: the run
+// COMPLETED, but its recorded outcome is a failure (the same class as a failing
+// `belay test` record). Exit 4 would falsely claim the program stopped, and
+// exit 2 would falsely claim the program is wrong; the per-event `err` lines
+// and the final state are the evidence, and the exit code now matches them.
+// The serve door deliberately does not mirror this: a served loop's process
+// stays up across Shutdown, so its signal is the same outcome rendering on
+// stderr, not an exit code (see startServeLoop in serve.go).
+//
 // Foreigns run out of process through the harness when `--foreign NAME=path`
 // maps them to a binary. The harness writes its audit-facing plan (tier,
 // bounds, accepted risks, enforcement warnings) to stdout before any body
@@ -671,6 +680,15 @@ func runRunloopTrace(in *interp.Interp, prog *interp.Program, eventsPath string,
 			return 1, false
 		}
 	}
+	// A run whose loop refused at least one event COMPLETED, but its recorded
+	// outcome failed: exit 1 is that class (a failing `belay test` record),
+	// distinct from exit 4 (the program stopped) and exit 2 (the program is
+	// wrong). The per-event `err` lines and the final state are the evidence.
+	for _, ev := range outcome.Events {
+		if !ev.OK {
+			return 1, false
+		}
+	}
 	return 0, false
 }
 
@@ -770,7 +788,8 @@ func renderRunloopOutcome(name string, out interp.LoopOutcome) []string {
 	}
 	lines = append(lines,
 		"drained: "+strconv.Itoa(out.Drained),
-		"settled: "+strconv.Itoa(out.Settled))
+		"settled: "+strconv.Itoa(out.Settled),
+		"state: "+interp.Render(out.State))
 	return lines
 }
 

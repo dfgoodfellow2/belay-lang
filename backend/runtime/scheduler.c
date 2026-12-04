@@ -668,14 +668,17 @@ static void loop_dispatch(bel_gym *g, bel_sched *sched,
     rec->ok = bel_rt_loop_fold_result(g, res, state, spec->line, spec->col);
 }
 
-/* loop_render is renderRunloopOutcome in C form. It is factored so the static
- * trace runner and the live host render through ONE printer: the compiled tier's
- * output parity is a byte claim, and two printers would be two chances to
- * diverge. Callers pass the already-buffered records; nothing here runs handler
- * code, which is why it is safe after the loop's effects. */
+/* loop_render is renderRunloopOutcome in C form. It renders the loop name, one
+ * line per handled event, the drain and settlement counts, and finally the
+ * fold's state — the interpreter prints the same `state:` line after the
+ * counts. It is factored so the static trace runner and the live host render
+ * through ONE printer: the compiled tier's output parity is a byte claim, and
+ * two printers would be two chances to diverge. Callers pass the already-
+ * buffered records; nothing here runs handler code, which is why it is safe
+ * after the loop's effects. */
 static void loop_render(FILE *dst, const bel_runloop_spec *spec,
                         const bel_loop_event_record *records, int nrecords,
-                        int drained, int settled) {
+                        int drained, int settled, bel_val state) {
     int i;
     fprintf(dst, "runloop: %s\n", spec->name != NULL ? spec->name : "");
     for (i = 0; i < nrecords; i++) {
@@ -690,6 +693,9 @@ static void loop_render(FILE *dst, const bel_runloop_spec *spec,
     }
     fprintf(dst, "drained: %d\n", drained);
     fprintf(dst, "settled: %d\n", settled);
+    fputs("state: ", dst);
+    bel_render_value(dst, state);
+    fputc('\n', dst);
     fflush(dst);
 }
 
@@ -804,6 +810,7 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
     }
     result.nevents = nrecords;
     result.drained = drained;
+    result.state = state;
 
     /* The shared settle tail: children terminal, bounded by the declared
      * capacity (the in-flight work bound), then the settled accounting. */
@@ -814,7 +821,7 @@ bel_loop_outcome bel_rt_loop_run(bel_gym *g, const bel_runloop_spec *spec,
      * drain and settle counts only after every handler effect, so the compiled
      * tier must too — this is the output-parity hinge. */
     loop_render(dst, spec, result.events, nrecords, result.drained,
-                result.settled);
+                result.settled, result.state);
 
     bel_rt_sched_restore_loop(sched, &mark);
     bel_inbox_free(inbox);
@@ -1128,7 +1135,7 @@ int bel_rt_loop_host_pump_live(bel_loop_host *h, FILE *out) {
     }
     if (h->done && !h->rendered) {
         loop_render(dst, h->spec, h->records, h->nrecords, h->drained,
-                    h->settled);
+                    h->settled, h->state);
         h->rendered = 1;
     }
     return h->done;

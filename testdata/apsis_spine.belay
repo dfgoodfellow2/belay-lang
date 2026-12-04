@@ -6,9 +6,9 @@ module apsis_spine exposing ()
 # on_timer DRAINS due rows from the queue when surfacing; a row re-enters at
 # the next Judged (design note R6).
 #
-# Method calls are local-bound (let x = st.queue; x.len()) because direct
-# field-path dotted calls are a known check/run divergence (Low/S1-F2) — do not
-# "simplify" back to st.queue.len() until the checker fix lands.
+# Method calls chain directly off a field path (st.queue.len()): the checker
+# resolves the chained field-then-method form, so no local binding is needed
+# (formerly a check/run divergence, Low/S1-F2, now fixed).
 
 # SP-1..SP-4: the Apsis mastery spine as the reference service workload.
 # One partition = one classroom = one runloop process (design note D-FORM §1).
@@ -111,8 +111,7 @@ fn init_state() -> MasteryState
 fn spine_consistent(st: MasteryState) -> Bool
 {
   let queue_ceiling: Int = 1024
-  let pending: List<MasteryRow> = st.queue
-  let qlen: Int = pending.len()
+  let qlen: Int = st.queue.len()
   is_at_least(st.surfaced_count, 0) and is_at_most(qlen, queue_ceiling)
 }
 
@@ -273,8 +272,7 @@ fn on_judged(p: Principal<Teacher>,
         let in_queue: Bool = is_greater_than(queued.len(), 0)
         let bumped_queue: List<MasteryRow> = [replace_row(q, fresh, student, skill) for q in st.queue]
         let queue_ceiling: Int = 1024
-        let pending: List<MasteryRow> = st.queue
-        let queue_len: Int = pending.len()
+        let queue_len: Int = st.queue.len()
         let full: Bool = is_at_least(queue_len, queue_ceiling)
         let refuse: Bool = is_not_equal(in_queue, true) and full
         when refuse {

@@ -232,6 +232,9 @@ func TestLoopHostHarness(t *testing.T) {
 			"event: Paid ok fuel 0 principal -",
 			"drained: 1",
 			"settled: 0",
+			// The final fold state, rendered by the one shared loop_render
+			// after the settlement counts (the drain folded Paid(4) into 22).
+			"state: 22",
 		} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("host output missing %q:\n%s", want, stdout)
@@ -592,6 +595,9 @@ func TestServeTickHarness(t *testing.T) {
 		"event: Paid ok fuel 0 principal -",
 		"drained: 0",
 		"settled: 0",
+		// The final fold state: Placed(5) then Paid(7) = 12, rendered by the
+		// one shared loop_render after the settlement counts.
+		"state: 12",
 		// The hook read exactly the three stream lines, fed three, pumped
 		// three, and was not called after it reported done (four tick calls:
 		// the no-op first one and one per line).

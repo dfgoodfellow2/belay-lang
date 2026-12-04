@@ -868,6 +868,7 @@ func TestLoopRunTwoEvents(t *testing.T) {
 		"event: Paid ok fuel 0 principal -",
 		"drained: 0",
 		"settled: 0",
+		"state: 12",
 		"outcome n=2 drained=0 settled=0 ok=1,1 fuel=0,0",
 	}, "\n") + "\n"
 	if stdout != want {
@@ -891,6 +892,7 @@ func TestLoopPerEventMint(t *testing.T) {
 		"event: Placed ok fuel 0 principal Student",
 		"drained: 0",
 		"settled: 0",
+		"state: 3",
 		"outcome n=1 drained=0 settled=0 ok=1 fuel=0 principals=1",
 	}, "\n") + "\n"
 	if stdout != want {
@@ -917,6 +919,7 @@ func TestLoopBoundedDrain(t *testing.T) {
 		"event: B ok fuel 0 principal -",
 		"drained: 1",
 		"settled: 0",
+		"state: 3",
 		"outcome n=2 drained=1 settled=0 ok=1,1",
 	}, "\n") + "\n"
 	if stdout != want {
@@ -958,6 +961,7 @@ func TestLoopOutcomeOrdering(t *testing.T) {
 		"event: Placed ok fuel 0 principal -",
 		"drained: 0",
 		"settled: 0",
+		"state: 9",
 	}, "\n") + "\n"
 	if stdout != want {
 		t.Fatalf("loop_order output:\n%s\nwant:\n%s", stdout, want)
