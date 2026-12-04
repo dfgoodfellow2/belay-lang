@@ -46,16 +46,17 @@ type loopArm struct {
 // built once, emitted once, and then referenced by the loop main so the trace
 // and the table cannot disagree.
 type loopLowering struct {
-	index    int
-	name     string
-	initFn   string
-	initArgs []string // C expressions for the init call's literal arguments
-	arms     []loopArm
-	armDescs [][]*loopPayloadDesc // parallel to arms: each arm's payload shape
-	capacity int
-	drain    int
-	line     int
-	col      int
+	index       int
+	name        string
+	initFn      string
+	initArgs    []string // C expressions for the init call's literal arguments
+	invariantFn string   // the declared invariant fn, or "" when none
+	arms        []loopArm
+	armDescs    [][]*loopPayloadDesc // parallel to arms: each arm's payload shape
+	capacity    int
+	drain       int
+	line        int
+	col         int
 }
 
 // loopPayloadDesc is the compile-time shape of one arm payload: the runtime
@@ -217,6 +218,24 @@ func deriveRunloop(index int, prog *interp.Program, rl *interp.RunloopInfo) (*lo
 			ll.initArgs = append(ll.initArgs, expr)
 		}
 	}
+
+	// The declared invariant is an ordinary fn resolved once: the interpreter
+	// pre-resolves Decl.Invariant into InvariantFn, so prefer it; fall back to
+	// the function table for a direct caller that has not run that pass. A
+	// declaration the function table cannot resolve is an honest E_BUILD, never
+	// a loop that silently forgets the belt it promised.
+	if rl.Decl != nil && rl.Decl.Invariant != "" {
+		inv := rl.InvariantFn
+		if inv == nil {
+			inv = prog.Fns[rl.Decl.Invariant]
+		}
+		if inv == nil {
+			return nil, belayerr.Build(rl.Line, rl.Col,
+				"runloop `"+rl.Name+"`: invariant `"+rl.Decl.Invariant+"` is not a declared function",
+				"the checker validates every runloop invariant; this is an internal seam")
+		}
+		ll.invariantFn = inv.Name
+	}
 	return ll, nil
 }
 
@@ -309,6 +328,16 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 	fmt.Fprintf(w, "  return %s(g, line, col%s);\n", fnCName(ll.initFn), initArgs)
 	w.WriteString("}\n\n")
 
+	// Invariant wrapper. It is the declared fn in the runner's calling shape:
+	// the runner calls it after every `ok` fold, outside the per-event fuel
+	// window, so the emitted fn's own bel_enter is the one call-entry tick and
+	// the wrapper adds none — exactly interp.runloopInvariant's invoke.
+	if ll.invariantFn != "" {
+		fmt.Fprintf(w, "static bel_val bel_loop_%d_invariant(bel_gym *g, bel_val state, int line, int col) {\n", ll.index)
+		fmt.Fprintf(w, "  return %s(g, line, col, state);\n", fnCName(ll.invariantFn))
+		w.WriteString("}\n\n")
+	}
+
 	// The per-arm payload descriptors. Nested list elements must be declared
 	// before the descriptors that point at them, so each arm's shape is emitted
 	// post-order (child first, then parent) and only then the top-level array.
@@ -362,9 +391,13 @@ func emitRunloopLowering(w *strings.Builder, prog *interp.Program, ll *loopLower
 	}
 	w.WriteString("};\n\n")
 
+	invariant := "NULL"
+	if ll.invariantFn != "" {
+		invariant = fmt.Sprintf("bel_loop_%d_invariant", ll.index)
+	}
 	fmt.Fprintf(w, "static const bel_runloop_spec bel_loop_%d_spec = {\n", ll.index)
-	fmt.Fprintf(w, "  %s, bel_loop_%d_init, bel_loop_%d_dispatch, %d, %d, %d, %d, %d\n",
-		cString(ll.name), ll.index, ll.index, len(ll.arms), ll.capacity, ll.drain, ll.line, ll.col)
+	fmt.Fprintf(w, "  %s, bel_loop_%d_init, bel_loop_%d_dispatch, %d, %d, %d, %d, %d, %s\n",
+		cString(ll.name), ll.index, ll.index, len(ll.arms), ll.capacity, ll.drain, ll.line, ll.col, invariant)
 	w.WriteString("};\n\n")
 	return nil
 }

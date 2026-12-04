@@ -1,6 +1,9 @@
 package backend
 
 import (
+	"bytes"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -239,6 +242,57 @@ func TestRunloopMultipleLoopsRefuse(t *testing.T) {
 	for _, want := range []string{"2 runloops", "`orders`", "`ledger`", "one loop per program"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("refusal missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestRunloopInvariantLowered pins the runtime belt end to end: the declared
+// `invariant book_consistent` becomes the bel_loop_0_invariant wrapper, the spec
+// carries it as its ninth field, and the built binary evaluates it after each
+// ok fold — the trace runs to a clean exit and prints the interpreter's render.
+func TestRunloopInvariantLowered(t *testing.T) {
+	requireCC(t)
+	csrc, err := emitRunloop(t, runloopPrincipalProgram, []interp.RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"order": 1}},
+		{Variant: "Shipped", Fields: map[string]any{"id": 2}},
+	})
+	if err != nil {
+		t.Fatalf("emit principal runloop: %v", err)
+	}
+	for _, want := range []string{
+		// The wrapper has the runner's calling shape and delegates to the
+		// declared fn (the one call-entry tick lives in that fn's bel_enter).
+		"static bel_val bel_loop_0_invariant(bel_gym *g, bel_val state, int line, int col) {",
+		"return fn_book_consistent(g, line, col, state);",
+		// The spec's trailing invariant field holds the wrapper.
+		"bel_loop_0_invariant\n};",
+	} {
+		if !strings.Contains(csrc, want) {
+			t.Errorf("emitted C missing %q:\n%s", want, csrc)
+		}
+	}
+
+	out := filepath.Join(t.TempDir(), "ledger")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build: %v\nC source:\n%s", err, csrc)
+	}
+	cmd := exec.Command(out)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run compiled ledger: %v\nstderr: %s\nC source:\n%s",
+			err, stderr.String(), csrc)
+	}
+	got := stdout.String()
+	for _, want := range []string{
+		"runloop: ledger",
+		"event: Placed ok",
+		"event: Shipped ok",
+		"state: OrderBook{open: 0}",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("compiled ledger output missing %q:\n%s", want, got)
 		}
 	}
 }

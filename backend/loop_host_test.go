@@ -80,7 +80,7 @@ static const bel_loop_dispatch_entry host_arms[] = {
 /* name, init, arms, narms, capacity, drain, line, col. Capacity 2 is small on
  * purpose: the third feed must pump already-admitted work to make room. */
 static const bel_runloop_spec host_spec = {
-    "orders", init_zero, host_arms, 2, 2, 8, 2, 3,
+    "orders", init_zero, host_arms, 2, 2, 8, 2, 3, NULL,
 };
 
 static void mode_host(void) {
@@ -354,7 +354,7 @@ static const bel_loop_dispatch_entry tick_arms[] = {
 };
 
 static const bel_runloop_spec tick_spec = {
-    "tickloop", tick_init_zero, tick_arms, 2, 2, 8, 4, 5,
+    "tickloop", tick_init_zero, tick_arms, 2, 2, 8, 4, 5, NULL,
 };
 
 typedef struct tick_ctx {

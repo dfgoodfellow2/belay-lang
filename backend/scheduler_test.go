@@ -384,6 +384,25 @@ static bel_val arm_principal(bel_gym *g, bel_val state, bel_val *payloads,
                     bel_int(NULL, state.i + payloads[1].i));
 }
 
+/* The holding invariant: the arm only ever adds a non-negative payload, so the
+ * folded state stays non-negative. */
+static bel_val invariant_nonneg(bel_gym *g, bel_val state, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_bool(NULL, state.i >= 0);
+}
+
+/* The violating invariant: it rejects every state, so the runner must stop
+ * after the first ok fold with E_RUNLOOP_INVARIANT. */
+static bel_val invariant_never(bel_gym *g, bel_val state, int line, int col) {
+    (void)g;
+    (void)state;
+    (void)line;
+    (void)col;
+    return bel_bool(NULL, 0);
+}
+
 static void fill_spec(bel_runloop_spec *spec, const bel_loop_dispatch_entry *arms,
                       int narms, int capacity, int drain) {
     memset(spec, 0, sizeof *spec);
@@ -395,6 +414,7 @@ static void fill_spec(bel_runloop_spec *spec, const bel_loop_dispatch_entry *arm
     spec->drain = drain;
     spec->line = 2;
     spec->col = 3;
+    spec->invariant = NULL;
 }
 
 static void mode_fold(void) {
@@ -541,6 +561,52 @@ static void mode_loop_order(void) {
     (void)bel_rt_loop_run(&G, &spec, events, 1, stdout);
 }
 
+/* The holding invariant runs after the ok fold and does not change the
+ * outcome: the fold completes, the event is recorded ok, and the state renders.
+ */
+static void mode_loop_invariant(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"Placed", NULL, arm_add},
+    };
+    bel_loop_trace_event events[1];
+    bel_val p1[1];
+    bel_runloop_spec spec;
+    bel_loop_outcome out;
+
+    p1[0] = bel_int(NULL, 5);
+    events[0].variant = "Placed";
+    events[0].payloads = p1;
+    events[0].np = 1;
+
+    fill_spec(&spec, arms, 1, 1, 1);
+    spec.invariant = invariant_nonneg;
+    out = bel_rt_loop_run(&G, &spec, events, 1, stdout);
+    printf("outcome n=%d drained=%d settled=%d ok=%d\n", out.nevents,
+           out.drained, out.settled, out.events[0].ok);
+}
+
+/* A false verdict stops the run: the handler effect prints first, then the
+ * structure. The event record is not printed because the run dies inside the
+ * dispatch, before the buffered outcome renders. */
+static void mode_loop_invariant_violated(void) {
+    static const bel_loop_dispatch_entry arms[] = {
+        {"Placed", NULL, arm_add},
+    };
+    bel_loop_trace_event events[1];
+    bel_val p1[1];
+    bel_runloop_spec spec;
+
+    p1[0] = bel_int(NULL, 5);
+    events[0].variant = "Placed";
+    events[0].payloads = p1;
+    events[0].np = 1;
+
+    fill_spec(&spec, arms, 1, 1, 1);
+    spec.invariant = invariant_never;
+    (void)bel_rt_loop_run(&G, &spec, events, 1, stdout);
+    printf("INVARIANT RETURNED\n");
+}
+
 int main(int argc, char **argv) {
     const char *mode;
 
@@ -584,6 +650,10 @@ int main(int argc, char **argv) {
         mode_loop_drain_exceeded();
     } else if (strcmp(mode, "loop_order") == 0) {
         mode_loop_order();
+    } else if (strcmp(mode, "loop_invariant") == 0) {
+        mode_loop_invariant();
+    } else if (strcmp(mode, "loop_invariant_violated") == 0) {
+        mode_loop_invariant_violated();
     } else {
         fprintf(stderr, "harness: unknown mode %s\n", mode);
         return 64;
@@ -968,11 +1038,55 @@ func TestLoopOutcomeOrdering(t *testing.T) {
 	}
 }
 
+// TestLoopInvariantHolds pins the holding belt: the invariant runs after the ok
+// fold, returns true, and the fold proceeds exactly as without one.
+func TestLoopInvariantHolds(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_invariant")
+	if code != 0 {
+		t.Fatalf("loop_invariant exit = %d, stderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"handler: add state=0 payload=5",
+		"runloop: orders",
+		"event: Placed ok fuel 0 principal -",
+		"drained: 0",
+		"settled: 0",
+		"state: 5",
+		"outcome n=1 drained=0 settled=0 ok=1",
+	}, "\n") + "\n"
+	if stdout != want {
+		t.Fatalf("loop_invariant output:\n%s\nwant:\n%s", stdout, want)
+	}
+}
+
+// TestLoopInvariantViolated pins the fail-closed belt: a false verdict after the
+// ok fold stops the run with E_RUNLOOP_INVARIANT, naming the loop, the arm, and
+// the event. The buffered outcome never renders and the run does not continue.
+func TestLoopInvariantViolated(t *testing.T) {
+	stdout, stderr, code := runSchedulerHarness(t, "loop_invariant_violated")
+	if code != 4 {
+		t.Fatalf("loop_invariant_violated exit = %d, want 4\nstdout: %s\nstderr: %s",
+			code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, `"code":"E_RUNLOOP_INVARIANT"`) {
+		t.Errorf("stderr missing E_RUNLOOP_INVARIANT:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "runloop `orders` invariant violated after arm `Placed` handled event `Placed`") {
+		t.Errorf("stderr missing the invariant message:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "INVARIANT RETURNED") {
+		t.Error("the runner returned past a violated invariant")
+	}
+	if strings.Contains(stdout, "state:") {
+		t.Error("the buffered outcome rendered after the invariant stop")
+	}
+}
+
 // TestASanSchedulerSurface runs the new CS-1 surface under ASan+UBSan: the task
 // table's realloc/growth, the ready queue's growth, the inbox ring's wrap and
-// refusal paths, and the settle's traversal. Every mode must be
-// sanitizer-clean. The two death modes are covered by the ordinary tests; they
-// exit before any teardown, so they would add no allocator coverage here.
+// refusal paths, the settle's traversal, and the invariant wrapper's call. Every
+// mode must be sanitizer-clean. The invariant-violated mode exits 4 by design
+// (the fail-closed stop), so it is the one mode that expects a non-zero code.
 func TestASanSchedulerSurface(t *testing.T) {
 	requireASan(t)
 	bin := buildASanHarness(t, schedulerHarnessC, "asan_sched")
@@ -980,15 +1094,19 @@ func TestASanSchedulerSurface(t *testing.T) {
 	for _, mode := range []string{
 		"attribution", "children_order", "settle", "inbox", "blocking",
 		"fuel", "status", "fold", "loop", "loop_role", "loop_drain",
-		"loop_order",
+		"loop_order", "loop_invariant", "loop_invariant_violated",
 	} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {
 			stdout, stderr, code := runASanHarness(t, bin, mode)
 			assertASanClean(t, "sched/"+mode, stderr)
-			if code != 0 {
-				t.Fatalf("sched/%s exit = %d, want 0\nstdout:\n%s\nstderr:\n%s",
-					mode, code, stdout, stderr)
+			want := 0
+			if mode == "loop_invariant_violated" {
+				want = 4
+			}
+			if code != want {
+				t.Fatalf("sched/%s exit = %d, want %d\nstdout:\n%s\nstderr:\n%s",
+					mode, code, want, stdout, stderr)
 			}
 		})
 	}

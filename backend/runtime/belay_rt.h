@@ -833,6 +833,15 @@ typedef bel_val (*bel_loop_arm_fn)(bel_gym *g, bel_val state, bel_val *payloads,
  * charges the call-entry tick before invoking it. */
 typedef bel_val (*bel_loop_init_fn)(bel_gym *g, int line, int col);
 
+/* The invariant wrapper. It is the declared `invariant fn` as the emitted fn
+ * (an ordinary fn taking the folded state and returning Bool). The runner calls
+ * it after every `ok` fold, outside the per-event fuel window: the interpreter's
+ * runloopStep evaluates the same fn through interp.invoke after the handler
+ * returns, so the emitted fn's own bel_enter is the one call-entry tick and the
+ * runner adds none. NULL when the loop declares no invariant. */
+typedef bel_val (*bel_loop_invariant_fn)(bel_gym *g, bel_val state, int line,
+                                         int col);
+
 /* C3-4: the per-arm payload DESCRIPTORS. The static trace binds payloads at
  * compile time (the emitter knows every type), but the live serve path reads
  * JSON lines at run time and must bind them generically. Rather than teach the
@@ -887,6 +896,11 @@ typedef struct bel_runloop_spec {
     int capacity;
     int drain;
     int line, col;
+    /* The declared invariant wrapper, or NULL when the loop declares none.
+     * Trailing so positional initializers that predate it still compile (the
+     * zero fill covers it). The runner calls it after every `ok` fold and stops
+     * the run on a false verdict. */
+    bel_loop_invariant_fn invariant;
 } bel_runloop_spec;
 
 /* One handled event's accounting, exactly interp.LoopEvent: the variant, the

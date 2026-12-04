@@ -666,6 +666,32 @@ static void loop_dispatch(bel_gym *g, bel_sched *sched,
     rec->fuel = used;
     /* splitResult runs after the fuel restore, exactly interp.runloopHandleEvent. */
     rec->ok = bel_rt_loop_fold_result(g, res, state, spec->line, spec->col);
+
+    /* The invariant is the runtime belt under the checker's per-arm
+     * preservation obligations (IT-5). It is evaluated only on an `ok` fold,
+     * exactly interp.runloopStep: the rejected event left the state untouched,
+     * so there is no new state to check. The call sits outside the per-event
+     * fuel window the handler used; the emitted fn's own bel_enter is the one
+     * call-entry tick interp.runloopInvariant's invoke charges. A false verdict
+     * is fail-closed: the run stops with the diagnostic errors.RunloopInvariant
+     * renders, naming the loop, the arm, and the event. */
+    if (rec->ok && spec->invariant != NULL) {
+        bel_val verdict = spec->invariant(g, *state, spec->line, spec->col);
+        if (verdict.tag != BEL_BOOL) {
+            bel_rt_die_at("E_RUNTIME", spec->line, spec->col,
+                          "internal: runloop invariant did not return Bool (checker-guaranteed)");
+        }
+        if (!verdict.b) {
+            char msg[512];
+            snprintf(msg, sizeof msg,
+                     "runloop `%s` invariant violated after arm `%s` handled "
+                     "event `%s`",
+                     spec->name != NULL ? spec->name : "",
+                     arm->variant != NULL ? arm->variant : "",
+                     tev->variant != NULL ? tev->variant : "");
+            bel_rt_die_at("E_RUNLOOP_INVARIANT", spec->line, spec->col, msg);
+        }
+    }
 }
 
 /* loop_render is renderRunloopOutcome in C form. It renders the loop name, one
