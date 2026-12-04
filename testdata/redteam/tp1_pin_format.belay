@@ -44,7 +44,6 @@ runloop orders
   init boot()
   ensures desk_ordered
   pin "tp1_pin_format.pin"
-  with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
   when OrderMsg.Paid(id) -> paid(desk, id)

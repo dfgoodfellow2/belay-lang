@@ -1,0 +1,45 @@
+module eg1_pure_loop exposing (boot, place, paid)
+
+# EG-1 green pin: the handlers are pure over (state, event), so the loop
+# declares no `with` grant. Authority is named where used and absent where
+# unused; an unused grant would be authority noise.
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open + p))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  pin "eg1_pure_loop.pin"
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}

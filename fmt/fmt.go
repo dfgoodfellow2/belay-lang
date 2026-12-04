@@ -261,7 +261,9 @@ func formatRunloopDecl(d *syntax.RunloopDecl) string {
 	for i, g := range d.Grants {
 		grants[i] = g.Name + ": " + formatType(g.CapType)
 	}
-	lines = append(lines, "  with "+strings.Join(grants, ", "))
+	if len(grants) > 0 {
+		lines = append(lines, "  with "+strings.Join(grants, ", "))
+	}
 	lines = append(lines, "{")
 	for _, arm := range d.Arms {
 		lines = append(lines, "  when "+arm.Variant+

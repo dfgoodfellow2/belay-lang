@@ -119,6 +119,51 @@ func TestParseRunloopNoInvariant(t *testing.T) {
 	}
 }
 
+// TestParseRunloopNoWith pins EG-1's grammar rule: the grant list is optional,
+// so a pure loop's header ends at `init` (or the optional invariant/ensures/
+// pin clauses) and the arms block follows directly.
+func TestParseRunloopNoWith(t *testing.T) {
+	src := `runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init load_desk(config)
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
+	d := parseRunloopDeclOnly(t, src)
+	if len(d.Grants) != 0 {
+		t.Errorf("grants = %#v, want none", d.Grants)
+	}
+	if len(d.Arms) != 1 {
+		t.Errorf("arms = %d, want 1", len(d.Arms))
+	}
+}
+
+func TestParseRunloopWithRefusesEmptyGrantList(t *testing.T) {
+	src := `runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init load_desk(config)
+  with
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
+	_, err := syntax.Parse("t.belay", []byte(src))
+	if err == nil {
+		t.Fatal("parse succeeded, want an error")
+	}
+	e, ok := err.(*belayerr.Err)
+	if !ok || e.Code != belayerr.EParse {
+		t.Fatalf("err = %v, want E_PARSE", err)
+	}
+}
+
 // TestParseRunloopClauses pins the TP-1 surface: `pin` and `ensures` are
 // optional, may appear in either order, and each has exactly one value.
 func TestParseRunloopClauses(t *testing.T) {

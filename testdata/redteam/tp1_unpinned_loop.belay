@@ -38,7 +38,6 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
-  with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
   when OrderMsg.Paid(id) -> paid(desk, id)

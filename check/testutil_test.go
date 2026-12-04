@@ -117,6 +117,10 @@ func injectTestPin(src []byte) []byte {
 			out = append(out, `  pin "test.pin"`)
 			inRunloop = false
 		}
+		if inRunloop && trimmed == "{" {
+			out = append(out, `  pin "test.pin"`)
+			inRunloop = false
+		}
 		out = append(out, line)
 	}
 	return []byte(strings.Join(out, "\n"))

@@ -38,7 +38,6 @@ runloop orders
   state OrderDesk
   init boot()
   pin "tp1_pin_malformed.pin"
-  with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
   when OrderMsg.Paid(id) -> paid(desk, id)

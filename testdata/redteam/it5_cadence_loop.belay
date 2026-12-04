@@ -77,7 +77,6 @@ runloop review_desk
   invariant desk_consistent
   ensures cadence_nonnegative
   pin "it5_cadence_loop.pin"
-  with record: DbCapability
 {
   when ReviewMsg.GateFailed(s, k, i) -> note_failure(desk, s, k, i)
   when ReviewMsg.ReviewDue(s, k) -> queue_review(desk, s, k)

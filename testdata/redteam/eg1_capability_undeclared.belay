@@ -1,0 +1,38 @@
+module eg1_capability_undeclared exposing (boot, place)
+
+# EG-1 negative pin: `place` references AuditCapability but the loop declares
+# no matching grant. The refusal names the loop, the arm/handler, and the
+# capability; a pure loop would need no `with` at all.
+
+enum OrderMsg {
+  Placed(p: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int, audit: AuditCapability) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  pin "eg1_capability_undeclared.pin"
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+}

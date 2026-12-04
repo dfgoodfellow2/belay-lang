@@ -871,27 +871,30 @@ func (p *parser) parseRunloopDecl() *RunloopDecl {
 	}
 clausesDone:
 
-	// with <name>: <CapType>, ...
-	if !p.wantWord("with", "`with <name>: <CapType>, ...`") {
-		return nil
-	}
-	for {
-		gname := p.expectIdent("capability parameter name in `with`")
-		if p.err != nil {
-			return nil
+	// with <name>: <CapType>, ... (optional; EG-1). A grant is required
+	// exactly when a handler or init references it, so a pure loop declares
+	// nothing and pays no authority noise. The clause, when present, still
+	// names at least one grant.
+	if p.peek().Kind == TokIdent && p.peek().Text == "with" {
+		p.next()
+		for {
+			gname := p.expectIdent("capability parameter name in `with`")
+			if p.err != nil {
+				return nil
+			}
+			if !p.want(TokColon, "`:` after capability parameter `"+gname+"`") {
+				return nil
+			}
+			gtype := p.parseType()
+			if p.err != nil {
+				return nil
+			}
+			d.Grants = append(d.Grants, RunloopGrant{Name: gname, CapType: gtype})
+			if p.accept(TokComma) {
+				continue
+			}
+			break
 		}
-		if !p.want(TokColon, "`:` after capability parameter `"+gname+"`") {
-			return nil
-		}
-		gtype := p.parseType()
-		if p.err != nil {
-			return nil
-		}
-		d.Grants = append(d.Grants, RunloopGrant{Name: gname, CapType: gtype})
-		if p.accept(TokComma) {
-			continue
-		}
-		break
 	}
 
 	text, line, col, ok := p.parseDeclBody("runloop body")

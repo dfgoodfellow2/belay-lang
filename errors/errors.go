@@ -121,6 +121,12 @@ const (
 	// loop's `with` clause does not grant.
 	ERunloopHandler Code = "E_RUNLOOP_HANDLER"
 
+	// E_RUNLOOP_CAPABILITY_UNDECLARED reports a handler or init that references
+	// authority with no matching `with` grant (EG-1). The clause is optional for
+	// a pure loop; a referenced capability makes the grant required, and a
+	// missing one is this error rather than authority silently supplied.
+	ERunloopCapabilityUndeclared Code = "E_RUNLOOP_CAPABILITY_UNDECLARED"
+
 	// E_RUNLOOP_STATE_TYPE reports a state type that is not a declared
 	// record/enum, or an arm/init result that is not `Result<S,E>` (init:
 	// `S`). The state is one typed value threaded through the loop.
@@ -1044,6 +1050,27 @@ func RunloopHandler(line, col int, what, msg string, hints ...string) *Err {
 	hs = append(hs, hints...)
 	return newErr(ERunloopHandler, line, col,
 		"invalid runloop handler `"+what+"`: "+msg, hs)
+}
+
+// RunloopCapabilityUndeclared builds an EG-1 refusal: a handler (or init)
+// references authority that no `with` grant names. The `with` clause is
+// optional for a pure loop, but a reference makes the grant required; the
+// diagnostic names the loop, the arm/handler, and the capability so the repair
+// is a copy away.
+func RunloopCapabilityUndeclared(line, col int, loop, arm, handler, capability string) *Err {
+	what := "runloop `" + loop + "`"
+	if arm != "" {
+		what += " arm `" + arm + "`"
+	}
+	if handler != "" {
+		what += " -> `" + handler + "`"
+	}
+	return newErr(ERunloopCapabilityUndeclared, line, col,
+		what+" references capability `"+capability+"` but declares no such grant", []string{
+			"add a matching grant to the runloop header: `with <name>: " + capability + "`",
+			"a grant is required exactly when a handler or init references it; a pure loop declares no `with`",
+			"authority is named where used and absent where unused (least-authority)",
+		})
 }
 
 // RunloopStateType builds an E_RUNLOOP_STATE_TYPE diagnostic for a state type

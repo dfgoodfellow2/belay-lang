@@ -315,9 +315,8 @@ runloop apsis_spine
   invariant spine_consistent
   ensures ladder_ascending
   pin "apsis_spine.pin"
-  # The form requires a `with` clause; v1 handlers are pure over (state, event)
-  # and name no capability, so this grant is declared and deliberately unused.
-  with record: DbCapability
+  # EG-1: the handlers are pure over (state, event) and name no capability,
+  # so this loop declares no `with` grant. Authority is named where used.
 {
   when SpineMsg.Judged(student, skill, item, verdict, score, judged_at) -> on_judged(spine, student, skill, item, verdict, score, judged_at)
   when SpineMsg.Timer(now) -> on_timer(spine, now)

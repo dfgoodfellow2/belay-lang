@@ -207,8 +207,8 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 					}
 				}
 				if !covered {
-					c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
-						fmt.Sprintf("LoopHandle param %d is not covered by the runloop's `with` grants", i+1)))
+					c.add(belayerr.RunloopCapabilityUndeclared(arm.Line, arm.Col,
+						x.Name, variant, arm.Handler, "LoopHandle<"+msg+">"))
 				}
 				continue
 			}
@@ -225,8 +225,8 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 				}
 			}
 			if !covered {
-				c.add(belayerr.RunloopHandler(arm.Line, arm.Col, "handler `"+arm.Handler+"`",
-					fmt.Sprintf("capability param %d is not covered by the runloop's `with` grants", i+1)))
+				c.add(belayerr.RunloopCapabilityUndeclared(arm.Line, arm.Col,
+					x.Name, variant, arm.Handler, renderType(sig.Params[i])))
 			}
 		}
 		if typeHead(renderType(sig.Return)) != "Result" {

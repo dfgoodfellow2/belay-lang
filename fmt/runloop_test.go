@@ -44,6 +44,27 @@ func TestRunloopCanonicalRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRunloopNoWithCanonical pins EG-1's form: a pure loop emits no `with`
+// line, and the optional clauses still round-trip.
+func TestRunloopNoWithCanonical(t *testing.T) {
+	src := `runloop orders
+  on inbox(OrderMsg)
+  capacity 16
+  drain at_most(32)
+  state OrderDesk
+  init load_desk(config)
+  ensures desk_ordered
+  pin "orders.pin"
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, src)
+	}
+}
+
 // TestRunloopNoInvariantCanonical pins the optional clause: it is omitted from
 // canonical output when absent, and the rest of the layout is unchanged.
 func TestRunloopNoInvariantCanonical(t *testing.T) {

@@ -99,7 +99,6 @@ runloop orders
   state Desk
   init boot()
   pin "orders.pin"
-  with record: DbCapability
 {
   when OrderMsg.Placed(id) -> step(desk, id)
   when OrderMsg.Paid(id) -> step(desk, id)
@@ -349,7 +348,6 @@ runloop mastery
   init boot()
   invariant consistent
   pin "mastery.pin"
-  with record: DbCapability
 {
   when MasteryMsg.Judged(id) -> on_judged(mastery, id)
   when MasteryMsg.Timer(now) -> on_timer(mastery, now)
