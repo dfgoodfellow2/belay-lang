@@ -107,6 +107,15 @@ runloop orders
 }
 ```
 
+**The projection step (report tier).** A report is not the loop's state and not a
+second source of truth. The deployment owns a projector that re-folds the same
+committed log with its own implementation of the transitions; the projector is
+an *opinion* over the log, and the pin record is the truth it must agree with.
+The acceptance check is projection == fold: the report's rows must be derivable
+from the loop state, and the report's freshness marker (log position + final
+digest) must equal the pin record's final digest. A divergence is discarded and
+regenerated, never patched; a snapshot is a cache, the events are truth.
+
 ## 2. Identity: login -> principal -> scoped queries
 
 Every route is identity-required by default. A route with no `Principal` must be
