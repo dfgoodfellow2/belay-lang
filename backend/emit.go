@@ -1196,10 +1196,10 @@ func (fe *fnEmitter) conditionValue(name string, args []string, line, col int) s
 		}
 	case "in_range":
 		if need(3) {
-			// Half-open [lo, hi): lo <= x && x < hi, matching the
-			// interpreter and the SMT encoding exactly.
-			lower := helper(fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", args[0], args[1], line, col))
-			upper := helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[1], args[2], line, col))
+			// Documentation order (value, lo, hi), half-open: lo <= value &&
+			// value < hi, matching the interpreter and the SMT encoding.
+			lower := helper(fmt.Sprintf("bel_le(g, %s, %s, %d, %d)", args[1], args[0], line, col))
+			upper := helper(fmt.Sprintf("bel_lt(g, %s, %s, %d, %d)", args[0], args[2], line, col))
 			return helper(fmt.Sprintf("bel_and(g, %s, %s, %d, %d)", lower, upper, line, col))
 		}
 	case "expired":

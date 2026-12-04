@@ -507,10 +507,11 @@ func emitLawExpr(w *strings.Builder, e syntax.Expr, quant string, ll *loopLoweri
 			}
 			return "bel_int(NULL, INT64_C(" + strconv.FormatInt(n, 10) + "))", nil
 		case syntax.LitBool:
-			if x.Text == "true" {
-				return "bel_bool(NULL, 1)", nil
-			}
-			return "bel_bool(NULL, 0)", nil
+			// P9-TP-x: the compiled fragment is intersected with the concrete
+			// interpreter evaluator. evalClaimBool has no bool-literal case, so
+			// a compiled `true`/`false` claim would build green and fail the run
+			// door's E_PIN_ENSURES; refuse it here instead.
+			return "", unsupportedEnsures(ll, x)
 		}
 		return "", unsupportedEnsures(ll, x)
 	case *syntax.NameExpr:
@@ -523,8 +524,15 @@ func emitLawExpr(w *strings.Builder, e syntax.Expr, quant string, ll *loopLoweri
 		if !strings.HasPrefix(x.Name, quant+".") {
 			return "", unsupportedEnsures(ll, x)
 		}
+		// P9-TP-x: bindLawState binds only TOP-LEVEL record fields, so the
+		// concrete evaluator cannot resolve a nested chain. Refuse the nested
+		// shape at build rather than compiling a check the run door cannot make.
+		path := strings.TrimPrefix(x.Name, quant+".")
+		if strings.Contains(path, ".") {
+			return "", unsupportedEnsures(ll, x)
+		}
 		recv := "state"
-		for _, field := range strings.Split(strings.TrimPrefix(x.Name, quant+"."), ".") {
+		for _, field := range []string{path} {
 			t := next()
 			fmt.Fprintf(w, "  bel_val %s = bel_get_field(g, %s, %s, line, col);\n", t, recv, cString(field))
 			recv = t

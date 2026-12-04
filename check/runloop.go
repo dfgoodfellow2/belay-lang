@@ -269,17 +269,20 @@ func (c *checker) checkRunloopPin(x *syntax.RunloopDecl) {
 		c.add(belayerr.RunloopUnpinned(x.Line, x.Col, x.Name))
 		return
 	}
-	if c.generatingPin {
-		// The verb is about to write this record. Every other row still ran;
-		// skipping presence/format/coverage here is what lets a first
-		// generation exist without weakening the `check` door.
-		return
-	}
+	// P9-TP-y: the spelling is validated unconditionally, including during
+	// generation. The verb must never write outside the source directory, and
+	// the manifest must never Clean-collapse an escape into a plausible path.
 	path, pathErr := c.pinRecordPath(x.Pin)
 	if pathErr != nil {
 		c.add(belayerr.PinMalformed(x.Line, x.Col, x.Name, x.Pin, pathErr.Error(),
 			"the pin is a sidecar path beside the source, never an absolute or escaping path",
 			"write `pin \"<file>\"` and generate the record with `belay pin --update`"))
+		return
+	}
+	if c.generatingPin {
+		// The verb is about to write this record. Every other row still ran;
+		// skipping presence/format/coverage here is what lets a first
+		// generation exist without weakening the `check` door.
 		return
 	}
 	var data []byte

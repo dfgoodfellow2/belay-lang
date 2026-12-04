@@ -212,3 +212,69 @@ func TestPinnedBuildRefusesUnsupportedEnsures(t *testing.T) {
 		t.Fatalf("unsupported ensures build = (%d, %q), want E_BUILD naming the claim", code, stderr)
 	}
 }
+
+// TestPinnedBuildRefusesNestedEnsures pins P9-TP-x's smaller honest change:
+// the compiled ensures fragment is intersected with the concrete evaluator.
+// bindLawState binds only top-level fields, so a nested chain is refused at
+// build instead of compiling a check the run door cannot make.
+func TestPinnedBuildRefusesNestedEnsures(t *testing.T) {
+	dir := t.TempDir()
+	base := `module orders exposing (boot, bump)
+
+enum OrderMsg {
+  Bump(n: Int)
+}
+
+enum DeskError {
+  Bad
+}
+
+type Inner {
+  open: Int
+}
+
+type Desk {
+  inner: Inner
+}
+
+fn boot() -> Desk
+{
+  Desk(inner: Inner(open: 0))
+}
+
+fn bump(d: Desk, n: Int) -> Result<Desk, DeskError>
+{
+  Result.ok(d)
+}
+
+law nested_nonneg:
+  for d: Desk
+  0 <= d.inner.open
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state Desk
+  init boot()
+  pin "orders.pin"
+{
+  when OrderMsg.Bump(n) -> bump(desk, n)
+}
+`
+	source := writeRaw(t, dir, "orders.belay", base)
+	events := writeRaw(t, dir, "events.jsonl", `{"variant":"Bump","fields":{"n":1}}`+"\n")
+	if code, _, stderr := runCLI(t, "", "pin", "--update", "--events", events, source); code != 0 {
+		t.Fatalf("pin --update exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	withEnsures := strings.Replace(base, "  pin \"orders.pin\"\n",
+		"  ensures nested_nonneg\n  pin \"orders.pin\"\n", 1)
+	if err := os.WriteFile(source, []byte(withEnsures), 0o644); err != nil {
+		t.Fatalf("rewrite source: %v", err)
+	}
+	bin := filepath.Join(dir, "orders.bin")
+	code, _, stderr := runCLI(t, "", "build", source, "-o", bin)
+	if code != 2 || !strings.Contains(stderr, "E_BUILD") || !strings.Contains(stderr, "d.inner.open") {
+		t.Fatalf("nested ensures build = (%d, %q), want E_BUILD naming the nested claim", code, stderr)
+	}
+}

@@ -1711,7 +1711,7 @@ func (c *vcContext) baseConditionTerm(name string, args []term) (term, bool) {
 		if !ints(3) {
 			return term{}, false
 		}
-		return term{smt: "(and " + c.relSMT("<=", args[0].smt, args[1].smt) + " " + c.relSMT("<", args[1].smt, args[2].smt) + ")", boolean: true}, true
+		return term{smt: "(and " + c.relSMT("<=", args[1].smt, args[0].smt) + " " + c.relSMT("<", args[0].smt, args[2].smt) + ")", boolean: true}, true
 	case "expired":
 		if !ints(2) {
 			return term{}, false

@@ -113,7 +113,7 @@ fn main(db: DbCapability, out: PrintCapability) -> String
 func TestRunBaseVerbValueResultComposes(t *testing.T) {
 	src := `fn hot(n: Int) -> String
 {
-  let h = in_range(0, n, 10) and is_positive(n)
+  let h = in_range(n, 0, 10) and is_positive(n)
   "hot=$h"
 }
 

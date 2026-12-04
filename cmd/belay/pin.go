@@ -90,7 +90,13 @@ func runPin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeDiagnostics(stderr, belayerr.RunloopUnpinned(rl.Line, rl.Col, rl.Name))
 		return 2
 	}
-	recordPath := pinRecordPathFor(sources[0].Name, rl.Decl.Pin)
+	recordPath, pathErr := pinRecordPathFor(sources[0].Name, rl.Decl.Pin)
+	if pathErr != nil {
+		writeDiagnostics(stderr, belayerr.PinMalformed(rl.Line, rl.Col, rl.Name, rl.Decl.Pin, pathErr.Error(),
+			"the pin is a sidecar path beside the source, never an absolute or escaping path",
+			"the verb refuses rather than Clean-collapsing an escape into a plausible path"))
+		return 2
+	}
 
 	// First generation replays the supplied trace. Regeneration replays the
 	// committed record's own events, so a handler edit that changes the fold
@@ -205,12 +211,20 @@ func pinEvaluateEnsures(rl *interp.RunloopInfo, final interp.Value) *belayerr.Er
 
 // pinRecordPathFor resolves a declared pin beside the source. The path is the
 // same one the check row uses, so the verb and the door cannot disagree about
-// which file is committed.
-func pinRecordPathFor(sourceName, pin string) string {
-	if sourceName == "" || sourceName == "<stdin>" {
-		return filepath.Clean(pin)
+// which file is committed. P9-TP-y: it refuses an absolute or escaping spelling
+// instead of Clean-collapsing it; the manifest must never hide an escape.
+func pinRecordPathFor(sourceName, pin string) (string, error) {
+	if filepath.IsAbs(pin) {
+		return "", fmt.Errorf("`%s` is absolute; a pin is relative to the source", pin)
 	}
-	return filepath.Join(filepath.Dir(sourceName), filepath.Clean(pin))
+	clean := filepath.Clean(pin)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("`%s` escapes the source directory", pin)
+	}
+	if sourceName == "" || sourceName == "<stdin>" {
+		return clean, nil
+	}
+	return filepath.Join(filepath.Dir(sourceName), clean), nil
 }
 
 // readPinRecordEvents loads a committed record and returns its events as the

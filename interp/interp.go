@@ -924,11 +924,11 @@ func (in *Interp) evalBaseCondition(name string, args []Value, line, col int) (V
 		if _, err := arity(3); err != nil {
 			return nil, err
 		}
-		lo, ok := intArg(0)
+		value, ok := intArg(0)
 		if !ok {
 			return bad("Int", args[0])
 		}
-		x, ok := intArg(1)
+		lo, ok := intArg(1)
 		if !ok {
 			return bad("Int", args[1])
 		}
@@ -936,7 +936,7 @@ func (in *Interp) evalBaseCondition(name string, args []Value, line, col int) (V
 		if !ok {
 			return bad("Int", args[2])
 		}
-		return BoolValue(lo <= x && x < hi), nil
+		return BoolValue(lo <= value && value < hi), nil
 	case "expired":
 		if _, err := arity(2); err != nil {
 			return nil, err

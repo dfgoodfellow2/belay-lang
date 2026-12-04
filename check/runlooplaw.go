@@ -159,6 +159,12 @@ func (c *checker) decideRunloopPreservation(invBody *syntax.Body, param string, 
 	}
 	p := newClaimant(c, NewScope(nil))
 	tri := p.decideBody(folded)
+	if p.env.bad {
+		// P9-RL-3: a contradictory assumption set has no integer solution, so
+		// the interval prover's vacuous `true` is not a proof of the obligation.
+		// Surface it honestly as unknown; the runtime belt remains the backstop.
+		return claimUnknown, "the invariant's assumption set is contradictory; the obligation is not vacuously proven"
+	}
 	if tri == claimUnknown {
 		return claimUnknown, "outside the z3-free Boolean/linear fragment (opaque state field, method call, or unbounded term)"
 	}
@@ -362,13 +368,13 @@ func bodyArgRelations(name string, args []syntax.BodyExpr) ([]relation, bool) {
 	case "expired":
 		return two(">")
 	case "in_range":
-		lo, x, hi := arg(0), arg(1), arg(2)
-		if lo == nil || x == nil || hi == nil {
+		value, lo, hi := arg(0), arg(1), arg(2)
+		if value == nil || lo == nil || hi == nil {
 			return nil, false
 		}
 		return []relation{
-			{op: "<=", left: lo, right: x, noNegate: true},
-			{op: "<", left: x, right: hi, noNegate: true},
+			{op: "<=", left: lo, right: value, noNegate: true},
+			{op: "<", left: value, right: hi, noNegate: true},
 		}, true
 	}
 	return nil, false

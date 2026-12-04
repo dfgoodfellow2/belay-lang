@@ -927,6 +927,12 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 	callees := p.fnLikes()
 	fns := p.fnList()
 	methods := func(call Call) *FnLike { return methodContracts(p.Auth, call) }
+	runloops := make(map[string]bool, len(p.Program.Runloops))
+	for _, rl := range p.Program.Runloops {
+		if rl != nil {
+			runloops[rl.Name] = true
+		}
+	}
 
 	for _, pf := range p.Files {
 		if pf.Result == nil {
@@ -966,6 +972,17 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		// IT-2: the counted loop's derived `at_most` bound travels to the
 		// proof door as a contract claim with its check-time verdict.
 		res.Claims = appendLoopBoundClaims(res.Claims, pf.Result.Summary, pf.Name)
+		// P9-PD-1: the proof door consumes the check-side ContractClaims that
+		// are not already fn/loop-bound VCs: the runloop induction rows and the
+		// builtin summary claims. The runloop rows are honestly UNKNOWN (the
+		// threaded state is opaque to the symbolic prover), which makes the
+		// "citation enforced at belay proof" text true: the claim now appears
+		// at the proof door with its verdict instead of vanishing.
+		res.Claims = append(res.Claims, checkContractClaims(pf, runloops)...)
+		// Field-claim advisories are INFO at check (a runtime guard enforces
+		// them). They surface at the proof door as honest UNKNOWN rows, so a
+		// reader sees the obligation rather than a missing claim.
+		res.Claims = append(res.Claims, fieldClaimAdvisories(pf)...)
 	}
 
 	// M18a: an impl method's obligations are the interface method's contracts
@@ -1044,6 +1061,76 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		}
 	}
 	return res
+}
+
+// checkContractClaims converts the check-side advisory rows that the proof
+// door did not previously consume. It deliberately selects only the kinds
+// that have no VC of their own: runloop induction rows (init-establishes and
+// the per-arm preservation obligations) and the builtin summary claims. An
+// ordinary fn ensures is already a VC and is skipped here, so the proof totals
+// do not double-count.
+func checkContractClaims(pf *ProjectFile, runloops map[string]bool) []ClaimResult {
+	if pf == nil || pf.Result == nil {
+		return nil
+	}
+	var out []ClaimResult
+	for _, cc := range pf.Result.Claims {
+		kind := ""
+		switch {
+		case runloops[cc.Function]:
+			kind = "runloop"
+		case (cc.Function == "min" || cc.Function == "max") &&
+			strings.Contains(cc.Reason, "two-case total-order split"):
+			kind = "builtin"
+		default:
+			continue
+		}
+		verdict := Verdict{Kind: VerdictUnknown, Reason: cc.Reason}
+		switch cc.Status {
+		case ClaimProven:
+			verdict = Verdict{Kind: VerdictProven}
+		case ClaimViolated:
+			verdict = Verdict{Kind: VerdictViolated, Reason: cc.Reason}
+		}
+		out = append(out, ClaimResult{
+			File:     pf.Name,
+			Function: cc.Function,
+			Kind:     kind,
+			Claim:    cc.Claim,
+			Line:     cc.Line,
+			Col:      cc.Col,
+			Verdict:  verdict,
+		})
+	}
+	return out
+}
+
+// fieldClaimAdvisories surfaces the checker's runtime field guards at the proof
+// door as honest UNKNOWN rows. They are INFO at check because a runtime guard
+// enforces them; a proof reader should still see that the claim was not
+// statically discharged.
+func fieldClaimAdvisories(pf *ProjectFile) []ClaimResult {
+	if pf == nil || pf.Result == nil || pf.Result.Summary == nil {
+		return nil
+	}
+	var out []ClaimResult
+	for _, fn := range pf.Result.Summary.Functions {
+		for _, fc := range fn.FieldChecks {
+			out = append(out, ClaimResult{
+				File:     pf.Name,
+				Function: fc.Function,
+				Kind:     "field-claim",
+				Claim:    fc.Claim,
+				Line:     fc.Line,
+				Col:      fc.Col,
+				Verdict: Verdict{
+					Kind:   VerdictUnknown,
+					Reason: "runtime field guard enforces this claim; the symbolic prover did not discharge it",
+				},
+			})
+		}
+	}
+	return out
 }
 
 // implFn builds the proof-facing function-like view of one impl method: the

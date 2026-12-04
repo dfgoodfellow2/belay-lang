@@ -19,14 +19,14 @@ fn show(r: Result<Row, LookupError>, out: PrintCapability) -> Unit
 
 fn classify(n: Int) -> Bool
 {
-  is_positive(n) and in_range(0, n, 100)
+  is_positive(n) and in_range(n, 0, 100)
 }
 
 fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Bool
 {
   let n = db.count_for(p)
   let positive = is_positive(n)
-  let bounded = in_range(1, n, 100)
+  let bounded = in_range(n, 1, 100)
   let sentinel = is_equal(n, 10)
   let both = is_positive(n) and is_zero(n - n)
   let empty = is_empty("")

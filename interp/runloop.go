@@ -297,6 +297,7 @@ func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop 
 		}
 		out.Events = append(out.Events, le)
 		state = nextState
+		out.States = append(out.States, state)
 	}
 
 	in.runloopFinish(loop, rl, &out, drained)

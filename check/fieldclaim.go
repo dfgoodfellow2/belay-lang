@@ -834,13 +834,13 @@ func conditionRelations(v syntax.VerbInstance) []relation {
 	case "expired":
 		return two(">")
 	case "in_range":
-		lo, x, hi := arg(0), arg(1), arg(2)
-		if lo == nil || x == nil || hi == nil {
+		value, lo, hi := arg(0), arg(1), arg(2)
+		if value == nil || lo == nil || hi == nil {
 			return nil
 		}
 		return []relation{
-			{op: "<=", left: lo, right: x, noNegate: true},
-			{op: "<", left: x, right: hi, noNegate: true},
+			{op: "<=", left: lo, right: value, noNegate: true},
+			{op: "<", left: value, right: hi, noNegate: true},
 		}
 	}
 	return nil

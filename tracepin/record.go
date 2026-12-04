@@ -119,6 +119,20 @@ func Parse(data []byte) (*Record, error) {
 		}
 
 		var ev Event
+		// P9-TP-1: the event shape is closed. A hand-edited extra key must be
+		// visible, not silently carried into a future consumer.
+		for k := range obj {
+			switch k {
+			case "index", "variant", "fields", "state":
+			default:
+				return nil, fmt.Errorf("line %d: unknown event key %q", i+1, k)
+			}
+		}
+		for _, required := range []string{"index", "variant", "state"} {
+			if _, ok := obj[required]; !ok {
+				return nil, fmt.Errorf("line %d: event is missing %q", i+1, required)
+			}
+		}
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
 			return nil, fmt.Errorf("line %d: %v", i+1, err)
 		}

@@ -16,7 +16,7 @@ func TestValuePositionBaseConditionVerbs(t *testing.T) {
   let a = is_positive(n)
   let b = is_empty(s)
   let c = divisible_by(n, 2)
-  let d = in_range(0, n, 10)
+  let d = in_range(n, 0, 10)
   let e = is_equal(n, 0) or nonempty(s)
   a and b and c and d and e
 }
