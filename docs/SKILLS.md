@@ -49,7 +49,10 @@ route GET /students/count (p: Principal<Student>, db: DbRead) -> Int
 
 `requires is_at_least(deposit, 0)` gives the construction site the fact it
 needs to discharge `balance >= 0`; the field guard is proved, not deferred to
-the runtime. `law add_commutes` is proved by the z3-free prover.
+the runtime. `law add_commutes` is decided at `check` by the z3-free prover
+(bounded case analysis over closed comparisons — advisory verdicts, always
+available); `belay proof` decides the full verification-condition set with z3,
+the gate whose exit 3 means undecided (and which is skipped without z3).
 
 `runloop` is the service shape: a closed inbox enum, one durable state record
 threaded through every handler, a pure `boot`, and a total arm set — one arm per
