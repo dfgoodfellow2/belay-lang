@@ -38,8 +38,14 @@ type RunloopInfo struct {
 	Drain      int
 	InitFn     string
 	Arms       map[string]string // bare variant name -> handler fn name
-	Decl       *syntax.RunloopDecl
-	Line, Col  int
+	// InvariantFn is the declared invariant fn (an ordinary fn taking the
+	// state and returning Bool), resolved from Decl.Invariant once the
+	// function table is built. nil when the loop declares no invariant. The
+	// runtime evaluates it on the new state after every `ok` fold; a false
+	// result stops the run (E_RUNLOOP_INVARIANT).
+	InvariantFn *Func
+	Decl        *syntax.RunloopDecl
+	Line, Col   int
 }
 
 // LoopEvent records one handled event for the outcome (per-event mint receipt,
@@ -289,7 +295,9 @@ func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop 
 // runloopStep is the one transition both driving modes use: dispatch the event
 // through runloopHandleEvent and fold state on Result.ok. A handler rejection
 // (OK=false) leaves the folded state untouched (IT-5 §6); a dispatch error
-// aborts the loop.
+// aborts the loop. An `ok` fold then evaluates the declared invariant on the
+// new state: a false result stops the run with E_RUNLOOP_INVARIANT, the
+// runtime belt under the checker's per-arm preservation obligations.
 func (in *Interp) runloopStep(p *Program, rl *RunloopInfo, state Value, ev RawLoopEvent) (LoopEvent, Value, error) {
 	le, next, err := in.runloopHandleEvent(p, rl, state, ev)
 	if err != nil {
@@ -297,8 +305,37 @@ func (in *Interp) runloopStep(p *Program, rl *RunloopInfo, state Value, ev RawLo
 	}
 	if le.OK {
 		state = next
+		if ierr := in.runloopInvariant(rl, state, ev); ierr != nil {
+			return le, state, ierr
+		}
 	}
 	return le, state, nil
+}
+
+// runloopInvariant evaluates the loop's declared invariant on the state an
+// `ok` transition produced. No invariant means no belt (the checker recorded
+// no preservation row); an invariant fn is an ordinary fn, so this is the same
+// invoke path as a handler. A non-Bool result is an internal shape error, not
+// a verdict: the checker guarantees `fn(state) -> Bool`. A false verdict is
+// fail-closed — the run stops and the diagnostic names the loop, the arm's
+// handler, and the event.
+func (in *Interp) runloopInvariant(rl *RunloopInfo, state Value, ev RawLoopEvent) error {
+	if rl.InvariantFn == nil {
+		return nil
+	}
+	res, err := in.invoke(rl.InvariantFn, []Value{state}, rl.Line, rl.Col)
+	if err != nil {
+		return err
+	}
+	b, ok := res.(BoolValue)
+	if !ok {
+		return fmt.Errorf("internal: runloop %s invariant %s returned %s, not Bool (checker-guaranteed)",
+			rl.Name, rl.InvariantFn.Name, typeLabelOf(res))
+	}
+	if !bool(b) {
+		return belayerr.RunloopInvariant(rl.Line, rl.Col, rl.Name, rl.Arms[ev.Variant], ev.Variant)
+	}
+	return nil
 }
 
 // runloopFinish is the shared drain-and-settle tail: settle the loop's

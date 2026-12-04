@@ -1,8 +1,11 @@
 package interp
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -596,4 +599,171 @@ fn main() -> Int
 	if paid.PayloadNames[1] != "at" || paid.PayloadTypes[1].String() != "Time" {
 		t.Errorf("Paid[1] = %q: %s, want at: Time", paid.PayloadNames[1], paid.PayloadTypes[1])
 	}
+}
+
+// runloopInvariantFixture is the hand-built-invariant program: a total
+// handler whose `ok` transition can move the state outside the invariant's
+// verdict. The invariant fn is deliberately NOT cited by the runloop
+// declaration; the test wires it onto a hand-built RunloopInfo, which is the
+// point: the runtime belt is not a parser feature, it is the transition's
+// check of whatever invariant the loop view names.
+const runloopInvariantFixture = `module orders exposing (boot)
+
+enum OrderMsg {
+  Placed(p: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open + p))
+}
+
+fn must_be_closed(desk: OrderDesk) -> Bool
+{
+  is_zero(desk.open)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+}
+`
+
+// TestRunLoopInvariantViolationStops pins the runtime belt: a hand-built
+// RunloopInfo carries an invariant fn, and an `ok` fold that lands on a state
+// the invariant rejects stops the run. The first event (p: 0) holds and is
+// recorded; the second (p: 1) violates, so the run stops with
+// E_RUNLOOP_INVARIANT naming the loop, the arm's handler, and the event —
+// and the violating event is never recorded as handled.
+func TestRunLoopInvariantViolationStops(t *testing.T) {
+	prog := loadSource(t, runloopInvariantFixture)
+	base := prog.Runloops[0]
+	rl := &RunloopInfo{
+		Name:        base.Name,
+		Inbox:       base.Inbox,
+		State:       base.State,
+		Capacity:    base.Capacity,
+		Drain:       base.Drain,
+		InitFn:      base.InitFn,
+		Arms:        base.Arms,
+		InvariantFn: prog.Fns["must_be_closed"],
+		Decl:        base.Decl,
+		Line:        base.Line,
+		Col:         base.Col,
+	}
+	if rl.InvariantFn == nil {
+		t.Fatal("hand-built RunloopInfo did not resolve must_be_closed")
+	}
+	in := New(prog, NewGym(1, io.Discard), Options{})
+	out, err := in.RunLoop(prog, rl, []RawLoopEvent{
+		{Variant: "Placed", Fields: map[string]any{"p": 0}},
+		{Variant: "Placed", Fields: map[string]any{"p": 1}},
+	})
+	if err == nil {
+		t.Fatal("run past an invariant-violating transition; want E_RUNLOOP_INVARIANT")
+	}
+	be, ok := err.(*belayerr.Err)
+	if !ok || be.Code != belayerr.ERunloopInvariant {
+		t.Fatalf("error = %v, want code %s", err, belayerr.ERunloopInvariant)
+	}
+	joined := be.Msg + "\n" + strings.Join(be.Hints, "\n")
+	for _, want := range []string{"orders", "place", "Placed"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostic does not name %q:\n%s", want, joined)
+		}
+	}
+	if len(out.Events) != 1 || !out.Events[0].OK {
+		t.Fatalf("events = %+v, want exactly the one holding transition before the stop", out.Events)
+	}
+}
+
+// TestRunLoopSpineInvariantHoldsEveryTransition pins the positive half on the
+// reference workload: the committed spine trace is replayed through the real
+// loop, whose declared invariant is spine_consistent. The runtime evaluates
+// the invariant after every `ok` fold, so a clean run is the assertion that it
+// held on every transition; the final state is then evaluated once more as the
+// observable point check.
+func TestRunLoopSpineInvariantHoldsEveryTransition(t *testing.T) {
+	srcPath := filepath.Join("..", "testdata", "redteam", "apsis_spine", "src", "apsis_spine.belay")
+	tracePath := filepath.Join("..", "testdata", "redteam", "apsis_spine", "spine.trace.jsonl")
+	src, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("read spine source: %v", err)
+	}
+	prog := loadSource(t, string(src))
+	if len(prog.Runloops) != 1 {
+		t.Fatalf("spine Runloops = %d, want 1", len(prog.Runloops))
+	}
+	rl := prog.Runloops[0]
+	if rl.InvariantFn == nil || rl.InvariantFn.Name != "spine_consistent" {
+		t.Fatalf("spine InvariantFn = %v, want spine_consistent", rl.InvariantFn)
+	}
+	events := readSpineEvents(t, tracePath)
+	in := New(prog, NewGym(1, io.Discard), Options{})
+	out, rerr := in.RunLoop(prog, rl, events)
+	if rerr != nil {
+		t.Fatalf("spine replay stopped on the invariant: %v", rerr)
+	}
+	if len(out.Events) != 10 {
+		t.Fatalf("handled events = %d, want 10 (9 Judged + 1 Timer)", len(out.Events))
+	}
+	for i, ev := range out.Events {
+		if !ev.OK {
+			t.Errorf("event %d (%s) was not ok: %+v", i, ev.Variant, ev)
+		}
+	}
+	res, ierr := in.invoke(rl.InvariantFn, []Value{out.State}, rl.Line, rl.Col)
+	if ierr != nil {
+		t.Fatalf("evaluate spine invariant on the final state: %v", ierr)
+	}
+	b, ok := res.(BoolValue)
+	if !ok || !bool(b) {
+		t.Fatalf("spine invariant on the final state = %#v, want true", res)
+	}
+}
+
+// readSpineEvents parses the committed JSONL trace into raw events, including
+// the trailing Shutdown marker (RunLoop honors it exactly as the run door
+// does). Numbers arrive as float64; bindEventInt accepts integral floats.
+func readSpineEvents(t *testing.T, path string) []RawLoopEvent {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read spine trace: %v", err)
+	}
+	var events []RawLoopEvent
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var raw struct {
+			Variant string         `json:"variant"`
+			Fields  map[string]any `json:"fields"`
+		}
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatalf("trace line %d: %v", i+1, err)
+		}
+		events = append(events, RawLoopEvent{Variant: raw.Variant, Fields: raw.Fields})
+	}
+	return events
 }

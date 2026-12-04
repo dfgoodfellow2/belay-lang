@@ -237,6 +237,16 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 			}
 		}
 	}
+	// A runloop's declared invariant names an ordinary fn. Resolve it after the
+	// function table exists: buildRunloops runs before the lowering loop, so it
+	// can carry the declaration's text but not the resolved fn. The checker
+	// has already validated the name and `fn(state) -> Bool`; a loop that
+	// declares no invariant keeps a nil field and pays no runtime evaluation.
+	for _, rl := range p.Runloops {
+		if rl != nil && rl.Decl != nil && rl.Decl.Invariant != "" {
+			rl.InvariantFn = p.Fns[rl.Decl.Invariant]
+		}
+	}
 	return p, nil
 }
 

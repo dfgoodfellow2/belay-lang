@@ -146,6 +146,15 @@ const (
 	// `check` remains the only green door in this batch.
 	ERunloopRuntime Code = "E_RUNLOOP_RUNTIME"
 
+	// E_RUNLOOP_INVARIANT reports a transition whose new state fails the
+	// loop's declared invariant. The checker decomposes the preservation
+	// induction per arm; where the prover cannot decide an arm, the runtime
+	// is the belt: every `ok` fold is evaluated against the invariant, and a
+	// false result stops the run rather than continuing from a state the loop
+	// promised it preserves. The diagnostic names the loop, the arm, and the
+	// event.
+	ERunloopInvariant Code = "E_RUNLOOP_INVARIANT"
+
 	// EDrainExceeded reports a shutdown drain that admitted more event
 	// arrivals than the loop's declared `drain at_most(D)` bound. The bound is
 	// a fail-closed ceiling, not a clamp: the run stops rather than silently
@@ -1028,6 +1037,21 @@ func RunloopStateAuthority(line, col int, state, path string) *Err {
 			"state is durable data: records, enums, Int, String, Bool, List, Map",
 			"authority (Principal, capabilities, regions, foreign handles) is per event, never stored",
 			"mint identity from the event and thread it through the handler call",
+		})
+}
+
+// RunloopInvariant builds an E_RUNLOOP_INVARIANT diagnostic for a transition
+// whose new state fails the loop's declared invariant. arm names the arm that
+// produced the state (its handler fn), event the inbox variant that arrived.
+// The run stops: the fold never continues past a state the loop promised to
+// preserve.
+func RunloopInvariant(line, col int, loop, arm, event string) *Err {
+	return newErr(ERunloopInvariant, line, col,
+		"runloop `"+loop+"` invariant violated after arm `"+arm+"` handled event `"+event+"`", []string{
+			"the invariant is evaluated on the state after every `ok` transition",
+			"the run stops here: the fold never continues from a state the loop promised it preserves",
+			"fix the handler's reconstruction, or strengthen the arm's guard so that state cannot be built",
+			"the checker's per-arm preservation row names the same obligation at check time",
 		})
 }
 
