@@ -258,6 +258,12 @@ CREATE TABLE report_mastery (
 CREATE TABLE report_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE students (
+  id INTEGER PRIMARY KEY,
+  owner TEXT NOT NULL,
+  school TEXT NOT NULL,
+  fields TEXT NOT NULL
 );`); err != nil {
 		return err
 	}
@@ -270,6 +276,25 @@ CREATE TABLE report_meta (
 (student, skill, item_count, mastery, band, interval_ms, due_at, surfaced)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.student, r.skill, r.itemCount, r.mastery, r.band, r.intervalMS, r.dueAt, boolInt(r.surfaced)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		fields, _ := json.Marshal(map[string]any{
+			"student":     map[string]any{"i": r.student},
+			"skill":       map[string]any{"i": r.skill},
+			"item_count":  map[string]any{"i": r.itemCount},
+			"mastery":     map[string]any{"i": r.mastery},
+			"band":        map[string]any{"i": r.band},
+			"interval_ms": map[string]any{"i": r.intervalMS},
+			"due_at":      map[string]any{"i": r.dueAt},
+			"surfaced":    map[string]any{"b": r.surfaced},
+		})
+		// The adapter table is the deployment-side mapping the existing
+		// go.sqlite foreign already reads (id, owner, school, fields JSON). It
+		// carries the report columns under the field names the fixture maps;
+		// no kernel change is needed to read it.
+		if _, err := tx.Exec(`INSERT INTO students (id, owner, school, fields) VALUES (?, ?, ?, ?)`,
+			r.student, fmt.Sprintf("s%d", r.student), "sch1", string(fields)); err != nil {
 			tx.Rollback()
 			return err
 		}

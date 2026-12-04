@@ -1,0 +1,83 @@
+module report_stage exposing ()
+# RT-3: the report stage reads the RT-1-generated sqlite through the existing
+# audited go.sqlite foreign. No kernel change: the projection is deployment
+# data and the db verbs are the unchanged dialect-neutral protocol.
+#
+# Schema adapter (deployment-side, the honest-dialect seam):
+#   report_mastery.student     -> StudentReport.student
+#   report_mastery.skill       -> StudentReport.skill
+#   report_mastery.item_count  -> StudentReport.item_count
+#   report_mastery.mastery     -> StudentReport.mastery
+#   report_mastery.band        -> StudentReport.band
+#   report_mastery.interval_ms -> StudentReport.interval_ms
+#   report_mastery.due_at      -> StudentReport.due_at
+#   report_mastery.surfaced    -> StudentReport.surfaced
+#
+# The generated database also carries a `students` adapter table (id, owner,
+# school, fields JSON) in the shape go.sqlite already reads; the projector
+# fills it from the report rows. The route maps the opaque Row fields to the
+# typed record by column name: that mapping is deployment plumbing, not a
+# language feature. Ids only (student/skill numbers); no names cross the seam.
+#
+# Identity boundary: `requires live(p)` plus an explicit role check. A receipt
+# is not a boundary: the route reads p.role() and refuses an unexpected role,
+# then the scope (owner for Student, school for Teacher) narrows the row set.
+
+role Student
+role Teacher
+role Admin
+
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+enum ReportError {
+  Forbidden
+  Missing
+}
+
+type StudentReport {
+  student: Int
+  skill: Int
+  item_count: Int
+  mastery: Int
+  band: Int
+  interval_ms: Int
+  due_at: Int
+  surfaced: Bool
+}
+
+route GET /report/:id
+  (p: Principal<Student> | Principal<Teacher> | Principal<Admin>,
+   db: DbRead, id: Int) -> Result<StudentReport, ReportError>
+  requires live(p)
+{
+  let role: String = p.role()
+  let is_student: Bool = is_equal(role, "Student")
+  let is_teacher: Bool = is_equal(role, "Teacher")
+  let allowed: Bool = is_student or is_teacher
+  when allowed {
+    let found: Result<Row, LookupError> = db.row_for(p, id)
+    let report: Result<StudentReport, ReportError> = dispatch found on Result {
+      when ok(row) {
+        Result.ok(StudentReport(
+          student: row.student,
+          skill: row.skill,
+          item_count: row.item_count,
+          mastery: row.mastery,
+          band: row.band,
+          interval_ms: row.interval_ms,
+          due_at: row.due_at,
+          surfaced: row.surfaced
+        ))
+      }
+      when err(e) {
+        Result.err(ReportError.Missing)
+      }
+    }
+    report
+  } else {
+    Result.err(ReportError.Forbidden)
+  }
+}

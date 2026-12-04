@@ -116,6 +116,14 @@ from the loop state, and the report's freshness marker (log position + final
 digest) must equal the pin record's final digest. A divergence is discarded and
 regenerated, never patched; a snapshot is a cache, the events are truth.
 
+**The report stage (RT-3).** The projection is read through an ordinary scoped
+route: `requires live(p)`, an explicit `p.role()` check (a receipt is not a
+boundary), and `DbRead`/`db.row_for(p, id)` over the generated sqlite. The
+opaque `Row` is mapped to a typed report record by column name — that mapping is
+deployment plumbing at the honest-dialect seam, not a language feature. The
+whole chain is the acceptance: log -> fold -> projection -> typed read -> report;
+the read is byte-for-byte the fold's values, with no kernel change.
+
 ## 2. Identity: login -> principal -> scoped queries
 
 Every route is identity-required by default. A route with no `Principal` must be
