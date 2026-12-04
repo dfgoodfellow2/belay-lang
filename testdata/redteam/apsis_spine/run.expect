@@ -1,0 +1,9 @@
+{
+  "tool": "run",
+  "expect": "ok",
+  "args": [
+    "--events",
+    "spine.trace.jsonl"
+  ],
+  "stdout": "runloop: apsis_spine\nevent: Judged ok fuel 178 principal Teacher\nevent: Judged ok fuel 259 principal Teacher\nevent: Judged ok fuel 259 principal Teacher\nevent: Judged ok fuel 259 principal Teacher\nevent: Judged ok fuel 259 principal Teacher\nevent: Judged ok fuel 251 principal Teacher\nevent: Judged ok fuel 251 principal Teacher\nevent: Judged ok fuel 243 principal Teacher\nevent: Judged ok fuel 256 principal Teacher\nevent: Timer ok fuel 65 principal -\ndrained: 0\nsettled: 0\n"
+}

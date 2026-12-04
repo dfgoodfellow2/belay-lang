@@ -238,20 +238,12 @@ func TestFormatAllTestdataFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if want.Module != nil {
-				m := *want.Module
-				m.Line, m.Col = 0, 0
-				want.Module = &m
-			}
+			clearASTPositions(reflect.ValueOf(want).Elem())
 			got, err := syntax.Parse(path+" (formatted)", first)
 			if err != nil {
 				t.Fatalf("reparse formatted: %v\n%s", err, first)
 			}
-			if got.Module != nil {
-				m := *got.Module
-				m.Line, m.Col = 0, 0
-				got.Module = &m
-			}
+			clearASTPositions(reflect.ValueOf(got).Elem())
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("AST changed after round trip")
 			}
@@ -263,6 +255,44 @@ func TestFormatAllTestdataFixtures(t *testing.T) {
 				t.Fatalf("formatter is not a fixed point:\n--- first ---\n%s\n--- second ---\n%s", first, second)
 			}
 		})
+	}
+}
+
+// clearASTPositions zeroes every source-position field in the AST rooted at v.
+// Positions are coordinates into the ORIGINAL text; formatting deliberately
+// drops comments and re-lays-out constructs, so the same program necessarily
+// lands on different lines. The round-trip property is structural equality of
+// the AST, not equality of source coordinates, so both parses are normalized
+// before comparison.
+func clearASTPositions(v reflect.Value) {
+	if !v.IsValid() {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr:
+		if !v.IsNil() {
+			clearASTPositions(v.Elem())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			field := v.Type().Field(i)
+			switch field.Name {
+			case "Line", "Col",
+				"CondLine", "CondCol",
+				"BoundLine", "BoundCol",
+				"AnnLine", "AnnCol",
+				"PartitionLine", "PartitionCol":
+				if v.Field(i).CanSet() {
+					v.Field(i).SetInt(0)
+				}
+			default:
+				clearASTPositions(v.Field(i))
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			clearASTPositions(v.Index(i))
+		}
 	}
 }
 

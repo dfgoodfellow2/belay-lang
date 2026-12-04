@@ -340,7 +340,7 @@ func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
 // every committed red-team source declares a module, except the one fixture
 // whose entire point is the missing-header refusal (`mf_missing_header`). The
 // count pins committed .belay SOURCE FILES; the corpus runner counts door
-// records instead (114, one per fixture door), so the two numbers need not agree.
+// records instead (115, one per fixture door), so the two numbers need not agree.
 func TestCorpusFixturesDeclareModules(t *testing.T) {
 	dir := filepath.Join("..", "testdata", "redteam")
 	n := 0
@@ -369,8 +369,8 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk corpus: %v", err)
 	}
-	if n != 119 {
-		t.Errorf("corpus source files = %d, want 119", n)
+	if n != 120 {
+		t.Errorf("corpus source files = %d, want 120", n)
 	}
 	if headerless != 1 {
 		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)

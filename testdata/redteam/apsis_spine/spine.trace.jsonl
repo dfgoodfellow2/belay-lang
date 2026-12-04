@@ -1,0 +1,11 @@
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":1,"verdict":0,"score":10,"judged_at":0}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":2,"verdict":0,"score":10,"judged_at":1000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":3,"verdict":0,"score":10,"judged_at":2000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":4,"verdict":0,"score":10,"judged_at":3000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":5,"verdict":0,"score":10,"judged_at":4000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":6,"verdict":0,"score":10,"judged_at":5000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":7,"verdict":0,"score":10,"judged_at":6000}}
+{"variant":"Judged","fields":{"student":1,"skill":1,"item":8,"verdict":0,"score":10,"judged_at":7000}}
+{"variant":"Judged","fields":{"student":2,"skill":2,"item":9,"verdict":1,"score":5,"judged_at":8000}}
+{"variant":"Timer","fields":{"now":999999999999}}
+{"variant":"Shutdown"}

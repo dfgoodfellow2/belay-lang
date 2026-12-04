@@ -113,7 +113,17 @@ type corpusExpectation struct {
 	// Args are extra CLI arguments for a `run` entry (T-1 uses `--route` and
 	// `--json-body`). They are written in the human-owned sidecar beside the
 	// expectation, so a fixture pins its invocation as well as its verdict.
+	//
+	// A relative `--events` path is resolved against the FIXTURE ROOT (the
+	// sidecar's directory), not the process CWD, so a project fixture can own
+	// its trace beside its sources and still be run from anywhere.
 	Args []string `json:"args,omitempty"`
+	// Stdout is an optional exact-stdout pin for a `run` entry. When present,
+	// the door's first-run stdout must equal it byte for byte; together with the
+	// two-run determinism check this turns a sample replay into a committed
+	// expectation. It is intentionally exact: per-event fuel and mint receipts
+	// are part of what the fixture pins.
+	Stdout string `json:"stdout,omitempty"`
 }
 
 // runTest implements `belay test`. Named files contribute law and contract
@@ -572,7 +582,14 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 		return rec
 	}
 
-	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, sources, seed, exp.World, exp.Args)
+	args := exp.Args
+	if exp.Tool == "run" {
+		// A fixture owns its trace: resolve a relative --events path against the
+		// sidecar's directory so the corpus is runnable from any CWD.
+		args = resolveFixtureArgs(args, filepath.Dir(sidecarPath))
+	}
+
+	actual, code, out, errOut, ok := runCorpusTool(exp.Tool, sources, seed, exp.World, args)
 	if !ok {
 		rec.Verdict = testFail
 		rec.Reason = "unknown tool in " + filepath.Base(sidecarPath) + ": " + strconv.Quote(exp.Tool) + " (want check, proof, or run)"
@@ -583,13 +600,21 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 	// corpus's concurrency check: a task program that interleaves differently
 	// on a second execution is a determinism bug, even if both runs exit 0.
 	if exp.Tool == "run" {
-		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, sources, seed, exp.World, exp.Args)
+		actual2, code2, out2, errOut2, _ := runCorpusTool(exp.Tool, sources, seed, exp.World, args)
 		if actual2 != actual || code2 != code || out2 != out || errOut2 != errOut {
 			rec.Verdict = testFail
 			rec.Reason = fmt.Sprintf("non-deterministic at seed %d: first %s (exit %d), second %s (exit %d)",
 				seed, actual, code, actual2, code2)
 			return rec
 		}
+	}
+
+	// A committed exact-stdout pin is the stronger claim: the first-run bytes
+	// must equal the human-owned expectation, not merely repeat themselves.
+	if exp.Stdout != "" && out != exp.Stdout {
+		rec.Verdict = testFail
+		rec.Reason = fmt.Sprintf("%s: stdout drifted from the committed expectation", exp.Tool)
+		return rec
 	}
 
 	if exp.Expect == "ok" {
@@ -611,6 +636,34 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 	rec.Verdict = testFail
 	rec.Reason = fmt.Sprintf("%s: want %s, got %s (exit %d)", exp.Tool, exp.Expect, actual, code)
 	return rec
+}
+
+// resolveFixtureArgs rewrites a run entry's relative `--events` path so it is
+// resolved against the fixture root rather than the process working directory.
+// The trace is fixture-owned data (a project fixture keeps it beside `src/`), so
+// the sidecar's directory is the only honest base. Absolute paths, and every
+// other argument, are passed through unchanged.
+func resolveFixtureArgs(args []string, root string) []string {
+	out := append([]string(nil), args...)
+	for i := 0; i < len(out); i++ {
+		switch {
+		case out[i] == "--events" && i+1 < len(out):
+			out[i+1] = resolveFixturePath(root, out[i+1])
+			i++
+		case strings.HasPrefix(out[i], "--events="):
+			out[i] = "--events=" + resolveFixturePath(root, strings.TrimPrefix(out[i], "--events="))
+		}
+	}
+	return out
+}
+
+// resolveFixturePath joins a relative path to the fixture root. An absolute
+// path or an empty value is returned verbatim.
+func resolveFixturePath(root, path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(root, path)
 }
 
 // runCorpusTool runs one corpus entry's gate in-process, reusing the real

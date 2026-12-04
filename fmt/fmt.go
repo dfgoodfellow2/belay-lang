@@ -11,6 +11,21 @@
 //   - a single trailing newline.
 //
 // Round-trip invariant: Format(Parse(x)) is a fixed point.
+//
+// The invariant is AST-deep, not textual. Three source features therefore do
+// not survive formatting verbatim, and this is deliberate:
+//
+//   - comments are not AST nodes, so they are not emitted (a comment-preserving
+//     formatter would need a separate trivia channel; v1 does not carry one);
+//   - a duration literal (`3d`, `1w`) is sugar the lexer desugars to its
+//     canonical Int millisecond count before the AST exists, so the formatter
+//     can only render the Int (`259200000`). The suffix is not recoverable:
+//     `3d`, `72h`, and `259200000` are the same AST literal;
+//   - `when`/`else` and long parameter lists are re-laid-out by the canonical
+//     rules above, and a one-line `when` may expand to several lines.
+//
+// In every case Parse(Format(Parse(x))) equals Parse(x): the program is
+// preserved even when its spelling is not.
 package fmt
 
 import (
@@ -271,7 +286,11 @@ func formatTypeDecl(d *syntax.TypeDecl) string {
 }
 
 // formatEnumDecl renders an enum declaration: one case per line, in
-// declaration order. A payload case keeps its single typed payload.
+// declaration order. A payload case keeps every declared payload, in order:
+// `Judged(student: Int, skill: Int, ...)` is one case with six payloads, not a
+// single first-payload case. CaseParams is the accessor so the formatter never
+// silently drops payloads the parser accepted (the round-trip pin in
+// TestFormatAllTestdataFixtures caught exactly that).
 func formatEnumDecl(d *syntax.EnumDecl) string {
 	head := "enum " + d.Name
 	if len(d.TypeParams) > 0 {
@@ -280,8 +299,8 @@ func formatEnumDecl(d *syntax.EnumDecl) string {
 	lines := []string{head + " {"}
 	for _, c := range d.Cases {
 		line := "  " + c.Name
-		if c.Payload != nil {
-			line += "(" + formatParam(*c.Payload) + ")"
+		if params := c.CaseParams(); len(params) > 0 {
+			line += "(" + formatParams(params) + ")"
 		}
 		lines = append(lines, line)
 	}

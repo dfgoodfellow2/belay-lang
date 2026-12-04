@@ -1,0 +1,282 @@
+module apsis_spine exposing ()
+
+# Mastery adjusts from VERDICT ONLY in v1 (correct/12, partial/6, incorrect/0);
+# score is carried for a future score-weighted rule (design note R5).
+#
+# on_timer DRAINS due rows from the queue when surfacing; a row re-enters at
+# the next Judged (design note R6).
+#
+# Method calls are local-bound (let x = st.queue; x.len()) because direct
+# field-path dotted calls are a known check/run divergence (Low/S1-F2) — do not
+# "simplify" back to st.queue.len() until the checker fix lands.
+
+# SP-1..SP-4: the Apsis mastery spine as the reference service workload.
+# One partition = one classroom = one runloop process (design note D-FORM §1).
+# The handler set is closed and total; every transition is a pure function of
+# (state, event), so the input log is truth and state is the fold.
+#
+# Event binding is deliberately narrow (interp/runloop.go bindEventPayload):
+# only Int/String/Bool/Time and Tainted<T>/List<T> payloads bind from JSONL.
+# The judge verdict therefore arrives as `verdict: Int`:
+#
+#   0 = correct   1 = partial   2 = incorrect
+#
+# `to_verdict` turns that wire code into the internal enum, and every branch
+# below dispatches on the enum so the transition logic reads as the domain.
+
+role Student
+role Teacher
+
+enum SpineMsg {
+  Judged(student: Int, skill: Int, item: Int, verdict: Int, score: Int, judged_at: Int)
+  Timer(now: Int)
+}
+
+enum SpineError {
+  BadVerdict
+  QueueFull
+  BadSchedule
+}
+
+# The internal verdict language. The wire carries an Int; this enum is what
+# the handlers dispatch over, so the domain's three outcomes are exhaustive.
+enum Verdict {
+  correct
+  partial
+  incorrect
+}
+
+type MasteryRow {
+  student: Int
+  skill: Int
+  mastery: Int where mastery >= 0 and mastery <= 100
+  interval_idx: Int where interval_idx >= 0 and interval_idx <= 3
+  due_at: Int
+  surfaced: Bool
+}
+
+type MasteryState {
+  rows: List<MasteryRow>
+  queue: List<MasteryRow>
+  surfaced_count: Int
+}
+
+# 3d / 1w / 3w / 9w are ordinary Int literals in canonical millis (T-4
+# follow-on): the retention ladder is arithmetic the app owns, never a
+# calendar unit the kernel guesses.
+fn ladder() -> List<Int>
+{
+  [3d, 1w, 3w, 9w]
+}
+
+fn init_state() -> MasteryState
+{
+  MasteryState(rows: [], queue: [], surfaced_count: 0)
+}
+
+# The declared invariant is a contract claim, recorded unproven at `check`
+# with "citation enforced at belay proof" — it is the induction every `ok`
+# must preserve, not a runtime scan. Per-row mastery/interval bounds are
+# field claims on MasteryRow; the queue ceiling is the handler's runtime
+# guard below, because List length is not a type refinement.
+fn spine_consistent(st: MasteryState) -> Bool
+{
+  let queue_ceiling: Int = 1024
+  let pending: List<MasteryRow> = st.queue
+  let qlen: Int = pending.len()
+  is_at_least(st.surfaced_count, 0) and is_at_most(qlen, queue_ceiling)
+}
+
+fn same_key(r: MasteryRow, student: Int, skill: Int) -> Bool
+{
+  is_equal(r.student, student) and is_equal(r.skill, skill)
+}
+
+fn clamp_mastery(n: Int) -> Int
+{
+  when is_greater_than(n, 100) {
+    100
+  } else when is_negative(n) {
+    0
+  } else {
+    n
+  }
+}
+
+# The ladder is indexed by mastery band, not by elapsed calendar time:
+# 0 -> 3d, 1 -> 1w, 2 -> 3w, 3 -> 9w. `interval_for` returns the interval
+# itself (millis); `band_for` names the index stored on the row.
+fn band_for(mastery: Int) -> Int
+{
+  let band3_min: Int = 90
+  let band2_min: Int = 70
+  let band1_min: Int = 40
+  when is_at_least(mastery, band3_min) {
+    3
+  } else when is_at_least(mastery, band2_min) {
+    2
+  } else when is_at_least(mastery, band1_min) {
+    1
+  } else {
+    0
+  }
+}
+
+# Derived from band_for + ladder(): the band names the ladder index, so the
+# thresholds live in exactly one place. `get` returns a Result; band_for is
+# total over 0..3, so the err arm is unreachable but must be exhaustive.
+fn interval_for(mastery: Int) -> Int
+{
+  let band: Int = band_for(mastery)
+  let intervals: List<Int> = ladder()
+  let picked: Result<Int, LookupError> = intervals.get(band)
+  dispatch picked on Result {
+    when ok(interval) {
+      interval
+    }
+    when err(e) {
+      3d
+    }
+  }
+}
+
+fn to_verdict(code: Int) -> Result<Verdict, SpineError>
+{
+  when is_equal(code, 0) {
+    Result.ok(Verdict.correct)
+  } else when is_equal(code, 1) {
+    Result.ok(Verdict.partial)
+  } else when is_equal(code, 2) {
+    Result.ok(Verdict.incorrect)
+  } else {
+    Result.err(SpineError.BadVerdict)
+  }
+}
+
+fn mastery_delta(v: Verdict) -> Int
+{
+  let correct_delta: Int = 12
+  let partial_delta: Int = 6
+  let incorrect_delta: Int = 0
+  dispatch v on Verdict {
+    when correct {
+      correct_delta
+    }
+    when partial {
+      partial_delta
+    }
+    when incorrect {
+      incorrect_delta
+    }
+  }
+}
+
+# Replace-or-keep inside a list: completeness of the queue update is a
+# comprehension plus the `when` expression, never a mutable setter.
+fn replace_row(q: MasteryRow, fresh: MasteryRow, student: Int, skill: Int) -> MasteryRow
+{
+  let same: Bool = same_key(q, student, skill)
+  when same {
+    fresh
+  } else {
+    q
+  }
+}
+
+# The functional update: changed fields only, the value graph stays a DAG.
+fn bump_row(r: MasteryRow, student: Int, skill: Int, mastery: Int, band: Int, due_at: Int) -> MasteryRow
+{
+  let same: Bool = same_key(r, student, skill)
+  when same {
+    { r | mastery = mastery, interval_idx = band, due_at = due_at, surfaced = false }
+  } else {
+    r
+  }
+}
+
+# Mark the row surfaced exactly when the timer says it is due. `when` must
+# cite a Bool symbol, so the comparison is bound first (M9a rule 1).
+fn mark_surfaced(r: MasteryRow, now: Int) -> MasteryRow
+{
+  let is_due: Bool = is_at_most(r.due_at, now)
+  when is_due {
+    { r | surfaced = true }
+  } else {
+    r
+  }
+}
+
+fn on_judged(p: Principal<Teacher>,
+             st: MasteryState,
+             student: Int,
+             skill: Int,
+             item: Int,
+             verdict: Int,
+             score: Int,
+             judged_at: Int) -> Result<MasteryState, SpineError>
+{
+  let v_result: Result<Verdict, SpineError> = to_verdict(verdict)
+  dispatch v_result on Result {
+    when ok(v) {
+      let matches: List<MasteryRow> = [r for r in st.rows where same_key(r, student, skill)]
+      let prior: Int = [r.mastery for r in matches].sum()
+      let exists: Bool = is_greater_than(matches.len(), 0)
+      let delta: Int = mastery_delta(v)
+      let mastery: Int = clamp_mastery(prior + delta)
+      let band: Int = band_for(mastery)
+      let interval: Int = interval_for(mastery)
+      let due_at: Int = judged_at + interval
+      let fresh: MasteryRow = MasteryRow(student: student, skill: skill, mastery: mastery, interval_idx: band, due_at: due_at, surfaced: false)
+      let bumped_rows: List<MasteryRow> = [bump_row(r, student, skill, mastery, band, due_at) for r in st.rows]
+      let rows_next: List<MasteryRow> = when exists { bumped_rows } else { bumped_rows.push(fresh) }
+      let queued: List<MasteryRow> = [q for q in st.queue where same_key(q, student, skill)]
+      let in_queue: Bool = is_greater_than(queued.len(), 0)
+      let bumped_queue: List<MasteryRow> = [replace_row(q, fresh, student, skill) for q in st.queue]
+      let queue_ceiling: Int = 1024
+      let pending: List<MasteryRow> = st.queue
+      let queue_len: Int = pending.len()
+      let full: Bool = is_at_least(queue_len, queue_ceiling)
+      let refuse: Bool = is_not_equal(in_queue, true) and full
+      when refuse {
+        Result.err(SpineError.QueueFull)
+      } else {
+        let queue_next: List<MasteryRow> = when in_queue { bumped_queue } else { bumped_queue.push(fresh) }
+        let next: MasteryState = MasteryState(rows: rows_next, queue: queue_next, surfaced_count: st.surfaced_count)
+        Result.ok(next)
+      }
+    }
+    when err(e) {
+      Result.err(e)
+    }
+  }
+}
+
+# Timer(now) is an ordinary inbox variant; due-ness is data. The due scan is a
+# comprehension bounded by len:
+#
+#   counted at_most loops are effect-only; the comprehension is the
+#   expressible bounded transform (design note R2).
+fn on_timer(st: MasteryState, now: Int) -> Result<MasteryState, SpineError>
+{
+  let due: List<MasteryRow> = [r for r in st.queue where is_at_most(r.due_at, now)]
+  let rows_next: List<MasteryRow> = [mark_surfaced(r, now) for r in st.rows]
+  # Rows that are due leave the pending queue; the queue is the future work.
+  let queue_next: List<MasteryRow> = [r for r in st.queue where is_greater_than(r.due_at, now)]
+  let next: MasteryState = MasteryState(rows: rows_next, queue: queue_next, surfaced_count: st.surfaced_count + due.len())
+  Result.ok(next)
+}
+
+runloop apsis_spine
+  on inbox(SpineMsg)
+  capacity 4096
+  drain at_most(8192)
+  state MasteryState
+  init init_state()
+  invariant spine_consistent
+  # The form requires a `with` clause; v1 handlers are pure over (state, event)
+  # and name no capability, so this grant is declared and deliberately unused.
+  with record: DbCapability
+{
+  when SpineMsg.Judged(student, skill, item, verdict, score, judged_at) -> on_judged(spine, student, skill, item, verdict, score, judged_at)
+  when SpineMsg.Timer(now) -> on_timer(spine, now)
+}
