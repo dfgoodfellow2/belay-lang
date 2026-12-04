@@ -2586,6 +2586,16 @@ bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     return bel_bool(NULL, a.i <= b.i);
 }
 
+bel_val bel_rt_min(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_val lt = bel_lt(g, a, b, line, col);
+    return lt.b ? a : b;
+}
+
+bel_val bel_rt_max(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_val lt = bel_lt(g, a, b, line, col);
+    return lt.b ? b : a;
+}
+
 /* bel_scalar_eq implements the same scalar equality as interp.equalValues.
  * Numbers, strings, atoms, booleans, and unit compare structurally; different
  * scalar tags are simply unequal. Aggregates are refused rather than compared
@@ -3463,55 +3473,31 @@ bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col) {
 }
 
 bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col) {
-    char msg[192];
-    const char *hints[2];
-    int64_t best = 0;
+    bel_val best;
     int i;
-    (void)g;
     if (v.nitems == 0) {
         return bel_enum(NULL, "Result", "err", 1,
                         bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
-    for (i = 0; i < v.nitems; i++) {
-        if (v.items[i].tag != BEL_INT) {
-            snprintf(msg, sizeof msg,
-                     "min requires Int elements, got %s at index %d",
-                     bel_type_name(v.items[i]), i);
-            hints[0] = "`min()` aggregates `List<Int>`";
-            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
-            bel_die("E_RUNTIME", line, col, msg, hints, 2);
-        }
-        if (i == 0 || v.items[i].i < best) {
-            best = v.items[i].i;
-        }
+    best = v.items[0];
+    for (i = 1; i < v.nitems; i++) {
+        best = bel_rt_min(g, best, v.items[i], line, col);
     }
-    return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, best));
+    return bel_enum(NULL, "Result", "ok", 1, best);
 }
 
 bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col) {
-    char msg[192];
-    const char *hints[2];
-    int64_t best = 0;
+    bel_val best;
     int i;
-    (void)g;
     if (v.nitems == 0) {
         return bel_enum(NULL, "Result", "err", 1,
                         bel_enum(NULL, "LookupError", "empty", 0, bel_unit(NULL)));
     }
-    for (i = 0; i < v.nitems; i++) {
-        if (v.items[i].tag != BEL_INT) {
-            snprintf(msg, sizeof msg,
-                     "max requires Int elements, got %s at index %d",
-                     bel_type_name(v.items[i]), i);
-            hints[0] = "`max()` aggregates `List<Int>`";
-            hints[1] = "map the elements to Int first, or use `count()` for cardinality";
-            bel_die("E_RUNTIME", line, col, msg, hints, 2);
-        }
-        if (i == 0 || v.items[i].i > best) {
-            best = v.items[i].i;
-        }
+    best = v.items[0];
+    for (i = 1; i < v.nitems; i++) {
+        best = bel_rt_max(g, best, v.items[i], line, col);
     }
-    return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, best));
+    return bel_enum(NULL, "Result", "ok", 1, best);
 }
 
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col) {

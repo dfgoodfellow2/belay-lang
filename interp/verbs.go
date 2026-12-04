@@ -72,7 +72,7 @@ func verbGroupRank(v BuiltinVerb) int {
 // String, Int, List, and Map methods together.
 func primitiveVerbs() []BuiltinVerb {
 	methods := append([]builtins.Method(nil), builtins.Methods...)
-	out := make([]BuiltinVerb, 0, len(methods))
+	out := make([]BuiltinVerb, 0, len(methods)+len(builtins.Functions))
 	for _, m := range methods {
 		out = append(out, BuiltinVerb{
 			Name:      m.Recv + "." + m.Name,
@@ -80,6 +80,15 @@ func primitiveVerbs() []BuiltinVerb {
 			Source:    "primitive",
 			Family:    m.Recv,
 			Ensures:   append([]string(nil), m.Ensures...),
+		})
+	}
+	for _, f := range builtins.Functions {
+		out = append(out, BuiltinVerb{
+			Name:      f.Name,
+			Signature: f.Signature,
+			Source:    "primitive",
+			Family:    "scalar",
+			Ensures:   append([]string(nil), f.Ensures...),
 		})
 	}
 	return out

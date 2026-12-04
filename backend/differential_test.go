@@ -38,6 +38,7 @@ var differentialFixtures = []string{
 	"records_runtime_check.belay",
 	"chained_calls.belay",
 	"collections.belay",
+	"minmax.belay",
 	"result.belay",
 	"arena_copy.belay",
 	"arena_alloc.belay",

@@ -1,0 +1,24 @@
+module eg3_minmax exposing ()
+
+# EG-3 green fixture: scalar min/max over Int and String, the List pair over
+# both, and the empty-list Result.err(LookupError.empty). The comparison is the
+# pinned `<` (String is byte-lexicographic). No clamp builtin: the composition
+# is the idiom.
+
+fn main(out: PrintCapability) -> Bool
+{
+  let _ = out.print(min(3, 7))
+  let _ = out.print(max(3, 7))
+  let _ = out.print(min("pear", "apple"))
+  let _ = out.print(max("pear", "apple"))
+  let xs: List<Int> = [3, 1, 4, 1, 5]
+  let ys: List<String> = ["pear", "apple", "z"]
+  let empty: List<Int> = []
+  let _ = out.print(xs.min())
+  let _ = out.print(xs.max())
+  let _ = out.print(ys.min())
+  let _ = out.print(ys.max())
+  let _ = out.print(empty.min())
+  let _ = out.print(empty.max())
+  true
+}

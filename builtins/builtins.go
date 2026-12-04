@@ -111,8 +111,8 @@ var Methods = []Method{
 	{Recv: List, Name: "get", Params: []string{Int}, Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "join", Params: []string{String}, Return: String},
 	{Recv: List, Name: "len", Return: Int},
-	{Recv: List, Name: "max", Return: ResultOf(Int, LookupError)},
-	{Recv: List, Name: "min", Return: ResultOf(Int, LookupError)},
+	{Recv: List, Name: "max", Return: ResultOf(TmplElem, LookupError)},
+	{Recv: List, Name: "min", Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
 	{Recv: List, Name: "sum", Return: Int},
 
@@ -124,6 +124,42 @@ var Methods = []Method{
 	{Recv: Map, Name: "len", Return: Int},
 	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
 	{Recv: Map, Name: "values", Return: List + "<" + TmplValue + ">"},
+}
+
+// Function is one free built-in function (EG-3's scalar min/max). Unlike a
+// Method it has no receiver: the checker resolves it by callee name when no
+// declared fn of the same spelling wins, and the interpreter/C tiers lower it
+// to a pure runtime helper. Signature is the rendered reference form.
+type Function struct {
+	Name      string
+	Signature string
+	Ensures   []string
+}
+
+// Functions is the free built-in function table. min/max are the first
+// kernel-narrow primitives: total, pure, allocation-free, and branchless over
+// the pinned Ordered `<`. Their summary claims are recorded by check (the
+// at_most pattern), so the z3-free prover's verdicts are visible beside the
+// declaration instead of hiding in a comment.
+var Functions = []Function{
+	{
+		Name:      "max",
+		Signature: "max<T: Ordered>(a: T, b: T) -> T",
+		Ensures: []string{
+			"`a <= max(a, b)` and `b <= max(a, b)`",
+			"totality: `max(a, b) == a or max(a, b) == b`",
+			"associativity: `max(max(a, b), c) == max(a, max(b, c))`",
+		},
+	},
+	{
+		Name:      "min",
+		Signature: "min<T: Ordered>(a: T, b: T) -> T",
+		Ensures: []string{
+			"`min(a, b) <= a` and `min(a, b) <= b`",
+			"totality: `min(a, b) == a or min(a, b) == b`",
+			"associativity: `min(min(a, b), c) == min(a, min(b, c))`",
+		},
+	},
 }
 
 // ResultOf renders the canonical Base Result type (M16).

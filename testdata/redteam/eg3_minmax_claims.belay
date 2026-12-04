@@ -1,0 +1,18 @@
+module eg3_minmax_claims exposing (run_checks)
+
+# EG-3 summary-claims fixture: calling both scalar families records their three
+# identities (bounds, totality, associativity) as proven by the two-case
+# total-order split. `check` stays green; the claim rows are the evidence.
+
+fn run_checks(xs: List<Int>, ys: List<String>) -> Result<Int, LookupError>
+{
+  let _ = min(3, 7)
+  let _ = max(3, 7)
+  let _ = min("pear", "apple")
+  let _ = max("pear", "apple")
+  let _ = xs.min()
+  let _ = xs.max()
+  let _ = ys.min()
+  let _ = ys.max()
+  xs.min()
+}

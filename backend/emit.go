@@ -1377,6 +1377,28 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 // that is a value errors before its arguments are evaluated; a same-file
 // function evaluates its arguments before the arity check; a namespace call
 // does not evaluate its arguments at all.
+// scalarBuiltin lowers `min(a, b)` / `max(a, b)` (EG-3) to the runtime selector
+// over the pinned Ordered `<`. A declared fn of the same name was resolved
+// earlier (directCall), so the builtin never shadows program meaning. Arity is
+// checker-guaranteed; an unchecked emitter call falls through honestly.
+func (fe *fnEmitter) scalarBuiltin(x *syntax.CallBodyExpr, name string) (string, bool) {
+	if name != "min" && name != "max" {
+		return "", false
+	}
+	if len(x.Args) != 2 {
+		return "", false
+	}
+	args := fe.args(x.Args)
+	t := fe.temp()
+	helper := "bel_rt_min"
+	if name == "max" {
+		helper = "bel_rt_max"
+	}
+	fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %s, %s, %d, %d);\n",
+		t, helper, args[0], args[1], x.Line, x.Col)
+	return t, true
+}
+
 func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 	switch callee := x.Callee.(type) {
 	case *syntax.SymExpr:
@@ -1500,6 +1522,13 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 		}
 		if !tail {
 			if t, ok := fe.directCall(x, head); ok {
+				return t
+			}
+			// EG-3: the free scalar pair. A declared fn was resolved by
+			// directCall above and wins; only an otherwise-unknown bare name is
+			// the builtin. Both arguments evaluate left to right first, exactly
+			// as interp.evalScalarBuiltin.
+			if t, ok := fe.scalarBuiltin(x, head); ok {
 				return t
 			}
 			// M25: a Base condition verb in value position shares the citation

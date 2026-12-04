@@ -120,15 +120,14 @@ fn same_key(r: MasteryRow, student: Int, skill: Int) -> Bool
   is_equal(r.student, student) and is_equal(r.skill, skill)
 }
 
+# EG-3: clamp is the visible composition, not a builtin (explicit is the
+# default). `max(lo, min(x, hi))` states both decisions at the call site; the
+# named scalar pair carries the proven summary claims.
 fn clamp_mastery(n: Int) -> Int
 {
-  when is_greater_than(n, 100) {
-    100
-  } else when is_negative(n) {
-    0
-  } else {
-    n
-  }
+  let lo: Int = 0
+  let hi: Int = 100
+  max(lo, min(n, hi))
 }
 
 # The ladder is indexed by mastery band, not by elapsed calendar time:

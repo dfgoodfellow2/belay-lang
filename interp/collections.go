@@ -219,33 +219,63 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			// value, so it is `Result.err(LookupError.empty)` — never a
 			// sentinel (Q4). `avg` is `sum / count` with Go's truncation
 			// toward zero (Q6), documented, not "mathematically exact".
+			// EG-3 generalizes `min`/`max` to the runtime-pinned Ordered
+			// fragment: Int and String byte order.
 			if len(list) == 0 {
 				return resultErr("empty"), nil
 			}
-			var total int64
-			var best int64
-			for i, v := range list {
-				n, ok := v.(IntValue)
+			if method == "avg" {
+				var total int64
+				for i, v := range list {
+					n, ok := v.(IntValue)
+					if !ok {
+						return nil, belayerr.Runtime(line, col,
+							"avg requires Int elements, got "+TypeName(v)+" at index "+strconv.Itoa(i), []string{
+								"`avg()` aggregates `List<Int>`",
+								"map the elements to Int first, or use `count()` for cardinality",
+							}...)
+					}
+					total = int64(uint64(total) + uint64(n))
+				}
+				return resultOK(IntValue(total / int64(len(list)))), nil
+			}
+			best := list[0]
+			bestInt, isInt := best.(IntValue)
+			bestStr, isStr := best.(StringValue)
+			if !isInt && !isStr {
+				return nil, belayerr.Runtime(line, col,
+					method+" cannot order "+TypeName(best)+" at index 0", []string{
+						"`min()`/`max()` order Int or String elements (the runtime-pinned Ordered fragment)",
+						"a user Ordered type needs a compiled comparison",
+					}...)
+			}
+			for i := 1; i < len(list); i++ {
+				v := list[i]
+				if isInt {
+					n, ok := v.(IntValue)
+					if !ok {
+						return nil, belayerr.Runtime(line, col,
+							method+" requires Int elements, got "+TypeName(v)+" at index "+strconv.Itoa(i),
+							"`"+method+"()` elements must share one Ordered type")
+					}
+					if (method == "min" && n < bestInt) || (method == "max" && n > bestInt) {
+						best = v
+						bestInt = n
+					}
+					continue
+				}
+				s, ok := v.(StringValue)
 				if !ok {
 					return nil, belayerr.Runtime(line, col,
-						method+" requires Int elements, got "+TypeName(v)+" at index "+strconv.Itoa(i), []string{
-							"`" + method + "()` aggregates `List<Int>`",
-							"map the elements to Int first, or use `count()` for cardinality",
-						}...)
+						method+" requires String elements, got "+TypeName(v)+" at index "+strconv.Itoa(i),
+						"`"+method+"()` elements must share one Ordered type")
 				}
-				if i == 0 || (method == "min" && int64(n) < best) || (method == "max" && int64(n) > best) {
-					best = int64(n)
+				if (method == "min" && string(s) < string(bestStr)) || (method == "max" && string(s) > string(bestStr)) {
+					best = v
+					bestStr = s
 				}
-				total = int64(uint64(total) + uint64(n))
 			}
-			switch method {
-			case "avg":
-				return resultOK(IntValue(total / int64(len(list)))), nil
-			case "min":
-				return resultOK(IntValue(best)), nil
-			default:
-				return resultOK(IntValue(best)), nil
-			}
+			return resultOK(best), nil
 		}
 	case builtins.Map:
 		mv := recv.(MapValue)

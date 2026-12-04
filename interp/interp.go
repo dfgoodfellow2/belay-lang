@@ -753,6 +753,69 @@ func (in *Interp) evalBaseConditionValue(env *Env, x *syntax.CallBodyExpr, base 
 	return in.evalBaseCondition(base.Name, args, x.Line, x.Col)
 }
 
+// evalScalarBuiltin applies the free `min`/`max` pair (EG-3). handled is false
+// for every other name, so the ordinary fn/foreign/condition paths keep their
+// meaning. The comparison is the pinned `<` over Int and String; the selection
+// matches the C helper (`min` returns b on equality, `max` returns a).
+func (in *Interp) evalScalarBuiltin(name string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err, bool) {
+	if name != "min" && name != "max" {
+		return nil, nil, false
+	}
+	if len(argExprs) != 2 {
+		return nil, belayerr.Runtime(line, col,
+			"`"+name+"` expects 2 arguments, got "+strconv.Itoa(len(argExprs)), []string{
+				"`" + name + "` is the total scalar pair: `" + name + "(a, b)`",
+				"both arguments must have the same Ordered type (Int or String)",
+			}...), true
+	}
+	args, err := in.evalArgs(env, argExprs)
+	if err != nil {
+		return nil, err, true
+	}
+	less, oerr := orderLess(args[0], args[1], line, col)
+	if oerr != nil {
+		return nil, oerr, true
+	}
+	if name == "min" {
+		if less {
+			return args[0], nil, true
+		}
+		return args[1], nil, true
+	}
+	if less {
+		return args[1], nil, true
+	}
+	return args[0], nil, true
+}
+
+// orderLess is the runtime's pinned `<` over the Ordered fragment: Int and
+// String byte order. A value outside the fragment is a loud runtime error, not
+// a silent fallback.
+func orderLess(a, b Value, line, col int) (bool, *belayerr.Err) {
+	switch x := a.(type) {
+	case IntValue:
+		y, ok := b.(IntValue)
+		if !ok {
+			return false, belayerr.Runtime(line, col,
+				"`min`/`max` arguments must share one type: got Int and "+TypeName(b),
+				"Int and String are the runtime-pinned Ordered fragment")
+		}
+		return x < y, nil
+	case StringValue:
+		y, ok := b.(StringValue)
+		if !ok {
+			return false, belayerr.Runtime(line, col,
+				"`min`/`max` arguments must share one type: got String and "+TypeName(b),
+				"Int and String are the runtime-pinned Ordered fragment")
+		}
+		return string(x) < string(y), nil
+	default:
+		return false, belayerr.Runtime(line, col,
+			"`min`/`max` cannot order "+TypeName(a),
+			"Int and String are the runtime-pinned Ordered fragment; a user Ordered type needs a compiled comparison")
+	}
+}
+
 // evalBaseCondition applies one Base condition verb. The SMT encodings in
 // check/vc.go and the C lowering in backend/emit.go use the same semantics:
 // in_range is half-open [lo, hi); expired(now, t) means now > t.
@@ -1175,6 +1238,13 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 					return nil, err
 				}
 				return in.invoke(fn, args, x.Line, x.Col)
+			}
+			// EG-3: the free scalar pair. A declared fn/local of the same
+			// spelling wins (handled above); only a name that would otherwise
+			// fall through is the builtin. Arguments are evaluated here so
+			// effects/fuel match the call site.
+			if v, err, handled := in.evalScalarBuiltin(head, env, x.Args, x.Line, x.Col); handled {
+				return v, err
 			}
 			// M25: a Base condition verb in value position evaluates through
 			// the same table and semantics as a citation. The call node already

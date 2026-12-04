@@ -126,11 +126,12 @@ fn report(p: Principal<Student>, db: DbRead) -> Int
 	}
 }
 
-// TestListAggregateRequiresIntElements pins the element constraint for the whole
-// family, not just sum.
-func TestListAggregateRequiresIntElements(t *testing.T) {
-	for _, method := range []string{"sum", "avg", "min", "max"} {
-		t.Run(method, func(t *testing.T) {
+// TestListAggregateElementConstraints pins the split: the numeric aggregates
+// (sum/avg) are Int-only, while min/max are Ordered and accept String's byte
+// order (EG-3). A non-Ordered element type is refused by the min/max row.
+func TestListAggregateElementConstraints(t *testing.T) {
+	for _, method := range []string{"sum", "avg"} {
+		t.Run(method+" rejects String", func(t *testing.T) {
 			res := checkSource(t, `fn f() -> Int
 {
   let ss: List<String> = ["a"]
@@ -140,6 +141,19 @@ func TestListAggregateRequiresIntElements(t *testing.T) {
 `)
 			if !hasCode(res.Errors, belayerr.EType) {
 				t.Fatalf("List<String>.%s errors = %v, want E_TYPE", method, res.Errors)
+			}
+		})
+	}
+	for _, method := range []string{"min", "max"} {
+		t.Run(method+" accepts String", func(t *testing.T) {
+			res := checkSource(t, `fn f() -> Result<String, LookupError>
+{
+  let ss: List<String> = ["a"]
+  ss.`+method+`()
+}
+`)
+			if len(res.Errors) != 0 {
+				t.Fatalf("List<String>.%s errors = %v, want none", method, res.Errors)
 			}
 		})
 	}

@@ -1,0 +1,5 @@
+{
+  "tool": "run",
+  "expect": "ok",
+  "stdout": "3\n7\napple\npear\nResult.ok(1)\nResult.ok(5)\nResult.ok(\"apple\")\nResult.ok(\"z\")\nResult.err(LookupError.empty)\nResult.err(LookupError.empty)\ntrue\n"
+}

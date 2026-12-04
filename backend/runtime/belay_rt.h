@@ -515,6 +515,13 @@ bel_val bel_rt_condition_verb(bel_gym *g, const char *name, int line, int col);
  * mistyped operand is the same structured E_RUNTIME diagnostic as `belay run`.
  * The operator semantics are shared verbatim with interp.evalBin. */
 bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col);
+/* EG-3 scalar min/max: total, pure, allocation-free selectors over the
+ * runtime-pinned Ordered `<` (Int and String byte order). The result is one of
+ * the argument values (no new allocation); an unsupported pair is a loud
+ * E_RUNTIME, never a silent pick. */
+bel_val bel_rt_min(bel_gym *g, bel_val a, bel_val b, int line, int col);
+bel_val bel_rt_max(bel_gym *g, bel_val a, bel_val b, int line, int col);
+
 bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_div(bel_gym *g, bel_val a, bel_val b, int line, int col);

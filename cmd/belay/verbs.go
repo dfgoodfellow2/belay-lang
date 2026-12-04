@@ -88,7 +88,8 @@ func builtinsMarkdown(verbs []interp.BuiltinVerb) string {
 	b.WriteString("This reference is machine-derived from the compiler's dispatch tables and Base\n")
 	b.WriteString("registries (`interp.BuiltinVerbs`): capability verbs from\n")
 	b.WriteString("`capabilityMethods`/`methodSignature`, condition verbs from\n")
-	b.WriteString("`syntax.BaseConditionVerbs`, and primitive methods from `builtins.Methods`.\n")
+	b.WriteString("`syntax.BaseConditionVerbs`, and primitive methods/free builtins from\n")
+	b.WriteString("`builtins.Methods` and `builtins.Functions`.\n")
 	b.WriteString("Because it is generated, it cannot rot: if a dispatched verb changes, this file\n")
 	b.WriteString("changes with it. Run `belay verbs` for the canonical list.\n\n")
 

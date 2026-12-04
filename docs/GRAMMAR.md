@@ -5278,7 +5278,35 @@ capability carries the one-shot forms beside `count_for`:
 | `DbRead` (raw) | `avg_for(p, field)` | `Result<Int, LookupError>` | `err(empty)` |
 | `DbRead` (raw) | `min_for(p, field)` / `max_for(p, field)` | `Result<Int, LookupError>` | `err(empty)` |
 | `List<Int>` | `sum()` | `Int` | `0` |
-| `List<Int>` | `avg()` / `min()` / `max()` | `Result<Int, LookupError>` | `err(empty)` |
+| `List<Int>` | `avg()` | `Result<Int, LookupError>` | `err(empty)` |
+| `List<T: Ordered>` | `min()` / `max()` | `Result<T, LookupError>` | `err(empty)` |
+
+The `List.min()`/`List.max()` rows generalize the existing IT-3 Int aggregates
+(no second method name): the receiver may be `List<Int>` or `List<String>`.
+Ordering is the pinned `<` — String is byte-lexicographic, the same comparison
+the interpreter and the C runtime share. `Ordered` statically also admits a user
+`impl Ordered for Foo`, but the runtime has no compiled comparison for it, so
+`List<Foo>.min()` is refused honestly (`E_TYPE`) instead of dispatching to a
+comparison that cannot exist. Map the elements to Int or String first.
+
+### Scalar `min` / `max` (EG-3)
+
+The free pair `min(a, b)` and `max(a, b)` is total, pure, allocation-free, and
+branchless over the same pinned `<`: `Int` and `String` (byte order). It is a
+kernel-narrow primitive, not a general `fold`. The selection on equality is
+`min → b`, `max → a`, mirroring the C selectors.
+
+The pair carries **summary claims** in the `at_most` pattern: the checker
+records `min(a,b) <= a and min(a,b) <= b`, totality
+`min(a,b) == a or min(a,b) == b`, and associativity
+`min(min(a,b),c) == min(a,min(b,c))` (mirrored for `max`). The z3-free prover
+decides them by the bounded two-case total-order split (`a < b`, `b <= a`), so
+they land as `proven` rows with that receipt; a claim it could not decide would
+land `unproven` with its reason, never a synthetic pass.
+
+**No clamp builtin.** `max(lo, min(x, hi))` is the taught composition: explicit
+is the default, and clamp would hide the `lo > hi` tie-break and the bound
+inclusivity. The spine's `clamp_mastery` is rewritten to that composition.
 
 **The empty set is decided, not inherited (Q4).** `sum(empty)` is `0` (the
 monoid identity; deliberately unlike SQL's `NULL`) and `count(empty)` is `0`.
@@ -5324,9 +5352,11 @@ collection — `sum(xs)` is opaque to SMT unless `xs` is a literal. The algebra
 (`sum(xs ++ ys) == sum(xs) + sum(ys)`, `min(xs) <= x`, `avg == sum / count`) is a
 named lemma pack for a later phase, not a shipped axiom.
 
-**C parity.** The `List<Int>` reductions are implemented in the C runtime
+**C parity.** The `List` reductions are implemented in the C runtime
 (`bel_list_avg`/`bel_list_min`/`bel_list_max`) and pinned by the collections
-differential fixture. The C backend's aggregate surface is the `List`
+differential fixture; `min`/`max` cover Int and String, while `avg` stays Int.
+The scalar pair lowers to `bel_rt_min`/`bel_rt_max` over the same `bel_lt` the
+language's `<` uses. The C backend's aggregate surface is the `List`
 reductions; scoped aggregates arrive with backend identity support, a named
 limit — the C backend refuses identity-bound programs (`E_BUILD`) today, so a
 `DbScope` aggregate never reaches C and is not silently miscompiled.

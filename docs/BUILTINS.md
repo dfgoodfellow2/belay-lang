@@ -5,7 +5,8 @@
 This reference is machine-derived from the compiler's dispatch tables and Base
 registries (`interp.BuiltinVerbs`): capability verbs from
 `capabilityMethods`/`methodSignature`, condition verbs from
-`syntax.BaseConditionVerbs`, and primitive methods from `builtins.Methods`.
+`syntax.BaseConditionVerbs`, and primitive methods/free builtins from
+`builtins.Methods` and `builtins.Functions`.
 Because it is generated, it cannot rot: if a dispatched verb changes, this file
 changes with it. Run `belay verbs` for the canonical list.
 
@@ -49,8 +50,8 @@ table across the checker, interpreter, and C backend.
 | `List.get` | `get(Int) -> Result<$E, LookupError>` | - |
 | `List.join` | `join(String) -> String` | - |
 | `List.len` | `len() -> Int` | - |
-| `List.max` | `max() -> Result<Int, LookupError>` | - |
-| `List.min` | `min() -> Result<Int, LookupError>` | - |
+| `List.max` | `max() -> Result<$E, LookupError>` | - |
+| `List.min` | `min() -> Result<$E, LookupError>` | - |
 | `List.push` | `push($E) -> List<$E>` | - |
 | `List.sum` | `sum() -> Int` | - |
 
@@ -80,6 +81,13 @@ table across the checker, interpreter, and C backend.
 | `String.suffix` | `suffix(Int) -> String` | - |
 | `String.trim` | `trim() -> String` | - |
 | `String.upper` | `upper() -> String` | - |
+
+### `scalar`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `max` | `max<T: Ordered>(a: T, b: T) -> T` | `a <= max(a, b)` and `b <= max(a, b)`; totality: `max(a, b) == a or max(a, b) == b`; associativity: `max(max(a, b), c) == max(a, max(b, c))` |
+| `min` | `min<T: Ordered>(a: T, b: T) -> T` | `min(a, b) <= a` and `min(a, b) <= b`; totality: `min(a, b) == a or min(a, b) == b`; associativity: `min(min(a, b), c) == min(a, min(b, c))` |
 
 
 ## Condition verbs

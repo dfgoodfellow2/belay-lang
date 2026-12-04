@@ -246,6 +246,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		verbParams:    verbParams,
 		bodies:        make(map[string]*syntax.Body),
 		fnParams:      make(map[string][]syntax.Param),
+		builtinClaims: make(map[string]bool),
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
@@ -487,6 +488,9 @@ type checker struct {
 	instantiations []Instantiation
 	// contractClaims accumulates the z3-free prover's advisory verdicts (M22).
 	contractClaims []ContractClaim
+	// builtinClaims dedupes the scalar built-in summary claims (EG-3) so a
+	// program that calls min ten times records the family's claims once.
+	builtinClaims map[string]bool
 	// citationVocab is the sorted vocabulary a contract word or `when` citation
 	// may resolve to (M23). citationKnown is its membership set. Both are built
 	// once per file before body checking.
@@ -2272,6 +2276,11 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// fall through to the M4 external-call seam is interpreted as a Base value
 	// verb. Project verbs stays citation-only (no runtime definition).
 	if sym, ok := x.Callee.(*syntax.SymExpr); ok && sig == nil && !foreign && c.types[sym.Name] == nil {
+		if _, inScope := scope.Lookup(sym.Name); !inScope {
+			if typ, ok := c.checkScalarBuiltinCall(fs, scope, x, sym.Name); ok {
+				return typ
+			}
+		}
 		if base, ok := baseConditionValueCall(scope, sym); ok {
 			return c.checkBaseConditionValueCall(fs, scope, x, base)
 		}
@@ -3173,6 +3182,89 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 // call. checkBuiltinCall reaches it from a direct receiver; checkChainedMethod
 // reaches it from a resolved field path (`r.xs.len()`), so both spellings share
 // one method dictionary.
+// checkScalarBuiltinCall resolves the free scalar built-ins `min(a, b)` and
+// `max(a, b)` (EG-3). A declared fn/local of the same spelling wins before this
+// point, so the builtin never shadows program meaning. The pair is total and
+// pure over the Ordered fragment the runtime can compare today: Int and
+// String's byte-lexicographic `<`. The summary claims are recorded once per
+// family (the at_most pattern) and decided by the two-case total-order split.
+func (c *checker) checkScalarBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string) (Type, bool) {
+	if name != "min" && name != "max" {
+		return UnknownType(), false
+	}
+	if len(x.Args) != 2 {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			strconv.Itoa(len(x.Args))+" argument(s)", "2 argument(s)", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+name+"` is the total scalar pair: `"+name+"(a, b)`",
+			"both arguments must have the same Ordered type (Int or String)")
+		c.add(e)
+		return UnknownType(), true
+	}
+	a := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "first argument to `"+name+"`")
+	b := c.checkExpr(fs, scope, x.Args[1], UnknownType(), "second argument to `"+name+"`")
+	if a.Unknown || b.Unknown {
+		c.recordScalarBuiltinClaims(name, x.Line, x.Col)
+		return UnknownType(), true
+	}
+	at, bt := typeHead(a.String()), typeHead(b.String())
+	if at != bt || (at != "Int" && at != "String") {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			a.String()+" and "+b.String(), "two values of the same Ordered type", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+name+"` is generic over Ordered: Int and String (byte-lexicographic) today",
+			"both arguments must share one type; map or convert first")
+		c.add(e)
+		return UnknownType(), true
+	}
+	c.recordScalarBuiltinClaims(name, x.Line, x.Col)
+	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: name, Line: x.Line, Col: x.Col})
+	return a, true
+}
+
+// recordScalarBuiltinClaims attaches the at_most-pattern summary claims for one
+// scalar builtin family. The identities hold for every total order; the
+// decision is the bounded two-case split `a < b` / `b <= a` (trichotomy with
+// equality folded into the second branch), so the status is Proven with that
+// reason. Deduped per family: the claim is about the builtin, not each call.
+func (c *checker) recordScalarBuiltinClaims(name string, line, col int) {
+	if c.builtinClaims[name] {
+		return
+	}
+	c.builtinClaims[name] = true
+	op := "<="
+	if name == "max" {
+		op = ">="
+	}
+	claims := []string{
+		"ensures " + name + "(a, b) " + op + " a and " + name + "(a, b) " + op + " b",
+		"ensures " + name + "(a, b) == a or " + name + "(a, b) == b",
+		"ensures " + name + "(" + name + "(a, b), c) == " + name + "(a, " + name + "(b, c))",
+	}
+	for _, claim := range claims {
+		c.contractClaims = append(c.contractClaims, ContractClaim{
+			Function: name,
+			Claim:    claim,
+			Line:     line,
+			Col:      col,
+			Status:   ClaimProven,
+			Reason:   "decided by the two-case total-order split (a < b, b <= a)",
+		})
+	}
+}
+
+// isOrderedElement reports whether a List element type is in the runtime's
+// pinned Ordered fragment (EG-3): Int and String's byte-lexicographic `<`. A
+// user `impl Ordered` type satisfies the interface statically but has no
+// compiled comparison, so it is deliberately outside this predicate.
+func isOrderedElement(t Type) bool {
+	if t.Unknown {
+		return false
+	}
+	head := typeHead(t.String())
+	return head == builtins.Int || head == builtins.String
+}
+
 func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, callee, method string, recvType Type) (Type, bool) {
 	// The identity proof is sealed, so its only method surface is the read-only
 	// role reader: an authorization check must be able to name the role it was
@@ -3241,16 +3333,31 @@ func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syn
 	if recvType.IsList() {
 		elem, _ := recvType.ListElem()
 		switch method {
-		case "sum", "avg", "min", "max":
-			// IT-3: the closed aggregate family is Int-valued. `avg` is
+		case "sum", "avg":
+			// IT-3: the numeric aggregate family is Int-valued. `avg` is
 			// truncating integer division (Q6); there is no decimal type in
-			// this arc, so the element constraint is the same for all four.
+			// this arc, so the element constraint is the same.
 			if !elem.IsUnknown() && elem.Text != builtins.Int {
 				line, col := exprPos(x.Callee)
 				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<Int>", line, col)
 				e.Hints = append(e.Hints,
 					"`"+method+"()` aggregates Int elements",
 					"map to Int first, or use `count()` for cardinality")
+				c.add(e)
+			}
+		case "min", "max":
+			// EG-3 generalizes the existing List aggregates to the Ordered
+			// fragment the runtime can compare: Int and String's byte order.
+			// A user `impl Ordered` type is not runtime-comparable yet, so it is
+			// refused honestly rather than dispatched to a comparison that
+			// cannot exist in C.
+			if !elem.IsUnknown() && !isOrderedElement(elem) {
+				line, col := exprPos(x.Callee)
+				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<Int> or List<String>", line, col)
+				e.Hints = append(e.Hints,
+					"`"+method+"()` orders Int or String elements (the runtime-pinned Ordered fragment)",
+					"a user `impl Ordered` type needs a compiled comparison; that is future work",
+					"map the elements to Int or String first")
 				c.add(e)
 			}
 		case "first":
