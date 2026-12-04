@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	belayfmt "github.com/belay-lang/belay/fmt"
+	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/syntax"
 	"github.com/belay-lang/belay/tracepin"
 )
@@ -51,9 +53,10 @@ func writeTemp(t *testing.T, name, content string) string {
 }
 
 // writePinSidecar materializes a covering record for every declared pin in a
-// written fixture. TP-1's check rows require the sidecar; these tests exercise
-// run/serve/build, not the record, so a placeholder-digest record that covers
-// each declared arm is enough.
+// written fixture. TP-2 compares the replay, so the sidecar's digests must be
+// real: this replays one zero-payload event per declared arm through the
+// interpreter and writes the resulting record. A test that replays its own
+// trace calls writeEventsFor to regenerate the record from that exact trace.
 func writePinSidecar(t *testing.T, sourcePath, src string) {
 	t.Helper()
 	// Most fixtures are not runloops; do not parse or touch the filesystem for
@@ -65,29 +68,125 @@ func writePinSidecar(t *testing.T, sourcePath, src string) {
 	if err != nil {
 		return
 	}
-	state := tracepin.StateDigest("test")
+	enums := make(map[string]*syntax.EnumDecl)
 	for _, d := range f.Decls {
-		rl, ok := d.(*syntax.RunloopDecl)
-		if !ok || rl == nil || rl.Pin == "" {
+		if e, ok := d.(*syntax.EnumDecl); ok && e != nil {
+			enums[e.Name] = e
+		}
+	}
+	project := check.LoadProjectWithOptions(
+		[]check.Source{{Name: filepath.Base(sourcePath), Src: []byte(src)}},
+		check.ProjectOptions{GeneratingPin: true, AuditAnchor: sourcePath},
+	)
+	if errs := project.AllErrors(); len(errs) > 0 {
+		t.Fatalf("pin fixture %s does not check: %v", sourcePath, errs)
+	}
+	prog, lerr := interp.LoadProgram(project.Program)
+	if lerr != nil {
+		t.Fatalf("load pin fixture %s: %v", sourcePath, lerr)
+	}
+	for _, d := range f.Decls {
+		rlDecl, ok := d.(*syntax.RunloopDecl)
+		if !ok || rlDecl == nil || rlDecl.Pin == "" {
 			continue
 		}
-		events := make([]tracepin.Event, 0, len(rl.Arms))
-		for i, arm := range rl.Arms {
+		var rl *interp.RunloopInfo
+		for _, candidate := range prog.Runloops {
+			if candidate.Name == rlDecl.Name {
+				rl = candidate
+				break
+			}
+		}
+		if rl == nil {
+			t.Fatalf("pin fixture %s: loop %s did not lower", sourcePath, rlDecl.Name)
+		}
+		enum := enums[rlDecl.Inbox.Name]
+		events := make([]interp.RawLoopEvent, 0, len(rlDecl.Arms))
+		for _, arm := range rlDecl.Arms {
 			variant := arm.Variant
 			if j := strings.LastIndex(variant, "."); j >= 0 {
 				variant = variant[j+1:]
 			}
-			events = append(events, tracepin.Event{Index: i, Variant: variant, State: state})
+			fields := map[string]any{}
+			if enum != nil {
+				for _, c := range enum.Cases {
+					if c.Name != variant {
+						continue
+					}
+					for _, p := range c.CaseParams() {
+						fields[p.Name] = zeroPayload(p.Type)
+					}
+				}
+			}
+			events = append(events, interp.RawLoopEvent{Variant: variant, Fields: fields})
 		}
-		data, err := tracepin.Encode(events, state)
-		if err != nil {
-			t.Fatalf("encode pin sidecar for %s: %v", rl.Name, err)
+		in := interp.New(prog, interp.NewGym(1, io.Discard), interp.Options{})
+		out, rerr := in.RunLoop(prog, rl, events)
+		if rerr != nil {
+			t.Fatalf("replay pin fixture %s loop %s: %v", sourcePath, rlDecl.Name, rerr)
 		}
-		record := filepath.Join(filepath.Dir(sourcePath), filepath.FromSlash(rl.Pin))
+		if len(out.States) != len(events) {
+			t.Fatalf("pin fixture %s loop %s: %d states for %d events", sourcePath, rlDecl.Name, len(out.States), len(events))
+		}
+		recordEvents := make([]tracepin.Event, len(events))
+		for i := range events {
+			recordEvents[i] = tracepin.Event{
+				Index:   i,
+				Variant: events[i].Variant,
+				Fields:  events[i].Fields,
+				State:   tracepin.StateDigest(interp.Render(out.States[i])),
+			}
+		}
+		final := tracepin.StateDigest(interp.Render(out.State))
+		data, encErr := tracepin.Encode(recordEvents, final)
+		if encErr != nil {
+			t.Fatalf("encode pin fixture %s loop %s: %v", sourcePath, rlDecl.Name, encErr)
+		}
+		record := filepath.Join(filepath.Dir(sourcePath), filepath.FromSlash(rlDecl.Pin))
 		if err := os.WriteFile(record, data, 0o644); err != nil {
-			t.Fatalf("write pin sidecar %s: %v", record, err)
+			t.Fatalf("write pin fixture %s: %v", record, err)
 		}
 	}
+}
+
+// zeroPayload is the minimal JSON shape bindEventPayload accepts for one
+// declared payload type. The test fixtures use Int payloads; the other Base
+// scalars are covered so a fixture that grows a field stays green.
+func zeroPayload(t *syntax.Type) any {
+	if t == nil {
+		return nil
+	}
+	if t.Kind == syntax.TypeName {
+		switch t.Name {
+		case "Int", "Float":
+			return 0
+		case "Bool":
+			return false
+		case "String", "Time", "Timestamp", "Duration", "Url", "Bytes", "Json":
+			return ""
+		case "Unit":
+			return nil
+		case "Tainted":
+			if len(t.Args) > 0 {
+				return zeroPayload(t.Args[0])
+			}
+		case "List":
+			return []any{}
+		}
+	}
+	return nil
+}
+
+// writeEventsFor writes a JSONL trace and regenerates the fixture's pin record
+// from that exact trace, so TP-2's replay compare has the real digests. The
+// pin verb (not a placeholder) is the one writer.
+func writeEventsFor(t *testing.T, sourcePath, content string) string {
+	t.Helper()
+	events := writeEvents(t, content)
+	if code, _, stderr := runCLI(t, "", "pin", "--update", "--events", events, sourcePath); code != 0 {
+		t.Fatalf("regenerate pin from %s: exit %d (stderr %q)", events, code, stderr)
+	}
+	return events
 }
 
 // writeRepoProgram lays out a fake repository (a `.git` marker at the root and

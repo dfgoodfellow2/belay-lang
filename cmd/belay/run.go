@@ -17,6 +17,7 @@ import (
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 	tel "github.com/belay-lang/belay/telemetry"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // paramFlag collects repeatable `--param name=value` route parameters. A
@@ -548,7 +549,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// the loop's inbox is the only admitted input. The trace is replayed
 	// deterministically, so the same file yields the same outcome twice.
 	if len(prog.Runloops) > 0 {
-		code, exhausted := runRunloopTrace(in, prog, *eventsPath, stdout, stderr)
+		code, exhausted := runRunloopTrace(in, prog, baseDir, *eventsPath, stdout, stderr)
 		if exhausted {
 			fuelExhausted = true
 		}
@@ -647,7 +648,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 // interleaving, so the door names every loop and refuses instead of picking
 // one. The events file is optional; an empty list runs init and the immediate
 // (empty) drain, which is the documented no-trace behavior.
-func runRunloopTrace(in *interp.Interp, prog *interp.Program, eventsPath string, stdout, stderr io.Writer) (code int, fuelExhausted bool) {
+func runRunloopTrace(in *interp.Interp, prog *interp.Program, baseDir, eventsPath string, stdout, stderr io.Writer) (code int, fuelExhausted bool) {
 	if len(prog.Runloops) > 1 {
 		names := make([]string, len(prog.Runloops))
 		for i, rl := range prog.Runloops {
@@ -661,11 +662,37 @@ func runRunloopTrace(in *interp.Interp, prog *interp.Program, eventsPath string,
 		return 2, false
 	}
 	rl := prog.Runloops[0]
-	events, eerr := readRunloopEvents(eventsPath, rl)
-	if eerr != nil {
-		writeDiagnostics(stderr, eerr)
-		return 2, false
+
+	// A pinned loop owns its trace: the committed record is verified against
+	// the replay, and when no --events trace is supplied the record itself is
+	// replayed. `run` never rewrites it; regeneration is a distinct verb.
+	var recordPath string
+	var record *tracepin.Record
+	if rl.Decl != nil && rl.Decl.Pin != "" {
+		var perr *belayerr.Err
+		recordPath, record, perr = loadPinForRun(rl, baseDir)
+		if perr != nil {
+			writeDiagnostics(stderr, perr)
+			return 2, false
+		}
 	}
+	var events []interp.RawLoopEvent
+	if eventsPath != "" {
+		var eerr *belayerr.Err
+		events, eerr = readRunloopEvents(eventsPath, rl)
+		if eerr != nil {
+			writeDiagnostics(stderr, eerr)
+			return 2, false
+		}
+	} else if record != nil {
+		var eerr *belayerr.Err
+		events, eerr = pinEventsFromRecord(record, rl, recordPath)
+		if eerr != nil {
+			writeDiagnostics(stderr, eerr)
+			return 2, false
+		}
+	}
+
 	outcome, rerr := in.RunLoop(prog, rl, events)
 	if rerr != nil {
 		if be, ok := rerr.(*belayerr.Err); ok && be.Code == belayerr.EFuel {
@@ -678,6 +705,19 @@ func runRunloopTrace(in *interp.Interp, prog *interp.Program, eventsPath string,
 		if _, werr := fmt.Fprintln(stdout, line); werr != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", werr)
 			return 1, false
+		}
+	}
+	// The pin comparison runs after the outcome is rendered, so a divergence
+	// is reviewed against the replay that produced it. The record is read only;
+	// `run` has no write path to it.
+	if record != nil {
+		if derr := verifyPinReplay(rl, recordPath, record, events, outcome); derr != nil {
+			writeDiagnostics(stderr, derr)
+			return 2, false
+		}
+		if eerr := verifyPinEnsures(rl, outcome); eerr != nil {
+			writeDiagnostics(stderr, eerr)
+			return 4, false
 		}
 	}
 	// A run whose loop refused at least one event COMPLETED, but its recorded

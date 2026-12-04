@@ -173,6 +173,18 @@ const (
 	// one-event record an agent could commit to claim pinnedness.
 	EPinArmUncovered Code = "E_PIN_ARM_UNCOVERED"
 
+	// E_REPLAY_DIVERGENCE reports a run whose replay no longer matches the
+	// committed pin record. The diagnostic names the FIRST differing event
+	// (index, constructor, and the state-digest delta), so a divergent pin is
+	// reviewed rather than blindly regenerated.
+	EReplayDivergence Code = "E_REPLAY_DIVERGENCE"
+
+	// E_PIN_ENSURES reports a replay whose final state violates the law named
+	// by the runloop's `ensures` clause. Regeneration can fail with it too:
+	// without this row `belay pin --update` would be mechanically always green,
+	// and the review convention would be pure trust.
+	EPinEnsures Code = "E_PIN_ENSURES"
+
 	// EDrainExceeded reports a shutdown drain that admitted more event
 	// arrivals than the loop's declared `drain at_most(D)` bound. The bound is
 	// a fail-closed ceiling, not a clamp: the run stops rather than silently
@@ -1131,6 +1143,40 @@ func PinArmUncovered(line, col int, loop, path string, arms []string) *Err {
 			"the record must exercise every declared arm at least once",
 			"add events for the uncovered arms, then run `belay pin --update`",
 		})
+}
+
+// ReplayDivergence builds an E_REPLAY_DIVERGENCE diagnostic for the first event
+// whose replayed trace or state digest differs from the committed record.
+// index is zero-based, variant names the event/arm at that index, and want/got
+// carry the exact delta (a digest pair, a trace-field pair, or the missing/extra
+// event). The hints make review cheap and keep regeneration a deliberate act.
+func ReplayDivergence(line, col int, loop, path string, index int, variant, want, got string) *Err {
+	return newErr(EReplayDivergence, line, col,
+		"runloop `"+loop+"` replay diverges from pin record `"+path+"` at event "+strconv.Itoa(index)+" (`"+variant+"`)", []string{
+			"first differing event: index " + strconv.Itoa(index) + ", arm `" + variant + "`",
+			"record: " + want,
+			"replay: " + got,
+			"review the handler edit; a divergent pin is regenerated deliberately with `belay pin --update`, never by `run`",
+		})
+}
+
+// PinEnsures builds an E_PIN_ENSURES diagnostic for a replay whose final state
+// violates the law named by `ensures`. reason names the false claim (or why the
+// law is outside the concrete evaluator), and state is the final rendered state
+// so the delta is visible without re-running.
+func PinEnsures(line, col int, loop, law, reason, state string) *Err {
+	hs := []string{
+		"the ensures law is evaluated concretely over the final replayed state",
+		"final state: " + state,
+	}
+	if reason != "" {
+		hs = append(hs, reason)
+	}
+	hs = append(hs,
+		"edit the handler or the law deliberately; `belay pin --update` can fail with this diagnostic",
+		"the ensures is what constrains a legitimate regeneration")
+	return newErr(EPinEnsures, line, col,
+		"runloop `"+loop+"` ensures `"+law+"` failed over the final replayed state", hs)
 }
 
 // RunloopDrain builds an E_RUNLOOP_DRAIN diagnostic for a missing or

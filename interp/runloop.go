@@ -44,8 +44,13 @@ type RunloopInfo struct {
 	// runtime evaluates it on the new state after every `ok` fold; a false
 	// result stops the run (E_RUNLOOP_INVARIANT).
 	InvariantFn *Func
-	Decl        *syntax.RunloopDecl
-	Line, Col   int
+	// EnsuresLaw is the declared law named by Decl.Ensures, resolved once the
+	// program's declarations are available. nil when the loop declares no
+	// ensures. The run door evaluates it concretely over the final state;
+	// regeneration evaluates it before writing (E_PIN_ENSURES).
+	EnsuresLaw *syntax.LawDecl
+	Decl       *syntax.RunloopDecl
+	Line, Col  int
 }
 
 // LoopEvent records one handled event for the outcome (per-event mint receipt,

@@ -59,6 +59,15 @@ fn sweep_due(d: ReviewDesk, now: Int)
   Result.ok(d)
 }
 
+# TP-2: the cadence loop's ensures. The replay's final state is the initial
+# desk (the handlers are identity folds), so every field stays non-negative.
+# A field comparison is inside the concrete evaluator's honest fragment; a
+# predicate call would not be, and the run door would fail closed instead of
+# claiming a green it did not earn.
+law cadence_nonnegative:
+  for d: ReviewDesk
+  0 <= d.failures
+
 runloop review_desk
   on inbox(ReviewMsg)
   capacity 4096
@@ -66,6 +75,7 @@ runloop review_desk
   state ReviewDesk
   init load_desk()
   invariant desk_consistent
+  ensures cadence_nonnegative
   pin "it5_cadence_loop.pin"
   with record: DbCapability
 {

@@ -157,6 +157,9 @@ type ProjectOptions struct {
 	// GeneratingPin is set only by `belay pin --update`: record presence,
 	// format, and coverage rows are skipped while the verb writes the record.
 	GeneratingPin bool
+	// SkipPin skips the whole pin surface. Set only by `belay serve`, which
+	// never loads a pin (trace-bloat closure).
+	SkipPin bool
 }
 
 // LoadProjectInWorld loads a project targeting one capability world.
@@ -279,6 +282,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				SourcePath:    f.Name,
 				PinFS:         opts.PinFS,
 				GeneratingPin: opts.GeneratingPin,
+				SkipPin:       opts.SkipPin,
 				Module:        prog.Context(f),
 				Verbs:         prog.Verbs,
 				VerbParams:    prog.VerbParams,

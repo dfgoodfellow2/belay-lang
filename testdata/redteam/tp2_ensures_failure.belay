@@ -1,0 +1,51 @@
+module tp2_ensures_failure exposing (boot, place, paid)
+
+# TP-2 ensures fixture: the handler's replay is committed (the record matches),
+# but its final state violates `open_nonnegative`. The ensures is the row that
+# makes this a failure instead of a green regeneration.
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: -1))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+law open_nonnegative:
+  for d: OrderDesk
+  0 <= d.open
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  ensures open_nonnegative
+  pin "tp2_ensures_failure.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}

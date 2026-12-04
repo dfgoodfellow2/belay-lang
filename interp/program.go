@@ -247,6 +247,20 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 			rl.InvariantFn = p.Fns[rl.Decl.Invariant]
 		}
 	}
+	// TP-2: a runloop's `ensures` names a declared law. Resolve it from the
+	// project-wide declaration set so the run door and the pin verb evaluate
+	// the same claim object the checker resolved.
+	laws := make(map[string]*syntax.LawDecl)
+	for _, d := range decls {
+		if law, ok := d.(*syntax.LawDecl); ok && law != nil {
+			laws[law.Name] = law
+		}
+	}
+	for _, rl := range p.Runloops {
+		if rl != nil && rl.Decl != nil && rl.Decl.Ensures != "" {
+			rl.EnsuresLaw = laws[rl.Decl.Ensures]
+		}
+	}
 	return p, nil
 }
 

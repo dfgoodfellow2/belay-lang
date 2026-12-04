@@ -497,6 +497,9 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		AuditAnchor:           path,
 		AllowUnauditedTrusted: cfg.allowUnaudited,
 		GrantTokens:           policy.Tokens,
+		// Pins are gym artifacts: serve never loads the committed record and
+		// pays nothing for it. The live stream is the only input.
+		SkipPin: true,
 	})
 	if errs := project.AllErrors(); len(errs) > 0 {
 		writeDiagnostics(stderr, errs)

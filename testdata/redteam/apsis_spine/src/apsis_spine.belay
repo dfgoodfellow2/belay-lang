@@ -313,6 +313,7 @@ runloop apsis_spine
   state MasteryState
   init init_state()
   invariant spine_consistent
+  ensures ladder_ascending
   pin "apsis_spine.pin"
   # The form requires a `with` clause; v1 handlers are pure over (state, event)
   # and name no capability, so this grant is declared and deliberately unused.

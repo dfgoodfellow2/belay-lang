@@ -5547,9 +5547,22 @@ shape with two review fields added, so the reader and the generator cannot
 drift into different terms. A terminal manifest line carries the final digest
 explicitly, which a plain trace has nowhere to put. The index makes a diff
 name the first changed event; the per-event digest makes a handler edit that
-changes the fold visible without replaying by eye. `check` verifies presence,
-format, and arm coverage only; replay comparison and the ensures evaluation
-belong to the run and build doors (TP-2/TP-3).
+changes the fold visible without replaying by eye.
+
+| Door | Pin behavior (TP-1/TP-2) |
+|---|---|
+| `check` | refuses an unpinned loop (`E_RUNLOOP_UNPINNED`), verifies the record exists/parses (`E_PIN_MALFORMED`) and covers every arm (`E_PIN_ARM_UNCOVERED`), and resolves the `ensures` law. It does **not** replay. |
+| `run` | replays the stream (or the committed record when `--events` is absent) and compares event-by-event against the record. The **first** differing event is `E_REPLAY_DIVERGENCE` (index, arm, record-vs-replay state-digest delta), exit 2. The `ensures` law is evaluated over the final state; false is `E_PIN_ENSURES`, exit 4. `run` **never rewrites** the record. |
+| `build` | TP-3: a pinned loop default-bakes the committed record; the compiled replay carries the same invariant/ensures obligations. |
+| `serve` | **never loads a pin.** The live `--loop-events` stream is unchanged; production pays nothing for the gym artifact. |
+
+WHY run's diagnosis names the first differing event: a divergent pin is
+reviewed, not blindly regenerated. One transition (index, arm, digest pair) is
+what a human can audit; a whole-record diff buries the relevant edit. WHY
+`ensures` is evaluated at run: it is the regeneration teeth. Without it,
+`belay pin --update` is mechanically always green and the review convention is
+pure trust. WHY serve never loads: pins are gym artifacts for CI and review,
+not production machinery — the trace-bloat pitfall stays closed.
 
 ### Two modes, one machinery
 

@@ -1,0 +1,47 @@
+module tp2_replay_divergence exposing (boot, place, paid)
+
+# TP-2 divergence fixture: the committed record was generated from the original
+# `place` fold (open + p). The handler below was then edited to add 10, so the
+# replay's event-0 state digest no longer matches the record. The pin is NOT
+# regenerated: run must name the first differing event and exit nonzero.
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open + p + 10))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  pin "tp2_replay_divergence.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}

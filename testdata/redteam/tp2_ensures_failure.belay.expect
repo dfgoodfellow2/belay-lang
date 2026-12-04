@@ -1,0 +1,1 @@
+{"tool":"run","expect":"E_PIN_ENSURES","args":["--events","tp2_ensures_failure.events.jsonl"]}

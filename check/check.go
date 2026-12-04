@@ -125,6 +125,10 @@ type CheckOptions struct {
 	// runloop row (including ensures resolution) still runs. It is set only by
 	// `belay pin --update`, never by `check`.
 	GeneratingPin bool
+	// SkipPin skips the entire pin surface (unpinned refusal, record rows, and
+	// ensures resolution). It is set only by `belay serve`: serve never loads a
+	// pin, so a production deployment pays nothing for a gym artifact.
+	SkipPin bool
 	// Pack is the `name@version` provenance of the pack file being checked, or
 	// empty for a consumer file (PK-6 / D-P-6). The checker uses it to name the
 	// pack on a refuted pack law: installation only proves the hash, so the
@@ -237,6 +241,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		sourcePath:    opts.SourcePath,
 		pinFS:         opts.PinFS,
 		generatingPin: opts.GeneratingPin,
+		skipPin:       opts.SkipPin,
 		module:        mod,
 		verbParams:    verbParams,
 		bodies:        make(map[string]*syntax.Body),
@@ -421,6 +426,7 @@ type checker struct {
 	sourcePath    string
 	pinFS         map[string][]byte
 	generatingPin bool
+	skipPin       bool
 	// hasPrincipal, principalRoles, and principalWrite describe the
 	// declaration currently being checked. R5 reads them to refuse an
 	// unscoped row verb in a handler that has identity.

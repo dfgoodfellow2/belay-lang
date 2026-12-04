@@ -248,13 +248,16 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 	// --- ensures law resolution (TP-1) ---
 	// The law's own claims are audited when the declaration is checked; here
 	// the row only guarantees the reference resolves to a declared law. An
-	// unresolved name is a check error, never a silent note.
-	if x.Ensures != "" && !c.laws[x.Ensures] {
-		c.add(belayerr.RunloopHandler(x.Line, x.Col, "ensures `"+x.Ensures+"`",
-			"not a declared law"))
+	// unresolved name is a check error, never a silent note. Serve skips the
+	// whole pin surface: pins are gym artifacts and never load in production.
+	if !c.skipPin {
+		if x.Ensures != "" && !c.laws[x.Ensures] {
+			c.add(belayerr.RunloopHandler(x.Line, x.Col, "ensures `"+x.Ensures+"`",
+				"not a declared law"))
+		}
+		// --- pin record rows (TP-1) ---
+		c.checkRunloopPin(x)
 	}
-	// --- pin record rows (TP-1) ---
-	c.checkRunloopPin(x)
 }
 
 // checkRunloopPin enforces the committed-record rows: the loop declares a pin,

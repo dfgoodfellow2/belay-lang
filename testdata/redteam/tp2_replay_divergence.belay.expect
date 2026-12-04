@@ -1,0 +1,1 @@
+{"tool":"run","expect":"E_REPLAY_DIVERGENCE","args":["--events","tp2_replay_divergence.events.jsonl"]}

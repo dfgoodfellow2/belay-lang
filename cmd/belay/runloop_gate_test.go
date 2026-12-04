@@ -228,7 +228,7 @@ func TestRunloopCheckDoorStaysGreen(t *testing.T) {
 // settlement counts, and is byte-identical on a replay.
 func TestRunloopRunDoorExecutes(t *testing.T) {
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
-	events := writeEvents(t, runloopGateTrace)
+	events := writeEventsFor(t, path, runloopGateTrace)
 
 	code, stdout, stderr := runCLI(t, "", "run", "--events", events, path)
 	if code != 0 {
@@ -262,8 +262,9 @@ func TestRunloopRunDoorExecutes(t *testing.T) {
 	}
 }
 
-// TestRunloopRunDoorWithoutEvents pins the documented no-trace behavior: init
-// and the immediate empty drain run, with no per-event lines.
+// TestRunloopRunDoorWithoutEvents pins the pinned no-trace behavior: the
+// committed record is the owned trace, so a bare `belay run` replays and
+// verifies it instead of running only init.
 func TestRunloopRunDoorWithoutEvents(t *testing.T) {
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
 	code, stdout, stderr := runCLI(t, "", "run", path)
@@ -273,13 +274,10 @@ func TestRunloopRunDoorWithoutEvents(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("run stderr = %q, want empty", stderr)
 	}
-	for _, want := range []string{"runloop: orders", "drained: 0", "settled: 0", "state: OrderDesk{open: 0}"} {
+	for _, want := range []string{"runloop: orders", "event: Placed ok", "event: Paid ok", "drained: 0", "settled: 0", "state: OrderDesk{open: 0}"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("run stdout missing %q:\n%s", want, stdout)
 		}
-	}
-	if strings.Contains(stdout, "event:") {
-		t.Errorf("no-trace run handled an event:\n%s", stdout)
 	}
 }
 
@@ -338,7 +336,7 @@ func TestRunloopRunDoorExitSemantics(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeTemp(t, "orders.belay", tc.program)
-			events := writeEvents(t, tc.trace)
+			events := writeEventsFor(t, path, tc.trace)
 			code, stdout, stderr := runCLI(t, "", "run", "--events", events, path)
 			if code != tc.wantCode {
 				t.Fatalf("run exit = %d, want %d (stdout %q stderr %q)",
@@ -389,7 +387,7 @@ func TestRunloopRunDoorMultipleLoopsRefuses(t *testing.T) {
 func TestRunloopBuildDoorLowers(t *testing.T) {
 	requireCCCLI(t)
 	path := writeTemp(t, "orders.belay", runloopGateGreenProgram)
-	events := writeEvents(t, runloopGateTrace)
+	events := writeEventsFor(t, path, runloopGateTrace)
 
 	code, want, stderr := runCLI(t, "", "run", "--events", events, path)
 	if code != 0 {
