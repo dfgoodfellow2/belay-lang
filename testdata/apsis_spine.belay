@@ -34,6 +34,7 @@ enum SpineMsg {
 
 enum SpineError {
   BadVerdict
+  Forbidden
   QueueFull
   BadSchedule
 }
@@ -246,39 +247,49 @@ fn on_judged(p: Principal<Teacher>,
   requires is_at_least(student, 0)
   requires is_at_most(verdict, 2)
 {
-  let v_result: Result<Verdict, SpineError> = to_verdict(verdict)
-  dispatch v_result on Result {
-    when ok(v) {
-      let matches: List<MasteryRow> = [r for r in st.rows where same_key(r, student, skill)]
-      let prior: Int = [r.mastery for r in matches].sum()
-      let exists: Bool = is_greater_than(matches.len(), 0)
-      let delta: Int = mastery_delta(v)
-      let mastery: Int = clamp_mastery(prior + delta)
-      let band: Int = band_for(mastery)
-      let interval: Int = interval_for(mastery)
-      let due_at: Int = judged_at + interval
-      let fresh: MasteryRow = MasteryRow(student: student, skill: skill, mastery: mastery, interval_idx: band, due_at: due_at, surfaced: false)
-      let bumped_rows: List<MasteryRow> = [bump_row(r, student, skill, mastery, band, due_at) for r in st.rows]
-      let rows_next: List<MasteryRow> = when exists { bumped_rows } else { bumped_rows.push(fresh) }
-      let queued: List<MasteryRow> = [q for q in st.queue where same_key(q, student, skill)]
-      let in_queue: Bool = is_greater_than(queued.len(), 0)
-      let bumped_queue: List<MasteryRow> = [replace_row(q, fresh, student, skill) for q in st.queue]
-      let queue_ceiling: Int = 1024
-      let pending: List<MasteryRow> = st.queue
-      let queue_len: Int = pending.len()
-      let full: Bool = is_at_least(queue_len, queue_ceiling)
-      let refuse: Bool = is_not_equal(in_queue, true) and full
-      when refuse {
-        Result.err(SpineError.QueueFull)
-      } else {
-        let queue_next: List<MasteryRow> = when in_queue { bumped_queue } else { bumped_queue.push(fresh) }
-        let next: MasteryState = MasteryState(rows: rows_next, queue: queue_next, surfaced_count: st.surfaced_count)
-        Result.ok(next)
+  # SP-2 badge check: a Principal proves the role it was minted with, but a
+  # receipt is not a boundary. Read the granted role back and refuse a mismatch
+  # before touching state. The compiled tier emits the same guard from the same
+  # `p.role()` reader.
+  let role: String = p.role()
+  when is_not_equal(role, "Teacher") {
+    Result.err(SpineError.Forbidden)
+  } else {
+    let v_result: Result<Verdict, SpineError> = to_verdict(verdict)
+    let outcome: Result<MasteryState, SpineError> = dispatch v_result on Result {
+      when ok(v) {
+        let matches: List<MasteryRow> = [r for r in st.rows where same_key(r, student, skill)]
+        let prior: Int = [r.mastery for r in matches].sum()
+        let exists: Bool = is_greater_than(matches.len(), 0)
+        let delta: Int = mastery_delta(v)
+        let mastery: Int = clamp_mastery(prior + delta)
+        let band: Int = band_for(mastery)
+        let interval: Int = interval_for(mastery)
+        let due_at: Int = judged_at + interval
+        let fresh: MasteryRow = MasteryRow(student: student, skill: skill, mastery: mastery, interval_idx: band, due_at: due_at, surfaced: false)
+        let bumped_rows: List<MasteryRow> = [bump_row(r, student, skill, mastery, band, due_at) for r in st.rows]
+        let rows_next: List<MasteryRow> = when exists { bumped_rows } else { bumped_rows.push(fresh) }
+        let queued: List<MasteryRow> = [q for q in st.queue where same_key(q, student, skill)]
+        let in_queue: Bool = is_greater_than(queued.len(), 0)
+        let bumped_queue: List<MasteryRow> = [replace_row(q, fresh, student, skill) for q in st.queue]
+        let queue_ceiling: Int = 1024
+        let pending: List<MasteryRow> = st.queue
+        let queue_len: Int = pending.len()
+        let full: Bool = is_at_least(queue_len, queue_ceiling)
+        let refuse: Bool = is_not_equal(in_queue, true) and full
+        when refuse {
+          Result.err(SpineError.QueueFull)
+        } else {
+          let queue_next: List<MasteryRow> = when in_queue { bumped_queue } else { bumped_queue.push(fresh) }
+          let next: MasteryState = MasteryState(rows: rows_next, queue: queue_next, surfaced_count: st.surfaced_count)
+          Result.ok(next)
+        }
+      }
+      when err(e) {
+        Result.err(e)
       }
     }
-    when err(e) {
-      Result.err(e)
-    }
+    outcome
   }
 }
 

@@ -43,6 +43,7 @@ var differentialFixtures = []string{
 	"arena_preamble.belay",
 	"arena_containers.belay",
 	"identity_entry.belay",
+	"principal_role.belay",
 }
 
 // differentialProjects are multi-file project fixtures under

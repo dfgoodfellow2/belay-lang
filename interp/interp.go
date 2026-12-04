@@ -1279,6 +1279,16 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 			}
 			return in.dispatchArena(av, method, args, line, col)
 		}
+		// The Principal is sealed against forging, but reading its granted
+		// role is legitimate: an authorization check has to name the role it
+		// was handed. Only read-only verbs dispatch here.
+		if pv, isPrincipal := recv.(PrincipalValue); isPrincipal {
+			args, err := in.evalArgs(env, argExprs)
+			if err != nil {
+				return nil, err
+			}
+			return in.dispatchPrincipal(pv, method, args, line, col)
+		}
 		return nil, belayerr.Runtime(line, col,
 			"value of type "+TypeName(recv)+" is not callable", []string{
 				"capabilities are called as `cap.method(args)`",

@@ -3097,7 +3097,37 @@ func spawnArityErr(x *syntax.CallBodyExpr, head, method string, want int) *belay
 // opaque capability result stays opaque.
 func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, callee string) (Type, bool) {
 	method, recvType, ok := builtinCallee(scope, x.Callee)
-	if !ok || !builtins.IsRecv(recvType.Text) {
+	if !ok {
+		return UnknownType(), false
+	}
+	// The identity proof is sealed, so its only method surface is the read-only
+	// role reader: an authorization check must be able to name the role it was
+	// handed. `p.role()` returns that role as a String; any other spelling is a
+	// type error, matching the interpreter's loud refusal.
+	if principalTypeInfo(recvType.String()).OK {
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+		line, col := exprPos(x.Callee)
+		if method != "role" {
+			e := belayerr.TypeMismatch(line, col,
+				"Principal."+method, "a built-in method of Principal", line, col)
+			e.Hints = append(e.Hints,
+				"available methods on `Principal`: role",
+				"a Principal is a sealed proof value; `p.role()` is the only operation")
+			c.add(e)
+			return UnknownType(), true
+		}
+		if len(x.Args) != 0 {
+			e := belayerr.TypeMismatch(line, col,
+				strconv.Itoa(len(x.Args))+" argument(s)", "0 argument(s)", line, col)
+			e.Hints = append(e.Hints,
+				"signature: `role() -> String`",
+				"`role` takes no arguments")
+			c.add(e)
+			return StringType(), true
+		}
+		return StringType(), true
+	}
+	if !builtins.IsRecv(recvType.Text) {
 		return UnknownType(), false
 	}
 	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})

@@ -1423,6 +1423,12 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 					t, recv, x.Line, x.Col)
 				return t
 			}
+			// C1: the Principal's only read-only verb. `p.role()` reads the
+			// granted role as a String; the index is the sealed handle the
+			// runtime minted, and the reader validates it against the table.
+			if !strings.Contains(rest, ".") && fe.tenv[head] == "Principal" && rest == "role" {
+				return fe.principalRole(x, recv)
+			}
 			// M-arc③: the Arena surface is lowered structurally, exactly as
 			// interp.dispatchArena dispatches on the handle. `arena.new` mints
 			// into the capability; the handle verbs thread the explicit
@@ -1607,6 +1613,25 @@ func (fe *fnEmitter) arenaContainer(x *syntax.CallBodyExpr, recv, kind string) s
 func (fe *fnEmitter) arenaFree(x *syntax.CallBodyExpr, recv string) string {
 	t := fe.temp()
 	fmt.Fprintf(fe.w, "  bel_val %s = bel_arena_free_region(g, %s.region, %d, %d);\n",
+		t, recv, x.Line, x.Col)
+	return t
+}
+
+// principalRole lowers `p.role()`. The args are evaluated first (their effects
+// and fuel must happen exactly as in interp.dispatchPrincipal), then a nonzero
+// count is the shared arity diagnostic. The WHY: reading the role is read-only
+// on a sealed value — authorization, not forgery. The index is the capability
+// handle the runtime minted; bel_rt_principal_role_name validates it against
+// the table and dies loudly on a dead handle rather than fabricating a role.
+func (fe *fnEmitter) principalRole(x *syntax.CallBodyExpr, recv string) string {
+	args := fe.args(x.Args)
+	t := fe.temp()
+	if len(args) != 0 {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_arity(g, %s, %d, %d, %d, %d);\n",
+			t, cString("role"), 0, len(args), x.Line, x.Col)
+		return t
+	}
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_string(NULL, bel_rt_principal_role_name(g, (bel_principal){ .idx = (uint32_t)%s.i }, %d, %d));\n",
 		t, recv, x.Line, x.Col)
 	return t
 }

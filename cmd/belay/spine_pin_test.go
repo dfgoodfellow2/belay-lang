@@ -16,7 +16,7 @@ import (
 // must be re-established deliberately, not silently.
 const (
 	spinePinTraceSHA256  = "bfbbe2965351413d93bf938f849dbfad85544d3f104075627e26101ae2f942fb"
-	spinePinOutputSHA256 = "d15e80ff4ef3e03ab23626f3e65fe52b504e3738f32f6794601a338c20e456cb"
+	spinePinOutputSHA256 = "cfa26d68e0557c86b1e8e38962f589befbd11a07ce6bca2bdb643c31ff11fb27"
 )
 
 // TestSpineFixturePinsReplay enforces the two claims the corpus entry makes:

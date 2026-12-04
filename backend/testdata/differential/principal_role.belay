@@ -1,0 +1,15 @@
+module principal_role exposing ()
+# principal_role.belay — the C1 differential witness for the Principal role
+# reader. The entry binder mints the Principal; `p.role()` reads the granted
+# role name back as a String. The interpreted and compiled tiers must print the
+# same bytes: the reader is read-only on a sealed value, so this is
+# authorization, not forgery.
+
+role Teacher
+
+fn main(p: Principal<Teacher>, out: PrintCapability) -> Int
+{
+  let role: String = p.role()
+  let _ = out.print(role)
+  0
+}
