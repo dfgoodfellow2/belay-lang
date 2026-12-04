@@ -240,6 +240,129 @@ The counted loop records the derived claim `ensures at_most(100, s.count())`; a
 symbolic trip count is an honest proof-gate UNKNOWN and the runtime guard
 enforces it.
 
+## 5. The spine pattern: the first project
+
+A service is an event grammar folded through pure state by a closed loop, then
+pinned by its trace. That is the **spine**, and it is the first project to build:
+get the spine right and every later feature is a new event, a new pure
+transition, or a reader over the same state. The worked example is
+`testdata/apsis_spine.belay` — the Apsis mastery loop — with its trace at
+`testdata/apsis_spine.trace.jsonl`; `testdata/redteam/apsis_spine/` runs the same
+bytes behind a `check.expect` and a `run.expect`.
+
+Build it in five moves. Each move removes a class of bug the next one cannot see.
+
+**(a) The event grammar — an enum of what happened.** Every event is a sealed
+enum variant with a declared payload. Keep each payload wire-bindable (`Int`,
+`String`, `Bool`, `Time`, `Tainted<T>`, `List<T>`); a variant may carry several
+fields (the fixture's `Judged` carries six `Int`s), but the shape is fixed at
+declaration. WHY: the inbox type is the whole admitted vocabulary, so a new event
+is a check-time break in every arm set, never an untyped map that slips through.
+A `Timer(now)` is an ordinary variant — due-ness is data compared by a handler,
+not a runtime clock or a stored "due" flag.
+
+**(b) The state as pure records.** The state is a `type` of records and lists,
+changed only by `{ s | field = v }` and comprehensions. There is no setter and no
+mutation. WHY: every transition then has the shape `(state, event) -> state`, so
+the input log is truth and the state is its fold. Replay, sampling, and the pin
+in (e) are only meaningful because of this.
+
+**(c) The runloop form — a closed, bounded, declared loop.** Name the inbox, the
+`capacity`, the `drain at_most(N)`, the `state`, the `init`, and the `invariant`;
+write one arm per variant and no `else`. WHY: each clause is a check-time row
+(`docs/GRAMMAR.md` § "IT-5 the runloop"), so capacity is backpressure rather than
+a drop, the drain cannot silently truncate, and a missing arm is a rejection even
+when the trace never carries that variant. State is durable data, never retained
+authority.
+
+**(d) The badge check — a receipt is not a boundary.** A handler that leads with
+`p: Principal<Role>` still reads the granted role back and refuses a mismatch
+before touching state:
+
+```text
+let role: String = p.role()
+```
+
+WHY: the `Principal` proves what the runtime minted, but the handler is the
+boundary that decides whether that role may do *this* transition. A receipt is
+not a boundary; the reader turns identity into an authorization decision. The
+compiled tier emits the same guard from the same `p.role()` reader.
+
+**(e) The pin — commit the trace and the replay expectation.** Commit the input
+JSONL and the exact replay output as sidecars: `check.expect` pins check-green,
+`run.expect` pins the invocation and byte-exact stdout. WHY: a pinned loop is a
+guarded loop. Without a committed trace, "it ran" is an anecdote; with one, a
+changed transition, a dropped payload, or a reordered fold fails CI. The
+determinism check runs the trace twice, so the pin also catches nondeterminism.
+
+The whole spine, compactly — one event grammar, one record state, one guarded
+handler, one closed loop:
+
+```belay
+role Teacher
+
+enum MasteryMsg {
+  Judged(id: Int)
+  Timer(now: Int)
+}
+
+enum MasteryError {
+  Forbidden
+}
+
+type Mastery {
+  seen: Int
+  due_at: Int
+}
+
+fn boot() -> Mastery
+{
+  Mastery(seen: 0, due_at: 0)
+}
+
+fn consistent(m: Mastery) -> Bool
+{
+  is_at_least(m.seen, 0)
+}
+
+fn on_judged(p: Principal<Teacher>, m: Mastery, id: Int) -> Result<Mastery, MasteryError>
+{
+  let role: String = p.role()
+  when is_not_equal(role, "Teacher") {
+    Result.err(MasteryError.Forbidden)
+  } else {
+    Result.ok({ m | seen = m.seen + 1, due_at = id + 3d })
+  }
+}
+
+fn on_timer(m: Mastery, now: Int) -> Result<Mastery, MasteryError>
+{
+  Result.ok({ m | due_at = now })
+}
+
+runloop mastery
+  on inbox(MasteryMsg)
+  capacity 256
+  drain at_most(1024)
+  state Mastery
+  init boot()
+  invariant consistent
+  with record: DbCapability
+{
+  when MasteryMsg.Judged(id) -> on_judged(mastery, id)
+  when MasteryMsg.Timer(now) -> on_timer(mastery, now)
+}
+```
+
+Two habits complete the pattern. **Filter, don't early-return:** no `break`,
+`continue`, or `return` in a loop — filter first with a comprehension and let
+the loop visit each survivor once. WHY: one visit per element is what makes the
+bound exactly `len` and the exit total; an early exit hides a state the bound no
+longer describes. **Aggregates over loops:** use `sum`/`count`/`avg`/`min`/`max`
+for a value and a loop only for effects. WHY: an aggregate is one checked claim
+over the set, while a hand-rolled accumulator is unchecked body that re-derives a
+verb the language already owns.
+
 ## Aside: memory — the value graph and the receipt
 
 Belay's ownership model is Perceus-style reference counting over a
@@ -252,7 +375,7 @@ hits**, and a peak of **12,856 KB that stays flat**, against **501,784 KB** with
 no free. The argument is `docs/RC-SOUNDNESS.md`; the measurements are
 `docs/MEMORY-AUDIT.md`.
 
-## 5. Running: check, route, serve, headline
+## 6. Running: check, route, serve, headline
 
 | Command | What it does |
 |---|---|
@@ -296,7 +419,7 @@ fn main(out: PrintCapability) -> Int {
 `belay run` prints `0`, `1`, `2`, then `0`; the same program is the smallest
 example of a bounded counted loop.
 
-## 6. The trust story
+## 7. The trust story
 
 Locally, **the file is the boundary**: the language's scope verbs govern callers
 that speak the protocol, not a process that opens the SQLite file directly.
@@ -308,7 +431,7 @@ and stamps liveness with its own clock, and a raw or unkeyed claim is refused.
 Grants are human-owned files bounded by the repository; an agent requests
 authority through `obligations.json` and never grants it.
 
-## 7. Where truth lives
+## 8. Where truth lives
 
 - `belay verbs` — the canonical, machine-derived list of every built-in verb and
   primitive. `--json` is for agents; `--markdown` regenerates
@@ -325,7 +448,7 @@ authority through `obligations.json` and never grants it.
 - Diagnostics are structured JSON on stderr with a stable `code` and teaching
   `hints`. Exit 2 is a program error, 3 an undecided proof, 4 a stopped runtime.
 
-## 8. First mistakes
+## 9. First mistakes
 
 | Code | Symptom | One-line repair |
 |---|---|---|

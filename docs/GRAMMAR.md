@@ -5587,6 +5587,18 @@ violation at the call site.
 | `belay serve --loop-events <file>` | **hosts** the loop against the live append-only stream; a declared loop with no `--loop-events` stream is `E_RUNLOOP_RUNTIME` (the stream is its only producer), the stream is refused when no loop is declared, and a mapped database on a live loop is refused for now with `E_RUNLOOP_RUNTIME` |
 | `belay build` | **lowers and executes** a runloop: the compiled main bakes the arm table, the init wrapper, and the trace, then replays it. A program that also declares routes gets the combined main (C3-4d): `--serve` hosts the live loop and answers the route table |
 
+### The worked example
+
+`testdata/apsis_spine.belay` is the canonical spine and the reference service
+workload: a sealed event grammar (`SpineMsg`), a pure record state
+(`MasteryState`), functional row updates, the closed handler set, and the badge
+check that reads `p.role()` before touching state. Its committed trace
+(`testdata/apsis_spine.trace.jsonl`) and sidecars
+(`testdata/redteam/apsis_spine/{check,run}.expect`) pin the shape: check-green,
+then a byte-exact deterministic fold. Build new services from that skeleton — a
+new event is a new variant, a new transition is a pure handler, and a new reader
+reads the same state.
+
 ## M-arc② the ArenaCapability (confined regions beside the GC)
 
 The memory arc's second milestone lands the language's opt-in second pool. The
@@ -5970,6 +5982,10 @@ artifacts (`Program.Routes`, the runloop spec) the interpreter dispatches over.
 | C3-3 — sessions, dispatch, route emission | `backend/runtime/session.c` is the opaque session store (D-SESS): OS entropy (`getrandom`, `/dev/urandom` fallback) minted into a bearer token, only a BLAKE2b-256 digest kept at rest, constant-time lookup, bounded oldest-born eviction, rotation, revoke, delete-on-expiry. `bel_rt_serve_route_dispatch` matches method+path, binds path parameters, and runs the session preflight. `backend/route_emit.go` derives the C route table from `Program.Routes` and emits each checked body — **routes-as-entry lands here**. |
 | C3-4 — the live loop, confinement, combined main | `bel_rt_loop_host_*` (`scheduler.c`) feeds the live inbox and pumps the loop; the serve tick hook advances it between requests. The compiled server confines **itself** (`bel_rt_self_confine`): the startup order is pinned **bind, confine, accept** — the listener exists before the ruleset is applied, so the ruleset needs no bind rule, and no request is accepted before confinement. A program that declares both routes and a runloop gets one combined main (`--serve` hosts the live loop and answers routes; otherwise the baked replay). |
 | C3-5 — parity and audit | `TestServeParity` drives the compiled serve and the interpreter's `belay serve` through real loopback sockets and compares canonicalized wire bytes; the C-3 serve surfaces join the C-1 audit (see the artifact outside the repository). |
+
+The runloop these links lower is the one worked end-to-end in
+`testdata/apsis_spine.belay` (IT-5's worked example): the compiled scheduler
+consumes the same checked arm table and state shape the interpreter folds.
 
 ### The wire-parity claim
 
