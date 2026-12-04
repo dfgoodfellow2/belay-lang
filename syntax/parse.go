@@ -961,18 +961,21 @@ func (p *parser) parseRunloopCall(what string) *RunloopCall {
 // consumes the closing delimiter. A simple argument is an identifier/path, a
 // literal, or a call whose arguments are themselves simple.
 func (p *parser) parseRunloopArgs(close TokenKind) []Arg {
+	p.skipNewlines()
 	if p.peek().Kind == close {
 		p.next()
 		return nil
 	}
 	var args []Arg
 	for {
+		p.skipNewlines()
 		a, ok := p.parseRunloopArg()
 		if !ok {
 			return args
 		}
 		args = append(args, a)
 		if p.accept(TokComma) {
+			p.skipNewlines()
 			if p.peek().Kind == close {
 				p.next()
 				return args
@@ -1619,8 +1622,11 @@ func (p *parser) parseEnumCases(typeName string) []EnumCase {
 		if p.accept(TokLParen) {
 			// A case carries zero or more named payloads. The common shape is
 			// one (`authed(p: Principal)`); `Reply.created(value, location)`
-			// is the two-payload shape T-2 introduced.
+			// is the two-payload shape T-2 introduced. EG-2: a newline is
+			// whitespace inside this balanced payload list.
+			p.skipNewlines()
 			for {
+				p.skipNewlines()
 				pname := p.expectIdent("payload name for case `" + c.Name + "`")
 				if !p.want(TokColon, "`:` after the payload name") {
 					return cases
@@ -1630,11 +1636,17 @@ func (p *parser) parseEnumCases(typeName string) []EnumCase {
 					return cases
 				}
 				c.Payloads = append(c.Payloads, Param{Name: pname, Type: ptype})
+				p.skipNewlines()
 				if p.accept(TokComma) {
+					p.skipNewlines()
+					if p.peek().Kind == TokRParen {
+						break
+					}
 					continue
 				}
 				break
 			}
+			p.skipNewlines()
 			if !p.want(TokRParen, "`)` after the payload type") {
 				return cases
 			}

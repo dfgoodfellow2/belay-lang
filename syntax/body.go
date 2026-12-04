@@ -320,7 +320,7 @@ func (p *parser) parsePostfix() BodyExpr {
 		switch {
 		case p.peek().Kind == TokLParen:
 			p.next()
-			args := p.parseBodyArgs()
+			args := p.parseBodyArgs(isConstructorCallee(e))
 			if p.err != nil {
 				return nil
 			}
@@ -444,6 +444,12 @@ func (p *parser) parseBodyAtom() BodyExpr {
 	case TokLet:
 		p.fail(t, "expected an expression",
 			"`let` starts a binding; a return expression cannot be a binding")
+		return nil
+	case TokNewline:
+		p.fail(t, "a line break is not allowed here",
+			"single-line expressions: a newline ends a statement unless the line continues with an operator or an open paren",
+			"multi-line spellings are allowed inside enum payload lists, record-constructor argument lists, and `when`-arm event declarations",
+			"move the line break into one of those balanced brackets, or keep the expression on one line")
 		return nil
 	default:
 		p.fail(t, "expected an expression",
@@ -1035,7 +1041,10 @@ func (p *parser) parseDispatchStmt() *DispatchStmt {
 	return nil
 }
 
-func (p *parser) parseBodyArgs() []BodyExpr {
+func (p *parser) parseBodyArgs(allowNewlines bool) []BodyExpr {
+	if allowNewlines {
+		p.skipNewlines()
+	}
 	if p.peek().Kind == TokRParen {
 		p.next()
 		return nil
@@ -1059,6 +1068,9 @@ func (p *parser) parseBodyArgs() []BodyExpr {
 		}
 		args = append(args, arg)
 		if p.accept(TokComma) {
+			if allowNewlines {
+				p.skipNewlines()
+			}
 			if p.peek().Kind == TokRParen {
 				p.next()
 				return args
@@ -1068,6 +1080,21 @@ func (p *parser) parseBodyArgs() []BodyExpr {
 		p.expect(TokRParen, "`,` or `)` after the call argument")
 		return args
 	}
+}
+
+// isConstructorCallee reports whether a call callee spells a type constructor:
+// an uppercase head (`MasteryRow(...)`) or a dotted enum case (`Msg.Pair(...)`).
+// EG-2 allows soft newlines only in that argument list, not in every call.
+func isConstructorCallee(e BodyExpr) bool {
+	sym, ok := e.(*SymExpr)
+	if !ok {
+		return false
+	}
+	head := sym.Name
+	if i := strings.IndexByte(head, '.'); i >= 0 {
+		head = head[:i]
+	}
+	return head != "" && head[0] >= 'A' && head[0] <= 'Z'
 }
 
 // requireValue rejects constructs that only make sense in statement position

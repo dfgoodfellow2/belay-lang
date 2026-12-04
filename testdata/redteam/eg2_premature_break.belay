@@ -1,0 +1,10 @@
+module eg2_premature_break exposing (f)
+
+# EG-2 negative fixture: a line break outside the three permitted balanced
+# positions. The refusal must name the single-line rule and the allowed places.
+
+fn f() -> Int
+{
+  min(1,
+      2)
+}

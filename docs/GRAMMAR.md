@@ -372,6 +372,40 @@ the operator-free fragment is now a strict subset of the M7 grammar, and every
 M2-legal body parses identically except that newlines now separate statements.
 `match` remains outside the grammar and stays opaque for formatting.
 
+### EG-2 multi-line positions
+
+A newline is whitespace inside the balanced brackets of exactly three
+positions:
+
+1. **enum variant payload lists** — `Pair(\n a: Int,\n b: Int\n)`;
+2. **record-constructor argument lists** — `MasteryRow(\n student: 1,\n ...\n)`;
+3. **`when`-arm event declarations** — `when Msg.Pair(\n a,\n b\n) -> handle(...)`.
+
+Nothing else widens: statements, citations, list/map literals, and every other
+bracket context keep the pinned single-line/continuation rules. The reason is
+that the single-line discipline here was a parser accident, not a readability
+decision; 200-character constructor calls and split arms were shaped by the
+parser rather than the reader.
+
+**Narrowing finding.** Two positions already tolerated multi-line input before
+this rule: `when`-arm event declarations because the arms block is re-lexed in
+declaration mode (where newlines are whitespace), and record constructors
+because the body lexer's open-paren continuation swallowed the first break. The
+real gap was the enum payload list, re-lexed in body mode; the fix is the soft
+newline in that list. The constructor path is gated on a constructor callee (an
+uppercase head or dotted enum case) so ordinary lowercase function calls do not
+gain multi-line arguments by accident.
+
+**Premature breaks name the rule.** A line break where it is not allowed is
+`E_PARSE` "a line break is not allowed here", with hints naming the single-line
+rule and the three permitted multi-line positions, instead of a bare
+`expected an expression`.
+
+**Formatter policy.** Multi-line input is accepted at parse and normalized by
+`belay fmt` to the canonical one-line form (fmt normalizes elsewhere the same
+way); formatting that output is a fixed point. The spine fixture stays one-line
+and needs no migration.
+
 ## M9b dispatch and migration
 
 ```ebnf

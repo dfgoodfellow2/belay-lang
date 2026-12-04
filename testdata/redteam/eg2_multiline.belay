@@ -1,0 +1,53 @@
+module eg2_multiline exposing (boot, handle)
+
+# EG-2 green fixture: all three multi-line positions at once — the enum payload
+# list, the record-constructor argument list, and the `when`-arm event
+# declaration. Newlines are whitespace only inside those balanced brackets.
+
+enum Msg {
+  Pair(
+    a: Int,
+    b: Int
+  )
+}
+
+enum DeskError {
+  Bad
+}
+
+type PairRow {
+  a: Int
+  b: Int
+}
+
+type Desk {
+  n: Int
+}
+
+fn boot() -> Desk
+{
+  Desk(n: 0)
+}
+
+fn handle(desk: Desk, a: Int, b: Int) -> Result<Desk, DeskError>
+{
+  let row: PairRow = PairRow(
+    a: a,
+    b: b
+  )
+  Result.ok(Desk(n: row.a + row.b))
+}
+
+runloop loop
+  on inbox(Msg)
+  capacity 8
+  drain at_most(16)
+  state Desk
+  init boot()
+  pin "eg2_multiline.pin"
+{
+  when Msg.Pair(
+    a,
+    b
+  ) -> handle(desk, a, b)
+}

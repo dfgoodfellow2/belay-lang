@@ -1,0 +1,5 @@
+{
+  "tool": "run",
+  "expect": "ok",
+  "stdout": "runloop: loop\nevent: Pair ok fuel 10 principal -\ndrained: 0\nsettled: 0\nstate: Desk{n: 3}\n"
+}
