@@ -238,8 +238,9 @@ func formatRowsDecl(d *syntax.RowsDecl) string {
 
 // formatRunloopDecl renders a runloop declaration: the fixed header clauses in
 // canonical order, each on its own line, then the closed handler set with one
-// arm per line in declaration order. The optional `invariant` clause is emitted
-// only when present.
+// arm per line in declaration order. The optional `invariant`, `ensures`, and
+// `pin` clauses are emitted only when present; canonical order is invariant,
+// ensures, pin, then with.
 func formatRunloopDecl(d *syntax.RunloopDecl) string {
 	lines := []string{"runloop " + d.Name}
 	lines = append(lines, "  on inbox("+formatType(d.Inbox)+")")
@@ -249,6 +250,12 @@ func formatRunloopDecl(d *syntax.RunloopDecl) string {
 	lines = append(lines, "  init "+d.Init.Canonical())
 	if d.Invariant != "" {
 		lines = append(lines, "  invariant "+d.Invariant)
+	}
+	if d.Ensures != "" {
+		lines = append(lines, "  ensures "+d.Ensures)
+	}
+	if d.Pin != "" {
+		lines = append(lines, "  pin "+strconv.Quote(d.Pin))
 	}
 	grants := make([]string, len(d.Grants))
 	for i, g := range d.Grants {

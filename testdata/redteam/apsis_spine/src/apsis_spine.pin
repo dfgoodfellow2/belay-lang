@@ -1,0 +1,11 @@
+{"index":0,"variant":"Judged","fields":{"item":1,"judged_at":0,"score":10,"skill":1,"student":1,"verdict":0},"state":"5d1c4a60ceb51f1c9d91b0d76d8e1e6650e25bf9d9341e93833b843687feaa8b"}
+{"index":1,"variant":"Judged","fields":{"item":2,"judged_at":1000,"score":10,"skill":1,"student":1,"verdict":0},"state":"3926582238250a0db1cb9097235f0e4340b10244790609c25e437bf877cffab4"}
+{"index":2,"variant":"Judged","fields":{"item":3,"judged_at":2000,"score":10,"skill":1,"student":1,"verdict":0},"state":"84e3cf9dfc8ad4493a86ec36b9808d5b61548701d4190a33487b3a175eb860e9"}
+{"index":3,"variant":"Judged","fields":{"item":4,"judged_at":3000,"score":10,"skill":1,"student":1,"verdict":0},"state":"3dfe99e418ca61bc58784d80a25e6211afad52ac18d97b8d02bb44a67a6c0190"}
+{"index":4,"variant":"Judged","fields":{"item":5,"judged_at":4000,"score":10,"skill":1,"student":1,"verdict":0},"state":"8b40b421f30570c7262645de253055aa2fa6e33cf7833085f4bb818659e55424"}
+{"index":5,"variant":"Judged","fields":{"item":6,"judged_at":5000,"score":10,"skill":1,"student":1,"verdict":0},"state":"0437f54d876a03d267aa1ca7db0b16707700c048600611b5e8187e492f25960f"}
+{"index":6,"variant":"Judged","fields":{"item":7,"judged_at":6000,"score":10,"skill":1,"student":1,"verdict":0},"state":"444bd61e0222635c56e2d298eeea97edb874a6962edbbaa4c0e931411b18a074"}
+{"index":7,"variant":"Judged","fields":{"item":8,"judged_at":7000,"score":10,"skill":1,"student":1,"verdict":0},"state":"99c18cd702e1b1916aedd3b71682812a27bbe398473127bb970b8d9f428a7078"}
+{"index":8,"variant":"Judged","fields":{"item":9,"judged_at":8000,"score":5,"skill":2,"student":2,"verdict":1},"state":"81745ba29639dcc22564336dfd819713b0c0cffacc90c1383ae3b3e64e5933af"}
+{"index":9,"variant":"Timer","fields":{"now":999999999999},"state":"00bf9b5aeaa3b77c7d9507f7964d9350a9874a7bbf79b04057260d3577c0ff8e"}
+{"final":"00bf9b5aeaa3b77c7d9507f7964d9350a9874a7bbf79b04057260d3577c0ff8e"}

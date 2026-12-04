@@ -8,6 +8,7 @@
 //	belay check [file ...]      parse, declaration checks, and body checking
 //	belay proof [flags] [file ...]  generate VCs and decide them with z3
 //	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
+//	belay pin --update [--events FILE] [file]  regenerate a runloop's committed replay record
 //	belay serve --listen ADDR [flags] [file]  serve routes over HTTP (deployment transport, RUN-2)
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
 //	belay build [flags] [file]  lower to C and compile a native binary
@@ -68,6 +69,11 @@ Commands:
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
+  pin --update [--events FILE] [file]
+                        regenerate the committed replay record a runloop's
+                        pin clause names; replays the supplied trace (first
+                        generation) or the committed record; writes ONLY the
+                        record, prints a source/record/events/final manifest
   serve --listen HOST:PORT [--param name=value]... [file]
                         serve declared routes over HTTP (RUN-2); loopback
                         only in v1, and --listen is a governed flag that
@@ -148,6 +154,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return measuredGate("proof", func() int { return runProof(args[1:], stdin, stdout, stderr) })
 	case "run":
 		return runRun(args[1:], stdin, stdout, stderr)
+	case "pin":
+		return runPin(args[1:], stdin, stdout, stderr)
 	case "serve":
 		return runServe(args[1:], stdin, stdout, stderr)
 	case "test":

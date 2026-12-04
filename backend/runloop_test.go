@@ -11,6 +11,8 @@ import (
 	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/syntax"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // runloopOrderProgram is the order-processing loop, the shape
@@ -54,6 +56,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -110,6 +113,7 @@ runloop ledger
   state OrderBook
   init empty_book()
   invariant book_consistent
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(order) -> on_placed(book, order)
@@ -127,6 +131,7 @@ runloop ledger
   drain at_most(8)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -147,11 +152,42 @@ func emitRunloop(t *testing.T, src string, events []interp.RawLoopEvent) (string
 		}
 	}
 	sources := []construct.Source{{Name: name, Src: []byte(src)}}
-	p := check.LoadProject(sources)
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{PinFS: runloopPinFS(name, src)})
 	if errs := p.AllErrors(); len(errs) > 0 {
 		t.Fatalf("check: %v", errs)
 	}
 	return EmitProgramWithForeignsAndEvents(p.Program, 1, projectObligations(p), projectInstantiations(p), nil, events)
+}
+
+// runloopPinFS is the in-memory sidecar for the emitter fixtures: TP-1's check
+// row requires a committed record, and these tests are about lowering, not the
+// record. The synthesized record exercises every declared arm; its digests are
+// placeholders because check verifies format and coverage only.
+func runloopPinFS(name, src string) map[string][]byte {
+	f, err := syntax.Parse(name, []byte(src))
+	if err != nil {
+		return nil
+	}
+	out := make(map[string][]byte)
+	state := tracepin.StateDigest("test")
+	for _, d := range f.Decls {
+		rl, ok := d.(*syntax.RunloopDecl)
+		if !ok || rl == nil || rl.Pin == "" {
+			continue
+		}
+		events := make([]tracepin.Event, 0, len(rl.Arms))
+		for i, arm := range rl.Arms {
+			variant := arm.Variant
+			if j := strings.LastIndex(variant, "."); j >= 0 {
+				variant = variant[j+1:]
+			}
+			events = append(events, tracepin.Event{Index: i, Variant: variant, State: state})
+		}
+		if data, err := tracepin.Encode(events, state); err == nil {
+			out[check.PinKey(name, rl.Pin)] = data
+		}
+	}
+	return out
 }
 
 // TestRunloopOrderEmitsLoopMain pins the flip: a runloop program with no

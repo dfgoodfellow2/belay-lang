@@ -106,6 +106,25 @@ type CheckOptions struct {
 	// makes the checker collect f's own runloop declarations, so a standalone
 	// file resolves its own loops; a project passes the shared set.
 	LoopInboxes map[string]bool
+	// Laws is the project-wide set of declared law names (TP-1). A runloop's
+	// optional `ensures <law>` resolves against it; a nil set collects f's own
+	// laws, so a standalone file resolves its own declarations and a project
+	// passes the shared table so an ensures can cite a law declared elsewhere.
+	Laws map[string]bool
+	// SourcePath is the checked source's display path. A runloop's `pin`
+	// sidecar resolves next to it; an empty path (or "<stdin>") resolves
+	// against the process working directory.
+	SourcePath string
+	// PinFS supplies in-memory pin records, keyed by PinKey(SourcePath, pin)
+	// (see tracepin's caller in check/runloop.go). A nil map reads the sidecar
+	// from disk. It is a test/embedding seam: the language row never weakens
+	// the requirement, it only lets a virtual source carry its committed file.
+	PinFS map[string][]byte
+	// GeneratingPin makes the pin verb's check pass skip record presence,
+	// format, and coverage while it is about to write the record. Every other
+	// runloop row (including ensures resolution) still runs. It is set only by
+	// `belay pin --update`, never by `check`.
+	GeneratingPin bool
 	// Pack is the `name@version` provenance of the pack file being checked, or
 	// empty for a consumer file (PK-6 / D-P-6). The checker uses it to name the
 	// pack on a refuted pack law: installation only proves the hash, so the
@@ -189,6 +208,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if loopInboxes == nil {
 		loopInboxes = collectLoopInboxes(f.Decls)
 	}
+	laws := opts.Laws
+	if laws == nil {
+		laws = collectLaws(f.Decls)
+	}
 	mod := opts.Module
 	if mod == nil {
 		mod = standaloneModuleContext(f)
@@ -198,22 +221,26 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		verbParams = collectVerbParams(f.Decls)
 	}
 	c := &checker{
-		summary:     &Summary{},
-		foreigns:    foreigns,
-		foreignSigs: fsigs,
-		sigs:        sigs,
-		partitions:  partitions,
-		types:       types,
-		auth:        auth,
-		roles:       roles,
-		scopes:      scopes,
-		roleScope:   buildRoleScope(scopes),
-		rowsSchema:  rowsSchema,
-		loopInboxes: loopInboxes,
-		module:      mod,
-		verbParams:  verbParams,
-		bodies:      make(map[string]*syntax.Body),
-		fnParams:    make(map[string][]syntax.Param),
+		summary:       &Summary{},
+		foreigns:      foreigns,
+		foreignSigs:   fsigs,
+		sigs:          sigs,
+		partitions:    partitions,
+		types:         types,
+		auth:          auth,
+		roles:         roles,
+		scopes:        scopes,
+		roleScope:     buildRoleScope(scopes),
+		rowsSchema:    rowsSchema,
+		loopInboxes:   loopInboxes,
+		laws:          laws,
+		sourcePath:    opts.SourcePath,
+		pinFS:         opts.PinFS,
+		generatingPin: opts.GeneratingPin,
+		module:        mod,
+		verbParams:    verbParams,
+		bodies:        make(map[string]*syntax.Body),
+		fnParams:      make(map[string][]syntax.Param),
 		// M22 audited-foreigns gate: nil grants nothing (the safe default).
 		auditedForeigns:       opts.AuditedForeigns,
 		allowUnauditedTrusted: opts.AllowUnauditedTrusted,
@@ -384,6 +411,16 @@ type checker struct {
 	// loopInboxes is the set of declared runloop inbox heads (IT5-3a-iii).
 	// `LoopHandle<M>` is accepted only when M names one of them.
 	loopInboxes map[string]bool
+	// laws is the declared law namespace the `ensures` clause resolves
+	// against (TP-1).
+	laws map[string]bool
+	// sourcePath, pinFS, and generatingPin are the pin-record resolution seam
+	// (TP-1). The default reads the sidecar beside SourcePath; PinFS is the
+	// in-memory check/test provision; generatingPin skips the record rows for
+	// the verb that is writing the record.
+	sourcePath    string
+	pinFS         map[string][]byte
+	generatingPin bool
 	// hasPrincipal, principalRoles, and principalWrite describe the
 	// declaration currently being checked. R5 reads them to refuse an
 	// unscoped row verb in a handler that has identity.

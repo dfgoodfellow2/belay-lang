@@ -13,6 +13,8 @@ const runloopCanonical = `runloop orders
   state OrderDesk
   init load_desk(config)
   invariant desk_consistent
+  ensures desk_ordered
+  pin "orders.pin"
   with record: DbCapability, audit: AuditCapability
 {
   when OrderMsg.Placed(p) -> open_order(p)

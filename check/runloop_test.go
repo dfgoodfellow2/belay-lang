@@ -38,6 +38,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> open(p)
@@ -49,6 +50,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> open(p)
@@ -98,6 +100,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -277,8 +280,8 @@ func TestRunloopNameCollision(t *testing.T) {
 	if !strings.Contains(e.Msg, "runloop `orders`") {
 		t.Errorf("message = %q, want the runloop kind and name", e.Msg)
 	}
-	if e.Line != 32 || e.Col != 1 {
-		t.Errorf("position = %d:%d, want 32:1 (the second runloop)", e.Line, e.Col)
+	if e.Line != 33 || e.Col != 1 {
+		t.Errorf("position = %d:%d, want 33:1 (the second runloop)", e.Line, e.Col)
 	}
 	joined := strings.Join(e.Hints, "\n")
 	for _, want := range []string{"first declared as runloop `orders`", "orders.belay:21:1"} {

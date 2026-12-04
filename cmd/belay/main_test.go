@@ -12,6 +12,8 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	belayfmt "github.com/belay-lang/belay/fmt"
+	"github.com/belay-lang/belay/syntax"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // runCLI invokes the real driver with captured streams.
@@ -40,10 +42,52 @@ func oneSourceFile(path string) []check.Source {
 func writeTemp(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(withModuleHeader(name, content)), 0o644); err != nil {
+	src := withModuleHeader(name, content)
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
+	writePinSidecar(t, path, src)
 	return path
+}
+
+// writePinSidecar materializes a covering record for every declared pin in a
+// written fixture. TP-1's check rows require the sidecar; these tests exercise
+// run/serve/build, not the record, so a placeholder-digest record that covers
+// each declared arm is enough.
+func writePinSidecar(t *testing.T, sourcePath, src string) {
+	t.Helper()
+	// Most fixtures are not runloops; do not parse or touch the filesystem for
+	// a source that cannot declare a pin.
+	if !strings.Contains(src, `pin "`) {
+		return
+	}
+	f, err := syntax.Parse(filepath.Base(sourcePath), []byte(src))
+	if err != nil {
+		return
+	}
+	state := tracepin.StateDigest("test")
+	for _, d := range f.Decls {
+		rl, ok := d.(*syntax.RunloopDecl)
+		if !ok || rl == nil || rl.Pin == "" {
+			continue
+		}
+		events := make([]tracepin.Event, 0, len(rl.Arms))
+		for i, arm := range rl.Arms {
+			variant := arm.Variant
+			if j := strings.LastIndex(variant, "."); j >= 0 {
+				variant = variant[j+1:]
+			}
+			events = append(events, tracepin.Event{Index: i, Variant: variant, State: state})
+		}
+		data, err := tracepin.Encode(events, state)
+		if err != nil {
+			t.Fatalf("encode pin sidecar for %s: %v", rl.Name, err)
+		}
+		record := filepath.Join(filepath.Dir(sourcePath), filepath.FromSlash(rl.Pin))
+		if err := os.WriteFile(record, data, 0o644); err != nil {
+			t.Fatalf("write pin sidecar %s: %v", record, err)
+		}
+	}
 }
 
 // writeRepoProgram lays out a fake repository (a `.git` marker at the root and
@@ -78,6 +122,7 @@ func writeRepoProgram(t *testing.T, name, content string, grants ...string) stri
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writePinSidecar(t, path, content)
 	return path
 }
 

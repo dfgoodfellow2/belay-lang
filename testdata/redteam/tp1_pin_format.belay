@@ -1,0 +1,51 @@
+module tp1_pin_format exposing (boot, place, paid)
+
+# TP-1 positive pin: the committed record is the format fixture. Event lines are
+# the gym trace shape plus `index`/`state`; the terminal line carries the final
+# state digest. `ensures` resolves to the declared law at check time.
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open + p))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+law desk_ordered:
+  for d: OrderDesk
+  is_at_least(d.open, 0)
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  ensures desk_ordered
+  pin "tp1_pin_format.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}

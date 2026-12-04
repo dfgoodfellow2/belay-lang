@@ -83,6 +83,7 @@ runloop orders
   state OrderBook
   init empty_book()
   invariant book_consistent
+  pin "it5_order_loop.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(order) -> on_placed(book, order)

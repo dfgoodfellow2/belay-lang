@@ -17,6 +17,8 @@ const runloopFull = `runloop orders
   state OrderDesk
   init load_desk(config)
   invariant desk_consistent
+  ensures desk_ordered
+  pin "orders.pin"
   with record: DbCapability, audit: AuditCapability
 {
   when OrderMsg.Placed(p) -> open_order(p)
@@ -56,6 +58,12 @@ func TestParseRunloopFull(t *testing.T) {
 	}
 	if d.Invariant != "desk_consistent" {
 		t.Errorf("invariant = %q, want desk_consistent", d.Invariant)
+	}
+	if d.Ensures != "desk_ordered" {
+		t.Errorf("ensures = %q, want desk_ordered", d.Ensures)
+	}
+	if d.Pin != "orders.pin" {
+		t.Errorf("pin = %q, want orders.pin", d.Pin)
 	}
 	if len(d.Grants) != 2 {
 		t.Fatalf("grants = %d, want 2", len(d.Grants))
@@ -109,6 +117,118 @@ func TestParseRunloopNoInvariant(t *testing.T) {
 	if len(d.Arms) != 1 {
 		t.Errorf("arms = %d, want 1", len(d.Arms))
 	}
+}
+
+// TestParseRunloopClauses pins the TP-1 surface: `pin` and `ensures` are
+// optional, may appear in either order, and each has exactly one value.
+func TestParseRunloopClauses(t *testing.T) {
+	t.Run("pin before ensures", func(t *testing.T) {
+		src := `runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init load_desk(config)
+  pin "orders.pin"
+  ensures desk_ordered
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
+		d := parseRunloopDeclOnly(t, src)
+		if d.Pin != "orders.pin" || d.Ensures != "desk_ordered" {
+			t.Errorf("pin/ensures = %q/%q, want orders.pin/desk_ordered", d.Pin, d.Ensures)
+		}
+	})
+
+	t.Run("ensures before pin", func(t *testing.T) {
+		src := `runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init load_desk(config)
+  ensures desk_ordered
+  pin "orders.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
+		d := parseRunloopDeclOnly(t, src)
+		if d.Pin != "orders.pin" || d.Ensures != "desk_ordered" {
+			t.Errorf("pin/ensures = %q/%q, want orders.pin/desk_ordered", d.Pin, d.Ensures)
+		}
+	})
+}
+
+func TestParseRunloopClauseRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "duplicate pin",
+			src: runloopClauseSource(`  pin "a.pin"
+  pin "b.pin"`),
+		},
+		{
+			name: "duplicate ensures",
+			src:  runloopClauseSource("  ensures first\n  ensures second"),
+		},
+		{
+			name: "pin without a string",
+			src:  runloopClauseSource("  pin orders.pin"),
+		},
+		{
+			name: "interpolated pin",
+			src:  runloopClauseSource(`  pin "orders_$name.pin"`),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := syntax.Parse("t.belay", []byte(tc.src))
+			if err == nil {
+				t.Fatal("parse succeeded, want an error")
+			}
+			e, ok := err.(*belayerr.Err)
+			if !ok {
+				t.Fatalf("err = %T, want *belayerr.Err", err)
+			}
+			if e.Code != belayerr.EParse {
+				t.Errorf("code = %s, want %s", e.Code, belayerr.EParse)
+			}
+		})
+	}
+}
+
+func parseRunloopDeclOnly(t *testing.T, src string) *syntax.RunloopDecl {
+	t.Helper()
+	f, err := syntax.Parse("t.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d, ok := f.Decls[0].(*syntax.RunloopDecl)
+	if !ok {
+		t.Fatalf("decl = %T, want *syntax.RunloopDecl", f.Decls[0])
+	}
+	return d
+}
+
+func runloopClauseSource(clauses string) string {
+	return `runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init load_desk(config)
+` + clauses + `
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> open_order(p)
+}
+`
 }
 
 func TestParseRunloopMalformed(t *testing.T) {

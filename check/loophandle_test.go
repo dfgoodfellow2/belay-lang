@@ -52,6 +52,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)

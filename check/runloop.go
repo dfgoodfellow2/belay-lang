@@ -1,11 +1,16 @@
 package check
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // checkRunloop enforces every §2.1 row of the IT-5 note before any green.
@@ -240,6 +245,117 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 	if invariantOK && armsOK {
 		c.checkRunloopLaws(x)
 	}
+	// --- ensures law resolution (TP-1) ---
+	// The law's own claims are audited when the declaration is checked; here
+	// the row only guarantees the reference resolves to a declared law. An
+	// unresolved name is a check error, never a silent note.
+	if x.Ensures != "" && !c.laws[x.Ensures] {
+		c.add(belayerr.RunloopHandler(x.Line, x.Col, "ensures `"+x.Ensures+"`",
+			"not a declared law"))
+	}
+	// --- pin record rows (TP-1) ---
+	c.checkRunloopPin(x)
+}
+
+// checkRunloopPin enforces the committed-record rows: the loop declares a pin,
+// the record exists and parses, its constructors belong to the loop, and every
+// declared arm is exercised at least once. `check` does not replay; replay and
+// digest comparison are the run door's work (TP-2).
+func (c *checker) checkRunloopPin(x *syntax.RunloopDecl) {
+	if x.Pin == "" {
+		c.add(belayerr.RunloopUnpinned(x.Line, x.Col, x.Name))
+		return
+	}
+	if c.generatingPin {
+		// The verb is about to write this record. Every other row still ran;
+		// skipping presence/format/coverage here is what lets a first
+		// generation exist without weakening the `check` door.
+		return
+	}
+	path, pathErr := c.pinRecordPath(x.Pin)
+	if pathErr != nil {
+		c.add(belayerr.PinMalformed(x.Line, x.Col, x.Name, x.Pin, pathErr.Error(),
+			"the pin is a sidecar path beside the source, never an absolute or escaping path",
+			"write `pin \"<file>\"` and generate the record with `belay pin --update`"))
+		return
+	}
+	var data []byte
+	if c.pinFS != nil {
+		if b, ok := c.pinFS[PinKey(c.sourcePath, x.Pin)]; ok {
+			data = b
+		}
+	}
+	if data == nil {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				c.add(belayerr.PinMissing(x.Line, x.Col, x.Name, x.Pin))
+			} else {
+				c.add(belayerr.PinMalformed(x.Line, x.Col, x.Name, x.Pin,
+					"cannot read `"+path+"`: "+err.Error(),
+					"the path is resolved relative to the source file",
+					"fix the file permissions, or regenerate with `belay pin --update`"))
+			}
+			return
+		}
+		data = b
+	}
+	rec, perr := tracepin.Parse(data)
+	if perr != nil {
+		c.add(belayerr.PinMalformed(x.Line, x.Col, x.Name, x.Pin, perr.Error(),
+			"regenerate the record with `belay pin --update`"))
+		return
+	}
+	declared := make([]string, 0, len(x.Arms))
+	known := make(map[string]bool, len(x.Arms))
+	for _, arm := range x.Arms {
+		variant := armVariant(arm.Variant)
+		declared = append(declared, variant)
+		known[variant] = true
+	}
+	for _, ev := range rec.Events {
+		if !known[ev.Variant] {
+			c.add(belayerr.PinMalformed(x.Line, x.Col, x.Name, x.Pin,
+				fmt.Sprintf("event %d names `%s`, which is not a declared arm", ev.Index, ev.Variant),
+				"declared arms: "+strings.Join(declared, ", "),
+				"regenerate the record from events this loop declares"))
+			return
+		}
+	}
+	present := rec.Variants()
+	var uncovered []string
+	for _, variant := range declared {
+		if !present[variant] {
+			uncovered = append(uncovered, variant)
+		}
+	}
+	if len(uncovered) > 0 {
+		c.add(belayerr.PinArmUncovered(x.Line, x.Col, x.Name, x.Pin, uncovered))
+	}
+}
+
+// PinKey is the in-memory pin-record key: a source path and the declared pin
+// spelling. It is exported so an embedding check (or a test) can supply
+// records for virtual sources without pretending the file exists on disk.
+func PinKey(sourcePath, pin string) string {
+	return sourcePath + "\x00" + pin
+}
+
+// pinRecordPath resolves a declared pin next to the source. The path must stay
+// in the source directory: a pin is a sidecar, and an absolute or escaping
+// path would turn a check row into an arbitrary file read.
+func (c *checker) pinRecordPath(pin string) (string, error) {
+	if filepath.IsAbs(pin) {
+		return "", fmt.Errorf("`%s` is absolute; a pin is relative to the source", pin)
+	}
+	clean := filepath.Clean(pin)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("`%s` escapes the source directory", pin)
+	}
+	if c.sourcePath == "" || c.sourcePath == "<stdin>" {
+		return clean, nil
+	}
+	return filepath.Join(filepath.Dir(c.sourcePath), clean), nil
 }
 
 // armVariant strips the optional enum qualifier from an arm's source variant
@@ -302,6 +418,19 @@ func collectLoopInboxes(decls []syntax.Decl) map[string]bool {
 		}
 		if head := typeHead(renderType(FromSyntax(x.Inbox))); head != "" {
 			out[head] = true
+		}
+	}
+	return out
+}
+
+// collectLaws returns the declared law names in decls (TP-1). A standalone
+// file resolves its own laws; a project passes the merged set so an `ensures`
+// clause can cite a law declared in another file.
+func collectLaws(decls []syntax.Decl) map[string]bool {
+	out := make(map[string]bool)
+	for _, d := range decls {
+		if law, ok := d.(*syntax.LawDecl); ok && law != nil {
+			out[law.Name] = true
 		}
 	}
 	return out

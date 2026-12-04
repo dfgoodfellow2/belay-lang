@@ -237,6 +237,8 @@ type RowsDecl struct {
 //	  state OrderDesk
 //	  init load_desk(config)
 //	  invariant desk_consistent
+//	  ensures desk_ordered
+//	  pin "orders.pin"
 //	  with record: DbCapability, audit: AuditCapability
 //	{
 //	  when OrderMsg.Placed(p) -> open_order(p)
@@ -244,10 +246,16 @@ type RowsDecl struct {
 //	}
 //
 // Header clauses are fixed and appear in order: `on inbox(Type)`, `capacity`,
-// `drain at_most`, `state`, `init`, the optional `invariant`, and `with`. The
-// arms block is the closed handler set: each arm names one inbox variant and
-// the function that handles it. Nothing consumes the declaration yet; the
+// `drain at_most`, `state`, `init`, the optional `invariant`, the optional
+// `ensures <law>` and `pin "<file>"` (in either order), and `with`. The arms
+// block is the closed handler set: each arm names one inbox variant and the
+// function that handles it. Nothing consumes the declaration yet; the
 // construct tables, checker rows, and door refusals are IT5-1b through IT5-1d.
+//
+// Ensures names a declared law evaluated over the final replayed state; Pin
+// names the committed replay record beside the source. Both are optional in
+// the grammar and `pin` is mandatory in effect (check refuses an unpinned
+// loop), exactly the `at_most` shape applied to iteration.
 type RunloopDecl struct {
 	Name      string
 	Inbox     *Type
@@ -256,6 +264,8 @@ type RunloopDecl struct {
 	State     *Type
 	Init      *RunloopCall
 	Invariant string
+	Ensures   string
+	Pin       string
 	Grants    []RunloopGrant
 	Arms      []RunloopArm
 	Line, Col int

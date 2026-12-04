@@ -76,6 +76,7 @@ runloop desk
   drain at_most(16)
   state Desk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when DeskMsg.Tally(n) -> tally(desk, n)

@@ -37,6 +37,7 @@ runloop rows
   drain at_most(16)
   state Desk
   init boot()
+  pin "it5_loop_rows.pin"
   with record: DbCapability
 {
   when Inbox.Seen(v) -> seen(desk, v)

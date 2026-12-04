@@ -160,6 +160,7 @@ runloop orders
   state OrderDesk
   init boot()
   invariant desk_open
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> on_placed(desk, p)

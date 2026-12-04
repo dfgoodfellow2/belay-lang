@@ -66,6 +66,7 @@ runloop review_desk
   state ReviewDesk
   init load_desk()
   invariant desk_consistent
+  pin "it5_cadence_loop.pin"
   with record: DbCapability
 {
   when ReviewMsg.GateFailed(s, k, i) -> note_failure(desk, s, k, i)

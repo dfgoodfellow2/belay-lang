@@ -6,6 +6,7 @@ import (
 
 	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/syntax"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // moduleNameOf returns a module header's name, or "" when the source declares
@@ -86,7 +87,7 @@ func normalizeSources(sources []check.Source) []check.Source {
 		}
 		out[i] = check.Source{
 			Name:     name,
-			Src:      ensureModule(name, s.Src),
+			Src:      injectTestPin(ensureModule(name, s.Src)),
 			Pack:     s.Pack,
 			PackName: s.PackName,
 		}
@@ -94,18 +95,88 @@ func normalizeSources(sources []check.Source) []check.Source {
 	return out
 }
 
+// injectTestPin is the in-memory test seam for the pin row: existing runloop
+// fixtures predate `pin`, so the helper adds a sidecar clause when one is
+// missing and syntheticPins supplies the matching virtual record. This keeps
+// the checker's production rule strict (an unpinned loop is refused) without
+// rewriting every unrelated fixture; tests for the refusal call the checker
+// without this helper.
+func injectTestPin(src []byte) []byte {
+	lines := strings.Split(string(src), "\n")
+	var out []string
+	inRunloop := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "runloop ") {
+			inRunloop = true
+		}
+		if inRunloop && strings.HasPrefix(trimmed, "pin ") {
+			inRunloop = false
+		}
+		if inRunloop && strings.HasPrefix(trimmed, "with ") {
+			out = append(out, `  pin "test.pin"`)
+			inRunloop = false
+		}
+		out = append(out, line)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+// syntheticPins builds one covering record per declared pin in the normalized
+// sources. The state digests are placeholders: TP-1's check rows verify
+// format and constructor coverage, not the replay (that is TP-2's job).
+func syntheticPins(sources []check.Source) map[string][]byte {
+	out := make(map[string][]byte)
+	state := tracepin.StateDigest("test")
+	for _, s := range sources {
+		f, err := syntax.Parse(s.Name, s.Src)
+		if err != nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			rl, ok := d.(*syntax.RunloopDecl)
+			if !ok || rl == nil || rl.Pin == "" {
+				continue
+			}
+			events := make([]tracepin.Event, 0, len(rl.Arms))
+			for i, arm := range rl.Arms {
+				variant := arm.Variant
+				if j := strings.LastIndex(variant, "."); j >= 0 {
+					variant = variant[j+1:]
+				}
+				events = append(events, tracepin.Event{Index: i, Variant: variant, State: state})
+			}
+			if data, err := tracepin.Encode(events, state); err == nil {
+				out[check.PinKey(s.Name, rl.Pin)] = data
+			}
+		}
+	}
+	return out
+}
+
+func projectOptionsWithPins(sources []check.Source, opts check.ProjectOptions) check.ProjectOptions {
+	if opts.PinFS == nil {
+		opts.PinFS = syntheticPins(sources)
+	}
+	return opts
+}
+
 func loadProject(sources []check.Source) *check.Project {
-	return check.LoadProject(normalizeSources(sources))
+	normalized := normalizeSources(sources)
+	return check.LoadProjectWithOptions(normalized, projectOptionsWithPins(normalized, check.ProjectOptions{}))
 }
 
 func loadProjectWorld(sources []check.Source, world string) *check.Project {
-	return check.LoadProjectInWorld(normalizeSources(sources), world)
+	normalized := normalizeSources(sources)
+	return check.LoadProjectInWorldWithOptions(normalized, world, projectOptionsWithPins(normalized, check.ProjectOptions{}))
 }
 
 func loadProjectOpts(sources []check.Source, opts check.ProjectOptions) *check.Project {
-	return check.LoadProjectWithOptions(normalizeSources(sources), opts)
+	normalized := normalizeSources(sources)
+	return check.LoadProjectWithOptions(normalized, projectOptionsWithPins(normalized, opts))
 }
 
 func loadProjectWorldOpts(sources []check.Source, world string, opts check.ProjectOptions) *check.Project {
-	return check.LoadProjectInWorldWithOptions(normalizeSources(sources), world, opts)
+	normalized := normalizeSources(sources)
+	return check.LoadProjectInWorldWithOptions(normalized, world, projectOptionsWithPins(normalized, opts))
 }

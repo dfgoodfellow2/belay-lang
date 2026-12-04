@@ -72,7 +72,12 @@ type LoopOutcome struct {
 	// rule. Both doors render it through interp.Render, so the run door shows
 	// what the fold produced instead of only that events were processed.
 	State Value
-	Err   error // drain_exceeded / internal — never silent
+	// States is the state after each recorded event, index-aligned with
+	// Events. TP-1's pin generator records a per-event state digest from it;
+	// TP-2's replay comparison will use the same sequence. A refused event
+	// contributes the unchanged state, so the slice is always len(Events).
+	States []Value
+	Err    error // drain_exceeded / internal — never silent
 }
 
 // buildRunloops lowers the construct's runloop declarations into the
@@ -200,6 +205,7 @@ func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (L
 		}
 		out.Events = append(out.Events, le)
 		state = nextState
+		out.States = append(out.States, state)
 	}
 
 	in.runloopFinish(loop, rl, &out, drained)
@@ -261,6 +267,7 @@ func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop 
 		}
 		out.Events = append(out.Events, le)
 		state = nextState
+		out.States = append(out.States, state)
 	}
 
 	// The SAME bounded drain: events still queued at Shutdown are dispatched

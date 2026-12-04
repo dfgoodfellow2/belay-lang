@@ -1,0 +1,4 @@
+{"index":0,"variant":"GateFailed","fields":{"item":1,"skill":1,"student":1},"state":"62e9aa2045a23b7d4d7906b23014ee301e586788d097a7827055ea4c1582655a"}
+{"index":1,"variant":"ReviewDue","fields":{"skill":1,"student":1},"state":"62e9aa2045a23b7d4d7906b23014ee301e586788d097a7827055ea4c1582655a"}
+{"index":2,"variant":"Timer","fields":{"now":5},"state":"62e9aa2045a23b7d4d7906b23014ee301e586788d097a7827055ea4c1582655a"}
+{"final":"62e9aa2045a23b7d4d7906b23014ee301e586788d097a7827055ea4c1582655a"}

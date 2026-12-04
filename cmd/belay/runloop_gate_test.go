@@ -60,6 +60,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -77,6 +78,7 @@ runloop ledger
   drain at_most(8)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -131,6 +133,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)
@@ -177,6 +180,7 @@ runloop orders
   drain at_most(16)
   state OrderDesk
   init boot()
+  pin "test.pin"
   with record: DbCapability
 {
   when OrderMsg.Placed(p) -> place(desk, p)

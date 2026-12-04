@@ -150,6 +150,13 @@ type ProjectOptions struct {
 	AuditBinaryPins       map[string]string
 	AllowUnauditedTrusted bool
 	GrantTokens           []GrantToken
+	// PinFS supplies in-memory pin records for virtual sources (tests and
+	// embeddings). Key with check.PinKey(sourcePath, pin). Nil reads sidecars
+	// from disk next to each source.
+	PinFS map[string][]byte
+	// GeneratingPin is set only by `belay pin --update`: record presence,
+	// format, and coverage rows are skipped while the verb writes the record.
+	GeneratingPin bool
 }
 
 // LoadProjectInWorld loads a project targeting one capability world.
@@ -234,6 +241,19 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			loopInboxes[head] = true
 		}
 	}
+	// TP-1: the project-wide law namespace. A runloop's `ensures` may cite a
+	// law declared in another file of the same project.
+	laws := make(map[string]bool)
+	for _, f := range prog.Files {
+		if f.AST == nil {
+			continue
+		}
+		for _, d := range f.AST.Decls {
+			if law, ok := d.(*syntax.LawDecl); ok && law != nil {
+				laws[law.Name] = true
+			}
+		}
+	}
 
 	for _, f := range prog.Files {
 		pf := &ProjectFile{File: f}
@@ -245,19 +265,23 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				pf.Errors = append(pf.Errors, registry...)
 			}
 			pf.Result = CheckWithOptions(f.Src, f.AST, CheckOptions{
-				Foreigns:    foreignNames,
-				ForeignSigs: prog.ForeignSigs,
-				Signatures:  prog.Signatures,
-				Partitions:  prog.Partitions,
-				Types:       prog.Types,
-				Authority:   prog.Auth,
-				Roles:       prog.Roles,
-				Scopes:      prog.Scopes,
-				Rows:        prog.Rows,
-				LoopInboxes: loopInboxes,
-				Module:      prog.Context(f),
-				Verbs:       prog.Verbs,
-				VerbParams:  prog.VerbParams,
+				Foreigns:      foreignNames,
+				ForeignSigs:   prog.ForeignSigs,
+				Signatures:    prog.Signatures,
+				Partitions:    prog.Partitions,
+				Types:         prog.Types,
+				Authority:     prog.Auth,
+				Roles:         prog.Roles,
+				Scopes:        prog.Scopes,
+				Rows:          prog.Rows,
+				LoopInboxes:   loopInboxes,
+				Laws:          laws,
+				SourcePath:    f.Name,
+				PinFS:         opts.PinFS,
+				GeneratingPin: opts.GeneratingPin,
+				Module:        prog.Context(f),
+				Verbs:         prog.Verbs,
+				VerbParams:    prog.VerbParams,
 
 				AuditedForeigns:       p.auditGrants,
 				AllowUnauditedTrusted: p.allowUnauditedTrusted,

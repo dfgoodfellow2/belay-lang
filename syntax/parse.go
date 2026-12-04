@@ -829,6 +829,48 @@ func (p *parser) parseRunloopDecl() *RunloopDecl {
 		}
 	}
 
+	// ensures <law> and pin "<file>" (both optional, either order). The two
+	// clauses are the trace-pin surface: `ensures` names a declared law over
+	// the final replayed state; `pin` names the committed record beside the
+	// source. The grammar keeps them optional so the missing-pin refusal is a
+	// check row (E_RUNLOOP_UNPINNED), not a parse error.
+	for {
+		t := p.peek()
+		switch {
+		case t.Kind == TokEnsures || (t.Kind == TokIdent && t.Text == "ensures"):
+			if d.Ensures != "" {
+				p.fail(t, "duplicate `ensures` clause",
+					"a runloop names one law over its final state")
+				return nil
+			}
+			p.next()
+			d.Ensures = p.expectIdent("ensures law name")
+			if p.err != nil {
+				return nil
+			}
+		case t.Kind == TokIdent && t.Text == "pin":
+			if d.Pin != "" {
+				p.fail(t, "duplicate `pin` clause",
+					"a runloop owns one committed replay record")
+				return nil
+			}
+			p.next()
+			lit := p.peek()
+			if lit.Kind != TokString || lit.Segs != nil {
+				p.fail(lit, "expected a string literal after `pin`",
+					"the pin names a record file beside the source: `pin \"orders.pin\"`",
+					"the path is a plain string, never an interpolated one",
+					"found "+p.describeToken(lit))
+				return nil
+			}
+			p.next()
+			d.Pin = lit.Text
+		default:
+			goto clausesDone
+		}
+	}
+clausesDone:
+
 	// with <name>: <CapType>, ...
 	if !p.wantWord("with", "`with <name>: <CapType>, ...`") {
 		return nil

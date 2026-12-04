@@ -86,7 +86,7 @@ func emitRouteOnly(t *testing.T, src string) (string, error) {
 		}
 	}
 	sources := []construct.Source{{Name: name, Src: []byte(src)}}
-	p := check.LoadProject(sources)
+	p := check.LoadProjectWithOptions(sources, check.ProjectOptions{PinFS: runloopPinFS(name, src)})
 	if errs := p.AllErrors(); len(errs) > 0 {
 		t.Fatalf("check: %v", errs)
 	}
@@ -319,7 +319,7 @@ func combinedProject(t *testing.T, src string) *check.Project {
 			break
 		}
 	}
-	p := check.LoadProject([]construct.Source{{Name: name, Src: []byte(src)}})
+	p := check.LoadProjectWithOptions([]construct.Source{{Name: name, Src: []byte(src)}}, check.ProjectOptions{PinFS: runloopPinFS(name, src)})
 	if errs := p.AllErrors(); len(errs) > 0 {
 		t.Fatalf("check: %v", errs)
 	}
