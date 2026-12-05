@@ -27,6 +27,12 @@ import (
 // version change, exactly like construct's digest domain.
 const StateDomain = "belay.pin.state.v1\x00"
 
+// FormatVersion is the record format this toolchain writes and accepts. A
+// record is versioned explicitly because Parse is deliberately strict (a hand
+// edit must not pass); the header is the honest evolution path, not a
+// loosening of the event shape.
+const FormatVersion = 1
+
 // Event is one committed event line: the trace event plus its index and the
 // canonical state digest after the event.
 type Event struct {
@@ -56,6 +62,8 @@ func StateDigest(rendered string) string {
 // over the same events produce byte-identical bytes.
 func Encode(events []Event, final string) ([]byte, error) {
 	var b bytes.Buffer
+	b.WriteString(fmt.Sprintf("{\"v\":%d}", FormatVersion))
+	b.WriteByte('\n')
 	for _, ev := range events {
 		if ev.Variant == "" {
 			return nil, fmt.Errorf("record event %d has no constructor", ev.Index)
@@ -92,9 +100,30 @@ func Parse(data []byte) (*Record, error) {
 	var rec Record
 	lines := strings.Split(string(data), "\n")
 	seenFinal := false
+	headerSeen := false
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
+			continue
+		}
+		if !headerSeen {
+			var h struct {
+				V *int `json:"v"`
+			}
+			if err := json.Unmarshal([]byte(line), &h); err != nil || h.V == nil {
+				return nil, fmt.Errorf("line %d: missing version header: the record must begin with {\"v\":%d}; regenerate it with `belay pin --update`", i+1, FormatVersion)
+			}
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(line), &obj); err != nil || len(obj) != 1 {
+				return nil, fmt.Errorf("line %d: the version header carries only `v`", i+1)
+			}
+			switch {
+			case *h.V > FormatVersion:
+				return nil, fmt.Errorf("line %d: record version %d is newer than this toolchain supports (%d)", i+1, *h.V, FormatVersion)
+			case *h.V < FormatVersion:
+				return nil, fmt.Errorf("line %d: record version %d is older than this toolchain supports (%d); regenerate it with `belay pin --update`", i+1, *h.V, FormatVersion)
+			}
+			headerSeen = true
 			continue
 		}
 		if seenFinal {
@@ -146,6 +175,9 @@ func Parse(data []byte) (*Record, error) {
 			return nil, fmt.Errorf("line %d: event state %w", i+1, err)
 		}
 		rec.Events = append(rec.Events, ev)
+	}
+	if !headerSeen {
+		return nil, fmt.Errorf("missing version header: the record must begin with {\"v\":%d}; regenerate it with `belay pin --update`", FormatVersion)
 	}
 	if !seenFinal {
 		return nil, fmt.Errorf("no final state digest line")

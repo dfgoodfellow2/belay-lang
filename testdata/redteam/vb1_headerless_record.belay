@@ -1,0 +1,38 @@
+module vb1_headerless_record exposing (boot, bump)
+
+# VB-1: the committed record format carries an explicit version header. A newer
+# version is refused (forward-compatibility), and a headerless record is refused
+# with the regeneration path named.
+
+enum Msg {
+  Bump(n: Int)
+}
+
+enum Err {
+  Bad
+}
+
+type Desk {
+  open: Int
+}
+
+fn boot() -> Desk
+{
+  Desk(open: 0)
+}
+
+fn bump(d: Desk, n: Int) -> Result<Desk, Err>
+{
+  Result.ok(d)
+}
+
+runloop loop
+  on inbox(Msg)
+  capacity 8
+  drain at_most(16)
+  state Desk
+  init boot()
+  pin "vb1_headerless_record.pin"
+{
+  when Msg.Bump(n) -> bump(desk, n)
+}

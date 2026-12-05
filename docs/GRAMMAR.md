@@ -5594,11 +5594,18 @@ is the trace the loop was actually replayed over, plus the state digest after
 each event:
 
 ```
+{"v":1}
 {"index":0,"variant":"Judged","fields":{"item":1,"score":10},"state":"<sha256>"}
 {"index":1,"variant":"Timer","fields":{"now":1000},"state":"<sha256>"}
 {"final":"<sha256>"}
 ```
 
+- The FIRST line is the version header, `{"v":1}`. A record without it, or with a
+  newer version, is refused with `E_PIN_MALFORMED`; the refusal names the
+  version and regeneration is `belay pin --update`. The format cannot evolve
+  silently — strict parsing is a security property — so the header is the
+  evolution path: a new version is a toolchain capability announced in release
+  notes, and an old reader refuses a newer record rather than misreading it.
 - Every event line is the gym trace shape (`variant`, optional `fields`) plus
   `index` (0-based, contiguous) and `state` (the lowercase 64-hex SHA-256 of
   the canonical rendered state after that event).

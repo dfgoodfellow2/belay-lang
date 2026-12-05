@@ -1,3 +1,4 @@
+{"v":1}
 {"index":0,"variant":"Judged","fields":{"item":1,"judged_at":0,"score":10,"skill":1,"student":1,"verdict":0},"state":"5d1c4a60ceb51f1c9d91b0d76d8e1e6650e25bf9d9341e93833b843687feaa8b"}
 {"index":1,"variant":"Judged","fields":{"item":2,"judged_at":1000,"score":10,"skill":1,"student":1,"verdict":0},"state":"3926582238250a0db1cb9097235f0e4340b10244790609c25e437bf877cffab4"}
 {"index":2,"variant":"Judged","fields":{"item":3,"judged_at":2000,"score":10,"skill":1,"student":1,"verdict":0},"state":"84e3cf9dfc8ad4493a86ec36b9808d5b61548701d4190a33487b3a175eb860e9"}
