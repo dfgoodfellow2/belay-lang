@@ -6519,19 +6519,46 @@ surviving header lines are **sorted**, because Go and the C renderer order them
 differently; the body is kept byte-identical. Status line + sorted headers +
 body match across tiers for all three sequences, including the negative one.
 
-### The named limitation
+### The named limitation — CLOSED (AP-2)
 
-**`identity.login` is not compiled.** The login route remains interpreter-only;
-the compiled tier does not lower the login verb. What the compiled serve does
-prove is the seam beneath it: the opaque session store primitive
-(`bel_rt_session_mint`/`resolve`/`rotate`/`revoke`, shared by both tiers) is
-exercised — each tier mints its **own** token and then serves its own
-`Principal` route with it, which is why the parity test compares responses per
-tier rather than asserting one shared token. Rotated-token parity is proven per
-tier at each tier's own harness. The compiled serve is the ScratchDB demo tier:
-a live loop with a mapped database is refused with `E_RUNLOOP_RUNTIME` (a
-second db client would contend with the loop's own Gym), and real-data C
-bindings remain future work.
+**`identity.login` compiles.** The former named limitation is closed: the
+compiled tier lowers the login verb, and a compiled login route mints a real
+session and sets the cookie. The mechanisms, in order:
+
+- **The contract — `login(p: Principal)`.** The kernel does not know passwords.
+  The route body performs the credential check (`identity.verify` in the demo, or
+  the app's own db lookup + hash) and passes the **verified** Principal; `login`
+  mints the session from it. This matches the interpreter (AP-2b-i) so the two
+  tiers are the same program shape.
+- **The side channel (A-S4 — the kernel issues the token, the transport carries
+  it).** `identity.login` mints the token into the serve store and records it in
+  a request-scoped slot on the gym (`login_token`); the serve adapter reads that
+  slot **after** the body returns and sets `Set-Cookie`. The returned `Session`
+  value is **tokenless** (D-SESS): the token never enters the value model, and no
+  app-code path can observe it — the anti-oracle holds (A-S3). A second login in
+  one request replaces the slot (last-mint-wins); the slot is cleared per
+  request, so it never leaks across requests.
+- **The per-request request token (A-S3).** `principal`, `logout`, and
+  `verify_csrf` need the presented session, but the `Session` value is tokenless,
+  so the dispatch reads a per-request `request_token` the transport set — runtime
+  knowledge only, never readable by the program. `logout` self-revokes it;
+  `verify_csrf` promotes the stored write bit in place (interp parity).
+- **Dual TTL.** The compiled login record carries both clocks (12 h absolute /
+  30 min idle, the interpreter's defaults), closing the AP-1 deviation where the
+  serve transport minted an absolute-only record.
+
+`TestCompiledLoginServe` proves the whole path over a real socket (login → 200 +
+`Set-Cookie: belay_session=…; HttpOnly` → the cookie reaches a
+`Principal<Student>` route; wrong secret / bogus / missing cookie → 401
+`AuthError.denied`); `TestIdentityLoginDispatch` (+ its ASan target) pin the
+dispatch, the store record, last-mint-wins, self-revoke, and CSRF promotion.
+`identity.login` is no longer interpreter-only. The compiled serve remains the
+ScratchDB demo tier: a live loop with a mapped database is refused with
+`E_RUNLOOP_RUNTIME` (a second db client would contend with the loop's own Gym),
+and real-data C bindings remain future work. **Deviation (recorded):**
+admin-revoke-by-holder is AP-3 — the `Identity` interface has no
+revoke-all-for-holder verb; the badge-checked preflight already enforces
+authority.
 
 ### The doors
 
@@ -6541,4 +6568,4 @@ bindings remain future work.
 | `belay run` | the interpreter executes routes deterministically (`--route`) and a runloop from a finite trace (`--events`) |
 | `belay serve` | the interpreter serves routes over loopback HTTP and hosts a runloop against `--loop-events`; the stream is required for a declared loop and refused without one |
 | `belay build` | emits a C binary. A plain program has its `main`; a route program is served; a runloop program replays its baked trace; a program with both gets the combined main (`--serve` = live loop + routes) |
-| the compiled binary | binds loopback, confines itself (Landlock), then accepts; parses with the vendored parser; dispatches the checker's route table; keeps sessions per process. It does not lower `identity.login`, and it has no mapped-db live loop |
+| the compiled binary | binds loopback, confines itself (Landlock), then accepts; parses with the vendored parser; dispatches the checker's route table; keeps sessions per process; **compiles `identity.login` (AP-2)** — a login route mints and sets the cookie via the request-scoped side channel. It has no mapped-db live loop |

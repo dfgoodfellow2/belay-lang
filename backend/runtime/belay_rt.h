@@ -224,6 +224,25 @@ struct bel_gym {
     uint32_t capprincipals;
     uint32_t principal_next;      /* monotonic; starts at 1 */
     int principal_exhausted;      /* latched, fail-closed */
+    /* AP-2b-ii: the identity/session dispatch context. `sessions` is the
+     * serve's per-process store (borrowed, set per request by the route
+     * dispatch; NULL in a gym-only run). `request_token` is the opaque cookie
+     * token the transport presented THIS request — runtime knowledge, never a
+     * value the program can read (the anti-oracle holds); logout/principal use
+     * it because a Session value is tokenless (D-SESS). `login_token` is the
+     * request-scoped side channel: the exact token a `identity.login` minted,
+     * read by the transport AFTER the body returns (A-S4: the kernel issues the
+     * token, the transport carries it). A second mint in one request replaces
+     * it (last-mint-wins). All three are cleared per request. */
+    struct bel_session_store *sessions;
+    const char *request_token;
+    char *login_token;
+    /* The compiled tier's session TTLs (millis), mirroring interp's
+     * DefaultSessionTTLMillis / DefaultSessionIdleTTLMillis (12 h / 30 min).
+     * The absolute cap never moves; the idle window slides on resolve. */
+    int64_t session_ttl;
+    int64_t session_idle_ttl;
+    int64_t lineage_next;         /* monotonic; starts at 1 */
 };
 
 /* C-1 identity. `bel_rt_principal_mint` is THE ONLY WRITER: it appends a row
@@ -292,6 +311,9 @@ char *bel_rt_principal_receipt(bel_gym *g, bel_principal p, int line, int col);
 
 /* Lifecycle and evaluation guards. */
 void bel_gym_init(bel_gym *g, int64_t seed);
+/* AP-2b-ii: install session TTLs (millis) for tests/policy. Zero or negative
+ * leaves the existing value; both fields default to interp's 12 h / 30 min. */
+void bel_rt_gym_set_session_ttl(bel_gym *g, int64_t absolute_ms, int64_t idle_ms);
 void bel_enter(bel_gym *g, int line, int col);
 void bel_leave(bel_gym *g);
 void bel_tick(bel_gym *g, int line, int col);
@@ -1160,6 +1182,14 @@ const char *bel_rt_session_resolve(bel_session_store *st, const char *token,
 /* Revoke `token` if present. A revoked slot is deleted on the next observation
  * (or reclaimed for a new mint). */
 void bel_rt_session_revoke(bel_session_store *st, const char *token);
+
+/* AP-2b-ii: promote a live session's CSRF write bit in place (interp parity —
+ * interp.Gym.verify_csrf sets the stored row's Write and writes it back, it does
+ * not rotate). Returns 1 when the token resolved to a live, non-revoked slot and
+ * was promoted; 0 otherwise (absent/revoked/expired). Expiry is NOT checked
+ * here; a caller resolves first (the dispatch resolves the request token before
+ * promoting). */
+int bel_rt_session_promote_write(bel_session_store *st, const char *token);
 
 /* The number of live (non-revoked, used) slots. Diagnostics only. */
 int bel_rt_session_count(const bel_session_store *st);

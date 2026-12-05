@@ -390,6 +390,28 @@ void bel_rt_session_revoke(bel_session_store *st, const char *token) {
     st->slots[idx].revoked = 1;
 }
 
+int bel_rt_session_promote_write(bel_session_store *st, const char *token) {
+    uint8_t digest[32];
+    int idx;
+
+    if (st == NULL || token == NULL || token[0] == '\0') {
+        return 0;
+    }
+    token_digest(token, digest);
+    idx = slot_find(st, digest);
+    crypto_wipe(digest, sizeof digest);
+    if (idx < 0) {
+        return 0;
+    }
+    if (!st->slots[idx].used || st->slots[idx].revoked) {
+        return 0;
+    }
+    /* Promote in place (interp parity): the stored row's write bit gates the
+     * preflight's write requirement on subsequent requests. */
+    st->slots[idx].write = 1;
+    return 1;
+}
+
 int bel_rt_session_count(const bel_session_store *st) {
     int i;
     int n = 0;

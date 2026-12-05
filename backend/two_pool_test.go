@@ -403,6 +403,7 @@ func buildRuntimeHarness(t *testing.T, harnessC, name string, extra ...string) s
 		{"belay_rt.h", header},
 		{"runtime.c", source},
 		{"foreign.c", foreign},
+		{"session.c", sessionSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
@@ -410,11 +411,13 @@ func buildRuntimeHarness(t *testing.T, harnessC, name string, extra ...string) s
 			t.Fatalf("write %s: %v", f.name, err)
 		}
 	}
+	writeVendoredFiles(t, dir)
 
 	bin := filepath.Join(dir, name)
-	args := []string{"-std=c11", "-O2"}
+	args := []string{"-std=c11", "-O2", "-I", "vendor"}
 	args = append(args, extra...)
-	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c")
+	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c",
+		"session.c", "vendor/monocypher.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {

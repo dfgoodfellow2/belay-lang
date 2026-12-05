@@ -2139,11 +2139,14 @@ dropped because they are transport bookkeeping, not the program's contract).
 The C-3 serve surfaces join the C-1 audit; the audit artifact is outside the
 repository and is never staged.
 
-**The named limitation, stated plainly:** `identity.login` is **not compiled**.
-The login route stays interpreter-only. What is proven is the seam beneath it:
-the opaque session store primitive is shared by both tiers, so each tier mints
-its own token and then serves its own `Principal` route with it. Rotated-token
-parity is proven per tier. The compiled serve is also the ScratchDB demo tier:
+**The named limitation is closed (AP-2):** `identity.login` **compiles**. A
+compiled login route mints a session (the `login(p)` contract — verify then
+login; the kernel does not know passwords) and the serve adapter sets the
+cookie from a request-scoped side channel, so the token never enters the value
+model. `principal`/`logout`/`verify_csrf` resolve the presented session through a
+per-request token the transport holds; a `Session` value stays tokenless. The
+opaque session store is shared by both tiers. The compiled serve is also the
+ScratchDB demo tier:
 a live loop with a mapped database is refused with `E_RUNLOOP_RUNTIME` (a
 second db client would contend with the loop's own Gym), and real-data C
 bindings remain future work. The only other `E_RUNLOOP_RUNTIME` case is `serve`

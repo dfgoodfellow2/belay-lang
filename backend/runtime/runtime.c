@@ -922,6 +922,25 @@ void bel_gym_init(bel_gym *g, int64_t seed) {
     g->max_depth = 256;
     /* C-1: handle 0 is Guest and is never minted; the first mint is h=1. */
     g->principal_next = 1;
+    /* AP-2b-ii: the compiled tier's session TTLs mirror interp's defaults
+     * (12 h absolute / 30 min idle), so a compiled login's record carries both
+     * clocks — closing the AP-1 deviation (the transport used to mint idle=0).
+     * Lineage ids are monotonic like the principal handles. */
+    g->session_ttl = INT64_C(12) * 60 * 60 * 1000;
+    g->session_idle_ttl = INT64_C(30) * 60 * 1000;
+    g->lineage_next = 1;
+}
+
+void bel_rt_gym_set_session_ttl(bel_gym *g, int64_t absolute_ms, int64_t idle_ms) {
+    if (g == NULL) {
+        return;
+    }
+    if (absolute_ms > 0) {
+        g->session_ttl = absolute_ms;
+    }
+    if (idle_ms > 0) {
+        g->session_idle_ttl = idle_ms;
+    }
 }
 
 void bel_tick(bel_gym *g, int line, int col) {
@@ -2272,11 +2291,33 @@ static char *bel_arg_path(bel_gym *g, const char *kind, const char *method,
 /* Capability field access and dispatch                                */
 /* ------------------------------------------------------------------ */
 
-/* AP-2a: the compiled demo's credential check. Mirrors interp.Gym.verify: a
- * seeded email + secret resolve to a Principal (read). The production path is
- * go.auth_core; this table is the compiled demo's stand-in (the Go SeededUsers
- * table is its twin — the parity test pins them). login/logout/principal/
- * verify_csrf remain AP-2b (not compiled yet). */
+/* The AuthError value: `Result.err(AuthError.<case>)`. */
+static bel_val bel_identity_err(const char *case_name) {
+    return bel_enum(NULL, "Result", "err", 1,
+                    bel_enum(NULL, "AuthError", case_name, 0, bel_unit(NULL)));
+}
+
+/* AP-2a/AP-2b-ii: the compiled identity capability — the demo tier's stand-in
+ * for an app's credential check plus the compiled session lifecycle.
+ *
+ *   verify(email, secret)  -> Result<Principal>   (the demo credential check)
+ *   login(p: Principal)    -> Result<Session>      (mint for a VERIFIED
+ *                             principal; the kernel never sees a password)
+ *   principal(session)     -> Result<Principal>    (resolve the presented
+ *                             session — cross-checked against the store)
+ *   logout(session)        -> Result<Unit>         (self-revoke the presented
+ *                             session; idempotent)
+ *   verify_csrf(session, token) -> Result<Session<Write>> (promote the write
+ *                             bit in place)
+ *
+ * THE SIDE CHANNEL (A-S4). `identity.login` mints a token into the serve store
+ * and records it in g->login_token; the transport reads that slot AFTER the body
+ * returns and sets the cookie. The token never enters the value model: the
+ * returned Session is tokenless (D-SESS), and no app-code path can observe the
+ * token (the anti-oracle holds). A second login in one request replaces the
+ * slot (last-mint-wins). `g->request_token` is the presented cookie token —
+ * runtime knowledge used only by logout/principal/verify_csrf, never readable
+ * by the program. */
 static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
                                  int nargs, int line, int col) {
     static const struct {
@@ -2311,11 +2352,123 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
                 return bel_enum(NULL, "Result", "ok", 1, p);
             }
         }
-        return bel_enum(NULL, "Result", "err", 1,
-                        bel_enum(NULL, "AuthError", "denied", 0, bel_unit(NULL)));
+        return bel_identity_err("denied");
+    }
+    if (strcmp(method, "login") == 0) {
+        bel_principal p;
+        const bel_principal_row *row;
+        bel_session_row srow;
+        char *tok;
+        int64_t now;
+        if (nargs != 1 || args[0].tag != BEL_PRINCIPAL) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.login` expects `(p: Principal)`", NULL, 0);
+        }
+        p.idx = (uint32_t)args[0].i;
+        row = bel_principal_row_of(g, p, line, col);
+        if (g->sessions == NULL) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.login` needs the serve session store", NULL, 0);
+        }
+        now = g->clock_at;
+        memset(&srow, 0, sizeof srow);
+        srow.role = row->role;
+        srow.user = row->user;
+        srow.school = row->school;
+        srow.write = row->write;
+        srow.lineage = g->lineage_next++;
+        srow.created = now;
+        srow.idle_ttl = g->session_idle_ttl;
+        srow.idle_expires_at =
+            g->session_idle_ttl > 0 ? now + g->session_idle_ttl : 0;
+        srow.expires_at = g->session_ttl > 0 ? now + g->session_ttl : 0;
+        srow.device = "";
+        tok = bel_rt_session_mint(g->sessions, &srow);
+        if (tok == NULL) {
+            bel_die("E_RUNTIME", line, col,
+                    "session mint failed (entropy or store full)", NULL, 0);
+        }
+        /* The side channel: last mint wins. The transport reads and clears it
+         * after the body returns; the Session value itself carries no token. */
+        if (g->login_token != NULL) {
+            free(g->login_token);
+        }
+        g->login_token = tok;
+        return bel_enum(NULL, "Result", "ok", 1,
+                        bel_session(NULL, row->role, row->user, row->write,
+                                    srow.expires_at));
+    }
+    if (strcmp(method, "principal") == 0) {
+        bel_session_row r;
+        const char *status;
+        if (nargs != 1 || args[0].tag != BEL_SESSION) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.principal` expects `(session: Session)`", NULL, 0);
+        }
+        if (g->sessions == NULL || g->request_token == NULL) {
+            return bel_identity_err("denied");
+        }
+        status = bel_rt_session_resolve(g->sessions, g->request_token,
+                                        g->clock_at, &r);
+        if (status[0] != '\0') {
+            return bel_identity_err(strcmp(status, "expired") == 0 ? "expired"
+                                                                   : "denied");
+        }
+        return bel_enum(NULL, "Result", "ok", 1,
+                        bel_rt_principal_mint_session(g, r.role, r.user,
+                                                      r.school, r.write,
+                                                      r.expires_at));
+    }
+    if (strcmp(method, "logout") == 0) {
+        if (nargs != 1 || args[0].tag != BEL_SESSION) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.logout` expects `(session: Session)`", NULL, 0);
+        }
+        /* Self-revoke: the presented session's token is runtime knowledge; the
+         * tokenless Session value names it via the request context. Idempotent,
+         * exactly as interp.Gym.logout (deleting an absent id is a no-op that
+         * still returns ok(Unit)). */
+        if (g->sessions != NULL && g->request_token != NULL) {
+            bel_rt_session_revoke(g->sessions, g->request_token);
+        }
+        return bel_enum(NULL, "Result", "ok", 1, bel_unit(NULL));
+    }
+    if (strcmp(method, "verify_csrf") == 0) {
+        char expect[256];
+        const char *tok;
+        bel_session_row r;
+        const char *status;
+        if (nargs != 2 || args[0].tag != BEL_SESSION ||
+            args[1].tag != BEL_STRING) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.verify_csrf` expects `(session: Session, token: String)`",
+                    NULL, 0);
+        }
+        tok = args[1].s == NULL ? "" : args[1].s;
+        snprintf(expect, sizeof expect, "demo-csrf-%s",
+                 args[0].label == NULL ? "" : args[0].label);
+        if (strcmp(tok, expect) != 0) {
+            return bel_identity_err("csrf");
+        }
+        if (g->sessions == NULL || g->request_token == NULL) {
+            return bel_identity_err("denied");
+        }
+        status = bel_rt_session_resolve(g->sessions, g->request_token,
+                                        g->clock_at, &r);
+        if (status[0] != '\0') {
+            return bel_identity_err(strcmp(status, "expired") == 0 ? "expired"
+                                                                   : "denied");
+        }
+        /* Promote in place (interp parity): the stored row's write bit gates the
+         * preflight's write requirement from now on. */
+        if (!bel_rt_session_promote_write(g->sessions, g->request_token)) {
+            return bel_identity_err("denied");
+        }
+        return bel_enum(NULL, "Result", "ok", 1,
+                        bel_session(NULL, r.role, r.user, 1, r.expires_at));
     }
     bel_die("E_RUNTIME", line, col,
-            "`identity` method is not compiled yet (AP-2b)", NULL, 0);
+            "`identity` method is not compiled", NULL, 0);
     (void)g;
     (void)args;
     (void)nargs;

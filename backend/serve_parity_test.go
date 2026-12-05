@@ -8,11 +8,13 @@ package backend
 // drives both through real loopback sockets and compares the canonicalized
 // bytes of each response.
 //
-// Named limitation: identity.login is not compiled. The login response is
-// therefore compared only in the sense that each tier mints its OWN opaque
-// token and then serves its own Principal route with it; the session-store
-// primitive (bel_rt_session_mint) is the proven seam shared by the two tiers.
-// Rotated-token parity is proven per tier at each tier's own harness, not here.
+// The login route is now compiled (AP-2 closed the named limitation), but this
+// parity test still compares each tier against its OWN token: it hand-builds the
+// C side's /health and /me and mints that side's token directly, so the shared
+// session-store primitive (bel_rt_session_mint) is the seam under comparison.
+// The compiled login path itself is proven end-to-end by TestCompiledLoginServe
+// (backend/identity_login_test.go), not here. Rotated-token parity is proven per
+// tier at each tier's own harness.
 //
 // Wire canonicalization is deliberate and explicit: the status line is kept
 // byte-identical; Date and Connection are dropped (Go adds Date, the C loop
@@ -161,9 +163,9 @@ int main(void) {
 
 // parityProgram is the interpreter tier. It is the same shape the C harness
 // hand-builds: a public /health and a Principal<Student> /me, both rendering
-// Reply.ok(Health(status:"ok")). The login route exists only so the Go driver
-// can mint the interpreter tier's own token; the compiled tier's /login is not
-// claimed (identity.login is not compiled).
+// Reply.ok(Health(status:"ok")). The login route exists so the Go driver can
+// mint the interpreter tier's own token; the compiled login path is proven by
+// TestCompiledLoginServe, so this test compares each tier against its own token.
 const parityProgram = `module parity exposing ()
 role Student
 

@@ -206,9 +206,11 @@ The serve adapter is not one implementation. There are two serve tiers: the
 picohttpparser, Monocypher for the session MAC, and Landlock self-confinement:
 it applies the ruleset after `bind` and before `accept`, so no request is served
 unconfined. Its wire behaviour is byte-identical to the interpreter's, pinned by
-the serve parity net. The named limitation: `identity.login` is **not** compiled.
-The session-store primitive is the proven seam — the compiled tier reads the
-session the interpreter minted — and a compiled login route is future work.
+the serve parity net. `identity.login` **compiles** (AP-2): a login route mints a
+session and the serve adapter sets the cookie from the request-scoped side
+channel, so the token never enters the value model. The compiled tier carries
+the same `login(p)` contract (verify-then-login) and dual-TTL record as the
+interpreter.
 
 ## 3. Data: scoped verbs and aggregates
 

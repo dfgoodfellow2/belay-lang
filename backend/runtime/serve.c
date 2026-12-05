@@ -1587,6 +1587,19 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
     }
     memset(&row, 0, sizeof row);
 
+    /* AP-2b-ii: the identity/session dispatch context, per request. The gym
+     * borrows the serve store; the previous request's side-channel token is
+     * cleared so it can never leak across requests, and `request_token` is set
+     * once the cookie is read below. */
+    if (g != NULL) {
+        g->sessions = table->sessions;
+        if (g->login_token != NULL) {
+            free(g->login_token);
+            g->login_token = NULL;
+        }
+        g->request_token = NULL;
+    }
+
     pathbuf = request_path_copy(request, NULL);
     if (pathbuf == NULL) {
         set_owned_error(resp, 500, "internal");
@@ -1606,6 +1619,11 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
      * with no Principal needs no store at all. */
     if (table->sessions != NULL) {
         token = bel_rt_cookie_get(request, BEL_ROUTE_COOKIE);
+    }
+    if (g != NULL) {
+        /* Runtime knowledge only: the tokenless Session/logout/principal path
+         * needs the presented token, which the program can never read. */
+        g->request_token = token;
     }
     if (table->sessions != NULL && token != NULL) {
         resolve_status = bel_rt_session_resolve(
@@ -1718,25 +1736,34 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         resp->json = 1;
     }
 
-    /* Login shape: a guest-accepting route whose 200 value is a Session mints
-     * (or rotates) an opaque token and sets the cookie. The token stays in the
-     * server-side table; it never enters the value model (D-SESS). */
+    /* Login shape: a guest-accepting route whose 200 value is a Session sets the
+     * cookie. AP-2b-ii: prefer the request-scoped side-channel token that
+     * `identity.login` minted for THIS request (last-mint-wins); fall back to
+     * the legacy rotate/mint-from-value shape for a hand-built handler that
+     * returns a bare Session. The token stays server-side; it never enters the
+     * value model (D-SESS), and the app never sees it (A-S4: the kernel issues
+     * the token, the transport carries it). */
     if (rr.status == 200 && rr.has_value && rr.value.tag == BEL_SESSION &&
         entry->accepts_guest && table->sessions != NULL) {
         bel_session_row srow;
         char *fresh = NULL;
         char *cookie = NULL;
-        memset(&srow, 0, sizeof srow);
-        srow.role = rr.value.s == NULL ? "" : rr.value.s;
-        srow.user = rr.value.label == NULL ? "" : rr.value.label;
-        srow.school = "";
-        srow.write = (uint8_t)(rr.value.b != 0);
-        srow.expires_at = rr.value.i;
-        if (token != NULL) {
-            fresh = bel_rt_session_rotate(table->sessions, token);
-        }
-        if (fresh == NULL) {
-            fresh = bel_rt_session_mint(table->sessions, &srow);
+        if (g != NULL && g->login_token != NULL) {
+            fresh = g->login_token;
+            g->login_token = NULL; /* consumed: ownership moves to `fresh` */
+        } else {
+            memset(&srow, 0, sizeof srow);
+            srow.role = rr.value.s == NULL ? "" : rr.value.s;
+            srow.user = rr.value.label == NULL ? "" : rr.value.label;
+            srow.school = "";
+            srow.write = (uint8_t)(rr.value.b != 0);
+            srow.expires_at = rr.value.i;
+            if (token != NULL) {
+                fresh = bel_rt_session_rotate(table->sessions, token);
+            }
+            if (fresh == NULL) {
+                fresh = bel_rt_session_mint(table->sessions, &srow);
+            }
         }
         if (fresh == NULL) {
             set_owned_error(resp, 500, "internal");
@@ -1758,6 +1785,18 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         resp->set_cookie = cookie;
     } else if (rr.status != 200 && rr.status != 201 && rr.status != 204) {
         set_owned_error(resp, rr.status, rr.error != NULL ? rr.error : "internal");
+    }
+
+    /* A login minted but the body did not yield a 200 Session (e.g. it returned
+     * an error after logging in): drop the unconsumed side-channel token so it
+     * cannot leak into the next request. Its store slot is left to normal
+     * expiry/reclamation, exactly as a mint whose cookie is never delivered. */
+    if (g != NULL) {
+        if (g->login_token != NULL) {
+            free(g->login_token);
+            g->login_token = NULL;
+        }
+        g->request_token = NULL;
     }
 
     free(vals);

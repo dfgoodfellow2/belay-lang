@@ -83,11 +83,25 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 		{"runtime.c", runtimeSource},
 		{"foreign.c", foreignSource},
 		{"scheduler.c", schedulerSource},
+		// AP-2b-ii: runtime.c's identity dispatch references the session store
+		// (login/principal/logout/verify_csrf), so every harness links the same
+		// session substrate Build does. Omitting it would make the ASan target a
+		// different artifact than the shipped one.
+		{"session.c", sessionSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
 		if err := os.WriteFile(filepath.Join(dir, f.name), f.data, 0o644); err != nil {
 			t.Fatalf("write %s: %v", f.name, err)
+		}
+	}
+	// session.c hashes tokens with the vendored Monocypher, exactly as Build.
+	if err := os.MkdirAll(filepath.Join(dir, "vendor"), 0o755); err != nil {
+		t.Fatalf("mkdir vendor: %v", err)
+	}
+	for _, f := range VendoredFiles() {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f.Name)), f.Data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", f.Name, err)
 		}
 	}
 
@@ -97,10 +111,11 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 	// target usable. C11 and the TU list match backend.Build.
 	args := []string{
 		"-std=c11", "-g", "-O1", "-fno-omit-frame-pointer",
-		"-fsanitize=address,undefined",
+		"-fsanitize=address,undefined", "-I", "vendor",
 	}
 	args = append(args, extra...)
-	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c", "scheduler.c")
+	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c", "scheduler.c",
+		"session.c", "vendor/monocypher.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -342,5 +357,20 @@ func TestASanSessionSurface(t *testing.T) {
 				t.Fatalf("session/%s reported a failed assertion:\n%s", mode, stdout)
 			}
 		})
+	}
+}
+
+// writeVendoredFiles lays down the vendored TCB (Monocypher, picohttpparser) in
+// dir/vendor so a harness that links session.c has the crypto the store uses.
+// It mirrors backend.Build's vendor handling.
+func writeVendoredFiles(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "vendor"), 0o755); err != nil {
+		t.Fatalf("mkdir vendor: %v", err)
+	}
+	for _, f := range VendoredFiles() {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f.Name)), f.Data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", f.Name, err)
+		}
 	}
 }
