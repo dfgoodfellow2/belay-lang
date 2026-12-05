@@ -662,6 +662,7 @@ Rules:
    | `List<T>` | `first` | `first() -> Result<T, LookupError>` |
    | `List<T>` | `sum` | `sum() -> Int` (requires `List<Int>`) |
    | `Map<K, V>` | `get` | `get(key: K) -> Result<V, LookupError>` |
+   | `Map<K, V>` | `contains` | `contains(key: K) -> Bool` (R3a: O(n) CPU, O(1) fuel) |
    | `Map<K, V>` | `set` | `set(key: K, value: V) -> Map<K, V>` |
    | `Map<K, V>` | `len` | `len() -> Int` |
    | `Map<K, V>` | `keys` | `keys() -> List<K>` |

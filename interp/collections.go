@@ -289,6 +289,9 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 				return resultErr("missing_key"), nil
 			}
 			return resultOK(mv[i].Value), nil
+		case "contains":
+			// R3a: O(n) CPU, O(1) fuel (one tick per call, not per key).
+			return BoolValue(mapKeyIndex(mv, args[0]) >= 0), nil
 		case "set":
 			return mapSetValue(mv, args[0], args[1]), nil
 		case "keys":

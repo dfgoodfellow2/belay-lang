@@ -3964,6 +3964,13 @@ bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col) {
                     bel_region_element_out(g, m, m.values[i], line, col));
 }
 
+bel_val bel_map_contains(bel_gym *g, bel_val m, bel_val k, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_bool(NULL, bel_map_index(m, k) >= 0);
+}
+
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col) {
     bel_val out = m;
     int i;
@@ -4233,6 +4240,13 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
             }
             return bel_map_get(g, recv, args[0], line, col);
         }
+        if (strcmp(method, "contains") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`contains` takes exactly one argument", NULL, 0);
+            }
+            return bel_map_contains(g, recv, args[0], line, col);
+        }
         if (strcmp(method, "set") == 0) {
             if (nargs != 2) {
                 bel_die("E_RUNTIME", line, col,
@@ -4257,7 +4271,7 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
         snprintf(msg, sizeof msg,
                  "value of type Map has no method `%s`", method);
         snprintf(hint, sizeof hint,
-                 "available methods on `Map`: get, keys, len, set, values");
+                 "available methods on `Map`: contains, get, keys, len, set, values");
         hints[0] = hint;
         hints[1] = "collection methods resolve on the receiver's type";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);

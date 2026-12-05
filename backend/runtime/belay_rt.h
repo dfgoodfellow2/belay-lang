@@ -618,6 +618,7 @@ bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col);
+bel_val bel_map_contains(bel_gym *g, bel_val m, bel_val k, int line, int col);
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col);
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col);
 bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col);

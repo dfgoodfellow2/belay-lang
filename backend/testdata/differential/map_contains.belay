@@ -1,0 +1,12 @@
+module map_contains exposing ()
+# R3a differential: Map.contains over both tiers. O(n) CPU, O(1) fuel.
+fn main(out: PrintCapability) -> Bool
+{
+  let m: Map<String, Int> = ["a": 1, "b": 2]
+  let _ = out.print(m.contains("a"))
+  let _ = out.print(m.contains("z"))
+  let n: Map<Int, Int> = [1: 10, 2: 20]
+  let _ = out.print(n.contains(1))
+  let _ = out.print(n.contains(3))
+  m.contains("b")
+}

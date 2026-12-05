@@ -59,6 +59,7 @@ table across the checker, interpreter, and C backend.
 
 | Method | Signature | Ensures |
 | --- | --- | --- |
+| `Map.contains` | `contains($K) -> Bool` | - |
 | `Map.get` | `get($K) -> Result<$V, LookupError>` | - |
 | `Map.keys` | `keys() -> List<$K>` | - |
 | `Map.len` | `len() -> Int` | - |

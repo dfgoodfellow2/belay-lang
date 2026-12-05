@@ -120,6 +120,7 @@ var Methods = []Method{
 	// data-dependent lookup, so a missing key returns a Result err value
 	// (M16). keys/values preserve insertion order.
 	{Recv: Map, Name: "get", Params: []string{TmplKey}, Return: ResultOf(TmplValue, LookupError)},
+	{Recv: Map, Name: "contains", Params: []string{TmplKey}, Return: Bool},
 	{Recv: Map, Name: "keys", Return: List + "<" + TmplKey + ">"},
 	{Recv: Map, Name: "len", Return: Int},
 	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
