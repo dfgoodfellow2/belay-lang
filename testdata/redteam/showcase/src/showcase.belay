@@ -1,0 +1,193 @@
+module showcase exposing ()
+
+# THE READING LOG — a working, pinned tour of the language. Each construct below
+# carries a one-line WHY: the philosophy it demonstrates. docs/TOUR.md walks it;
+# docs/GRAMMAR.md is the truth.
+
+# Roles are the identity surface: a route receives a Principal<Role>, never a
+# caller-claimed string.
+role Student
+role Teacher
+
+# R1: a sealed code set as a declared enum, used as an event PAYLOAD type. The
+# wire carries the variant NAME ("Great"), diffable and honest — not an Int tag.
+enum Rating {
+  Poor
+  Ok
+  Great
+}
+
+# The closed event vocabulary. `rating` is an enum payload (R1); `genres` is a
+# List<Int> payload, bindable as a list.
+enum LogMsg {
+  Finished(book: Int, pages: Int, rating: Rating, genres: List<Int>)
+  Timer(now: Int)
+}
+
+enum LogError {
+  BadPage
+}
+
+# A record is durable data. `progress` is a SORTED Map (the canonical order:
+# build it in reverse, iterate sorted); `genres` is a Set (a view over the map
+# machinery). `total_pages >= 0` is a field claim — a runtime guard where it is
+# not statically provable.
+type ReadingLog {
+  progress: Map<Int, Int>
+  genres: Set<Int>
+  total_pages: Int where total_pages >= 0
+  sum_rating: Decimal<2>
+  count: Decimal<2>
+  finished: Int
+}
+
+# The exact-capture body schema: a Tainted<String> (HTTP text is untrusted), an
+# Int, and a Decimal<2> (a JSON number captured EXACTLY at its scale).
+body NewBook {
+  title: Tainted<String>
+  goal: Int
+  target: Decimal<2>
+}
+
+# Map a Rating enum to its Decimal score by dispatch on the enum VALUE.
+fn rating_score(r: Rating) -> Decimal<2>
+{
+  dispatch r on Rating {
+    when Poor { 1.00 }
+    when Ok { 2.00 }
+    when Great { 3.00 }
+  }
+}
+
+# init is pure: no identity, no loop handle.
+fn boot() -> ReadingLog
+{
+  ReadingLog(
+    progress: [:],
+    genres: set(),
+    total_pages: 0,
+    sum_rating: 0.00,
+    count: 0.00,
+    finished: 0
+  )
+}
+
+# The induction the loop preserves.
+fn log_consistent(log: ReadingLog) -> Bool
+{
+  is_at_least(log.total_pages, 0)
+}
+
+# Fold one finished book: Map.merge (right-wins) for progress, Set.union for
+# genres, Decimal<2> arithmetic for the running average. The construction's
+# `total_pages >= 0` claim is a runtime guard here (unproven for a symbolic sum).
+fn record(log: ReadingLog, book: Int, pages: Int, rating: Rating, genres: List<Int>) -> Result<ReadingLog, LogError>
+{
+  when is_negative(pages) {
+    Result.err(LogError.BadPage)
+  } else {
+    let score = rating_score(rating)
+    let new_progress = log.progress.merge([book: pages])
+    let new_genres = log.genres.union(set_from_list(genres))
+    Result.ok(ReadingLog(
+      progress: new_progress,
+      genres: new_genres,
+      total_pages: log.total_pages + pages,
+      sum_rating: log.sum_rating + score,
+      count: log.count + 1.00,
+      finished: log.finished + 1
+    ))
+  }
+}
+
+# Timer is a no-op fold: time is data, the loop never reads a wall clock.
+fn tick(log: ReadingLog, now: Int) -> Result<ReadingLog, LogError>
+{
+  Result.ok(log)
+}
+
+# Decimal<2> division with half-up rounding; `to_scale(3)` shows the named
+# conversion. Guard the empty log so division is total.
+fn average_rating(log: ReadingLog) -> Decimal<2>
+{
+  let empty = log.count == 0.00
+  when empty {
+    0.00
+  } else {
+    log.sum_rating / log.count
+  }
+}
+
+# List.sort (stable) over a Map's keys — the family arc's canonical order.
+fn sorted_books(log: ReadingLog) -> List<Int>
+{
+  log.progress.keys().sort()
+}
+
+# A law decided by the z3-free prover at check (the passthrough): a reflexive
+# Int comparison over a record field is PROVEN, no solver.
+law pages_reflexive:
+  for log: ReadingLog
+  log.total_pages <= log.total_pages
+
+# An honest UNPROVEN row: an unbounded field cannot be shown non-negative by
+# the interval prover — recorded, not faked.
+law pages_nonnegative:
+  for log: ReadingLog
+  0 <= log.total_pages
+
+# The closed handler loop: total arms, a preserved invariant, a proven ensures
+# law, and a committed replay pin. capacity/drain are declared, never ambient.
+runloop reading
+  on inbox(LogMsg)
+  capacity 64
+  drain at_most(128)
+  state ReadingLog
+  init boot()
+  invariant log_consistent
+  ensures pages_reflexive
+  pin "showcase.pin"
+{
+  when LogMsg.Finished(book, pages, rating, genres) -> record(log, book, pages, rating, genres)
+  when LogMsg.Timer(now) -> tick(log, now)
+}
+
+# The badge-check pattern: identity is read through p.role(), and the body's
+# exact-capture Decimal<2> flows back. A receipt is not a boundary; the role is.
+route POST /books
+  (p: Principal<Student, Write>)
+  body NewBook
+  -> Decimal<2>
+  requires live(p)
+{
+  let role = p.role()
+  let is_student = is_equal(role, "Student")
+  when is_student {
+    body.target
+  } else {
+    0.00
+  }
+}
+
+# The collection family in one place: List.concat + sort, Map.merge (right-wins),
+# Set.union — the family-complete verbs.
+route GET /shelf
+  (p: Principal<Student>)
+  -> List<Int>
+  requires live(p)
+{
+  let role = p.role()
+  let is_student = is_equal(role, "Student")
+  when is_student {
+    let a: List<Int> = [3, 1]
+    let b: List<Int> = [2]
+    let base: Map<Int, Int> = [1: 10]
+    let merged: Map<Int, Int> = base.merge([1: 20, 2: 30])
+    let genres: Set<Int> = set_from_list(a).union(set_from_list(b))
+    let _ = merged.contains(1)
+    let _ = genres.contains(2)
+    a.concat(b).sort()
+  } else {
+    []
+  }
+}

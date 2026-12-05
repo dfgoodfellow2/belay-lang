@@ -9,6 +9,14 @@ Constraints that hold, so agents climb harder.
 a Belay backend, end to end; every snippet compiles, runs, and pins its named
 errors.
 
+**Or start with [`docs/TOUR.md`](docs/TOUR.md)** — a working, pinned program
+(the reading log) that exercises the language feature by feature: identity, a
+sealed event set with an enum payload, sorted maps and sets, exact `Decimal`
+arithmetic, the pinned runloop, proven and honestly-unproven claims, runtime
+field guards, the collection family, and an identity-checked route with an
+exact-capture body schema. The tour is the human on-ramp; `docs/GRAMMAR.md` is
+the truth.
+
 This repository is the compiler. It implements the surface grammar and the
 arcs recorded in `docs/GRAMMAR.md` through M44 and the RUN-1–RUN-4 run door:
 the hand-rolled lexer and recursive-descent parser, the canonical

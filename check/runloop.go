@@ -488,6 +488,8 @@ var runloopValueHeads = map[string]bool{
 	"Int":       true,
 	"Bool":      true,
 	"String":    true,
+	"Atom":      true,
+	"Decimal":   true,
 	"Unit":      true,
 	"Float":     true,
 	"Bytes":     true,

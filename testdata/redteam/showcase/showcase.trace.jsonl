@@ -1,0 +1,3 @@
+{"variant":"Finished","fields":{"book":2,"pages":100,"rating":"Great","genres":[1,2]}}
+{"variant":"Finished","fields":{"book":1,"pages":50,"rating":"Ok","genres":[2,3]}}
+{"variant":"Timer","fields":{"now":1000}}

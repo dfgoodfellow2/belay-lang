@@ -1,0 +1,9 @@
+{
+  "tool": "run",
+  "expect": "ok",
+  "args": [
+    "--events",
+    "showcase.trace.jsonl"
+  ],
+  "stdout": "routes: 2 checked and dispatchable [GET /shelf, POST /books]\nrunloop: reading\nevent: Finished ok fuel 37 principal -\nevent: Finished ok fuel 37 principal -\nevent: Timer ok fuel 3 principal -\ndrained: 0\nsettled: 0\nstate: ReadingLog{progress: [1: 50, 2: 100], genres: Set{1, 2, 3}, total_pages: 150, sum_rating: 5.00, count: 2.00, finished: 2}\n"
+}

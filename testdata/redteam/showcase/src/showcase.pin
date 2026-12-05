@@ -1,0 +1,5 @@
+{"v":1}
+{"index":0,"variant":"Finished","fields":{"book":2,"genres":[1,2],"pages":100,"rating":"Great"},"state":"8093096439832a01756de618b46d357b8be05dbf3593da20bcd60a6d48f21c08"}
+{"index":1,"variant":"Finished","fields":{"book":1,"genres":[2,3],"pages":50,"rating":"Ok"},"state":"7126590f491b1514db5de31bbe3586a8107845623c6a7634cf210c7e420e5c6c"}
+{"index":2,"variant":"Timer","fields":{"now":1000},"state":"7126590f491b1514db5de31bbe3586a8107845623c6a7634cf210c7e420e5c6c"}
+{"final":"7126590f491b1514db5de31bbe3586a8107845623c6a7634cf210c7e420e5c6c"}
