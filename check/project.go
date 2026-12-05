@@ -1056,8 +1056,8 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			res.Proven++
 		case VerdictViolated:
 			res.Violated++
-		case VerdictDeprecated:
-			// D-V2: advisory, never counted as a proof verdict or an exit class.
+		case VerdictDeprecated, VerdictAuditVerified:
+			// Advisory: never counted as a proof verdict or an exit class.
 		default:
 			res.Unknown++
 		}
@@ -1083,6 +1083,8 @@ func checkContractClaims(pf *ProjectFile, runloops map[string]bool) []ClaimResul
 			kind = "runloop"
 		case strings.HasPrefix(cc.Claim, "deprecated "):
 			kind = "deprecated"
+		case cc.Status == ClaimAuditVerified:
+			kind = "foreign"
 		case (cc.Function == "min" || cc.Function == "max") &&
 			strings.Contains(cc.Reason, "two-case total-order split"):
 			kind = "builtin"
@@ -1097,6 +1099,8 @@ func checkContractClaims(pf *ProjectFile, runloops map[string]bool) []ClaimResul
 			verdict = Verdict{Kind: VerdictViolated, Reason: cc.Reason}
 		case ClaimDeprecated:
 			verdict = Verdict{Kind: VerdictDeprecated, Reason: cc.Reason}
+		case ClaimAuditVerified:
+			verdict = Verdict{Kind: VerdictAuditVerified, Reason: cc.Reason}
 		}
 		out = append(out, ClaimResult{
 			File:     pf.Name,

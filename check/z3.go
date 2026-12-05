@@ -37,6 +37,10 @@ const (
 	// is deprecated, not refuted or undecided. It never affects the proof exit
 	// code; it exists so the proof door can surface the migration path.
 	VerdictDeprecated
+	// VerdictAuditVerified is a foreign seam claim's honest verdict (TF-1): the
+	// audit gate and conformance fixtures are the evidence, not a proof. It is
+	// advisory and never affects the proof exit code.
+	VerdictAuditVerified
 )
 
 // String renders the verdict in the form used by `belay proof`.
@@ -48,6 +52,8 @@ func (k VerdictKind) String() string {
 		return "VIOLATED"
 	case VerdictDeprecated:
 		return "DEPRECATED"
+	case VerdictAuditVerified:
+		return "AUDIT-VERIFIED"
 	default:
 		return "UNKNOWN"
 	}

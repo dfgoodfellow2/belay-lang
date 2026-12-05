@@ -752,7 +752,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	for _, c := range res.Claims {
-		if c.Verdict.Kind == check.VerdictDeprecated {
+		if c.Verdict.Kind == check.VerdictDeprecated || c.Verdict.Kind == check.VerdictAuditVerified {
 			fmt.Fprintln(stdout, check.RenderClaim(c))
 		}
 	}

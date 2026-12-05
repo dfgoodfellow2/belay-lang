@@ -30,6 +30,11 @@ const (
 	// verdict: the declaration is still green, and the message carries the
 	// migration path. The row is emitted once per deprecated declaration.
 	ClaimDeprecated ContractClaimStatus = "deprecated"
+	// ClaimAuditVerified is a foreign seam claim's honest status (TF-1). The
+	// implementation is Go and cannot be proven; the claim is backed by the
+	// hash-pinned .belay-audit grant plus conformance fixtures. Never
+	// ClaimProven, never an error.
+	ClaimAuditVerified ContractClaimStatus = "audit-verified"
 )
 
 // ContractClaim is one advisory record from the z3-free contract prover. It is
@@ -116,6 +121,33 @@ func (c *checker) auditContractsBody(name string, params []syntax.Param, contrac
 		if tri == claimFalse {
 			c.add(refutedClaimError(site, "ensures "+ct.Canonical()))
 		}
+	}
+}
+
+// auditForeignContracts records the honest seam claim (TF-1). A foreign's
+// ensures is NEVER proven: the implementation is Go, across the seam, and the
+// checker has no body to walk. A trusted foreign with a .belay-audit grant gets
+// ONE audit-verified row per ensures line, naming the grant and the
+// conformance-fixture discipline as the evidence. An untrusted foreign (or a
+// trusted one without a grant, which check already refuses) gets no row: its
+// story is the untrusted-taint path, not an audited promise.
+func (c *checker) auditForeignContracts(x *syntax.ForeignDecl, site syntax.DeclSite) {
+	if x == nil || !x.Trusted || c.auditedForeigns[x.Name] == "" {
+		return
+	}
+	for _, ct := range x.Contracts {
+		if ct.Kind != syntax.ContractEnsures {
+			continue
+		}
+		c.contractClaims = append(c.contractClaims, ContractClaim{
+			Function: x.Name,
+			Claim:    "ensures " + ct.Canonical(),
+			Line:     site.Line,
+			Col:      site.Col,
+			Status:   ClaimAuditVerified,
+			Reason: "audit-verified by the hash-pinned `.belay-audit` grant for `" + x.Name +
+				"`; behavior is CI-pinned by conformance fixtures; the implementation is not proven",
+		})
 	}
 }
 

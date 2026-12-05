@@ -170,6 +170,7 @@ func formatForeign(d *syntax.ForeignDecl) string {
 	}
 
 	lines = append(lines, "  ("+formatParams(d.Params)+") -> "+formatType(d.Return))
+	lines = append(lines, contractLines(d.Contracts)...)
 
 	if len(d.AcceptedRisk) > 0 {
 		risks := append([]string(nil), d.AcceptedRisk...)

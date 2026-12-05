@@ -372,6 +372,12 @@ func CanonicalForeignText(d *syntax.ForeignDecl) string {
 	for _, r := range d.AcceptedRisk {
 		b.WriteString("\n  accepted risk " + r)
 	}
+	// TF-1: the seam contract is part of the audited declaration. A later
+	// `ensures` edit changes the hash, so the human grant must be renewed — an
+	// agent cannot add a promise after the audit without re-audit.
+	for _, ct := range d.Contracts {
+		b.WriteString("\n  " + ct.Kind.String() + " " + ct.Canonical())
+	}
 	return b.String()
 }
 

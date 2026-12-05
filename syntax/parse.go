@@ -531,6 +531,13 @@ func (p *parser) parseForeign() *ForeignDecl {
 	}
 	f.Return = p.parseType()
 
+	// TF-1: the seam contract. Foreign declarations reuse the ordinary
+	// contract-line parse (requires/ensures citations).
+	f.Contracts = p.parseContracts()
+	if p.err != nil {
+		return nil
+	}
+
 	for p.accept(TokAcceptedRisk) {
 		if !p.want(TokColon, "`:` after `accepted_risk`") {
 			return nil

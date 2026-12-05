@@ -1771,6 +1771,17 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
    go.kin_auth`; `trusted` is absent from the keyword list. M1 treats it as a
    contextual identifier immediately after `foreign`, preserving the design
    surface without reserving a word the spec did not reserve.
+
+   **TF-1 — the seam contract.** A `foreign` declaration may carry the ordinary
+   `requires`/`ensures` contract lines. They cross into call-site analysis, but
+   the implementation is Go and cannot be proven: a trusted, audited foreign's
+   `ensures` records the claim status **`audit-verified`** — never `proven` —
+   with the hash-pinned `.belay-audit` grant and the CI conformance fixtures as
+   the evidence. An untrusted (or unaudited) foreign gets no such row; its story
+   is the untrusted-taint path. The canonical foreign text — and therefore the
+   audit hash — includes the contract lines, so a post-audit `ensures` edit
+   invalidates the grant and forces re-audit. `audit-verified` is advisory at
+   check and at `belay proof`; it never changes an exit code.
 7. **`registry` header.** Required by every VERBS fixture but absent from
    `Decl`. M1 models it as an optional `File.Registry` pragma that must appear
    first and at most once.

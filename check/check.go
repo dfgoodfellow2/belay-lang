@@ -330,6 +330,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		case *syntax.ForeignDecl:
 			c.checkForeignTrust(x, site)
 			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
+			// TF-1: the seam contract. The lines are checked like any contract,
+			// and a trusted+audited foreign's ensures records audit-verified
+			// (never proven: the implementation is across the seam).
+			c.checkContractWords(x.Contracts, site)
+			c.checkContractOperands(x.Contracts, x.Params, site)
+			c.auditForeignContracts(x, site)
 			// M36a: identity does not cross the seam. A foreign returns
 			// EVIDENCE (a plain record); the audited core's Belay-side impl
 			// binds it to a Principal. Returning the sealed token would let

@@ -1,0 +1,14 @@
+module tf1_foreign_contract exposing (probe)
+
+# TF-1: the foreign seam contract. A trusted foreign's `ensures` is never
+# proven; the .belay-audit grant (plus conformance fixtures) makes it
+# audit-verified. check stays green and proof prints AUDIT-VERIFIED.
+
+foreign trusted go.json
+  (s: Tainted<String>) -> Bool
+  ensures is_positive(1)
+
+fn probe(s: Tainted<String>) -> Bool
+{
+  go.json(s)
+}

@@ -113,6 +113,10 @@ type ForeignDecl struct {
 	Params       []Param
 	Return       *Type
 	AcceptedRisk []string
+	// Contracts are the seam's declared requires/ensures (TF-1). They cross
+	// into call-site analysis but are never proven: a trusted foreign's
+	// ensures records audit-verified, naming the .belay-audit grant.
+	Contracts []Contract
 }
 
 // VerbDecl is a project-scoped composite verb definition (VERBS.belay).
