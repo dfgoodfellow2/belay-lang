@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -183,6 +184,24 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			copy(out, list)
 			out = append(out, args[0])
 			return out, nil
+		case "concat":
+			r, ok := args[0].(ListValue)
+			if !ok {
+				return nil, belayerr.Runtime(line, col,
+					"`concat` expects a List, got "+TypeName(args[0]))
+			}
+			out := make(ListValue, 0, len(list)+len(r))
+			out = append(out, list...)
+			out = append(out, r...)
+			return out, nil
+		case "sort":
+			// STABLE sort over the Ordered domain (the checker proved the
+			// element type). Insertion-style stability via SliceStable keeps
+			// equal elements in positional order.
+			out := make(ListValue, len(list))
+			copy(out, list)
+			sort.SliceStable(out, func(i, j int) bool { return keyCompare(out[i], out[j]) < 0 })
+			return out, nil
 		case "join":
 			// M17b: `List<String>.join(sep)`. The checker proved the element
 			// type; a runtime mismatch means the check was bypassed, so it is
@@ -323,6 +342,21 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			return BoolValue(mapKeyIndex(mv, args[0]) >= 0), nil
 		case "set":
 			return mapSetValue(mv, args[0], args[1]), nil
+		case "merge":
+			// Right-wins: for a key in both maps, the argument's value wins (the
+			// family duplicate rule, applied at the sorted position). Left-wins
+			// is `b.merge(a)`; merge_with is a named future.
+			r, ok := args[0].(MapValue)
+			if !ok {
+				return nil, belayerr.Runtime(line, col,
+					"`merge` expects a Map, got "+TypeName(args[0]))
+			}
+			out := make(MapValue, len(mv), len(mv)+len(r))
+			copy(out, mv)
+			for _, e := range r {
+				out = mapSetValue(out, e.Key, e.Value)
+			}
+			return out, nil
 		case "keys":
 			out := make(ListValue, len(mv))
 			for i, e := range mv {
@@ -345,6 +379,20 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 		case "insert":
 			// Immutable: insert returns a NEW set; the receiver is unchanged.
 			return SetValue(mapSetValue(sv, args[0], UnitValue{})), nil
+		case "union":
+			// Dedupe is natural: insert every right element into a copy of left
+			// (sorted, first-occurrence via the Map key rule).
+			r, ok := args[0].(SetValue)
+			if !ok {
+				return nil, belayerr.Runtime(line, col,
+					"`union` expects a Set, got "+TypeName(args[0]))
+			}
+			out := make(SetValue, len(sv), len(sv)+len(r))
+			copy(out, sv)
+			for _, e := range r {
+				out = SetValue(mapSetValue(MapValue(out), e.Key, UnitValue{}))
+			}
+			return out, nil
 		case "len":
 			return IntValue(len(sv)), nil
 		case "to_list":
@@ -363,8 +411,7 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 }
 
 // mapKeyIndex returns the position of key in m, or -1. Keys are compared by
-// scalar equality: Int, String, Atom, Bool, and Unit. Aggregate keys are not
-// supported, which keeps the order deterministic and avoids a hash.
+// keyEqual: scalars by value, flat records structurally (RK-1).
 func mapKeyIndex(m MapValue, key Value) int {
 	for i, e := range m {
 		if keyEqual(e.Key, key) {
@@ -439,6 +486,18 @@ func keyCompare(a, b Value) int {
 		return 1
 	case UnitValue:
 		return 0
+	case DecimalValue:
+		bv, ok := b.(DecimalValue)
+		if !ok {
+			return 0
+		}
+		if av.N < bv.N {
+			return -1
+		}
+		if av.N > bv.N {
+			return 1
+		}
+		return 0
 	case *RecordValue:
 		// RK-1: a flat record key orders by structural-lexicographic compare
 		// over its declared fields, each field's own canonical order. Different
@@ -476,6 +535,9 @@ func keyEqual(a, b Value) bool {
 	case UnitValue:
 		_, ok := b.(UnitValue)
 		return ok
+	case DecimalValue:
+		bv, ok := b.(DecimalValue)
+		return ok && av == bv
 	case *RecordValue:
 		// RK-1: structural equality; a different record type is unequal even
 		// with matching field values.

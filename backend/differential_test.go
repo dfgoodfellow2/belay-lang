@@ -43,6 +43,7 @@ var differentialFixtures = []string{
 	"set.belay",
 	"map_comprehension.belay",
 	"record_keys.belay",
+	"collection_family.belay",
 	"decimal.belay",
 	"interval.belay",
 	"result.belay",

@@ -45,6 +45,7 @@ table across the checker, interpreter, and C backend.
 | Method | Signature | Ensures |
 | --- | --- | --- |
 | `List.avg` | `avg() -> Result<Int, LookupError>` | - |
+| `List.concat` | `concat(List<$E>) -> List<$E>` | - |
 | `List.count` | `count() -> Int` | - |
 | `List.first` | `first() -> Result<$E, LookupError>` | - |
 | `List.get` | `get(Int) -> Result<$E, LookupError>` | - |
@@ -53,6 +54,7 @@ table across the checker, interpreter, and C backend.
 | `List.max` | `max() -> Result<$E, LookupError>` | - |
 | `List.min` | `min() -> Result<$E, LookupError>` | - |
 | `List.push` | `push($E) -> List<$E>` | - |
+| `List.sort` | `sort() -> List<$E>` | - |
 | `List.sum` | `sum() -> Int` | - |
 
 ### `Map`
@@ -63,6 +65,7 @@ table across the checker, interpreter, and C backend.
 | `Map.get` | `get($K) -> Result<$V, LookupError>` | - |
 | `Map.keys` | `keys() -> List<$K>` | - |
 | `Map.len` | `len() -> Int` | - |
+| `Map.merge` | `merge(Map<$K, $V>) -> Map<$K, $V>` | - |
 | `Map.set` | `set($K, $V) -> Map<$K, $V>` | - |
 | `Map.values` | `values() -> List<$V>` | - |
 
@@ -74,6 +77,7 @@ table across the checker, interpreter, and C backend.
 | `Set.insert` | `insert($E) -> Set<$E>` | - |
 | `Set.len` | `len() -> Int` | - |
 | `Set.to_list` | `to_list() -> List<$E>` | - |
+| `Set.union` | `union(Set<$E>) -> Set<$E>` | - |
 
 ### `String`
 

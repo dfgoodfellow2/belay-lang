@@ -719,7 +719,8 @@ Rules:
    element is a no-op), `len() -> Int`, and `to_list() -> List<T>` (sorted key
    order). Elements are the Map key domain (scalars: `Int`, `String`, `Bool`,
    `Atom`, `Unit`); composite/record elements ride the typed-keys design (R3d).
-   `union`/`intersect` are a **named future** (views before set-algebra). A set
+   `union` is the binary set-combine verb (the family arc); `intersect` remains a
+   **named future** (views before set-algebra). A set
    is not wire/event-bindable, and the compiled tier carries a thin `BEL_SET`
    tag whose ops delegate to the map helpers.
 5b. **Record keys (RK-1).** A Map key may be a **flat record of scalar fields**
@@ -734,6 +735,47 @@ Rules:
    is the composite-key idiom (the attendance-cells shape). Option 3 — a
    binary-search lookup on the now-ordered substrate — remains a named future,
    trigger-gated on a measured consumer.
+5c. **The collection family (the family arc).** Collection verbs land in
+   **family-complete sets** — membership, combine, canonical order — so no
+   collection type is the one an agent stumbles on. This is the first
+   symmetry-motivated verb set (prior verbs were consumer-named); the
+   family-completeness criterion joins the gate.
+
+   | Collection | Membership | Combine | Canonical order |
+   |---|---|---|---|
+   | `List<T>` | `len`, `get`, `first` | `concat(other)` | `sort()` (stable) |
+   | `Map<K,V>` | `contains`, `get` | `merge(other)` | sorted key order |
+   | `Set<T>` | `contains` | `union(other)` | sorted key order |
+
+   `List.concat(other) -> List<T>` is immutable, left-then-right, O(1) fuel.
+   `List.sort() -> List<T>` is a **STABLE** sort (equal elements keep positional
+   order) over the Ordered domain — `Int`, `String`, `Bool`, `Decimal`
+   (the NT-1/EG-3 per-type comparisons compose). Record-element sorting
+   (`sort_by`) is a named future. `Map.merge(other)` is **right-wins**: for a
+   key in both maps, the argument's value wins, applied at the sorted position —
+   the family duplicate rule, no new semantic fork. `Set.union(other)` inserts
+   the right set's elements into a copy of the left; dedupe is natural and the
+   result is sorted.
+
+   **Why merge is right-wins (the researched rationale).** (1) *Ecosystem norm:*
+   Python PEP 584's literal standard ("the last-seen value, that from the
+   right-hand operand, wins"), JS spread / `Object.assign`, `dict.update`,
+   Elixir `Map.merge` — every major dynamic language converged on right-wins.
+   (2) *House consistency:* the existing duplicate rule (map literals
+   last-wins; sorted insertion compacts last-wins) is already right-wins; merge
+   inherits it. (3) *Coverage without surface:* left-wins is free by operand swap
+   (`b.merge(a)`); a combinator (`merge_with(fn)`, Java `toMap`'s merge-function)
+   is a named future gated on a consumer; fail-on-collision would only ever be a
+   strict `-> Result` shape on demand. (4) *The agent-first ground:* going
+   against the ecosystem standard would make it confusing for agents, who carry
+   the convention's expectations; the standard IS the default, and the spec
+   preference "ecosystem-convention defaults" records it as a standing rule.
+   Direction (verbatim-adjacent): *right-wins: for a key in both maps, the
+   argument's value wins* — defaults-then-overrides layering, and the
+   `a.update(b)` intuition.
+
+   Named futures: `sort_by` on record elements; `Set.intersect` and richer set
+   algebra beyond binary union; `Map.merge_with(combinator)`.
 6. **Comprehensions.** `[expr for x in xs where cond]` iterates `xs` (which
    must be `List<T>`), binds `x: T`, optionally filters with `cond`, and
    produces `List<U>` where `U` is `expr`'s type. The `where` filter is a Bool

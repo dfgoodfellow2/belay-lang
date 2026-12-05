@@ -3652,6 +3652,19 @@ func isOrderedElement(t Type) bool {
 	return head == builtins.Int || head == builtins.String
 }
 
+// isSortableElement reports whether a List element type is in the sort domain:
+// the Ordered scalars whose comparisons compose (Int, String, Bool, Decimal).
+func isSortableElement(t Type) bool {
+	if t.Unknown {
+		return false
+	}
+	switch typeHead(t.String()) {
+	case "Int", "String", "Bool", "Decimal":
+		return true
+	}
+	return false
+}
+
 func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, callee, method string, recvType Type) (Type, bool) {
 	// The identity proof is sealed, so its only method surface is the read-only
 	// role reader: an authorization check must be able to name the role it was
@@ -3771,6 +3784,18 @@ func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syn
 					"`"+method+"()` orders Int or String elements (the runtime-pinned Ordered fragment)",
 					"a user `impl Ordered` type needs a compiled comparison; that is future work",
 					"map the elements to Int or String first")
+				c.add(e)
+			}
+		case "sort":
+			// The family arc: sort orders the Ordered domain (Int/String/Bool/
+			// Decimal, composing the per-type comparisons). Record-element
+			// sorting (sort_by) is a named future.
+			if !elem.IsUnknown() && !isSortableElement(elem) {
+				line, col := exprPos(x.Callee)
+				e := belayerr.TypeMismatch(line, col, "List<"+elem.String()+">", "List<Ordered>", line, col)
+				e.Hints = append(e.Hints,
+					"`sort()` orders Int, String, Bool, or Decimal elements",
+					"record-element sorting (`sort_by`) is a named future")
 				c.add(e)
 			}
 		case "first":

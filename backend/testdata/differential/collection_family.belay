@@ -1,0 +1,23 @@
+module collection_family exposing ()
+# The family arc: List.concat/sort, Map.merge (right-wins), Set.union.
+fn main(out: PrintCapability) -> Int
+{
+  let a: List<Int> = [3, 1, 2]
+  let b: List<Int> = [9, 8]
+  let _ = out.print(a.concat(b))
+  let _ = out.print(a.sort())
+  let _ = out.print(a)
+  let s: List<String> = ["b", "a", "b"]
+  let _ = out.print(s.sort())
+  let m1: Map<String, Int> = ["a": 1, "b": 2]
+  let m2: Map<String, Int> = ["b": 20, "c": 30]
+  let _ = out.print(m1.merge(m2))
+  let _ = out.print(m1)
+  let xl: List<Int> = [1, 2]
+  let yl: List<Int> = [2, 3]
+  let x: Set<Int> = set_from_list(xl)
+  let y: Set<Int> = set_from_list(yl)
+  let _ = out.print(x.union(y))
+  let _ = out.print(x)
+  a.len()
+}

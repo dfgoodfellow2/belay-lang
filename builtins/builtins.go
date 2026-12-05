@@ -115,6 +115,8 @@ var Methods = []Method{
 	{Recv: List, Name: "max", Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "min", Return: ResultOf(TmplElem, LookupError)},
 	{Recv: List, Name: "push", Params: []string{TmplElem}, Return: List + "<" + TmplElem + ">"},
+	{Recv: List, Name: "concat", Params: []string{List + "<" + TmplElem + ">"}, Return: List + "<" + TmplElem + ">"},
+	{Recv: List, Name: "sort", Return: List + "<" + TmplElem + ">"},
 	{Recv: List, Name: "sum", Return: Int},
 
 	// Map<K, V>, insertion-ordered. `set` returns a new map; `get` is a
@@ -125,6 +127,7 @@ var Methods = []Method{
 	{Recv: Map, Name: "keys", Return: List + "<" + TmplKey + ">"},
 	{Recv: Map, Name: "len", Return: Int},
 	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
+	{Recv: Map, Name: "merge", Params: []string{Map + "<" + TmplKey + ", " + TmplValue + ">"}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
 	{Recv: Map, Name: "values", Return: List + "<" + TmplValue + ">"},
 
 	// Set<T>, insertion-ordered, backed by the same association list (R3b): a
@@ -132,6 +135,7 @@ var Methods = []Method{
 	// `to_list` preserves first-occurrence insertion order.
 	{Recv: Set, Name: "contains", Params: []string{TmplElem}, Return: Bool},
 	{Recv: Set, Name: "insert", Params: []string{TmplElem}, Return: Set + "<" + TmplElem + ">"},
+	{Recv: Set, Name: "union", Params: []string{Set + "<" + TmplElem + ">"}, Return: Set + "<" + TmplElem + ">"},
 	{Recv: Set, Name: "len", Return: Int},
 	{Recv: Set, Name: "to_list", Return: List + "<" + TmplElem + ">"},
 }

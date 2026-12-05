@@ -3769,6 +3769,10 @@ static int bel_key_cmp(bel_val a, bel_val b) {
         return a.b ? 1 : -1;
     case BEL_UNIT:
         return 0;
+    case BEL_DECIMAL:
+        if (a.i < b.i) return -1;
+        if (a.i > b.i) return 1;
+        return 0;
     case BEL_RECORD: {
         /* RK-1: structural-lexicographic over declared fields, composing each
          * field's own order. Records are stored with fields in declared order. */
@@ -3797,6 +3801,55 @@ static int bel_key_cmp(bel_val a, bel_val b) {
 }
 
 static int bel_key_eq(bel_val a, bel_val b);
+
+bel_val bel_list_concat(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_val out;
+    int i;
+    if (a.tag != BEL_LIST || b.tag != BEL_LIST) {
+        bel_die("E_RUNTIME", line, col, "`concat` expects two Lists", NULL, 0);
+    }
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_LIST;
+    out.region = a.region;
+    out.nitems = a.nitems + b.nitems;
+    if (out.nitems > 0) {
+        out.items = bel_agg_alloc(a.region, (size_t)out.nitems * sizeof *out.items,
+                                  BEL_RC_KIND_ITEMS);
+        for (i = 0; i < a.nitems; i++) {
+            out.items[i] = bel_pool_store(a.region, a.items[i]);
+        }
+        for (i = 0; i < b.nitems; i++) {
+            out.items[a.nitems + i] = bel_pool_store(a.region, b.items[i]);
+        }
+    }
+    (void)g;
+    return out;
+}
+
+bel_val bel_list_sort(bel_gym *g, bel_val list, int line, int col) {
+    bel_val out = list;
+    int i;
+    if (list.tag != BEL_LIST) {
+        bel_die("E_RUNTIME", line, col, "`sort` expects a List", NULL, 0);
+    }
+    if (list.nitems > 0) {
+        out.items = bel_agg_alloc(list.region, (size_t)list.nitems * sizeof *out.items,
+                                  BEL_RC_KIND_ITEMS);
+        memcpy(out.items, list.items, (size_t)list.nitems * sizeof *out.items);
+        /* STABLE insertion sort: equal elements keep positional order. */
+        for (i = 1; i < out.nitems; i++) {
+            bel_val e = out.items[i];
+            int j = i - 1;
+            while (j >= 0 && bel_key_cmp(out.items[j], e) > 0) {
+                out.items[j + 1] = out.items[j];
+                j--;
+            }
+            out.items[j + 1] = e;
+        }
+    }
+    (void)g;
+    return out;
+}
 
 bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     bel_val v;
@@ -3863,6 +3916,8 @@ static int bel_key_eq(bel_val a, bel_val b) {
         return a.b == b.b;
     case BEL_UNIT:
         return 1;
+    case BEL_DECIMAL:
+        return a.i == b.i && a.scale == b.scale;
     case BEL_RECORD: {
         /* RK-1: structural equality; a different record type is unequal even
          * with matching field values. */
@@ -4143,6 +4198,19 @@ bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int c
     }
 }
 
+bel_val bel_map_merge(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_val out = a;
+    int i;
+    if (a.tag != BEL_MAP || b.tag != BEL_MAP) {
+        bel_die("E_RUNTIME", line, col, "`merge` expects two Maps", NULL, 0);
+    }
+    /* Right-wins: fold b's entries into a (sorted insert / update). */
+    for (i = 0; i < b.nmap; i++) {
+        out = bel_map_set(g, out, b.keys[i], b.values[i], line, col);
+    }
+    return out;
+}
+
 bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col) {
     bel_val out;
     int i;
@@ -4278,6 +4346,18 @@ bel_val bel_set_insert(bel_gym *g, bel_val s, bel_val e, int line, int col) {
         out.nitems = s.nitems + 1;
         return out;
     }
+}
+
+bel_val bel_set_union(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    bel_val out = a;
+    int i;
+    if (a.tag != BEL_SET || b.tag != BEL_SET) {
+        bel_die("E_RUNTIME", line, col, "`union` expects two Sets", NULL, 0);
+    }
+    for (i = 0; i < b.nitems; i++) {
+        out = bel_set_insert(g, out, b.items[i], line, col);
+    }
+    return out;
 }
 
 bel_val bel_set_len(bel_gym *g, bel_val s, int line, int col) {
@@ -4427,6 +4507,19 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
             }
             return bel_list_push(g, recv, args[0], line, col);
         }
+        if (strcmp(method, "concat") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`concat` takes exactly one argument", NULL, 0);
+            }
+            return bel_list_concat(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "sort") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col, "`sort` takes no arguments", NULL, 0);
+            }
+            return bel_list_sort(g, recv, line, col);
+        }
         if (strcmp(method, "get") == 0) {
             if (nargs != 1) {
                 bel_die("E_RUNTIME", line, col,
@@ -4498,6 +4591,13 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
             }
             return bel_set_insert(g, recv, args[0], line, col);
         }
+        if (strcmp(method, "union") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`union` takes exactly one argument", NULL, 0);
+            }
+            return bel_set_union(g, recv, args[0], line, col);
+        }
         if (strcmp(method, "to_list") == 0) {
             if (nargs != 0) {
                 bel_die("E_RUNTIME", line, col,
@@ -4540,6 +4640,13 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
                         "`set` takes exactly two arguments", NULL, 0);
             }
             return bel_map_set(g, recv, args[0], args[1], line, col);
+        }
+        if (strcmp(method, "merge") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`merge` takes exactly one argument", NULL, 0);
+            }
+            return bel_map_merge(g, recv, args[0], line, col);
         }
         if (strcmp(method, "keys") == 0) {
             if (nargs != 0) {
