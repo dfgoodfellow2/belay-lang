@@ -11,6 +11,20 @@ compiled tier is proven separately by the C-arc parity net, which compares the
 emitted binary's behaviour to the interpreter's. Either way, this verifies the
 snippets, not the language's safety properties.
 
+**Start with [`docs/TOUR.md`](TOUR.md)** — a working, pinned program that
+exercises the language end to end (the reading log); this card is the field
+guide, the tour is the human on-ramp.
+
+**The surface today (season two).** Alongside the arcs below: `Decimal<scale>`
+fixed-point and `Interval` enclosures (the numeric tier — scaled quantities and
+guaranteed bounds; JSON numbers capture exactly at their declared scale);
+`Set<T>` (the set idiom over the map machinery — one backing, two names); the
+**sorted-key Map** semantic (canonical rendering: same content → same bytes);
+the **collection family** (`contains`, `concat`, `sort`, `merge`, `union` —
+family-complete verb sets, so no collection type is the one you stumble on);
+`rows_since(t)` on the scoped view (a scoped 90-day lookback); and enum-typed
+event payloads (the wire carries the variant name, not an Int tag).
+
 ## 1. The shape of a program
 
 A backend has five kinds of declaration: `fn` (a checked body), `route` (an HTTP
