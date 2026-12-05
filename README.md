@@ -1110,6 +1110,15 @@ security audit. Taint tracking makes injection a type error. Auth is a typed
 value, not a runtime check. Laws are backed by an SMT kernel, with the trusted
 base kept small and machine-checked.
 
+**Where Belay wins (and where it does not).** The honest comparison is Go, not
+Rails: the same deployment story (one compiled binary, no runtime), but the
+authority a backend actually relies on becomes checked structure instead of
+review convention. Belay is for the class of systems that are
+security-critical, authority-heavy, small-schema API backends with a thin
+integration surface — where compiler-checked authority is the deciding factor.
+Go remains the right default everywhere else. Speed alone never beats an
+ecosystem; speed plus proof can, in that class.
+
 ## Status: M36b (scoped identity + the world blanket)
 
 | Piece | State |
