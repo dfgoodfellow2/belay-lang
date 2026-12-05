@@ -36,6 +36,10 @@ compiler never reads them from disk at build time.
 | `picohttpparser.c` | [h2o/picohttpparser](https://github.com/h2o/picohttpparser) | commit `dd573d8fa9264c646a400e96ce9f07dea6f156e4` | `8aacb701e60a3a5c600f51845d9554463773eafed88f9c4f47472ed5dac6a942` |
 | `picohttpparser.h` | same | commit `dd573d8fa9264c646a400e96ce9f07dea6f156e4` | `1fc9074dd12418b2b91e55ef3a8279bccf8d3577b790dea6f2f908ab2a157f1c` |
 
+**Line census (2026-12-04): 4,120 lines total** — Monocypher 3,309 (2,988
+`monocypher.c` + 321 `monocypher.h`); picohttpparser 811 (715
+`picohttpparser.c` + 96 `picohttpparser.h`).
+
 The bytes are unmodified upstream. Local changes are forbidden; a needed fix is
 a new pin with a new hash and a note here, never an in-place edit.
 
