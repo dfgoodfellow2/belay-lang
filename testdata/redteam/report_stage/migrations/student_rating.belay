@@ -1,0 +1,35 @@
+module student_rating exposing ()
+# The typed mapping after the v2 migration: it reads `row.name`, `row.value`, and
+# the NEW `row.rating` field the migration mirrored into the row's JSON. The
+# foreign and the db verbs are unchanged — schema evolution is data, not code.
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.sqlite
+  (op: String) -> Row
+
+type StudentRow {
+  name: String
+  value: Int
+  rating: Int
+}
+
+route GET /student/:id
+  (p: Principal<Student>, db: DbRead, id: Int)
+  -> Result<StudentRow, LookupError>
+  requires live(p)
+{
+  let found = db.row_for(p, id)
+  dispatch found on Result {
+    when ok(row) {
+      Result.ok(StudentRow(
+        name: row.name,
+        value: row.value,
+        rating: row.rating
+      ))
+    }
+    when err(e) {
+      Result.err(e)
+    }
+  }
+}

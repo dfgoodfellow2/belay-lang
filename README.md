@@ -17,6 +17,11 @@ field guards, the collection family, and an identity-checked route with an
 exact-capture body schema. The tour is the human on-ramp; `docs/GRAMMAR.md` is
 the truth.
 
+**Schema evolution is the deployment's:** [`docs/MIGRATIONS.md`](docs/MIGRATIONS.md)
+— ordered migrations + a manifest, backfills, re-run safety. The kernel reads
+data; the deployment evolves schemas; a schema change is data, not code, so the
+foreign's audit hash does not move.
+
 This repository is the compiler. It implements the surface grammar and the
 arcs recorded in `docs/GRAMMAR.md` through M44 and the RUN-1–RUN-4 run door:
 the hand-rolled lexer and recursive-descent parser, the canonical

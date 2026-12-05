@@ -90,3 +90,11 @@ with its state digest, and the final digest. `belay run --events showcase.trace.
 a behavior change diverges loudly and is regenerated deliberately with `belay pin --update`.
 *WHY:* a deterministic service is one whose behavior is committed, not hoped.
 → GRAMMAR "The pinned replay record (TP-1)".
+
+## Where next
+
+- **Schema evolution:** [`docs/MIGRATIONS.md`](MIGRATIONS.md) — the deployment
+  owns it: ordered migrations, backfills, re-run safety; the kernel reads, it
+  does not evolve.
+- **The card:** [`docs/SKILLS.md`](SKILLS.md). **The truth:**
+  [`docs/GRAMMAR.md`](GRAMMAR.md).
