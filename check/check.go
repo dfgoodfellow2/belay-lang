@@ -2375,7 +2375,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	if name, ok := sealedIdentityCtor(x.Callee); ok {
 		c.add(belayerr.IdentityForge(x.Line, x.Col,
 			"`"+name+"` cannot be constructed; it is minted only by `identity.login` / `identity.bind`",
-			"the login route calls `identity.login(session, id, secret)` and receives a Session/Principal",
+			"the login route calls `identity.verify(email, secret)` then `identity.login(p)` and receives a Session/Principal",
 			"a handler receives `p: Principal<Role>` from the harness; it never mints one",
 			"`Principal` is an unforgeable token: there is no constructor, literal, or cast"))
 		return UnknownType()

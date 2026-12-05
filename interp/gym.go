@@ -736,7 +736,7 @@ func methodSignature(kind, method string) string {
 		// The Identity surface (M36a). The gym's seeded implementation lands
 		// in batch 3; the signatures stay here so world verification and the
 		// diagnostic surface are honest today.
-		"identity.login":       "login(session, id, secret) -> Result<Session<R>, AuthError>",
+		"identity.login":       "login(p: Principal<R>) -> Result<Session<R>, AuthError>",
 		"identity.verify":      "verify(email, secret) -> Result<Principal<R>, AuthError>",
 		"identity.bind":        "bind(evidence) -> Result<Principal<R>, AuthError>",
 		"identity.principal":   "principal(session) -> Result<Principal<R>, AuthError>",

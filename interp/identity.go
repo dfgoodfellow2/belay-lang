@@ -114,22 +114,14 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 	}
 	switch method {
 	case "login":
-		if err := wantArgs(c.kind, method, args, 3, line, col); err != nil {
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
 		}
-		session, err := argSession(c.kind, method, args, 0, line, col)
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
 		if err != nil {
 			return nil, err
 		}
-		email, err := argString(c.kind, method, args, 1, line, col)
-		if err != nil {
-			return nil, err
-		}
-		secret, err := argString(c.kind, method, args, 2, line, col)
-		if err != nil {
-			return nil, err
-		}
-		return g.login(session, email, secret), nil
+		return g.login(p), nil
 	case "verify":
 		// AP-2a: the demo's credential check. Resolve a seeded email AND check
 		// the secret (constant-time), returning the verified Principal. Wrong
@@ -204,32 +196,19 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 	return nil, belayerr.Runtime(line, col, "capability `identity` has no method `"+method+"`")
 }
 
-// login verifies a credential with a table-wide constant-time compare. The
-// email and secret are both compared against EVERY entry (no early return), so
-// an unknown user and a wrong secret take the same path and share the same
-// `AuthError.denied` result. On success a fresh server-side session id is
-// minted (rotation) and the session carries the resolved role.
-func (g *Gym) login(_ SessionValue, email, secret string) Value {
-	match := -1
-	for i, u := range SeededUsers() {
-		eqEmail := subtle.ConstantTimeCompare([]byte(email), []byte(u.Email))
-		eqSecret := subtle.ConstantTimeCompare([]byte(secret), []byte(u.Secret))
-		if eqEmail&eqSecret == 1 {
-			match = i
-		}
-	}
-	if match < 0 {
-		return resultErrAuth("denied")
-	}
-	u := SeededUsers()[match]
+// login mints a session for a VERIFIED principal (AP-2b). The credential check
+// is the route body's explicit work (`identity.verify`, or the app's own
+// db+hash); the kernel never sees a password. A fresh server-side session id is
+// minted and the session carries the principal's role and user.
+func (g *Gym) login(p PrincipalValue) Value {
 	g.sessionNext++
 	g.lineageNext++
 	now := g.nowMillis()
 	s := SessionValue{
 		ID:            g.sessionNext,
-		State:         u.Role,
-		Role:          u.Role,
-		User:          u.ID,
+		State:         p.Role,
+		Role:          p.Role,
+		User:          p.User,
 		Lineage:       g.lineageNext,
 		CreatedAt:     now,
 		IdleExpiresAt: now + g.sessionIdleTTLMillis,

@@ -3362,7 +3362,21 @@ world with identity-required routes but no capability whose closure includes
 `Identity`.
 
 **`identity.verify` (AP-2a) — the demo's credential check.** The gym's `Identity`
-gains `verify(email: Tainted<String>, secret: Tainted<String>) -> Result<Principal<R>, AuthError>`: it resolves a seeded email and checks the secret constant-time, returning the verified `Principal`, with a miss (`AuthError.denied`) for a wrong secret or unknown email. This is the gym demo's **stand-in** for an app's real credential check — a real app verifies via its own store (a db lookup + its chosen hash) and never hands the kernel a password. `verify` is additive (the login contract is unchanged; the `login(p)` contract change is AP-2b), and it is implemented in all three backends: the gym (the seeded table), the audit-core foreign (`verify` op over `BELAY_AUTH_USERS`), and the compiled demo tier (`bel_dispatch`'s `identity` case over its seeded twin of the gym table). `AuthError` is reused rather than a new `IdentityError` (one identity-error idiom).
+gains `verify(email: Tainted<String>, secret: Tainted<String>) -> Result<Principal<R>, AuthError>`: it resolves a seeded email and checks the secret constant-time, returning the verified `Principal`, with a miss (`AuthError.denied`) for a wrong secret or unknown email. This is the gym demo's **stand-in** for an app's real credential check — a real app verifies via its own store (a db lookup + its chosen hash) and never hands the kernel a password. `verify` is implemented in all three backends: the gym (the seeded table), the audit-core foreign (`verify` op over `BELAY_AUTH_USERS`), and the compiled demo tier (`bel_dispatch`'s `identity` case over its seeded twin of the gym table). `AuthError` is reused rather than a new `IdentityError` (one identity-error idiom).
+
+**`identity.login(p)` (AP-2b-i) — the kernel does not know passwords.** The login
+verb changed contract: it is `login(p: Principal<R, Read>) -> Result<Session<R>, AuthError>`,
+minting a session for an **already-verified** principal. The credential check is
+the route body's explicit work — `let checked = identity.verify(email, secret)`,
+then `identity.login(p)` on the `ok` arm (the `err` arm returns the `AuthError`).
+The two verbs are the honest-dialect seam: `verify` is where a real app puts its
+db lookup and hash comparison; `login` is where the kernel's authority — the
+session store — is exercised. The old `login(session, id, secret)` is gone; the
+seeded table now serves only `verify` (the wrong-secret / unknown-user denial is
+preserved on the `verify` err path). This landed in the interpreter and the
+auth-core production tier (the foreign gained a `mint` op over the verified
+subject+role, `authcore.MintFromPrincipal` — one store, one verifier); the
+compiled tier still refuses `identity.login` (AP-2b-ii closes that).
 
 ### The gym tier (deterministic users)
 
@@ -3497,7 +3511,13 @@ route GET /health public
 route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
    identity: IdentityCapability) -> Result<Session<Student>, AuthError>
-{ identity.login(session, email, secret) }
+{
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
+}
 
 route POST /signup public_write
   (email: Tainted<String>, secret: Tainted<String>, id: Int,
@@ -4777,8 +4797,9 @@ obligation. The provider's filter is still the audited boundary.
 
 M36c closes the identity arc by giving `Identity` a production implementation
 that lives outside the language, where crypto correctness can actually be
-audited. The language-side contract does not change: app code still calls
-`identity.login`, receives a `Session`, and reads a `Principal`. The **world**
+audited. The language-side contract is the same shape both tiers: app code
+checks the credential (`identity.verify`, or its own db+hash), calls
+`identity.login(p)`, receives a `Session`, and reads a `Principal`. The **world**
 and the **audit grant** choose the implementation.
 
 ```belay

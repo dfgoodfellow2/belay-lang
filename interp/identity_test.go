@@ -10,7 +10,11 @@ const loginProgram = `role Student
 
 fn main(identity: IdentityCapability, session: Session<Guest>, out: PrintCapability) -> Int
 {
-  let r = identity.login(session, "student@demo.belay", "demo-student")
+  let checked = identity.verify("student@demo.belay", "demo-student")
+  let r = dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
   let _ = out.print(r)
   0
 }
@@ -62,7 +66,11 @@ func TestLogoutInvalidatesSession(t *testing.T) {
 
 fn main(identity: IdentityCapability, session: Session<Guest>, out: PrintCapability) -> Int
 {
-  let r = identity.login(session, "student@demo.belay", "demo-student")
+  let checked = identity.verify("student@demo.belay", "demo-student")
+  let r = dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
   dispatch r on Result {
     when ok(s) {
       let p = identity.principal(s)

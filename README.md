@@ -1174,8 +1174,11 @@ The gym's fixed users (test credentials, not secrets):
 | `t2` | `teacher2@demo.belay` | `demo-teacher2` | `Teacher` | `School(sch2)` |
 | `a1` | `admin@demo.belay` | `demo-admin` | `Admin` | `All` |
 
-`identity.login` compares every table entry in constant time, so an unknown user
-and a wrong secret both return `Result.err(AuthError.denied)` (no oracle).
+`identity.verify` compares every table entry in constant time, so an unknown
+user and a wrong secret both return `Result.err(AuthError.denied)` (no oracle);
+the verified `Principal` is then handed to `identity.login(p)`, which mints the
+session. The kernel never sees a password: credential verification is the route
+body's work (the seeded `verify` is the demo's stand-in for an app's db+hash).
 `logout` is idempotent and always returns `Result.ok(Unit)`. `belay run --as
 student` prints `identity: s1 (Student, scope Student(s1))`, records the
 delegation in the audit log, and is `E_WORLD` outside the demo world.

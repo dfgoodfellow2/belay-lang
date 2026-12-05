@@ -125,6 +125,28 @@ func VerifyPrincipal(users []User, email, secret string) Evidence {
 	}
 }
 
+// MintFromPrincipal mints a session for an already-VERIFIED principal (AP-2b):
+// the route body performed the credential check (via `verify` or its own store),
+// so this only looks the user up by subject for the scope and mints a token.
+// One store, one verifier — the credential check and the mint are separate.
+func MintFromPrincipal(users []User, store *SessionStore, subject, role string) Evidence {
+	for _, u := range users {
+		if u.ID == subject {
+			_, ev, err := mintEvidence(store, u, TTLFromEnv(), "principal")
+			if err != nil {
+				return Evidence{Status: StatusUnavailable}
+			}
+			return ev
+		}
+	}
+	// No user row for the subject: mint with the given role and no scope.
+	_, ev, err := mintEvidence(store, User{ID: subject, Role: role}, TTLFromEnv(), "principal")
+	if err != nil {
+		return Evidence{Status: StatusUnavailable}
+	}
+	return ev
+}
+
 func Login(users []User, store *SessionStore, email, secret string, ttl time.Duration) Evidence {
 	idx, ok := findUser(users, email)
 	if !ok {

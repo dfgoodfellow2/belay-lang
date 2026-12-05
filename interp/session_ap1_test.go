@@ -8,7 +8,16 @@ import (
 
 func loginStudent(t *testing.T, g *Gym) SessionValue {
 	t.Helper()
-	v := g.login(SessionValue{}, "student@demo.belay", "demo-student")
+	checked := g.verify("student@demo.belay", "demo-student")
+	ce, ok := checked.(EnumValue)
+	if !ok || ce.Case != "ok" {
+		t.Fatalf("verify = %v, want Result.ok", checked)
+	}
+	p, ok := ce.Payload.(PrincipalValue)
+	if !ok {
+		t.Fatalf("verify payload = %T, want PrincipalValue", ce.Payload)
+	}
+	v := g.login(p)
 	e, ok := v.(EnumValue)
 	if !ok || e.Case != "ok" {
 		t.Fatalf("login = %v, want Result.ok", v)

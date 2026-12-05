@@ -107,6 +107,13 @@ func dispatch(op string, args map[string]json.RawMessage) (authcore.Evidence, er
 		return authcore.DestroyToken(store, tokenArg(args)), nil
 	case "verify":
 		return authcore.VerifyPrincipal(users, argString(args, "id"), argString(args, "secret")), nil
+	case "mint":
+		// AP-2b: mint for a verified principal. The wire reuses the two string
+		// slots: `id` is the subject, `secret` carries the verified role.
+		if serr != nil {
+			return unavailable(serr.Error()), nil
+		}
+		return authcore.MintFromPrincipal(users, store, argString(args, "id"), argString(args, "secret")), nil
 	case "bind":
 		if serr != nil {
 			return unavailable(serr.Error()), nil

@@ -196,7 +196,11 @@ func TestAuthCoreGymIntegration(t *testing.T) {
 
 fn main(identity: IdentityCapability, session: Session<Guest>, out: PrintCapability) -> Int
 {
-  let r = identity.login(session, "student@prod.belay", "prod-secret")
+  let checked = identity.verify("student@prod.belay", "prod-secret")
+  let r = dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
   dispatch r on Result {
     when ok(s) {
       let p = identity.principal(s)

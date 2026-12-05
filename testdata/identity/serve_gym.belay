@@ -18,7 +18,11 @@ route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
    identity: IdentityCapability) -> Result<Session<R>, AuthError>
 {
-  identity.login(session, email, secret)
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
 }
 
 route GET /student/:id/report

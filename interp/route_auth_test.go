@@ -15,7 +15,11 @@ route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
    identity: IdentityCapability) -> Result<Session<R>, AuthError>
 {
-  identity.login(session, email, secret)
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
 }
 
 route GET /student/:id/report
@@ -25,11 +29,21 @@ route GET /student/:id/report
 }
 `
 
-// liveSession logs the seeded user in through the gym and returns the stored
-// SessionValue, exactly what ResolveSession will hand the adapter.
+// liveSession logs the seeded user in through the gym (verify-then-login) and
+// returns the stored SessionValue, exactly what ResolveSession will hand the
+// adapter.
 func liveSession(t *testing.T, g *Gym, email, secret string) SessionValue {
 	t.Helper()
-	v := g.login(SessionValue{}, email, secret)
+	checked := g.verify(email, secret)
+	ce, ok := checked.(EnumValue)
+	if !ok || ce.Type != baseResultType || ce.Case != "ok" {
+		t.Fatalf("verify %s = %v, want Result.ok", email, checked)
+	}
+	p, ok := ce.Payload.(PrincipalValue)
+	if !ok {
+		t.Fatalf("verify payload = %T, want PrincipalValue", ce.Payload)
+	}
+	v := g.login(p)
 	e, ok := v.(EnumValue)
 	if !ok || e.Type != baseResultType || e.Case != "ok" {
 		t.Fatalf("login %s = %v, want Result.ok", email, v)

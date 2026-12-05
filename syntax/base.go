@@ -368,11 +368,13 @@ func BaseInterfaces() []*InterfaceDecl {
 			// the runtime core, not the checker, supplies the value.
 			Name: "Identity",
 			Methods: []InterfaceMethod{
+				// AP-2b: login mints for a VERIFIED principal. The kernel does
+				// not know passwords; the route body checks credentials (via
+				// `verify` in the gym, or its own db+hash) and passes the
+				// Principal.
 				{Name: "login",
 					Params: []Param{
-						{Name: "session", Type: sessionOf("Guest")},
-						{Name: "id", Type: taintedOf("String")},
-						{Name: "secret", Type: taintedOf("String")},
+						{Name: "p", Type: principalOf("R", "Read")},
 					},
 					Return: resultOfType(sessionOf("R"), "AuthError")},
 				// AP-2a: the credential-check affordance. The gym's stand-in for

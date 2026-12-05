@@ -56,21 +56,17 @@ func (c *gymCap) callAuthCore(method string, args []Value, line, col int) (Value
 	g := c.g
 	switch method {
 	case "login":
-		if err := wantArgs(c.kind, method, args, 3, line, col); err != nil {
+		// AP-2b: mint for the VERIFIED principal. The route body verified the
+		// credential (via `verify`), so the foreign's `mint` op takes the
+		// subject and role and mints a token (the scope is looked up by subject).
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
 		}
-		if _, err := argSession(c.kind, method, args, 0, line, col); err != nil {
-			return nil, err
-		}
-		email, err := argString(c.kind, method, args, 1, line, col)
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
 		if err != nil {
 			return nil, err
 		}
-		secret, err := argString(c.kind, method, args, 2, line, col)
-		if err != nil {
-			return nil, err
-		}
-		ev, ferr := g.callCore("login", email, secret, line, col)
+		ev, ferr := g.callCore("mint", p.User, p.Role, line, col)
 		if ferr != nil {
 			return nil, ferr
 		}
