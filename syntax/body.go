@@ -641,8 +641,18 @@ func (p *parser) parseComprehension(open Token, body BodyExpr) BodyExpr {
 	if p.err != nil {
 		return nil
 	}
-	if !p.want(TokIn, "`in` and a list expression after the comprehension variable",
-		"a comprehension is `[expr for x in xs where cond]`") {
+	// R3c: a map source takes two binders `for k, v in m`; a list source takes
+	// one. The colon-result form `[k: v2 for ...]` is a named future and is not
+	// accepted (the `:` branch parses a map literal first).
+	name2 := ""
+	if p.accept(TokComma) {
+		name2 = p.expectIdent("second comprehension variable name")
+		if p.err != nil {
+			return nil
+		}
+	}
+	if !p.want(TokIn, "`in` and a collection expression after the comprehension variable",
+		"a comprehension is `[expr for x in xs where cond]` or `[expr for k, v in m]`") {
 		return nil
 	}
 	p.skipNewlines()
@@ -653,6 +663,7 @@ func (p *parser) parseComprehension(open Token, body BodyExpr) BodyExpr {
 	c := &ComprehensionExpr{
 		Body:   body,
 		Var:    name,
+		Var2:   name2,
 		Source: source,
 		Line:   open.Line,
 		Col:    open.Col,
@@ -1534,7 +1545,11 @@ func renderExprPrec(e BodyExpr, minPrec int) string {
 		}
 		return "[" + strings.Join(entries, ", ") + "]"
 	case *ComprehensionExpr:
-		s := "[" + renderExprPrec(x.Body, PrecIfExpr) + " for " + x.Var + " in " +
+		binders := x.Var
+		if x.Var2 != "" {
+			binders += ", " + x.Var2
+		}
+		s := "[" + renderExprPrec(x.Body, PrecIfExpr) + " for " + binders + " in " +
 			renderExprPrec(x.Source, PrecIfExpr)
 		if x.Where != nil {
 			s += " where " + renderExprPrec(x.Where, PrecIfExpr)

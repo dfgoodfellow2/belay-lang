@@ -519,8 +519,9 @@ func Render(v Value) string {
 
 // RenderJSON renders a value as one JSON document. It is the body encoder for
 // JSON routes and for any Reply on a form route (T-2). The encoding is
-// deterministic: record fields use declaration order, row fields and map keys
-// are sorted, and strings are escaped by encoding/json.
+// deterministic: record fields use declaration order, row fields are sorted,
+// map keys follow INSERTION order (the map's slice is the order — a design
+// pillar), and strings are escaped by encoding/json.
 //
 // Capability handles, channels, tasks, principals, sessions, and other opaque
 // runtime values have no JSON representation; they render as their canonical

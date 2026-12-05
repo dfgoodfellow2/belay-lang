@@ -68,41 +68,67 @@ func (in *Interp) evalComprehension(env *Env, x *syntax.ComprehensionExpr) (Valu
 	if err != nil {
 		return nil, err
 	}
-	list, ok := src.(ListValue)
-	if !ok {
-		return nil, belayerr.Runtime(x.Line, x.Col,
-			"comprehension source must be a List, got "+TypeName(src),
-			"a comprehension is `[expr for x in xs where cond]`",
-			"xs must be a List<T>; bind it as `let xs: List<Int> = [...]` first")
-	}
 	child := NewEnv(env)
-	out := make(ListValue, 0, len(list))
-	for _, item := range list {
+	out := make(ListValue, 0)
+	// One tick per entry (the loop precedent), independent of source kind.
+	emit := func() *belayerr.Err {
 		if err := in.tick(x.Line, x.Col); err != nil {
-			return nil, err
+			return err
 		}
-		child.Define(x.Var, item)
 		if x.Where != nil {
 			w, err := in.eval(child, x.Where)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			b, ok := w.(BoolValue)
 			if !ok {
-				return nil, belayerr.Runtime(x.Line, x.Col,
+				return belayerr.Runtime(x.Line, x.Col,
 					"comprehension filter must be Bool, got "+TypeName(w),
 					"the `where` clause filters data: `[x for x in xs where is_positive(x)]`",
 					"combine filters with `and`, `or`, and `implies`")
 			}
 			if !bool(b) {
-				continue
+				return nil
 			}
 		}
 		v, err := in.eval(child, x.Body)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		out = append(out, v)
+		return nil
+	}
+	switch s := src.(type) {
+	case ListValue:
+		if x.Var2 != "" {
+			return nil, belayerr.Runtime(x.Line, x.Col,
+				"a list comprehension takes one binder, got two",
+				"`[x for x in xs]`; only a Map source binds `for k, v in m`")
+		}
+		for _, item := range s {
+			child.Define(x.Var, item)
+			if err := emit(); err != nil {
+				return nil, err
+			}
+		}
+	case MapValue:
+		if x.Var2 == "" {
+			return nil, belayerr.Runtime(x.Line, x.Col,
+				"a map comprehension binds both key and value",
+				"`[v for k, v in m]`; a list source takes one binder")
+		}
+		for _, e := range s {
+			child.Define(x.Var, e.Key)
+			child.Define(x.Var2, e.Value)
+			if err := emit(); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, belayerr.Runtime(x.Line, x.Col,
+			"comprehension source must be a List or Map, got "+TypeName(src),
+			"a comprehension is `[expr for x in xs]` or `[expr for k, v in m]`",
+			"bind the source as a List<T> or Map<K, V> first")
 	}
 	return out, nil
 }

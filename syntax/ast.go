@@ -1115,8 +1115,12 @@ type MapExpr struct {
 // bare collection literal, a comprehension HAS a self-inferred type
 // (`List<body type>`), because its source supplies the element type.
 type ComprehensionExpr struct {
-	Body      BodyExpr
-	Var       string
+	Body BodyExpr
+	// Var is the list element binder, or the map KEY binder when Var2 is set.
+	Var string
+	// Var2 is the map VALUE binder (`[v for k, v in m]`); empty for a list
+	// comprehension. A map source requires both binders.
+	Var2      string
 	Source    BodyExpr
 	Where     BodyExpr // nil when absent
 	Line, Col int

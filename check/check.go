@@ -1921,19 +1921,49 @@ func (c *checker) checkMap(fs *FunctionSummary, scope *Scope, x *syntax.MapExpr,
 func (c *checker) checkComprehension(fs *FunctionSummary, scope *Scope, x *syntax.ComprehensionExpr, expected Type) Type {
 	srcT := c.checkExpr(fs, scope, x.Source, UnknownType(), "source of comprehension")
 	elemT := UnknownType()
-	if e, ok := srcT.ListElem(); ok {
+	keyT, valT := UnknownType(), UnknownType()
+	isMap := srcT.IsMap()
+	if isMap {
+		keyT, valT, _ = srcT.MapKeyVal()
+		if x.Var2 == "" {
+			line, col := exprPos(x.Source)
+			e := belayerr.TypeMismatch(line, col, srcT.String(), "a map comprehension source", line, col)
+			e.Hints = append(e.Hints,
+				"a map comprehension binds both key and value: `[v for k, v in m]`",
+				"a list comprehension takes one binder: `[x for x in xs]`")
+			c.add(e)
+		}
+	} else if e, ok := srcT.ListElem(); ok {
 		elemT = e
+		if x.Var2 != "" {
+			line, col := exprPos(x.Source)
+			e := belayerr.TypeMismatch(line, col, srcT.String(), "a list comprehension source", line, col)
+			e.Hints = append(e.Hints,
+				"a list comprehension takes one binder: `[x for x in xs]`",
+				"a map comprehension binds two: `[v for k, v in m]`")
+			c.add(e)
+		}
 	} else if !srcT.Unknown {
 		line, col := exprPos(x.Source)
-		e := belayerr.TypeMismatch(line, col, srcT.String(), "List<T>", line, col)
+		e := belayerr.TypeMismatch(line, col, srcT.String(), "List<T> or Map<K, V>", line, col)
 		e.Hints = append(e.Hints,
-			"a comprehension iterates a `List<T>`",
+			"a comprehension iterates a `List<T>` or a `Map<K, V>`",
 			"bind the source as `let xs: List<Int> = [...]` first if its type is open")
 		c.add(e)
 	}
 
 	child := NewScope(scope)
-	child.Define(Symbol{Name: x.Var, Type: elemT, Kind: SymLocal, Line: x.Line, Col: x.Col})
+	if isMap {
+		child.Define(Symbol{Name: x.Var, Type: keyT, Kind: SymLocal, Line: x.Line, Col: x.Col})
+		if x.Var2 != "" {
+			child.Define(Symbol{Name: x.Var2, Type: valT, Kind: SymLocal, Line: x.Line, Col: x.Col})
+		}
+	} else {
+		child.Define(Symbol{Name: x.Var, Type: elemT, Kind: SymLocal, Line: x.Line, Col: x.Col})
+		if x.Var2 != "" {
+			child.Define(Symbol{Name: x.Var2, Type: UnknownType(), Kind: SymLocal, Line: x.Line, Col: x.Col})
+		}
+	}
 
 	if x.Where != nil {
 		wt := c.checkExpr(fs, child, x.Where, BoolType(), "filter of comprehension")

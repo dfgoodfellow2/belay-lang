@@ -166,27 +166,47 @@ func (fe *fnEmitter) loopBody(b *syntax.Body) {
 	}
 }
 
-// comprehension lowers `[body for x in source where cond]` to a C loop that
-// filters and maps in one pass. The source is checked to be a list by the
-// runtime (E_RUNTIME on a mismatch); each element charges one tick, then the
-// filter and body expressions charge their own, exactly as the interpreter.
+// comprehension lowers `[body for x in source where cond]` (list) and
+// `[body for k, v in source where cond]` (map) to a C loop that filters and
+// maps in one pass. The source kind is dispatched at run time (the checker
+// already typed it): a map source iterates its entries in INSERTION order via
+// bel_map_keys/bel_map_values, a list source iterates its items. Each entry
+// charges one tick, then the filter and body charge their own, exactly as the
+// interpreter.
 func (fe *fnEmitter) comprehension(x *syntax.ComprehensionExpr) string {
 	src := fe.expr(x.Source)
 	srcName := fe.newLocal()
+	keysName := fe.newLocal()
+	valsName := fe.newLocal()
+	countName := fe.newLocal()
 	idxName := fe.newLocal()
 	itemName := fe.newLocal()
+	valName := fe.newLocal()
 	acc := fe.temp()
 
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_expect_list(g, %s, %d, %d);\n",
-		srcName, src, x.Line, x.Col)
+	fmt.Fprintf(fe.w, "  bel_val %s = %s;\n", srcName, src)
+	fmt.Fprintf(fe.w, "  (void)bel_rt_expect_collection(g, %s, %d, %d);\n", srcName, x.Line, x.Col)
+	fmt.Fprintf(fe.w, "  bel_val %s; bel_val %s; int %s;\n", keysName, valsName, countName)
+	fmt.Fprintf(fe.w, "  if (%s.tag == BEL_MAP) {\n", srcName)
+	fmt.Fprintf(fe.w, "  %s = bel_map_keys(g, %s, %d, %d);\n", keysName, srcName, x.Line, x.Col)
+	fmt.Fprintf(fe.w, "  %s = bel_map_values(g, %s, %d, %d);\n", valsName, srcName, x.Line, x.Col)
+	fmt.Fprintf(fe.w, "  %s = %s.nmap;\n", countName, srcName)
+	fmt.Fprintf(fe.w, "  } else {\n")
+	fmt.Fprintf(fe.w, "  %s = %s; %s = %s; %s = %s.nitems;\n",
+		keysName, srcName, valsName, srcName, countName, srcName)
+	fmt.Fprintf(fe.w, "  }\n")
 	fmt.Fprintf(fe.w, "  bel_val %s = bel_list_empty(NULL);\n", acc)
-	fmt.Fprintf(fe.w, "  { int %s; for (%s = 0; %s < %s.nitems; %s++) {\n",
-		idxName, idxName, idxName, srcName, idxName)
+	fmt.Fprintf(fe.w, "  { int %s; for (%s = 0; %s < %s; %s++) {\n",
+		idxName, idxName, idxName, countName, idxName)
 	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", x.Line, x.Col)
-	fmt.Fprintf(fe.w, "  bel_val %s = %s.items[%s];\n", itemName, srcName, idxName)
+	fmt.Fprintf(fe.w, "  bel_val %s = %s.items[%s];\n", itemName, keysName, idxName)
 
 	fe.withScope(func() {
 		fe.env[x.Var] = itemName
+		if x.Var2 != "" {
+			fmt.Fprintf(fe.w, "  bel_val %s = %s.items[%s];\n", valName, valsName, idxName)
+			fe.env[x.Var2] = valName
+		}
 		if x.Where != nil {
 			cond := fe.expr(x.Where)
 			fmt.Fprintf(fe.w, "  if (bel_cond(g, %s, %d, %d)) {\n", cond, x.Line, x.Col)

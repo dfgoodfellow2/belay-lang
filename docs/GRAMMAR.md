@@ -712,6 +712,13 @@ Rules:
    one collection expression with a self-inferred type, because the source
    supplies the element type; an expected `List<T>` additionally checks the
    body against `T`. Each element charges one fuel tick in both runtimes.
+   **Map sources (R3c):** `[expr for k, v in m]` iterates a `Map<K, V>` in its
+   insertion order, binding `k: K` and `v: V`; both binders are required
+   (`for k, v`), and a `where` filter applies per entry. The result is
+   `List<expr type>`. A one-binder comprehension over a map, or a two-binder
+   comprehension over a list, is `E_TYPE`. The **Map-result form**
+   (`[k: v2 for ...]`) is a named future — the parser's colon disambiguator
+   treats it as a map literal and refuses the trailing `for`.
 7. **Taint composes element-wise.** `List<Tainted<X>>` may not flow into
    `List<X>` (the element is tainted); a tainted element read is
    `Tainted<X>`; `Map<K, Tainted<V>>` behaves the same for values and keys. The

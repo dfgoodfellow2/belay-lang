@@ -1,0 +1,14 @@
+module map_comprehension exposing ()
+# R3c differential: a comprehension over a Map with two binders, insertion
+# order, and a where filter.
+fn main(out: PrintCapability) -> Int
+{
+  let m: Map<String, Int> = ["b": 2, "a": 1, "c": 3]
+  let vs = [v for k, v in m]
+  let ks = [k for k, v in m]
+  let big = [v for k, v in m where is_less_than(1, v)]
+  let _ = out.print(vs)
+  let _ = out.print(ks)
+  let _ = out.print(big)
+  vs.len()
+}
