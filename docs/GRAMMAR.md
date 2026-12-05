@@ -1782,6 +1782,15 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
    audit hash — includes the contract lines, so a post-audit `ensures` edit
    invalidates the grant and forces re-audit. `audit-verified` is advisory at
    check and at `belay proof`; it never changes an exit code.
+
+   **TF-2 — structured results.** A foreign may declare `-> body Schema` where
+   `Schema` is a `body` declaration: the static result type is the schema, whose
+   fields carry their declared types and per-field taint; the runtime validates
+   the returned JSON object against the schema and refuses missing, extra, or
+   mistyped fields with a path-named `E_FOREIGN` (the shape belt). An untrusted
+   foreign taints the whole result; a trusted one lets clean fields flow clean.
+   The schema name is seam-owned and not constructible in Belay code — map the
+   Row in checked code. Decimal-typed fields are out of scope until NT-1 lands.
 7. **`registry` header.** Required by every VERBS fixture but absent from
    `Decl`. M1 models it as an optional `File.Registry` pragma that must appear
    first and at most once.

@@ -1302,7 +1302,28 @@ func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.Call
 	if err != nil {
 		return nil, err
 	}
-	return in.gym.foreign.Call(decl, args, x.Line, x.Col)
+	v, ferr := in.gym.foreign.Call(decl, args, x.Line, x.Col)
+	if ferr != nil {
+		return nil, ferr
+	}
+	if decl.ResultBody != "" {
+		// TF-2 shape belt: the structured result is validated against the
+		// declared body schema before any consumer sees it.
+		bd := in.prog.Bodies[decl.ResultBody]
+		if bd == nil {
+			return nil, belayerr.ForeignFailure(x.Line, x.Col, decl.Name,
+				"result schema `"+decl.ResultBody+"` is not declared")
+		}
+		row, ok := v.(*RowValue)
+		if !ok {
+			return nil, belayerr.ForeignFailure(x.Line, x.Col, decl.Name,
+				"result is not a JSON object shaped as `"+decl.ResultBody+"`")
+		}
+		if verr := validateForeignRow(row, bd, "", in.prog.Bodies, x.Line, x.Col, decl.Name); verr != nil {
+			return nil, verr
+		}
+	}
+	return v, nil
 }
 
 // dispatch evaluates call arguments and invokes a capability method.

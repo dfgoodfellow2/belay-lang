@@ -117,6 +117,10 @@ type ForeignDecl struct {
 	// into call-site analysis but are never proven: a trusted foreign's
 	// ensures records audit-verified, naming the .belay-audit grant.
 	Contracts []Contract
+	// ResultBody names the `body` schema a structured foreign result declares
+	// (TF-2): `-> body ParsedClaim`. The schema supplies field types and
+	// per-field taint; the runtime validates the returned Row against it.
+	ResultBody string
 }
 
 // VerbDecl is a project-scoped composite verb definition (VERBS.belay).

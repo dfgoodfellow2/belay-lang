@@ -486,7 +486,41 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 			c.add(belayerr.EnumFieldAccess(line, col, td.Name, parts[i], td.CaseNames()))
 			return UnknownType()
 		}
-		if td == nil || td.Kind != "struct" {
+		if td == nil {
+			// TF-2: a structured foreign result is typed by its declared body
+			// schema. Field access uses the schema's types; a tainted field
+			// (or a tainted whole result) stays Tainted.
+			if bd := c.bodySchemas[typeHead(typ.Text)]; bd != nil {
+				var field *syntax.FieldDecl
+				for j := range bd.Fields {
+					if bd.Fields[j].Name == parts[i] {
+						field = &bd.Fields[j]
+						break
+					}
+				}
+				if field == nil {
+					names := make([]string, len(bd.Fields))
+					for j, f := range bd.Fields {
+						names[j] = f.Name
+					}
+					c.add(belayerr.UnmatchedSymbol(line, col, bd.Name+"."+parts[i], names))
+					return UnknownType()
+				}
+				typ = FromSyntax(field.Type)
+				if field.Taint {
+					typ = TaintOf(typ)
+				}
+				if tainted {
+					typ = TaintOf(typ)
+				}
+				continue
+			}
+			if tainted {
+				return TaintOf(UnknownType())
+			}
+			return UnknownType()
+		}
+		if td.Kind != "struct" {
 			if tainted {
 				return TaintOf(UnknownType())
 			}

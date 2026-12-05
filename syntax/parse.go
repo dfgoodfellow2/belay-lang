@@ -529,7 +529,18 @@ func (p *parser) parseForeign() *ForeignDecl {
 	if !p.want(TokArrow, "`->` and a return type") {
 		return nil
 	}
-	f.Return = p.parseType()
+	if p.peek().Kind == TokIdent && p.peek().Text == "body" {
+		p.next()
+		f.ResultBody = p.expectIdent("body schema name after `-> body`")
+		if p.err != nil {
+			return nil
+		}
+		// The declared return type is the opaque Row the schema shapes; the
+		// schema itself supplies per-field typing/taint (TF-2).
+		f.Return = &Type{Kind: TypeName, Name: "Row"}
+	} else {
+		f.Return = p.parseType()
+	}
 
 	// TF-1: the seam contract. Foreign declarations reuse the ordinary
 	// contract-line parse (requires/ensures citations).

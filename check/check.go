@@ -106,6 +106,9 @@ type CheckOptions struct {
 	// makes the checker collect f's own runloop declarations, so a standalone
 	// file resolves its own loops; a project passes the shared set.
 	LoopInboxes map[string]bool
+	// BodySchemas is the project-wide `body` schema table (TF-2). A structured
+	// foreign result (`-> body Schema`) is typed by its schema fields.
+	BodySchemas map[string]*syntax.BodyDecl
 	// Laws is the project-wide set of declared law names (TP-1). A runloop's
 	// optional `ensures <law>` resolves against it; a nil set collects f's own
 	// laws, so a standalone file resolves its own declarations and a project
@@ -212,6 +215,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if loopInboxes == nil {
 		loopInboxes = collectLoopInboxes(f.Decls)
 	}
+	bodySchemas := opts.BodySchemas
+	if bodySchemas == nil {
+		bodySchemas = collectBodySchemas(f.Decls)
+	}
 	laws := opts.Laws
 	if laws == nil {
 		laws = collectLaws(f.Decls)
@@ -237,6 +244,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		roleScope:     buildRoleScope(scopes),
 		rowsSchema:    rowsSchema,
 		loopInboxes:   loopInboxes,
+		bodySchemas:   bodySchemas,
 		laws:          laws,
 		sourcePath:    opts.SourcePath,
 		pinFS:         opts.PinFS,
@@ -423,6 +431,9 @@ type checker struct {
 	// loopInboxes is the set of declared runloop inbox heads (IT5-3a-iii).
 	// `LoopHandle<M>` is accepted only when M names one of them.
 	loopInboxes map[string]bool
+	// bodySchemas is the `body` schema table (TF-2), used to type a structured
+	// foreign result's fields (and their declared taint).
+	bodySchemas map[string]*syntax.BodyDecl
 	// laws is the declared law namespace the `ensures` clause resolves
 	// against (TP-1).
 	laws map[string]bool

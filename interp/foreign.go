@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -670,4 +671,86 @@ func probeUnshare() bool {
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
 	return cmd.Run() == nil
+}
+
+// validateForeignRow is the TF-2 shape belt: a structured foreign result must
+// match the declared body schema exactly. Missing, extra, or mistyped fields
+// are refused fail-closed with a path-named diagnostic (the bodyFieldErr shape),
+// before any consumer sees the value.
+func validateForeignRow(row *RowValue, bd *syntax.BodyDecl, path string, bodies map[string]*syntax.BodyDecl, line, col int, foreign string) *belayerr.Err {
+	if row == nil || bd == nil {
+		return belayerr.ForeignFailure(line, col, foreign, "decode result: no row/schema")
+	}
+	declared := make(map[string]bool, len(bd.Fields))
+	for _, f := range bd.Fields {
+		declared[f.Name] = true
+		p := f.Name
+		if path != "" {
+			p = path + "." + f.Name
+		}
+		v, ok := row.Fields[f.Name]
+		if !ok {
+			return belayerr.ForeignFailure(line, col, foreign,
+				"decode result: `"+p+"` is required; the JSON object is missing it",
+				"the declared result schema names every field")
+		}
+		if !foreignTypeOK(v, f.Type, bodies, p, line, col, foreign) {
+			return belayerr.ForeignFailure(line, col, foreign,
+				"decode result: `"+p+"` does not match its declared type `"+f.Type.String()+"`",
+				"the declared result schema is the seam's shape belt")
+		}
+	}
+	for k := range row.Fields {
+		if !declared[k] {
+			p := k
+			if path != "" {
+				p = path + "." + k
+			}
+			return belayerr.ForeignFailure(line, col, foreign,
+				"decode result: `"+p+"` is not a declared field",
+				"unknown keys are refused; the schema is closed")
+		}
+	}
+	return nil
+}
+
+// foreignTypeOK checks one value against one declared schema field type.
+func foreignTypeOK(v Value, t *syntax.Type, bodies map[string]*syntax.BodyDecl, path string, line, col int, foreign string) bool {
+	if t == nil {
+		return false
+	}
+	if t.Kind == syntax.TypeName && len(t.Args) > 0 && t.Name == "Tainted" {
+		return foreignTypeOK(v, t.Args[0], bodies, path, line, col, foreign)
+	}
+	if t.Kind == syntax.TypeName && len(t.Args) > 0 && t.Name == "List" {
+		lv, ok := v.(ListValue)
+		if !ok {
+			return false
+		}
+		for i, item := range lv {
+			if !foreignTypeOK(item, t.Args[0], bodies, path+"["+strconv.Itoa(i)+"]", line, col, foreign) {
+				return false
+			}
+		}
+		return true
+	}
+	if t.Kind != syntax.TypeName || len(t.Args) > 0 {
+		return false
+	}
+	switch t.Name {
+	case "Int":
+		_, ok := v.(IntValue)
+		return ok
+	case "String", "Time", "Timestamp", "Duration", "Url", "Bytes", "Json":
+		_, ok := v.(StringValue)
+		return ok
+	case "Bool":
+		_, ok := v.(BoolValue)
+		return ok
+	}
+	if bd := bodies[t.Name]; bd != nil {
+		rv, ok := v.(*RowValue)
+		return ok && validateForeignRow(rv, bd, path, bodies, line, col, foreign) == nil
+	}
+	return false
 }

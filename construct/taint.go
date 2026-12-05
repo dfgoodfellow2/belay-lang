@@ -265,18 +265,26 @@ type FuncSignature struct {
 // a trusted-tier foreign returns a clean value because the human audit bought
 // that. Foreign params are declared by us, so they are checked as written.
 type ForeignSig struct {
-	Name    string
-	Params  []Type
-	Return  Type
-	Trusted bool
+	Name       string
+	Params     []Type
+	Return     Type
+	Trusted    bool
+	ResultBody string
 }
 
-// ResultType is the type a call to the foreign produces.
+// ResultType is the type a call to the foreign produces. A structured result
+// (`-> body Schema`, TF-2) is typed by the schema name so field access can use
+// the schema's declared field types and per-field taint; an untrusted foreign
+// taints the whole result (and therefore every field) as before.
 func (f ForeignSig) ResultType() Type {
-	if f.Trusted {
-		return f.Return
+	ret := f.Return
+	if f.ResultBody != "" {
+		ret = Type{Text: f.ResultBody}
 	}
-	return TaintOf(f.Return)
+	if f.Trusted {
+		return ret
+	}
+	return TaintOf(ret)
 }
 
 // signatureOfFn builds a call signature from a declaration.
@@ -302,9 +310,10 @@ func foreignSigOf(d *syntax.ForeignDecl) ForeignSig {
 		return ForeignSig{}
 	}
 	sig := ForeignSig{
-		Name:    d.Name,
-		Return:  FromSyntax(d.Return),
-		Trusted: d.Trusted,
+		Name:       d.Name,
+		Return:     FromSyntax(d.Return),
+		Trusted:    d.Trusted,
+		ResultBody: d.ResultBody,
 	}
 	sig.Params = make([]Type, len(d.Params))
 	for i, p := range d.Params {

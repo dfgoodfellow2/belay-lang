@@ -169,7 +169,11 @@ func formatForeign(d *syntax.ForeignDecl) string {
 		lines = append(lines, "  bounds "+strings.Join(bounds, ", "))
 	}
 
-	lines = append(lines, "  ("+formatParams(d.Params)+") -> "+formatType(d.Return))
+	ret := formatType(d.Return)
+	if d.ResultBody != "" {
+		ret = "body " + d.ResultBody
+	}
+	lines = append(lines, "  ("+formatParams(d.Params)+") -> "+ret)
 	lines = append(lines, contractLines(d.Contracts)...)
 
 	if len(d.AcceptedRisk) > 0 {

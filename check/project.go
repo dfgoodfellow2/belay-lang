@@ -244,6 +244,16 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 			loopInboxes[head] = true
 		}
 	}
+	// TF-2: the project-wide body-schema table for structured foreign results.
+	bodySchemas := make(map[string]*syntax.BodyDecl)
+	for _, f := range prog.Files {
+		if f.AST == nil {
+			continue
+		}
+		for name, b := range collectBodySchemas(f.AST.Decls) {
+			bodySchemas[name] = b
+		}
+	}
 	// TP-1: the project-wide law namespace. A runloop's `ensures` may cite a
 	// law declared in another file of the same project.
 	laws := make(map[string]bool)
@@ -278,6 +288,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				Scopes:        prog.Scopes,
 				Rows:          prog.Rows,
 				LoopInboxes:   loopInboxes,
+				BodySchemas:   bodySchemas,
 				Laws:          laws,
 				SourcePath:    f.Name,
 				PinFS:         opts.PinFS,

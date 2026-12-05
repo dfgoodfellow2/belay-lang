@@ -429,6 +429,17 @@ func collectLoopInboxes(decls []syntax.Decl) map[string]bool {
 	return out
 }
 
+// collectBodySchemas returns the declared `body` schemas in decls (TF-2).
+func collectBodySchemas(decls []syntax.Decl) map[string]*syntax.BodyDecl {
+	out := make(map[string]*syntax.BodyDecl)
+	for _, d := range decls {
+		if b, ok := d.(*syntax.BodyDecl); ok && b != nil {
+			out[b.Name] = b
+		}
+	}
+	return out
+}
+
 // collectLaws returns the declared law names in decls (TP-1). A standalone
 // file resolves its own laws; a project passes the merged set so an `ensures`
 // clause can cite a law declared in another file.
