@@ -3361,6 +3361,9 @@ authority; the hint says so instead of suggesting a Principal.
 world with identity-required routes but no capability whose closure includes
 `Identity`.
 
+**`identity.verify` (AP-2a) — the demo's credential check.** The gym's `Identity`
+gains `verify(email: Tainted<String>, secret: Tainted<String>) -> Result<Principal<R>, AuthError>`: it resolves a seeded email and checks the secret constant-time, returning the verified `Principal`, with a miss (`AuthError.denied`) for a wrong secret or unknown email. This is the gym demo's **stand-in** for an app's real credential check — a real app verifies via its own store (a db lookup + its chosen hash) and never hands the kernel a password. `verify` is additive (the login contract is unchanged; the `login(p)` contract change is AP-2b), and it is implemented in all three backends: the gym (the seeded table), the audit-core foreign (`verify` op over `BELAY_AUTH_USERS`), and the compiled demo tier (`bel_dispatch`'s `identity` case over its seeded twin of the gym table). `AuthError` is reused rather than a new `IdentityError` (one identity-error idiom).
+
 ### The gym tier (deterministic users)
 
 The `demo` world provides `IdentityCapability: Identity`. Its implementation is

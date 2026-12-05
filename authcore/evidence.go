@@ -100,6 +100,31 @@ func findUser(users []User, email string) (int, bool) {
 
 // Login verifies a password and mints a session. An unknown email still runs
 // DummyVerify so the timing does not reveal account existence (design §2.11).
+// VerifyPrincipal performs the credential check WITHOUT minting a session: it
+// resolves the user and verifies the secret (constant-time), returning principal
+// evidence (status/subject/role/scope) on success and `denied` on a miss. It is
+// the auth-core backend's `verify` op (AP-2a) — the production counterpart of the
+// gym's seeded check.
+func VerifyPrincipal(users []User, email, secret string) Evidence {
+	idx, ok := findUser(users, email)
+	if !ok {
+		DummyVerify(secret)
+		return Evidence{Status: StatusDenied}
+	}
+	if !Verify(users[idx].Hash, secret) {
+		return Evidence{Status: StatusDenied}
+	}
+	u := users[idx]
+	return Evidence{
+		Status:     StatusOK,
+		Subject:    u.ID,
+		Role:       u.Role,
+		Scope:      u.Scope,
+		ScopeValue: u.Scope,
+		Provider:   "password",
+	}
+}
+
 func Login(users []User, store *SessionStore, email, secret string, ttl time.Duration) Evidence {
 	idx, ok := findUser(users, email)
 	if !ok {

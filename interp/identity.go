@@ -130,6 +130,22 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 			return nil, err
 		}
 		return g.login(session, email, secret), nil
+	case "verify":
+		// AP-2a: the demo's credential check. Resolve a seeded email AND check
+		// the secret (constant-time), returning the verified Principal. Wrong
+		// secret / unknown email -> AuthError.denied (the negative control).
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		email, err := argString(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		secret, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return g.verify(email, secret), nil
 	case "bind":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
@@ -221,6 +237,31 @@ func (g *Gym) login(_ SessionValue, email, secret string) Value {
 	}
 	g.sessions[s.ID] = s
 	return resultOK(s)
+}
+
+// verify is AP-2a's credential-check affordance: the gym demo's stand-in for an
+// app's real check (a db lookup + a hash verify). It resolves a seeded email and
+// compares the secret constant-time; a miss is AuthError.denied. The kernel's
+// login never sees passwords — a real app verifies via its own store, then calls
+// login with the verified Principal (AP-2b).
+func (g *Gym) verify(email, secret string) Value {
+	match := -1
+	for i, u := range SeededUsers() {
+		eqEmail := subtle.ConstantTimeCompare([]byte(email), []byte(u.Email))
+		eqSecret := subtle.ConstantTimeCompare([]byte(secret), []byte(u.Secret))
+		if eqEmail&eqSecret == 1 {
+			match = i
+		}
+	}
+	if match < 0 {
+		return resultErrAuth("denied")
+	}
+	u := SeededUsers()[match]
+	return resultOK(PrincipalValue{
+		Role:   u.Role,
+		User:   u.ID,
+		School: schoolForUser(u),
+	})
 }
 
 // ResolveSession looks a server-side session id up in this process's store.

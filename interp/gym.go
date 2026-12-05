@@ -667,7 +667,7 @@ func capabilityMethods(kind string) []string {
 	case "identity":
 		// M36a batch 2 declares the surface; batch 3 seeds the users and
 		// wires the deterministic login flow.
-		return []string{"bind", "login", "logout", "principal", "verify_csrf"}
+		return []string{"bind", "login", "logout", "principal", "verify", "verify_csrf"}
 	default:
 		return nil
 	}
@@ -737,6 +737,7 @@ func methodSignature(kind, method string) string {
 		// in batch 3; the signatures stay here so world verification and the
 		// diagnostic surface are honest today.
 		"identity.login":       "login(session, id, secret) -> Result<Session<R>, AuthError>",
+		"identity.verify":      "verify(email, secret) -> Result<Principal<R>, AuthError>",
 		"identity.bind":        "bind(evidence) -> Result<Principal<R>, AuthError>",
 		"identity.principal":   "principal(session) -> Result<Principal<R>, AuthError>",
 		"identity.verify_csrf": "verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>",

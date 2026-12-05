@@ -375,6 +375,16 @@ func BaseInterfaces() []*InterfaceDecl {
 						{Name: "secret", Type: taintedOf("String")},
 					},
 					Return: resultOfType(sessionOf("R"), "AuthError")},
+				// AP-2a: the credential-check affordance. The gym's stand-in for
+				// the app's real check (db lookup + hash verify): it resolves a
+				// seeded email AND checks the secret, returning the verified
+				// Principal (wrong secret / unknown email -> the AuthError).
+				{Name: "verify",
+					Params: []Param{
+						{Name: "email", Type: taintedOf("String")},
+						{Name: "secret", Type: taintedOf("String")},
+					},
+					Return: resultOfType(principalOf("R", "Read"), "AuthError")},
 				{Name: "bind",
 					Params: []Param{{Name: "evidence", Type: taintedOf("String")}},
 					Return: resultOfType(principalOf("R", "Read"), "AuthError")},

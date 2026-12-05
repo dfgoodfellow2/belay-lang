@@ -2272,6 +2272,56 @@ static char *bel_arg_path(bel_gym *g, const char *kind, const char *method,
 /* Capability field access and dispatch                                */
 /* ------------------------------------------------------------------ */
 
+/* AP-2a: the compiled demo's credential check. Mirrors interp.Gym.verify: a
+ * seeded email + secret resolve to a Principal (read). The production path is
+ * go.auth_core; this table is the compiled demo's stand-in (the Go SeededUsers
+ * table is its twin — the parity test pins them). login/logout/principal/
+ * verify_csrf remain AP-2b (not compiled yet). */
+static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
+                                 int nargs, int line, int col) {
+    static const struct {
+        const char *email;
+        const char *secret;
+        const char *role;
+        const char *user;
+        const char *school;
+    } seeds[] = {
+        {"student@demo.belay", "demo-student", "Student", "s1", "sch1"},
+        {"other@demo.belay", "demo-other", "Student", "s2", "sch1"},
+        {"teacher@demo.belay", "demo-teacher", "Teacher", "t1", "sch1"},
+        {"teacher2@demo.belay", "demo-teacher2", "Teacher", "t2", "sch2"},
+        {"admin@demo.belay", "demo-admin", "Admin", "a1", ""},
+    };
+    int i;
+    if (strcmp(method, "verify") == 0) {
+        const char *email;
+        const char *secret;
+        if (nargs != 2 || args[0].tag != BEL_STRING || args[1].tag != BEL_STRING) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.verify` expects `(email: String, secret: String)`", NULL, 0);
+        }
+        email = args[0].s == NULL ? "" : args[0].s;
+        secret = args[1].s == NULL ? "" : args[1].s;
+        for (i = 0; i < (int)(sizeof seeds / sizeof seeds[0]); i++) {
+            if (strcmp(email, seeds[i].email) == 0 &&
+                strcmp(secret, seeds[i].secret) == 0) {
+                bel_val p = bel_rt_principal_mint_session(g, seeds[i].role,
+                                                          seeds[i].user,
+                                                          seeds[i].school, 0, 0);
+                return bel_enum(NULL, "Result", "ok", 1, p);
+            }
+        }
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "AuthError", "denied", 0, bel_unit(NULL)));
+    }
+    bel_die("E_RUNTIME", line, col,
+            "`identity` method is not compiled yet (AP-2b)", NULL, 0);
+    (void)g;
+    (void)args;
+    (void)nargs;
+    return bel_unit(NULL);
+}
+
 static const char *bel_kind_methods(const char *kind) {
     if (strcmp(kind, "fs") == 0) return "delete, exists, list, read, write";
     if (strcmp(kind, "db") == 0) return "count, row, rows";
@@ -2279,6 +2329,7 @@ static const char *bel_kind_methods(const char *kind) {
     if (strcmp(kind, "random") == 0) return "int, next";
     if (strcmp(kind, "print") == 0) return "print, write";
     if (strcmp(kind, "audit") == 0) return "count, entries, record";
+    if (strcmp(kind, "identity") == 0) return "bind, login, logout, principal, verify, verify_csrf";
     return "";
 }
 
@@ -5042,6 +5093,9 @@ bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
     }
     if (strcmp(kind, "audit") == 0) {
         return bel_call_audit(g, method, args, nargs, line, col);
+    }
+    if (strcmp(kind, "identity") == 0) {
+        return bel_call_identity(g, method, args, nargs, line, col);
     }
     snprintf(msg, sizeof msg, "capability `%s` has no runtime", kind);
     bel_die("E_RUNTIME", line, col, msg, NULL, 0);

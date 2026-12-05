@@ -84,6 +84,23 @@ func (c *gymCap) callAuthCore(method string, args []Value, line, col int) (Value
 			ExpiresAt: coreRowInt(ev, "expires_at"),
 			Token:     coreRowString(ev, "token"),
 		}), nil
+	case "verify":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		email, err := argString(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		secret, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		ev, ferr := g.callCore("verify", email, secret, line, col)
+		if ferr != nil {
+			return nil, ferr
+		}
+		return g.principalFromEvidence(ev, line, col), nil
 	case "bind":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
