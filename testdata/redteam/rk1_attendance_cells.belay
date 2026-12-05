@@ -1,0 +1,21 @@
+module rk1_attendance_cells exposing ()
+# RK-1 acceptance: the attendance-cells shape — a Map keyed by a flat composite
+# record (row, col). `set` upserts on the structural key at its sorted position.
+type CellKey {
+  row: Int
+  col: Int
+}
+
+type Cell {
+  present: Bool
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let m: Map<CellKey, Cell> = [CellKey(row: 2, col: 1): Cell(present: false), CellKey(row: 1, col: 2): Cell(present: true)]
+  let _ = out.print(m.contains(CellKey(row: 1, col: 2)))
+  let _ = out.print(m.contains(CellKey(row: 9, col: 9)))
+  let updated = m.set(CellKey(row: 2, col: 1), Cell(present: true))
+  let _ = out.print(updated)
+  updated.len()
+}

@@ -1,0 +1,1 @@
+{"tool": "run", "expect": "ok", "stdout": "true\nfalse\n[CellKey{row: 1, col: 2}: Cell{present: true}, CellKey{row: 2, col: 1}: Cell{present: true}]\n2\n"}

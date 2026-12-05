@@ -174,6 +174,10 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 			"write `Principal<Student, "+t.Name+">` or `DbScope<Student, "+t.Name+">`"))
 		return
 	}
+	// RK-1: a Map key must be a scalar or a flat record of scalars.
+	if t.Name == "Map" && len(t.Args) >= 1 {
+		c.checkMapKeyType(c.typeFromSyntax(t.Args[0]), site.Line, site.Col)
+	}
 	resolved := known[t.Name]
 	if !resolved && len(t.Args) == 0 {
 		e := belayerr.UnknownTypeName(site.Line, site.Col, t.Name, candidates)

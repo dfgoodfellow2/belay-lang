@@ -3769,6 +3769,28 @@ static int bel_key_cmp(bel_val a, bel_val b) {
         return a.b ? 1 : -1;
     case BEL_UNIT:
         return 0;
+    case BEL_RECORD: {
+        /* RK-1: structural-lexicographic over declared fields, composing each
+         * field's own order. Records are stored with fields in declared order. */
+        int i, n;
+        if (b.tag != BEL_RECORD) {
+            return 0;
+        }
+        if (a.type_name != NULL && b.type_name != NULL &&
+            strcmp(a.type_name, b.type_name) != 0) {
+            return 0;
+        }
+        n = a.nfields < b.nfields ? a.nfields : b.nfields;
+        for (i = 0; i < n; i++) {
+            int c = bel_key_cmp(*a.fields[i].val, *b.fields[i].val);
+            if (c != 0) {
+                return c;
+            }
+        }
+        if (a.nfields < b.nfields) return -1;
+        if (a.nfields > b.nfields) return 1;
+        return 0;
+    }
     default:
         return 0;
     }
@@ -3841,6 +3863,31 @@ static int bel_key_eq(bel_val a, bel_val b) {
         return a.b == b.b;
     case BEL_UNIT:
         return 1;
+    case BEL_RECORD: {
+        /* RK-1: structural equality; a different record type is unequal even
+         * with matching field values. */
+        int i, j;
+        if (b.tag != BEL_RECORD || a.type_name == NULL || b.type_name == NULL ||
+            strcmp(a.type_name, b.type_name) != 0 || a.nfields != b.nfields) {
+            return 0;
+        }
+        for (i = 0; i < a.nfields; i++) {
+            int found = 0;
+            for (j = 0; j < b.nfields; j++) {
+                if (strcmp(a.fields[i].name, b.fields[j].name) == 0) {
+                    if (!bel_key_eq(*a.fields[i].val, *b.fields[j].val)) {
+                        return 0;
+                    }
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                return 0;
+            }
+        }
+        return 1;
+    }
     default:
         return 0;
     }

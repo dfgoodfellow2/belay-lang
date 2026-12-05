@@ -1,0 +1,18 @@
+module record_keys exposing ()
+# RK-1 differential: a flat record key in a Map — sorted structural-lexicographic
+# iteration, structural contains, upsert at the sorted position.
+type CellKey {
+  row: Int
+  col: Int
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let m: Map<CellKey, Int> = [CellKey(row: 2, col: 1): 21, CellKey(row: 1, col: 2): 12]
+  let _ = out.print(m)
+  let _ = out.print(m.contains(CellKey(row: 1, col: 2)))
+  let m2 = m.set(CellKey(row: 1, col: 2), 99)
+  let _ = out.print(m2)
+  let _ = out.print(m.set(CellKey(row: 1, col: 1), 11))
+  m.len()
+}

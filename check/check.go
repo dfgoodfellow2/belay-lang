@@ -1879,12 +1879,57 @@ func (c *checker) checkList(fs *FunctionSummary, scope *Scope, x *syntax.ListExp
 	return expected
 }
 
+// isScalarKeyType reports whether head is in the Map key scalar domain (R3d).
+func isScalarKeyType(head string) bool {
+	switch head {
+	case "Int", "String", "Bool", "Atom", "Unit", "Decimal":
+		return true
+	}
+	return false
+}
+
+// checkMapKeyType admits a Map key type: a scalar, or a declared flat record
+// whose every field is a scalar (one level). A nested record/list/map field is
+// refused naming the field and the one-level boundary (R3d).
+func (c *checker) checkMapKeyType(t Type, line, col int) {
+	if t.Unknown {
+		return
+	}
+	head := typeHead(t.Text)
+	if isScalarKeyType(head) {
+		return
+	}
+	td := c.types[head]
+	if td == nil || td.Kind != "struct" {
+		e := belayerr.TypeMismatch(line, col, t.String(), "a scalar or flat-record map key", line, col)
+		e.Hints = append(e.Hints,
+			"map keys are scalars (Int/String/Bool/Atom/Unit/Decimal) or a flat record of those (R3d)",
+			"a record key must be a declared `type` with scalar fields, one level")
+		c.add(e)
+		return
+	}
+	for _, f := range td.Fields {
+		if !isScalarKeyType(typeHead(f.Type.String())) {
+			e := belayerr.TypeMismatch(line, col, f.Type.String(), "a scalar key field", line, col)
+			e.Hints = append(e.Hints,
+				"record key `"+td.Name+"` field `"+f.Name+"` is `"+f.Type.String()+"`",
+				"a key record is ONE level of scalars (Int/String/Bool/Atom/Unit/Decimal); nested records/lists/maps are refused (R3d)")
+			c.add(e)
+			return
+		}
+	}
+}
+
 // checkMap checks a map literal against the expected type. Keys and values are
 // full body expressions; a mixed key or value type is an element-wise E_TYPE.
 // Insertion order is preserved by the runtime, so the literal is deterministic
 // data. With no expected type the literal is E_TYPE with the annotate hint.
 func (c *checker) checkMap(fs *FunctionSummary, scope *Scope, x *syntax.MapExpr, expected Type) Type {
 	wk, wv, ok := expected.MapKeyVal()
+	if ok {
+		// RK-1: the key type must be a scalar or a flat record of scalars.
+		c.checkMapKeyType(wk, x.Line, x.Col)
+	}
 	if !ok {
 		if expected.Unknown {
 			c.add(collectionNeedsType(x.Line, x.Col))

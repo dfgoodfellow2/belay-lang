@@ -439,12 +439,26 @@ func keyCompare(a, b Value) int {
 		return 1
 	case UnitValue:
 		return 0
+	case *RecordValue:
+		// RK-1: a flat record key orders by structural-lexicographic compare
+		// over its declared fields, each field's own canonical order. Different
+		// record types never compare (keys are homogeneous per map).
+		bv, ok := b.(*RecordValue)
+		if !ok || av.Type != bv.Type {
+			return 0
+		}
+		for _, name := range av.Order {
+			if c := keyCompare(av.Fields[name], bv.Fields[name]); c != 0 {
+				return c
+			}
+		}
+		return 0
 	}
 	return 0
 }
 
-// keyEqual compares two map keys. It is deliberately narrower than
-// equalValues: only scalar keys are supported.
+// keyEqual compares two map keys: scalars by value, records structurally (same
+// type required, fields equal field-by-field).
 func keyEqual(a, b Value) bool {
 	switch av := a.(type) {
 	case IntValue:
@@ -462,6 +476,20 @@ func keyEqual(a, b Value) bool {
 	case UnitValue:
 		_, ok := b.(UnitValue)
 		return ok
+	case *RecordValue:
+		// RK-1: structural equality; a different record type is unequal even
+		// with matching field values.
+		bv, ok := b.(*RecordValue)
+		if !ok || av == nil || bv == nil || av.Type != bv.Type || len(av.Fields) != len(bv.Fields) {
+			return false
+		}
+		for name, f := range av.Fields {
+			bf, ok := bv.Fields[name]
+			if !ok || !keyEqual(f, bf) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

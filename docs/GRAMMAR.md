@@ -716,12 +716,24 @@ Rules:
    which dedupes into **sorted key order** (the Map semantic): a duplicate is
    dropped and the unique elements follow the key's canonical order. The verbs are `contains(e: T) -> Bool`,
    `insert(e: T) -> Set<T>` (immutable — returns a new set; inserting a present
-   element is a no-op), `len() -> Int`, and `to_list() -> List<T>` (insertion
+   element is a no-op), `len() -> Int`, and `to_list() -> List<T>` (sorted key
    order). Elements are the Map key domain (scalars: `Int`, `String`, `Bool`,
    `Atom`, `Unit`); composite/record elements ride the typed-keys design (R3d).
    `union`/`intersect` are a **named future** (views before set-algebra). A set
    is not wire/event-bindable, and the compiled tier carries a thin `BEL_SET`
    tag whose ops delegate to the map helpers.
+5b. **Record keys (RK-1).** A Map key may be a **flat record of scalar fields**
+   (`Int`, `String`, `Bool`, `Atom`, `Unit`, `Decimal`) — one level; a record
+   containing a record/list/map field is refused (`E_TYPE` naming the field and
+   the one-level boundary). Record keys are compared **structurally** (same
+   declared type and equal fields; a different record type is unequal even with
+   matching values), and under the sorted Map semantic they order by
+   **structural-lexicographic** compare over their declared fields, each field's
+   own canonical order. `set(key, cell)` upserts at the sorted position. Record
+   key claims prove on the constructed-field route (constant key fields). This
+   is the composite-key idiom (the attendance-cells shape). Option 3 — a
+   binary-search lookup on the now-ordered substrate — remains a named future,
+   trigger-gated on a measured consumer.
 6. **Comprehensions.** `[expr for x in xs where cond]` iterates `xs` (which
    must be `List<T>`), binds `x: T`, optionally filters with `cond`, and
    produces `List<U>` where `U` is `expr`'s type. The `where` filter is a Bool
