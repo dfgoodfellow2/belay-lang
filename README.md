@@ -1119,6 +1119,10 @@ integration surface — where compiler-checked authority is the deciding factor.
 Go remains the right default everywhere else. Speed alone never beats an
 ecosystem; speed plus proof can, in that class.
 
+## License
+
+Apache-2.0. See `LICENSE` and `NOTICE`.
+
 ## Status: M36b (scoped identity + the world blanket)
 
 | Piece | State |

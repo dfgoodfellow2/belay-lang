@@ -1,0 +1,17 @@
+Belay
+Copyright 2026 Dfg2 (contact@belay-lang.dev)
+
+This product includes the following third-party components in its compiled
+serve-tier trusted computing base. The exact revisions and hashes are recorded
+in docs/VENDORED.md.
+
+Monocypher
+Copyright (c) 2017-2023 Loup Vaillant and contributors
+BSD-2-Clause
+https://github.com/LoupVaillant/Monocypher
+
+picohttpparser
+Copyright (c) 2009-2014 Kazuho Oku, Tokuhiro Matsuno, Daisuke Murase,
+                     Shigeo Mitsunari
+MIT
+https://github.com/h2o/picohttpparser
