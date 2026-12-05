@@ -476,6 +476,78 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 	if err != nil {
 		return nil, err
 	}
+	// NT-2: Interval arithmetic — outward rounding (the containment law). `+`/
+	// `-` are componentwise and exact at the same scale; `*` takes the four
+	// products' min/max at the composed scale; `/` takes the four quotients'
+	// outward (floor/ceil) hull, refusing a divisor that straddles zero. The
+	// checker has already enforced same-scale Interval operands.
+	if li, lok := l.(IntervalValue); lok {
+		ri, rok := r.(IntervalValue)
+		if !rok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Interval", r)
+		}
+		if li.Lo.Scale != li.Hi.Scale || ri.Lo.Scale != ri.Hi.Scale || li.Lo.Scale != ri.Lo.Scale {
+			return nil, belayerr.Runtime(x.Line, x.Col, "internal: Interval scales differ at runtime (checker-guaranteed)")
+		}
+		switch x.Op {
+		case "+":
+			return IntervalValue{
+				Lo: DecimalValue{N: int64(uint64(li.Lo.N) + uint64(ri.Lo.N)), Scale: li.Lo.Scale},
+				Hi: DecimalValue{N: int64(uint64(li.Hi.N) + uint64(ri.Hi.N)), Scale: li.Hi.Scale},
+			}, nil
+		case "-":
+			return IntervalValue{
+				Lo: DecimalValue{N: int64(uint64(li.Lo.N) - uint64(ri.Hi.N)), Scale: li.Lo.Scale},
+				Hi: DecimalValue{N: int64(uint64(li.Hi.N) - uint64(ri.Lo.N)), Scale: li.Hi.Scale},
+			}, nil
+		case "*":
+			p1 := intervalMulDec(li.Lo, ri.Lo)
+			p2 := intervalMulDec(li.Lo, ri.Hi)
+			p3 := intervalMulDec(li.Hi, ri.Lo)
+			p4 := intervalMulDec(li.Hi, ri.Hi)
+			lo, hi := p1, p1
+			for _, p := range []DecimalValue{p2, p3, p4} {
+				if p.N < lo.N {
+					lo = p
+				}
+				if p.N > hi.N {
+					hi = p
+				}
+			}
+			return IntervalValue{Lo: lo, Hi: hi}, nil
+		case "/":
+			if ri.Lo.N <= 0 && ri.Hi.N >= 0 {
+				return nil, belayerr.IntervalZeroDivisor(x.Line, x.Col)
+			}
+			loN, hiN := int64(0), int64(0)
+			first := true
+			for _, num := range []DecimalValue{li.Lo, li.Hi} {
+				for _, den := range []DecimalValue{ri.Lo, ri.Hi} {
+					f := decimalFloorDiv(num.N, den.N, num.Scale)
+					c := decimalCeilDiv(num.N, den.N, num.Scale)
+					if first || f < loN {
+						loN = f
+					}
+					if first || c > hiN {
+						hiN = c
+					}
+					first = false
+				}
+			}
+			return IntervalValue{
+				Lo: DecimalValue{N: loN, Scale: li.Lo.Scale},
+				Hi: DecimalValue{N: hiN, Scale: li.Hi.Scale},
+			}, nil
+		case "==", "!=":
+			eq := li.Lo == ri.Lo && li.Hi == ri.Hi
+			if x.Op == "==" {
+				return BoolValue(eq), nil
+			}
+			return BoolValue(!eq), nil
+		default:
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Interval", l)
+		}
+	}
 	// NT-1: Decimal arithmetic. Values carry their scale; the checker has
 	// already enforced scale agreement/composition.
 	if ld, lok := l.(DecimalValue); lok {
@@ -800,19 +872,27 @@ func (in *Interp) evalBaseConditionValue(env *Env, x *syntax.CallBodyExpr, base 
 // meaning. The comparison is the pinned `<` over Int and String; the selection
 // matches the C helper (`min` returns b on equality, `max` returns a).
 func (in *Interp) evalScalarBuiltin(name string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err, bool) {
-	if name != "min" && name != "max" {
+	if name != "min" && name != "max" && name != "interval" && name != "wide_div" {
 		return nil, nil, false
 	}
 	if len(argExprs) != 2 {
 		return nil, belayerr.Runtime(line, col,
 			"`"+name+"` expects 2 arguments, got "+strconv.Itoa(len(argExprs)), []string{
-				"`" + name + "` is the total scalar pair: `" + name + "(a, b)`",
-				"both arguments must have the same Ordered type (Int or String)",
+				"`" + name + "` takes exactly two arguments",
+				"`interval(lo, hi)` builds an Interval; `wide_div(a, b)` encloses a quotient",
 			}...), true
 	}
 	args, err := in.evalArgs(env, argExprs)
 	if err != nil {
 		return nil, err, true
+	}
+	if name == "interval" {
+		v, ierr := intervalCtor(args, line, col)
+		return v, ierr, true
+	}
+	if name == "wide_div" {
+		v, werr := wideDiv(args, line, col)
+		return v, werr, true
 	}
 	less, oerr := orderLess(args[0], args[1], line, col)
 	if oerr != nil {
@@ -1025,6 +1105,9 @@ func (in *Interp) opTypeError(line, col int, op, want string, got Value) *belaye
 // not, because structural equality over them is not pinned in v1.
 func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 	switch lv := l.(type) {
+	case IntervalValue:
+		rv, ok := r.(IntervalValue)
+		return ok && lv.Lo == rv.Lo && lv.Hi == rv.Hi, nil
 	case DecimalValue:
 		rv, ok := r.(DecimalValue)
 		return ok && lv.N == rv.N && lv.Scale == rv.Scale, nil
@@ -1726,4 +1809,92 @@ func parseDecimalLiteral(text string) (int64, int, bool) {
 		return 0, 0, false
 	}
 	return n, scale, true
+}
+
+// intervalMulDec multiplies two scaled Decimals exactly; the scales compose.
+func intervalMulDec(a, b DecimalValue) DecimalValue {
+	return DecimalValue{N: int64(uint64(a.N) * uint64(b.N)), Scale: a.Scale + b.Scale}
+}
+
+// decimalPow10 is 10^n with the same wrap semantics as decimalDiv's scaling
+// loop, so the interval tier matches the Decimal tier exactly.
+func decimalPow10(n int) int64 {
+	pow := int64(1)
+	for i := 0; i < n; i++ {
+		pow *= 10
+	}
+	return pow
+}
+
+// decimalFloorDiv returns floor(a * 10^scale / b): the lower directed rounding
+// of the exact quotient a/b represented at the given scale.
+func decimalFloorDiv(a, b int64, scale int) int64 {
+	num := int64(uint64(a) * uint64(decimalPow10(scale)))
+	q := num / b
+	r := num % b
+	if r != 0 && ((r < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
+
+// decimalCeilDiv returns ceil(a * 10^scale / b): the upper directed rounding.
+func decimalCeilDiv(a, b int64, scale int) int64 {
+	num := int64(uint64(a) * uint64(decimalPow10(scale)))
+	q := num / b
+	r := num % b
+	if r != 0 && ((r < 0) == (b < 0)) {
+		q++
+	}
+	return q
+}
+
+// intervalCtor builds an Interval from two same-scale Decimals. It is the only
+// way an Interval exists; lo > hi is a programming error (v1 intervals are never
+// empty by construction — a computed empty interval needs solving ops).
+func intervalCtor(args []Value, line, col int) (Value, *belayerr.Err) {
+	lo, ok := args[0].(DecimalValue)
+	hi, ok2 := args[1].(DecimalValue)
+	if !ok || !ok2 {
+		return nil, belayerr.Runtime(line, col,
+			"`interval` expects two Decimal endpoints, got "+TypeName(args[0])+" and "+TypeName(args[1]),
+			"interval(lo, hi) builds an honest enclosure from two same-scale Decimals")
+	}
+	if lo.Scale != hi.Scale {
+		return nil, belayerr.Runtime(line, col,
+			"`interval` endpoints must share one scale",
+			"convert explicitly with `d.to_scale(n)`")
+	}
+	if lo.N > hi.N {
+		return nil, belayerr.IntervalBounds(line, col,
+			renderDecimal(lo.N, lo.Scale), renderDecimal(hi.N, hi.Scale))
+	}
+	return IntervalValue{Lo: lo, Hi: hi}, nil
+}
+
+// wideDiv returns the guaranteed enclosure of the exact quotient a/b at the
+// operands' scale: [floor, ceil] of a*10^s/b. This is the explicit escalation —
+// a Decimal division the program declares it wants bounded, never ambient.
+func wideDiv(args []Value, line, col int) (Value, *belayerr.Err) {
+	a, ok := args[0].(DecimalValue)
+	b, ok2 := args[1].(DecimalValue)
+	if !ok || !ok2 {
+		return nil, belayerr.Runtime(line, col,
+			"`wide_div` expects two Decimal arguments, got "+TypeName(args[0])+" and "+TypeName(args[1]),
+			"wide_div(a, b) returns the enclosure of the exact quotient")
+	}
+	if a.Scale != b.Scale {
+		return nil, belayerr.Runtime(line, col,
+			"`wide_div` arguments must share one scale",
+			"convert explicitly with `d.to_scale(n)`")
+	}
+	if b.N == 0 {
+		return nil, belayerr.Runtime(line, col, "division by zero", "the divisor evaluated to 0")
+	}
+	lo := decimalFloorDiv(a.N, b.N, a.Scale)
+	hi := decimalCeilDiv(a.N, b.N, a.Scale)
+	return IntervalValue{
+		Lo: DecimalValue{N: lo, Scale: a.Scale},
+		Hi: DecimalValue{N: hi, Scale: a.Scale},
+	}, nil
 }

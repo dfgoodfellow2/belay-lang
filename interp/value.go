@@ -152,6 +152,14 @@ type DecimalValue struct {
 	Scale int
 }
 
+// IntervalValue is an NT-2 honest enclosure: two same-scale Decimals, Lo <= Hi.
+// It is not wire-bindable (intervals are for computation, not events); it exists
+// so a computed value carries a guaranteed containment (the tier's invariant).
+type IntervalValue struct {
+	Lo DecimalValue
+	Hi DecimalValue
+}
+
 // StringValue is a Belay string.
 type StringValue string
 
@@ -295,6 +303,7 @@ type RegionBufValue struct {
 
 func (IntValue) isValue()        {}
 func (DecimalValue) isValue()    {}
+func (IntervalValue) isValue()   {}
 func (StringValue) isValue()     {}
 func (AtomValue) isValue()       {}
 func (BoolValue) isValue()       {}
@@ -406,6 +415,8 @@ func Render(v Value) string {
 		return strconv.FormatInt(int64(x), 10)
 	case DecimalValue:
 		return renderDecimal(x.N, x.Scale)
+	case IntervalValue:
+		return "[" + renderDecimal(x.Lo.N, x.Lo.Scale) + ", " + renderDecimal(x.Hi.N, x.Hi.Scale) + "]"
 	case StringValue:
 		return Quote(string(x))
 	case AtomValue:
@@ -517,6 +528,12 @@ func writeJSONValue(b *strings.Builder, v Value) {
 		b.WriteString(strconv.FormatInt(int64(x), 10))
 	case DecimalValue:
 		b.WriteString(renderDecimal(x.N, x.Scale))
+	case IntervalValue:
+		b.WriteByte('[')
+		b.WriteString(renderDecimal(x.Lo.N, x.Lo.Scale))
+		b.WriteString(", ")
+		b.WriteString(renderDecimal(x.Hi.N, x.Hi.Scale))
+		b.WriteByte(']')
 	case BoolValue:
 		if bool(x) {
 			b.WriteString("true")
@@ -685,6 +702,8 @@ func TypeName(v Value) string {
 		return "Int"
 	case DecimalValue:
 		return "Decimal"
+	case IntervalValue:
+		return "Interval"
 	case StringValue:
 		return "String"
 	case AtomValue:

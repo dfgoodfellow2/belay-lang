@@ -1251,6 +1251,31 @@ func ClaimViolated(line, col int, typ, field, claim string) *Err {
 		})
 }
 
+// IntervalBounds builds the check-time refusal for `interval(lo, hi)` when the
+// lower endpoint is greater than the upper: v1 intervals are never empty by
+// construction. A programming error (lo > hi) is distinct from a computed
+// empty interval, which cannot arise until solving ops exist.
+func IntervalBounds(line, col int, lo, hi string) *Err {
+	return newErr(EClaim, line, col,
+		"interval lower bound "+lo+" exceeds upper bound "+hi, []string{
+			"an interval is `interval(lo, hi)` with lo <= hi; v1 intervals are never empty by construction",
+			"a computed empty interval (no solution) needs solving ops, which v1 does not have",
+			"swap the endpoints, or compute the bound with `wide_div(a, b)`",
+		})
+}
+
+// IntervalZeroDivisor builds the refusal for dividing by an interval that
+// straddles zero: v1 has no honest enclosure shape for it (the empty-interval
+// proof waits for computation/solving ops).
+func IntervalZeroDivisor(line, col int) *Err {
+	return newErr(EType, line, col,
+		"interval division by a divisor containing zero is refused", []string{
+			"a divisor interval [lo, hi] with lo <= 0 <= hi has no v1 enclosure",
+			"narrow the divisor so it does not straddle zero, or divide pointwise with Decimal",
+			"zero-crossing division and the empty-interval proof are named follow-ups",
+		})
+}
+
 // Construction builds an E_TYPE diagnostic for a malformed memberwise
 // construction: a missing field, an unknown field, a duplicate field, or a
 // positional argument where named fields are required.

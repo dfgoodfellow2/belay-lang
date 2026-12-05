@@ -777,7 +777,7 @@ func (t *Type) String() string {
 			for i, a := range t.Args {
 				// Decimal's type argument is an Int scale, not a type literal:
 				// render it unquoted (`Decimal<2>`).
-				if t.Name == "Decimal" && a.Kind == TypeLiteral {
+				if (t.Name == "Decimal" || t.Name == "Interval") && a.Kind == TypeLiteral {
 					parts[i] = a.Lit
 				} else {
 					parts[i] = a.String()

@@ -156,6 +156,19 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 				"refusing to emit C whose filesystem authority would differ from `belay run`",
 				"run the program with `belay run --fs-real`, or remove the fs_root declaration")
 		}
+
+		// NT-2a: the Decimal-endpoint Interval tier is check/interp-ready, but
+		// the C tier lands in NT-2b. Refuse before lowering rather than emit C
+		// whose interval semantics would differ from `belay run` (the house
+		// no-silent-check-green/build-red rule).
+		if where, ok := intervalUse(pf.Src); ok {
+			return "", belayerr.Build(1, 1,
+				"Interval is a later chain link (the C tier does not lower it yet, NT-2b)",
+				"the checker and interpreter understand `Interval<scale>`; the compiled tier lands next",
+				"Interval use: "+where,
+				"refusing to emit C whose interval semantics would differ from `belay run`",
+				"run the program with `belay run`, or wait for the Interval C tier")
+		}
 	}
 
 	for _, fn := range prog.Order {
@@ -2078,4 +2091,25 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 		return bodyExprPos(x.Inner)
 	}
 	return 1, 1
+}
+
+// intervalUse reports whether src uses the Decimal-endpoint Interval tier: an
+// `Interval` type token, or a call to the escalation builtins `interval(...)`/
+// `wide_div(...)`. The NT-2a build guard; removed when the NT-2b C tier lands.
+func intervalUse(src []byte) (string, bool) {
+	lx := syntax.NewLexer(src)
+	var prev syntax.Token
+	for {
+		t := lx.Next()
+		if t.Kind == syntax.TokEOF {
+			return "", false
+		}
+		if t.Kind == syntax.TokIdent && t.Text == "Interval" {
+			return "Interval type", true
+		}
+		if t.Kind == syntax.TokLParen && (prev.Text == "interval" || prev.Text == "wide_div") {
+			return "`" + prev.Text + "`", true
+		}
+		prev = t
+	}
 }

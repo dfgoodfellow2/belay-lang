@@ -575,7 +575,7 @@ func (c *checker) typeFromSyntax(t *syntax.Type) Type {
 			// NT-1: Decimal's type argument is an Int scale, not a type
 			// literal: it must render unquoted (`Decimal<2>`), matching
 			// syntax.Type.String.
-			if t.Name == "Decimal" && a.Kind == syntax.TypeLiteral {
+			if (t.Name == "Decimal" || t.Name == "Interval") && a.Kind == syntax.TypeLiteral {
 				args[i] = a.Lit
 				continue
 			}
@@ -1358,6 +1358,47 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 	lt := c.checkExpr(fs, scope, x.Left, UnknownType(), "left operand of `"+x.Op+"`")
 	rt := c.checkExpr(fs, scope, x.Right, UnknownType(), "right operand of `"+x.Op+"`")
 
+	// NT-2: Interval arithmetic is componentwise over same-scale endpoints.
+	// `+`/`-` are exact; `*` composes scales (the four products' min/max);
+	// `/` keeps the left scale and is refused at runtime when the divisor
+	// straddles zero. Structural `==`/`!=` compare both endpoints. Mixing
+	// scales, or Interval with a non-Interval, is E_TYPE.
+	ils, ilok := intervalScale(lt)
+	irs, irok := intervalScale(rt)
+	if ilok || irok {
+		badInterval := func() {
+			line, col := exprPos(x.Right)
+			e := belayerr.TypeMismatch(line, col, rt.String(), lt.String(), x.Line, x.Col)
+			e.Hints = append(e.Hints,
+				"Interval arithmetic requires same-scale Interval operands",
+				"an Interval's endpoints share one scale; build one with `interval(lo, hi)`")
+			c.add(e)
+		}
+		switch x.Op {
+		case "+", "-", "/":
+			if ilok && irok && ils == irs {
+				return lt
+			}
+			badInterval()
+			return UnknownType()
+		case "*":
+			if ilok && irok && ils == irs {
+				return Type{Text: fmt.Sprintf("Interval<%d>", ils+irs)}
+			}
+			badInterval()
+			return UnknownType()
+		case "==", "!=":
+			if ilok && irok && ils == irs {
+				return BoolType()
+			}
+			badInterval()
+			return UnknownType()
+		default:
+			badInterval()
+			return UnknownType()
+		}
+	}
+
 	// NT-1: Decimal arithmetic is scale-directed. Same-scale +/- and same-scale
 	// comparisons are Int comparisons on the scaled value; * composes scales;
 	// division keeps the left scale under the declared policy. Mixing scales
@@ -1476,6 +1517,22 @@ func isStringType(t Type) bool {
 // decimalScale extracts `Decimal<n>`'s type-level scale (NT-1).
 func decimalScale(t Type) (int, bool) {
 	if t.Unknown || typeHead(t.Text) != "Decimal" {
+		return 0, false
+	}
+	args := t.TypeArgs()
+	if len(args) != 1 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(args[0]))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// intervalScale extracts `Interval<n>`'s type-level scale (NT-2).
+func intervalScale(t Type) (int, bool) {
+	if t.Unknown || typeHead(t.Text) != "Interval" {
 		return 0, false
 	}
 	args := t.TypeArgs()
@@ -3289,6 +3346,71 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 // call. checkBuiltinCall reaches it from a direct receiver; checkChainedMethod
 // reaches it from a resolved field path (`r.xs.len()`), so both spellings share
 // one method dictionary.
+// checkIntervalBuiltin types the explicit escalation constructors (NT-2):
+// `interval(lo, hi)` builds an Interval from two same-scale Decimals, and
+// `wide_div(a, b)` returns the guaranteed enclosure of the exact quotient. A
+// Decimal op never silently becomes an Interval; the program names the
+// escalation. Mixing scales, or non-Decimal arguments, is E_TYPE.
+func (c *checker) checkIntervalBuiltin(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string) (Type, bool) {
+	if len(x.Args) != 2 {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			strconv.Itoa(len(x.Args))+" argument(s)", "2 argument(s)", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+name+"` takes exactly two arguments",
+			"`interval(lo, hi)` builds an Interval; `wide_div(a, b)` encloses a quotient")
+		c.add(e)
+		return UnknownType(), true
+	}
+	a := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "first argument to `"+name+"`")
+	b := c.checkExpr(fs, scope, x.Args[1], UnknownType(), "second argument to `"+name+"`")
+	as, aok := decimalScale(a)
+	bs, bok := decimalScale(b)
+	if !aok || !bok {
+		e := belayerr.TypeMismatch(x.Line, x.Col,
+			a.String()+" and "+b.String(), "two Decimal<s> arguments", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+name+"` is the interval escalation over Decimal endpoints",
+			"compute an enclosure: `wide_div(a, b)` returns Interval<s>")
+		c.add(e)
+		return UnknownType(), true
+	}
+	if as != bs {
+		e := belayerr.TypeMismatch(x.Line, x.Col, b.String(), a.String(), x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"`"+name+"` requires both Decimals to share one scale",
+			"convert explicitly with `d.to_scale(n)`")
+		c.add(e)
+		return UnknownType(), true
+	}
+	if name == "interval" {
+		if lo, ok := decimalLiteralValue(x.Args[0]); ok {
+			if hi, ok2 := decimalLiteralValue(x.Args[1]); ok2 && lo > hi {
+				c.add(belayerr.IntervalBounds(x.Line, x.Col,
+					syntax.RenderBodyExpr(x.Args[0]), syntax.RenderBodyExpr(x.Args[1])))
+			}
+		}
+	}
+	fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: name, Line: x.Line, Col: x.Col})
+	return Type{Text: fmt.Sprintf("Interval<%d>", as)}, true
+}
+
+// decimalLiteralValue returns the scaled Int of a `1.25` body literal, at its
+// smallest fitting scale. ok is false for a non-literal or malformed literal.
+func decimalLiteralValue(e syntax.BodyExpr) (int64, bool) {
+	lit, ok := unparen(e).(*syntax.LitBodyExpr)
+	if !ok || lit.Kind != syntax.LitDecimal {
+		return 0, false
+	}
+	dot := strings.IndexByte(lit.Text, '.')
+	if dot < 0 {
+		n, err := strconv.ParseInt(lit.Text, 10, 64)
+		return n, err == nil
+	}
+	digits := lit.Text[:dot] + lit.Text[dot+1:]
+	n, err := strconv.ParseInt(digits, 10, 64)
+	return n, err == nil
+}
+
 // checkScalarBuiltinCall resolves the free scalar built-ins `min(a, b)` and
 // `max(a, b)` (EG-3). A declared fn/local of the same spelling wins before this
 // point, so the builtin never shadows program meaning. The pair is total and
@@ -3296,6 +3418,9 @@ func (c *checker) checkBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.
 // String's byte-lexicographic `<`. The summary claims are recorded once per
 // family (the at_most pattern) and decided by the two-case total-order split.
 func (c *checker) checkScalarBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string) (Type, bool) {
+	if name == "interval" || name == "wide_div" {
+		return c.checkIntervalBuiltin(fs, scope, x, name)
+	}
 	if name != "min" && name != "max" {
 		return UnknownType(), false
 	}

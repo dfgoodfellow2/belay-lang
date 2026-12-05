@@ -28,7 +28,7 @@ func (c *checker) signatureTypeNames(typeParams []syntax.TypeParam) []string {
 		}
 	}
 	add("Int", "String", "Bool", "Atom", "Unit", "List", "Map",
-		"Tainted", "Validated", "Decimal")
+		"Tainted", "Validated", "Decimal", "Interval")
 	add(syntax.BaseTypeNames()...)
 	for _, tp := range typeParams {
 		add(tp.Name)

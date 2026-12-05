@@ -1841,7 +1841,7 @@ func (p *parser) parseTypeAtom() *Type {
 		case TokLT:
 			p.next()
 			typ.Style = ArgsAngle
-			if typ.Name == "Decimal" && p.peek().Kind == TokInt {
+			if (typ.Name == "Decimal" || typ.Name == "Interval") && p.peek().Kind == TokInt {
 				// NT-1: `Decimal<2>` carries its scale as an Int argument, not a
 				// type. Only the Decimal head admits an Int here; every other
 				// head keeps the type-only argument grammar.

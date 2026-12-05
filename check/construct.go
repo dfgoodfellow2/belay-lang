@@ -487,6 +487,23 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 			return UnknownType()
 		}
 		if td == nil {
+			// NT-2: an Interval exposes its Decimal endpoints. The component
+			// type is the endpoint's scale, so `iv.lo`/`iv.hi` flow as Decimals.
+			if is, ok := intervalScale(typ); ok {
+				switch parts[i] {
+				case "lo", "hi":
+					comp := Type{Text: fmt.Sprintf("Decimal<%d>", is)}
+					if tainted {
+						comp = TaintOf(comp)
+					}
+					typ = comp
+					continue
+				default:
+					c.add(belayerr.UnmatchedSymbol(line, col,
+						"Interval."+parts[i], []string{"lo", "hi"}))
+					return UnknownType()
+				}
+			}
 			// TF-2: a structured foreign result is typed by its declared body
 			// schema. Field access uses the schema's types; a tainted field
 			// (or a tainted whole result) stays Tainted.

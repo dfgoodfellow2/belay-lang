@@ -606,6 +606,14 @@ func (p *claimant) linClaim(e syntax.Expr, bind map[string]syntax.BodyExpr) linT
 			if v, ok := bind[x.Name]; ok {
 				return p.linBody(v)
 			}
+			// NT-2: a claim that names an Interval endpoint of a constructed
+			// field (`iv.lo`/`iv.hi`) inlines to the concrete Decimal endpoint
+			// when the bound value is `interval(<literal>, <literal>)`. The two
+			// endpoints share a scale, so comparing their scaled Ints is the
+			// Decimal comparison — the constant comparison decides the claim.
+			if t, ok := intervalEndpointConst(bind, x.Name); ok {
+				return t
+			}
 		}
 		p.addFieldInvariant(x.Name)
 		return varTerm(x.Name)
@@ -938,4 +946,41 @@ func accessPath(e syntax.BodyExpr) (string, bool) {
 		return recv + "." + x.Name, true
 	}
 	return "", false
+}
+
+// intervalEndpointConst resolves a dotted claim name `X.lo`/`X.hi` when `X` is
+// bound (at construction) to `interval(<decimal-literal>, <decimal-literal>)`.
+// It returns the concrete scaled Int of that endpoint. Both endpoints share a
+// scale (the checker enforces it), so the scaled Ints compare exactly as the
+// Decimals do — the constructed-field route to a PROVEN containment claim.
+func intervalEndpointConst(bind map[string]syntax.BodyExpr, name string) (linTerm, bool) {
+	dot := strings.IndexByte(name, '.')
+	if dot <= 0 || strings.Contains(name[dot+1:], ".") {
+		return linTerm{}, false
+	}
+	head, rest := name[:dot], name[dot+1:]
+	if rest != "lo" && rest != "hi" {
+		return linTerm{}, false
+	}
+	v, ok := bind[head]
+	if !ok {
+		return linTerm{}, false
+	}
+	call, ok := unparen(v).(*syntax.CallBodyExpr)
+	if !ok {
+		return linTerm{}, false
+	}
+	sym, ok := call.Callee.(*syntax.SymExpr)
+	if !ok || sym.Name != "interval" || len(call.Args) != 2 {
+		return linTerm{}, false
+	}
+	arg := call.Args[0]
+	if rest == "hi" {
+		arg = call.Args[1]
+	}
+	n, ok := decimalLiteralValue(arg)
+	if !ok {
+		return linTerm{}, false
+	}
+	return constTerm(n), true
 }
