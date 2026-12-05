@@ -207,12 +207,17 @@ func (g *Gym) login(_ SessionValue, email, secret string) Value {
 	}
 	u := SeededUsers()[match]
 	g.sessionNext++
+	g.lineageNext++
+	now := g.nowMillis()
 	s := SessionValue{
-		ID:        g.sessionNext,
-		State:     u.Role,
-		Role:      u.Role,
-		User:      u.ID,
-		ExpiresAt: g.nowMillis() + g.sessionTTLMillis,
+		ID:            g.sessionNext,
+		State:         u.Role,
+		Role:          u.Role,
+		User:          u.ID,
+		Lineage:       g.lineageNext,
+		CreatedAt:     now,
+		IdleExpiresAt: now + g.sessionIdleTTLMillis,
+		ExpiresAt:     now + g.sessionTTLMillis,
 	}
 	g.sessions[s.ID] = s
 	return resultOK(s)
@@ -248,9 +253,23 @@ func (g *Gym) ResolveSessionAuth(id int64) (SessionValue, string) {
 	if !ok || s.Role == "" {
 		return SessionValue{}, "denied"
 	}
-	if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
+	now := g.nowMillis()
+	// AP-1 dual TTL: idle first (the sliding window), then the fixed absolute
+	// cap. Both clocks must be live for the session to resolve.
+	if s.IdleExpiresAt > 0 && now > s.IdleExpiresAt {
 		delete(g.sessions, id)
 		return SessionValue{}, "expired"
+	}
+	if s.ExpiresAt > 0 && now > s.ExpiresAt {
+		delete(g.sessions, id)
+		return SessionValue{}, "expired"
+	}
+	// Activity refreshes the idle window (the write-back is the point: resolve
+	// is the one place every request passes through). The absolute cap never
+	// moves.
+	if s.IdleExpiresAt > 0 {
+		s.IdleExpiresAt = now + g.sessionIdleTTLMillis
+		g.sessions[id] = s
 	}
 	return s, ""
 }
@@ -278,12 +297,12 @@ func (g *Gym) principalForSession(s SessionValue, write bool) PrincipalValue {
 // principal is the current-identity read: a live session id yields its
 // Principal, a missing/expired/logged-out id yields AuthError.denied/expired.
 func (g *Gym) principal(session SessionValue) Value {
-	s, ok := g.sessions[session.ID]
-	if !ok || s.Role == "" {
+	s, reason := g.ResolveSessionAuth(session.ID)
+	if reason == "denied" {
 		return resultErrAuth("denied")
 	}
-	if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
-		return resultErrAuth("expired")
+	if reason != "" {
+		return resultErrAuth(reason)
 	}
 	p := g.principalForRole(s.Role, s.Write)
 	p.User = s.User

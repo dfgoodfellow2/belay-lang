@@ -1120,7 +1120,16 @@ typedef struct bel_session_row {
     const char *user;       /* subject id from the store's row */
     const char *school;     /* "" when the role has no school */
     uint8_t write;          /* the CSRF write bit */
-    int64_t expires_at;     /* harness-clock millis; 0 = no expiry */
+    int64_t expires_at;     /* absolute TTL in clock millis; 0 = no expiry */
+    /* AP-1: the session record. Lineage groups rotated descendants; created is
+     * the mint instant; idle_ttl is the sliding window duration and
+     * idle_expires_at its current deadline; device is the profile/remember tag
+     * (a caller-owned string, copied into the store). */
+    int64_t lineage;
+    int64_t created;
+    int64_t idle_ttl;
+    int64_t idle_expires_at;
+    const char *device;
 } bel_session_row;
 
 typedef struct bel_session_store bel_session_store;

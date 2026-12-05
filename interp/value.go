@@ -373,12 +373,20 @@ type ScopeValue struct {
 // owns a cookie in production. The full write bit and CSRF transition land in
 // M36b.
 type SessionValue struct {
-	ID        int64
-	State     string
-	Role      string
-	User      string
-	Write     bool
-	ExpiresAt int64
+	ID    int64
+	State string
+	Role  string
+	User  string
+	Write bool
+	// AP-1: the session record. Lineage groups rotated descendants (revoke-by-
+	// lineage kills all); CreatedAt is the mint instant; IdleExpiresAt is the
+	// sliding idle TTL (refreshed on activity); ExpiresAt is the fixed absolute
+	// TTL; Device carries the remember-device/profile tag.
+	Lineage       int64
+	CreatedAt     int64
+	IdleExpiresAt int64
+	Device        string
+	ExpiresAt     int64
 	// Token is the opaque production session handle (M36c). The gym leaves it
 	// empty: its store is in-process and keyed by ID. The AuthCore backend
 	// carries the HMAC-signed token the audited foreign validates. Render never

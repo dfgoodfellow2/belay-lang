@@ -4914,6 +4914,45 @@ one artifact pins that artifact's hash in its own grant. The scope wire key
 declaration keyword) are aliased: the core emits both, the runtime prefers
 `scope`, and the harness/backend fall back to `scope_value`.
 
+### The kernel session store (AP-1)
+
+The runtime owns sessions in-process: revocation is natural (a deleted record
+cannot resolve) and the single-binary story holds. A stateless JWT cannot be
+revoked ("you can't un-sign a JWT"), so the security-first story selects a
+store-backed opaque token by construction — the deliberate JWT rejection.
+
+**The record.** Each session carries: a **lineage id** (rotation descendants
+share it, so revoke-by-lineage kills the family), a **session id** (the
+in-process handle), the holder's **Principal** (role/user/school + write bit),
+a **created** instant, an **idle-expires** deadline (the sliding window), an
+**absolute-expires** deadline (the fixed cap), and a **device/profile tag** (the
+remember-device credential carries its own TTL profile). The token itself is
+never carried as data: the store keys on a digest (C tier) / an opaque id (gym),
+and `Render` shows only the opaque `<session Role>` form — the anti-oracle rule.
+
+**The dual TTLs.** Resolve checks **idle first, then absolute**: either deadline
+passed is `expired` and the record is deleted on observation (expiry is
+cleanup). A live resolve **refreshes the idle deadline** to `now + idle_ttl`
+(the write-back — resolve is the one path every request crosses) while the
+**absolute cap never moves**. So an active session slides forward until it hits
+the fixed absolute lifetime, which no activity extends.
+
+**The deterministic gym.** Tokens are seeded via the random capability, and
+expiry is a **logical-clock comparison** (`nowMillis()`), so a trace replays to
+identical session ids, lineages, and expiry decisions; the wall clock is used
+only in the production foreign (the R2 `created_at` tier-clock precedent, stated
+twice). A parity test asserts the two tiers agree on every record transition's
+**status** (tokens differ by construction: deterministic ids in the gym, OS
+entropy in the C store).
+
+**AP-1 scope.** This increment lands the record and the store primitives
+(mint/resolve/revoke, dual-TTL enforcement) in both tiers. The lifecycle verbs
+(revoke-lineage, refresh, the badge-checked identity-capability surface), the
+freshness window, and the compiled `identity.login` dispatch case are AP-2/AP-3.
+The serve transport currently sets only the absolute TTL in the record it mints;
+the idle policy is transport/config in AP-2+, while the record shape and the
+store logic are AP-1.
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to

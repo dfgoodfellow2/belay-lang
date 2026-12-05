@@ -62,6 +62,11 @@ struct bel_session_slot {
     char *school;
     uint8_t write;
     int64_t expires_at;
+    int64_t lineage;
+    int64_t created;
+    int64_t idle_ttl;
+    int64_t idle_expires_at;
+    char *device;
 };
 
 struct bel_session_store {
@@ -139,6 +144,7 @@ static void slot_clear(struct bel_session_slot *s) {
     free(s->role);
     free(s->user);
     free(s->school);
+    free(s->device);
     memset(s, 0, sizeof *s);
 }
 
@@ -202,10 +208,12 @@ static int slot_fill(struct bel_session_slot *s, const uint8_t digest[32],
     char *role = strdup(row->role == NULL ? "" : row->role);
     char *user = strdup(row->user == NULL ? "" : row->user);
     char *school = strdup(row->school == NULL ? "" : row->school);
-    if (role == NULL || user == NULL || school == NULL) {
+    char *device = strdup(row->device == NULL ? "" : row->device);
+    if (role == NULL || user == NULL || school == NULL || device == NULL) {
         free(role);
         free(user);
         free(school);
+        free(device);
         return -1;
     }
     memcpy(s->digest, digest, 32);
@@ -217,6 +225,11 @@ static int slot_fill(struct bel_session_slot *s, const uint8_t digest[32],
     s->school = school;
     s->write = (uint8_t)(row->write != 0);
     s->expires_at = row->expires_at;
+    s->lineage = row->lineage;
+    s->created = row->created;
+    s->idle_ttl = row->idle_ttl;
+    s->idle_expires_at = row->idle_expires_at;
+    s->device = device;
     return 0;
 }
 
@@ -306,11 +319,19 @@ const char *bel_rt_session_resolve(bel_session_store *st, const char *token,
             slot_clear(s);
             return "denied";
         }
-        if (s->expires_at != 0 && now > s->expires_at) {
-            /* Expiry is cleanup: delete on observation, mirroring
-             * ResolveSessionAuth's delete-on-expiry (P6-004). */
+        /* AP-1 dual TTL: idle first (the sliding window), then the fixed
+         * absolute cap. Both clocks must be live. */
+        if (s->idle_expires_at != 0 && now > s->idle_expires_at) {
             slot_clear(s);
             return "expired";
+        }
+        if (s->expires_at != 0 && now > s->expires_at) {
+            slot_clear(s);
+            return "expired";
+        }
+        /* Activity refreshes the idle window; the absolute cap never moves. */
+        if (s->idle_ttl != 0) {
+            s->idle_expires_at = now + s->idle_ttl;
         }
         if (out != NULL) {
             out->role = s->role;
@@ -318,6 +339,11 @@ const char *bel_rt_session_resolve(bel_session_store *st, const char *token,
             out->school = s->school;
             out->write = s->write;
             out->expires_at = s->expires_at;
+            out->lineage = s->lineage;
+            out->created = s->created;
+            out->idle_ttl = s->idle_ttl;
+            out->idle_expires_at = s->idle_expires_at;
+            out->device = s->device;
         }
         return "";
     }

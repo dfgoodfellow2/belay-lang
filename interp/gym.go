@@ -118,11 +118,14 @@ type Gym struct {
 	// selected by `belay run --as`; empty means "use the annotation's role".
 	sessions    map[int64]SessionValue
 	sessionNext int64
-	// sessionTTLMillis is the absolute session lifetime in the gym's logical
-	// clock. It is a policy knob, not a language constant (M36b).
-	sessionTTLMillis int64
-	asRole           string
-	asUser           string
+	lineageNext int64
+	// sessionTTLMillis is the absolute session lifetime and
+	// sessionIdleTTLMillis the sliding idle lifetime, both in the gym's logical
+	// clock. Policy knobs, not language constants (M36b, AP-1).
+	sessionTTLMillis     int64
+	sessionIdleTTLMillis int64
+	asRole               string
+	asUser               string
 
 	// M36c: the production identity backend. Non-nil when the run maps the
 	// audited `go.auth_core` foreign; then login/principal/csrf/logout go
@@ -176,7 +179,8 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		// M36b: the session policy's absolute lifetime. The gym's logical clock
 		// advances one second per observation, so tests can shrink this knob to
 		// exercise expiry deterministically. The default is the design's 12 h.
-		sessionTTLMillis: DefaultSessionTTLMillis,
+		sessionTTLMillis:     DefaultSessionTTLMillis,
+		sessionIdleTTLMillis: DefaultSessionIdleTTLMillis,
 		// The scheduler's stream: a different PCG stream from g.rng (same
 		// seed, different increment), so task scheduling and the program's
 		// `random` capability never perturb each other.
@@ -320,10 +324,21 @@ func scopeNameForRole(role string) string {
 // the knob to exercise expiry deterministically.
 const DefaultSessionTTLMillis int64 = 12 * 60 * 60 * 1000
 
+// DefaultSessionIdleTTLMillis is the sliding idle lifetime (30 min): activity
+// refreshes it, so a session idles out well before its absolute lifetime.
+const DefaultSessionIdleTTLMillis int64 = 30 * 60 * 1000
+
 // SetSessionTTL installs a session lifetime for tests and for a demo policy.
 func (g *Gym) SetSessionTTL(ms int64) {
 	if ms > 0 {
 		g.sessionTTLMillis = ms
+	}
+}
+
+// SetSessionIdleTTL installs the sliding idle lifetime for tests and policy.
+func (g *Gym) SetSessionIdleTTL(ms int64) {
+	if ms > 0 {
+		g.sessionIdleTTLMillis = ms
 	}
 }
 
