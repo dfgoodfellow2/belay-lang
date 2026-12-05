@@ -2441,7 +2441,7 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	// verb. Project verbs stays citation-only (no runtime definition).
 	if sym, ok := x.Callee.(*syntax.SymExpr); ok && sig == nil && !foreign && c.types[sym.Name] == nil {
 		if _, inScope := scope.Lookup(sym.Name); !inScope {
-			if typ, ok := c.checkScalarBuiltinCall(fs, scope, x, sym.Name); ok {
+			if typ, ok := c.checkScalarBuiltinCall(fs, scope, x, sym.Name, expected); ok {
 				return typ
 			}
 		}
@@ -3417,7 +3417,87 @@ func decimalLiteralValue(e syntax.BodyExpr) (int64, bool) {
 // pure over the Ordered fragment the runtime can compare today: Int and
 // String's byte-lexicographic `<`. The summary claims are recorded once per
 // family (the at_most pattern) and decided by the two-case total-order split.
-func (c *checker) checkScalarBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string) (Type, bool) {
+// checkSetBuiltin types the R3b set constructors. `set()` is the empty set
+// (its element type comes from the expected annotation); `set_from_list(xs)`
+// dedupes a List<T> into Set<T>, first-occurrence order. Elements are the Map
+// key domain (scalars); composite elements ride R3d.
+func (c *checker) checkSetBuiltin(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string, expected Type) (Type, bool) {
+	switch name {
+	case "set":
+		if len(x.Args) != 0 {
+			e := belayerr.TypeMismatch(x.Line, x.Col,
+				strconv.Itoa(len(x.Args))+" argument(s)", "0 argument(s)", x.Line, x.Col)
+			e.Hints = append(e.Hints, "`set()` is the empty set; use `set_from_list(xs)` to populate it")
+			c.add(e)
+			return UnknownType(), true
+		}
+		elem := UnknownType()
+		if expected.IsSet() {
+			if e, ok := expected.SetElem(); ok {
+				elem = e
+			}
+		}
+		if !isSetElementScalar(elem) {
+			c.setElementError(x, elem)
+			return UnknownType(), true
+		}
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: name, Line: x.Line, Col: x.Col})
+		return Type{Text: "Set<" + elem.String() + ">"}, true
+	case "set_from_list":
+		if len(x.Args) != 1 {
+			e := belayerr.TypeMismatch(x.Line, x.Col,
+				strconv.Itoa(len(x.Args))+" argument(s)", "1 argument(s)", x.Line, x.Col)
+			e.Hints = append(e.Hints, "`set_from_list(xs)` takes one List<T>")
+			c.add(e)
+			return UnknownType(), true
+		}
+		argT := c.checkExpr(fs, scope, x.Args[0], UnknownType(), "argument to `set_from_list`")
+		if argT.Unknown {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: name, Line: x.Line, Col: x.Col})
+			return Type{Text: "Set<Unknown>"}, true
+		}
+		if !argT.IsList() {
+			e := belayerr.TypeMismatch(x.Line, x.Col, argT.String(), "List<T>", x.Line, x.Col)
+			e.Hints = append(e.Hints, "`set_from_list(xs)` takes a List<T>; build the list first")
+			c.add(e)
+			return UnknownType(), true
+		}
+		elem, _ := argT.ListElem()
+		if !isSetElementScalar(elem) {
+			c.setElementError(x, elem)
+			return UnknownType(), true
+		}
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: name, Line: x.Line, Col: x.Col})
+		return Type{Text: "Set<" + elem.String() + ">"}, true
+	}
+	return UnknownType(), false
+}
+
+// isSetElementScalar reports whether t is in the Map key domain (the scalar
+// set elements this arc admits). Unknown is admitted (it unifies freely).
+func isSetElementScalar(t Type) bool {
+	if t.Unknown {
+		return true
+	}
+	switch typeHead(t.String()) {
+	case "Int", "String", "Bool", "Atom", "Unit":
+		return true
+	}
+	return false
+}
+
+func (c *checker) setElementError(x *syntax.CallBodyExpr, elem Type) {
+	e := belayerr.TypeMismatch(x.Line, x.Col, "Set<"+elem.String()+">", "Set<scalar>", x.Line, x.Col)
+	e.Hints = append(e.Hints,
+		"set elements are the Map key domain: Int, String, Bool, Atom, or Unit",
+		"composite/record elements ride the typed-keys design (R3d), not this arc")
+	c.add(e)
+}
+
+func (c *checker) checkScalarBuiltinCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, name string, expected Type) (Type, bool) {
+	if name == "set" || name == "set_from_list" {
+		return c.checkSetBuiltin(fs, scope, x, name, expected)
+	}
 	if name == "interval" || name == "wide_div" {
 		return c.checkIntervalBuiltin(fs, scope, x, name)
 	}

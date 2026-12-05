@@ -1,0 +1,25 @@
+module r3b_sealed_days exposing ()
+# R3b acceptance (FRICTION-2): the attendance sealed-day set is a declared
+# `Set<Int>` field, and membership is `contains` — no degraded validated-Int
+# workaround. The set is a view over the map machinery (one backing, two names).
+type Attendance {
+  sealed_days: Set<Int>
+}
+
+fn boot() -> Attendance
+{
+  let days: List<Int> = [1, 3, 5]
+  Attendance(sealed_days: set_from_list(days))
+}
+
+fn main(out: PrintCapability) -> Int
+{
+  let a = boot()
+  let _ = out.print(a.sealed_days.contains(3))
+  let _ = out.print(a.sealed_days.contains(4))
+  let _ = out.print(a.sealed_days.len())
+  let after = a.sealed_days.insert(4)
+  let _ = out.print(after.len())
+  let _ = out.print(after.to_list())
+  0
+}

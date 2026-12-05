@@ -689,6 +689,19 @@ Rules:
    between the interpreter and C. Duplicate literal keys are last-wins at the
    first position. Map equality is by key association; list equality is
    element-wise.
+5a. **Sets (R3b).** `Set<T>` is a **view** over the map machinery — one
+   insertion-ordered association-list backing, two honest names (the Go
+   `container/set`-is-a-map pattern). The construction verbs are `set()` (empty;
+   the element type comes from the annotation) and `set_from_list(xs: List<T>)`,
+   which dedupes by **first occurrence**: a later duplicate is dropped and the
+   element keeps its first position. The verbs are `contains(e: T) -> Bool`,
+   `insert(e: T) -> Set<T>` (immutable — returns a new set; inserting a present
+   element is a no-op), `len() -> Int`, and `to_list() -> List<T>` (insertion
+   order). Elements are the Map key domain (scalars: `Int`, `String`, `Bool`,
+   `Atom`, `Unit`); composite/record elements ride the typed-keys design (R3d).
+   `union`/`intersect` are a **named future** (views before set-algebra). A set
+   is not wire/event-bindable, and the compiled tier carries a thin `BEL_SET`
+   tag whose ops delegate to the map helpers.
 6. **Comprehensions.** `[expr for x in xs where cond]` iterates `xs` (which
    must be `List<T>`), binds `x: T`, optionally filters with `cond`, and
    produces `List<U>` where `U` is `expr`'s type. The `where` filter is a Bool

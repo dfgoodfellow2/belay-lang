@@ -251,6 +251,33 @@ func (t Type) MapKeyVal() (key, val Type, ok bool) {
 	return typeFromCanonical(parts[0]), typeFromCanonical(parts[1]), true
 }
 
+// IsSet reports whether the type is a single `Set<...>` application (R3b).
+func (t Type) IsSet() bool {
+	if t.Unknown {
+		return false
+	}
+	alts := splitUnion(t.Text)
+	if len(alts) != 1 {
+		return false
+	}
+	head, _ := splitTypeApp(alts[0])
+	return head == "Set"
+}
+
+// SetElem returns the element type of a single `Set<T>`. ok is false when the
+// type is not a set or the argument is missing.
+func (t Type) SetElem() (Type, bool) {
+	if !t.IsSet() {
+		return Type{}, false
+	}
+	_, args := splitTypeApp(splitUnion(t.Text)[0])
+	parts := splitTypeArgs(args)
+	if len(parts) != 1 || parts[0] == "" {
+		return Type{}, false
+	}
+	return typeFromCanonical(parts[0]), true
+}
+
 // splitTypeArgs splits canonical type-argument text on top-level commas,
 // respecting nested angle/paren/bracket groups and string literals.
 func splitTypeArgs(s string) []string {

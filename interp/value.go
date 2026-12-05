@@ -109,6 +109,15 @@ func cloneValue(v Value) Value {
 			out[i] = cloneValue(item)
 		}
 		return out
+	case SetValue:
+		if x == nil {
+			return SetValue(nil)
+		}
+		out := make(SetValue, len(x))
+		for i, e := range x {
+			out[i] = MapEntryValue{Key: cloneValue(e.Key), Value: UnitValue{}}
+		}
+		return out
 	case MapValue:
 		if x == nil {
 			return MapValue(nil)
@@ -211,6 +220,11 @@ type MapEntryValue struct {
 // one, and `keys()`/`values()` return the same order. Deterministic iteration is
 // a design pillar, so there is no hashing order to disagree with the C runtime.
 type MapValue []MapEntryValue
+
+// SetValue is R3b: an insertion-ordered set, backed by the SAME association
+// list as MapValue (each element is a key with a Unit value). One backing, two
+// names — a Set is a view over the map machinery.
+type SetValue MapValue
 
 // RecordValue is an instance of a user-declared struct (M14b). Order preserves
 // declaration order for canonical rendering; Fields is the memberwise value
@@ -315,6 +329,7 @@ func (FsNodeValue) isValue()     {}
 func (AuditEntryValue) isValue() {}
 func (ListValue) isValue()       {}
 func (MapValue) isValue()        {}
+func (SetValue) isValue()        {}
 func (CapValue) isValue()        {}
 func (ChanValue) isValue()       {}
 func (TaskValue) isValue()       {}
@@ -463,6 +478,12 @@ func Render(v Value) string {
 			parts[i] = Render(e.Key) + ": " + Render(e.Value)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
+	case SetValue:
+		parts := make([]string, len(x))
+		for i, e := range x {
+			parts[i] = Render(e.Key)
+		}
+		return "Set{" + strings.Join(parts, ", ") + "}"
 	case CapValue:
 		if x.Cap == nil {
 			return "<capability>"
@@ -553,6 +574,15 @@ func writeJSONValue(b *strings.Builder, v Value) {
 				b.WriteByte(',')
 			}
 			writeJSONValue(b, item)
+		}
+		b.WriteByte(']')
+	case SetValue:
+		b.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSONValue(b, e.Key)
 		}
 		b.WriteByte(']')
 	case MapValue:
@@ -729,6 +759,8 @@ func TypeName(v Value) string {
 		return "List"
 	case MapValue:
 		return "Map"
+	case SetValue:
+		return "Set"
 	case CapValue:
 		return "Capability"
 	case ChanValue:

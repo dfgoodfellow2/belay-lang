@@ -1,0 +1,20 @@
+module set exposing ()
+# R3b differential: Set<T> is a view over the map machinery. Construction,
+# dedupe (first occurrence), contains, insert immutability, len, to_list.
+fn main(out: PrintCapability) -> Set<Int>
+{
+  let xs: List<Int> = [3, 1, 3, 2, 1]
+  let s = set_from_list(xs)
+  let _ = out.print(s)
+  let _ = out.print(s.contains(3))
+  let _ = out.print(s.contains(9))
+  let s2 = s.insert(3)
+  let s3 = s.insert(7)
+  let _ = out.print(s.len())
+  let _ = out.print(s2.len())
+  let _ = out.print(s3.len())
+  let _ = out.print(s3.to_list())
+  let e: Set<Int> = set()
+  let _ = out.print(e.len())
+  s3
+}

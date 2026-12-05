@@ -1,0 +1,1 @@
+{"tool": "run", "expect": "ok", "stdout": "true\nfalse\n3\n4\n[1, 3, 5, 4]\n0\n"}

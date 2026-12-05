@@ -96,7 +96,11 @@ typedef enum {
      * same-scale Decimals stored inline (a scalar pair, never a heap aggregate).
      * Appended LAST for the same tag-preservation reason. Intervals are not
      * wire-bindable: they exist for computation, not events. */
-    BEL_INTERVAL
+    BEL_INTERVAL,
+    /* R3b: a set is a VIEW over the map machinery — the same insertion-ordered
+     * association list, with Unit values. The tag names it honestly; the ops
+     * delegate to the map helpers. Appended LAST for tag stability. */
+    BEL_SET
 } bel_tag;
 
 struct bel_field {
@@ -618,6 +622,12 @@ bel_val bel_list_avg(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_min(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_list_max(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_map_get(bel_gym *g, bel_val m, bel_val k, int line, int col);
+bel_val bel_set(bel_gym *g, int line, int col);
+bel_val bel_set_from_list(bel_gym *g, bel_val list, int line, int col);
+bel_val bel_set_contains(bel_gym *g, bel_val s, bel_val e, int line, int col);
+bel_val bel_set_insert(bel_gym *g, bel_val s, bel_val e, int line, int col);
+bel_val bel_set_len(bel_gym *g, bel_val s, int line, int col);
+bel_val bel_set_to_list(bel_gym *g, bel_val s, int line, int col);
 bel_val bel_map_contains(bel_gym *g, bel_val m, bel_val k, int line, int col);
 bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int col);
 bel_val bel_map_len(bel_gym *g, bel_val m, int line, int col);

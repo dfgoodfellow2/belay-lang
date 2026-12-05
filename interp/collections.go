@@ -114,6 +114,8 @@ func collectionReceiver(v Value) (string, bool) {
 		return builtins.List, true
 	case MapValue:
 		return builtins.Map, true
+	case SetValue:
+		return builtins.Set, true
 	}
 	return "", false
 }
@@ -304,6 +306,24 @@ func (in *Interp) callCollection(recv Value, kind, method string, args []Value, 
 			out := make(ListValue, len(mv))
 			for i, e := range mv {
 				out[i] = e.Value
+			}
+			return out, nil
+		}
+	case builtins.Set:
+		sv := MapValue(recv.(SetValue))
+		switch method {
+		case "contains":
+			// R3b: a set is a map with Unit values; membership is key lookup.
+			return BoolValue(mapKeyIndex(sv, args[0]) >= 0), nil
+		case "insert":
+			// Immutable: insert returns a NEW set; the receiver is unchanged.
+			return SetValue(mapSetValue(sv, args[0], UnitValue{})), nil
+		case "len":
+			return IntValue(len(sv)), nil
+		case "to_list":
+			out := make(ListValue, len(sv))
+			for i, e := range sv {
+				out[i] = e.Key
 			}
 			return out, nil
 		}

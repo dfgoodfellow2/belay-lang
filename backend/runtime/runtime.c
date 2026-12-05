@@ -1711,6 +1711,16 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         }
         bel_buf_putc(b, ']');
         break;
+    case BEL_SET:
+        bel_buf_puts(b, "Set{");
+        for (i = 0; i < v.nitems; i++) {
+            if (i > 0) {
+                bel_buf_puts(b, ", ");
+            }
+            bel_render_buf(b, v.items[i]);
+        }
+        bel_buf_putc(b, '}');
+        break;
     case BEL_STRING:
         bel_quote_buf(b, v.s);
         break;
@@ -1878,6 +1888,8 @@ static const char *bel_type_name(bel_val v) {
         return "Decimal";
     case BEL_INTERVAL:
         return "Interval";
+    case BEL_SET:
+        return "Set";
     case BEL_STRING:
         return "String";
     case BEL_ATOM:
@@ -3042,6 +3054,18 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         return b.tag == BEL_INTERVAL && a.ivlo_scale == b.ivlo_scale &&
                a.ivhi_scale == b.ivhi_scale && a.ivlo_n == b.ivlo_n &&
                a.ivhi_n == b.ivhi_n;
+    case BEL_SET: {
+        int i;
+        if (b.tag != BEL_SET || a.nitems != b.nitems) {
+            return 0;
+        }
+        for (i = 0; i < a.nitems; i++) {
+            if (!bel_scalar_eq(g, a.items[i], b.items[i], line, col)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
     case BEL_STRING:
     case BEL_ATOM:
         return b.tag == a.tag && strcmp(a.s, b.s) == 0;
@@ -4043,6 +4067,90 @@ bel_val bel_map_values(bel_gym *g, bel_val m, int line, int col) {
     return out;
 }
 
+/* R3b: the set helpers. A set is a view over the map machinery: an
+ * insertion-ordered association list of elements (the map's keys), with Unit
+ * values elided. The tag names it; the ops delegate to key equality. */
+static int bel_set_index(bel_val s, bel_val e) {
+    int i;
+    for (i = 0; i < s.nitems; i++) {
+        if (bel_key_eq(s.items[i], e)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bel_val bel_set(bel_gym *g, int line, int col) {
+    bel_val v;
+    (void)g;
+    (void)line;
+    (void)col;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_SET;
+    return v;
+}
+
+bel_val bel_set_from_list(bel_gym *g, bel_val list, int line, int col) {
+    bel_val out;
+    int i;
+    if (list.tag != BEL_LIST) {
+        bel_die("E_RUNTIME", line, col,
+                "`set_from_list` expects a List", NULL, 0);
+    }
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_SET;
+    out.items = bel_xmalloc((size_t)(list.nitems == 0 ? 1 : list.nitems) *
+                            sizeof *out.items);
+    out.nitems = 0;
+    for (i = 0; i < list.nitems; i++) {
+        if (bel_set_index(out, list.items[i]) < 0) {
+            out.items[out.nitems++] = list.items[i];
+        }
+    }
+    (void)g;
+    return out;
+}
+
+bel_val bel_set_contains(bel_gym *g, bel_val s, bel_val e, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_bool(NULL, bel_set_index(s, e) >= 0);
+}
+
+bel_val bel_set_insert(bel_gym *g, bel_val s, bel_val e, int line, int col) {
+    bel_val out;
+    (void)g;
+    (void)line;
+    (void)col;
+    memset(&out, 0, sizeof out);
+    out.tag = BEL_SET;
+    out.region = s.region;
+    out.items = bel_xmalloc((size_t)(s.nitems + 1) * sizeof *out.items);
+    if (s.nitems > 0) {
+        memcpy(out.items, s.items, (size_t)s.nitems * sizeof *out.items);
+    }
+    out.nitems = s.nitems;
+    if (bel_set_index(s, e) < 0) {
+        out.items[out.nitems++] = e;
+    }
+    return out;
+}
+
+bel_val bel_set_len(bel_gym *g, bel_val s, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_int(NULL, (int64_t)s.nitems);
+}
+
+bel_val bel_set_to_list(bel_gym *g, bel_val s, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    return bel_list(NULL, s.items, s.nitems);
+}
+
 bel_val bel_rt_expect_list(bel_gym *g, bel_val v, int line, int col) {
     char msg[160];
     const char *hints[2];
@@ -4222,6 +4330,42 @@ static bel_val bel_collection_call(bel_gym *g, bel_val recv, const char *method,
                  "value of type List has no method `%s`", method);
         snprintf(hint, sizeof hint,
                  "available methods on `List`: avg, count, first, get, join, len, max, min, push, sum");
+        hints[0] = hint;
+        hints[1] = "collection methods resolve on the receiver's type";
+        bel_die("E_RUNTIME", line, col, msg, hints, 2);
+    }
+    if (recv.tag == BEL_SET) {
+        if (strcmp(method, "len") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col, "`len` takes no arguments", NULL, 0);
+            }
+            return bel_set_len(g, recv, line, col);
+        }
+        if (strcmp(method, "contains") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`contains` takes exactly one argument", NULL, 0);
+            }
+            return bel_set_contains(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "insert") == 0) {
+            if (nargs != 1) {
+                bel_die("E_RUNTIME", line, col,
+                        "`insert` takes exactly one argument", NULL, 0);
+            }
+            return bel_set_insert(g, recv, args[0], line, col);
+        }
+        if (strcmp(method, "to_list") == 0) {
+            if (nargs != 0) {
+                bel_die("E_RUNTIME", line, col,
+                        "`to_list` takes no arguments", NULL, 0);
+            }
+            return bel_set_to_list(g, recv, line, col);
+        }
+        snprintf(msg, sizeof msg,
+                 "value of type Set has no method `%s`", method);
+        snprintf(hint, sizeof hint,
+                 "available methods on `Set`: contains, insert, len, to_list");
         hints[0] = hint;
         hints[1] = "collection methods resolve on the receiver's type";
         bel_die("E_RUNTIME", line, col, msg, hints, 2);
@@ -4595,7 +4739,7 @@ bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
 
     /* Type-directed built-in methods resolve by runtime tag, exactly as
      * interp.dispatch does (M10). Collections are routed first (M15). */
-    if (recv.tag == BEL_LIST || recv.tag == BEL_MAP) {
+    if (recv.tag == BEL_LIST || recv.tag == BEL_MAP || recv.tag == BEL_SET) {
         return bel_collection_call(g, recv, method, args, nargs, line, col);
     }
     if (recv.tag == BEL_STRING || recv.tag == BEL_INT) {

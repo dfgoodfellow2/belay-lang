@@ -66,6 +66,15 @@ table across the checker, interpreter, and C backend.
 | `Map.set` | `set($K, $V) -> Map<$K, $V>` | - |
 | `Map.values` | `values() -> List<$V>` | - |
 
+### `Set`
+
+| Method | Signature | Ensures |
+| --- | --- | --- |
+| `Set.contains` | `contains($E) -> Bool` | - |
+| `Set.insert` | `insert($E) -> Set<$E>` | - |
+| `Set.len` | `len() -> Int` | - |
+| `Set.to_list` | `to_list() -> List<$E>` | - |
+
 ### `String`
 
 | Method | Signature | Ensures |

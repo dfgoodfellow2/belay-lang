@@ -32,6 +32,7 @@ const (
 	Bool   = "Bool"
 	List   = "List"
 	Map    = "Map"
+	Set    = "Set"
 	// LookupError is the Base error enum (M16) carried by data-dependent
 	// collection lookups. Its cases are out_of_bounds, empty, missing_key, and
 	// missing (the last for an absent scratch file or db row).
@@ -125,6 +126,14 @@ var Methods = []Method{
 	{Recv: Map, Name: "len", Return: Int},
 	{Recv: Map, Name: "set", Params: []string{TmplKey, TmplValue}, Return: Map + "<" + TmplKey + ", " + TmplValue + ">"},
 	{Recv: Map, Name: "values", Return: List + "<" + TmplValue + ">"},
+
+	// Set<T>, insertion-ordered, backed by the same association list (R3b): a
+	// set is a map whose values are Unit. `insert` returns a new set (immutable);
+	// `to_list` preserves first-occurrence insertion order.
+	{Recv: Set, Name: "contains", Params: []string{TmplElem}, Return: Bool},
+	{Recv: Set, Name: "insert", Params: []string{TmplElem}, Return: Set + "<" + TmplElem + ">"},
+	{Recv: Set, Name: "len", Return: Int},
+	{Recv: Set, Name: "to_list", Return: List + "<" + TmplElem + ">"},
 }
 
 // Function is one free built-in function (EG-3's scalar min/max). Unlike a
@@ -178,7 +187,7 @@ func Lookup(recv, name string) (Method, bool) {
 		if m.Recv == recv {
 			return m, true
 		}
-		if head, args := splitTypeApp(recv); head == m.Recv && (head == List || head == Map) {
+		if head, args := splitTypeApp(recv); head == m.Recv && (head == List || head == Map || head == Set) {
 			return Substitute(m, head, args), true
 		}
 	}
@@ -202,6 +211,10 @@ func Substitute(m Method, head, args string) Method {
 		}
 		if len(parts) >= 2 && parts[1] != "" {
 			subs[TmplValue] = parts[1]
+		}
+	case Set:
+		if len(parts) >= 1 && parts[0] != "" {
+			subs[TmplElem] = parts[0]
 		}
 	}
 	out := Method{Recv: m.Recv, Name: m.Name, Return: expand(subs, m.Return)}
@@ -297,7 +310,7 @@ func IsRecv(recv string) bool {
 		return true
 	}
 	head, _ := splitTypeApp(recv)
-	return head == List || head == Map
+	return head == List || head == Map || head == Set
 }
 
 // IsMethodName reports whether name is a built-in method name on any receiver.
@@ -317,7 +330,7 @@ func IsMethodName(name string) bool {
 // collection application lists its head's methods.
 func Names(recv string) []string {
 	head, _ := splitTypeApp(recv)
-	if head != List && head != Map {
+	if head != List && head != Map && head != Set {
 		head = recv
 	}
 	var out []string

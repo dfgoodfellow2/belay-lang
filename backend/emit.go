@@ -1410,6 +1410,25 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 // earlier (directCall), so the builtin never shadows program meaning. Arity is
 // checker-guaranteed; an unchecked emitter call falls through honestly.
 func (fe *fnEmitter) scalarBuiltin(x *syntax.CallBodyExpr, name string) (string, bool) {
+	// R3b: the set constructors, lowered to the runtime set helpers (the view
+	// over the map machinery). `set()` is empty; `set_from_list(xs)` dedupes.
+	if name == "set" {
+		if len(x.Args) != 0 {
+			return "", false
+		}
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_set(g, %d, %d);\n", t, x.Line, x.Col)
+		return t, true
+	}
+	if name == "set_from_list" {
+		if len(x.Args) != 1 {
+			return "", false
+		}
+		arg := fe.expr(x.Args[0])
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_set_from_list(g, %s, %d, %d);\n", t, arg, x.Line, x.Col)
+		return t, true
+	}
 	// NT-2: the interval escalation constructors. A declared fn of the same
 	// spelling was resolved by directCall first and wins, so only the builtin
 	// reaches here. Both arguments evaluate left to right via fe.args.

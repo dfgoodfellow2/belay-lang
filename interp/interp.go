@@ -872,6 +872,36 @@ func (in *Interp) evalBaseConditionValue(env *Env, x *syntax.CallBodyExpr, base 
 // meaning. The comparison is the pinned `<` over Int and String; the selection
 // matches the C helper (`min` returns b on equality, `max` returns a).
 func (in *Interp) evalScalarBuiltin(name string, env *Env, argExprs []syntax.BodyExpr, line, col int) (Value, *belayerr.Err, bool) {
+	// R3b: the set constructors. `set()` is empty; `set_from_list(xs)` dedupes
+	// in first-occurrence insertion order over the same association-list backing.
+	if name == "set" || name == "set_from_list" {
+		if name == "set" {
+			if len(argExprs) != 0 {
+				return nil, belayerr.Runtime(line, col, "`set()` takes no arguments"), true
+			}
+			return SetValue{}, nil, true
+		}
+		if len(argExprs) != 1 {
+			return nil, belayerr.Runtime(line, col,
+				"`set_from_list` expects 1 argument, got "+strconv.Itoa(len(argExprs))), true
+		}
+		args, err := in.evalArgs(env, argExprs)
+		if err != nil {
+			return nil, err, true
+		}
+		lv, ok := args[0].(ListValue)
+		if !ok {
+			return nil, belayerr.Runtime(line, col,
+				"`set_from_list` expects a List, got "+TypeName(args[0])), true
+		}
+		out := make(SetValue, 0, len(lv))
+		for _, e := range lv {
+			if mapKeyIndex(MapValue(out), e) < 0 {
+				out = append(out, MapEntryValue{Key: e, Value: UnitValue{}})
+			}
+		}
+		return out, nil, true
+	}
 	if name != "min" && name != "max" && name != "interval" && name != "wide_div" {
 		return nil, nil, false
 	}
@@ -1105,6 +1135,18 @@ func (in *Interp) opTypeError(line, col int, op, want string, got Value) *belaye
 // not, because structural equality over them is not pinned in v1.
 func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 	switch lv := l.(type) {
+	case SetValue:
+		rv, ok := r.(SetValue)
+		if !ok || len(lv) != len(rv) {
+			return false, nil
+		}
+		for i := range lv {
+			eq, err := equalValues(lv[i].Key, rv[i].Key, line, col)
+			if err != nil || !eq {
+				return false, err
+			}
+		}
+		return true, nil
 	case IntervalValue:
 		rv, ok := r.(IntervalValue)
 		return ok && lv.Lo == rv.Lo && lv.Hi == rv.Hi, nil
