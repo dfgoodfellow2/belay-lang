@@ -84,7 +84,14 @@ typedef enum {
      * Like BEL_PRINCIPAL there is no emitted constructor; the dispatch and the
      * harness mint it. */
     BEL_SESSION,
-    BEL_ARENA
+    BEL_ARENA,
+    /* NT-1: a scaled decimal. `i` holds the scaled Int (N) and `scale` holds
+     * the number of fractional digits: the value is N / 10^scale. The wire
+     * encoding is the scaled Int (BEL_INT's shape), so a Decimal event payload
+     * binds exactly like an Int and no new wire shape is introduced. Appended
+     * LAST so every pre-existing tag keeps its pinned numeric value (the
+     * identity harness asserts Principal at tag 13). */
+    BEL_DECIMAL
 } bel_tag;
 
 struct bel_field {
@@ -99,8 +106,9 @@ struct bel_val {
      * value lives in that bump block. The region is threaded explicitly
      * through construction; it is never ambient runtime state. */
     bel_arena *region;
-    int64_t i;          /* Int */
+    int64_t i;          /* Int; Decimal scaled value */
     int b;              /* Bool */
+    int scale;          /* Decimal fractional digits (N / 10^scale) */
     char *s;            /* String, Atom, capability kind */
     char *label;        /* capability label for diagnostics */
     char *path;         /* FsNode path */
@@ -280,6 +288,9 @@ void bel_tick(bel_gym *g, int line, int col);
  * current arena. */
 bel_val bel_unit(bel_arena *a);
 bel_val bel_int(bel_arena *a, int64_t n);
+/* NT-1: a scaled decimal constructor. `n` is the scaled Int and `scale` the
+ * fractional digits (value = n / 10^scale). */
+bel_val bel_decimal(bel_arena *a, int64_t n, int scale);
 bel_val bel_bool(bel_arena *a, int b);
 bel_val bel_string(bel_arena *a, const char *s);
 bel_val bel_atom(bel_arena *a, const char *s);
@@ -537,6 +548,12 @@ bel_val bel_and(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_or(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_implies(bel_gym *g, bel_val a, bel_val b, int line, int col);
 int bel_cond(bel_gym *g, bel_val v, int line, int col);
+
+/* NT-1: the named scale conversion. Rescales a Decimal to `target` fractional
+ * digits with half-up (away-from-zero) rounding, matching interp.convertDecimal
+ * exactly. The only Decimal method; there is no implicit widening. */
+bel_val bel_decimal_to_scale(bel_gym *g, bel_val recv, bel_val target, int line,
+                             int col);
 
 /* Strings (M10). A Belay string is a UTF-8 byte sequence: concatenation and
  * the type-directed String methods are byte-level, `len` is byte length, and

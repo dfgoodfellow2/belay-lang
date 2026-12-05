@@ -944,6 +944,16 @@ func (fe *fnEmitter) expr(e syntax.BodyExpr) string {
 			}
 			return "bel_bool(NULL, 0)"
 		}
+		if x.Kind == syntax.LitDecimal {
+			n, scale, ok := decimalLiteralParts(x.Text)
+			if !ok {
+				t := fe.temp()
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_bad_int(g, %s, %d, %d);\n",
+					t, cString(x.Text), x.Line, x.Col)
+				return t
+			}
+			return fmt.Sprintf("bel_decimal(NULL, INT64_C(%d), %d)", n, scale)
+		}
 		if _, err := strconv.ParseInt(x.Text, 10, 64); err != nil {
 			t := fe.temp()
 			fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_bad_int(g, %s, %d, %d);\n",
@@ -1285,6 +1295,24 @@ func (fe *fnEmitter) interp(x *syntax.InterpStringExpr) string {
 	return acc
 }
 
+// decimalLiteralParts mirrors interp.parseDecimalLiteral: a `1.25` literal
+// lowers to the scaled Int (125) at its smallest fitting scale (2). ok=false on
+// a malformed or out-of-range literal.
+func decimalLiteralParts(text string) (int64, int, bool) {
+	dot := strings.IndexByte(text, '.')
+	if dot < 0 {
+		n, err := strconv.ParseInt(text, 10, 64)
+		return n, 0, err == nil
+	}
+	scale := len(text) - dot - 1
+	digits := text[:dot] + text[dot+1:]
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return n, scale, true
+}
+
 // opFunc maps a pinned operator to its runtime helper.
 func opFunc(op string) string {
 	switch op {
@@ -1498,6 +1526,16 @@ func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
 						return fe.arenaFree(x, recv)
 					}
 				}
+			}
+			// NT-1: the Decimal scale conversion. The checker admits
+			// `to_scale` only on a Decimal receiver with a literal scale, so
+			// the branch is unambiguous; the runtime re-checks the receiver.
+			if !strings.Contains(rest, ".") && rest == "to_scale" && len(x.Args) == 1 {
+				target := fe.expr(x.Args[0])
+				t := fe.temp()
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_decimal_to_scale(g, %s, %s, %d, %d);\n",
+					t, recv, target, x.Line, x.Col)
+				return t
 			}
 			_, arr, n := fe.argArray(x.Args)
 			t := fe.temp()

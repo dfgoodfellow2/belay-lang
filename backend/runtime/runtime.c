@@ -19,6 +19,7 @@
 #include "belay_rt.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1286,6 +1287,16 @@ bel_val bel_int(bel_arena *a, int64_t n) {
     return v;
 }
 
+bel_val bel_decimal(bel_arena *a, int64_t n, int scale) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_DECIMAL;
+    v.region = a;
+    v.i = n;
+    v.scale = scale;
+    return v;
+}
+
 bel_val bel_bool(bel_arena *a, int b) {
     bel_val v;
     memset(&v, 0, sizeof v);
@@ -1641,6 +1652,42 @@ static void bel_render_event_buf(bel_buf *b, bel_tag tag, const char *s) {
 
 /* bel_render_buf writes the canonical form of v (interp.Render). It is the
  * single renderer: every branch below mirrors Render's text exactly. */
+/* NT-1: render a scaled Decimal as fixed point, byte-for-byte with
+ * interp.renderDecimal: N / 10^scale with `scale` fractional digits (at least
+ * one integer digit). scale <= 0 renders like an Int. */
+static void bel_render_decimal_buf(bel_buf *b, bel_val v) {
+    char tmp[32];
+    char *padded;
+    char *out;
+    uint64_t u;
+    int len, paddedLen, intDigits, i;
+    if (v.scale <= 0) {
+        bel_buf_int(b, v.i);
+        return;
+    }
+    u = v.i < 0 ? (uint64_t)(-(v.i + 1)) + 1 : (uint64_t)v.i;
+    len = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)u);
+    paddedLen = len > v.scale ? len : v.scale + 1;
+    padded = (char *)bel_xmalloc((size_t)paddedLen + 1);
+    for (i = 0; i < paddedLen; i++) {
+        padded[i] = '0';
+    }
+    padded[paddedLen] = '\0';
+    memcpy(padded + paddedLen - len, tmp, (size_t)len);
+    intDigits = paddedLen - v.scale;
+    out = (char *)bel_xmalloc((size_t)paddedLen + 2);
+    memcpy(out, padded, (size_t)intDigits);
+    out[intDigits] = '.';
+    memcpy(out + intDigits + 1, padded + intDigits, (size_t)v.scale);
+    out[paddedLen + 1] = '\0';
+    if (v.i < 0) {
+        bel_buf_putc(b, '-');
+    }
+    bel_buf_puts(b, out);
+    free(padded);
+    free(out);
+}
+
 static void bel_render_buf(bel_buf *b, bel_val v) {
     int i;
     switch (v.tag) {
@@ -1649,6 +1696,9 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         break;
     case BEL_INT:
         bel_buf_int(b, v.i);
+        break;
+    case BEL_DECIMAL:
+        bel_render_decimal_buf(b, v);
         break;
     case BEL_STRING:
         bel_quote_buf(b, v.s);
@@ -1813,6 +1863,8 @@ static const char *bel_type_name(bel_val v) {
     switch (v.tag) {
     case BEL_INT:
         return "Int";
+    case BEL_DECIMAL:
+        return "Decimal";
     case BEL_STRING:
         return "String";
     case BEL_ATOM:
@@ -2482,19 +2534,123 @@ static void bel_want_bool(bel_gym *g, bel_val v, const char *op, int line,
     (void)g;
 }
 
+/* NT-1: fail-closed scale belt. The checker already guarantees scale
+ * agreement, so this only fires on a bypass; it mirrors the interpreter's
+ * internal-scale diagnostic rather than guessing. */
+static bel_val bel_rt_decimal_scale_mismatch(bel_gym *g, const char *op,
+                                             int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    snprintf(msg, sizeof msg,
+             "operator `%s` requires Decimal operands of the same scale", op);
+    hints[0] = "convert explicitly with `d.to_scale(n)`; there is no implicit "
+               "widening";
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+    return bel_unit(NULL);
+}
+
+/* NT-1: bel_decimal_div mirrors interp.decimalDiv byte-for-byte: (a/10^sa) /
+ * (b/10^sb) at result scale sr, half-up (away from zero). */
+static int64_t bel_decimal_div(int64_t a, int64_t b, int sb, int sr) {
+    int64_t pow = 1;
+    int i;
+    int64_t num, q, rem;
+    for (i = 0; i < sb; i++) {
+        pow *= 10;
+    }
+    if (sr > sb) {
+        for (i = 0; i < sr - sb; i++) {
+            pow /= 10;
+            if (pow == 0) {
+                pow = 1;
+                break;
+            }
+        }
+    }
+    num = (int64_t)((uint64_t)a * (uint64_t)pow);
+    q = num / b;
+    rem = num % b;
+    if (rem != 0) {
+        int64_t absRem = rem < 0 ? -rem : rem;
+        int64_t absB = b < 0 ? -b : b;
+        if (absRem * 2 >= absB) {
+            if ((num < 0) != (b < 0)) {
+                q--;
+            } else {
+                q++;
+            }
+        }
+    }
+    return q;
+}
+
+/* NT-1: bel_decimal_rescale mirrors interp.convertDecimal: rescale with
+ * half-up (away from zero) rounding. Growing the scale is exact. */
+static int64_t bel_decimal_rescale(int64_t n, int from, int target) {
+    int64_t pow = 1;
+    int i;
+    if (target > from) {
+        for (i = 0; i < target - from; i++) {
+            pow *= 10;
+        }
+        return (int64_t)((uint64_t)n * (uint64_t)pow);
+    }
+    {
+        int64_t q, rem;
+        for (i = 0; i < from - target; i++) {
+            pow *= 10;
+        }
+        q = n / pow;
+        rem = n % pow;
+        if (rem != 0) {
+            int64_t absRem = rem < 0 ? -rem : rem;
+            if (absRem * 2 >= pow) {
+                if (n < 0) {
+                    q--;
+                } else {
+                    q++;
+                }
+            }
+        }
+        return q;
+    }
+}
+
 bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
+            return bel_rt_decimal_scale_mismatch(g, "+", line, col);
+        }
+        return bel_decimal(NULL, (int64_t)((uint64_t)a.i + (uint64_t)b.i),
+                           a.scale);
+    }
     bel_want_int(g, a, "+", line, col);
     bel_want_int(g, b, "+", line, col);
     return bel_int(NULL, (int64_t)((uint64_t)a.i + (uint64_t)b.i));
 }
 
 bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
+            return bel_rt_decimal_scale_mismatch(g, "-", line, col);
+        }
+        return bel_decimal(NULL, (int64_t)((uint64_t)a.i - (uint64_t)b.i),
+                           a.scale);
+    }
     bel_want_int(g, a, "-", line, col);
     bel_want_int(g, b, "-", line, col);
     return bel_int(NULL, (int64_t)((uint64_t)a.i - (uint64_t)b.i));
 }
 
 bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL) {
+            return bel_rt_decimal_scale_mismatch(g, "*", line, col);
+        }
+        return bel_decimal(NULL, (int64_t)((uint64_t)a.i * (uint64_t)b.i),
+                           a.scale + b.scale);
+    }
     bel_want_int(g, a, "*", line, col);
     bel_want_int(g, b, "*", line, col);
     return bel_int(NULL, (int64_t)((uint64_t)a.i * (uint64_t)b.i));
@@ -2519,6 +2675,16 @@ bel_val bel_rt_div_zero(bel_gym *g, int line, int col) {
  * remainder 0) rather than trap; computing it explicitly avoids C's signed
  * overflow UB and keeps the interpreter and compiled binary byte-identical. */
 bel_val bel_div(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
+            return bel_rt_decimal_scale_mismatch(g, "/", line, col);
+        }
+        if (b.i == 0) {
+            return bel_rt_div_zero(g, line, col);
+        }
+        return bel_decimal(NULL, bel_decimal_div(a.i, b.i, b.scale, a.scale),
+                           a.scale);
+    }
     bel_want_int(g, a, "/", line, col);
     bel_want_int(g, b, "/", line, col);
     if (b.i == 0) {
@@ -2547,6 +2713,29 @@ bel_val bel_neg(bel_gym *g, bel_val a, int line, int col) {
     return bel_int(NULL, (int64_t)(UINT64_C(0) - (uint64_t)a.i));
 }
 
+/* NT-1: the named scale conversion. The receiver must be a Decimal and the
+ * target an Int scale; the checker guarantees both, so a mismatch is the
+ * fail-closed belt. Rescaling mirrors interp.convertDecimal. */
+bel_val bel_decimal_to_scale(bel_gym *g, bel_val recv, bel_val target, int line,
+                             int col) {
+    char msg[256];
+    const char *hints[1];
+    if (recv.tag != BEL_DECIMAL || target.tag != BEL_INT || target.i < 0 ||
+        target.i > INT_MAX) {
+        snprintf(msg, sizeof msg,
+                 "`to_scale` expects a Decimal receiver and a non-negative Int "
+                 "scale, got %s",
+                 bel_type_name(recv));
+        hints[0] = "convert explicitly with `d.to_scale(n)`; there is no "
+                   "implicit widening";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    return bel_decimal(NULL, bel_decimal_rescale(recv.i, recv.scale, (int)target.i),
+                       (int)target.i);
+}
+
 /* bel_lt/bel_le implement ordering for Int and String (M20). String ordering
  * is BYTE order: a Belay string is a UTF-8 byte sequence, so memcmp over the
  * full literal bytes is exactly the interpreter's Go string comparison (Go
@@ -2569,6 +2758,12 @@ static int bel_str_cmp(const char *a, const char *b) {
 }
 
 bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
+            return bel_rt_decimal_scale_mismatch(g, "<", line, col);
+        }
+        return bel_bool(NULL, a.i < b.i);
+    }
     if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
         return bel_bool(NULL, bel_str_cmp(a.s, b.s) < 0);
     }
@@ -2578,6 +2773,12 @@ bel_val bel_lt(bel_gym *g, bel_val a, bel_val b, int line, int col) {
 }
 
 bel_val bel_le(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
+        if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
+            return bel_rt_decimal_scale_mismatch(g, "<=", line, col);
+        }
+        return bel_bool(NULL, a.i <= b.i);
+    }
     if (a.tag == BEL_STRING && b.tag == BEL_STRING) {
         return bel_bool(NULL, bel_str_cmp(a.s, b.s) <= 0);
     }
@@ -2604,6 +2805,8 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
     switch (a.tag) {
     case BEL_INT:
         return b.tag == BEL_INT && a.i == b.i;
+    case BEL_DECIMAL:
+        return b.tag == BEL_DECIMAL && a.scale == b.scale && a.i == b.i;
     case BEL_STRING:
     case BEL_ATOM:
         return b.tag == a.tag && strcmp(a.s, b.s) == 0;

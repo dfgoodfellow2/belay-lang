@@ -3980,6 +3980,71 @@ honest refusal for a calendar unit each (`check`, `E_PARSE`). The lexer and
 parser rules are unit-pinned in `syntax/duration_test.go`, including the
 diagnostic handoff above.
 
+### NT-1: `Decimal<scale>` — exact fixed point, type-level scale
+
+A `Decimal<scale>` is an exact fixed-point number carried as an `Int` scaled by
+`10^scale`: `1.25` is the scaled Int `125` at scale `2`. The scale is a **type
+argument**, not a value, so it is known at check time and no runtime schema is
+needed. A decimal literal (`1.25`) parses to the **smallest fitting scale** from
+its digits (`1.25` → scale `2`; `1.250` → scale `3`); the shapes differ and the
+checker treats them as different types. Negative literals are not a form (use
+subtraction); the renderer prints a sign for a negative scaled value.
+
+```belay
+rounding half_up          # the program's single scale-crossing policy
+
+fn total() -> Decimal<2>
+{
+  let a: Decimal<2> = 1.25
+  let b: Decimal<2> = 2.50
+  a + b                    # Decimal<2>, 3.75
+}
+```
+
+**The rounding policy is declared ONCE, program-level.** Scale-crossing ops
+(only division and narrowing `to_scale`) inherit it; a second `rounding` line is
+an `E_PARSE`, so "mixing policies" is unrepresentable rather than a precedence
+puzzle. The only supported mode today is `half_up` (away from zero); any other
+mode is refused at check. This is the one-idiom rule: rounding is a program
+property, not a per-op flag.
+
+**Arithmetic rules.** `+` and `-` require the same scale; `/` keeps the left
+operand's scale under the declared rounding; `*` **composes** scales
+(`Decimal<2> × Decimal<2> → Decimal<4>`). Mixing scales, or combining `Decimal`
+with `Int`, is `E_TYPE` naming the explicit conversion — there is no implicit
+widening. Comparisons (`<`, `<=`, `==`, `!=`) are Int comparisons on the scaled
+values and require the same scale. Overflow follows the language's existing
+ring semantics (two's-complement wrap through `uint64_t`); refusing arithmetic on
+overflow remains named future work.
+
+**`to_scale(n)` is the only conversion, and it is named.** Its target is a
+literal scale (`a.to_scale(3)`), and it rescales with half-up rounding (e.g.
+`3.1250` at scale 4 → `3.13` at scale 2). There is no implicit widening or
+narrowing. Decimal's type is seam-owned: it is constructible only from a literal,
+a same-scale op, or `to_scale`.
+
+**The wire is the scaled Int.** An event payload declared `Decimal<scale>` binds
+the incoming integer as the scaled value at the type-level scale — the existing
+`Int` wire shape, so FRICTION-1 (the single wire vocabulary) stays closed and no
+new event encoding appears.
+
+**The prover passthrough (no new solver).** Because a Decimal comparison is an
+Int comparison on scaled values, the z3-free prover linearizes a Decimal-typed
+variable exactly like an Int variable and decides Decimal laws at check (a law
+such as `for a: Decimal<2>; a <= a` is `proven`). There is no Decimal solver and
+no Decimal-specific proof fragment; the existing machinery already decides it.
+
+**The three tiers land together.** The checker owns the grammar, scale rules,
+and policy declaration; the interpreter carries `DecimalValue{N, Scale}` and
+mirrors the arithmetic in `decimalDiv`/`convertDecimal`; the C tier carries a
+`BEL_DECIMAL` tag with a `scale` field and a `bel_decimal` constructor whose
+`bel_add/sub/mul/div`, comparisons, `to_scale`, and render mirror the interpreter
+exactly. `TestDifferential` pins interp↔C byte-identical output for the
+`decimal.belay` fixture (literals, `+ - * /` with composition and half-up
+division, `to_scale`, comparisons, render) at both seeds. The pair this rung
+starts is `Decimal<scale>` + Decimal-endpoint intervals (NT-2); both are
+ratified, and NT-1 is the fast rung.
+
 ### RUN-3: real data (the RowStore seam + belay-db)
 
 RUN-3 makes `db.*` answer from real data without changing the language. The

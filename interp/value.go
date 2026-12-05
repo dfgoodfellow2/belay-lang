@@ -144,6 +144,14 @@ func cloneRow(row *RowValue) *RowValue {
 // IntValue is a 64-bit signed integer.
 type IntValue int64
 
+// DecimalValue is an NT-1 scaled decimal: N / 10^Scale, Int-backed. The scale
+// is a static type fact the runtime carries so arithmetic/rendering are exact;
+// the wire encoding is the scaled Int (the existing Int shape).
+type DecimalValue struct {
+	N     int64
+	Scale int
+}
+
 // StringValue is a Belay string.
 type StringValue string
 
@@ -286,6 +294,7 @@ type RegionBufValue struct {
 }
 
 func (IntValue) isValue()        {}
+func (DecimalValue) isValue()    {}
 func (StringValue) isValue()     {}
 func (AtomValue) isValue()       {}
 func (BoolValue) isValue()       {}
@@ -362,6 +371,30 @@ type Capability interface {
 	Call(method string, args []Value, line, col int) (Value, *belayerr.Err)
 }
 
+// renderDecimal formats a scaled Int as a fixed-point decimal string.
+func renderDecimal(n int64, scale int) string {
+	if scale <= 0 {
+		return strconv.FormatInt(n, 10)
+	}
+	neg := n < 0
+	var u uint64
+	if neg {
+		u = uint64(-(n + 1)) + 1
+	} else {
+		u = uint64(n)
+	}
+	digits := strconv.FormatUint(u, 10)
+	if len(digits) <= scale {
+		digits = strings.Repeat("0", scale-len(digits)+1) + digits
+	}
+	cut := len(digits) - scale
+	out := digits[:cut] + "." + digits[cut:]
+	if neg {
+		out = "-" + out
+	}
+	return out
+}
+
 // Render renders a value canonically for display: strings are quoted, atoms
 // keep their dot, rows list fields alphabetically, and lists use brackets.
 // This is the form printed for a run's final value and used in diagnostics.
@@ -371,6 +404,8 @@ func Render(v Value) string {
 		return "<nil>"
 	case IntValue:
 		return strconv.FormatInt(int64(x), 10)
+	case DecimalValue:
+		return renderDecimal(x.N, x.Scale)
 	case StringValue:
 		return Quote(string(x))
 	case AtomValue:
@@ -480,6 +515,8 @@ func writeJSONValue(b *strings.Builder, v Value) {
 		b.WriteString("null")
 	case IntValue:
 		b.WriteString(strconv.FormatInt(int64(x), 10))
+	case DecimalValue:
+		b.WriteString(renderDecimal(x.N, x.Scale))
 	case BoolValue:
 		if bool(x) {
 			b.WriteString("true")
@@ -646,6 +683,8 @@ func TypeName(v Value) string {
 	switch x := v.(type) {
 	case IntValue:
 		return "Int"
+	case DecimalValue:
+		return "Decimal"
 	case StringValue:
 		return "String"
 	case AtomValue:

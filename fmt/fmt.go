@@ -45,6 +45,9 @@ func Format(f *syntax.File) []byte {
 	if header := formatModuleHeader(f); header != "" {
 		blocks = append(blocks, header)
 	}
+	if f.Rounding != "" {
+		blocks = append(blocks, "rounding "+f.Rounding)
+	}
 	for _, d := range f.Decls {
 		blocks = append(blocks, formatDecl(d))
 	}

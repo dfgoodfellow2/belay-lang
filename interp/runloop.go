@@ -534,6 +534,21 @@ func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
 	if pt == nil {
 		return nil, fmt.Errorf("runloop event payload has no declared type")
 	}
+	if pt.Kind == syntax.TypeName && pt.Name == "Decimal" && len(pt.Args) == 1 {
+		lit := pt.Args[0].String()
+		if pt.Args[0].Kind == syntax.TypeLiteral {
+			lit = pt.Args[0].Lit
+		}
+		scale, err := strconv.Atoi(lit)
+		if err != nil || scale < 0 {
+			return nil, fmt.Errorf("runloop event payload has a malformed Decimal scale")
+		}
+		v, berr := bindEventInt(raw)
+		if berr != nil {
+			return nil, berr
+		}
+		return DecimalValue{N: int64(v.(IntValue)), Scale: scale}, nil
+	}
 	if pt.Kind != syntax.TypeName || len(pt.Args) == 0 {
 		switch {
 		case pt.Kind == syntax.TypeName && pt.Name == "Int":

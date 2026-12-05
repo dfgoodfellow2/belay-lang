@@ -476,6 +476,48 @@ func (in *Interp) evalBin(env *Env, x *syntax.BinExpr) (Value, *belayerr.Err) {
 	if err != nil {
 		return nil, err
 	}
+	// NT-1: Decimal arithmetic. Values carry their scale; the checker has
+	// already enforced scale agreement/composition.
+	if ld, lok := l.(DecimalValue); lok {
+		rd, rok := r.(DecimalValue)
+		if !rok {
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Decimal", r)
+		}
+		switch x.Op {
+		case "+", "-":
+			if ld.Scale != rd.Scale {
+				return nil, belayerr.Runtime(x.Line, x.Col, "internal: Decimal scales differ at runtime (checker-guaranteed)")
+			}
+			if x.Op == "+" {
+				return DecimalValue{N: int64(uint64(ld.N) + uint64(rd.N)), Scale: ld.Scale}, nil
+			}
+			return DecimalValue{N: int64(uint64(ld.N) - uint64(rd.N)), Scale: ld.Scale}, nil
+		case "*":
+			return DecimalValue{N: int64(uint64(ld.N) * uint64(rd.N)), Scale: ld.Scale + rd.Scale}, nil
+		case "/":
+			n, derr := decimalDiv(ld.N, rd.N, rd.Scale, ld.Scale)
+			if derr != nil {
+				return nil, belayerr.Runtime(x.Line, x.Col, "division by zero", "the divisor evaluated to 0")
+			}
+			return DecimalValue{N: n, Scale: ld.Scale}, nil
+		case "<", "<=", "==", "!=":
+			if ld.Scale != rd.Scale {
+				return nil, belayerr.Runtime(x.Line, x.Col, "internal: Decimal scales differ at runtime (checker-guaranteed)")
+			}
+			switch x.Op {
+			case "<":
+				return BoolValue(ld.N < rd.N), nil
+			case "<=":
+				return BoolValue(ld.N <= rd.N), nil
+			case "==":
+				return BoolValue(ld.N == rd.N), nil
+			default:
+				return BoolValue(ld.N != rd.N), nil
+			}
+		default:
+			return nil, in.opTypeError(x.Line, x.Col, x.Op, "Int", l)
+		}
+	}
 	switch x.Op {
 	case "+", "-", "*", "/", "%":
 		li, ok := l.(IntValue)
@@ -983,6 +1025,9 @@ func (in *Interp) opTypeError(line, col int, op, want string, got Value) *belaye
 // not, because structural equality over them is not pinned in v1.
 func equalValues(l, r Value, line, col int) (bool, *belayerr.Err) {
 	switch lv := l.(type) {
+	case DecimalValue:
+		rv, ok := r.(DecimalValue)
+		return ok && lv.N == rv.N && lv.Scale == rv.Scale, nil
 	case IntValue:
 		rv, ok := r.(IntValue)
 		return ok && lv == rv, nil
@@ -1337,6 +1382,20 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 		return nil, err
 	}
 	recv = unwrapped
+	if dv, ok := recv.(DecimalValue); ok && method == "to_scale" {
+		args, err := in.evalArgs(env, argExprs)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) != 1 {
+			return nil, belayerr.Runtime(line, col, "`to_scale` expects 1 argument")
+		}
+		target, ok := args[0].(IntValue)
+		if !ok || target < 0 {
+			return nil, belayerr.Runtime(line, col, "`to_scale` expects a non-negative Int scale")
+		}
+		return convertDecimal(dv, int(target)), nil
+	}
 	// Collections first (M15): List/Map are their own receivers. Only then do
 	// builtin scalar receivers (String/Int) apply.
 	if kind, ok := collectionReceiver(recv); ok {
@@ -1505,6 +1564,15 @@ func literal(x *syntax.LitBodyExpr) (Value, *belayerr.Err) {
 		return StringValue(x.Text), nil
 	case syntax.LitBool:
 		return BoolValue(x.Text == "true"), nil
+	case syntax.LitDecimal:
+		// NT-1: a decimal literal carries its smallest fitting scale in the
+		// text; parse to the scaled Int at that scale.
+		n, scale, ok := parseDecimalLiteral(x.Text)
+		if !ok {
+			return nil, belayerr.Runtime(x.Line, x.Col,
+				"decimal literal out of range: "+x.Text)
+		}
+		return DecimalValue{N: n, Scale: scale}, nil
 	}
 	n, err := strconv.ParseInt(x.Text, 10, 64)
 	if err != nil {
@@ -1564,4 +1632,98 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 		return exprPos(x.Inner)
 	}
 	return 1, 1
+}
+
+// decimalDiv computes (a / 10^sa) / (b / 10^sb) at result scale sr with the
+// declared half-up (away-from-zero) policy. Returns ok=false for b == 0.
+func decimalDiv(a, b int64, sb, sr int) (int64, error) {
+	if b == 0 {
+		return 0, fmt.Errorf("division by zero")
+	}
+	pow := int64(1)
+	for i := 0; i < sb; i++ {
+		pow *= 10
+	}
+	if sr > sb {
+		for i := 0; i < sr-sb; i++ {
+			pow /= 10
+			if pow == 0 {
+				pow = 1
+				break
+			}
+		}
+	}
+	num := int64(uint64(a) * uint64(pow))
+	q := num / b
+	rem := num % b
+	if rem != 0 {
+		absRem := rem
+		if absRem < 0 {
+			absRem = -absRem
+		}
+		absB := b
+		if absB < 0 {
+			absB = -absB
+		}
+		if absRem*2 >= absB {
+			if (num < 0) != (b < 0) {
+				q--
+			} else {
+				q++
+			}
+		}
+	}
+	return q, nil
+}
+
+// convertDecimal rescales with half-up (away-from-zero) rounding.
+func convertDecimal(d DecimalValue, target int) DecimalValue {
+	if target == d.Scale {
+		return d
+	}
+	if target > d.Scale {
+		pow := int64(1)
+		for i := 0; i < target-d.Scale; i++ {
+			pow *= 10
+		}
+		return DecimalValue{N: int64(uint64(d.N) * uint64(pow)), Scale: target}
+	}
+	pow := int64(1)
+	for i := 0; i < d.Scale-target; i++ {
+		pow *= 10
+	}
+	q := d.N / pow
+	rem := d.N % pow
+	if rem != 0 {
+		absRem := rem
+		if absRem < 0 {
+			absRem = -absRem
+		}
+		if absRem*2 >= pow {
+			if d.N < 0 {
+				q--
+			} else {
+				q++
+			}
+		}
+	}
+	return DecimalValue{N: q, Scale: target}
+}
+
+// parseDecimalLiteral parses a `1.25` source literal into the scaled Int at its
+// smallest fitting scale (the digits after the dot). It reports ok=false on a
+// malformed or out-of-range literal so the caller emits the runtime diagnostic.
+func parseDecimalLiteral(text string) (int64, int, bool) {
+	dot := strings.IndexByte(text, '.')
+	if dot < 0 {
+		n, err := strconv.ParseInt(text, 10, 64)
+		return n, 0, err == nil
+	}
+	scale := len(text) - dot - 1
+	digits := text[:dot] + text[dot+1:]
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return n, scale, true
 }

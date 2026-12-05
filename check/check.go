@@ -245,6 +245,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		rowsSchema:    rowsSchema,
 		loopInboxes:   loopInboxes,
 		bodySchemas:   bodySchemas,
+		rounding:      f.Rounding,
 		laws:          laws,
 		sourcePath:    opts.SourcePath,
 		pinFS:         opts.PinFS,
@@ -261,6 +262,13 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		grantTokens:           opts.GrantTokens,
 		auditHint:             opts.AuditHint,
 		pack:                  opts.Pack,
+	}
+	if c.rounding == "" {
+		c.rounding = "half_up"
+	} else if c.rounding != "half_up" {
+		c.add(belayerr.Parse(1, 1, "unsupported rounding mode `"+c.rounding+"`",
+			"the declared program-level policy governs every scale-crossing Decimal op",
+			"supported mode: `half_up`"))
 	}
 	if standaloneTypes {
 		c.reportTypeCollisions(src, f)
@@ -434,6 +442,8 @@ type checker struct {
 	// bodySchemas is the `body` schema table (TF-2), used to type a structured
 	// foreign result's fields (and their declared taint).
 	bodySchemas map[string]*syntax.BodyDecl
+	// rounding is the program's single scale-crossing policy (NT-1).
+	rounding string
 	// laws is the declared law namespace the `ensures` clause resolves
 	// against (TP-1).
 	laws map[string]bool
@@ -562,6 +572,13 @@ func (c *checker) typeFromSyntax(t *syntax.Type) Type {
 		}
 		args := make([]string, len(t.Args))
 		for i, a := range t.Args {
+			// NT-1: Decimal's type argument is an Int scale, not a type
+			// literal: it must render unquoted (`Decimal<2>`), matching
+			// syntax.Type.String.
+			if t.Name == "Decimal" && a.Kind == syntax.TypeLiteral {
+				args[i] = a.Lit
+				continue
+			}
 			args[i] = c.typeFromSyntax(a).String()
 		}
 		open, close := "<", ">"
@@ -1341,6 +1358,52 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 	lt := c.checkExpr(fs, scope, x.Left, UnknownType(), "left operand of `"+x.Op+"`")
 	rt := c.checkExpr(fs, scope, x.Right, UnknownType(), "right operand of `"+x.Op+"`")
 
+	// NT-1: Decimal arithmetic is scale-directed. Same-scale +/- and same-scale
+	// comparisons are Int comparisons on the scaled value; * composes scales;
+	// division keeps the left scale under the declared policy. Mixing scales
+	// (or Decimal with Int) is E_TYPE naming the explicit conversion.
+	ls, lok := decimalScale(lt)
+	rs, rok := decimalScale(rt)
+	if lok || rok {
+		badMix := func() {
+			line, col := exprPos(x.Right)
+			e := belayerr.TypeMismatch(line, col, rt.String(), lt.String(), x.Line, x.Col)
+			e.Hints = append(e.Hints,
+				"Decimal arithmetic requires the same scale (or a named conversion)",
+				"convert explicitly with `d.to_scale(n)`; there is no implicit widening")
+			c.add(e)
+		}
+		switch x.Op {
+		case "+", "-":
+			if lok && rok && ls == rs {
+				return lt
+			}
+			badMix()
+			return UnknownType()
+		case "*":
+			if lok && rok {
+				return Type{Text: fmt.Sprintf("Decimal<%d>", ls+rs)}
+			}
+			badMix()
+			return UnknownType()
+		case "/":
+			if lok && rok {
+				return lt
+			}
+			badMix()
+			return UnknownType()
+		case "%":
+			badMix()
+			return UnknownType()
+		case "<", "<=", "==", "!=":
+			if lok && rok && ls == rs {
+				return BoolType()
+			}
+			badMix()
+			return UnknownType()
+		}
+	}
+
 	switch x.Op {
 	case "+", "-", "*", "/", "%":
 		rule := "arithmetic `" + x.Op + "` is defined over Int"
@@ -1408,6 +1471,30 @@ func (c *checker) checkBin(fs *FunctionSummary, scope *Scope, x *syntax.BinExpr)
 // tainted value never silently resolves built-in receiver methods.
 func isStringType(t Type) bool {
 	return !t.Unknown && t.Text == builtins.String
+}
+
+// decimalScale extracts `Decimal<n>`'s type-level scale (NT-1).
+func decimalScale(t Type) (int, bool) {
+	if t.Unknown || typeHead(t.Text) != "Decimal" {
+		return 0, false
+	}
+	args := t.TypeArgs()
+	if len(args) != 1 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(args[0]))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// decimalLiteralScale infers the smallest fitting scale from a `1.25` literal.
+func decimalLiteralScale(text string) int {
+	if i := strings.IndexByte(text, '.'); i >= 0 {
+		return len(text) - i - 1
+	}
+	return 0
 }
 
 // checkInterp types an interpolated literal (M17b). It is checked as the `++`
@@ -1621,6 +1708,9 @@ func (c *checker) checkExpr(fs *FunctionSummary, scope *Scope, e syntax.BodyExpr
 			return Type{Text: "String"}
 		case syntax.LitBool:
 			return BoolType()
+		case syntax.LitDecimal:
+			scale := decimalLiteralScale(x.Text)
+			return Type{Text: "Decimal<" + strconv.Itoa(scale) + ">"}
 		}
 		return Type{Text: "Int"}
 	case *syntax.InterpStringExpr:
@@ -3309,6 +3399,32 @@ func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syn
 			return StringType(), true
 		}
 		return StringType(), true
+	}
+	if typeHead(recvType.Text) == "Decimal" {
+		// NT-1: the only named scale conversion. The target scale must be a
+		// literal (it is a type-level fact); there is no implicit widening.
+		if method != "to_scale" {
+			line, col := exprPos(x.Callee)
+			e := belayerr.TypeMismatch(line, col, recvType.Text+"."+method,
+				"a Decimal method", line, col)
+			e.Hints = append(e.Hints, "available method on `Decimal`: `to_scale(n)`")
+			c.add(e)
+			return UnknownType(), true
+		}
+		if len(x.Args) != 1 {
+			c.add(belayerr.TypeMismatch(x.Line, x.Col,
+				strconv.Itoa(len(x.Args))+" argument(s)", "1 argument(s)", x.Line, x.Col))
+			return UnknownType(), true
+		}
+		n, ok := intLiteralValue(x.Args[0])
+		if !ok || n < 0 {
+			line, col := exprPos(x.Args[0])
+			c.add(belayerr.TypeMismatch(line, col, "a non-literal scale",
+				"a literal scale, e.g. `to_scale(3)`", line, col))
+			return UnknownType(), true
+		}
+		fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+		return Type{Text: "Decimal<" + strconv.FormatInt(n, 10) + ">"}, true
 	}
 	if !builtins.IsRecv(recvType.Text) {
 		// Not a built-in receiver: the caller must resolve the call as a

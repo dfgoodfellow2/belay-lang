@@ -39,6 +39,7 @@ var differentialFixtures = []string{
 	"chained_calls.belay",
 	"collections.belay",
 	"minmax.belay",
+	"decimal.belay",
 	"result.belay",
 	"arena_copy.belay",
 	"arena_alloc.belay",

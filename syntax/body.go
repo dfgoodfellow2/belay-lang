@@ -394,6 +394,9 @@ func (p *parser) parseBodyAtom() BodyExpr {
 	case TokInt:
 		p.next()
 		return &LitBodyExpr{Kind: LitInt, Text: t.Text, Line: t.Line, Col: t.Col}
+	case TokDecimal:
+		p.next()
+		return &LitBodyExpr{Kind: LitDecimal, Text: t.Text, Line: t.Line, Col: t.Col}
 	case TokTrue, TokFalse:
 		p.next()
 		return &LitBodyExpr{Kind: LitBool, Text: t.Text, Line: t.Line, Col: t.Col}

@@ -105,6 +105,18 @@ func (p *parser) parseFile() *File {
 			// name a parameter or field `body`. Only a top-level
 			// `role NAME` / `body NAME { ... }` starts a declaration.
 			switch p.peek().Text {
+			case "rounding":
+				p.next()
+				mode := p.expectIdent("rounding mode after `rounding`")
+				if p.err != nil {
+					return f
+				}
+				if f.Rounding != "" {
+					p.fail(p.peek(), "`rounding` is declared once",
+						"the rounding policy governs every scale-crossing Decimal op; declare it once, program-level")
+					return f
+				}
+				f.Rounding = mode
 			case "role":
 				if d := p.parseRole(); d != nil {
 					f.Decls = append(f.Decls, d)
@@ -341,8 +353,9 @@ func (p *parser) parseRegistry() *RegistryDecl {
 	versionTok := p.peek()
 	// A version written without the leading `v` (for example `0.4.1`)
 	// starts with a digit. Give the version-shaped diagnostic rather than a
-	// generic one.
-	if versionTok.Kind == TokInt {
+	// generic one. NT-1: `0.4` now lexes as a decimal literal, so a
+	// digit-leading version may arrive as TokDecimal as well as TokInt.
+	if versionTok.Kind == TokInt || versionTok.Kind == TokDecimal {
 		p.fail(versionTok, "registry version must be vSEMVER: `v<major>.<minor>.<patch>`",
 			"found `"+versionTok.Text+"...`, which is missing the leading `v`",
 			"for example `registry acme/auth v0.4.1`")
@@ -1828,7 +1841,16 @@ func (p *parser) parseTypeAtom() *Type {
 		case TokLT:
 			p.next()
 			typ.Style = ArgsAngle
-			typ.Args = p.parseTypeArgs(TokGT)
+			if typ.Name == "Decimal" && p.peek().Kind == TokInt {
+				// NT-1: `Decimal<2>` carries its scale as an Int argument, not a
+				// type. Only the Decimal head admits an Int here; every other
+				// head keeps the type-only argument grammar.
+				scale := p.next()
+				typ.Args = []*Type{{Kind: TypeLiteral, Lit: scale.Text}}
+				p.expect(TokGT, "`>` closing `Decimal<scale>`")
+			} else {
+				typ.Args = p.parseTypeArgs(TokGT)
+			}
 		case TokLBracket:
 			// The grammar sketches `T[U]`; the canonical form is `T<U>`.
 			p.next()

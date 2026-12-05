@@ -375,6 +375,16 @@ func (l *Lexer) lexNumber(line, col, pos int) Token {
 		l.advance()
 	}
 	digits := string(l.src[start:l.off])
+	// NT-1: a decimal literal is `digits '.' digits`. The parser infers the
+	// smallest fitting scale from the text; a trailing dot is not a literal.
+	if l.cur() == '.' && isDigit(l.at(1)) {
+		l.advance()
+		fracStart := l.off
+		for isDigit(l.cur()) {
+			l.advance()
+		}
+		return l.token(TokDecimal, digits+"."+string(l.src[fracStart:l.off]), line, col, pos)
+	}
 	if !isIdentStart(l.cur()) {
 		return l.token(TokInt, digits, line, col, pos)
 	}

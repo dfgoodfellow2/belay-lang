@@ -11,6 +11,9 @@ import (
 // may cite; a file without one is an implicit legacy module named by its
 // basename that exposes everything.
 type File struct {
+	// Rounding is the program's single scale-crossing rounding policy (NT-1),
+	// declared once as `rounding half_up`. Empty means the default `half_up`.
+	Rounding string
 	Registry *RegistryDecl
 	Module   *ModuleDecl
 	Uses     []UseDecl
@@ -714,6 +717,8 @@ const (
 	LitInt
 	// LitBool is `true` or `false` (M31). Text holds the source spelling.
 	LitBool
+	// LitDecimal is a scaled decimal literal (NT-1), e.g. `1.25`.
+	LitDecimal
 )
 
 // TypeKind classifies a type expression.
@@ -770,7 +775,13 @@ func (t *Type) String() string {
 			}
 			parts := make([]string, len(t.Args))
 			for i, a := range t.Args {
-				parts[i] = a.String()
+				// Decimal's type argument is an Int scale, not a type literal:
+				// render it unquoted (`Decimal<2>`).
+				if t.Name == "Decimal" && a.Kind == TypeLiteral {
+					parts[i] = a.Lit
+				} else {
+					parts[i] = a.String()
+				}
 			}
 			s += open + strings.Join(parts, ", ") + close
 		}

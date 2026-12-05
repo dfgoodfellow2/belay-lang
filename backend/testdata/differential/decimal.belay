@@ -1,0 +1,32 @@
+module decimal exposing ()
+# NT-1 differential: every Decimal operation crosses the interpreter and the
+# compiled C tier and must render byte-identically. `half_up` is the program's
+# single scale-crossing policy.
+
+rounding half_up
+
+fn main(out: PrintCapability) -> Decimal<2>
+{
+  let a: Decimal<2> = 1.25
+  let b: Decimal<2> = 2.50
+  let one: Decimal<2> = 1.00
+  let three: Decimal<2> = 3.00
+  let sum = a + b
+  let diff = b - a
+  let prod = a * b
+  let quot = a / b
+  let third = one / three
+  let scaled = a.to_scale(3)
+  let narrowed = prod.to_scale(2)
+  let _ = out.print(sum)
+  let _ = out.print(diff)
+  let _ = out.print(prod)
+  let _ = out.print(quot)
+  let _ = out.print(third)
+  let _ = out.print(scaled)
+  let _ = out.print(narrowed)
+  let _ = out.print(a < b)
+  let _ = out.print(a == b)
+  let _ = out.print(b <= b)
+  sum
+}

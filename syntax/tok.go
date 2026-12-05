@@ -17,9 +17,10 @@ const (
 	TokEOF
 
 	// Literals and names.
-	TokIdent  // plain identifier
-	TokString // "double-quoted" string literal
-	TokInt    // decimal integer literal
+	TokIdent   // plain identifier
+	TokString  // "double-quoted" string literal
+	TokInt     // decimal integer literal
+	TokDecimal // scaled decimal literal (1.25)
 	// M31 bool literals are reserved words, so they never become accidental
 	// identifiers: the runtime already had the Bool values, only the grammar
 	// was missing.
