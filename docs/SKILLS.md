@@ -212,6 +212,12 @@ channel, so the token never enters the value model. The compiled tier carries
 the same `login(p)` contract (verify-then-login) and dual-TTL record as the
 interpreter.
 
+The **auth template pack** at `packs/belay/auth` collects these as worked,
+check-green examples (login, the revocation flows, the remember-device exchange,
+the cookie transport config); the scaffolder (SC-1) embeds them. The lifecycle
+verbs (`revoke_lineage`, `revoke_all`) and the `requires fresh(p, window)` gate
+are demonstrated there.
+
 ## 3. Data: scoped verbs and aggregates
 
 `db.scoped(p)` is the only row view. On a `DbScope<S>`: `rows()`, `row(id)`,

@@ -5039,6 +5039,17 @@ audited) remain named futures. `revoke_all(p)` revokes the **acting** holder's
 sessions (the credential-change case); an admin revoking **another** user is the
 impersonation plugin.
 
+**The auth template pack (AP-4).** The pack half of auth pack v1 ships at
+`packs/belay/auth` (canonical `pack/v1`, name `belay/auth`): the login route
+template (`verify` → `login(p)`, plus the freshness-gated route), the revocation
+flows (credential-change `revoke_all`, logout-everywhere `revoke_lineage`), the
+remember-device exchange (`bind(device_credential)` → `login(p)`), and the
+transport-config documentation (HttpOnly/Secure/SameSite at the serve seam — the
+kernel issues the token, the transport carries it). The revocation flows are
+`fn`s, not routes: a route-bound concrete `Principal<Student>` does not unify
+with the interface verbs' rigid `R` (a checker boundary, not a kernel change).
+The scaffolder (SC-1) embeds these templates as pinned fixtures.
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to

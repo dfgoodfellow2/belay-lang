@@ -1,0 +1,41 @@
+module login exposing ()
+
+# AP-4 template — the login route. This is the canonical front door: a public,
+# guest-accepting route that performs the credential check and mints the
+# session. It is check-green and run-green (`belay run --route 'POST /login'`).
+#
+# THE FLOW. `identity.verify(email, secret)` is the credential check — in the
+# demo it is the seeded table, in a real app it is the app's own db lookup +
+# hash verify (the kernel never sees a password). On `ok`, the verified
+# Principal goes to `identity.login(p)`, which mints the session. A wrong
+# secret / unknown user is the `err` arm, returned as a value (rule 10).
+#
+# THE COOKIE. The route returns a Session; because it is a guest-accepting
+# route, the serve adapter sets `Set-Cookie` from the request-scoped side
+# channel (the token never enters the value model — the anti-oracle holds). The
+# cookie transport flags (HttpOnly/Secure/SameSite) are serve-tier config at the
+# honest-dialect seam; see the pack README.
+
+role Student
+
+route POST /login public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R>, AuthError>
+{
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) { identity.login(p) }
+    when err(e) { Result.err(e) }
+  }
+}
+
+# The freshness-gated privileged route (AP-3). `requires fresh(p, window)` makes
+# the route refuse a session whose full authentication is older than the window
+# (milliseconds) with `403 AuthError.stale`; the re-authentication is the repair.
+# A state-changing route needs a `Principal<..., Write>` (the CSRF bit).
+route POST /account/close
+  (p: Principal<Student, Write>) -> Int
+  requires fresh(p, 900000)
+{
+  1
+}

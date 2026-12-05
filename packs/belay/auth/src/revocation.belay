@@ -1,0 +1,47 @@
+module revocation exposing (revoke_all_sessions, revoke_session_lineage)
+
+# AP-4 template — the revocation flows. These are the Better-Auth credential
+# change and the OWASP lineage requirement, as reusable `fn`s the app wires to
+# its own badge-checked route.
+#
+# WHY `fn`, NOT A ROUTE (the rigid-R boundary). The `Identity` interface's
+# lifecycle verbs are generic in `R`; a route-bound concrete Principal (e.g.
+# `p: Principal<Student>`) does not unify with the method's `Principal<R>` at a
+# call site. `R` flows only from another interface verb — `identity.verify`
+# returns `Principal<R>`, so the whole chain verify -> verb typechecks. A
+# future checker improvement (or a structural surface like `db.row_for`) would
+# let a route call these directly on its Principal; until then the flows are
+# `fn`s. This is a checker boundary, not a kernel change.
+
+role Student
+
+# Credential change: after the holder re-authenticates, revoke ALL of the
+# holder's sessions (a password reset logs every device out). Better-Auth's
+# credential-change rule.
+fn revoke_all_sessions(email: Tainted<String>, secret: Tainted<String>, identity: IdentityCapability) -> Result<Int, AuthError>
+{
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) { identity.revoke_all(p) }
+    when err(e) { Result.err(e) }
+  }
+}
+
+# Logout everywhere: revoke the logical session (the rotation lineage) — every
+# session id in the family dies together (OWASP verbatim). The chain
+# verify -> login -> revoke_lineage threads the same `R`, so it typechecks.
+fn revoke_session_lineage(email: Tainted<String>, secret: Tainted<String>, identity: IdentityCapability) -> Result<Int, AuthError>
+{
+  let checked = identity.verify(email, secret)
+  dispatch checked on Result {
+    when ok(p) {
+      let logged = identity.login(p)
+      let r: Result<Int, AuthError> = dispatch logged on Result {
+        when ok(s) { identity.revoke_lineage(s) }
+        when err(e) { Result.err(e) }
+      }
+      r
+    }
+    when err(e) { Result.err(e) }
+  }
+}
