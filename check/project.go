@@ -419,7 +419,7 @@ func (p *Project) checkNames() {
 			return
 		}
 		pf.Errors = append(pf.Errors, belayerr.NameCollision(
-			d.site.Line, d.site.Col, d.name, d.kind,
+			d.site.Line, d.site.Col, d.name, d.kind, prev.kind,
 			pf.Name, prev.file, prev.site.Line, prev.site.Col,
 		))
 	}
@@ -555,7 +555,7 @@ func (p *Project) checkImplDecls() {
 			if prev, ok := seen[k]; ok {
 				pf.Errors = append(pf.Errors, belayerr.NameCollision(
 					d.site.Line, d.site.Col,
-					"impl "+d.impl.Interface+" for "+d.impl.For, "impl",
+					"impl "+d.impl.Interface+" for "+d.impl.For, "impl", "impl",
 					pf.Name, prev.file, prev.site.Line, prev.site.Col,
 				))
 				continue

@@ -2085,9 +2085,9 @@ func NoMainRoute(line, col int, routes []string) *Err {
 // "route", "foreign", "verb", or "scope"). The later declaration is at
 // line/col in file; the first declaration is at firstLine/firstCol in
 // firstFile. Both positions are hints so an agent can jump to either.
-func NameCollision(line, col int, name, kind, file, firstFile string, firstLine, firstCol int) *Err {
+func NameCollision(line, col int, name, kind, firstKind, file, firstFile string, firstLine, firstCol int) *Err {
 	hints := []string{
-		fmt.Sprintf("first declared as %s `%s` at %s:%d:%d", kind, name, firstFile, firstLine, firstCol),
+		fmt.Sprintf("first declared as %s `%s` at %s:%d:%d", firstKind, name, firstFile, firstLine, firstCol),
 		"rename one declaration, or give a route an explicit `as name` override",
 	}
 	if file != "" && file != firstFile {

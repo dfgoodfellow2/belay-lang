@@ -233,7 +233,7 @@ func (p *Project) checkWorldDeclCollisions() {
 			}
 			if prev, ok := seen[d.name]; ok {
 				pf.Errors = append(pf.Errors, belayerr.NameCollision(
-					d.site.Line, d.site.Col, d.name, "world", pf.Name, prev.file, prev.site.Line, prev.site.Col))
+					d.site.Line, d.site.Col, d.name, "world", "world", pf.Name, prev.file, prev.site.Line, prev.site.Col))
 				continue
 			}
 			seen[d.name] = first{file: pf.Name, site: d.site}

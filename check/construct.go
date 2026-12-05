@@ -59,7 +59,7 @@ func (c *checker) reportTypeCollisions(src []byte, f *syntax.File) {
 			continue
 		}
 		if prev, ok := seen[name]; ok {
-			c.add(belayerr.NameCollision(site.Line, site.Col, name, kind, "", prev.kind, prev.site.Line, prev.site.Col))
+			c.add(belayerr.NameCollision(site.Line, site.Col, name, kind, prev.kind, "", "", prev.site.Line, prev.site.Col))
 			continue
 		}
 		seen[name] = first{kind: kind, site: site}
