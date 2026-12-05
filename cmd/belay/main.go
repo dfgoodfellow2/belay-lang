@@ -779,8 +779,14 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			"z3 not found on PATH; install z3 to run the proof gate"))
 	} else {
 		for _, c := range res.Claims {
-			if c.Verdict.Kind != check.VerdictProven {
-				errs = append(errs, c.Err())
+			if c.Verdict.Kind == check.VerdictProven {
+				continue
+			}
+			// Pass 10 F1: advisory verdicts (Deprecated, AuditVerified) carry no
+			// diagnostic — Err() returns nil — and their rows are already on
+			// stdout. Appending nil printed a literal `[null]` on stderr.
+			if e := c.Err(); e != nil {
+				errs = append(errs, e)
 			}
 		}
 	}
