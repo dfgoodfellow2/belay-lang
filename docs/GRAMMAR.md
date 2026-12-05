@@ -1791,6 +1791,11 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
    foreign taints the whole result; a trusted one lets clean fields flow clean.
    The schema name is seam-owned and not constructible in Belay code — map the
    Row in checked code. Decimal-typed fields are out of scope until NT-1 lands.
+   Behavior is pinned by conformance fixtures (input → output); a foreign whose
+   behavior drifts fails CI, and the binary hash in `.belay-audit` makes the
+   drift a trust failure too. The result crosses as an opaque Row, never as a
+   wire-built record: the mapping is checked Belay code, so fabrication stays
+   unrepresentable and the Row/Record render parity hazard is avoided.
 7. **`registry` header.** Required by every VERBS fixture but absent from
    `Decl`. M1 models it as an optional `File.Registry` pragma that must appear
    first and at most once.

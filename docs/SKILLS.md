@@ -127,6 +127,20 @@ deployment plumbing at the honest-dialect seam, not a language feature. The
 whole chain is the acceptance: log -> fold -> projection -> typed read -> report;
 the read is byte-for-byte the fold's values, with no kernel change.
 
+**The mapping idiom (typed foreigns).** A foreign's typed result crosses the
+seam as an opaque `Row`, and the program maps it into a typed record by checked
+field access, in-language: `let r = go.json(s)` then `Report(name: r.name,
+kcal: r.kcal)`. The mapping is visible Belay code a reviewer reads, and the Row
+is opaque — it cannot be fabricated (anti-oracle). Per-field taint assigns
+naturally in the mapping: a `Tainted<String>` column lands in a `Tainted<String>`
+field and a clean sink refuses it until validated; `Int` columns flow clean.
+The record-construction alternative (the wire building a record directly) is
+held back: it turns the wire into a constructor (a malformed payload could
+"build" a record) and carries the Row/Record render-parity hazard (Row sorts
+keys, a constructed record uses declaration order). The worked precedents are
+`testdata/redteam/report_stage` (the Row -> typed report mapping) and the TF-2
+`-> body Schema` foreign shape.
+
 ## 2. Identity: login -> principal -> scoped queries
 
 Every route is identity-required by default. A route with no `Principal` must be

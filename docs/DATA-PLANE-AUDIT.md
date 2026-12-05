@@ -42,6 +42,27 @@ The foreign **returns rows, never identity or authority**. The scope is a plain
 parameterized `WHERE` from it and never sees a `Principal` or a `DbScope`. SQL
 text is never built from program data: every value crosses as a bind parameter.
 
+## The typed foreign seam (TF-1..TF-3)
+
+- **What crosses FFI:** declared parameters (with their declared taint), and a
+  result that is either a scalar or an opaque Row shaped by a `-> body Schema`
+  declaration. Identity, scopes, and capabilities never cross; a structured
+  result's fields are validated against the schema at unmarshal, and missing,
+  extra, or mistyped fields are refused path-named (`E_FOREIGN`) before any
+  consumer sees them.
+- **What the taint/contract analysis sees:** the declaration's
+  `requires`/`ensures`, the result schema's field types and per-field taint
+  (`Tainted<String>` columns stay tainted into a clean sink; a trusted foreign's
+  clean fields flow clean), and the mapping code that turns the Row into a
+  record. The mapping is in-language and reviewable; no wire-to-record
+  constructor exists.
+- **What stays human-audited:** the implementation behind the seam. A trusted,
+  audited foreign's `ensures` records `audit-verified` — never `ClaimProven` —
+  because the checker has no body to walk. The `.belay-audit` hash pins the
+  declaration (contract lines included), and conformance fixtures pin the
+  behavior; a binary or declaration change invalidates the pin and forces
+  re-audit.
+
 ## What the foreign trusts (its caller)
 
 The foreign trusts **its caller** for the scope claim. In the served/local path
