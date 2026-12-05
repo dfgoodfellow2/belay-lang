@@ -114,6 +114,18 @@ func (c *checker) validateBodyField(body, field, text string, tainted bool, site
 		return
 	case "Int", "Bool":
 		return
+	case "Decimal":
+		// TF-4b: a Decimal body field captures a JSON number exactly at its
+		// declared scale. It is CLEAN (numbers are validated by conversion, the
+		// Int precedent), so it carries no taint requirement. The scale must be
+		// a non-negative integer.
+		scale := strings.TrimSpace(args)
+		if scale == "" || !isDecimalScaleDigits(scale) {
+			c.add(belayerr.BodyFieldType(site.Line, site.Col, body, field, text,
+				"a Decimal field is `Decimal<scale>` with a non-negative integer scale"))
+			return
+		}
+		return
 	}
 
 	// A bare name is either a named body schema or something a request body
@@ -174,4 +186,15 @@ func (c *checker) walkBodyRefs(body, text string, site syntax.DeclSite, stack ma
 		c.walkBodyRefs(body, nf.Type.Text, site, stack)
 	}
 	delete(stack, head)
+}
+
+// isDecimalScaleDigits reports whether s is a non-empty run of decimal digits
+// (a valid `Decimal<scale>` argument).
+func isDecimalScaleDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
 }

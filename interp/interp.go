@@ -1430,28 +1430,14 @@ func (in *Interp) callForeign(decl *syntax.ForeignDecl, env *Env, x *syntax.Call
 	if err != nil {
 		return nil, err
 	}
-	v, ferr := in.gym.foreign.Call(decl, args, x.Line, x.Col)
-	if ferr != nil {
-		return nil, ferr
-	}
 	if decl.ResultBody != "" {
-		// TF-2 shape belt: the structured result is validated against the
-		// declared body schema before any consumer sees it.
-		bd := in.prog.Bodies[decl.ResultBody]
-		if bd == nil {
-			return nil, belayerr.ForeignFailure(x.Line, x.Col, decl.Name,
-				"result schema `"+decl.ResultBody+"` is not declared")
-		}
-		row, ok := v.(*RowValue)
-		if !ok {
-			return nil, belayerr.ForeignFailure(x.Line, x.Col, decl.Name,
-				"result is not a JSON object shaped as `"+decl.ResultBody+"`")
-		}
-		if verr := validateForeignRow(row, bd, "", in.prog.Bodies, x.Line, x.Col, decl.Name); verr != nil {
-			return nil, verr
-		}
+		// TF-2/TF-4b: a structured result is decoded AGAINST the declared body
+		// schema, so a Decimal field converts exactly from the raw JSON number
+		// (never through the strict generic unmarshal, which refuses
+		// fractions). The shape belt runs inside CallSchema.
+		return in.gym.foreign.CallSchema(decl, args, x.Line, x.Col, in.prog.Bodies)
 	}
-	return v, nil
+	return in.gym.foreign.Call(decl, args, x.Line, x.Col)
 }
 
 // dispatch evaluates call arguments and invokes a capability method.

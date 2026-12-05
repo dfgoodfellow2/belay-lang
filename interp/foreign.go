@@ -244,6 +244,18 @@ func (h *Harness) Records(decl *syntax.ForeignDecl) []string {
 // seam; an object becomes a Row so field selection keeps working. Capability
 // handles cannot cross and are reported as E_FOREIGN.
 func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (Value, *belayerr.Err) {
+	return h.callWith(decl, args, line, col, nil)
+}
+
+// CallSchema is Call for a structured `-> body Schema` result: the raw JSON is
+// decoded AGAINST the declared schema, so a Decimal field converts exactly from
+// the JSON number (the strict generic unmarshal refuses fractions by design).
+// bodies is the program's body-schema table; the shape belt runs here.
+func (h *Harness) CallSchema(decl *syntax.ForeignDecl, args []Value, line, col int, bodies map[string]*syntax.BodyDecl) (Value, *belayerr.Err) {
+	return h.callWith(decl, args, line, col, bodies)
+}
+
+func (h *Harness) callWith(decl *syntax.ForeignDecl, args []Value, line, col int, bodies map[string]*syntax.BodyDecl) (Value, *belayerr.Err) {
 	if decl == nil {
 		return nil, belayerr.Runtime(line, col, "foreign declaration is missing")
 	}
@@ -403,6 +415,21 @@ func (h *Harness) Call(decl *syntax.ForeignDecl, args []Value, line, col int) (V
 	raw, err := decodeForeignJSON(resp.Result)
 	if err != nil {
 		return nil, belayerr.ForeignFailure(line, col, decl.Name, "decode result: "+err.Error())
+	}
+	if bodies != nil && decl.ResultBody != "" {
+		bd := bodies[decl.ResultBody]
+		if bd == nil {
+			return nil, belayerr.ForeignFailure(line, col, decl.Name,
+				"decode result: result schema `"+decl.ResultBody+"` is not declared")
+		}
+		row, serr := unmarshalForeignSchemaBody(raw, bd, bodies)
+		if serr != nil {
+			return nil, belayerr.ForeignFailure(line, col, decl.Name, "decode result: "+serr.Error())
+		}
+		if verr := validateForeignRow(row, bd, "", bodies, line, col, decl.Name); verr != nil {
+			return nil, verr
+		}
+		return row, nil
 	}
 	v, err := unmarshalForeignValue(raw)
 	if err != nil {
@@ -734,6 +761,14 @@ func foreignTypeOK(v Value, t *syntax.Type, bodies map[string]*syntax.BodyDecl, 
 		}
 		return true
 	}
+	if t.Kind == syntax.TypeName && len(t.Args) == 1 && t.Name == "Decimal" {
+		scale, ok := decimalScaleArg(t.Args[0])
+		if !ok {
+			return false
+		}
+		dv, ok := v.(DecimalValue)
+		return ok && dv.Scale == scale
+	}
 	if t.Kind != syntax.TypeName || len(t.Args) > 0 {
 		return false
 	}
@@ -753,4 +788,114 @@ func foreignTypeOK(v Value, t *syntax.Type, bodies map[string]*syntax.BodyDecl, 
 		return ok && validateForeignRow(rv, bd, path, bodies, line, col, foreign) == nil
 	}
 	return false
+}
+
+// unmarshalForeignSchemaBody decodes a raw JSON object against a declared body
+// schema, converting each declared field per its type. Missing fields are left
+// absent for validateForeignRow to name; extra keys are carried so the same
+// validator refuses them with the path. Decimal fields convert EXACTLY from the
+// raw number (TF-4b).
+func unmarshalForeignSchemaBody(raw any, bd *syntax.BodyDecl, bodies map[string]*syntax.BodyDecl) (*RowValue, error) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("result is not a JSON object")
+	}
+	row := &RowValue{Fields: make(map[string]Value, len(m))}
+	declared := make(map[string]bool, len(bd.Fields))
+	for _, f := range bd.Fields {
+		declared[f.Name] = true
+		rv, ok := m[f.Name]
+		if !ok {
+			continue
+		}
+		v, err := unmarshalForeignSchemaField(rv, f.Type, bodies, f.Name)
+		if err != nil {
+			return nil, err
+		}
+		row.Fields[f.Name] = v
+	}
+	for k, rv := range m {
+		if declared[k] {
+			continue
+		}
+		// Carry the extra so validateForeignRow names it. A fractional extra is
+		// not worth a conversion error; the undeclared-key refusal is the point.
+		v, err := unmarshalForeignValue(rv)
+		if err != nil {
+			v = UnitValue{}
+		}
+		row.Fields[k] = v
+	}
+	return row, nil
+}
+
+// unmarshalForeignSchemaField converts one raw JSON value to the declared type.
+func unmarshalForeignSchemaField(raw any, t *syntax.Type, bodies map[string]*syntax.BodyDecl, path string) (Value, error) {
+	if t == nil {
+		return nil, fmt.Errorf("`%s` has no declared type", path)
+	}
+	if t.Kind == syntax.TypeName && len(t.Args) > 0 && t.Name == "Tainted" {
+		return unmarshalForeignSchemaField(raw, t.Args[0], bodies, path)
+	}
+	if t.Kind == syntax.TypeName && len(t.Args) > 0 && t.Name == "List" {
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("`%s` must be a JSON array", path)
+		}
+		out := make(ListValue, len(arr))
+		for i := range arr {
+			v, err := unmarshalForeignSchemaField(arr[i], t.Args[0], bodies, path+"["+strconv.Itoa(i)+"]")
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	}
+	if t.Kind == syntax.TypeName && len(t.Args) == 1 && t.Name == "Decimal" {
+		scale, ok := decimalScaleArg(t.Args[0])
+		if !ok {
+			return nil, fmt.Errorf("`%s` has a malformed Decimal scale", path)
+		}
+		num, ok := raw.(json.Number)
+		if !ok {
+			return nil, fmt.Errorf("`%s` must be a JSON number", path)
+		}
+		n, ok := parseJSONDecimal(num.String(), scale)
+		if !ok {
+			return nil, fmt.Errorf("`%s` does not fit Decimal<%d>: %q", path, scale, num.String())
+		}
+		return DecimalValue{N: n, Scale: scale}, nil
+	}
+	if t.Kind != syntax.TypeName || len(t.Args) > 0 {
+		return nil, fmt.Errorf("`%s` has a type that is not JSON-representable", path)
+	}
+	switch t.Name {
+	case "Int":
+		num, ok := raw.(json.Number)
+		if !ok {
+			return nil, fmt.Errorf("`%s` must be a JSON integer", path)
+		}
+		n, err := num.Int64()
+		if err != nil {
+			return nil, fmt.Errorf("`%s` is not a 64-bit integer: %s", path, num.String())
+		}
+		return IntValue(n), nil
+	case "String", "Time", "Timestamp", "Duration", "Url", "Bytes", "Json":
+		str, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("`%s` must be a JSON string", path)
+		}
+		return StringValue(str), nil
+	case "Bool":
+		b, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("`%s` must be `true` or `false`", path)
+		}
+		return BoolValue(b), nil
+	}
+	if bd := bodies[t.Name]; bd != nil {
+		return unmarshalForeignSchemaBody(raw, bd, bodies)
+	}
+	return nil, fmt.Errorf("`%s` has type `%s`, which is not a declared body schema", path, t.Name)
 }

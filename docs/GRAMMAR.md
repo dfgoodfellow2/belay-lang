@@ -1790,7 +1790,9 @@ M2 are specified in "M7 body grammar" above, and the body checker's rules
    mistyped fields with a path-named `E_FOREIGN` (the shape belt). An untrusted
    foreign taints the whole result; a trusted one lets clean fields flow clean.
    The schema name is seam-owned and not constructible in Belay code — map the
-   Row in checked code. Decimal-typed fields are out of scope until NT-1 lands.
+   Row in checked code. Decimal-typed fields are now captured exactly (TF-4b):
+   the binder converts the raw JSON number to the scaled Int when the fraction
+   fits the declared scale, refusing otherwise.
    Behavior is pinned by conformance fixtures (input → output); a foreign whose
    behavior drifts fails CI, and the binary hash in `.belay-audit` makes the
    drift a trust failure too. The result crosses as an opaque Row, never as a
@@ -4027,6 +4029,15 @@ a same-scale op, or `to_scale`.
 the incoming integer as the scaled value at the type-level scale — the existing
 `Int` wire shape, so FRICTION-1 (the single wire vocabulary) stays closed and no
 new event encoding appears.
+
+**JSON capture (TF-4b).** A `body` schema field declared `Decimal<scale>` binds
+a JSON number **exactly** at that scale — on both surfaces (a route body and a
+foreign `-> body Schema` result). A number whose fractional digits do not fit
+the declared scale is refused (never truncated), naming the field path; the
+declared-scale fit is the fraction-refusal rule generalized. Numbers are
+validated by conversion, so a Decimal field is **clean** (the `Int` precedent);
+strings enter as `Tainted<String>`, integers as `Int`, and JSON "floats" as
+`Decimal` — the decode is exact and typed end to end.
 
 **The prover passthrough (no new solver).** Because a Decimal comparison is an
 Int comparison on scaled values, the z3-free prover linearizes a Decimal-typed

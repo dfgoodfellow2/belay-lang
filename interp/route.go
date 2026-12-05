@@ -490,6 +490,30 @@ func (in *Interp) bindBodyValue(rt *Route, path string, t *syntax.Type, tainted 
 			return nil, bodyFieldErr(rt, path, "must be `true` or `false`")
 		}
 		return BoolValue(v.Bool), nil
+	case "Decimal":
+		// TF-4b: a Decimal field captures a JSON number EXACTLY at its declared
+		// scale. A number whose fractional digits do not fit the scale is
+		// refused (never truncated), naming the field path — the Int
+		// fraction-refusal rule generalized. Numbers are validated by
+		// conversion, so a Decimal field is CLEAN (the Int precedent).
+		if len(t.Args) != 1 {
+			return nil, bodyFieldErr(rt, path, "uses a malformed `Decimal<...>` type")
+		}
+		scale, ok := decimalScaleArg(t.Args[0])
+		if !ok {
+			return nil, bodyFieldErr(rt, path, "has a malformed Decimal scale")
+		}
+		if v.Kind != JSONNumber {
+			return nil, bodyFieldErr(rt, path, "must be a JSON number")
+		}
+		n, ok := parseJSONDecimal(v.Num, scale)
+		if !ok {
+			return nil, bodyFieldErr(rt, path,
+				"does not fit `Decimal<"+strconv.Itoa(scale)+">`: "+strconv.Quote(v.Num),
+				"the fractional digits must fit the declared scale; a fractional number is refused, never truncated",
+				"declare the field with a larger scale if the value is intended")
+		}
+		return DecimalValue{N: n, Scale: scale}, nil
 	}
 	if in.prog.Bodies[t.Name] == nil {
 		return nil, bodyFieldErr(rt, path, "has type `"+t.Name+"`, which is not a declared body schema")
@@ -791,4 +815,67 @@ func MapAuthError(caseName string) RouteResponse {
 		Case:    "err",
 		Payload: EnumValue{Type: "AuthError", Case: caseName},
 	})
+}
+
+// decimalScaleArg extracts the integer scale from a `Decimal<scale>` type
+// argument (an Int type literal).
+func decimalScaleArg(t *syntax.Type) (int, bool) {
+	if t == nil {
+		return 0, false
+	}
+	lit := strings.TrimSpace(t.String())
+	if t.Kind == syntax.TypeLiteral {
+		lit = strings.TrimSpace(t.Lit)
+	}
+	n, err := strconv.Atoi(lit)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// parseJSONDecimal converts a raw JSON number to the scaled Int at `scale`,
+// EXACTLY. A plain `[+-]?digits(.digits)?` spelling is accepted; more fractional
+// digits than the scale do not fit and are refused (never truncated). Exponent
+// forms are refused (consistent with the Int leaf, which admits integers only).
+func parseJSONDecimal(num string, scale int) (int64, bool) {
+	s := num
+	sign := ""
+	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+		if s[0] == '-' {
+			sign = "-"
+		}
+		s = s[1:]
+	}
+	if s == "" {
+		return 0, false
+	}
+	intPart, frac := s, ""
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		intPart, frac = s[:dot], s[dot+1:]
+	}
+	if intPart == "" || !allDecimalDigits(intPart) || !allDecimalDigits(frac) {
+		return 0, false
+	}
+	if len(frac) > scale {
+		return 0, false
+	}
+	digits := intPart + frac + strings.Repeat("0", scale-len(frac))
+	if sign == "-" {
+		digits = "-" + digits
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func allDecimalDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
