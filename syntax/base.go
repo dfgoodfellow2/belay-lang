@@ -104,6 +104,7 @@ func BaseEnums() []*EnumDecl {
 			Cases: []EnumCase{
 				{Name: "denied"},
 				{Name: "expired"},
+				{Name: "stale"},
 				{Name: "csrf"},
 				{Name: "locked"},
 				{Name: "missing"},
@@ -402,6 +403,17 @@ func BaseInterfaces() []*InterfaceDecl {
 				{Name: "logout",
 					Params: []Param{{Name: "session", Type: sessionOf("R")}},
 					Return: resultOfType(typeName("Unit"), "AuthError")},
+				// AP-3: the lineage/holder lifecycle verbs (badge-checked by the
+				// route's Principal requirement). revoke_lineage kills the
+				// presented session's logical session (rotated descendants too);
+				// revoke_all kills every session for the principal's holder (the
+				// credential-change rule). Both return the number revoked.
+				{Name: "revoke_lineage",
+					Params: []Param{{Name: "session", Type: sessionOf("R")}},
+					Return: resultOfType(typeName("Int"), "AuthError")},
+				{Name: "revoke_all",
+					Params: []Param{{Name: "p", Type: principalOf("R", "Read")}},
+					Return: resultOfType(typeName("Int"), "AuthError")},
 			},
 		},
 		{

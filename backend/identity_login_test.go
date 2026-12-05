@@ -137,8 +137,8 @@ static int mode_dispatch(void) {
     check(row.idle_ttl > 0 && row.idle_expires_at > 0,
           "record carries idle TTL (AP-1 deviation closed)");
     check(row.expires_at > 0, "record carries absolute TTL");
-    check(row.lineage != 0 && row.created == G.clock_at,
-          "record carries lineage + created");
+    check(row.lineage != 0 && row.created == bel_now_millis(&G),
+          "record carries lineage + created (millis instant)");
 
     /* Double login: last-mint-wins. */
     p = do_verify(&G, "teacher@demo.belay", "demo-teacher").items[0];

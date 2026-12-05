@@ -314,6 +314,11 @@ void bel_gym_init(bel_gym *g, int64_t seed);
 /* AP-2b-ii: install session TTLs (millis) for tests/policy. Zero or negative
  * leaves the existing value; both fields default to interp's 12 h / 30 min. */
 void bel_rt_gym_set_session_ttl(bel_gym *g, int64_t absolute_ms, int64_t idle_ms);
+
+/* AP-3: the one millisecond instant the session record and freshness use,
+ * BEL_EPOCH_MS + g->clock_at*1000. The interpreter's nowMillis is the same
+ * shape, so `created`/`expires_at`/freshness are unit-coherent across tiers. */
+int64_t bel_now_millis(const bel_gym *g);
 void bel_enter(bel_gym *g, int line, int col);
 void bel_leave(bel_gym *g);
 void bel_tick(bel_gym *g, int line, int col);
@@ -1191,6 +1196,15 @@ void bel_rt_session_revoke(bel_session_store *st, const char *token);
  * promoting). */
 int bel_rt_session_promote_write(bel_session_store *st, const char *token);
 
+/* AP-3: revoke every live session in a lineage (rotated descendants die with
+ * the logical session). Returns the number revoked. */
+int bel_rt_session_revoke_lineage(bel_session_store *st, int64_t lineage);
+
+/* AP-3: revoke every live session held by user+role (the credential-change
+ * rule). Returns the number revoked. */
+int bel_rt_session_revoke_holder(bel_session_store *st, const char *user,
+                                 const char *role);
+
 /* The number of live (non-revoked, used) slots. Diagnostics only. */
 int bel_rt_session_count(const bel_session_store *st);
 
@@ -1493,6 +1507,12 @@ typedef struct bel_route_entry {
     int needs_principal;
     int accepts_guest;
     bel_route_handler handler;
+    /* AP-3: the freshness window in milliseconds (0 = no freshness claim). When
+     * nonzero, the preflight refuses a presented session whose `created` is
+     * older than this window with 403 AuthError.stale — the enforcement of a
+     * route's `requires fresh(p, window)` claim. Last field so positional
+     * hand-built tables keep compiling (omitted -> 0). */
+    int64_t fresh_window;
 } bel_route_entry;
 
 /* The dispatch table. `sessions` is the per-process session store the Principal

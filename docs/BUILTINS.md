@@ -24,7 +24,7 @@ Base enums (`syntax.BaseEnums`):
 | `Reply<T, E>` | `ok(value: T)`, `created(value: T, location: String)`, `no_content`, `conflict(reason: E)`, `unprocessable(reason: E)`, `err(reason: E)` |
 | `LookupError` | `out_of_bounds`, `empty`, `missing_key`, `missing` |
 | `ChanError` | `closed`, `full`, `empty` |
-| `AuthError` | `denied`, `expired`, `csrf`, `locked`, `missing`, `unavailable` |
+| `AuthError` | `denied`, `expired`, `stale`, `csrf`, `locked`, `missing`, `unavailable` |
 | `DbError` | `denied`, `conflict`, `stale` |
 | `TaskStatus` | `running`, `ok`, `crashed(reason: String)` |
 
@@ -205,6 +205,8 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 | `identity.login` | `login(p: Principal<R>) -> Result<Session<R>, AuthError>` | - |
 | `identity.logout` | `logout(session) -> Result<Unit, AuthError>` | - |
 | `identity.principal` | `principal(session) -> Result<Principal<R>, AuthError>` | - |
+| `identity.revoke_all` | `revoke_all(p: Principal<R>) -> Result<Int, AuthError>` | - |
+| `identity.revoke_lineage` | `revoke_lineage(session) -> Result<Int, AuthError>` | - |
 | `identity.verify` | `verify(email, secret) -> Result<Principal<R>, AuthError>` | - |
 | `identity.verify_csrf` | `verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>` | - |
 

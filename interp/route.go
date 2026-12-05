@@ -94,6 +94,11 @@ func (in *Interp) RunRouteAuthJSON(method, path string, params map[string]string
 	if berr := in.enforceRouteBounds(rt, args); berr != nil {
 		return nil, berr
 	}
+	// AP-3: the freshness window. A stale (or absent) session yields the stale
+	// error VALUE, exactly as a body returning it would (403 over the socket).
+	if stale, ok := in.enforceRouteFreshness(rt, auth); ok {
+		return stale, nil
+	}
 	return in.runEntryFunc(rt.Fn, args)
 }
 

@@ -167,6 +167,12 @@ func (c *gymCap) callAuthCore(method string, args []Value, line, col int) (Value
 			return resultErrAuth("unavailable"), nil
 		}
 		return resultOK(UnitValue{}), nil
+	case "revoke_lineage", "revoke_all":
+		// AP-3 deviation: the production auth-core JWT store has no lineage
+		// index and no subject -> token listing in v1, so lineage-wide and
+		// holder-wide revocation are unavailable there. The gym and compiled
+		// tiers implement both fully; the app can dispatch on `unavailable`.
+		return resultErrAuth("unavailable"), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `identity` has no method `"+method+"`")
 }

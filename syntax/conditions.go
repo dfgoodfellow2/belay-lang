@@ -83,6 +83,12 @@ var CoreContractVerbs = []string{
 	"redacts",
 	"scoped_to",
 	"within_local_transport",
+	// AP-3: the freshness window. `requires fresh(p, window)` asserts that the
+	// request's authenticated session is recent (since its last full
+	// authentication). It is a boundary claim, enforced at the route preflight
+	// (interp RouteFreshWindow + the compiled serve), not a pure value. window is
+	// an Int literal in milliseconds (the session record's clock unit).
+	"fresh",
 }
 
 // CoreContractVerbNames returns the core opaque contract vocabulary in sorted

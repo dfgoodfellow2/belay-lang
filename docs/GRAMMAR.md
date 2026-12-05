@@ -4971,11 +4971,73 @@ entropy in the C store).
 
 **AP-1 scope.** This increment lands the record and the store primitives
 (mint/resolve/revoke, dual-TTL enforcement) in both tiers. The lifecycle verbs
-(revoke-lineage, refresh, the badge-checked identity-capability surface), the
-freshness window, and the compiled `identity.login` dispatch case are AP-2/AP-3.
-The serve transport currently sets only the absolute TTL in the record it mints;
-the idle policy is transport/config in AP-2+, while the record shape and the
-store logic are AP-1.
+(revoke-lineage, revoke-all-for-holder, the badge-checked identity-capability
+surface), the freshness window, and the compiled `identity.login` dispatch case
+landed in AP-2 (the dispatch case) and AP-3 (the lifecycle + freshness). The
+serve transport now sets both TTLs (the idle policy is wired through the login
+path).
+
+### The lifecycle verbs and the freshness window (AP-3)
+
+AP-3 completes A-S2's 90% core in the gym and compiled tiers. Two badge-checked
+identity-capability verbs join the surface (the route's Principal requirement is
+the badge; the preflight enforces role + write):
+
+| Verb | Meaning | Source |
+|---|---|---|
+| `revoke_lineage(session) -> Result<Int, AuthError>` | revoke every session in the presented session's **lineage** — the rotated descendants die with the logical session; returns the count | OWASP verbatim: "all session IDs belonging to the same logical session must be revoked together" |
+| `revoke_all(p) -> Result<Int, AuthError>` | revoke every session held by the principal's **holder** (user + role); returns the count — the credential-change rule: a password reset revokes all the holder's sessions | Better-Auth credential-change revocation |
+
+**Rotation lineage.** `RotateSession` mints a fresh session id carrying the SAME
+lineage and created instant, then deletes the old id (Django `cycle_key` /
+OWASP session-fixation defense). A rotation is **not** a re-authentication: the
+created instant is preserved, so freshness survives rotation. `revoke_lineage`
+then kills the surviving descendant (and any sibling in the family).
+
+**The freshness window — a boundary CLAIM, not a condition verb.** A privileged
+route declares `requires fresh(p, window)`:
+
+```belay
+route POST /account/destroy
+  (p: Principal<Student, Write>) -> Int
+  requires fresh(p, 2000)
+{ 1 }
+```
+
+`fresh` is in the core opaque contract vocabulary (`syntax.CoreContractVerbs`);
+the prover treats it as opaque (UNKNOWN). The grammar decision (recorded): the
+Base condition verbs are a *pure* value evaluator with no session/clock context,
+so freshness is enforced at the route preflight exactly like the T-3
+`requires at_most(N, subject)` guard — the smaller honest surface. The
+**enforced shape** is `fresh(<principal-param>, <Int literal in milliseconds>)`;
+any other spelling (a compound claim, a non-Principal first argument, a symbolic
+window) is a proof-only assumption the guard leaves unenforced — the same stated
+boundary as `at_most`. Freshness is **since the last full authentication**
+(the record's `created`; re-auth flows are AP-4).
+
+A **stale** session (older than the window) or an absent one yields the value
+`Result.err(AuthError.stale)` — an authentication failure is a value, never a
+crash (rule 10). Over the socket the interpreter maps it to `403` and the
+compiled serve refuses with `403 AuthError.stale` before the body runs; the
+re-authentication is the repair. `AuthError.stale` joins the enum alongside
+`denied`/`expired`/`csrf`.
+
+**The millisecond clock.** The compiled record now uses one millisecond instant
+(`bel_now_millis(g)` = `BEL_EPOCH_MS + clock_at·1000`) for `created`, both TTL
+deadlines, and freshness, matching the interpreter's `nowMillis()` — fixing a
+pre-existing seconds/millis incoherence so the window literal means the same
+thing in both tiers.
+
+**The auth-core (JWT) tier.** `revoke_lineage`/`revoke_all` return
+`AuthError.unavailable` there: the production auth-core store has no lineage
+index and no subject → token listing in v1. The gym and compiled stores
+implement both fully; an app dispatches on `unavailable`.
+
+**v1 scope — named futures.** 2FA challenge state (the runloop-shaped state
+machine), device-binding attestation, and impersonation (the admin plugin,
+audited) remain named futures. `revoke_all(p)` revokes the **acting** holder's
+sessions (the credential-change case); an admin revoking **another** user is the
+impersonation plugin.
 
 ## M39 the policy file (human grants are files, not flags)
 
@@ -6555,10 +6617,9 @@ dispatch, the store record, last-mint-wins, self-revoke, and CSRF promotion.
 `identity.login` is no longer interpreter-only. The compiled serve remains the
 ScratchDB demo tier: a live loop with a mapped database is refused with
 `E_RUNLOOP_RUNTIME` (a second db client would contend with the loop's own Gym),
-and real-data C bindings remain future work. **Deviation (recorded):**
-admin-revoke-by-holder is AP-3 — the `Identity` interface has no
-revoke-all-for-holder verb; the badge-checked preflight already enforces
-authority.
+and real-data C bindings remain future work. *(AP-3 update: the
+revoke-all-for-holder and revoke-lineage verbs landed — see "The lifecycle verbs
+and the freshness window (AP-3)" above.)*
 
 ### The doors
 

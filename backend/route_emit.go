@@ -51,6 +51,7 @@ type routeEmit struct {
 	params         []routeParamEmit
 	needsPrincipal bool
 	acceptsGuest   bool
+	freshWindow    int64
 }
 
 // routePlan is the whole program's route emission, in declaration order.
@@ -94,6 +95,12 @@ func deriveRoutePlan(prog *interp.Program) (*routePlan, error) {
 			handlerCName:   "route_h" + strconv.Itoa(i),
 			needsPrincipal: len(interp.RoutePrincipalNeeds(rt)) > 0,
 			acceptsGuest:   interp.RouteAcceptsGuestSession(rt),
+		}
+		// AP-3: the freshness window a route's `requires fresh(p, window)`
+		// claim declares (milliseconds). 0 means no freshness claim; the
+		// compiled preflight enforces it as a 403 AuthError.stale refusal.
+		if w, ok := interp.RouteFreshWindow(rt); ok {
+			re.freshWindow = w
 		}
 		for _, p := range rt.Fn.Params {
 			pe, err := deriveRouteParam(prog, rt, p)
@@ -251,7 +258,8 @@ func emitRouteWrappersAndTable(w *strings.Builder, rp *routePlan) {
 		}
 		w.WriteString("  {" + cString(re.route.Method) + ", " + cString(re.route.Path) + ", " +
 			cString(re.route.Label()) + ", " + params + ", " + strconv.Itoa(len(re.params)) + ", " +
-			strconv.Itoa(needs) + ", " + strconv.Itoa(guest) + ", " + re.handlerCName + "},\n")
+			strconv.Itoa(needs) + ", " + strconv.Itoa(guest) + ", " + re.handlerCName + ", " +
+			"INT64_C(" + strconv.FormatInt(re.freshWindow, 10) + ")},\n")
 	}
 	w.WriteString("};\n\n")
 }

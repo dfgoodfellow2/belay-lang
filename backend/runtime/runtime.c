@@ -2370,7 +2370,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
             bel_die("E_RUNTIME", line, col,
                     "`identity.login` needs the serve session store", NULL, 0);
         }
-        now = g->clock_at;
+        now = bel_now_millis(g);
         memset(&srow, 0, sizeof srow);
         srow.role = row->role;
         srow.user = row->user;
@@ -2409,7 +2409,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
             return bel_identity_err("denied");
         }
         status = bel_rt_session_resolve(g->sessions, g->request_token,
-                                        g->clock_at, &r);
+                                        bel_now_millis(g), &r);
         if (status[0] != '\0') {
             return bel_identity_err(strcmp(status, "expired") == 0 ? "expired"
                                                                    : "denied");
@@ -2454,7 +2454,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
             return bel_identity_err("denied");
         }
         status = bel_rt_session_resolve(g->sessions, g->request_token,
-                                        g->clock_at, &r);
+                                        bel_now_millis(g), &r);
         if (status[0] != '\0') {
             return bel_identity_err(strcmp(status, "expired") == 0 ? "expired"
                                                                    : "denied");
@@ -2466,6 +2466,48 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
         }
         return bel_enum(NULL, "Result", "ok", 1,
                         bel_session(NULL, r.role, r.user, 1, r.expires_at));
+    }
+    if (strcmp(method, "revoke_lineage") == 0) {
+        bel_session_row r;
+        const char *status;
+        int n;
+        if (nargs != 1 || args[0].tag != BEL_SESSION) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.revoke_lineage` expects `(session: Session)`", NULL, 0);
+        }
+        /* AP-3: resolve the presented session for its lineage, then revoke every
+         * session in that lineage (rotated descendants die with the logical
+         * session). The token never crosses app code; the request context names
+         * it. An absent/lapsed session revokes nothing (count 0), idempotent. */
+        if (g->sessions == NULL || g->request_token == NULL) {
+            return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, 0));
+        }
+        status = bel_rt_session_resolve(g->sessions, g->request_token,
+                                        bel_now_millis(g), &r);
+        if (status[0] != '\0') {
+            return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, 0));
+        }
+        n = bel_rt_session_revoke_lineage(g->sessions, r.lineage);
+        return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, (int64_t)n));
+    }
+    if (strcmp(method, "revoke_all") == 0) {
+        bel_principal p;
+        const bel_principal_row *row;
+        int n;
+        if (nargs != 1 || args[0].tag != BEL_PRINCIPAL) {
+            bel_die("E_RUNTIME", line, col,
+                    "`identity.revoke_all` expects `(p: Principal)`", NULL, 0);
+        }
+        p.idx = (uint32_t)args[0].i;
+        row = bel_principal_row_of(g, p, line, col);
+        /* AP-3: revoke every session held by the principal's holder (the
+         * credential-change rule). An Admin/write route carrying the badge is
+         * what the preflight enforces; the store does the sweep. */
+        if (g->sessions == NULL) {
+            return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, 0));
+        }
+        n = bel_rt_session_revoke_holder(g->sessions, row->user, row->role);
+        return bel_enum(NULL, "Result", "ok", 1, bel_int(NULL, (int64_t)n));
     }
     bel_die("E_RUNTIME", line, col,
             "`identity` method is not compiled", NULL, 0);
@@ -5063,6 +5105,13 @@ static bel_val bel_call_db(bel_gym *g, const char *method, bel_val *args,
         return out;
     }
     return bel_unit(NULL);
+}
+
+int64_t bel_now_millis(const bel_gym *g) {
+    if (g == NULL) {
+        return BEL_EPOCH_MS;
+    }
+    return BEL_EPOCH_MS + g->clock_at * INT64_C(1000);
 }
 
 static bel_val bel_call_clock(bel_gym *g, const char *method, bel_val *args,

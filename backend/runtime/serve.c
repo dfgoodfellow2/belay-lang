@@ -1627,7 +1627,7 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
     }
     if (table->sessions != NULL && token != NULL) {
         resolve_status = bel_rt_session_resolve(
-            table->sessions, token, g != NULL ? g->clock_at : 0, &row);
+            table->sessions, token, g != NULL ? bel_now_millis(g) : 0, &row);
         if (resolve_status != NULL && resolve_status[0] == '\0') {
             have_row = 1;
         }
@@ -1665,6 +1665,26 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         }
         if (fail != NULL) {
             set_owned_error(resp, fail_status, fail);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    }
+
+    /* AP-3: the freshness window. A route with `requires fresh(p, window)`
+     * refuses a presented session that is not recent: no live session, or a
+     * session older than the window, is 403 AuthError.stale (the re-auth is the
+     * repair). The session's `created` is the last full-authentication instant;
+     * rotation preserves it. */
+    if (entry->fresh_window > 0) {
+        int stale = 0;
+        if (table->sessions == NULL || !have_row) {
+            stale = 1;
+        } else if (bel_now_millis(g) - row.created > entry->fresh_window) {
+            stale = 1;
+        }
+        if (stale) {
+            set_owned_error(resp, 403, "AuthError.stale");
             free(token);
             free(pathbuf);
             return 0;

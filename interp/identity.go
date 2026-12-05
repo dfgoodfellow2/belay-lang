@@ -166,6 +166,28 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		}
 		delete(g.sessions, session.ID)
 		return resultOK(UnitValue{}), nil
+	case "revoke_lineage":
+		// AP-3: kill every session in the presented session's lineage (the
+		// rotated descendants die with the logical session). Returns the count.
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		session, err := argSession(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return resultOK(IntValue(g.revokeLineage(session.Lineage))), nil
+	case "revoke_all":
+		// AP-3: revoke every session held by the principal's holder (the
+		// credential-change rule: a password reset revokes all sessions).
+		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return resultOK(IntValue(g.revokeAllForHolder(p.User, p.Role))), nil
 	case "verify_csrf":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err
@@ -216,6 +238,58 @@ func (g *Gym) login(p PrincipalValue) Value {
 	}
 	g.sessions[s.ID] = s
 	return resultOK(s)
+}
+
+// RotateSession mints a fresh session id for the record behind id, carrying the
+// SAME lineage and the SAME created instant, then deletes the old id. It is the
+// session-fixation defense (Django cycle_key, OWASP): a new handle with the same
+// logical session. Freshness survives rotation because created is preserved (a
+// rotation is not a re-authentication). Returns the new record and true, or
+// false when id is not live.
+func (g *Gym) RotateSession(id int64) (SessionValue, bool) {
+	s, ok := g.sessions[id]
+	if !ok {
+		return SessionValue{}, false
+	}
+	g.sessionNext++
+	s.ID = g.sessionNext
+	g.sessions[s.ID] = s
+	delete(g.sessions, id)
+	return s, true
+}
+
+// revokeLineage deletes every session in a lineage (the rotated descendants die
+// with the logical session — OWASP's verbatim "all session IDs belonging to the
+// same logical session must be revoked together"). Returns the number revoked.
+func (g *Gym) revokeLineage(lineage int64) int {
+	if lineage == 0 {
+		return 0
+	}
+	n := 0
+	for id, s := range g.sessions {
+		if s.Lineage == lineage {
+			delete(g.sessions, id)
+			n++
+		}
+	}
+	return n
+}
+
+// revokeAllForHolder deletes every session held by user+role (the Better-Auth
+// credential-change rule: a password reset revokes all the holder's sessions).
+// An empty user matches nothing. Returns the number revoked.
+func (g *Gym) revokeAllForHolder(user, role string) int {
+	if user == "" {
+		return 0
+	}
+	n := 0
+	for id, s := range g.sessions {
+		if s.User == user && s.Role == role {
+			delete(g.sessions, id)
+			n++
+		}
+	}
+	return n
 }
 
 // verify is AP-2a's credential-check affordance: the gym demo's stand-in for an

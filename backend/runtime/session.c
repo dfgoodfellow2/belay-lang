@@ -412,6 +412,46 @@ int bel_rt_session_promote_write(bel_session_store *st, const char *token) {
     return 1;
 }
 
+int bel_rt_session_revoke_lineage(bel_session_store *st, int64_t lineage) {
+    int i;
+    int n = 0;
+    if (st == NULL || lineage == 0) {
+        return 0;
+    }
+    /* AP-3: revoke every live session in a lineage. The rotated descendants die
+     * with the logical session (OWASP's verbatim lineage requirement). */
+    for (i = 0; i < BEL_SESSION_CAP; i++) {
+        struct bel_session_slot *s = &st->slots[i];
+        if (s->used && !s->revoked && s->lineage == lineage) {
+            s->revoked = 1;
+            n++;
+        }
+    }
+    return n;
+}
+
+int bel_rt_session_revoke_holder(bel_session_store *st, const char *user,
+                                 const char *role) {
+    int i;
+    int n = 0;
+    if (st == NULL || user == NULL || user[0] == '\0') {
+        return 0;
+    }
+    /* AP-3: revoke every live session held by user+role (the Better-Auth
+     * credential-change rule: a password reset revokes all the holder's
+     * sessions). */
+    for (i = 0; i < BEL_SESSION_CAP; i++) {
+        struct bel_session_slot *s = &st->slots[i];
+        if (s->used && !s->revoked && s->user != NULL &&
+            strcmp(s->user, user) == 0 && s->role != NULL &&
+            strcmp(s->role, role == NULL ? "" : role) == 0) {
+            s->revoked = 1;
+            n++;
+        }
+    }
+    return n;
+}
+
 int bel_rt_session_count(const bel_session_store *st) {
     int i;
     int n = 0;
