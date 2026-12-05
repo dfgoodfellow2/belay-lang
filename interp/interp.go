@@ -896,9 +896,9 @@ func (in *Interp) evalScalarBuiltin(name string, env *Env, argExprs []syntax.Bod
 		}
 		out := make(SetValue, 0, len(lv))
 		for _, e := range lv {
-			if mapKeyIndex(MapValue(out), e) < 0 {
-				out = append(out, MapEntryValue{Key: e, Value: UnitValue{}})
-			}
+			// mapSetValue inserts at the sorted position and dedupes (the Set
+			// shares the Map backing, so its order is the Map's canonical order).
+			out = SetValue(mapSetValue(MapValue(out), e, UnitValue{}))
 		}
 		return out, nil, true
 	}

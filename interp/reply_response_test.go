@@ -147,11 +147,13 @@ func TestRenderJSONDeterministic(t *testing.T) {
 		t.Fatalf("RenderJSON(row) = %q, want sorted keys", got)
 	}
 
-	m := MapValue{
-		{Key: StringValue("b"), Value: IntValue(2)},
-		{Key: StringValue("a"), Value: IntValue(1)},
+	m := mapSetValue(mapSetValue(MapValue{}, StringValue("b"), IntValue(2)), StringValue("a"), IntValue(1))
+	if got := RenderJSON(m); got != `{"a":1,"b":2}` {
+		t.Fatalf("RenderJSON(map) = %q, want sorted key order", got)
 	}
-	if got := RenderJSON(m); got != `{"b":2,"a":1}` {
-		t.Fatalf("RenderJSON(map) = %q, want insertion order", got)
+	// Canonicality: the reverse construction order renders the same bytes.
+	m2 := mapSetValue(mapSetValue(MapValue{}, StringValue("a"), IntValue(1)), StringValue("b"), IntValue(2))
+	if RenderJSON(m) != RenderJSON(m2) {
+		t.Fatalf("RenderJSON not canonical: %q vs %q", RenderJSON(m), RenderJSON(m2))
 	}
 }

@@ -682,19 +682,39 @@ Rules:
    `out_of_bounds`, `missing_key`, and `empty`. A checker-bypassed mistyped
    element remains an `E_RUNTIME` alarm (`sum requires Int elements`). No
    symbolic interval prover is wired into the body VC path for bounds.
-5. **Deterministic iteration.** A map is insertion-ordered: the runtime stores
-   parallel key/value arrays in insertion order, `set` updates a key in place
-   (keeping its position) or appends a new one, and `keys()`/`values()` and
-   canonical rendering follow that order. There is no hash order to disagree
-   between the interpreter and C. Duplicate literal keys are last-wins at the
-   first position. Map equality is by key association; list equality is
-   element-wise.
+5. **Deterministic iteration (sorted keys).** A map is **sorted by key**: the
+   runtime stores parallel key/value arrays in canonical key order, `set`
+   inserts at the sorted position (or updates a duplicate in place), and
+   `keys()`/`values()`, iteration, and canonical rendering follow that order.
+   The order is per key type (keys are homogeneous): `Int` numeric, `String`
+   and `Atom` byte-lexicographic, `Bool` false<true, `Unit` trivial. Canonical
+   rendering is content-shaped — the same content produces the same bytes
+   regardless of construction history (a determinism upgrade over insertion
+   order). There is no hash order to disagree between the interpreter and C.
+   Duplicate literal keys are last-wins at their sorted position. Map equality
+   is by key association; list equality is element-wise. This is **the Map
+   semantic** (ratified 2026-12-05, in the free pre-release window): it keeps a
+   later binary-search substrate non-breaking while the lookup algorithm stays
+   a linear scan until a measured trigger fires. This semantic was decided
+   pre-release — the versioning policy's free window used as designed;
+   binary-search lookup remains trigger-gated on the sorted substrate.
+
+   **If a program needs insertion history, record it as data.** The Map's
+   iteration is content-shaped (sorted by key) — a collection that silently
+   remembered its own insertion sequence would be hidden state. When history
+   matters to semantics, keep it explicitly: a `List<K>` alongside the Map (the
+   order events arrived), or the store pattern — R2's `created_at` records when
+   each row was created, as data. An `insertion_order()` verb (a side
+   sequence-map maintained on `set()`, read sorted by sequence) is a named
+   future riding that precedent, gated on a consumer asking. The doctrine:
+   history belongs in the log and in your state as values — not implied by
+   container internals.
 5a. **Sets (R3b).** `Set<T>` is a **view** over the map machinery — one
-   insertion-ordered association-list backing, two honest names (the Go
+   sorted-key association-list backing, two honest names (the Go
    `container/set`-is-a-map pattern). The construction verbs are `set()` (empty;
    the element type comes from the annotation) and `set_from_list(xs: List<T>)`,
-   which dedupes by **first occurrence**: a later duplicate is dropped and the
-   element keeps its first position. The verbs are `contains(e: T) -> Bool`,
+   which dedupes into **sorted key order** (the Map semantic): a duplicate is
+   dropped and the unique elements follow the key's canonical order. The verbs are `contains(e: T) -> Bool`,
    `insert(e: T) -> Set<T>` (immutable — returns a new set; inserting a present
    element is a no-op), `len() -> Int`, and `to_list() -> List<T>` (insertion
    order). Elements are the Map key domain (scalars: `Int`, `String`, `Bool`,
@@ -713,7 +733,7 @@ Rules:
    supplies the element type; an expected `List<T>` additionally checks the
    body against `T`. Each element charges one fuel tick in both runtimes.
    **Map sources (R3c):** `[expr for k, v in m]` iterates a `Map<K, V>` in its
-   insertion order, binding `k: K` and `v: V`; both binders are required
+   sorted key order, binding `k: K` and `v: V`; both binders are required
    (`for k, v`), and a `where` filter applies per entry. The result is
    `List<expr type>`. A one-binder comprehension over a map, or a two-binder
    comprehension over a list, is `E_TYPE`. The **Map-result form**
@@ -5439,7 +5459,7 @@ design, and changing it is a new arc that must argue for itself in public.
 ## IT-1 the collection loop (the default iteration shape)
 
 `for x in xs { ... }` walks a finite `List<T>` exactly once, in list order; the
-`Map<K, V>` form is `for k, v in m { ... }` in insertion order. The trip count
+`Map<K, V>` form is `for k, v in m { ... }` in sorted key order. The trip count
 is `len(xs)` (or `len(m)`) by construction, the body is effect-only (it must
 produce `Unit`), and there is no `break`/`continue`/`return`/`goto`: every
 element is visited exactly once. Each visit charges one fuel tick. A loop whose
@@ -5632,7 +5652,7 @@ also never reaches SQL).
 key shapes: an `AtomValue` renders to its canonical string form (leading dot
 kept, e.g. `".sch1"`) and a `StringValue` to its text. Any other key shape is a
 fail-closed runtime stop, never a stringified Int or record. Keys are sorted
-lexicographically, so the insertion-ordered `Map` is byte-deterministic across
+lexicographically, so the sorted-key `Map` is byte-deterministic across
 runs and platforms (the gym determinism thesis). An empty set is an empty map.
 
 **`avg_by` truncates per group.** All arithmetic is `Int`; each group's

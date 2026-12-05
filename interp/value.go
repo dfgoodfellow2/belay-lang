@@ -215,10 +215,12 @@ type MapEntryValue struct {
 	Value Value
 }
 
-// MapValue is an insertion-ordered map (M15). The slice IS the order: a literal
-// stores pairs in source order, `set` updates a key in place or appends a new
-// one, and `keys()`/`values()` return the same order. Deterministic iteration is
-// a design pillar, so there is no hashing order to disagree with the C runtime.
+// MapValue is a sorted-key map. The slice IS the order — sorted by key, so
+// canonical rendering is content-shaped: the same content produces the same
+// bytes regardless of construction history. `set` inserts at the sorted
+// position (or updates a duplicate in place); `keys()`/`values()` and iteration
+// follow the key order. Deterministic iteration is a design pillar, so there is
+// no hashing order to disagree with the C runtime.
 type MapValue []MapEntryValue
 
 // SetValue is R3b: an insertion-ordered set, backed by the SAME association
@@ -520,8 +522,8 @@ func Render(v Value) string {
 // RenderJSON renders a value as one JSON document. It is the body encoder for
 // JSON routes and for any Reply on a form route (T-2). The encoding is
 // deterministic: record fields use declaration order, row fields are sorted,
-// map keys follow INSERTION order (the map's slice is the order — a design
-// pillar), and strings are escaped by encoding/json.
+// map keys follow SORTED key order (the Map semantic, 2026-12-05 — the slice is
+// the canonical order), and strings are escaped by encoding/json.
 //
 // Capability handles, channels, tasks, principals, sessions, and other opaque
 // runtime values have no JSON representation; they render as their canonical

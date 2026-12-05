@@ -33,8 +33,8 @@ func TestCollectionRuntime(t *testing.T) {
 	if m.err != nil {
 		t.Fatalf("run map: %v", m.err)
 	}
-	if got := Render(m.val); got != `["b": 2, "a": 1, "c": 3]` {
-		t.Fatalf("map = %s, want insertion order [\"b\": 2, \"a\": 1, \"c\": 3]", got)
+	if got := Render(m.val); got != `["a": 1, "b": 2, "c": 3]` {
+		t.Fatalf("map = %s, want sorted key order [\"a\": 1, \"b\": 2, \"c\": 3]", got)
 	}
 
 	agg := runSource(t, `fn main() -> Int

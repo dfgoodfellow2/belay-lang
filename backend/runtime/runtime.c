@@ -3749,6 +3749,33 @@ bel_val bel_list_append(bel_gym *g, bel_val list, bel_val v, int line, int col) 
     return out;
 }
 
+/* bel_key_cmp orders two map keys by the canonical key order (the sorted Map
+ * semantic): Int numeric, String/Atom byte-lexicographic, Bool false<true,
+ * Unit trivial. Keys are homogeneous per map; a cross-type pair returns 0. */
+static int bel_key_cmp(bel_val a, bel_val b) {
+    if (a.tag != b.tag) {
+        return 0;
+    }
+    switch (a.tag) {
+    case BEL_INT:
+        if (a.i < b.i) return -1;
+        if (a.i > b.i) return 1;
+        return 0;
+    case BEL_STRING:
+    case BEL_ATOM:
+        return bel_str_cmp(a.s, b.s);
+    case BEL_BOOL:
+        if (a.b == b.b) return 0;
+        return a.b ? 1 : -1;
+    case BEL_UNIT:
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static int bel_key_eq(bel_val a, bel_val b);
+
 bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
     bel_val v;
     int i;
@@ -3766,6 +3793,33 @@ bel_val bel_map(bel_arena *a, bel_val *keys, bel_val *values, int n) {
         for (i = 0; i < n; i++) {
             v.keys[i] = bel_pool_store(a, keys[i]);
             v.values[i] = bel_pool_store(a, values[i]);
+        }
+        /* The Map semantic: store keys in canonical order. Insertion-sort the
+         * freshly copied parallel arrays, then compact duplicate keys with
+         * last-wins (the literal rule). */
+        for (i = 1; i < n; i++) {
+            bel_val k = v.keys[i], val = v.values[i];
+            int j = i - 1;
+            while (j >= 0 && bel_key_cmp(v.keys[j], k) > 0) {
+                v.keys[j + 1] = v.keys[j];
+                v.values[j + 1] = v.values[j];
+                j--;
+            }
+            v.keys[j + 1] = k;
+            v.values[j + 1] = val;
+        }
+        {
+            int w = 0;
+            for (i = 0; i < n; i++) {
+                if (w > 0 && bel_key_eq(v.keys[w - 1], v.keys[i])) {
+                    v.values[w - 1] = v.values[i]; /* last-wins */
+                } else {
+                    v.keys[w] = v.keys[i];
+                    v.values[w] = v.values[i];
+                    w++;
+                }
+            }
+            v.nmap = w;
         }
     }
     return v;
@@ -4014,16 +4068,32 @@ bel_val bel_map_set(bel_gym *g, bel_val m, bel_val k, bel_val v, int line, int c
         memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
         return out;
     }
-    out.keys = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.keys, BEL_RC_KIND_KEYS);
-    out.values = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.values, BEL_RC_KIND_VALUES);
-    if (m.nmap > 0) {
-        memcpy(out.keys, m.keys, (size_t)m.nmap * sizeof *out.keys);
-        memcpy(out.values, m.values, (size_t)m.nmap * sizeof *out.values);
+    /* Sorted insertion: find the first existing key that sorts after k. */
+    {
+        int pos = m.nmap;
+        for (i = 0; i < m.nmap; i++) {
+            if (bel_key_cmp(m.keys[i], k) > 0) {
+                pos = i;
+                break;
+            }
+        }
+        out.keys = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.keys, BEL_RC_KIND_KEYS);
+        out.values = bel_agg_alloc(m.region, (size_t)(m.nmap + 1) * sizeof *out.values, BEL_RC_KIND_VALUES);
+        if (pos > 0) {
+            memcpy(out.keys, m.keys, (size_t)pos * sizeof *out.keys);
+            memcpy(out.values, m.values, (size_t)pos * sizeof *out.values);
+        }
+        out.keys[pos] = bel_store_update(m.region, k);
+        out.values[pos] = bel_store_update(m.region, v);
+        if (m.nmap - pos > 0) {
+            memcpy(out.keys + pos + 1, m.keys + pos,
+                   (size_t)(m.nmap - pos) * sizeof *out.keys);
+            memcpy(out.values + pos + 1, m.values + pos,
+                   (size_t)(m.nmap - pos) * sizeof *out.values);
+        }
+        out.nmap = m.nmap + 1;
+        return out;
     }
-    out.keys[m.nmap] = bel_store_update(m.region, k);
-    out.values[m.nmap] = bel_store_update(m.region, v);
-    out.nmap = m.nmap + 1;
-    return out;
 }
 
 bel_val bel_map_keys(bel_gym *g, bel_val m, int line, int col) {
@@ -4107,6 +4177,16 @@ bel_val bel_set_from_list(bel_gym *g, bel_val list, int line, int col) {
             out.items[out.nitems++] = list.items[i];
         }
     }
+    /* The Set shares the Map's canonical order: sort the unique elements. */
+    for (i = 1; i < out.nitems; i++) {
+        bel_val e = out.items[i];
+        int j = i - 1;
+        while (j >= 0 && bel_key_cmp(out.items[j], e) > 0) {
+            out.items[j + 1] = out.items[j];
+            j--;
+        }
+        out.items[j + 1] = e;
+    }
     (void)g;
     return out;
 }
@@ -4120,21 +4200,37 @@ bel_val bel_set_contains(bel_gym *g, bel_val s, bel_val e, int line, int col) {
 
 bel_val bel_set_insert(bel_gym *g, bel_val s, bel_val e, int line, int col) {
     bel_val out;
+    int i;
     (void)g;
     (void)line;
     (void)col;
     memset(&out, 0, sizeof out);
     out.tag = BEL_SET;
     out.region = s.region;
-    out.items = bel_xmalloc((size_t)(s.nitems + 1) * sizeof *out.items);
-    if (s.nitems > 0) {
-        memcpy(out.items, s.items, (size_t)s.nitems * sizeof *out.items);
+    if (bel_set_index(s, e) >= 0) {
+        /* Inserting a present element is a no-op (immutable). */
+        return s;
     }
-    out.nitems = s.nitems;
-    if (bel_set_index(s, e) < 0) {
-        out.items[out.nitems++] = e;
+    {
+        int pos = s.nitems;
+        for (i = 0; i < s.nitems; i++) {
+            if (bel_key_cmp(s.items[i], e) > 0) {
+                pos = i;
+                break;
+            }
+        }
+        out.items = bel_xmalloc((size_t)(s.nitems + 1) * sizeof *out.items);
+        if (pos > 0) {
+            memcpy(out.items, s.items, (size_t)pos * sizeof *out.items);
+        }
+        out.items[pos] = e;
+        if (s.nitems - pos > 0) {
+            memcpy(out.items + pos + 1, s.items + pos,
+                   (size_t)(s.nitems - pos) * sizeof *out.items);
+        }
+        out.nitems = s.nitems + 1;
+        return out;
     }
-    return out;
 }
 
 bel_val bel_set_len(bel_gym *g, bel_val s, int line, int col) {

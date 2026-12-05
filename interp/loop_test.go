@@ -29,9 +29,9 @@ func TestCollectionLoopIteratesInOrder(t *testing.T) {
 	}
 }
 
-// TestCollectionLoopMapInsertionOrder pins the Map form: (key, value) pairs in
-// insertion order, never hash order.
-func TestCollectionLoopMapInsertionOrder(t *testing.T) {
+// TestCollectionLoopMapSortedOrder pins the Map form: (key, value) pairs in the
+// canonical SORTED key order (the Map semantic), never hash or insertion order.
+func TestCollectionLoopMapSortedOrder(t *testing.T) {
 	src := `fn main(out: PrintCapability) -> Int
 {
   let m: Map<String, Int> = ["b": 2, "a": 1, "c": 3]
@@ -45,8 +45,8 @@ func TestCollectionLoopMapInsertionOrder(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("run: %v", res.err)
 	}
-	if res.out != "b\n2\na\n1\nc\n3\n" {
-		t.Fatalf("stdout = %q, want insertion order", res.out)
+	if res.out != "a\n1\nb\n2\nc\n3\n" {
+		t.Fatalf("stdout = %q, want sorted key order", res.out)
 	}
 	if res.val != IntValue(3) {
 		t.Fatalf("value = %s, want 3", Render(res.val))

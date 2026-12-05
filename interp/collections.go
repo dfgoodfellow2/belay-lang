@@ -33,8 +33,9 @@ func (in *Interp) evalList(env *Env, x *syntax.ListExpr) (Value, *belayerr.Err) 
 }
 
 // evalMap evaluates a map literal pair by pair, key before value, in source
-// order. A duplicate literal key is last-wins but keeps the first position: the
-// result is one entry per distinct key, in insertion order.
+// order. A duplicate literal key is last-wins at its SORTED position: the result
+// is one entry per distinct key, ordered by the key's canonical order (the Map
+// semantic — sorted-key iteration).
 func (in *Interp) evalMap(env *Env, x *syntax.MapExpr) (Value, *belayerr.Err) {
 	m := make(MapValue, 0, len(x.Entries))
 	for _, e := range x.Entries {
@@ -378,11 +379,68 @@ func mapKeyIndex(m MapValue, key Value) int {
 func mapSetValue(m MapValue, key, val Value) MapValue {
 	out := make(MapValue, len(m), len(m)+1)
 	copy(out, m)
-	if i := mapKeyIndex(out, key); i >= 0 {
-		out[i].Value = val
-		return out
+	for i := range out {
+		c := keyCompare(key, out[i].Key)
+		if c == 0 {
+			out[i].Value = val
+			return out
+		}
+		if c < 0 {
+			out = append(out, MapEntryValue{})
+			copy(out[i+1:], out[i:])
+			out[i] = MapEntryValue{Key: key, Value: val}
+			return out
+		}
 	}
 	return append(out, MapEntryValue{Key: key, Value: val})
+}
+
+// keyCompare orders two map keys by the key type's canonical order (the sorted
+// Map semantic): Int numeric, String/Atom byte-lexicographic, Bool false<true,
+// Unit trivial. Keys are homogeneous per map, so a cross-type pair returns 0
+// (the checker never produces one).
+func keyCompare(a, b Value) int {
+	switch av := a.(type) {
+	case IntValue:
+		bv, ok := b.(IntValue)
+		if !ok {
+			return 0
+		}
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+		return 0
+	case StringValue:
+		bv, ok := b.(StringValue)
+		if !ok {
+			return 0
+		}
+		return strings.Compare(string(av), string(bv))
+	case AtomValue:
+		bv, ok := b.(AtomValue)
+		if !ok {
+			return 0
+		}
+		return strings.Compare(string(av), string(bv))
+	case BoolValue:
+		bv, ok := b.(BoolValue)
+		if !ok {
+			return 0
+		}
+		if av == bv {
+			return 0
+		}
+		if !bool(av) {
+			return -1
+		}
+		return 1
+	case UnitValue:
+		return 0
+	}
+	return 0
 }
 
 // keyEqual compares two map keys. It is deliberately narrower than
