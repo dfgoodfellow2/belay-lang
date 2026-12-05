@@ -75,6 +75,14 @@ func main() {
 		emit(tryNet())
 	case "read_file":
 		emit(readFile(req.Args))
+	case "claim":
+		emit(response{OK: true, Result: map[string]any{"name": "oats", "kcal": 120}})
+	case "claim_missing":
+		emit(response{OK: true, Result: map[string]any{"name": "oats"}})
+	case "claim_wrong":
+		emit(response{OK: true, Result: map[string]any{"name": "oats", "kcal": "lots"}})
+	case "claim_extra":
+		emit(response{OK: true, Result: map[string]any{"name": "oats", "kcal": 120, "smuggled": 1}})
 	default:
 		emit(response{Error: "unknown fn " + fmt.Sprintf("%q", req.Fn)})
 	}
