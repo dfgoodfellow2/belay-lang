@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -589,14 +590,22 @@ type ContractKind int
 const (
 	ContractRequires ContractKind = iota
 	ContractEnsures
+	// ContractDeprecated is the advisory marking line (D-V2): it is not a
+	// proof obligation, it is a machine-readable deprecation row with its
+	// migration path as the reason.
+	ContractDeprecated
 )
 
 // String renders the contract keyword.
 func (k ContractKind) String() string {
-	if k == ContractRequires {
+	switch k {
+	case ContractRequires:
 		return "requires"
+	case ContractDeprecated:
+		return "deprecated"
+	default:
+		return "ensures"
 	}
-	return "ensures"
 }
 
 // Contract is one line of a contract block: a keyword and a claim. M1-M19
@@ -613,12 +622,18 @@ type Contract struct {
 	Kind  ContractKind
 	Verb  VerbInstance
 	Claim Expr
+	// Deprecated carries the advisory message for ContractDeprecated. It is a
+	// plain string, not a claim: the marking line names the migration path.
+	Deprecated string
 }
 
 // Canonical renders the contract's claim in canonical form. A plain citation
 // renders through VerbInstance.Canonical (unchanged from M1-M19); a compound
 // claim renders through RenderClaim.
 func (c Contract) Canonical() string {
+	if c.Kind == ContractDeprecated {
+		return strconv.Quote(c.Deprecated)
+	}
 	if c.Claim != nil {
 		return RenderClaim(c.Claim)
 	}

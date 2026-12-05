@@ -33,6 +33,10 @@ const (
 	// the fragment, or the model does not count as a counterexample because
 	// the translation is opaque.
 	VerdictUnknown
+	// VerdictDeprecated is the advisory marking verdict (D-V2): the declaration
+	// is deprecated, not refuted or undecided. It never affects the proof exit
+	// code; it exists so the proof door can surface the migration path.
+	VerdictDeprecated
 )
 
 // String renders the verdict in the form used by `belay proof`.
@@ -42,6 +46,8 @@ func (k VerdictKind) String() string {
 		return "PROVEN"
 	case VerdictViolated:
 		return "VIOLATED"
+	case VerdictDeprecated:
+		return "DEPRECATED"
 	default:
 		return "UNKNOWN"
 	}

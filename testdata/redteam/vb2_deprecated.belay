@@ -1,0 +1,15 @@
+module vb2_deprecated exposing (old_total, new_total)
+
+# VB-2: the `deprecated "<migration>"` marking is an advisory row, not a
+# refusal. check stays green; the row carries the migration path.
+
+fn old_total(n: Int) -> Int
+  deprecated "use new_total(n); old_total is removed at the next major"
+{
+  n
+}
+
+fn new_total(n: Int) -> Int
+{
+  n + 1
+}

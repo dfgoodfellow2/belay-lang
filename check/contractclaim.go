@@ -26,6 +26,10 @@ const (
 	// terms, an unbounded/overflow-possible arithmetic term, or a shape the
 	// interval prover does not handle). Honest, not an error.
 	ClaimUnproven ContractClaimStatus = "unproven"
+	// ClaimDeprecated is the advisory marking status (D-V2). It is not a proof
+	// verdict: the declaration is still green, and the message carries the
+	// migration path. The row is emitted once per deprecated declaration.
+	ClaimDeprecated ContractClaimStatus = "deprecated"
 )
 
 // ContractClaim is one advisory record from the z3-free contract prover. It is
@@ -69,6 +73,20 @@ func (c *checker) auditContractsBody(name string, params []syntax.Param, contrac
 		scope.Define(Symbol{Name: "result", Type: IntType(), Kind: SymLocal, Value: body.Result})
 	}
 	p := newClaimant(c, scope)
+	for _, ct := range contracts {
+		if ct.Kind == syntax.ContractDeprecated {
+			// D-V2: one advisory row PER DECLARATION (not per call site), with
+			// the migration path as the reason. It is not a proof obligation.
+			c.contractClaims = append(c.contractClaims, ContractClaim{
+				Function: name,
+				Claim:    "deprecated " + ct.Canonical(),
+				Line:     site.Line,
+				Col:      site.Col,
+				Status:   ClaimDeprecated,
+				Reason:   ct.Deprecated,
+			})
+		}
+	}
 	for _, ct := range contracts {
 		if ct.Kind == syntax.ContractRequires {
 			p.addContractAssume(ct)

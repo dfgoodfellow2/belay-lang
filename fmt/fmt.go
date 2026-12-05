@@ -419,23 +419,32 @@ func formatType(t *syntax.Type) string {
 }
 
 // contractLines emits canonical contract lines: requires section first, then
-// ensures, each sorted by canonical rendering.
+// the advisory deprecated markings, then ensures, each sorted by canonical
+// rendering.
 func contractLines(contracts []syntax.Contract) []string {
 	requires := make([]string, 0, len(contracts))
+	deprecated := make([]string, 0, len(contracts))
 	ensures := make([]string, 0, len(contracts))
 	for _, c := range contracts {
 		line := c.Canonical()
-		if c.Kind == syntax.ContractRequires {
+		switch c.Kind {
+		case syntax.ContractRequires:
 			requires = append(requires, line)
-		} else {
+		case syntax.ContractDeprecated:
+			deprecated = append(deprecated, line)
+		default:
 			ensures = append(ensures, line)
 		}
 	}
 	sort.Strings(requires)
+	sort.Strings(deprecated)
 	sort.Strings(ensures)
 	out := make([]string, 0, len(contracts))
 	for _, s := range requires {
 		out = append(out, "  requires "+s)
+	}
+	for _, s := range deprecated {
+		out = append(out, "  deprecated "+s)
 	}
 	for _, s := range ensures {
 		out = append(out, "  ensures "+s)

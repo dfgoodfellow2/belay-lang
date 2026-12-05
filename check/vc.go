@@ -1877,6 +1877,10 @@ func newFnEnv(fn *FnLike) *fnEnv {
 		env.result = fn.Body.Result
 	}
 	for _, c := range fn.Contracts {
+		if c.Kind == syntax.ContractDeprecated {
+			// D-V2: the marking line is advisory, not a VC.
+			continue
+		}
 		// A compound claim is not a single citation; route it to the claim
 		// path so the assumption/goal keeps its Boolean structure.
 		if c.Claim != nil {

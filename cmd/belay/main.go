@@ -751,6 +751,11 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, check.RenderClaim(c))
 		}
 	}
+	for _, c := range res.Claims {
+		if c.Verdict.Kind == check.VerdictDeprecated {
+			fmt.Fprintln(stdout, check.RenderClaim(c))
+		}
+	}
 	for _, law := range res.Laws {
 		if law.Vacuous {
 			fmt.Fprintf(stdout, "VACUOUS   law %s: %s\n", law.Name, law.Reason)

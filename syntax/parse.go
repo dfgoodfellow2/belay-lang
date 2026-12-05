@@ -1865,16 +1865,34 @@ func (p *parser) parseContracts() []Contract {
 	var contracts []Contract
 	for p.err == nil {
 		var kind ContractKind
-		switch p.peek().Kind {
-		case TokRequires:
-			kind = ContractRequires
-		case TokEnsures:
-			kind = ContractEnsures
-		default:
-			sortContracts(contracts)
-			return contracts
+		deprecated := false
+		if p.peek().Kind == TokIdent && p.peek().Text == "deprecated" {
+			kind = ContractDeprecated
+			deprecated = true
+		} else {
+			switch p.peek().Kind {
+			case TokRequires:
+				kind = ContractRequires
+			case TokEnsures:
+				kind = ContractEnsures
+			default:
+				sortContracts(contracts)
+				return contracts
+			}
 		}
 		p.next()
+		if deprecated {
+			msg := p.peek()
+			if msg.Kind != TokString || msg.Segs != nil {
+				p.fail(msg, "expected a string literal after `deprecated`",
+					"the marking line names the migration path: `deprecated \"use new_fn()\"`",
+					"interpolation is computation; the message is a plain string")
+				return contracts
+			}
+			p.next()
+			contracts = append(contracts, Contract{Kind: kind, Deprecated: msg.Text})
+			continue
+		}
 		// M20: a contract line that starts with `!` is a compound Boolean
 		// claim (e.g. `ensures !less(b, a)`) and is parsed with the claim
 		// grammar. Every other line keeps the M1-M19 verb-citation shape.

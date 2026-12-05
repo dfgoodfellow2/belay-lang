@@ -1689,6 +1689,14 @@ consumes is recorded, so the enforcement cannot silently disappear).
    (`ensures !less(b, a)`), so an interface can state a negative law and a
    generic fn a negative postcondition. Composite *bodies* may use expressions;
    contract *lines* may not (beyond that `!` form).
+
+   **The `deprecated` marking line (D-V2).** `deprecated "<migration path>"` is
+   an advisory contract line on a `fn`/verb (after the signature, before the
+   body). `check` emits exactly ONE claims row per declaration with
+   `status: deprecated` and the message as the reason — not per call site, and
+   never a refusal. `belay proof` surfaces the row as `DEPRECATED`; it is
+   advisory and does not affect the proof exit code. The line exists so the
+   migration path is machine-readable at every consumer's check.
 2. **One dictionary, three roles.** The same verb vocabulary powers contracts
    (attached to signatures), central laws (program-scoped claims), and **Base
    condition verbs cited in `when` conditions** (`when is_positive(n)`), where
