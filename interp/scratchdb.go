@@ -17,6 +17,11 @@ type ScratchDB struct {
 	// always reproducible, and a scoped write records a delta here.
 	deleted   map[int64]bool
 	overrides map[int64]*RowValue
+	// createdAt is the store-maintained creation stamp (R2), keyed by row id. The
+	// gym's ScratchDB is deterministic, so the stamp is a fixed logical spread
+	// from demoEpoch (never wall time): rows 1..N are created 20 days apart,
+	// newest first, so a lookback window selects a stable prefix.
+	createdAt map[int64]int64
 }
 
 // ScratchRows is the number of rows in the demo database. row(id) accepts ids
@@ -26,12 +31,22 @@ const ScratchRows = 10
 // NewScratchDB builds the deterministic row set for seed. The rows are
 // generated eagerly so determinism does not depend on evaluation order.
 func NewScratchDB(seed int64) *ScratchDB {
-	return &ScratchDB{
+	d := &ScratchDB{
 		seed:      uint64(seed),
 		count:     ScratchRows,
 		deleted:   make(map[int64]bool),
 		overrides: make(map[int64]*RowValue),
+		createdAt: make(map[int64]int64, ScratchRows),
 	}
+	// R2: the deterministic logical spread. Row 1 is created at demoEpoch; each
+	// later id is 20 days older. A 90-day lookback from demoEpoch therefore sees
+	// rows 1..5 (0..80 days old) and excludes 6..10 (100..180 days old).
+	const dayMillis = int64(24 * 60 * 60 * 1000)
+	base := demoEpoch.UnixMilli()
+	for id := int64(1); id <= ScratchRows; id++ {
+		d.createdAt[id] = base - (id-1)*20*dayMillis
+	}
+	return d
 }
 
 var scratchNames = []string{
@@ -189,6 +204,24 @@ func (d *ScratchDB) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 // CountFor returns the number of rows a scope may see.
 func (d *ScratchDB) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	return int64(len(d.RowsFor(sv, nowMillis)))
+}
+
+// RowsSince returns the scope's visible rows whose store-stamped created_at is
+// >= sinceMillis (R2). It is RowsFor's set with one lower time bound, so the
+// scope predicate (owner/school/expiry) is preserved exactly.
+func (d *ScratchDB) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
+	rows := d.RowsFor(sv, nowMillis)
+	out := make([]*RowValue, 0, len(rows))
+	for _, row := range rows {
+		id, ok := row.Fields["id"].(IntValue)
+		if !ok {
+			continue
+		}
+		if d.createdAt[int64(id)] >= sinceMillis {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 // AggregateFor folds an Int field over the rows a scope may see (IT-3). It is

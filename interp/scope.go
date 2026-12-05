@@ -60,6 +60,23 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 			out[i] = r
 		}
 		return out, nil
+	case "rows_since":
+		// R2: the scoped range query. `t` is an epoch-millis lower bound; the
+		// scope's predicate (owner/school/expiry) is unchanged, so a Student sees
+		// only its own rows created at/after t.
+		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		since, err := argInt("DbScope", method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		rows := g.db.RowsSince(sv, g.nowMillis(), since)
+		out := make(ListValue, len(rows))
+		for i, r := range rows {
+			out[i] = r
+		}
+		return out, nil
 	case "count":
 		if err := wantArgs("DbScope", method, args, 0, line, col); err != nil {
 			return nil, err

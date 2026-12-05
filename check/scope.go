@@ -790,6 +790,14 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	case "rows":
 		c.expectArgs(x, method, 0)
 		return ListType(Type{Text: "Row"})
+	case "rows_since":
+		// R2: the scoped range query. `t` is an epoch-millis Int lower bound; the
+		// result is the scope's visible rows at/after t.
+		c.expectArgs(x, method, 1)
+		if len(x.Args) == 1 {
+			c.checkExpr(fs, scope, x.Args[0], IntType(), "argument to `rows_since`")
+		}
+		return ListType(Type{Text: "Row"})
 	case "count":
 		c.expectArgs(x, method, 0)
 		return IntType()
@@ -853,7 +861,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	}
 	c.add(belayerr.Scope(x.Line, x.Col,
 		"`DbScope` has no method `"+method+"`",
-		"available: rows, row(id), count, update(id, row), delete(id), narrow",
+		"available: rows, rows_since(t), row(id), count, update(id, row), delete(id), narrow",
 		"row access is always through the scope derived from the Principal"))
 	return UnknownType()
 }

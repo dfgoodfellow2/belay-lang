@@ -1,0 +1,22 @@
+module r2_rows_since exposing ()
+# R2: the scoped range query `rows_since(t)` — the 90-day lookback shape.
+# created_at is the store's own clock (logical in the gym, wall in the sqlite
+# foreign). The scope predicate is preserved: a Student sees only its own rows
+# at/after t; an Admin sees every row at/after t.
+
+role Student
+role Admin
+scope Student(id: Int) for Student
+scope Admin(id: Int) for Admin
+
+fn main(p: Principal<Student>, admin: Principal<Admin>, db: DbRead, clock: ClockCapability, out: PrintCapability) -> Int
+{
+  let s = db.scoped(p)
+  let a = db.scoped(admin)
+  let since = clock.now() - 90d
+  let _ = out.print(s.rows_since(0).len())
+  let _ = out.print(s.rows_since(since).len())
+  let _ = out.print(a.rows_since(0).len())
+  let _ = out.print(a.rows_since(since).len())
+  0
+}

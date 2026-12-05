@@ -145,6 +145,9 @@ type request struct {
 	// Field names the row column a scoped aggregate folds (IT-3). It is a
 	// field NAME, never SQL: queryAggregate folds typed values in Go.
 	Field string `json:"field,omitempty"`
+	// Since is the lower time bound (epoch millis) for a scoped rows_since (R2),
+	// bound against the created_at column, never interpolated.
+	Since int64 `json:"since,omitempty"`
 }
 
 type response struct {
@@ -184,7 +187,8 @@ const (
 		id     INTEGER PRIMARY KEY,
 		owner  TEXT NOT NULL,
 		school TEXT NOT NULL,
-		fields TEXT NOT NULL DEFAULT '{}'
+		fields TEXT NOT NULL DEFAULT '{}',
+		created_at INTEGER NOT NULL DEFAULT 0
 	)`
 )
 
@@ -430,6 +434,13 @@ func initSchema(db *sql.DB, seed int64) error {
 	if _, err := db.Exec(tableDDL); err != nil {
 		return err
 	}
+	// R2: created_at is the store-maintained creation stamp. A pre-R2 database
+	// has no column, so add it (a no-op on a fresh schema) and backfill existing
+	// rows with the migration wall time. A fresh database backfills nothing (no
+	// rows yet) and the seed inserts stamp each row explicitly below.
+	if err := ensureCreatedAt(db); err != nil {
+		return err
+	}
 	var n int64
 	if err := db.QueryRow("SELECT COUNT(*) FROM students").Scan(&n); err != nil {
 		return err
@@ -437,12 +448,16 @@ func initSchema(db *sql.DB, seed int64) error {
 	if n != 0 {
 		return nil
 	}
+	// R2: the sqlite tier stamps WALL time at insert (the gym's ScratchDB uses
+	// its logical clock). One stamp for the seed batch keeps the demo rows in a
+	// single creation window; the foreign's own clock is the authority here.
+	createdAt := time.Now().UnixMilli()
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare("INSERT INTO students (id, owner, school, fields) VALUES (?, ?, ?, ?)")
+	stmt, err := tx.Prepare("INSERT INTO students (id, owner, school, fields, created_at) VALUES (?, ?, ?, ?, ?)")
 	if err != nil {
 		return err
 	}
@@ -458,11 +473,27 @@ func initSchema(db *sql.DB, seed int64) error {
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.Exec(id, owner, school, string(raw)); err != nil {
+		if _, err := stmt.Exec(id, owner, school, string(raw), createdAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// ensureCreatedAt adds the R2 created_at column to a pre-existing database and
+// backfills rows that predate it. A fresh database already has the column
+// (tableDDL), so the ALTER is a duplicate-column no-op. The backfill stamps the
+// migration wall time on legacy rows (created_at = 0); a re-run finds none.
+func ensureCreatedAt(db *sql.DB) error {
+	if _, err := db.Exec("ALTER TABLE students ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
+	}
+	if _, err := db.Exec("UPDATE students SET created_at = ? WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return nil
 }
 
 func dispatch(db *sql.DB, req request, dp dataPlane) response {
@@ -514,6 +545,23 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		}
 		rows, sqlText, err := queryMany(db, where, args)
 		return fillRows(resp, rows, sqlText, err)
+	case "rows_since":
+		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
+		// is preserved; created_at >= ? is the only addition, bound (never
+		// interpolated). An expired/unknown scope sees nothing, exactly as
+		// rows_for.
+		where, args, live := scopeWhere(req.Scope, nowMS)
+		if !live {
+			return fillRows(resp, nil, "", nil)
+		}
+		if where == "" {
+			where = "created_at >= ?"
+		} else {
+			where = where + " AND created_at >= ?"
+		}
+		args = append(args, req.Since)
+		rows, sqlText, err := queryMany(db, where, args)
+		return fillRows(resp, rows, sqlText, err)
 	case "count_for":
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
@@ -549,7 +597,7 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 // scopedOp reports whether an op carries a scope claim that must be verified.
 func scopedOp(op string) bool {
 	switch op {
-	case "rows_for", "count_for", "row_for", "update_for", "delete_for",
+	case "rows_for", "rows_since", "count_for", "row_for", "update_for", "delete_for",
 		"sum_for", "avg_for", "min_for", "max_for":
 		return true
 	}

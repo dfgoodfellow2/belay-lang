@@ -269,3 +269,70 @@ func TestSQLiteAttestedScope(t *testing.T) {
 		t.Fatalf("attested s1 row 5 = %v, want missing (anti-oracle)", v)
 	}
 }
+
+// sameRowIDs compares two row slices by id order (the row contents are already
+// pinned by the other foreign tests; here the question is WHICH rows the time
+// bound selects).
+func sameRowIDs(a, b []*RowValue) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ai, _ := a[i].Fields["id"].(IntValue)
+		bi, _ := b[i].Fields["id"].(IntValue)
+		if ai != bi {
+			return false
+		}
+	}
+	return true
+}
+
+// TestSQLiteRowsSinceParity (R2) drives the REAL go.sqlite foreign through the
+// scoped range query. The store's clock differs by tier (logical in the gym,
+// wall in the foreign), so the parity claim is about the FILTER SEMANTICS on the
+// same operations: `since=0` sees exactly the same visible rows as the ScratchDB
+// (scope pushdown preserved), a future bound sees none, and an expired scope
+// sees none.
+func TestSQLiteRowsSinceParity(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := sqliteGym(t, dbPath)
+	defer g.Close()
+
+	admin := bindPrincipal(t, g, "admin@demo.belay")
+	s1 := bindPrincipal(t, g, "student@demo.belay")
+	adminSV := g.scopeFromPrincipal(admin)
+	s1SV := g.scopeFromPrincipal(s1)
+	now := g.nowMillis()
+	scratch := NewScratchDB(1)
+
+	for _, tc := range []struct {
+		name string
+		sv   ScopeValue
+	}{
+		{"admin", adminSV},
+		{"student", s1SV},
+	} {
+		want := scratch.RowsSince(tc.sv, now, 0)
+		got := g.db.RowsSince(tc.sv, now, 0)
+		if !sameRowIDs(want, got) {
+			t.Fatalf("%s rows_since(0): sqlite %d rows, scratch %d rows (scope pushdown diverged)",
+				tc.name, len(got), len(want))
+		}
+	}
+
+	// A lower bound in the future sees nothing on either tier.
+	future := time.Now().Add(365 * 24 * time.Hour).UnixMilli()
+	if n := len(g.db.RowsSince(adminSV, now, future)); n != 0 {
+		t.Fatalf("sqlite rows_since(future) = %d rows, want 0", n)
+	}
+	if n := len(scratch.RowsSince(adminSV, now, future)); n != 0 {
+		t.Fatalf("scratch rows_since(future) = %d rows, want 0", n)
+	}
+
+	// An expired scope reads nothing, time bound or not.
+	expired := adminSV
+	expired.ExpiresAt = now - 1
+	if n := len(g.db.RowsSince(expired, now, 0)); n != 0 {
+		t.Fatalf("sqlite expired rows_since(0) = %d rows, want 0", n)
+	}
+}

@@ -139,6 +139,10 @@ type dbRequest struct {
 	// field NAME, never SQL: the foreign folds the typed values in Go, so a
 	// field atom cannot reach a query string.
 	Field string `json:"field,omitempty"`
+	// Since is the lower time bound (epoch millis) for a scoped `rows_since`
+	// (R2). It is a bind parameter against the store's created_at column, never
+	// interpolated into SQL.
+	Since int64 `json:"since,omitempty"`
 }
 
 type dbResponse struct {
@@ -409,6 +413,36 @@ func (s *sqliteStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 		return 0
 	}
 	return *resp.Count
+}
+
+// RowsSince is the scoped `rows_since(t)` range query (R2). The foreign pushes
+// the SAME scopeWhere predicate as rows_for plus `created_at >= ?`, and the
+// interpreter re-applies the scopeVisible belt before returning, so the time
+// bound can never widen the scope.
+func (s *sqliteStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
+	if scopeExpiredAt(sv, nowMillis) {
+		return []*RowValue{}
+	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return nil
+	}
+	resp, ok := s.call(dbRequest{Op: "rows_since", Scope: scope, Since: sinceMillis})
+	if !ok {
+		return nil
+	}
+	rows, err := wireRowsToValues(resp.Rows)
+	if err != nil {
+		s.setErr(err)
+		return nil
+	}
+	out := make([]*RowValue, 0, len(rows))
+	for _, row := range rows {
+		if scopeVisible(sv, row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 // AggregateFor folds an Int field over a scope's rows in the data foreign

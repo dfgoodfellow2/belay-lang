@@ -49,6 +49,13 @@ type RowStore interface {
 	// RowsFor returns the live rows a scope may see, in id order. An expired
 	// scope returns an empty slice, never nil's absence semantics.
 	RowsFor(sv ScopeValue, nowMillis int64) []*RowValue
+	// RowsSince returns the live rows a scope may see whose store-stamped
+	// created_at is >= sinceMillis, in id order. The scope predicate is
+	// identical to RowsFor's (owner/school/expiry preserved); only a lower time
+	// bound is added. It is the scoped `rows_since(t)` range query (R2). The
+	// store owns created_at: the gym's ScratchDB stamps its logical clock, the
+	// SQLite foreign stamps wall time at insert.
+	RowsSince(sv ScopeValue, nowMillis int64, sinceMillis int64) []*RowValue
 	// CountFor returns the number of rows a scope may see.
 	CountFor(sv ScopeValue, nowMillis int64) int64
 	// RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,

@@ -3346,9 +3346,18 @@ let sw = db.scoped(p)      # DbScope<Student, Write> for Principal<Student, Writ
   there is no constructor, cast, or conversion.
 - The scope is computed from the **role**, never from a request parameter. A
   role with no `scope ... for` declaration is `E_SCOPE` at the derivation.
-- The receiver surface is `rows()`, `row(id)`, `count()` and, on a write scope
-  only, `update(id, row)` and `delete(id)`. `narrow()` drops the Write bit and
-  never changes `S`.
+- The receiver surface is `rows()`, `rows_since(t)`, `row(id)`, `count()` and, on
+  a write scope only, `update(id, row)` and `delete(id)`. `narrow()` drops the
+  Write bit and never changes `S`.
+- `rows_since(t)` is the scoped range query (R2): the rows the scope may see
+  whose store-stamped `created_at` is `>= t` (an Int epoch-millis lower bound).
+  The scope predicate (owner/school/expiry) is preserved — it is `rows()`'s set
+  with one lower time bound, never a widening. `created_at` is the store's own
+  clock per tier: the gym's ScratchDB stamps a deterministic **logical** spread
+  (rows 1..N, 20 days apart from `demoEpoch`, so a 90-day lookback selects a
+  stable prefix), while the SQLite foreign stamps **wall** time at insert. It is
+  store-internal (a column / side map), not a row field, so row rendering is
+  unchanged.
 - The one-shot forms on a raw capability are `rows_for(p)`, `row_for(p, id)`,
   `count_for(p)`, and (write) `update_for(p, id, row)` / `delete_for(p, id)`.
 - A miss is `LookupError.missing`, identical for "does not exist" and "not
