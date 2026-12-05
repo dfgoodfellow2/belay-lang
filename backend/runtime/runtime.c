@@ -1700,6 +1700,17 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
     case BEL_DECIMAL:
         bel_render_decimal_buf(b, v);
         break;
+    case BEL_INTERVAL:
+        bel_buf_putc(b, '[');
+        {
+            bel_val lo = bel_decimal(NULL, v.ivlo_n, v.ivlo_scale);
+            bel_val hi = bel_decimal(NULL, v.ivhi_n, v.ivhi_scale);
+            bel_render_buf(b, lo);
+            bel_buf_puts(b, ", ");
+            bel_render_buf(b, hi);
+        }
+        bel_buf_putc(b, ']');
+        break;
     case BEL_STRING:
         bel_quote_buf(b, v.s);
         break;
@@ -1865,6 +1876,8 @@ static const char *bel_type_name(bel_val v) {
         return "Int";
     case BEL_DECIMAL:
         return "Decimal";
+    case BEL_INTERVAL:
+        return "Interval";
     case BEL_STRING:
         return "String";
     case BEL_ATOM:
@@ -2617,7 +2630,167 @@ static int64_t bel_decimal_rescale(int64_t n, int from, int target) {
     }
 }
 
+/* NT-2: interval helpers. Endpoints are two same-scale Decimals stored inline;
+ * every operation mirrors interp/interp.go exactly (outward rounding). */
+static bel_val bel_interval_make(int64_t lo_n, int lo_s, int64_t hi_n, int hi_s) {
+    bel_val v;
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_INTERVAL;
+    v.ivlo_n = lo_n;
+    v.ivlo_scale = lo_s;
+    v.ivhi_n = hi_n;
+    v.ivhi_scale = hi_s;
+    return v;
+}
+
+static int64_t bel_pow10(int n) {
+    int64_t p = 1;
+    int i;
+    for (i = 0; i < n; i++) {
+        p *= 10;
+    }
+    return p;
+}
+
+/* floor(a * 10^scale / b), matching interp.decimalFloorDiv. */
+static int64_t bel_decimal_floor_div(int64_t a, int64_t b, int scale) {
+    int64_t num = (int64_t)((uint64_t)a * (uint64_t)bel_pow10(scale));
+    int64_t q, r;
+    if (num == INT64_MIN && b == -1) {
+        return INT64_MIN;
+    }
+    q = num / b;
+    r = num % b;
+    if (r != 0 && ((r < 0) != (b < 0))) {
+        q--;
+    }
+    return q;
+}
+
+/* ceil(a * 10^scale / b), matching interp.decimalCeilDiv. */
+static int64_t bel_decimal_ceil_div(int64_t a, int64_t b, int scale) {
+    int64_t num = (int64_t)((uint64_t)a * (uint64_t)bel_pow10(scale));
+    int64_t q, r;
+    if (num == INT64_MIN && b == -1) {
+        return INT64_MIN;
+    }
+    q = num / b;
+    r = num % b;
+    if (r != 0 && ((r < 0) == (b < 0))) {
+        q++;
+    }
+    return q;
+}
+
+static bel_val bel_interval_bad_type(bel_gym *g, const char *op, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    snprintf(msg, sizeof msg,
+             "operator `%s` requires same-scale Interval operands", op);
+    hints[0] = "an Interval's endpoints share one scale; build one with "
+               "interval(lo, hi)";
+    bel_die("E_RUNTIME", line, col, msg, hints, 1);
+    (void)g;
+    return bel_unit(NULL);
+}
+
+static bel_val bel_interval_zero_divisor(bel_gym *g, int line, int col) {
+    const char *hints[3];
+    hints[0] = "a divisor interval [lo, hi] with lo <= 0 <= hi has no v1 "
+               "enclosure";
+    hints[1] = "narrow the divisor so it does not straddle zero, or divide "
+               "pointwise with Decimal";
+    hints[2] = "zero-crossing division and the empty-interval proof are named "
+               "follow-ups";
+    bel_die("E_TYPE", line, col,
+            "interval division by a divisor containing zero is refused", hints,
+            3);
+    (void)g;
+    return bel_unit(NULL);
+}
+
+bel_val bel_interval(bel_gym *g, bel_val lo, bel_val hi, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    if (lo.tag != BEL_DECIMAL || hi.tag != BEL_DECIMAL) {
+        snprintf(msg, sizeof msg,
+                 "`interval` expects two Decimal endpoints, got %s and %s",
+                 bel_type_name(lo), bel_type_name(hi));
+        hints[0] = "interval(lo, hi) builds an honest enclosure from two "
+                   "same-scale Decimals";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    if (lo.scale != hi.scale) {
+        hints[0] = "convert explicitly with `d.to_scale(n)`";
+        bel_die("E_RUNTIME", line, col,
+                "`interval` endpoints must share one scale", hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    if (lo.i > hi.i) {
+        snprintf(msg, sizeof msg,
+                 "interval lower bound %lld (scale %d) exceeds upper bound %lld "
+                 "(scale %d)",
+                 (long long)lo.i, lo.scale, (long long)hi.i, hi.scale);
+        {
+            const char *hs[3];
+            hs[0] = "an interval is `interval(lo, hi)` with lo <= hi; v1 "
+                    "intervals are never empty by construction";
+            hs[1] = "a computed empty interval (no solution) needs solving ops, "
+                    "which v1 does not have";
+            hs[2] = "swap the endpoints, or compute the bound with `wide_div(a, "
+                    "b)`";
+            bel_die("E_CLAIM", line, col, msg, hs, 3);
+        }
+        (void)g;
+        return bel_unit(NULL);
+    }
+    return bel_interval_make(lo.i, lo.scale, hi.i, hi.scale);
+}
+
+bel_val bel_wide_div(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    char msg[256];
+    const char *hints[1];
+    int64_t lo, hi;
+    if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL) {
+        snprintf(msg, sizeof msg,
+                 "`wide_div` expects two Decimal arguments, got %s and %s",
+                 bel_type_name(a), bel_type_name(b));
+        hints[0] = "wide_div(a, b) returns the enclosure of the exact quotient";
+        bel_die("E_RUNTIME", line, col, msg, hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    if (a.scale != b.scale) {
+        hints[0] = "convert explicitly with `d.to_scale(n)`";
+        bel_die("E_RUNTIME", line, col,
+                "`wide_div` arguments must share one scale", hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    if (b.i == 0) {
+        hints[0] = "the divisor evaluated to 0";
+        bel_die("E_RUNTIME", line, col, "division by zero", hints, 1);
+        (void)g;
+        return bel_unit(NULL);
+    }
+    lo = bel_decimal_floor_div(a.i, b.i, a.scale);
+    hi = bel_decimal_ceil_div(a.i, b.i, a.scale);
+    return bel_interval_make(lo, a.scale, hi, a.scale);
+}
+
 bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_INTERVAL || b.tag == BEL_INTERVAL) {
+        if (a.tag != BEL_INTERVAL || b.tag != BEL_INTERVAL ||
+            a.ivlo_scale != b.ivlo_scale) {
+            return bel_interval_bad_type(g, "+", line, col);
+        }
+        return bel_interval_make(
+            (int64_t)((uint64_t)a.ivlo_n + (uint64_t)b.ivlo_n), a.ivlo_scale,
+            (int64_t)((uint64_t)a.ivhi_n + (uint64_t)b.ivhi_n), a.ivhi_scale);
+    }
     if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
         if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
             return bel_rt_decimal_scale_mismatch(g, "+", line, col);
@@ -2631,6 +2804,15 @@ bel_val bel_add(bel_gym *g, bel_val a, bel_val b, int line, int col) {
 }
 
 bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_INTERVAL || b.tag == BEL_INTERVAL) {
+        if (a.tag != BEL_INTERVAL || b.tag != BEL_INTERVAL ||
+            a.ivlo_scale != b.ivlo_scale) {
+            return bel_interval_bad_type(g, "-", line, col);
+        }
+        return bel_interval_make(
+            (int64_t)((uint64_t)a.ivlo_n - (uint64_t)b.ivhi_n), a.ivlo_scale,
+            (int64_t)((uint64_t)a.ivhi_n - (uint64_t)b.ivlo_n), a.ivhi_scale);
+    }
     if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
         if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
             return bel_rt_decimal_scale_mismatch(g, "-", line, col);
@@ -2644,6 +2826,28 @@ bel_val bel_sub(bel_gym *g, bel_val a, bel_val b, int line, int col) {
 }
 
 bel_val bel_mul(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_INTERVAL || b.tag == BEL_INTERVAL) {
+        int64_t p1, p2, p3, p4, lo, hi;
+        int sc;
+        if (a.tag != BEL_INTERVAL || b.tag != BEL_INTERVAL ||
+            a.ivlo_scale != b.ivlo_scale) {
+            return bel_interval_bad_type(g, "*", line, col);
+        }
+        p1 = (int64_t)((uint64_t)a.ivlo_n * (uint64_t)b.ivlo_n);
+        p2 = (int64_t)((uint64_t)a.ivlo_n * (uint64_t)b.ivhi_n);
+        p3 = (int64_t)((uint64_t)a.ivhi_n * (uint64_t)b.ivlo_n);
+        p4 = (int64_t)((uint64_t)a.ivhi_n * (uint64_t)b.ivhi_n);
+        lo = p1;
+        hi = p1;
+        if (p2 < lo) lo = p2;
+        if (p2 > hi) hi = p2;
+        if (p3 < lo) lo = p3;
+        if (p3 > hi) hi = p3;
+        if (p4 < lo) lo = p4;
+        if (p4 > hi) hi = p4;
+        sc = a.ivlo_scale + b.ivlo_scale;
+        return bel_interval_make(lo, sc, hi, sc);
+    }
     if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
         if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL) {
             return bel_rt_decimal_scale_mismatch(g, "*", line, col);
@@ -2675,6 +2879,33 @@ bel_val bel_rt_div_zero(bel_gym *g, int line, int col) {
  * remainder 0) rather than trap; computing it explicitly avoids C's signed
  * overflow UB and keeps the interpreter and compiled binary byte-identical. */
 bel_val bel_div(bel_gym *g, bel_val a, bel_val b, int line, int col) {
+    if (a.tag == BEL_INTERVAL || b.tag == BEL_INTERVAL) {
+        int64_t nums[2], dens[2], lo = 0, hi = 0;
+        int i, j, first = 1;
+        if (a.tag != BEL_INTERVAL || b.tag != BEL_INTERVAL ||
+            a.ivlo_scale != b.ivlo_scale) {
+            return bel_interval_bad_type(g, "/", line, col);
+        }
+        if (b.ivlo_n <= 0 && b.ivhi_n >= 0) {
+            return bel_interval_zero_divisor(g, line, col);
+        }
+        nums[0] = a.ivlo_n;
+        nums[1] = a.ivhi_n;
+        dens[0] = b.ivlo_n;
+        dens[1] = b.ivhi_n;
+        for (i = 0; i < 2; i++) {
+            for (j = 0; j < 2; j++) {
+                int64_t f =
+                    bel_decimal_floor_div(nums[i], dens[j], a.ivlo_scale);
+                int64_t c =
+                    bel_decimal_ceil_div(nums[i], dens[j], a.ivlo_scale);
+                if (first || f < lo) lo = f;
+                if (first || c > hi) hi = c;
+                first = 0;
+            }
+        }
+        return bel_interval_make(lo, a.ivlo_scale, hi, a.ivhi_scale);
+    }
     if (a.tag == BEL_DECIMAL || b.tag == BEL_DECIMAL) {
         if (a.tag != BEL_DECIMAL || b.tag != BEL_DECIMAL || a.scale != b.scale) {
             return bel_rt_decimal_scale_mismatch(g, "/", line, col);
@@ -2807,6 +3038,10 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         return b.tag == BEL_INT && a.i == b.i;
     case BEL_DECIMAL:
         return b.tag == BEL_DECIMAL && a.scale == b.scale && a.i == b.i;
+    case BEL_INTERVAL:
+        return b.tag == BEL_INTERVAL && a.ivlo_scale == b.ivlo_scale &&
+               a.ivhi_scale == b.ivhi_scale && a.ivlo_n == b.ivlo_n &&
+               a.ivhi_n == b.ivhi_n;
     case BEL_STRING:
     case BEL_ATOM:
         return b.tag == a.tag && strcmp(a.s, b.s) == 0;

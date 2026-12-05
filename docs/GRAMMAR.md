@@ -4045,6 +4045,70 @@ division, `to_scale`, comparisons, render) at both seeds. The pair this rung
 starts is `Decimal<scale>` + Decimal-endpoint intervals (NT-2); both are
 ratified, and NT-1 is the fast rung.
 
+### NT-2: `Interval<scale>` — the honest enclosure
+
+An `Interval<2>` is two `Decimal<2>` endpoints `[lo, hi]` of the **same scale**
+(the scale is a type argument, mirroring `Decimal<2>`). It is the fallback rung:
+the guaranteed-containment answer for computations a `Decimal` cannot close
+exactly (division with a non-terminating expansion, ratios).
+
+```belay
+rounding half_up
+
+fn third() -> Interval<2>
+{
+  wide_div(1.00, 3.00)   # [0.33, 0.34] — contains 1/3
+}
+```
+
+**Construction is the only way one exists, and v1 intervals are never empty by
+construction.** `interval(lo, hi)` takes two same-scale Decimals; a literal
+`lo > hi` is a check-time refusal (`E_CLAIM`), and a symbolic `lo > hi` is a
+runtime refusal. The empty interval can only arise from computation (no
+solution), and v1 has no solving ops — so an empty interval is unrepresentable
+here. A programming error (swapped endpoints) is deliberately distinct from a
+computed emptiness.
+
+**Arithmetic rounds OUTWARD — the containment law, "Thou Shalt Not Lie."**
+`+`/`-` are componentwise and exact at the same scale; `*` takes the four
+products' min/max at the composed scale (`Interval<2> × Interval<2> →
+Interval<4>`); `/` takes the four quotients' outward (floor/ceil) hull and keeps
+the left scale. Structural `==`/`!=` compare both endpoints. Mixing scales, or
+an Interval with a non-Interval, is `E_TYPE`. `<`/`<=` are **not** defined on
+intervals: intervals are not a total order.
+
+**Zero-crossing division is refused fail-closed.** Dividing by an interval
+whose `[lo, hi]` straddles zero (`lo <= 0 <= hi`) has no honest v1 enclosure
+shape; the refusal names the boundary. Zero-crossing division and the
+empty-interval proof are named follow-ups (they wait for solving ops).
+
+**The escalation is explicit, never ambient.** `wide_div(a, b)` returns the
+guaranteed enclosure of the exact quotient at the operands' scale — `[floor,
+ceil]` outward. A `Decimal` operation never silently becomes an `Interval`; the
+program declares the escalation by calling the named operation. (`wide_mul` is
+omitted: Decimal multiplication is exact, so its enclosure is a point and the
+interval `*` already covers it — the one-idiom rule.)
+
+**The containment invariant.** On the **constructed-field** route the law is
+provable: a `type` whose Interval field carries the claim `iv.lo <= iv.hi`,
+constructed with constant endpoints, binds the concrete Decimals so the
+z3-free prover decides it (`proven`, no runtime guard). The **quantified** form
+(`for iv: Interval<2>; iv.lo <= iv.hi`) is honestly `unproven`: a two-variable
+relation is outside the z3-free fragment (`addLE` records single-variable bounds
+only). Extending it is a named future, deliberately not in this arc.
+
+**Not in scope (honest list).** Intervals are not wire/event-bindable — they are
+for computation, not events. Solving ops and computed empty intervals are
+out of scope. `<`/`<=` are not defined (no total order).
+
+**The three tiers land together.** The checker owns the type, construction, and
+scale rules; the interpreter carries `IntervalValue{Lo, Hi}` with outward
+`+ - * /`, `wide_div`, and render `[lo, hi]`; the C tier carries a
+`BEL_INTERVAL` tag (appended last for tag stability) with the same outward ops,
+`bel_interval`/`bel_wide_div`, and render. `TestDifferential` pins interp↔C
+byte-identical output for `interval.belay` at both seeds, and both tiers refuse
+zero-crossing division with the same message.
+
 ### RUN-3: real data (the RowStore seam + belay-db)
 
 RUN-3 makes `db.*` answer from real data without changing the language. The

@@ -156,19 +156,6 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 				"refusing to emit C whose filesystem authority would differ from `belay run`",
 				"run the program with `belay run --fs-real`, or remove the fs_root declaration")
 		}
-
-		// NT-2a: the Decimal-endpoint Interval tier is check/interp-ready, but
-		// the C tier lands in NT-2b. Refuse before lowering rather than emit C
-		// whose interval semantics would differ from `belay run` (the house
-		// no-silent-check-green/build-red rule).
-		if where, ok := intervalUse(pf.Src); ok {
-			return "", belayerr.Build(1, 1,
-				"Interval is a later chain link (the C tier does not lower it yet, NT-2b)",
-				"the checker and interpreter understand `Interval<scale>`; the compiled tier lands next",
-				"Interval use: "+where,
-				"refusing to emit C whose interval semantics would differ from `belay run`",
-				"run the program with `belay run`, or wait for the Interval C tier")
-		}
 	}
 
 	for _, fn := range prog.Order {
@@ -1423,6 +1410,23 @@ func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 // earlier (directCall), so the builtin never shadows program meaning. Arity is
 // checker-guaranteed; an unchecked emitter call falls through honestly.
 func (fe *fnEmitter) scalarBuiltin(x *syntax.CallBodyExpr, name string) (string, bool) {
+	// NT-2: the interval escalation constructors. A declared fn of the same
+	// spelling was resolved by directCall first and wins, so only the builtin
+	// reaches here. Both arguments evaluate left to right via fe.args.
+	if name == "interval" || name == "wide_div" {
+		if len(x.Args) != 2 {
+			return "", false
+		}
+		args := fe.args(x.Args)
+		t := fe.temp()
+		helper := "bel_interval"
+		if name == "wide_div" {
+			helper = "bel_wide_div"
+		}
+		fmt.Fprintf(fe.w, "  bel_val %s = %s(g, %s, %s, %d, %d);\n",
+			t, helper, args[0], args[1], x.Line, x.Col)
+		return t, true
+	}
 	if name != "min" && name != "max" {
 		return "", false
 	}
@@ -2091,25 +2095,4 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 		return bodyExprPos(x.Inner)
 	}
 	return 1, 1
-}
-
-// intervalUse reports whether src uses the Decimal-endpoint Interval tier: an
-// `Interval` type token, or a call to the escalation builtins `interval(...)`/
-// `wide_div(...)`. The NT-2a build guard; removed when the NT-2b C tier lands.
-func intervalUse(src []byte) (string, bool) {
-	lx := syntax.NewLexer(src)
-	var prev syntax.Token
-	for {
-		t := lx.Next()
-		if t.Kind == syntax.TokEOF {
-			return "", false
-		}
-		if t.Kind == syntax.TokIdent && t.Text == "Interval" {
-			return "Interval type", true
-		}
-		if t.Kind == syntax.TokLParen && (prev.Text == "interval" || prev.Text == "wide_div") {
-			return "`" + prev.Text + "`", true
-		}
-		prev = t
-	}
 }

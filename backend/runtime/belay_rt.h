@@ -91,7 +91,12 @@ typedef enum {
      * binds exactly like an Int and no new wire shape is introduced. Appended
      * LAST so every pre-existing tag keeps its pinned numeric value (the
      * identity harness asserts Principal at tag 13). */
-    BEL_DECIMAL
+    BEL_DECIMAL,
+    /* NT-2: a Decimal-endpoint interval [lo, hi]. The endpoints are two
+     * same-scale Decimals stored inline (a scalar pair, never a heap aggregate).
+     * Appended LAST for the same tag-preservation reason. Intervals are not
+     * wire-bindable: they exist for computation, not events. */
+    BEL_INTERVAL
 } bel_tag;
 
 struct bel_field {
@@ -109,6 +114,12 @@ struct bel_val {
     int64_t i;          /* Int; Decimal scaled value */
     int b;              /* Bool */
     int scale;          /* Decimal fractional digits (N / 10^scale) */
+    /* NT-2: a Decimal-endpoint interval [lo, hi], stored inline as a scalar
+     * pair. Both endpoints share one scale (the checker guarantees it). */
+    int64_t ivlo_n;
+    int ivlo_scale;
+    int64_t ivhi_n;
+    int ivhi_scale;
     char *s;            /* String, Atom, capability kind */
     char *label;        /* capability label for diagnostics */
     char *path;         /* FsNode path */
@@ -291,6 +302,13 @@ bel_val bel_int(bel_arena *a, int64_t n);
 /* NT-1: a scaled decimal constructor. `n` is the scaled Int and `scale` the
  * fractional digits (value = n / 10^scale). */
 bel_val bel_decimal(bel_arena *a, int64_t n, int scale);
+/* NT-2: an interval constructor from two Decimal endpoints. Validates tags,
+ * shared scale, and lo <= hi (a programming error is refused; v1 intervals are
+ * never empty by construction). */
+bel_val bel_interval(bel_gym *g, bel_val lo, bel_val hi, int line, int col);
+/* NT-2: the explicit escalation. The guaranteed enclosure of the exact quotient
+ * a/b at the operands' scale, half-open outward: [floor, ceil]. */
+bel_val bel_wide_div(bel_gym *g, bel_val a, bel_val b, int line, int col);
 bel_val bel_bool(bel_arena *a, int b);
 bel_val bel_string(bel_arena *a, const char *s);
 bel_val bel_atom(bel_arena *a, const char *s);

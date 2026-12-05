@@ -40,6 +40,7 @@ var differentialFixtures = []string{
 	"collections.belay",
 	"minmax.belay",
 	"decimal.belay",
+	"interval.belay",
 	"result.belay",
 	"arena_copy.belay",
 	"arena_alloc.belay",

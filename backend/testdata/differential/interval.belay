@@ -1,0 +1,22 @@
+module interval exposing ()
+# NT-2 differential: Decimal-endpoint intervals cross the interpreter and the
+# compiled C tier and must render byte-identically. `half_up` is the program's
+# single scale-crossing policy; interval ops round OUTWARD regardless, so the
+# enclosure never lies.
+
+rounding half_up
+
+fn main(out: PrintCapability) -> Interval<2>
+{
+  let a = interval(1.00, 2.00)
+  let b = interval(3.00, 4.00)
+  let _ = out.print(a)
+  let _ = out.print(a + b)
+  let _ = out.print(b - a)
+  let _ = out.print(a * b)
+  let _ = out.print(a / b)
+  let _ = out.print(wide_div(1.00, 3.00))
+  let _ = out.print(a == interval(1.00, 2.00))
+  let _ = out.print(a != b)
+  a
+}
