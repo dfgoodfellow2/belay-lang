@@ -27,6 +27,10 @@ func (c *checker) checkRunloop(x *syntax.RunloopDecl) {
 			fmt.Sprintf("runloop `%s` inbox `%s` is not a declared enum", x.Name, inboxText)))
 		return
 	}
+	// R1: every inbox payload field must be a declared enum or a wire-bindable
+	// scalar. An enum-typed payload binds the wire's variant NAME at runtime;
+	// an undeclared name is refused here, naming it.
+	c.checkEventPayloadTypes(x, inboxText, ti)
 	if x.Capacity <= 0 {
 		c.add(belayerr.RunloopInbox(x.Line, x.Col,
 			fmt.Sprintf("runloop `%s` capacity must be a positive Int (got %d)", x.Name, x.Capacity)))
@@ -571,4 +575,56 @@ func (c *checker) walkRunloopStateType(x *syntax.RunloopDecl, text, path string,
 		// hide authority; the row refuses it rather than guessing.
 		c.add(belayerr.RunloopStateAuthority(x.Line, x.Col, renderType(c.typeFromSyntax(x.State)), path))
 	}
+}
+
+// checkEventPayloadTypes validates every inbox payload field (R1): each must be
+// a declared enum or a wire-bindable scalar (Int/String/Bool/Time/Decimal),
+// possibly behind Tainted or List. An undeclared enum name is a check error
+// naming it; a payload-carrying enum is refused (nested enum payloads are a
+// named future).
+func (c *checker) checkEventPayloadTypes(x *syntax.RunloopDecl, inbox string, ti *TypeDeclInfo) {
+	for i := range ti.Cases {
+		cs := &ti.Cases[i]
+		for j, pt := range cs.PayloadTypes {
+			field := ""
+			if j < len(cs.PayloadNames) {
+				field = cs.PayloadNames[j]
+			}
+			c.checkEventPayloadType(x, inbox, cs.Name, field, pt)
+		}
+	}
+}
+
+func (c *checker) checkEventPayloadType(x *syntax.RunloopDecl, inbox, variant, field string, t Type) {
+	head := typeHead(t.Text)
+	switch head {
+	case "Tainted", "List":
+		args := t.TypeArgs()
+		if len(args) == 1 {
+			c.checkEventPayloadType(x, inbox, variant, field, Type{Text: args[0]})
+		}
+		return
+	case "Int", "String", "Bool", "Time", "Decimal":
+		return
+	}
+	label := variant + "." + field
+	if field == "" {
+		label = variant
+	}
+	if td := c.types[head]; td != nil && td.Kind == "enum" {
+		for _, cs := range td.Cases {
+			if cs.HasPayload {
+				c.add(belayerr.RunloopInbox(x.Line, x.Col,
+					fmt.Sprintf("runloop `%s` payload field `%s` has enum type `%s`, whose variant `%s` carries a payload; nested enum payloads are not event-bindable yet",
+						x.Name, label, head, cs.Name),
+					"an event payload enum must have nullary variants only"))
+				return
+			}
+		}
+		return
+	}
+	c.add(belayerr.RunloopInbox(x.Line, x.Col,
+		fmt.Sprintf("runloop `%s` payload field `%s` has type `%s`, which is not a declared enum or a wire-bindable scalar",
+			x.Name, label, t.Text),
+		"event payload fields are Int, String, Bool, Time, Decimal<scale>, a declared enum, or Tainted/List of those"))
 }

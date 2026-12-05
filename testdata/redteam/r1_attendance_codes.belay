@@ -1,0 +1,58 @@
+module r1_attendance_codes exposing (boot)
+
+# R1 acceptance (FRICTION-1): the sealed attendance code set is a declared enum
+# payload on the wire. The trace carries the variant NAME (`{"code":"Late"}`),
+# diffable and honest, and the handler receives the enum VALUE it dispatches on —
+# not a validated Int that degrades the sealed set.
+
+enum AttendanceCode {
+  Present
+  Late
+  Absent
+}
+
+enum AttendanceMsg {
+  Judged(code: AttendanceCode)
+  Closed
+}
+
+enum LedgerError {
+  Bad
+}
+
+type Ledger {
+  present: Int
+  late: Int
+  absent: Int
+}
+
+fn boot() -> Ledger
+{
+  Ledger(present: 0, late: 0, absent: 0)
+}
+
+fn judged(l: Ledger, code: AttendanceCode) -> Result<Ledger, LedgerError>
+{
+  dispatch code on AttendanceCode {
+    when Present { Result.ok(Ledger(present: l.present + 1, late: l.late, absent: l.absent)) }
+    when Late { Result.ok(Ledger(present: l.present, late: l.late + 1, absent: l.absent)) }
+    when Absent { Result.ok(Ledger(present: l.present, late: l.late, absent: l.absent + 1)) }
+  }
+}
+
+fn closed(l: Ledger) -> Result<Ledger, LedgerError>
+{
+  Result.ok(l)
+}
+
+runloop attendance
+  on inbox(AttendanceMsg)
+  capacity 8
+  drain at_most(16)
+  state Ledger
+  init boot()
+  pin "r1_attendance_codes.pin"
+{
+  when AttendanceMsg.Judged(code) -> judged(l, code)
+  when AttendanceMsg.Closed() -> closed(l)
+}

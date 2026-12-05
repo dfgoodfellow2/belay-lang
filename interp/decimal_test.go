@@ -58,7 +58,7 @@ func TestDecimalEventPayloadBinding(t *testing.T) {
 		Name: "Decimal",
 		Args: []*syntax.Type{{Kind: syntax.TypeLiteral, Lit: "2"}},
 	}
-	v, err := bindEventPayload(pt, int64(125))
+	v, err := bindEventPayload(pt, int64(125), nil)
 	if err != nil {
 		t.Fatalf("bindEventPayload: %v", err)
 	}

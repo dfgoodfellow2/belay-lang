@@ -46,3 +46,33 @@ func TestParseRequiresVersionHeader(t *testing.T) {
 		t.Fatalf("v2 refusal = %q, want the version named", err)
 	}
 }
+
+// R1: a record's event fields are opaque JSON, so an enum payload (the wire
+// carries the variant NAME string) round-trips with NO format-version bump.
+func TestRecordEnumPayloadRoundTrip(t *testing.T) {
+	state := StateDigest("attendance")
+	events := []Event{
+		{Index: 0, Variant: "Judged", Fields: map[string]any{"code": "Late"}, State: state},
+		{Index: 1, Variant: "Judged", Fields: map[string]any{"code": "Absent"}, State: state},
+	}
+	data, err := Encode(events, state)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !strings.HasPrefix(string(data), `{"v":1}`) {
+		t.Fatalf("version header changed: %q", strings.SplitN(string(data), "\n", 2)[0])
+	}
+	rec, err := Parse(data)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(rec.Events) != 2 {
+		t.Fatalf("events = %d, want 2", len(rec.Events))
+	}
+	if got, _ := rec.Events[0].Fields["code"].(string); got != "Late" {
+		t.Fatalf("event 0 code = %v, want the string Late", rec.Events[0].Fields["code"])
+	}
+	if got, _ := rec.Events[1].Fields["code"].(string); got != "Absent" {
+		t.Fatalf("event 1 code = %v, want the string Absent", rec.Events[1].Fields["code"])
+	}
+}

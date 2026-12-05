@@ -770,3 +770,22 @@ fn f(id: Int) -> Int
 		t.Fatalf("format is not a fixed point:\n%s", again)
 	}
 }
+
+// R1: an enum payload that is itself an enum type formats intact, and a
+// multi-payload case keeps every payload (the CaseParams truncation class).
+func TestFormatEnumPayloadPreserved(t *testing.T) {
+	src := []byte("module m exposing ()\n\nenum AttendanceCode {\n  Present\n  Late\n}\n\nenum AttendanceMsg {\n  Judged(code: AttendanceCode, weight: Int)\n  Closed\n}\n")
+	out, err := belayfmt.FormatSource("m.belay", src)
+	if err != nil {
+		t.Fatalf("format: %v", err)
+	}
+	got := string(out)
+	for _, want := range []string{
+		"Judged(code: AttendanceCode, weight: Int)",
+		"  Closed\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatted output missing %q:\n%s", want, got)
+		}
+	}
+}

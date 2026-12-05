@@ -5733,6 +5733,32 @@ parameter. It must return `Result<state, E>`. `ok` folds the new state; `err` is
 a terminal rejection for that event — the state is unchanged and the loop
 continues (§6). `init` is pure: no `Principal`, no loop identity.
 
+### Event payloads and enum binding (R1)
+
+An inbox variant's payload fields are the event's wire shape. Each field must be
+a wire-bindable scalar (`Int`, `String`, `Bool`, `Time`, `Decimal<scale>`), a
+`Tainted`/`List` of those, or **a declared enum in the same program**. An enum
+payload binds the wire's **variant NAME** — a diffable, honest string — not an
+Int tag:
+
+```
+enum AttendanceCode { Present Late Absent }
+enum AttendanceMsg  { Judged(code: AttendanceCode) Closed }
+
+# trace: {"variant":"Judged","fields":{"code":"Late"}}
+```
+
+`{"code":"Late"}` binds to `AttendanceCode.Late`; the handler receives the enum
+VALUE and dispatches on it (`dispatch code on AttendanceCode { when Late { ... } }`)
+exactly as any other enum value. An unknown variant name is refused fail-closed,
+naming the declared variants. Only **nullary** enum variants are bindable today:
+an enum whose variants carry payloads is refused as an event payload type
+(nested enum payloads are a named future). The pin record needs no version bump —
+its `fields` are opaque JSON, so the variant-name string passes through unchanged.
+
+This closes FRICTION-1: the attendance/diet sealed code sets ride the wire as
+their declared enum, rather than degrading to validated `Int`s.
+
 ### Checker rows (all check-time)
 
 Every row below is decided before any green; there is no runtime probing and no
@@ -5742,7 +5768,7 @@ that variant.
 
 | Code | Rejects |
 |---|---|
-| `E_RUNLOOP_INBOX` | an inbox type that is not a declared enum; a non-positive `capacity`; a `LoopHandle<M>` whose `M` is not the running loop's inbox |
+| `E_RUNLOOP_INBOX` | an inbox type that is not a declared enum; a non-positive `capacity`; a `LoopHandle<M>` whose `M` is not the running loop's inbox; a payload field whose type is neither a declared enum nor a wire-bindable scalar (R1) |
 | `E_RUNLOOP_DRAIN` | a missing or non-positive `drain at_most(D)` |
 | `E_RUNLOOP_STATE_TYPE` | a state that is not a declared record/enum; an `init` whose return is not the state; a handler whose return is not `Result<state, E>` |
 | `E_RUNLOOP_STATE_AUTHORITY` | authority stored in the state: `Principal`, `Session`, `DbScope`, `RegionBuf`, `Arena`, or `LoopHandle`, including inside a nested state field. State is durable data, never authority retained past a handler |

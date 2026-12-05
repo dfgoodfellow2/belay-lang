@@ -430,7 +430,7 @@ func (in *Interp) runloopHandleEvent(p *Program, rl *RunloopInfo, state Value, e
 				if i < len(ci.PayloadNames) && ci.PayloadNames[i] != "" {
 					key = ci.PayloadNames[i]
 				}
-				v, berr := bindEventPayload(pt, ev.Fields[key])
+				v, berr := bindEventPayload(pt, ev.Fields[key], p.Types)
 				if berr != nil {
 					restore()
 					return le, state, berr
@@ -530,7 +530,9 @@ func runloopLiteral(a syntax.Arg) (Value, error) {
 
 // bindEventPayload converts one raw JSON field into the typed Value the
 // payload's *syntax.Type demands. Model: bindRequestValue (interp/route.go).
-func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
+// types is the program's declared-type table: an enum-typed payload field binds
+// the wire's variant NAME against the declared enum (R1).
+func bindEventPayload(pt *syntax.Type, raw any, types map[string]*TypeInfo) (Value, error) {
 	if pt == nil {
 		return nil, fmt.Errorf("runloop event payload has no declared type")
 	}
@@ -548,6 +550,26 @@ func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
 			return nil, berr
 		}
 		return DecimalValue{N: int64(v.(IntValue)), Scale: scale}, nil
+	}
+	if pt.Kind == syntax.TypeName && len(pt.Args) == 0 {
+		// R1: an enum-typed payload binds the wire's variant NAME. The name is
+		// diffable and honest; an unknown name is refused fail-closed naming
+		// the declared variants.
+		if ti := types[pt.Name]; ti != nil && ti.Enum {
+			name, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("runloop event payload for enum `%s` must be a variant-name string, got %T", pt.Name, raw)
+			}
+			cs := ti.Case(name)
+			if cs == nil {
+				return nil, fmt.Errorf("runloop event payload `%s` is not a variant of enum `%s`; declared variants: %s",
+					name, pt.Name, strings.Join(eventEnumCaseNames(ti), ", "))
+			}
+			if cs.HasPayload {
+				return nil, fmt.Errorf("runloop event payload variant `%s.%s` carries a payload; nested enum payloads are not event-bindable yet", pt.Name, name)
+			}
+			return EnumValue{Type: pt.Name, Case: name}, nil
+		}
 	}
 	if pt.Kind != syntax.TypeName || len(pt.Args) == 0 {
 		switch {
@@ -577,7 +599,7 @@ func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
 	// A named generic head: unwrap Tainted<T>, and bind List<T> elementwise.
 	switch pt.Name {
 	case "Tainted":
-		return bindEventPayload(pt.Args[0], raw)
+		return bindEventPayload(pt.Args[0], raw, types)
 	case "List":
 		items, ok := raw.([]any)
 		if !ok {
@@ -585,7 +607,7 @@ func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
 		}
 		out := make(ListValue, 0, len(items))
 		for i, item := range items {
-			v, err := bindEventPayload(pt.Args[0], item)
+			v, err := bindEventPayload(pt.Args[0], item, types)
 			if err != nil {
 				return nil, fmt.Errorf("runloop event payload element %d: %w", i, err)
 			}
@@ -594,6 +616,16 @@ func bindEventPayload(pt *syntax.Type, raw any) (Value, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("runloop event payload has type `%s`, which is not event-bindable", pt.String())
+}
+
+// eventEnumCaseNames returns an enum's declared variant names in declaration
+// order, for the unknown-variant refusal.
+func eventEnumCaseNames(ti *TypeInfo) []string {
+	names := make([]string, len(ti.Cases))
+	for i := range ti.Cases {
+		names[i] = ti.Cases[i].Name
+	}
+	return names
 }
 
 // bindEventInt accepts the integer shapes a JSON decoder can hand over.
