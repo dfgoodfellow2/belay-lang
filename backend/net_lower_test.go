@@ -192,3 +192,41 @@ func TestNetEscapeRefused(t *testing.T) {
 		t.Fatalf("escape refusal = %q, want it to name the sealed NetHost boundary", err.Error())
 	}
 }
+
+// TestNetBuildBothDirections pins the NET-2 story in one place: with an audited
+// go.net mapping the compiled net route builds and runs; without it, the build
+// refuses naming NET-2.
+func TestNetBuildBothDirections(t *testing.T) {
+	requireCC(t)
+	bin := netFakeForeign(t)
+	cp := construct.Construct([]construct.Source{{Name: "netlow.belay", Src: []byte(netLowerProgram)}}, "w")
+
+	// Audited: build and run.
+	csrc, err := EmitProgramWithForeigns(cp, 1, nil, nil, netForeignConfig(bin))
+	if err != nil {
+		t.Fatalf("audited emit: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "netlow-both")
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("audited build: %v", err)
+	}
+	cmd := exec.Command(out)
+	var stdout strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stdout
+	if rerr := cmd.Run(); rerr != nil {
+		t.Fatalf("audited run: %v\n%s", rerr, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Result.ok(Response") {
+		t.Fatalf("audited compiled net output = %q, want Result.ok(Response", stdout.String())
+	}
+
+	// Unaudited: no fc mapping -> E_BUILD naming NET-2.
+	_, uerr := EmitProgram(cp, 1, nil, nil)
+	if uerr == nil {
+		t.Fatal("unaudited net program was emitted; want E_BUILD")
+	}
+	if !strings.Contains(uerr.Error(), "NET-2") {
+		t.Fatalf("unaudited refusal = %q, want it to name NET-2", uerr.Error())
+	}
+}
