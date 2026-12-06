@@ -5068,6 +5068,51 @@ in-process before returning 0), and the generated tree is a pinned fixture
 (template drift fails CI). The data plane is identity-complete in the skeleton;
 the session/login flow is auth-pack surface (`packs/belay/auth/`).
 
+## NET-1 the net capability (the host scope)
+
+The network authority is a host-scoped client, the `db` precedent applied to the
+wire: the capability is kernel surface, the transport is the audited `go.net`
+foreign (NET-2), and the pack is small.
+
+**The declaration.** A net capability declares its host allow-list and its
+transport config:
+
+```belay
+capability HttpNet: Net hosts ["api.github.com", "api.example.com"] max_response_bytes 1048576 connect_timeout_ms 2000 total_timeout_ms 8000
+```
+
+- **The host allow-list** is the SSRF story as a declaration: the deployment names the
+  hosts the program may reach, and a host outside the list is refused in the type
+  system. Dynamic hosts are a named future; NET-1 binds a declared string literal.
+- **The config** (`max_response_bytes`, `connect_timeout_ms`, `total_timeout_ms`) is
+  declared together, each a positive integer — there is **no zero default** (a zero
+  cap or timeout is a fail-open hole). The size cap bounds responses (decompression
+  bombs); the connect/total deadlines bound a hung peer. Retries are none in v1 (a
+  caller semantic decision); redirects are refused.
+
+**The contract.** `net.host(h)` mints a sealed `NetHost` bound to a declared host; a
+Tainted host is `E_TAINT` (a user-provided host can never choose the target — the
+SSRF hole closed structurally). The scoped client's verbs return
+`Result<Response, NetError>`:
+
+- `c.get(path)` / `c.post(path, body)` — `post` renders its body as JSON.
+- `Response { status: Int, body: Tainted<String> }` — a 2xx is `Result.ok`;
+  a non-2xx is `Result.err(NetError.status)`; a miss/over-cap is `NetError.refused`;
+  a deadline is `NetError.timeout`. A `NetHost` is sealed and non-storable
+  (not a record field or enum payload — it dies with the request, like DbScope).
+
+**The deterministic test story.** NET-1's transport is **scripted**: a test installs
+a response table (`host+path -> {status, body, delay}`) and the gym returns those
+bytes; a miss fails closed. This is the "mockable external calls in `belay test`"
+ask. The real transport is the audited `go.net` foreign (NET-2): resolve-once,
+private/metadata range checks, connect-to-resolved, TLS against the original
+hostname. Monocypher has no TLS, so the transport is a foreign, not the vendored TCB.
+
+**The compiled tier (NET-1d).** `belay build` refuses a net program with an
+`E_BUILD` naming NET-2: the kernel contract is check/run-green today, and the
+compiled transport lands with the foreign. There is never a silent
+check-green/build-red state.
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to

@@ -143,6 +143,21 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 				"run the program with `belay run`, or remove the task use")
 		}
 
+		// NET-1d: the net capability's compiled transport is the `go.net`
+		// foreign (NET-2). The kernel contract (host scope, caps, timeouts) is
+		// check/run-green today; emitting C without the transport would make the
+		// compiled tier disagree with the interpreter, so refuse it loudly at
+		// build time rather than fail at run time.
+		if where, ok := netUse(f); ok {
+			return "", belayerr.Build(1, 1,
+				"the net capability requires the go.net foreign (NET-2); the compiled tier does not lower net yet",
+				"the kernel net contract (the host scope, the caps, the timeouts, the scripted gym) is check/run-green today",
+				"the compiled transport lands with NET-2 (the audited go.net foreign)",
+				"net use: "+where,
+				"refusing to emit C whose net behavior would differ from `belay run`",
+				"run the program with `belay run`, or remove the net capability")
+		}
+
 		// M28b: declared-root real-fs worlds are a later chain link. The C
 		// runtime's fs is not confined to declared roots (it is the M22-era
 		// unconfined fs), so emitting C for a world that promises root
@@ -2114,4 +2129,37 @@ func bodyExprPos(e syntax.BodyExpr) (int, int) {
 		return bodyExprPos(x.Inner)
 	}
 	return 1, 1
+}
+
+// netUse reports the first declaration that mentions the Net authority, with a
+// label for the diagnostic. A net program declares a capability whose interface
+// set includes `Net` (or a world that provides one); the compiled tier refuses
+// such a program until the go.net foreign lands (NET-2).
+func netUse(f *syntax.File) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	hasNet := func(names []string) bool {
+		for _, n := range names {
+			if n == "Net" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, d := range f.Decls {
+		switch x := d.(type) {
+		case *syntax.CapabilityDecl:
+			if hasNet(x.Interfaces) {
+				return "capability " + x.Name, true
+			}
+		case *syntax.WorldDecl:
+			for _, c := range x.Capabilities {
+				if hasNet(c.Interfaces) || c.Name == "NetCapability" {
+					return "world " + x.Name, true
+				}
+			}
+		}
+	}
+	return "", false
 }
