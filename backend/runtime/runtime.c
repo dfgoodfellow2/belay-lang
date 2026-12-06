@@ -2297,14 +2297,29 @@ static bel_val bel_identity_err(const char *case_name) {
                     bel_enum(NULL, "AuthError", case_name, 0, bel_unit(NULL)));
 }
 
+/* A safe field read on the evidence Row: a missing field is bel_unit, not a
+ * fatal die (a foreign may omit optional fields like `refused` on success). */
+static bel_val net_evidence_field(bel_val row, const char *name) {
+    int i;
+    if (row.tag == BEL_ROW || row.tag == BEL_RECORD) {
+        for (i = 0; i < row.nfields; i++) {
+            if (row.fields[i].name != NULL && strcmp(row.fields[i].name, name) == 0) {
+                return *row.fields[i].val;
+            }
+        }
+    }
+    return bel_unit(NULL);
+}
+
 /* NET-2c-i: map the go.net evidence Row to `Result<Response, NetError>` — the C
  * counter of interp.netFromEvidence. refused evidence is refused/timeout (a
  * deadline reason names timeout); a 2xx is ok(Response{status, body}); any other
  * status is err(status). */
 bel_val bel_net_from_evidence(bel_gym *g, bel_val row, int line, int col) {
-    bel_val refused = bel_get_field(g, row, "refused", line, col);
+    bel_val refused = net_evidence_field(row, "refused");
+    (void)g;
     if (refused.tag == BEL_BOOL && refused.b) {
-        bel_val reason = bel_get_field(g, row, "reason", line, col);
+        bel_val reason = net_evidence_field(row, "reason");
         const char *r = (reason.tag == BEL_STRING && reason.s != NULL) ? reason.s : "";
         const char *case_name =
             (strstr(r, "timeout") != NULL || strstr(r, "deadline") != NULL)
@@ -2314,8 +2329,8 @@ bel_val bel_net_from_evidence(bel_gym *g, bel_val row, int line, int col) {
                         bel_enum(NULL, "NetError", case_name, 0, bel_unit(NULL)));
     }
     {
-        bel_val status = bel_get_field(g, row, "status", line, col);
-        bel_val body = bel_get_field(g, row, "body", line, col);
+        bel_val status = net_evidence_field(row, "status");
+        bel_val body = net_evidence_field(row, "body");
         int st = (status.tag == BEL_INT) ? (int)status.i : 0;
         const char *b = (body.tag == BEL_STRING && body.s != NULL) ? body.s : "";
         if (st >= 200 && st < 300) {

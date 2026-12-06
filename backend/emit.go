@@ -111,6 +111,17 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	if lerr != nil {
 		return "", lerr
 	}
+	netConfig := map[string]netCapConfig{}
+	for _, pf := range cp.Files {
+		if pf.AST == nil {
+			continue
+		}
+		for _, d := range pf.AST.Decls {
+			if c, ok := d.(*syntax.CapabilityDecl); ok && c.MaxResponseBytes > 0 {
+				netConfig[c.Name] = netCapConfig{maxBytes: c.MaxResponseBytes, connectMS: c.ConnectTimeoutMS, totalMS: c.TotalTimeoutMS}
+			}
+		}
+	}
 
 	for _, pf := range cp.Files {
 		f := pf.AST
@@ -149,13 +160,24 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 		// compiled tier disagree with the interpreter, so refuse it loudly at
 		// build time rather than fail at run time.
 		if where, ok := netUse(f); ok {
-			return "", belayerr.Build(1, 1,
-				"the net capability requires the go.net foreign (NET-2); the compiled tier does not lower net yet",
-				"the kernel net contract (the host scope, the caps, the timeouts, the scripted gym) is check/run-green today",
-				"the compiled transport lands with NET-2 (the audited go.net foreign)",
-				"net use: "+where,
-				"refusing to emit C whose net behavior would differ from `belay run`",
-				"run the program with `belay run`, or remove the net capability")
+			// NET-2c: the guard lifts ONLY under an audited go.net mapping (the
+			// build door refuses an unaudited trusted seam and only maps a
+			// declared foreign). With the mapping, the dispatch lowers to the
+			// harness (netCall); without it, the compiled tier would disagree
+			// with the interpreter, so refuse.
+			mapped := fc != nil
+			if mapped {
+				_, mapped = fc.Specs["go.net"]
+			}
+			if !mapped {
+				return "", belayerr.Build(1, 1,
+					"the net capability requires the go.net foreign (NET-2); the compiled tier does not lower net yet",
+					"the kernel net contract (the host scope, the caps, the timeouts, the scripted gym) is check/run-green today",
+					"map the audited foreign: `--foreign go.net=<path>` with a `.belay-audit` grant",
+					"net use: "+where,
+					"refusing to emit C whose net behavior would differ from `belay run`",
+					"run the program with `belay run`, or map the go.net foreign")
+			}
 		}
 
 		// M28b: declared-root real-fs worlds are a later chain link. The C
@@ -360,11 +382,15 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	for _, fn := range prog.Order {
 		if len(fn.TypeParams) > 0 {
 			for _, c := range copies[fn.Name] {
-				emitFn(&b, prog, fn, c.cname, mono, checkSet, foreignDecls, summaries)
+				if err := emitFn(&b, prog, fn, c.cname, mono, checkSet, foreignDecls, netConfig, summaries); err != nil {
+					return "", err
+				}
 			}
 			continue
 		}
-		emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet, foreignDecls, summaries)
+		if err := emitFn(&b, prog, fn, fnCName(fn.Name), mono, checkSet, foreignDecls, netConfig, summaries); err != nil {
+			return "", err
+		}
 	}
 
 	// C3-3b-ii: the route bodies. Each is a normal emitted fn (same call-entry
@@ -372,7 +398,9 @@ func emitConstruct(cp *construct.Program, seed int64, obs []interp.FieldObligati
 	// forwards the dispatcher-bound parameters positionally.
 	if rpPlan != nil {
 		for _, re := range rpPlan.routes {
-			emitFn(&b, prog, re.route.Fn, re.bodyCName, mono, checkSet, foreignDecls, summaries)
+			if err := emitFn(&b, prog, re.route.Fn, re.bodyCName, mono, checkSet, foreignDecls, netConfig, summaries); err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -757,10 +785,10 @@ func findHoleExpr(e syntax.BodyExpr) *syntax.HoleExpr {
 // emitFn lowers one Belay function. Every subexpression is materialized into a
 // fresh C local so evaluation order is C-order independent and matches the
 // interpreter: callee/receiver first, then arguments left to right.
-func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname string, mono map[callSite]string, checks map[string]bool, foreignDecls map[string]string, summaries map[string]*RCSummary) {
+func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname string, mono map[callSite]string, checks map[string]bool, foreignDecls map[string]string, netConfig map[string]netCapConfig, summaries map[string]*RCSummary) *belayerr.Err {
 	fe := &fnEmitter{w: w, prog: prog, env: make(map[string]string, len(fn.Params)),
 		tenv: make(map[string]string), checks: checks, fn: fn.Name, mono: mono, types: prog.Types,
-		foreignDecls: foreignDecls}
+		foreignDecls: foreignDecls, netHosts: make(map[string]netHostInfo), netConfig: netConfig}
 	// C2-1/C2-2: prove the body's linear aggregates before emitting it. The
 	// summary comes from the one whole-program fixpoint in emitConstruct, so
 	// the emitter and analyzer walk the SAME AST and every caller sees the
@@ -800,7 +828,14 @@ func emitFn(w *strings.Builder, prog *interp.Program, fn *interp.Func, cname str
 	w.WriteString("  bel_leave(g);\n")
 	fmt.Fprintf(w, "  return %s;\n", result)
 	w.WriteString("}\n\n")
+	return fe.netErr
 }
+
+// netCapConfig is a net capability's declared transport config; netHostInfo is
+// one tracked NetHost local (its bound host + the capability it came from).
+type netCapConfig struct{ maxBytes, connectMS, totalMS int64 }
+
+type netHostInfo struct{ host, capHead string }
 
 // fnEmitter holds the compile-time environment and temporary counters for one
 // function.
@@ -822,6 +857,12 @@ type fnEmitter struct {
 	tmps         int
 	loops        int
 	arrs         int
+	// NET-2c-ii: the net capability's scoped clients and transport config. Each
+	// NetHost local tracked here is lowered into a synthetic go.net foreign
+	// call; any other use sets netErr (a build refusal, never a mis-lowering).
+	netHosts  map[string]netHostInfo
+	netConfig map[string]netCapConfig
+	netErr    *belayerr.Err
 	// rc is the C2-1 per-body summary. Nil means "prove nothing": every
 	// emitted primitive is skipped, which is the pre-C2-1 shape.
 	rc *RCSummary
@@ -877,6 +918,9 @@ func (fe *fnEmitter) stmt(st *syntax.Stmt) {
 		case syntax.StmtFor:
 			fe.forStmt(st.For)
 		default: // StmtLet
+			if fe.netHostLet(st) {
+				break
+			}
 			fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
 			v := fe.expr(st.Value)
 			name := fe.newLocal()
@@ -1366,6 +1410,12 @@ func opFunc(op string) string {
 // like interp.evalSym.
 func (fe *fnEmitter) sym(x *syntax.SymExpr) string {
 	head, rest, tail := splitSymbol(x.Name)
+	// NET-2c-ii: a NetHost is a sealed scoped client. Any bare/field use of a
+	// tracked NetHost local (not the `.get`/`.post` receiver, handled in
+	// fe.call) is an escape: record a build refusal instead of mis-lowering.
+	if _, isNet := fe.netHosts[head]; isNet {
+		fe.setNetErr(x.Line, x.Col)
+	}
 	v, ok := fe.env[head]
 	if !ok {
 		// M19: a module file may qualify its own enum case value.
@@ -1479,6 +1529,27 @@ func (fe *fnEmitter) scalarBuiltin(x *syntax.CallBodyExpr, name string) (string,
 }
 
 func (fe *fnEmitter) call(x *syntax.CallBodyExpr) string {
+	// NET-2c-ii: a NetHost receiver's request verbs lower to a synthetic go.net
+	// foreign call. A `net.host(...)` used anywhere but a `let` binding fails
+	// closed (the binding is the only sanctioned form).
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		head, rest, tail := splitSymbol(sym.Name)
+		if tail && (rest == "get" || rest == "post") {
+			if info, isNet := fe.netHosts[head]; isNet {
+				return fe.netCall(x, info, rest)
+			}
+		}
+		if tail && rest == "host" {
+			if _, isLocal := fe.env[head]; isLocal {
+				if _, isNet := fe.netConfig[fe.tenv[head]]; isNet {
+					fe.setNetErr(x.Line, x.Col)
+					t := fe.temp()
+					fmt.Fprintf(fe.w, "  bel_val %s = bel_unit(NULL);\n", t)
+					return t
+				}
+			}
+		}
+	}
 	switch callee := x.Callee.(type) {
 	case *syntax.SymExpr:
 		// M14b: a callee naming a declared type is construction.
@@ -2162,4 +2233,130 @@ func netUse(f *syntax.File) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// setNetErr records the first NetHost escape as a build refusal. A NetHost is a
+// sealed scoped client; the only sanctioned use is a `.get(...)`/`.post(...)`
+// receiver on a `let`-bound local. Anything else is a refusal, never a
+// mis-lowered call (the sealed-type discipline extended to the emitter).
+func (fe *fnEmitter) setNetErr(line, col int) {
+	if fe.netErr != nil {
+		return
+	}
+	fe.netErr = belayerr.Build(line, col,
+		"a NetHost escapes its scoped-client use",
+		"a NetHost is a sealed scoped client minted by `net.host`",
+		"it may only be the receiver of `.get(...)`/`.post(...)` on a `let`-bound local",
+		"bind it with `let c = net.host(\"declared.host\")` and call `c.get`/`c.post`; never store, return, or pass it")
+}
+
+// netHostLet detects `let <c> = <cap>.host("<literal>")` on a net capability and
+// lowers it to a harmless host-string binding while recording the NetHost local
+// for the request-verb lowering. Returns false for any other let.
+func (fe *fnEmitter) netHostLet(st *syntax.Stmt) bool {
+	c, ok := st.Value.(*syntax.CallBodyExpr)
+	if !ok {
+		return false
+	}
+	sym, ok := c.Callee.(*syntax.SymExpr)
+	if !ok {
+		return false
+	}
+	head, rest, tail := splitSymbol(sym.Name)
+	if !tail || rest != "host" {
+		return false
+	}
+	capHead := fe.tenv[head]
+	if _, isNet := fe.netConfig[capHead]; !isNet {
+		return false
+	}
+	if len(c.Args) != 1 {
+		fe.setNetErr(c.Line, c.Col)
+		return true
+	}
+	lit, isLit := c.Args[0].(*syntax.LitBodyExpr)
+	if !isLit || lit.Kind != syntax.LitString || lit.Multi {
+		fe.setNetErr(c.Line, c.Col)
+		return true
+	}
+	fe.netHosts[st.Name] = netHostInfo{host: lit.Text, capHead: capHead}
+	fe.tenv[st.Name] = "NetHost"
+	fmt.Fprintf(fe.w, "  bel_tick(g, %d, %d);\n", st.Line, st.Col)
+	name := fe.newLocal()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_string(NULL, %s);\n", name, cString(lit.Text))
+	fe.env[st.Name] = name
+	return true
+}
+
+// netCall lowers `c.get(path)` / `c.post(path, body)` on a tracked NetHost to a
+// synthetic `go.net` foreign call: the declared-foreign ABI (op first), the
+// capability's policy constants, and the evidence decode (bel_net_from_evidence).
+// The `post` body is rendered through the shared bel_render_json.
+func (fe *fnEmitter) netCall(x *syntax.CallBodyExpr, info netHostInfo, method string) string {
+	decl := fe.foreignDecls["go.net"]
+	if decl == "" {
+		fe.setNetErr(x.Line, x.Col)
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_unit(NULL);\n", t)
+		return t
+	}
+	cfg, ok := fe.netConfig[info.capHead]
+	if !ok || cfg.maxBytes <= 0 {
+		fe.setNetErr(x.Line, x.Col)
+		t := fe.temp()
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_unit(NULL);\n", t)
+		return t
+	}
+	var pathv, bodyv string
+	if method == "get" {
+		if len(x.Args) != 1 {
+			fe.setNetErr(x.Line, x.Col)
+		}
+		pathv = fe.expr(x.Args[0])
+		bodyv = fe.emptyString()
+	} else {
+		if len(x.Args) != 2 {
+			fe.setNetErr(x.Line, x.Col)
+		}
+		pathv = fe.expr(x.Args[0])
+		raw := fe.expr(x.Args[1])
+		bodyv = fe.jsonString(raw)
+	}
+	arr := fmt.Sprintf("a%d", fe.arrs)
+	fe.arrs++
+	httpMethod := "GET"
+	if method == "post" {
+		httpMethod = "POST"
+	}
+	fmt.Fprintf(fe.w, "  bel_val %s[8];\n", arr)
+	fmt.Fprintf(fe.w, "  %s[0] = bel_atom(NULL, \".request\");\n", arr)
+	fmt.Fprintf(fe.w, "  %s[1] = bel_string(NULL, %s);\n", arr, cString(info.host))
+	fmt.Fprintf(fe.w, "  %s[2] = %s;\n", arr, pathv)
+	fmt.Fprintf(fe.w, "  %s[3] = bel_atom(NULL, %s);\n", arr, cString(httpMethod))
+	fmt.Fprintf(fe.w, "  %s[4] = %s;\n", arr, bodyv)
+	fmt.Fprintf(fe.w, "  %s[5] = bel_int(NULL, INT64_C(%d));\n", arr, cfg.maxBytes)
+	fmt.Fprintf(fe.w, "  %s[6] = bel_int(NULL, INT64_C(%d));\n", arr, cfg.connectMS)
+	fmt.Fprintf(fe.w, "  %s[7] = bel_int(NULL, INT64_C(%d));\n", arr, cfg.totalMS)
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_rt_foreign_call(g, &%s, %s, 8, %d, %d);\n", t, decl, arr, x.Line, x.Col)
+	u := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_net_from_evidence(g, %s, %d, %d);\n", u, t, x.Line, x.Col)
+	return u
+}
+
+func (fe *fnEmitter) emptyString() string {
+	t := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_string(NULL, \"\");\n", t)
+	return t
+}
+
+func (fe *fnEmitter) jsonString(raw string) string {
+	jsonName := fe.newLocal()
+	lenName := fe.newLocal()
+	fmt.Fprintf(fe.w, "  size_t %s = 0;\n", lenName)
+	fmt.Fprintf(fe.w, "  char *%s = bel_render_json(g, %s, &%s);\n", jsonName, raw, lenName)
+	b := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_string(NULL, %s == NULL ? \"\" : %s);\n", b, jsonName, jsonName)
+	fmt.Fprintf(fe.w, "  free(%s);\n", jsonName)
+	return b
 }
