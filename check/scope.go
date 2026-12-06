@@ -1235,13 +1235,52 @@ func (c *checker) checkScopeWiden(line, col int, got, want Type, where string) b
 // request-scoped: returning it would outlive the request that derived it
 // (R6 rule 5).
 func (c *checker) checkScopeEscape(ret *syntax.Type, site syntax.DeclSite, where string) {
-	if ret == nil || !containsHead(ret, "DbScope") {
+	if ret == nil {
 		return
 	}
-	c.add(belayerr.Scope(site.Line, site.Col,
-		"a `DbScope` cannot be a return type ("+where+", R6 rule 5)",
-		"a scope is request-scoped: pass the row, not the scope",
-		"the scope is derived from a Principal inside the handler"))
+	if containsHead(ret, "DbScope") {
+		c.add(belayerr.Scope(site.Line, site.Col,
+			"a `DbScope` cannot be a return type ("+where+", R6 rule 5)",
+			"a scope is request-scoped: pass the row, not the scope",
+			"the scope is derived from a Principal inside the handler"))
+	}
+	// F-I: the same R6-rule-5 refusal for the sealed NetHost scoped client.
+	if containsHead(ret, "NetHost") {
+		c.add(belayerr.Scope(site.Line, site.Col,
+			"a `NetHost` cannot be a return type ("+where+", R6 rule 5)",
+			"a NetHost is request-scoped: pass the client's result, not the client",
+			"the client is derived from `net.host(...)` inside the handler"))
+	}
+}
+
+// chanOfSealed returns the sealed head (DbScope or NetHost) nested inside a
+// `chan<...>` type, or "". A channel of a sealed authority is a storage position
+// (F-I): the value could outlive the request that minted it.
+func chanOfSealed(t *syntax.Type) string {
+	if t == nil {
+		return ""
+	}
+	if t.Kind == syntax.TypeName && t.Name == "chan" && len(t.Args) == 1 {
+		if containsHead(t.Args[0], "DbScope") {
+			return "DbScope"
+		}
+		if containsHead(t.Args[0], "NetHost") {
+			return "NetHost"
+		}
+	}
+	for _, a := range t.Args {
+		if s := chanOfSealed(a); s != "" {
+			return s
+		}
+	}
+	if t.Kind == syntax.TypeUnion {
+		for _, u := range t.Union {
+			if s := chanOfSealed(u); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // declStoresNetHost reports whether the named declared type stores a NetHost,

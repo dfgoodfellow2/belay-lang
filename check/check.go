@@ -650,7 +650,20 @@ func (c *checker) add(e *belayerr.Err) {
 // sandbox isolation and makes the result statically clean, so an agent must not
 // be able to confer it by editing source alone.
 func (c *checker) checkForeignTrust(d *syntax.ForeignDecl, site syntax.DeclSite) {
-	if d == nil || !d.Trusted {
+	if d == nil {
+		return
+	}
+	// F-B: the net capability's transport must be the TRUSTED audited foreign.
+	// A sandboxed `go.net` is not a transport (it cannot carry the SSRF policy),
+	// so declaring one is a check refusal naming the trust requirement.
+	if d.Name == "go.net" && !d.Trusted {
+		c.add(belayerr.ForeignFailure(site.Line, site.Col, "go.net",
+			"the net capability's transport must be `foreign trusted` (a sandboxed foreign is not a transport)",
+			"declare `foreign trusted go.net (...)` and pin it in `.belay-audit`",
+			"the net SSRF policy is enforced by the audited foreign; the sandboxed tier cannot carry it"))
+		return
+	}
+	if !d.Trusted {
 		return
 	}
 	if c.allowUnauditedTrusted || tokenCoversForeign(c.grantTokens, d.Name) {

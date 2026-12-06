@@ -80,6 +80,12 @@ func (c *checker) checkSignatureTypes(params []syntax.Param, ret *syntax.Type, t
 	}
 	for _, p := range params {
 		c.checkTypeName(p.Type, set, known, site, where+" parameter `"+p.Name+"`")
+		if sealed := chanOfSealed(p.Type); sealed != "" {
+			c.add(belayerr.Scope(site.Line, site.Col,
+				"a `chan<"+sealed+">` is a storage position ("+where+" parameter `"+p.Name+"`)",
+				"a "+sealed+" is request-scoped: it cannot be stored in a channel",
+				"derive it inside the handler; pass the result, not the authority"))
+		}
 	}
 	if ret != nil {
 		if ret.Kind == syntax.TypeName && ret.Name == "Result" && len(ret.Args) == 2 {
@@ -89,6 +95,12 @@ func (c *checker) checkSignatureTypes(params []syntax.Param, ret *syntax.Type, t
 			c.checkTypeName(ret.Args[0], set, known, site, where+" return")
 		} else {
 			c.checkTypeName(ret, set, known, site, where+" return")
+		}
+		if sealed := chanOfSealed(ret); sealed != "" {
+			c.add(belayerr.Scope(site.Line, site.Col,
+				"a `chan<"+sealed+">` is a storage position ("+where+" return)",
+				"a "+sealed+" is request-scoped: it cannot be stored in a channel",
+				"derive it inside the handler; pass the result, not the authority"))
 		}
 	}
 }
