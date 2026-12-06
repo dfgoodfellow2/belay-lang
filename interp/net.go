@@ -1,0 +1,124 @@
+package interp
+
+// NET-1b-ii-b: the scripted gym transport. NET-1's transport is a deterministic
+// test double (the foreign-conformance precedent): a test installs a response
+// table keyed by host+path, and the gym returns those bytes. The real transport
+// is the audited `go.net` foreign (NET-2). A miss is fail-closed (NetError.refused).
+
+import (
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
+// NetConfig is a net capability's declared transport config (bytes and millis).
+type NetConfig struct {
+	MaxBytes  int64
+	ConnectMS int64
+	TotalMS   int64
+}
+
+// NetResponse is one scripted response: HTTP status, body bytes, and a scripted
+// delay (to exercise the connect/total timeouts deterministically).
+type NetResponse struct {
+	Status  int
+	Body    string
+	DelayMS int64
+}
+
+// NetHostValue is the sealed scoped client: a host bound at `net.host(h)` plus
+// the capability's transport config. Request verbs dispatch on it.
+type NetHostValue struct {
+	Host      string
+	MaxBytes  int64
+	ConnectMS int64
+	TotalMS   int64
+}
+
+func (NetHostValue) isValue() {}
+
+// SetNetResponses installs the scripted transport table, keyed host+"\x00"+path.
+// Tests call it; without it every request misses and fails closed.
+func (g *Gym) SetNetResponses(responses map[string]NetResponse) {
+	g.netResponses = responses
+}
+
+// netKey is the scripted-table key.
+func netKey(host, path string) string { return host + "\x00" + path }
+
+// resultErrNet builds `Result.err(NetError.<case>)`.
+func resultErrNet(caseName string) Value {
+	return EnumValue{
+		Type:    baseResultType,
+		Case:    "err",
+		Payload: EnumValue{Type: "NetError", Case: caseName},
+	}
+}
+
+// netResponseValue builds the `Response{status, body}` record. The body is a
+// String value; its declared field type carries `Tainted<String>` (taint is
+// static), so the value itself is a plain StringValue.
+func netResponseValue(r NetResponse) Value {
+	return &RecordValue{
+		Type:  "Response",
+		Order: []string{"status", "body"},
+		Fields: map[string]Value{
+			"status": IntValue(r.Status),
+			"body":   StringValue(r.Body),
+		},
+	}
+}
+
+// dispatchNetHost runs the request verbs against the scripted transport:
+//   - miss -> Result.err(NetError.refused) (fail closed)
+//   - body over max_response_bytes -> Result.err(NetError.refused) (the cap;
+//     recorded: the cap reuses `refused` — a dedicated code is a follow-up)
+//   - scripted delay over connect/total -> Result.err(NetError.timeout)
+//   - 2xx -> Result.ok(Response); else Result.err(NetError.status)
+func (in *Interp) dispatchNetHost(n NetHostValue, method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	var path string
+	switch method {
+	case "get":
+		if len(args) != 1 {
+			return nil, belayerr.Runtime(line, col, "`net.get` expects 1 argument (path)")
+		}
+		s, ok := args[0].(StringValue)
+		if !ok {
+			return nil, belayerr.Runtime(line, col, "`net.get` path must be a String")
+		}
+		path = string(s)
+	case "post":
+		if len(args) != 2 {
+			return nil, belayerr.Runtime(line, col, "`net.post` expects 2 arguments (path, body)")
+		}
+		s, ok := args[0].(StringValue)
+		if !ok {
+			return nil, belayerr.Runtime(line, col, "`net.post` path must be a String")
+		}
+		path = string(s)
+		// The body is rendered as JSON (the TF-4b encode direction). The
+		// scripted table keys on host+path; the body bytes are not part of the
+		// key in NET-1.
+		_ = RenderJSON(args[1])
+	default:
+		return nil, belayerr.Runtime(line, col,
+			"`NetHost` has no method `"+method+"`",
+			"the scoped client methods are `get` and `post`")
+	}
+	if in.gym == nil {
+		return resultErrNet("refused"), nil
+	}
+	resp, ok := in.gym.netResponses[netKey(n.Host, path)]
+	if !ok {
+		return resultErrNet("refused"), nil
+	}
+	if n.MaxBytes > 0 && int64(len(resp.Body)) > n.MaxBytes {
+		return resultErrNet("refused"), nil
+	}
+	if (n.ConnectMS > 0 && resp.DelayMS > n.ConnectMS) ||
+		(n.TotalMS > 0 && resp.DelayMS > n.TotalMS) {
+		return resultErrNet("timeout"), nil
+	}
+	if resp.Status >= 200 && resp.Status < 300 {
+		return resultOK(netResponseValue(resp)), nil
+	}
+	return resultErrNet("status"), nil
+}

@@ -111,6 +111,7 @@ func TestWorldNarrowedMethodGate(t *testing.T) {
 		map[string][]string{"FsCapability": {"FsRead"}},
 		map[string]string{"FsCapability": "fs"},
 		map[string][]string{"FsCapability": {"read", "exists"}},
+		nil,
 	)
 	cv, ok := g.CapabilityFor(capType("FsCapability"), "fs").(CapValue)
 	if !ok || cv.Cap == nil {

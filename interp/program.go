@@ -87,6 +87,9 @@ type Program struct {
 	// Methods maps an authority name to the method names its declared
 	// interfaces require. The gym enforces a world's narrowed set with it.
 	Methods map[string][]string
+	// NetConfig maps a net capability head to its declared transport config
+	// (max_response_bytes, connect/total timeouts). Absent for non-net heads.
+	NetConfig map[string]NetConfig
 
 	// FSRoots is the selected world's declared real-fs roots (M28b), as
 	// written in the declaration. ResolveFSRoots turns them into absolute,
@@ -150,7 +153,7 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 	for name, fd := range cp.Foreign {
 		p.Foreigns[name] = fd
 	}
-	p.Capabilities, p.Kinds, p.Methods = buildWorldTables(decls, world)
+	p.Capabilities, p.Kinds, p.Methods, p.NetConfig = buildWorldTables(decls, world)
 	p.FSRoots = worldFSRoots(decls, world)
 	// Every declared runloop owns one live inbox bounded by its declared
 	// capacity. The serve harness and a LoopHandle `send` share this queue;
@@ -400,10 +403,20 @@ var interfaceKinds = map[string]string{
 // buildWorldTables derives the runtime capability tables from the declarations:
 // which capabilities the world provides, the interface set of each, the method
 // names those interfaces require, and the gym family each authority resolves to.
-func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]string, kinds map[string]string, methods map[string][]string) {
+func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]string, kinds map[string]string, methods map[string][]string, netCfg map[string]NetConfig) {
 	caps = make(map[string][]string)
 	kinds = make(map[string]string)
 	methods = make(map[string][]string)
+	netCfg = make(map[string]NetConfig)
+	for _, d := range decls {
+		if x, ok := d.(*syntax.CapabilityDecl); ok && x.MaxResponseBytes > 0 {
+			netCfg[x.Name] = NetConfig{
+				MaxBytes:  x.MaxResponseBytes,
+				ConnectMS: x.ConnectTimeoutMS,
+				TotalMS:   x.TotalTimeoutMS,
+			}
+		}
+	}
 
 	// Interface declarations: Base first, then the project's own. Extends is
 	// resolved below so a project interface can inherit a Base family.
@@ -510,7 +523,7 @@ func buildWorldTables(decls []syntax.Decl, world string) (caps map[string][]stri
 			methods[head] = dedupe(append(methods[head], dbScopedVerbs...))
 		}
 	}
-	return caps, kinds, methods
+	return caps, kinds, methods, netCfg
 }
 
 // worldFSRoots returns the declared fs roots of the selected world (M28b). A

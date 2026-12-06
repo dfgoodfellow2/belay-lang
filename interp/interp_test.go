@@ -296,7 +296,10 @@ func TestRunNetIsNoneInGym(t *testing.T) {
 	if res.err.Code != belayerr.ERuntime {
 		t.Fatalf("code = %s, want %s", res.err.Code, belayerr.ERuntime)
 	}
-	if !strings.Contains(res.err.Msg, "no network in the gym") {
+	// NET-1: the gym's net family is the HOST-SCOPED client (`host` then
+	// `get`/`post`), not a raw fetch verb; the transport is scripted (NET-2 is
+	// the real go.net foreign).
+	if !strings.Contains(res.err.Msg, "has no method `fetch`") {
 		t.Fatalf("message = %q", res.err.Msg)
 	}
 }

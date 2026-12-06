@@ -59,7 +59,7 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 	}
 	in := &Interp{prog: prog, gym: gym, fuel: opts.Fuel, maxDepth: opts.MaxDepth}
 	if gym != nil && prog != nil {
-		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods)
+		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods, prog.NetConfig)
 		gym.SetProgram(prog)
 		gym.SetInterp(in)
 	}
@@ -1532,6 +1532,14 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 				return nil, err
 			}
 			return in.dispatchScope(sv, method, args, line, col)
+		}
+		// NET-1b: the sealed NetHost scoped client's request verbs.
+		if nv, isNet := recv.(NetHostValue); isNet {
+			args, err := in.evalArgs(env, argExprs)
+			if err != nil {
+				return nil, err
+			}
+			return in.dispatchNetHost(nv, method, args, line, col)
 		}
 		// M-arc②: an Arena handle is a sealed local witness with its own
 		// memory verbs. It is not authority (only `arena.new` is), so it

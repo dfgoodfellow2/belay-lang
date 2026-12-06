@@ -144,6 +144,12 @@ type Gym struct {
 	caps    map[string][]string
 	kinds   map[string]string
 	methods map[string][]string
+	// netConfig maps a net capability head to its declared transport config;
+	// netResponses is the SCRIPTED transport's response table (host\x00path ->
+	// response). Miss is fail-closed. Tests install the table with
+	// SetNetResponses; the real transport is the go.net foreign (NET-2).
+	netConfig    map[string]NetConfig
+	netResponses map[string]NetResponse
 }
 
 // NewGym builds a run's demo capability profile. stdout receives print output;
@@ -194,8 +200,9 @@ func (g *Gym) World() string { return g.world }
 // SetCapabilityTables installs the program's declared world tables. They are
 // the source of runtime dispatch: a head's gym family and allowed method set
 // come from the interfaces it declares, not from its spelling.
-func (g *Gym) SetCapabilityTables(caps map[string][]string, kinds map[string]string, methods map[string][]string) {
+func (g *Gym) SetCapabilityTables(caps map[string][]string, kinds map[string]string, methods map[string][]string, netConfig map[string]NetConfig) {
 	g.caps, g.kinds, g.methods = caps, kinds, methods
+	g.netConfig = netConfig
 }
 
 // SetForeignHarness installs the out-of-process foreign harness. Without one,
@@ -763,11 +770,25 @@ func (c *gymCap) Methods() []string { return capabilityMethods(c.kind) }
 
 func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if c.kind == "net" {
-		return nil, belayerr.Runtime(line, col, "no network in the gym", []string{
-			"the gym profile grants fs, db, clock, random, print, audit, channels, and tasks; net is NONE in v0",
-			"a demo that needs the network is a demo of the wrong thing",
-			"remove the call, or run it outside the gym",
-		}...)
+		// NET-1b: `net.host(h)` mints the sealed scoped client bound to a
+		// declared host, carrying the capability's transport config. The
+		// allow-list and taint checks are the checker's (NET-1a); a runtime
+		// call here is already a declared host.
+		if method != "host" {
+			return nil, belayerr.Runtime(line, col,
+				"capability `net` has no method `"+method+"`",
+				"`net.host(h)` mints a scoped client; then `c.get(path)` / `c.post(path, body)`")
+		}
+		if len(args) != 1 {
+			return nil, belayerr.Runtime(line, col, "`net.host` expects 1 argument (host)")
+		}
+		h, ok := args[0].(StringValue)
+		if !ok {
+			return nil, belayerr.Runtime(line, col, "`net.host` host must be a String")
+		}
+		cfg := c.g.netConfig[c.head]
+		return NetHostValue{Host: string(h), MaxBytes: cfg.MaxBytes,
+			ConnectMS: cfg.ConnectMS, TotalMS: cfg.TotalMS}, nil
 	}
 	methods := capabilityMethods(c.kind)
 	if !containsString(methods, method) {
