@@ -368,6 +368,13 @@ func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 	if d.BindsIdentity {
 		line += " binds_identity"
 	}
+	if len(d.Hosts) > 0 {
+		quoted := make([]string, len(d.Hosts))
+		for i, h := range d.Hosts {
+			quoted[i] = syntax.QuoteString(h)
+		}
+		line += " hosts [" + strings.Join(quoted, ", ") + "]"
+	}
 	return line
 }
 

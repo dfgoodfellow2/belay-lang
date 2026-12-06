@@ -1498,6 +1498,48 @@ func (p *parser) parseCapabilityDecl() *CapabilityDecl {
 		p.next()
 		d.BindsIdentity = true
 	}
+	// NET-1: the optional `hosts ["h1", "h2"]` clause declares a net
+	// capability's host allow-list (the SSRF story as a declaration). Hosts are
+	// clean string literals only; a duplicate or an empty list is a diagnostic.
+	if p.peek().Kind == TokIdent && p.peek().Text == "hosts" {
+		p.next()
+		if !p.want(TokLBracket, "`[` opening the host allow-list",
+			"the hosts clause spells the declared hosts as string literals",
+			"e.g. `hosts [\"api.github.com\"]`") {
+			return d
+		}
+		if p.peek().Kind == TokRBracket {
+			p.fail(p.peek(), "capability `"+d.Name+"` declares an empty host allow-list",
+				"a net capability with no hosts can reach nothing; declare at least one host",
+				"or omit the hosts clause for a non-net capability")
+			return d
+		}
+		seen := make(map[string]bool)
+		for {
+			lit := p.peek()
+			if lit.Kind != TokString || lit.Segs != nil {
+				p.fail(lit, "a host must be a clean string literal",
+					"the allow-list is a declaration-time constant, never interpolation",
+					"e.g. `hosts [\"api.github.com\"]`")
+				return d
+			}
+			p.next()
+			if seen[lit.Text] {
+				p.fail(lit, "duplicate host `"+lit.Text+"` in capability `"+d.Name+"`",
+					"each host appears once in the allow-list")
+				return d
+			}
+			seen[lit.Text] = true
+			d.Hosts = append(d.Hosts, lit.Text)
+			if p.accept(TokComma) {
+				continue
+			}
+			break
+		}
+		if !p.want(TokRBracket, "`]` closing the host allow-list") {
+			return d
+		}
+	}
 	return d
 }
 

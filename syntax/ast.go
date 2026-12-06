@@ -467,6 +467,13 @@ type ImplMethod struct {
 type CapabilityDecl struct {
 	Name       string
 	Interfaces []string
+	// Hosts is the NET-1 host allow-list: the hosts a `net` capability may
+	// reach (`capability NetCapability: Net hosts ["api.github.com"]`). It is
+	// the SSRF story as a declaration — the deployment names the hosts the
+	// program may call, and a host outside the list is refused in the type
+	// system. Empty for non-net capabilities. Dynamic host binding is a named
+	// future.
+	Hosts []string
 	// BindsIdentity is the capability-level opt-in/confirmation of the
 	// identity binding (M36a). It is documentary when the interface closure
 	// already carries the mark, and a checked declaration when the capability
