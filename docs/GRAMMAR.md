@@ -3383,18 +3383,31 @@ compiled tier still refuses `identity.login` (AP-2b-ii closes that).
 The `demo` world provides `IdentityCapability: Identity`. Its implementation is
 a **fixed** user table (not seed-derived, so tests are stable):
 
-| id | email | secret (public test credential) | role | scope |
-|---|---|---|---|---|
-| `s1` | `student@demo.belay` | `demo-student` | `Student` | `Student(s1)` |
-| `s2` | `other@demo.belay` | `demo-other` | `Student` | `Student(s2)` |
-| `t1` | `teacher@demo.belay` | `demo-teacher` | `Teacher` | `School(sch1)` |
-| `t2` | `teacher2@demo.belay` | `demo-teacher2` | `Teacher` | `School(sch2)` |
-| `a1` | `admin@demo.belay` | `demo-admin` | `Admin` | `All` |
+| id | email | secret (public test credential) | device secret | role | scope |
+|---|---|---|---|---|---|
+| `s1` | `student@demo.belay` | `demo-student` | `device-s1` | `Student` | `Student(s1)` |
+| `s2` | `other@demo.belay` | `demo-other` | `device-s2` | `Student` | `Student(s2)` |
+| `t1` | `teacher@demo.belay` | `demo-teacher` | `device-t1` | `Teacher` | `School(sch1)` |
+| `t2` | `teacher2@demo.belay` | `demo-teacher2` | `device-t2` | `Teacher` | `School(sch2)` |
+| `a1` | `admin@demo.belay` | `demo-admin` | `device-a1` | `Admin` | `All` |
 
 `login` compares the email and secret against **every** entry in constant time
 (no early return), so an unknown user and a wrong secret share one result:
 `Result.err(AuthError.denied)` — a value, never a crash and never an
 account-existence oracle. Success rotates to a fresh server-side session id.
+**`identity.bind(email, device_secret)` (F-A-1) — the remember-device credential.**
+`bind` resolves a long-lived **device secret** (a separate credential from the
+login password — the OWASP remember-device refinement) to a `Principal`. It
+compares email AND the device secret against every seeded entry, constant-time;
+knowing the email alone is NOT a credential, and the login password is not the
+device secret — both are `AuthError.denied` (no oracle). The pass-11 HIGH (bind
+matched the email, so `bind(email) -> login(p)` minted a session with no
+credential check) is closed: the pack's `device.belay` now takes
+`email` + `device_credential` and calls `bind(email, device_credential)`. The
+device-enrollment/provisioning flow (minting and delivering the device secret) is
+the app's domain; the gym seeds one per user. (The check-level verify→login
+provenance enforcement is the F-A-2 follow-up.)
+
 `principal(session)` reads the current identity from the live store;
 `logout(session)` deletes it and is **idempotent** (always `Result.ok(())`);
 `verify_csrf` in the gym is the **test tier**: it accepts the literal token

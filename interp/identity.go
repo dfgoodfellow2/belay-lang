@@ -23,19 +23,24 @@ type SeedUser struct {
 	ID     string
 	Email  string
 	Secret string
-	Role   string
-	Scope  string
+	// DeviceSecret is the long-lived remember-device credential (F-A-1): a
+	// SEPARATE secret from the login password (the OWASP separate-credential
+	// refinement). `identity.bind` checks THIS, never the email. A real app
+	// provisions it in its own device-enrollment flow; the gym seeds it.
+	DeviceSecret string
+	Role         string
+	Scope        string
 }
 
 // SeededUsers returns the fixed demo user table in declaration order. The
 // returned slice is a fresh copy so a caller cannot mutate the gym's table.
 func SeededUsers() []SeedUser {
 	return []SeedUser{
-		{ID: "s1", Email: "student@demo.belay", Secret: "demo-student", Role: "Student", Scope: "Student(s1)"},
-		{ID: "s2", Email: "other@demo.belay", Secret: "demo-other", Role: "Student", Scope: "Student(s2)"},
-		{ID: "t1", Email: "teacher@demo.belay", Secret: "demo-teacher", Role: "Teacher", Scope: "School(sch1)"},
-		{ID: "t2", Email: "teacher2@demo.belay", Secret: "demo-teacher2", Role: "Teacher", Scope: "School(sch2)"},
-		{ID: "a1", Email: "admin@demo.belay", Secret: "demo-admin", Role: "Admin", Scope: "All"},
+		{ID: "s1", Email: "student@demo.belay", Secret: "demo-student", DeviceSecret: "device-s1", Role: "Student", Scope: "Student(s1)"},
+		{ID: "s2", Email: "other@demo.belay", Secret: "demo-other", DeviceSecret: "device-s2", Role: "Student", Scope: "Student(s2)"},
+		{ID: "t1", Email: "teacher@demo.belay", Secret: "demo-teacher", DeviceSecret: "device-t1", Role: "Teacher", Scope: "School(sch1)"},
+		{ID: "t2", Email: "teacher2@demo.belay", Secret: "demo-teacher2", DeviceSecret: "device-t2", Role: "Teacher", Scope: "School(sch2)"},
+		{ID: "a1", Email: "admin@demo.belay", Secret: "demo-admin", DeviceSecret: "device-a1", Role: "Admin", Scope: "All"},
 	}
 }
 
@@ -139,14 +144,18 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		}
 		return g.verify(email, secret), nil
 	case "bind":
-		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err
 		}
-		evidence, err := argString(c.kind, method, args, 0, line, col)
+		email, err := argString(c.kind, method, args, 0, line, col)
 		if err != nil {
 			return nil, err
 		}
-		return g.bind(evidence), nil
+		deviceSecret, err := argString(c.kind, method, args, 1, line, col)
+		if err != nil {
+			return nil, err
+		}
+		return g.bind(email, deviceSecret), nil
 	case "principal":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
@@ -406,10 +415,17 @@ func (g *Gym) principal(session SessionValue) Value {
 
 // bind resolves evidence to a Principal. The gym's evidence is a seeded email
 // (a test harness affordance); production evidence is the audited core's.
-func (g *Gym) bind(evidence string) Value {
+// bind resolves a remember-device credential to a Principal (F-A-1). The
+// credential is the DEVICE SECRET (a separate long-lived secret), NOT the email:
+// it compares email AND device_secret table-wide, constant-time, so knowing only
+// the email is NOT enough (the pass-11 bind-for-email hole). Unknown email or a
+// wrong device secret is AuthError.denied, no oracle.
+func (g *Gym) bind(email, deviceSecret string) Value {
 	match := -1
 	for i, u := range SeededUsers() {
-		if subtle.ConstantTimeCompare([]byte(evidence), []byte(u.Email)) == 1 {
+		eqEmail := subtle.ConstantTimeCompare([]byte(email), []byte(u.Email))
+		eqDev := subtle.ConstantTimeCompare([]byte(deviceSecret), []byte(u.DeviceSecret))
+		if eqEmail&eqDev == 1 {
 			match = i
 		}
 	}

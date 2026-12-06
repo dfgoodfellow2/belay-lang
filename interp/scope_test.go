@@ -11,9 +11,18 @@ import (
 // denial, because a distinct denial would turn the scope into an existence
 // oracle.
 
+func deviceSecretForEmail(email string) string {
+	for _, u := range SeededUsers() {
+		if u.Email == email {
+			return u.DeviceSecret
+		}
+	}
+	return ""
+}
+
 func bindPrincipal(t *testing.T, g *Gym, email string) PrincipalValue {
 	t.Helper()
-	v := g.bind(email)
+	v := g.bind(email, deviceSecretForEmail(email))
 	e, ok := v.(EnumValue)
 	if !ok || e.Case != "ok" {
 		t.Fatalf("bind %s = %v, want ok", email, v)

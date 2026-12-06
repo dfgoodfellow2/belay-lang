@@ -745,7 +745,7 @@ func methodSignature(kind, method string) string {
 		// diagnostic surface are honest today.
 		"identity.login":          "login(p: Principal<R>) -> Result<Session<R>, AuthError>",
 		"identity.verify":         "verify(email, secret) -> Result<Principal<R>, AuthError>",
-		"identity.bind":           "bind(evidence) -> Result<Principal<R>, AuthError>",
+		"identity.bind":           "bind(email, device_secret) -> Result<Principal<R>, AuthError>",
 		"identity.principal":      "principal(session) -> Result<Principal<R>, AuthError>",
 		"identity.verify_csrf":    "verify_csrf(session, token) -> Result<Session<R, Write>, AuthError>",
 		"identity.logout":         "logout(session) -> Result<Unit, AuthError>",

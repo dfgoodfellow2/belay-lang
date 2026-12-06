@@ -2,8 +2,9 @@ module device exposing ()
 
 # AP-4 template — the remember-device exchange (the OWASP refinement: a separate
 # long-TTL credential that EXCHANGES for a session, not an extended main
-# session). The device credential is evidence; `identity.bind` resolves it to a
-# Principal and `identity.login(p)` mints the session.
+# session). F-A-1: the device credential is a REAL SECRET (a per-device secret
+# distinct from the login password), not the email. `identity.bind(email,
+# device_credential)` checks the secret; knowing the email alone is not enough.
 #
 # v1 SHAPE AND BOUNDARY. The device credential is bound as evidence to a
 # Principal, then exchanged for a session. The session record carries a device
@@ -16,10 +17,10 @@ module device exposing ()
 role Student
 
 route POST /device/exchange public
-  (session: Session<Guest>, device_credential: Tainted<String>,
+  (session: Session<Guest>, email: Tainted<String>, device_credential: Tainted<String>,
    identity: IdentityCapability) -> Result<Session<R>, AuthError>
 {
-  let bound = identity.bind(device_credential)
+  let bound = identity.bind(email, device_credential)
   dispatch bound on Result {
     when ok(p) { identity.login(p) }
     when err(e) { Result.err(e) }

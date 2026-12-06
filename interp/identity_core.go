@@ -98,10 +98,17 @@ func (c *gymCap) callAuthCore(method string, args []Value, line, col int) (Value
 		}
 		return g.principalFromEvidence(ev, line, col), nil
 	case "bind":
-		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err
 		}
-		evidence, err := argString(c.kind, method, args, 0, line, col)
+		// F-A-1: the interface gains a device_secret. The auth-core tier's bind
+		// stays token-based (the audited foreign's own bind semantics); the
+		// device-secret column is the gym/demo story. The second arg is the
+		// evidence token the foreign resolves.
+		if _, err := argString(c.kind, method, args, 0, line, col); err != nil {
+			return nil, err
+		}
+		evidence, err := argString(c.kind, method, args, 1, line, col)
 		if err != nil {
 			return nil, err
 		}

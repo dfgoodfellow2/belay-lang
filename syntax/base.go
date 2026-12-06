@@ -404,8 +404,14 @@ func BaseInterfaces() []*InterfaceDecl {
 						{Name: "secret", Type: taintedOf("String")},
 					},
 					Return: resultOfType(principalOf("R", "Read"), "AuthError")},
+				// F-A-1: bind resolves a remember-DEVICE credential (a separate
+				// long-lived secret), not the email. Knowing the email alone is
+				// not enough; the provisioning flow is the app's domain.
 				{Name: "bind",
-					Params: []Param{{Name: "evidence", Type: taintedOf("String")}},
+					Params: []Param{
+						{Name: "email", Type: taintedOf("String")},
+						{Name: "device_secret", Type: taintedOf("String")},
+					},
 					Return: resultOfType(principalOf("R", "Read"), "AuthError")},
 				{Name: "principal",
 					Params: []Param{{Name: "session", Type: sessionOf("R")}},

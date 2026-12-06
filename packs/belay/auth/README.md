@@ -23,7 +23,7 @@ interpreter and the compiled tier.
 |---|---|
 | `src/login.belay` | the login route (`verify` → dispatch → `login(p)`), a guest-accepting public route whose returned `Session` drives the serve `Set-Cookie`; plus a freshness-gated route (`requires fresh(p, 900000)`) |
 | `src/revocation.belay` | the credential-change flow (`identity.revoke_all(p)` — a password reset logs every device out) and the logout-everywhere flow (`identity.revoke_lineage(s)` — the rotated family dies together) |
-| `src/device.belay` | the remember-device exchange (`identity.bind(device_credential)` → `login(p)`): a separate credential that exchanges for a session |
+| `src/device.belay` | the remember-device exchange (`identity.bind(email, device_credential)` → `login(p)`): a separate **device secret** (distinct from the login password) that exchanges for a session. Knowing the email alone is not enough; the device-enrollment/provisioning flow is the app's domain |
 
 ## The cookie: transport config at the honest-dialect seam (A-S4)
 

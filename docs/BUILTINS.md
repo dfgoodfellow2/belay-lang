@@ -202,7 +202,7 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 
 | Verb | Signature | Ensures |
 | --- | --- | --- |
-| `identity.bind` | `bind(evidence) -> Result<Principal<R>, AuthError>` | - |
+| `identity.bind` | `bind(email, device_secret) -> Result<Principal<R>, AuthError>` | - |
 | `identity.login` | `login(p: Principal<R>) -> Result<Session<R>, AuthError>` | - |
 | `identity.logout` | `logout(session) -> Result<Unit, AuthError>` | - |
 | `identity.principal` | `principal(session) -> Result<Principal<R>, AuthError>` | - |
