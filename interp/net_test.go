@@ -81,3 +81,18 @@ func TestNetStatusMapping(t *testing.T) {
 		t.Fatalf("non-2xx output = %q, want NetError.status", out)
 	}
 }
+
+// F-F/NET-5: the net capability family's method table has `host` so VerifyWorld
+// passes at the run door.
+func TestCapabilityMethodsNet(t *testing.T) {
+	methods := capabilityMethods("net")
+	found := false
+	for _, m := range methods {
+		if m == "host" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("capabilityMethods(net) = %v, want it to include host", methods)
+	}
+}

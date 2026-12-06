@@ -3408,6 +3408,11 @@ device-enrollment/provisioning flow (minting and delivering the device secret) i
 the app's domain; the gym seeds one per user. (The check-level verify→login
 provenance enforcement is the F-A-2 follow-up.)
 
+*Timing note (P11-A-LOW-1):* the compiled demo tier's `identity.verify` uses a
+plain string compare — it is a FIXTURE, not the production credential path (the
+audited `go.auth_core` foreign owns the real hash comparison). The interpreter's
+table-wide constant-time compare is the demo's reference shape.
+
 `principal(session)` reads the current identity from the live store;
 `logout(session)` deletes it and is **idempotent** (always `Result.ok(())`);
 `verify_csrf` in the gym is the **test tier**: it accepts the literal token

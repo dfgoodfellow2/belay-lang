@@ -675,6 +675,13 @@ func capabilityMethods(kind string) []string {
 		// M36a batch 2 declares the surface; batch 3 seeds the users and
 		// wires the deterministic login flow.
 		return []string{"bind", "login", "logout", "principal", "revoke_all", "revoke_lineage", "verify", "verify_csrf"}
+	case "net":
+		// F-F/NET-5: the capability head's method is `host` (it mints the sealed
+		// scoped client); `get`/`post` are receiver-structural on the NetHost,
+		// not capability methods. Without this row VerifyWorld refused a net
+		// program at the run door (the d79dd04 class — the kind mapping landed,
+		// the runtime method table did not).
+		return []string{"host"}
 	default:
 		return nil
 	}
