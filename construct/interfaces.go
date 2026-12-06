@@ -71,6 +71,10 @@ func (m InterfaceMethodInfo) canonical() string {
 type CapabilityInfo struct {
 	Name       string
 	Interfaces []string
+	// Hosts is the NET-1 host allow-list (nil for non-net capabilities). It
+	// threads the CapabilityDecl's declared hosts so the checker can validate
+	// `net.host(...)` against them (the SSRF seam).
+	Hosts []string
 	// BindsIdentity is the capability-level opt-in (M36a). It is documentary
 	// when the closure already carries the mark and checked when the
 	// capability composes only unmarked interfaces.
@@ -118,6 +122,7 @@ func newAuthorityTable() *AuthorityTable {
 		t.Caps[d.Name] = &CapabilityInfo{
 			Name:          d.Name,
 			Interfaces:    append([]string(nil), d.Interfaces...),
+			Hosts:         append([]string(nil), d.Hosts...),
 			BindsIdentity: d.BindsIdentity,
 		}
 	}
@@ -213,6 +218,7 @@ func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 			t.Caps[x.Name] = &CapabilityInfo{
 				Name:          x.Name,
 				Interfaces:    append([]string(nil), x.Interfaces...),
+				Hosts:         append([]string(nil), x.Hosts...),
 				BindsIdentity: x.BindsIdentity,
 				Line:          site.Line,
 				Col:           site.Col,
@@ -988,6 +994,19 @@ func AuthorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 
 // MergeAuthority adds every entry other does not already define.
 func MergeAuthority(dst, other *AuthorityTable) { mergeAuthority(dst, other) }
+
+// HostsOf returns the declared host allow-list of capability `name` (nil when
+// the capability is unknown or declares no hosts). It is the NET-1 SSRF seam:
+// the checker reads it to validate `net.host(...)` against the declared hosts.
+func (t *AuthorityTable) HostsOf(name string) []string {
+	if t == nil {
+		return nil
+	}
+	if c, ok := t.Caps[name]; ok {
+		return c.Hosts
+	}
+	return nil
+}
 
 // MethodSet returns the method set reachable through head and its declaration
 // order, for consumers that need the whole set rather than one method.
