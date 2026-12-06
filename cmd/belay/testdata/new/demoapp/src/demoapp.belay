@@ -1,0 +1,99 @@
+module demoapp exposing ()
+
+# The golden-path skeleton a service starts from: an event grammar, a pure state,
+# a closed pinned loop, one scoped CRUD resource, and badge-checked routes.
+
+role User
+role Admin
+
+scope User(id: Int) for User
+
+enum AppMsg {
+  Saved(id: Int)
+  Timer(now: Int)
+}
+
+enum AppError {
+  BadId
+}
+
+type AppState {
+  seen: Int
+  due_at: Int
+}
+
+body NewRecord {
+  name: Tainted<String>
+  value: Int
+}
+
+fn boot() -> AppState
+{
+  AppState(seen: 0, due_at: 0)
+}
+
+fn consistent(s: AppState) -> Bool
+{
+  is_at_least(s.seen, 0)
+}
+
+fn on_saved(s: AppState, id: Int) -> Result<AppState, AppError>
+{
+  Result.ok({ s | seen = s.seen + 1, due_at = id })
+}
+
+fn on_timer(s: AppState, now: Int) -> Result<AppState, AppError>
+{
+  Result.ok({ s | due_at = now })
+}
+
+law seen_reflexive:
+  for s: AppState
+  s.seen <= s.seen
+
+law seen_nonnegative:
+  for s: AppState
+  0 <= s.seen
+
+runloop record_loop
+  on inbox(AppMsg)
+  capacity 64
+  drain at_most(128)
+  state AppState
+  init boot()
+  invariant consistent
+  ensures seen_reflexive
+  pin "demoapp.pin"
+{
+  when AppMsg.Saved(id) -> on_saved(record_loop, id)
+  when AppMsg.Timer(now) -> on_timer(record_loop, now)
+}
+
+route GET /records/count
+  (p: Principal<User>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+
+route POST /records
+  (p: Principal<User, Write>, n: Int)
+  body NewRecord
+  -> Int
+  requires at_most(10, n)
+{
+  body.value
+}
+
+route GET /records/:id as record_get
+  (p: Principal<User>, db: DbRead, id: Int) -> Result<Row, LookupError>
+{
+  db.row_for(p, id)
+}
+
+route GET /records/recent
+  (p: Principal<User>, db: DbRead, since: Int) -> Int
+{
+  let s = db.scoped(p)
+  s.rows_since(since).count()
+}

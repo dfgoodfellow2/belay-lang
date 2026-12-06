@@ -86,6 +86,9 @@ Commands:
                         exit 1 on any failure
   migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
+  new <name>            create <name>/ with the golden-path skeleton (a pinned
+                        runloop + scoped CRUD + badge-checked routes), generate
+                        its replay pin, and check it; nonzero if it is not green
   packs install [--root DIR] [--force] <owner/ident> --from <source>
                         copy a local pack directory into ` + "`<root>/packs/`" + ` and
                         print the content hash it recomputed; no pin is written,
@@ -164,6 +167,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return measuredGate("build", func() int { return runBuild(args[1:], stdin, stdout, stderr) })
 	case "migrate":
 		return runMigrate(args[1:], stdin, stdout, stderr)
+	case "new":
+		return runNew(args[1:], stdout, stderr)
 	case "packs":
 		return runPacks(args[1:], stdin, stdout, stderr)
 	case "verbs":

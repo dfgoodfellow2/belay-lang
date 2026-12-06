@@ -17,6 +17,13 @@ field guards, the collection family, and an identity-checked route with an
 exact-capture body schema. The tour is the human on-ramp; `docs/GRAMMAR.md` is
 the truth.
 
+**Scaffold one:** `belay new <name>` emits the golden path — a checked, pinned,
+runnable skeleton (a scoped CRUD resource, a pinned runloop, and a sample trace)
+with the project manifest and its toolchain pin recorded at birth. The generator
+checks its own output: if the skeleton is not check-green, the command exits
+nonzero. The auth slice (login, revocation, remember-device) lives in the auth
+pack `packs/belay/auth/`.
+
 **Schema evolution is the deployment's:** [`docs/MIGRATIONS.md`](docs/MIGRATIONS.md)
 — ordered migrations + a manifest, backfills, re-run safety. The kernel reads
 data; the deployment evolves schemas; a schema change is data, not code, so the

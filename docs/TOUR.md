@@ -10,6 +10,11 @@ The domain is a **reading log**: finished books arrive as events, the log folds 
 a durable record, and two routes read identity and a request body. Every construct below
 carries a one-line WHY in the source.
 
+**This program is what `belay new <name>` emits, expanded.** The scaffold generates the
+same spine skeleton — a pinned runloop, a scoped CRUD resource, and badge-checked
+routes — as a checked, pinned, runnable starting point; this tour is a richer worked
+example of the same shape.
+
 ## 1. Identity is a role, never a caller-claimed string
 
 `role Student` / `role Teacher` declare the identity surface. A route receives a

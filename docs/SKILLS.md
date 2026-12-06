@@ -15,6 +15,12 @@ snippets, not the language's safety properties.
 exercises the language end to end (the reading log); this card is the field
 guide, the tour is the human on-ramp.
 
+**Scaffold one:** `belay new <name>` emits the golden path as a checked, pinned,
+runnable skeleton — roles, scopes, a scoped CRUD resource, a minimal pinned
+runloop, and a sample trace. The generator checks its own output and exits
+nonzero if it is not green; the auth slice lives in the auth pack
+(`packs/belay/auth/`).
+
 **The surface today (season two).** Alongside the arcs below: `Decimal<scale>`
 fixed-point and `Interval` enclosures (the numeric tier — scaled quantities and
 guaranteed bounds; JSON numbers capture exactly at their declared scale);

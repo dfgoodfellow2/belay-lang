@@ -5050,6 +5050,24 @@ kernel issues the token, the transport carries it). The revocation flows are
 with the interface verbs' rigid `R` (a checker boundary, not a kernel change).
 The scaffolder (SC-1) embeds these templates as pinned fixtures.
 
+**The project manifest (`belay.toml`, v1).** `belay new <name>` emits a minimal
+TOML manifest with two keys:
+
+```toml
+name = "myapp"
+toolchain = "M5b"
+```
+
+`name` is the project name (also the module name of `src/<name>.belay`).
+`toolchain` is the compiler version label **recorded at birth** — the upgrade
+anchor from the first file (the go.mod pattern). Enforcement (a version check on
+`build`) is a **named follow-up**: v1 records the pin; it does not yet refuse a
+mismatch. The golden-path skeleton the scaffold emits is check-green and
+run-green (the generator runs `belay pin --update --events` and `belay check`
+in-process before returning 0), and the generated tree is a pinned fixture
+(template drift fails CI). The data plane is identity-complete in the skeleton;
+the session/login flow is auth-pack surface (`packs/belay/auth/`).
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to
