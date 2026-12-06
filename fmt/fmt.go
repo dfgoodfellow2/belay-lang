@@ -375,6 +375,11 @@ func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 		}
 		line += " hosts [" + strings.Join(quoted, ", ") + "]"
 	}
+	if d.MaxResponseBytes > 0 {
+		line += " max_response_bytes " + strconv.FormatInt(d.MaxResponseBytes, 10) +
+			" connect_timeout_ms " + strconv.FormatInt(d.ConnectTimeoutMS, 10) +
+			" total_timeout_ms " + strconv.FormatInt(d.TotalTimeoutMS, 10)
+	}
 	return line
 }
 

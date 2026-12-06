@@ -51,3 +51,22 @@ func TestAuthorityHostsProjectMerge(t *testing.T) {
 		t.Fatalf("NetB hosts after merge = %v, want [b.example]", h)
 	}
 }
+
+func TestAuthorityNetConfig(t *testing.T) {
+	src := []byte(`module app exposing ()
+
+capability HttpNet: Net hosts ["a.example"] max_response_bytes 4096 connect_timeout_ms 500 total_timeout_ms 1000
+`)
+	f, err := syntax.Parse("app.belay", src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	auth := AuthorityFor(f.Decls, syntax.DeclSites(src))
+	maxB, conn, tot, ok := auth.NetConfigOf("HttpNet")
+	if !ok || maxB != 4096 || conn != 500 || tot != 1000 {
+		t.Fatalf("NetConfigOf = %d/%d/%d/%v, want 4096/500/1000/true", maxB, conn, tot, ok)
+	}
+	if _, _, _, ok := auth.NetConfigOf("DbCapability"); ok {
+		t.Fatal("DbCapability reported a net config")
+	}
+}

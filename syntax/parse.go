@@ -1540,6 +1540,51 @@ func (p *parser) parseCapabilityDecl() *CapabilityDecl {
 			return d
 		}
 	}
+	// NET-1b: the optional net transport config. Each key takes a positive
+	// integer literal; if any is present, all three are required (no zero
+	// default — a missing/zero cap is a fail-open hole).
+	seen := make(map[string]bool)
+	for p.peek().Kind == TokIdent {
+		key := p.peek().Text
+		if key != "max_response_bytes" && key != "connect_timeout_ms" && key != "total_timeout_ms" {
+			break
+		}
+		p.next()
+		if seen[key] {
+			p.fail(p.peek(), "duplicate `"+key+"` in capability `"+d.Name+"`",
+				"each net config key appears once")
+			return d
+		}
+		seen[key] = true
+		valTok := p.peek()
+		if valTok.Kind != TokInt {
+			p.fail(valTok, "`"+key+"` expects a positive integer literal",
+				"e.g. `max_response_bytes 1048576`",
+				"there is no zero default: the cap and timeouts are declared, not assumed")
+			return d
+		}
+		p.next()
+		n, perr := strconv.ParseInt(valTok.Text, 10, 64)
+		if perr != nil || n <= 0 {
+			p.fail(valTok, "`"+key+"` must be a positive integer (no zero default)",
+				"a zero cap or timeout is a fail-open hole; declare a positive bound")
+			return d
+		}
+		switch key {
+		case "max_response_bytes":
+			d.MaxResponseBytes = n
+		case "connect_timeout_ms":
+			d.ConnectTimeoutMS = n
+		case "total_timeout_ms":
+			d.TotalTimeoutMS = n
+		}
+	}
+	if len(seen) > 0 && len(seen) != 3 {
+		p.fail(p.peek(), "capability `"+d.Name+"` declares a partial net config",
+			"max_response_bytes, connect_timeout_ms, and total_timeout_ms are declared together",
+			"a partial config would leave a cap or timeout at the fail-open zero default")
+		return d
+	}
 	return d
 }
 

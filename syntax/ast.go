@@ -474,6 +474,13 @@ type CapabilityDecl struct {
 	// system. Empty for non-net capabilities. Dynamic host binding is a named
 	// future.
 	Hosts []string
+	// NET-1b: the net transport config. Declared together (no zero default):
+	// max_response_bytes is the response body cap, connect_timeout_ms and
+	// total_timeout_ms are the dial and total deadlines (millis). Present iff
+	// any is nonzero; a partial or zero declaration is a parse diagnostic.
+	MaxResponseBytes int64
+	ConnectTimeoutMS int64
+	TotalTimeoutMS   int64
 	// BindsIdentity is the capability-level opt-in/confirmation of the
 	// identity binding (M36a). It is documentary when the interface closure
 	// already carries the mark, and a checked declaration when the capability

@@ -75,6 +75,11 @@ type CapabilityInfo struct {
 	// threads the CapabilityDecl's declared hosts so the checker can validate
 	// `net.host(...)` against them (the SSRF seam).
 	Hosts []string
+	// NET-1b: the net transport config (max_response_bytes, connect_timeout_ms,
+	// total_timeout_ms). Present iff any nonzero; zero means no net transport.
+	MaxResponseBytes int64
+	ConnectTimeoutMS int64
+	TotalTimeoutMS   int64
 	// BindsIdentity is the capability-level opt-in (M36a). It is documentary
 	// when the closure already carries the mark and checked when the
 	// capability composes only unmarked interfaces.
@@ -120,10 +125,13 @@ func newAuthorityTable() *AuthorityTable {
 	}
 	for _, d := range syntax.BaseCapabilityDecls() {
 		t.Caps[d.Name] = &CapabilityInfo{
-			Name:          d.Name,
-			Interfaces:    append([]string(nil), d.Interfaces...),
-			Hosts:         append([]string(nil), d.Hosts...),
-			BindsIdentity: d.BindsIdentity,
+			Name:             d.Name,
+			Interfaces:       append([]string(nil), d.Interfaces...),
+			Hosts:            append([]string(nil), d.Hosts...),
+			MaxResponseBytes: d.MaxResponseBytes,
+			ConnectTimeoutMS: d.ConnectTimeoutMS,
+			TotalTimeoutMS:   d.TotalTimeoutMS,
+			BindsIdentity:    d.BindsIdentity,
 		}
 	}
 	for _, d := range syntax.BaseImpls() {
@@ -216,12 +224,15 @@ func authorityFor(decls []syntax.Decl, sites []syntax.DeclSite) *AuthorityTable 
 				continue
 			}
 			t.Caps[x.Name] = &CapabilityInfo{
-				Name:          x.Name,
-				Interfaces:    append([]string(nil), x.Interfaces...),
-				Hosts:         append([]string(nil), x.Hosts...),
-				BindsIdentity: x.BindsIdentity,
-				Line:          site.Line,
-				Col:           site.Col,
+				Name:             x.Name,
+				Interfaces:       append([]string(nil), x.Interfaces...),
+				Hosts:            append([]string(nil), x.Hosts...),
+				MaxResponseBytes: x.MaxResponseBytes,
+				ConnectTimeoutMS: x.ConnectTimeoutMS,
+				TotalTimeoutMS:   x.TotalTimeoutMS,
+				BindsIdentity:    x.BindsIdentity,
+				Line:             site.Line,
+				Col:              site.Col,
 			}
 		case *syntax.ImplDecl:
 			// M20: an ordinary type satisfies an interface through an
@@ -1006,6 +1017,19 @@ func (t *AuthorityTable) HostsOf(name string) []string {
 		return c.Hosts
 	}
 	return nil
+}
+
+// NetConfigOf returns a capability's net transport config (millis/bytes). ok is
+// false when the capability declares none (non-net, or no config).
+func (t *AuthorityTable) NetConfigOf(name string) (maxBytes, connectMS, totalMS int64, ok bool) {
+	if t == nil {
+		return 0, 0, 0, false
+	}
+	c, exists := t.Caps[name]
+	if !exists {
+		return 0, 0, 0, false
+	}
+	return c.MaxResponseBytes, c.ConnectTimeoutMS, c.TotalTimeoutMS, c.MaxResponseBytes > 0
 }
 
 // MethodSet returns the method set reachable through head and its declaration
