@@ -106,3 +106,15 @@ func assertTreeMatchesGolden(t *testing.T, gotRoot, goldenRoot string) {
 		t.Fatalf("walk generated: %v", err)
 	}
 }
+
+// F-K: a Belay keyword is not a valid module name.
+func TestNewRefusesKeywordName(t *testing.T) {
+	for _, name := range []string{"when", "route", "module", "fn"} {
+		if err := validateProjectName(name); err == nil {
+			t.Fatalf("validateProjectName(%q) = nil, want a refusal (reserved word)", name)
+		}
+	}
+	if err := validateProjectName("demoapp"); err != nil {
+		t.Fatalf("validateProjectName(demoapp) = %v, want nil", err)
+	}
+}

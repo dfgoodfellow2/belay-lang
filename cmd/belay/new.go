@@ -25,6 +25,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/belay-lang/belay/syntax"
 )
 
 // ToolchainVersion is the compiler's version label, stamped into a generated
@@ -60,11 +62,20 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	root := name
-	if _, err := os.Stat(root); err == nil {
-		fmt.Fprintf(stderr, "belay new: %q already exists; choose a new name or remove it\n", root)
+	if _, err := os.Stat(name); err == nil {
+		fmt.Fprintf(stderr, "belay new: %q already exists; choose a new name or remove it\n", name)
 		return 1
 	}
+	// F-K: stage-and-rename. Build the tree in a hidden temp dir and rename it
+	// into place only after pin+check both exit 0, so a failing pin/check leaves
+	// NO <name>/ directory on disk (a poisoned name would block retry).
+	stage, serr := os.MkdirTemp(".", ".belay-new-")
+	if serr != nil {
+		fmt.Fprintf(stderr, "belay new: stage: %v\n", serr)
+		return 1
+	}
+	defer os.RemoveAll(stage)
+	root := filepath.Join(stage, name)
 
 	srcPath := filepath.Join(root, "src", name+".belay")
 	eventsPath := filepath.Join(root, "events", name+".sample.jsonl")
@@ -101,11 +112,16 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
+	// Pin+check passed: move the staged tree into place atomically.
+	if rerr := os.Rename(root, name); rerr != nil {
+		fmt.Fprintf(stderr, "belay new: commit staged tree: %v\n", rerr)
+		return 1
+	}
 	fmt.Fprintf(stdout, "created %s/ (check-green, pinned)\n\n", name)
 	fmt.Fprintf(stdout, "next steps:\n")
-	fmt.Fprintf(stdout, "  belay check %s\n", srcPath)
-	fmt.Fprintf(stdout, "  belay run --events %s %s\n", eventsPath, srcPath)
-	fmt.Fprintf(stdout, "  belay pin --update --events %s %s\n", eventsPath, srcPath)
+	fmt.Fprintf(stdout, "  belay check %s/src/%s.belay\n", name, name)
+	fmt.Fprintf(stdout, "  belay run --events %s/events/%s.sample.jsonl %s/src/%s.belay\n", name, name, name, name)
+	fmt.Fprintf(stdout, "  belay pin --update --events %s/events/%s.sample.jsonl %s/src/%s.belay\n", name, name, name, name)
 	fmt.Fprintf(stdout, "\nthe spine pattern this skeleton follows: the compiler repo's docs/TOUR.md\n")
 	fmt.Fprintf(stdout, "the auth slice: the data plane is identity-complete here; the session/login\n")
 	fmt.Fprintf(stdout, "flow lives in the auth pack (packs/belay/auth/) — the named limitation is\n")
@@ -130,6 +146,12 @@ func validateProjectName(name string) error {
 		default:
 			return fmt.Errorf("project name %q: use lowercase letters, digits, and `_` (it becomes the module name)", name)
 		}
+	}
+	// F-K: a Belay KEYWORD is a valid identifier but not a valid module name (the
+	// parser's namespace). Dry-parse a module header to reject `when`, `route`,
+	// etc. — a poisoned name on disk would block retry.
+	if _, err := syntax.Parse(name+".belay", []byte("module "+name+" exposing ()\n")); err != nil {
+		return fmt.Errorf("project name %q is a reserved word or invalid module name; choose another", name)
 	}
 	return nil
 }
