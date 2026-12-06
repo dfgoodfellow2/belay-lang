@@ -799,6 +799,10 @@ func mapRouteErr(p Value) RouteResponse {
 			return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.denied"}
 		case e.Type == "AuthError" && e.Case == "expired":
 			return RouteResponse{Status: RouteStatusUnauthorized, Error: "AuthError.expired"}
+		case e.Type == "AuthError" && e.Case == "stale":
+			// F-D: the AP-3 stale refusal maps to 403, not the coarse 500, so
+			// MapAuthError's "cannot disagree" property holds for the case.
+			return RouteResponse{Status: RouteStatusForbidden, Error: "AuthError.stale"}
 		case e.Type == "AuthError" && e.Case == "csrf":
 			return RouteResponse{Status: RouteStatusForbidden, Error: "AuthError.csrf"}
 		case e.Type == baseLookupErrorType && e.Case == "missing":

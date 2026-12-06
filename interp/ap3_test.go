@@ -142,3 +142,11 @@ route GET /fresh
 		t.Fatalf("no-session freshness route = %v, want a refusal", v)
 	}
 }
+
+// F-D: the stale refusal maps to 403, not 500.
+func TestStaleMapsToForbidden(t *testing.T) {
+	resp := MapAuthError("stale")
+	if resp.Status != 403 || resp.Error != "AuthError.stale" {
+		t.Fatalf("MapAuthError(stale) = %+v, want 403 AuthError.stale", resp)
+	}
+}
