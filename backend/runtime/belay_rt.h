@@ -438,6 +438,11 @@ bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col);
  * helper either returns a value or terminates the process with a structured
  * JSON runtime error on stderr and exit code 4, matching `belay run`. */
 bel_val bel_get_field(bel_gym *g, bel_val v, const char *name, int line, int col);
+
+/* NET-2c-ii: the canonical JSON encoder, shared by the serve tier and the
+ * emitted net lowering (one encode, one escaping discipline). Returns a
+ * malloc'd NUL-terminated string the caller owns, or NULL on overflow/alloc. */
+char *bel_render_json(bel_gym *g, bel_val v, size_t *out_len);
 bel_val bel_dispatch(bel_gym *g, bel_val recv, const char *method,
                      bel_val *args, int nargs, int line, int col);
 bel_val bel_rt_type_namespace(bel_gym *g, const char *ns, const char *method,

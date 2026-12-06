@@ -1063,7 +1063,7 @@ static int json_value(bel_gym *g, bel_buf *b, bel_val v) {
 
 /* The bounded JSON document. Returns a malloc'd NUL-terminated body and its
  * length (excluding the NUL), or NULL when it would exceed BEL_ROUTE_JSON_MAX. */
-static char *bel_render_json(bel_gym *g, bel_val v, size_t *out_len) {
+char *bel_render_json(bel_gym *g, bel_val v, size_t *out_len) {
     bel_buf b;
     memset(&b, 0, sizeof b);
     b.limit = BEL_ROUTE_JSON_MAX;
