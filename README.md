@@ -24,6 +24,9 @@ checks its own output: if the skeleton is not check-green, the command exits
 nonzero. The auth slice (login, revocation, remember-device) lives in the auth
 pack `packs/belay/auth/`.
 
+**Pairing with a frontend:** see [`docs/FRONTEND.md`](docs/FRONTEND.md) — the
+contract is the pair.
+
 **Schema evolution is the deployment's:** [`docs/MIGRATIONS.md`](docs/MIGRATIONS.md)
 — ordered migrations + a manifest, backfills, re-run safety. The kernel reads
 data; the deployment evolves schemas; a schema change is data, not code, so the

@@ -103,3 +103,5 @@ a behavior change diverges loudly and is regenerated deliberately with `belay pi
   does not evolve.
 - **The card:** [`docs/SKILLS.md`](SKILLS.md). **The truth:**
   [`docs/GRAMMAR.md`](GRAMMAR.md).
+
+Building a frontend? [`docs/FRONTEND.md`](FRONTEND.md) — decimals cross the seam as strings.
