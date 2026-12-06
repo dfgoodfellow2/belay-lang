@@ -516,6 +516,9 @@ bel_val bel_rt_foreign_sandbox_dispatch(bel_gym *g, const bel_foreign_decl *d,
                                         bel_val *args, int nargs, int line,
                                         int col);
 
+/* NET-2c-i: map a go.net evidence Row to Result<Response, NetError>. */
+bel_val bel_net_from_evidence(bel_gym *g, bel_val row, int line, int col);
+
 /* The public die wrappers. Generated code and the harness entry points above
  * must raise the same structured E_* diagnostic (JSON on stderr, exit 4) that
  * every other runtime helper raises, without depending on the internal

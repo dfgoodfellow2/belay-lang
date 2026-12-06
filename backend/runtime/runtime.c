@@ -2297,6 +2297,41 @@ static bel_val bel_identity_err(const char *case_name) {
                     bel_enum(NULL, "AuthError", case_name, 0, bel_unit(NULL)));
 }
 
+/* NET-2c-i: map the go.net evidence Row to `Result<Response, NetError>` — the C
+ * counter of interp.netFromEvidence. refused evidence is refused/timeout (a
+ * deadline reason names timeout); a 2xx is ok(Response{status, body}); any other
+ * status is err(status). */
+bel_val bel_net_from_evidence(bel_gym *g, bel_val row, int line, int col) {
+    bel_val refused = bel_get_field(g, row, "refused", line, col);
+    if (refused.tag == BEL_BOOL && refused.b) {
+        bel_val reason = bel_get_field(g, row, "reason", line, col);
+        const char *r = (reason.tag == BEL_STRING && reason.s != NULL) ? reason.s : "";
+        const char *case_name =
+            (strstr(r, "timeout") != NULL || strstr(r, "deadline") != NULL)
+                ? "timeout"
+                : "refused";
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "NetError", case_name, 0, bel_unit(NULL)));
+    }
+    {
+        bel_val status = bel_get_field(g, row, "status", line, col);
+        bel_val body = bel_get_field(g, row, "body", line, col);
+        int st = (status.tag == BEL_INT) ? (int)status.i : 0;
+        const char *b = (body.tag == BEL_STRING && body.s != NULL) ? body.s : "";
+        if (st >= 200 && st < 300) {
+            const char *names[2] = {"status", "body"};
+            bel_val vals[2];
+            bel_val resp;
+            vals[0] = bel_int(NULL, (int64_t)st);
+            vals[1] = bel_string(NULL, b);
+            resp = bel_record(NULL, "Response", names, vals, 2);
+            return bel_enum(NULL, "Result", "ok", 1, resp);
+        }
+        return bel_enum(NULL, "Result", "err", 1,
+                        bel_enum(NULL, "NetError", "status", 0, bel_unit(NULL)));
+    }
+}
+
 /* AP-2a/AP-2b-ii: the compiled identity capability — the demo tier's stand-in
  * for an app's credential check plus the compiled session lifecycle.
  *
