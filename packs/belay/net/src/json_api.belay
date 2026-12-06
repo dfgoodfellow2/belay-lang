@@ -1,0 +1,23 @@
+module json_api exposing ()
+
+capability HttpNet: Net hosts ["api.example.com"] max_response_bytes 65536 connect_timeout_ms 2000 total_timeout_ms 8000
+
+world local {
+  capability HttpNet: Net
+}
+
+body Meal {
+  name: Tainted<String>
+  calories: Int
+  price: Decimal<2>
+}
+
+fn parse_meal(net: HttpNet) -> Result<Meal, NetError>
+{
+  let c = net.host("api.example.com")
+  let got = c.get("/meal")
+  dispatch got on Result {
+    when ok(resp) { resp.body_json("Meal") }
+    when err(e) { Result.err(e) }
+  }
+}

@@ -5146,6 +5146,16 @@ transport (`Gym.SetNetResponses`) and the foreign enforce the SAME observable
 contract (status/refusal semantics); the scripted path has no network, so TLS
 and the range check live in the foreign.
 
+**The net pack (NET-3).** The small A-S4 rider ships at `packs/belay/net`
+(canonical `pack/v1`, `belay/net`): the JSON-API template (the meal-parse shape —
+`net.host` -> `get` -> `body_json` with exact-Decimal capture) and the OAuth2-RP
+code-exchange flow (`post("/token", ...)` -> `body_json`), both check-green and
+run-green on the scripted gym transport (the OAuth exchange is testable without
+the internet, its token-endpoint responses scripted). The boundaries: ID-token
+(JWT) verification is the auth-core OIDC rider, not this pack; the retry-policy
+surface is a named future. No kernel change — the flows ride the capability
+(NET-1) and the audited foreign (NET-2).
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to
