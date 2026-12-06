@@ -6,6 +6,8 @@ package interp
 // is the audited `go.net` foreign (NET-2). A miss is fail-closed (NetError.refused).
 
 import (
+	"strings"
+
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -91,6 +93,7 @@ func netResponseValue(r NetResponse) Value {
 //   - 2xx -> Result.ok(Response); else Result.err(NetError.status)
 func (in *Interp) dispatchNetHost(n NetHostValue, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	var path string
+	var bodyStr string
 	switch method {
 	case "get":
 		if len(args) != 1 {
@@ -112,31 +115,82 @@ func (in *Interp) dispatchNetHost(n NetHostValue, method string, args []Value, l
 		path = string(s)
 		// The body is rendered as JSON (the TF-4b encode direction). The
 		// scripted table keys on host+path; the body bytes are not part of the
-		// key in NET-1.
-		_ = RenderJSON(args[1])
+		// key in NET-1. The production path sends them to go.net.
+		bodyStr = RenderJSON(args[1])
 	default:
 		return nil, belayerr.Runtime(line, col,
 			"`NetHost` has no method `"+method+"`",
 			"the scoped client methods are `get` and `post`")
 	}
-	if in.gym == nil {
-		return resultErrNet("refused"), nil
+	httpMethod := "GET"
+	if method == "post" {
+		httpMethod = "POST"
 	}
-	resp, ok := in.gym.netResponses[netKey(n.Host, path)]
+
+	// The scripted table (when installed) is the deterministic test story and
+	// takes precedence.
+	if in.gym != nil && in.gym.netResponses != nil {
+		resp, ok := in.gym.netResponses[netKey(n.Host, path)]
+		if !ok {
+			return resultErrNet("refused"), nil
+		}
+		if n.MaxBytes > 0 && int64(len(resp.Body)) > n.MaxBytes {
+			return resultErrNet("refused"), nil
+		}
+		if (n.ConnectMS > 0 && resp.DelayMS > n.ConnectMS) ||
+			(n.TotalMS > 0 && resp.DelayMS > n.TotalMS) {
+			return resultErrNet("timeout"), nil
+		}
+		if resp.Status >= 200 && resp.Status < 300 {
+			return resultOK(netResponseValue(resp)), nil
+		}
+		return resultErrNet("status"), nil
+	}
+
+	// The production path: the declared go.net foreign (NET-2b). The net
+	// capability SYNTHESIZES the call into the declared surface; the audit
+	// machinery stays keyed to the declaration.
+	if in.gym != nil && in.gym.foreign != nil && in.prog != nil {
+		if decl := in.prog.Foreigns["go.net"]; decl != nil && in.gym.foreign.Has(decl.Name) {
+			fargs := []Value{
+				AtomValue(".request"), StringValue(n.Host), StringValue(path),
+				AtomValue(httpMethod), StringValue(bodyStr),
+				IntValue(n.MaxBytes), IntValue(n.ConnectMS), IntValue(n.TotalMS),
+			}
+			v, ferr := in.gym.foreign.Call(decl, fargs, line, col)
+			if ferr != nil {
+				return resultErrNet("refused"), nil
+			}
+			return netFromEvidence(v), nil
+		}
+	}
+	return resultErrNet("refused"), nil
+}
+
+// netFromEvidence maps the go.net evidence Row to the Result<Response,NetError>
+// contract: refused evidence is refused/timeout (a deadline names timeout); a
+// 2xx status is ok(Response); any other status is err(status).
+func netFromEvidence(v Value) Value {
+	row, ok := v.(*RowValue)
 	if !ok {
-		return resultErrNet("refused"), nil
+		return resultErrNet("refused")
 	}
-	if n.MaxBytes > 0 && int64(len(resp.Body)) > n.MaxBytes {
-		return resultErrNet("refused"), nil
+	if b, isBool := row.Fields["refused"].(BoolValue); isBool && bool(b) {
+		reason := ""
+		if s, isStr := row.Fields["reason"].(StringValue); isStr {
+			reason = string(s)
+		}
+		if strings.Contains(reason, "timeout") || strings.Contains(reason, "deadline") {
+			return resultErrNet("timeout")
+		}
+		return resultErrNet("refused")
 	}
-	if (n.ConnectMS > 0 && resp.DelayMS > n.ConnectMS) ||
-		(n.TotalMS > 0 && resp.DelayMS > n.TotalMS) {
-		return resultErrNet("timeout"), nil
+	status := int(coreRowInt(row, "status"))
+	body := coreRowString(row, "body")
+	if status >= 200 && status < 300 {
+		return resultOK(netResponseValue(NetResponse{Status: status, Body: body}))
 	}
-	if resp.Status >= 200 && resp.Status < 300 {
-		return resultOK(netResponseValue(resp)), nil
-	}
-	return resultErrNet("status"), nil
+	return resultErrNet("status")
 }
 
 // dispatchResponse runs the Response decode. The tree comes from the internal
