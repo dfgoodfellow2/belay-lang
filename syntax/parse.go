@@ -1463,6 +1463,8 @@ func (p *parser) parseWorldFSRoot(world string) (FSRoot, bool) {
 }
 
 // parseCapabilityDecl parses `capability Name: Interface, Interface`.
+const maxResponseBytesCeiling int64 = 1 << 30 // 1 GiB; F-H cap ceiling
+
 func (p *parser) parseCapabilityDecl() *CapabilityDecl {
 	p.next() // capability
 	d := &CapabilityDecl{Name: p.expectIdent("capability name")}
@@ -1568,6 +1570,13 @@ func (p *parser) parseCapabilityDecl() *CapabilityDecl {
 		if perr != nil || n <= 0 {
 			p.fail(valTok, "`"+key+"` must be a positive integer (no zero default)",
 				"a zero cap or timeout is a fail-open hole; declare a positive bound")
+			return d
+		}
+		// F-H: a sane ceiling so the kernel cannot declare a cap that overflows
+		// the transport's reader arithmetic (the LimitReader uses max+1).
+		if key == "max_response_bytes" && n > maxResponseBytesCeiling {
+			p.fail(valTok, "`max_response_bytes` exceeds the ceiling ("+strconv.FormatInt(maxResponseBytesCeiling, 10)+" bytes)",
+				"the cap must fit the transport's reader; a degenerate cap is a fail-open hole")
 			return d
 		}
 		switch key {

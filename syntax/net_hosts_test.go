@@ -92,3 +92,12 @@ func TestParseCapabilityNetConfigDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCapabilityNetConfigCeiling(t *testing.T) {
+	// F-H: a max_response_bytes above the ceiling is refused at parse.
+	src := "module app exposing ()\n\ncapability HttpNet: Net hosts [\"a.b\"] max_response_bytes 2000000000 connect_timeout_ms 100 total_timeout_ms 200\n"
+	_, err := Parse("app.belay", []byte(src))
+	if err == nil || !strings.Contains(err.Error(), "ceiling") {
+		t.Fatalf("parse error = %v, want the ceiling refusal", err)
+	}
+}

@@ -121,6 +121,11 @@ func doRequest(args map[string]json.RawMessage) result {
 	if maxBytes <= 0 || connectMS <= 0 || totalMS <= 0 {
 		return result{Refused: true, Reason: "net policy missing (max_response_bytes/connect_timeout_ms/total_timeout_ms must be positive)"}
 	}
+	// F-H: the cap must fit the reader arithmetic (the LimitReader uses max+1).
+	// Refuse a degenerate/overflowing cap rather than wrapping to an empty 200.
+	if maxBytes > 1<<40 {
+		return result{Refused: true, Reason: "max_response_bytes out of range"}
+	}
 
 	// Split the host from its port (the URL keeps the host:port; DNS resolves
 	// the bare hostname).
@@ -196,11 +201,44 @@ func forbidden(ip net.IP) (bool, string) {
 	if ip.IsPrivate() {
 		return true, "private range"
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	// F-J: check multicast BEFORE the link-local label (224.0.0.0/24 is
+	// link-local multicast, but the label must say multicast, not IMDS).
+	if ip.IsMulticast() {
+		return true, "multicast"
+	}
+	if ip.IsLinkLocalUnicast() {
 		return true, "link-local (metadata/IMDS)"
 	}
-	if ip.IsMulticast() || ip.IsUnspecified() {
-		return true, "multicast/unspecified"
+	if ip.IsLinkLocalMulticast() {
+		return true, "link-local multicast"
+	}
+	if ip.IsUnspecified() {
+		return true, "unspecified"
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 0 {
+			return true, "0.0.0.0/8"
+		}
+		// CGNAT 100.64.0.0/10
+		if ip4[0] == 100 && (ip4[1]&0xC0) == 64 {
+			return true, "CGNAT 100.64.0.0/10"
+		}
+	}
+	if ip.To4() == nil {
+		if ip16 := ip.To16(); ip16 != nil {
+			// NAT64 64:ff9b::/96
+			if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b {
+				return true, "NAT64 64:ff9b::/96"
+			}
+			// 6to4 2002::/16
+			if ip16[0] == 0x20 && ip16[1] == 0x02 {
+				return true, "6to4 2002::/16"
+			}
+			// deprecated site-local fec0::/10
+			if ip16[0] == 0xfe && (ip16[1]&0xC0) == 0xc0 {
+				return true, "site-local fec0::/10"
+			}
+		}
 	}
 	return false, ""
 }

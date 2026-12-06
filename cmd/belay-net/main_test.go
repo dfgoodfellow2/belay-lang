@@ -113,3 +113,31 @@ func TestTimeoutRefused(t *testing.T) {
 		t.Fatalf("timeout = %+v, want a transport refusal", res)
 	}
 }
+
+// F-J: the forbidden() widening — each range refused, naming it.
+func TestForbiddenWidened(t *testing.T) {
+	allowLoopback = false
+	cases := []struct{ ip, want string }{
+		{"100.64.0.1", "CGNAT"},
+		{"64:ff9b::1", "NAT64"},
+		{"0.1.2.3", "0.0.0.0/8"},
+		{"2002::1", "6to4"},
+		{"fec0::1", "site-local"},
+		{"224.0.0.1", "multicast"},
+	}
+	for _, tc := range cases {
+		bad, why := forbidden(net.ParseIP(tc.ip))
+		if !bad || !strings.Contains(why, tc.want) {
+			t.Fatalf("forbidden(%s) = %v %q, want refused naming %q", tc.ip, bad, why, tc.want)
+		}
+	}
+}
+
+// F-H: an overflowing cap is refused, not wrapped to an empty 200.
+func TestCapCeilingRefused(t *testing.T) {
+	allowLoopback = false
+	res := doRequest(buildArgs("127.0.0.1:1", "/", 1<<50, 100, 200, ""))
+	if !res.Refused || !strings.Contains(res.Reason, "out of range") {
+		t.Fatalf("huge cap = %+v, want refused out of range", res)
+	}
+}
