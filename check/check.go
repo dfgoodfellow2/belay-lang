@@ -2628,6 +2628,12 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 			return c.checkNetHostMethod(fs, scope, x, method, expected)
 		}
+		// NET-1c: the Response decode is structural — the schema name is a
+		// content argument resolved against the declared body schemas.
+		if sym.Type.Text == "Response" && method == "body_json" {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkResponseBodyJSON(fs, scope, x, expected)
+		}
 		// M-arc②: an Arena handle's verbs are structural, typed on the handle.
 		if c.isArenaHandle(scope, head) {
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})

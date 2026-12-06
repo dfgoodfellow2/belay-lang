@@ -5108,6 +5108,15 @@ ask. The real transport is the audited `go.net` foreign (NET-2): resolve-once,
 private/metadata range checks, connect-to-resolved, TLS against the original
 hostname. Monocypher has no TLS, so the transport is a foreign, not the vendored TCB.
 
+**The response decode (NET-1c).** `resp.body_json("Schema")` decodes the response
+body through the SAME schema binder a request body uses — exact `Decimal` capture
+included, and a fractional JSON number for an `Int` field is a refusal (never a
+truncation). Two paths, one binder: on the scripted gym the transport carries a
+PRE-PARSED `JSONValue` tree (the test data is structured; the interpreter parses
+no text), and on `serve` the adapter installs a decode HOOK (the adapter owns the
+JSON parser; the interpreter core gains no JSON library). A decode failure is the
+value `Result.err(NetError.refused)`.
+
 **The compiled tier (NET-1d).** `belay build` refuses a net program with an
 `E_BUILD` naming NET-2: the kernel contract is check/run-green today, and the
 compiled transport lands with the foreign. There is never a silent

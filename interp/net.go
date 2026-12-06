@@ -7,6 +7,7 @@ package interp
 
 import (
 	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/syntax"
 )
 
 // NetConfig is a net capability's declared transport config (bytes and millis).
@@ -22,7 +23,18 @@ type NetResponse struct {
 	Status  int
 	Body    string
 	DelayMS int64
+	// JSON is the PRE-PARSED body tree for the scripted gym path (NET-1c). The
+	// test data is structured, so the transport does the parse and the
+	// interpreter never parses text on this path. Nil means no tree (a
+	// body_json decode then fails closed on the gym path).
+	JSON *JSONValue
 }
+
+// jsonTreeValue carries a pre-parsed JSON tree on a Response record's internal
+// `__json` field (the gym decode path). It is not app-visible as a typed field.
+type jsonTreeValue struct{ Tree JSONValue }
+
+func (jsonTreeValue) isValue() {}
 
 // NetHostValue is the sealed scoped client: a host bound at `net.host(h)` plus
 // the capability's transport config. Request verbs dispatch on it.
@@ -57,13 +69,17 @@ func resultErrNet(caseName string) Value {
 // String value; its declared field type carries `Tainted<String>` (taint is
 // static), so the value itself is a plain StringValue.
 func netResponseValue(r NetResponse) Value {
+	fields := map[string]Value{
+		"status": IntValue(r.Status),
+		"body":   StringValue(r.Body),
+	}
+	if r.JSON != nil {
+		fields["__json"] = jsonTreeValue{Tree: *r.JSON}
+	}
 	return &RecordValue{
-		Type:  "Response",
-		Order: []string{"status", "body"},
-		Fields: map[string]Value{
-			"status": IntValue(r.Status),
-			"body":   StringValue(r.Body),
-		},
+		Type:   "Response",
+		Order:  []string{"status", "body"},
+		Fields: fields,
 	}
 }
 
@@ -121,4 +137,48 @@ func (in *Interp) dispatchNetHost(n NetHostValue, method string, args []Value, l
 		return resultOK(netResponseValue(resp)), nil
 	}
 	return resultErrNet("status"), nil
+}
+
+// dispatchResponse runs the Response decode. The tree comes from the internal
+// `__json` field on the gym (scripted, pre-parsed) path, or from the installed
+// adapter JSON decoder on the serve path. The schema binder is the existing
+// bindBodyRecord (exact-Decimal capture); a bind failure — including a
+// fractional number for an Int field — is Result.err(NetError.refused).
+func (in *Interp) dispatchResponse(rv *RecordValue, method string, args []Value, line, col int) (Value, *belayerr.Err) {
+	if method != "body_json" {
+		return nil, belayerr.Runtime(line, col,
+			"`Response` has no method `"+method+"`",
+			"the response decode method is `body_json(schema)`")
+	}
+	if len(args) != 1 {
+		return nil, belayerr.Runtime(line, col, "`body_json` expects 1 argument (a body-schema name)")
+	}
+	name, ok := args[0].(StringValue)
+	if !ok {
+		return nil, belayerr.Runtime(line, col, "`body_json` schema name must be a String")
+	}
+	var tree JSONValue
+	if tv, has := rv.Fields["__json"].(jsonTreeValue); has {
+		// The gym scripted path: the transport already parsed the tree.
+		tree = tv.Tree
+	} else if in.decodeJSON != nil {
+		// The serve path: the adapter-owned parser, installed as a hook.
+		b, _ := rv.Fields["body"].(StringValue)
+		t, parsed := in.decodeJSON(string(b))
+		if !parsed {
+			return resultErrNet("refused"), nil
+		}
+		tree = t
+	} else {
+		return resultErrNet("refused"), nil
+	}
+	// bodyFieldErr dereferences rt.Fn.Line/Col and rt.Label(), so the decode
+	// passes a synthetic non-nil Route (never nil).
+	rt := &Route{Method: "POST", Path: "net", Fn: &Func{Line: line, Col: col}}
+	typ := &syntax.Type{Kind: syntax.TypeName, Name: string(name)}
+	v, berr := in.bindBodyRecord(rt, typ, tree, 0)
+	if berr != nil {
+		return resultErrNet("refused"), nil
+	}
+	return resultOK(v), nil
 }

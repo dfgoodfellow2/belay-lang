@@ -102,3 +102,36 @@ func (c *checker) checkNetHostMethod(fs *FunctionSummary, scope *Scope, x *synta
 		"the scoped client methods are `get` and `post`"))
 	return UnknownType()
 }
+
+// checkResponseBodyJSON types `resp.body_json("Schema")`: the argument is a
+// body-schema name resolved against the declared schemas, and the result is
+// `Result<Schema, NetError>` (exact-Decimal capture is the binder's).
+func (c *checker) checkResponseBodyJSON(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, expected Type) Type {
+	c.expectArgs(x, "body_json", 1)
+	if len(x.Args) != 1 {
+		return ResultType(Type{Text: "Response"}, Type{Text: "NetError"})
+	}
+	lit, ok := x.Args[0].(*syntax.LitBodyExpr)
+	if !ok || lit.Kind != syntax.LitString || lit.Multi {
+		e := belayerr.TypeMismatch(x.Line, x.Col, "a non-literal schema", "a body-schema name literal", x.Line, x.Col)
+		e.Hints = append(e.Hints,
+			"the schema is a declaration-time reference: `resp.body_json(\"NewRecord\")`",
+			"the name's content resolves to a declared body schema")
+		c.add(e)
+		return ResultType(Type{Text: "Response"}, Type{Text: "NetError"})
+	}
+	name := lit.Text
+	if _, declared := c.bodySchemas[name]; !declared {
+		e := belayerr.TypeMismatch(x.Line, x.Col, "schema `"+name+"`", "a declared body schema", x.Line, x.Col)
+		names := make([]string, 0, len(c.bodySchemas))
+		for n := range c.bodySchemas {
+			names = append(names, n)
+		}
+		e.Hints = append(e.Hints,
+			"declared body schemas: "+strings.Join(names, ", "),
+			"declare it with `body "+name+" { ... }`")
+		c.add(e)
+		return ResultType(Type{Text: "Response"}, Type{Text: "NetError"})
+	}
+	return ResultType(Type{Text: name}, Type{Text: "NetError"})
+}

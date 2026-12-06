@@ -1458,6 +1458,15 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 
 	// Fresh fuel per request; the Gym (and its session store) is shared.
 	in := interp.New(rt.prog, rt.gym, rt.opts)
+	// NET-1c: install the adapter JSON decoder as the response-decode hook. The
+	// interpreter core gains no JSON library; this adapter owns the parser.
+	in.SetJSONDecoder(func(text string) (interp.JSONValue, bool) {
+		v, err := decodeJSONBodyBytes([]byte(text))
+		if err != nil {
+			return interp.JSONValue{}, false
+		}
+		return v, true
+	})
 	value, rerr := in.RunRouteAuthJSON(route.Method, route.Path, params, &interp.RouteAuth{Session: session}, jsonBody)
 	if rerr != nil {
 		// The client sees a coarse error with no internal detail. The operator

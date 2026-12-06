@@ -44,6 +44,19 @@ type Interp struct {
 	// as it executes, so spawns made by its children are attributed
 	// transitively. Nil outside a loop (main and top-level spawns).
 	loop *LoopID
+	// decodeJSON is the adapter-installed JSON text decoder (NET-1c). The
+	// interpreter core gains no JSON library: the adapter that owns the parser
+	// installs it, and the net response decode calls it to turn a response body
+	// string into the neutral tree the schema binder consumes. Nil means no
+	// decoder is installed (the serve path is the only one that needs it).
+	decodeJSON func(string) (JSONValue, bool)
+}
+
+// SetJSONDecoder installs the adapter JSON text decoder (NET-1c). It preserves
+// the boundary: the interpreter core still parses no text; the adapter that owns
+// the parser supplies this hook.
+func (in *Interp) SetJSONDecoder(fn func(string) (JSONValue, bool)) {
+	in.decodeJSON = fn
 }
 
 // New builds an interpreter. The gym supplies capability values and the print
@@ -1540,6 +1553,14 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 				return nil, err
 			}
 			return in.dispatchNetHost(nv, method, args, line, col)
+		}
+		// NET-1c: the Response decode (`resp.body_json(schema)`).
+		if rv, isResp := recv.(*RecordValue); isResp && rv.Type == "Response" {
+			args, err := in.evalArgs(env, argExprs)
+			if err != nil {
+				return nil, err
+			}
+			return in.dispatchResponse(rv, method, args, line, col)
 		}
 		// M-arc②: an Arena handle is a sealed local witness with its own
 		// memory verbs. It is not authority (only `arena.new` is), so it

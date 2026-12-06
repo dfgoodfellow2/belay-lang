@@ -94,3 +94,36 @@ func TestNetHostNotStorable(t *testing.T) {
 		})
 	}
 }
+
+func TestNetResponseBodyJSON(t *testing.T) {
+	body := `body Rec {
+  n: Int
+}
+
+fn decode(net: HttpNet, r: Response) -> Result<Rec, NetError>
+{
+  r.body_json("Rec")
+}`
+	if errs := checkNet(t, body); len(errs) != 0 {
+		t.Fatalf("body_json with a declared schema is not check-green: %v", errs)
+	}
+}
+
+func TestNetResponseBodyJSONUnknownSchema(t *testing.T) {
+	body := `body Rec {
+  n: Int
+}
+
+fn decode(net: HttpNet, r: Response) -> Result<Rec, NetError>
+{
+  r.body_json("Nope")
+}`
+	errs := checkNet(t, body)
+	e := netErrOf(errs, belayerr.EType)
+	if e == nil {
+		t.Fatalf("unknown schema was accepted; errors = %v", errs)
+	}
+	if !strings.Contains(strings.Join(e.Hints, "\n"), "Rec") && !strings.Contains(e.Msg, "Nope") {
+		t.Fatalf("unknown-schema refusal does not name it:\nmsg=%s\nhints=%v", e.Msg, e.Hints)
+	}
+}
