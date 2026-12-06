@@ -1777,7 +1777,20 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
             srow.user = rr.value.label == NULL ? "" : rr.value.label;
             srow.school = "";
             srow.write = (uint8_t)(rr.value.b != 0);
-            srow.expires_at = rr.value.i;
+            /* F-E: mint an HONEST record, not the legacy zero-record. The
+             * emitted login mints via the side channel; this fallback is for a
+             * hand-built table returning a bare Session, and it must still
+             * carry a real created instant, lineage, and the gym's dual TTLs. */
+            if (g != NULL) {
+                int64_t now = bel_now_millis(g);
+                srow.lineage = g->lineage_next++;
+                srow.created = now;
+                srow.idle_ttl = g->session_idle_ttl;
+                srow.idle_expires_at = srow.idle_ttl > 0 ? now + srow.idle_ttl : 0;
+                srow.expires_at = g->session_ttl > 0 ? now + g->session_ttl : 0;
+            } else {
+                srow.expires_at = rr.value.i;
+            }
             if (token != NULL) {
                 fresh = bel_rt_session_rotate(table->sessions, token);
             }
