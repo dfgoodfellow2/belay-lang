@@ -63,3 +63,22 @@ route surface) exists.
 No frontend language, no template engine, no client runtime in the kernel. The frontend is
 deployment-domain at the honest-dialect seam — the same boundary that keeps schema evolution in
 the deployment lane. Belay ships the contract; you ship the interface.
+
+## The spine case: server-driven for Apsis (2026-12-05 discussion)
+
+The Apsis spine's UI is form-and-table shaped (record a judgment, the mastery dashboard, the
+freshness-gated privileged ops) — the profile server-driven UI fits, and the philosophy argument
+is stronger than the convenience argument: **the spine's truth lives in the server-side fold, and
+the frontend should never hold a copy of it.** A client-side model (Elm-style) is a second fold
+that can disagree with the first; server-driven rendering keeps the browser a thin renderer — the
+client-state corruption class disappears structurally, not by discipline.
+
+**The named future this surfaces: the HTML-fragment pack.** XSS is the frontend's injection story,
+and Belay already has the machinery: `Tainted<String>` until validated, escaped interpolation. An
+`html` escape verb that CONSUMES taint — `Tainted` data structurally cannot reach the output
+unescaped — would carry the fail-closed discipline into the rendering layer: XSS made structurally
+impossible rather than developer-disciplined. Small pack; real idea; gated on a consumer rendering
+the spine's reports.
+
+The richer-client escape hatch stays open: `belay surface --ts` (the contract) serves an Elm or
+TS client if one is ever demanded — the spine's own front door just doesn't need one.
