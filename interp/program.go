@@ -390,7 +390,7 @@ var interfaceKinds = map[string]string{
 	// the seeded runtime (login/logout/current) lands in batch 3, so the stub
 	// below reports the gap honestly rather than binding a missing capability.
 	"Identity": "identity",
-	"NetSend":  "net",
+	"Net":      "net",
 	"Print":    "print",
 	"Random":   "random",
 	"Spawn":    "spawn",
