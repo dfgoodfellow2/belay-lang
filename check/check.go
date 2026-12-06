@@ -390,6 +390,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 					"`"+x.Name+"` declares a `DbScope` field: a record is storage, and a scope dies with its request",
 					"pass the Principal and derive `db.scoped(p)` in the body; keep the record free of authority"))
 			}
+			if c.declStoresNetHost(x.Name, nil) {
+				c.add(belayerr.Scope(site.Line, site.Col,
+					"a NetHost cannot be stored; it is request-scoped authority",
+					"`"+x.Name+"` declares a `NetHost` field: a record is storage, and the host scope dies with its request",
+					"call `net.host(...)` in the body and use the client there; keep the record free of authority"))
+			}
 		case *syntax.BodyDecl:
 			// T-1: the total taint rule and the closed representation rule.
 			c.checkBodyDecl(x, site)
@@ -406,6 +412,12 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 					"a scope cannot be stored; derive it where used, from a Principal",
 					"`"+x.Name+"` carries a `DbScope` in an enum payload: a value is storage, and a scope dies with its request",
 					"pass the Principal and derive `db.scoped(p)` in the body; keep the enum free of authority"))
+			}
+			if c.declStoresNetHost(x.Name, nil) {
+				c.add(belayerr.Scope(site.Line, site.Col,
+					"a NetHost cannot be stored; it is request-scoped authority",
+					"`"+x.Name+"` carries a `NetHost` in an enum payload: a value is storage, and the host scope dies with its request",
+					"call `net.host(...)` in the body and use the client there; keep the enum free of authority"))
 			}
 		}
 	}
@@ -2474,6 +2486,10 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				if s, found := scope.Lookup(head); found && dbScopeTypeInfo(s.Type.String()).OK {
 					capCall = true
 				}
+				// NET-1: a NetHost receiver owns its request verbs.
+				if s, found := scope.Lookup(head); found && isNetHostType(s.Type) {
+					capCall = true
+				}
 				// M-arc②: an Arena handle owns its memory verbs and their
 				// argument checking, exactly like a capability or a DbScope.
 				if c.isArenaHandle(scope, head) {
@@ -2606,6 +2622,11 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		if info := dbScopeTypeInfo(sym.Type.String()); info.OK {
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
 			return c.checkScopeMethod(fs, scope, x, info, method)
+		}
+		// NET-1: the sealed NetHost receiver's request verbs are structural.
+		if isNetHostType(sym.Type) {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkNetHostMethod(fs, scope, x, method, expected)
 		}
 		// M-arc②: an Arena handle's verbs are structural, typed on the handle.
 		if c.isArenaHandle(scope, head) {
@@ -2817,6 +2838,13 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		if typ, handled := c.checkDbScopedMethod(fs, scope, x, head, method); handled {
 			return typ
 		}
+	}
+	// NET-1: `net.host(h)` is the host-scope mint. It is structural (the
+	// allow-list lives on the capability declaration, and the sealed NetHost
+	// carries the bound host), so it is checked before the declared-signature
+	// path.
+	if method == "host" && c.isNetHead(head) {
+		return c.checkNetHostCall(fs, scope, x, head)
 	}
 	m, found := c.auth.Method(head, method)
 	if !found {

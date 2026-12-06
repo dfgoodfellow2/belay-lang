@@ -1243,3 +1243,52 @@ func (c *checker) checkScopeEscape(ret *syntax.Type, site syntax.DeclSite, where
 		"a scope is request-scoped: pass the row, not the scope",
 		"the scope is derived from a Principal inside the handler"))
 }
+
+// declStoresNetHost reports whether the named declared type stores a NetHost,
+// directly or through another declared type. A NetHost is requested-scope
+// authority; like DbScope it must not be stored in a record field or an enum
+// payload (it can be retained past the request that minted it).
+func (c *checker) declStoresNetHost(name string, seen map[string]bool) bool {
+	if seen == nil {
+		seen = make(map[string]bool)
+	}
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	info := c.types[name]
+	if info == nil {
+		return false
+	}
+	for _, f := range info.Fields {
+		if c.typeTextStoresNetHost(f.Type.Text, seen) {
+			return true
+		}
+	}
+	for _, cs := range info.Cases {
+		if cs.HasPayload && c.typeTextStoresNetHost(cs.PayloadType.Text, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) typeTextStoresNetHost(text string, seen map[string]bool) bool {
+	if text == "" {
+		return false
+	}
+	if canonicalTypeContainsHead(text, "NetHost") {
+		return true
+	}
+	for _, alt := range splitUnion(text) {
+		head, _ := splitTypeApp(alt)
+		head = strings.TrimSpace(head)
+		if head == "" || seen[head] {
+			continue
+		}
+		if _, ok := c.types[head]; ok && c.declStoresNetHost(head, seen) {
+			return true
+		}
+	}
+	return false
+}
