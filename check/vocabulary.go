@@ -2,6 +2,7 @@ package check
 
 import (
 	"sort"
+	"strconv"
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
@@ -109,6 +110,24 @@ func (c *checker) checkContractWords(contracts []syntax.Contract, site syntax.De
 			c.add(belayerr.UnmatchedWord(line, col, ct.Verb.Name, c.citationVocab))
 		}
 		c.checkNamedArgs(ct.Verb, line, col)
+		// F-C: the `fresh` window operand must be a positive Int64 literal. An
+		// overflow/negative literal would otherwise `continue` into "no claim"
+		// (a silent disable); refuse it here (the check door, both tiers share
+		// RouteFreshWindow's shape).
+		if ct.Verb.Name == "fresh" && ct.Verb.HasArgs && len(ct.Verb.Args) >= 2 {
+			w := ct.Verb.Args[1]
+			if w.Kind == syntax.ArgLiteral && w.Lit == syntax.LitInt {
+				n, perr := strconv.ParseInt(w.Value, 10, 64)
+				if perr != nil || n <= 0 {
+					e := belayerr.TypeMismatch(line, col, "freshness window `"+w.Value+"`",
+						"a positive Int64 millisecond window", line, col)
+					e.Hints = append(e.Hints,
+						"the freshness window is milliseconds and must fit Int64",
+						"a negative or overflowing window is refused, never a silent disable")
+					c.add(e)
+				}
+			}
+		}
 	}
 }
 
