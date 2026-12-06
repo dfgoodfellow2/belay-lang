@@ -112,6 +112,22 @@ func BaseEnums() []*EnumDecl {
 			},
 		},
 		{
+			// NET-1: the network failure enum. A request yields
+			// `Result<Response, NetError>`: a non-2xx status is `status`
+			// (the code is in the Response when the caller wants it), a dial or
+			// read deadline is `timeout`, a refusal outside the capability
+			// (allow-list, range, redirect) is `refused`, and an unconfigured
+			// transport is `disabled`. Authentication failures stay values
+			// (rule 10).
+			Name: "NetError",
+			Cases: []EnumCase{
+				{Name: "status"},
+				{Name: "timeout"},
+				{Name: "refused"},
+				{Name: "disabled"},
+			},
+		},
+		{
 			// DbError is the Base error enum for scoped database writes (M36b).
 			// Reads use LookupError.missing so an out-of-scope id is
 			// indistinguishable from a missing row (the anti-oracle rule);
@@ -168,7 +184,7 @@ func BaseTypeNames() []string {
 	// they are reserved so a user declaration cannot shadow the seal. A type
 	// named `Principal` would make the unforgeable token forgeable by naming,
 	// which is exactly the property the type exists to deny.
-	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "Principal", "RegionBuf", "Reply", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "NetHost", "Principal", "RegionBuf", "Reply", "Response", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
@@ -457,9 +473,14 @@ func BaseInterfaces() []*InterfaceDecl {
 			},
 		},
 		{
-			Name: "NetSend",
+			// NET-1: the network authority is a HOST-SCOPED client. `net.host(h)`
+			// mints a `NetHost` bound to a host that must be in the capability's
+			// declared allow-list (the SSRF story as a type). The request verbs
+			// (`get`/`post`) land on `NetHost` in the structural checker path; the
+			// declared surface here names the one capability verb.
+			Name: "Net",
 			Methods: []InterfaceMethod{
-				{Name: "send", Params: []Param{{Name: "url", Type: typeName("String")}, {Name: "body", Type: typeName("String")}}, Return: typeName("Bool")},
+				{Name: "host", Params: []Param{{Name: "h", Type: typeName("String")}}, Return: typeName("NetHost")},
 			},
 		},
 		{
@@ -733,7 +754,7 @@ func BaseCapabilityDecls() []*CapabilityDecl {
 		{Name: "DbCapability", Interfaces: []string{"DbRead", "DbWrite"}},
 		{Name: "FsCapability", Interfaces: []string{"FsRead", "FsWrite"}},
 		{Name: "IdentityCapability", Interfaces: []string{"Identity"}},
-		{Name: "NetCapability", Interfaces: []string{"NetSend"}},
+		{Name: "NetCapability", Interfaces: []string{"Net"}},
 		{Name: "PrintCapability", Interfaces: []string{"Print"}},
 		{Name: "RandomCapability", Interfaces: []string{"Random"}},
 		{Name: "SpawnCapability", Interfaces: []string{"Spawn"}},

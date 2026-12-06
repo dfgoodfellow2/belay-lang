@@ -1143,7 +1143,7 @@ Rules:
    | `DbWrite` | no | extends `DbRead`; `delete(id: Int) -> Bool` |
    | `FsRead` | yes | `exists(path: String) -> Bool`; `list(path: String) -> List<String>`; `read(path: String) -> Result<String, LookupError>` |
    | `FsWrite` | no | extends `FsRead`; `delete(path: String) -> Unit`; `write(path: String, content: String) -> FsNode` |
-   | `NetSend` | no | `send(url: String, body: String) -> Bool` |
+   | `Net` | no | `send(url: String, body: String) -> Bool` |
    | `Print` | yes | `print(value: String) -> Unit`; `write(value: String) -> Unit` |
    | `Random` | yes | `int(max: Int) -> Int`; `next() -> Int` |
 
@@ -1153,7 +1153,7 @@ Rules:
    | `ClockCapability` | `Clock` |
    | `DbCapability` | `DbRead`, `DbWrite` |
    | `FsCapability` | `FsRead`, `FsWrite` |
-   | `NetCapability` | `NetSend` |
+   | `NetCapability` | `Net` |
    | `PrintCapability` | `Print` |
    | `RandomCapability` | `Random` |
    | `TimeCapability` | `Time` |
@@ -1244,7 +1244,7 @@ Rules:
    their semantics.
 6. **Runtime dispatch via declared tables.** A capability head resolves to a
    gym family through the interfaces its world provides (`DbRead`/`DbWrite` ->
-   db, `FsRead`/`FsWrite` -> fs, `NetSend` -> net, `Clock`, `Random`, `Print`,
+   db, `FsRead`/`FsWrite` -> fs, `Net` -> net, `Clock`, `Random`, `Print`,
    `Audit`). An interface-typed parameter binds to the demonstrated capability
    that provides it, so `fn main(db: DbRead)` runs against the ScratchDb. The
    type-head name mapping remains only as the fallback for an undeclared head.

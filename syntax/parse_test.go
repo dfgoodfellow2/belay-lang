@@ -724,7 +724,7 @@ capability Store: DbRead, DbWrite
 // gym's capability families and the reserved-name set.
 func TestBaseAuthorityTables(t *testing.T) {
 	names := syntax.BaseInterfaceNames()
-	want := []string{"Ordered", "Audit", "Clock", "Time", "Identity", "DbRead", "DbWrite", "FsRead", "FsWrite", "NetSend", "Print", "Random", "ChanMake", "ChanSend", "ChanRecv", "ChanClose", "Spawn", "ArenaFactory"}
+	want := []string{"Ordered", "Audit", "Clock", "Time", "Identity", "DbRead", "DbWrite", "FsRead", "FsWrite", "Net", "Print", "Random", "ChanMake", "ChanSend", "ChanRecv", "ChanClose", "Spawn", "ArenaFactory"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("Base interfaces = %v, want %v", names, want)
 	}
@@ -758,7 +758,7 @@ func TestBaseAuthorityTables(t *testing.T) {
 	if !reflect.DeepEqual(caps["DbCapability"], []string{"DbRead", "DbWrite"}) {
 		t.Errorf("DbCapability set = %v", caps["DbCapability"])
 	}
-	if !reflect.DeepEqual(caps["NetCapability"], []string{"NetSend"}) {
+	if !reflect.DeepEqual(caps["NetCapability"], []string{"Net"}) {
 		t.Errorf("NetCapability set = %v", caps["NetCapability"])
 	}
 	for _, n := range syntax.BaseCapabilityNames() {
@@ -774,7 +774,7 @@ func TestBaseAuthorityTables(t *testing.T) {
 func TestParseWorldDecl(t *testing.T) {
 	src := []byte(`world apsis {
   capability DbCapability: DbRead, DbWrite
-  capability NetCapability: NetSend
+  capability NetCapability: Net
 }
 `)
 	f, err := syntax.Parse("test.belay", src)

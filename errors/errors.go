@@ -2217,7 +2217,7 @@ func UnknownInterface(line, col int, name, context string, known []string) *Err 
 	}
 	hints = append(hints,
 		"declare it as `interface "+name+" { fn ... }`",
-		"or use a Base interface (DbRead, DbWrite, FsRead, FsWrite, NetSend, Clock, Random, Print, Audit)")
+		"or use a Base interface (DbRead, DbWrite, FsRead, FsWrite, Net, Clock, Random, Print, Audit)")
 	return newErr(EInterface, line, col,
 		"unknown interface `"+name+"` in "+context, hints)
 }

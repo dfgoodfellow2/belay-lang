@@ -605,13 +605,13 @@ func TestInterfaceReadModifierOrderCanonicalizes(t *testing.T) {
 // entries sorted by capability name, and a fixed point after formatting.
 func TestWorldLayoutCanonical(t *testing.T) {
 	src := `world apsis {
-  capability NetCapability: NetSend
+  capability NetCapability: Net
   capability DbCapability: DbRead, DbWrite
 }
 `
 	want := `world apsis {
   capability DbCapability: DbRead, DbWrite
-  capability NetCapability: NetSend
+  capability NetCapability: Net
 }
 `
 	got := formatSource(t, src)

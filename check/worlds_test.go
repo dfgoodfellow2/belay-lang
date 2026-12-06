@@ -19,7 +19,7 @@ func worldProject(world string, srcs ...string) *check.Project {
 
 const apsisWorld = `world apsis {
   capability DbCapability: DbRead, DbWrite
-  capability NetCapability: NetSend
+  capability NetCapability: Net
   capability PrintCapability: Print
 }
 `
@@ -168,13 +168,13 @@ fn main(p: Principal<Student>, db: DbRead) -> Int
 		t.Fatalf("DbRead in demo errors = %v, want none", errs)
 	}
 
-	p := worldProject("demo", `fn main(send: NetSend) -> Int
+	p := worldProject("demo", `fn main(send: Net) -> Int
 {
   0
 }
 `)
 	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
-	if !strings.Contains(errs[0].Msg, "NetSend") {
+	if !strings.Contains(errs[0].Msg, "Net") {
 		t.Errorf("message = %q, want the missing interface named", errs[0].Msg)
 	}
 }
@@ -205,12 +205,12 @@ world staging {
 
 func TestWorldWideningRejected(t *testing.T) {
 	p := worldProject("careless", `world careless {
-  capability DbCapability: DbRead, DbWrite, NetSend
+  capability DbCapability: DbRead, DbWrite, Net
 }
 `)
 	errs := requireCode(t, p.AllErrors(), belayerr.EWorld, 1)
 	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
-	for _, want := range []string{"widens", "NetSend", "DbRead, DbWrite"} {
+	for _, want := range []string{"widens", "Net", "DbRead, DbWrite"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("diagnostic missing %q:\n%s", want, joined)
 		}

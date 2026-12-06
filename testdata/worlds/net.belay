@@ -5,7 +5,7 @@ module net exposing ()
 
 world apsis {
   capability DbCapability: DbRead, DbWrite
-  capability NetCapability: NetSend
+  capability NetCapability: Net
   capability PrintCapability: Print
 }
 

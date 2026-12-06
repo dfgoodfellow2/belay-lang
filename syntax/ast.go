@@ -487,7 +487,7 @@ type CapabilityDecl struct {
 //	world apsis {
 //	  fs_root: "./data"
 //	  capability DbCapability: DbRead, DbWrite
-//	  capability NetCapability: NetSend
+//	  capability NetCapability: Net
 //	}
 //
 // A world names which capabilities EXIST in a deployment and the authority each
