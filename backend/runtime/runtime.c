@@ -308,6 +308,10 @@ static void bel_rc_drop_contents(bel_val v) {
     case BEL_LIST:
         bel_rc_free_block(v.items);
         break;
+    case BEL_SET:
+        /* F-L: a Set carries its own items array; free it like a List. */
+        bel_rc_free_block(v.items);
+        break;
     case BEL_MAP:
         bel_rc_free_block(v.keys);
         bel_rc_free_block(v.values);
@@ -376,6 +380,10 @@ static void bel_rc_reuse_release(bel_val v) {
         bel_rc_stash_put(BEL_RC_KIND_ITEMS, v.items);
         break;
     case BEL_LIST:
+        bel_rc_stash_put(BEL_RC_KIND_ITEMS, v.items);
+        break;
+    case BEL_SET:
+        /* F-L: a Set's items array goes to the same-kind stash as a List. */
         bel_rc_stash_put(BEL_RC_KIND_ITEMS, v.items);
         break;
     case BEL_MAP:
