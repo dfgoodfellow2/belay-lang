@@ -5122,6 +5122,30 @@ value `Result.err(NetError.refused)`.
 compiled transport lands with the foreign. There is never a silent
 check-green/build-red state.
 
+**The `go.net` foreign (NET-2).** The production transport is the audited
+`go.net` foreign (the `go.sqlite`/`go.auth_core` pattern): the app declares it
+`foreign trusted go.net (op: Atom, host/path/method/body, the policy Ints) -> Row`
+and the capability dispatch synthesizes the call into that surface. The kernel
+declares the policy; the foreign ENFORCES it:
+
+| Defense | Mechanism |
+|---|---|
+| SSRF / IMDS | resolve-once, then refuse private (RFC 1918), loopback, link-local (169.254, the metadata endpoint), multicast, unspecified — NAMING the address |
+| DNS rebinding / TOCTOU | connect to the RESOLVED address; the hostname survives only for Host/SNI/cert verification |
+| redirect bypass | redirects are NOT followed — a 3xx is returned as a response |
+| TLS | verified against the ORIGINAL hostname (Go stdlib TLS; the TCB is the foreign's, audited, not the vendored C) |
+| decompression/oversize | the body is capped DURING read; over `max_response_bytes` is a refusal, never a silent truncation |
+| hang | the connect/total deadlines are enforced |
+
+The declaration is gated by the human grant: `trusted go.net hash <sha256>` in
+`.belay-audit` admits it; without the grant the trust is `E_FOREIGN`; a changed
+declaration (hash mismatch) is refused naming the audit grant. The evidence
+carries a `resolved` address record (the audit story; carried but not yet
+surfaced to app code — a named future). The deterministic gym's scripted
+transport (`Gym.SetNetResponses`) and the foreign enforce the SAME observable
+contract (status/refusal semantics); the scripted path has no network, so TLS
+and the range check live in the foreign.
+
 ## M39 the policy file (human grants are files, not flags)
 
 M39 lands `.belay-policy`, the dangerous-operation counterpart to

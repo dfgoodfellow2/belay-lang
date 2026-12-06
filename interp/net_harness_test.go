@@ -139,3 +139,60 @@ func TestNetHarnessPath(t *testing.T) {
 		t.Fatalf("harness timeout mapping missing: %q", out)
 	}
 }
+
+// TestNetParityScriptedVsForeign pins the same request semantics through the two
+// transports: a 200 is ok(Response) in both; a refusal is NetError.refused in
+// both. TLS / the range check live in the foreign (the scripted transport has no
+// network), so the parity is status/refusal semantics, not byte-identical bodies.
+func TestNetParityScriptedVsForeign(t *testing.T) {
+	// Scripted: 200 for the known path, refused for a miss.
+	scriptedSrc := `module test exposing ()
+
+capability HttpNet: Net hosts ["api.github.com"] max_response_bytes 64 connect_timeout_ms 100 total_timeout_ms 200
+
+world w {
+  capability HttpNet: Net
+  capability PrintCapability: Print
+}
+
+fn go(net: HttpNet, out: PrintCapability, path: String) -> Int
+{
+  let c = net.host("api.github.com")
+  let r = c.get(path)
+  let _ = out.print(r)
+  0
+}
+
+fn main(net: HttpNet, out: PrintCapability) -> Int
+{
+  let _ = go(net, out, "/x")
+  let _ = go(net, out, "/missing")
+  0
+}
+`
+	var sb strings.Builder
+	sg := NewGym(1, &sb)
+	sg.SetNetResponses(map[string]NetResponse{netKey("api.github.com", "/x"): {Status: 200, Body: "B"}})
+	sin := New(loadInWorld(t, scriptedSrc, "w"), sg, Options{})
+	if _, err := sin.RunEntry(); err != nil {
+		t.Fatalf("scripted run: %v", err)
+	}
+	scr := sb.String()
+	if !strings.Contains(scr, "Result.ok(Response{status: 200") || !strings.Contains(scr, "NetError.refused") {
+		t.Fatalf("scripted semantics = %q, want ok(200) + refused", scr)
+	}
+
+	// Foreign: 200 for the fake's default host, refused for refuse.example.
+	bin := netStub(t)
+	var fb strings.Builder
+	fg := NewGym(1, &fb)
+	fg.SetForeignHarness(&Harness{Binaries: map[string]string{"go.net": bin}, Timeout: 5_000_000_000})
+	fin := New(loadInWorld(t, netHarnessProgram, "w"), fg, Options{})
+	if _, err := fin.RunEntry(); err != nil {
+		t.Fatalf("foreign run: %v", err)
+	}
+	for_ := fb.String()
+	if !strings.Contains(for_, "Result.ok(Response{status: 200") || !strings.Contains(for_, "NetError.refused") {
+		t.Fatalf("foreign semantics = %q, want ok(200) + refused", for_)
+	}
+}
