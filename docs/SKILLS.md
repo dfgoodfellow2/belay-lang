@@ -174,7 +174,16 @@ take a `Principal<Role>`; a `DbScope` is the exception because only
 return: `identity.login` and `identity.bind` mint it, and `db.scoped(p)` derives
 the data view. Request strings are `Tainted<String>` by declaration. The serve
 adapter mints a `Principal` only from the live cookie session, so request data
-can never become an identity. The login route is the one public write template:
+can never become an identity.
+
+`identity.bind(email, device_secret)` resolves a remember-device credential to a
+`Principal`: the second argument is a long-lived **device secret**, distinct from
+the login password, compared constant-time alongside the email. Knowing the email
+alone is not a credential — the pass-11 bind-for-email bypass is closed — and the
+device-enrollment flow that mints and delivers the secret is the app's domain.
+(The gym seeds one device secret per user.)
+
+The login route is the one public write template:
 
 ```belay
 role Student
@@ -223,6 +232,23 @@ check-green examples (login, the revocation flows, the remember-device exchange,
 the cookie transport config); the scaffolder (SC-1) embeds them. The lifecycle
 verbs (`revoke_lineage`, `revoke_all`) and the `requires fresh(p, window)` gate
 are demonstrated there.
+
+## The net capability (outbound HTTP)
+
+`net` is kernel surface, like `db`. A capability declares its host allow-list and
+transport bounds — `capability HttpNet: Net hosts ["api.example.com"]
+max_response_bytes 1048576 connect_timeout_ms 2000 total_timeout_ms 8000` — the
+SSRF story as a type: a host outside the list is refused at check, and a Tainted
+host is `E_TAINT` (a user-provided URL can never choose the target). `net.host(h)`
+mints a sealed client; `c.get(path)` / `c.post(path, body)` return
+`Result<Response, NetError>` with a Tainted body (2xx is `ok`, else `err`). The
+transport is the audited `go.net` foreign (the `go.sqlite` pattern): resolve-once,
+private/metadata range checks, connect-to-resolved (the DNS-rebinding defense),
+TLS against the original hostname; redirects are returned, not followed; the body
+is capped mid-read and the connect/total deadlines enforced — no zero defaults.
+The scripted gym transport (`Gym.SetNetResponses`) makes net flows testable
+without the internet (the OAuth exchange and the meal-parse JSON template ship in
+`packs/belay/net`). See GRAMMAR's "NET-1 the net capability".
 
 ## 3. Data: scoped verbs and aggregates
 
