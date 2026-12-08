@@ -1,0 +1,1 @@
+{"code":"E_FUEL","line":4,"col":8,"message":"evaluation step budget exhausted after 600 steps","hints":["raise --fuel (currently 600 steps)","or remove unbounded recursion: bodies have no loops, so recursion is the only way to run forever"]}

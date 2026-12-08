@@ -1,0 +1,5 @@
+# There are deliberately no laws or contract claims in this file.
+fn main() -> Int
+{
+  0
+}

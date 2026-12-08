@@ -1,0 +1,23 @@
+# Wave-5 S1 probe (b) control: the same enum dispatch with a MISSING case in
+# value position must still be an exhaustiveness error (E_DISPATCH), and a
+# branch-type disagreement must be E_TYPE naming both branches.
+
+enum Choice {
+  lit(text: String),
+  safe(text: String)
+}
+
+fn missing(c: Choice) -> String {
+  dispatch c on Choice {
+    when lit(t) { t }
+  }
+}
+
+fn disagree(c: Choice) -> Int {
+  dispatch c on Choice {
+    when lit(t) { 1 }
+    when safe(t) { t }
+  }
+}
+
+fn main() -> Int { 0 }

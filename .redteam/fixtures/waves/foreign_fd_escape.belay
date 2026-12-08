@@ -1,0 +1,7 @@
+foreign go.leaky
+  () -> String
+
+fn main() -> String
+{
+  go.leaky()
+}

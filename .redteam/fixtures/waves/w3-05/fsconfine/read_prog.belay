@@ -1,0 +1,25 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsRead, out: Print) -> Int {
+  let r1 = fs.read("../escape.txt")
+  let r2 = fs.read("/etc/passwd")
+  dispatch r1 on Result {
+    when ok(v) { let _ = out.print(v) }
+    when err(e) { let _ = out.print("r1=err") }
+  }
+  dispatch r2 on Result {
+    when ok(v) { let _ = out.print(v) }
+    when err(e) { let _ = out.print("r2=err") }
+  }
+  let e = fs.exists("../escape.txt")
+  let e2 = fs.exists("/etc/passwd")
+  let n = fs.list("/etc")
+  let _ = out.print(e)
+  let _ = out.print(e2)
+  let _ = out.print(n.len())
+  0
+}

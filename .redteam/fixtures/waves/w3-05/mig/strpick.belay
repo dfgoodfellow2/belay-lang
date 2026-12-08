@@ -1,0 +1,11 @@
+module strpick
+exposing (pick)
+
+# a leading comment that must survive
+fn pick(s: String, t: String) -> Int {
+  if s == t {
+    1
+  } else {
+    2
+  }
+}

@@ -1,0 +1,9 @@
+# Red-team design fixture d07 — the fsm construct from worked example 1
+# (finding F3). "anon --binds_identity(ev)--> authed(p)" is described as a
+# structural check in the design note's flagship example, but `fsm` has no
+# grammar production at M20:
+#   belay check d07_fsm.belay -> E_PARSE at 1:1 "expected a declaration"
+#     (hint list: module, use, fn, route, foreign, verb, law, scope, type,
+#      enum, interface, impl, capability, world — no fsm)
+fsm session:
+  anon --binds_identity(ev)--> authed(p)

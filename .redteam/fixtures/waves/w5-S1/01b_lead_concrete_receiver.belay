@@ -1,0 +1,30 @@
+# Wave-5 S1 lead variant B: the call is on a concrete value, not a capability
+# parameter. The interface method's `requires` is unioned into the impl body's
+# proof context (M33), discharging the field claim. The caller `s.fetch(-5)` is a
+# dotted call, so callVCs skips it. If both check and run accept, a violating
+# value reaches the unguarded construction end-to-end.
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Source {
+  seed: Int
+}
+
+impl AcctSource for Source {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn main() -> Int {
+  let s: Source = Source(seed: 0)
+  s.fetch(-5)
+}

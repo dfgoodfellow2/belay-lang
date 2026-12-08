@@ -1,0 +1,5 @@
+fn add_sub_roundtrip(a: Int, b: Int) -> Int
+  ensures smt.eq(result, a)
+{
+  (a + b) - b
+}

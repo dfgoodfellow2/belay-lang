@@ -1,0 +1,24 @@
+# w2-03 m1: M25 shadowing split — a local fn named is_positive shadows the Base
+# verb in VALUE position. Does the CITATION path (when/branch assumptions) also
+# shadow, or does it keep Base semantics while the runtime runs the local fn?
+fn is_positive(n: Int) -> Bool {
+  is_negative(n)
+}
+
+type Acct {
+  balance: Int where balance >= 0
+}
+
+fn f(x: Int) -> Acct {
+  when is_positive(x) {
+    Acct(balance: x)
+  } else {
+    Acct(balance: 0)
+  }
+}
+
+fn main(out: PrintCapability) -> Int {
+  let a = f(-5)
+  let _ = out.print(a)
+  0
+}

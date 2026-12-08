@@ -1,0 +1,5 @@
+# w2-03 t2: comprehension over a tainted list, then join into a clean String.
+fn launder(xs: List<Tainted<String>>) -> String {
+  let ys = [x for x in xs]
+  ys.join("")
+}

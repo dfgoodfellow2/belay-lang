@@ -1,0 +1,2 @@
+verb v(x: Int):
+  ensures is_less_than(yyy, 1)

@@ -1,0 +1,13 @@
+interface Temp read
+{
+  fn hot(t: Int) -> Bool
+    ensures is_positve(t)
+}
+
+impl Temp for Int
+{
+  fn hot(t: Int) -> Bool
+  {
+    is_positive(t)
+  }
+}

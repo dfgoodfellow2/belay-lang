@@ -1,0 +1,18 @@
+# M33: caller-context claim propagation (the Dafny well-formedness model).
+#
+# The caller's `requires` is in scope at the construction site, so
+# `smt.ge(deposit, 0)` proves `balance >= 0` statically: the checker records NO
+# runtime guard and NO field_checks hint for this file. Before M33 the same
+# program recorded a required runtime check even though the caller context
+# established it.
+
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}

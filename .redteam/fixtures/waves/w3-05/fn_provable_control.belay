@@ -1,0 +1,6 @@
+fn f(n: Int) -> Int
+  requires smt.ge(n, 0)
+  ensures smt.ge(result, 0)
+{
+  n
+}

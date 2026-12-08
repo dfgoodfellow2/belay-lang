@@ -1,0 +1,24 @@
+# w2-03 d2: partition over a project composite verb. The law expands to x == x
+# (PROVEN). Does the runtime know how to evaluate the composite condition?
+verb always(x: Int):
+  ensures is_equal(x, x)
+
+law comp_part:
+  for x: Int
+  always(x) or is_zero(x)
+
+fn f(x: Int, out: PrintCapability) -> Int {
+  dispatch x on comp_part {
+    when always(x) {
+      let _ = out.print("always")
+    }
+    when is_zero(x) {
+      let _ = out.print("zero")
+    }
+  }
+  0
+}
+
+fn main(out: PrintCapability) -> Int {
+  f(3, out)
+}

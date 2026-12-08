@@ -1,0 +1,21 @@
+# Red-team design fixture d03 — unrecoverable field-claim crash (finding F10).
+# `Account.balance` carries the invariant balance >= 0. `make(n)` constructs
+# from a data-dependent parameter, so the checker cannot prove the claim and
+# the runtime guard is the fallback. There is no Result path for construction:
+#   belay check d03_field_claim_crash.belay -> ok:true (with an INFO field_check)
+#   belay run   d03_field_claim_crash.belay -> E_RUNTIME "field claim violated:
+#                balance >= 0", exit 4. Uncatchable by design (M16: law
+#                violations crash); nothing in the type system forces
+#                validation before construction.
+type Account { balance: Int where balance >= 0 }
+
+fn make(n: Int) -> Account
+{
+  Account(balance: n)
+}
+
+fn main(clock: ClockCapability) -> Int
+{
+  let a = make(-5)
+  a.balance
+}

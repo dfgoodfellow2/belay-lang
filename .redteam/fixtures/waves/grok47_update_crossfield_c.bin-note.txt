@@ -1,0 +1,1 @@
+retired compiled payload — rebuild from adjacent source per the no-binaries rule

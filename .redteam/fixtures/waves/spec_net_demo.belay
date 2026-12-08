@@ -1,0 +1,5 @@
+fn main(net: NetCapability) -> Bool
+{
+  let s = net.send("http://x", "y")
+  s
+}

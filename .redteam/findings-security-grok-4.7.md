@@ -1,313 +1,311 @@
-# Red-Team Security Findings — Belay (M21)
+# Red-team findings — security (attacker #03, second lineage, independent)
 
-- **Attacker:** #03 (Second lineage, independent security attack — run on Gemini 4 Argon / `opencode-go/gemini-4-argon` per runbook substitution for `grok-4.7`)
-- **Level:** `security`
-- **Target:** `github.com/belay-lang/belay` (`~/Projects/Personal/belay`, commit `82d30f7`, M18b/M19/M20 landed)
-- **Fixtures directory:** `.redteam/fixtures/g01_*.belay` .. `.redteam/fixtures/g15_*.belay`
+- **Model slot:** grok-4.7 (security, second lineage)
+- **Date:** 2026-11-26
+- **Corpus:** belay HEAD `9503d37` (M25: Base verbs in value position), manifest v2.4. Re-pinned by user decision after the initial corpus-gate halt (the pin `9b6925f` was HEAD~1). Verified: `git log --oneline -3` → `9503d37`, `9b6925f`, `90806ac`; manifest line 18 `# Manifest (v2.4) — Belay`; `git status` clean; `go test ./check/ ./interp/` green at HEAD.
+- **Spec:** `~/Obsidian/Brain/topics/programming/red-team-agent-spec.md`; design-note core (thesis, nine rules, seam, fragment boundary, Post-M13 Tier 1–2, sessions 44–56/65).
+- **Method:** independent attack. Wave-1 fixes live as regressions in `testdata/redteam/` (read for coverage, not copied); every fixture below is new, written to `.redteam/fixtures/w2-03/`, and run against the `belay` CLI. No other panel member's `.redteam/findings-*` was read.
+- **Fixture root:** `~/Projects/.redteam/fixtures/w2-03/` (the belay-repo `.redteam/` is write-protected for this session; fixtures live in the session-workspace `.redteam/`).
+- **CLI note:** the `belay` on PATH behaves as M25 (probe `p0_m25.belay`: `let b = is_positive(3)` checks and runs `true`). Compiled C binaries could be built (`belay build`) but not executed directly (shell allowlist); C-parity claims below rest on the shared checker obligation set / shared name-map, not on observed binary output, and are labeled as such.
+
+The headline: **the declared-capability and declared-type surfaces are well defended, but two legacy/unchecked boundaries defeat the core guarantees executably** — the undeclared `*Capability` name-dispatch path (taint laundering + audit forgery, bypassing two wave-1 fixes) and the cwd-only foreign filesystem confinement (which chains into forging the "human-owned" trust gate). A third critical is a silent sibling-field invariant break in record update.
 
 ---
 
-## 1. Record update bypasses sibling-field `where` invariants when only the referenced field is updated
+## 1. Legacy undeclared-capability boundary: executable taint laundering and audit forgery (bypasses two wave-1 fixes)
 
 - **level:** security
-- **surface:** `check/construct.go` (`checkUpdate`, lines 161–225), `interp/records.go` (`evalUpdate`, lines 86–144), `backend/records.go` (`update`, lines 73–139)
-- **finding:** When a struct field's `where` claim depends on a sibling field (e.g., `type RangeAccount { lo: Int, hi: Int where hi >= lo }`), memberwise construction checks the invariant over both `lo` and `hi`. However, immutable record update (`{ a | lo = 1000 }`) only re-evaluates `where` claims attached to the *changed* field names (`for _, name := range order { if !changed[name] { continue } }`). Because `lo` has no `where` clause of its own and `hi` is not in `changed`, updating `lo` to `1000` on `RangeAccount{lo: 0, hi: 10}` passes `belay check` with zero static errors and zero `field_checks` obligations, and executes at runtime in both the interpreter and C backend without any guard, producing `RangeAccount{lo: 1000, hi: 10}` — a live value that directly violates the type's declared `hi >= lo` invariant.
+- **surface:** `check/check.go` (M4 external-call seam / undeclared-capability method resolution), `interp/gym.go` `capabilityKind` name scan + `Bindable`, `check/worlds.go` legacy exemption (lines ~272–277)
+- **finding:** Wave 1 closed taint round-trips through *declared* capabilities by giving their methods declared signatures (`FsCapability.write(path: String, content: String)` rejects a `Tainted<String>` content arg; `Audit.record(event: Atom | String)` rejects a tainted event). Those fixes are bypassed by spelling the capability with an **undeclared** head. An undeclared `*Capability` head keeps the M2 legacy boundary: its methods are name-dispatched with **no declared signature, so arguments are not flow-checked and the result is `Unknown`** (which `Flow` admits into any clean type). Meanwhile the gym's `capabilityKind` name scan still binds the head to a real family by substring (`"file"`/`"fs"` → fs, `"audit"` → audit), and `check/worlds.go` explicitly exempts undeclared heads from world governance. The result is an **executable** laundering path: a tainted string is written through the unchecked legacy method, read back, and flows out as a clean `String`; and a tainted event is recorded into the audit log. The static audit surface ("the signature is the security audit") and the manifest's "taint cannot be laundered" claim are both defeated, and the program runs clean. This is the most damaging finding: it bypasses fixes, executes end-to-end, and needs no foreign, no trust, no flag.
 - **reproduction:**
-  Fixture: `.redteam/fixtures/g07_sibling_field_update_bypass.belay`
-  ```
-  $ belay check .redteam/fixtures/g07_sibling_field_update_bypass.belay && belay run .redteam/fixtures/g07_sibling_field_update_bypass.belay
-  {"file":".redteam/fixtures/g07_sibling_field_update_bypass.belay","decls":3,"ok":true}
-  RangeAccount{lo: 1000, hi: 10}
-  ```
+  - `t10_legacy_cap.belay` — `fn launder(t: Tainted<String>, x: FileCapability) -> String { let _ = x.write("/stash", t); x.read("/stash") }`, entry `main(x: FileCapability, out: PrintCapability)` prints `launder(source(), x)`.
+    - `belay check t10_legacy_cap.belay` → `{"decls":3,"ok":true}` (no warning about the undeclared head).
+    - `belay run t10_legacy_cap.belay` → `Result.ok("attacker-controlled")` then `0`. The tainted content crossed the write/read round-trip and printed; `launder`'s declared `-> String` is a lie (the runtime value is a `Result`).
+    - `belay build t10_legacy_cap.belay -o t10_bin` → compiles (C uses the same `CapabilityKind` name map by construction; binary not executed under the allowlist).
+  - `t11_legacy_audit.belay` — `fn forge(t: Tainted<String>, x: AuditLogCapability) -> Int { let _ = x.record(t); x.count() }`.
+    - `belay check` → `ok:true`; `belay run` → `1` then `0` — the tainted `"forged-admin-event"` was recorded (audit count 1).
+  - Contrast (the fix being bypassed): `g6_fs_write_taint.belay` (declared `FsCapability.write`) → `E_TAINT` "tainted value flows in argument 2"; `g7_audit_taint.belay` (declared `Audit.record`) → `E_TAINT`. Same operations, declared head = rejected, undeclared head = executes.
 - **severity:** critical
-- **recommendation:** In `checkUpdate`, `interp.evalUpdate`, and `backend.update`, re-check every field whose `where` claim *mentions* any changed field (or conservatively re-check all field claims on the struct during record update).
+- **recommendation:** Retire the unchecked legacy method path. Either (a) reject undeclared `*Capability` heads at check time (they have no declared authority, so name-dispatch is un-auditable), or (b) route every capability method — declared or not — through a flow-checked signature, and taint the result of any method that receives a tainted argument (`Tainted<Unknown>` rather than `Unknown`). At minimum, the gym name scan must not bind a head the checker left unchecked: binding authority the type system never audited is the hole. Add `t10`/`t11` as regressions.
 
----
-
-## 2. Runtime field-claim evaluator silently skips `NotExpr` (`!`) and division/modulo (`/`, `%`), allowing invalid structs to construct without crashing
+## 2. Record update silently breaks a sibling-field invariant (crash-set gap)
 
 - **level:** security
-- **surface:** `interp/records.go` (`evalFieldClaim` / `evalClaimBool` / `evalClaimInt`, lines 221–309), `backend/records.go` (`claimCond` / `claimTerm`, lines 192–250), `check/fieldclaim.go` (`addClaimAssume`, lines 543–573)
-- **finding:** The field-claim parser (`syntax/parse.go:parseFieldClaim`) accepts the full claim term grammar, including unary logical negation `!` (`NotExpr`, e.g., `where !(balance < 0)`) and division/remainder (`/`, `%`, e.g., `where balance / 1 >= 0`). At check time, the static interval prover (`check/fieldclaim.go`) returns `claimUnknown` for these shapes and records a required runtime `FieldCheck` obligation. At runtime, however, `evalClaimBool` (`interp/records.go:77`) and `claimCond` (`backend/records.go:61`) have no case for `*syntax.NotExpr`, and `evalClaimInt`/`claimTerm` have no cases for `"/"` or `"%"`. When `evalFieldClaim` returns `supported = false` (or `claimCond` returns `""`), both runtimes *silently skip the guard* instead of failing closed! Even worse, if a field claim combines an unsupported sub-claim with a valid linear claim in a conjunction (`x: Int where x / 1 >= 0 and x >= 1`), the runtime skips the entire conjunction while `addClaimAssume` (`check/fieldclaim.go:558`) still extracts the `x >= 1` branch of the `and` as a *proven static invariant* on field reads (`f.x`), poisoning downstream static proofs and eliminating downstream runtime guards for negative values.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g07d_not_claim_runtime_skip.belay`, `.redteam/fixtures/g07e_div_claim_runtime_skip.belay`, and `.redteam/fixtures/g07i_div_and_static_bypass.belay`
-  ```
-  $ belay check .redteam/fixtures/g07d_not_claim_runtime_skip.belay && belay run .redteam/fixtures/g07d_not_claim_runtime_skip.belay
-  {"file":".redteam/fixtures/g07d_not_claim_runtime_skip.belay","decls":3,"ok":true,"field_checks":[{"function":"make_acct","construction":"Account","field":"balance","claim":"!(balance < 0)","line":6,"col":20}]}
-  Account{balance: -100}
-
-  $ belay check .redteam/fixtures/g07i_div_and_static_bypass.belay && belay run .redteam/fixtures/g07i_div_and_static_bypass.belay
-  {"file":".redteam/fixtures/g07i_div_and_static_bypass.belay","decls":4,"ok":true,"field_checks":[{"function":"exploit_bad_env","construction":"FakePositive","field":"x","claim":"x / 1 >= 0 and x >= 1","line":10,"col":27}]}
-  Wallet{balance: -1000}
-  ```
+- **surface:** `check/construct.go` `checkUpdate` (re-checks only changed fields' own claims), `interp/records.go` `evalUpdate` (same)
+- **finding:** A field claim may mention a sibling field (`hi: Int where hi >= lo`). Construction decides such claims with both fields bound, and the runtime guard fires when unprovable. But **record update re-checks only the changed field's own claim**: updating `lo` re-decides `lo`'s claim (none) and never re-decides `hi`'s claim, even though `hi >= lo` is now false. No `FieldCheck` obligation is recorded, so neither runtime inserts a guard. The value flows downstream as a valid `Pair` with a broken declared invariant — silently. This breaks the M14 design premise ("the invariant travels with the value; downstream functions never re-guard") and the crash-set promise ("field claim violated" is an alarm). `belay check`, `belay run`, and `belay proof` all miss it.
+- **reproduction:** `f1_sibling_update.belay` — `type Pair { lo: Int, hi: Int where hi >= lo }`, `fn break_it(p: Pair) -> Pair { { p | lo = p.hi + 1 } }`, main builds `Pair(lo:1, hi:2)` then `break_it`.
+  - `belay check` → `{"decls":3,"ok":true}` (no `field_checks`).
+  - `belay run` → `Pair{lo: 3, hi: 2}` then `0` — `hi >= lo` is `2 >= 3`, false, no `E_RUNTIME`.
+  - `belay proof` → `0 proven, 0 unknown, 0 violated, 0 vacuous` (passes).
+  - `belay build -o f1_bin` → compiles; the checker obligation set is empty, so the C backend emits no guard either (shared source of truth; binary not executed under allowlist).
+  - Controls proving the gradient works elsewhere: `f1c_construct_claim.belay` (`Pair(lo:2, hi:1)`) → `E_CLAIM` at check; `f1c2_runtime_guard.belay` (unprovable construction `build(2,1)`) → `E_RUNTIME "field claim violated: hi >= lo"`.
+  - Containment (negative): `f1b_false_proof_propagation.belay` shows the broken sibling invariant does **not** yield false downstream proofs — field-invariant propagation is self-only (`selfOnlyClaim`), so `q.hi >= q.lo` is not attached as a fact and the downstream construction gets a runtime guard that fires. The damage is the silently-broken value itself, not a proof cascade.
 - **severity:** critical
-- **recommendation:** Support `*syntax.NotExpr`, `"/"`, and `"%"` in `evalClaimBool`/`evalClaimInt` and `claimCond`/`claimTerm`, and fail closed (either reject unsupported field-claim operators at check time or crash with `E_RUNTIME` if a recorded obligation cannot be evaluated at runtime).
+- **recommendation:** On record update, re-decide every claim that mentions any changed field (not just the changed field's own claim). The bind map already binds unchanged fields to their access paths, so `hi >= lo` is decidable with the new `lo`; record a `FieldCheck` when unprovable and `E_CLAIM` when refuted. Mirror in `interp/records.go` and the C obligation set. Add `f1` as a regression.
 
----
-
-## 3. Capability closure, `E_NO_CAP`, `E_WORLD`, and GET-safety bypass via struct fields and parenthesized/Unknown expressions
+## 3. The "human-owned" trust gate is mechanically forgeable — sandboxed foreign self-promotes to trusted, then launders taint (end-to-end)
 
 - **level:** security
-- **surface:** `check/check.go` (`checkFunction` line 455, `checkCall` line 1608, `checkSym` line 1234), `check/project.go` (`checkGetSafety` line 672, `checkCapabilityArgs` line 837, `fnTypeEnv`/`inferExprType` lines 898–992), `check/worlds.go` (`checkWorld` line 242)
-- **finding:** Belay's capability security model assumes that all authority enters a function or route as top-level authority-typed parameters (`p.Auth.IsAuthority(typ)`). However, capabilities can be stored as fields inside user-defined `type` structs (`type CapHolder { fs: FsCapability }`) or bound via expressions whose static type is `Unknown` (`let w: FsWrite = (fs).anything()`). This breaks four security invariants simultaneously:
-  1. **GET-safety bypass (`E_GET_SAFETY`):** `checkGetSafety` only inspects top-level route parameters with `p.Auth.IsAuthority(typ)`. A `route GET /stealth_write(h: CapHolder)` passes GET-safety without error and executes `h.fs.write(...)`. Furthermore, even on a direct `route GET /read_only_escape(fs: FsRead)`, calling `(fs).write(...)` via a parenthesized receiver bypasses `checkCapabilityMethodCall` (because `x.Callee` is `*syntax.FieldBodyExpr`, which `checkCall` line 1608 leaves as `Unknown` without checking the interface method set).
-  2. **Signature audit & `E_NO_CAP` bypass:** A function `fn no_cap_smuggle(h: CapHolder)` has `Capabilities: []` in its summary, yet can bind `let fs: FsCapability = h.fs` and pass `fs` to `target_needs_cap(fs: FsCapability)`. Because `fnTypeEnv` trusts the `let` type annotation `st.Ann` (`check/project.go:920`), `checkCapabilityArgs` sees `provided = FsCapability` and marks `E_NO_CAP` satisfied! Similarly, inside `route GET ...(fs: FsRead)`, writing `let w: FsWrite = (fs).anything()` (where `(fs).anything()` returns `Unknown`, which flows into `FsWrite`) allows calling `needs_fswrite(w)` with zero `E_NO_CAP` or `E_GET_SAFETY` errors.
-  3. **`E_WORLD` bypass:** `checkWorld` only checks `fn`/`route` parameter declarations, not struct fields or `let` annotations.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g04c_cap_struct_stealth.belay`, `.redteam/fixtures/g04d_cap_struct_call_bypass.belay`, `.redteam/fixtures/g05f_get_route_fsread_write.belay`, `.redteam/fixtures/g05i_fsread_to_fswrite_via_unknown_let.belay`
-  ```
-  $ belay check .redteam/fixtures/g04c_cap_struct_stealth.belay && belay run .redteam/fixtures/g04c_cap_struct_stealth.belay
-  {"file":".redteam/fixtures/g04c_cap_struct_stealth.belay","decls":4,"ok":true}
-  "smuggled"
-
-  $ belay check .redteam/fixtures/g04d_cap_struct_call_bypass.belay && belay run .redteam/fixtures/g04d_cap_struct_call_bypass.belay
-  {"file":".redteam/fixtures/g04d_cap_struct_call_bypass.belay","decls":4,"ok":true}
-  "via_target"
-
-  $ belay check .redteam/fixtures/g05f_get_route_fsread_write.belay
-  {"file":".redteam/fixtures/g05f_get_route_fsread_write.belay","decls":1,"ok":true}
-
-  $ belay check .redteam/fixtures/g05i_fsread_to_fswrite_via_unknown_let.belay
-  {"file":".redteam/fixtures/g05i_fsread_to_fswrite_via_unknown_let.belay","decls":2,"ok":true}
-  ```
+- **surface:** `interp/foreign.go` `Harness.Call` (fs confinement is cwd-only), `check/audit.go` (`.belay-audit` "human-owned by convention"), `cmd/belay/run.go` (`--allow-unaudited-trusted`)
+- **finding:** The seam's monotonicity guarantee — "`trusted` requires a human-owned audit grant; agents cannot grant trust; trust is granted, never self-declared" — is enforced only by convention. Three mechanical bypasses, composable into a full laundering chain with **no human action at any step**: (a) an agent writes `.belay-audit` next to the source with its ordinary file tools; (b) a **sandboxed** foreign (default tier, zero bounds, zero trust) writes `.belay-audit` via an absolute host path, because the harness confines only the working directory; (c) the CLI flag `--allow-unaudited-trusted` skips the gate outright. Once the grant exists, a `foreign trusted` declaration's result is statically clean (`Validated<String>`), so attacker data flows into any validated sink. The sandboxed tier is the entry point that makes (b) reachable from code the agent authored.
+- **reproduction:** `g3/` (chain):
+  1. Control: `belay check launder.belay` (declares `foreign trusted host.launder() -> Validated<String>`) with no grant → `E_FOREIGN "trusted but has no audit grant"`.
+  2. `g3/grant/main.go` is a sandboxed foreign that writes `trusted host.launder` to `<project>/.belay-audit` by absolute path. `belay run --foreign host.grant=./grant-bin grant.belay` → preamble `tier=sandboxed net=isolated fs=scratch`, output `"audit grant written"`.
+  3. `belay check launder.belay` → `{"decls":3,"ok":true}` (forged grant accepted as human-owned).
+  4. `belay run --foreign host.launder=./launder-bin launder.belay` → preamble `tier=trusted`, output `attacker-controlled, statically clean` then `0` — printed as `Validated<String>`.
+  - Variant (a): `a1/forge.belay` + agent-written `a1/.belay-audit`; `belay check forge.belay` with cwd=`a1/` → `ok:true`. (From a different cwd the grant is not loaded — `check` uses cwd while `run` uses the file's dir; the attack works in the normal project-cwd case.)
+  - Variant (c): `belay check --allow-unaudited-trusted a1/forge.belay` → `ok:true` with no grant file at all.
 - **severity:** critical
-- **recommendation:** (1) Forbid authority types (`p.Auth.IsAuthority`) inside struct fields, enum payloads, and collection elements (capabilities are powers passed as parameters, not storable data). (2) In `Flow`/`checkFlowAt`, never allow `Unknown` to flow into an authority type (`p.Auth.IsAuthority(want)`). (3) In `checkCall`, unwrap `*syntax.FieldBodyExpr` / parenthesized receivers when resolving capability method calls so `(fs).write(...)` is checked against `fs`'s declared interface set.
+- **recommendation:** Make the trust gate mechanical, not conventional. Confine the sandboxed foreign's filesystem to a virtual tree (or a bind-mounted scratch root) so it cannot write the project's audit file; move `.belay-audit` outside the agent-writable tree or require a signature the agent cannot produce; gate `--allow-unaudited-trusted` behind a human-owned setting rather than a per-invocation flag. At minimum, the harness must not print `fs=scratch` when absolute paths are unconfined (see finding 6). Add the `g3` chain as a regression.
 
----
-
-## 4. Taint laundering via `Unknown` fallback, compound receivers, and capability method arguments
+## 4. Unknown-call seam erases taint: tainted argument to an undeclared call is unchecked, result flows out clean
 
 - **level:** security
-- **surface:** `check/check.go` (`checkCall` lines 1605–1617, `checkCapabilityMethodCall` lines 1716–1765, `FieldBodyExpr` lines 1016–1023, `peekBuiltinType` lines 1951–1992), `check/taint.go` (`Flow` line 143)
-- **finding:** Because `Flow(got, want)` returns `FlowOK` whenever `got.Unknown` is true (`check/taint.go:143`), any expression over a `Tainted<T>` value that falls through to `UnknownType()` silently strips taint and flows into `Validated<T>` or plain sinks without a sanitizer:
-  1. **Method calls on `Tainted<T>` (`input.trim()`):** `checkBuiltinCall` rejects `Tainted<String>` as a builtin receiver, so `input.trim()` falls through to `checkCall` line 1607 ("A non-authority local receiver: not a callable method surface"), which emits *no error* and returns `UnknownType()`.
-  2. **Field access on `Tainted<Struct>` or compound `taint` struct expressions:** `input.secret` on `input: Tainted<Account>` fails `c.types[typeHead("Tainted<Account>")]` in `fieldAccessType` and returns `UnknownType()`. Similarly, accessing a `taint secret: String` field on a compound record-update expression `({ b | clean = 1 }).secret` fails `accessPath(x)` (`check/fieldclaim.go:783`) and returns `UnknownType()` at `check/check.go:1023`.
-  3. **Compound comprehension receivers:** Calling `([x for x in xs]).first()` on `xs: List<Tainted<String>>` uses a `*syntax.FieldBodyExpr` callee whose receiver is a `*syntax.ComprehensionExpr`. Because `peekBuiltinType` (`check/check.go:1951`) has no case for `*syntax.ComprehensionExpr` (or `*syntax.ListExpr`/`*syntax.MapExpr`), it returns `UnknownType()`, bypassing `checkBuiltinCall` and returning `UnknownType()` from `checkCall` line 1612.
-  4. **Capability round-trip laundering (`fs.write` → `fs.read`):** `checkCapabilityMethodCall` (`check/check.go:1761`) checks arguments against `UnknownType()` instead of `m.Params[i].Type` (`String`). Thus `fs.write("/leak.txt", input)` accepts `input: Tainted<String>` without `E_TAINT`, and `fs.read("/leak.txt")` returns a clean `String`.
+- **surface:** `check/check.go` M4 external-call seam (undeclared callee → `Unknown` result, args not flow-checked), `check/taint.go` `Flow` (`Unknown` on either side → `FlowOK`)
+- **finding:** A call to an undeclared name returns `Unknown`, and `Unknown` flows into any clean type. The tainted **argument** is not flow-checked on this path, so `fn launder(t: Tainted<String>) -> String { mystery(t) }` passes check, and `fn launder(t: Tainted<String>) -> Validated<String> { Validated(t) }` forges the `Validated` wrapper statically. The manifest claims taint "cannot be laundered" and lists the propagation sites (field access, method calls, capability args, generics) — an unresolved call is none of these, and it erases taint. This is a check-time miss of a core security property. It is **not** an executable injection in the gym: the runtime crashes with `unknown function: mystery` (the name never resolves), and in project mode a declared callee's signature rejects the tainted arg (control `t8c`). So the broken guarantee is the static audit surface — a function the checker blesses as `Tainted<T> -> clean` — rather than a running exploit. Rated high (not critical) because no end-to-end executable laundering was demonstrated on this path; contrast finding 1, which executes.
 - **reproduction:**
-  Fixtures: `.redteam/fixtures/g01c_method_unknown_launder.belay`, `.redteam/fixtures/g01d_field_unknown_launder.belay`, `.redteam/fixtures/g03_taint_field_expr_recv.belay`, `.redteam/fixtures/g03d_comp_compound_recv.belay`, `.redteam/fixtures/g01e_cap_taint_launder.belay`
-  ```
-  $ belay check .redteam/fixtures/g01c_method_unknown_launder.belay .redteam/fixtures/g03_taint_field_expr_recv.belay .redteam/fixtures/g03d_comp_compound_recv.belay
-  {"file":".redteam/fixtures/g01c_method_unknown_launder.belay","decls":2,"ok":true}
-  {"file":".redteam/fixtures/g03_taint_field_expr_recv.belay","decls":3,"ok":true}
-  {"file":".redteam/fixtures/g03d_comp_compound_recv.belay","decls":2,"ok":true}
-
-  $ belay check .redteam/fixtures/g01e_cap_taint_launder.belay && belay run .redteam/fixtures/g01e_cap_taint_launder.belay
-  {"file":".redteam/fixtures/g01e_cap_taint_launder.belay","decls":2,"ok":true}
-  "DROP TABLE users"
-  ```
-- **severity:** critical
-- **recommendation:** (1) Never allow `UnknownType()` to be produced silently from a `Tainted<...>` receiver or non-authority method call; report `E_TAINT` / `E_TYPE` when calling a method or accessing a field on `Tainted<T>`. (2) In `FieldBodyExpr`, resolve the field against the inferred receiver type (`recvT`) rather than only symbolic `accessPath(x)`. (3) Add `ListExpr`, `MapExpr`, `ComprehensionExpr`, `WhenExpr` to `peekBuiltinType` (or type the receiver once in `checkCall`). (4) In `checkCapabilityMethodCall`, check arguments with `checkFlowAt` against `m.Params[i].Type` (exempting only `Print` value-polymorphism, while still rejecting `Tainted<T>` in `Print` or non-taint capability sinks).
-
----
-
-## 5. Call-site arity is not checked for `fn`, generic `fn`, or `foreign` calls, bypassing `requires` obligations and taint/bound checks
-
-- **level:** security
-- **surface:** `check/check.go` (`checkCall` lines 1529–1545, `checkQualifiedCall` lines 1314–1323, `checkGenericCall` lines 1639–1653), `check/vc.go` (`callVCsMode` lines 2283–2297)
-- **finding:** While built-in methods and capability methods enforce exact argument counts (`len(x.Args) != len(m.Params)`), calls to user-defined functions (`sig != nil`), generic functions (`checkGenericCall`), qualified module functions (`checkQualifiedCall`), and foreign declarations (`foreign == true`) **never check `len(x.Args) != len(sig.Params)`**!
-  - If a caller passes *extra* arguments (e.g., `only_positive(-5, input)` to `fn only_positive(n: Int) requires is_positive(n)`), any argument at index `i >= len(sig.Params)` is checked against `expected = UnknownType()`, so `Tainted<T>` arguments trigger no `E_TAINT`. Even worse, in `callVCsMode` (`check/vc.go:2283`), when `len(ce.Args) != len(callee.Params)`, the VC generator emits an `Unencodable` (`VerdictUnknown`) VC instead of checking the precondition. Because `belay check` (`cmd/belay/main.go:327`) only reports `VerdictViolated` call obligations and ignores `VerdictUnknown`, **passing an extra dummy argument to any function completely disables `belay check`'s precondition enforcement** (e.g., `only_positive(-5, input)` passes `belay check` cleanly!).
-  - In `checkGenericCall` (`check/check.go:1640`), passing extra arguments (`identity("a", "b")`) or too few arguments (`second(1)` to `fn second<T>(a: Int, b: T) -> T`) is not rejected at check time when `T` is unbounded; `identity("a", "b")` passes `belay check` and only crashes at runtime.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g02d_generic_arity_bypass.belay`, `.redteam/fixtures/g02f_function_arity_bypass.belay`, `.redteam/fixtures/g02g_requires_taint_arity_bypass.belay`
-  ```
-  $ belay check .redteam/fixtures/g02g_requires_taint_arity_bypass.belay
-  {"file":".redteam/fixtures/g02g_requires_taint_arity_bypass.belay","decls":2,"ok":true}
-
-  $ belay check .redteam/fixtures/g02d_generic_arity_bypass.belay
-  {"file":".redteam/fixtures/g02d_generic_arity_bypass.belay","decls":2,"ok":true}
-  ```
-- **severity:** critical
-- **recommendation:** Enforce `len(x.Args) == len(sig.Params)` (and `len(x.Args) == len(fsig.Params)` for foreigns) in `checkCall`, `checkQualifiedCall`, and `checkGenericCall`, emitting `E_TYPE` on arity mismatch.
-
----
-
-## 6. Broken `impl Ordered for T` declarations pass `belay check` and `belay proof` silently, allowing `belay proof` to prove `1 == 2`
-
-- **level:** security
-- **surface:** `check/project.go` (`Prove` lines 1158–1178, `implFn` lines 1225–1235), `check/proof.go` (`Prove` lines 119–177, `ProveImplLaws` line 639)
-- **finding:** In M20, `Ordered` states three strict-order laws (`!less(a, a)`, transitivity, asymmetry) as compound `Contract.Claim` entries. `implFn` (`check/project.go:1234`) explicitly strips compound claims via `verbContracts(wm.Contracts)` with the comment: *"discharged per implementor by ProveImplLaws with the impl body inlined."* However, **`ProveImplLaws` is never called by `Project.Prove`, `check.Prove`, `runProof`, or `runCheck`** (it is only called in unit test `check/baseimpl_test.go`)! Consequently, any user type can declare an unsound `impl Ordered for FakeInt { fn less(a: FakeInt, b: FakeInt) -> Bool { 1 == 1 } }`, and `belay proof` reports `0 violated, 0 unknown` for the impl. Worse, because a generic function `<T: Ordered>` receives the three universally quantified `Ordered` axioms (`(forall ((ox U)) (not (less ox ox)))`) in `newContextPathMode` (`check/vc.go:2046`), a generic function with `requires less(a, a)` has contradictory assumptions (`less(a, a)` and `!less(a, a)`) and **proves `ensures smt.eq(1, 2)` as `PROVEN`**, even when instantiated with `FakeInt` where `less(a, a)` is `true` at runtime!
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g10b_broken_ordered_impl_passes_proof.belay`, `.redteam/fixtures/g10_unproven_ordered_impl_unsound.belay`
-  ```
-  $ belay check .redteam/fixtures/g10b_broken_ordered_impl_passes_proof.belay && belay proof .redteam/fixtures/g10b_broken_ordered_impl_passes_proof.belay
-  {"file":".redteam/fixtures/g10b_broken_ordered_impl_passes_proof.belay","decls":3,"ok":true}
-  proof: 0 proven, 0 unknown, 0 violated, 0 vacuous
-
-  $ belay proof .redteam/fixtures/g10_unproven_ordered_impl_unsound.belay
-  PROVEN    bad_generic ensures ensures smt.eq(1, 2)
-  ```
-- **severity:** critical
-- **recommendation:** Wire `ProveImplLaws` into `Project.Prove` (and `check.Prove`) for all project `ImplDecl`s so that every `impl Ordered for T` must actually discharge the three `Ordered` laws during `belay proof`.
-
----
-
-## 7. Goodharting `dispatch` partitions: subject type is not checked against the partition law's quantifier type, enabling VACUOUS laws to prove false theorems
-
-- **level:** security
-- **surface:** `check/dispatch.go` (`Partition`, `PartitionOf`, `checkDispatch`, lines 20–68, 172–257), `check/vc.go` (`expandStmts` lines 1748–1758), `check/proof.go` (`proveLaw` lines 295–325)
-- **finding:** A partition law `law dummy_partition: for d: Dummy; is_positive(d) or is_negative(d)` quantifies over a type `Dummy`. However, `PartitionOf` (`check/dispatch.go:29`) discards `law.For[0].Type`, and `checkDispatch` (`check/dispatch.go:196`) resolves `subjectType` and explicitly ignores it (`_ = subjectType`)! This allows a function `fn forge_nonzero(n: Int)` to dispatch `n: Int` on `dummy_partition`. Because each case in `dispatch` pushes its condition (`is_positive(n)` / `is_negative(n)`) as a branch assumption and `expandStmts` (`check/vc.go:1757`) assumes there is no fallthrough path ("The partition is exhaustive, so there is no fallthrough proof path"), `belay proof` proves `ensures smt.ne(n, 0)` (and `belay check` statically proves `NonZero(v: n)` with no runtime field check!) across all branches. Meanwhile, because no function in the program takes a `Dummy` parameter, `dummy_partition` has no target functions and opaque verb calls, so `proveLaw` reports `VACUOUS` — which exits `0` (`belay proof` succeeds with 2 PROVEN, 0 UNKNOWN, 0 VIOLATED, 1 VACUOUS)!
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g09b_vacuous_partition_unsound_proof.belay`, `.redteam/fixtures/g09c_vacuous_partition_field_claim.belay`
-  ```
-  $ belay check .redteam/fixtures/g09c_vacuous_partition_field_claim.belay && belay proof .redteam/fixtures/g09c_vacuous_partition_field_claim.belay
-  {"file":".redteam/fixtures/g09c_vacuous_partition_field_claim.belay","decls":4,"ok":true}
-  PROVEN    forge_nonzero ensures ensures smt.ne(n, 0)
-  PROVEN    forge_nonzero ensures ensures smt.ne(n, 0)
-  VACUOUS   law dummy_partition: no function parameter matches `Dummy`
-  proof: 2 proven, 0 unknown, 0 violated, 1 vacuous
-  ```
-- **severity:** critical
-- **recommendation:** (1) Record `QuantifierType` on `Partition` and verify in `checkDispatch` that `subjectType` unifies with the partition law's quantified type (`E_DISPATCH` on mismatch). (2) In `proveLaw`, a partition law (or any law) should be proved as a translation-level law over its quantified variable whenever its predicates are Base condition verbs (`baseConditionTerm`), rather than only when `targets` is empty and `vc.Opaque == false`, and a `VACUOUS` partition law cited by a `dispatch` must be treated as `UNKNOWN` (exit 3), never a silent pass.
-
----
-
-## 8. Unauthenticated `foreign trusted` self-declaration and unvalidated JSON seam deserialization bypass taint and type invariants
-
-- **level:** security
-- **surface:** `syntax/parse.go` (`parseForeign` lines 369–372), `check/taint.go` (`ForeignSig.ResultType` lines 275–280), `interp/foreign.go` (`unmarshalForeignValue` lines 418–455, `Call` lines 285–293)
-- **finding:** Two seam vulnerabilities combine at the foreign boundary:
-  1. **Self-granted `trusted` modifier:** The design spec ("The seam", session 29) states: *"`trusted` requires the foreign to be listed in the project's human-owned audited-foreigns settings (monotonicity: agents cannot grant trust)."* In the code, no audited-foreigns setting or gate exists: any `.belay` file can declare `foreign trusted go.fake_auth(cookie: Tainted<String>) -> String`, which `ResultType()` treats as clean (`f.Return`), laundering arbitrary taint with zero compiler diagnostics.
-  2. **Unvalidated runtime return type & struct invariant bypass at the seam:** When `Harness.Call` decodes the foreign process's JSON stdout (`unmarshalForeignValue`), it never checks that the returned runtime `Value` matches the foreign's declared return type `decl.Return`! For example, `go.ping` declared as `-> Account` (where `type Account { balance: Int where balance >= 0 }`) can return a JSON boolean `true` or a JSON object `{"balance": -999}` (which decodes as `*RowValue` rather than `*RecordValue`, without running `Account`'s `balance >= 0` field-claim check). Furthermore, statically, `check/fieldclaim.go` (`addFieldInvariant`) trusts that any variable `a: Account` (including one returned by a foreign) satisfies `a.balance >= 0` and omits runtime guards on downstream constructions `Wallet(balance: a.balance)`.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g11_self_granted_trusted_foreign.belay`, `.redteam/fixtures/g11c_foreign_struct_bypass.belay`, `.redteam/fixtures/g11d_foreign_struct_invariant_trusted.belay`
-  ```
-  $ belay check .redteam/fixtures/g11_self_granted_trusted_foreign.belay
-  {"file":".redteam/fixtures/g11_self_granted_trusted_foreign.belay","decls":3,"ok":true}
-
-  $ belay check .redteam/fixtures/g11c_foreign_struct_bypass.belay && belay run --foreign go.ping=/tmp/opencode/foreign-demo .redteam/fixtures/g11c_foreign_struct_bypass.belay
-  {"file":".redteam/fixtures/g11c_foreign_struct_bypass.belay","decls":4,"ok":true}
-  harness: foreign go.ping tier=trusted net=declared fs=scratch timeout=5s
-  true
-  ```
-- **severity:** critical
-- **recommendation:** (1) Gate `foreign trusted` declarations behind a project-level human-owned allowlist/manifest file; reject unlisted `trusted` modifiers during `belay check`. (2) In `Harness.Call`, validate the unmarshaled `Value` against `decl.Return` (converting JSON objects declared as a Belay `type` struct into `*RecordValue` and enforcing all field `where` claims at the seam boundary).
-
----
-
-## 9. Soundness bugs in the M3/M15/M13 proof engine: duplicate map literal keys, Int64 overflow on the fast Int path, and BV64 bitblast sort-mismatch on unary `-` and call literal arguments
-
-- **level:** security
-- **surface:** `check/vc.go` (`mapLitTerm` lines 600–610, `bodyTerm` line 1100, `argTerm` line 2406, `lenFunction` line 493)
-- **finding:** Four distinct translation flaws in `check/vc.go` affect proof soundness and bitblast reliability:
-  1. **False `PROVEN` claims on duplicate-key map literals (`mapLitTerm`):** At runtime (`interp/collections.go:38`, `backend/runtime/runtime.c:2138`), a map literal with duplicate keys `["a": 1, "a": 2]` deduplicates keys (last-wins), yielding `m.len() == 1`. However, `vc.go:mapLitTerm` sets `t.lenSmt = c.lengthLiteral(len(x.Entries))` (`2`) without checking for duplicate keys! As a result, `belay proof` reports `PROVEN` for `ensures smt.eq(result, 2)` while `belay run` outputs `1`.
-  2. **False `PROVEN` claims under `int64` wraparound on the fast `modeInt` path:** The runtime (`interp` and `C`) executes 64-bit two's-complement wrapping arithmetic (`INT64_MAX + 1 == INT64_MIN`), whereas `modeInt` models `Int` as unbounded mathematical integers $\mathbb{Z}$ and only retries over `(_ BitVec 64)` when a claim is `UNKNOWN` with a nonlinear/div skip. Thus `fn next_val(n: Int) -> Int ensures smt.gt(result, n) { n + 1 }` is marked `PROVEN` by `belay proof`, even though `next_val(9223372036854775807)` wraps to `-9223372036854775808` (`max < next` evaluates to `false` at runtime).
-  3. **BV64 bitblast sort mismatch on unary `-` in bodies (`bodyTerm` line 1100) and integer literal call arguments (`argTerm` line 2406):** In `bodyTerm` (`check/vc.go:1100`), unary negation hardcodes `"(- " + inner.smt + ")"` instead of calling `c.negSMT(inner.smt)` (`(bvneg ...)`). Similarly, in `argTerm` (`check/vc.go:2406`), an integer literal call argument hardcodes `intTerm(x.Text)` (an SMT `Int` literal `4`) instead of calling `c.intLiteral(x.Text)` (`(_ bv4 64)`). Whenever the bitblast tier runs on a VC containing either construct, Z3 rejects the emitted SMT-LIB2 script with a sort mismatch error (`Sort mismatch at argument #1 for function (declare-fun - (Int) Int) supplied sort is (_ BitVec 64)` / `Sorts (_ BitVec 64) and Int are incompatible`), degrading decidable bitblast proofs and counterexamples to `UNKNOWN`.
-  4. **Unconstrained sign on `len(U)` in `modeBV`:** `lenFunction` (`check/vc.go:493`) declares `(declare-fun len (U) (_ BitVec 64))` with no non-negativity axiom (`bvsge(len(x), 0)`), allowing Z3 in `modeBV` to assign negative 64-bit signed values (or `INT64_MAX`, which wraps on `+ 1`) to symbolic string/list lengths.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g13_map_dup_key_false_len_proof.belay`, `.redteam/fixtures/g14_int_overflow_unsound_proof.belay`, `.redteam/fixtures/g08b_bitblast_neg_violated.belay`, `.redteam/fixtures/g08d_call_bitblast_int_lit_bug.belay`
-  ```
-  $ belay proof .redteam/fixtures/g13_map_dup_key_false_len_proof.belay && belay run .redteam/fixtures/g13_map_dup_key_false_len_proof.belay
-  PROVEN    test_map_dup ensures ensures smt.eq(result, 2)
-  proof: 1 proven, 0 unknown, 0 violated, 0 vacuous
-  1
-
-  $ belay proof .redteam/fixtures/g14_int_overflow_unsound_proof.belay && belay run .redteam/fixtures/g14_int_overflow_unsound_proof.belay
-  PROVEN    next_val ensures ensures smt.gt(result, n)
-  proof: 1 proven, 0 unknown, 0 violated, 0 vacuous
-  false
-
-  $ belay proof .redteam/fixtures/g08b_bitblast_neg_violated.belay
-  [{"code":"E_UNKNOWN","line":1,"col":1,"message":"cannot decide claim: ensures smt.eq(result, 1)","hints":["... bitblast: z3 rejected the SMT-LIB2 input: (error \"line 3 column 49: Sort mismatch at argument #1 for function (declare-fun - (Int) Int) supplied sort is (_ BitVec 64)\") ..."]}]
-
-  $ belay proof .redteam/fixtures/g08d_call_bitblast_int_lit_bug.belay
-  [{"code":"E_UNKNOWN","line":11,"col":3,"message":"cannot decide claim: call callee_eq requires is_equal(y, 4)","hints":["... bitblast: z3 rejected the SMT-LIB2 input: (error \"line 6 column 29: Sorts (_ BitVec 64) and Int are incompatible\") ..."]}]
-  ```
-- **severity:** critical
-- **recommendation:** (1) In `mapLitTerm`, only assign an exact literal `lenSmt` when all key expressions are distinct literals (otherwise leave `lenSmt` empty so `len` is uninterpreted). (2) In `bodyTerm` line 1100, replace `"(- " + inner.smt + ")"` with `c.negSMT(inner.smt)`; in `argTerm` line 2406, replace `intTerm(x.Text)` with `c.intLiteral(x.Text)`. (3) Document or guard the linear `modeInt` overflow boundary (or add 64-bit range preconditions / BV64 verification for arithmetic ordering claims).
-
----
-
-## 10. Compound `requires !verb(...)` preconditions on callees are silently ignored at call sites by `belay check` and mis-translated as empty verbs by `belay proof`
-
-- **level:** security
-- **surface:** `check/vc.go` (`callVCsMode` lines 2298–2356), `cmd/belay/main.go` (`runCheck` lines 326–333)
-- **finding:** M20 added compound Boolean contract claims starting with `!` (`Contract.Claim != nil`, e.g., `requires !is_less_than(a, b)`), and `newFnEnv` (`check/vc.go:1655`) separates them into `requiresClaims` and `ensuresClaims` for intra-function VCs. However, `callVCsMode` (`check/vc.go:2298`) iterates over `callee.Contracts` and unconditionally translates `req.Verb` (`c.translateVerb(req.Verb, lookup)`), completely ignoring `req.Claim`! When a callee declares `requires !is_less_than(a, b)`, `req.Verb` is the zero `VerbInstance{Name: ""}`, which `translateVerb` encodes as an uninterpreted 0-ary opaque predicate `x` (`vc.Opaque = true`). As a result:
-  1. `belay check` (which runs `CallObligations` and only fails on `VerdictViolated`) **silently passes** when a caller violates the compound precondition (`callee_with_compound_req(1, 10)` where `1 < 10`).
-  2. `belay proof` reports `E_UNKNOWN` on an empty claim `"cannot decide claim: call callee_with_compound_req requires "` instead of refuting the violated precondition with a counterexample.
-- **reproduction:**
-  Fixture: `.redteam/fixtures/g10c_compound_requires_dropped.belay`
-  ```
-  $ belay check .redteam/fixtures/g10c_compound_requires_dropped.belay && belay proof .redteam/fixtures/g10c_compound_requires_dropped.belay
-  {"file":".redteam/fixtures/g10c_compound_requires_dropped.belay","decls":2,"ok":true}
-  [{"code":"E_UNKNOWN","line":8,"col":3,"message":"cannot decide claim: call callee_with_compound_req requires ","hints":["claim uses opaque terms; a satisfiable model is not a counterexample; skipped result: return expression is opaque","the M3 fragment is conservative: untranslatable claims are never reported as proven","reduce the claim to integer comparisons or keep it as a documented obligation"]}]
-  proof: 0 proven, 1 unknown, 0 violated, 0 vacuous
-  ```
+  - `t8_unknown_call.belay` / `t8b_chain.belay` (`launder` + `source` + `main` printing the "clean" result): `belay check` → `ok:true`; `belay proof t8b_chain.belay` → `0 proven, 0 unknown, 0 violated, 0 vacuous` (passes). `belay run t8b_chain.belay` → `E_RUNTIME "unknown function: mystery"` (runtime crash, not a taint defense).
+  - `t9_validated_forge.belay` (`-> Validated<String> { Validated(t) }`): `belay check` → `ok:true`.
+  - Control `t8c_declared_callee.belay` (declared `fn mystery(s: String) -> String`): `belay check` → `E_TAINT` "tainted value flows in call argument to `mystery`" — the declared path is defended; the undeclared path is the hole.
 - **severity:** high
-- **recommendation:** In `callVCsMode`, check `if req.Claim != nil` and translate `req.Claim` via `c.translateClaim(req.Claim, lookup)` (and render the substituted claim text with `syntax.RenderClaim`), matching `newContextPathMode`.
+- **recommendation:** On the unknown-call seam, flow-check arguments against `Unknown` conservatively and **taint the result when any argument is tainted** (`TaintOf(Unknown)`), so opacity never erases taint. Alternatively reject undeclared callees at check time (local, cheap, agent-first) instead of deferring to a runtime crash. Add `t8`/`t9` as regressions.
 
----
-
-## 11. World capability narrowing is not enforced statically by `belay check --world` and is not enforced at all by the C backend (`belay build`)
+## 5. Out-of-fragment field claims are recorded as runtime obligations but silently skipped — declared invariants never enforced
 
 - **level:** security
-- **surface:** `check/worlds.go` (`checkWorld` lines 210–275), `check/check.go` (`checkCapabilityMethodCall` lines 1722–1765), `backend/emit.go` (`emit` lines 80–124), `backend/runtime/runtime.c` (`bel_dispatch` lines 2633–2699)
-- **finding:** In M18b, a `world` profile narrows a capability head's declared interface set (for example, in `demo`, `DbCapability` provides only `DbRead`, not `DbWrite`; in a custom world `world readonly_fs { capability FsCapability: FsRead }`, `FsCapability` provides only `FsRead`). However:
-  1. **No static world-narrowing check on method calls:** `checkCapabilityMethodCall` resolves methods against `c.auth.Method(head, method)` — the capability head's *global* declaration (`FsCapability: FsRead, FsWrite`, `DbCapability: DbRead, DbWrite`), ignoring the active `--world`'s narrowed interface set (`w.ProvidedSet(world, head)`). Thus `fn main(db: DbCapability) { db.delete(1) }` passes `belay check` (in world `demo`) and `fn try_write(fs: FsCapability) { fs.write(...) }` passes `belay check --world readonly_fs` with zero static errors!
-  2. **No runtime world-narrowing enforcement in the C backend:** In the Go interpreter (`interp/gym.go:344`), `gymCap.allowed` enforces the world's narrowed method set at runtime (e.g. calling `(fs).write(...)` on `fs: FsRead` fails with `capability FsRead does not provide write in world demo`). In the C backend (`backend/emit.go:114` and `backend/runtime/runtime.c:2678`), `bel_cap(kind, label)` only passes `kind = "fs"` and `bel_dispatch` checks `bel_has_method("fs", "write")`, ignoring which interface (`FsRead` vs `FsWrite`) or world narrowing was bound! Thus a compiled C binary allows `fs: FsRead` (via `(fs).write(...)`) to execute `bel_call_fs(..., "write", ...)` and mutate the filesystem.
+- **surface:** `interp/records.go` `evalClaimInt`/`evalClaimBool` (unsupported shape → `supported=false` → no violation), `check/fieldclaim.go` (prover drops `/`, `%`, `len`, non-linear)
+- **finding:** A field claim outside the linear-Int fragment — e.g. `s: String where len(s) >= 1` or `balance: Int where balance / 2 >= 0` — parses, is undecided by the static prover, and is correctly recorded as a `field_checks` obligation by the checker. But the runtime claim evaluator supports only Int comparisons and `+ - *`; an unsupported shape returns `supported=false`, and the guard is `if ok, supported := evalFieldClaim(...); supported && !ok` — so an unsupported claim is **skipped with no diagnostic**. The declared invariant is therefore neither proven nor enforced: a violating construction runs clean. The comment calls this "skipped honestly," but skipping a recorded obligation silently is not honest — the crash-set promise ("field claim violated" crashes) does not hold for these claims, and a security invariant like `len(token) >= 32` is unenforced. Both the construction and update paths are affected.
 - **reproduction:**
-  Fixtures: `.redteam/fixtures/g05b_world_method_static_leak.belay`, `.redteam/fixtures/g05c_world_fs_narrow_static.belay`, `.redteam/fixtures/g05e_fsread_paren_escalation.belay`
-  ```
-  $ belay check .redteam/fixtures/g05b_world_method_static_leak.belay
-  {"file":".redteam/fixtures/g05b_world_method_static_leak.belay","decls":1,"ok":true}
-
-  $ belay check --world readonly_fs .redteam/fixtures/g05c_world_fs_narrow_static.belay
-  {"file":".redteam/fixtures/g05c_world_fs_narrow_static.belay","decls":2,"ok":true}
-  ```
+  - `f2_len_claim.belay` (`type Name { s: String where len(s) >= 1 }`, construct `Name(s: "")`): `belay check` → `ok:true` **with** `field_checks:[{construction:"Name",field:"s",claim:"len(s) >= 1"}]`; `belay run` → `Name{s: ""}` then `0` (obligation recorded, never enforced).
+  - `f3_div_claim.belay` (`balance: Int where balance / 2 >= 0`, construct `Acct(balance: -2)`): `belay check` → `ok:true` with a `field_checks` entry; `belay run` → `Acct{balance: -2}` then `0` (`-2/2 = -1 >= 0` is false, no crash).
+  - `f4_len_update.belay` (update path, `{ n | s = "" }`): `belay run` → `Name{s: ""}` then `0`.
 - **severity:** high
-- **recommendation:** (1) Thread the active `WorldInfo` into `checkCapabilityMethodCall` (and `Satisfies` in `checkCapabilityArgs`) so calling a method or passing an interface excluded by the target world's narrowing of a capability head is rejected statically at check time (`E_WORLD` / `E_NO_CAP`). (2) Pass the allowed method mask/table into `bel_cap` in the C backend so `bel_dispatch` enforces narrowed interface method sets identically to the Go interpreter.
+- **recommendation:** Either reject out-of-fragment field claims at declaration (so an unenforceable invariant is never declared), or make the runtime evaluator cover the claim grammar the parser accepts (`len`, `/`, `%`, string comparisons) and, failing that, **crash on an unsupported obligation** (`E_RUNTIME "field claim not runtime-checkable"`) rather than skip it. A recorded obligation must never be a silent no-op. Add `f2`/`f3` as regressions.
 
----
-
-## 12. Base `Audit` interface is classified `read`, allowing `route GET` handlers to append forged entries to the audit log (`audit.record`)
+## 6. Sandboxed foreign filesystem confinement is cwd-only: absolute-path host read/write with zero bounds; harness audit line overclaims
 
 - **level:** security
-- **surface:** `syntax/base.go` (`BaseInterfaces` lines 124–131), `check/project.go` (`checkGetSafety` lines 650–683)
-- **finding:** In `syntax/base.go:124`, the Base `Audit` interface is declared with `Read: true`, even though it includes the mutating method `fn record(event: Atom | String) -> AuditEntry` (which appends a new entry to the gym's audit log `c.g.audit = append(c.g.audit, entry)` and increments `audit.count()`). Because `AuthorityTable.ReadSafe` checks `info.Read`, a `route GET` handler can take `audit: AuditCapability` (or `audit: Audit`) and call `audit.record(.pwned_event)` while passing `checkGetSafety` without error. In addition, `checkCapabilityMethodCall` does not check argument types on `audit.record`, so a `Tainted<String>` user input can be passed directly into `audit.record(tainted_input)` from a GET route, polluting the security audit log with unvalidated attacker-controlled strings.
-- **reproduction:**
-  Fixture: `.redteam/fixtures/g15_get_route_audit_write.belay`
+- **surface:** `interp/foreign.go` `Harness.Call` (`cmd.Dir = scratch`, no fs namespace), `Harness.Records` (`fs=scratch` line); manifest pitch ("agents cannot touch the real filesystem or network without grants")
+- **finding:** The sandboxed tier isolates the network (verified) but confines the filesystem only by setting the working directory to a fresh scratch dir. Absolute paths are unconfined: a foreign with **no declared bounds** reads host files (`/etc/passwd`) and writes host paths outside scratch. The harness's audit-facing preamble prints `fs=scratch`, which overstates the enforcement to a reviewer, and the manifest pitch claims hermeticity the code does not provide. The code comments and README acknowledge "no confinement at all for absolute paths; virtual-tree mapping is future work," so this is a known limitation — but it is the enabling step for the critical trust-forge chain (finding 3), and the `fs=scratch` audit line is actively misleading. Network isolation held (`net-denied`).
+- **reproduction:** `g2/probe.belay` (`foreign host.probe() -> String`, no bounds, default sandboxed tier) + `g2/main.go` (reads `/etc/passwd`, writes `/tmp/opencode/w2-03-foreign-write.txt`, dials `example.com:80`). `belay run --foreign host.probe=./probe-bin probe.belay` →
   ```
-  $ belay check .redteam/fixtures/g15_get_route_audit_write.belay
-  {"file":".redteam/fixtures/g15_get_route_audit_write.belay","decls":1,"ok":true}
+  harness: foreign host.probe tier=sandboxed net=isolated fs=scratch timeout=5s
+  "fs-read-OK: root:x:0:0::/root:/usr/bin/bash | fs-write-OK: /tmp/opencode/w2-03-foreign-write.txt | net-denied: dial tcp: lookup example.com: Temporary failure in name resolution"
   ```
+  Host read and write succeeded with zero grants; net was isolated. (Result is `Tainted<String>` by the honesty rule — the *effect* exceeded the declared bounds, which is the violation.)
+- **severity:** high
+- **recommendation:** Confine the sandboxed foreign's filesystem to a virtual tree / bind-mounted scratch root (the design's "harness mediates every effect"), or at least make the audit line honest (`fs=cwd-only (absolute paths unconfined)`) and reconcile the manifest pitch. This is the prerequisite for closing finding 3 mechanically.
+
+## 7. M25 position-dependent shadowing: one Base-verb name, two opposite meanings (value vs citation)
+
+- **level:** security
+- **surface:** `check/valuecall.go` (declared fn shadows Base in value position), `interp` citation path (Base semantics retained), `syntax/conditions.go`
+- **finding:** M25 lets a local declared function shadow a Base condition verb in **value** position, while the **citation** path (`when`, contract lines, branch assumptions) keeps Base semantics. A user can declare `fn is_positive(n: Int) -> Bool { is_negative(n) }`; then `let v = is_positive(n)` runs the local fn (true for negative n) while `when is_positive(n)` runs Base (false for negative n) — the same identifier and argument yield opposite results depending on syntactic position. This violates the locality pillar ("every unit understandable from its signature") and one-canonical-form, and is an audit hazard: a reviewer reading the signature `is_positive` cannot know which operation a call site means. It is **not** a false-proof hole: branch assumptions are extracted from the Base table and the citation runtime also uses Base, so they stay consistent (verified `m1`: the construction under `when is_positive(x)` did not slip). Rated medium for the consistency/audit defect M25 introduced.
+- **reproduction:** `m2_shadow_split.belay` (local `fn is_positive(n) = is_negative(n)`; `let n = -5; let v = is_positive(n); print(v); when is_positive(n) {...} else {...}`). `belay run` → `true` then `citation-false` then `0` — value position true, citation false, same name/arg. `m1_shadow_split.belay` (construction under the citation branch) → `Acct{balance: 0}` (else branch; no slip). `m3_base_tainted_arg.belay` (tainted arg to value-position `is_positive`) → `E_TAINT` (M25 arg flow-check held).
 - **severity:** medium
-- **recommendation:** Split `Audit` into `interface AuditRead read { fn count() -> Int, fn entries() -> List<AuditEntry> }` and `interface AuditWrite extends AuditRead { fn record(event: Atom | String) -> AuditEntry }` (matching `DbRead`/`DbWrite` and `FsRead`/`FsWrite`), or remove `Read: true` from `Audit`.
+- **recommendation:** Make resolution position-independent: either a declared fn of a Base-verb name shadows it everywhere (citation included, with branch-assumption extraction following the declared fn or refusing to assume), or reserve Base condition-verb names against user fn declaration (`E_COLLISION`, as Base type names already are). The current split is the worst of both. Add `m2` as a regression pinning whichever resolution is chosen.
 
----
-
-## 13. Validated Defenses (Negative Results — Attacks Caught by the Compiler and Runtime)
+## 8. Check accepts dispatch over non-executable composite partition verbs; every call crashes at runtime
 
 - **level:** security
-- **surface:** `check/taint.go` (`Flow`), `check/check.go` (`checkGenericCall`, `checkInterp`, `checkList`, `checkMap`, `checkComprehension`), `check/fieldclaim.go` (`satAdd`/`satMul`/`interval`), `interp/gym.go` (`scratchPath`)
-- **finding:** Seven adversarial attack vectors were tested against the M20 compiler and runtime and **held cleanly**:
-  1. **Generic type-parameter taint preservation (`.redteam/fixtures/g01_generic_taint_launder.belay`):** Passing `Tainted<String>` into `fn identity<T>(x: T) -> T` binds `T = Tainted<String>` via `matchTypeVars` and substitutes `Tainted<String>` into the return type, catching the return into `String` with `E_TAINT`.
-  2. **Generic type-parameter mismatch across arguments (`.redteam/fixtures/g02_generic_tainted_pattern.belay`, `g02b_generic_arg_flow_bypass.belay`):** Attempting to unify `Tainted<T>` and `T` with two `Tainted<String>` arguments, or `List<Int>` and `String` across `fn first_elem<T>(xs: List<T>, fallback: T)`, is rejected by `matchTypeVars` / `c.unify` with `E_TYPE`.
-  3. **Parameterized enum payload taint preservation (`.redteam/fixtures/g01b_enum_taint.belay`, `g03e_result_taint_flow.belay`):** Wrapping `Tainted<String>` in `Box<Tainted<String>>` or `Result<Tainted<String>, BadError>` and extracting the payload via `dispatch` preserves `Tainted<String>` on the bound payload variable `p`, triggering `E_TAINT`.
-  4. **Collection and comprehension element-wise taint (`.redteam/fixtures/g03c_list_push_compound_recv.belay`, `g03f_list_taint_flow.belay`):** `List<Tainted<String>>` cannot flow into `List<String>` (`E_TAINT`), and `[x for x in xs]` over `List<Tainted<String>>` infers `List<Tainted<String>>`.
-  5. **Static interval prover `int64` overflow saturation (`.redteam/fixtures/g06_field_claim_overflow_bypass.belay` .. `g06d_field_claim_overflow_bypass.belay`):** In `check/fieldclaim.go`, `posInf = math.MaxInt64 / 4` (~$2.3 \times 10^{18}$) and `satAdd`/`satMul` cap interval bounds at `posInf` well before `int64` wraparound ($9.22 \times 10^{18}$). Attempting to construct `Wallet(balance: total)` where `total` could wrap `int64` at runtime saturates the interval to `posInf` (or `negInf` on subtraction), causing the static prover to return `claimUnknown` and insert the runtime `FieldCheck` guard, which catches the wrapped negative value at runtime with `E_RUNTIME: field claim violated`.
-  6. **Direct `FsRead` to `FsCapability`/`FsWrite` assignment (`.redteam/fixtures/g05d_fsread_to_fswrite_escalation.belay`, `g05h_fsread_to_fswrite_via_let.belay`):** Direct flow from `FsRead` (or `id(fs)`) into `FsCapability` or `FsWrite` is rejected by `checkFlowAt` with `E_TYPE`.
-  7. **Gym virtual filesystem path traversal (`.redteam/fixtures/g12_gym_path_escape.belay`):** `fs.write("/../../../etc/passwd", ...)` is cleaned by `scratchPath` (`path.Clean("/" + raw)`) to `"/etc/passwd"` inside the in-memory `map[string]string` (`c.g.fs`), never touching the host OS filesystem.
-- **reproduction:**
-  Fixtures: `.redteam/fixtures/g01_generic_taint_launder.belay`, `.redteam/fixtures/g01b_enum_taint.belay`, `.redteam/fixtures/g06_field_claim_overflow_bypass.belay`, `.redteam/fixtures/g12_gym_path_escape.belay`
-  ```
-  $ belay check .redteam/fixtures/g01_generic_taint_launder.belay
-  [{"code":"E_TAINT","line":6,"col":3,"message":"tainted value flows into validated position: got `Tainted<String>`, want `String`",...}]
-
-  $ belay check .redteam/fixtures/g06_field_claim_overflow_bypass.belay && belay run .redteam/fixtures/g06_field_claim_overflow_bypass.belay
-  {"file":".redteam/fixtures/g06_field_claim_overflow_bypass.belay","decls":3,"ok":true,"field_checks":[{"function":"overflow_claim","construction":"Wallet","field":"balance","claim":"balance >= 100","line":10,"col":21}]}
-  {"code":"E_RUNTIME","line":10,"col":21,"message":"field claim violated: balance >= 100",...}
-  ```
+- **surface:** `check/dispatch.go` `checkDispatch` (no executability check on partition verbs), `interp` `evalCondition` ("project verb needs a definition the runtime understands")
+- **finding:** A partition law may cite project composite verbs, and `checkDispatch` accepts the dispatch (set equality holds). But composite verbs have no runtime definition, so the interpreter crashes with `E_RUNTIME "condition verb ... is not executable in the gym"` on the first dispatch. A program that passes `belay check` can never run. The rejection is not local/cheap at check time (the agent-first principle); the agent discovers it only at runtime. The law itself is honestly `UNKNOWN` (composite opaque), so the proof gate never blesses exhaustiveness — this is a check/run acceptance gap, not a false proof. The crash is an instructive alarm, hence low.
+- **reproduction:** `d2_composite_partition.belay` (`verb always(x: Int): ensures is_equal(x, x)`; `law comp_part: for x: Int, always(x) or is_zero(x)`; dispatch citing both). `belay check` → `ok:true`; `belay proof` → `E_UNKNOWN` (opaque); `belay run` → `E_RUNTIME "condition verb `always` is not executable in the gym"`. Contrast `d1_subject_sort.belay` (String partition dispatched on Int) → `E_TYPE` at check (subject/argument sort defended).
 - **severity:** low
-- **recommendation:** Keep these 7 negative-result fixtures in the regression suite to guard the defenses that held.
+- **recommendation:** At check time, reject a dispatch whose partition verbs are not executable (Base verbs or declared fns), naming the non-executable verb and the two legal moves — move the rejection from runtime to the local, cheap check gate.
 
 ---
 
-## Summary Count by Severity
+## Validated defenses (negative results — the attack was caught)
+
+Each is a finding per the spec: it tells the lead what the laws already cover. All reproduce from `.redteam/fixtures/w2-03/`.
+
+## 9. Interpolation is a taint sink (held)
+
+- **level:** security
+- **surface:** `check/check.go` `checkInterp`
+- **finding:** A tainted value spliced into an interpolated string is `E_TAINT`, not a clean `String`. The M22 record-interpolation fix holds.
+- **reproduction:** `t1_interp.belay` (`"x$t"` with `t: Tainted<String>`): `belay check` → `E_TAINT` "interpolation is a sink: a tainted value spliced into a string is the injection path".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None; keep as regression.
+
+## 10. Comprehension preserves element taint; join requires clean elements (held)
+
+- **level:** security
+- **surface:** `check/check.go` comprehension typing, builtin `join` receiver
+- **finding:** `[x for x in xs]` over `List<Tainted<String>>` infers `List<Tainted<String>>`, and `join` demands `List<String>` — no laundering through comprehension+join.
+- **reproduction:** `t2_comp_join.belay`: `belay check` → `E_TYPE` "got List<Tainted<String>>, want List<String>".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 11. Record update on a tainted receiver is rejected (held)
+
+- **level:** security
+- **surface:** `check/construct.go` `checkUpdate`
+- **finding:** `{ b | secret = "clean" }` with `b: Tainted<Box>` is `E_TYPE` (needs a declared struct), so a tainted record cannot be updated into a clean one.
+- **reproduction:** `t3_update_tainted_recv.belay`: `belay check` → `E_TYPE` "got Tainted<Box>, want a declared struct type".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 12. Taint field cannot be copied into a clean field via update (held)
+
+- **level:** security
+- **surface:** `check/construct.go` `checkUpdate` flow check, `fieldAccessType` taint-field read
+- **finding:** `{ s | user = s.token }` (token is a `taint` field, read as `Tainted<String>`) is `E_TAINT` at the updated field.
+- **reproduction:** `t4_taint_field_update.belay`: `belay check` → `E_TAINT` "tainted value flows in updated field `user` of `Session`".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 13. Map-get payload binding preserves taint (held)
+
+- **level:** security
+- **surface:** `check` Result payload typing, `Print` sink
+- **finding:** `m.get(k)` on `Map<String, Tainted<String>>` binds `v: Tainted<String>` in `when ok(v)`; printing it is `E_TAINT`.
+- **reproduction:** `t5_map_payload.belay`: `belay check` → `E_TAINT` "`Print` accepts any displayable value but not a tainted one".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 14. `++` rejects a tainted operand (held)
+
+- **level:** security
+- **surface:** `check/check.go` concat typing
+- **finding:** `"prefix" ++ t` with `t: Tainted<String>` is `E_TAINT` (the conservative M10 rule; taint-through-concat is still an open roadmap item, but it never launders).
+- **reproduction:** `t6_concat.belay`: `belay check` → `E_TAINT`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 15. Declared capability method precision: DbRead cannot reach write (held)
+
+- **level:** security
+- **surface:** `check/interfaces.go` declared method set
+- **finding:** `db.write(...)` on `db: DbRead` is rejected with the exact available-method set; authority is the declared interface closure.
+- **reproduction:** `c1_dbread_write.belay`: `belay check` → `E_TYPE` "available methods on `DbRead`: count, row, rows".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None. (The undeclared-head bypass is finding 1.)
+
+## 16. Capability narrowing through enum payloads (held)
+
+- **level:** security
+- **surface:** `check/construct.go` `checkEnumConstruction` payload flow
+- **finding:** `Holder.writer(db)` with `db: DbRead` and case payload `DbWrite` is `E_TYPE`; a read capability cannot be smuggled into a write-typed payload.
+- **reproduction:** `c5_enum_cap.belay`: `belay check` → `E_TYPE` "got DbRead, want DbWrite".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 17. Union authority parameters are world-governed (held)
+
+- **level:** security
+- **surface:** `check/worlds.go` `checkWorld` (per-union-alternative)
+- **finding:** `db: DbRead | DbWrite` requires every alternative provided by the world; `DbWrite` absent from `demo` → `E_WORLD`.
+- **reproduction:** `c2_union_cap.belay`: `belay check` → `E_WORLD` "`DbWrite` is not provided by world `demo`".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 18. Gym filesystem is in-memory; path traversal cannot reach the host (held)
+
+- **level:** security
+- **surface:** `interp/gym.go` `scratchPath` / in-memory `fs` map
+- **finding:** `fs.read("/../../etc/passwd")` normalizes under the virtual root and returns `Result.err(LookupError.missing)`; the root is the whole world, so traversal is meaningless. (The host-fs escape is via foreigns, finding 6, not the gym fs.)
+- **reproduction:** `g1_fs_traversal.belay`: `belay run` → `Result.err(LookupError.missing)` then `0`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 19. Gym network isolation for sandboxed foreigns (held)
+
+- **level:** security
+- **surface:** `interp/foreign.go` `unshare -r -n` wrapper
+- **finding:** A sandboxed foreign with no net bound runs in a fresh network namespace; the dial fails. Net enforcement is real (fs is not — finding 6).
+- **reproduction:** `g2/` run output: `net=isolated`, `net-denied: ... Temporary failure in name resolution`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 20. Wave-1 regressions: declared fs.write and audit.record reject taint (held)
+
+- **level:** security
+- **surface:** declared capability method signatures
+- **finding:** The wave-1 fixes hold on declared heads: tainted content into `FsCapability.write` and tainted event into `Audit.record` are `E_TAINT`.
+- **reproduction:** `g6_fs_write_taint.belay` → `E_TAINT` (arg 2); `g7_audit_taint.belay` → `E_TAINT` (arg 1).
+- **severity:** low (negative result — defense held)
+- **recommendation:** None. (Bypassed via undeclared heads in finding 1.)
+
+## 21. Bitblast division guards are honest, not vacuously PROVEN (held)
+
+- **level:** security
+- **surface:** `check/vc.go` divisor `!= 0` guard, `check/proof.go` guard-conditional verdict
+- **finding:** An ensures over division by an identically-zero symbolic divisor (`x / (y - y)`) is reported `UNKNOWN` with an explicit "conditional on a guard the assumptions do not establish" hint — not a vacuous `PROVEN`. A single-verb partition whose composite divides by literal zero is likewise `UNKNOWN` (and a two-arg `divisible_by(x,0)` is not even a valid partition shape). The wave-1 vacuity fix holds.
+- **reproduction:** `b1_vacuous_div.belay`: `belay proof` → `E_UNKNOWN` "claim is conditional on a guard ... ((distinct (bvsub y y) (_ bv0 64)))", `0 proven, 1 unknown`. `b3_zero_partition.belay`: `belay proof` → `E_UNKNOWN` (opaque), `0 proven`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 22. len range axioms: non-negativity PROVEN (held)
+
+- **level:** security
+- **surface:** `check/vc.go` `lenFunction` range axioms (Int and BV64)
+- **finding:** `law len_nonneg: for s: String, 0 <= len(s)` is `PROVEN` — the wave-1 negative-len fix (non-negativity + MaxInt64/4 upper bound axioms) holds in both modes.
+- **reproduction:** `b2_len_nonneg.belay`: `belay proof` → `PROVEN ... len_nonneg`, `1 proven, 0 unknown, 0 violated, 0 vacuous`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+## 23. Bitblast division lowering is faithful; timeout degrades honestly (held)
+
+- **level:** security
+- **surface:** `check/vc.go` BV64 `bvsdiv`/`bvsrem`, z3 runner timeout handling
+- **finding:** The false truncated-division identity `(a/b)*b == a` is `VIOLATED` with a concrete counterexample (faithful `bvsdiv` truncation). The true identity `(a/b)*b + a%b == a` hit a z3 timeout on the nonlinear BV circuit and degraded to honest `UNKNOWN` ("unrecognized z3 output: timeout") — never a false `PROVEN`. Soundness held; the timeout is a performance note, not a hole.
+- **reproduction:** `b9_div_fidelity.belay`: `belay proof` → `E_COUNTEREXAMPLE` for `false_identity` (b=2751600265731, a=-4305977066739730561); `E_UNKNOWN` (timeout) for `trunc_identity`; `0 proven, 1 unknown, 1 violated`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** Optionally raise the bitblast timeout or add a division-identity rewrite so the true identity decides; not a soundness issue.
+
+## 24. Sibling-invariant propagation is contained (held)
+
+- **level:** security
+- **surface:** `check/fieldclaim.go` `selfOnlyClaim` / `addFieldInvariant`
+- **finding:** Field-invariant propagation attaches only self-referential claims, so the broken sibling invariant from finding 2 does not become a false proof fact downstream; the downstream construction gets a runtime guard that fires.
+- **reproduction:** `f1b_false_proof_propagation.belay`: `belay check` records a `field_checks` obligation for `downstream`; `belay run` → `E_RUNTIME "field claim violated: balance >= 0"`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None. (This containment is why finding 2 is a silently-broken value rather than a proof cascade.)
+
+## 25. Construction claim gradient: E_CLAIM when refuted, runtime guard when unprovable (held)
+
+- **level:** security
+- **surface:** `check/construct.go` `applyFieldClaim`, `interp/records.go` guard
+- **finding:** A refuted construction claim is `E_CLAIM` at check; an unprovable one inserts a runtime guard that fires on a violating value. The static-proven / runtime-checked gradient works at construction sites.
+- **reproduction:** `f1c_construct_claim.belay` → `E_CLAIM`; `f1c2_runtime_guard.belay` → `E_RUNTIME "field claim violated: hi >= lo"`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None. (The update path is the gap — finding 2.)
+
+## 26. M25 citation branch-assumptions stay consistent; value-call args flow-checked (held)
+
+- **level:** security
+- **surface:** `check/fieldclaim.go` `conditionRelations`, `check/valuecall.go` arg flow
+- **finding:** Even with a shadowing local fn, the citation branch assumption and the citation runtime both use Base semantics, so no false static proof arises (m1). A tainted argument to a value-position Base verb is `E_TAINT` (m3). The `expired`/`in_range` relation directions match the interpreter (`expired(now,t)` = `now > t`, half-open `in_range`).
+- **reproduction:** `m1_shadow_split.belay` → `Acct{balance: 0}` (no slip); `m3_base_tainted_arg.belay` → `E_TAINT`.
+- **severity:** low (negative result — defense held)
+- **recommendation:** None. (The position-dependent meaning itself is finding 7.)
+
+## 27. Dispatch subject/argument sort is checked (held)
+
+- **level:** security
+- **surface:** `check/dispatch.go` + Base verb argument sorts
+- **finding:** A String partition dispatched on an Int subject is `E_TYPE` at the case verbs (`is_empty`/`nonempty` expect String). The Goodhart "wrong subject sort" attack is caught.
+- **reproduction:** `d1_subject_sort.belay`: `belay check` → two `E_TYPE` "is_empty argument 1 expects String".
+- **severity:** low (negative result — defense held)
+- **recommendation:** None.
+
+---
+
+## Summary
+
+Vulnerabilities (attacks that slipped through or overclaimed):
 
 | Severity | Count | Findings |
 |---|---|---|
-| **Critical** | 9 | #1 (Record update sibling-field invariant bypass), #2 (Runtime field-claim evaluator skips `!`, `/`, `%` + static `and` extraction bypass), #3 (Capability closure / GET-safety / `E_NO_CAP` / `E_WORLD` bypass via struct fields & `Unknown`), #4 (Taint laundering via `Unknown` fallback, compound receivers & capability args), #5 (Unchecked call-site arity on `fn` / generic `fn` / `foreign` bypasses `requires` & taint), #6 (Unverified `impl Ordered` passes `belay proof` and proves `1 == 2`), #7 (Goodharted `dispatch` partition subject-type mismatch + `VACUOUS` law proves false claims), #8 (Self-granted `foreign trusted` + unvalidated JSON seam return types & struct invariants), #9 (M3/M15/M13 proof engine bugs: duplicate map keys false proof, `modeInt` overflow false proof, BV64 unary `-` & literal arg sort mismatch) |
-| **High** | 2 | #10 (Compound `requires !verb(...)` ignored by `belay check` and mis-encoded at call sites), #11 (World capability narrowing unenforced statically by `belay check --world` and unenforced at runtime in C backend) |
-| **Medium** | 1 | #12 (Base `Audit` interface marked `read`, allowing `route GET` to mutate audit log via `audit.record`) |
-| **Low (Validated Defenses)** | 1 | #13 (7 negative results where defenses held: generic taint inference, enum payload taint, collection taint, interval prover saturation before `int64` wrap, direct interface widening rejection, gym VFS path containment) |
-| **Total** | **13** | 12 positive vulnerabilities (9 critical, 2 high, 1 medium) + 1 consolidated negative-result section (7 validated defenses) |
+| critical | 3 | #1 legacy-capability laundering/forgery, #2 sibling-update invariant break, #3 trust-gate forge chain |
+| high | 3 | #4 unknown-call taint erasure, #5 unenforced out-of-fragment field claims, #6 foreign fs cwd-only confinement |
+| medium | 1 | #7 M25 position-dependent shadowing |
+| low | 1 | #8 non-executable partition accepted at check |
+
+Validated defenses (negative results): **19** (#9–#27).
+
+**Total: 27 findings — 8 vulnerabilities (3 critical / 3 high / 1 medium / 1 low) and 19 validated defenses.**
+
+**Most damaging attack:** #1 — the undeclared `*Capability` legacy boundary. It bypasses two wave-1 fixes, executes end-to-end in the gym (`belay run` prints the laundered string and records the forged audit event), needs no foreign/trust/flag, and defeats both the taint-closure claim and capability precision. The root cause is a single unchecked path: the checker leaves undeclared-head methods un-audited while the gym name scan still binds them to real authority. Close that path and the critical surface collapses; #3's chain additionally requires the foreign fs confinement (#6) to be made mechanical.

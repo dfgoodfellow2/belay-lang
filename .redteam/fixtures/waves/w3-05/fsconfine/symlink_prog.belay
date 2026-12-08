@@ -1,0 +1,10 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsWrite, out: Print) -> Int {
+  let w = fs.write("escape-link/inside-opencode.txt", "via symlink")
+  0
+}

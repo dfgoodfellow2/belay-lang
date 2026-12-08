@@ -1,0 +1,10 @@
+world local {
+  fs_root: "./fsroot"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Unit {
+  let n = fs.write("../../dotdot_escape.txt", "pwned via dotdot")
+  out.print("wrote")
+}

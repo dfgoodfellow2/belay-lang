@@ -1,0 +1,12 @@
+fn a(out: PrintCapability) -> Int
+{
+  let u: Unit = out.print("a")
+  1
+}
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let n: String = "a"
+  let t: task = spawner.spawn(n, out)
+  0
+}

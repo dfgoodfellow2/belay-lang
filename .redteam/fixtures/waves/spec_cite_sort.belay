@@ -1,0 +1,8 @@
+fn f(s: String) -> Bool
+{
+  when is_positive(s) {
+    true
+  } else {
+    false
+  }
+}

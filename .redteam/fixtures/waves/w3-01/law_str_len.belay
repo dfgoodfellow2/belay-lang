@@ -1,0 +1,5 @@
+# Non-Int quantifier: a law over a String quantifier must be unsampleable,
+# not silently passed or skipped.
+law str_len:
+  for s: String
+  len(s) == len(s)

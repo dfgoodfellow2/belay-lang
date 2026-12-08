@@ -1,0 +1,16 @@
+interface Alpha {
+  fn f(n: Int) -> Int
+    ensures is_positive(result)
+}
+
+type Box {
+  n: Int
+}
+
+impl Alpha for Box {
+  fn f(n: Int) -> Int
+    requires smt.ge(n, 1)
+  {
+    n
+  }
+}

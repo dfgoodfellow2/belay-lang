@@ -1,0 +1,21 @@
+# Two runnable tasks exercise the scheduler's seeded pick.
+fn a(out: PrintCapability) -> Int
+{
+  let u: Unit = out.print("a")
+  1
+}
+
+fn b(out: PrintCapability) -> Int
+{
+  let u: Unit = out.print("b")
+  2
+}
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let ta: task = spawner.spawn("a", out)
+  let tb: task = spawner.spawn("b", out)
+  let sa: TaskStatus = spawner.poll(ta)
+  let sb: TaskStatus = spawner.poll(tb)
+  0
+}

@@ -1,0 +1,17 @@
+verb is_s_under_t(s: Int, t: Int):
+  ensures is_less_than(s, t)
+
+fn f(s: String, t: String) -> String
+{
+  when is_s_under_t(s, t) {
+    s
+  } else {
+    t
+  }
+}
+
+fn main() -> Int {
+  let r = f("apple", "banana")
+  Print.print(r)
+  0
+}

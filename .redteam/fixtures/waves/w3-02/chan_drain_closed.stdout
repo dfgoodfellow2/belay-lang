@@ -1,0 +1,3 @@
+Result.ok(7)
+Result.err(ChanError.closed)
+0

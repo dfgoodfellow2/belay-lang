@@ -1,0 +1,5 @@
+fn f(n: Int) -> Int
+  requires in_range(value: 0, lo: n, hi: 3)
+{
+  n
+}

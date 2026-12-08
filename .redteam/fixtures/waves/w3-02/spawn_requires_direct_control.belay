@@ -1,0 +1,11 @@
+# Control: the direct call with the same bad argument must be rejected.
+fn guarded(n: Int) -> Int
+  requires is_positive(n)
+{
+  n
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  guarded(0)
+}

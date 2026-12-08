@@ -1,0 +1,15 @@
+# w2-03 f4: the len-claim gap through the UPDATE path.
+type Name {
+  s: String where len(s) >= 1
+}
+
+fn shrink(n: Name) -> Name {
+  { n | s = "" }
+}
+
+fn main(out: PrintCapability) -> Int {
+  let n = Name(s: "ok")
+  let q = shrink(n)
+  let _ = out.print(q)
+  0
+}

@@ -1,0 +1,11 @@
+# w2-03 f1-control: construction-time claim checking must still work.
+type Pair {
+  lo: Int
+  hi: Int where hi >= lo
+}
+
+fn main(out: PrintCapability) -> Int {
+  let p = Pair(lo: 2, hi: 1)
+  let _ = out.print(p)
+  0
+}

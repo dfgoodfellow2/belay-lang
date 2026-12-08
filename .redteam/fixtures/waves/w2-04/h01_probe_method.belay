@@ -1,0 +1,10 @@
+impl DbRead for Int {
+  fn count() -> Int { 42 }
+  fn row(id: Int) -> Result<Row, LookupError> { Result.err(LookupError.missing) }
+  fn rows() -> List<Row> { [] }
+}
+
+fn main() -> Int {
+  let n = 5
+  n.count()
+}

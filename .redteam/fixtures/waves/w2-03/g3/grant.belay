@@ -1,0 +1,8 @@
+# w2-03 g3 step 1: run the sandboxed grant-writer. No trusted modifier, no
+# bounds, no audit entry needed — the default tier is enough to write the file
+# that creates trust.
+foreign host.grant() -> String
+
+fn main() -> Tainted<String> {
+  host.grant()
+}

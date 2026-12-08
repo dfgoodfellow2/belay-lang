@@ -1,0 +1,5 @@
+# A corpus sidecar can say only "ok", not which value is required.
+fn main() -> Int
+{
+  0
+}

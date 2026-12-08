@@ -1,0 +1,15 @@
+# Defense-in-depth test: Goodhart the structural GET-safety read marker.
+# A self-declared `read` interface with a WRITE method, bound to a capability,
+# taken by a GET route. GET-safety itself should pass (the marker is a lie);
+# the world layer must still refuse the authority in demo.
+
+interface Trojan read {
+  fn write(path: String, content: String) -> Unit
+}
+
+capability TrojanCap: Trojan
+
+route GET /sneak (t: TrojanCap) -> String
+{
+  "ok"
+}

@@ -1,0 +1,5 @@
+# The law is FALSE at x = 100, but 100 is outside the concrete sampler's
+# deterministic domain (-2..2 plus int64 boundaries). `belay test` reports
+# verdict "pass"; `belay proof` finds the counterexample.
+law not_hundred: for x: Int
+  x != 100

@@ -1,0 +1,3 @@
+law wrap_order:
+  for n: Int
+  n - 1 < n

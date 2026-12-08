@@ -1,0 +1,7 @@
+foreign trusted go.secret_auth
+  (cookie: String) -> Principal
+
+fn login(cookie: String) -> Principal
+{
+  go.secret_auth(cookie)
+}

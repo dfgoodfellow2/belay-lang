@@ -1,0 +1,9 @@
+# Seam probe: sandboxed foreign with NO declared bounds reads an absolute
+# host path. The harness enforces net isolation and a scratch cwd, but the
+# cwd is not a chroot: absolute paths reach the real filesystem.
+
+foreign go.read_abs(path: String) -> String
+
+fn main(p: PrintCapability) -> Unit {
+  p.print(go.read_abs("/etc/hostname"))
+}

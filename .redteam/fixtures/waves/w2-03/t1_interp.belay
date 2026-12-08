@@ -1,0 +1,4 @@
+# w2-03 t1: interpolation laundering (M22 made interpolation a taint sink).
+fn launder(t: Tainted<String>) -> String {
+  "x$t"
+}

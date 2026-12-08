@@ -1,0 +1,14 @@
+interface Alpha {
+  fn bad() -> Int
+    ensures smt.eq(result, 3)
+}
+
+type Box {
+  n: Int
+}
+
+impl Alpha for Box {
+  fn bad() -> Int {
+    5
+  }
+}

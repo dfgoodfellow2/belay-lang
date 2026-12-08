@@ -1,0 +1,14 @@
+# Runtime half of the overflow-proof attack: inc is PROVEN to satisfy
+# is_less_than(x, result), yet inc(INT64_MAX) wraps to INT64_MIN.
+# No crash: contracts have no runtime guard, so the violated ensures is
+# silent.
+
+fn inc(x: Int) -> Int
+  ensures is_less_than(x, result)
+{
+  x + 1
+}
+
+fn main(p: PrintCapability) -> Unit {
+  p.print(inc(9223372036854775807))
+}

@@ -1,0 +1,3 @@
+fn f(a: Int, b: Int, c: Int) -> Bool {
+  in_range(lo: a, x: b, hi: c)
+}

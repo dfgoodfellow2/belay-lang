@@ -1,0 +1,23 @@
+# Pass 8 — Slot S4: the auth pack's enforcement
+
+Repo `Personal/belay` @ `612e662`; experiments under `/tmp/opencode/pass8-s4/` (fresh binary built). Read `.redteam/pack-ecosystem-redesign.md` §3.8 + the AUTH-1 adaptations (verbs merge project-wide; z3-free provable fragment; declaration-only foreign).
+
+| ID | severity | status | impact | recommendation |
+|---|---|---|---|---|
+| **P8-S4-1** | Info/Doc | CONFIRMED | The AUTH-1 unbound-route refusal is the **built-in route blanket**, not the pack. `checkRoutePolicy` emits `E_NO_IDENTITY` for any non-public route with no `Principal`, before/independent of the pack. A route taking a wrapper record whose only Principal is a field still got `E_NO_IDENTITY`. The pack adds only: (a) the `E_TYPE` from `student_report`'s `Principal<Student>|Principal<Teacher>` parameter, (b) the re-proved `r == r` law, (c) the verbs/vocabulary. | Say the blanket rule is built-in and the pack adds the type seam — the AUTH-1 test comment "the pack's own flagship intent enforced structurally" overstates. |
+| **P8-S4-2** | Low/Doc | CONFIRMED | **The law is about binding, not scoping.** Teacher principal reading an arbitrary student id: green. Any authenticated Principal satisfies `requires lawful_student_data_access(p,id)` — it is an **opaque Bool citation** (`addContractAssume` drops non-linear verbs), never enforced at check or run; `student_report`'s body ignores `p`. | Document the boundary explicitly and/or add a real scope check if per-record scoping is promised. |
+| **P8-S4-3** | Low/Info | CONFIRMED | Wrapper types are not tracked: an embedded Principal (`type Wrap { p: Principal<Student> }`) is refused `E_NO_IDENTITY` even though identity is present. Fails closed (not a dodge) — a conservative false positive. Generic `type Box<T>` unparseable; `type P = Principal<Student>` aliases unsupported — no alias/wrapper bypass. | Note as a known conservative limitation; consider tracking embedded Principals later. |
+| **P8-S4-4** | Info | CONFIRMED | Cannot shadow the sealed type: `type Principal { id: Int }` → `E_COLLISION` (reserved Base name) + `E_TYPE` + call mismatch. Sealed-Principal machinery holds. | None — design working. |
+| **P8-S4-5** | Medium (diagnostic honesty) | SUSPECTED | The flagship law proves only reflexivity: `evalCompare` returns `claimTrue` for same-term `==`; the emitted record is `{"claim":"law no_unauth_student_data: r == r","status":"proven"}`. The substantive clause lives only in `route_binds_identity`'s contract, which the checker never ties to the law or to any route. A consumer reading "no_unauth_student_data … proven" can reasonably believe the substantive property was proved. ALSO: the quantifier type `StudentData` is undeclared anywhere in the pack (only in testdata), and check accepts unknown law quantifier types. | Make the claim text say "identity-preservation core (r == r)", or emit the reflexive claim separately from the named law; require law quantifier types to resolve. |
+| **P8-S4-6** | Info | CONFIRMED | A `public` route may serve arbitrary data via its own code (the built-in anonymous escape), verified green. It cannot call `student_report` (a public route cannot take a Principal and no Principal is constructible). The pack protects only code that calls the pack fn; a consumer that reimplements the read is governed solely by the built-in public/pubic_write rules. | Document: the pack's guarantee is compositional (call-seam), not a sandbox. |
+
+## Remaining probes (NOT verified — do not treat as findings)
+- Verb/law/fn collision & capture: consumer `verb binds_identity`, `verb route_binds_identity` with different semantics, `law no_unauth_student_data`, `fn student_report`, `role Student` — E_COLLISION provenance + claimant capture semantics unverified.
+- Foreign seam: different declaration hash under `go.google_oauth` (expect E_FOREIGN at check/check.go:544); OAuth fns called from an identity-free public route; the declaration-only boundary at check time.
+- `belay proof` on the green consumer: capture the z3 verdict + rendered headline to settle P8-S4-5 as CONFIRMED.
+- `Principal<Student>(...)` forge → confirm `E_IDENTITY_FORGE`.
+
+## Slot summary
+- CONFIRMED: 5 (P8-S4-1..4,6 — mostly Info/Low/Doc); SUSPECTED: 1 (P8-S4-5, Medium — diagnostic honesty).
+- Repo state: unmodified; nothing staged. Binary at /tmp/opencode/pass8-s4/belay.
+- The honest headline: the pack's value is the compositional seam (typed Principal parameter + vocabulary + re-provable core), NOT a new enforcement blanket — the built-in route rule was already the floor. The misleading-part risk is the proven record pairing (P8-S4-5).

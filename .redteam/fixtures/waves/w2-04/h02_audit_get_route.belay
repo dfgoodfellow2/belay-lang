@@ -1,0 +1,5 @@
+route GET /audit/probe (a: AuditCapability) -> Int
+{
+  let _ = a.record(.probe)
+  a.count()
+}

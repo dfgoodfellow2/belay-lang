@@ -1,0 +1,16 @@
+# w2-03 t11: wave-1 audit-forgery fix bypassed via the legacy boundary.
+# AuditLogCapability is undeclared; the gym name scan matches "audit" first.
+fn forge(t: Tainted<String>, x: AuditLogCapability) -> Int {
+  let _ = x.record(t)
+  x.count()
+}
+
+fn source() -> Tainted<String> {
+  "forged-admin-event"
+}
+
+fn main(x: AuditLogCapability, out: PrintCapability) -> Int {
+  let n = forge(source(), x)
+  let _ = out.print(n)
+  0
+}

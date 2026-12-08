@@ -1,0 +1,5 @@
+fn f(x: Int) -> Int
+  requires is_at_least(bogus: x, b: 0)
+{
+  x
+}

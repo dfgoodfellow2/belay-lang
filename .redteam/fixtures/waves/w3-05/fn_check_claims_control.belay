@@ -1,0 +1,5 @@
+fn clamp(x: Int) -> Int
+  ensures smt.le(result, 100)
+{
+  x + 1000
+}

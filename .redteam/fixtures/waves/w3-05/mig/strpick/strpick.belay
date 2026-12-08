@@ -1,0 +1,14 @@
+module strpick exposing (pick)
+
+# REVIEW: migrate proposed this verb — verify the claim
+verb is_condition_s_t(s: String, t: String):
+  ensures is_equal(0, 0)
+
+fn pick(s: String, t: String) -> Int
+{
+  when is_condition_s_t(s, t) {
+    1
+  } else {
+    2
+  }
+}

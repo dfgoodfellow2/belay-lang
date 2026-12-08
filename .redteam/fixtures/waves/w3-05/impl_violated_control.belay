@@ -1,0 +1,14 @@
+interface Alpha {
+  fn bad() -> Int
+    ensures smt.ge(result, 0)
+}
+
+type Box {
+  n: Int
+}
+
+impl Alpha for Box {
+  fn bad() -> Int {
+    -5
+  }
+}

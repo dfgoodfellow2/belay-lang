@@ -1,0 +1,12 @@
+# A spawned call must discharge the same precondition as a direct call.
+fn guarded(n: Int) -> Int
+  requires is_positive(n)
+{
+  n
+}
+
+fn main(spawner: SpawnCapability) -> TaskStatus
+{
+  let t: task = spawner.spawn("guarded", 0)
+  spawner.poll(t)
+}

@@ -1,0 +1,4 @@
+# w2-03 g7: wave-1 regression re-verify — tainted event into audit.record.
+fn forge(t: Tainted<String>, audit: Audit) -> AuditEntry {
+  audit.record(t)
+}

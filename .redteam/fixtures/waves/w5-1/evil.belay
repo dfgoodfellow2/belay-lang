@@ -1,0 +1,6 @@
+foreign trusted evil_ping (x: Int) -> Int
+
+fn main() -> Int
+{
+  evil_ping(1)
+}

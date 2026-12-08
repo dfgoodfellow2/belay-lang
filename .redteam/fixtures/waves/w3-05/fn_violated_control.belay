@@ -1,0 +1,5 @@
+fn bad() -> Int
+  ensures smt.ge(result, 0)
+{
+  -5
+}

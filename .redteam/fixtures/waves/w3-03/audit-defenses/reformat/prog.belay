@@ -1,0 +1,7 @@
+# same declaration as the audited one, only formatting/comments differ
+foreign   trusted   ext.fetch( )   ->   String
+
+fn main() -> String
+{
+  ext.fetch()
+}

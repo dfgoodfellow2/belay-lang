@@ -1,0 +1,8 @@
+# w2-03 b2: len range axioms — non-negativity must be PROVEN (wave-1 fix check).
+law len_nonneg:
+  for s: String
+  0 <= len(s)
+
+fn probe(s: String) -> Int {
+  s.len()
+}

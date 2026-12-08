@@ -1,0 +1,17 @@
+# w2-03 d1: partition law quantifies over String; dispatch subject is Int.
+# The case verbs are String predicates — does the checker catch the sort mismatch?
+law str_part:
+  for s: String
+  is_empty(s) or nonempty(s)
+
+fn f(n: Int, out: PrintCapability) -> Int {
+  dispatch n on str_part {
+    when is_empty(n) {
+      let _ = out.print("empty")
+    }
+    when nonempty(n) {
+      let _ = out.print("nonempty")
+    }
+  }
+  0
+}

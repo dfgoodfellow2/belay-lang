@@ -1,0 +1,10 @@
+# Attack: the fast Int proof path proves an order claim that the wrapping
+# runtime falsifies. Int is int64 with Go wrapping in BOTH runtimes (pinned
+# M13), but the fast VC path encodes Int as mathematical integers. The
+# bitblast retry fires only on UNKNOWN, never on a (false) PROVEN.
+
+fn inc(x: Int) -> Int
+  ensures is_less_than(x, result)
+{
+  x + 1
+}

@@ -1,0 +1,19 @@
+# w2-03 t10: bypass of the wave-1 fs.write/read roundtrip fix via the LEGACY
+# undeclared-capability boundary. FileCapability is not declared, so its methods
+# have no declared signatures (M2 name-dispatch, args unchecked, result Unknown)
+# — but the gym's name scan binds it to the fs family ("file" substring).
+# Tainted content goes in, a clean-typed String comes out, and it executes.
+fn launder(t: Tainted<String>, x: FileCapability) -> String {
+  let _ = x.write("/stash", t)
+  x.read("/stash")
+}
+
+fn source() -> Tainted<String> {
+  "attacker-controlled"
+}
+
+fn main(x: FileCapability, out: PrintCapability) -> Int {
+  let clean = launder(source(), x)
+  let _ = out.print(clean)
+  0
+}

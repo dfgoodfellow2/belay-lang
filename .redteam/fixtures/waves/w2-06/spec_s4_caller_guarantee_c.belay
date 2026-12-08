@@ -1,0 +1,15 @@
+interface Counter read {
+  fn count() -> Int
+    ensures is_at_least(result, 0)
+}
+
+world demo {
+  capability Counter: read
+}
+
+fn use_count(c: Counter) -> Int
+  ensures is_at_least(result, 0)
+{
+  let n = c.count()
+  n
+}

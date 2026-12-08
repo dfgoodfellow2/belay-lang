@@ -1,0 +1,5 @@
+# Division/modulo claim: the concrete evaluator has no `/` or `%`, so a law
+# that uses one should be reported unsampleable, never a pass.
+law div_false:
+  for n: Int
+  n % 5 != 3

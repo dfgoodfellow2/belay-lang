@@ -1,0 +1,9 @@
+# Red-team design fixture d04 — taint through ++ (finding F11).
+# The manifest's "Open (honest)" item: `++` treats taint as a sink, so tainted
+# strings cannot be composed — the conservative rule never launders, but the
+# first-week friction is that no string can be built from user input.
+#   belay check d04_taint_concat.belay -> E_TAINT (sink at 3:3), exit 2
+fn f(t: Tainted<String>) -> String
+{
+  t ++ "x"
+}

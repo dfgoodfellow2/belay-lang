@@ -1,0 +1,4 @@
+# Negation and unary minus must not hide the Int64 wrapping counterexample.
+law wrapped_negated_predecessor:
+  for n: Int
+  !(-n <= -n - 1)

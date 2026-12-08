@@ -1,0 +1,14 @@
+module legacy exposing (pick)
+
+# REVIEW: migrate proposed this verb — verify the claim
+verb is_condition_a_b(a: Int, b: Int):
+  ensures is_equal(0, 0)
+
+fn pick(a: Int, b: Int) -> Int
+{
+  when is_condition_a_b(a, b) {
+    1
+  } else {
+    2
+  }
+}

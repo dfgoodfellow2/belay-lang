@@ -1,0 +1,5 @@
+fn main(db: DbCapability) -> Int
+{
+  let _ = db.delete(1)
+  db.count()
+}

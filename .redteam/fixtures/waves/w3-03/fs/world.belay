@@ -1,0 +1,8 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+}
+
+fn main(fs: FsCapability) -> Bool {
+  fs.exists("/link_out")
+}

@@ -1,0 +1,4 @@
+# w2-03 t6: ++ with a tainted operand (M10 conservative rule).
+fn launder(t: Tainted<String>) -> String {
+  "prefix" ++ t
+}

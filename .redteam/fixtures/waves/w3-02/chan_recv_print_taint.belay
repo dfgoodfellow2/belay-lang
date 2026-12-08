@@ -1,0 +1,18 @@
+# Taint must survive chan -> Result -> enum payload dispatch -> Print.
+fn print_received(
+  channels: ChanCapability,
+  c: chan<Tainted<String>>,
+  out: PrintCapability
+) -> Unit
+{
+  let r: Result<Tainted<String>, ChanError> = channels.recv(c)
+  dispatch r on Result {
+    when ok(v) {
+      out.print(v)
+    }
+    when err(e) {
+      out.print("channel error")
+    }
+  }
+  out.print("done")
+}

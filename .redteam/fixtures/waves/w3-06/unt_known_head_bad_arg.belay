@@ -1,0 +1,1 @@
+fn c(x: List<Ghost>) -> Int { 1 }

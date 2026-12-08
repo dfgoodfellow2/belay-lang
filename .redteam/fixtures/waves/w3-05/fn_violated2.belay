@@ -1,0 +1,5 @@
+fn bad() -> Int
+  ensures smt.eq(result, 3)
+{
+  5
+}

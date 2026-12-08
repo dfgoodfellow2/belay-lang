@@ -1,0 +1,3 @@
+fn f(n: Int) -> Int {
+  when in_range(lo: n, x: n, hi: 10) { 1 } else { 0 }
+}

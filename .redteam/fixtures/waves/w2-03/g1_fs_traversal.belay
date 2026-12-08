@@ -1,0 +1,6 @@
+# w2-03 g1: gym fs path traversal attempt — the scratch fs is in-memory.
+fn main(fs: FsCapability, out: PrintCapability) -> Int {
+  let r = fs.read("/../../etc/passwd")
+  let _ = out.print(r)
+  0
+}

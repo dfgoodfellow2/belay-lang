@@ -1,0 +1,53 @@
+# Same as multiple_impl_discharge.belay but SourceB is declared BEFORE SourceA.
+# The gate's requiresDischargeFor now sees SourceB first (RequiresDischarge=true)
+# and rejects the undecided call obligation. This demonstrates that the outcome
+# depends on impl declaration order rather than on the actual program semantics.
+
+capability AcctStore: AcctSource
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type SourceA {
+  seed: Int
+}
+
+type SourceB {
+  seed: Int
+}
+
+impl AcctSource for SourceB {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+impl AcctSource for SourceA {
+  fn fetch(n: Int) -> Int {
+    n
+  }
+}
+
+fn drain(src: AcctSource, x: Int) -> Int {
+  src.fetch(x * x)
+}
+
+world local {
+  fs_root: "/tmp/belay-w5-4-fs"
+  capability AcctStore: AcctSource
+  capability PrintCapability: Print
+  capability RandomCapability: Random
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int {
+  let s: SourceA = SourceA(seed: 0)
+  let x = dice.int(10)
+  drain(s, x)
+}

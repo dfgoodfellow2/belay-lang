@@ -1,0 +1,16 @@
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}
+
+fn untrusted_amount(s: String) -> Int
+  ensures smt.ge(result, 0)
+{
+  5
+}

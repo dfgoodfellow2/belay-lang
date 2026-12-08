@@ -1,0 +1,9 @@
+interface Ord2 {
+  fn less(a: Int, b: Int) -> Bool
+}
+
+fn f(a: Int, b: Int, o: Ord2) -> Bool
+  ensures !ghost_less(a, b)
+{
+  o.less(a, b)
+}

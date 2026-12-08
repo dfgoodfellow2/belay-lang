@@ -1,0 +1,6 @@
+# Ensures referencing a param that does not exist at all.
+fn f(y: Int) -> Int
+  ensures is_at_least(result, 0)
+{
+  y
+}

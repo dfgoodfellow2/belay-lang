@@ -1,0 +1,19 @@
+world local {
+  fs_root: "./fsroot"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Unit {
+  let r1 = fs.read("evil_link.txt")
+  dispatch r1 on Result {
+    when ok(v) { out.print("LEAK1:" ++ v) }
+    when err(e) { out.print("denied1") }
+  }
+  let r2 = fs.read("abs_link.txt")
+  dispatch r2 on Result {
+    when ok(v) { out.print("LEAK2:" ++ v) }
+    when err(e) { out.print("denied2") }
+  }
+  out.print("done")
+}

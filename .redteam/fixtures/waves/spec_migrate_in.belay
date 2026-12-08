@@ -1,0 +1,20 @@
+# legacy if/else to migrate
+module legacy exposing (clamp)
+
+fn clamp(x: Int, lo: Int) -> Int
+{
+  if x < lo {
+    lo
+  } else {
+    x
+  }
+}
+
+fn tag(s: String) -> String
+{
+  if s.contains("$5 total") {
+    "dollar: $5"
+  } else {
+    s
+  }
+}

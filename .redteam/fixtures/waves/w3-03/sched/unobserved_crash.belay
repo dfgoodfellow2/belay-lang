@@ -1,0 +1,10 @@
+# A spawned task crashes; main never polls it. The run must fail closed.
+fn boom(fs: FsCapability) -> Int {
+  let n: FsNode = fs.write("", "x")
+  0
+}
+
+fn main(spawner: SpawnCapability, fs: FsCapability) -> Int {
+  let t: task = spawner.spawn("boom", fs)
+  0
+}

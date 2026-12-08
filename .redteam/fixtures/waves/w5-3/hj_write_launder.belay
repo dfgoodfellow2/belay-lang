@@ -1,0 +1,13 @@
+# H-J probe 2: write-bit laundering. identity.login is declared to return
+# Result<Session<R>, AuthError> (no Write bit). The route DECLARES the wider
+# Result<Session<Student, Write>, AuthError>. If capability-method results are
+# typed Unknown (the M2 legacy) or flow-unchecked, the laundered Write
+# typestate passes check and the route pretends its sessions are CSRF-verified.
+role Student
+
+route POST /login_launder public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<Student, Write>, AuthError>
+{
+  identity.login(session, email, secret)
+}

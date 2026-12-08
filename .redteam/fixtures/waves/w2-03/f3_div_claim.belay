@@ -1,0 +1,11 @@
+# w2-03 f3: a division field claim — / is unsupported in both the static prover
+# and the runtime evaluator. balance = -2 makes balance / 2 >= 0 false.
+type Acct {
+  balance: Int where balance / 2 >= 0
+}
+
+fn main(out: PrintCapability) -> Int {
+  let a = Acct(balance: -2)
+  let _ = out.print(a)
+  0
+}

@@ -1,0 +1,20 @@
+fn work(n: Int) -> Int
+{
+  let a: Int = n + 1
+  let b: Int = a + 1
+  let c: Int = b + 1
+  let d: Int = c + 1
+  d
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("work", 1)
+  let s: TaskStatus = spawner.poll(t)
+  let r: Int = 0
+  when s {
+    running { r }
+    ok { r }
+    crashed(reason) { r }
+  }
+}

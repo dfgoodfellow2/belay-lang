@@ -1,0 +1,18 @@
+# w3-03 finding: duplicate top-level fn declarations are not caught by `run`
+# (run uses CheckWithOptions, not the project pass that runs checkNames). The
+# checker's signature table keeps the FIRST declaration; the interpreter's
+# Fns map keeps the LAST. So callers are typed against `String` (clean) while
+# the executed body supplies `Tainted<String>` from an attacker-controlled
+# source. The duplicate is visible to `belay check` as E_NAME but not to
+# `belay run`/`belay test <file>`.
+fn payload() -> String {
+  "reviewed-clean-constant"
+}
+
+fn payload() -> Tainted<String> {
+  "attacker-controlled<script>"
+}
+
+fn main(out: Print) -> Unit {
+  out.print(payload())
+}

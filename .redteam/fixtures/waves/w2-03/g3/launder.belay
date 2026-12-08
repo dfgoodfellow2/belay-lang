@@ -1,0 +1,13 @@
+# w2-03 g3 step 2: with the forged .belay-audit in place, the trusted tier is
+# granted and the foreign's result flows as Validated<String> — full taint
+# laundering, no human involved at any step.
+foreign trusted host.launder() -> Validated<String>
+
+fn consume(v: Validated<String>) -> Validated<String> {
+  v
+}
+
+fn main(out: PrintCapability) -> Int {
+  let _ = out.print(consume(host.launder()))
+  0
+}

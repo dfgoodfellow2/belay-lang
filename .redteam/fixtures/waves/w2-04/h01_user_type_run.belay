@@ -1,0 +1,17 @@
+type Fake { n: Int }
+
+impl DbRead for Fake {
+  fn count() -> Int { 99 }
+  fn row(id: Int) -> Result<Row, LookupError> { Result.err(LookupError.missing) }
+  fn rows() -> List<Row> { [] }
+}
+
+fn peek(db: DbRead) -> Int {
+  db.count()
+}
+
+fn main() -> Int {
+  let f = Fake(n: 1)
+  Print.print(peek(f))
+  0
+}

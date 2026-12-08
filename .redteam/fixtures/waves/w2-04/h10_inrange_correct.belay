@@ -1,0 +1,7 @@
+fn f() -> Int {
+  when in_range(0, 5, 10) { 1 } else { 0 }
+}
+
+fn main() -> Int {
+  f()
+}

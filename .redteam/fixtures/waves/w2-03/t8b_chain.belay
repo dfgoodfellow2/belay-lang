@@ -1,0 +1,15 @@
+# w2-03 t8b: the laundering composed downstream — a caller trusts launder's
+# clean String signature and prints it. The whole chain passes belay check.
+fn launder(t: Tainted<String>) -> String {
+  mystery(t)
+}
+
+fn source() -> Tainted<String> {
+  "attacker-controlled"
+}
+
+fn main(out: PrintCapability) -> Int {
+  let clean = launder(source())
+  let _ = out.print(clean)
+  0
+}

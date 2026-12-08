@@ -1,0 +1,27 @@
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Source {
+  seed: Int
+}
+
+impl AcctSource for Source {
+  fn fetch(n: Int) -> Int
+    requires smt.ge(n, 0)
+  {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn main(out: PrintCapability) -> Int {
+  let s: Source = Source(seed: 0)
+  let v = s.fetch(-5)
+  let _ = out.print(v)
+  v
+}

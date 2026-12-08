@@ -1,0 +1,10 @@
+fn sink(s: String) -> Int
+{
+  0
+}
+
+fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
+{
+  let t: task = spawner.spawn("sink", "raw")
+  0
+}

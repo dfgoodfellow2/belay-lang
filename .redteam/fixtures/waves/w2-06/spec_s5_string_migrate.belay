@@ -1,0 +1,7 @@
+fn f(s: String, t: String) -> String {
+  if s < t {
+    s
+  } else {
+    t
+  }
+}

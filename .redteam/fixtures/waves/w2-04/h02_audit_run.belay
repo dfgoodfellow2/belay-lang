@@ -1,0 +1,7 @@
+fn main(log: AuditCapability, out: PrintCapability) -> Int {
+  let before = log.count()
+  let _ = log.record(.probe)
+  let after = log.count()
+  let _ = out.print(after - before)
+  after - before
+}

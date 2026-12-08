@@ -1,0 +1,18 @@
+# w2-03 b9: truncated-division identity — (a/b)*b + a%b == a must hold under
+# Go truncation AND BV64 bvsdiv/bvsrem. The false variant (a/b)*b == a must be
+# VIOLATED with a concrete counterexample (7, 2), proving faithful lowering.
+fn trunc_identity(a: Int, b: Int) -> Int
+  ensures smt.eq(result, a)
+{
+  (a / b) * b + a % b
+}
+
+fn false_identity(a: Int, b: Int) -> Int
+  ensures smt.eq(result, a)
+{
+  (a / b) * b
+}
+
+fn main() -> Int {
+  trunc_identity(-7, 2)
+}

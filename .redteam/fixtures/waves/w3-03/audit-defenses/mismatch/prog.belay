@@ -1,0 +1,6 @@
+# grant pins the old signature; the declaration now returns Int.
+foreign trusted ext.fetch() -> Int
+
+fn main() -> Int {
+  ext.fetch()
+}

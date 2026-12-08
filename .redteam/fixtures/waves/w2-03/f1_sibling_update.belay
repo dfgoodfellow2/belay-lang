@@ -1,0 +1,17 @@
+# w2-03 f1: sibling-field invariant broken by record update.
+# hi's claim mentions lo; updating lo re-checks only lo's (nonexistent) claim.
+type Pair {
+  lo: Int
+  hi: Int where hi >= lo
+}
+
+fn break_it(p: Pair) -> Pair {
+  { p | lo = p.hi + 1 }
+}
+
+fn main(out: PrintCapability) -> Int {
+  let p = Pair(lo: 1, hi: 2)
+  let q = break_it(p)
+  let _ = out.print(q)
+  0
+}

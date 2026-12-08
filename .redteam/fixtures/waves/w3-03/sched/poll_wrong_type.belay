@@ -1,0 +1,4 @@
+# poll takes a task handle, not an Int.
+fn main(spawner: SpawnCapability) -> TaskStatus {
+  spawner.poll(7)
+}

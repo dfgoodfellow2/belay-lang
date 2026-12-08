@@ -1,0 +1,5 @@
+fn main(channels: ChanCapability) -> Result<Int, ChanError>
+{
+  let ch: chan<Int> = channels.new(-1)
+  channels.recv(ch)
+}

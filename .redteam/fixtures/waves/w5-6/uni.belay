@@ -1,0 +1,6 @@
+role Student
+role Teacher
+
+fn f(p: Principal<Student | Teacher>) -> Int {
+  1
+}

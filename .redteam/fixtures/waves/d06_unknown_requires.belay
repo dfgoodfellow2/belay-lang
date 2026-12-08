@@ -1,0 +1,14 @@
+# Red-team design fixture d06 — unknown contract verb in requires/ensures
+# (finding F2). GRAMMAR.md "One dictionary, three roles" rule 6 promises:
+# "Unmatched words are rejected loudly. Contract words are recorded and checked
+# with the E_UNMATCHED_WORD diagnostic (did-you-mean candidates plus the two
+# legal next moves)." The checker has no such path for contract citations:
+#   belay check d06_unknown_requires.belay -> ok:true      (silently green)
+#   belay proof d06_unknown_requires.belay -> E_UNKNOWN per claim, exit 3
+#     (honest degradation, but not the promised rejection)
+fn f(x: Int) -> Int
+  requires nosuchverb(x)
+  ensures othernosuchverb(result)
+{
+  x
+}

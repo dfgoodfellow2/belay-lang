@@ -1,0 +1,4 @@
+law len_concat:
+  for a: String
+  for b: String
+  len(a ++ b) == len(a) + len(b)

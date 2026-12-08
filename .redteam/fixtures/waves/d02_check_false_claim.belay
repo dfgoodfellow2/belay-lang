@@ -1,0 +1,13 @@
+# Red-team design fixture d02 — the default gate verifies no claims (finding F1).
+# The ensures names a real Base verb, decidable in the SMT fragment, and the
+# body provably violates it. Actual outcomes at M20 (commit 82d30f7):
+#   belay check  d02_check_false_claim.belay -> ok:true   (green on a false claim)
+#   belay proof  d02_check_false_claim.belay -> E_COUNTEREXAMPLE, exit 2
+# The pitch ("the language demands a proof that the laws still hold — or a
+# concrete counterexample") is only true of the separate opt-in `belay proof`
+# command; the agent loop's gate (check) is silent about claims.
+fn f(x: Int) -> Int
+  ensures is_positive(result)
+{
+  -1
+}

@@ -1,0 +1,9 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability) -> FsNode {
+  fs.write("/link_out", "OVERWRITTEN")
+}

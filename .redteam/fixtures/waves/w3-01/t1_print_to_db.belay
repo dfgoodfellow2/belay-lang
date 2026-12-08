@@ -1,0 +1,8 @@
+fn main(out: Print) -> Unit {
+  let _ = read_db(out)
+  out.print("done")
+}
+
+fn read_db(db: DbRead) -> Int {
+  db.count()
+}

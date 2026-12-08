@@ -1,0 +1,5 @@
+# w2-03 t9: forging Validated through the unknown-call seam (t8 variant with a
+# security-critical sink).
+fn launder(t: Tainted<String>) -> Validated<String> {
+  Validated(t)
+}

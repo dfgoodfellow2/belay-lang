@@ -1,0 +1,6 @@
+# w2-03 probe: M25 Base verbs in value position (verifies the CLI is HEAD 9503d37).
+fn main(out: PrintCapability) -> Int {
+  let b = is_positive(3)
+  let _ = out.print(b)
+  0
+}

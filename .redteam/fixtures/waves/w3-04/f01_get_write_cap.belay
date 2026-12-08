@@ -1,0 +1,9 @@
+route GET /dump (fs: FsCapability) -> Int
+{
+  0
+}
+
+fn main(fs: FsCapability) -> Int
+{
+  0
+}

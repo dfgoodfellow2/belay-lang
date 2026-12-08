@@ -1,0 +1,11 @@
+# Recursive work in a spawned task must charge the run-wide fuel budget.
+fn spin(n: Int) -> Int
+{
+  spin(n)
+}
+
+fn main(spawner: SpawnCapability) -> TaskStatus
+{
+  let t: task = spawner.spawn("spin", 1)
+  spawner.poll(t)
+}

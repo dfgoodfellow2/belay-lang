@@ -1,0 +1,17 @@
+# w2-03 b3: a single-verb partition whose composite body divides by literal
+# zero. The bitblast divisor guard (0 != 0) is contradictory. Verdict?
+verb divzero(x: Int):
+  ensures divisible_by(x, 0)
+
+law zero_part:
+  for x: Int
+  divzero(x)
+
+fn f(x: Int, out: PrintCapability) -> Int {
+  dispatch x on zero_part {
+    when divzero(x) {
+      let _ = out.print("divisible")
+    }
+  }
+  0
+}

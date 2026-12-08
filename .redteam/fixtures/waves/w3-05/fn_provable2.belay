@@ -1,0 +1,6 @@
+fn f(n: Int) -> Int
+  requires smt.ge(n, 1)
+  ensures is_positive(result)
+{
+  n
+}

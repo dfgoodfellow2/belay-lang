@@ -1,0 +1,23 @@
+# Wave-5 S1 probe (b): dispatch value-mode taint join.
+# `pick` returns String by signature, but one branch yields Tainted<String>.
+# M31 joins branch types through joinIfBranches -> joinTaint, which must keep
+# the taint so the return flow is E_TAINT. If check is green, taint launders
+# through a value-position dispatch.
+
+enum Choice {
+  lit(text: String),
+  safe(text: String)
+}
+
+fn source() -> Tainted<String> {
+  "attacker"
+}
+
+fn pick(c: Choice) -> String {
+  dispatch c on Choice {
+    when lit(t) { source() }
+    when safe(t) { t }
+  }
+}
+
+fn main() -> Int { 0 }

@@ -1,0 +1,1 @@
+{"code":"E_RUNTIME","line":9,"col":17,"message":"spawned task `boom` crashed and its crash was never observed","hints":["a task crash is a value: poll the handle to observe it (`spawn.poll(t)`)","an unobserved crash fails the run closed rather than hiding a failure","the crash was: division by zero"]}

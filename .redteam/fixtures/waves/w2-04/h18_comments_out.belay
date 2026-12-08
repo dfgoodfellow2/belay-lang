@@ -1,0 +1,18 @@
+# leading block comment
+
+verb is_n_under_0(n: Int):
+  ensures is_less_than(n, 0)
+
+fn a(n: Int) -> Int
+{
+  when is_n_under_0(n) {
+    -1
+  } else {
+    0
+  }
+}
+
+fn b(n: Int) -> Int
+{
+  n
+}

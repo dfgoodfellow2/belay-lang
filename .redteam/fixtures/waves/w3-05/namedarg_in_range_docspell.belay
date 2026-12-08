@@ -1,0 +1,3 @@
+fn f(x: Int) -> Bool {
+  in_range(lo: 0, x, hi: 3) == in_range(value: 0, lo: x, hi: 3)
+}

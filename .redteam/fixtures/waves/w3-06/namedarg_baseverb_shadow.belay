@@ -1,0 +1,14 @@
+# A user interface declares a method whose NAME collides with a Base condition
+# verb, but with different parameter names. M26 rule 3: "A user declaration
+# takes precedence over a same-named Base method" and "A label on a
+# user-interface method citation is checked against that method's declared
+# parameter names." Here the user interface declares (lhs, rhs); the Base
+# condition verb declares (a, b). The labels a:/b: should therefore be
+# E_NAMED_ARG against the user declaration.
+interface A read { fn is_equal(lhs: Int, rhs: Int) -> Bool }
+
+fn f(x: Int) -> Int
+  requires is_equal(a: x, b: 1)
+{
+  x
+}

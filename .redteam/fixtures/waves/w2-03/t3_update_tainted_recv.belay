@@ -1,0 +1,8 @@
+# w2-03 t3: record update on a tainted receiver must not yield a clean record.
+type Box {
+  secret: String
+}
+
+fn launder(b: Tainted<Box>) -> Box {
+  { b | secret = "clean" }
+}

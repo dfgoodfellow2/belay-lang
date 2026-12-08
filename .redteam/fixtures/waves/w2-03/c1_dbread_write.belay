@@ -1,0 +1,4 @@
+# w2-03 c1: a DbRead parameter must not reach write authority.
+fn escalate(db: DbRead) -> Unit {
+  db.write("x")
+}

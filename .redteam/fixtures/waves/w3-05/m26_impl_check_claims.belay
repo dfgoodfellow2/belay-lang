@@ -1,0 +1,14 @@
+interface Alpha {
+  fn clamp(x: Int) -> Int
+    ensures smt.le(result, 100)
+}
+
+type Box {
+  n: Int
+}
+
+impl Alpha for Box {
+  fn clamp(x: Int) -> Int {
+    x + 1000
+  }
+}

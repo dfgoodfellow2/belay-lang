@@ -1,0 +1,26 @@
+# Red-team design fixture d01 — flagship worked-example slice (findings F2, F3).
+# Design note Example 1 (session 17, "Apsis student report route") claims eleven
+# mechanisms in one function: fsm session, binds_identity, named scopes, pinned
+# composites, symbol-citation contracts, guard coverage, taint, audit precedes,
+# assume-guarantee, central laws, lifetime monotonicity.
+# This fixture is the smallest slice of that example. Every contract verb
+# (live, lawful_student_data_access, safe_report_render) and every type
+# (Principal, Student, Teacher, Report, Private, S, SchoolId) is UNDEFINED.
+# Actual outcome at M20 (commit 82d30f7):
+#   belay check d01_flagship_example_slice.belay -> {"file":..., "decls":2, "ok":true}
+#   The design note (line 392) promises "Typos die here with did-you-mean
+#   candidates"; no such rejection exists for contract citations.
+#   belay run of the same shape -> E_RUNTIME "type namespace `Report` is not
+#   available in the gym", exit 4 (checked green, crashes at run).
+scope School(id: SchoolId)
+
+fn student_report(p: Principal<Student> | Principal<Teacher>,
+                  student_db: DbCapability<School("apsis")>,
+                  id: S) -> Report<Private>
+  requires live(p)
+  requires lawful_student_data_access(p, id)
+  ensures safe_report_render(result, student_db, id)
+{
+  let row = student_db.row(id)
+  Report.render(row.mastery)
+}

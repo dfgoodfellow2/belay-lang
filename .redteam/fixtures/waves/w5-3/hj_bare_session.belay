@@ -1,0 +1,11 @@
+# H-J probe 1: bare `Session` (no state arg) on a public non-GET route with
+# Identity. sessionIsGuest() treats arg-less Session as Guest (scope.go:630),
+# but checkSessionType() rejects a bare Session (typename.go:238). Which fires?
+role Student
+
+route POST /login_bare public
+  (session: Session, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<Student>, AuthError>
+{
+  identity.login(session, email, secret)
+}

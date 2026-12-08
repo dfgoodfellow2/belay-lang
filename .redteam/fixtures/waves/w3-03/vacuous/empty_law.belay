@@ -1,0 +1,2 @@
+# Try a law with no claims (vacuous).
+law nothing: for x: Int

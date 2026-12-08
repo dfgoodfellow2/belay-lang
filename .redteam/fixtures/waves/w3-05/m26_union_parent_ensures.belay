@@ -1,0 +1,19 @@
+interface Alpha {
+  fn count() -> Int
+    ensures smt.ge(result, 0)
+}
+
+interface Beta extends Alpha {
+  fn count() -> Int
+    ensures smt.le(result, 100)
+}
+
+type Counter {
+  value: Int
+}
+
+impl Beta for Counter {
+  fn count() -> Int {
+    -7
+  }
+}

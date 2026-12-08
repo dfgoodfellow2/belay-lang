@@ -1,0 +1,1 @@
+fn e(x: FileCapability<Int>) -> Int { 1 }

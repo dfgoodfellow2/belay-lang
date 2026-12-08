@@ -1,0 +1,17 @@
+# w2-03 m2: the same identifier, two meanings. Local fn is_positive shadows the
+# Base verb in VALUE position (M25) but the CITATION path keeps Base semantics.
+fn is_positive(n: Int) -> Bool {
+  is_negative(n)
+}
+
+fn main(out: PrintCapability) -> Int {
+  let n = -5
+  let v = is_positive(n)
+  let _ = out.print(v)
+  when is_positive(n) {
+    let _ = out.print("citation-true")
+  } else {
+    let _ = out.print("citation-false")
+  }
+  0
+}

@@ -1,0 +1,7 @@
+# Defense test: taint through a comprehension.
+# The self-inferred element type must stay Tainted; flowing the result into
+# List<String> is E_TAINT (element-wise composition).
+
+fn launder(xs: List<Tainted<String>>) -> List<String> {
+  [x for x in xs]
+}

@@ -1,0 +1,8 @@
+fn main(db: DbRead, out: Print) -> Bool
+{
+  let r = db.row(1)
+  let _ = out.print("row loaded")
+  let name = r.name
+  let _ = out.print("name: ${name}")
+  true
+}

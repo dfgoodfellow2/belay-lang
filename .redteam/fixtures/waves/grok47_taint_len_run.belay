@@ -1,0 +1,15 @@
+# Runnable taint launder: method call on a tainted receiver.
+# f.token is Tainted<String>; .len() does not resolve the builtin table
+# (tainted receiver), falls to the opaque path, returns Unknown, and the
+# annotated let accepts it as clean Int. The runtime computes the real len.
+
+type Form {
+  taint token: String
+}
+
+fn main(p: PrintCapability) -> Unit {
+  let f = Form(token: "untrusted")
+  let t = f.token
+  let n: Int = t.len()
+  p.print(n)
+}

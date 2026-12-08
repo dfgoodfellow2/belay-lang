@@ -1,0 +1,11 @@
+route GET /dump (fs: FsCapability) -> Int
+{
+  let w: Unit = fs.write("/leak.txt", "written-by-GET")
+  0
+}
+
+fn main(fs: FsCapability) -> Int
+{
+  let r: Int = 0
+  0
+}

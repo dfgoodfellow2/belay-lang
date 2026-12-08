@@ -1,0 +1,5 @@
+fn f(s: String) -> Int
+  ensures smt.eq(result, 3)
+{
+  s.len()
+}

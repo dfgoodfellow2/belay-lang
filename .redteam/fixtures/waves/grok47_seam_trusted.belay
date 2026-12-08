@@ -1,0 +1,9 @@
+# Seam attack: the SAME canary, self-declared trusted tier. No audit artifact
+# exists; the modifier alone drops the unshare wrapper, so the foreign runs
+# with the host's powers (real network). Trust is claimed, never granted.
+
+foreign trusted go.try_net() -> String
+
+fn main(p: PrintCapability) -> Unit {
+  p.print(go.try_net())
+}

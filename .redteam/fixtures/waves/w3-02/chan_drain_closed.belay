@@ -1,0 +1,12 @@
+# A buffered value sent before close must drain before ChanError.closed.
+fn main(channels: ChanCapability, out: PrintCapability) -> Int
+{
+  let ch: chan<Int> = channels.new(1)
+  let sent: Result<Unit, ChanError> = channels.send(ch, 7)
+  let closed: Result<Unit, ChanError> = channels.close(ch)
+  let first: Result<Int, ChanError> = channels.recv(ch)
+  let second: Result<Int, ChanError> = channels.recv(ch)
+  let a: Unit = out.print(first)
+  let b: Unit = out.print(second)
+  0
+}

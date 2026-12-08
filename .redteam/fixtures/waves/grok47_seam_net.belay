@@ -1,0 +1,10 @@
+# Seam test: sandboxed tier enforcement. No net.* bound declared, so the
+# harness must spawn the foreign under unshare -r -n (no network exists).
+# The canary attempts a real HTTP GET; the expected outcome is a failure
+# surfaced as a foreign error, with the enforcement recorded in the preamble.
+
+foreign go.try_net() -> String
+
+fn main(p: PrintCapability) -> Unit {
+  p.print(go.try_net())
+}

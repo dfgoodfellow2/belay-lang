@@ -1,0 +1,5 @@
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("nope")
+  0
+}

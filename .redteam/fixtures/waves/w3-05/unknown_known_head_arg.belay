@@ -1,0 +1,3 @@
+fn f(xs: List<Ghost>) -> Int {
+  1
+}

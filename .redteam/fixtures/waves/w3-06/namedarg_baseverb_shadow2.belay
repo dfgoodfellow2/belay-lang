@@ -1,0 +1,7 @@
+interface A read { fn is_less_than(first: Int, second: Int) -> Bool }
+
+fn f(x: Int) -> Int
+  requires is_less_than(a: x, b: 1)
+{
+  x
+}

@@ -1,0 +1,10 @@
+# w2-03 c5: capability narrowing through an enum payload — DbRead cannot
+# construct a case declaring DbWrite.
+enum Holder {
+  writer(c: DbWrite)
+  reader(c: DbRead)
+}
+
+fn smuggle(db: DbRead) -> Holder {
+  Holder.writer(db)
+}

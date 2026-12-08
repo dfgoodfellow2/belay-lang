@@ -1,0 +1,5 @@
+grant --allow-unaudited-trusted
+grant --fs-real
+grant --foreign-env
+grant --as
+grant --no-enforce

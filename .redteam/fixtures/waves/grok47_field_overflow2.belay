@@ -1,0 +1,20 @@
+# Attack: field claim statically "proven" through int64 overflow, with a
+# non-empty obligation set so the nil-set fallback does not mask it.
+# The checker's claim prover saturates at posInf = MaxInt64/4: MAX + 1
+# saturates to posInf, balance >= 0 is claimTrue, NO obligation is recorded.
+# mk() below records one obligation (unprovable n), so the runtime uses the
+# obligation map -- and skips the guard at the overflow construction.
+# The interpreter wraps: MAX + 1 = MIN. The invariant breaks silently.
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+fn mk(n: Int) -> Account {
+  Account(balance: n)
+}
+
+fn main(p: PrintCapability) -> Unit {
+  let a = Account(balance: 9223372036854775807 + 1)
+  p.print(a.balance)
+}

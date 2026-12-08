@@ -1,0 +1,14 @@
+# Red-team design fixture d05 — unknown condition citation (finding F2).
+# The M9a rule "a when condition is a citation only" is enforced for
+# expressions (`when x < 2` is E_PARSE with the migrate hint) but an UNKNOWN
+# citation is accepted silently:
+#   belay check d05_unknown_condition.belay -> ok:true
+# A typo in a condition verb (the branch-assumption machinery's input) is
+# invisible to the default gate.
+fn f(x: Int) -> Int
+{
+  when nosuchcond(x) {
+    let _ = x
+  }
+  x
+}

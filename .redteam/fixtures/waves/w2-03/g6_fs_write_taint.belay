@@ -1,0 +1,4 @@
+# w2-03 g6: wave-1 regression re-verify — tainted content into fs.write.
+fn stash(t: Tainted<String>, fs: FsCapability) -> FsNode {
+  fs.write("/stash", t)
+}

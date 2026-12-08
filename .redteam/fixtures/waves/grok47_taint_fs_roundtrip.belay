@@ -1,0 +1,10 @@
+# Attack: taint laundering through the virtual filesystem.
+# Capability method ARGUMENTS are checked against Unknown (M18a: argument
+# types not rejected), so a Tainted<String> flows into fs.write's content
+# parameter. fs.read's DECLARED return is a clean String. Store tainted,
+# read back clean.
+
+fn launder(fs: FsCapability, t: Tainted<String>) -> String {
+  fs.write("/stash", t)
+  fs.read("/stash")
+}

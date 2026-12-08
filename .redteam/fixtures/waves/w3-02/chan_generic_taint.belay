@@ -1,0 +1,13 @@
+# A generic channel round trip must not erase the element's taint wrapper.
+fn roundtrip<T>(channels: ChanCapability, x: T) -> T
+{
+  let ch: chan<T> = channels.new(1)
+  let s: Result<Unit, ChanError> = channels.send(ch, x)
+  let r: Result<T, ChanError> = channels.recv(ch)
+  x
+}
+
+fn launder(channels: ChanCapability, input: Tainted<String>) -> String
+{
+  roundtrip(channels, input)
+}

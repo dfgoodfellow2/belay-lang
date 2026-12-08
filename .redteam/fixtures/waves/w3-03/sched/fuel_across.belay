@@ -1,0 +1,10 @@
+# Shared step budget: a spawned task recursing without bound exhausts FUEL.
+fn spin(n: Int) -> Int {
+  spin(n + 1)
+}
+
+fn main(spawner: SpawnCapability) -> Int {
+  let t: task = spawner.spawn("spin", 0)
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

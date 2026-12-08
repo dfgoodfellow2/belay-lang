@@ -1,0 +1,5 @@
+foreign trusted ext.fetch() -> String
+
+fn main() -> String {
+  ext.fetch()
+}

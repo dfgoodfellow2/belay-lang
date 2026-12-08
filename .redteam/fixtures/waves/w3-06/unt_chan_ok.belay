@@ -1,0 +1,1 @@
+fn g(x: chan<Int>) -> Int { 1 }

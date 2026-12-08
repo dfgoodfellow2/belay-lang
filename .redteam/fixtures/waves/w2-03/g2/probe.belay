@@ -1,0 +1,8 @@
+# w2-03 g2: sandboxed foreign, zero declared bounds. What can it actually do?
+# The result is Tainted by the seam's honesty rule; main returns it so the run
+# displays what crossed.
+foreign host.probe() -> String
+
+fn main() -> Tainted<String> {
+  host.probe()
+}

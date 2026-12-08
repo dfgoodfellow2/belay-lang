@@ -1,0 +1,3 @@
+fn f(p: Principal<Student>) -> Int {
+  1
+}

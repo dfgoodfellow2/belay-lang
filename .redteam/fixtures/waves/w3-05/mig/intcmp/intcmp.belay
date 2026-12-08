@@ -1,0 +1,13 @@
+module intcmp exposing (under)
+
+verb is_a_under_b(a: Int, b: Int):
+  ensures is_less_than(a, b)
+
+fn under(a: Int, b: Int) -> Int
+{
+  when is_less_than(a, b) {
+    1
+  } else {
+    0
+  }
+}

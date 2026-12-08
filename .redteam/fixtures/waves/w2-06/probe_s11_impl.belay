@@ -1,0 +1,11 @@
+interface A read { fn count(value: Int) -> Int }
+
+type T { n: Int }
+
+impl A for T {
+  fn count(bogus: Int) -> Int
+    ensures is_at_least(result, 0)
+  {
+    0
+  }
+}

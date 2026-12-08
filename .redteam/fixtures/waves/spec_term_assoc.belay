@@ -1,0 +1,5 @@
+law order:
+  for x: Int
+  for y: Int
+  for z: Int
+  x - y + z == x + z - y

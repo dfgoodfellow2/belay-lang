@@ -1,0 +1,12 @@
+# H-J probe 3: write-bit laundering in the R spelling. login is declared
+# Result<Session<R>, AuthError>; the route declares Result<Session<R, Write>,
+# AuthError>. If the mode marker is not part of the flow comparison, the route
+# type-lies: it claims CSRF-verified sessions from a bare login.
+role Student
+
+route POST /login_launder_r public
+  (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R, Write>, AuthError>
+{
+  identity.login(session, email, secret)
+}

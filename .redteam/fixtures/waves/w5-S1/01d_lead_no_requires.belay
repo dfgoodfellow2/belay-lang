@@ -1,0 +1,44 @@
+# Wave-5 S1 lead control 01d: the SAME lead with the interface `requires`
+# removed. If the field guard reappears in the impl body, the discharge in 01
+# is caused by the interface precondition.
+#
+# Original comment: an interface method's `requires` is unioned into the impl
+# body's proof context (M33), so the construction-site field claim is discharged
+# with no runtime guard. The call through the interface-typed parameter is a
+# dotted call; callVCs skips dotted names. If check accepts `src.fetch(-5)`,
+# the caller was never obligated to establish `smt.ge(n, 0)`.
+
+capability AcctStore: AcctSource
+
+interface AcctSource read {
+  fn fetch(n: Int) -> Int
+}
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+type Source {
+  seed: Int
+}
+
+impl AcctSource for Source {
+  fn fetch(n: Int) -> Int {
+    let a = Account(balance: n)
+    a.balance
+  }
+}
+
+fn drain(src: AcctSource) -> Int {
+  src.fetch(-5)
+}
+
+world local {
+  fs_root: "/tmp/belay-w5-fs"
+  capability AcctStore: AcctSource
+}
+
+fn main() -> Int {
+  let s: Source = Source(seed: 0)
+  drain(s)
+}

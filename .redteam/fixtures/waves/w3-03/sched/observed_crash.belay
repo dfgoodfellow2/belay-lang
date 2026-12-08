@@ -1,0 +1,10 @@
+# The crash is polled, so it is a value (TaskStatus.crashed), not a lost failure.
+fn boom(fs: FsCapability) -> Int {
+  let n: FsNode = fs.write("", "x")
+  0
+}
+
+fn main(spawner: SpawnCapability, fs: FsCapability) -> TaskStatus {
+  let t: task = spawner.spawn("boom", fs)
+  spawner.poll(t)
+}

@@ -1,0 +1,13 @@
+type Account {
+  balance: Int where balance > 0
+}
+
+law positive_balance:
+  for a: Account
+  a.balance > 0
+
+fn make_account(n: Int) -> Account
+  requires is_positive(n)
+{
+  Account(balance: n)
+}

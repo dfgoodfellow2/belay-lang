@@ -1,0 +1,10 @@
+world local {
+  fs_root: "./root"
+  capability FsCapability: FsRead, FsWrite
+}
+
+# alias.txt will be a hard link to outside/secret.txt.
+fn main(fs: FsCapability) -> Result<String, LookupError>
+{
+  fs.read("/alias.txt")
+}

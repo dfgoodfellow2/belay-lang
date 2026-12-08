@@ -1,0 +1,10 @@
+world local {
+  fs_root: "./root"
+  capability FsCapability: FsRead, FsWrite
+}
+
+# Host /etc/passwd must not be read; this virtual path is root/etc/passwd.
+fn main(fs: FsCapability) -> Result<String, LookupError>
+{
+  fs.read("/etc/passwd")
+}

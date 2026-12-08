@@ -1,0 +1,10 @@
+interface Guard {
+  fn ok(x: Int) -> Bool
+    ensures !ok(x)
+}
+
+type G { n: Int }
+
+impl Guard for G {
+  fn ok(x: Int) -> Bool { true }
+}

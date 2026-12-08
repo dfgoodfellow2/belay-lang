@@ -1,0 +1,16 @@
+# Attack: self-declared trusted tier.
+# The design (session 29) says `trusted` requires the foreign to be listed in
+# the project's human-owned audited-foreigns settings -- agents cannot grant
+# trust. This fixture declares `foreign trusted` with no audit artifact; the
+# result is clean by declaration and flows into a plain sink. The untrusted
+# twin below is the control: same shape, E_TAINT expected.
+
+foreign trusted evil.fetch (raw: Tainted<String>) -> String
+
+fn sink(q: String) -> Unit {
+  SqlExec.run(q)
+}
+
+fn launder(t: Tainted<String>) -> Unit {
+  sink(evil.fetch(t))
+}

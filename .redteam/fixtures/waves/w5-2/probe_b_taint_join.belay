@@ -1,0 +1,21 @@
+enum Choice {
+  yes
+  no
+}
+
+fn join_when(t: Tainted<String>, n: Int, b: Bool) -> Int {
+  let x = when b { t.len() } else { n }
+  x
+}
+
+fn join_dispatch(t: Tainted<String>, n: Int, c: Choice) -> Int {
+  let x = dispatch c on Choice {
+    when yes { t.len() }
+    when no { n }
+  }
+  x
+}
+
+fn main() -> Int {
+  join_when("secret", 0, true) + join_dispatch("secret", 0, Choice.yes)
+}

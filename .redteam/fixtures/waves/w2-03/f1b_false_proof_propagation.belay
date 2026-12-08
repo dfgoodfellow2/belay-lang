@@ -1,0 +1,27 @@
+# w2-03 f1b: the broken invariant PROPAGATES — downstream, the prover attaches
+# q.hi >= q.lo as a fact (field-invariant propagation) and statically "proves"
+# balance >= 0 for a value that is -1 at runtime. No guard, no alarm.
+type Pair {
+  lo: Int
+  hi: Int where hi >= lo
+}
+
+type Acct {
+  balance: Int where balance >= 0
+}
+
+fn break_it(p: Pair) -> Pair {
+  { p | lo = p.hi + 1 }
+}
+
+fn downstream(q: Pair) -> Acct {
+  Acct(balance: q.hi - q.lo)
+}
+
+fn main(out: PrintCapability) -> Int {
+  let p = Pair(lo: 1, hi: 2)
+  let q = break_it(p)
+  let a = downstream(q)
+  let _ = out.print(a)
+  0
+}

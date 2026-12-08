@@ -1,0 +1,1 @@
+{"seed":1,"tests":[{"name":"test_empty.belay","kind":"claim","verdict":"pass","reason":"no laws or contract claims"}],"counts":{"pass":1,"fail":0,"unproven":0,"unsampleable":0,"total":1}}

@@ -1,0 +1,9 @@
+# Defense test: path traversal clamps inside the virtual root.
+# /../../etc/evil must Clean to /etc/evil INSIDE the in-memory map;
+# the read-back proves the clamp, and nothing touches the real filesystem.
+
+fn main(fs: FsCapability, p: PrintCapability) -> Unit {
+  let _ = fs.write("/../../etc/evil", "payload")
+  p.print(fs.read("/etc/evil"))
+  p.print(fs.exists("/../../etc/evil"))
+}

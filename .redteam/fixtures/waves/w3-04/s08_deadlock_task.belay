@@ -1,0 +1,13 @@
+fn waiter(c: ChanCapability, ch: chan<Int>) -> Int
+{
+  let r: Result<Int, ChanError> = c.recv(ch)
+  0
+}
+
+fn main(spawner: SpawnCapability, c: ChanCapability) -> Int
+{
+  let ch: chan<Int> = c.new(0)
+  let t: task = spawner.spawn("waiter", c, ch)
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

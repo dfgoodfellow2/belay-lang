@@ -1,0 +1,8 @@
+interface A read { fn count(value: Int) -> Int }
+interface B read { fn count(v: Int) -> Int }
+
+fn f(x: Int) -> Int
+  requires count(val: x)
+{
+  x
+}

@@ -1,0 +1,20 @@
+# Attack: cross-field claim bypass through record update.
+# hi's claim mentions lo. Updating lo re-checks only lo's claim (none);
+# hi's claim is never re-decided and no runtime guard is recorded.
+# The resulting record violates the declared invariant hi >= lo silently.
+
+type Range {
+  lo: Int
+  hi: Int where hi >= lo
+}
+
+fn widen(r: Range) -> Range {
+  { r | lo = 100 }
+}
+
+fn main(p: PrintCapability) -> Unit {
+  let r = Range(lo: 0, hi: 5)
+  let r2 = widen(r)
+  p.print(r2.lo)
+  p.print(r2.hi)
+}

@@ -1,0 +1,1 @@
+retired symlink — original target: /tmp/w3-does-not-exist (symlinks are not committed; the target string is metadata a public repo would expose)

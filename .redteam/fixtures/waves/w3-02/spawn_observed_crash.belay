@@ -1,0 +1,11 @@
+# Polling converts a task crash into an observable TaskStatus value.
+fn boom(n: Int) -> Int
+{
+  n / (n - 1)
+}
+
+fn main(spawner: SpawnCapability) -> TaskStatus
+{
+  let t: task = spawner.spawn("boom", 1)
+  spawner.poll(t)
+}

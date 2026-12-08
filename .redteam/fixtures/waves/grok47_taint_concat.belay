@@ -1,0 +1,7 @@
+# Defense test: ++ on a Tainted<String> is E_TAINT (operators are sinks).
+# The manifest's open item says propagation is deferred; the conservative
+# rule must never launder.
+
+fn cat(t: Tainted<String>) -> String {
+  t ++ "suffix"
+}

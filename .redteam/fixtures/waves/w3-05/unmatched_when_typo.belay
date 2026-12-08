@@ -1,0 +1,7 @@
+fn f(n: Int) -> Int {
+  when is_positve(n) {
+    1
+  } else {
+    0
+  }
+}

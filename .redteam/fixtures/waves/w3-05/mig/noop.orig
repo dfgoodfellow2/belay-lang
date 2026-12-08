@@ -1,0 +1,4 @@
+# comment survives in the no-op path
+fn f(n: Int) -> Int {
+  n
+}

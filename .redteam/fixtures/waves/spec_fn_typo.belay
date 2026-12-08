@@ -1,0 +1,5 @@
+fn hot(t: Int) -> Bool
+  ensures is_positve(t)
+{
+  is_positive(t)
+}

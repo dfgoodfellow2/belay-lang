@@ -1,0 +1,48 @@
+# Wave-5 S1 probe (a): refuted=reject with body-aware decisions over a
+# NON-constant body. Three functions:
+#   ident  : result == n      (exact linear body)      -> proven
+#   plus1  : result == n + 1  (non-constant linear)    -> proven
+#   wrong  : result == n + 1  (body n)                  -> decided violated => E_COUNTEREXAMPLE
+#   split  : result >= 0 with a `when` body             -> must stay unproven (opaque),
+#                                                          never a false proof from one arm
+#   unknown: result >= 0 with body n (unbounded)        -> unproven advisory
+
+fn ident(n: Int) -> Int
+  ensures smt.eq(result, n)
+{
+  n
+}
+
+fn plus1(n: Int) -> Int
+  ensures smt.ge(result, n)
+{
+  n + 1
+}
+
+fn wrong(n: Int) -> Int
+  ensures smt.eq(result, n)
+{
+  n + 1
+}
+
+fn split(n: Int) -> Int
+  ensures smt.ge(result, 0)
+{
+  when is_positive(n) { n } else { 0 - n - 1 }
+}
+
+fn unknown(n: Int) -> Int
+  ensures smt.ge(result, 0)
+{
+  n
+}
+
+fn main() -> Int { 0 }
+
+fn wrong2(n: Int) -> Int
+  requires smt.ge(n, 0)
+  requires smt.le(n, 10)
+  ensures smt.eq(result, n)
+{
+  n + 1
+}

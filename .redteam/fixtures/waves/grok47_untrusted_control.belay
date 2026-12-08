@@ -1,0 +1,14 @@
+# Control for the trusted-tier attack: identical shape, sandboxed default.
+# The untrusted result is Tainted<String> by default; the plain sink is
+# E_TAINT. If this errors while the trusted twin passes, the ONLY difference
+# is the self-declared modifier.
+
+foreign evil.fetch (raw: Tainted<String>) -> String
+
+fn sink(q: String) -> Unit {
+  SqlExec.run(q)
+}
+
+fn launder(t: Tainted<String>) -> Unit {
+  sink(evil.fetch(t))
+}

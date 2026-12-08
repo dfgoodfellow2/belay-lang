@@ -1,0 +1,11 @@
+type Rec {
+  balance: Int
+}
+
+fn f(r: Rec, n: Int) -> Int {
+  if r.balance < n {
+    1
+  } else {
+    0
+  }
+}

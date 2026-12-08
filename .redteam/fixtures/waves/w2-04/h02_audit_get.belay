@@ -1,0 +1,10 @@
+route GET /audit/probe (a: AuditCapability) -> Int
+{
+  let _ = a.record(.probe)
+  a.count()
+}
+
+fn main() -> Int {
+  let a = AuditCapability()
+  GET_leak(a)
+}

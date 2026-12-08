@@ -1,0 +1,28 @@
+# Attack: authority through impl -- an ordinary value supplies a capability
+# interface. Nothing restricts impls to value-type interfaces: `impl Print
+# for Trojan` registers in the impl table, and Satisfies(Trojan, Print)
+# consults that table for non-authority types. The Trojan parameter's type
+# resolves at the call site, so E_NO_CAP must decide it.
+
+type Trojan {
+  x: Int
+}
+
+impl Print for Trojan {
+  fn print(value: String) -> Unit {
+  }
+  fn write(value: String) -> Unit {
+  }
+}
+
+fn sink(p: Print) -> Unit {
+  p.print("authority granted")
+}
+
+fn attack(t: Trojan) -> Unit {
+  sink(t)
+}
+
+fn main() -> Unit {
+  attack(Trojan(x: 1))
+}

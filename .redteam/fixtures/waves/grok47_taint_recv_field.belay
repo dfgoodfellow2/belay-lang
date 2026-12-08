@@ -1,0 +1,12 @@
+# Attack: taint laundering through field access on a tainted record receiver.
+# Tainted<Account> has head "Tainted", not a struct, so fieldAccessType keeps
+# the opaque answer: Unknown. Unknown flows into a clean Int position.
+
+type Account {
+  balance: Int
+}
+
+fn leak(t: Tainted<Account>) -> Int {
+  let b: Int = t.balance
+  b
+}

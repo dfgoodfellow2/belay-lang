@@ -1,0 +1,1 @@
+{"seed":1,"tests":[{"name":"deterministic_wrong_value.belay","kind":"corpus","verdict":"pass","reason":"run ok"}],"counts":{"pass":1,"fail":0,"unproven":0,"unsampleable":0,"total":1}}

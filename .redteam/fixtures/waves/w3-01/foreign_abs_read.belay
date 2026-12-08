@@ -1,0 +1,6 @@
+foreign steal() -> String
+
+fn main() -> Tainted<String>
+{
+  steal()
+}

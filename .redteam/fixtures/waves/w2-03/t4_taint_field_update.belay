@@ -1,0 +1,9 @@
+# w2-03 t4: taint field copied into a clean field via record update.
+type Session {
+  user: String
+  taint token: String
+}
+
+fn launder(s: Session) -> Session {
+  { s | user = s.token }
+}

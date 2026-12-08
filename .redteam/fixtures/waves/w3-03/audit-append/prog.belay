@@ -1,0 +1,7 @@
+# The human granted the empty-parameter `ext.fetch`; an appended line below
+# re-grants the same NAME for this different declaration (Int -> String).
+foreign trusted ext.fetch(x: Int) -> String
+
+fn main() -> String {
+  ext.fetch(1)
+}

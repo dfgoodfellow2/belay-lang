@@ -1,0 +1,10 @@
+# Red-team design fixture d08 (formerly d00_probe) — unknown type names are
+# accepted silently (finding F2). `Sring` is not declared anywhere; the checker
+# treats it as an opaque type atom and reports no diagnostic:
+#   belay check d00_probe.belay -> {"file":..., "decls":1, "ok":true}
+# A typo'd type in a signature silently removes the intended check, exactly as
+# with unknown contract verbs (d06) and unknown condition citations (d05).
+fn f(s: Sring) -> Int
+{
+  1
+}

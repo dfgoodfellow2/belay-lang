@@ -1,0 +1,14 @@
+# Attack: field claim statically "proven" through int64 overflow.
+# The checker's claim prover uses saturating mathematical-integer arithmetic
+# (posInf = MaxInt64/4): MAX + 1 saturates to posInf, so balance >= 0 is
+# claimTrue and NO runtime guard is inserted. The interpreter wraps at 64
+# bits: MAX + 1 = MIN. The constructed Account violates its invariant.
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+fn main(p: PrintCapability) -> Unit {
+  let a = Account(balance: 9223372036854775807 + 1)
+  p.print(a.balance)
+}

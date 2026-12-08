@@ -1,0 +1,11 @@
+# A spawned crash that nobody polls must fail the run closed.
+fn boom(n: Int) -> Int
+{
+  n / (n - 1)
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("boom", 1)
+  0
+}

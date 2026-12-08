@@ -1,0 +1,35 @@
+# w5-S2: the discharge removes the callee's runtime guard (check proven), and a
+# caller violates `requires` at run (the call requirement is advisory when
+# undecided). A second unproven claim elsewhere makes the obligation set
+# non-nil, so the nil-set fallback cannot save the invariant: run is GREEN with
+# balance < 0.
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+type Widget {
+  size: Int where size <= 100
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}
+
+fn make_widget(s: Int) -> Widget
+{
+  Widget(size: s)
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int
+{
+  let d = dice.int(2) - 3
+  let acct = open_account("ada", d)
+  let _ = out.print(acct)
+  let _ = out.print(acct.balance)
+  let w = make_widget(dice.int(101))
+  let _ = out.print(w)
+  acct.balance
+}

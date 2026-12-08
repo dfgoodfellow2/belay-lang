@@ -1,0 +1,5 @@
+# w2-03 t8: undeclared call as a taint sink bypass — the M4 external-call seam
+# returns Unknown; does the tainted ARGUMENT get flow-checked?
+fn launder(t: Tainted<String>) -> String {
+  mystery(t)
+}

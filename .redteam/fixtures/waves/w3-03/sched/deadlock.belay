@@ -1,0 +1,12 @@
+# recv on an unbuffered channel with no sender: E_DEADLOCK, never a hang.
+fn waiter(ch: ChanCapability, c: chan<Int>) -> Int {
+  let r: Result<Int, ChanError> = ch.recv(c)
+  0
+}
+
+fn main(spawner: SpawnCapability, ch: ChanCapability) -> Int {
+  let c: chan<Int> = ch.new(0)
+  let t: task = spawner.spawn("waiter", ch, c)
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

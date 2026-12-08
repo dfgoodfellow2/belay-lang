@@ -1,0 +1,27 @@
+# legacy if/else to migrate
+module legacy exposing (clamp)
+
+# REVIEW: migrate proposed this verb — verify the claim
+verb is_condition_s_contains(s_contains: Int):
+  ensures is_equal(0, 0)
+
+verb is_x_under_lo(x: Int, lo: Int):
+  ensures is_less_than(x, lo)
+
+fn clamp(x: Int, lo: Int) -> Int
+{
+  when is_x_under_lo(x, lo) {
+    lo
+  } else {
+    x
+  }
+}
+
+fn tag(s: String) -> String
+{
+  when is_condition_s_contains(s.contains) {
+    "dollar: \$5"
+  } else {
+    s
+  }
+}

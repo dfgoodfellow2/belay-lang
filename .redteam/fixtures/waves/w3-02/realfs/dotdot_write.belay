@@ -1,0 +1,9 @@
+world local {
+  fs_root: "./root"
+  capability FsCapability: FsRead, FsWrite
+}
+
+fn main(fs: FsCapability) -> FsNode
+{
+  fs.write("../outside/escape.txt", "MUST_NOT_ESCAPE")
+}

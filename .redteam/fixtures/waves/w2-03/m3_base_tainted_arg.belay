@@ -1,0 +1,4 @@
+# w2-03 m3: M25 value-position Base verb with a tainted Int-sort argument.
+fn launder(t: Tainted<Int>) -> Bool {
+  is_positive(t)
+}

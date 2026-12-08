@@ -1,0 +1,10 @@
+# Redeclaring the reserved Base world `demo`: `check` reports E_RESERVED.
+# `run` skips checkWorldDeclCollisions (WorldCheck does not call it).
+world demo {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+}
+
+fn main(fs: FsCapability) -> Int {
+  0
+}

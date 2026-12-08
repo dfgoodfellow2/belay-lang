@@ -1,0 +1,19 @@
+# main recvs first on an unbuffered channel, so it parks and the pump runs the
+# spawned sender; the handover wakes main. Checks parking + wake without a hang.
+fn sender(ch: ChanCapability, c: chan<Int>, out: PrintCapability) -> Int {
+  out.print("sender-ran")
+  let r: Result<Unit, ChanError> = ch.send(c, 42)
+  0
+}
+
+fn main(spawner: SpawnCapability, ch: ChanCapability, out: PrintCapability) -> Int {
+  let c: chan<Int> = ch.new(0)
+  let t: task = spawner.spawn("sender", ch, c, out)
+  let r: Result<Int, ChanError> = ch.recv(c)
+  dispatch r on Result {
+    when ok(v) { out.print("main-got-42") }
+    when err(e) { out.print("main-err") }
+  }
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

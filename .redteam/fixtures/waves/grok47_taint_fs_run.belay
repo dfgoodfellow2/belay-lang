@@ -1,0 +1,20 @@
+# Runnable end-to-end taint launder through the virtual filesystem.
+# f.token is a taint-field read: Tainted<String>. launder stores it via
+# fs.write (argument checking is Unknown) and reads it back through fs.read's
+# DECLARED clean String return. The checker sees a clean String; the runtime
+# prints the untrusted payload.
+
+type Form {
+  taint token: String
+}
+
+fn launder(fs: FsCapability, t: Tainted<String>) -> String {
+  fs.write("/stash", t)
+  fs.read("/stash")
+}
+
+fn main(fs: FsCapability, p: PrintCapability) -> Unit {
+  let f = Form(token: "untrusted-payload")
+  let clean = launder(fs, f.token)
+  p.print(clean)
+}

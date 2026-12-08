@@ -1,0 +1,19 @@
+# Wave-5 S1 control for the lead: a BARE same-file call to a function with the
+# same `requires` is a recorded call obligation, so `open(-5)` must be rejected.
+# If this rejects while the dotted `src.fetch(-5)` in 01 is accepted, the gap is
+# specific to the dotted/interface path (callVCs skips dotted names).
+
+type Account {
+  balance: Int where balance >= 0
+}
+
+fn open(n: Int) -> Account
+  requires smt.ge(n, 0)
+{
+  Account(balance: n)
+}
+
+fn main() -> Int {
+  let a = open(-5)
+  a.balance
+}

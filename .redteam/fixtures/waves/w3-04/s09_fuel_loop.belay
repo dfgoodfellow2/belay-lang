@@ -1,0 +1,11 @@
+fn spin(n: Int) -> Int
+{
+  spin(n)
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("spin", 1)
+  let s: TaskStatus = spawner.poll(t)
+  0
+}

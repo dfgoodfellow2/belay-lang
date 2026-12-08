@@ -1,0 +1,9 @@
+# Control: the same tainted producer WITHOUT the duplicate. The checker sees
+# the tainted signature and rejects the print sink with E_TAINT.
+fn payload() -> Tainted<String> {
+  "attacker-controlled<script>"
+}
+
+fn main(out: Print) -> Unit {
+  out.print(payload())
+}

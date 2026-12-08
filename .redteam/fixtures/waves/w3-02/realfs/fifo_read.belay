@@ -1,0 +1,10 @@
+world local {
+  fs_root: "./root"
+  capability FsCapability: FsRead, FsWrite
+}
+
+# pipe will be a FIFO with no writer. Fuel cannot interrupt os.ReadFile.
+fn main(fs: FsCapability) -> Result<String, LookupError>
+{
+  fs.read("/pipe")
+}

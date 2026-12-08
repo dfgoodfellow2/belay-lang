@@ -1,0 +1,15 @@
+interface Alpha read {
+  fn count() -> Int
+    ensures is_at_least(result, 0)
+}
+
+interface Beta extends Alpha {
+  fn count() -> Int
+    ensures is_at_least(result, 10)
+}
+
+type Counter { rows: Int }
+
+impl Beta for Counter {
+  fn count() -> Int { 5 }
+}

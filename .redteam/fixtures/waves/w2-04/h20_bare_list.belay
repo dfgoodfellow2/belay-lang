@@ -1,0 +1,4 @@
+fn f(xs: List) -> Int {
+  let r = xs.get(0)
+  0
+}

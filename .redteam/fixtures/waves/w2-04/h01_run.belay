@@ -1,0 +1,13 @@
+impl DbRead for Int {
+  fn count() -> Int { 42 }
+  fn row(id: Int) -> Result<Row, LookupError> { Result.err(LookupError.missing) }
+  fn rows() -> List<Row> { [] }
+}
+
+fn peek(db: DbRead) -> Int {
+  db.count()
+}
+
+fn main() -> Int {
+  peek(7)
+}

@@ -1,0 +1,13 @@
+# w2-03 t5: tainted map values through get + dispatch payload binding.
+fn launder(m: Map<String, Tainted<String>>, k: String, out: PrintCapability) -> Int {
+  let r = m.get(k)
+  dispatch r on Result {
+    when ok(v) {
+      let _ = out.print(v)
+    }
+    when err(e) {
+      let _ = out.print("missing")
+    }
+  }
+  0
+}

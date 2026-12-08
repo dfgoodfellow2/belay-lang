@@ -1,0 +1,10 @@
+fn boom(z: Int) -> Int
+{
+  1 / z
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("boom", 0)
+  0
+}

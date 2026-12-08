@@ -1,0 +1,14 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Int {
+  let r = fs.read("/link_in/s.txt")
+  dispatch r on Result {
+    when ok(v) { out.print(v) }
+    when err(e) { out.print("err") }
+  }
+  0
+}

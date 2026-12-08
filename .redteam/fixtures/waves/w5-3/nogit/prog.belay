@@ -1,0 +1,12 @@
+world local {
+  fs_root: "~/Projects/.redteam/fixtures/w5-3/nogit/data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsCapability, out: PrintCapability) -> Bool
+{
+  let w = fs.write("pwned.txt", "written under an agent-placed policy")
+  out.print(w)
+  fs.exists("pwned.txt")
+}

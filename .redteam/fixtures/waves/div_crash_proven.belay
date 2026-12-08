@@ -1,0 +1,5 @@
+fn self_div(x: Int) -> Int
+  ensures smt.eq(result, 1)
+{
+  x / x
+}

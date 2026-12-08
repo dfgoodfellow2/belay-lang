@@ -77,7 +77,7 @@ Intake fan-in (teacher UI, auto-judge foreign → events); wall-clock stamping (
 2. Tenancy/namespace — app structure (the partition key names the loop); multi-loop-per-program is a later language lift.
 3. Projection-tier scaling — "extract, don't greenfield": harden Apsis, extract the shared core when the second real consumer exists (the elective's data loop, post-semester per the January data plan).
 4. Durable sessions, retry/requeue/DLQ, cancellation, checkpointing — named futures from the ratified notes.
-5. The spine service compiled: the C-arc landed (pure-C serve, wire-identical); `identity.login` compile is the named limitation; the auth pack v1 (PK arc) lands before the spine's auth tier compiles.
+5. The spine service compiled: the C-arc landed (pure-C serve, wire-identical); `identity.login` compile is the named limitation; the auth pack v1 (PK arc) lands before the spine's auth tier compiles. (UPDATE 2026-12-05: AP-2 landed — the compiled identity/session tier compiles, the named limitation closed; the auth pack v1's remaining scope is the lifecycle completion — freshness/lineage AP-3 — and the pack templates AP-4.)
 
 ## 9. Build order (post-ratification, per the user's design-note-first ruling)
 
@@ -106,3 +106,38 @@ The SP recon (no code written) found four places where the ratified grammar outr
 - **R5 — mastery adjustment (audit finding, lead ruling):** v1 mastery adjusts from verdict only (correct +12, partial +6, incorrect +0, SM-2-flavored); `score` stays carried-for-future — score-weighted mastery is a NAMED FUTURE. §4's "adjust mastery from verdict+score" is amended by this ruling; the fixture header documents it.
 - **R6 — queue drain-on-surface (fixture decision, ratified):** `on_timer` drops due rows from the queue when surfacing; a row re-enters at the next `Judged`. §3 did not specify drain-on-surface; the fixture's decision stands and is documented in the fixture header.
 - **R7 — check→proof handoff gap (audit finding):** the runloop invariant claim recorded by `check` ("init establishes spine_consistent") does not reach the proof door (`belay proof` prints "nothing considered"), and the invariant is not runtime-evaluated on the run door. Named issue, not a v1 blocker — the "citation enforced at belay proof" honesty mechanism currently has no proof-door consumer. Fix belongs to the language, not the fixture.
+
+## 12. Landed-surface reconciliation (lead architect, 2026-12-04)
+
+The spine-hardening batch (a36d4f0 → d053bf4) and the runloop-laws arc
+(39579d9 → 59892e1) landed after §11 was written; the open items above
+reconcile as follows, with the WHYs carried:
+
+- **R5 (score carried, verdict-only mastery)** — landed as written: `score`
+  is bound at the dispatch and consumed by nothing by design (R5 ruling; the
+  fixture header records it).
+- **R6 (drain-on-surface)** — landed as the fixture-made decision §11 recorded;
+  the header states it.
+- **R7 (the proof-door handoff)** — structurally closed by the laws arc: the
+  invariant claim now flows into `res.Claims` (check/check.go Result) and the
+  per-arm obligations are synthesized in check/runlooplaw.go, so `belay proof`
+  consumes the citation. The claims remain honestly UNPROVEN — the threaded
+  state is opaque to both provers — which is the recorded honest constraint,
+  not a gap.
+  ERRATUM (pass 9, 2026-12-04): "structurally closed" above is WRONG — the claims flow into check Result.Claims but Project.Prove never consumes them; `belay proof` on the spine exits 0 with the induction unconsidered (P9-PD-1, High, empirically confirmed). The citation "enforced at belay proof" was unenforced until the pass-9 remediation lands.
+- **Report item (a), the dotted-call crack** — FIXED (c27134d): chained
+  field-then-method calls resolve in all three tiers; the fixture header now
+  says so.
+- **Report items (b) and (f), exit-0-on-refusal and state observability** —
+  FIXED (c7739ae): refused events exit nonzero; the final state prints on
+  `run --events`.
+- **The Agent's voice items** (repo copy of the experience report, lines
+  270–289): the #1 ask (check green = run green) is the dotted-call fix; state
+  observability is c7739ae. Still open, filed as board candidates: the `with`
+  grant on pure loops (least-authority consistency — the philosophy upgrade),
+  multi-line constructors and enum payloads, scalar min/max, and/or as
+  callables (docs-first), and the citation-only `when` friction (a desugar is
+  a named future; the citation discipline stands).
+- **The trace-pin arc** — ratified 2026-12-04 (see
+  `trace-pin-design.md` in the working .redteam); the pin becomes language.
+  TP-1 in flight.

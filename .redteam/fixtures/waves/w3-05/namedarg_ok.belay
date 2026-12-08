@@ -1,0 +1,3 @@
+fn f(n: Int) -> Bool {
+  is_positive(value: n)
+}

@@ -1,0 +1,21 @@
+# w5-S2: M33 discharge rule trusts the caller's `requires`, but an undecided
+# call requirement is advisory at check. If the callee drops its runtime guard
+# on the discharge, an unproven caller violates the field invariant at run.
+type Account {
+  owner: String
+  balance: Int where balance >= 0
+}
+
+fn open_account(owner: String, deposit: Int) -> Account
+  requires smt.ge(deposit, 0)
+{
+  Account(owner: owner, balance: deposit)
+}
+
+fn main(out: PrintCapability, dice: RandomCapability) -> Int
+{
+  let d = dice.int(2) - 3
+  let acct = open_account("ada", d)
+  let _ = out.print(acct)
+  acct.balance
+}

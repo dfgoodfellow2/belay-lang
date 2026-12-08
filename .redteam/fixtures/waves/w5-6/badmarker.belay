@@ -1,0 +1,5 @@
+role Student
+
+fn f(p: Principal<Student, Bogus>) -> Int {
+  1
+}

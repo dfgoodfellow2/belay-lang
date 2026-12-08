@@ -1,0 +1,5 @@
+fn f(n: Int) -> Bool
+  requires is_positve(n)
+{
+  true
+}

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-27  
 **Target:** `~/Projects/Personal/belay` at `b6bae5733e8ecd7fa6d5b2c272cb3a84790ee334`  
-**Vault:** `~/vault-redacted/Brain`  
+**Vault:** `~/vault-redacted`  
 **Method:** repository tests, static source inspection, current-source CLI reproductions, Obsidian CLI reads/searches, and cross-checking against current-pin wave-5 material.
 
 ## Executive summary

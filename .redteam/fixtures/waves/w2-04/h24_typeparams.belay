@@ -1,0 +1,3 @@
+fn f<T: Ordered, U>(a: T, b: T) -> Int {
+  0
+}

@@ -1,0 +1,17 @@
+# Attack: taint laundering through interpolation of a record with taint fields.
+# The record type itself is clean; only its field READS are Tainted.
+# Interpolation checks the part's own type (Form: displayable, not Tainted),
+# then renders every field at run time -- including the taint field.
+
+type Form {
+  user: String
+  taint token: String
+}
+
+fn render(f: Form) -> String {
+  "$f"
+}
+
+fn inject(f: Form, fs: FsCapability) -> FsNode {
+  fs.write("/page", render(f))
+}

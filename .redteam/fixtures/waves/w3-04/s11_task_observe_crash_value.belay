@@ -1,0 +1,15 @@
+fn boom(z: Int) -> Int
+{
+  1 / z
+}
+
+fn main(spawner: SpawnCapability) -> Int
+{
+  let t: task = spawner.spawn("boom", 0)
+  let s: TaskStatus = spawner.poll(t)
+  dispatch s on TaskStatus {
+    running { 1 }
+    ok { 2 }
+    crashed(reason) { 3 }
+  }
+}

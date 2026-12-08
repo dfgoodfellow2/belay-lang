@@ -1,0 +1,10 @@
+module legacy
+exposing (pick)
+
+fn pick(a: Int, b: Int) -> Int {
+  if a + b > 0 {
+    1
+  } else {
+    2
+  }
+}

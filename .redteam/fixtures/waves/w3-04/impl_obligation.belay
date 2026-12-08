@@ -1,0 +1,9 @@
+# The impl must discharge the interface's ensures. Does check see it?
+interface Guard {
+  fn ok(x: Int) -> Bool
+    ensures is_at_least(result, 0)
+}
+type G { n: Int }
+impl Guard for G {
+  fn ok(x: Int) -> Bool { is_positive(x) }
+}

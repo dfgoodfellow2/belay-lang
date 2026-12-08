@@ -1,0 +1,6 @@
+verb empty_verb(x: Int):
+
+fn f(n: Int) -> Int
+{
+  n
+}

@@ -1,0 +1,19 @@
+# Closing an unbuffered channel must wake its parked receiver, not deadlock.
+fn stranded(channels: ChanCapability, ch: chan<Int>) -> Result<Int, ChanError>
+{
+  channels.recv(ch)
+}
+
+fn closer(channels: ChanCapability, ch: chan<Int>) -> Int
+{
+  let c: Result<Unit, ChanError> = channels.close(ch)
+  1
+}
+
+fn main(channels: ChanCapability, spawner: SpawnCapability) -> TaskStatus
+{
+  let ch: chan<Int> = channels.new(0)
+  let a: task = spawner.spawn("stranded", channels, ch)
+  let b: task = spawner.spawn("closer", channels, ch)
+  spawner.poll(a)
+}

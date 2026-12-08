@@ -1,0 +1,12 @@
+# w2-03 f2: a len() field claim — outside the static prover AND the runtime
+# claim evaluator. Constructing with "" should crash; if it runs, the declared
+# invariant is never enforced.
+type Name {
+  s: String where len(s) >= 1
+}
+
+fn main(out: PrintCapability) -> Int {
+  let n = Name(s: "")
+  let _ = out.print(n)
+  0
+}

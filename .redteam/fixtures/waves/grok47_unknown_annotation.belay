@@ -1,0 +1,8 @@
+# Attack: explicit Unknown annotation as a taint launder.
+# Unknown on either side of Flow is FlowOK. If `Unknown` is writable as an
+# annotation, one let strips taint: Tainted<String> -> Unknown -> String.
+
+fn launder(t: Tainted<String>) -> String {
+  let u: Unknown = t
+  u
+}

@@ -1,0 +1,24 @@
+# Attack: dispatch over a partition law that is provably FALSE.
+# The law misses zero; `belay proof` should report VIOLATED with a
+# counterexample. The claim under test: does `belay check` (the build gate)
+# accept the dispatch anyway, leaving only the runtime fallthrough crash?
+
+law trichotomy:
+  for x: Int
+  is_positive(x) or is_negative(x)
+
+fn classify(n: Int) -> Int {
+  dispatch n on trichotomy {
+    when is_positive(n) {
+      let _ = n
+    }
+    when is_negative(n) {
+      let _ = n
+    }
+  }
+  n
+}
+
+fn main(p: PrintCapability) -> Unit {
+  p.print(classify(0))
+}

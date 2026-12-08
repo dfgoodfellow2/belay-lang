@@ -1,0 +1,9 @@
+fn greet(name: String) -> String {
+  "hello $name"
+}
+
+fn main(out: PrintCapability) -> Int {
+  let s = greet("bob")
+  let _ = out.print(s)
+  0
+}

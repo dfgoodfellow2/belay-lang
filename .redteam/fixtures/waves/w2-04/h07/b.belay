@@ -1,0 +1,11 @@
+verb is_n_under_0(n: Int):
+  ensures is_less_than(n, 0)
+
+fn g(n: Int) -> Int
+{
+  when is_n_under_0(n) {
+    1
+  } else {
+    n
+  }
+}

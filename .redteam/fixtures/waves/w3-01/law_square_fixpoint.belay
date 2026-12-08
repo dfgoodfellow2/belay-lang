@@ -1,0 +1,5 @@
+# Law false-pass probe: n*n == n holds only at 0 and 1; true on the sampled
+# boundaries only by wrap/coincidence. Probe whether the sampler catches it.
+law square_fixpoint:
+  for n: Int
+  n * n == n

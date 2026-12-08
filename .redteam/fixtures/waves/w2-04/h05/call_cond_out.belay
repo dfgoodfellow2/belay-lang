@@ -1,0 +1,12 @@
+# REVIEW: migrate proposed this verb — verify the claim
+verb is_condition_is_positive_n(is_positive: Int, n: Int):
+  ensures is_equal(0, 0)
+
+fn f(n: Int) -> Int
+{
+  when is_condition_is_positive_n(is_positive, n) {
+    1
+  } else {
+    0
+  }
+}

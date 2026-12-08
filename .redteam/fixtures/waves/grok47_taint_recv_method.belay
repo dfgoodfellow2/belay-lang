@@ -1,0 +1,9 @@
+# Attack: taint laundering through a method call on a tainted receiver.
+# A Tainted<String> does not resolve builtin String methods (M10 rule), so the
+# call falls to the opaque path and returns Unknown -- which flows into a clean
+# Int position. Taint should survive; the claim is that `n` is clean.
+
+fn leak(t: Tainted<String>) -> Int {
+  let n: Int = t.len()
+  n
+}

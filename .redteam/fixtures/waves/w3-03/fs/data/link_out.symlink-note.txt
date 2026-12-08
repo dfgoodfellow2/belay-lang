@@ -1,0 +1,1 @@
+retired symlink — original target: ~/Projects/.redteam/fixtures/w3-03/fs/outside/secret.txt (symlinks are not committed; the target string is metadata a public repo would expose)

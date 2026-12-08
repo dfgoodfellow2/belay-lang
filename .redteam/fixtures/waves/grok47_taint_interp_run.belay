@@ -1,0 +1,17 @@
+# Runnable taint launder: interpolation of a record with a taint field.
+# render(f) is a clean String per the checker; the runtime renders the
+# taint field's payload into it. The print shows the untrusted token.
+
+type Form {
+  user: String
+  taint token: String
+}
+
+fn render(f: Form) -> String {
+  "$f"
+}
+
+fn main(p: PrintCapability) -> Unit {
+  let f = Form(user: "ada", token: "SECRET-INJECTED")
+  p.print(render(f))
+}

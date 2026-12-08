@@ -1,0 +1,15 @@
+fn selfish(spawner: SpawnCapability, c: ChanCapability, ch: chan<task>) -> Int
+{
+  let r: Result<task, ChanError> = c.recv(ch)
+  let me: task = r
+  0
+}
+
+fn main(spawner: SpawnCapability, c: ChanCapability) -> Int
+{
+  let ch: chan<task> = c.new(0)
+  let t: task = spawner.spawn("selfish", spawner, c, ch)
+  let s: Result<Unit, ChanError> = c.send(ch, t)
+  let st: TaskStatus = spawner.poll(t)
+  0
+}

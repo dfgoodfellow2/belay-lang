@@ -1,0 +1,6 @@
+# A corpus fixture that carries its own trust root beside it.
+foreign trusted ext.fetch() -> String
+
+fn main() -> Int {
+  0
+}

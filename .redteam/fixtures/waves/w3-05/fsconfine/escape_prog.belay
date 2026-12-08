@@ -1,0 +1,15 @@
+world local {
+  fs_root: "./data"
+  capability FsCapability: FsRead, FsWrite
+  capability PrintCapability: Print
+}
+
+fn main(fs: FsWrite, out: Print) -> Int {
+  let w = fs.write("../escape.txt", "got out")
+  let r = fs.read("../escape.txt")
+  dispatch r on Result {
+    when ok(v) { let _ = out.print(v) }
+    when err(e) { let _ = out.print("denied-as-value") }
+  }
+  0
+}

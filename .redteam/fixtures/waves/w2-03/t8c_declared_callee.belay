@@ -1,0 +1,9 @@
+# w2-03 t8c: control — a DECLARED callee with a clean signature must reject the
+# tainted argument (the unknown-call path is the hole, not declared calls).
+fn mystery(s: String) -> String {
+  s
+}
+
+fn launder(t: Tainted<String>) -> String {
+  mystery(t)
+}
