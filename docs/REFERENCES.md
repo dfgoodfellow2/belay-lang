@@ -8,19 +8,19 @@ comment resolves to a location a reader can open. It is not a
 specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
-- Distinct citation tokens: **149**
-- Citations: **2410** occurrences (Go comments and docs)
+- Distinct citation tokens: **150**
+- Citations: **2447** occurrences (Go comments and docs)
 - Resolved in-repo: **96** tokens
-- Defined outside the repository by design: **53** tokens
+- Defined outside the repository by design: **54** tokens
 
 ## Summary by family
 
 | Family | Tokens | Citations | In-repo |
 | --- | ---: | ---: | ---: |
-| Pillars and passes (P) | 10 | 123 | 5 |
-| Safety rules and sessions (S) | 4 | 59 | 3 |
-| Agent-first rules (A) | 2 | 20 | 2 |
-| Milestones (M) | 62 | 1456 | 53 |
+| Pillars and passes (P) | 10 | 132 | 5 |
+| Safety rules and sessions (S) | 4 | 69 | 3 |
+| Agent-first rules (A) | 2 | 24 | 2 |
+| Milestones (M) | 62 | 1469 | 53 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 73 | 3 |
 | Auth pack (AP) | 4 | 60 | 4 |
@@ -33,8 +33,8 @@ specification, and it is never hand-edited: change the source and run
 | Trust arc (TR) | 5 | 130 | 5 |
 | C backend and memory (C) | 3 | 27 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
-| Design decisions (D) | 23 | 112 | 0 |
-| **Total** | **149** | **2410** | **96** |
+| Design decisions (D) | 24 | 113 | 0 |
+| **Total** | **150** | **2447** | **96** |
 
 ## Index
 
@@ -51,6 +51,7 @@ Cited at:
 
 - `check/check.go`: 1022
 - `docs/GRAMMAR.md`: 1683, 5440, 5802
+- `docs/RULES.md`: 5, 13
 
 #### `P2`
 
@@ -61,6 +62,7 @@ Cited at:
 - `cmd/belay/main.go`: 811
 - `cmd/belay/policy_test.go`: 236
 - `docs/GRAMMAR.md`: 1683
+- `docs/RULES.md`: 17, 53
 
 #### `P3`
 
@@ -70,6 +72,7 @@ Cited at:
 
 - `cmd/belay/m43_ledger_test.go`: 12, 18, 20, 78
 - `docs/GRAMMAR.md`: 559, 1684, 1716, 1718, 1730, 5181, 5278, 5617, 5622, 6034
+- `docs/RULES.md`: 21, 57, 69
 - `syntax/eg2_test.go`: 185
 
 #### `P4`
@@ -80,6 +83,7 @@ Cited at:
 
 - `check/defaults.go`: 11
 - `docs/GRAMMAR.md`: 1686, 1705, 5633
+- `docs/RULES.md`: 5, 25
 
 #### `P6`
 
@@ -198,6 +202,7 @@ Cited at:
 - `cmd/belay/m34_test.go`: 10
 - `cmd/belay/policy.go`: 148
 - `docs/GRAMMAR.md`: 1688, 2472, 2665, 2769, 3141, 4895, 5302
+- `docs/RULES.md`: 5, 31, 33, 53
 
 #### `S2`
 
@@ -220,6 +225,7 @@ Cited at:
 - `cmd/belay/run.go`: 246, 505
 - `cmd/belay/run_test.go`: 221
 - `docs/GRAMMAR.md`: 1688, 1696, 1971, 2416, 2552, 2670, 3097, 4499, 4865, 5303, 5605
+- `docs/RULES.md`: 35, 51, 72
 - `errors/errors.go`: 280, 313, 1338, 1374
 
 #### `S3`
@@ -231,6 +237,7 @@ Cited at:
 - `check/interfaces_test.go`: 544
 - `construct/construct_test.go`: 196
 - `docs/GRAMMAR.md`: 1692
+- `docs/RULES.md`: 5, 39, 72
 
 #### `S11`
 
@@ -258,6 +265,7 @@ Cited at:
 - `cmd/belay/run_route_test.go`: 146
 - `docs/DATA-PLANE-AUDIT.md`: 325
 - `docs/GRAMMAR.md`: 1693, 4581
+- `docs/RULES.md`: 5, 45
 - `errors/errors.go`: 894, 1467, 1505
 
 #### `A2`
@@ -269,6 +277,7 @@ Cited at:
 - `check/defaults.go`: 10
 - `cmd/belay/m44_telemetry_test.go`: 83
 - `docs/GRAMMAR.md`: 1694, 4005, 4890, 5633, 5751
+- `docs/RULES.md`: 5, 49
 - `telemetry/telemetry.go`: 21
 
 ### Milestones (M)
@@ -467,6 +476,7 @@ In-repo: [docs/GRAMMAR.md § M9b dispatch and migration](docs/GRAMMAR.md#m9b-dis
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 279, 299
 - `docs/GRAMMAR.md`: 267, 409, 3272
 
 #### `M10`
@@ -547,6 +557,7 @@ In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](docs/GRAM
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 267, 289
 - `check/check.go`: 51, 2137, 2430
 - `check/dispatch.go`: 130
 - `check/fieldclaim.go`: 11
@@ -612,6 +623,7 @@ In-repo: [docs/GRAMMAR.md § M16 Result and the error philosophy](docs/GRAMMAR.m
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 279
 - `backend/emit.go`: 1434
 - `builtins/builtins.go`: 36, 99, 124, 179
 - `check/check.go`: 686, 2093, 2432
@@ -703,6 +715,7 @@ In-repo: [docs/GRAMMAR.md § M18a capability interfaces](docs/GRAMMAR.md#m18a-ca
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 224
 - `check/check.go`: 56, 605, 2816, 2825
 - `check/check_test.go`: 283, 319, 337
 - `check/construct.go`: 25
@@ -728,6 +741,7 @@ In-repo: [docs/GRAMMAR.md § M18b capability worlds](docs/GRAMMAR.md#m18b-capabi
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 225
 - `check/audit.go`: 15
 - `check/check.go`: 2828
 - `cmd/belay/main_test.go`: 1042
@@ -776,6 +790,7 @@ In-repo: [docs/GRAMMAR.md § M20 parametric verbs and functions](docs/GRAMMAR.md
 
 Cited at:
 
+- `.redteam/fixtures/waves/harness/harness_test.go`: 225, 257, 262, 267, 300
 - `backend/emit.go`: 63, 851, 1880
 - `backend/emit_test.go`: 85, 141
 - `check/baseimpl_test.go`: 12
@@ -2207,6 +2222,14 @@ Cited at:
 - `docs/GRAMMAR.md`: 5701
 - `telemetry/egress_test.go`: 12
 
+#### `D-V1`
+
+In-repo: none; defined outside the repository by design (see below).
+
+Cited at:
+
+- `docs/RULES.md`: 65
+
 #### `D-R2`
 
 In-repo: none; defined outside the repository by design (see below).
@@ -2320,5 +2343,5 @@ reproduced in this file.
 - **Trace pins (TP):** `TP-2`, `TP-3`
 - **C backend and memory (C):** `C-1`
 - **Auth findings (F):** `F-B`, `F-C`, `F-D`, `F-F`, `F-H`, `F-I`, `F-J`, `F-K`
-- **Design decisions (D):** `D-CONFINE`, `D-DBGRANT`, `D-DISPATCH`, `D-NET`, `D-RESP`, `D-ROUTE`, `D-SESS`, `D-T-a`, `D-T-b`, `D-T-c`, `D-1`, `D-M-1`, `D-T1`, `D-R2`, `D-V2`, `D-MF-4`, `D-P-4`, `D-M-5`, `D-MF-5`, `D-MF-6`, `D-P-6`, `D-M-8`, `D-MF-9`
+- **Design decisions (D):** `D-CONFINE`, `D-DBGRANT`, `D-DISPATCH`, `D-NET`, `D-RESP`, `D-ROUTE`, `D-SESS`, `D-T-a`, `D-T-b`, `D-T-c`, `D-1`, `D-M-1`, `D-T1`, `D-V1`, `D-R2`, `D-V2`, `D-MF-4`, `D-P-4`, `D-M-5`, `D-MF-5`, `D-MF-6`, `D-P-6`, `D-M-8`, `D-MF-9`
 
