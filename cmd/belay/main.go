@@ -16,6 +16,8 @@
 //	belay packs install|lock|verify  install bytes, write the pin, verify the closure
 //	belay verbs [--json | --markdown]  the machine-derived reference for every
 //	                            built-in verb and primitive
+//	belay refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of
+//	                            rule and milestone citations in comments and docs
 //
 // Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
@@ -100,6 +102,9 @@ Commands:
   verbs [--json | --markdown]  the machine-derived reference for every built-in
                         verb and primitive, derived from the dispatch tables
                         and Base registries; --markdown emits docs/BUILTINS.md
+  refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of rule
+                        and milestone citations in Go comments and docs/*.md;
+                        --check verifies the committed file, --stdout prints it
   build [--seed N] [--events FILE] [--foreign NAME=path]... [file] -o out
                         parse, check, lower to C, and compile a native binary
                         with cc/gcc/clang; the binary's output is
@@ -173,6 +178,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runPacks(args[1:], stdin, stdout, stderr)
 	case "verbs":
 		return runVerbs(args[1:], stdout, stderr)
+	case "refs":
+		return runRefs(args[1:], stdout, stderr)
 	case "telemetry":
 		return runTelemetry(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
