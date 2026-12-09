@@ -10,7 +10,8 @@ launch.** Replace the placeholder with the owner's real private address (a
 dedicated mailbox or a private GitHub security-advisory URL). Do not open a
 public issue for a vulnerability.
 
-> Private channel: `<OWNER TO FILL: security@example.invalid / private advisory URL>`
+> Private channel: security@belay-lang.dev
+<!-- registered 2026-12-08 via Porkbun; email forwarding to be configured in the Porkbun panel -->
 
 Include the affected commit or version, a minimal reproducer, the expected and
 observed behavior, and whether the report involves the kernel, the compiled
