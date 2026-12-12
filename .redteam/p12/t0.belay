@@ -1,0 +1,20 @@
+module test exposing ()
+
+capability HttpNet: Net hosts ["api.github.com"] max_response_bytes 64 connect_timeout_ms 100 total_timeout_ms 200
+
+world w {
+  capability HttpNet: Net
+  capability PrintCapability: Print
+}
+
+fn go(net: HttpNet, out: PrintCapability, path: String) -> Int {
+  let c = net.host("api.github.com")
+  let r = c.get(path)
+  let _ = out.print(r)
+  0
+}
+
+fn main(net: HttpNet, out: PrintCapability) -> Int {
+  let _ = go(net, out, "/x")
+  0
+}

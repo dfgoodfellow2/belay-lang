@@ -1,0 +1,5 @@
+module test exposing ()
+
+fn main() -> Decimal<2> {
+  1.50
+}

@@ -1,0 +1,30 @@
+module r1 exposing ()
+
+capability HttpNet: Net hosts ["api.github.com"] max_response_bytes 64 connect_timeout_ms 100 total_timeout_ms 200
+
+world w {
+  capability HttpNet: Net
+  capability PrintCapability: Print
+}
+
+fn fetch(net: HttpNet) -> Result<Response, NetError> {
+  let c = net.host("api.github.com")
+  c.get("/")
+}
+
+fn launder(net: HttpNet) -> String {
+  dispatch fetch(net) on Result {
+    when ok(resp) { resp.body }
+    when err(e) { "" }
+  }
+}
+
+fn pin(resp: Response) -> Int {
+  let s: String = resp.status
+  1
+}
+
+fn main(net: HttpNet, out: PrintCapability) -> Int {
+  let _ = out.print(launder(net))
+  0
+}
