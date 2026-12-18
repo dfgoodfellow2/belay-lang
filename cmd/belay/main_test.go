@@ -1530,6 +1530,10 @@ func TestProofLawClaimNamePin(t *testing.T) {
 // exact wording, and the advisory is exit-neutral — the gate stays green.
 func TestCheckObligationsLawAdvisoryCLI(t *testing.T) {
 	path := writeTemp(t, "kata4.belay", kata4LawPinSrc)
+	// The artifact is written next to the working directory, so run from the
+	// fixture's temp dir like the other obligations-door tests; nothing lands
+	// in the package tree.
+	t.Chdir(filepath.Dir(path))
 	code, stdout, stderr := runCLI(t, "", "check", "--obligations", path)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0: an advisory row is exit-neutral (stderr %q)", code, stderr)
