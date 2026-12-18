@@ -281,6 +281,10 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	c.buildCitationVocabulary(f, opts.Verbs)
 	blocks := syntax.BlockSites(src)
 	decls := syntax.DeclSites(src)
+	// L2 (law-conformance arc): the binding advisory needs every fn-like
+	// declaration in the file, because a law may bind functions declared
+	// after it. One traversal, built before the walk.
+	lawFns := lawBindingCandidates(src, f)
 	// M36b: validate the role -> scope map declarations before any body check.
 	c.checkScopeDecls(f, decls)
 	implMethodSites := syntax.ImplMethodSites(src, f)
@@ -379,6 +383,9 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// (DeepSeek wave-2 #1). The claim is advisory; `belay proof`
 			// remains the enforcing gate.
 			c.auditLaw(x, site)
+			// L2: when the M3 binding heuristic matches only requires-only
+			// functions, say so — the binding is vocabulary, not conformance.
+			c.auditLawBindingAdvisory(x, site, lawFns)
 		case *syntax.TypeDecl:
 			// M40/F1: a record field is a storage position. A DbScope copied
 			// into a declared type can outlive the request, so naming it in a

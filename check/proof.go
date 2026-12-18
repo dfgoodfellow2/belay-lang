@@ -438,6 +438,21 @@ func translationLevelVCs(file string, law *syntax.LawDecl, site syntax.DeclSite,
 	return out
 }
 
+// lawBindingCandidates collects the file's fn-like declarations in source
+// order, in the same shape `lawTargets` matches against. The check-side
+// binding advisory (L2) uses it because a law may bind functions declared
+// after it, which the in-order walk has not seen yet.
+func lawBindingCandidates(src []byte, f *syntax.File) []*FnLike {
+	decls := collectDecls(src, f)
+	fns := make([]*FnLike, 0, len(decls))
+	for _, d := range decls {
+		if d.fn != nil {
+			fns = append(fns, d.fn)
+		}
+	}
+	return fns
+}
+
 // lawTarget is one function the law quantifies over, plus the mapping from each
 // quantifier name to the parameter that instantiates it.
 type lawTarget struct {
@@ -495,13 +510,17 @@ func lawTargets(fns []*FnLike, law *syntax.LawDecl) ([]lawTarget, string) {
 // target function, or at a translation-level target (target.fn == nil), where
 // each quantifier becomes a fresh constant. The function's requires are
 // assumptions when there is a function; the law claim is the goal.
+//
+// Honesty (law-conformance arc L1): the VC's subject is the LAW, never the
+// function the law was bound to. `lawTargets` only guesses a binding by
+// parameter types and `lawVC` never reads the bound function's body, so a row
+// naming `bigger` claimed a conformance no prover ran. The bound function is
+// named in LawReport.Targets, where it is data, not a proof subject.
 func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode) *VC {
 	c := newVCContextMode(mode)
 	bindings := make(map[string]term)
-	function := ""
 	var assumptions []string
 	if target.fn != nil {
-		function = target.fn.Name
 		for _, p := range target.fn.Params {
 			c.declareConst(p.Name, p.Name, sortOfType(p.Type))
 		}
@@ -534,7 +553,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 	}
 	vc := &VC{
 		File:     file,
-		Function: function,
+		Function: "law " + law.Name,
 		Kind:     "law",
 		Claim:    law.Name + ": " + renderExpr(claim),
 		Line:     site.Line,

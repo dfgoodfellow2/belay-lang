@@ -94,6 +94,11 @@ func TestCheckLawClaimNotSilentGreen(t *testing.T) {
 	}
 	var found *check.ContractClaim
 	for i := range res.Claims {
+		// L2: the binding advisory shares the law's Function value but is a
+		// separate vocabulary row; the pin selects the law's own claim.
+		if res.Claims[i].Status == check.ClaimAdvisory {
+			continue
+		}
 		if res.Claims[i].Function == "law nonnegative" {
 			found = &res.Claims[i]
 		}

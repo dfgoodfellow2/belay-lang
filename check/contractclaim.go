@@ -2,6 +2,7 @@ package check
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
@@ -35,6 +36,14 @@ const (
 	// hash-pinned .belay-audit grant plus conformance fixtures. Never
 	// ClaimProven, never an error.
 	ClaimAuditVerified ContractClaimStatus = "audit-verified"
+	// ClaimAdvisory is a vocabulary advisory (law-conformance arc L2). It is
+	// not a proof verdict and carries no obligation: the row explains what a
+	// declaration does NOT do, so a reader never mistakes a binding for a
+	// conformance claim. Like ClaimDeprecated it is always green, never
+	// counted in a verdict tally, and never changes an exit code. In
+	// obligations.json it is the only row carrying a status value; absence of
+	// the field means the row is work (unproven), presence means it is not.
+	ClaimAdvisory ContractClaimStatus = "advisory"
 )
 
 // ContractClaim is one advisory record from the z3-free contract prover. It is
@@ -294,6 +303,50 @@ func (c *checker) auditLaw(law *syntax.LawDecl, site syntax.DeclSite) {
 			}
 		}
 	}
+}
+
+// auditLawBindingAdvisory records the L2 vocabulary advisory for a central
+// law that `lawTargets` binds to at least one function whose contracts carry
+// no `ensures`. The M3 heuristic guesses a binding from parameter types; a
+// binding alone conforms nobody — the bound function's `ensures` lines are
+// the conformance vocabulary. Without this row, a law sitting next to a
+// requires-only function reads as if the pair declared a conformance that
+// nothing in the program states. The advisory is a ContractClaim with
+// ClaimAdvisory status: green, never counted, exit-neutral, and carried into
+// obligations.json so a machine can tell vocabulary from obligation.
+//
+// A quantifier-less law binds nothing, so it gets no row: there is no
+// type-guessed binding to disclaim.
+func (c *checker) auditLawBindingAdvisory(law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike) {
+	if law == nil || len(law.For) == 0 {
+		return
+	}
+	targets, _ := lawTargets(fns, law)
+	bound := 0
+	for _, t := range targets {
+		if t.fn == nil {
+			continue
+		}
+		bound++
+		for _, ct := range t.fn.Contracts {
+			if ct.Kind == syntax.ContractEnsures {
+				// The binding carries a conformance vocabulary; nothing to
+				// disclaim.
+				return
+			}
+		}
+	}
+	if bound == 0 {
+		return
+	}
+	c.contractClaims = append(c.contractClaims, ContractClaim{
+		Function: "law " + law.Name,
+		Claim:    "law " + law.Name + " binds " + strconv.Itoa(bound) + " functions; vocabulary-only — no conformance obligation",
+		Line:     site.Line,
+		Col:      site.Col,
+		Status:   ClaimAdvisory,
+		Reason:   "no bound function declares an `ensures`; the type-matched binding names no conformance",
+	})
 }
 
 // requiresOnly filters a declaration's contracts down to its `requires`

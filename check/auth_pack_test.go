@@ -183,6 +183,11 @@ func TestAuthPackFlagshipLawProvenInConsumer(t *testing.T) {
 	}
 	var law *check.ContractClaim
 	for i := range pf.Result.Claims {
+		// L2: the binding advisory shares the law's Function value but is a
+		// separate vocabulary row; the pin selects the law's own verdict.
+		if pf.Result.Claims[i].Status == check.ClaimAdvisory {
+			continue
+		}
 		if pf.Result.Claims[i].Function == "law no_unauth_student_data" {
 			law = &pf.Result.Claims[i]
 		}

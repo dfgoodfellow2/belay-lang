@@ -82,6 +82,11 @@ func TestPackLawTruthfulReprovesInConsumer(t *testing.T) {
 	}
 	var law *check.ContractClaim
 	for i := range pf.Result.Claims {
+		// L2: the binding advisory shares the law's Function value but is a
+		// separate vocabulary row; the pin selects the law's own verdict.
+		if pf.Result.Claims[i].Status == check.ClaimAdvisory {
+			continue
+		}
 		if pf.Result.Claims[i].Function == "law mint_identity" {
 			law = &pf.Result.Claims[i]
 		}
@@ -154,6 +159,10 @@ func TestPackLawFalseRefutedNamesPackProvenance(t *testing.T) {
 	}
 	found := false
 	for i := range pf.Result.Claims {
+		// L2: skip the binding advisory; this pin wants the violated verdict.
+		if pf.Result.Claims[i].Status == check.ClaimAdvisory {
+			continue
+		}
 		if pf.Result.Claims[i].Function == "law impossible_order" {
 			found = pf.Result.Claims[i].Status == check.ClaimViolated
 		}

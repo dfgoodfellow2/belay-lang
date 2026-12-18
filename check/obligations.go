@@ -40,6 +40,13 @@ type Obligation struct {
 	RequestID  string `json:"request_id,omitempty"`
 	Capability string `json:"capability,omitempty"`
 	Scope      string `json:"scope,omitempty"`
+	// Status appears only on advisory rows (L2). Its only current value is
+	// "advisory": the row explains what a declaration does NOT do and is not
+	// work. Unproven rows omit the field, so absence means work and presence
+	// means vocabulary. This is the obligations.json vocabulary's first named
+	// additive addition: the value set may grow, and a consumer must treat an
+	// unknown status as advisory-shaped (green, no action), never as an error.
+	Status string `json:"status,omitempty"`
 }
 
 // Obligation kinds. They are stable strings: the agent loop and any telemetry
@@ -64,6 +71,9 @@ const (
 // proven claims need no action, and a decided violation is a diagnostic (exit
 // 2), not an obligation — the gate already failed. Every unproven contract or
 // law claim, and every recorded runtime field guard, appears exactly once.
+// ClaimAdvisory rows (L2) are also carried: they are not work, and the row's
+// status field says so — an agent iterating the list must skip them, a
+// reader of check output still sees the vocabulary advisory.
 //
 // The order is deterministic: contract/law claims in declaration order, then
 // construction guards in body order, exactly as the checker walked them.
@@ -84,7 +94,8 @@ func ObligationsForFile(name string, res *Result) []Obligation {
 		}
 	}
 	for _, c := range res.Claims {
-		if c.Status != ClaimUnproven {
+		advisory := c.Status == ClaimAdvisory
+		if c.Status != ClaimUnproven && !advisory {
 			continue
 		}
 		if scopeProven[c.Function] && strings.Contains(c.Claim, "scoped_to") {
@@ -94,13 +105,21 @@ func ObligationsForFile(name string, res *Result) []Obligation {
 		if strings.HasPrefix(c.Function, "law ") {
 			kind = ObligationLaw
 		}
-		out = append(out, Obligation{
+		o := Obligation{
 			Surface: surface(name, c.Line, c.Col),
 			Kind:    kind,
 			Claim:   c.Claim,
 			Reason:  c.Reason,
 			Decide:  decideForUnproven(kind, c.Reason),
-		})
+		}
+		if advisory {
+			// L2: an advisory row is vocabulary, not work. Its next move is
+			// honest about that: there is nothing to decide, and the one way
+			// to give the binding force is an `ensures` on a bound function.
+			o.Status = string(ClaimAdvisory)
+			o.Decide = "none; add an `ensures` line to a bound function to give the binding conformance force"
+		}
+		out = append(out, o)
 	}
 	if res.Summary == nil {
 		return out

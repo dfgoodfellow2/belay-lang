@@ -1480,3 +1480,83 @@ func programDisplayName(name, content string) string {
 	}
 	return name
 }
+
+// kata4LawPinSrc is the kata4 shape with the bound function's ensures lines
+// stripped: the central law still binds by type, so the proof door reports the
+// law under its declaring name and nothing else. Mirrored as a constant so the
+// pin is hermetic.
+const kata4LawPinSrc = `module kata4 exposing()
+
+law comparison_total:
+  for a: Int
+  for b: Int
+  smt.le(a,b) or smt.le(b,a)
+
+fn bigger (a: Int, b: Int) -> Int
+{
+  when is_greater_than(a, b) {
+    b
+  } else {
+    b
+  }
+}
+
+fn main () -> Int
+{
+  bigger(8,-17)
+}
+`
+
+// TestProofLawClaimNamePin pins the proof door's report line end to end: the
+// law claim is printed under `law comparison_total`, the declaring name, and
+// the bound function's name never appears in the output.
+func TestProofLawClaimNamePin(t *testing.T) {
+	requireZ3CLI(t)
+	path := writeTemp(t, "kata4.belay", kata4LawPinSrc)
+	code, stdout, stderr := runCLI(t, "", "proof", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "law comparison_total") {
+		t.Errorf("stdout missing the law's declaring name:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "bigger") {
+		t.Errorf("stdout names the bound function; law claims must report as `law comparison_total`:\n%s", stdout)
+	}
+}
+
+// TestCheckObligationsLawAdvisoryCLI pins the advisory's obligations.json
+// projection through the real door: the row carries status "advisory" and the
+// exact wording, and the advisory is exit-neutral — the gate stays green.
+func TestCheckObligationsLawAdvisoryCLI(t *testing.T) {
+	path := writeTemp(t, "kata4.belay", kata4LawPinSrc)
+	code, stdout, stderr := runCLI(t, "", "check", "--obligations", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0: an advisory row is exit-neutral (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, `"status":"advisory"`) {
+		t.Errorf("obligations JSON missing the advisory status field:\n%s", stdout)
+	}
+	want := "law comparison_total binds 1 functions; vocabulary-only — no conformance obligation"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("obligations JSON missing the exact advisory wording %q:\n%s", want, stdout)
+	}
+}
+
+// TestBelayTestLawAdvisoryExitUnchanged pins the last exit surface: the
+// advisory row is recorded at `belay test` as a non-fatal claim record and the
+// exit code stays 0 — an advisory is never a Fail, and the exit depends only
+// on the Fail count.
+func TestBelayTestLawAdvisoryExitUnchanged(t *testing.T) {
+	path := writeTemp(t, "kata4.belay", kata4LawPinSrc)
+	code, stdout, stderr := runCLI(t, "", "test", path)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0: an advisory row never affects the test gate (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, `"fail":0`) {
+		t.Errorf("test output missing the zero-fail count:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "vocabulary-only — no conformance obligation") {
+		t.Errorf("test records missing the advisory row:\n%s", stdout)
+	}
+}
