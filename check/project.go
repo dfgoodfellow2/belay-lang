@@ -904,7 +904,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 		if pf.Result == nil {
 			continue
 		}
-		for _, d := range pf.decls {
+		for i, d := range pf.decls {
 			if d.fn == nil {
 				continue
 			}
@@ -913,6 +913,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 				continue
 			}
 			env := newFnEnv(d.fn)
+			env.callees = priorCallees(pf.decls, i)
 			for _, vc := range env.callVCs(d.fn.Body, summary.Calls, callees, methods) {
 				vc.File = pf.Name
 				res := evaluate(vc, solver, false)
@@ -949,11 +950,12 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		if pf.Result == nil {
 			continue
 		}
-		for _, d := range pf.decls {
+		for i, d := range pf.decls {
 			if d.fn == nil {
 				continue
 			}
 			env := newFnEnv(d.fn)
+			env.callees = priorCallees(pf.decls, i)
 			vcs := env.contractVCs()
 			if summary := summaryPtr(pf.Result.Summary, d.name); summary != nil {
 				vcs = append(vcs, env.callVCs(d.fn.Body, summary.Calls, callees, methods)...)
@@ -1004,16 +1006,20 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		if pf.Result == nil {
 			continue
 		}
-		for _, d := range pf.decls {
+		for i, d := range pf.decls {
 			if d.impl == nil {
 				continue
 			}
-			for i := range d.impl.Methods {
-				fn := p.implFn(d.impl, i, d.implSites)
+			// The impl method's direct calls recover their result sort from
+			// the same-file fn declarations preceding the impl declaration.
+			callees := priorCallees(pf.decls, i)
+			for j := range d.impl.Methods {
+				fn := p.implFn(d.impl, j, d.implSites)
 				if fn == nil {
 					continue
 				}
 				env := newFnEnv(fn)
+				env.callees = callees
 				for _, vc := range env.contractVCs() {
 					vc.File = pf.Name
 					res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
@@ -1239,6 +1245,20 @@ func (p *Project) fnLikes() map[string]*FnLike {
 	out := make(map[string]*FnLike, len(p.Funcs))
 	for name, fn := range p.Funcs {
 		out[name] = fn.Fn
+	}
+	return out
+}
+
+// priorCallees returns the same-file fn-like declarations that precede decl i
+// in source order: the direct-call sort-recovery table handed to each fnEnv.
+// Forward references stay opaque. A callee is only recoverable once its
+// declaration has been seen.
+func priorCallees(decls []declInfo, upto int) map[string]*FnLike {
+	out := make(map[string]*FnLike)
+	for i := 0; i < upto && i < len(decls); i++ {
+		if d := decls[i]; d.fn != nil && d.fn.Name != "" {
+			out[d.fn.Name] = d.fn
+		}
 	}
 	return out
 }

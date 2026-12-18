@@ -169,11 +169,17 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 	auth := authorityFor(f.Decls, syntax.DeclSites(src))
 	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
 
+	// prior accumulates the fn-like declarations that precede the caller in
+	// source order; it is the direct-call sort-recovery table for each fnEnv.
+	// Forward references stay opaque: a callee is only recoverable once its
+	// declaration has been seen.
+	prior := make(map[string]*FnLike)
 	for _, d := range decls {
 		if d.fn == nil {
 			continue
 		}
 		env := newFnEnv(d.fn)
+		env.callees = prior
 		vcs := env.contractVCs()
 		if fs, ok := summary.Function(d.fn.Name); ok {
 			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees, methods)...)
@@ -182,6 +188,7 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 			vc.File = res.File
 			res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
 		}
+		prior[d.fn.Name] = d.fn
 	}
 
 	for _, d := range decls {
@@ -237,19 +244,23 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 	auth := authorityFor(f.Decls, syntax.DeclSites(src))
 	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
 	var out []ClaimResult
+	// prior is the same incremental same-file table as in Prove: only
+	// declarations preceding the caller recover a call result's sort.
+	prior := make(map[string]*FnLike)
 	for _, d := range decls {
 		if d.fn == nil {
 			continue
 		}
 		fs, ok := summary.Function(d.fn.Name)
-		if !ok || len(fs.Calls) == 0 {
-			continue
+		if ok && len(fs.Calls) > 0 {
+			env := newFnEnv(d.fn)
+			env.callees = prior
+			for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees, methods) {
+				vc.File = "<src>"
+				out = append(out, evaluate(vc, solver, false))
+			}
 		}
-		env := newFnEnv(d.fn)
-		for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees, methods) {
-			vc.File = "<src>"
-			out = append(out, evaluate(vc, solver, false))
-		}
+		prior[d.fn.Name] = d.fn
 	}
 	return out
 }

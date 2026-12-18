@@ -1851,6 +1851,13 @@ type fnEnv struct {
 	locals     []syntax.Stmt
 	hasResult  bool
 	result     syntax.BodyExpr
+	// callees holds the fn-like declarations that precede this function in its
+	// source file, by name. It is the sort-recovery table for direct calls: a
+	// call result whose sort cannot be read off the caller's fragment is
+	// recovered from the callee's declared body instead of becoming an
+	// untyped U constant. Callees outside the table (forward references,
+	// foreigns, cross-file names) stay opaque.
+	callees map[string]*FnLike
 	requires   []syntax.VerbInstance
 	ensures    []syntax.VerbInstance
 	// requiresClaims and ensuresClaims are the compound Boolean contract lines
@@ -2196,6 +2203,19 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 
 	if path.hasResult {
 		s := sortOfValue(path.result, sorts)
+		// A direct call's result has no structural sort in the caller's
+		// fragment, so sortOfValue reports opaque. When the callee is a
+		// resolvable declaration in this program, recover the sort from the
+		// callee's body result: the value stays opaque, but claims about the
+		// result encode against the right sort instead of failing with a
+		// sort-confusion diagnostic. An unresolvable callee stays opaque.
+		recoveredCall := false
+		if x, ok := unparen(path.result).(*syntax.CallBodyExpr); ok && s == sortOpaque {
+			if rs := e.callResultSort(x, nil); rs != sortOpaque {
+				s = rs
+				recoveredCall = true
+			}
+		}
 		if operatorRoot(path.result) {
 			t, ok, reason := c.bodyTerm(path.result)
 			if ok && t.sort == sortInt && s == sortInt {
@@ -2224,6 +2244,9 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 			t := c.declareConst("result", "result", s)
 			sorts["result"] = s
 			switch {
+			case recoveredCall:
+				c.markOpaque(t.smt)
+				c.skip("result", "call result's value is opaque; its sort is recovered from the callee's declaration")
 			case s == sortInt && literalInt(path.result):
 				if lit, ok := c.intLiteral(path.result.(*syntax.LitBodyExpr).Text); ok {
 					c.assumptions = append(c.assumptions, c.relSMT("=", t.smt, lit.smt))
@@ -2380,6 +2403,105 @@ func branchSort(b *syntax.Body, sorts map[string]sortKind) sortKind {
 		return sortOpaque
 	}
 	return sortOfValue(b.Result, sorts)
+}
+
+// plainCalleeName reports the callee name when e is a plain named call
+// `callee(args)` — a resolvable same-program declaration, not a built-in
+// method on a receiver and not a capability call. Only such calls can have
+// their result sort recovered; everything else stays opaque.
+func plainCalleeName(e syntax.BodyExpr) (string, bool) {
+	x, ok := unparen(e).(*syntax.CallBodyExpr)
+	if !ok {
+		return "", false
+	}
+	if _, _, isMethod := methodReceiver(x.Callee); isMethod {
+		return "", false
+	}
+	sym, ok := unparen(x.Callee).(*syntax.SymExpr)
+	if !ok {
+		return "", false
+	}
+	return sym.Name, true
+}
+
+// callResultSort recovers the result sort of one direct call from the callee's
+// declaration. The callee must be in the environment's same-file table (a
+// declaration that precedes the caller), have a parsed body with a result, and
+// not sit on a call cycle; otherwise the sort stays opaque. A sort is never
+// guessed.
+func (e *fnEnv) callResultSort(call *syntax.CallBodyExpr, seen map[string]bool) sortKind {
+	name, ok := plainCalleeName(call)
+	if !ok || seen[name] {
+		return sortOpaque
+	}
+	fn, ok := e.callees[name]
+	if !ok || fn == nil {
+		return sortOpaque
+	}
+	next := make(map[string]bool, len(seen)+1)
+	for k := range seen {
+		next[k] = true
+	}
+	next[name] = true
+	return e.declResultSort(fn, next)
+}
+
+// declResultSort derives the result sort of one fn-like declaration from its
+// body: the declared parameter sorts seed the scope, `let` bindings contribute
+// their inferred sorts, and the body result's sort is read off structurally.
+// Nested direct calls resolve through the same callee table with a seen-set
+// guarding cycles; anything outside the fragment stays opaque.
+func (e *fnEnv) declResultSort(fn *FnLike, seen map[string]bool) sortKind {
+	if fn.Body == nil || !fn.Body.HasResult {
+		return sortOpaque
+	}
+	sorts := make(map[string]sortKind, len(fn.Params))
+	for _, p := range fn.Params {
+		sorts[p.Name] = sortOfType(p.Type)
+	}
+	for _, st := range fn.Body.Stmts {
+		if st.Kind != syntax.StmtLet || st.Value == nil || st.Name == "" {
+			continue
+		}
+		sorts[st.Name] = e.resultSortValue(st.Value, sorts, seen)
+	}
+	return e.resultSortValue(fn.Body.Result, sorts, seen)
+}
+
+// resultSortValue is sortOfValue extended with direct-call resolution: a call
+// to a resolvable callee recovers its sort from the callee's body result, and
+// a branchy body agrees only when every branch result has the same sort. All
+// other cases are decided by sortOfValue, unchanged.
+func (e *fnEnv) resultSortValue(ev syntax.BodyExpr, sorts map[string]sortKind, seen map[string]bool) sortKind {
+	switch x := unparen(ev).(type) {
+	case *syntax.CallBodyExpr:
+		if s := e.callResultSort(x, seen); s != sortOpaque {
+			return s
+		}
+	case *syntax.IfExpr:
+		ts := e.branchSortValue(x.Then, sorts, seen)
+		es := e.branchSortValue(x.Else, sorts, seen)
+		if ts == es {
+			return ts
+		}
+		return sortOpaque
+	case *syntax.WhenExpr:
+		ts := e.branchSortValue(x.Then, sorts, seen)
+		es := e.branchSortValue(x.Else, sorts, seen)
+		if ts == es {
+			return ts
+		}
+		return sortOpaque
+	}
+	return sortOfValue(ev, sorts)
+}
+
+// branchSortValue is branchSort with the same direct-call resolution.
+func (e *fnEnv) branchSortValue(b *syntax.Body, sorts map[string]sortKind, seen map[string]bool) sortKind {
+	if b == nil || !b.HasResult {
+		return sortOpaque
+	}
+	return e.resultSortValue(b.Result, sorts, seen)
 }
 
 // contractVCs builds one VC per ensures claim. Requires are assumptions, so

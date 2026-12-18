@@ -72,15 +72,19 @@ fn identity(n: Int) -> Int
 }
 
 func TestSMTGoldenCallObligation(t *testing.T) {
-	res := proveTranslations(t, `fn guarded(x: Int) -> Int
+	// The callee is a forward reference: sort recovery reads a call result's
+	// sort only from a callee declared BEFORE the caller (pinned in
+	// resultsort_test.go), so this fixture keeps the honest opaque-U result
+	// encoding for call obligations.
+	res := proveTranslations(t, `fn caller(n: Int) -> Int
+{
+  guarded(n)
+}
+
+fn guarded(x: Int) -> Int
   requires smt.le(0, x)
 {
   x
-}
-
-fn caller(n: Int) -> Int
-{
-  guarded(n)
 }
 `)
 	c := claimByText(t, res, "call guarded requires smt.le(0, n)")
