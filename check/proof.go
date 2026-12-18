@@ -172,22 +172,30 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 	// prior accumulates the fn-like declarations that precede the caller in
 	// source order; it is the direct-call sort-recovery table for each fnEnv.
 	// Forward references stay opaque: a callee is only recoverable once its
-	// declaration has been seen.
+	// declaration has been seen. proven accumulates the same declarations'
+	// PROVEN ensures claims, so a caller's result VC may assume the guarantee
+	// its callee actually proved (stage A lane 2); a forward reference or an
+	// unproven callee contributes no assumption.
 	prior := make(map[string]*FnLike)
+	proven := make(map[*FnLike]map[string]bool)
 	for _, d := range decls {
 		if d.fn == nil {
 			continue
 		}
 		env := newFnEnv(d.fn)
 		env.callees = prior
+		env.provenEnsures = proven
 		vcs := env.contractVCs()
 		if fs, ok := summary.Function(d.fn.Name); ok {
 			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees, methods)...)
 		}
+		claims := make([]ClaimResult, 0, len(vcs))
 		for _, vc := range vcs {
 			vc.File = res.File
-			res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
+			claims = append(claims, evaluate(vc, solver, opts.Bitblast))
 		}
+		res.Claims = append(res.Claims, claims...)
+		recordProvenEnsures(proven, d.fn, claims)
 		prior[d.fn.Name] = d.fn
 	}
 
@@ -222,6 +230,51 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		}
 	}
 	return res
+}
+
+// recordProvenEnsures records, under fn, every ensures claim this proof pass
+// discharged PROVEN. The key text is byte-for-byte the one assumeCalleeEnsures
+// looks up ("ensures " + the contract's canonical rendering): contractVCs
+// already renders each ensures VC's Claim as `ensures <canonical>`, so the
+// ClaimResult's own Claim text is the key.
+//
+// A claim that spans several paths is PROVEN only when EVERY path VC for it is
+// PROVEN: a multi-path claim with one UNKNOWN path is not proven, so nothing is
+// assumed at a call site. Claims of another kind (call obligations, loop
+// bounds) are ignored — the table is only ever the callee's own guarantees.
+func recordProvenEnsures(proven map[*FnLike]map[string]bool, fn *FnLike, claims []ClaimResult) {
+	if fn == nil || len(claims) == 0 {
+		return
+	}
+	type tally struct{ total, proven int }
+	counts := make(map[string]*tally)
+	for _, r := range claims {
+		if r.Kind != "ensures" {
+			continue
+		}
+		t := counts[r.Claim]
+		if t == nil {
+			t = &tally{}
+			counts[r.Claim] = t
+		}
+		t.total++
+		if r.Verdict.Kind == VerdictProven {
+			t.proven++
+		}
+	}
+	if len(counts) == 0 {
+		return
+	}
+	set, ok := proven[fn]
+	if !ok {
+		set = make(map[string]bool, len(counts))
+		proven[fn] = set
+	}
+	for claim, t := range counts {
+		if t.proven == t.total {
+			set[claim] = true
+		}
+	}
 }
 
 // ProveCalls is the `belay check` seam: it returns only same-file call

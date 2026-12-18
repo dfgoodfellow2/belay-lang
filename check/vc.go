@@ -1858,6 +1858,14 @@ type fnEnv struct {
 	// untyped U constant. Callees outside the table (forward references,
 	// foreigns, cross-file names) stay opaque.
 	callees map[string]*FnLike
+	// provenEnsures holds the ensures claims already discharged PROVEN in this
+	// proof pass, keyed by the callee declaration pointer with the claim texts
+	// ("ensures <canonical>") as the set. It is populated in declaration order
+	// as each function's contract VCs are decided, so a caller sees only the
+	// verdicts of callees that precede it; a forward reference (or an unproven
+	// callee) has no entry, and its guarantee is never assumed. This is the
+	// kata5 shape: a guarantee is proven per site and assumed where it is used.
+	provenEnsures map[*FnLike]map[string]bool
 	requires   []syntax.VerbInstance
 	ensures    []syntax.VerbInstance
 	// requiresClaims and ensuresClaims are the compound Boolean contract lines
@@ -2246,7 +2254,19 @@ func (e *fnEnv) newContextPathMode(path fnPath, mode smtMode) (*vcContext, []str
 			switch {
 			case recoveredCall:
 				c.markOpaque(t.smt)
-				c.skip("result", "call result's value is opaque; its sort is recovered from the callee's declaration")
+				// Stage A lane 2: a direct call to a preceding callee whose
+				// ensures claims were already discharged PROVEN contributes
+				// those claims — instantiated with the call's actual arguments
+				// for the callee's parameters and this result constant for
+				// `result` — as assumptions of the caller's VC. The callee's
+				// requires stay the separate call-obligation pass's duty; the
+				// guarantee itself is what composition may rely on. Without a
+				// proven guarantee the value stays honestly opaque.
+				if e.assumeCalleeEnsures(c, unparen(path.result).(*syntax.CallBodyExpr), t) {
+					c.skip("result", "call result constrained by the callee's proven ensures (direct callee, stage 1)")
+				} else {
+					c.skip("result", "call result's value is opaque; its sort is recovered from the callee's declaration")
+				}
 			case s == sortInt && literalInt(path.result):
 				if lit, ok := c.intLiteral(path.result.(*syntax.LitBodyExpr).Text); ok {
 					c.assumptions = append(c.assumptions, c.relSMT("=", t.smt, lit.smt))
@@ -2502,6 +2522,139 @@ func (e *fnEnv) branchSortValue(b *syntax.Body, sorts map[string]sortKind, seen 
 		return sortOpaque
 	}
 	return e.resultSortValue(b.Result, sorts, seen)
+}
+
+// assumeCalleeEnsures instantiates the callee's PROVEN ensures claims at this
+// call and adds them as assumptions of the caller's context. The callee's
+// parameters bind from the call's actual arguments and `result` binds to the
+// recovered-sort result constant, so the guarantee the callee proved constrains
+// exactly this call's result. It reports whether at least one proven guarantee
+// was assumed. A callee with no proven ensures, an arity mismatch, an argument
+// outside the M3 fragment, or a guarantee that fails to translate contributes
+// nothing (each recorded with an honest skip): a guarantee is never guessed.
+func (e *fnEnv) assumeCalleeEnsures(c *vcContext, call *syntax.CallBodyExpr, result term) bool {
+	name, ok := plainCalleeName(call)
+	if !ok {
+		return false
+	}
+	fn, ok := e.callees[name]
+	if !ok || fn == nil {
+		return false
+	}
+	proven := e.provenEnsures[fn]
+	if len(proven) == 0 {
+		// The callee precedes the caller but its ensures claims were not all
+		// discharged PROVEN (or have not been decided yet); nothing is assumed.
+		return false
+	}
+	if len(call.Args) != len(fn.Params) {
+		c.skip("result", "call arity does not match `"+name+"`; its proven ensures are not assumed")
+		return false
+	}
+	sub := make(map[string]term, len(fn.Params))
+	for i, p := range fn.Params {
+		t, ok := c.argTerm(call.Args[i])
+		if !ok {
+			c.skip("result", "call argument `"+syntax.RenderBodyExpr(call.Args[i])+
+				"` is outside the M3 fragment; the callee's proven ensures are not assumed")
+			return false
+		}
+		sub[p.Name] = t
+	}
+	lookup := func(name string) (term, bool) {
+		if name == "result" {
+			return result, true
+		}
+		if t, ok := sub[name]; ok {
+			return t, true
+		}
+		return c.lookup(name)
+	}
+	assumed := false
+	for _, ct := range fn.Contracts {
+		if ct.Kind != syntax.ContractEnsures {
+			continue
+		}
+		claim := "ensures " + ct.Canonical()
+		if !proven[claim] {
+			continue
+		}
+		if bad, ok := guaranteeInstantiable(ct, fn.Params); !ok {
+			c.skip("assumed "+claim, "guarantee cites `"+bad+
+				"`, which is neither a callee parameter nor `result`; it is not instantiated at the call")
+			continue
+		}
+		var t term
+		var ok bool
+		var reason string
+		if ct.Claim != nil {
+			t, ok, reason = c.translateClaim(ct.Claim, lookup)
+		} else {
+			t, ok, reason = c.translateVerb(ct.Verb, lookup)
+		}
+		if !ok {
+			c.skip("assumed "+claim, "callee guarantee is outside the M3 decidable fragment: "+reason)
+			continue
+		}
+		c.assumptions = append(c.assumptions, t.smt)
+		assumed = true
+	}
+	return assumed
+}
+
+// guaranteeInstantiable reports whether a callee contract line cites only the
+// callee's parameters and `result` — the names an instantiation can bind. A
+// guarantee citing any other name (a callee local, a dotted field path, a type
+// parameter) would translate against the caller's scope and could bind a
+// callee-local name to a caller variable, which would be a false assumption.
+// The returned string names the first offending citation.
+func guaranteeInstantiable(ct syntax.Contract, params []syntax.Param) (string, bool) {
+	bound := make(map[string]bool, len(params)+1)
+	for _, p := range params {
+		bound[p.Name] = true
+	}
+	bound["result"] = true
+	if ct.Claim != nil {
+		for _, n := range claimFreeNames(ct.Claim) {
+			if !bound[n] {
+				return n, false
+			}
+		}
+		return "", true
+	}
+	if !ct.Verb.HasArgs {
+		return "", true
+	}
+	for _, a := range ct.Verb.Args {
+		if a.Kind != syntax.ArgSym || bound[a.Value] {
+			continue
+		}
+		return a.Value, false
+	}
+	return "", true
+}
+
+// claimFreeNames collects every symbol a claim cites, in source order. The
+// claim grammar's value tier is NameExpr symbols, literals, verb calls, the
+// comparison/logic operators, and unary negation — nothing else appears.
+func claimFreeNames(e syntax.Expr) []string {
+	switch x := e.(type) {
+	case *syntax.NameExpr:
+		return []string{x.Name}
+	case *syntax.CallExpr:
+		var out []string
+		for _, a := range x.Args {
+			out = append(out, claimFreeNames(a)...)
+		}
+		return out
+	case *syntax.BinaryExpr:
+		return append(claimFreeNames(x.Left), claimFreeNames(x.Right)...)
+	case *syntax.NegExpr:
+		return claimFreeNames(x.Operand)
+	case *syntax.NotExpr:
+		return claimFreeNames(x.Operand)
+	}
+	return nil
 }
 
 // contractVCs builds one VC per ensures claim. Requires are assumptions, so

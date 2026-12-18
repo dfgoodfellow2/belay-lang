@@ -9,9 +9,12 @@ import (
 
 // The lane-1 pins: a direct call's result recovers its sort from the callee's
 // declaration, so a claim about a call result encodes against the right sort
-// instead of failing with sort confusion. The value stays opaque — only the
-// sort is recovered, and only from a callee that precedes the caller in the
-// same file.
+// instead of failing with sort confusion. Only the sort is recovered, and only
+// from a callee that precedes the caller in the same file. Lane 2 adds the
+// stage-1 guarantee: when that callee's own ensures claims were discharged
+// PROVEN in the same pass, they are instantiated as assumptions at the call
+// (check/provenensures_test.go pins the verdict outcomes; this file pins the
+// encoding and the skip trail).
 
 // skipReasons flattens a claim's skip trail for reason assertions.
 func skipReasons(c check.ClaimResult) string {
@@ -38,8 +41,9 @@ fn twice(x: Int) -> Int
 // TestDirectCallResultSortRecovers pins the sort-recovery mechanism: `twice`'s
 // ensures claims about the result of a call to a preceding same-file callee.
 // The claim must encode (no "compares non-integer values" sort error), record
-// the recovered-sort skip reason, and stay UNKNOWN — the call result's value
-// is still opaque, so proving anything about it would be dishonest.
+// the callee's proven-ensures assumption in its skip trail, and stay UNKNOWN —
+// `nonneg` guarantees `result >= 0`, which constrains the call result without
+// entailing `result >= 1`.
 func TestDirectCallResultSortRecovers(t *testing.T) {
 	requireZ3(t)
 	normalized := ensureModule("test.belay", []byte(resultSortRepro))
@@ -68,14 +72,20 @@ func TestDirectCallResultSortRecovers(t *testing.T) {
 		t.Fatalf("ensures claim belongs to %q, want `twice`; claims: %+v", ensures.Function, res.Claims)
 	}
 	if ensures.Verdict.Kind != check.VerdictUnknown {
-		t.Fatalf("twice ensures verdict = %v, want UNKNOWN (the call result's value is opaque)", ensures.Verdict.Kind)
+		t.Fatalf("twice ensures verdict = %v, want UNKNOWN (the assumption constrains but does not entail the claim)", ensures.Verdict.Kind)
 	}
+	// The verdict stays UNKNOWN: the assumed guarantee `smt.ge(result, 0)`
+	// constrains the call result but does not entail `smt.ge(result, 1)`, and
+	// the result constant is still not pinned to a concrete value. What the
+	// trail must record is the new stage-1 wording — the callee's PROVEN
+	// ensures were instantiated as assumptions (lane 2), so the sort-recovery
+	// skip no longer names the opaque path.
 	trail := skipReasons(ensures)
 	if strings.Contains(trail, "compares non-integer values") {
 		t.Errorf("sort confusion survived the recovery: %s", trail)
 	}
-	if !strings.Contains(trail, "call result's value is opaque; its sort is recovered from the callee's declaration") {
-		t.Errorf("skips missing the recovered-sort reason:\n%s", trail)
+	if !strings.Contains(trail, "call result constrained by the callee's proven ensures (direct callee, stage 1)") {
+		t.Errorf("skips missing the proven-ensures reason:\n%s", trail)
 	}
 }
 

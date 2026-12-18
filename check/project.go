@@ -939,6 +939,11 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 	callees := p.fnLikes()
 	fns := p.fnList()
 	methods := func(call Call) *FnLike { return methodContracts(p.Auth, call) }
+	// proven accumulates each function's PROVEN ensures claims as the walk
+	// passes them in declaration order — the same table the single-file Prove
+	// builds — so a caller's result VC may assume the guarantee a preceding
+	// same-file callee actually proved (stage A lane 2).
+	proven := make(map[*FnLike]map[string]bool)
 	runloops := make(map[string]bool, len(p.Program.Runloops))
 	for _, rl := range p.Program.Runloops {
 		if rl != nil {
@@ -956,10 +961,12 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			}
 			env := newFnEnv(d.fn)
 			env.callees = priorCallees(pf.decls, i)
+			env.provenEnsures = proven
 			vcs := env.contractVCs()
 			if summary := summaryPtr(pf.Result.Summary, d.name); summary != nil {
 				vcs = append(vcs, env.callVCs(d.fn.Body, summary.Calls, callees, methods)...)
 			}
+			claims := make([]ClaimResult, 0, len(vcs))
 			for _, vc := range vcs {
 				vc.File = pf.Name
 				claim := evaluate(vc, solver, opts.Bitblast)
@@ -979,8 +986,10 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 						}
 					}
 				}
-				res.Claims = append(res.Claims, claim)
+				claims = append(claims, claim)
 			}
+			res.Claims = append(res.Claims, claims...)
+			recordProvenEnsures(proven, d.fn, claims)
 		}
 		// IT-2: the counted loop's derived `at_most` bound travels to the
 		// proof door as a contract claim with its check-time verdict.
@@ -1020,10 +1029,14 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 				}
 				env := newFnEnv(fn)
 				env.callees = callees
+				env.provenEnsures = proven
+				claims := make([]ClaimResult, 0)
 				for _, vc := range env.contractVCs() {
 					vc.File = pf.Name
-					res.Claims = append(res.Claims, evaluate(vc, solver, opts.Bitblast))
+					claims = append(claims, evaluate(vc, solver, opts.Bitblast))
 				}
+				res.Claims = append(res.Claims, claims...)
+				recordProvenEnsures(proven, fn, claims)
 			}
 		}
 	}
