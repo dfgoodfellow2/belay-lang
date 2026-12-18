@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<!--
+  Belay launch page — static, single page, no JavaScript, no analytics,
+  no third-party requests, no forms. Renders fully offline.
+
+  Design per the 2026-12-09 website-design session and the 2026-12-12
+  bracket-B / wordmark sessions:
+
+  - Palette: bone paper #F4F1E8, ink #101614, pine #0B5F55 (primary),
+    burnt umber #5F2B0B (sparing highlight), dark-mode mark #5EEAD4.
+    Light-first, dark via prefers-color-scheme; no JS theme toggle.
+  - The bracket-B monogram (v2 contour) is the leading mark; the round-4
+    lockup (B + outlined "elay") is the wordmark. The mark is displayed
+    at header size where it reads; the favicon keeps the verified knot
+    badge because the B's 16 px gate is still open.
+  - No frameworks, no runtime fonts: system stacks only.
+
+  Copy discipline: the three statements and the positioning paragraph are
+  the ratified front-door language, reused exactly. No numbers that can
+  drift — the live state is the repository and the wiki, not this page.
+  No personal data: no names, no paths, only the public mailboxes.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Belay is a language for code that agents write and people approve without reading it line by line. Research preview.">
+  <title>Belay</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <header class="masthead">
+    <a class="brand" href="#top" aria-label="Belay — back to top">
+      <span class="brand-mark" role="img" aria-label="The bracket-B Belay mark"></span>
+    </a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="https://github.com/dfgoodfellow2/belay-lang">Repository</a>
+      <a href="https://github.com/dfgoodfellow2/belay-lang/wiki">Wiki</a>
+      <a href="https://github.com/dfgoodfellow2/belay-lang/tree/main/docs">Docs</a>
+      <a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/SECURITY.md">Security</a>
+    </nav>
+  </header>
+
+  <main id="top">
+
+    <section class="hero">
+      <h1 class="wordmark" aria-label="Belay">
+        <span class="wordmark-lockup" role="img" aria-hidden="true"></span>
+      </h1>
+
+      <dl class="statements">
+        <div class="statement">
+          <dt>Mission</dt>
+          <dd>Trustworthy backends, built by agents, governed by humans.</dd>
+        </div>
+        <div class="statement">
+          <dt>Product line</dt>
+          <dd>Reads like a spec. Executes like a backend.</dd>
+        </div>
+        <div class="statement statement-north">
+          <dt>North star</dt>
+          <dd>No silent security regressions.</dd>
+        </div>
+      </dl>
+
+      <div class="lede">
+        <p>Belay is a language for code that agents write and people approve
+        without reading it line by line. It is for teams where an agent writes
+        the backend and a human signs off the claims. Contracts and laws are
+        machine-checked; authority lives in parameter types; anything
+        undecided is reported, never assumed.</p>
+
+        <p>Belay is for security-critical, authority-heavy, small-schema API
+        backends — Go remains the right default everywhere else.</p>
+      </div>
+    </section>
+
+    <section class="thesis" aria-labelledby="thesis-heading">
+      <h2 id="thesis-heading">The omission sentence is the thesis</h2>
+      <blockquote>
+        <p>The step nobody wrote is the bug — a forgotten login check, an
+        unaccounted route, a missing claim, an unowned resource. In Belay
+        those omissions are compile errors or explicitly accounted entries,
+        never silent defaults.</p>
+      </blockquote>
+    </section>
+
+    <section class="status" aria-labelledby="status-heading">
+      <h2 id="status-heading">Research preview</h2>
+      <p>Belay is a research preview. It is not a stable release, and this
+      page deliberately carries no numbers that drift: no counts, no
+      milestones, no benchmarks. The honest live state is the repository and
+      the wiki, which are generated from the source of truth — not from this
+      page.</p>
+    </section>
+
+    <section class="works" aria-labelledby="works-heading">
+      <h2 id="works-heading">What works today</h2>
+      <ul class="works-list">
+        <li><strong><code>fmt</code>, <code>parse</code></strong> — canonical form; the formatter drops comments outside bodies.</li>
+        <li><strong><code>check</code></strong> — parse, declaration, and body checks; the decidable fragment is deliberately small.</li>
+        <li><strong><code>proof</code></strong> — three verdicts, never two: PROVEN, VIOLATED with a counterexample, UNKNOWN. A missing solver is UNKNOWN, never a silent pass.</li>
+        <li><strong><code>run</code></strong> — a deterministic gym; runloops replay byte-identically from their committed pin.</li>
+        <li><strong><code>build</code></strong> — a C backend, differential-tested against <code>run</code>; it refuses what it cannot honor with a named error.</li>
+        <li><strong><code>serve</code></strong> — routes, sessions, and a compiled, OS-confined serve binary; loopback-only today.</li>
+        <li><strong>Net + auth</strong> — a kernel-scoped net capability whose SSRF story is in the types; an audited Argon2id/HMAC auth pack.</li>
+        <li><strong><code>belay new</code>, <code>migrate</code>, <code>packs</code></strong> — a golden-path scaffold, mechanical migrations, and a locally pinned pack tree.</li>
+      </ul>
+      <p class="works-coda">Every row is exercised by the test suite. The full
+      table — with the one honest limit per row — is the repository's front
+      door.</p>
+    </section>
+
+    <section class="links" aria-labelledby="links-heading">
+      <h2 id="links-heading">Where to look</h2>
+      <ul class="links-list">
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang">Repository</a> — the language, the checker, the compiler, the audit corpus.</li>
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang/wiki">Wiki</a> — the mirror of the docs, plus the extended material.</li>
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/docs/TOUR.md">docs/TOUR.md</a> — a working, pinned reading log.</li>
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/docs/RULES.md">docs/RULES.md</a> — the pillar key and rule definitions.</li>
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/docs/GRAMMAR.md">docs/GRAMMAR.md</a> — the grammar and resolved ambiguities.</li>
+        <li><a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/SECURITY.md">SECURITY.md</a> — how to report a vulnerability, and what to expect.</li>
+      </ul>
+    </section>
+
+  </main>
+
+  <footer class="colophon">
+    <p>Contact:
+      <a href="mailto:contact@belay-lang.dev">contact@belay-lang.dev</a> ·
+      <a href="mailto:security@belay-lang.dev">security@belay-lang.dev</a>
+      (vulnerabilities, private — never a public issue)
+    </p>
+    <p class="colophon-note">This page is static: no JavaScript, no analytics,
+    no third-party requests. It renders offline.</p>
+  </footer>
+
+</body>
+</html>
