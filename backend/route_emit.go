@@ -29,6 +29,13 @@ import (
 	"github.com/belay-lang/belay/syntax"
 )
 
+// scratchGrantPath is the scratch grant the emitted serve mains request
+// (C-P2-2): the dedicated subtree under the deployment cwd, not the cwd
+// itself. The runtime scopes the legacy "." spelling to this same subtree and
+// refuses grants that name or directly contain a sensitive store, so the
+// grant means exactly what its name says.
+const scratchGrantPath = ".belay-scratch"
+
 // routeParamEmit is one declared route parameter as the C table spells it.
 // kind is the C enum constant (BEL_PARAM_STRING, ...). role/write are the
 // identity requirement of a Principal parameter (or the state text of a
@@ -327,7 +334,17 @@ func emitRouteServeMain(w *strings.Builder, rp *routePlan, seed int64, foreignDe
 	// never silently claiming confinement. There is deliberately no opt-out:
 	// serve.go's serve path always calls interp.SelfConfine, so the compiled
 	// tier mirrors it by always confining.
-	w.WriteString("  if (bel_rt_self_confine(\".\", argv[0]) != 0) {\n")
+	//
+	// C-P2-2: the scratch grant is the dedicated subtree, not the deployment
+	// cwd. The "." spelling used to grant the whole directory read/write — a
+	// planted .belay-secrets stayed readable after a clean confinement — so
+	// the main now names ".belay-scratch" (created on demand by
+	// bel_rt_self_confine; the runtime additionally scopes a "." spelling to
+	// the same subtree and refuses grants that name or contain a sensitive
+	// store). The runtime maps the old spelling too, so this line says what
+	// the kernel actually grants.
+	w.WriteString("  if (bel_rt_self_confine(\"" + scratchGrantPath +
+		"\", argv[0]) != 0) {\n")
 	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
 	w.WriteString("    bel_rt_serve_free(srv);\n")
 	w.WriteString("    bel_rt_session_store_free(sessions);\n")
@@ -523,7 +540,10 @@ func emitCombinedLoopServeMain(w *strings.Builder, prog *interp.Program, ll *loo
 	// The tick is installed after bind and before accept. The loop's stream is
 	// read on the listener's own thread at the top of every poll iteration.
 	w.WriteString("  bel_rt_serve_set_tick(srv, bel_combined_loop_tick, &lctx);\n")
-	w.WriteString("  if (bel_rt_self_confine(\".\", argv[0]) != 0) {\n")
+	// C-P2-2: the scratch grant is the dedicated ".belay-scratch" subtree, not
+	// the deployment cwd — see the route-only main above.
+	w.WriteString("  if (bel_rt_self_confine(\"" + scratchGrantPath +
+		"\", argv[0]) != 0) {\n")
 	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
 	w.WriteString("    bel_rt_serve_free(srv);\n")
 	w.WriteString("    fclose(stream);\n")

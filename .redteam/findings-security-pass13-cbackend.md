@@ -150,6 +150,87 @@ $ cd <dir with .belay-secrets>; harness "." <outside> "./.belay-secrets" 1 19997
   .belay-secrets readable after clean confinement
 ```
 
+**FIXED (pass-13, backend lane).** The finding's mechanism was exactly as
+found: both emitted mains hard-coded `"."` as the scratch grant and
+`landlock_confine` handed that path the full `handled` mask, so the grant's
+promise (a scratch workspace) was wider than its name — under the deployment
+layout the whole `WorkingDirectory`, including the planted `.belay-secrets`,
+stayed kernel-readable after a clean `landlock_restrict_self`.
+
+The fix scopes the grant at **both layers**:
+
+1. **The scratch subtree.** The emitted serve mains now name
+   `".belay-scratch"` directly (`backend/route_emit.go`, the
+   `scratchGrantPath` constant, used by both the route-only and the
+   combined-loop mains), and the runtime maps the legacy `"."` spelling to
+   the same dedicated subtree (`foreign.c`, `BEL_RT_SCRATCH_SUBDIR`): a
+   `bel_rt_self_confine(".")` call means `./.belay-scratch`, created on
+   demand with mode 0700 when absent. The deployment's secret-bearing paths —
+   the cwd itself, `.belay-secrets`, `.belay-audit`, `.belay-policy` — are
+   never inside the grant, whatever spelling the caller used.
+2. **The sensitive-store deny-list.** `.belay-secrets`, `.belay-audit` and
+   `.belay-policy` (the trust-perimeter stores) are refused as grant targets
+   regardless of spelling, and a scratch directory that *directly contains*
+   one is refused as well — a directory grant cannot subtract a child, so a
+   granted parent would hand the store over with it. The check runs before
+   any ruleset exists and before the on-demand creation (a refused grant
+   creates nothing and disturbs no planted store), in
+   `bel_rt_self_confine` where the process can still afford the directory
+   scan; the shared `landlock_confine` stays scan-free for the
+   post-confinement sandbox child.
+
+**The allow-only honesty, stated in code and here:** Landlock rules are
+allow-only — a deny rule cannot subtract a child from an already-allowed
+parent — so the deny-list is *not* a kernel deny rule. The honest enforcement
+is fail-closed **refusal**: `-1` return plus a loud note
+("refusing scratch grant …: it names a sensitive store" / "…: it holds the
+sensitive store …") printed by the emitted main's existing failure path, and
+the serve never starts. A grant that cannot be narrowed truthfully is not
+applied at all.
+
+**The pins** (`backend/selfconfine_scratch_test.go`, 2 tests, passing; both
+drive the shipped `bel_rt_self_confine` through the public header only, each
+probe in its own child process because Landlock is irreversible and
+process-wide):
+
+- `TestSelfConfineScratchGrantScoped` — the finding's executed repro, pinned
+  in both directions: a cwd with a planted `.belay-secrets`, grant spelled
+  exactly `"."` → `stage=confine rc=0` (clean confinement), then
+  `check=secrets ok=0 errno=13` (the planted store refused), `check=decoy
+  ok=0 errno=13` (the cwd itself no longer granted),
+  `scratchwrite wrote=6` / `scratchwrite readback=scoped` (the scoped
+  subtree is a genuine scratch: write + read-back inside confinement),
+  `check=outside ok=0 errno=13` (the classic boundary holds). The test also
+  pins the on-demand creation: `.belay-scratch` exists afterwards with mode
+  exactly 0700, and the planted store's bytes are untouched.
+- `TestSelfConfineSensitiveStoreRefused` — the deny-list direction,
+  fail-closed: (a) a grant spelled `.belay-secrets` over a planted regular
+  file is refused `rc=-1` with the "sensitive store" note, and the file
+  survives untouched (refusal precedes creation, so no directory is ever
+  made over it); (b) a grant over a directory directly containing
+  `.belay-audit`/`.belay-policy` is refused `rc=-1` with the "holds the
+  sensitive store" note.
+
+The emitter pins were updated to the new spelling:
+`backend/route_emit_test.go` (3 occurrences) now requires
+`bel_rt_self_confine(".belay-scratch", argv[0])` in both serve mains,
+keeping the pinned bind < confine < accept order intact.
+
+**The interpreter note:** the interpreter's `selfconfine` was already narrow —
+it grants only declared `fs_root`s plus the exact db file
+(`interp/selfconfine_linux.go:103-120`), never the cwd — so no interp-side
+change is part of this fix; the compiled tier was the coarse one, and the two
+tiers now match in spirit (neither grants the deployment directory). The
+shared residual — C-P2-1's network confinement gap in the compiled tier —
+remains open for the C-parity arc and is untouched here.
+
+Gates at the fix: `go build` clean; `go vet ./backend/` clean;
+`go test ./backend/ -count=1` ok; `go test ./check/ ./interp/ -count=1` ok;
+the corpus (`go run ./cmd/belay test`) 159/159 pass with zero verdict diffs;
+`go vet ./...` clean; full `go test ./...` green except
+`TestReferencesGenerated` (docs/REFERENCES.md staleness owned by the
+parallel docs lane, not this fix).
+
 ### Probe 3 — adversarial emit (naming, escaping, nesting) + monomorph identity
 
 **Verdict: FINDING (Medium, executed) — `monoTypeIdent` folds two distinct Belay

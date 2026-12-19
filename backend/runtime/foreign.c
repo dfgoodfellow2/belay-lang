@@ -1923,11 +1923,86 @@ static const confine_grant system_grants[] = {
 
 static char landlock_err[512];
 
+/* C-P2-2: the scratch-grant scoping. The deployment cwd is not the scratch.
+ * A grant spelled "." used to hand the confined process the whole directory
+ * read/write — a planted .belay-secrets stayed readable after a clean
+ * ruleset application — so the capability's promise (a scratch workspace)
+ * was wider than its name. Two layers close it:
+ *
+ *   1. The "." spelling of a scratch grant means the dedicated subtree
+ *      ".belay-scratch" under the cwd, created on demand (0700). The
+ *      deployment's secret-bearing paths (the cwd itself, .belay-secrets,
+ *      .belay-audit, .belay-policy) are never inside the grant.
+ *   2. The sensitive-store deny-list: .belay-secrets, .belay-audit and
+ *      .belay-policy — the trust-perimeter stores — are refused as grant
+ *      targets regardless of spelling. Landlock rules are allow-only, so a
+ *      deny cannot subtract from an allowed parent; the honest enforcement
+ *      is fail-closed REFUSAL of the grant (a loud note, -1 return) rather
+ *      than a kernel deny rule. A scratch directory that directly contains
+ *      one of the stores is refused for the same reason (see
+ *      bel_rt_self_confine, which can afford the directory scan).
+ */
+#define BEL_RT_SCRATCH_SUBDIR ".belay-scratch"
+
+static const char *const bel_sensitive_stores[] = {
+    ".belay-secrets",
+    ".belay-audit",
+    ".belay-policy",
+};
+
+/* final_component is path's last path component ("./x" -> "x"). */
+static const char *final_component(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash != NULL ? slash + 1 : path;
+}
+
+/* grant_names_store is the deny-list check on a grant target's spelling: the
+ * final path component must not name a sensitive store. Applied to the
+ * scratch grant and every declared extra root in landlock_confine. */
+static int grant_names_store(const char *path) {
+    const char *name = final_component(path);
+    size_t i;
+    for (i = 0; i < sizeof bel_sensitive_stores / sizeof bel_sensitive_stores[0];
+         i++) {
+        if (strcmp(name, bel_sensitive_stores[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* scratch_holds_store is the planted-store check: the scratch directory's
+ * direct entries must not name a sensitive store. A granted parent cannot
+ * subtract a child, so a directory grant over a planted store would hand the
+ * store over with it; the grant is refused instead. */
+static int scratch_holds_store(const char *dirpath, const char **found) {
+    DIR *dir = opendir(dirpath);
+    struct dirent *ent;
+    size_t i;
+    if (dir == NULL) {
+        return -1;
+    }
+    while ((ent = readdir(dir)) != NULL) {
+        for (i = 0;
+             i < sizeof bel_sensitive_stores / sizeof bel_sensitive_stores[0];
+             i++) {
+            if (strcmp(ent->d_name, bel_sensitive_stores[i]) == 0) {
+                closedir(dir);
+                *found = bel_sensitive_stores[i];
+                return 1;
+            }
+        }
+    }
+    closedir(dir);
+    return 0;
+}
+
 /* landlock_confine builds and applies one ruleset. It is shared by two
  * callers: the foreign exec shim (which may add declared extra roots) and
  * bel_rt_self_confine (which does not). The ruleset is intentionally the same
  * in both: scratch RW, the binary RX, the read-only system runtime grants,
- * no_new_privs, then landlock_restrict_self. */
+ * no_new_privs, then landlock_restrict_self. The scratch grant and every
+ * declared extra root pass the sensitive-store deny-list first (C-P2-2). */
 static int landlock_confine(const char *scratch, const char *exe, char **extra,
                             int nextra) {
     long create, add, restrict_self;
@@ -1948,6 +2023,26 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
         snprintf(landlock_err, sizeof landlock_err,
                  "landlock is unavailable on this kernel");
         return -1;
+    }
+    /* C-P2-2: the deny-list is checked before any ruleset exists, so a grant
+     * spelled as a sensitive store is refused with a loud note, never
+     * silently narrowed. */
+    if (grant_names_store(scratch)) {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "grant refuses sensitive store %s", scratch);
+        errno = EPERM;
+        return -1;
+    }
+    for (i = 0; i < nextra; i++) {
+        if (extra[i] == NULL || extra[i][0] == '\0') {
+            continue;
+        }
+        if (grant_names_store(extra[i])) {
+            snprintf(landlock_err, sizeof landlock_err,
+                     "grant refuses sensitive store %s", extra[i]);
+            errno = EPERM;
+            return -1;
+        }
     }
     handled = landlock_handled(abi);
     rfd = landlock_create(handled);
@@ -2023,8 +2118,13 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
 
 /* C3-4c: the reusable self-confinement entry. The compiled serve calls this
  * against ITSELF — the same Landlock confinement the interpreter's serve
- * applies (scratch RW, the running binary RX, the read-only system runtime
- * grants, no_new_privs, landlock_restrict_self), now in the compiled tier.
+ * applies (the scratch grant RW, the running binary RX, the read-only system
+ * runtime grants, no_new_privs, landlock_restrict_self), now in the compiled
+ * tier. C-P2-2 scopes the scratch grant: a "." spelling means the dedicated
+ * ".belay-scratch" subtree under the cwd (created on demand, 0700), never the
+ * deployment directory itself, and a grant that names or directly contains a
+ * sensitive store (.belay-secrets, .belay-audit, .belay-policy) is refused
+ * with a loud note instead of being applied.
  *
  * The caller MUST invoke this only after the listener is bound and before the
  * first accept. Binding first is what removes the need for a bind-port rule:
@@ -2038,6 +2138,10 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
  * that supports Landlock refuses the ruleset: that is fatal, because a serve
  * must never claim confinement it does not have. */
 int bel_rt_self_confine(const char *scratch_path, const char *binary_path) {
+    const char *scratch;
+    struct stat st;
+    const char *held;
+    int rc;
     landlock_err[0] = '\0';
     if (scratch_path == NULL || scratch_path[0] == '\0') {
         snprintf(landlock_err, sizeof landlock_err,
@@ -2056,7 +2160,61 @@ int bel_rt_self_confine(const char *scratch_path, const char *binary_path) {
                  "landlock is unavailable on this kernel; serving unconfined");
         return 0;
     }
-    return landlock_confine(scratch_path, binary_path, NULL, 0);
+    /* C-P2-2 (layer 1): the "." spelling of the scratch grant — the
+     * deployment cwd — is scoped to the dedicated subtree. The emitted mains
+     * now name ".belay-scratch" directly; this mapping keeps the promise
+     * holding even for a caller that reintroduces ".". */
+    scratch = strcmp(scratch_path, ".") == 0 ? "./" BEL_RT_SCRATCH_SUBDIR
+                                             : scratch_path;
+    /* The grant's spelling must not name a sensitive store (deny-list,
+     * C-P2-2 layer 2). Checked before the on-demand creation below so a
+     * refused grant never creates anything. */
+    if (grant_names_store(scratch)) {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "self-confine: refusing scratch grant %s: it names a "
+                 "sensitive store",
+                 scratch);
+        errno = EPERM;
+        return -1;
+    }
+    /* The writable root is created on demand (0700) when absent; an existing
+     * non-directory is refused. */
+    if (stat(scratch, &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) {
+            snprintf(landlock_err, sizeof landlock_err,
+                     "self-confine: scratch %s is not a directory", scratch);
+            errno = ENOTDIR;
+            return -1;
+        }
+    } else if (mkdir(scratch, 0700) != 0) {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "self-confine: create scratch %s: %s", scratch,
+                 strerror(errno));
+        return -1;
+    }
+    /* C-P2-2 (layer 2, planted-store class): a scratch directory that
+     * directly contains a sensitive store would hand the store over with the
+     * directory grant — Landlock cannot subtract a child from an allowed
+     * parent — so the grant is refused, loud and fail-closed. The scan runs
+     * here, before any restriction, where the directory is still readable;
+     * the shared landlock_confine stays scan-free so the post-confinement
+     * sandbox child never pays for a read it may no longer afford. */
+    rc = scratch_holds_store(scratch, &held);
+    if (rc != 0) {
+        if (rc < 0) {
+            snprintf(landlock_err, sizeof landlock_err,
+                     "self-confine: scan scratch %s: %s", scratch,
+                     strerror(errno));
+            return -1;
+        }
+        snprintf(landlock_err, sizeof landlock_err,
+                 "self-confine: refusing scratch grant %s: it holds the "
+                 "sensitive store %s",
+                 scratch, held);
+        errno = EPERM;
+        return -1;
+    }
+    return landlock_confine(scratch, binary_path, NULL, 0);
 }
 
 /* The note or failure text from the last bel_rt_self_confine call. Empty after

@@ -553,9 +553,18 @@ bel_val bel_rt_foreign_decode_response(const char *json, const char *name,
 int bel_rt_foreign_sandbox_main(int argc, char **argv);
 
 /* C3-4: the compiled serve confines ITSELF — the same Landlock ruleset the
- * foreign shim applies (scratch RW, the running binary RX, the read-only system
- * runtime grants) with no_new_privs and landlock_restrict_self. `scratch_path`
- * is the server's writable root and `binary_path` is the running executable.
+ * foreign shim applies (the scratch grant RW, the running binary RX, the
+ * read-only system runtime grants) with no_new_privs and
+ * landlock_restrict_self. `scratch_path` is the server's writable root and
+ * `binary_path` is the running executable.
+ *
+ * C-P2-2 scopes the scratch grant: the "." spelling — the deployment cwd —
+ * means the dedicated subtree ".belay-scratch" under the cwd, created on
+ * demand (0700) when absent, so the secret-bearing paths of the deployment
+ * are never inside the grant. A scratch path that names a sensitive store
+ * (.belay-secrets, .belay-audit, .belay-policy) or a directory that directly
+ * contains one is refused (-1, loud note): Landlock rules are allow-only, so
+ * refusal — not narrowing — is the honest enforcement.
  *
  * The pinned startup order is gym init -> bind the listener -> this call ->
  * first accept. Binding first means the ruleset needs no bind-port rule (the
