@@ -859,11 +859,12 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 //
 // The claim is the goal. The caller runs the two-query entailment pair off
 // this one context: query 1 is the returned VC as-is (the runner negates the
-// goal itself, so UNSAT there means assumptions ⊨ claim) and query 2 re-uses
-// the same VC with Goal replaced by `(not <claim.smt>)` — the explicit flip —
-// where UNSAT means assumptions ⊨ ¬claim, a genuine contradiction. The
-// returned string is the unguarded claim term query 2 negates.
-func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode, provenEnsures map[string]bool, callees map[string]*FnLike) (*VC, string) {
+// goal itself, so UNSAT there means assumptions ⊨ claim) and the second
+// return is query 2's VC, the explicit flip — the negated claim re-wrapped
+// through `guardedGoal` so the negation carries the guards in the direction
+// the negation needs (nil when the claim did not translate). Query 2 UNSAT
+// means assumptions ⊨ the guarded negation, a genuine contradiction.
+func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode, provenEnsures map[string]bool, callees map[string]*FnLike) (*VC, *VC) {
 	c := newVCContextMode(mode)
 	fn := target.fn
 	bindings := make(map[string]term)
@@ -937,7 +938,7 @@ func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, targe
 		vc.Unencodable = "law claim is outside the M3 decidable fragment: " + reason
 		c.skip(vc.Claim, reason)
 		vc.Skips = c.skips
-		return vc, ""
+		return vc, nil
 	}
 	assumptions = append(assumptions, c.lenAxioms...)
 	vc.Decls = c.decls
@@ -948,7 +949,24 @@ func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, targe
 	vc.uSort = c.uSort
 	vc.Display = c.display
 	vc.Skips = c.skips
-	return vc, goal.smt
+	// Query 2: the negated claim re-wrapped through guardedGoal — the H2
+	// guard asymmetry (findings-security-pass13-lawfixpoint.md). The old
+	// negation copied query 1's VC and swapped only the Goal, leaving the
+	// ORIGINAL goal's Guards on the copy: guards wrapped around
+	// `(guard => claim)` were then applied to an unguarded `(not claim)`,
+	// so evaluate's guard-entailment gate decided query 2 against guards
+	// guarding the wrong direction — a genuine contradiction fused into a
+	// reason-less UNKNOWN, and a wrap artifact (a model outside the guard's
+	// range) could read as an honest refutation. Re-running guardedGoal on
+	// the negated goal applies the guard-entailment logic symmetrically:
+	// PROVEN there means the guarantees entail the guarded negation — every
+	// in-range input violates the claim — which is the only shape a hard
+	// VIOLATED row may take, and an unentailed guard downgrades to UNKNOWN
+	// with the guard's reason instead of either mask.
+	neg := *vc
+	neg.bv = nil // the twin's goal is the unflipped claim; re-encoding it would answer the wrong query
+	neg.Goal, neg.Guards = c.guardedGoal("(not "+goal.smt+")", assumptions)
+	return vc, &neg
 }
 
 // conformanceClaims discharges the law-conformance obligations for one bound
@@ -957,8 +975,13 @@ func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, targe
 //
 //   - query 1 UNSAT (assumptions ⊨ claim): the fn's proven guarantees entail
 //     the law claim — conformance PROVEN.
-//   - query 2 UNSAT (assumptions ⊨ ¬claim): the guarantees entail the claim's
-//     negation — a genuine contradiction, conformance VIOLATED (a hard error).
+//   - query 2 UNSAT (assumptions ⊨ the guarded negation): the guarantees
+//     entail the claim's negation under the claim's own side conditions — a
+//     genuine contradiction, conformance VIOLATED (a hard error). The
+//     negation is re-wrapped through guardedGoal, so the guard-entailment
+//     gate applies symmetrically: a contradiction that only holds outside
+//     the guard's range downgrades to UNKNOWN with the guard's reason, never
+//     to a wrap-artifact hard error.
 //   - both satisfiable: the guarantees neither entail nor contradict the law
 //     claim — UNKNOWN, and advisory: it is never counted as a proof verdict
 //     and never becomes a diagnostic.
@@ -986,29 +1009,35 @@ func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, t
 	}
 	var out []ClaimResult
 	for _, claim := range law.Claims {
-		vc, claimSMT := conformanceVC(file, law, site, target, claim, modeInt, proven[fn], callees)
+		vc, neg := conformanceVC(file, law, site, target, claim, modeInt, proven[fn], callees)
 		r := evaluate(vc, solver, allowBitblast)
-		if r.Verdict.Kind != VerdictProven && claimSMT != "" {
-			// Query 2: the same VC with the goal flipped explicitly. A sat
-			// model of query 1 is only "not entailed" — it is never a
-			// counterexample of anything, so a query-1 VIOLATED verdict is
-			// re-decided below exactly like any other non-proven outcome.
-			neg := *vc
-			neg.bv = nil // the twin's goal is the unflipped claim; re-encoding it would answer the wrong query
-			neg.Goal = "(not " + claimSMT + ")"
-			r2 := evaluate(&neg, solver, allowBitblast)
+		if r.Verdict.Kind != VerdictProven && neg != nil {
+			// Query 2: the negated claim, guarded in the negation's own
+			// direction by conformanceVC. A sat model of query 1 is only
+			// "not entailed" — it is never a counterexample of anything,
+			// so a query-1 VIOLATED verdict is re-decided below exactly
+			// like any other non-proven outcome.
+			r2 := evaluate(neg, solver, allowBitblast)
 			switch {
 			case r2.Verdict.Kind == VerdictProven:
 				r.Verdict = Verdict{Kind: VerdictViolated, Reason: "the function's proven guarantees entail the negation of the law claim: the contract contradicts the law it is bound by"}
 				r.Counterexample = nil // query 2's model, if any, satisfies the claim — it refutes nothing
 			default:
-				// Keep a vacuity downgrade's reason in front of the canned
-				// wording: when the binding's assumption set is contradictory,
-				// both queries are undecided for the same reason, and the
-				// advisory row must say which class of unknown this is.
+				// Keep a specific downgrade's reason in front of the canned
+				// wording. When the binding's assumption set is
+				// contradictory, both queries are undecided for the same
+				// reason (the vacuity note); when a guard is not entailed by
+				// the guarantees alone, the guard-honesty gate's reason says
+				// so — the H2 asymmetry. Either way the advisory row must
+				// name the class of unknown, not bury a guard asymmetry
+				// under a generic "undecided" that reads as a plain
+				// non-entailment.
 				reason := "conformance undecided: the function's proven guarantees neither entail the law claim nor contradict it under the binding's assumptions"
-				if r.Verdict.Reason == vacuityNote {
-					reason = vacuityNote + "; " + reason
+				switch {
+				case r.Verdict.Reason != "":
+					reason = r.Verdict.Reason + "; " + reason
+				case r2.Verdict.Reason != "":
+					reason = r2.Verdict.Reason + "; " + reason
 				}
 				r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
 			}
