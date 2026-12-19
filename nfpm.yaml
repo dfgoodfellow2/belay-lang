@@ -1,0 +1,38 @@
+# nfpm.yaml — the package config behind the .deb / .rpm / .apk in release.yml.
+#
+# The binary is a static Go build (CGO off), so the packages carry no runtime
+# dependencies: one file in /usr/bin. nfpm renders ${VERSION} from the
+# environment — release.yml exports VERSION from the pushed tag.
+#
+# Honest caveats — state, not aspiration:
+#
+# (a) linux/amd64 only this pass (see release.yml caveat (c)); the arm64
+#     package matrix is a named follow-up. arm64 binaries ship in the release
+#     for hand-installation.
+# (b) Shell completions are NOT packaged — none exist in the repo yet
+#     (shell completions are a stage-2 adoption item). When they land, add a
+#     contents entry per shell, e.g. src: completions/belay.bash dst:
+#     /usr/share/bash-completion/completions/belay, and a Recommends on
+#     bash-completion becomes earned instead of aspirational.
+# (c) A release is a verdict: the version is stamped from the tag, not the
+#     clock, so a rebuilt package of the same tag is byte-comparable.
+
+name: belay-lang
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: The Belay Authors <contact@belay-lang.dev>
+description: |-
+  belay-lang — the Belay language toolchain.
+  The check/proof/run/serve/build doors: capability-first programs whose
+  verdicts are pinned, replayed, and auditable. Proofs need z3 installed on
+  the host (not bundled); see the release notes for the honest limits.
+vendor: The Belay Authors
+homepage: https://belay-lang.dev
+license: Apache-2.0
+
+contents:
+  - src: dist/belay-linux-amd64
+    dst: /usr/bin/belay

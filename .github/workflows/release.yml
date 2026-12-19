@@ -1,0 +1,222 @@
+# Release arc — cross-compiled binaries, per-platform smoke, packages, GitHub Release.
+#
+# Design: the launch todo's "GitHub Actions workflows" item 2 (release.yml + smoke),
+# the flip prerequisite install.sh depends on.
+#
+# THE SMOKE JOB IS THE SUPPORTED-SYSTEMS EVIDENCE. A platform's README claim is
+# only as good as the gate that proves it: every tag v* downloads the fresh
+# cross-compiled binary onto a matching hosted runner, `belay check`s a pinned
+# fixture, and runs `belay test` over the red-team corpus with that binary. If
+# the smoke job is green, the supported-systems line has its proof for that
+# platform; if a smoke job fails, the release blocks (fail-closed) and the
+# platform drops to "built, untested" in the notes until it is fixed. Never
+# claim a platform the smoke job did not run.
+#
+# Honest caveats — state, not aspiration:
+#
+# (a) z3 is NOT bundled in any release artifact. The proof door needs z3 on the
+#     host (apt install z3 / brew install z3). The release notes template below
+#     says it in the same breath as the download links, so the installer's
+#     success can never quietly imply proof coverage.
+# (b) The repository is private until the flip. Tags pushed before the flip
+#     still produce releases, but install.sh downloads from GitHub Releases
+#     and only works publicly — pre-flip runs are rehearsal, not delivery.
+# (c) The nfpm packages this pass are linux/amd64 only. linux/arm64 packaging
+#     (nfpm arch matrix) is a named follow-up; arm64 binaries are shipped and
+#     installable by hand in the meantime.
+# (d) linux/arm64 and darwin/amd64 are cross-compiled, checksummed, and
+#     attached, but NOT smoked: there is no matching hosted runner label in
+#     this pass (macos-13-class runners are retiring; ubuntu-latest is amd64).
+#     They ship as "built, untested" in the release notes until a runner or a
+#     self-hosted one smokes them.
+# (e) `gh release create` is idempotent-hostile: re-pushing an existing tag
+#     fails the publish step rather than overwriting. Delete the tag/release
+#     and re-tag; a release is a verdict, not a cache.
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Cross-compile the L14-class developer machines first: linux amd64+arm64,
+  # darwin amd64+arm64, windows amd64. One artifact per platform.
+  # ---------------------------------------------------------------------------
+  build:
+    name: cross-compile ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64 }
+          - { goos: linux,   goarch: arm64 }
+          - { goos: darwin,  goarch: amd64 }
+          - { goos: darwin,  goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: cross-compile
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -eu
+          ext=''
+          [ "${GOOS}" = "windows" ] && ext='.exe'
+          mkdir -p dist
+          go build -trimpath -ldflags '-s -w' -o "dist/belay-${GOOS}-${GOARCH}${ext}" ./cmd/belay
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: belay-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Smoke: run the binary ON a matching platform. This is the supported-systems
+  # evidence (see the header): `belay check` on the pinned showcase fixture,
+  # then `belay test` over the red-team corpus. A red smoke blocks the release.
+  #
+  # The corpus is committed (testdata/redteam), so a checkout feeds it — the
+  # runner is ephemeral and provisions nothing beyond the checkout.
+  # ---------------------------------------------------------------------------
+  smoke:
+    name: smoke ${{ matrix.os }} — the supported-systems evidence
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest    # linux/amd64
+            artifact: belay-linux-amd64
+            bin: belay-linux-amd64
+          - os: macos-latest     # darwin/arm64 (Apple silicon)
+            artifact: belay-darwin-arm64
+            bin: belay-darwin-arm64
+          - os: windows-latest   # windows/amd64
+            artifact: belay-windows-amd64
+            bin: belay-windows-amd64.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+
+      - name: belay check — the fixture boots and checks on this platform
+        run: |
+          set -eu
+          chmod +x '${{ matrix.bin }}'
+          './${{ matrix.bin }}' check testdata/redteam/showcase/src/showcase.belay
+
+      - name: belay test — the red-team corpus on this platform
+        run: |
+          set -eu
+          './${{ matrix.bin }}' test
+
+  # ---------------------------------------------------------------------------
+  # Publish: checksums, packages, GitHub Release. Runs only when build AND
+  # smoke are green — a red smoke blocks the release (fail-closed).
+  #
+  # On workflow_dispatch (no tag), everything builds and smokes but nothing is
+  # published: the steps below carry `if: startsWith(github.ref, 'refs/tags/')`,
+  # so rehearsal runs produce evidence without polluting the Releases page.
+  # ---------------------------------------------------------------------------
+  release:
+    name: checksums, packages, publish
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: belay-*
+          merge-multiple: true
+          path: dist/
+
+      - name: build .deb / .rpm / .apk with nfpm
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -eu
+          export VERSION="${GITHUB_REF_NAME#v}"
+          # nfpm renders nfpm.yaml's ${VERSION}. @latest is deliberate until the
+          # first green run fixes a pinned version (the pin-after-first-run rule).
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          "$(go env GOPATH)/bin/nfpm" package -f nfpm.yaml -p deb -t "dist/belay-lang_${VERSION}_amd64.deb"
+          "$(go env GOPATH)/bin/nfpm" package -f nfpm.yaml -p rpm -t "dist/belay-lang_${VERSION}_amd64.rpm"
+          "$(go env GOPATH)/bin/nfpm" package -f nfpm.yaml -p apk  -t "dist/belay-lang_${VERSION}_amd64.apk"
+
+      - name: generate SHA256SUMS (binaries + packages)
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: dist
+        run: |
+          set -eu
+          find . -type f \( -name 'belay-*' -o -name 'belay-lang_*' \) ! -name 'SHA256SUMS' -printf '%P\0' \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: publish the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          notes="$(mktemp)"
+          cat > "${notes}" <<'EOF'
+          ## Install
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/belay-lang/belay/main/install.sh | sh
+          ```
+
+          or grab a binary from the assets below and verify it against `SHA256SUMS`.
+
+          ## Packages
+
+          `.deb`, `.rpm`, and `.apk` for linux/amd64 (arm64 packages are a named follow-up).
+
+          ## Honest limits — read before first run
+
+          - **z3 is not bundled.** The proof door needs z3 installed on the host:
+            `apt install z3` (Debian/Ubuntu) or `brew install z3` (macOS). Without
+            z3, `belay check` still works on the z3-free decidable fragment;
+            `belay proof` honestly reports claims outside its reach as UNKNOWN —
+            never proven.
+          - **Built, untested this release:** linux/arm64 and darwin/amd64 binaries
+            are cross-compiled and checksummed but not smoked on matching runners
+            yet. linux/amd64, darwin/arm64, and windows/amd64 carry the smoke
+            evidence (`belay check` + `belay test` per platform).
+          - `belay serve` binds loopback only in v1 — see docs/DEPLOY.md for the
+            container and systemd paths.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file "${notes}"
+          gh release upload "${GITHUB_REF_NAME}" dist/belay-* dist/SHA256SUMS --clobber

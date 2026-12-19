@@ -1,0 +1,20 @@
+# The build needs the module files and ALL the Go source packages (cmd/belay
+# imports check, interp, secretsstore, backend, ...) — only repo furniture is
+# excluded: private history, docs, fixtures, and the site.
+.git
+.github
+.redteam
+docs
+scratch
+site
+testdata
+LICENSE
+NOTICE
+README.md
+README.draft.md
+SECURITY.md
+install.sh
+nfpm.yaml
+*.md
+Dockerfile
+.dockerignore
