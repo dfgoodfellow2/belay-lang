@@ -7,9 +7,10 @@
 # agent-writable territory and is refused.
 #
 # Zero grants are shipped: grants are added by the human (the three-decision
-# rule: grants are owner-approved). The demo corpus runs its governed-flag
-# fixtures against .belay-policy.dev, a development policy kept out of the
-# shipped default.
+# rule: grants are owner-approved). This file is the canonical grant set; the
+# demo corpus runs its governed-flag fixtures against it, pinning the REFUSAL
+# path — a governed flag without a matching grant here is E_POLICY.
+# .belay-policy.dev is an illustrative variant only; no mechanism reads it.
 #
 # Format:
 #   grant <flag>              # one of the six governed flags
