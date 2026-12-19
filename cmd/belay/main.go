@@ -116,6 +116,10 @@ Commands:
   telemetry [--json]    local summary of measured feedback: gate verdicts,
                         run-door outcomes, budget/cap events; zero egress, so
                         nothing is ever uploaded
+  secrets init|set|list|get|generate
+                        the human's local secret store, sealed at rest;
+                        the store is the human's; agents must never invoke
+                        `+"`secrets`"+` commands
 
 With no file arguments each command reads standard input. ` + "`fmt -w`" + `
 rewrites the named files in place; it requires at least one file. Diagnostics
@@ -182,6 +186,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRefs(args[1:], stdout, stderr)
 	case "telemetry":
 		return runTelemetry(args[1:], stdout, stderr)
+	case "secrets":
+		return runSecrets(args[1:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

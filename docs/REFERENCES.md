@@ -59,7 +59,7 @@ In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#
 
 Cited at:
 
-- `cmd/belay/main.go`: 811
+- `cmd/belay/main.go`: 817
 - `cmd/belay/policy_test.go`: 236
 - `docs/GRAMMAR.md`: 1692
 - `docs/RULES.md`: 17, 53
@@ -233,7 +233,7 @@ Cited at:
 - `cmd/belay/m34_test.go`: 43
 - `cmd/belay/m42_grant_test.go`: 39
 - `cmd/belay/m43_verdict_test.go`: 12
-- `cmd/belay/main.go`: 428, 695, 739, 839
+- `cmd/belay/main.go`: 434, 701, 745, 845
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19
 - `cmd/belay/run.go`: 246, 505
@@ -939,7 +939,7 @@ Cited at:
 - `check/vc.go`: 1202
 - `check/worlds_test.go`: 146
 - `check/z3_test.go`: 163
-- `cmd/belay/main.go`: 658
+- `cmd/belay/main.go`: 664
 - `cmd/belay/main_test.go`: 643, 658
 - `construct/dispatch.go`: 18
 - `construct/interfaces.go`: 474, 616, 916, 918
@@ -1102,7 +1102,7 @@ In-repo: [docs/GRAMMAR.md § M32 OS-level confinement: Landlock foreigns and ope
 
 Cited at:
 
-- `cmd/belay/main.go`: 131
+- `cmd/belay/main.go`: 135
 - `cmd/belay/shim_test.go`: 11
 - `docs/GRAMMAR.md`: 1982, 1983, 1993, 2240, 2875, 2877, 2884, 2920, 4430
 - `errors/errors.go`: 1005
@@ -1134,7 +1134,7 @@ Cited at:
 - `check/types_test.go`: 40, 364, 382, 403
 - `cmd/belay/m34_test.go`: 74
 - `cmd/belay/m40_discharge_test.go`: 30, 74
-- `cmd/belay/main.go`: 547, 558, 594
+- `cmd/belay/main.go`: 553, 564, 600
 - `cmd/belay/main_test.go`: 1149, 1170, 1238, 1336, 1363
 - `docs/GRAMMAR.md`: 2964, 2966, 3012, 3030, 3055, 3086, 3156, 3199, 5390
 - `errors/errors.go`: 519
@@ -1155,7 +1155,7 @@ Cited at:
 - `cmd/belay/build.go`: 98
 - `cmd/belay/gate.go`: 21, 44
 - `cmd/belay/m40_discharge_test.go`: 29
-- `cmd/belay/main.go`: 233
+- `cmd/belay/main.go`: 239
 - `cmd/belay/test.go`: 107
 - `docs/GRAMMAR.md`: 1771, 1775, 2701, 3013, 3046, 3057, 3074, 3104, 3115, 3117, 3145, 5256, 5287
 - `interp/types.go`: 151
@@ -1297,7 +1297,7 @@ Cited at:
 - `check/policy.go`: 14
 - `cmd/auth-core/main.go`: 83
 - `cmd/auth-core/main_test.go`: 13
-- `cmd/belay/main.go`: 428, 695, 811
+- `cmd/belay/main.go`: 434, 701, 817
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19, 236
 - `cmd/belay/run.go`: 246, 505
@@ -1363,7 +1363,7 @@ Cited at:
 - `check/headline.go`: 11
 - `check/obligations.go`: 37, 62, 181
 - `check/policy.go`: 78, 196
-- `cmd/belay/main.go`: 456, 520, 526
+- `cmd/belay/main.go`: 462, 526, 532
 - `cmd/belay/main_test.go`: 1218
 - `cmd/belay/policy.go`: 21, 48
 - `cmd/belay/run.go`: 493
@@ -1379,7 +1379,7 @@ In-repo: [docs/GRAMMAR.md § M43 the ledger is structural and the verdict is con
 
 Cited at:
 
-- `cmd/belay/main.go`: 739, 839
+- `cmd/belay/main.go`: 745, 845
 - `docs/GRAMMAR.md`: 1736, 5606, 5608, 5613, 5752
 - `errors/errors.go`: 313, 1394
 - `telemetry/telemetry_test.go`: 10
@@ -1390,7 +1390,7 @@ In-repo: [docs/GRAMMAR.md § Status: M44 (telemetry — the tool that checks eve
 
 Cited at:
 
-- `cmd/belay/main.go`: 148
+- `cmd/belay/main.go`: 152
 - `cmd/belay/run.go`: 127
 - `cmd/belay/serve.go`: 140, 962
 - `cmd/belay/shim_test.go`: 15
@@ -1943,7 +1943,7 @@ Cited at:
 - `authcore/claim.go`: 10
 - `check/grants.go`: 18
 - `cmd/belay/datatier_test.go`: 106
-- `cmd/belay/main.go`: 447, 714
+- `cmd/belay/main.go`: 453, 720
 - `cmd/belay/policy.go`: 72
 - `cmd/belay/run.go`: 281
 - `cmd/belay/serve.go`: 465
@@ -1961,7 +1961,7 @@ Cited at:
 - `check/worlds.go`: 33, 323
 - `check/worlds_test.go`: 45
 - `cmd/belay/datatier.go`: 128
-- `cmd/belay/main.go`: 435, 474, 702
+- `cmd/belay/main.go`: 441, 480, 708
 - `cmd/belay/run.go`: 268, 482
 - `cmd/belay/serve.go`: 459
 - `cmd/belay/test.go`: 675
@@ -2236,7 +2236,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/main.go`: 148
+- `cmd/belay/main.go`: 152
 - `cmd/belay/telemetry.go`: 151
 - `docs/GRAMMAR.md`: 5710
 - `telemetry/egress_test.go`: 12
