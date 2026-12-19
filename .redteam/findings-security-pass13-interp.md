@@ -70,6 +70,14 @@ The second entry **silently replaced the first**: `1.25` = N=125/Scale 2 and `0.
 
 **Fix suggestions:** (a) make `keyCompare`'s `DecimalValue` branch scale-aware — compare `N` then `Scale` — as a one-line defense-in-depth so the engine invariant matches `keyEqual` regardless of annotation; and/or (b) refuse `Unknown` as a user-written map-key annotation at `checkMapKeyType` (an annotation that disables the key-surface check is a hole in the belt). Doing (a) alone closes the state-corruption hole; (b) closes the checking gap.
 
+**FIXED — both halves implemented (pass-13 follow-up lane).** Line-ref correction: the checker function at issue is `checkMapKeyType` at `check/check.go:2070`, not `:1956` as first written above.
+
+1. **Runtime half — `interp/collections.go` `keyCompare`, Decimal branch now scale-aware:** after the `N` compare, `Scale` breaks the tie (`N` equal, `Scale` lower → -1; higher → +1). `keyCompare` is now consistent with `keyEqual`, which compares both fields, so no construction path (literal, `.set`, or `.merge`) can silently shadow a differing-scale key. The merge repro that printed `[0.125: "a"]` now prints `"entries=2"` — both entries preserved.
+
+2. **Checker half — `check/check.go` `checkMap` literal gate:** when a map literal's annotated key type is `Unknown` and the literal's Decimal keys carry **differing scales**, each key is refused with `E_TYPE` (with hints: the shadowing shape, and the fix — annotate the key's scale, `Map<Decimal<2, _>`). The honest narrowing: the gate fires on a literal whose keys **differ in scale** — that is the actual corruption shape, statically visible at the literal — while a literal whose Decimal keys share one scale stays legal, and a single Decimal key under `Map<Unknown, _>` stays legal (so a map built key-by-key under `Unknown` and merged later is checked but refused nowhere). The `Map<Unknown, _>` annotation itself stays legal (`checkMapKeyType`'s `t.Unknown` early return is unchanged). The merge route — where the differing-scale keys arrive in separate literals — is covered by the runtime `keyCompare` fix rather than a checker refusal: that is the defense-in-depth split, checker for the statically-visible shape, engine invariant for everything else.
+
+**Pins (both green through `go run ./cmd/belay test`):** `testdata/redteam/p13_map_key_shadow_literal.belay` (the literal repro → two `E_TYPE` diagnostics, exit 2; sidecar `{"tool": "check", "expect": "E_TYPE"}`) and `testdata/redteam/p13_map_key_shadow_merge.belay` (the merge repro → stdout exactly `"entries=2"` + newline; sidecar `{"tool": "run", "expect": "ok", "stdout": "\"entries=2\"\n"}`).
+
 ---
 
 ## Candidate finding 2 — **Low [static]** — `foreign.go:730` nondeterministic diagnostic ordering

@@ -1,0 +1,11 @@
+module p13_map_key_shadow_literal exposing ()
+
+# pass-13 Candidate-1 pin: the literal route on Map<Unknown, String>. The two
+# Decimal keys share an unscaled N but differ in scale (1.25 vs 0.125), which
+# under the old N-only key order collided silently — the smaller-scale key
+# shadowed. The literal is where the collision is statically visible, so both
+# keys are refused with E_TYPE and the author names the scale explicitly.
+fn main() -> String {
+  let m: Map<Unknown, String> = [1.25: "a", 0.125: "b"]
+  "entries=" ++ m.len().to_str()
+}

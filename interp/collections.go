@@ -444,8 +444,10 @@ func mapSetValue(m MapValue, key, val Value) MapValue {
 
 // keyCompare orders two map keys by the key type's canonical order (the sorted
 // Map semantic): Int numeric, String/Atom byte-lexicographic, Bool false<true,
-// Unit trivial. Keys are homogeneous per map, so a cross-type pair returns 0
-// (the checker never produces one).
+// Unit trivial, Decimal by value (N, then Scale on equal N — two decimals that
+// share an unscaled N are distinct keys exactly as keyEqual sees them). Keys
+// are homogeneous per map, so a cross-type pair returns 0 (the checker never
+// produces one).
 func keyCompare(a, b Value) int {
 	switch av := a.(type) {
 	case IntValue:
@@ -495,6 +497,17 @@ func keyCompare(a, b Value) int {
 			return -1
 		}
 		if av.N > bv.N {
+			return 1
+		}
+		// Scale-aware (pass-13 Candidate-1): keys with equal N but different
+		// scales are distinct values (`1.25` vs `0.125`), so Scale breaks the
+		// tie. This keeps keyCompare consistent with keyEqual, which compares
+		// both fields; the N-only compare silently shadowed the smaller-scale
+		// key on the Map<Unknown, _> construction path.
+		if av.Scale < bv.Scale {
+			return -1
+		}
+		if av.Scale > bv.Scale {
 			return 1
 		}
 		return 0

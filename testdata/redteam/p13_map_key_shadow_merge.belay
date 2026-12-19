@@ -1,0 +1,13 @@
+module p13_map_key_shadow_merge exposing ()
+
+# pass-13 Candidate-1 pin: the merge route on Map<Unknown, String>. Two
+# single-key literals (each single-scale, so the literal gate stays silent) are
+# merged into one map. The scale-aware keyCompare keeps 1.25 and 0.125 distinct
+# (equal unscaled N, differing Scale), so the merge preserves both entries and
+# prints "entries=2" instead of silently shadowing one key.
+fn main() -> String {
+  let a: Map<Unknown, String> = [1.25: "a"]
+  let b: Map<Unknown, String> = [0.125: "b"]
+  let m = b.merge(a)
+  "entries=" ++ m.len().to_str()
+}

@@ -2121,13 +2121,53 @@ func (c *checker) checkMap(fs *FunctionSummary, scope *Scope, x *syntax.MapExpr,
 		}
 		return UnknownType()
 	}
+	// pass-13 Candidate-1: under a `Map<Unknown, _>` annotation a map literal
+	// whose Decimal keys do not all share one type-level scale is refused.
+	// Keys that share an unscaled N but differ in scale (`1.25` vs `0.125`)
+	// are distinct values exactly as keyEqual sees them, and on the
+	// construction path they collided when the key order was compared by
+	// unscaled N alone — the smaller-scale key shadowed silently. The literal
+	// route is the seam where the collision is statically visible, so it is
+	// refused and the author names the key's scale (`Map<Decimal<2>, _>`); a
+	// single-scale literal stays legal, and the `Map<Unknown, _>` annotation
+	// itself stays legal (checkMapKeyType's `t.Unknown` early return is
+	// unchanged), so maps built key-by-key and merged later are checked here
+	// but refused nowhere.
+	var decKeys []struct {
+		line, col, scale int
+		got              string
+	}
 	for _, e := range x.Entries {
 		gk := c.checkExpr(fs, scope, e.Key, wk, "map key of `"+expected.String()+"`")
+		if wk.Unknown {
+			if s, ok := decimalScale(gk); ok {
+				line, col := exprPos(e.Key)
+				decKeys = append(decKeys, struct {
+					line, col, scale int
+					got              string
+				}{line, col, s, gk.String()})
+			}
+		}
 		c.regionSink(scope, e.Key, "map key", "container")
 		c.checkFlowAt(scope, e.Key, gk, wk, x.Line, x.Col, "map key")
 		gv := c.checkExpr(fs, scope, e.Value, wv, "map value of `"+expected.String()+"`")
 		c.regionSink(scope, e.Value, "map value", "container")
 		c.checkFlowAt(scope, e.Value, gv, wv, x.Line, x.Col, "map value")
+	}
+	if wk.Unknown && len(decKeys) > 1 {
+		scales := make(map[int]bool)
+		for _, dk := range decKeys {
+			scales[dk.scale] = true
+		}
+		if len(scales) > 1 {
+			for _, dk := range decKeys {
+				er := belayerr.TypeMismatch(dk.line, dk.col, dk.got, "a scale-explicit map key", dk.line, dk.col)
+				er.Hints = append(er.Hints,
+					"a scale-carrying key under `Map<Unknown, _>` shadows silently: keys that share an unscaled N but differ in scale collide in the sorted Map (pass-13 Candidate-1)",
+					"annotate the map with the key's scale (`Map<Decimal<"+strconv.Itoa(dk.scale)+", _>`) so the key order is explicit")
+				c.add(er)
+			}
+		}
 	}
 	return expected
 }
