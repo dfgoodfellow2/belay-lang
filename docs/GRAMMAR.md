@@ -6178,10 +6178,12 @@ each event:
 
 - The FIRST line is the version header, `{"v":1}`. A record without it, or with a
   newer version, is refused with `E_PIN_MALFORMED`; the refusal names the
-  version and regeneration is `belay pin --update`. The format cannot evolve
-  silently — strict parsing is a security property — so the header is the
-  evolution path: a new version is a toolchain capability announced in release
-  notes, and an old reader refuses a newer record rather than misreading it.
+  version and the toolchain, and regeneration is `belay pin --update`. The
+  format cannot evolve silently — strict parsing is a security property — so
+  the header is the evolution path: a new version is a toolchain capability
+  announced in release notes, and an old reader refuses a newer record rather
+  than misreading it. Version-1 records are read by newer toolchains — pinned
+  by a hand-crafted record test, so the format cannot drift under the reader.
 - Every event line is the gym trace shape (`variant`, optional `fields`) plus
   `index` (0-based, contiguous) and `state` (the lowercase 64-hex SHA-256 of
   the canonical rendered state after that event).

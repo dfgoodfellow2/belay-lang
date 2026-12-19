@@ -115,7 +115,7 @@ The D-V1 promise is deliberately stricter than most languages promise:
 
 - **Within a major version, source compatibility.** A program that checks today keeps checking.
 - **Diagnostic codes and hint texts are API.** Agents key retry and repair policy on both, so renaming a code or rewording a hint is a compatibility event, not a message tweak.
-- **The committed replay record format is versioned.** Its first line carries the version; a newer-version record is refused rather than misread, and the refusal names the toolchain that wrote it.
+- **Replay records carry an explicit format version;** a record from a newer toolchain is refused loudly, naming the toolchain — never replayed incorrectly. Older records are read by newer toolchains (pinned).
 - **The foreign wire codec is versioned.** `scope/v1` and its successors are named, not inferred.
 - **Fuel counts are measurements, not API.** The pinned replay record's format, version header, and check/fraud verdicts are API (the format is explicitly versioned). The fuel and step counts recorded inside a pin are execution measurements — a toolchain upgrade can change them without any semantic change. A pin that breaks on upgrade is therefore stale, not violated: it is regenerated with review (`belay pin --update`).
 - **Pending audit — not yet a claim.** The key/value stability rule for the remaining JSON surfaces (check records, parse summaries, test counts, verbs listings, telemetry) is stated after the API-surface audit completes — the claim is added only when the audit has verified it.

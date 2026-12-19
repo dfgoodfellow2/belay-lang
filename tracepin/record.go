@@ -119,7 +119,7 @@ func Parse(data []byte) (*Record, error) {
 			}
 			switch {
 			case *h.V > FormatVersion:
-				return nil, fmt.Errorf("line %d: record version %d is newer than this toolchain supports (%d)", i+1, *h.V, FormatVersion)
+				return nil, fmt.Errorf("line %d: record version %d is newer than this toolchain (belay) supports (record format version %d)", i+1, *h.V, FormatVersion)
 			case *h.V < FormatVersion:
 				return nil, fmt.Errorf("line %d: record version %d is older than this toolchain supports (%d); regenerate it with `belay pin --update`", i+1, *h.V, FormatVersion)
 			}
