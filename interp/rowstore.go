@@ -66,6 +66,15 @@ type RowStore interface {
 	// update cannot destroy `tag`/`value`. A read scope, an expired scope, an
 	// out-of-scope id, or an identity-column change returns false.
 	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
+	// InsertFor adds a NEW row owned by the scope's identity. The store stamps
+	// the identity columns (owner/school/id) from the scope, never from the
+	// request, so an inserted row is always the scope's own. A read scope, an
+	// expired scope, or a nil row returns false (the verb maps false to
+	// DbError.denied). COPY-ON-BOUNDARY: every field value is cloned out of
+	// the caller's row into the store, and the return value is a second clone,
+	// so the store never retains a program-owned pointer and never exposes its
+	// own state.
+	InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 	DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool
 

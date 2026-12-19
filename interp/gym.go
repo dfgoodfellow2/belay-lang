@@ -706,7 +706,7 @@ func capabilityMethods(kind string) []string {
 // dbScopedVerbs is the structural scoped surface the db family implements. It
 // is not declared by the Base interfaces (the interface grammar has no type
 // parameters), so the world table adds it for every db head.
-var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "update_for", "delete_for",
+var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "insert_for", "update_for", "delete_for",
 	"sum_for", "avg_for", "min_for", "max_for",
 	"count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for"}
 
@@ -744,6 +744,7 @@ func methodSignature(kind, method string) string {
 		"db.max_by_for":     "max_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
 		"db.update_for":     "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
 		"db.delete_for":     "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
+		"db.insert_for":     "insert_for(p: Principal<R, Write>, row: Row) -> Result<Row, DbError>",
 		"clock.now":         "now() -> Int",
 		"clock.iso":         "iso() -> String",
 		"time.now":          "now() -> Int",
@@ -1117,6 +1118,24 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(updated), nil
+	case "insert_for":
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		row, ok := args[1].(*RowValue)
+		if !ok {
+			return nil, argTypeErr(c.kind, method, 1, args[1], "Row", line, col)
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		inserted, ok := c.g.db.InsertFor(sv, c.g.nowMillis(), row)
+		if !ok {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(inserted), nil
 	case "delete_for":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
 			return nil, err

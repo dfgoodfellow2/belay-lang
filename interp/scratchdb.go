@@ -290,6 +290,34 @@ func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *Row
 	return d.Update(id, row)
 }
 
+// InsertFor adds a NEW row owned by the scope's identity. The store stamps the
+// identity columns from the scope — owner, school, and a freshly assigned id —
+// never from the request, so an inserted row is always the scope's own. A read
+// scope, an expired scope, or a nil row returns false. COPY-ON-BOUNDARY: the
+// stored overlay holds a deep copy of every field value, and the return value
+// is a second clone.
+//
+// created_at is stamped at demoEpoch so a `rows_since` lookback includes the
+// new row (R2): the store's logical clock is demoEpoch + request steps, and a
+// just-inserted row must be visible to a zero-offset lookback.
+func (d *ScratchDB) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
+		return nil, false
+	}
+	d.count++
+	newID := d.count
+	stored := &RowValue{Fields: make(map[string]Value, len(row.Fields))}
+	for k, v := range row.Fields {
+		stored.Fields[k] = cloneValue(v)
+	}
+	stored.Fields["owner"] = AtomValue("." + sv.User)
+	stored.Fields["school"] = AtomValue("." + sv.School)
+	stored.Fields["id"] = IntValue(newID)
+	d.overrides[newID] = stored
+	d.createdAt[newID] = demoEpoch.UnixMilli()
+	return cloneRow(stored), true
+}
+
 // DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 func (d *ScratchDB) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {

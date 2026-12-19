@@ -157,6 +157,19 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(updated), nil
+	case "insert":
+		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
+			return nil, err
+		}
+		row, ok := args[0].(*RowValue)
+		if !ok {
+			return nil, argTypeErr("DbScope", method, 0, args[0], "Row", line, col)
+		}
+		inserted, ok := g.db.InsertFor(sv, g.nowMillis(), row)
+		if !ok {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(inserted), nil
 	case "delete":
 		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
 			return nil, err
@@ -178,7 +191,7 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 	}
 	return nil, belayerr.Runtime(line, col,
 		"`DbScope` has no method `"+method+"`",
-		"available: rows, row(id), count, sum(field), avg(field), min(field), max(field), count_by(group), sum_by(group, field), avg_by(group, field), min_by(group, field), max_by(group, field), update(id, row), delete(id), narrow")
+		"available: rows, row(id), count, sum(field), avg(field), min(field), max(field), count_by(group), sum_by(group, field), avg_by(group, field), min_by(group, field), max_by(group, field), insert(row), update(id, row), delete(id), narrow")
 }
 
 // aggFieldArg reads the atom field selector of an aggregate verb. `sum(.amount)`

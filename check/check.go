@@ -2650,6 +2650,13 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			if td := c.types[sym.Name]; td != nil && td.Kind == "struct" {
 				return c.checkConstruction(fs, scope, x, td)
 			}
+			// A `rows NAME { ... }` name is a memberwise Row-literal constructor,
+			// not a declared struct: it lives in the rowsSchema slot, not the type
+			// table, so the struct branch above does not reach it. Validating here
+			// keeps a Row literal's field set checked against the declared schema.
+			if c.rowsSchema != nil && sym.Name == c.rowsSchema.Name {
+				return c.checkRowRecord(fs, scope, x, sym.Name)
+			}
 		} else if head, rest, hasTail := splitHead(sym.Name); hasTail && !strings.Contains(rest, ".") {
 			if td := c.types[head]; td != nil && td.Kind == "enum" {
 				return c.checkEnumConstruction(fs, scope, x, td, rest, expected)

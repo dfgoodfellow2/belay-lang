@@ -540,6 +540,15 @@ func (s *sqliteStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *R
 	return updated, true
 }
 
+// InsertFor is the layer-4 sqlite insert path. The stub keeps the RowStore
+// interface satisfied while ScratchDB is the only backend wired; the real
+// implementation sends an "insert_for" op and lets the foreign stamp the
+// identity columns and created_at.
+// TODO(layer 4): real sqlite insert.
+func (s *sqliteStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+	return nil, false
+}
+
 func (s *sqliteStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false

@@ -1402,6 +1402,12 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 			if t := in.prog.Types[callee.Name]; t != nil && !t.Enum {
 				return in.evalConstruction(env, x, t)
 			}
+			// A `rows NAME { ... }` name is a Row-literal constructor, not a
+			// declared struct; it lives in the Rows slot, so the type-table
+			// branch above does not reach it.
+			if in.prog.Rows != nil && callee.Name == in.prog.Rows.Name {
+				return in.evalRowsConstruction(env, x)
+			}
 		} else if head, rest, tail := splitSymbol(callee.Name); tail && !strings.Contains(rest, ".") {
 			if t := in.prog.Types[head]; t != nil && t.Enum {
 				return in.evalEnumConstruction(env, x, t, rest)

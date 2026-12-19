@@ -60,6 +60,11 @@ type Program struct {
 	Routes   []*Route
 	Foreigns map[string]*syntax.ForeignDecl
 	Types    map[string]*TypeInfo
+	// Rows is the optional `rows NAME { ... }` declaration (IT-3 phase 2),
+	// carried so the interpreter can validate a Row-literal construction
+	// against the declared field set at run time (fail-closed defense in
+	// depth behind the checker).
+	Rows *construct.RowsSchema
 	// Runloops is the interpreter's view of every declared runloop (IT5-2b),
 	// in declaration order. The declaration is the source of every field.
 	Runloops []*RunloopInfo
@@ -152,6 +157,7 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 		Fns:      make(map[string]*Func),
 		Foreigns: make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
 		Types:    buildTypeInfo(decls),
+		Rows:     cp.Rows,
 		Bodies:   buildBodySchemas(decls),
 		Runloops: buildRunloops(cp),
 		World:    world,

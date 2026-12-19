@@ -601,6 +601,26 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 			c.checkExpr(fs, scope, x.Args[2], UnknownType(), "row argument to `update_for`")
 		}
 		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"}), true
+	case "insert_for":
+		c.expectArgs(x, method, 2)
+		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
+		if !ok {
+			return UnknownType(), true
+		}
+		if !info.Write {
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"`insert_for` needs write authority; the principal is read-only (R6)",
+				"take `p: Principal<R, Write>` and derive the write scope",
+				"the write bit is minted only by `identity.verify_csrf`"))
+		}
+		if len(x.Args) > 1 {
+			if record, ok := x.Args[1].(*syntax.CallBodyExpr); ok {
+				c.checkRowRecord(fs, scope, record, method)
+			} else {
+				c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row argument to `insert_for`")
+			}
+		}
+		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"}), true
 	case "delete_for":
 		c.expectArgs(x, method, 2)
 		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
@@ -713,6 +733,59 @@ func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string,
 	if declared.String() != "Int" {
 		c.add(belayerr.AggType(line, col, method, field, declared.String(), "Int"))
 	}
+}
+
+// checkRowRecord validates a row record literal for `insert`/`insert_for`
+// against the declared `rows` schema. Without a schema the record stays
+// unchecked and the runtime row guard is fail-closed; with a schema the record
+// is held to the memberwise-construction rules exactly like a struct: every
+// field named once, each value checked against the declared field type.
+func (c *checker) checkRowRecord(fs *FunctionSummary, scope *Scope, record *syntax.CallBodyExpr, verb string) Type {
+	if c.rowsSchema == nil {
+		c.add(belayerr.Scope(record.Line, record.Col,
+			verb+": no rows schema is declared; declare one with `rows <Name> { ... }` first"))
+		return Type{Text: "Row"}
+	}
+	schema := c.rowsSchema
+	values := make(map[string]syntax.BodyExpr, len(record.Args))
+	for _, a := range record.Args {
+		na, ok := a.(*syntax.NamedArgExpr)
+		if !ok {
+			c.add(belayerr.Construction(record.Line, record.Col, schema.Name,
+				"positional argument in a row record",
+				"name each field: `"+schema.Name+"("+strings.Join(schema.Order, ": ..., ")+": ...)`"))
+			continue
+		}
+		if _, declared := schema.Fields[na.Name]; !declared {
+			c.add(belayerr.AggField(na.Line, na.Col, verb, na.Name, schema.Order,
+				belayerr.DidYouMean(na.Name, schema.Order)...))
+			continue
+		}
+		if _, dup := values[na.Name]; dup {
+			c.add(belayerr.Construction(na.Line, na.Col, schema.Name,
+				"field `"+na.Name+"` is given more than once"))
+			continue
+		}
+		values[na.Name] = na.Value
+	}
+
+	// Field values are checked in declaration order so diagnostics are stable.
+	for _, name := range schema.Order {
+		v, ok := values[name]
+		if !ok {
+			c.add(belayerr.Construction(record.Line, record.Col, schema.Name,
+				"missing field `"+name+"`",
+				"every field is required: "+strings.Join(schema.Order, ", ")))
+			continue
+		}
+		want := schema.Fields[name]
+		where := "field `" + name + "` of `" + schema.Name + "`"
+		got := c.checkExpr(fs, scope, v, want, where)
+		if !c.checkFlowAt(scope, v, got, want, record.Line, record.Col, where) {
+			continue
+		}
+	}
+	return Type{Text: "Row"}
 }
 
 // scopeForRoles maps the principal's roles to one scope text. missing lists
@@ -845,6 +918,22 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 			c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row argument to `update`")
 		}
 		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"})
+	case "insert":
+		c.expectArgs(x, method, 1)
+		if !info.Write {
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"the scope is read-only; `insert` needs `DbScope<"+scopeText+", Write>` (R6)",
+				"derive it from `p: Principal<R, Write>`",
+				"the write bit is minted only by `identity.verify_csrf`"))
+		}
+		if len(x.Args) > 0 {
+			if record, ok := x.Args[0].(*syntax.CallBodyExpr); ok {
+				c.checkRowRecord(fs, scope, record, method)
+			} else {
+				c.checkExpr(fs, scope, x.Args[0], UnknownType(), "row argument to `insert`")
+			}
+		}
+		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"})
 	case "delete":
 		c.expectArgs(x, method, 1)
 		if !info.Write {
@@ -862,7 +951,7 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	}
 	c.add(belayerr.Scope(x.Line, x.Col,
 		"`DbScope` has no method `"+method+"`",
-		"available: rows, rows_since(t), row(id), count, update(id, row), delete(id), narrow",
+		"available: rows, rows_since(t), row(id), count, update(id, row), insert(row), delete(id), narrow",
 		"row access is always through the scope derived from the Principal"))
 	return UnknownType()
 }

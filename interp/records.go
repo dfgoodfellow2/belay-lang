@@ -96,6 +96,47 @@ func (in *Interp) evalConstruction(env *Env, x *syntax.CallBodyExpr, t *TypeInfo
 	return rec, nil
 }
 
+// evalRowsConstruction evaluates a memberwise Row-literal construction against
+// the declared `rows NAME { ... }` schema. The result is a *RowValue (the
+// store's row shape), not a RecordValue: rows are db-owned, so the literal is
+// the only construction spelling, and it validates the exact declared field
+// set. A positional argument, an unknown field, a duplicate, or a missing
+// field is a fail-closed E_RUNTIME here — defense in depth behind the checker,
+// which already refused the same literal at check time.
+func (in *Interp) evalRowsConstruction(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
+	schema := in.prog.Rows
+	vals := make(map[string]Value, len(schema.Fields))
+	for _, a := range x.Args {
+		na, ok := a.(*syntax.NamedArgExpr)
+		if !ok {
+			return nil, belayerr.Runtime(x.Line, x.Col,
+				"rows construction requires named fields: `"+schema.Name+"(field: value)`")
+		}
+		if _, declared := schema.Fields[na.Name]; !declared {
+			return nil, belayerr.Runtime(na.Line, na.Col,
+				"`"+schema.Name+"` has no field `"+na.Name+"`",
+				"declared fields: "+strings.Join(schema.Order, ", "))
+		}
+		if _, dup := vals[na.Name]; dup {
+			return nil, belayerr.Runtime(na.Line, na.Col,
+				"field `"+na.Name+"` is given more than once in `"+schema.Name+"`")
+		}
+		v, err := in.eval(env, na.Value)
+		if err != nil {
+			return nil, err
+		}
+		vals[na.Name] = v
+	}
+	for _, field := range schema.Order {
+		if _, ok := vals[field]; !ok {
+			return nil, belayerr.Runtime(x.Line, x.Col,
+				"missing field `"+field+"` in construction of `"+schema.Name+"`",
+				"every field is required")
+		}
+	}
+	return &RowValue{Fields: vals}, nil
+}
+
 // evalUpdate evaluates `{ recv | field = value, ... }`: it copies the unchanged
 // fields and re-checks only the changed fields' claims.
 func (in *Interp) evalUpdate(env *Env, x *syntax.UpdateExpr) (Value, *belayerr.Err) {
