@@ -1,0 +1,654 @@
+{
+  "comment": "Belay TextMate grammar. Built from the real syntax: the keyword table in syntax/tok.go and the lexical rules in docs/GRAMMAR.md (comments, single- and multi-line string literals with $name/${expr} interpolation, duration and scaled-decimal literals, the module/world/route/fn/role/law/contract structure, contextual keywords such as role/body/rows/runloop/trusted/public/at_most). Canonical copy lives in editors/textmate/belay.tmLanguage.json; the VS Code extension ships a converted copy in editors/code/syntaxes/belay.tmLanguage.json and Sublime gets editors/textmate/belay.tmLanguage (XML plist, generated from this file). Keep the keyword lists in sync with syntax/tok.go when the lexer changes.",
+  "name": "Belay",
+  "scopeName": "source.belay",
+  "fileTypes": [
+    "belay"
+  ],
+  "uuid": "5b1e0c2e-6f7a-4a2e-9d3b-1c8f4a6e2d77",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#world-block"
+    },
+    {
+      "include": "#runloop-header"
+    },
+    {
+      "include": "#declaration-heads"
+    },
+    {
+      "include": "#contextual-keywords"
+    },
+    {
+      "include": "#reserved-if"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#route-path"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "comment": "# starts a line comment and runs to end of line (docs/GRAMMAR.md, lexical rules).",
+          "match": "#[^\\n\\r]*",
+          "name": "comment.line.number-sign.belay"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "include": "#multiline-string"
+        },
+        {
+          "include": "#interpolated-string"
+        }
+      ]
+    },
+    "multiline-string": {
+      "comment": "Multi-line literal: the delimiter lines are structural, there are NO escapes and NO interpolation inside (M17a rule 6).",
+      "name": "string.quoted.triple.belay",
+      "begin": "\"\"\"",
+      "end": "\"\"\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.belay"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.belay"
+        }
+      }
+    },
+    "interpolated-string": {
+      "comment": "Double-quoted string with \\n \\t \\r \\\" \\\\ \\$ escapes and $name / ${expr} interpolation (M17a). A newline terminates the literal (an unterminated string is a lexical error).",
+      "name": "string.quoted.double.belay",
+      "begin": "\"",
+      "end": "\"|(?=\\n)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.belay"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.belay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#string-escape"
+        },
+        {
+          "include": "#string-stray-dollar"
+        },
+        {
+          "include": "#string-symbol-interp"
+        },
+        {
+          "include": "#string-expression-interp"
+        }
+      ]
+    },
+    "string-escape": {
+      "comment": "Escapes are \\n \\t \\r \\\" \\\\ and \\$ (the literal-dollar escape); any other escaped byte stands for the byte itself (syntax/lex.go).",
+      "match": "\\\\.",
+      "name": "constant.character.escape.belay"
+    },
+    "string-stray-dollar": {
+      "comment": "A $ followed by neither an identifier start nor { is a hard lexical error: write \\$ for a literal dollar (M17a rule 2).",
+      "match": "\\$(?![A-Za-z_{])",
+      "name": "invalid.illegal.stray-dollar.belay"
+    },
+    "string-symbol-interp": {
+      "comment": "$name — the bare symbol reference tier.",
+      "match": "\\$[A-Za-z_]\\w*",
+      "name": "meta.interpolation.belay"
+    },
+    "string-expression-interp": {
+      "comment": "${expr} — any body expression, single-line. ${ may nest braces and strings (\"${f(\\\"}\\\")}\"), so the hole is scoped with the shared expression context.",
+      "begin": "\\$\\{",
+      "end": "\\}",
+      "name": "meta.interpolation.expression.belay",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.interpolation.begin.belay"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.interpolation.end.belay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "expression": {
+      "comment": "Shared body-expression scoping for interpolation holes: strings, keywords, types, numbers, operators, and nested brace/paren/bracket groups.",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#reserved-if"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#route-path"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "declaration-heads": {
+      "comment": "Declaration heads: the declaration keyword is captured with its name (entity scopes), so names read differently from ordinary identifiers.",
+      "patterns": [
+        {
+          "match": "^\\s*\\b(fn)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "comment": "route HTTPVERB PATH — the path is a PATH token beginning with /.",
+          "match": "^\\s*\\b(route)\\s+(GET|POST|PUT|DELETE)\\s+(/[A-Za-z0-9_:./{}-]*)?",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "keyword.other.http.belay"
+            },
+            "3": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(type|enum)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(interface)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(impl)\\s+([A-Za-z_]\\w*)\\s+(for)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            },
+            "3": {
+              "name": "keyword.control.belay"
+            },
+            "4": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(capability)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "comment": "world NAME outside the block form (the block form is handled by #world-block).",
+          "match": "^\\s*\\b(world)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(law)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(scope)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "match": "^\\s*\\b(verb)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "comment": "foreign [trusted] NAME — trusted is the trusted-tier modifier, contextual (docs/GRAMMAR.md: trusted is not a reserved word).",
+          "match": "^\\s*\\b(foreign)\\s+(?:(trusted)\\s+)?\\s*([A-Za-z_][\\w./]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "keyword.other.modifier.belay"
+            },
+            "3": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "comment": "module NAME exposing (...)",
+          "match": "^\\s*\\b(module)\\s+([A-Za-z_][\\w.]*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.namespace.belay"
+            }
+          }
+        },
+        {
+          "comment": "use NAME [as ALIAS] and the pack admission `use pack OWNER/IDENT as ALIAS` (PK-3).",
+          "match": "^\\s*\\b(use)\\s+(pack\\s+)?([A-Za-z0-9_./-]+)(\\s+(as)\\s+([A-Za-z_]\\w*))?",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "keyword.other.pseudo.belay"
+            },
+            "3": {
+              "name": "entity.name.namespace.belay"
+            },
+            "5": {
+              "name": "keyword.control.belay"
+            },
+            "6": {
+              "name": "entity.name.namespace.belay"
+            }
+          }
+        },
+        {
+          "comment": "registry NAME VERSION — optional file-level pragma (RegistryHeader).",
+          "match": "^\\s*\\b(registry)\\s+([A-Za-z0-9_/-]+)\\s+([A-Za-z0-9.]+)?",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.namespace.belay"
+            },
+            "3": {
+              "name": "constant.numeric.version.belay"
+            }
+          }
+        },
+        {
+          "comment": "body NAME { field: Type ... } — the declared JSON body schema; body is contextual and a top-level declaration starts at column 1 (syntax/parse.go).",
+          "match": "^(body)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "comment": "rows NAME { ... } — the declared aggregate row schema; rows is contextual (syntax/parse.go).",
+          "match": "^(rows)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "comment": "runloop NAME — contextual declaration keyword (IT5-1a); the header continues into #runloop-header.",
+          "match": "^(runloop)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.function.belay"
+            }
+          }
+        },
+        {
+          "comment": "role NAME — a role has no body and no constructor (M36a); role is contextual.",
+          "match": "^(role)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            },
+            "2": {
+              "name": "entity.name.type.belay"
+            }
+          }
+        },
+        {
+          "comment": "rounding MODE — program-level Decimal rounding policy, declared once (NT arc).",
+          "match": "^(rounding)\\s+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.belay"
+            }
+          }
+        }
+      ]
+    },
+    "world-block": {
+      "comment": "world NAME { fs_root: \"PATH\" / secrets: \"NAME\" / capability Head: Iface, ... / deployment: tier } (M18b, M28b, TR-5, SE-1). The body entries start with the capability keyword or a pseudo-keyword.",
+      "begin": "^\\s*\\b(world)\\s+([A-Za-z_]\\w*)\\s*\\{",
+      "end": "^\\s*\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.belay"
+        },
+        "2": {
+          "name": "entity.name.type.belay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#world-words"
+        },
+        {
+          "include": "#declaration-heads"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "world-words": {
+      "patterns": [
+        {
+          "match": "\\b(?:fs_root|secrets|deployment)\\b",
+          "name": "keyword.other.pseudo.belay"
+        },
+        {
+          "comment": "The declared data tier: local | ci | shared (TR-5).",
+          "match": "\\b(?:local|ci|shared)\\b",
+          "name": "constant.language.tier.belay"
+        }
+      ]
+    },
+    "runloop-header": {
+      "comment": "runloop NAME on inbox(E) capacity N drain at_most(D) state S init f() [invariant g] [pin \"file\"] [with Cap, ...] { arms } (IT5-1). The header ends where the arm block's brace opens.",
+      "begin": "^\\s*\\b(runloop)\\s+([A-Za-z_]\\w*)\\b",
+      "end": "(?=\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.belay"
+        },
+        "2": {
+          "name": "entity.name.function.belay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#runloop-words"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "runloop-words": {
+      "patterns": [
+        {
+          "match": "\\b(?:inbox|capacity|drain|at_most|state|init|invariant|pin|with)\\b",
+          "name": "keyword.other.pseudo.belay"
+        }
+      ]
+    },
+    "contextual-keywords": {
+      "comment": "Contextual identifiers that are keywords only in their declaration positions (the read/trusted rule). A word boundary keeps them out of longer names.",
+      "patterns": [
+        {
+          "comment": "route visibility modifiers after the path (M36a): public for an anonymous GET-shaped route, public_write for an anonymous state-changing route.",
+          "match": "\\b(?:public_write|public)\\b",
+          "name": "keyword.other.modifier.belay"
+        },
+        {
+          "comment": "interface read modifier — read is deliberately NOT a keyword (syntax/tok.go).",
+          "match": "\\b(read)(?=\\s+(?:extends\\b|\\{))",
+          "name": "keyword.other.modifier.belay"
+        },
+        {
+          "comment": "The counted-loop bound: for i in 0..n at_most(N) (IT-2).",
+          "match": "\\b(at_most)\\b",
+          "name": "keyword.other.pseudo.belay"
+        },
+        {
+          "comment": "World body entry names outside a #world-block (a same-line world { } block consumes them first).",
+          "match": "\\b(?:fs_root|secrets|deployment)\\b",
+          "name": "keyword.other.pseudo.belay"
+        }
+      ]
+    },
+    "reserved-if": {
+      "comment": "if is lexically reserved only so the parser can reject it with the M9a migration diagnostic (when/else replaced it); highlight it as retired so the red matches what belay check will say.",
+      "match": "\\b(if)\\b",
+      "name": "invalid.deprecated.retired-keyword.belay"
+    },
+    "keywords": {
+      "comment": "The language's entire reserved-word table (syntax/tok.go): fn route foreign verb law scope requires ensures bounds accepted_risk for all in and or implies as let true false when dispatch on type enum taint where interface impl extends capability world module exposing use (plus the retired if/else; else is live in when-else chains).",
+      "patterns": [
+        {
+          "match": "\\b(?:true|false)\\b",
+          "name": "constant.language.bool.belay"
+        },
+        {
+          "comment": "HTTPVERB is one of GET POST PUT DELETE.",
+          "match": "\\b(?:GET|POST|PUT|DELETE)\\b",
+          "name": "keyword.other.http.belay"
+        },
+        {
+          "match": "\\b(?:fn|route|foreign|verb|law|scope|registry|type|enum|interface|impl|extends|capability|world|module|exposing|use|taint)\\b",
+          "name": "keyword.declaration.belay"
+        },
+        {
+          "match": "\\b(?:let|when|else|dispatch|on|for|in|where|all|as)\\b",
+          "name": "keyword.control.belay"
+        },
+        {
+          "comment": "Claim-tier logical connectives: and or implies (and the claim-tier negation ! in #operators).",
+          "match": "\\b(?:and|or|implies)\\b",
+          "name": "keyword.operator.logical.belay"
+        },
+        {
+          "comment": "Contract words: REQUIRES* ENSURES* sections, bounds, accepted_risk.",
+          "match": "\\b(?:requires|ensures|bounds|accepted_risk)\\b",
+          "name": "keyword.other.contract.belay"
+        }
+      ]
+    },
+    "route-path": {
+      "comment": "A token beginning with / is a route path and may carry :param segments (docs/GRAMMAR.md, lexical rules). The first segment must start with a letter, underscore, or colon so a division operator (/ 2, / n) is not eaten.",
+      "match": "(?<![\\w/])/(?:[A-Za-z_:])[A-Za-z0-9_:./{}-]*",
+      "name": "string.unquoted.path.belay"
+    },
+    "types": {
+      "comment": "The Base type vocabulary: primitives and collection heads (Int String Bool Atom Unit List Map Set), Result/LookupError/LoopError/TaskStatus enums, the taint pair (Tainted Validated), the secrets/identity/region/channels/concurrency heads (Secret DbScope Principal Session Arena chan task), the db/fs/audit rows (Row FsNode AuditEntry), and the numeric pair (Decimal Interval).",
+      "match": "\\b(?:Int|String|Bool|Atom|Unit|List|Map|Set|Result|LookupError|LoopError|TaskStatus|Tainted|Validated|Secret|Decimal|Interval|Row|FsNode|AuditEntry|DbScope|Principal|Session|Arena|chan|task)\\b",
+      "name": "support.type.belay"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "comment": "Duration literal: a digit run immediately followed (no whitespace) by s m h d w (T-4); the token is the canonical millisecond Int.",
+          "match": "\\b\\d+([smhdw])\\b",
+          "captures": {
+            "0": {
+              "name": "constant.numeric.duration.belay"
+            },
+            "1": {
+              "name": "keyword.other.unit.belay"
+            }
+          }
+        },
+        {
+          "comment": "Scaled decimal literal: digits '.' digits (NT-1).",
+          "match": "\\b\\d+\\.\\d+\\b",
+          "name": "constant.numeric.decimal.belay"
+        },
+        {
+          "match": "\\b\\d+\\b",
+          "name": "constant.numeric.integer.belay"
+        }
+      ]
+    },
+    "operators": {
+      "comment": "Operators: the arrow, comparisons (== != < <= >=), the claim-tier negation (!), additive (+ - ++), multiplicative (* / %), assignment, the type union |, the reserved @, the typed hole ..., and the counted-loop range separator ...",
+      "patterns": [
+        {
+          "match": "\\+\\+|->|==|!=|<=|>=|\\.\\.\\.|\\.\\.|[+\\-*/%<>=|!@]",
+          "name": "keyword.operator.belay"
+        }
+      ]
+    }
+  }
+}

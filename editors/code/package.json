@@ -1,0 +1,77 @@
+{
+  "name": "belay-vscode",
+  "displayName": "Belay",
+  "description": "Belay language support: syntax highlighting everywhere and check-on-save diagnostics via `belay check`.",
+  "version": "0.1.0",
+  "publisher": "belay-lang",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/belay-lang/belay"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "belay",
+    "verification",
+    "capabilities",
+    "contracts"
+  ],
+  "activationEvents": [
+    "onLanguage:belay"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "belay",
+        "aliases": [
+          "Belay",
+          "belay"
+        ],
+        "extensions": [
+          ".belay"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "belay",
+        "scopeName": "source.belay",
+        "path": "./syntaxes/belay.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "belay.check",
+        "title": "Belay: Check the current file",
+        "category": "Belay"
+      }
+    ],
+    "configuration": {
+      "title": "Belay",
+      "properties": {
+        "belay.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run `belay check` when a .belay file is saved (and when one is opened) and publish the structured diagnostics."
+        },
+        "belay.executablePath": {
+          "type": "string",
+          "default": "belay",
+          "description": "Path to the belay binary. Either an absolute path or a name resolved from PATH."
+        },
+        "belay.world": {
+          "type": "string",
+          "default": "demo",
+          "description": "Capability world passed to `belay check --world` (M18b); `demo` is the gym profile."
+        }
+      }
+    }
+  }
+}

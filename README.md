@@ -39,6 +39,8 @@ Legend: **[today]** means shipped and tested; **[planned]** means decided but no
 
 The table is the current surface, not a roadmap; the `[planned]` rows are the only forward claims in this file. Every `[today]` row is exercised by the test suite or the pinned corpus.
 
+Editor support: the TextMate grammar and a VS Code extension with check-on-save diagnostics live in [`editors/`](editors/README.md) — the LSP is Tier 4 ([planned]).
+
 ## 60-second example
 
 A route's contract is the review surface. From `testdata/report.belay`:

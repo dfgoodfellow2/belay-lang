@@ -1,0 +1,7 @@
+# Belay source files. This makes GitHub recognize the extension; full
+# GitHub-native highlighting needs the upstream linguist PR (a named
+# follow-up — see editors/README.md).
+*.belay linguist-language=Belay
+
+# Pinned-verdict expectation sidecars (testdata/**/**.belay.expect) are JSON.
+*.belay.expect linguist-language=JSON
