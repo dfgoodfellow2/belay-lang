@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3488** occurrences (Go comments and docs)
+- Citations: **3494** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -17,9 +17,9 @@ specification, and it is never hand-edited: change the source and run
 
 | Family | Tokens | Citations | In-repo |
 | --- | ---: | ---: | ---: |
-| Pillars and passes (P) | 11 | 161 | 5 |
-| Safety rules and sessions (S) | 4 | 90 | 3 |
-| Agent-first rules (A) | 2 | 32 | 2 |
+| Pillars and passes (P) | 11 | 163 | 5 |
+| Safety rules and sessions (S) | 4 | 92 | 3 |
+| Agent-first rules (A) | 2 | 34 | 2 |
 | Milestones (M) | 62 | 2228 | 56 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 74 | 3 |
@@ -34,7 +34,7 @@ specification, and it is never hand-edited: change the source and run
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 131 | 0 |
-| **Total** | **151** | **3488** | **100** |
+| **Total** | **151** | **3494** | **100** |
 
 ## Index
 
@@ -53,6 +53,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1706, 5492, 5854
 - `docs/HISTORY.md`: 3765
 - `docs/RULES.md`: 5, 13
+- `docs/SKILLS.md`: 689
 
 #### `P2`
 
@@ -88,6 +89,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1709, 1728, 5685
 - `docs/HISTORY.md`: 3769
 - `docs/RULES.md`: 5, 25
+- `docs/SKILLS.md`: 689
 
 #### `P6`
 
@@ -224,6 +226,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1711, 2495, 2688, 2792, 3164, 4947, 5354
 - `docs/HISTORY.md`: 483, 658, 772, 1101, 1395, 1430, 3770
 - `docs/RULES.md`: 5, 31, 33, 53
+- `docs/SKILLS.md`: 689
 
 #### `S2`
 
@@ -262,6 +265,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1715
 - `docs/HISTORY.md`: 3774
 - `docs/RULES.md`: 5, 39, 72
+- `docs/SKILLS.md`: 689
 
 #### `S11`
 
@@ -291,6 +295,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1716, 4633
 - `docs/HISTORY.md`: 811, 1766, 3775
 - `docs/RULES.md`: 5, 45
+- `docs/SKILLS.md`: 689
 - `errors/errors.go`: 943, 1516, 1554
 
 #### `A2`
@@ -304,6 +309,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1717, 4057, 4942, 5685, 5803
 - `docs/HISTORY.md`: 1395, 1402, 1654, 2908, 3776
 - `docs/RULES.md`: 5, 49
+- `docs/SKILLS.md`: 689
 - `telemetry/telemetry.go`: 21
 
 ### Milestones (M)
