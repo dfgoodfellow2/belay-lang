@@ -216,6 +216,65 @@ the C compiler today. Fix: encode type *identity* in the fragment (e.g. a
 discriminator for generic applications, or a length/hash suffix), not just a
 sanitized spelling.
 
+**FIXED (pass-13, backend lane).** `monoTypeIdent` now encodes type identity,
+not just spelling. The mechanism was exactly as found: the fold-to-`_`
+encoder maps every byte a C identifier cannot carry to `_`, collapses
+underscore runs, and strips leading/trailing underscores — so the record
+`A_Int` and the application `A<Int>` both fold to `A_Int`, and `monoCName`
+emitted two definitions of `static bel_val fn_same__A_Int` into one
+translation unit (E_BUILD-1: redefinition).
+
+The discriminator design: a bare type argument — already a valid C
+identifier body (`Int`, `A_Int`, `School`) — passes through **unchanged**;
+those fragments are byte-stable and the differential corpus pins them
+(`fn_same__Int(`, `fn_same__String(` must not drift). Anything else — a type
+application like `List<Int>`, `Result<Int, String>`, or a capability arg
+like `DbCapability<School("apsis")>` — is sanitized as before and then
+suffixed with a deterministic FNV-1a (64-bit) hash of the *raw* text,
+hex-encoded (`List<Int>` -> `List_Int_<16 hex digits>`), so the record
+`A_Int` and the application `A<Int>` can no longer share one symbol. The
+injectivity limit is stated honestly in the code comment: a 64-bit hash is
+collision-*resistant*, not provably injective — two distinct type texts
+could in principle produce the same tail (~2^-64 per pair), and a
+pathological pair would still fail loudly with the same E_BUILD-1
+redefinition at build time, never as a silent wrong-monomorph; a real
+collision is detectable and attributable, which is the property that
+matters.
+
+The pin is a Go test, `backend/mono_collision_test.go` (4 tests, all
+passing), not a corpus fixture, deliberately: `runCorpusTool`
+(`cmd/belay/test.go:689-701`) supports only `check`, `proof`, and `run` —
+there is no `build` corpus tool, so a corpus entry cannot exercise the
+build door where this finding lived. The four tests:
+`TestMonomorphNameCollisionDistinct` (the finding's program plans two
+distinct `fn_same__*` copies, one keeping the untouched `fn_same__A_Int`),
+`TestMonomorphNameCollisionBuildsAndRuns` (the check-green, build-red
+program now builds through the real build path and runs byte-identically
+to the interpreter — each instantiation returns its own argument shape),
+`TestMonoTypeIdentPlainStable` (bare identifiers are identity — the
+drift guard for the differential pins), and
+`TestMonoTypeIdentDeterministic` (same input -> same fragment twice;
+distinct applications distinct; `A<Int>` vs `A_Int` no longer collide).
+
+Executed repro, before/after (`/tmp/opencode/belay-probe3/monocollide.belay`):
+
+```
+$ belay check monocollide.belay
+{"file":"monocollide.belay","decls":5,"ok":true,...}        # exit 0 — both before and after
+$ belay build monocollide.belay -o monocollide.bin          # BEFORE (pre-fix binary)
+{"id":"E_BUILD-1","code":"E_BUILD","message":"C compiler failed: exit status 1",
+ "hints":[... "error: redefinition of 'fn_same__A_Int'" ...]}
+EXIT=2
+$ belay build monocollide.belay -o monocollide.bin          # AFTER (fixed binary)
+(no output)                                                  # exit 0; ./monocollide.bin prints 1,
+                                                             # matching `belay run --seed 1` exactly
+```
+
+Gates at the fix: `go build ./...` clean; `go test ./backend/ -count=1`
+ok (differential pins byte-stable); `go test ./... -timeout 30m` all ok;
+`go vet ./...` clean; the corpus (`belay test`) all pass with zero
+verdict diffs; `TestReferencesGenerated` green (no REFERENCES.md churn).
+
 ### Probe 4 — differential parity, mini `parity.yml` (interp vs compiled, same seed)
 
 **Verdict: NEGATIVE (defenses held). No finding.** 20/20 held, 0 broken.

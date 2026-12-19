@@ -2050,8 +2050,11 @@ func planMonomorphization(prog *interp.Program, insts []Instantiation) (map[call
 }
 
 // monoCName names one monomorphized function: `fn_choose__Int`,
-// `fn_sort__String`. Type arguments join with `_`; characters C identifiers
-// cannot carry are folded to `_`.
+// `fn_sort__String`. Type arguments join with `_`; a plain-identifier argument
+// passes through, and anything else is sanitized to `_` folds plus a
+// deterministic hash tail of the raw text, so distinct type texts — including
+// a record `A_Int` versus an application `A<Int>` — never share one symbol
+// (C-P3-1).
 func monoCName(name string, typeArgs []string) string {
 	parts := make([]string, len(typeArgs))
 	for i, a := range typeArgs {
@@ -2060,10 +2063,33 @@ func monoCName(name string, typeArgs []string) string {
 	return fnCName(name) + "__" + strings.Join(parts, "_")
 }
 
-// monoTypeIdent renders one concrete type text as a C-identifier fragment:
-// `Int` -> Int, `List<Int>` -> List_Int, `School("a b")` -> School_a_b.
-// Underscores are collapsed so the suffix stays readable.
+// monoTypeIdent renders one concrete type text as a C-identifier fragment.
+// A plain identifier passes through unchanged (`Int` -> Int, `A_Int` ->
+// A_Int): those fragments are byte-stable and the differential corpus pins
+// them. Anything else — a type application like `List<Int>`, `Result<Int,
+// String>`, or a capability arg like `DbCapability<School("apsis")>` — is
+// sanitized as before and then suffixed with a deterministic FNV-1a hash of
+// the RAW text, hex-encoded: `List<Int>` -> List_Int_<16 hex digits>.
+//
+// The hash tail exists because sanitization alone is not injective: the record
+// `A_Int` and the application `A<Int>` both fold to `A_Int`, so two distinct
+// instantiations of a generic collapsed onto one C symbol and the program
+// failed to build with E_BUILD-1 (C-P3-1). Distinct raw texts hash to distinct
+// tails with overwhelming probability, so applications never collide with
+// each other or with plain identifiers.
+//
+// Injectivity limit, stated honestly: a 64-bit hash is collision-resistant,
+// not provably injective. Two distinct type texts could in principle produce
+// the same tail (probability ~2^-64 per pair), and a pathological pair would
+// still fail loudly — the same E_BUILD-1 redefinition at build time — not as a
+// silent wrong-monomorph. A real collision is therefore detectable and
+// attributable, which is the property that matters.
 func monoTypeIdent(s string) string {
+	if isPlainTypeIdent(s) {
+		// Identity for pure identifiers keeps the pinned fragments
+		// (`fn_same__Int(`, `fn_same__String(`) byte-stable.
+		return s
+	}
 	var b strings.Builder
 	lastUnderscore := true // suppress a leading underscore
 	for i := 0; i < len(s); i++ {
@@ -2080,9 +2106,46 @@ func monoTypeIdent(s string) string {
 	}
 	out := strings.TrimSuffix(b.String(), "_")
 	if out == "" {
-		return "T"
+		out = "T"
 	}
-	return out
+	return out + "_" + fnv1a64Hex(s)
+}
+
+// isPlainTypeIdent reports whether s is already a valid C-identifier body:
+// ASCII letters, digits, and underscores only, with no leading or trailing
+// underscore and no collapsed run. Such text sanitizes to itself, so the
+// encoder returns it verbatim.
+func isPlainTypeIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '_' || s[len(s)-1] == '_' || strings.Contains(s, "__") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// fnv1a64Hex hashes s with FNV-1a (64-bit) and renders the digest as
+// lowercase hex. FNV-1a is order-sensitive over raw bytes and needs no
+// dependencies, so the same type text produces the same tail on every run and
+// every platform.
+func fnv1a64Hex(s string) string {
+	const (
+		fnvOffset64 = 14695981039346656037
+		fnvPrime64  = 1099511628211
+	)
+	h := uint64(fnvOffset64)
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= fnvPrime64
+	}
+	return strconv.FormatUint(h, 16)
 }
 
 func fnCName(name string) string { return "fn_" + cIdent(name) }
