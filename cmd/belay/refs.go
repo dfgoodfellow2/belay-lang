@@ -762,7 +762,11 @@ func headingSlug(text string) string {
 // renderDefinition renders the link shown for an in-repo location.
 func renderDefinition(d *refDefinition) string {
 	text := strings.ReplaceAll(d.text, "`", "")
-	return fmt.Sprintf("[%s § %s](%s#%s)", d.file, text, d.file, d.slug)
+	// The href is relative to docs/ (where this generated file lives), not to
+	// the repository root: a root-relative `docs/X.md` href resolves to
+	// `docs/docs/X.md` under GitHub rendering from inside docs/. The display
+	// text keeps the repo-root path so a citation stays greppable from anywhere.
+	return fmt.Sprintf("[%s § %s](%s#%s)", d.file, text, filepath.Base(d.file), d.slug)
 }
 
 // refSortedKeys returns the keys of a map in sorted order.

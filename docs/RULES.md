@@ -50,7 +50,7 @@ The compiler teaches at the moment of need: structured diagnostics, did-you-mean
 
 Anything tunable ships as a named setting with a sane default; nothing is a magic constant, and nothing is read from the ambient environment behind the program's back. A knob that weakens a gate is a grant (S2), not tuning. Tune explicitly, never by drift or by ambient state.
 
-**The shared matrix.** P2 and S1 both delegate the per-door definition of "accounted" to the class × door × exit matrix. The matrix is normative in [docs/GRAMMAR.md](docs/GRAMMAR.md); no cell is silent.
+**The shared matrix.** P2 and S1 both delegate the per-door definition of "accounted" to the class × door × exit matrix. The matrix is normative in [docs/GRAMMAR.md](GRAMMAR.md); no cell is silent.
 
 ## Governance: the monotonicity family
 
@@ -62,7 +62,7 @@ The dictionary grows freely; it shrinks or changes semantics only under the gate
 
 The checker grows by graduation, not by plugin. Packs extend the dictionary — verbs, laws, fns, types, and foreign declarations as Belay source, resolved and re-proven by the consumer's checker. The kernel extends the analyzer. A genuinely new kind of check surfaces as demand through a pack, then enters the kernel dictionary through the gated monotonicity process. A pack may not carry checker code: that would be a silent self-grant of trust, would break reproducibility, and would enlarge the trusted base to every installed pack.
 
-Compatibility is the D-V1 promise. Within a major version, source compatibility holds; diagnostic codes and hint texts are API; the committed replay-record format and the foreign wire codec are versioned; fuel counts are measurements, not API. See [docs/GRAMMAR.md](docs/GRAMMAR.md).
+Compatibility is the D-V1 promise. Within a major version, source compatibility holds; diagnostic codes and hint texts are API; the committed replay-record format and the foreign wire codec are versioned; fuel counts are measurements, not API. See [docs/GRAMMAR.md](GRAMMAR.md).
 
 The family has the same shape wherever trust grows:
 
@@ -85,4 +85,4 @@ These are settled positions outside the nine-rule pillar key. They bind roadmap 
 
 ## Where each rule is cited
 
-`belay refs` indexes where each rule is cited in code; the reference list is [docs/REFERENCES.md](docs/REFERENCES.md). Use it to find the test or implementation that enforces a rule, not to replace the rule text.
+`belay refs` indexes where each rule is cited in code; the reference list is [docs/REFERENCES.md](REFERENCES.md). Use it to find the test or implementation that enforces a rule, not to replace the rule text.

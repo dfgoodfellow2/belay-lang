@@ -9,11 +9,11 @@ agent-first programming language. The name is the climbing call that grants
 permission because someone holds the rope: the language is that rope.
 Constraints that hold, so agents climb harder.
 
-**Start here:** [`docs/SKILLS.md`](docs/SKILLS.md) — the agent's golden path to
+**Start here:** [`docs/SKILLS.md`](SKILLS.md) — the agent's golden path to
 a Belay backend, end to end; every snippet compiles, runs, and pins its named
 errors.
 
-**Or start with [`docs/TOUR.md`](docs/TOUR.md)** — a working, pinned program
+**Or start with [`docs/TOUR.md`](TOUR.md)** — a working, pinned program
 (the reading log) that exercises the language feature by feature: identity, a
 sealed event set with an enum payload, sorted maps and sets, exact `Decimal`
 arithmetic, the pinned runloop, proven and honestly-unproven claims, runtime
@@ -28,10 +28,10 @@ checks its own output: if the skeleton is not check-green, the command exits
 nonzero. The auth slice (login, revocation, remember-device) lives in the auth
 pack `packs/belay/auth/`.
 
-**Pairing with a frontend:** see [`docs/FRONTEND.md`](docs/FRONTEND.md) — the
+**Pairing with a frontend:** see [`docs/FRONTEND.md`](FRONTEND.md) — the
 contract is the pair.
 
-**Schema evolution is the deployment's:** [`docs/MIGRATIONS.md`](docs/MIGRATIONS.md)
+**Schema evolution is the deployment's:** [`docs/MIGRATIONS.md`](MIGRATIONS.md)
 — ordered migrations + a manifest, backfills, re-run safety. The kernel reads
 data; the deployment evolves schemas; a schema change is data, not code, so the
 foreign's audit hash does not move.
@@ -2037,7 +2037,7 @@ collector, a root scanner, a write barrier, a heap layout, or a tuning parameter
 to `belay_rt`. The lifetime **decisions** are compiler decisions; the runtime
 keeps four local primitives and the region-tag dispatch. The written argument —
 the theorem, the four obligations, the counted/unproven boundary, the reuse
-ruling, and the TCB-shrink claim — is [`docs/RC-SOUNDNESS.md`](docs/RC-SOUNDNESS.md).
+ruling, and the TCB-shrink claim — is [`docs/RC-SOUNDNESS.md`](RC-SOUNDNESS.md).
 
 **C2-1 — the analyzer and the emission.** `backend/rc.go` proves per-body
 linearity over aggregates the body constructs, consuming whole-program
@@ -2115,7 +2115,7 @@ lowered, and the compiled tier consumes the same checked artifacts
 **C3-1 — the vendored TCB.** Two third-party components, taken verbatim and
 pinned by SHA-256: Monocypher 4.0.3 (BLAKE2b, ChaCha20/Poly1305, constant-time
 compare, wipe) and picohttpparser at commit `dd573d8`. The manifest and the
-audit claim are [`docs/VENDORED.md`](docs/VENDORED.md); the claim is by
+audit claim are [`docs/VENDORED.md`](VENDORED.md); the claim is by
 reference, and the Cure53 report's 3.1.1→4.0.3 delta is named rather than
 inherited silently. No crypto or HTTP parser is written in-tree.
 
@@ -3753,7 +3753,7 @@ record, including the worked examples that `testdata/` encodes.
   `~/vault-redacted/Brain/topics/programming/security-first-agent-first-language-manifest.md`
 - Design note:
   `~/vault-redacted/Brain/topics/programming/security-first-agent-first-language-design.md`
-- Grammar (this repo): [`docs/GRAMMAR.md`](docs/GRAMMAR.md)
+- Grammar (this repo): [`docs/GRAMMAR.md`](GRAMMAR.md)
 
 ### Design rules (the distilled book)
 
@@ -3788,7 +3788,7 @@ without its grant is `E_POLICY`. See
 P3 permits one regression: a named soundness retraction, where a formerly green
 claim becomes honestly weaker because the green was unsound. The maintained,
 append-only ledger is in
-[`docs/GRAMMAR.md` § Soundness retractions](docs/GRAMMAR.md#soundness-retractions-p3).
+[`docs/GRAMMAR.md` § Soundness retractions](GRAMMAR.md#soundness-retractions-p3).
 Three retractions are recorded there:
 
 - **M22 — overflow claims are conditional.** Int `+ - *` claims were PROVEN

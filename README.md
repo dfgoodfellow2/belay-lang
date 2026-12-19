@@ -21,7 +21,7 @@ Legend: **[today]** means shipped and tested; **[planned]** means decided but no
 | `proof` | [today] | Requires `z3` on `PATH`; three verdicts — opaque predicates and nonlinear/division claims stay UNKNOWN (exit 3), never failures. |
 | Law conformance | [today] | Central laws demand per-binding conformance: a bound function's PROVEN `ensures` must entail the law claim at its parameters (two-query entailment — PROVEN on entailment-UNSAT, VIOLATED = hard error, UNKNOWN = advisory). Stage-1 scope is direct callees only: a callee's proven ensures is assumed at its call site, one level; transitive closure is future work. |
 | `run` | [today] | Deterministic gym; runloops replay from the committed `pin` under four door rules (check refuses an unpinned/malformed/uncovered record, run compares, build bakes, serve never loads). Still no real OS threads. |
-| `build` | [today] | C backend, differential-tested against `run`; still refuses channels/tasks, real-fs worlds, and unmapped net/foreigns with `E_BUILD`. |
+| `build` | [today] | C backend, differential-tested against `run` on the compiled fragment (full ability-parity is the named post-flip arc — see the honest limits in [docs/DEPLOY.md](docs/DEPLOY.md)); still refuses channels/tasks, real-fs worlds, and unmapped net/foreigns with `E_BUILD`. |
 | `test` | [today] | 146/146 pinned verdicts, plus sampled laws — a sample is evidence, never a proof. |
 | `serve` | [today] | Routes, in-memory sessions, and transport config; C-3 compiles it to one Landlock-confined C binary. Deployment is loopback-only, and the compiled tier has no mapped-db live loop. |
 | Net capability | [today] | Kernel `net.host(...)` scope; the audited `go.net` foreign does resolve-once, private/metadata range checks, body caps, and deadlines. The SSRF story is in the types: a `Tainted` host cannot choose the target. |
@@ -35,7 +35,8 @@ Legend: **[today]** means shipped and tested; **[planned]** means decided but no
 | `belay verbs` | [today] | Machine-derived canonical list; `--markdown` regenerates `docs/BUILTINS.md`, pinned by a test. Presence says a verb exists, not that it is right for a claim. |
 | Foreign harness | [today] | Out-of-process, Landlock-confined to a scratch directory, per-call timeout; the trusted tier is human-audit-pinned. Still no virtual-tree view or per-endpoint net grant. |
 | Plain-language claim rendering | [planned] | The review surface humans actually need; see [Trust and limits](#trust-and-limits). |
-| LSP, deploy docs (Tier 4), `belay surface --ts` | [planned] | Decided; not built. |
+| Deploy guide | [today] | [docs/DEPLOY.md](docs/DEPLOY.md) is the full deployment guide — Docker, bare-binary + systemd, nfpm packages, secrets — backed by `release.yml`, the `Dockerfile`, and `nfpm.yaml`. It is a guide, not a hosted platform. |
+| LSP, `belay surface --ts` (Tier 4) | [planned] | Decided; not built. |
 
 The table is the current surface, not a roadmap; the `[planned]` rows are the only forward claims in this file. Every `[today]` row is exercised by the test suite or the pinned corpus.
 
@@ -156,7 +157,7 @@ Agents write most of the code here, so these rules load before the first edit:
 ## Layout
 
 ```
-cmd/belay/     CLI: fmt, parse, check, proof, run, pin, serve, test, build, migrate, new, packs, verbs, telemetry
+cmd/belay/     CLI: fmt, parse, check, proof, run, pin, serve, test, build, migrate, new, packs, verbs, refs, secrets, telemetry
 syntax/        lexer, parser, AST, body grammar, conditions, operators
 construct/     multi-file resolution into one neutral Program (MF)
 fmt/           canonical formatter
