@@ -1,3 +1,5 @@
+<!-- fresh-agent onboarding test record (the launch checklist's monthly onboarding test). Measured against HEAD 0957d82b9ab800dd8a38294becad0e5f270f81bc. Archived 2026-12-19; canonical measurement receipt for the falsifiable thesis's 'ease of use for an agent' criterion. -->
+<!-- Simulated adopter context and workspace were ephemeral (/tmp/opencode/onboard/); this file is the preserved record. -->
 # Belay Monthly Onboarding Test — RECORD
 
 - Date: Sat Dec 19 2026
