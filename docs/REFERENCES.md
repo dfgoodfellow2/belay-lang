@@ -236,7 +236,7 @@ Cited at:
 - `check/interfaces_test.go`: 526
 - `check/policy.go`: 14
 - `check/project.go`: 1104, 1279
-- `check/proof.go`: 1127
+- `check/proof.go`: 1195
 - `cmd/belay/m34_test.go`: 43
 - `cmd/belay/m42_grant_test.go`: 39
 - `cmd/belay/m43_verdict_test.go`: 12
@@ -357,7 +357,7 @@ Cited at:
 - `check/check_test.go`: 181
 - `check/contractclaim.go`: 310
 - `check/law_conformance_test.go`: 146
-- `check/proof.go`: 92, 551, 605, 655
+- `check/proof.go`: 92, 611, 665, 715
 - `check/selfhost_test.go`: 24, 344
 - `check/summary.go`: 17
 - `check/vc.go`: 10, 158, 181, 838, 2537
@@ -388,7 +388,7 @@ Cited at:
 
 - `check/check.go`: 164, 2601, 2671
 - `check/project.go`: 67, 510
-- `check/proof.go`: 964
+- `check/proof.go`: 1032
 - `check/summary.go`: 50, 86
 - `check/valuecall.go`: 23
 - `cmd/belay/run.go`: 484
@@ -561,7 +561,7 @@ In-repo: [docs/GRAMMAR.md § M12 law claim terms](GRAMMAR.md#m12-law-claim-terms
 Cited at:
 
 - `check/bitblast_test.go`: 224
-- `check/proof.go`: 79, 550, 658, 738
+- `check/proof.go`: 79, 610, 718, 798
 - `check/vc.go`: 181, 1066, 1085
 - `check/vc_test.go`: 358
 - `check/z3_test.go`: 173
@@ -864,7 +864,7 @@ Cited at:
 - `check/generics_test.go`: 107
 - `check/interfaces.go`: 124, 194
 - `check/project.go`: 1099, 1276, 1284, 1306
-- `check/proof.go`: 1106, 1116
+- `check/proof.go`: 1174, 1184
 - `check/vc.go`: 855, 1876, 2714
 - `check/vocabulary.go`: 90
 - `cmd/belay/build.go`: 308
@@ -985,7 +985,7 @@ Cited at:
 - `check/namedarg.go`: 15, 47
 - `check/namedarg_test.go`: 80
 - `check/project.go`: 1099, 1102, 1272, 1274, 1288, 1309
-- `check/proof.go`: 1116, 1125, 1251
+- `check/proof.go`: 1184, 1193, 1319
 - `check/proof_test.go`: 13
 - `check/redteam_wave2_test.go`: 10
 - `check/typename.go`: 132
@@ -1248,7 +1248,7 @@ Cited at:
 - `check/check.go`: 90, 309, 367, 453, 2452
 - `check/interfaces.go`: 32
 - `check/project.go`: 419
-- `check/proof.go`: 1034
+- `check/proof.go`: 1102
 - `check/scope.go`: 22
 - `check/scope_test.go`: 116
 - `check/typename.go`: 248, 259

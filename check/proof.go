@@ -486,6 +486,35 @@ func evaluate(vc *VC, solver Solver, allowBitblast bool) ClaimResult {
 			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
 		}
 	}
+	// Vacuity (the runloop precedent at runlooplaw.go, extended to every
+	// solver-decided surface): a PROVEN verdict over a contradictory assumption
+	// set proves nothing. z3 answers the negated-goal query because the
+	// assumptions admit no model at all, so ANY goal — including an arbitrary
+	// claim the function's contracts never supported — comes out "proven" with
+	// exit 0. The pass-13 red-team finding (h1c/h1i at the law VC, h1b/h1e
+	// through the conformance seam, and the fn-ensures pass that recorded the
+	// vacuously-proven guarantees into the shared `proven` table) is this one
+	// class at three surfaces, and one check here closes all of them: the
+	// downgraded ensures verdict never reaches recordProvenEnsures (the
+	// laundering source), the law row is never PROVEN, and the conformance
+	// queries are decided over a satisfiable assumption set or not at all.
+	//
+	// The check is one extra solver query per PROVEN verdict, and only when the
+	// VC carries assumptions (an empty assumption set is trivially
+	// satisfiable): the probe asserts just the assumptions and asks
+	// satisfiability. A VIOLATED verdict is never vacuous — its model satisfies
+	// the assumptions — so it skips the probe. A probe that z3 cannot decide
+	// (unknown, timeout, error) leaves the verdict alone: the honest downgrade
+	// fires only on a demonstrated contradiction, never on an inconclusive
+	// probe, so a legitimate proof is not lost to solver trouble.
+	if r.Verdict.Kind == VerdictProven && r.VC != nil &&
+		r.VC.Unencodable == "" && len(r.VC.Assumptions) > 0 {
+		if !assumptionsSatisfiable(r.VC, solver) {
+			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: vacuityNote}
+			r.Counterexample = nil
+			return r
+		}
+	}
 	// A PROVEN verdict over a claim that depends on side conditions (a nonzero
 	// divisor, a no-overflow range fact) is honest only when those conditions
 	// are ENTAILED by the surrounding assumptions. guardedGoal makes the claim
@@ -494,7 +523,9 @@ func evaluate(vc *VC, solver Solver, allowBitblast bool) ClaimResult {
 	// for the claim's inputs. Otherwise the runtime could divide by zero or wrap
 	// under a "proof" — the exact hole the red team found. A VIOLATED verdict
 	// already carries a model that satisfies the guards, so it is a genuine
-	// counterexample and is left alone.
+	// counterexample and is left alone. (The vacuity check above already
+	// returned when the assumption set is contradictory; guards are trivially
+	// entailed by contradictory assumptions, so it must run first.)
 	if r.VC != nil && len(r.VC.Guards) > 0 && r.Verdict.Kind != VerdictViolated {
 		if ok, reason := guardsEntailed(r.VC, solver); !ok {
 			r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
@@ -502,6 +533,35 @@ func evaluate(vc *VC, solver Solver, allowBitblast bool) ClaimResult {
 		}
 	}
 	return r
+}
+
+// vacuityNote is the honest-downgrade reason shared by every solver-decided
+// surface that can discharge a PROVEN verdict over contradictory assumptions.
+// It is the check-package sibling of the runloop precedent's wording
+// (runlooplaw.go, "the invariant's assumption set is contradictory; the
+// obligation is not vacuously proven"), generalized past the invariant to the
+// law VC, the conformance pair, and the fn-ensures pass.
+const vacuityNote = "the assumption set is contradictory; the obligation is not vacuously proven"
+
+// assumptionsSatisfiable reports whether vc's assumption set alone admits a
+// model. The probe re-uses the VC's own declarations and assertions but strips
+// the goal: SMTRows asserts only the assumptions when Goal is empty, so one
+// solver round-trip decides satisfiability. Opaque is set so a satisfiable
+// probe never extracts a model — the answer's shape is all that matters.
+//
+// Only an `unsat` probe verdict counts (evaluate downgrades on it); a probe
+// that the solver cannot decide leaves the surrounding verdict untouched, so
+// the downgrade fires on a demonstrated contradiction and never on solver
+// trouble.
+func assumptionsSatisfiable(vc *VC, solver Solver) bool {
+	probe := &VC{
+		Decls:       vc.Decls,
+		Assumptions: vc.Assumptions,
+		uSort:       vc.uSort,
+		Opaque:      true,
+	}
+	verdict, _ := solver.Check(probe)
+	return verdict.Kind != VerdictProven
 }
 
 // guardsEntailed reports whether every guard of vc is implied by the VC's
@@ -942,7 +1002,15 @@ func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, t
 				r.Verdict = Verdict{Kind: VerdictViolated, Reason: "the function's proven guarantees entail the negation of the law claim: the contract contradicts the law it is bound by"}
 				r.Counterexample = nil // query 2's model, if any, satisfies the claim — it refutes nothing
 			default:
-				r.Verdict = Verdict{Kind: VerdictUnknown, Reason: "conformance undecided: the function's proven guarantees neither entail the law claim nor contradict it under the binding's assumptions"}
+				// Keep a vacuity downgrade's reason in front of the canned
+				// wording: when the binding's assumption set is contradictory,
+				// both queries are undecided for the same reason, and the
+				// advisory row must say which class of unknown this is.
+				reason := "conformance undecided: the function's proven guarantees neither entail the law claim nor contradict it under the binding's assumptions"
+				if r.Verdict.Reason == vacuityNote {
+					reason = vacuityNote + "; " + reason
+				}
+				r.Verdict = Verdict{Kind: VerdictUnknown, Reason: reason}
 			}
 		}
 		out = append(out, r)
