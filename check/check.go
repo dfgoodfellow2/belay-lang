@@ -2815,9 +2815,30 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			// M4 external-call seam is refused. Truly unknown names keep
 			// that seam: it is a different, intentional surface.
 			if sig == nil && !foreign {
-				if _, inScope := scope.Lookup(calleeExpr.Name); !inScope && builtins.IsMethodName(calleeExpr.Name) {
+				_, inScope := scope.Lookup(calleeExpr.Name)
+				if !inScope && builtins.IsMethodName(calleeExpr.Name) {
 					c.add(belayerr.MethodForm(calleeExpr.Line, calleeExpr.Col,
 						calleeExpr.Name, builtins.ReceiversOf(calleeExpr.Name)))
+					return UnknownType()
+				}
+				// F6: a bare call whose name is a wrapper head — `Validated`,
+				// `Tainted`, `Secret` — is the constructor that does not
+				// exist. These heads are type wrappers: the taint and secret
+				// machinery reads them out of declarations' types, so a value
+				// is `Validated<T>` (or `Tainted`/`Secret`) because a declared
+				// type says so, never because a call wrapped it. Letting the
+				// bare spelling fall through to the M4 external-call seam
+				// typed the call `Unknown`, which flows anywhere — the
+				// checker certified a taint-evade shape the gym refuses at
+				// run (E_RUNTIME), so check and run disagreed on one program
+				// with security relevance (the laundering seam). The refusal
+				// sits after every legitimate resolution — declared fn,
+				// foreign, in-scope binding, free built-in — and keeps a
+				// declared type of the same spelling (`type Secret { ... }`
+				// is an ordinary aggregate) and a bare callee in no table
+				// (the intentional external seam) untouched.
+				if !inScope && c.types[calleeExpr.Name] == nil && isWrapperHeadName(calleeExpr.Name) {
+					c.add(wrapperHeadCtor(calleeExpr.Line, calleeExpr.Col, calleeExpr.Name))
 					return UnknownType()
 				}
 			}
@@ -4393,6 +4414,39 @@ func (c *checker) secretNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// isWrapperHeadName reports whether name is a type-wrapper head: the same
+// names the taint/secret machinery treats as wrappers (`construct/taint.go`'s
+// `taintHead`, `validatedHead`, `secretHead`, mirrored in check's aliases).
+// A bare call spelled with one of them is the constructor that does not exist
+// (F6): the wrapper lives in a declaration's type, not in call position.
+func isWrapperHeadName(name string) bool {
+	switch name {
+	case taintHead, validatedHead, secretHead:
+		return true
+	}
+	return false
+}
+
+// wrapperHeadCtor builds the E_TYPE refusal for a bare call whose callee name
+// is a wrapper head (F6), in the shape of belayerr.MethodForm: the message
+// states the category defect, the hints name the intended surface. The
+// diagnostic is assembled here because the teaching is check-local: no new
+// E-code is introduced, and the E_TYPE code carries it like the method-form
+// refusal beside which it sits.
+func wrapperHeadCtor(line, col int, name string) *belayerr.Err {
+	return &belayerr.Err{
+		Code: belayerr.EType,
+		Line: line,
+		Col:  col,
+		Msg:  "`" + name + "` is a type wrapper, not a function",
+		Hints: []string{
+			"`" + name + "<T>` is written in a declaration's type: a value is `" + name + "<T>` because a declared type says so, and there is no constructor call to make",
+			"a `Validated<T>` is produced only by a trusted foreign whose declared return type is `Validated<T>` (`foreign trusted ... (raw: Tainted<T>) -> Validated<T>`); there is no in-language validate verb",
+			"remove the call: the wrapper lives in the declaration (`raw: Tainted<String>` / `-> Validated<String>`), and the same rule covers `Secret`",
+		},
+	}
 }
 
 // looksLikeTypeName reports whether name begins with an uppercase ASCII letter,

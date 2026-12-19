@@ -1,0 +1,11 @@
+module f6_validated_ctor exposing ()
+# F6 (onboarding 2026-12-19, .redteam/onboarding-2026-12-19.md): the promised
+# `validate` verb is undiscoverable, and the probe's improvised sanitizer shape
+# fell through the unknown-callee seam — check typed the bare `Validated(t)`
+# call `Unknown`, which flows anywhere: a taint-evade shape the runtime refuses
+# at run. A wrapper head is not a constructor: `Validated<T>`, `Tainted<T>`,
+# `Secret<T>` live in declarations' types, never in call position.
+fn sanitize_title(raw: Tainted<String>) -> Validated<String> {
+  let t = raw.trim()
+  Validated(t)
+}
