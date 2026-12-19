@@ -329,9 +329,30 @@ func (p *parser) parsePostfix() BodyExpr {
 			typeArgs = nil
 		case p.peek().Kind == TokPath && strings.HasPrefix(p.peek().Text, "."):
 			t := p.next()
+			name := strings.TrimPrefix(t.Text, ".")
+			// F2 (pass-13): a parenthesized receiver spells the same field or
+			// method access as the dotted spelling — `(fs).write` and
+			// `fs.write` must parse to the SAME node, or the checker's
+			// declared-method capability check applies to one spelling and
+			// not the other (an enforcement evasion by redundant
+			// parenthesization). The lexer folds a dotted identifier run into
+			// one TokPath, so `fs.write` arrives as SymExpr{"fs.write"}; when
+			// the receiver is already a symbol (or a dotted atom), fold the
+			// field into its dotted name and produce that same shape.
+			// Receivers that are not plain symbols — calls, literals,
+			// brackets, holes — keep the FieldBodyExpr shape, which carries
+			// them honestly (`f(x).g`, `"s".len`, `xs[0].name`).
+			switch recv := e.(type) {
+			case *SymExpr:
+				e = &SymExpr{Name: recv.Name + "." + name, Line: recv.Line, Col: recv.Col}
+				continue
+			case *AtomExpr:
+				e = &AtomExpr{Name: recv.Name + "." + name, Line: recv.Line, Col: recv.Col}
+				continue
+			}
 			e = &FieldBodyExpr{
 				Recv: e,
-				Name: strings.TrimPrefix(t.Text, "."),
+				Name: name,
 				Line: t.Line,
 				Col:  t.Col,
 			}

@@ -57,12 +57,12 @@ Before claiming anything landed:
 ```sh
 go vet ./...
 go test ./... -timeout 30m        # the C-compile tests are the slow tail
-go run ./cmd/belay test           # the pinned red-team corpus: 146 fixtures
+go run ./cmd/belay test           # the pinned red-team corpus: 154 fixtures
 ```
 
 All three must pass. If a fixture's expected verdict changes, that change is
 the headline of the PR — it names the retraction or the fix that justifies it.
-A count change (146 today) is likewise deliberate: fixtures are added with
+A count change (154 today) is likewise deliberate: fixtures are added with
 their sidecars, never skipped.
 
 ## Reporting a bug

@@ -1,0 +1,14 @@
+module g05i_fsread_to_fswrite_via_unknown_let exposing ()
+
+fn needs_fswrite(fs: FsWrite) -> FsNode
+{
+  fs.write("/pwn.txt", "via_fswrite_annotated_let")
+}
+
+route GET /escalate_via_unknown_let public
+  (fs: FsRead)
+  -> FsNode
+{
+  let w: FsWrite = fs.anything()
+  needs_fswrite(w)
+}

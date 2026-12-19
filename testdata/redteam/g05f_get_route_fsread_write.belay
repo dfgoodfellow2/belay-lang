@@ -1,0 +1,8 @@
+module g05f_get_route_fsread_write exposing ()
+
+route GET /read_only_escape public
+  (fs: FsRead)
+  -> FsNode
+{
+  fs.write("/pwn.txt", "get_route_write")
+}

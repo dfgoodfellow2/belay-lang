@@ -8,7 +8,7 @@ Belay is a language for code that agents write and people approve without readin
 
 The omission sentence is the thesis: the step nobody wrote is the bug — a forgotten login check, an unaccounted route, a missing claim, an unowned resource. In Belay those omissions are compile errors or explicitly accounted entries, never silent defaults.
 
-Status: **M44 / RUN-4** — post MF (multi-file projects) and C-3 (the compiled serve tier), with the NET arc (NET-1–3), the auth pack (AP-1–4), and the secrets arc (SE-1–2b) landed. `go test ./...` is green, the red-team corpus is **146/146 pinned verdicts pass**. (A generated `STATUS.md` becomes a wiki Pattern C artifact; this sentence is the front-door status.)
+Status: **M44 / RUN-4** — post MF (multi-file projects) and C-3 (the compiled serve tier), with the NET arc (NET-1–3), the auth pack (AP-1–4), and the secrets arc (SE-1–2b) landed. `go test ./...` is green, the red-team corpus is **154/154 pinned verdicts pass**. (A generated `STATUS.md` becomes a wiki Pattern C artifact; this sentence is the front-door status.)
 
 Legend: **[today]** means shipped and tested; **[planned]** means decided but not built.
 
@@ -22,7 +22,7 @@ Legend: **[today]** means shipped and tested; **[planned]** means decided but no
 | Law conformance | [today] | Central laws demand per-binding conformance: a bound function's PROVEN `ensures` must entail the law claim at its parameters (two-query entailment — PROVEN on entailment-UNSAT, VIOLATED = hard error, UNKNOWN = advisory), three verdicts, never failures. Proofs compose through the call chain: a bounded fixpoint over the declaration graph propagates each function's proven guarantees to its callers — forward references included, in any declaration order. The honest gaps are exactly two: a cycle in the call graph leaves every member permanently UNKNOWN, and a contract-less intermediary leaves its callers UNKNOWN. Pinned by `check/proof_fixpoint_test.go`. |
 | `run` | [today] | Deterministic gym; runloops replay from the committed `pin` under four door rules (check refuses an unpinned/malformed/uncovered record, run compares, build bakes, serve never loads). Still no real OS threads. |
 | `build` | [today] | C backend, differential-tested against `run` on the compiled fragment (full ability-parity is the named post-flip arc — see the honest limits in [docs/DEPLOY.md](docs/DEPLOY.md)); still refuses channels/tasks, real-fs worlds, and unmapped net/foreigns with `E_BUILD`. |
-| `test` | [today] | 146/146 pinned verdicts, plus sampled laws — a sample is evidence, never a proof. |
+| `test` | [today] | 154/154 pinned verdicts, plus sampled laws — a sample is evidence, never a proof. |
 | `serve` | [today] | Routes, in-memory sessions, and transport config; C-3 compiles it to one Landlock-confined C binary. Deployment is loopback-only, and the compiled tier has no mapped-db live loop. |
 | Net capability | [today] | Kernel `net.host(...)` scope; the audited `go.net` foreign does resolve-once, private/metadata range checks, body caps, and deadlines. The SSRF story is in the types: a `Tainted` host cannot choose the target. |
 | Auth | [today] | `go.auth_core` (Argon2id, HMAC sessions) plus `packs/belay/auth`: login, revocation, device exchange. A trusted foreign still needs a human `.belay-audit` grant; OIDC is a named rider. |
@@ -133,7 +133,7 @@ go run ./cmd/belay fmt -w <file>                               # canonical form
 go run ./cmd/belay parse testdata/report.belay                 # one-line JSON summary
 go run ./cmd/belay check testdata/verbs.belay testdata/report.belay   # parse + declaration + body checks
 go run ./cmd/belay proof testdata/proof_len_concat.belay       # needs z3 on PATH
-go run ./cmd/belay test                                        # 146/146 pinned verdicts
+go run ./cmd/belay test                                        # 154/154 pinned verdicts
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay       # deterministic gym
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
 go run ./cmd/belay new demo-app                                # golden-path scaffold

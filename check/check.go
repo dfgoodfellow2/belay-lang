@@ -841,6 +841,21 @@ func (c *checker) checkBody(fs *FunctionSummary, scope *Scope, body *syntax.Body
 				"sanitize it first (`Tainted<T>` -> `Validated<T>`)")
 			c.add(e)
 		}
+		// pass-13: the route return is a JSON surface, so a composite that
+		// only carries a Secret (a record with a Secret-typed field, an enum
+		// with a Secret payload, a Reply whose error enum carries a Secret)
+		// is a leak even though the wrapper is not the head. The IsSecret
+		// case is left to checkFlowAt's FlowLeak arm below — skipping it here
+		// avoids double-reporting the same leak.
+		if fs.Kind == "route" && !got.IsSecret() {
+			if desc, ok := c.secretCarrier(got); ok {
+				e := belayerr.SecretLeak(site.Line, site.Col, got.String(), "return position of `"+fs.Name+"`")
+				if desc != "" {
+					e.Hints = append(e.Hints, "the secret rides in "+desc)
+				}
+				c.add(e)
+			}
+		}
 		c.checkFlowAt(scope, body.Result, got, ret, site.Line, site.Col, "return position of `"+fs.Name+"`")
 		return
 	}
@@ -1621,6 +1636,20 @@ func (c *checker) checkInterp(fs *FunctionSummary, scope *Scope, x *syntax.Inter
 			c.add(belayerr.SecretLeak(line, col, t.String(), "interpolation"))
 			continue
 		}
+		// pass-13: a composite that only carries a Secret (a record with a
+		// Secret-typed field, an enum with a Secret payload,
+		// `List<Secret<String>>`) trips neither IsSecret (the wrapper is not
+		// the head) nor taintCarrier (the wrapper carries no `taint` field),
+		// so interpolation would render it verbatim. The walk closes that
+		// composite leak path at the same seam.
+		if desc, ok := c.secretCarrier(t); ok {
+			e := belayerr.SecretLeak(line, col, t.String(), "interpolation")
+			if desc != "" {
+				e.Hints = append(e.Hints, "the secret rides in "+desc)
+			}
+			c.add(e)
+			continue
+		}
 		if t.IsTainted() {
 			srcLine, srcCol := c.taintSource(scope, seg.Expr)
 			e := belayerr.TaintedFlow(line, col, t.String(), builtins.String, srcLine, srcCol)
@@ -1723,6 +1752,94 @@ func (c *checker) typeTaintField(td *TypeDeclInfo, seen map[string]bool) (string
 		if inner := c.types[typeHead(f.Type.Text)]; inner != nil {
 			if name, ok := c.typeTaintField(inner, seen); ok {
 				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// secretCarrier reports whether t renders secret data even though it is not
+// itself a `Secret<...>`: a type with a nested `Secret<...>` argument
+// (`List<Secret<String>>`), a declared record carrying a Secret-typed field
+// (recursively), or a declared enum case whose payload carries a Secret. The
+// returned description names the field or case that carries the Secret when
+// the walk found one, and "" when the Secret rides in a nested type argument
+// (the value's own type text already names it). The rendering sinks consult
+// this exactly as they consult taintCarrier, because a composite that only
+// carries a Secret trips neither IsSecret (the wrapper is not the head) nor
+// taintCarrier (the wrapper carries no `taint` field) — the composite leak
+// path pass-13 closed.
+func (c *checker) secretCarrier(t Type) (string, bool) {
+	if t.Unknown {
+		return "", false
+	}
+	if strings.Contains(t.Text, secretHead+"<") {
+		return "", true
+	}
+	if td := c.types[typeHead(t.Text)]; td != nil {
+		if desc, ok := c.typeSecretLeaf(td, make(map[string]bool)); ok {
+			return desc, true
+		}
+	}
+	// One TypeArgs() recursion subsumes the List/Map/Set element walks: the
+	// canonical argument texts are the element positions (decltypes.go: a
+	// union has no arguments, a single application yields its top-level
+	// arguments), and the recursion re-enters the containment and declaration
+	// walks on each.
+	for _, arg := range t.TypeArgs() {
+		if desc, ok := c.secretCarrier(Type{Text: arg}); ok {
+			return desc, true
+		}
+	}
+	return "", false
+}
+
+// typeSecretLeaf walks a declared type's fields and enum case payloads
+// (following nested declared records, and through each type argument) looking
+// for the first Secret leaf. It mirrors typeTaintField and carries the same
+// cycle guard.
+func (c *checker) typeSecretLeaf(td *TypeDeclInfo, seen map[string]bool) (string, bool) {
+	if td == nil || seen[td.Name] {
+		return "", false
+	}
+	seen[td.Name] = true
+	for i := range td.Fields {
+		f := &td.Fields[i]
+		if f.Type.Unknown {
+			continue
+		}
+		if strings.Contains(f.Type.Text, secretHead+"<") {
+			return "field `" + f.Name + "`", true
+		}
+		if inner := c.types[typeHead(f.Type.Text)]; inner != nil {
+			if desc, ok := c.typeSecretLeaf(inner, seen); ok {
+				return desc, true
+			}
+		}
+		for _, arg := range f.Type.TypeArgs() {
+			if _, ok := c.secretCarrier(Type{Text: arg}); ok {
+				return "field `" + f.Name + "`", true
+			}
+		}
+	}
+	for i := range td.Cases {
+		cs := &td.Cases[i]
+		for _, pt := range cs.PayloadTypes {
+			if pt.Unknown {
+				continue
+			}
+			if strings.Contains(pt.Text, secretHead+"<") {
+				return "case `" + cs.Name + "`", true
+			}
+			if inner := c.types[typeHead(pt.Text)]; inner != nil {
+				if desc, ok := c.typeSecretLeaf(inner, seen); ok {
+					return desc, true
+				}
+			}
+			for _, arg := range pt.TypeArgs() {
+				if _, ok := c.secretCarrier(Type{Text: arg}); ok {
+					return "case `" + cs.Name + "`", true
+				}
 			}
 		}
 	}
@@ -3011,6 +3128,20 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			if got.IsSecret() {
 				line, col := exprPos(arg)
 				c.add(belayerr.SecretLeak(line, col, got.String(), where))
+				continue
+			}
+			// pass-13: Print reuses secretCarrier exactly as it reuses
+			// taintCarrier: a composite that only carries a Secret (a record
+			// with a Secret-typed field, an enum with a Secret payload,
+			// `List<Secret<String>>`) prints verbatim, so the sink refuses it
+			// at the same seam.
+			if desc, ok := c.secretCarrier(got); ok {
+				line, col := exprPos(arg)
+				e := belayerr.SecretLeak(line, col, got.String(), where)
+				if desc != "" {
+					e.Hints = append(e.Hints, "the secret rides in "+desc)
+				}
+				c.add(e)
 				continue
 			}
 			// M26: Print reuses taintCarrier, exactly as interpolation does. A

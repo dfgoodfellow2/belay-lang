@@ -50,8 +50,8 @@ import (
 	"sort"
 
 	"github.com/belay-lang/belay/authcore"
-	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 // Sentinels. Callers match with errors.Is; the messages are the human repair
@@ -79,6 +79,13 @@ var (
 	// given. Overwriting a credential by typo is destruction, so the
 	// explicit flag is required.
 	ErrDuplicate = errors.New("secret already exists (pass --force to overwrite)")
+
+	// ErrEmptyValue: the value being provisioned is the empty string. An
+	// empty value is indistinguishable from a missing one at every seam
+	// downstream (the door returns (v, true) and the run proceeds as if the
+	// credential were provisioned), so it is refused at the write path
+	// instead of sealed as a lie (pass-13, Probe 2's low observation).
+	ErrEmptyValue = errors.New("a secret's value must not be empty")
 )
 
 const (
@@ -309,6 +316,15 @@ func decode(data []byte) (*store, error) {
 	if _, err := ioReadFull(r, s.canaryCT); err != nil {
 		return nil, fmt.Errorf("%w: too short for the canary", ErrCorrupt)
 	}
+
+	// Seen-nonce set (pass-13): every AEAD nonce in the file must be fresh.
+	// It is seeded with the canary nonce so an entry that copies the
+	// canary's nonce — the first move of the entry-splicing attack — is
+	// refused at parse time, before any key is derived, with no passphrase
+	// involved. Keys are the hex of the nonce bytes; length is fixed at 24
+	// by the reads above.
+	seenNonces := map[string]bool{string(s.canaryNonce): true}
+
 	if _, err := ioReadFull(r, u32[:]); err != nil {
 		return nil, fmt.Errorf("%w: too short for the entry count", ErrCorrupt)
 	}
@@ -336,6 +352,15 @@ func decode(data []byte) (*store, error) {
 		if _, err := ioReadFull(r, e.ct); err != nil {
 			return nil, fmt.Errorf("%w: entry %d: truncated ciphertext", ErrCorrupt, i)
 		}
+		// A nonce already seen in this file (the canary's or another
+		// entry's) means two ciphertexts share a keystream under the same
+		// key — at best a damaged file, at worst the spliced-copy attack
+		// replaying an entry's nonce+ct into another name's slot. Either way
+		// it is not a well-formed store.
+		if seenNonces[string(e.nonce)] {
+			return nil, fmt.Errorf("%w: entry %d: duplicate nonce", ErrCorrupt, i)
+		}
+		seenNonces[string(e.nonce)] = true
 		s.entries[string(name)] = e
 	}
 	// Trailing bytes beyond the declared entries are a different (or damaged)
@@ -403,11 +428,16 @@ func writeStore(path string, s *store) error {
 	return nil
 }
 
-// unseal decrypts one entry under the store's key with its own fresh nonce.
+// unseal decrypts one entry under the store's key. The entry's name is bound
+// as AEAD associated data (pass-13): a nonce+ciphertext pair copied from one
+// entry into another's slot no longer unseals under the second name, so write
+// access to the store file alone cannot cross-map a value onto a name it
+// does not own. The canary is the one nameless ciphertext — see the canary
+// notes at its four sites.
 func unseal(aead interface {
 	Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error)
-}, e entry) ([]byte, error) {
-	pt, err := aead.Open(nil, e.nonce, e.ct, nil)
+}, name string, e entry) ([]byte, error) {
+	pt, err := aead.Open(nil, e.nonce, e.ct, []byte(name))
 	if err != nil {
 		return nil, fmt.Errorf("%w: an entry did not unseal under a verified key", ErrCorrupt)
 	}
@@ -442,6 +472,10 @@ func Init(dir, passphrase string) error {
 	if err != nil {
 		return err
 	}
+	// The canary is sealed nil-AAD by design; entry values are name-bound.
+	// The canary has no name to bind — it is the fixed-format header check,
+	// sealed before any entry exists — and giving it an AAD would only add a
+	// second constant to keep in sync across Init/sealAll/Open/Set.
 	canaryCT := aead.Seal(nil, canaryNonce, canaryPlaintext, nil)
 
 	if err := writeStore(path, &store{
@@ -476,6 +510,9 @@ func Open(dir, passphrase string) (*Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %w", err)
 	}
+	// The canary is sealed nil-AAD by design; entry values are name-bound
+	// (unseal). Open's canary open mirrors that seal exactly: nil AAD here,
+	// the entry name as AAD in unseal below.
 	plain, err := aead.Open(nil, s.canaryNonce, s.canaryCT, nil)
 	if err != nil {
 		return nil, ErrWrongPassphrase
@@ -491,7 +528,7 @@ func Open(dir, passphrase string) (*Handle, error) {
 		values: make(map[string]string, len(s.entries)),
 	}
 	for name, e := range s.entries {
-		pt, err := unseal(aead, e)
+		pt, err := unseal(aead, name, e)
 		if err != nil {
 			zero(pt)
 			return nil, err
@@ -522,6 +559,9 @@ func sealAll(path string, salt []byte, passphrase string, values map[string]stri
 	if err != nil {
 		return err
 	}
+	// The canary is sealed nil-AAD by design; entry values are name-bound.
+	// Same seal as Init's, so a store re-written here still opens under the
+	// same nil-AAD canary check.
 	canaryCT := aead.Seal(nil, canaryNonce, canaryPlaintext, nil)
 	defer zero(canaryCT)
 
@@ -536,7 +576,9 @@ func sealAll(path string, salt []byte, passphrase string, values map[string]stri
 		if err != nil {
 			return err
 		}
-		ct := aead.Seal(nil, nonce, []byte(value), nil)
+		// The name is the AAD (pass-13): the seal mirrors unseal's open, so a
+		// ciphertext only verifies under the name it was sealed for.
+		ct := aead.Seal(nil, nonce, []byte(value), []byte(name))
 		s.entries[name] = entry{nonce: nonce, ct: ct}
 	}
 	return writeStore(path, s)
@@ -544,8 +586,14 @@ func sealAll(path string, salt []byte, passphrase string, values map[string]stri
 
 // Set provisions one name. Without force, an existing name is ErrDuplicate;
 // with force, it is overwritten. The rewrite re-seals everything with fresh
-// nonces and is atomic, so a crash never leaves a mixed old/new store.
+// nonces and is atomic, so a crash never leaves a mixed old/new store. An
+// empty value is refused before anything is read or written: downstream the
+// door would hand it back as a found credential, and an empty string cannot
+// be distinguished from an unprovisioned name at any later seam.
 func Set(dir, passphrase, name, value string, force bool) error {
+	if value == "" {
+		return ErrEmptyValue
+	}
 	_, path, err := storePath(dir)
 	if err != nil {
 		return err
@@ -565,6 +613,9 @@ func Set(dir, passphrase, name, value string, force bool) error {
 	if err != nil {
 		return fmt.Errorf("secrets: %w", err)
 	}
+	// The canary is sealed nil-AAD by design; entry values are name-bound
+	// (unseal). Set's canary open mirrors that seal exactly: nil AAD here,
+	// the entry name as AAD in the unseal walk below.
 	plain, err := aead.Open(nil, s.canaryNonce, s.canaryCT, nil)
 	if err != nil {
 		return ErrWrongPassphrase
@@ -577,7 +628,7 @@ func Set(dir, passphrase, name, value string, force bool) error {
 
 	values := make(map[string]string, len(s.entries)+1)
 	for existing, e := range s.entries {
-		pt, err := unseal(aead, e)
+		pt, err := unseal(aead, existing, e)
 		if err != nil {
 			zero(pt)
 			return err

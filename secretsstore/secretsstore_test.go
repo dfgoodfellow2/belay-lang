@@ -328,3 +328,142 @@ func TestAtomicRewriteLeavesNoTemp(t *testing.T) {
 		t.Fatalf("temp file survived the atomic rewrite (err = %v)", err)
 	}
 }
+
+// loadStore reads and decodes the store file for in-place surgery by the
+// splicing tests. The file must decode cleanly at this point; if it does
+// not, the setup itself is broken and the test must not continue.
+func loadStore(t *testing.T, path string) *store {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	s, err := decode(raw)
+	if err != nil {
+		t.Fatalf("decode valid store: %v", err)
+	}
+	return s
+}
+
+// TestSpliceRenameRefused (the pure AAD pin, pass-13 Probe 3): an attacker
+// with write access to the file alone renames an entry — keeping its
+// nonce+ciphertext byte-for-byte — so `Open` under the correct passphrase
+// hands back admin's value under a low-privilege name. The name is bound as
+// AEAD associated data, so the copied ciphertext does not verify under the
+// new name and Open refuses with ErrCorrupt. Before the AAD binding this
+// exact file opened green and Lookup("low_key") returned admin's value.
+func TestSpliceRenameRefused(t *testing.T) {
+	dir, path := newStore(t, "right")
+	if err := Set(dir, "right", "admin_key", "admin-secret-0001", false); err != nil {
+		t.Fatalf("Set admin_key: %v", err)
+	}
+
+	s := loadStore(t, path)
+	if len(s.entries) != 1 {
+		t.Fatalf("setup: %d entries, want 1", len(s.entries))
+	}
+	e, ok := s.entries["admin_key"]
+	if !ok {
+		t.Fatal("setup: admin_key missing")
+	}
+	// The splice: same nonce, same ciphertext, different name.
+	delete(s.entries, "admin_key")
+	s.entries["low_key"] = e
+
+	if err := os.WriteFile(path, encode(s), 0600); err != nil {
+		t.Fatalf("write spliced store: %v", err)
+	}
+	if _, err := Open(dir, "right"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Open spliced (renamed-entry) store: err = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestSpliceCopyRefused (the full splice, pass-13 Probe 3): the attacker
+// copies admin_key's nonce+ciphertext into low_key's slot — equal-length
+// values make the ctLen patch a no-op — keeping both entries. The duplicate
+// nonce is refused at parse time (the seen-nonce set, seeded with the
+// canary's), and even without that gate the AAD binding would refuse the
+// unseal. Either way: ErrCorrupt, never low_key returning admin's value.
+func TestSpliceCopyRefused(t *testing.T) {
+	dir, path := newStore(t, "right")
+	// Equal-length values: the splice needs no length surgery, matching the
+	// executed reproduction in the pass-13 findings.
+	if err := Set(dir, "right", "admin_key", "admin-secret-0001", false); err != nil {
+		t.Fatalf("Set admin_key: %v", err)
+	}
+	if err := Set(dir, "right", "low_key", "low-secret-00001", false); err != nil {
+		t.Fatalf("Set low_key: %v", err)
+	}
+
+	// Sanity: the untouched store still opens — the surgery below, not the
+	// round-trip, is what makes it corrupt.
+	s := loadStore(t, path)
+	if err := os.WriteFile(path, encode(s), 0600); err != nil {
+		t.Fatalf("write unmodified store: %v", err)
+	}
+	h, err := Open(dir, "right")
+	if err != nil {
+		t.Fatalf("Open unmodified re-encoded store: %v", err)
+	}
+	if got, _ := h.Lookup("low_key"); got != "low-secret-00001" {
+		t.Fatalf("low_key = %q before splicing; setup broken", got)
+	}
+	h.Close()
+
+	// The splice: low_key inherits admin_key's nonce+ciphertext wholesale.
+	s = loadStore(t, path)
+	admin, ok := s.entries["admin_key"]
+	if !ok {
+		t.Fatal("setup: admin_key missing")
+	}
+	low, ok := s.entries["low_key"]
+	if !ok {
+		t.Fatal("setup: low_key missing")
+	}
+	low.nonce = admin.nonce
+	low.ct = admin.ct
+	s.entries["low_key"] = low
+
+	if err := os.WriteFile(path, encode(s), 0600); err != nil {
+		t.Fatalf("write spliced store: %v", err)
+	}
+	if _, err := Open(dir, "right"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Open spliced (nonce+ct copy) store: err = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestEmptyValueRefused (pass-13 Probe 2's low observation): an empty value
+// would seal as a found credential the door cannot distinguish from a real
+// one, so Set refuses it before touching the store. The refusal leaves the
+// store byte-identical.
+func TestEmptyValueRefused(t *testing.T) {
+	dir, path := newStore(t, "right")
+	if err := Set(dir, "right", "api-key", "value-12345", false); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+
+	if err := Set(dir, "right", "empty", "", false); !errors.Is(err, ErrEmptyValue) {
+		t.Fatalf("Set with empty value: err = %v, want ErrEmptyValue", err)
+	}
+	// Even with --force the empty value is refused: force consents to
+	// overwriting a live credential, not to sealing a lie.
+	if err := Set(dir, "right", "empty", "", true); !errors.Is(err, ErrEmptyValue) {
+		t.Fatalf("forced Set with empty value: err = %v, want ErrEmptyValue", err)
+	}
+	// The store is untouched and the empty name was never provisioned.
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read store after refusal: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the store file changed across an empty-value refusal")
+	}
+	names, err := List(dir)
+	if err != nil || len(names) != 1 || names[0] != "api-key" {
+		t.Fatalf("List after empty-value refusals = %v, %v; want [api-key] untouched", names, err)
+	}
+}

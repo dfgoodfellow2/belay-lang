@@ -339,8 +339,11 @@ func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
 // TestCorpusFixturesDeclareModules is the legacy-removal migration assertion:
 // every committed red-team source declares a module, except the one fixture
 // whose entire point is the missing-header refusal (`mf_missing_header`). The
-// count pins committed .belay SOURCE FILES; the corpus runner counts door
-// records instead (135, one per fixture door), so the two numbers need not agree.
+// count pins the .belay source files the corpus walk sees; bump it with every
+// added fixture (pass 13's secret lane added the three composite-carrier
+// fixtures alongside the parallel syntax lane's probes in the same
+// directory). The corpus runner counts door records instead (one per fixture
+// door), so the two numbers need not agree.
 func TestCorpusFixturesDeclareModules(t *testing.T) {
 	dir := filepath.Join("..", "testdata", "redteam")
 	n := 0
@@ -369,8 +372,8 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk corpus: %v", err)
 	}
-	if n != 149 {
-		t.Errorf("corpus source files = %d, want 149", n)
+	if n != 157 {
+		t.Errorf("corpus source files = %d, want 157", n)
 	}
 	if headerless != 1 {
 		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)

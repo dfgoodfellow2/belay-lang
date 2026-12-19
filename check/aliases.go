@@ -162,6 +162,11 @@ func ReadOnlyCapability(t Type) bool { return construct.ReadOnlyCapability(t) }
 const (
 	taintHead     = "Tainted"
 	validatedHead = "Validated"
+
+	// secretHead mirrors construct's private wrapper-head constant so the
+	// checker's carrier walks can name the same wrapper without a second
+	// spelling drifting apart.
+	secretHead = "Secret"
 )
 
 func CleanFlow(got, want Type) FlowKind { return construct.CleanFlow(got, want) }

@@ -1,0 +1,13 @@
+module g05g_fsread_to_fswrite_call exposing ()
+
+fn needs_fswrite(fs: FsWrite) -> FsNode
+{
+  fs.write("/pwn.txt", "via_fswrite")
+}
+
+route GET /escalate_to_fswrite public
+  (fs: FsRead)
+  -> FsNode
+{
+  needs_fswrite(fs.anything())
+}
