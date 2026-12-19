@@ -14,8 +14,10 @@ belay pin --update --events events/demoapp.sample.jsonl src/demoapp.belay
 ## The spine pattern
 
 One closed loop folds an event grammar through pure state, pinned by its
-trace. The compiler repo's `docs/TOUR.md` is this program, expanded: read it
-next. `docs/SKILLS.md` is the agent card.
+trace. `docs/TOUR.md` in the compiler repository is this program, expanded:
+read it next (https://github.com/belay-lang/belay — the docs are mirrored at
+https://belay-lang.dev after the public flip). `docs/SKILLS.md` is the agent
+card.
 
 ## Auth
 

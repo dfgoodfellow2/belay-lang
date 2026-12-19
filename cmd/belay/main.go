@@ -52,7 +52,7 @@ import (
 	tel "github.com/belay-lang/belay/telemetry"
 )
 
-const usage = `belay — the Belay language compiler (M5b)
+const usage = `belay — the Belay language compiler (M44)
 
 Usage:
   belay <command> [flags] [file ...]

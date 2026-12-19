@@ -5082,7 +5082,7 @@ TOML manifest with two keys:
 
 ```toml
 name = "myapp"
-toolchain = "M5b"
+toolchain = "M44"
 ```
 
 `name` is the project name (also the module name of `src/<name>.belay`).

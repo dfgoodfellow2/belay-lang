@@ -3,9 +3,11 @@ package main
 // SC-1: `belay new <name>` — the scaffolder. It emits the golden path as a
 // working app: roles + scopes, one CRUD resource (scoped reads + a body-schema
 // create), a minimal pinned Timer/entity runloop, one proven law and one honest
-// unproven row, the project manifest with the toolchain pin, a sample trace, and
-// a README. Then it GENERATES THE PIN and CHECKS ITS OWN OUTPUT in-process: the
-// generated project is check-green and run-green before the verb returns 0.
+// unproven row, the project manifest with the toolchain pin, a sample trace, a
+// README, and the agent cards (AGENTS.md with the project's rules, CLAUDE.md
+// as the one-line pointer to it). Then it GENERATES THE PIN and CHECKS ITS
+// OWN OUTPUT in-process: the generated project is check-green and run-green
+// before the verb returns 0.
 //
 // CHOICES (recorded):
 //   - Templates are Go string constants here, not an embedded FS. The skeleton is
@@ -30,8 +32,9 @@ import (
 )
 
 // ToolchainVersion is the compiler's version label, stamped into a generated
-// project's manifest at birth. It mirrors the `(M5b)` label in usage.
-const ToolchainVersion = "M5b"
+// project's manifest at birth. It mirrors the `(M44)` label in usage, which is
+// the milestone the README status line reports.
+const ToolchainVersion = "M44"
 
 const newUsage = `usage: belay new <name>
 
@@ -87,6 +90,8 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 		{srcPath, skeletonSource(name)},
 		{eventsPath, sampleEvents},
 		{filepath.Join(root, "README.md"), readmeTemplate(name)},
+		{filepath.Join(root, "AGENTS.md"), agentsTemplate(name)},
+		{filepath.Join(root, "CLAUDE.md"), claudeTemplate()},
 	}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
@@ -122,7 +127,7 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  belay check %s/src/%s.belay\n", name, name)
 	fmt.Fprintf(stdout, "  belay run --events %s/events/%s.sample.jsonl %s/src/%s.belay\n", name, name, name, name)
 	fmt.Fprintf(stdout, "  belay pin --update --events %s/events/%s.sample.jsonl %s/src/%s.belay\n", name, name, name, name)
-	fmt.Fprintf(stdout, "\nthe spine pattern this skeleton follows: the compiler repo's docs/TOUR.md\n")
+	fmt.Fprintf(stdout, "\nthe spine pattern this skeleton follows: https://github.com/belay-lang/belay/blob/main/docs/TOUR.md\n")
 	fmt.Fprintf(stdout, "the auth slice: the data plane is identity-complete here; the session/login\n")
 	fmt.Fprintf(stdout, "flow lives in the auth pack (packs/belay/auth/) — the named limitation is\n")
 	fmt.Fprintf(stdout, "closed and the compiled tier runs it.\n")
@@ -188,8 +193,10 @@ func readmeTemplate(name string) string {
 		"```\n\n" +
 		"## The spine pattern\n\n" +
 		"One closed loop folds an event grammar through pure state, pinned by its\n" +
-		"trace. The compiler repo's `docs/TOUR.md` is this program, expanded: read it\n" +
-		"next. `docs/SKILLS.md` is the agent card.\n\n" +
+		"trace. `docs/TOUR.md` in the compiler repository is this program, expanded:\n" +
+		"read it next (https://github.com/belay-lang/belay — the docs are mirrored at\n" +
+		"https://belay-lang.dev after the public flip). `docs/SKILLS.md` is the agent\n" +
+		"card.\n\n" +
 		"## Auth\n\n" +
 		"The data plane is identity-complete: every route takes a `Principal<Role>`,\n" +
 		"scoped reads go through `db.scoped(p)`, and the loop folds already-authorized\n" +
@@ -201,6 +208,58 @@ func readmeTemplate(name string) string {
 		"The pin beside the source is the committed replay expectation: `belay run`\n" +
 		"compares against it and never rewrites it; `belay pin --update` is the only\n" +
 		"writer, and it can fail (`E_PIN_ENSURES`). Determinism is language-enforced.\n"
+}
+
+// agentsTemplate is the generated project's agent-facing card (the AGENTS.md
+// convention). It carries THIS project's rules, not the compiler's: the
+// law/contract discipline, the secrets rule, the verdict-diff discipline, and
+// the pointer set. The docs live in the compiler repository, so the links are
+// absolute URLs that go live at the public flip (the repo is private until
+// then); they are pinned to main on purpose — agents read the current rules.
+func agentsTemplate(name string) string {
+	return "# AGENTS.md — " + name + "\n\n" +
+		"Rules for agents working in this repository. They are this project's\n" +
+		"discipline, not the compiler's; the compiler's rules live in the\n" +
+		"references at the bottom.\n\n" +
+		"## Claims live on signatures\n\n" +
+		"- Contracts and laws sit on the signature, where a reviewer reads them.\n" +
+		"  If a guarantee is not stated there, it does not exist.\n" +
+		"- Strengthen freely: add a law, add a `requires`, prove an `ensures`.\n" +
+		"- Weakening is gated: a claim that stops being proven needs a named\n" +
+		"  soundness retraction and a pinned test. Never bury it.\n" +
+		"- UNKNOWN is an honest verdict. Never count undecided as proven, and\n" +
+		"  never weaken a claim to silence a diagnostic.\n\n" +
+		"## The pin is committed, not edited\n\n" +
+		"`belay run` compares against the `.pin` beside the source and never\n" +
+		"rewrites it; `belay pin --update` is the only writer and it can fail\n" +
+		"(`E_PIN_ENSURES`). Regenerate with review; never hand-edit the record.\n\n" +
+		"## Secrets are the human's\n\n" +
+		"The human runs `belay secrets` (init/set/list/get/generate). **Agents\n" +
+		"never invoke secrets commands** — not to read, not to list, not to\n" +
+		"\"just check\". In source, secrets are `Secret<T>` values and taint sinks;\n" +
+		"a secret value never appears in code, tests, pins, events, or logs.\n\n" +
+		"## The verdict-diff discipline\n\n" +
+		"Before claiming anything landed: `belay check`, `belay run`, and — when\n" +
+		"the claim is symbolic — `belay proof`. If a verdict changes (PROVEN →\n" +
+		"UNKNOWN or VIOLATED, a new check refusal, a pin divergence), name the\n" +
+		"change in the summary and justify it. A quiet verdict change is the bug\n" +
+		"class this rule exists to prevent.\n\n" +
+		"## Authority\n\n" +
+		"`belay.toml` is the project manifest; if `.belay-policy` or\n" +
+		"`.belay-audit` files ever appear beside the source, they are human-owned\n" +
+		"— agents request authority, never grant it, and a dangerous flag only\n" +
+		"selects among grants the files already authorize.\n\n" +
+		"## References (the compiler repository)\n\n" +
+		"- Design rules: https://github.com/belay-lang/belay/blob/main/docs/RULES.md\n" +
+		"- Grammar (the truth): https://github.com/belay-lang/belay/blob/main/docs/GRAMMAR.md\n" +
+		"- The agent golden path: https://github.com/belay-lang/belay/blob/main/docs/SKILLS.md\n" +
+		"- The worked tour: https://github.com/belay-lang/belay/blob/main/docs/TOUR.md\n"
+}
+
+// claudeTemplate is the one-line pointer the Claude convention expects: the
+// card is AGENTS.md, and there is exactly one card.
+func claudeTemplate() string {
+	return "See AGENTS.md for the rules of this repository.\n"
 }
 
 // skeletonSource is the golden path. __NAME__ is replaced with the project name

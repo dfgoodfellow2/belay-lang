@@ -4,4 +4,4 @@
 # project. Enforcement (a version check on build) is a follow-up; the pin
 # is the upgrade anchor from day one (the go.mod pattern).
 name = "demoapp"
-toolchain = "M5b"
+toolchain = "M44"

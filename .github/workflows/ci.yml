@@ -1,0 +1,88 @@
+# CI — the baseline gate: vet, the full test suite, the CLI build, and the
+# pinned red-team corpus.
+#
+# Honest caveats — state, not aspiration:
+#
+# 1. This repository is PRIVATE until the public flip. Actions on a private
+#    repo consume free-tier minutes (2,000/month on the free plan); after the
+#    flip it is a public repo and minutes are unlimited. Failed or throttled
+#    runs before the flip are expected, not a bug.
+# 2. The `-timeout 30m` on the test step is DELIBERATE: the backend C-compile
+#    tests are slow (they drive a real C compiler), and a cold runner cache
+#    makes the full suite tight on GitHub-hosted hardware. The known fix is
+#    the self-hosted homelab runner (see the launch todo, "the homelab build"),
+#    which removes both the cold cache and the 11-minute cold-suite problem.
+# 3. The z3 install step: `z3` ships in the Ubuntu universe repository on the
+#    ubuntu-latest image, which is the primary path. The z3community PPA is
+#    the documented fallback if a runner image stops carrying the distro
+#    package. Runners are ephemeral — z3 is installed fresh on every run.
+# 4. Known flake, ticketed, not a CI bug: TestResolveDataTierLocalWithKeyVerifiesGrant
+#    can fail under suite concurrency ("seek /tmp/belay-grant-key-…: bad file
+#    descriptor") while passing in isolation every time (tracked in the launch
+#    todo, "Datatier fd-flake fix"). If CI goes red on exactly that test, re-run
+#    before suspecting the change.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.go'
+      - 'testdata/**'
+      - 'go.mod'
+      - 'go.sum'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**.go'
+      - 'testdata/**'
+      - 'go.mod'
+      - 'go.sum'
+  # On while the Actions setup is being learned; the step order and
+  # thresholds are being calibrated. Remove once the workflow is boring.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go (pinned by go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install z3 (SMT solver; proof/smoke tests shell out to it)
+        run: |
+          sudo apt-get update
+          if ! sudo apt-get install -y z3; then
+            echo "z3 not in the distro repos — adding the z3 community PPA and retrying"
+            sudo apt-get install -y software-properties-common
+            sudo add-apt-repository -y ppa:z3community/z3
+            sudo apt-get update
+            sudo apt-get install -y z3
+          fi
+          z3 --version
+
+      - name: Vet
+        run: go vet ./...
+
+      # 30m on purpose — see caveat 2. The suite includes the backend C-compile
+      # parity tests, which are the slow tail.
+      - name: Test
+        run: go test ./... -timeout 30m
+
+      - name: Build the CLI
+        run: go build -o belay ./cmd/belay
+
+      # The pinned red-team corpus: every fixture's verdict is pinned and
+      # every pin must hold. A count change (146 today) is a deliberate event,
+      # never drift — see CONTRIBUTING.md.
+      - name: Red-team corpus
+        run: go run ./cmd/belay test
