@@ -8,7 +8,8 @@
 #     the WIKI_TOKEN secret — the token expression below prefers it when set.
 # (c) .redteam/** is mirrored into AUDITS/ verbatim. Any file carrying SCRUB
 #     flags must be verified clean BEFORE this workflow ever runs in public:
-#     the scrub list in the consolidation/disposition map (1a07a88) is the checklist.
+#     the scrub list in the committed consolidation/disposition map
+#     (.redteam/consolidation-map.md) is the checklist.
 
 name: wiki
 
