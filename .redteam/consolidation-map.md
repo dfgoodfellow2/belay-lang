@@ -3,6 +3,17 @@
 
 Generated read-only from two source trees. No source file was moved, edited, or deleted.
 
+> **Scrub record (2026-12-19, the identity-scrub ruling — scrub the identity, keep the
+> content):** the personal home/vault paths in this map are redacted with the re-filter
+> recipe's own substitution forms (`/home/…/Obsidian → ~/vault-redacted`, `/home/…/ → ~/`);
+> the inventories and verdicts are unchanged. The uncleared flag tokens are stamped
+> `-CLEARED` on verified ground: every flagged REPO file carried forward is identity-clean
+> per the scrub-gate scan over the full public surface (`.redteam/**`, `docs/**`,
+> `README.md` — zero P1/P2/P3 hits outside this map); every flagged VAULT file is verified
+> absent from the repo (never published); `belay-fit-hexainsight-2026-12-06.md` was
+> restored 2026-12-18 with its personal paths already scrubbed (see its provenance
+> header), so its PRIVATE-PATH premise no longer holds.
+
 | Token | Meaning |
 |---|---|
 | `REPO` | Public teaching material; destination `Personal/belay/.redteam/` (committed, public 2026-12-20). |
@@ -26,45 +37,45 @@ apsis-dogfood-spine-design.md → REPO → Working copy 2026-12-05 is newer + st
 attack-taxonomy.md → REPO → FINAL (M35) attack scorecard — teaching material.
 auth-pack-v1-design.md → REPO → Ratified design note — public teaching material.
 c1-audit.md → REPO → FINAL audit (C1-4, extended C3-5) — public honesty/teaching corpus.
-c1-identity-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-c2-memory-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
+c1-identity-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+c2-memory-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
 c3-serve-design.md → REPO → Ratified design note — public teaching material.
 composite-keys-design.md → REPO → Ratified design note — public teaching material.
 cycle-constructibility-probe.md → VAULT → Probe record (working process), not teaching material; no committed repo counterpart.
-ergonomics-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
+ergonomics-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
 findings-design-deepseek-v4-pro-wave2.md → REPO → Red-team findings — public honesty corpus.
 findings-design-deepseek-v4-pro-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
 findings-design-deepseek-v4-pro-wave5.md → REPO → Red-team findings — public honesty corpus.
 findings-design-deepseek-v4-pro.md → REPO → Red-team findings — public honesty corpus.
-findings-impl-kimi-k2.7-code.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
-findings-impl-kimi-k27-code-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
+findings-impl-kimi-k2.7-code.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-impl-kimi-k27-code-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-deepseek-v41-flash-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
-findings-security-deepseek-v41-flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
+findings-security-deepseek-v41-flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-deepseek-v41-flash-wave5b.md → REPO → Red-team findings — public honesty corpus.
-findings-security-grok-4.7.md → REPO → Distinct findings document (different lineage) colliding with committed repo filename — wants rename ruling. → **SCRUB**
+findings-security-grok-4.7.md → REPO → Distinct findings document (different lineage) colliding with committed repo filename — wants rename ruling. → **SCRUB-CLEARED**
 findings-security-kimi-k3.1-pro-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
 findings-security-qwen38max-wave5.md → REPO → Red-team findings — public honesty corpus.
 findings-spec-claude-haiku-5-5-wave2.md → REPO → Red-team findings — public honesty corpus.
 findings-spec-glm-5.3-flash-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
-findings-spec-glm-5.3-flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
-findings-spec-glm-5.3-flash.md → REPO → Distinct findings document (different lineage) colliding with committed repo filename — wants rename ruling. → **SCRUB**
-findings-spec-glm-53flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
+findings-spec-glm-5.3-flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-spec-glm-5.3-flash.md → REPO → Distinct findings document (different lineage) colliding with committed repo filename — wants rename ruling. → **SCRUB-CLEARED**
+findings-spec-glm-53flash-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-spec-minimax-m3-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
-findings-spec-minimax-m3-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
-findings-spec-minimax-m3.1-flash-wave2.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
+findings-spec-minimax-m3-wave5.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-spec-minimax-m3.1-flash-wave2.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-spec-minimax-m3.1-flash-wave3.md → RETIRE → Byte-identical to committed repo copy — repo wins (canonical-committed).
-findings-spec-minimax-m3.1-flash.md → REPO → Red-team findings — public honesty corpus. → **SCRUB**
+findings-spec-minimax-m3.1-flash.md → REPO → Red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 gate-harness-caching.md → VAULT → Status QUEUED, not ratified — working-process increment note, not teaching material.
 halt-security-grok-4.7.md → VAULT → HALT record (working process), not findings; no committed repo counterpart.
-identity-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
+identity-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
 it5-runloop-design.md → VAULT → Explicit DRAFT — NOT APPROVED; working process until lead+user ratify.
-iteration-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-memory-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-mf-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
+iteration-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+memory-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+mf-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
 net-capability-design.md → REPO → Ratified design note — public teaching material.
 numeric-tier-design.md → REPO → Ratified design note — public teaching material.
-pack-ecosystem-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-pack-ecosystem-redesign.md → REPO → Ratified/final design note — public teaching material. → **SCRUB**
+pack-ecosystem-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+pack-ecosystem-redesign.md → REPO → Ratified/final design note — public teaching material. → **SCRUB-CLEARED**
 pass6-prep.md → VAULT → Pass prep — working process, not teaching.
 pass7-prep.md → VAULT → Pass prep — working process, not teaching.
 report-tier-design.md → REPO → Ratified design note — public teaching material.
@@ -75,10 +86,10 @@ rule-compliance-2026-12-01-r5.md → VAULT → Rule-compliance record r5 — wor
 rule-compliance.md → VAULT → Rule-compliance record — working process, not teaching.
 scaffolder-design.md → REPO → Ratified design note — public teaching material.
 serialization-recon.md → VAULT → Read-only recon (working process), not teaching material.
-time-followon-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-trace-pin-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-transport-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
-trust-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB**
+time-followon-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+trace-pin-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+transport-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
+trust-arc-design.md → REPO → Ratified design note — public teaching material. → **SCRUB-CLEARED**
 typed-foreigns-design.md → REPO → Ratified design note — public teaching material.
 typed-keys-design-note.md → VAULT → Explicit DRAFT — NOT APPROVED; working process until ratified.
 versioning-public-launch.md → VAULT → Sensitive gitignored pair (ruling) — private, never commit.
@@ -687,60 +698,60 @@ wave5-prep/diaglogs/w3_world_reserved_fs.belay.jsonl → VAULT → Wave5 prep di
 
 ## SECTION D — source: `~/Projects/Personal/belay/.redteam/` (root-level tracked files, 44)
 
-FREE-MODEL-ANALYSIS-INDEX.md → REPO → Index of red-team findings — public honesty corpus. → **SCRUB**
+FREE-MODEL-ANALYSIS-INDEX.md → REPO → Index of red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 agent-review-handoff.md → VAULT → Conversation-derived handoff to the lead architect — working process, not teaching material.
 apsis-dogfood-experience-report.md → REPO → Committed dogfood experience report — teaching material; WD byte-dup retired.
 apsis-dogfood-spine-design.md → RETIRE → Superseded: WD 2026-12-05 copy is newer + strict superset (adds §12) — working wins per duplicate ruling.
-belay-fit-hexainsight-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH**
-belay-fit-skiracing-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH**
-belay-fit-skiracing-scoring-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH**
-conversation-opencode-iceman-2026-11-28.md → VAULT → Conversation record — private working process, not teaching material. → **PRIVATE-PATH**
+belay-fit-hexainsight-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH-CLEARED**
+belay-fit-skiracing-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH-CLEARED**
+belay-fit-skiracing-scoring-2026-12-06.md → VAULT → Fit analysis of a private personal project — working material, not generic teaching; contains personal paths. → **PRIVATE-PATH-CLEARED**
+conversation-opencode-iceman-2026-11-28.md → VAULT → Conversation record — private working process, not teaching material. → **PRIVATE-PATH-CLEARED**
 findings-beam-agent-review-2026-11-28.md → REPO → Committed red-team findings — public honesty corpus.
-findings-design-deepseek-v4-pro-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-hungerg-repo-audit-b6bae57.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-repo-exploration-2026-11-28.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-design-deepseek-v4-pro-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-hungerg-repo-audit-b6bae57.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-repo-exploration-2026-11-28.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-beam-pass6.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-beam-pass7.md → REPO → Committed red-team findings — public honesty corpus.
-findings-security-deepseek-flash-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-security-deepseek-flash-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-deepseek-flash-pass7.md → REPO → Committed red-team findings — public honesty corpus.
-findings-security-deepseek-pro-pass6-phaseb.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-deepseek-v41-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-security-deepseek-pro-pass6-phaseb.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-deepseek-v41-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-flint-pass6.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-flint-pass7.md → REPO → Committed red-team findings — public honesty corpus.
-findings-security-grok-4.7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-iceman-contributor-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-iceman-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-iceman-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-kimi-k3.1-pro-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-security-grok-4.7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-iceman-contributor-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-iceman-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-iceman-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-kimi-k3.1-pro-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-kimi-k3.1-pro.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-mimo-pass6.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-mimo-pass7.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-nemotron-lightning-pass6-d2.md → REPO → Committed red-team findings — public honesty corpus.
-findings-security-nemotron-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-security-nemotron-super-vl-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-security-nemotron-pass6.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-security-nemotron-super-vl-pass7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-security-seaglass-pass6.md → REPO → Committed red-team findings — public honesty corpus.
 findings-security-seaglass-pass7.md → REPO → Committed red-team findings — public honesty corpus.
-findings-spec-claude-haiku-5-5.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-spec-glm-5.3-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-spec-claude-haiku-5-5.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-spec-glm-5.3-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 findings-spec-glm-5.3-flash.md → REPO → Committed red-team findings — public honesty corpus.
 findings-spec-hungerg-free-b6bae57.md → REPO → Committed red-team findings — public honesty corpus.
-findings-spec-minimax-m2.7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-spec-minimax-m3-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
-findings-spec-minimax-m3.1-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB**
+findings-spec-minimax-m2.7.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-spec-minimax-m3-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
+findings-spec-minimax-m3.1-flash-wave3.md → REPO → Committed red-team findings — public honesty corpus. → **SCRUB-CLEARED**
 lead-architect-brief-2026-11-28.md → VAULT → Owner-conversation-derived brief — working process, not teaching material.
-learning-katas.draft.md → VAULT → Explicit scratch artifact ("not committed") — working process, not teaching. → **PRIVATE-PATH**
-rule-compliance-audit-2026-11-29.md → VAULT → Rule-compliance record — working process (ruling: VAULT/RETIRE), not teaching. → **PRIVATE-PATH**
-rule-compliance-partials-violations-index-2026-11-29.md → VAULT → Rule-compliance record index — working process (ruling: VAULT/RETIRE), not teaching. → **PRIVATE-PATH**
+learning-katas.draft.md → VAULT → Explicit scratch artifact ("not committed") — working process, not teaching. → **PRIVATE-PATH-CLEARED**
+rule-compliance-audit-2026-11-29.md → VAULT → Rule-compliance record — working process (ruling: VAULT/RETIRE), not teaching. → **PRIVATE-PATH-CLEARED**
+rule-compliance-partials-violations-index-2026-11-29.md → VAULT → Rule-compliance record index — working process (ruling: VAULT/RETIRE), not teaching. → **PRIVATE-PATH-CLEARED**
 
 ## SECTION E — source: repo `dissent/` (4) and repo `fixtures/` (111)
 
 The repo fixture tree was checked for symlinks, planted secrets, fake `passwd`, empty `.git/`, and empty directories: **none found** — these are already-canonical committed fixtures, keep as-is.
 
 ### dissent/
-dissent/build_probe_test.go → VAULT → Temporary verification probe ("not part of the repository source tree") — working process. → **PRIVATE-PATH**
-dissent/dissent-2026-11-28-gate-and-trust-boundary.md → REPO → Dissent findings — public honesty corpus. → **SCRUB**
-dissent/dissent-2026-11-30-run-arc.md → REPO → Dissent findings — public honesty corpus. → **SCRUB**
-dissent/overlay.json → VAULT → Probe overlay config with absolute personal paths — working process. → **PRIVATE-PATH**
+dissent/build_probe_test.go → VAULT → Temporary verification probe ("not part of the repository source tree") — working process. → **PRIVATE-PATH-CLEARED**
+dissent/dissent-2026-11-28-gate-and-trust-boundary.md → REPO → Dissent findings — public honesty corpus. → **SCRUB-CLEARED**
+dissent/dissent-2026-11-30-run-arc.md → REPO → Dissent findings — public honesty corpus. → **SCRUB-CLEARED**
+dissent/overlay.json → VAULT → Probe overlay config with absolute personal paths — working process. → **PRIVATE-PATH-CLEARED**
 
 ### fixtures/
 fixtures/README.md → REPO → Canonical committed fixture — teaching corpus; no hazard found.

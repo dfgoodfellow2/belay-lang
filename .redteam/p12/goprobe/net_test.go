@@ -89,7 +89,11 @@ func buildNetForeign(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "belay-net")
-	cmd := exec.Command("go", "build", "-o", bin, "~/Projects/Personal/belay/cmd/belay-net")
+	// (scrubbed: personal home path — the recipe's substituted form
+	// ~/Projects/Personal/belay/cmd/belay-net is not shell-expanded by
+	// exec.Command, so the repo-relative form is used instead; this
+	// module's replace directive pins the repo root at ../../..)
+	cmd := exec.Command("go", "build", "-o", bin, filepath.Join("..", "..", "..", "cmd", "belay-net"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Skipf("foreign build failed: %v: %s", err, out)

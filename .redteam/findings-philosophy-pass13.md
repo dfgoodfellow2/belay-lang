@@ -132,7 +132,7 @@ Aligned. The week's build is the owner's niche, almost item for item: laws (the 
 - **Practice observed:** the recorded recipe amendment adds the gmail scrub to
   `--replace-text` (blob contents) and `--replace-message` (commit messages). Neither touches
   author/committer identity. Empirically: all 334 commits in this repo are authored
-  `Dfg2 <contact@belay-lang.dev>`, and the proof-of-recipe filtered clone
+  `Dfg2 <contact@belay-lang.dev>` (scrubbed: personal email), and the proof-of-recipe filtered clone
   (`belay-public-prep`, HEAD 1d99718) carries the same author email on all 305 commits — plus
   one surviving commit-message occurrence of the gmail (commit aa3eab12, "license: Apache-2.0
   + NOTICE", message line 7). The Lane-1 verification ("content sweep 0 hits") swept blobs,
@@ -142,7 +142,7 @@ Aligned. The week's build is the owner's niche, almost item for item: laws (the 
   the 2026-12-08 amendment, so a re-run *would* fix the message occurrence — but nothing in
   the recorded recipe fixes the author/committer email on any commit.
 - **Corrective sketch:** add an `--email-callback` (or a mailmap) step to the recipe so
-  `contact@belay-lang.dev` → `contact@belay-lang.dev` in `%an/%ae/%cn/%ce`; re-verify with a
+  the private gmail (scrubbed: personal email) → `contact@belay-lang.dev` in `%an/%ae/%cn/%ce`; re-verify with a
   post-filter sweep of author/committer fields AND `%B` across all history (expect zero
   hits); and record the recipe as an executable artifact checked into the vault or
   `.redteam/public-launch/`, not as prose in a design note — the re-run is only as
@@ -375,7 +375,7 @@ irreversible choice (F2). None is a silent security regression; all six are corr
 before the Dec 20 flip.
 
 **The one correction to put in front of the owner:** fix the flip recipe's email scrub
-(F2) — add the `--email-callback`/mailmap step so `contact@belay-lang.dev` leaves the
+(F2) — add the `--email-callback`/mailmap step so the private gmail (scrubbed: personal email) leaves the
 author/committer identity of all 334 commits, re-verify with a post-filter sweep over
 `%an/%ae/%cn/%ce` and every commit message, and check the recipe itself in as an executable
 artifact. It is the only finding touching an irreversible choice, it contradicts the

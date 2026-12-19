@@ -189,7 +189,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `.redteam/p12/goprobe/net_test.go`: 16, 82, 160
+- `.redteam/p12/goprobe/net_test.go`: 16, 82, 164
 - `docs/GRAMMAR.md`: 3438
 
 #### `P12`
@@ -200,7 +200,7 @@ Cited at:
 
 - `.redteam/p12/goprobe/closure_test.go`: 8, 32
 - `.redteam/p12/goprobe/interval_test.go`: 8, 32
-- `.redteam/p12/goprobe/net_test.go`: 16, 81, 160
+- `.redteam/p12/goprobe/net_test.go`: 16, 81, 164
 - `.redteam/p12/goprobe/pack_test.go`: 8
 - `.redteam/p12/goprobe/probe_test.go`: 8, 31, 50
 - `.redteam/p12/goprobe/response_test.go`: 10
