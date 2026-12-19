@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/chacha20poly1305"
+
 	"github.com/belay-lang/belay/interp"
 )
 
@@ -466,4 +468,120 @@ func TestEmptyValueRefused(t *testing.T) {
 	if err != nil || len(names) != 1 || names[0] != "api-key" {
 		t.Fatalf("List after empty-value refusals = %v, %v; want [api-key] untouched", names, err)
 	}
+}
+
+// writeLegacyEraStore builds a store exactly as a pre-AAD belay wrote it:
+// the canary nil-AAD (unchanged across the eras — it is this build's own
+// Init output) and one entry sealed with no associated data at all, which is
+// how every entry was sealed before the pass-13 AAD binding. The result is
+// byte-layout-identical to a current store (same magic, same version byte 1,
+// same sizes) and differs only in what the entry ciphertext is bound to.
+func writeLegacyEraStore(t *testing.T, dir, pass, name, value string) {
+	t.Helper()
+	if err := Init(dir, pass); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	_, path, err := storePath(dir)
+	if err != nil {
+		t.Fatalf("storePath: %v", err)
+	}
+	s := loadStore(t, path)
+	key := deriveKey(pass, s.salt)
+	defer zero(key)
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		t.Fatalf("aead: %v", err)
+	}
+	nonce, err := randBytes(nonceLen)
+	if err != nil {
+		t.Fatalf("nonce: %v", err)
+	}
+	// The pre-AAD seal: nil associated data.
+	ct := aead.Seal(nil, nonce, []byte(value), nil)
+	s.entries[name] = entry{nonce: nonce, ct: ct}
+	if err := os.WriteFile(path, encode(s), 0600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+}
+
+// TestLegacyEraStoreEraMismatchNotCorrupt (the pass-13 follow-up pin): a
+// pre-AAD v1 store opens with the honest era-mismatch sentinel — NOT
+// ErrCorrupt ("an entry did not unseal under a verified key"), which read as
+// a corrupt-store report for what is really a format-era mismatch. The
+// canary's own unseal result discriminates the eras from a wrong passphrase:
+// the canary is nil-AAD in both eras, so a wrong passphrase still refuses
+// with ErrWrongPassphrase, and only a canary-verified key reaches the entry
+// walk where the era surfaces.
+func TestLegacyEraStoreEraMismatchNotCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyEraStore(t, dir, "right", "api-key", "legacy-value")
+
+	_, err := Open(dir, "right")
+	if err == nil {
+		t.Fatal("Open succeeded over a legacy-era store; it must refuse with the era mismatch")
+	}
+	if !errors.Is(err, ErrLegacyStore) {
+		t.Fatalf("Open legacy store: err = %v, want ErrLegacyStore", err)
+	}
+	if errors.Is(err, ErrCorrupt) || errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("Open legacy store: err = %v; the era mismatch is neither corruption nor a wrong passphrase", err)
+	}
+	// The message names the era and the repair, so a human upgrading belay
+	// can act on it instead of reporting a corrupt store.
+	if !strings.Contains(err.Error(), "format era 1") || !strings.Contains(err.Error(), "belay secrets set") {
+		t.Fatalf("ErrLegacyStore message does not name the era and the repair: %q", err.Error())
+	}
+
+	// The same legacy store under a wrong passphrase: the canary fails
+	// first, so it is ErrWrongPassphrase — the eras never launder a wrong
+	// key.
+	if _, err := Open(dir, "wrong"); !errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("Open legacy store with wrong passphrase: err = %v, want ErrWrongPassphrase", err)
+	}
+}
+
+// TestLegacyEraStoreSetMigrates: the repair named in ErrLegacyStore's
+// message actually works. `belay secrets set` on a legacy store recovers the
+// values under the canary-verified key (the nil-AAD retry) and sealAll
+// re-seals every entry name-bound, so the store file leaves the call in the
+// current era — no version bump, no separate migration command.
+func TestLegacyEraStoreSetMigrates(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyEraStore(t, dir, "right", "api-key", "legacy-value")
+
+	if err := Set(dir, "right", "extra", "new-value", false); err != nil {
+		t.Fatalf("Set over a legacy store: %v", err)
+	}
+
+	// The migrated store opens cleanly and both values survive.
+	h, err := Open(dir, "right")
+	if err != nil {
+		t.Fatalf("Open after migration: %v", err)
+	}
+	if got, ok := h.Lookup("api-key"); !ok || got != "legacy-value" {
+		t.Fatalf("Lookup(api-key) after migration = (%q, %v), want (%q, true)", got, ok, "legacy-value")
+	}
+	if got, ok := h.Lookup("extra"); !ok || got != "new-value" {
+		t.Fatalf("Lookup(extra) after migration = (%q, %v), want (%q, true)", got, ok, "new-value")
+	}
+	h.Close()
+}
+
+// TestCurrentEraStoreOpensCleanly pins the other side of the era
+// discrimination: a store written by this build opens without error — the
+// era-mismatch refusal must never leak onto a current-era store, and a
+// current-era store must never be asked to re-provision.
+func TestCurrentEraStoreOpensCleanly(t *testing.T) {
+	dir, _ := newStore(t, "right")
+	if err := Set(dir, "right", "api-key", "value-12345", false); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	h, err := Open(dir, "right")
+	if err != nil {
+		t.Fatalf("Open a current-era store: %v", err)
+	}
+	if got, ok := h.Lookup("api-key"); !ok || got != "value-12345" {
+		t.Fatalf("Lookup(api-key) = (%q, %v), want (%q, true)", got, ok, "value-12345")
+	}
+	h.Close()
 }

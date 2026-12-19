@@ -70,9 +70,24 @@ var (
 	// a store over a wrong key and it never silently succeeds.
 	ErrWrongPassphrase = errors.New("wrong passphrase (the store's canary did not verify)")
 
+	// ErrLegacyStore: the canary verified under this passphrase — so the key
+	// IS the store's key — but an entry unsealed only without the name
+	// binding. That is the signature of a store written by a pre-AAD belay:
+	// format era 1. The version byte cannot name the era (it stays 1: the
+	// layout, sizes, and magic are unchanged — the AUTHENTICATION era
+	// changed, not the format), so Open discriminates the eras by the
+	// entries' own AEAD behavior instead (unsealWithEra): name-bound open
+	// first, nil-AAD retry second, under a canary-verified key. The repair
+	// named in the message is real, not rhetorical: `belay secrets set`
+	// re-seals every entry name-bound (the migration on write), or the human
+	// deletes and re-inits.
+	ErrLegacyStore = errors.New("this store was written before the AAD binding (format era 1); re-provision with `belay secrets set`, or delete and re-init")
+
 	// ErrCorrupt: the store file exists but is not a well-formed store —
 	// truncated, wrong magic, wrong version, or an entry that does not parse
-	// or does not unseal under a verified key.
+	// or does not unseal under a verified key even after the nil-AAD retry
+	// has ruled out the pre-AAD format (that case is ErrLegacyStore, not
+	// corruption).
 	ErrCorrupt = errors.New("belay secrets store is corrupt")
 
 	// ErrDuplicate: the name is already in the store and --force was not
@@ -104,6 +119,15 @@ const (
 
 	// version is the format version this package writes. Readers refuse any
 	// other version loudly rather than guessing.
+	//
+	// It stays 1 across the AAD binding (pass-13 and its follow-up): the
+	// binding changed what the entry bytes are sealed UNDER, not the layout
+	// — magic, sizes, and field order are byte-identical across the eras.
+	// Bumping it would refuse every existing store as "unknown version"
+	// with no migration to offer. The eras are distinguished at Open time by
+	// the entries' own AEAD behavior instead (unsealWithEra,
+	// ErrLegacyStore) — the version byte is the wrong place to carry
+	// information it cannot carry.
 	version = 1
 
 	// saltLen is the Argon2id salt length (authcore's pinned profile).
@@ -428,20 +452,41 @@ func writeStore(path string, s *store) error {
 	return nil
 }
 
-// unseal decrypts one entry under the store's key. The entry's name is bound
-// as AEAD associated data (pass-13): a nonce+ciphertext pair copied from one
-// entry into another's slot no longer unseals under the second name, so write
-// access to the store file alone cannot cross-map a value onto a name it
-// does not own. The canary is the one nameless ciphertext — see the canary
-// notes at its four sites.
-func unseal(aead interface {
+// unsealWithEra opens one entry under an already canary-verified key. The
+// primary open binds the entry name as AEAD associated data — the current
+// authentication era (pass-13): a nonce+ciphertext pair only verifies under
+// the name it was sealed for.
+//
+// When that open fails, a nil-AAD retry discriminates the two ways an entry
+// can fail under a verified key — the canary has already proved this key is
+// the store's key, so the entry ciphertext itself is what differs:
+//
+//   - The entry opens without AAD: it was sealed by a pre-AAD belay —
+//     format era 1, same layout, same version byte, entries unbound. The
+//     plaintext is returned with currentEra false; Open refuses with
+//     ErrLegacyStore (the honest era mismatch, not a corrupt-store report)
+//     and Set uses the value and re-seals everything name-bound (the
+//     migration on write).
+//   - The entry also fails without AAD: it is damaged or tampered with — a
+//     renamed splice fails both opens by construction. currentEra is
+//     meaningless and err wraps ErrCorrupt.
+//
+// A legacy store with no entries is byte-identical to a current one (the
+// canary is nil-AAD in both eras and there is nothing to mis-authenticate),
+// so the era only ever surfaces through an entry.
+func unsealWithEra(aead interface {
 	Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error)
-}, name string, e entry) ([]byte, error) {
-	pt, err := aead.Open(nil, e.nonce, e.ct, []byte(name))
-	if err != nil {
-		return nil, fmt.Errorf("%w: an entry did not unseal under a verified key", ErrCorrupt)
+}, name string, e entry) (pt []byte, currentEra bool, err error) {
+	pt, err = aead.Open(nil, e.nonce, e.ct, []byte(name))
+	if err == nil {
+		return pt, true, nil
 	}
-	return pt, nil
+	pt = nil
+	legacy, legacyErr := aead.Open(nil, e.nonce, e.ct, nil)
+	if legacyErr != nil {
+		return nil, false, fmt.Errorf("%w: an entry did not unseal under a verified key", ErrCorrupt)
+	}
+	return legacy, false, nil
 }
 
 // Init creates a new store in the resolved store root, refusing one that
@@ -493,7 +538,10 @@ func Init(dir, passphrase string) error {
 // Open verifies the passphrase against the canary and returns a Handle over
 // the decrypted values. A wrong passphrase is ErrWrongPassphrase — loud and
 // immediate, never a garbage store. Every entry is decrypted with a fresh
-// AEAD open; any failure after the canary verified is ErrCorrupt.
+// AEAD open; a failure after the canary verified is discriminated by era
+// (unsealWithEra): a pre-AAD store is refused with ErrLegacyStore — the
+// honest era mismatch, never a corrupt-store report for what is really a
+// format-era mismatch — and anything else is ErrCorrupt.
 func Open(dir, passphrase string) (*Handle, error) {
 	_, path, err := storePath(dir)
 	if err != nil {
@@ -511,8 +559,8 @@ func Open(dir, passphrase string) (*Handle, error) {
 		return nil, fmt.Errorf("secrets: %w", err)
 	}
 	// The canary is sealed nil-AAD by design; entry values are name-bound
-	// (unseal). Open's canary open mirrors that seal exactly: nil AAD here,
-	// the entry name as AAD in unseal below.
+	// (unsealWithEra). Open's canary open mirrors that seal exactly: nil AAD
+	// here, the entry name as AAD in unsealWithEra below.
 	plain, err := aead.Open(nil, s.canaryNonce, s.canaryCT, nil)
 	if err != nil {
 		return nil, ErrWrongPassphrase
@@ -528,10 +576,19 @@ func Open(dir, passphrase string) (*Handle, error) {
 		values: make(map[string]string, len(s.entries)),
 	}
 	for name, e := range s.entries {
-		pt, err := unseal(aead, name, e)
+		pt, era, err := unsealWithEra(aead, name, e)
 		if err != nil {
 			zero(pt)
 			return nil, err
+		}
+		if !era {
+			// The pre-AAD era, confirmed by the nil-AAD retry under a
+			// canary-verified key: refuse with the era mismatch — never a
+			// corrupt-store report, and never a handle over the old
+			// authentication regime. The plaintext is dropped here; the
+			// migration happens in Set, which re-seals name-bound.
+			zero(pt)
+			return nil, ErrLegacyStore
 		}
 		h.values[name] = string(pt)
 		zero(pt)
@@ -576,8 +633,9 @@ func sealAll(path string, salt []byte, passphrase string, values map[string]stri
 		if err != nil {
 			return err
 		}
-		// The name is the AAD (pass-13): the seal mirrors unseal's open, so a
-		// ciphertext only verifies under the name it was sealed for.
+		// The name is the AAD (pass-13): the seal mirrors unsealWithEra's
+		// open, so a ciphertext only verifies under the name it was sealed
+		// for.
 		ct := aead.Seal(nil, nonce, []byte(value), []byte(name))
 		s.entries[name] = entry{nonce: nonce, ct: ct}
 	}
@@ -590,6 +648,12 @@ func sealAll(path string, salt []byte, passphrase string, values map[string]stri
 // empty value is refused before anything is read or written: downstream the
 // door would hand it back as a found credential, and an empty string cannot
 // be distinguished from an unprovisioned name at any later seam.
+//
+// Set is also the era-mismatch repair: on a pre-AAD (format era 1) store the
+// entries unseal only nil-AAD, and sealAll re-seals every one of them
+// name-bound — so the store file leaves any successful Set in the current
+// authentication era. The migration is on write, with no version bump and no
+// separate command (see ErrLegacyStore).
 func Set(dir, passphrase, name, value string, force bool) error {
 	if value == "" {
 		return ErrEmptyValue
@@ -614,8 +678,8 @@ func Set(dir, passphrase, name, value string, force bool) error {
 		return fmt.Errorf("secrets: %w", err)
 	}
 	// The canary is sealed nil-AAD by design; entry values are name-bound
-	// (unseal). Set's canary open mirrors that seal exactly: nil AAD here,
-	// the entry name as AAD in the unseal walk below.
+	// (unsealWithEra). Set's canary open mirrors that seal exactly: nil AAD
+	// here, the entry name as AAD in the unsealWithEra walk below.
 	plain, err := aead.Open(nil, s.canaryNonce, s.canaryCT, nil)
 	if err != nil {
 		return ErrWrongPassphrase
@@ -628,10 +692,21 @@ func Set(dir, passphrase, name, value string, force bool) error {
 
 	values := make(map[string]string, len(s.entries)+1)
 	for existing, e := range s.entries {
-		pt, err := unseal(aead, existing, e)
+		pt, era, err := unsealWithEra(aead, existing, e)
 		if err != nil {
 			zero(pt)
 			return err
+		}
+		if !era {
+			// The pre-AAD era, confirmed by the nil-AAD retry under a
+			// canary-verified key: the value is recoverable under the same
+			// key, and sealAll below re-seals every entry name-bound. This
+			// Set is the migration the ErrLegacyStore repair message names:
+			// the store file leaves this call in the current era, with no
+			// version bump and no separate migration command. (This is not
+			// the splice path: a renamed or copied ciphertext fails both
+			// opens — name-bound and nil — so unsealWithEra returned
+			// ErrCorrupt above, refusing before any write happened.)
 		}
 		values[existing] = string(pt)
 		zero(pt)
