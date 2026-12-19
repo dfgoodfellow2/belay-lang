@@ -1,0 +1,112 @@
+# verdict-diff — the enforcement mechanism for P3 ("no silent security
+# regressions") and the falsifiable thesis's second promise ("a guarantee
+# breaks silently" fails the project).
+#
+# The corpus is the verdict oracle: every fixture in testdata/redteam carries a
+# human-owned `.expect` sidecar that pins its verdict (ok, or a named
+# diagnostic code), so `belay test` ALREADY makes any verdict change a hard
+# failure — a fixture that newly passes when it was expected to fail, or vice
+# versa, is a fail record and the command exits 1. This workflow is the gate
+# that runs it as a standing CI surface:
+#
+#   - on every push to main and every PR: a verdict change is red before merge;
+#   - on a nightly cron: the maintenance loop re-proves the corpus on the
+#     current tree even when nothing was pushed, so drift is caught by the next
+#     morning, not by the next feature;
+#   - the JSON verdict records are uploaded as an artifact (90-day retention),
+#     which is the diff surface for the nightly: yesterday's artifact against
+#     today's is the verdict diff.
+#
+# Honest caveats — state, not aspiration:
+#
+# 1. The workflow cannot be exercised from this commit; its first real run
+#    happens on push, and that run is the gate's validation. If it is red on
+#    arrival, the fix is the workflow, never a quiet corpus reword.
+# 2. A verdict change is not ALWAYS a regression — a deliberate strengthening
+#    is allowed — but it is never silent: the corpus must be re-pinned in the
+#    same commit, with a named retraction when the change weakens a verdict
+#    (P3; see CONTRIBUTING.md).
+# 3. z3 is installed here for the same reason ci.yml installs it: proof-door
+#    fixtures pin E_COUNTEREXAMPLE and other z3-backed verdicts. Without z3
+#    those claims are honestly UNKNOWN, which would turn pinned verdicts red —
+#    fail-closed, but for the wrong reason. Runners are ephemeral; z3 is
+#    installed fresh on every run.
+
+name: verdict-diff
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Nightly 03:30 UTC — off the top of the hour to dodge the queue crunch.
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verdicts:
+    name: the pinned corpus — every verdict, loudly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go (pinned by go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install z3 (SMT solver; proof-door fixtures pin z3-backed verdicts)
+        run: |
+          sudo apt-get update
+          if ! sudo apt-get install -y z3; then
+            echo "z3 not in the distro repos — adding the z3 community PPA and retrying"
+            sudo apt-get install -y software-properties-common
+            sudo add-apt-repository -y ppa:z3community/z3
+            sudo apt-get update
+            sudo apt-get install -y z3
+          fi
+          z3 --version
+
+      - name: Build
+        run: go build ./...
+
+      # The gate itself. A sidecar-pinned verdict change is a fail record and
+      # this step exits 1 — that exit is the alarm.
+      - name: Run the pinned corpus (JSON verdict records to test-output/)
+        run: |
+          set -euo pipefail
+          mkdir -p test-output
+          go run ./cmd/belay test | tee test-output/verdicts.json
+
+      # The artifact is the diff surface: the nightly's records are retained 90
+      # days, so yesterday-against-today is a file comparison, not an
+      # archaeology exercise.
+      - name: Upload verdict records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verdicts-${{ github.run_id }}
+          path: test-output/verdicts.json
+          retention-days: 90
+
+      # Belt and suspenders: the run above should already exit non-zero on any
+      # fail verdict; this step re-reads the JSON independently and names every
+      # failing fixture in the job log, so a harness exit-code bug can never
+      # turn a verdict change into a green.
+      - name: Verdict scan — any fail is an alarm, never a green
+        if: always()
+        run: |
+          set -eu
+          jq '.counts' test-output/verdicts.json
+          fails="$(jq -r '.tests[] | select(.verdict == "fail") | .name' test-output/verdicts.json)"
+          if [ -n "$fails" ]; then
+            echo "::error::verdict-diff gate: the pinned corpus recorded fail verdicts — a verdict changed without its sidecar"
+            printf '%s\n' "$fails"
+            exit 1
+          fi
+          echo "all $(jq '.counts.total' test-output/verdicts.json) pinned verdicts held"

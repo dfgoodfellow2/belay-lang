@@ -151,7 +151,7 @@ Agents write most of the code here, so these rules load before the first edit:
 2. Never create or edit `.belay-policy` or `.belay-audit`; they are human-owned. A grant in agent-writable territory is self-service authority.
 3. Never edit a generated block (for example `docs/BUILTINS.md`). Change the source and re-generate.
 4. Diagnostic codes and hint texts are stable forever — agents key retry policy on both.
-5. A proof verdict change requires a named soundness retraction and a pinned test. "No silent security regressions" is enforced by a verdict-diff gate, not by convention.
+5. A proof verdict change requires a named soundness retraction and a pinned test. "No silent security regressions" is enforced by a verdict-diff gate, not by convention: the pinned corpus runs on every push, every PR, and a nightly cron (`.github/workflows/verdict-diff.yml`), and any verdict change fails the run loudly.
 6. Run `go test ./...` and `go run ./cmd/belay test` before claiming anything landed.
 
 ## Layout
