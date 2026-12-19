@@ -1,0 +1,1 @@
+{"tool":"run","expect":"ok","args":["--route","GET /note","--json-body","{\"text\":\"a<b>&c>d\"}"],"stdout":"routes: 1 checked and dispatchable [GET /note]\n<ul class=\"notes\"><li>a&lt;b&gt;&amp;c&gt;d</li></ul>\n"}

@@ -767,8 +767,15 @@ func dispatchRunRoute(in *interp.Interp, prog *interp.Program, routeMethod, rout
 	case interp.RouteStatusOK, interp.RouteStatusCreated:
 		// The non-socket form prints the body value. A 201's Location is a
 		// transport header and has no stdout rendering; the socket is the
-		// surface that sends it.
-		if _, err := fmt.Fprintln(stdout, interp.Render(resp.Value)); err != nil {
+		// surface that sends it. An Hx fragment (htmx-door chain, increment 4)
+		// prints its HTML body instead of a value: the fragment is the payload,
+		// and the non-socket surface renders it byte-for-byte, mirroring
+		// writeRouteResult's Hx branch. A non-Hx value is unchanged.
+		body := interp.Render(resp.Value)
+		if resp.HTML != "" {
+			body = resp.HTML
+		}
+		if _, err := fmt.Fprintln(stdout, body); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1, false
 		}

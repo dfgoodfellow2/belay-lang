@@ -372,8 +372,8 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk corpus: %v", err)
 	}
-	if n != 163 {
-		t.Errorf("corpus source files = %d, want 163", n)
+	if n != 164 {
+		t.Errorf("corpus source files = %d, want 164", n)
 	}
 	if headerless != 1 {
 		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)

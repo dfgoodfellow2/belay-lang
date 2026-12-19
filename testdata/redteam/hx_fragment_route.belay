@@ -1,0 +1,19 @@
+module hx_fragment_route exposing ()
+# htmx-door chain, increment 4: the corpus pin that walks the fragment door
+# end to end. The route's JSON body carries a `Tainted<String>` field — the
+# injection path — and the fragment composes it through the `html` escape
+# verb inside a clean constant template. Check is clean (the escape consumes
+# the taint before the render sink sees it), and the run door dispatches the
+# route through the same MapRouteResponse the socket uses, whose Hx branch
+# maps the returned fragment to the composed stdout pinned in the sidecar.
+
+body Note {
+  text: Tainted<String>
+}
+
+route GET /note public
+  body Note
+  -> Hx
+{
+  Hx.fragment(html: "<ul class=\"notes\"><li>${body.text.html()}</li></ul>")
+}
