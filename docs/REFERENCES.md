@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3487** occurrences (Go comments and docs)
+- Citations: **3488** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -20,7 +20,7 @@ specification, and it is never hand-edited: change the source and run
 | Pillars and passes (P) | 11 | 161 | 5 |
 | Safety rules and sessions (S) | 4 | 90 | 3 |
 | Agent-first rules (A) | 2 | 32 | 2 |
-| Milestones (M) | 62 | 2227 | 56 |
+| Milestones (M) | 62 | 2228 | 56 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 74 | 3 |
 | Auth pack (AP) | 4 | 61 | 4 |
@@ -34,7 +34,7 @@ specification, and it is never hand-edited: change the source and run
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 131 | 0 |
-| **Total** | **151** | **3487** | **100** |
+| **Total** | **151** | **3488** | **100** |
 
 ## Index
 
@@ -139,7 +139,7 @@ Cited at:
 - `check/admission_test.go`: 409, 448, 536, 595, 624
 - `check/check.go`: 2287, 2388
 - `cmd/belay/packs.go`: 80
-- `cmd/belay/packs_test.go`: 497, 544
+- `cmd/belay/packs_test.go`: 646, 693
 - `construct/construct_test.go`: 18, 51, 74, 140, 383
 - `construct/load.go`: 108, 256, 313, 476
 - `construct/packlaw_scope_test.go`: 12
@@ -907,6 +907,7 @@ Cited at:
 - `check/vc.go`: 730
 - `cmd/belay/gate.go`: 18
 - `cmd/belay/main_test.go`: 1125
+- `cmd/belay/packs_test.go`: 464
 - `docs/GRAMMAR.md`: 58, 1757, 1761, 1857, 1950, 1952, 2019, 2108, 2627, 2773, 5330
 - `docs/HISTORY.md`: 338, 387, 433, 783, 1403, 1638, 2371-2381, 2433, 3491, 3506, 3647, 3794
 - `docs/TOUR.md`: 67, 74
@@ -1885,7 +1886,7 @@ Cited at:
 - `check/defaults.go`: 30
 - `check/defaults_test.go`: 82
 - `cmd/belay/main.go`: 12
-- `cmd/belay/run.go`: 781
+- `cmd/belay/run.go`: 788
 - `cmd/belay/run_route_test.go`: 181
 - `cmd/belay/serve.go`: 3, 375, 462
 - `cmd/belay/serve_test.go`: 21
@@ -2266,7 +2267,7 @@ In-repo: none; defined outside the repository by design (see below).
 Cited at:
 
 - `backend/serve_test.go`: 15
-- `cmd/belay/run.go`: 780
+- `cmd/belay/run.go`: 787
 - `cmd/belay/run_route_test.go`: 35
 - `cmd/belay/serve.go`: 1933, 1939
 - `cmd/belay/serve_test.go`: 220

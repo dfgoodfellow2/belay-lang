@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/pack"
+	"github.com/belay-lang/belay/syntax"
 )
 
 // packsConsumerSrc is the minimal consumer that uses acme/auth: the `use pack`
@@ -27,6 +29,14 @@ fn main() -> Int
 // but stays in the cmd test package, so the CLI is exercised through its public
 // doors only.
 func writeVendoredPack(t *testing.T, dir, name, version, world string, files map[string]string, requires []pack.Requirement) string {
+	return writeVendoredPackContents(t, dir, name, version, world, files, requires, nil)
+}
+
+// writeVendoredPackContents is writeVendoredPack with an authored contents
+// listing. The listing is not the pack identity — the content hash over the
+// file set is — so it is authored here exactly the way a real manifest carries
+// it, and admission is what checks what it claims.
+func writeVendoredPackContents(t *testing.T, dir, name, version, world string, files map[string]string, requires []pack.Requirement, contents []pack.Content) string {
 	t.Helper()
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -45,6 +55,7 @@ func writeVendoredPack(t *testing.T, dir, name, version, world string, files map
 		Version:     version,
 		ContentHash: hash,
 		World:       world,
+		Contents:    contents,
 		Requires:    requires,
 	}
 	raw, err := m.Encode()
@@ -437,6 +448,144 @@ func TestPacksInstallLockThenCheckGreen(t *testing.T) {
 	code, _, stderr := runCLI(t, "", "check", consumer)
 	if code != 0 {
 		t.Fatalf("consumer check after install+lock: exit %d, stderr %s", code, stderr)
+	}
+}
+
+// packsForeignPackSrc is a pack that carries one foreign declaration. The
+// declaration is trusted, so a green consumer also grants it in .belay-audit —
+// the two-human-lines story the foreign-hash enforcement rides on.
+const packsForeignPackSrc = `module seam exposing ()
+
+foreign trusted go.demo
+  (op: String) -> String
+`
+
+// packsConsumerForeign is the consumer for the foreign-contents tests. It
+// admits the pack without calling the foreign; the M22 gate still checks the
+// declaration's trust, which is why the fixture writes the grant line.
+const packsConsumerForeign = `module app exposing ()
+
+use pack acme/foreign as seam
+
+fn main() -> Int
+{
+  1
+}
+`
+
+// packsForeignDeclHash parses the fixture's foreign declaration and returns
+// its canonical hash — the same value check.ForeignHash computes at admission,
+// so the tests pin enforcement against the real computation, not a digest
+// copied from the manifest.
+func packsForeignDeclHash(t *testing.T) string {
+	t.Helper()
+	f, err := syntax.Parse("seam.belay", []byte(packsForeignPackSrc))
+	if err != nil {
+		t.Fatalf("parse foreign pack source: %v", err)
+	}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*syntax.ForeignDecl); ok && fd.Name == "go.demo" {
+			return check.ForeignHash(fd)
+		}
+	}
+	t.Fatal("no go.demo foreign declaration in the fixture")
+	return ""
+}
+
+// packsForeignFixture vendors acme/foreign with one foreign declaration and an
+// authored contents listing, writes the consumer's trusted grant (the human's
+// own line), and runs the install → lock loop, so the content pin is the one
+// lock records, not one the test hand-writes. It returns the root and the
+// consumer path, ready for `check`.
+func packsForeignFixture(t *testing.T, contents []pack.Content) (root, consumer string) {
+	t.Helper()
+	root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(root, "vendor-src", "acme-foreign")
+	writeVendoredPackContents(t, src, "acme/foreign", "v0.1.0", "",
+		map[string]string{"src/seam.belay": packsForeignPackSrc}, nil, contents)
+	consumer = filepath.Join(root, "src", "app.belay")
+	writePackFixtureFile(t, consumer, packsConsumerForeign)
+	writePackFixtureFile(t, filepath.Join(root, pack.TrustAuditFile),
+		"trusted go.demo hash "+packsForeignDeclHash(t)+"\n")
+
+	if code, _, stderr := runCLI(t, "", "packs", "install", "acme/foreign", "--from", src, "--root", root); code != 0 {
+		t.Fatalf("install: exit %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := runCLI(t, "", "packs", "lock", consumer); code != 0 {
+		t.Fatalf("lock: exit %d, stderr %s", code, stderr)
+	}
+	return root, consumer
+}
+
+// foreignContentsEntry renders one authored `foreign` contents entry for the
+// fixture's declaration, with hash as the authored digest.
+func foreignContentsEntry(hash string) pack.Content {
+	return pack.Content{Kind: pack.KindForeign, Name: "go.demo", Hash: hash}
+}
+
+// packsForeignAuthoredHash returns the authored `contents` digest for the
+// fixture's declaration: check.ForeignHash returns the bare sha256 hex the
+// `trusted` audit line pins, so the manifest spelling adds the `sha256:`
+// prefix the contents entry carries.
+func packsForeignAuthoredHash(t *testing.T) string {
+	t.Helper()
+	return "sha256:" + packsForeignDeclHash(t)
+}
+
+// TestPacksForeignContentsMismatchRefused closes the content-hash gap: a
+// manifest whose authored `foreign:<name>:<hash>` entry is not the resolved
+// declaration's ForeignHash is refused at admission with E_PACK_MANIFEST
+// naming the entry and both hashes. Locking alone cannot bless it: the pin
+// covers the file set, and check is where the authored claim is checked.
+func TestPacksForeignContentsMismatchRefused(t *testing.T) {
+	wrong := "sha256:" + strings.Repeat("f", 64)
+	_, consumer := packsForeignFixture(t, []pack.Content{foreignContentsEntry(wrong)})
+
+	code, _, stderr := runCLI(t, "", "check", consumer)
+	if code != 2 {
+		t.Fatalf("check with a lying foreign hash: exit %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_MANIFEST") {
+		t.Fatalf("refusal is not E_PACK_MANIFEST:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "go.demo") ||
+		!strings.Contains(stderr, wrong) ||
+		!strings.Contains(stderr, packsForeignDeclHash(t)) {
+		t.Fatalf("refusal does not name the entry and both hashes:\n%s", stderr)
+	}
+}
+
+// TestPacksForeignContentsMatchAdmitted pins the green side of the same
+// enforcement: an authored contents hash equal to the declaration's
+// ForeignHash admits the pack, and the consumer checks green end to end.
+func TestPacksForeignContentsMatchAdmitted(t *testing.T) {
+	_, consumer := packsForeignFixture(t, []pack.Content{foreignContentsEntry(packsForeignAuthoredHash(t))})
+
+	if code, _, stderr := runCLI(t, "", "check", consumer); code != 0 {
+		t.Fatalf("check with an honest foreign hash: exit %d, stderr %s", code, stderr)
+	}
+}
+
+// TestPacksForeignContentsUnlistedRefused pins the reverse direction of the
+// same claim: a foreign declaration the manifest's contents listing never
+// showed the human is refused, because a seam the reviewed manifest omitted
+// is a seam the human could not have audited. The fixture runs the same
+// install → lock loop as the other cases; only the authored listing is empty.
+func TestPacksForeignContentsUnlistedRefused(t *testing.T) {
+	_, consumer := packsForeignFixture(t, nil)
+
+	code, _, stderr := runCLI(t, "", "check", consumer)
+	if code != 2 {
+		t.Fatalf("check with an unlisted foreign: exit %d, want 2 (stderr %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "E_PACK_MANIFEST") {
+		t.Fatalf("refusal is not E_PACK_MANIFEST:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "go.demo") || !strings.Contains(stderr, "does not name it") {
+		t.Fatalf("refusal does not name the unlisted foreign:\n%s", stderr)
 	}
 }
 

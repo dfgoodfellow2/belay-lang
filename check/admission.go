@@ -68,6 +68,11 @@ type consumerModule struct {
 //   - pack.Resolve verifies the recomputed content hash and the whole closure's
 //     pins. Its E_PACK_HASH_MISMATCH / E_PACK_DUPLICATE / E_PACK_UNPINNED
 //     refusals are attached at the use-pack statement that required the root.
+//   - Every resolved node's manifest `contents` foreign entries are enforced
+//     against the declarations the node's sources actually carry
+//     (verifyManifestForeigns): an authored foreign hash that is not the
+//     declaration's ForeignHash, or a foreign declaration with no listing,
+//     refuses the closure at the use-pack statement.
 //   - Closures are merged by `(name, hash)`: one name at two hashes is
 //     E_PACK_DUPLICATE (the resolver catches this within one closure; the merge
 //     catches it across two roots).
@@ -126,6 +131,22 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 		closure, err := pack.Resolve(dir, u.Name, pins, loc)
 		if err != nil {
 			add(c.file, atPackStatement(err, u))
+			continue
+		}
+		// The manifest's authored foreign hashes are claims about the pack's
+		// own source (design-pack-format §2.4). The pre-pass runs before any
+		// node is admitted, so a node whose contents listing disagrees with
+		// its declarations refuses the whole closure: none of its files enter
+		// the construct.
+		foreignsOK := true
+		for _, node := range closure.Packs {
+			if err := verifyManifestForeigns(node); err != nil {
+				add(c.file, atPackStatement(err, u))
+				foreignsOK = false
+				break
+			}
+		}
+		if !foreignsOK {
 			continue
 		}
 		// The resolver already refuses a root whose manifest names a different
@@ -190,6 +211,108 @@ func admitPacks(sources []Source, cfg AuditConfig) ([]Source, map[string]belayer
 		}
 	}
 	return out, diags
+}
+
+// verifyManifestForeigns closes the content-hash gap the pack-format design
+// note names (§2.4): a manifest's authored `contents` entry for a foreign
+// declaration is a claim about the pack's own source, and admission is where
+// the claim is checked. The content hash over the file set proves the bytes;
+// this check proves that the `foreign:<name>:<hash>` line the human read in
+// the manifest is the hash of the declaration those bytes carry:
+//
+//   - every `foreign` contents entry must name a foreign declaration the
+//     pack's `.belay` files actually declare, and its authored hash must
+//     equal that declaration's canonical ForeignHash (the same value the
+//     consumer's `trusted` audit line pins);
+//   - every foreign declaration the pack carries must be listed, because an
+//     unlisted foreign is a seam the reviewed manifest never showed the
+//     human.
+//
+// The check is honest about absence in both directions: a manifest hash can
+// never be absent (Validate requires one per entry), so the missing side of
+// the claim is a missing listing — and a missing listing is refused too.
+//
+// A pack file that fails to parse contributes no declarations here: the
+// construct re-parses it and reports the syntax diagnostic, so admission does
+// not duplicate it. A pack declaring the same foreign name twice is compared
+// against both declarations' hashes and must agree with all of them; the
+// construct independently refuses the duplicate.
+func verifyManifestForeigns(node *pack.ResolvedPack) error {
+	m := node.Manifest
+	if m == nil {
+		return nil
+	}
+	entries := make(map[string]string, len(m.Contents))
+	for _, c := range m.Contents {
+		if c.Kind == pack.KindForeign {
+			entries[c.Name] = c.Hash
+		}
+	}
+
+	declared := make(map[string][]string)
+	for _, f := range node.Files {
+		if !isBelaySource(f.Name) {
+			continue
+		}
+		pf, err := syntax.Parse(f.Name, f.Bytes)
+		if err != nil || pf == nil {
+			continue
+		}
+		for _, d := range pf.Decls {
+			fd, ok := d.(*syntax.ForeignDecl)
+			if !ok {
+				continue
+			}
+			// ForeignHash returns the bare sha256 hex the consumer's `trusted`
+			// audit line pins; the manifest's contents entry spells the same
+			// digest with the `sha256:` prefix, so the comparison and every
+			// hint carry the prefixed form.
+			declared[fd.Name] = append(declared[fd.Name], pack.ContentHashPrefix+ForeignHash(fd))
+		}
+	}
+
+	// The manifest's authored hash is compared against the resolved
+	// declaration's computed hash: the same canonical text the consumer's
+	// own `trusted` line pins.
+	for _, c := range m.Contents {
+		if c.Kind != pack.KindForeign {
+			continue
+		}
+		hashes, ok := declared[c.Name]
+		if !ok {
+			return belayerr.PackManifest(1, 1, "contents", "foreign:"+c.Name,
+				"the manifest's contents lists foreign `"+c.Name+"`, but the pack declares no such foreign",
+				"the contents listing must name the foreign declarations the pack's .belay files carry")
+		}
+		for _, computed := range hashes {
+			if computed != c.Hash {
+				return belayerr.PackManifest(1, 1, "contents.hash", c.Hash,
+					"the manifest's contents hash for foreign `"+c.Name+"` does not match the declaration the pack carries",
+					"authored: "+c.Hash,
+					"declaration: "+computed,
+					"recompute with check.ForeignHash over the declaration's canonical text",
+					"a pack manifest's foreign hash and the audited declaration are one claim")
+			}
+		}
+	}
+
+	// The reverse direction, sorted so the same tree refuses the same way: a
+	// foreign declaration with no contents entry is a seam the reviewed
+	// manifest never showed.
+	names := make([]string, 0, len(declared))
+	for name := range declared {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, ok := entries[name]; !ok {
+			return belayerr.PackManifest(1, 1, "contents", name,
+				"the pack declares foreign `"+name+"`, but the manifest's contents listing does not name it",
+				"a foreign declaration the reviewed manifest never showed is a seam the human could not have audited",
+				"list it as `foreign:"+name+":"+declared[name][0]+"`")
+		}
+	}
+	return nil
 }
 
 // parseConsumerPacks parses every consumer source for `use pack` statements and
