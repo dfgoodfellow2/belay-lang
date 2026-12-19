@@ -7,6 +7,9 @@ bin/
 coverage.out
 .gotmp/
 
+# Generated website output (CI builds it from sitegen/ + docs/; never committed)
+/public/
+
 # The human's local secret store (SE-2a): values are sealed at rest, but the
 # file has no place in a repository at all.
 .belay-secrets

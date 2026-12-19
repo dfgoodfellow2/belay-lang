@@ -1,0 +1,68 @@
+{{define "content"}}
+{{with .Content}}
+    <section class="pack-hero" aria-labelledby="packs-heading">
+      <p class="pack-kicker">Packs</p>
+      <h1 id="packs-heading" class="pack-title">The pack shelf.</h1>
+      <p class="pack-sub">Packs extend the dictionary — verbs, laws, fns, types, and foreign declarations as Belay source, re-proven by your checker. The pin is the trust root; the catalog is discovery, not authority.</p>
+    </section>
+
+    <section class="agent-strip" aria-label="Agent-first audience">
+      <strong>Agent surface</strong>
+      <span><a href="packs.json">packs.json</a> is the machine inventory; <a href="packs.md">packs.md</a> is the same inventory as a raw markdown table.</span>
+    </section>
+
+    <section class="pack-trust" aria-labelledby="pack-trust-label">
+      <p class="block-label" id="pack-trust-label">Trust model</p>
+      <p class="pack-trust-line">Curator blessing: none — no curated index exists in v1. The consumer's pin is the trust root; review the bytes; no code runs at install.</p>
+    </section>
+
+    <section class="pack-list" aria-labelledby="pack-list-heading">
+      <h2 id="pack-list-heading">In the catalog</h2>
+      <div class="pack-grid">
+{{range .Packs}}        <article class="pack-card" id="{{.Anchor}}">
+          <header class="pack-card-head">
+            <h3 class="pack-name">{{.Name}}</h3>
+            <span class="pack-version">{{.Version}}</span>
+          </header>
+          <p class="pack-summary">{{.Summary}}</p>
+          <dl class="pack-meta">
+            <div class="pack-meta-row">
+              <dt>Content hash</dt>
+              <dd><code class="pack-hash" title="{{.ContentHash}}">{{.ContentHashShort}}</code><span class="pack-hash-full">{{.ContentHash}}</span></dd>
+            </div>
+            <div class="pack-meta-row">
+              <dt>Trust state</dt>
+              <dd class="pack-trust-state">{{.TrustStateLabel}}</dd>
+            </div>
+            <div class="pack-meta-row">
+              <dt>Upstream</dt>
+              <dd><a href="{{.Upstream}}">{{.UpstreamLabel}}</a></dd>
+            </div>
+          </dl>
+          <div class="pack-adds">
+            <p class="pack-block-label">What it adds</p>
+            <p class="pack-kinds">{{.KindSummary}}</p>
+            <ul class="pack-contents">
+{{range .ContentsLines}}              <li>{{inline .}}</li>
+{{end}}            </ul>
+{{if .Foreigns}}            <ul class="pack-foreigns">
+{{range .Foreigns}}              <li><code class="pack-foreign-name">{{.Name}}</code>{{if .AcceptedRisks}} — accepted risks: {{range $i, $r := .AcceptedRisks}}{{if $i}}, {{end}}<code>{{$r}}</code>{{end}}{{else}} — accepted risks: none declared{{end}}<span class="pack-foreign-audit">{{.Audit}}</span></li>
+{{end}}            </ul>
+{{else}}            <p class="pack-no-foreign">No foreign declarations.</p>
+{{end}}          </div>
+          <div class="pack-install-block">
+            <p class="pack-block-label">Install</p>
+            <pre class="pack-install"><code>{{range $i, $c := .Install.Commands}}{{if $i}}
+{{end}}{{$c}}{{end}}</code></pre>
+          </div>
+        </article>
+{{end}}      </div>
+    </section>
+
+    <section class="pack-thirdparty" id="listing-your-pack" aria-labelledby="pack-thirdparty-heading">
+      <h2 id="pack-thirdparty-heading">Listing your own pack</h2>
+      <p>To list a pack: {{.ThirdParty.Submission}}. There is no curated index in v1 and no listing is an endorsement — the consumer's pin remains the trust root.</p>
+      <p>Third-party entries carry the label <span class="pack-thirdparty-label">{{.ThirdParty.Label}}</span>. No third-party entries are listed yet.</p>
+    </section>
+{{end}}
+{{end}}

@@ -1,0 +1,63 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="frontends-heading">
+      <p class="why-kicker">Frontends</p>
+      <h1 id="frontends-heading" class="why-title">Pairing a frontend.</h1>
+      <p class="why-sub">Belay backends speak JSON and forms today, generate a typed client tomorrow, and never ask the frontend to hold the truth.</p>
+    </section>
+{{with .Content}}
+{{range .Sections}}
+    <section class="why-section" aria-labelledby="{{.ID}}">
+      <p class="why-num" aria-hidden="true">{{.Num}}</p>
+      <div class="why-body">
+        <h2 id="{{.ID}}">{{inline .Title}}</h2>
+{{if .States}}        <div class="narrative-states">
+{{range .States}}          <span class="state-chip"><strong>{{.Label}}</strong>{{if .Note}} <span>{{.Note}}</span>{{end}}</span>
+{{end}}        </div>
+{{end}}
+{{range .Paragraphs}}        <p>{{inline .}}</p>
+{{end}}
+{{if .Promises}}        <ol class="promise-list">
+{{range .Promises}}          <li class="promise-item">
+            <h3>{{inline .Title}}</h3>
+            <p>{{inline .Body}}</p>
+          </li>
+{{end}}        </ol>
+{{end}}
+{{if .Pairings}}        <div class="pairing-grid">
+{{range .Pairings}}          <article class="pairing-card">
+            <h3>{{inline .Name}}</h3>
+            <p>{{inline .Body}}</p>
+            <dl class="pairing-econ">
+              <div><dt>Gives</dt><dd>{{inline .Gives}}</dd></div>
+              <div><dt>Costs</dt><dd>{{inline .Costs}}</dd></div>
+            </dl>
+          </article>
+{{end}}        </div>
+{{end}}
+{{if .Closing}}        <p class="pairing-closing">{{inline .Closing}}</p>
+{{end}}{{if .ClosingNote}}        <p class="pairing-closing">{{inline .ClosingNote}}</p>
+{{end}}
+{{if .Quote}}        <blockquote class="why-pull narrative-quote">
+          <p>{{inline .Quote}}</p>
+        </blockquote>
+{{end}}
+{{if .Limit}}        <aside class="narrative-limit" aria-label="{{.Limit.Title}}">
+          <p class="narrative-limit-label">{{.Limit.Title}}</p>
+          <p class="narrative-limit-body">{{inline .Limit.Body}}</p>
+        </aside>
+{{end}}
+{{if .Links}}        <p class="narrative-links">{{if .LinksLead}}<span>{{.LinksLead}}</span> {{end}}{{range $i, $l := .Links}}{{if $i}} · {{end}}<a href="{{$l.Href}}">{{$l.Label}}</a>{{end}}</p>
+{{end}}
+      </div>
+    </section>
+{{end}}
+{{end}}
+    <section class="why-end" aria-label="Keep going">
+      <div class="why-end-body">
+        <div class="cta-group">
+          <a class="btn btn-primary" href="playground.html">Check routes in the browser</a>
+          <a class="btn btn-secondary" href="tour.html">Take the Tour</a>
+        </div>
+      </div>
+    </section>
+{{end}}

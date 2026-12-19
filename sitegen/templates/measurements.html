@@ -1,0 +1,22 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="measurements-heading">
+      <p class="why-kicker">Measurements</p>
+      <h1 id="measurements-heading" class="why-title">The thesis, measured.</h1>
+      <p class="why-sub">A cold agent, no hand-holding, once a month. Each record is published as it was written — including the ratings that hurt. Receipts over claims.</p>
+    </section>
+{{with .Content}}
+{{range .Records}}
+    <section class="measurements-record" aria-labelledby="{{.Anchor}}">
+      <article class="record-card">
+        <p class="record-meta">{{.Month}} · measured against <code>{{.Commit}}</code> · rated <strong>{{.Rating}}</strong></p>
+        <p class="record-summary">{{.Summary}}</p>
+        <p class="record-links"><a href="#{{.Anchor}}">Read the full record →</a> · <a href="{{.RawHref}}">Raw markdown (.md)</a></p>
+      </article>
+      <h2 class="record-heading" id="{{.Anchor}}">{{.Title}}</h2>
+      <article class="doc-body">
+{{.Body}}
+      </article>
+    </section>
+{{end}}
+{{end}}
+{{end}}

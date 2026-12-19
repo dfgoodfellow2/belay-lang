@@ -1,0 +1,42 @@
+{{define "content"}}
+{{with .Content}}
+    <section class="pg-hero" aria-labelledby="pg-heading">
+      <p class="pg-kicker">Playground</p>
+      <h1 id="pg-heading" class="pg-title">Check some Belay right here.</h1>
+      <p class="pg-exception">This page runs the Belay checker in your browser — the one page with JavaScript, by design. The checker is compiled from this repository's source; everything runs locally, nothing leaves this page.</p>
+    </section>
+
+    <section class="pg" aria-label="Belay checker playground">
+      <div class="pg-editor">
+        <div class="pg-controls">
+          <label class="pg-preset-label" for="pg-preset">Preset</label>
+          <select id="pg-preset" class="pg-preset">
+{{range .Presets}}            <option value="{{.ID}}" data-source="{{.Source}}"{{if .Default}} selected{{end}}>{{.Label}}</option>
+{{end}}          </select>
+          <div class="pg-buttons">
+            <button type="button" id="pg-check" class="btn btn-primary pg-btn">Check</button>
+            <button type="button" id="pg-reset" class="btn btn-secondary pg-btn">Reset</button>
+          </div>
+        </div>
+
+        <label class="pg-label" for="pg-source">Belay source</label>
+        <textarea id="pg-source" class="pg-source" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="pg-status">{{.Broken}}</textarea>
+        <p id="pg-status" class="pg-status">Runs locally in your browser via WebAssembly — check-only tier (proof needs z3 and stays on your machine's CLI).</p>
+      </div>
+
+      <div class="pg-pane">
+        <div class="pg-pane-head">
+          <h2 class="pg-pane-title">What the checker says</h2>
+          <p id="pg-count" class="pg-count" aria-live="polite"></p>
+        </div>
+        <div id="pg-diagnostics" class="pg-diagnostics" role="region" aria-live="polite" aria-label="Checker diagnostics">
+          <p class="pg-placeholder">Press Check.</p>
+        </div>
+      </div>
+    </section>
+
+    <script src="assets/wasm_exec.js"></script>
+    <script src="assets/checkwasm.js"></script>
+    <script src="assets/playground.js"></script>
+{{end}}
+{{end}}

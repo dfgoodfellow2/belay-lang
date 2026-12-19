@@ -3,6 +3,7 @@ module github.com/belay-lang/belay
 go 1.27.4
 
 require (
+	github.com/yuin/goldmark v1.7.8
 	golang.org/x/crypto v0.49.0
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.63.0

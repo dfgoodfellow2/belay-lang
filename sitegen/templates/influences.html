@@ -1,0 +1,50 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="influences-heading">
+      <p class="why-kicker">Prior art</p>
+      <h1 id="influences-heading" class="why-title">Prior art &amp; influences.</h1>
+      <p class="why-sub">Belay is a synthesis, and says so. This page records what it took from where — and what it shares a moment with.</p>
+    </section>
+{{with .Content}}
+{{range .Sections}}
+    <section class="why-section" aria-labelledby="{{.ID}}">
+      <p class="why-num" aria-hidden="true">{{.Num}}</p>
+      <div class="why-body">
+        <h2 id="{{.ID}}">{{inline .Title}}</h2>
+{{if .States}}        <div class="narrative-states">
+{{range .States}}          <span class="state-chip"><strong>{{.Label}}</strong>{{if .Note}} <span>{{.Note}}</span>{{end}}</span>
+{{end}}        </div>
+{{end}}
+{{range .Paragraphs}}        <p>{{inline .}}</p>
+{{end}}
+{{if .Quote}}        <blockquote class="why-pull narrative-quote">
+          <p>{{inline .Quote}}</p>
+        </blockquote>
+{{end}}
+{{if .Items}}{{if .Cards}}        <div class="steal-grid">
+{{range .Items}}          <article class="steal-card">
+            <h3>{{.Label}}</h3>
+            <p>{{inline .Text}}</p>
+          </article>
+{{end}}        </div>
+{{else}}        <dl class="narrative-items">
+{{range .Items}}          <div class="narrative-item">
+            <dt>{{.Label}}</dt>
+            <dd>{{inline .Text}}</dd>
+          </div>
+{{end}}        </dl>
+{{end}}{{end}}
+{{if .Limit}}        <aside class="narrative-limit" aria-label="{{.Limit.Title}}">
+          <p class="narrative-limit-label">{{.Limit.Title}}</p>
+          <p class="narrative-limit-body">{{inline .Limit.Body}}</p>
+        </aside>
+{{end}}
+{{if .Links}}        <p class="narrative-links">{{if .LinksLead}}<span>{{.LinksLead}}</span> {{end}}{{range $i, $l := .Links}}{{if $i}} · {{end}}<a href="{{$l.Href}}">{{$l.Label}}</a>{{end}}</p>
+{{end}}
+      </div>
+    </section>
+{{end}}
+    <nav class="influences-footer" aria-label="Provenance links">
+{{range .FooterLinks}}      <a href="{{.Href}}">{{.Label}}</a>
+{{end}}    </nav>
+{{end}}
+{{end}}

@@ -5,3 +5,8 @@
 
 # Pinned-verdict expectation sidecars (testdata/**/**.belay.expect) are JSON.
 *.belay.expect linguist-language=JSON
+
+# Release tarballs (git archive) do not ship the website or its generator
+# (2026-12-09 decision, adapted to the consolidated in-repo sitegen).
+/public export-ignore
+/sitegen export-ignore

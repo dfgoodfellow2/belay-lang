@@ -1,0 +1,106 @@
+{{define "content"}}
+{{with .Content}}
+    <section class="hero" aria-labelledby="hero-heading">
+      <h1 id="hero-heading" class="hero-title">
+        <span class="hero-lead">{{.PositioningHeading}}</span>
+        <span class="hero-sub">{{.PositioningSubline}}</span>
+      </h1>
+      <p class="hero-support">{{.PositioningSupport}}</p>
+
+      <dl class="statements">
+{{range .Statements}}        <div class="statement{{if .Accent}} statement-accent{{end}}">
+          <dt>{{.Label}}</dt>
+          <dd>{{.Text}}</dd>
+        </div>
+{{end}}      </dl>
+
+      <div class="lede">
+{{range .Lede}}        <p>{{.}}</p>
+{{end}}      </div>
+    </section>
+
+    <section class="agent-strip" aria-label="Agent-first audience">
+      <strong>{{.AgentLabel}}</strong>
+      <span>{{.AgentText}}</span>
+    </section>
+
+    <!-- The featured section is the zero-JS build-time exhibit; "Try the
+         checker" points at the JavaScript playground page (stage 3c-b). -->
+    <section class="featured" id="featured" aria-labelledby="featured-heading">
+      <p class="featured-label">{{.Featured.Label}}</p>
+      <h2 id="featured-heading">{{.Featured.Heading}}</h2>
+      <p class="featured-caption">{{.Featured.Caption}}</p>
+
+      <div class="featured-block">
+        <h3 class="featured-block-label">{{.Featured.ProgramLabel}}</h3>
+        <pre class="featured-code"><code>{{.Featured.Program}}</code></pre>
+      </div>
+
+      <div class="featured-block">
+        <h3 class="featured-block-label">{{.Featured.DiagLabel}}</h3>
+        <div class="diagnostic" role="group" aria-label="Compiler diagnostic">
+{{range .Featured.Diagnostics}}          <p class="diagnostic-head"><code class="diagnostic-code">{{.Code}}</code> <span class="diagnostic-loc">{{.Line}}:{{.Col}}</span></p>
+          <p class="diagnostic-message">{{.Msg}}</p>
+{{if .Hints}}          <ul class="diagnostic-hints">
+{{range .Hints}}            <li><span class="hint-tag">hint:</span> {{.}}</li>
+{{end}}          </ul>
+{{end}}{{end}}        </div>
+      </div>
+
+      <div class="featured-block">
+        <h3 class="featured-block-label">{{.Featured.FixLabel}}</h3>
+        <pre class="featured-code"><code>{{.Featured.Fix}}</code></pre>
+        <p class="featured-fixline">{{.Featured.FixLine}}</p>
+      </div>
+    </section>
+
+    <section class="cta-group" aria-label="Get started">
+{{range .CTAs}}      <a class="btn {{.Class}}" href="{{.Href}}">{{.Label}}</a>
+{{end}}    </section>
+
+    <section class="thesis" aria-labelledby="thesis-heading">
+      <h2 id="thesis-heading">{{.ThesisHeading}}</h2>
+      <blockquote>
+        <p>{{.ThesisQuote}}</p>
+      </blockquote>
+    </section>
+
+    <section class="status" aria-labelledby="status-heading">
+      <h2 id="status-heading">{{.StatusHeading}}</h2>
+      <p>{{.StatusBody}}</p>
+    </section>
+
+    <section class="works" aria-labelledby="works-heading">
+      <h2 id="works-heading">{{.WorksHeading}}</h2>
+      <div class="works-table-wrap">
+        <table class="works-table">
+          <thead>
+            <tr>
+              <th scope="col">Surface</th>
+              <th scope="col">State</th>
+              <th scope="col">One honest limit</th>
+            </tr>
+          </thead>
+          <tbody>
+{{range .Works}}            <tr>
+              <td class="work-surface">{{.Surface}}</td>
+              <td class="work-state">{{.State}}</td>
+              <td class="work-limit">{{.Limit}}</td>
+            </tr>
+{{end}}          </tbody>
+        </table>
+      </div>
+      <p class="works-coda">{{.WorksCoda}}</p>
+      <p class="works-editor">{{.WorksEditor}}</p>
+    </section>
+
+    <section class="thesis falsifiable" aria-labelledby="falsifiable-heading">
+      <h2 id="falsifiable-heading">{{.FalsifiableHeading}}</h2>
+      <p class="falsifiable-intro">{{.FalsifiableIntro}}</p>
+      <ul class="falsifiable-list">
+{{range .FalsifiableCriteria}}        <li><strong>{{.Label}}</strong> — {{.Body}}{{if .Link}} <a class="criterion-link" href="{{.Link.Href}}">{{.Link.Label}}</a>{{end}}</li>
+{{end}}      </ul>
+      <p class="falsifiable-statement"><strong>The falsification statement:</strong> {{.FalsificationStatement}}</p>
+    </section>
+{{end}}
+{{end}}

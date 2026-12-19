@@ -1,8 +1,11 @@
-# Deploy the static launch page (site/) to GitHub Pages.
+# Build and deploy the Belay website (sitegen -> public/) to GitHub Pages.
 #
-# The site is plain HTML/CSS/SVG — no build step, no JavaScript, no
-# third-party requests — so the workflow uploads the directory as-is and
-# deploys it with the built-in GITHUB_TOKEN flows. No third-party actions.
+# The site is generated from this repository's own docs/ tree and README.md by
+# `go run ./sitegen`, with the build-time check gate importing the in-module
+# compiler (the canonical snippet pair must be check-green / pinned-diagnostic
+# and every pack's content hash must recompute to its manifest). A drift in
+# docs, the README, or the compiler fails the build before public/ is touched,
+# so a red gate fails the deploy loudly — never a silent half-publish.
 #
 # Honest caveats — state, not aspiration:
 #
@@ -13,15 +16,19 @@
 #    a silent half-deploy.
 # 2. Pages must be enabled in the repository settings with Source:
 #    "GitHub Actions". That setting is wired at/after the flip, not before.
-# 3. The workflow is wired now so that the flip is a settings change, not
-#    a code change.
+# 3. `public/` is generated and NOT committed; this workflow is the only
+#    publisher. The gate runs in CI, so doc/compiler drift fails the deploy
+#    instead of publishing a stale page.
 
 name: site
 
 on:
   push:
     branches: [main]
-    paths: ["site/**"]
+    paths:
+      - 'sitegen/**'
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
 
 permissions:
@@ -43,10 +50,18 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Set up Go (pinned by go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the site (gates + public/)
+        run: go run ./sitegen
+
       - name: Upload the site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site/
+          path: public/
 
       - name: Deploy to GitHub Pages
         id: deployment

@@ -1,0 +1,77 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="why-heading">
+      <p class="why-kicker">Why Belay</p>
+      <h1 id="why-heading" class="why-title">Code you can approve without reading every line.</h1>
+      <p class="why-sub">Agents are about to write most of the world's software. Belay is how you stay the one who approves it.</p>
+    </section>
+
+    <section class="why-section" aria-labelledby="why-problem">
+      <p class="why-num" aria-hidden="true">01</p>
+      <div class="why-body">
+        <h2 id="why-problem">The problem: review doesn't scale.</h2>
+        <p>An agent can produce a backend faster than any person can read it. Someone still has to approve the code. Line-by-line review of code you didn't write is the bottleneck, and it fails quietly — the check you didn't think to look for is the one that isn't there.</p>
+      </div>
+    </section>
+
+    <section class="why-section" aria-labelledby="why-idea">
+      <p class="why-num" aria-hidden="true">02</p>
+      <div class="why-body">
+        <h2 id="why-idea">The idea: review the promise, not the code.</h2>
+        <p>In Belay, every guarantee, boundary, and authority is a claim written where a reviewer reads it: contracts and laws on the signature, capabilities in the parameter types, scopes and lifetimes in the types. If a property is not stated there, you are not asked to trust it. So you review the claims — and the machine proves the body respects them.</p>
+      </div>
+    </section>
+
+    <section class="why-section" aria-labelledby="why-machine">
+      <p class="why-num" aria-hidden="true">03</p>
+      <div class="why-body">
+        <h2 id="why-machine">What the machine does.</h2>
+        <p><code>check</code> parses and checks declarations and bodies, and keeps its decidable fragment deliberately small. <code>proof</code> returns three verdicts, never two — PROVEN, VIOLATED with a counterexample, or UNKNOWN; a missing solver is UNKNOWN, never a silent pass. <code>run</code> replays runloops byte-identically from their committed pin, and a loop without a pin is refused. Undecided teaches and refuted is a wall, every rejection names the next move, and nothing is silently skipped, dropped, or exit-zero.</p>
+        <p>Proofs compose through the call chain — a bounded fixpoint over the declaration graph propagates each function's proven <code>ensures</code> to its callers, while a cycle in the call graph and a contract-less intermediary stay honestly UNKNOWN — the law-conformance capability landed at this pin.</p>
+      </div>
+    </section>
+
+    <section class="why-section" aria-labelledby="why-keep">
+      <p class="why-num" aria-hidden="true">04</p>
+      <div class="why-body">
+        <h2 id="why-keep">What you keep.</h2>
+        <p>Belay does not take the decision away from you; it moves your attention to the decision worth making. <code>.belay-policy</code> and <code>.belay-audit</code> are human-owned and live above agent-writable source; authority is system-signed and environment-injected, and a dangerous flag only selects among grants already authorized there. Scoping is structural — derived from the type, not promised in a comment — so a scope cannot be widened, escaped, or forgotten. The agent writes the code. The approval remains yours.</p>
+        <blockquote class="why-pull">
+          <p>Agents request authority, never grant it.</p>
+        </blockquote>
+      </div>
+    </section>
+
+    <section class="why-section why-rules" aria-labelledby="why-rules-heading">
+      <p class="why-num" aria-hidden="true">05</p>
+      <div class="why-body">
+        <h2 id="why-rules-heading">The nine rules.</h2>
+        <p>Everything above rests on nine rules in three pillars — PROVABLE, SAFE, AGENT-FIRST. Here they are in short: the claim each rule makes, in plain words. The full text — governance and banked spec rules included — is on the <a href="rules.html">rules page</a>.</p>
+{{with .Content}}
+        <div class="why-pillars">
+{{range .Pillars}}          <section class="why-pillar" aria-labelledby="{{.HeadingID}}">
+            <h3 class="why-pillar-label" id="{{.HeadingID}}">{{.Label}}</h3>
+            <div class="why-rule-list">
+{{range .Rules}}              <article class="why-rule">
+                <h4 class="why-rule-title"><span class="why-rule-id">{{.ID}}</span> {{.Title}}</h4>
+                <p class="why-rule-gloss">{{.Gloss}}</p>
+              </article>
+{{end}}            </div>
+          </section>
+{{end}}        </div>
+{{end}}
+        <p class="why-rules-closing">That's the list. Everything else in the language serves these nine.</p>
+        <p class="why-rules-link"><a href="rules.html">Read the whole contract →</a></p>
+      </div>
+    </section>
+
+    <section class="why-end" aria-label="Get started">
+      <div class="why-end-body">
+        <div class="cta-group">
+          <a class="btn btn-primary" href="tour.html">Take the Tour</a>
+          <a class="btn btn-secondary" href="playground.html">See it working</a>
+        </div>
+        <p class="page-end-link"><a href="influences.html">Prior art &amp; influences →</a></p>
+        <p class="page-end-link"><a href="measurements.html">First record: Dec 2026 — 3/5, published as written. →</a></p>
+      </div>
+    </section>
+{{end}}

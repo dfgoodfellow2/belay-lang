@@ -1,0 +1,52 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="{{.Description}}">
+  <title>{{.Title}}</title>
+  <link rel="icon" type="image/svg+xml" href="assets/knot2-badge.svg">
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <filter id="tint-pine" color-interpolation-filters="sRGB">
+        <feFlood flood-color="#0B5F55" result="tint"/>
+        <feComposite in="tint" in2="SourceAlpha" operator="in"/>
+      </filter>
+      <filter id="tint-darkteal" color-interpolation-filters="sRGB">
+        <feFlood flood-color="#5EEAD4" result="tint"/>
+        <feComposite in="tint" in2="SourceAlpha" operator="in"/>
+      </filter>
+    </defs>
+  </svg>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="Belay — home">
+        <img class="brand-lockup" src="assets/b-belay-l85-weight.svg" alt="Belay">
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+{{range .Nav}}        <a href="{{.Href}}"{{if eq .Href $.Path}} aria-current="page"{{end}}>{{.Label}}</a>
+{{end}}      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+{{template "content" .}}
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <nav class="footer-links" aria-label="Footer">
+{{range .Footer}}        <a href="{{.Href}}">{{.Label}}</a>
+{{end}}      </nav>
+      <p class="colophon">Contact: <a href="mailto:contact@belay-lang.dev">contact@belay-lang.dev</a> · <a href="mailto:security@belay-lang.dev">security@belay-lang.dev</a> (vulnerabilities, private — never a public issue).</p>
+      <p class="colophon-note">{{.ColophonNote}}</p>
+    </div>
+  </footer>
+</body>
+</html>
+{{end}}

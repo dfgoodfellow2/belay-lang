@@ -1,0 +1,26 @@
+{{define "content"}}
+{{with .Content}}
+    <div class="page-head">
+      <p class="kicker">Rendered from docs/TOUR.md</p>
+      <h1>The Tour</h1>
+      <p class="subtitle">A working, pinned reading log — the showcase program, construct by construct.</p>
+    </div>
+
+    <section class="agent-strip" aria-label="Agent-first audience">
+      <strong>Raw source</strong>
+      <span><a href="{{.SourceHref}}">View source (.md)</a> — the raw markdown at a stable URL.</span>
+    </section>
+
+    <div class="toc-layout">
+      <aside class="toc" aria-label="On this page">
+        <p class="block-label">On this page</p>
+        <ol>
+{{range .TOC}}          <li class="toc-l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>
+{{end}}        </ol>
+      </aside>
+      <article class="doc-body">
+{{.Body}}
+      </article>
+    </div>
+{{end}}
+{{end}}

@@ -1,0 +1,46 @@
+{{define "content"}}
+    <div class="page-head">
+      <p class="kicker">Install + scaffold</p>
+      <h1>Install</h1>
+      <p class="subtitle">Install the compiler, then generate a checked, pinned, runnable project.</p>
+    </div>
+
+    <section class="path" aria-labelledby="path-go">
+      <p class="path-no">Path 1</p>
+      <h2 id="path-go">Go install</h2>
+      <pre><code>go install github.com/belay-lang/belay/cmd/belay@latest</code></pre>
+      <p>Installs the <code>belay</code> command from the compiler module <code>github.com/belay-lang/belay</code> using the Go toolchain. The module's <code>go.mod</code> declares Go 1.27.4 or newer.</p>
+    </section>
+
+    <section class="path" aria-labelledby="path-release" data-status="ships-at-flip">
+      <p class="path-no">Path 2 · <span class="badge">ships at the public flip</span></p>
+      <h2 id="path-release">Release binaries</h2>
+      <p><strong>Ships at the public flip.</strong> The release workflow (<code>.github/workflows/release.yml</code>) and the installer (<code>install.sh</code>) have landed in the repository; binaries publish when the repository goes public. Each tag cross-compiles <code>belay-&lt;os&gt;-&lt;arch&gt;</code> for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, and windows/amd64, and smokes linux/amd64, darwin/arm64, and windows/amd64 on matching hosted runners (<code>belay check</code> on the pinned showcase fixture and <code>belay test</code> over the red-team corpus) before publishing the binaries and <code>SHA256SUMS</code>. Before the flip the repository is private, so <code>install.sh</code> fails loudly at the download step — a loud refusal, never a silent half-install.</p>
+      <pre><code>curl -fsSL https://raw.githubusercontent.com/belay-lang/belay/main/install.sh | sh</code></pre>
+      <p><code>install.sh</code> supports Linux and macOS, verifies every downloaded byte against the release's <code>SHA256SUMS</code>, and lands the binary in <code>~/.local/bin</code>; <code>install.sh --system</code> installs to <code>/usr/local/bin</code>. Windows ships a <code>windows/amd64</code> binary to download by hand (winget/scoop are named follow-ups). <code>z3</code> is not bundled in any release artifact: <code>belay check</code> works z3-free on its decidable fragment, and <code>belay proof</code> needs <code>z3</code> on the host (APT/Homebrew), reporting claims outside its reach as UNKNOWN — never proven.</p>
+      <p>The release also builds nfpm packages from <code>nfpm.yaml</code> — <code>.deb</code>, <code>.rpm</code>, and <code>.apk</code> for linux/amd64 (arm64 packaging is a named follow-up) — shipping at the public flip with the same checksums.</p>
+    </section>
+
+    <section class="path" aria-labelledby="path-docker" data-status="ships-at-flip">
+      <p class="path-no">Path 3 · <span class="badge">ships at the public flip</span></p>
+      <h2 id="path-docker">Docker image</h2>
+      <p>The <code>Dockerfile</code> builds a multi-stage image: the toolchain compiles <code>./cmd/belay</code> with CGO off, and the runtime image is <code>distroless/static-debian12:nonroot</code> — the compiled binary and nothing else. The image ships at the public flip.</p>
+      <pre><code>docker build -t belay .</code></pre>
+      <p>In v1 <code>belay serve --listen</code> accepts loopback addresses only, and Docker's <code>-p</code> publishing forwards to the container's interface, not its loopback — so the honest way to reach a containerized serve is <code>--network host</code> on a Linux host:</p>
+      <pre><code>docker run --rm --network host \
+  -v "$PWD/app:/srv/app" \
+  belay serve --listen 127.0.0.1:8080 /srv/app/yourprogram.belay</code></pre>
+      <p>The full Docker path — including the <code>--secrets-key-file</code> mount for a program that declares secrets — is in the deploy guide: <a href="docs/DEPLOY.md">docs/DEPLOY.md</a>.</p>
+    </section>
+
+    <section class="path" aria-labelledby="path-scaffold">
+      <p class="path-no">Path 4</p>
+      <h2 id="path-scaffold">Scaffold a project</h2>
+      <pre><code>belay new &lt;name&gt;</code></pre>
+      <p class="scaffold-lede"><strong>Checked, pinned, runnable — it is the hello world.</strong></p>
+      <p><code>belay new &lt;name&gt;</code> emits the golden path as a checked, pinned, runnable skeleton — a scoped CRUD resource, a minimal pinned runloop, and a sample trace — with the project manifest (<code>belay.toml</code>) and its toolchain pin recorded at birth, a project <code>README.md</code>, and the agent cards: <code>AGENTS.md</code> (the project's rules) and <code>CLAUDE.md</code> (the one-line pointer to it). The tree is staged and renamed atomically, and the generator generates the pin and checks its own output: if the skeleton is not check-green, the command exits nonzero and leaves no <code>&lt;name&gt;/</code> directory on disk.</p>
+      <p>Editor support: the TextMate grammar and a VS Code extension with check-on-save diagnostics live in <a href="https://github.com/dfgoodfellow2/belay-lang/blob/main/editors/README.md"><code>editors/</code></a> — the LSP is Tier 4 ([planned]).</p>
+      <p>Then follow the <a href="tour.html">Tour</a> for a richer worked example of the same shape, or read the <a href="docs.html">docs</a>.</p>
+      <p>Running it in earnest — the Docker path, the bare-binary + systemd path, and the honest limits — is covered by the deploy guide: <a href="docs/DEPLOY.md">raw markdown</a> (listed in the <a href="docs.html">docs index</a>).</p>
+    </section>
+{{end}}

@@ -173,6 +173,8 @@ pack/          pack manifest, lock, and pin parsing
 packs/         belay/auth and belay/net pack trees
 tracepin/      committed replay record format
 telemetry/     zero-egress telemetry scaffold
+editors/       TextMate grammar + VS Code extension with check-on-save diagnostics (the LSP is Tier 4 [planned])
+sitegen/       the site generator: builds public/ from docs/ + the check gate (the gate imports the compiler in-module); public/ is CI-generated and not committed
 docs/          GRAMMAR, AUTH-AUDIT, DATA-PLANE-AUDIT, MEMORY-AUDIT, VENDORED, TOUR, FRONTEND, SKILLS, MIGRATIONS
 testdata/      the red-team corpus, worked projects, and pinned fixtures
 ```

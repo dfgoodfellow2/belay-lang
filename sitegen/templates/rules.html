@@ -1,0 +1,61 @@
+{{define "content"}}
+{{with .Content}}
+    <div class="page-head">
+      <p class="kicker">Rendered from docs/RULES.md</p>
+      <h1>Design Rules</h1>
+      <p class="subtitle rules-subtitle">Nine rules. This is the entire contract the language makes with every program you write — and every program an agent writes for you.</p>
+    </div>
+
+    <section class="agent-strip" aria-label="Agent-first audience">
+      <strong>Raw source</strong>
+      <span><a href="{{.SourceHref}}">View source (.md)</a> — the raw markdown at a stable URL.</span>
+    </section>
+
+    <div class="toc-layout">
+      <aside class="toc" aria-label="On this page">
+        <p class="block-label">On this page</p>
+        <ol>
+{{range .TOC}}          <li class="toc-l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>
+{{end}}        </ol>
+      </aside>
+      <article class="rules-body">
+{{range .Pillars}}
+        <section class="pillar" aria-labelledby="{{.HeadingID}}">
+          <h3 class="pillar-label" id="{{.HeadingID}}">{{.Label}}</h3>
+          <div class="rule-cards">
+{{range .Rules}}            <article class="rule-card" id="{{.Anchor}}">
+              <header class="rule-card-head">
+                <span class="rule-id">{{.ID}}</span>
+                <h4 class="rule-title">{{.Title}}</h4>
+              </header>
+              <div class="rule-body">
+{{.Body}}              </div>
+            </article>
+{{end}}          </div>
+        </section>
+{{end}}
+        <p class="rules-closing">That's the list. Everything else in the language serves these nine.</p>
+
+        <div class="doc-body rules-after">
+{{.Tail}}
+        </div>
+{{range .Sections}}
+        <section class="rule-section" aria-labelledby="{{.ID}}">
+          <h2 id="{{.ID}}">{{.Heading}}</h2>
+{{if .Tiles}}          <div class="rule-tiles">
+{{range .Tiles}}            <article class="rule-tile">
+              <span class="rule-tile-chip">{{.Chip}}</span>
+              <h3 class="rule-tile-headline">{{.Headline}}</h3>
+              <p class="rule-tile-sub">{{inline .Subline}}</p>
+            </article>
+{{end}}          </div>
+{{else}}          <div class="doc-body">
+{{.Body}}
+          </div>
+{{end}}        </section>
+{{end}}
+        <p class="page-end-link rules-prior-art"><a href="influences.html">Prior art &amp; influences →</a></p>
+      </article>
+    </div>
+{{end}}
+{{end}}

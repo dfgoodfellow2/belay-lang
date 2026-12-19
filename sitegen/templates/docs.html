@@ -1,0 +1,34 @@
+{{define "content"}}
+{{with .Content}}
+    <div class="page-head">
+      <p class="kicker">Docs mirror</p>
+      <h1>Docs</h1>
+      <p class="subtitle">Every markdown file in the belay repository's docs/ directory, with TOUR.md, RULES.md, SKILLS.md, BUILTINS.md, DIAGNOSTICS.md, DEPLOY.md, and FRONTEND.md rendered from the repo's docs/ tree and their raw markdown served at stable URLs.</p>
+    </div>
+
+    <section class="agent-strip" aria-label="Agent-first audience">
+      <strong>Agent surface</strong>
+      <span><a href="llms.txt">llms.txt</a> (served at /llms.txt) lists the site pages, raw markdown files, and source pointers.</span>
+    </section>
+
+    <section class="docs-section" aria-labelledby="docs-list-heading">
+      <h2 id="docs-list-heading">All docs</h2>
+      <p class="note">Each row links to its file at source on GitHub. The raw markdown of <code>TOUR.md</code>, <code>RULES.md</code>, <code>SKILLS.md</code>, <code>BUILTINS.md</code>, <code>DIAGNOSTICS.md</code>, <code>DEPLOY.md</code>, and <code>FRONTEND.md</code> is served at stable URLs: <a href="docs/TOUR.md"><code>docs/TOUR.md</code></a>, <a href="docs/RULES.md"><code>docs/RULES.md</code></a>, <a href="docs/SKILLS.md"><code>docs/SKILLS.md</code></a>, <a href="docs/BUILTINS.md"><code>docs/BUILTINS.md</code></a>, <a href="docs/DIAGNOSTICS.md"><code>docs/DIAGNOSTICS.md</code></a>, <a href="docs/DEPLOY.md"><code>docs/DEPLOY.md</code></a>, and <a href="docs/FRONTEND.md"><code>docs/FRONTEND.md</code></a>; the rest link out to the <a href="{{.RepoDocsURL}}">docs tree</a>. The build reads these docs directly from the repository's docs/ tree; there is no snapshot copy.</p>
+      <ul class="doc-list">
+{{range .Rows}}        <li class="doc-row">
+          <div class="doc-head">
+            <a class="doc-name" href="{{.Href}}"><code>{{.Name}}</code></a>
+{{if .SnapshotHref}}            <span class="badge">raw markdown served</span>
+{{end}}{{if .Planned}}            <span class="badge">planned</span>
+{{end}}          </div>
+          <p class="doc-note">{{inline .Description}}</p>
+          <p class="doc-links">
+            <a href="{{.Href}}">{{if .Planned}}future GitHub path{{else}}raw on GitHub{{end}}</a>
+{{if .SnapshotHref}}            · <a href="{{.SnapshotHref}}">raw markdown</a>
+{{end}}{{if .RenderedHref}}            · <a href="{{.RenderedHref}}">rendered page</a>
+{{end}}          </p>
+        </li>
+{{end}}      </ul>
+    </section>
+{{end}}
+{{end}}
