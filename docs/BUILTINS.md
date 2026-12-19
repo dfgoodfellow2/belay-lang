@@ -175,6 +175,7 @@ authority a capability parameter grants; `net` deliberately has no verbs in v1.
 | `db.count_by_for` | `count_by_for(p: Principal<R>, group: Atom) -> Map<String, Int>` | - |
 | `db.count_for` | `count_for(p: Principal<R>) -> Int` | - |
 | `db.delete_for` | `delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>` | - |
+| `db.insert_for` | `insert_for(p: Principal<R, Write>, row: Row) -> Result<Row, DbError>` | - |
 | `db.max_by_for` | `max_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |
 | `db.max_for` | `max_for(p: Principal<R>, field: Atom) -> Result<Int, LookupError>` | - |
 | `db.min_by_for` | `min_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>` | - |

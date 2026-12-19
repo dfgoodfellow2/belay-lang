@@ -540,13 +540,44 @@ func (s *sqliteStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *R
 	return updated, true
 }
 
-// InsertFor is the layer-4 sqlite insert path. The stub keeps the RowStore
-// interface satisfied while ScratchDB is the only backend wired; the real
-// implementation sends an "insert_for" op and lets the foreign stamp the
-// identity columns and created_at.
-// TODO(layer 4): real sqlite insert.
+// InsertFor adds a NEW row owned by the scope's identity. It mirrors UpdateFor:
+// a write-scope guard, then the request row over the wire, and the foreign
+// stamps the identity columns (owner/school/id) and created_at — never from the
+// request — so an inserted row is always the scope's own. A read scope, an
+// expired scope, or a nil row returns false (the verb maps false to
+// DbError.denied). The returned row is the store's stamped copy, re-checked
+// against the scopeVisible belt so a foreign bug that widened the scope cannot
+// hand back a row the scope must not see.
 func (s *sqliteStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
-	return nil, false
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
+		return nil, false
+	}
+	fields, err := rowToWire(row)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	scope, ok := s.scopeWire(sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
+	resp, ok := s.call(dbRequest{
+		Op:    "insert_for",
+		Scope: scope,
+		Row:   fields,
+	})
+	if !ok || resp.Denied || resp.Row == nil {
+		return nil, false
+	}
+	inserted, err := wireRowToValue(resp.Row)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	if !scopeVisible(sv, inserted) {
+		return nil, false
+	}
+	return inserted, true
 }
 
 func (s *sqliteStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {

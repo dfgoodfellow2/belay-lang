@@ -37,7 +37,10 @@
 //
 // Write semantics: `update_for` MERGES the fields a request names into the
 // stored row. A partial update preserves every field it did not mention; it is
-// never a whole-row replace.
+// never a whole-row replace. `insert_for` adds a NEW row whose identity columns
+// (id, owner, school) and created_at are stamped by the foreign from the
+// VERIFIED scope claim — never from the request — so an inserted row is always
+// the scope's own.
 //
 // Trusted consumer: the interpreter is the trusted consumer of this foreign.
 // The unscoped raw `row`/`rows`/`count` ops are available only with `--admin`
@@ -583,6 +586,8 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		return fill(resp, row, found, sqlText, err)
 	case "update_for":
 		return updateFor(db, resp, req, nowMS)
+	case "insert_for":
+		return insertFor(db, resp, req, nowMS)
 	case "delete_for":
 		return deleteFor(db, resp, req, nowMS)
 	case "health":
@@ -597,7 +602,7 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 // scopedOp reports whether an op carries a scope claim that must be verified.
 func scopedOp(op string) bool {
 	switch op {
-	case "rows_for", "rows_since", "count_for", "row_for", "update_for", "delete_for",
+	case "rows_for", "rows_since", "count_for", "row_for", "update_for", "delete_for", "insert_for",
 		"sum_for", "avg_for", "min_for", "max_for":
 		return true
 	}
@@ -983,6 +988,81 @@ func updateFor(db *sql.DB, resp response, req request, nowMS int64) response {
 	resp.OK = true
 	resp.Found = true
 	resp.Row = updated
+	resp.SQL = sqlText
+	return resp
+}
+
+// insertFor adds a NEW row owned by the scope's identity, the layer-4 sqlite
+// half of `db.insert_for`. It mirrors updateFor's write gate — liveness and the
+// Write bit, else a denial — then stamps the identity columns from the VERIFIED
+// scope claim (Owner/School bare ids), never from the request, so an inserted
+// row is always the scope's own. The id is `COALESCE(MAX(id),0)+1` and
+// created_at is the foreign's own clock, both assigned inside one transaction
+// so the id read and the write are atomic. The read-back re-applies the
+// rowVisible belt before returning the row, so a bug that widened the scope
+// cannot hand back a row the scope must not see.
+func insertFor(db *sql.DB, resp response, req request, nowMS int64) response {
+	_, _, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	// Identity columns are pinned out of the request: id/owner/school come from
+	// the store and the scope, exactly as ScratchDB.Insert stamps them. Only the
+	// record's own fields cross into the `fields` JSON column.
+	fields := make(map[string]wireValue, len(req.Row))
+	for k, v := range req.Row {
+		switch k {
+		case "id", "owner", "school":
+			continue
+		}
+		fields[k] = v
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// The store is single-connection and the loop serial, so two inserts cannot
+	// race; the transaction still keeps the MAX(id)+1 read and the write
+	// atomic as a matter of course rather than as the only correctness line.
+	tx, err := db.Begin()
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	defer tx.Rollback()
+	var newID int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	sqlText := "INSERT INTO students (id, owner, school, fields, created_at) VALUES (?, ?, ?, ?, ?)"
+	if _, err := tx.Exec(sqlText, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if err := tx.Commit(); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// Re-read the stamped row and return it. rowVisible is the belt: even
+	// though the insert stamped the scope's own identity, a foreign bug cannot
+	// hand back a row the scope must not see.
+	inserted, found, _, err := queryOne(db, "id = ?", []any{newID})
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !found || inserted == nil || !rowVisible(req.Scope, inserted) {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	resp.OK = true
+	resp.Found = true
+	resp.Row = inserted
 	resp.SQL = sqlText
 	return resp
 }

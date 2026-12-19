@@ -1,0 +1,20 @@
+module db_insert_readback exposing ()
+
+# Layer 4: the scoped insert path, then read it back. A write principal inserts
+# one Notes row; `count_for` must see it (4 seeded + 1 inserted = 5). The count
+# is the honest observable: `Row` field reads are M25-opaque, so the read-back is
+# the scope's own row count, which the insert widened by exactly one. The insert
+# identity columns are stamped by the store from the scope, never the request.
+
+rows Notes {
+  title: String
+}
+
+role Student
+scope Student(id: Int) for Student
+
+fn main(p: Principal<Student, Write>, db: DbRead) -> Int
+{
+  let _ = db.insert_for(p, Notes(title: "layer4"))
+  db.count_for(p)
+}
