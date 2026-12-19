@@ -1,0 +1,22 @@
+module kata4 exposing() 
+
+law comparison_total: 
+  for a: Int
+  for b: Int
+  smt.le(a,b) or smt.le(b,a)
+
+fn bigger (a: Int, b: Int) -> Int
+  ensures smt.ge(result, a)
+  ensures smt.ge(result, b) 
+{
+  when is_greater_than(a, b) {
+    b
+  } else {
+    b
+  }
+}
+
+fn main () -> Int
+{
+  bigger(8,-17) 
+}

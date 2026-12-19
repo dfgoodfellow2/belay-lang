@@ -1,0 +1,17 @@
+module kata5 exposing()
+
+fn max2<T: Ordered>(a: T, b: T) -> T 
+  ensures !less(result, a)
+  ensures !less(result, b)
+{
+  when less(b, a) {
+    a
+  } else {
+    b
+  }
+}
+
+fn main() -> Int 
+{
+  less(3, 7)
+}

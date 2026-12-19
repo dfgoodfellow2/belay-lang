@@ -1,4 +1,4 @@
-# .belay-policy — human-owned dangerous-operation policy (M39/S2).
+# .belay-policy — the shipped demo policy: zero governed grants.
 #
 # A governed flag only SELECTS among the grants below. Passing a flag without a
 # matching `grant` line is E_POLICY: the command line cannot create authority.
@@ -6,9 +6,10 @@
 # project root), exactly like .belay-audit; a policy beside the source is
 # agent-writable territory and is refused.
 #
-# TEST-ONLY: this repository's fixtures exercise the governed flags, so the
-# grants below exist to keep those tests green. They are NOT a deployment
-# policy. A real project writes only the grants its own review authorized.
+# Zero grants are shipped: grants are added by the human (the three-decision
+# rule: grants are owner-approved). The demo corpus runs its governed-flag
+# fixtures against .belay-policy.dev, a development policy kept out of the
+# shipped default.
 #
 # Format:
 #   grant <flag>              # one of the six governed flags
@@ -16,10 +17,6 @@
 #
 # Governed flags: --allow-unaudited-trusted, --fs-real, --foreign-env, --as,
 # --no-enforce, --listen.
-
-grant --allow-unaudited-trusted
-grant --fs-real
-grant --foreign-env
-grant --as
-grant --no-enforce
-grant --listen
+#
+# See docs/GRAMMAR.md for the policy grammar and .belay-policy.dev for a
+# worked example of a fully-granted development policy.

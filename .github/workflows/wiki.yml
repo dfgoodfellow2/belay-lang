@@ -1,0 +1,146 @@
+# Wiki sync — Pattern B: the wiki is a projection, the repository is the source.
+#
+# Caveats (read before enabling in a public repo):
+# (a) The wiki must be INITIALIZED once through the GitHub UI (create any page)
+#     before the first sync can clone/push; an uninitialized wiki has no branch.
+# (b) Wiki push permissions with GITHUB_TOKEN are repository-settings-dependent.
+#     If the push step is rejected, the documented fallback is a PAT stored as
+#     the WIKI_TOKEN secret — the token expression below prefers it when set.
+# (c) .redteam/** is mirrored into AUDITS/ verbatim. Any file carrying SCRUB
+#     flags must be verified clean BEFORE this workflow ever runs in public:
+#     the scrub list in the consolidation/disposition map (1a07a88) is the checklist.
+
+name: wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.redteam/**'
+      - 'README.md'
+      - 'docs/_Sidebar.md'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # contents: write is the closest scope to wiki-write for GITHUB_TOKEN;
+    # see caveat (b) for the PAT fallback.
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Assemble wiki staging directory
+        env:
+          STAGE: ${{ runner.temp }}/wiki-stage
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGE/AUDITS"
+
+          # README.md -> Home.md
+          cp README.md "$STAGE/Home.md"
+
+          # docs/*.md -> same page name at the wiki ROOT. In particular
+          # docs/_Sidebar.md MUST land at the root as _Sidebar.md, not under docs/.
+          for f in docs/*.md; do
+            cp "$f" "$STAGE/$(basename "$f")"
+          done
+
+          # .redteam/**/*.md -> AUDITS/<path relative to .redteam>
+          # (findings, design notes, dissent, and the fixture READMEs — the glob is literal).
+          find .redteam -type f -name '*.md' -print0 | while IFS= read -r -d '' f; do
+            rel="${f#.redteam/}"
+            mkdir -p "$STAGE/AUDITS/$(dirname "$rel")"
+            cp "$f" "$STAGE/AUDITS/$rel"
+          done
+
+          # _Footer.md — generated in CI, never authored in the repo.
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          UTC="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          FOOTER="$STAGE/_Footer.md"
+          printf 'Generated from %s at %s — this wiki is a projection; edit the repository, never this shadow.\n' "$SHORT_SHA" "$UTC" > "$FOOTER"
+
+          # Best-effort corpus line. `belay test` has no -count flag (-count is a
+          # `go test` flag); the tool's default seed is fixed, so the run is
+          # deterministic. Never fail a docs sync because this is slow or red.
+          if timeout 10m go run ./cmd/belay test > "$RUNNER_TEMP/corpus.json" 2> "$RUNNER_TEMP/corpus.err"; then
+            COUNTS="$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["counts"]; print("{\"pass\":%d,\"total\":%d}" % (c["pass"], c["total"]))' "$RUNNER_TEMP/corpus.json")"
+            printf 'Corpus: %s\n' "$COUNTS" >> "$FOOTER"
+          else
+            echo "::warning::corpus line skipped (belay test failed or timed out)"
+          fi
+
+          # DIAGNOSTICS.md — placeholder so the sidebar link is not dead at flip.
+          cat > "$STAGE/DIAGNOSTICS.md" <<'EOF'
+          # Diagnostics
+
+          Generated from the errors registry — lands with the Dec 18–19 batch (`belay diagnostics --markdown`).
+          EOF
+
+      - name: Generate AUDITS-INDEX.md
+        env:
+          STAGE: ${{ runner.temp }}/wiki-stage
+        run: |
+          python3 - "$STAGE/AUDITS" > "$STAGE/AUDITS-INDEX.md" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          groups = {}
+          for path in sorted(root.rglob("*.md")):
+              rel = path.relative_to(root)
+              group = rel.parts[0] if len(rel.parts) > 1 else "(root)"
+              label = rel.stem
+              for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                  match = re.match(r"^#\s+(.+?)\s*$", line)
+                  if match:
+                      label = match.group(1).replace("[", "\\[").replace("]", "\\]")
+                      break
+              groups.setdefault(group, []).append((rel, label))
+
+          print("# Audits index")
+          print()
+          print("Every `.redteam/**/*.md` page, labelled by its first `#` heading; generated at sync. Edit the repository, never this shadow.")
+          print()
+          for group in sorted(groups):
+              print(f"## {group}")
+              print()
+              for rel, label in groups[group]:
+                  page = rel.with_suffix("").as_posix()
+                  print(f"* [{label}](AUDITS/{page}) — `AUDITS/{rel.as_posix()}`")
+              print()
+          PY
+
+      - name: Push wiki
+        env:
+          STAGE: ${{ runner.temp }}/wiki-stage
+          WIKI_REPO: ${{ runner.temp }}/wiki-repo
+          # WIKI_TOKEN (PAT) wins when configured; otherwise try GITHUB_TOKEN.
+          WIKI_TOKEN: ${{ secrets.WIKI_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+
+          git clone --quiet "https://x-access-token:${WIKI_TOKEN}@github.com/${{ github.repository }}.wiki.git" "$WIKI_REPO"
+          # --delete makes the wiki a true projection; --exclude keeps the
+          # checkout's own .git directory intact.
+          rsync -a --delete --exclude='.git/' "$STAGE/" "$WIKI_REPO/"
+          cd "$WIKI_REPO"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki already current; nothing to push."
+            exit 0
+          fi
+          git -c user.name='wiki-bot' -c user.email='wiki-bot@users.noreply.github.com' \
+            commit -m "wiki-bot: sync from $SHORT_SHA"
+          BRANCH="$(git branch --show-current)"
+          git push origin "HEAD:$BRANCH"
