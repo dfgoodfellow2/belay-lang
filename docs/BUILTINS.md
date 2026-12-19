@@ -87,6 +87,7 @@ table across the checker, interpreter, and C backend.
 | --- | --- | --- |
 | `String.contains` | `contains(String) -> Bool` | - |
 | `String.ends_with` | `ends_with(String) -> Bool` | - |
+| `String.html` | `html() -> String` | escapes the five metacharacters `<`, `>`, `&`, `"`, `'` to their entities; one pass: never double-escapes within a call, so `&amp;` -> `&amp;amp;` (idempotence is visible); the taint-consuming escape: a Tainted<String> receiver yields a clean String (the escape IS the decontamination) |
 | `String.len` | `len() -> Int` | - |
 | `String.lower` | `lower() -> String` | - |
 | `String.prefix` | `prefix(Int) -> String` | - |

@@ -73,12 +73,15 @@ the frontend should never hold a copy of it.** A client-side model (Elm-style) i
 that can disagree with the first; server-driven rendering keeps the browser a thin renderer — the
 client-state corruption class disappears structurally, not by discipline.
 
-**The named future this surfaces: the HTML-fragment pack.** XSS is the frontend's injection story,
-and Belay already has the machinery: `Tainted<String>` until validated, escaped interpolation. An
-`html` escape verb that CONSUMES taint — `Tainted` data structurally cannot reach the output
-unescaped — would carry the fail-closed discipline into the rendering layer: XSS made structurally
-impossible rather than developer-disciplined. Small pack; real idea; gated on a consumer rendering
-the spine's reports.
+**The htmx response door (shipped, not a future).** XSS is the frontend's injection
+story, and Belay closes it structurally, not by discipline. A route may declare `-> Hx`,
+the closed Base response enum whose cases are `Hx.fragment(html)` and
+`Hx.headers(html, trigger, redirect, push_url, retarget)`; the kernel renders them as
+`text/html` with the declared `HX-*` headers (`HX-Trigger`, `HX-Redirect`, `HX-Push-Url`,
+`HX-Retarget`; empty string = that header omitted). The `html` escape verb is the
+taint-consuming decontamination: `t.html()` on a `Tainted<String>` returns a clean
+`String` (the escape IS the decontamination), so `Tainted` data structurally cannot reach
+a fragment body unescaped — XSS made structurally impossible, not developer-disciplined.
 
 The richer-client escape hatch stays open: `belay surface --ts` (the contract) serves an Elm or
 TS client if one is ever demanded — the spine's own front door just doesn't need one.

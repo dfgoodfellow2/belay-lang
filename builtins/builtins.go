@@ -70,6 +70,18 @@ type Method struct {
 var Methods = []Method{
 	{Recv: String, Name: "contains", Params: []string{String}, Return: Bool},
 	{Recv: String, Name: "ends_with", Params: []string{String}, Return: Bool},
+	// html is the htmx escape verb (htmx-door chain, increment 3): the FIRST
+	// taint-consuming builtin. A Tainted<String> receiver returns a clean String
+	// — the escape IS the decontamination (the checker's special case admits the
+	// Tainted receiver; every other String method keeps the ordinary rule that a
+	// Tainted receiver is not a built-in receiver). A clean String receiver
+	// escapes idempotently: the five metacharacters are replaced in one pass, so
+	// already-escaped text escapes again visibly rather than silently.
+	{Recv: String, Name: "html", Return: String, Ensures: []string{
+		"escapes the five metacharacters `<`, `>`, `&`, `\"`, `'` to their entities",
+		"one pass: never double-escapes within a call, so `&amp;` -> `&amp;amp;` (idempotence is visible)",
+		"the taint-consuming escape: a Tainted<String> receiver yields a clean String (the escape IS the decontamination)",
+	}},
 	{Recv: String, Name: "len", Return: Int},
 	{Recv: String, Name: "lower", Return: String},
 	{Recv: String, Name: "prefix", Params: []string{Int}, Return: String},

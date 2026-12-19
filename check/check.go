@@ -4070,6 +4070,28 @@ func (c *checker) checkBuiltinMethodOn(fs *FunctionSummary, scope *Scope, x *syn
 		return Type{Text: "Decimal<" + strconv.FormatInt(n, 10) + ">"}, true
 	}
 	if !builtins.IsRecv(recvType.Text) {
+		// htmx-door chain (increment 3): `html` is the FIRST taint-consuming
+		// builtin. On a Tainted<String> receiver it returns a clean String — the
+		// escape IS the decontamination, so the result may flow into a render
+		// sink (Hx.fragment) without further proof. Every other String method
+		// keeps the ordinary rule below: a Tainted receiver is not a built-in
+		// receiver, so the taint cannot be silently dropped.
+		if method == "html" {
+			if inner, ok := recvType.TaintedInner(); ok && inner.Text == builtins.String {
+				fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: callee, Line: x.Line, Col: x.Col})
+				if len(x.Args) != 0 {
+					line, col := exprPos(x.Callee)
+					e := belayerr.TypeMismatch(line, col,
+						strconv.Itoa(len(x.Args))+" argument(s)", "0 argument(s)", line, col)
+					e.Hints = append(e.Hints,
+						"signature: `html() -> String`",
+						"the escape takes no arguments")
+					c.add(e)
+					return StringType(), true
+				}
+				return StringType(), true
+			}
+		}
 		// Not a built-in receiver: the caller must resolve the call as a
 		// capability, foreign, namespace, or (generic) function call.
 		return UnknownType(), false

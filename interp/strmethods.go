@@ -70,6 +70,8 @@ func (in *Interp) callBuiltin(recv Value, method string, args []Value, line, col
 		return BoolValue(strings.Contains(string(recv.(StringValue)), string(args[0].(StringValue)))), nil
 	case "String.quote":
 		return StringValue(Quote(string(recv.(StringValue)))), nil
+	case "String.html":
+		return StringValue(htmlEscape(string(recv.(StringValue)))), nil
 	case "String.split":
 		return splitStringValue(string(recv.(StringValue)), string(args[0].(StringValue))), nil
 	case "String.trim":
@@ -192,4 +194,32 @@ func mapASCII(s string, upper bool) string {
 		}
 	}
 	return string(b)
+}
+
+// htmlEscape is the htmx escape verb's byte operation (htmx-door chain,
+// increment 3). It HTML-entity-escapes the five metacharacters `<`, `>`, `&`,
+// `"`, and `'` in ONE pass, matching Go's html.EscapeString semantics: each
+// byte is replaced at most once, so `&amp;` escapes to `&amp;amp;` and the
+// idempotence is visible, never silent. Every other byte passes through
+// unchanged (UTF-8 stays opaque, exactly like the rest of the String surface).
+func htmlEscape(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '&':
+			b.WriteString("&amp;")
+		case '"':
+			b.WriteString("&#34;")
+		case '\'':
+			b.WriteString("&#39;")
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }

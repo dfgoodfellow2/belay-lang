@@ -534,11 +534,14 @@ Rules:
    the table carries shape and the checker carries the constraints.
 
    The receiver must be exactly the builtin type: a `Tainted<String>` is not a
-   `String`, so method resolution does not launder taint. An `Unknown` receiver
-   (a capability result) keeps the M2 rule and the call stays opaque. A method
-   that is not in the table, a wrong arity, or a wrong argument type is
-   `E_TYPE` naming the signature. Non-builtin receivers resolve as before
-   (capability method, foreign, namespace, or function call).
+   `String`, so method resolution does not launder taint. The one exception is
+   the htmx escape verb `html` (see "M17b method surface"): `t.html()` on a
+   `Tainted<String>` returns a clean `String` — the escape IS the
+   decontamination, so the taint is consumed, never silently dropped. An
+   `Unknown` receiver (a capability result) keeps the M2 rule and the call stays
+   opaque. A method that is not in the table, a wrong arity, or a wrong argument
+   type is `E_TYPE` naming the signature. Non-builtin receivers resolve as
+   before (capability method, foreign, namespace, or function call).
 3. **Byte semantics.** A Belay string is a UTF-8 byte sequence. `len` is the
    number of BYTES (not code points); `prefix`/`suffix` count bytes and clamp:
    `n <= 0` yields `""`, `n >= len` yields the whole string. `contains` is a
@@ -1029,6 +1032,7 @@ interpreter and C runtime implement the same rules (differential-pinned).
 | `String` | `ends_with` | `ends_with(p: String) -> Bool` |
 | `String` | `upper` | `upper() -> String` |
 | `String` | `lower` | `lower() -> String` |
+| `String` | `html` | `html() -> String` |
 
 Pinned edge rules:
 
@@ -1048,6 +1052,12 @@ Pinned edge rules:
    would instead insert at every byte boundary).
 5. **`upper`/`lower` are ASCII-only.** Non-ASCII bytes pass through unchanged.
    UTF-8 case mapping is locale-dependent and **deferred**.
+6. **`html` is the taint-consuming escape (htmx-door chain).** It entity-escapes
+   the five metacharacters `<`, `>`, `&`, `"`, `'` in ONE pass (`&lt;` `&gt;`
+   `&amp;` `&#34;` `&#39;`), so already-escaped text escapes again visibly
+   (`&amp;` → `&amp;amp;`). On a `Tainted<String>` receiver it returns a clean
+   `String` — the escape IS the decontamination (the one exception to the
+   "Tainted is not a builtin receiver" rule). UTF-8 passes through byte-verbatim.
 
 **Migration.** `belay migrate` escapes a `$` in an ordinary single-line string
 to `\$` when that `$` cannot start interpolation (a bare `$`, not `$name` or
@@ -3914,6 +3924,17 @@ compiler already refuses laundering request data into a clean string, and
 as defense in depth: it must start with `/`, must not be protocol-relative
 (`//`), and must contain no CR, LF, or other control byte. A value that fails is
 a logged 500 — a server bug refused loud, never a sanitized header.
+
+**The htmx fragment door (`Hx`).** Beside `Result` and `Reply`, a route may
+return `Hx`, the closed Base response enum:
+`Hx.fragment(html)` (200, `text/html`) and
+`Hx.headers(html, trigger, redirect, push_url, retarget)` (200, `text/html` +
+the four `HX-*` headers; empty string = that header omitted). The `html` payload
+is a render sink: a `Tainted<String>` is refused at check unless it passes the
+`html` escape verb (see "M17b method surface"), whose clean result is the only
+way untrusted data reaches a fragment body. Each header value is re-validated at
+the sink (no CR/LF/control bytes) — the same defense in depth the 201 `Location`
+gets.
 
 **The non-socket mirror.** `belay run --route` prints the body value for 200 and
 201 (a 201's `Location` is transport-only and is not printed), prints nothing
