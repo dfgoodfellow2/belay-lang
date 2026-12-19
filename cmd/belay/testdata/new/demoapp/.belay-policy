@@ -1,0 +1,17 @@
+# .belay-policy — this project's policy: zero governed grants.
+#
+# A governed flag only SELECTS among the grants below. Passing a flag without a
+# matching `grant` line is E_POLICY: the command line cannot create authority.
+# This file is human-owned: agents and tools must not edit it. It lives above
+# the source (this project root), exactly like .belay-audit.
+#
+# Zero grants are shipped: grants are added by the human (the owner approves
+# every authority). To grant one, add a line below:
+#
+#   grant <flag>              # one of the six governed flags
+#   argon_max_mib <19..1024>  # the auth core's memory ceiling, if overridden
+#
+# Governed flags: --allow-unaudited-trusted, --fs-real, --foreign-env, --as,
+# --no-enforce, --listen.
+#
+# See docs/GRAMMAR.md in the compiler repository for the policy grammar.

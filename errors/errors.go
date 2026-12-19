@@ -93,8 +93,11 @@ const (
 	// accept taint: a Validated position, a plain type, or a capability
 	// method argument with no taint-accepting signature. The flow is a
 	// compile-time type error; there is no runtime check and no runtime
-	// cost. The repair is the design: an explicit `validate(...)` or other
-	// sanitizing call whose declared result is Validated<T> or clean.
+	// cost. The repair is the design: a trusted foreign whose declared
+	// return type is the validated shape — the declaration is the trust
+	// boundary, the foreign binary does the sanitizing out-of-process. No
+	// in-language sanitize verb exists, and the bare `Validated(t)`
+	// constructor is refused at run (flagged, not usable).
 	ETaint Code = "E_TAINT"
 
 	// EDispatch reports a `dispatch` that cannot resolve or cover its
@@ -2167,13 +2170,19 @@ func NoCapability(line, col int, callee, required, provided string, candidates [
 // expected type, and sourceLine/sourceCol locate where the taint entered the
 // body (a Tainted parameter's declaration, a `let` binding, or a foreign call).
 // The sink is line/col, so the hints form an explicit flow path from source to
-// sink. The repair is the design's explicit conversion, never an implicit one.
+// sink. The repair is the design's explicit conversion, never an implicit one:
+// there is no in-language sanitize verb, so the conversion is a trusted
+// foreign whose declared return type is the validated shape.
 func TaintedFlow(line, col int, got, want string, sourceLine, sourceCol int) *Err {
 	hints := []string{
 		fmt.Sprintf("tainted source at %d:%d (type `%s`)", sourceLine, sourceCol, got),
 		fmt.Sprintf("sink expects `%s` at %d:%d", want, line, col),
-		"call `validate(...)` or a sanitizing verb first: `Tainted<T>` -> `Validated<T>`",
-		"taint is static and costs nothing at runtime; the explicit call is the design",
+		"no in-language sanitize verb exists: the taint boundary is a trusted foreign whose declared return type is the validated shape",
+		"declare `foreign trusted ext.sanitize (raw: Tainted<String>) -> Validated<T>`; the declared return type is what makes the result trusted",
+		"grant it in `.belay-audit` at the project root (`trusted ext.sanitize hash <sha256>`), wire it with `--foreign ext.sanitize=<binary>` at both check and run",
+		"the foreign binary sanitizes out-of-process over line-delimited JSON on stdin/stdout; `cmd/foreign-demo` is the shipped fixture",
+		"the bare `Validated(t)` constructor is refused at run (flagged, not usable): the trusted foreign's declared return type is the only door",
+		"taint is static and costs nothing at runtime; the conversion is declared, never inferred",
 	}
 	return newErr(ETaint, line, col,
 		"tainted value flows into validated position: got `"+got+"`, want `"+want+"`", hints)
@@ -2187,7 +2196,7 @@ func TaintedFlow(line, col int, got, want string, sourceLine, sourceCol int) *Er
 func RouteParamTaint(line, col int, route, param string) *Err {
 	hints := []string{
 		"request data is hostile by definition: declare it `Tainted<String>`",
-		"`" + param + ": Tainted<String>` keeps the taint until an explicit validate/sanitize step",
+		"`" + param + ": Tainted<String>` keeps the taint until a trusted foreign sanitizes it: its declared return type is the trust boundary (no in-language validate verb exists; the bare `Validated(t)` constructor is refused at run)",
 		"typed request parameters (`Int`, `Bool`) parse from the request and need no taint mark",
 	}
 	return newErr(ETaint, line, col,
@@ -2202,7 +2211,7 @@ func RouteParamTaint(line, col int, route, param string) *Err {
 func BodyFieldTaint(line, col int, body, field string) *Err {
 	hints := []string{
 		"JSON request strings are hostile by definition: declare the field `Tainted<String>`",
-		"`" + field + ": Tainted<String>` keeps the taint until an explicit validate/sanitize step",
+		"`" + field + ": Tainted<String>` keeps the taint until a trusted foreign sanitizes it: its declared return type is the trust boundary (no in-language validate verb exists; the bare `Validated(t)` constructor is refused at run)",
 		"typed fields (`Int`, `Bool`) parse from the request and need no taint mark",
 	}
 	return newErr(ETaint, line, col,

@@ -25,9 +25,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -41,6 +43,33 @@ const newUsage = `usage: belay new <name>
 Create <name>/ with the golden-path skeleton, generate its replay pin, and check
 it. The generated project is check-green and run-green; the command exits nonzero
 if it is not (the generator verifies its own output).
+
+The name must start with a letter or '_' and use only lowercase letters, digits,
+and '_' — it becomes the module name and the source file's basename.
+`
+
+// scaffoldPolicy is the zero-grant .belay-policy shipped at the project root.
+// It is the boundary artifact: a governed flag is refused with E_POLICY until
+// the human adds a matching `grant` line. The header is adapted from the
+// compiler repository's own policy; the file is human-owned and agents must
+// not edit it — grants are added by the human, never by an agent.
+const scaffoldPolicy = `# .belay-policy — this project's policy: zero governed grants.
+#
+# A governed flag only SELECTS among the grants below. Passing a flag without a
+# matching ` + "`grant`" + ` line is E_POLICY: the command line cannot create authority.
+# This file is human-owned: agents and tools must not edit it. It lives above
+# the source (this project root), exactly like .belay-audit.
+#
+# Zero grants are shipped: grants are added by the human (the owner approves
+# every authority). To grant one, add a line below:
+#
+#   grant <flag>              # one of the six governed flags
+#   argon_max_mib <19..1024>  # the auth core's memory ceiling, if overridden
+#
+# Governed flags: --allow-unaudited-trusted, --fs-real, --foreign-env, --as,
+# --no-enforce, --listen.
+#
+# See docs/GRAMMAR.md in the compiler repository for the policy grammar.
 `
 
 // runNew implements `belay new`.
@@ -89,6 +118,7 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 		{filepath.Join(root, "belay.toml"), manifestTemplate(name)},
 		{srcPath, skeletonSource(name)},
 		{eventsPath, sampleEvents},
+		{filepath.Join(root, check.PolicyFile), scaffoldPolicy},
 		{filepath.Join(root, "README.md"), readmeTemplate(name)},
 		{filepath.Join(root, "AGENTS.md"), agentsTemplate(name)},
 		{filepath.Join(root, "CLAUDE.md"), claudeTemplate()},
@@ -102,6 +132,17 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "belay new: write %s: %v\n", f.path, err)
 			return 1
 		}
+	}
+
+	// F-serve: the empirical policy boundary. The policy resolver refuses a
+	// grant when no ancestor holds .git (NoRepo): the repository root is the
+	// trust boundary that makes "above the source" mean human-owned territory,
+	// so a scaffold without it would ship an inert .belay-policy. The
+	// scaffolder runs git init itself; a missing or failing git is fatal, and
+	// the staged tree is removed (nothing is renamed into place half-built).
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		fmt.Fprintf(stderr, "belay new: git init: %v\n%s", err, out)
+		return 1
 	}
 
 	// Generate the replay pin (the trace-pin discipline baked in from birth).
@@ -207,7 +248,15 @@ func readmeTemplate(name string) string {
 		"## Audit\n\n" +
 		"The pin beside the source is the committed replay expectation: `belay run`\n" +
 		"compares against it and never rewrites it; `belay pin --update` is the only\n" +
-		"writer, and it can fail (`E_PIN_ENSURES`). Determinism is language-enforced.\n"
+		"writer, and it can fail (`E_PIN_ENSURES`). Determinism is language-enforced.\n\n" +
+		"## Authority\n\n" +
+		"`.belay-policy` at this project root is the human-owned grant file: it\n" +
+		"ships with zero grants and agents must not edit it. A governed flag\n" +
+		"(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,\n" +
+		"`--no-enforce`, `--listen`) is refused with `E_POLICY` until the human\n" +
+		"adds a matching `grant` line — grants are added by the human, never by an\n" +
+		"agent. The project is its own git repository: the repository root is the\n" +
+		"trust boundary the policy resolver walks up to.\n"
 }
 
 // agentsTemplate is the generated project's agent-facing card (the AGENTS.md
@@ -245,10 +294,11 @@ func agentsTemplate(name string) string {
 		"change in the summary and justify it. A quiet verdict change is the bug\n" +
 		"class this rule exists to prevent.\n\n" +
 		"## Authority\n\n" +
-		"`belay.toml` is the project manifest; if `.belay-policy` or\n" +
-		"`.belay-audit` files ever appear beside the source, they are human-owned\n" +
-		"— agents request authority, never grant it, and a dangerous flag only\n" +
-		"selects among grants the files already authorize.\n\n" +
+		"`belay.toml` is the project manifest. `.belay-policy` (at the project\n" +
+		"root) and `.belay-audit` files are human-owned: agents request authority,\n" +
+		"never grant it, and a dangerous flag only selects among grants the files\n" +
+		"already authorize. Do not edit `.belay-policy`; ask the human for the\n" +
+		"grant you need.\n\n" +
 		"## References (the compiler repository)\n\n" +
 		"- Design rules: https://github.com/belay-lang/belay/blob/main/docs/RULES.md\n" +
 		"- Grammar (the truth): https://github.com/belay-lang/belay/blob/main/docs/GRAMMAR.md\n" +

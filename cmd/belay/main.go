@@ -165,6 +165,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, line)
 	}
 
+	// F4: a `--`-flag written after the first source is not a flag. Go's flag
+	// package stops parsing at the first non-flag argument, so `belay run
+	// prog.belay --events e.jsonl` runs the program WITHOUT the events mapping
+	// the command line says it has. The source-taking subcommands refuse the
+	// mis-ordering honestly instead of running the mis-read program.
+	if sourceCommands[args[0]] {
+		if boundary, bad, ok := misplacedFlag(args[1:]); ok {
+			fmt.Fprintf(stderr, "belay %s: %s comes after the first source; flags come before the sources\n", args[0], bad)
+			fmt.Fprintf(stderr, "  as written, parsing stops at the source and %s is dropped\n", bad)
+			fmt.Fprintf(stderr, "  corrected: belay %s %s\n", args[0], reorderFlagsFirst(args[1:], boundary))
+			return 2
+		}
+	}
+
 	switch args[0] {
 	case "fmt":
 		return runFmt(args[1:], stdin, stdout, stderr)
@@ -208,6 +222,86 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+}
+
+// sourceCommands are the subcommands whose positional arguments are Belay
+// sources. They share one ordering rule — flags come before the sources —
+// enforced once here at the dispatch level rather than re-implemented in each
+// subcommand's flag setup.
+var sourceCommands = map[string]bool{
+	"fmt": true, "parse": true, "check": true, "proof": true,
+	"run": true, "pin": true, "serve": true, "test": true,
+	"build": true, "migrate": true,
+}
+
+// misplacedFlag applies the ordering rule to one invocation's arguments (the
+// subcommand's arguments, without the subcommand name). It returns the index
+// of the first source argument and the first `--`-prefixed token that follows
+// it. The boundary rule mirrors Go's flag parser: a non-flag token directly
+// after a value-taking flag (one without `=`) may be that flag's value, so it
+// does not start the sources; the first non-flag token that cannot be a value
+// does. ok is false when no `--` token follows the sources — the common,
+// correct shape. Single-dash flags after a source are not flagged: the
+// `build ... -o out` form is an accepted convention.
+func misplacedFlag(args []string) (boundary int, offender string, ok bool) {
+	maybeValue := false // the previous token was a `--`-flag without `=`
+	for i, tok := range args {
+		if strings.HasPrefix(tok, "-") {
+			maybeValue = tok != "--" && !strings.Contains(tok, "=")
+			continue
+		}
+		if maybeValue {
+			// tok may be that flag's value; the sources have not started.
+			maybeValue = false
+			continue
+		}
+		// tok is the first source argument; what follows is sources and
+		// misplaced flags, read exactly as Go's flag parser will read them.
+		for _, later := range args[i+1:] {
+			if strings.HasPrefix(later, "--") {
+				return i, later, true
+			}
+		}
+		return i, "", false
+	}
+	return -1, "", false
+}
+
+// reorderFlagsFirst renders the corrected form of one mis-ordered invocation:
+// the `--`-flags that followed the sources move to the front, in order, with
+// an immediately following non-flag token kept as their value. It is a hint,
+// not a parse — the refusal never runs the program, and a boolean flag
+// directly followed by another source renders that source after the flag.
+func reorderFlagsFirst(args []string, boundary int) string {
+	var front, rest []string
+	for i := boundary; i < len(args); i++ {
+		tok := args[i]
+		if strings.HasPrefix(tok, "--") {
+			front = append(front, tok)
+			if !strings.Contains(tok, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				front = append(front, args[i+1])
+				i++
+			}
+			continue
+		}
+		rest = append(rest, tok)
+	}
+	return shellWords(append(front, rest...))
+}
+
+// shellWords joins tokens as one command line, quoting a token that contains
+// spaces or quotes (a route pattern, a path with a space) the way a shell
+// would.
+func shellWords(tokens []string) string {
+	out := make([]string, len(tokens))
+	for i, tok := range tokens {
+		if strings.ContainsAny(tok, " \t'\"") {
+			out[i] = "'" + strings.ReplaceAll(tok, "'", `'\''`) + "'"
+		} else {
+			out[i] = tok
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // summary is the one-line JSON success record emitted by parse and check.

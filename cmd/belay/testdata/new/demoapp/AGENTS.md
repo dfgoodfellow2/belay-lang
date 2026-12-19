@@ -37,10 +37,11 @@ class this rule exists to prevent.
 
 ## Authority
 
-`belay.toml` is the project manifest; if `.belay-policy` or
-`.belay-audit` files ever appear beside the source, they are human-owned
-— agents request authority, never grant it, and a dangerous flag only
-selects among grants the files already authorize.
+`belay.toml` is the project manifest. `.belay-policy` (at the project
+root) and `.belay-audit` files are human-owned: agents request authority,
+never grant it, and a dangerous flag only selects among grants the files
+already authorize. Do not edit `.belay-policy`; ask the human for the
+grant you need.
 
 ## References (the compiler repository)
 

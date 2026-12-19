@@ -33,3 +33,13 @@ not compiled) is CLOSED — the compiled tier runs the login flow.
 The pin beside the source is the committed replay expectation: `belay run`
 compares against it and never rewrites it; `belay pin --update` is the only
 writer, and it can fail (`E_PIN_ENSURES`). Determinism is language-enforced.
+
+## Authority
+
+`.belay-policy` at this project root is the human-owned grant file: it
+ships with zero grants and agents must not edit it. A governed flag
+(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
+`--no-enforce`, `--listen`) is refused with `E_POLICY` until the human
+adds a matching `grant` line — grants are added by the human, never by an
+agent. The project is its own git repository: the repository root is the
+trust boundary the policy resolver walks up to.

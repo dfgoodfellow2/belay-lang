@@ -3220,7 +3220,11 @@ Rules:
 6. **Taint fields.** `taint token: String` makes a read of that field
    `Tainted<String>`; the M8 flow rule then rejects it at a `Validated<T>` or
    plain sink with `E_TAINT`, naming the field access as the source. Taint is
-   static and costs nothing at runtime.
+   static and costs nothing at runtime. There is no in-language sanitize verb:
+   a `Tainted` value becomes trusted only through a trusted foreign whose
+   declared return type is the validated shape (audited in `.belay-audit`,
+   wired with `--foreign`); the bare `Validated(t)` constructor is currently
+   refused at run (flagged, not usable).
 7. **`>` and `>=`** are accepted only in a field claim. Body and law-claim
    operator tables are unchanged (M13's surface rule holds).
 8. **Enum construction.** `SessionState.authed(p)` resolves by the enum
@@ -3797,8 +3801,12 @@ even when no route references the schema. Taint is static: the runtime binds a
 plain `StringValue` and the declared type carries the taint into the body, with
 the binder refusing a clean `String` again as a fail-closed backstop.
 `List<Tainted<String>>` composes element-wise. A body value therefore cannot
-launder HTTP text into a clean sink without an explicit `validate`/sanitize
-step, exactly like a route parameter.
+launder HTTP text into a clean sink: the only door from `Tainted` to a trusted
+shape is a trusted foreign whose declared return type is the validated shape
+(audited in `.belay-audit`, wired with `--foreign`) — no in-language
+`validate`/sanitize verb exists, and the bare `Validated(t)` constructor is
+currently refused at run (flagged, not usable). The rule is total, exactly like
+a route parameter.
 
 **Missing, null, unknown, fractional: 400.** Every declared field is required;
 a missing field or JSON `null` is a client fault. A JSON key not in the schema

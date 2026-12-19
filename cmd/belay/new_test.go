@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/belay-lang/belay/check"
 )
 
 const newGoldenDir = "testdata/new/demoapp"
@@ -49,6 +51,17 @@ func TestNewEmitsPinnedSkeleton(t *testing.T) {
 	}
 
 	assertTreeMatchesGolden(t, filepath.Join(gen, "demoapp"), goldenRoot)
+
+	// F-serve post-scaffold assertions: the scaffold ships its policy boundary.
+	// The golden walk above already covers the policy's bytes (the fixture pins
+	// the whole file); these two assert the state the scaffolder must leave
+	// behind — a human-owned zero-grant .belay-policy and a real repository
+	// root (without .git the policy resolver is NoRepo and the file is inert).
+	assertZeroGrantPolicy(t, filepath.Join(gen, "demoapp", check.PolicyFile))
+	if _, err := os.Stat(filepath.Join(gen, "demoapp", ".git")); err != nil {
+		t.Fatalf("the scaffold did not leave a repository root (.git): %v", err)
+	}
+
 	pinA, err := os.ReadFile(filepath.Join(gen, "demoapp", "src", "demoapp.pin"))
 	if err != nil {
 		t.Fatalf("read pin A: %v", err)
@@ -93,8 +106,19 @@ func assertTreeMatchesGolden(t *testing.T, gotRoot, goldenRoot string) {
 	}
 
 	err = filepath.WalkDir(gotRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		// The scaffolder runs git init, so the generated tree carries its own
+		// .git (the trust boundary that makes the policy resolver's
+		// "above the source" rule bite). It is tool-managed state, not a
+		// pinned artifact: skip the subtree and assert its existence at the
+		// call site instead of walking git's internal files.
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			return nil
 		}
 		rel, _ := filepath.Rel(gotRoot, path)
 		if !golden[rel] {
@@ -104,6 +128,25 @@ func assertTreeMatchesGolden(t *testing.T, gotRoot, goldenRoot string) {
 	})
 	if err != nil {
 		t.Fatalf("walk generated: %v", err)
+	}
+}
+
+// assertZeroGrantPolicy is the F-serve boundary assertion: the shipped
+// .belay-policy must authorize nothing. A governed flag is refused with
+// E_POLICY until the human adds a matching `grant` line, so the scaffolded
+// file must contain zero grant lines (the template's example grant is inside
+// a comment; a line that actually grants starts with `grant`).
+func assertZeroGrantPolicy(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read scaffolded policy: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "grant ") || trimmed == "grant" {
+			t.Fatalf("the scaffolded %s ships a grant line: %q (grants are added by the human, never by the scaffolder)", path, line)
+		}
 	}
 }
 
