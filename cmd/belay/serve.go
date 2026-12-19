@@ -40,6 +40,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/secretsstore"
 	tel "github.com/belay-lang/belay/telemetry"
 )
 
@@ -153,17 +154,26 @@ type serveRuntime struct {
 	loop       *interp.RunloopInfo
 	loopEvents string
 	loopGym    *interp.Gym
+
+	// SE-2b: the unlocked secrets store, opened once in loadServe and shared
+	// by reference with BOTH gyms. Close() zeroes the decrypted values; it
+	// runs after the gym closes (loop-settle defers run first).
+	secrets *secretsstore.Handle
 }
 
 // close releases both serve-tier runtimes. The request runtime and, when a
 // runloop is served, the loop runtime each own a Gym (and any foreign children
-// that Gym spawned).
+// that Gym spawned). The secrets handle is zeroed last: the decrypted values
+// must outlive every reader of them.
 func (rt *serveRuntime) close() {
 	if rt.loopGym != nil {
 		rt.loopGym.Close()
 	}
 	if rt.gym != nil {
 		rt.gym.Close()
+	}
+	if rt.secrets != nil {
+		rt.secrets.Close()
 	}
 }
 
@@ -189,6 +199,10 @@ type serveConfig struct {
 	// It is REQUIRED when the program declares a runloop and refused when it
 	// declares none (the stream would have no consumer).
 	loopEvents string
+	// secretsKeyFile is the passphrase source for the `.belay-secrets` store
+	// (SE-2b). Empty means the interactive prompt; a headless host passes the
+	// systemd-creds-decrypted credential path.
+	secretsKeyFile string
 }
 
 // runServe implements `belay serve`. It validates deployment transport
@@ -213,10 +227,11 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
 	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	loopEvents := fs.String("loop-events", "", "append-only JSONL event stream that feeds a declared runloop (required when the program declares one)")
+	secretsKeyFile := fs.String("secrets-key-file", "", secretsKeyFileHelp)
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--loop-events FILE] [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--loop-events FILE] [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [--secrets-key-file FILE] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -273,6 +288,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		keyFD:          *keyFD,
 		keyMount:       *keyMount,
 		loopEvents:     *loopEvents,
+		secretsKeyFile: *secretsKeyFile,
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "deployment" {
@@ -563,16 +579,40 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 			authCore = true
 		}
 	}
-	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	// SE-2b: the declared secrets meet the real store here, before any gym is
+	// built or banner line prints, so a refusal is the first thing the
+	// operator sees. An unlock error (unreadable key file, wrong passphrase,
+	// corrupt store) refuses the whole serve — never a silent pass. A nil
+	// handle (no store on disk) is fail-closed: the gyms below install it in
+	// place of the scripted store, and the interp door refuses the first run
+	// with a loud E_SECRET_MISSING naming the human repair. A program that
+	// declares no secrets never opens the store: unlockSecrets short-circuits
+	// and the gyms keep ScriptedSecrets.
+	var secrets *secretsstore.Handle
+	if len(prog.Secrets) > 0 {
+		handle, uerr := unlockSecrets(prog, baseDir, cfg.secretsKeyFile)
+		if uerr != nil {
+			fmt.Fprintf(stderr, "belay serve: %v\n", uerr)
+			return nil, 1
+		}
+		secrets = handle
+	}
+	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
 	if gym == nil {
+		if secrets != nil {
+			secrets.Close()
+		}
 		return nil, gcode
 	}
 	// IT5-3b: a declared runloop is hosted by this serve process. The plan
 	// validates the v1 rules (one loop, a named stream) and builds the loop's
 	// own runtime; a failure closes the request runtime before returning.
-	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
 	if lcode != 0 {
 		gym.Close()
+		if secrets != nil {
+			secrets.Close()
+		}
 		return nil, lcode
 	}
 
@@ -591,6 +631,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		roots:      roots,
 		dbMapped:   dbMapped,
 		dbPath:     dbPath,
+		secrets:    secrets,
 		governed:   governed,
 		authCore:   authCore,
 		dataTier:   dataTierLine(choice, trust),
@@ -619,7 +660,14 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 // and (when mapped) database foreign. Each Gym owns its own state, which is what
 // lets the loop run concurrently with requests without sharing unsynchronized
 // harness state.
-func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, stdout, stderr io.Writer) (*interp.Gym, int) {
+// buildServeGym takes the run's secret store (SE-2b): the handle loadServe
+// unlocked from the human's `.belay-secrets`, or nil when the store is
+// absent. It is installed ONLY when the program declares secrets, so a
+// program that declares none keeps the gym's deterministic ScriptedSecrets
+// and reproducibility is untouched (same rule as `belay test` and the gym).
+// A nil store with declared secrets is the fail-closed shape: the interp
+// door refuses with E_SECRET_MISSING instead of a fake credential.
+func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.Gym, int) {
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetDataTrust(trust)
 	// T-4: serve is the deployment tier for the `time` family. The harness
@@ -640,6 +688,12 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 		gym.Close()
 		writeDiagnostics(stderr, werr)
 		return nil, 2
+	}
+	// SE-2b: the declared secrets meet the unlocked store here. Gated on the
+	// declaration so an undeclaring program keeps ScriptedSecrets; a declared
+	// program gets the real handle, or nil (fail-closed) when no store exists.
+	if len(prog.Secrets) > 0 {
+		gym.SetSecrets(secrets)
 	}
 	env := envAllowlist(cfg.foreignEnv)
 	if env != nil {
@@ -695,7 +749,11 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 //     with requests), and each Gym opens its own db client. The served-loop
 //     tier is therefore the ScratchDB demo tier; a persistent db plus a live
 //     loop is a later wiring, not a silently double-opened file.
-func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
+//
+// The `secrets` parameter is the handle loadServe unlocked (SE-2b); the loop's
+// gym carries the same store the request gym does, so a body inside the loop
+// resolves secrets identically.
+func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
 	if len(prog.Runloops) > 1 {
 		names := make([]string, len(prog.Runloops))
 		for i, rl := range prog.Runloops {
@@ -748,7 +806,7 @@ func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig
 		})
 		return nil, nil, 2
 	}
-	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, stdout, stderr)
+	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
 	if loopGym == nil {
 		return nil, nil, code
 	}

@@ -167,8 +167,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	fs.Var(params, "param", "route parameter: name=value (repeatable)")
 	jsonBodyFlag := fs.String("json-body", "", "JSON body for a route declaring `body Schema` (raw JSON object, e.g. '{\"name\":\"ada\"}')")
 	eventsPath := fs.String("events", "", "the gym's event input for runloops — the trace is replayed deterministically; Shutdown is injected at the end if absent")
+	secretsKeyFile := fs.String("secrets-key-file", "", secretsKeyFileHelp)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--events FILE] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--events FILE] [--secrets-key-file FILE] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -409,6 +410,26 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		writeDiagnostics(stderr, werr)
 		return 2
 	}
+
+	// SE-2b: the declared secrets meet the real store here, before any
+	// preamble line prints, so a refusal is the first thing the operator sees.
+	// A nil handle (no store on disk) is fail-closed: it replaces the gym's
+	// scripted store, and the interp door refuses the run with a loud
+	// E_SECRET_MISSING naming the human repair. An unlock error (unreadable
+	// key file, wrong passphrase, corrupt store) refuses the whole run —
+	// never a silent pass.
+	if len(prog.Secrets) > 0 {
+		handle, uerr := unlockSecrets(prog, baseDir, *secretsKeyFile)
+		if uerr != nil {
+			fmt.Fprintf(stderr, "belay run: %v\n", uerr)
+			return 1
+		}
+		gym.SetSecrets(handle)
+		if handle != nil {
+			defer handle.Close()
+		}
+	}
+
 	env := envAllowlist(foreignEnv)
 	// T7: the ambient auth TTL is inert. The policy-owned value is the
 	// authority, forwarded under the same foreign-facing name; the deprecation
