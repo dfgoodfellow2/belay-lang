@@ -36,6 +36,11 @@
 #     the /home absolute path. These are the strings the re-filter recipe
 #     (scripts/refilter.sh) maps away; re-committing them is the accident
 #     class the launch todo's grep-guard item named.
+#     P2 (the username) has ONE ruled exemption (owner, 2026-12-19): the
+#     repo's own public GitHub URL github.com/dfgoodfellow2/belay-lang —
+#     public by nature (the owner's coordinates ruling), the same exemption
+#     scripts/refilter.sh applies in its tree sweep. The bare username
+#     anywhere else still fails.
 # (c) It fails loudly naming file + line + pattern id — WITHOUT echoing the
 #     matched text, because post-flip CI logs are public and re-printing the
 #     private string into a log would be the leak all over again.
@@ -68,8 +73,8 @@ from pathlib import Path
 PATTERNS = [
     ("P1", re.compile(r"dfgoodfellow2@gmail\.com"),
      "the private gmail identity"),
-    ("P2", re.compile(r"dfgoodfellow2"),
-     "the private username"),
+    ("P2", re.compile(r"(?<!github\.com/)dfgoodfellow2"),
+     "the private username (exempt: the public repo URL github.com/dfgoodfellow2/belay-lang)"),
     ("P3", re.compile(r"/home/dfgoodfellow2"),
      "the private home path"),
     ("M1", re.compile(r"\*\*SCRUB\*\*"),

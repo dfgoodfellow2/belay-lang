@@ -8,7 +8,7 @@
 # executable artifact checked into the repo at landing, not prose in a design
 # note — the re-run is only as reproducible as its recording (pass13 F2).
 #
-# PROVENANCE — RECOVERED (structured), OWNER-CONFIRM REQUIRED before execution:
+# PROVENANCE — RECOVERED (structured), OWNER-CONFIRMED 2026-12-19 (see below):
 #   * Recovered from the RATIFIED rulings in the vault
 #     projects/belay/launch/versioning-public-launch.md:
 #       - Option B (git filter-repo) ratified 2026-12-07; the .redteam AUDIT
@@ -22,6 +22,11 @@
 #       - IDENTITY SCRUB ruling 2026-12-19: an --email-callback/mailmap step
 #         maps contact@belay-lang.dev → contact@belay-lang.dev across
 #         %an/%ae/%cn/%ce (author/committer identity), swept post-filter.
+#       - IDENTITY ruling 2026-12-19 (owner + the delegated name choice):
+#         every commit identity maps to "The Belay Authors
+#         <contact@belay-lang.dev>" — human and agent alike; agent@belay.local
+#         → contact@belay-lang.dev too. One uniform public identity (see
+#         .mailmap, the checked-in record of the same mapping).
 #       - Four rulings 2026-12-18: re-run on the final tree at flip time;
 #         commit-map preservation so the authority record's hash citations
 #         stay resolvable; push the FILTERED history fresh (GitHub never
@@ -36,34 +41,37 @@
 #     repo, WORK=/tmp/opencode/belay-refilter-smoke, nothing pushed): the
 #     filter ran clean — 364→364 commits preserved, identity fields/messages/
 #     blob pickaxe/removal sweeps all zero, EXCEPT the tree sweep's expected
-#     OWNER-CALL: sitegen hardcodes github.com/dfgoodfellow2/belay-lang (the
-#     private username in the repo's own URLs; public coordinates unruled).
-#   * OWNER-CONFIRM REQUIRED (flagged, do not execute until confirmed):
-#       (1) the literal --path removal list below is reconstructed from the
-#           vault's category ruling + the paths found in history; the owner
-#           should confirm it matches the ratified desk-drawer list;
-#       (2) the replace-text expressions beyond the recorded gmail line are
-#           the Dec-19 consolidation scrub conventions (vault
-#           .redteam-retired staging, consolidation-exceptions.md: the
-#           /home/Obsidian → ~/vault-redacted and /home/ → ~/ substitutions);
-#       (3) the author NAME: the recorded ruling maps the EMAIL only, so
-#           Dfg2 stays Dfg2 below; whether commit author names become
-#           "The Belay Authors" (the LICENSE ruling) is UNRULED — owner call.
-#           (agent@belay.local, one commit's agent-local identity, is likewise
-#           unmapped — owner call whether it needs mapping.)
+#     OWNER-CALL on sitegen's github.com/dfgoodfellow2/belay-lang (since
+#     RULED public by nature, 2026-12-19 — see the sitegen exemption below).
+#   * OWNER-CONFIRMED 2026-12-19 (the lists reviewed via refilter-review.md —
+#     vault projects/belay/launch/refilter-review.md; the rulings above):
+#       (1) the --path removal list is CONFIRMED to match the ratified
+#           desk-drawer list;
+#       (2) the replace-text expressions are CONFIRMED — personal paths and
+#           the vault are handled by SUBSTITUTION (/home/.../Obsidian →
+#           ~/vault-redacted, /home/.../ → ~/), not deletion;
+#       (3) the author NAME is RULED: every commit identity maps to
+#           "The Belay Authors" (human and agent alike) — the delegated name
+#           choice; agent@belay.local → contact@belay-lang.dev too.
 
 set -euo pipefail
 
-# ── Guard: owner confirmation must be explicit ──────────────────────────────
-if [[ "${RECIPE_OWNER_CONFIRMED:-0}" != "1" ]]; then
-  echo "REFUSING to run: RECIPE_OWNER_CONFIRMED=1 is required." >&2
-  echo "The three OWNER-CONFIRM items in this file's header are pending." >&2
-  echo "This is the guard, not a bug: the recipe rewrites the irreversible" >&2
-  echo "choice (history) and its removal lists are not yet owner-ratified." >&2
+# ── Guard: owner confirmation ──────────────────────────────────────────────
+# CONFIRMED 2026-12-19 (owner; vault projects/belay/launch/refilter-review.md):
+# the removal list, the substitution expressions, and the author-name mapping
+# are all ratified, so the default is now confirmed (RECIPE_OWNER_CONFIRMED=1).
+# The check below only trips if the operator explicitly overrides the flag to
+# a non-1 value — the recipe rewrites irreversible history, so an explicit
+# opt-out remains the one hard stop.
+if [[ "${RECIPE_OWNER_CONFIRMED:-1}" != "1" ]]; then
+  echo "REFUSING to run: RECIPE_OWNER_CONFIRMED is not 1." >&2
+  echo "The recipe was owner-confirmed 2026-12-19 (vault" >&2
+  echo "projects/belay/launch/refilter-review.md). Unset the override, or set" >&2
+  echo "RECIPE_OWNER_CONFIRMED=1 explicitly, to proceed." >&2
   exit 2
 fi
 
-SRC_REPO="${1:?usage: RECIPE_OWNER_CONFIRMED=1 $0 <path-to-source-repo>}"
+SRC_REPO="${1:?usage: $0 <path-to-source-repo>}"
 WORK="${WORK:-/tmp/opencode/belay-refilter}"
 
 command -v git-filter-repo >/dev/null 2>&1 || {
@@ -90,19 +98,18 @@ contact@belay-lang.dev==>contact@belay-lang.dev
 ~/vault-redacted==>~/vault-redacted
 ~/==>~/
 RULES
-# The repo's own GitHub URL carries the private username (sitegen hardcodes
-# it) — the PUBLIC repo coordinates are UNRULED (owner call). Uncomment and
-# fill once ruled; until then the tree sweep blocks green naming the hits.
-# github.com/dfgoodfellow2/belay-lang==><PUBLIC-REPO-URL>
+# The repo's own GitHub URL (github.com/dfgoodfellow2/belay-lang, sitegen)
+# is RULED public by nature (2026-12-19) — no replace rule, the tree sweep
+# exempts it (see step 5). Personal paths/vault are substitution, not deletion.
 cp "$WORK/replace-rules.txt" "$WORK/replace-message-rules.txt"
 
-# ── 2. The identity scrub (the 2026-12-19 ruling): the private gmail leaves
-#      %an/%ae/%cn/%ce. The email callback covers author+committer emails;
-#      the name callback is a belt-and-braces sweep in case the gmail was
-#      ever committed as a NAME. Names themselves (Dfg2) are unchanged —
-#      mapping them is the unruled owner call [OWNER-CONFIRM (3)]. ──
-EMAIL_CALLBACK='return b"contact@belay-lang.dev" if email == b"contact@belay-lang.dev" else email'
-NAME_CALLBACK='return b"contact@belay-lang.dev" if b"contact@belay-lang.dev" in name else name'
+# ── 2. The identity scrub (the 2026-12-19 rulings): every commit identity
+#      maps to "The Belay Authors <contact@belay-lang.dev>" — human and agent
+#      alike. The email callback covers author+committer emails (the private
+#      gmail and the agent-local email); the name callback covers the author/
+#      committer names (Dfg2/dfgoodfellow2 and the agent identity). ──
+EMAIL_CALLBACK='return b"contact@belay-lang.dev" if email in (b"contact@belay-lang.dev", b"agent@belay.local") else email'
+NAME_CALLBACK='return b"The Belay Authors" if name in (b"Dfg2", b"dfgoodfellow2", b"agent:implementation-specialist") else name'
 
 # ── 3. The path removals: the desk-drawer process files with no teaching
 #      value, per the ratified corrected scope [OWNER-CONFIRM (1)]. These are
@@ -137,9 +144,12 @@ echo "commits: before=$COMMITS_BEFORE after=$COMMITS_AFTER"
   echo "FAIL: the commit count changed — the filter dropped history." >&2; exit 1; }
 
 git log --all --format='%an%n%ae%n%cn%n%ce' | sort -u > "$WORK/identities-after.txt"
-if grep -q 'contact@belay-lang.dev' "$WORK/identities-after.txt"; then
-  echo "FAIL: the private gmail survives in %an/%ae/%cn/%ce (above)." >&2; exit 1; fi
-echo "identity fields: clean ($(wc -l < "$WORK/identities-after.txt") distinct identities remain)"
+if grep -qE 'dfgoodfellow2@gmail\.com|dfgoodfellow2|Dfg2|agent@belay\.local' "$WORK/identities-after.txt"; then
+  echo "FAIL: a private identity survives in %an/%ae/%cn/%ce (above)." >&2
+  grep -nE 'dfgoodfellow2@gmail\.com|dfgoodfellow2|Dfg2|agent@belay\.local' "$WORK/identities-after.txt" >&2
+  exit 1
+fi
+echo "identity fields: clean ($(wc -l < "$WORK/identities-after.txt") distinct identities — The Belay Authors only)"
 
 if git log --all --format=%B | grep -q 'contact@belay-lang.dev'; then
   echo "FAIL: the private gmail survives in commit messages." >&2; exit 1; fi
@@ -153,23 +163,21 @@ if [[ -n "$(git log --all --diff-filter=A --name-only --format= | grep -E 'lead-
   echo "FAIL: a desk-drawer path survived the removal list (above)." >&2; exit 1; fi
 echo "removed-path sweep: clean"
 
-# The tree sweep knows one legitimate-shape-but-unruled class: the repo's OWN
-# GitHub URL carries the private username in sitegen (the public repo
-# coordinates are an owner call, unruled as of 2026-12-19). It blocks green
-# like everything else, but names its own fix.
-if git grep -n 'github.com/dfgoodfellow2/belay-lang' HEAD -- ':!scripts' ':!.mailmap' >/dev/null 2>&1; then
-  echo "OWNER-CALL (blocks green): the repo's own GitHub URL carries the private" >&2
-  echo "  username — sitegen hardcodes github.com/dfgoodfellow2/belay-lang:" >&2
-  git grep -n 'github.com/dfgoodfellow2/belay-lang' HEAD -- ':!scripts' ':!.mailmap' >&2
-  echo "  Fix: once the owner rules the public repo coordinates, add a replace" >&2
-  echo "  rule 'github.com/dfgoodfellow2/belay-lang==><PUBLIC-REPO-URL>' to the" >&2
-  echo "  rules file in step 1 (placeholder already there, commented out)." >&2
-  SWEEP_OWNER_CALL=1
-fi
-if git grep -n 'dfgoodfellow2' HEAD -- ':!scripts' ':!.mailmap' >/dev/null 2>&1; then
+# The tree sweep. One class is RULED public (2026-12-19): the repo's OWN
+# GitHub URL github.com/dfgoodfellow2/belay-lang (sitegen) — public by nature
+# (the owner's coordinates ruling), the same exception as scrub-scan.sh's P2.
+# The scan-definition artifacts (scripts/, .mailmap, .github/workflows/) carry
+# the private strings by design to define the sweep, so they are OUT of the
+# sweep — same as scrub-scan.sh's surface rule. Anything else still fails loud.
+SURVIVING_USERNAME="$(git grep -n 'dfgoodfellow2' HEAD -- ':!scripts' ':!.mailmap' ':!.github/workflows' \
+  | grep -v 'github\.com/dfgoodfellow2/belay-lang' || true)"
+if [[ -n "$SURVIVING_USERNAME" ]]; then
   echo "FAIL: the private username survives in the filtered tree (above; outside" >&2
-  echo "      the scan-exempt recipe artifacts)." >&2; exit 1; fi
-echo "tree sweep: clean"
+  echo "      the scan-exempt recipe artifacts and the exempt public repo URL)." >&2
+  printf '%s\n' "$SURVIVING_USERNAME" >&2
+  exit 1
+fi
+echo "tree sweep: clean (the public repo URL github.com/dfgoodfellow2/belay-lang is the ruled exemption)"
 
 echo "sweep: run 'go build ./... && go test -count=1 ./...' in $WORK/clone before the flip — the filtered tree must stay green."
 
