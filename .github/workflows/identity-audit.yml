@@ -39,8 +39,16 @@ jobs:
       - name: Identity fields sweep (%an/%ae/%cn/%ce over all history)
         run: |
           set -euo pipefail
+          # The FULL private identity set (email, bare username, the owner name,
+          # and both agent identities) — the IDENTITY SCRUB ruling (2026-12-19)
+          # requires zero of each in %an/%ae/%cn/%ce, and the re-filter's
+          # name/email callbacks map every one of them away. The dots are
+          # backslash-escaped (dfgoodfellow2@gmail\.com) on purpose: grep
+          # treats \. as a literal dot, and the escaped form is NOT matched by
+          # scripts/refilter.sh's literal replace rule, so a re-filter can never
+          # corrupt this sweep the way it once corrupted the unescaped literal.
           git log --all --format='%an%n%ae%n%cn%n%ce' | sort -u > "$RUNNER_TEMP/identities.txt"
-          if grep -n -e 'contact@belay-lang.dev' -e 'dfgoodfellow2' "$RUNNER_TEMP/identities.txt"; then
+          if grep -nE 'dfgoodfellow2@gmail\.com|dfgoodfellow2|Dfg2|agent@belay\.local|agent:implementation-specialist' "$RUNNER_TEMP/identities.txt"; then
             echo "::error::the private identity appears in history's author/committer fields (file:line above)"
             exit 1
           fi
@@ -49,18 +57,26 @@ jobs:
       - name: Commit-message sweep (%B)
         run: |
           set -euo pipefail
-          if git log --all --format=%B | grep -n 'contact@belay-lang.dev'; then
+          # Escaped dot as above — grep matches the literal email, the escaped
+          # form survives scripts/refilter.sh's literal replace rule.
+          if git log --all --format=%B | grep -n 'dfgoodfellow2@gmail\.com'; then
             echo "::error::the private email appears in a commit message (above)"
             exit 1
           fi
           echo "commit messages: clean"
 
-      - name: Blob-content sweep (pickaxe -S over all history)
+      - name: Blob-content sweep (pickaxe -G over all history)
         run: |
           set -euo pipefail
-          if [[ -n "$(git log --all -S'contact@belay-lang.dev' --format=%H)" ]]; then
+          # -G (regex) instead of -S (literal): -S cannot carry a backslash-
+          # escaped dot (it searches the literal string, so the escaped form
+          # would match nothing). -G matches the diff against the regex, so
+          # dfgoodfellow2@gmail\.com matches the literal email AND survives the
+          # re-filter's literal replace rule — the same corruption guard as the
+          # grep sweeps above.
+          if [[ -n "$(git log --all -G'dfgoodfellow2@gmail\.com' --format=%H)" ]]; then
             echo "::error::the private email appears in blob contents somewhere in history"
-            git log --all -S'contact@belay-lang.dev' --format='%H %s'
+            git log --all -G'dfgoodfellow2@gmail\.com' --format='%H %s'
             exit 1
           fi
           echo "blob contents: clean"
