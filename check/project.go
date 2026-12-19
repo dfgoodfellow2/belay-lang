@@ -917,7 +917,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 		if pf.Result == nil {
 			continue
 		}
-		for i, d := range pf.decls {
+		for _, d := range pf.decls {
 			if d.fn == nil {
 				continue
 			}
@@ -926,7 +926,7 @@ func (p *Project) CallObligations(solver Solver) []ClaimResult {
 				continue
 			}
 			env := newFnEnv(d.fn)
-			env.callees = priorCallees(pf.decls, i)
+			env.callees = fileCallees(pf.decls)
 			for _, vc := range env.callVCs(d.fn.Body, summary.Calls, callees, methods) {
 				vc.File = pf.Name
 				res := evaluate(vc, solver, false)
@@ -952,10 +952,18 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 	callees := p.fnLikes()
 	fns := p.fnList()
 	methods := func(call Call) *FnLike { return methodContracts(p.Auth, call) }
-	// proven accumulates each function's PROVEN ensures claims as the walk
-	// passes them in declaration order — the same table the single-file Prove
-	// builds — so a caller's result VC may assume the guarantee a preceding
-	// same-file callee actually proved (stage A lane 2).
+	// The bounded fixpoint over the per-file declaration graphs (L3). Each
+	// fn's env.callees is its own file's FULL declaration table — a forward
+	// reference composes exactly like a preceding declaration — and the
+	// shared proven table feeds runProofFixpoint's re-evaluation rounds, so a
+	// caller converges onto the guarantees its same-file callees proved,
+	// regardless of source order.
+	//
+	// Cross-file composition stays OUT OF SCOPE: env.callees remains a
+	// per-file table, so a callee declared in another file contributes no
+	// result sort and no proven guarantee here; its requirement obligations
+	// are still decided (from the caller's own fragment) and its guarantees
+	// are not assumed. Documented limit.
 	proven := make(map[*FnLike]map[string]bool)
 	runloops := make(map[string]bool, len(p.Program.Runloops))
 	for _, rl := range p.Program.Runloops {
@@ -963,61 +971,93 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			runloops[rl.Name] = true
 		}
 	}
-
+	type fileJobs struct {
+		pf   *ProjectFile
+		jobs []fnProofJob
+	}
+	var groups []fileJobs
+	var jobs []fnProofJob
 	for _, pf := range p.Files {
 		if pf.Result == nil {
 			continue
 		}
-		for i, d := range pf.decls {
+		g := fileJobs{pf: pf}
+		fileTable := fileCallees(pf.decls)
+		for _, d := range pf.decls {
 			if d.fn == nil {
 				continue
 			}
-			env := newFnEnv(d.fn)
-			env.callees = priorCallees(pf.decls, i)
-			env.provenEnsures = proven
-			vcs := env.contractVCs()
-			if summary := summaryPtr(pf.Result.Summary, d.name); summary != nil {
-				vcs = append(vcs, env.callVCs(d.fn.Body, summary.Calls, callees, methods)...)
-			}
-			claims := make([]ClaimResult, 0, len(vcs))
-			for _, vc := range vcs {
-				vc.File = pf.Name
-				claim := evaluate(vc, solver, opts.Bitblast)
-				if vc.Kind == "call" {
-					claim.CrossFile = p.isCrossFile(pf.Name, claim.Callee)
-					if claim.CrossFile {
-						res.CrossFile = append(res.CrossFile, claim)
-						if rc, ok := p.findResolvedCall(pf.Name, claim.Function, claim.Callee, claim.Line, claim.Col); ok {
-							res.CrossFileCalls = append(res.CrossFileCalls, *rc)
-						} else {
-							res.CrossFileCalls = append(res.CrossFileCalls, ResolvedCall{
-								Caller: claim.Function,
-								File:   pf.Name,
-								Call:   Call{Function: claim.Function, Callee: claim.Callee, Line: claim.Line, Col: claim.Col},
-								Target: claim.Callee,
-							})
+			fn, file, summary := d.fn, pf.Name, summaryPtr(pf.Result.Summary, d.name)
+			jobs = append(jobs, fnProofJob{
+				fn:   fn,
+				file: file,
+				build: func() (*fnEnv, []*VC) {
+					env := newFnEnv(fn)
+					env.callees = fileTable
+					env.provenEnsures = proven
+					vcs := env.contractVCs()
+					if summary != nil {
+						vcs = append(vcs, env.callVCs(fn.Body, summary.Calls, callees, methods)...)
+					}
+					return env, vcs
+				},
+				finalize: func(claims []ClaimResult) []ClaimResult {
+					// The cross-file bookkeeping runs once, on the converged
+					// claims: intermediate fixpoint rounds must not append.
+					for i := range claims {
+						if claims[i].Kind != "call" {
+							continue
+						}
+						claims[i].CrossFile = p.isCrossFile(file, claims[i].Callee)
+						if claims[i].CrossFile {
+							res.CrossFile = append(res.CrossFile, claims[i])
+							if rc, ok := p.findResolvedCall(file, claims[i].Function, claims[i].Callee, claims[i].Line, claims[i].Col); ok {
+								res.CrossFileCalls = append(res.CrossFileCalls, *rc)
+							} else {
+								res.CrossFileCalls = append(res.CrossFileCalls, ResolvedCall{
+									Caller: claims[i].Function,
+									File:   file,
+									Call:   Call{Function: claims[i].Function, Callee: claims[i].Callee, Line: claims[i].Line, Col: claims[i].Col},
+									Target: claims[i].Callee,
+								})
+							}
 						}
 					}
-				}
-				claims = append(claims, claim)
+					return claims
+				},
+			})
+			g.jobs = append(g.jobs, jobs[len(jobs)-1])
+		}
+		groups = append(groups, g)
+	}
+	results := runProofFixpoint(jobs, proven, solver, opts.Bitblast)
+	// Assembly pass: re-walk the files in order, appending each file's
+	// converged fn claims before its loop-bound, contract, and field rows —
+	// exactly the order the declaration-order walk produced.
+	idx := 0
+	for _, g := range groups {
+		for range g.jobs {
+			claims := results[idx]
+			if jobs[idx].finalize != nil {
+				claims = jobs[idx].finalize(claims)
 			}
 			res.Claims = append(res.Claims, claims...)
-			recordProvenEnsures(proven, d.fn, claims)
+			idx++
 		}
 		// IT-2: the counted loop's derived `at_most` bound travels to the
 		// proof door as a contract claim with its check-time verdict.
-		res.Claims = appendLoopBoundClaims(res.Claims, pf.Result.Summary, pf.Name)
+		res.Claims = appendLoopBoundClaims(res.Claims, g.pf.Result.Summary, g.pf.Name)
 		// P9-PD-1: the proof door consumes the check-side ContractClaims that
 		// are not already fn/loop-bound VCs: the runloop induction rows and the
 		// builtin summary claims. The runloop rows are honestly UNKNOWN (the
 		// threaded state is opaque to the symbolic prover), which makes the
 		// "citation enforced at belay proof" text true: the claim now appears
 		// at the proof door with its verdict instead of vanishing.
-		res.Claims = append(res.Claims, checkContractClaims(pf, runloops)...)
+		res.Claims = append(res.Claims, checkContractClaims(g.pf, runloops)...)
 		// Field-claim advisories are INFO at check (a runtime guard enforces
 		// them). They surface at the proof door as honest UNKNOWN rows, so a
 		// reader sees the obligation rather than a missing claim.
-		res.Claims = append(res.Claims, fieldClaimAdvisories(pf)...)
+		res.Claims = append(res.Claims, fieldClaimAdvisories(g.pf)...)
 	}
 
 	// M18a: an impl method's obligations are the interface method's contracts
@@ -1028,13 +1068,15 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		if pf.Result == nil {
 			continue
 		}
-		for i, d := range pf.decls {
+		// The impl method's direct calls recover their result sort from the
+		// file's full fn declaration table — a forward reference recovers its
+		// sort exactly like a preceding declaration (cycles stay guarded by
+		// the seen-set in callResultSort).
+		callees := fileCallees(pf.decls)
+		for _, d := range pf.decls {
 			if d.impl == nil {
 				continue
 			}
-			// The impl method's direct calls recover their result sort from
-			// the same-file fn declarations preceding the impl declaration.
-			callees := priorCallees(pf.decls, i)
 			for j := range d.impl.Methods {
 				fn := p.implFn(d.impl, j, d.implSites)
 				if fn == nil {
@@ -1075,6 +1117,25 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 		res.Claims = append(res.Claims, ProveImplLawsWithAuth(solver, opts, p.Auth, userImpls)...)
 	}
 
+	// The conformance seam (L3 stage B): a law may bind fns from several
+	// files, so each fn maps to ITS OWN file's full declaration table — the
+	// same table its ensures VCs populated fnEnv.callees with. A call-bodied
+	// fn then recovers its result sort through the same sort-recovery path in
+	// the conformance VC as in its own contract proof; cross-file composition
+	// stays out of scope exactly as the fn fixpoint documents it.
+	fnCallees := make(map[*FnLike]map[string]*FnLike)
+	for _, pf := range p.Files {
+		if pf.Result == nil {
+			continue
+		}
+		table := fileCallees(pf.decls)
+		for _, d := range pf.decls {
+			if d.fn != nil {
+				fnCallees[d.fn] = table
+			}
+		}
+	}
+
 	for _, pf := range p.Files {
 		if pf.Result == nil {
 			continue
@@ -1083,7 +1144,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			if d.law == nil {
 				continue
 			}
-			report := proveLaw(pf.Name, d.law, d.site, fns, solver, opts.Bitblast, proven)
+			report := proveLaw(pf.Name, d.law, d.site, fns, solver, opts.Bitblast, proven, fnCallees)
 			res.Laws = append(res.Laws, report)
 			if report.Vacuous {
 				res.Vacuous++
@@ -1284,14 +1345,17 @@ func (p *Project) fnLikes() map[string]*FnLike {
 	return out
 }
 
-// priorCallees returns the same-file fn-like declarations that precede decl i
-// in source order: the direct-call sort-recovery table handed to each fnEnv.
-// Forward references stay opaque. A callee is only recoverable once its
-// declaration has been seen.
-func priorCallees(decls []declInfo, upto int) map[string]*FnLike {
+// fileCallees returns the file's FULL fn declaration table: every same-file
+// fn, declared before or after the caller. Direct calls recover their result
+// sort from this map regardless of source order — a forward reference composes
+// exactly like a preceding declaration. Cycles stay guarded by the seen-set in
+// callResultSort; callers in a cycle never gain a result sort or a proven
+// guarantee, so the trail stays honestly opaque. Cross-file callees are absent
+// by design: composition beyond the file is a documented limit (L3 fixpoint).
+func fileCallees(decls []declInfo) map[string]*FnLike {
 	out := make(map[string]*FnLike)
-	for i := 0; i < upto && i < len(decls); i++ {
-		if d := decls[i]; d.fn != nil && d.fn.Name != "" {
+	for _, d := range decls {
+		if d.fn != nil && d.fn.Name != "" {
 			out[d.fn.Name] = d.fn
 		}
 	}

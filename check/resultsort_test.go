@@ -89,21 +89,18 @@ func TestDirectCallResultSortRecovers(t *testing.T) {
 	}
 }
 
-// TestDirectCallSortForwardReferenceStaysOpaque pins the scope rule: a callee
-// declared AFTER the caller (or not declared at all) is unresolvable, so its
-// result sort stays opaque and the claim keeps the honest opaque-result skip —
-// no recovered-sort reason, no guessed sort.
+// TestDirectCallSortForwardReferenceStaysOpaque pins the honest-opaque rule
+// for a genuinely undeclared callee: with the L3 fixpoint a same-file forward
+// reference composes (pinned in proof_fixpoint_test.go), so an unresolvable
+// callee is one that is NOT declared anywhere. Its result sort stays opaque
+// and the claim keeps the honest opaque-result skip — no recovered-sort
+// reason, no guessed sort.
 func TestDirectCallSortForwardReferenceStaysOpaque(t *testing.T) {
 	requireZ3(t)
 	src := `fn forwarder(x: Int) -> Int
   ensures smt.ge(result,0)
 {
-  later(x)
-}
-
-fn later(x: Int) -> Int
-{
-  x
+  mystery(x)
 }
 `
 	normalized := ensureModule("test.belay", []byte(src))

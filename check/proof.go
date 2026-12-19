@@ -175,42 +175,62 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 	}
 	auth := authorityFor(f.Decls, syntax.DeclSites(src))
 	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
+	// The conformance seam (L3 stage B): every law-conformance VC recovers its
+	// subject fn's result sort through the SAME full same-file callee table the
+	// fn's own ensures VCs used, so a fn whose body is a call composes through
+	// the chain exactly like a body in the base fragment. In one file every fn
+	// shares the one table.
+	fnCallees := make(map[*FnLike]map[string]*FnLike, len(fns))
+	for _, fn := range fns {
+		fnCallees[fn] = callees
+	}
 
-	// prior accumulates the fn-like declarations that precede the caller in
-	// source order; it is the direct-call sort-recovery table for each fnEnv.
-	// Forward references stay opaque: a callee is only recoverable once its
-	// declaration has been seen. proven accumulates the same declarations'
-	// PROVEN ensures claims, so a caller's result VC may assume the guarantee
-	// its callee actually proved (stage A lane 2); a forward reference or an
-	// unproven callee contributes no assumption.
-	prior := make(map[string]*FnLike)
+	// The bounded fixpoint over the declaration graph (L3). Every fn sees the
+	// FULL same-file callee table — forward references included — and each fn
+	// is re-evaluated whenever the accumulated proven table has grown since
+	// its last evaluation. That is what makes proofs compose through the call
+	// chain: `top`'s result VC may assume `mid`'s PROVEN guarantee, which
+	// itself assumed `leaf`'s, so a forward-referencing chain converges to the
+	// same composed verdict a declaration-order chain gets. Convergence needs
+	// at most len(fns)+1 rounds (a reverse chain of depth k needs exactly
+	// k+1); a cycle converges immediately with every member honestly UNKNOWN,
+	// because a cycle member's own proof depends on itself and it never gains
+	// a PROVEN entry.
 	proven := make(map[*FnLike]map[string]bool)
+	jobs := make([]fnProofJob, 0, len(fns))
 	for _, d := range decls {
 		if d.fn == nil {
 			continue
 		}
-		env := newFnEnv(d.fn)
-		env.callees = prior
-		env.provenEnsures = proven
-		vcs := env.contractVCs()
-		if fs, ok := summary.Function(d.fn.Name); ok {
-			vcs = append(vcs, env.callVCs(d.fn.Body, fs.Calls, callees, methods)...)
-		}
-		claims := make([]ClaimResult, 0, len(vcs))
-		for _, vc := range vcs {
-			vc.File = res.File
-			claims = append(claims, evaluate(vc, solver, opts.Bitblast))
+		fn, file := d.fn, res.File
+		jobs = append(jobs, fnProofJob{
+			fn:   fn,
+			file: file,
+			build: func() (*fnEnv, []*VC) {
+				env := newFnEnv(fn)
+				env.callees = callees
+				env.provenEnsures = proven
+				vcs := env.contractVCs()
+				if fs, ok := summary.Function(fn.Name); ok {
+					vcs = append(vcs, env.callVCs(fn.Body, fs.Calls, callees, methods)...)
+				}
+				return env, vcs
+			},
+		})
+	}
+	results := runProofFixpoint(jobs, proven, solver, opts.Bitblast)
+	for i, claims := range results {
+		if jobs[i].finalize != nil {
+			claims = jobs[i].finalize(claims)
 		}
 		res.Claims = append(res.Claims, claims...)
-		recordProvenEnsures(proven, d.fn, claims)
-		prior[d.fn.Name] = d.fn
 	}
 
 	for _, d := range decls {
 		if d.law == nil {
 			continue
 		}
-		report := proveLaw(res.File, d.law, d.site, fns, solver, opts.Bitblast, proven)
+		report := proveLaw(res.File, d.law, d.site, fns, solver, opts.Bitblast, proven, fnCallees)
 		res.Laws = append(res.Laws, report)
 		if report.Vacuous {
 			res.Vacuous++
@@ -246,6 +266,83 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		}
 	}
 	return res
+}
+
+// fnProofJob is one function's proof work for the fixpoint. build produces the
+// fn's VCs fresh at every evaluation round: each round may assume newly proven
+// callees, so the encoding cannot be cached across rounds. finalize receives
+// the converged claims and returns the ones that reach the result — it is the
+// hook for callers with per-claim bookkeeping (the project's cross-file
+// rows); nil means identity.
+type fnProofJob struct {
+	fn       *FnLike
+	file     string
+	build    func() (*fnEnv, []*VC)
+	finalize func([]ClaimResult) []ClaimResult
+}
+
+// runProofFixpoint evaluates the jobs to a bounded fixpoint over the
+// declaration graph and returns each job's converged claims.
+//
+// Every round re-evaluates only the jobs whose evaluation last happened
+// before the accumulated proven table grew (a job with nothing new to assume
+// would return the verdict it already has). Progress is the table's total
+// entry count: recordProvenEnsures is monotone — it only adds entries — so
+// count equality implies content equality. The fixpoint stops when a full
+// round adds no new PROVEN entry, or at cap len(jobs)+1 rounds: a reverse
+// chain of depth k (top → ... → leaf declared last) needs exactly k+1 rounds,
+// so the cap is tight but sufficient. A cycle never adds a PROVEN entry (a
+// member's proof depends on itself), so it converges in one round with every
+// member honestly UNKNOWN.
+//
+// The shared proven table is the only channel between jobs: a caller's result
+// VC assumes exactly the guarantees its same-file callees have PROVEN so far,
+// through assumeCalleeEnsures. No verdict is ever guessed or synthesized.
+func runProofFixpoint(jobs []fnProofJob, proven map[*FnLike]map[string]bool, solver Solver, allowBitblast bool) [][]ClaimResult {
+	out := make([][]ClaimResult, len(jobs))
+	// lastEval is the proven-table size at each job's most recent evaluation;
+	// -1 marks a job that has not been evaluated yet.
+	lastEval := make([]int, len(jobs))
+	for i := range lastEval {
+		lastEval[i] = -1
+	}
+	rounds := len(jobs) + 1
+	for round := 0; round < rounds; round++ {
+		before := provenTableSize(proven)
+		for i := range jobs {
+			if lastEval[i] == provenTableSize(proven) {
+				// Nothing has been proven since this job's last evaluation;
+				// re-running it would reproduce the same verdicts.
+				continue
+			}
+			_, vcs := jobs[i].build()
+			claims := make([]ClaimResult, 0, len(vcs))
+			for _, vc := range vcs {
+				vc.File = jobs[i].file
+				claims = append(claims, evaluate(vc, solver, allowBitblast))
+			}
+			out[i] = claims
+			recordProvenEnsures(proven, jobs[i].fn, claims)
+			lastEval[i] = provenTableSize(proven)
+		}
+		if provenTableSize(proven) == before {
+			// A full round with no new PROVEN entry: the fixpoint is reached.
+			break
+		}
+	}
+	return out
+}
+
+// provenTableSize is the total number of PROVEN ensures entries across the
+// table. The table only ever grows (recordProvenEnsures is monotone), so
+// count equality implies content equality; it is the fixpoint's progress
+// measure.
+func provenTableSize(proven map[*FnLike]map[string]bool) int {
+	n := 0
+	for _, set := range proven {
+		n += len(set)
+	}
+	return n
 }
 
 // recordProvenEnsures records, under fn, every ensures claim this proof pass
@@ -313,9 +410,11 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 	auth := authorityFor(f.Decls, syntax.DeclSites(src))
 	methods := func(call Call) *FnLike { return methodContracts(auth, call) }
 	var out []ClaimResult
-	// prior is the same incremental same-file table as in Prove: only
-	// declarations preceding the caller recover a call result's sort.
-	prior := make(map[string]*FnLike)
+	// callees is the full same-file declaration table: a forward reference
+	// recovers its result sort exactly like a preceding declaration. No
+	// fixpoint is needed here — env.provenEnsures stays nil, and
+	// assumeCalleeEnsures no-ops on a nil table — because this seam returns
+	// only requirement obligations, which do not assume callee guarantees.
 	for _, d := range decls {
 		if d.fn == nil {
 			continue
@@ -323,13 +422,12 @@ func ProveCalls(src []byte, f *syntax.File, summary *Summary, solver Solver) []C
 		fs, ok := summary.Function(d.fn.Name)
 		if ok && len(fs.Calls) > 0 {
 			env := newFnEnv(d.fn)
-			env.callees = prior
+			env.callees = callees
 			for _, vc := range env.callVCs(d.fn.Body, fs.Calls, callees, methods) {
 				vc.File = "<src>"
 				out = append(out, evaluate(vc, solver, false))
 			}
 		}
-		prior[d.fn.Name] = d.fn
 	}
 	return out
 }
@@ -456,7 +554,14 @@ func needsBitblast(skips []Skip) bool {
 // the law is a translation-level law: it is decided directly, without a
 // function binding. That is how `len(a ++ b) == len(a) + len(b)` is PROVEN by
 // the len-concat rewrite (the structural lemma needs no subject and no search).
-func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver, allowBitblast bool, proven map[*FnLike]map[string]bool) LawReport {
+//
+// fnCallees maps each bound fn to the full declaration table of the file the fn
+// is declared in — the same table the fn's own ensures VCs populated
+// fnEnv.callees with. The conformance pass reads it so a subject fn whose body
+// is a direct call recovers its result sort exactly as it did when its own
+// contract was proven (L3: composition through the call chain, forward
+// references included); a nil entry falls back to the L1 opaque behavior.
+func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver, allowBitblast bool, proven map[*FnLike]map[string]bool, fnCallees map[*FnLike]map[string]*FnLike) LawReport {
 	report := LawReport{Name: law.Name, Line: site.Line, Col: site.Col}
 	targets, reason := lawTargets(fns, law)
 	if len(targets) == 0 {
@@ -489,7 +594,7 @@ func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnL
 		// must entail the law claim, and must never entail its negation. The
 		// fn's contracts, not its body, are the vocabulary under test.
 		if target.fn != nil {
-			report.Claims = append(report.Claims, conformanceClaims(file, law, site, target, proven, solver, allowBitblast)...)
+			report.Claims = append(report.Claims, conformanceClaims(file, law, site, target, proven, fnCallees[target.fn], solver, allowBitblast)...)
 		}
 	}
 	return report
@@ -681,6 +786,10 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 //   - the subject is the FUNCTION: `result` is declared at the fn's result
 //     sort (declResultSort, the same table the fn's own ensures VCs use), so
 //     the fn's guarantees encode against the constants they were proven over;
+//     the fn's file's FULL callee table is threaded in via callees, so a body
+//     that is a direct call recovers its sort through the same sort-recovery
+//     path the fn's own contract proof used — forward references included,
+//     with the seen-set in callResultSort still guarding cycles;
 //   - the assumptions are ONLY the fn's ensures claims already discharged
 //     PROVEN in this proof pass (the `proven` table, keyed "ensures " +
 //     canonical), each passed through the same guaranteeInstantiable /
@@ -694,7 +803,7 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 // the same VC with Goal replaced by `(not <claim.smt>)` — the explicit flip —
 // where UNSAT means assumptions ⊨ ¬claim, a genuine contradiction. The
 // returned string is the unguarded claim term query 2 negates.
-func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode, provenEnsures map[string]bool) (*VC, string) {
+func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode, provenEnsures map[string]bool, callees map[string]*FnLike) (*VC, string) {
 	c := newVCContextMode(mode)
 	fn := target.fn
 	bindings := make(map[string]term)
@@ -708,10 +817,16 @@ func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, targe
 			c.renameDisplay(t.smt, qname)
 		}
 	}
-	// The fn's result constant, at the sort its own ensures VCs used. Without
-	// it a guarantee citing `result` would encode against a name the lookup
-	// cannot resolve.
-	if s := newFnEnv(fn).declResultSort(fn, nil); s != sortOpaque {
+	// The fn's result constant, at the sort its own ensures VCs used. The
+	// fnEnv carries the fn's file's full callee table so declResultSort walks
+	// the body through the same call-result recovery the contract proof ran:
+	// a body that is a direct call (`fn mid ... { leaf(x) }`) resolves to the
+	// callee's sort instead of leaving `result` opaque. Without it the
+	// guarantee and the law claim both encode `result` as an opaque U constant
+	// and the entailment is undecided even in declaration order.
+	env := newFnEnv(fn)
+	env.callees = callees
+	if s := env.declResultSort(fn, nil); s != sortOpaque {
 		c.declareConst("result", "result", s)
 	}
 	lookup := func(name string) (term, bool) {
@@ -788,11 +903,16 @@ func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, targe
 //     claim — UNKNOWN, and advisory: it is never counted as a proof verdict
 //     and never becomes a diagnostic.
 //
+// callees is the subject fn's file's FULL declaration table (fileCallees),
+// threaded through to conformanceVC's result-sort recovery; a nil table
+// degrades honestly — a call-bodied fn's result stays opaque and the row
+// stays UNKNOWN — but never weakens a proven row.
+//
 // A binding with no `ensures` contracts at all is suppressed: L2's
 // vocabulary-only advisory already covers it, and a fn whose contracts are
 // merely unproven keeps its row (empty assumptions decide nothing) so the two
 // cases stay distinguishable.
-func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, proven map[*FnLike]map[string]bool, solver Solver, allowBitblast bool) []ClaimResult {
+func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, proven map[*FnLike]map[string]bool, callees map[string]*FnLike, solver Solver, allowBitblast bool) []ClaimResult {
 	fn := target.fn
 	hasEnsures := false
 	for _, ct := range fn.Contracts {
@@ -806,7 +926,7 @@ func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, t
 	}
 	var out []ClaimResult
 	for _, claim := range law.Claims {
-		vc, claimSMT := conformanceVC(file, law, site, target, claim, modeInt, proven[fn])
+		vc, claimSMT := conformanceVC(file, law, site, target, claim, modeInt, proven[fn], callees)
 		r := evaluate(vc, solver, allowBitblast)
 		if r.Verdict.Kind != VerdictProven && claimSMT != "" {
 			// Query 2: the same VC with the goal flipped explicitly. A sat

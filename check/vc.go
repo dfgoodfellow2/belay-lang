@@ -1851,20 +1851,24 @@ type fnEnv struct {
 	locals     []syntax.Stmt
 	hasResult  bool
 	result     syntax.BodyExpr
-	// callees holds the fn-like declarations that precede this function in its
-	// source file, by name. It is the sort-recovery table for direct calls: a
-	// call result whose sort cannot be read off the caller's fragment is
-	// recovered from the callee's declared body instead of becoming an
-	// untyped U constant. Callees outside the table (forward references,
-	// foreigns, cross-file names) stay opaque.
+	// callees holds the file's FULL fn declaration table, by name — every
+	// same-file fn, declared before or after the caller. It is the
+	// sort-recovery table for direct calls: a call result whose sort cannot
+	// be read off the caller's fragment is recovered from the callee's
+	// declared body instead of becoming an untyped U constant. Forward
+	// references compose exactly like preceding declarations. Callees
+	// outside the table (foreigns, cross-file names) stay opaque; a member
+	// of a call cycle never gains a sort and stays honestly opaque too.
 	callees map[string]*FnLike
-	// provenEnsures holds the ensures claims already discharged PROVEN in this
-	// proof pass, keyed by the callee declaration pointer with the claim texts
-	// ("ensures <canonical>") as the set. It is populated in declaration order
-	// as each function's contract VCs are decided, so a caller sees only the
-	// verdicts of callees that precede it; a forward reference (or an unproven
-	// callee) has no entry, and its guarantee is never assumed. This is the
-	// kata5 shape: a guarantee is proven per site and assumed where it is used.
+	// provenEnsures holds the ensures claims already discharged PROVEN in
+	// the proof pass's accumulated fixpoint table, keyed by the callee
+	// declaration pointer with the claim texts ("ensures <canonical>") as
+	// the set. runProofFixpoint re-evaluates in rounds, so a caller
+	// converges onto the guarantees its same-file callees proved regardless
+	// of source order; a callee with no entry (a cycle member, a not-yet-
+	// discharged claim, or an unproven contract) contributes nothing and
+	// its guarantee is never assumed. A guarantee is proven per site and
+	// assumed where it is used.
 	provenEnsures map[*FnLike]map[string]bool
 	requires   []syntax.VerbInstance
 	ensures    []syntax.VerbInstance
