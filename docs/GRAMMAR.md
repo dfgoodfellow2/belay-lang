@@ -621,6 +621,15 @@ Rules:
    is PROVEN with no function binding: both sides rewrite to the same length
    sum, a reflexive identity for the solver.
 
+**The call-result rule, stage 1: direct callees only.** At a call site, the
+callee's **proven** `ensures` is assumable about the returned value — one
+level, in-project direct callees only; an UNKNOWN or VIOLATED guarantee is
+never assumed. Proofs compose exactly one frame deep: a caller whose
+guarantee leans on its own callee's proven guarantee is PROVEN, but a
+grand-callee's guarantee does not reach the top call. Transitive closure
+(callee-of-callee composition) is future work and stays honestly UNKNOWN
+until it lands.
+
 ## M15 collections and comprehensions
 
 ```ebnf
