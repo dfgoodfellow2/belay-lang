@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
@@ -249,11 +250,25 @@ fn main(fs: FsCapability, out: PrintCapability) -> Bool
 	}
 }
 
-// TestRunRealFSGrantNeedsRoots pins that --fs-real is a grant over a declared
-// confinement: without a world that declares a root, there is nothing to be
-// granted and the run is refused.
+// TestRunRealFSGrantNeedsRoots pins the two-layer gate: --fs-real needs BOTH a
+// grant (standing or per-run) AND a declared confinement. Without a grant the
+// run is refused at the policy door; with a grant but no world that declares a
+// root, there is nothing to be granted and the run is still refused, one layer
+// deeper.
 func TestRunRealFSGrantNeedsRoots(t *testing.T) {
+	// Layer 1 — no grant: the shipped zero-grant policy refuses the flag
+	// outright, before roots are even consulted.
 	code, _, stderr := runCLI(t, "", "run", "--fs-real", fixture("run_demo.belay"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if list := decodeErrList(t, stderr); len(list) == 0 || list[0].Code != belayerr.EPolicy {
+		t.Fatalf("diagnostics = %v, want E_POLICY naming --fs-real", list)
+	}
+	// Layer 2 — grant, still no roots: the per-run token satisfies the policy
+	// tier and the run now fails one layer deeper at the E_WORLD door.
+	t.Setenv("BELAY_GRANTS", grantEnv("--fs-real", "ENV", time.Now().Add(time.Hour), "test"))
+	code, _, stderr = runCLI(t, "", "run", "--fs-real", fixture("run_demo.belay"))
 	if code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
 	}

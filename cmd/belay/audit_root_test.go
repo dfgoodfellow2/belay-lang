@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // withCwd runs fn with the process working directory set to dir, restoring it
@@ -68,7 +69,11 @@ func TestAuditSiblingGrantRefusedAcrossDoors(t *testing.T) {
 		t.Fatalf("test exit = %d, want 1 (stdout %q)", code, stdout)
 	}
 
-	// The explicit escape accepts the trusted-but-unaudited seam.
+	// The explicit escape accepts the trusted-but-unaudited seam. The shipped
+	// policy is zero-grant BY DESIGN, so the escape's own flag needs a
+	// local-tier per-run grant: the two-layer gate (a standing or per-run grant
+	// for the flag, then the flag's audit effect) holds at every tier.
+	t.Setenv("BELAY_GRANTS", grantEnv("--allow-unaudited-trusted", "ENV", time.Now().Add(time.Hour), "test"))
 	if code, _, stderr := runCLI(t, "", "check", "--allow-unaudited-trusted", path); code != 0 {
 		t.Fatalf("check --allow-unaudited-trusted exit = %d, want 0 (stderr %q)", code, stderr)
 	}
