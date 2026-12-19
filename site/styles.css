@@ -247,6 +247,37 @@ section h2 {
   font-size: 0.95rem;
 }
 
+/* ---------- the thesis is falsifiable ---------- */
+
+.falsifiable-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.85rem;
+}
+
+.falsifiable-list li {
+  padding-left: 1.15rem;
+  position: relative;
+}
+
+.falsifiable-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 0.42em;
+  height: 0.42em;
+  background-color: var(--mark);
+  -webkit-mask: url("assets/b-bracket-v2.svg") no-repeat center / contain;
+          mask: url("assets/b-bracket-v2.svg") no-repeat center / contain;
+}
+
+.falsifiable-list strong {
+  font-weight: 600;
+}
+
 /* ---------- links ---------- */
 
 .links-list {
