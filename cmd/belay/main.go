@@ -18,6 +18,10 @@
 //	                            built-in verb and primitive
 //	belay refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of
 //	                            rule and milestone citations in comments and docs
+//	belay diagnostics [--markdown | --check]  regenerate docs/DIAGNOSTICS.md, the
+//	                            generated E-code reference derived from the
+//	                            errors registry (codes, message templates,
+//	                            exit classes, hints)
 //
 // Parse, name, type, hole, proof, registry, runtime, and build diagnostics are
 // written as structured JSON to stderr so an agent can consume them directly.
@@ -105,6 +109,12 @@ Commands:
   refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of rule
                         and milestone citations in Go comments and docs/*.md;
                         --check verifies the committed file, --stdout prints it
+  diagnostics [--markdown | --stdout | --check] [--root DIR]
+                        regenerate docs/DIAGNOSTICS.md, the E-code reference
+                        derived from the errors registry: every stable code
+                        with its message template, exit class (0/1/2/3/4),
+                        and hints; a code without an exit-class row fails
+                        generation, so the reference cannot silently omit one
   build [--seed N] [--events FILE] [--foreign NAME=path]... [file] -o out
                         parse, check, lower to C, and compile a native binary
                         with cc/gcc/clang; the binary's output is
@@ -184,6 +194,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runVerbs(args[1:], stdout, stderr)
 	case "refs":
 		return runRefs(args[1:], stdout, stderr)
+	case "diagnostics":
+		return runDiagnostics(args[1:], stdout, stderr)
 	case "telemetry":
 		return runTelemetry(args[1:], stdout, stderr)
 	case "secrets":

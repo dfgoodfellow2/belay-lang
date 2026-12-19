@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3446** occurrences (Go comments and docs)
+- Citations: **3480** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -17,24 +17,24 @@ specification, and it is never hand-edited: change the source and run
 
 | Family | Tokens | Citations | In-repo |
 | --- | ---: | ---: | ---: |
-| Pillars and passes (P) | 11 | 160 | 5 |
-| Safety rules and sessions (S) | 4 | 88 | 3 |
+| Pillars and passes (P) | 11 | 161 | 5 |
+| Safety rules and sessions (S) | 4 | 90 | 3 |
 | Agent-first rules (A) | 2 | 32 | 2 |
-| Milestones (M) | 62 | 2198 | 56 |
+| Milestones (M) | 62 | 2221 | 56 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 74 | 3 |
 | Auth pack (AP) | 4 | 61 | 4 |
 | Scaffolder (SC) | 1 | 4 | 0 |
 | Map record keys (RK) | 1 | 11 | 1 |
-| Iteration arc (IT) | 5 | 166 | 5 |
+| Iteration arc (IT) | 5 | 170 | 5 |
 | Multi-file project (MF) | 4 | 48 | 4 |
 | Deployment transport (RUN) | 5 | 131 | 4 |
 | Trace pins (TP) | 3 | 34 | 1 |
-| Trust arc (TR) | 5 | 198 | 5 |
+| Trust arc (TR) | 5 | 201 | 5 |
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
-| Design decisions (D) | 24 | 130 | 0 |
-| **Total** | **151** | **3446** | **100** |
+| Design decisions (D) | 24 | 131 | 0 |
+| **Total** | **151** | **3480** | **100** |
 
 ## Index
 
@@ -45,7 +45,7 @@ collapsed only when the cited lines are consecutive.
 
 #### `P1`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -56,11 +56,11 @@ Cited at:
 
 #### `P2`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
-- `cmd/belay/main.go`: 817
+- `cmd/belay/main.go`: 829
 - `cmd/belay/policy_test.go`: 236
 - `docs/GRAMMAR.md`: 1696
 - `docs/HISTORY.md`: 3765
@@ -68,7 +68,7 @@ Cited at:
 
 #### `P3`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -80,7 +80,7 @@ Cited at:
 
 #### `P4`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -91,7 +91,7 @@ Cited at:
 
 #### `P6`
 
-In-repo: [docs/DATA-PLANE-AUDIT.md § P6-B2 mechanics verified and adopted](docs/DATA-PLANE-AUDIT.md#p6-b2-mechanics-verified-and-adopted)
+In-repo: [docs/DATA-PLANE-AUDIT.md § P6-B2 mechanics verified and adopted](DATA-PLANE-AUDIT.md#p6-b2-mechanics-verified-and-adopted)
 
 Cited at:
 
@@ -144,6 +144,7 @@ Cited at:
 - `construct/load.go`: 108, 256, 313, 476
 - `construct/packlaw_scope_test.go`: 12
 - `construct/program.go`: 292, 550
+- `docs/DIAGNOSTICS.md`: 1122
 - `errors/errors.go`: 464, 1576, 1596, 1609, 1779, 1797
 - `pack/pack.go`: 152
 - `pack/pack_test.go`: 466
@@ -206,7 +207,7 @@ Cited at:
 
 #### `S1`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -226,7 +227,7 @@ Cited at:
 
 #### `S2`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -239,11 +240,12 @@ Cited at:
 - `cmd/belay/m34_test.go`: 43
 - `cmd/belay/m42_grant_test.go`: 39
 - `cmd/belay/m43_verdict_test.go`: 12
-- `cmd/belay/main.go`: 434, 701, 745, 845
+- `cmd/belay/main.go`: 446, 713, 757, 857
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19
 - `cmd/belay/run.go`: 247, 526
 - `cmd/belay/run_test.go`: 222
+- `docs/DIAGNOSTICS.md`: 1345, 2251
 - `docs/GRAMMAR.md`: 1701, 1709, 1984, 2429, 2565, 2683, 3110, 4512, 4878, 5316, 5618
 - `docs/HISTORY.md`: 355, 539, 607, 685, 1093, 1394, 1396, 1434, 1670, 3770, 3778
 - `docs/RULES.md`: 35, 51, 72
@@ -251,7 +253,7 @@ Cited at:
 
 #### `S3`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -275,7 +277,7 @@ Cited at:
 
 #### `A1`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -293,7 +295,7 @@ Cited at:
 
 #### `A2`
 
-In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](docs/GRAMMAR.md#design-rules-the-distilled-book)
+In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#design-rules-the-distilled-book)
 
 Cited at:
 
@@ -308,7 +310,7 @@ Cited at:
 
 #### `M1`
 
-In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface syntax](docs/GRAMMAR.md#ambiguities-resolved-while-implementing-m1-surface-syntax)
+In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface syntax](GRAMMAR.md#ambiguities-resolved-while-implementing-m1-surface-syntax)
 
 Cited at:
 
@@ -359,8 +361,9 @@ Cited at:
 - `check/selfhost_test.go`: 24, 344
 - `check/summary.go`: 17
 - `check/vc.go`: 10, 158, 181, 838, 2537
-- `cmd/belay/main.go`: 28
+- `cmd/belay/main.go`: 32
 - `cmd/belay/run.go`: 110
+- `docs/DIAGNOSTICS.md`: 2104, 2120
 - `docs/GRAMMAR.md`: 2068, 3280
 - `docs/HISTORY.md`: 82, 2553, 2852, 2905, 3811
 - `errors/errors.go`: 53
@@ -391,6 +394,7 @@ Cited at:
 - `cmd/belay/run.go`: 484
 - `construct/interfaces.go`: 347
 - `construct/types.go`: 522
+- `docs/DIAGNOSTICS.md`: 646, 893
 - `docs/GRAMMAR.md`: 44, 308, 1138, 1840, 3279
 - `docs/HISTORY.md`: 60, 248, 2559, 2845, 3091, 3912
 - `errors/errors.go`: 82, 87
@@ -401,6 +405,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
+- `docs/DIAGNOSTICS.md`: 476
 - `docs/GRAMMAR.md`: 1870
 - `docs/HISTORY.md`: 3964
 - `errors/errors.go`: 72
@@ -410,7 +415,7 @@ Cited at:
 
 #### `M5a`
 
-In-repo: [docs/HISTORY.md § The sandboxed foreign harness (M5a)](docs/HISTORY.md#the-sandboxed-foreign-harness-m5a)
+In-repo: [docs/HISTORY.md § The sandboxed foreign harness (M5a)](HISTORY.md#the-sandboxed-foreign-harness-m5a)
 
 Cited at:
 
@@ -421,7 +426,7 @@ Cited at:
 
 #### `M5b`
 
-In-repo: [docs/HISTORY.md § belay build and the C backend (M5b)](docs/HISTORY.md#belay-build-and-the-c-backend-m5b)
+In-repo: [docs/HISTORY.md § belay build and the C backend (M5b)](HISTORY.md#belay-build-and-the-c-backend-m5b)
 
 Cited at:
 
@@ -431,7 +436,7 @@ Cited at:
 
 #### `M7`
 
-In-repo: [docs/GRAMMAR.md § M7 body rules (historical; branch forms retired by M9a)](docs/GRAMMAR.md#m7-body-rules-historical-branch-forms-retired-by-m9a)
+In-repo: [docs/GRAMMAR.md § M7 body rules (historical; branch forms retired by M9a)](GRAMMAR.md#m7-body-rules-historical-branch-forms-retired-by-m9a)
 
 Cited at:
 
@@ -445,7 +450,7 @@ Cited at:
 
 #### `M7.1`
 
-In-repo: [docs/GRAMMAR.md § What M7.1 deliberately did not do (historical)](docs/GRAMMAR.md#what-m71-deliberately-did-not-do-historical)
+In-repo: [docs/GRAMMAR.md § What M7.1 deliberately did not do (historical)](GRAMMAR.md#what-m71-deliberately-did-not-do-historical)
 
 Cited at:
 
@@ -455,7 +460,7 @@ Cited at:
 
 #### `M7.2`
 
-In-repo: [docs/GRAMMAR.md § What M7.1 deliberately did not do (historical)](docs/GRAMMAR.md#what-m71-deliberately-did-not-do-historical)
+In-repo: [docs/GRAMMAR.md § What M7.1 deliberately did not do (historical)](GRAMMAR.md#what-m71-deliberately-did-not-do-historical)
 
 Cited at:
 
@@ -483,7 +488,7 @@ Cited at:
 
 #### `M9`
 
-In-repo: [docs/GRAMMAR.md § M9a body grammar](docs/GRAMMAR.md#m9a-body-grammar)
+In-repo: [docs/GRAMMAR.md § M9a body grammar](GRAMMAR.md#m9a-body-grammar)
 
 Cited at:
 
@@ -494,7 +499,7 @@ Cited at:
 
 #### `M9a`
 
-In-repo: [docs/GRAMMAR.md § M9a body grammar](docs/GRAMMAR.md#m9a-body-grammar)
+In-repo: [docs/GRAMMAR.md § M9a body grammar](GRAMMAR.md#m9a-body-grammar)
 
 Cited at:
 
@@ -511,7 +516,7 @@ Cited at:
 
 #### `M9b`
 
-In-repo: [docs/GRAMMAR.md § M9b dispatch and migration](docs/GRAMMAR.md#m9b-dispatch-and-migration)
+In-repo: [docs/GRAMMAR.md § M9b dispatch and migration](GRAMMAR.md#m9b-dispatch-and-migration)
 
 Cited at:
 
@@ -521,7 +526,7 @@ Cited at:
 
 #### `M10`
 
-In-repo: [docs/GRAMMAR.md § M10 strings and builtin methods](docs/GRAMMAR.md#m10-strings-and-builtin-methods)
+In-repo: [docs/GRAMMAR.md § M10 strings and builtin methods](GRAMMAR.md#m10-strings-and-builtin-methods)
 
 Cited at:
 
@@ -540,7 +545,7 @@ Cited at:
 
 #### `M11`
 
-In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](docs/HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
+In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
 
 Cited at:
 
@@ -551,7 +556,7 @@ Cited at:
 
 #### `M12`
 
-In-repo: [docs/GRAMMAR.md § M12 law claim terms](docs/GRAMMAR.md#m12-law-claim-terms)
+In-repo: [docs/GRAMMAR.md § M12 law claim terms](GRAMMAR.md#m12-law-claim-terms)
 
 Cited at:
 
@@ -571,7 +576,7 @@ Cited at:
 
 #### `M13`
 
-In-repo: [docs/GRAMMAR.md § Operator precedence (pinned)](docs/GRAMMAR.md#operator-precedence-pinned)
+In-repo: [docs/GRAMMAR.md § Operator precedence (pinned)](GRAMMAR.md#operator-precedence-pinned)
 
 Cited at:
 
@@ -586,7 +591,7 @@ Cited at:
 
 #### `M14`
 
-In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](docs/GRAMMAR.md#m14a-user-defined-types-and-field-claims)
+In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](GRAMMAR.md#m14a-user-defined-types-and-field-claims)
 
 Cited at:
 
@@ -597,7 +602,7 @@ Cited at:
 
 #### `M14a`
 
-In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](docs/GRAMMAR.md#m14a-user-defined-types-and-field-claims)
+In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](GRAMMAR.md#m14a-user-defined-types-and-field-claims)
 
 Cited at:
 
@@ -608,6 +613,7 @@ Cited at:
 - `check/summary.go`: 63, 100
 - `check/types_test.go`: 29
 - `construct/decltypes.go`: 10
+- `docs/DIAGNOSTICS.md`: 199
 - `docs/GRAMMAR.md`: 309, 415, 422, 2994, 3164, 3266
 - `docs/HISTORY.md`: 102, 2289-2292, 2294-2297, 3490, 3656
 - `errors/errors.go`: 206
@@ -616,7 +622,7 @@ Cited at:
 
 #### `M14b`
 
-In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](docs/GRAMMAR.md#m14a-user-defined-types-and-field-claims)
+In-repo: [docs/GRAMMAR.md § M14a user-defined types and field claims](GRAMMAR.md#m14a-user-defined-types-and-field-claims)
 
 Cited at:
 
@@ -627,6 +633,7 @@ Cited at:
 - `check/summary.go`: 63
 - `check/types_test.go`: 268
 - `construct/dispatch.go`: 98
+- `docs/DIAGNOSTICS.md`: 199
 - `docs/GRAMMAR.md`: 3208, 3255
 - `docs/HISTORY.md`: 111, 116, 2293, 2298-2303, 3417, 3566, 3714
 - `errors/errors.go`: 206
@@ -638,7 +645,7 @@ Cited at:
 
 #### `M15`
 
-In-repo: [docs/GRAMMAR.md § M15 collections and comprehensions](docs/GRAMMAR.md#m15-collections-and-comprehensions)
+In-repo: [docs/GRAMMAR.md § M15 collections and comprehensions](GRAMMAR.md#m15-collections-and-comprehensions)
 
 Cited at:
 
@@ -658,7 +665,7 @@ Cited at:
 
 #### `M15.5`
 
-In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](docs/HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
+In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
 
 Cited at:
 
@@ -667,7 +674,7 @@ Cited at:
 
 #### `M16`
 
-In-repo: [docs/GRAMMAR.md § M16 Result and the error philosophy](docs/GRAMMAR.md#m16-result-and-the-error-philosophy)
+In-repo: [docs/GRAMMAR.md § M16 Result and the error philosophy](GRAMMAR.md#m16-result-and-the-error-philosophy)
 
 Cited at:
 
@@ -681,6 +688,7 @@ Cited at:
 - `check/result_test.go`: 10, 207, 241
 - `construct/decltypes.go`: 110
 - `construct/types.go`: 99
+- `docs/DIAGNOSTICS.md`: 1571
 - `docs/GRAMMAR.md`: 28, 415, 422, 693, 825, 2178, 2330, 2617, 3181, 3229
 - `docs/HISTORY.md`: 165, 825, 2313-2321, 3442, 3568, 3717
 - `errors/errors.go`: 216, 1317, 1323
@@ -697,7 +705,7 @@ Cited at:
 
 #### `M17`
 
-In-repo: [docs/GRAMMAR.md § M17 string interpolation, multi-line literals, and the method surface](docs/GRAMMAR.md#m17-string-interpolation-multi-line-literals-and-the-method-surface)
+In-repo: [docs/GRAMMAR.md § M17 string interpolation, multi-line literals, and the method surface](GRAMMAR.md#m17-string-interpolation-multi-line-literals-and-the-method-surface)
 
 Cited at:
 
@@ -708,7 +716,7 @@ Cited at:
 
 #### `M17.5`
 
-In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](docs/HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
+In-repo: [docs/HISTORY.md § Self-hosting boundary (M11, readable as of M17.5)](HISTORY.md#self-hosting-boundary-m11-readable-as-of-m175)
 
 Cited at:
 
@@ -717,7 +725,7 @@ Cited at:
 
 #### `M17a`
 
-In-repo: [docs/GRAMMAR.md § M17 string interpolation, multi-line literals, and the method surface](docs/GRAMMAR.md#m17-string-interpolation-multi-line-literals-and-the-method-surface)
+In-repo: [docs/GRAMMAR.md § M17 string interpolation, multi-line literals, and the method surface](GRAMMAR.md#m17-string-interpolation-multi-line-literals-and-the-method-surface)
 
 Cited at:
 
@@ -735,7 +743,7 @@ Cited at:
 
 #### `M17b`
 
-In-repo: [docs/GRAMMAR.md § M17b method surface](docs/GRAMMAR.md#m17b-method-surface)
+In-repo: [docs/GRAMMAR.md § M17b method surface](GRAMMAR.md#m17b-method-surface)
 
 Cited at:
 
@@ -754,7 +762,7 @@ Cited at:
 
 #### `M18`
 
-In-repo: [docs/GRAMMAR.md § M18a capability interfaces](docs/GRAMMAR.md#m18a-capability-interfaces)
+In-repo: [docs/GRAMMAR.md § M18a capability interfaces](GRAMMAR.md#m18a-capability-interfaces)
 
 Cited at:
 
@@ -762,7 +770,7 @@ Cited at:
 
 #### `M18a`
 
-In-repo: [docs/GRAMMAR.md § M18a capability interfaces](docs/GRAMMAR.md#m18a-capability-interfaces)
+In-repo: [docs/GRAMMAR.md § M18a capability interfaces](GRAMMAR.md#m18a-capability-interfaces)
 
 Cited at:
 
@@ -778,6 +786,7 @@ Cited at:
 - `cmd/belay/main_test.go`: 570
 - `construct/interfaces.go`: 12, 474, 813, 917
 - `construct/types.go`: 522
+- `docs/DIAGNOSTICS.md`: 721
 - `docs/GRAMMAR.md`: 40, 221, 1061, 1183, 1191, 1523, 1840, 1845, 2194, 2205
 - `docs/HISTORY.md`: 231, 257, 323, 2333-2340, 2487, 2489, 2631, 2651, 2838, 3141, 3193, 3443, 3536, 3542, 3673, 3910
 - `errors/errors.go`: 226, 2210
@@ -789,7 +798,7 @@ Cited at:
 
 #### `M18b`
 
-In-repo: [docs/GRAMMAR.md § M18b capability worlds](docs/GRAMMAR.md#m18b-capability-worlds)
+In-repo: [docs/GRAMMAR.md § M18b capability worlds](GRAMMAR.md#m18b-capability-worlds)
 
 Cited at:
 
@@ -798,6 +807,7 @@ Cited at:
 - `check/check.go`: 2885
 - `cmd/belay/main_test.go`: 1042
 - `cmd/belay/run.go`: 345
+- `docs/DIAGNOSTICS.md`: 2274
 - `docs/GRAMMAR.md`: 45, 72, 221, 1190, 1192, 1193, 1202
 - `docs/HISTORY.md`: 254, 269, 2341-2348, 2640, 2881, 2931, 3541, 3676, 3840
 - `errors/errors.go`: 230
@@ -812,7 +822,7 @@ Cited at:
 
 #### `M19`
 
-In-repo: [docs/GRAMMAR.md § M19 modules and visibility](docs/GRAMMAR.md#m19-modules-and-visibility)
+In-repo: [docs/GRAMMAR.md § M19 modules and visibility](GRAMMAR.md#m19-modules-and-visibility)
 
 Cited at:
 
@@ -825,6 +835,7 @@ Cited at:
 - `check/vc.go`: 2774
 - `cmd/belay/main_test.go`: 1470
 - `construct/program.go`: 19
+- `docs/DIAGNOSTICS.md`: 1405
 - `docs/GRAMMAR.md`: 49, 67-69, 222, 490, 1279, 1343, 1358, 1551, 2076
 - `docs/HISTORY.md`: 297, 307, 315, 377, 2224, 2350-2357, 3454, 3457, 3537, 3539, 3669
 - `errors/errors.go`: 238, 2466, 2479, 2492, 2504, 2516, 2532, 2549, 2566
@@ -840,7 +851,7 @@ Cited at:
 
 #### `M20`
 
-In-repo: [docs/GRAMMAR.md § M20 parametric verbs and functions](docs/GRAMMAR.md#m20-parametric-verbs-and-functions)
+In-repo: [docs/GRAMMAR.md § M20 parametric verbs and functions](GRAMMAR.md#m20-parametric-verbs-and-functions)
 
 Cited at:
 
@@ -874,7 +885,7 @@ Cited at:
 
 #### `M22`
 
-In-repo: [docs/GRAMMAR.md § M22 the soundness arc](docs/GRAMMAR.md#m22-the-soundness-arc)
+In-repo: [docs/GRAMMAR.md § M22 the soundness arc](GRAMMAR.md#m22-the-soundness-arc)
 
 Cited at:
 
@@ -906,7 +917,7 @@ Cited at:
 
 #### `M23`
 
-In-repo: [docs/GRAMMAR.md § M23 the tooling arc](docs/GRAMMAR.md#m23-the-tooling-arc)
+In-repo: [docs/GRAMMAR.md § M23 the tooling arc](GRAMMAR.md#m23-the-tooling-arc)
 
 Cited at:
 
@@ -919,7 +930,7 @@ Cited at:
 
 #### `M24`
 
-In-repo: [docs/GRAMMAR.md § M24 the cleanup batch](docs/GRAMMAR.md#m24-the-cleanup-batch)
+In-repo: [docs/GRAMMAR.md § M24 the cleanup batch](GRAMMAR.md#m24-the-cleanup-batch)
 
 Cited at:
 
@@ -930,6 +941,7 @@ Cited at:
 - `check/typename.go`: 11, 74
 - `check/valuecall.go`: 29
 - `check/worlds_test.go`: 109
+- `docs/DIAGNOSTICS.md`: 862, 2139
 - `docs/GRAMMAR.md`: 92, 149, 1112, 1521, 1918, 2096, 2098, 2153, 3272
 - `docs/HISTORY.md`: 387, 414, 3498, 3502
 - `errors/errors.go`: 247, 253
@@ -937,7 +949,7 @@ Cited at:
 
 #### `M25`
 
-In-repo: [docs/GRAMMAR.md § M25 Base condition verbs in value position](docs/GRAMMAR.md#m25-base-condition-verbs-in-value-position)
+In-repo: [docs/GRAMMAR.md § M25 Base condition verbs in value position](GRAMMAR.md#m25-base-condition-verbs-in-value-position)
 
 Cited at:
 
@@ -953,7 +965,7 @@ Cited at:
 
 #### `M26`
 
-In-repo: [docs/GRAMMAR.md § M26 the wave-2 fix arc](docs/GRAMMAR.md#m26-the-wave-2-fix-arc)
+In-repo: [docs/GRAMMAR.md § M26 the wave-2 fix arc](GRAMMAR.md#m26-the-wave-2-fix-arc)
 
 Cited at:
 
@@ -980,7 +992,7 @@ Cited at:
 - `check/vc.go`: 1202
 - `check/worlds_test.go`: 146
 - `check/z3_test.go`: 163
-- `cmd/belay/main.go`: 664
+- `cmd/belay/main.go`: 676
 - `cmd/belay/main_test.go`: 643, 658
 - `construct/dispatch.go`: 18
 - `construct/interfaces.go`: 474, 616, 916, 918
@@ -998,7 +1010,7 @@ Cited at:
 
 #### `M27`
 
-In-repo: [docs/GRAMMAR.md § M27 typed channels](docs/GRAMMAR.md#m27-typed-channels)
+In-repo: [docs/GRAMMAR.md § M27 typed channels](GRAMMAR.md#m27-typed-channels)
 
 Cited at:
 
@@ -1017,7 +1029,7 @@ Cited at:
 
 #### `M28`
 
-In-repo: [docs/GRAMMAR.md § M28a deterministic concurrency](docs/GRAMMAR.md#m28a-deterministic-concurrency)
+In-repo: [docs/GRAMMAR.md § M28a deterministic concurrency](GRAMMAR.md#m28a-deterministic-concurrency)
 
 Cited at:
 
@@ -1027,7 +1039,7 @@ Cited at:
 
 #### `M28a`
 
-In-repo: [docs/GRAMMAR.md § M28a deterministic concurrency](docs/GRAMMAR.md#m28a-deterministic-concurrency)
+In-repo: [docs/GRAMMAR.md § M28a deterministic concurrency](GRAMMAR.md#m28a-deterministic-concurrency)
 
 Cited at:
 
@@ -1035,6 +1047,7 @@ Cited at:
 - `backend/emit.go`: 144
 - `check/check.go`: 2957, 3288, 3294, 3304
 - `construct/types.go`: 160, 164
+- `docs/DIAGNOSTICS.md`: 376
 - `docs/GRAMMAR.md`: 2342, 2369, 2373, 2384, 2386, 2539, 2545, 2711
 - `docs/HISTORY.md`: 505, 519, 521, 528, 530, 588, 690, 2405-2411, 3413, 3416, 3442, 3471, 3476, 3477, 3564, 3573, 3574, 3577, 3581, 3589
 - `errors/errors.go`: 261
@@ -1047,7 +1060,7 @@ Cited at:
 
 #### `M28b`
 
-In-repo: [docs/GRAMMAR.md § M28b real-fs worlds: declared roots](docs/GRAMMAR.md#m28b-real-fs-worlds-declared-roots)
+In-repo: [docs/GRAMMAR.md § M28b real-fs worlds: declared roots](GRAMMAR.md#m28b-real-fs-worlds-declared-roots)
 
 Cited at:
 
@@ -1058,6 +1071,7 @@ Cited at:
 - `cmd/belay/secrets_unlock_test.go`: 41
 - `cmd/belay/serve.go`: 534
 - `construct/worlds.go`: 26
+- `docs/DIAGNOSTICS.md`: 561
 - `docs/GRAMMAR.md`: 72, 1214, 1229, 1276, 1997, 2389, 2536, 2541, 2543, 2609, 2628, 2923
 - `docs/HISTORY.md`: 49, 469, 586, 590, 592, 637, 640, 903, 2345, 2412-2417, 2446, 3415, 3416, 3591, 3601, 3626
 - `errors/errors.go`: 265, 970
@@ -1074,7 +1088,7 @@ Cited at:
 
 #### `M29`
 
-In-repo: [docs/GRAMMAR.md § M29 belay test](docs/GRAMMAR.md#m29-belay-test)
+In-repo: [docs/GRAMMAR.md § M29 belay test](GRAMMAR.md#m29-belay-test)
 
 Cited at:
 
@@ -1085,7 +1099,7 @@ Cited at:
 
 #### `M30`
 
-In-repo: [docs/GRAMMAR.md § M30 the wave-3 fix arc: one gate, three doors](docs/GRAMMAR.md#m30-the-wave-3-fix-arc-one-gate-three-doors)
+In-repo: [docs/GRAMMAR.md § M30 the wave-3 fix arc: one gate, three doors](GRAMMAR.md#m30-the-wave-3-fix-arc-one-gate-three-doors)
 
 Cited at:
 
@@ -1117,7 +1131,7 @@ Cited at:
 
 #### `M31`
 
-In-repo: [docs/GRAMMAR.md § M31 the ergonomic slice](docs/GRAMMAR.md#m31-the-ergonomic-slice)
+In-repo: [docs/GRAMMAR.md § M31 the ergonomic slice](GRAMMAR.md#m31-the-ergonomic-slice)
 
 Cited at:
 
@@ -1148,11 +1162,11 @@ Cited at:
 
 #### `M32`
 
-In-repo: [docs/GRAMMAR.md § M32 OS-level confinement: Landlock foreigns and openat2 real fs](docs/GRAMMAR.md#m32-os-level-confinement-landlock-foreigns-and-openat2-real-fs)
+In-repo: [docs/GRAMMAR.md § M32 OS-level confinement: Landlock foreigns and openat2 real fs](GRAMMAR.md#m32-os-level-confinement-landlock-foreigns-and-openat2-real-fs)
 
 Cited at:
 
-- `cmd/belay/main.go`: 135
+- `cmd/belay/main.go`: 145
 - `cmd/belay/shim_test.go`: 11
 - `docs/GRAMMAR.md`: 1986, 1987, 1997, 2244, 2879, 2881, 2888, 2924, 4434
 - `docs/HISTORY.md`: 465, 469, 626, 630, 804, 868, 870, 915, 2443-2449, 3362, 3363, 3604, 3606, 3609, 3611, 3622, 3624, 3626, 3633
@@ -1170,7 +1184,7 @@ Cited at:
 
 #### `M33`
 
-In-repo: [docs/GRAMMAR.md § M33 the work list and caller-context proofs](docs/GRAMMAR.md#m33-the-work-list-and-caller-context-proofs)
+In-repo: [docs/GRAMMAR.md § M33 the work list and caller-context proofs](GRAMMAR.md#m33-the-work-list-and-caller-context-proofs)
 
 Cited at:
 
@@ -1185,7 +1199,7 @@ Cited at:
 - `check/types_test.go`: 40, 364, 382, 403
 - `cmd/belay/m34_test.go`: 74
 - `cmd/belay/m40_discharge_test.go`: 30, 74
-- `cmd/belay/main.go`: 553, 564, 600
+- `cmd/belay/main.go`: 565, 576, 612
 - `cmd/belay/main_test.go`: 1149, 1170, 1238, 1336, 1363
 - `docs/GRAMMAR.md`: 2968, 2970, 3016, 3034, 3059, 3090, 3160, 3203, 5394
 - `docs/HISTORY.md`: 930, 932, 939, 987, 1071, 1101, 2450-2453, 2457-2459, 3307, 3520, 3641
@@ -1194,7 +1208,7 @@ Cited at:
 
 #### `M34`
 
-In-repo: [docs/GRAMMAR.md § M34 the discharge rule is enforced at every call site](docs/GRAMMAR.md#m34-the-discharge-rule-is-enforced-at-every-call-site)
+In-repo: [docs/GRAMMAR.md § M34 the discharge rule is enforced at every call site](GRAMMAR.md#m34-the-discharge-rule-is-enforced-at-every-call-site)
 
 Cited at:
 
@@ -1207,7 +1221,7 @@ Cited at:
 - `cmd/belay/build.go`: 98
 - `cmd/belay/gate.go`: 21, 44
 - `cmd/belay/m40_discharge_test.go`: 29
-- `cmd/belay/main.go`: 239
+- `cmd/belay/main.go`: 251
 - `cmd/belay/test.go`: 107
 - `docs/GRAMMAR.md`: 1775, 1779, 2705, 3017, 3050, 3061, 3078, 3108, 3119, 3121, 3149, 5260, 5291
 - `docs/HISTORY.md`: 1005, 1008, 1010, 1069, 1072, 1084, 1092, 1403, 1638, 2260, 2453-2456, 3802
@@ -1215,7 +1229,7 @@ Cited at:
 
 #### `M36`
 
-In-repo: [docs/GRAMMAR.md § M36a identity types](docs/GRAMMAR.md#m36a-identity-types)
+In-repo: [docs/GRAMMAR.md § M36a identity types](GRAMMAR.md#m36a-identity-types)
 
 Cited at:
 
@@ -1224,7 +1238,7 @@ Cited at:
 
 #### `M36a`
 
-In-repo: [docs/GRAMMAR.md § M36a identity types](docs/GRAMMAR.md#m36a-identity-types)
+In-repo: [docs/GRAMMAR.md § M36a identity types](GRAMMAR.md#m36a-identity-types)
 
 Cited at:
 
@@ -1243,6 +1257,7 @@ Cited at:
 - `cmd/belay/run_test.go`: 281
 - `construct/interfaces.go`: 24, 83, 431, 465
 - `construct/roles.go`: 5
+- `docs/DIAGNOSTICS.md`: 701, 915, 1861, 1945
 - `docs/GRAMMAR.md`: 2267, 2268, 3298, 3325, 3332, 3349, 3373
 - `docs/HISTORY.md`: 1218
 - `errors/errors.go`: 289, 298, 302, 309, 2353, 2423, 2459
@@ -1259,7 +1274,7 @@ Cited at:
 
 #### `M36b`
 
-In-repo: [docs/GRAMMAR.md § M36b scoped authority, the blanket, and CSRF-by-type](docs/GRAMMAR.md#m36b-scoped-authority-the-blanket-and-csrf-by-type)
+In-repo: [docs/GRAMMAR.md § M36b scoped authority, the blanket, and CSRF-by-type](GRAMMAR.md#m36b-scoped-authority-the-blanket-and-csrf-by-type)
 
 Cited at:
 
@@ -1275,6 +1290,7 @@ Cited at:
 - `cmd/belay/run_test.go`: 41
 - `construct/interfaces.go`: 471, 488
 - `construct/scope.go`: 9
+- `docs/DIAGNOSTICS.md`: 1861, 1945
 - `docs/GRAMMAR.md`: 3303, 3313, 3332, 3340, 3349, 3360, 3370, 3371, 3470, 3472, 4804, 5322
 - `docs/HISTORY.md`: 1153, 1164-1175, 1209, 1498, 3212
 - `errors/errors.go`: 302, 309, 2401, 2424, 2460
@@ -1292,7 +1308,7 @@ Cited at:
 
 #### `M36c`
 
-In-repo: [docs/GRAMMAR.md § M36c the production auth foreign](docs/GRAMMAR.md#m36c-the-production-auth-foreign)
+In-repo: [docs/GRAMMAR.md § M36c the production auth foreign](GRAMMAR.md#m36c-the-production-auth-foreign)
 
 Cited at:
 
@@ -1311,7 +1327,7 @@ Cited at:
 
 #### `M37`
 
-In-repo: [docs/HISTORY.md § Status: M37 (the audit remediation)](docs/HISTORY.md#status-m37-the-audit-remediation)
+In-repo: [docs/HISTORY.md § Status: M37 (the audit remediation)](HISTORY.md#status-m37-the-audit-remediation)
 
 Cited at:
 
@@ -1332,7 +1348,7 @@ Cited at:
 
 #### `M38`
 
-In-repo: [docs/AUTH-AUDIT.md § Constraints on the Verify boundary (M38)](docs/AUTH-AUDIT.md#constraints-on-the-verify-boundary-m38)
+In-repo: [docs/AUTH-AUDIT.md § Constraints on the Verify boundary (M38)](AUTH-AUDIT.md#constraints-on-the-verify-boundary-m38)
 
 Cited at:
 
@@ -1343,7 +1359,7 @@ Cited at:
 
 #### `M39`
 
-In-repo: [docs/GRAMMAR.md § M39 the policy file (human grants are files, not flags)](docs/GRAMMAR.md#m39-the-policy-file-human-grants-are-files-not-flags)
+In-repo: [docs/GRAMMAR.md § M39 the policy file (human grants are files, not flags)](GRAMMAR.md#m39-the-policy-file-human-grants-are-files-not-flags)
 
 Cited at:
 
@@ -1354,18 +1370,19 @@ Cited at:
 - `check/policy.go`: 14
 - `cmd/auth-core/main.go`: 83
 - `cmd/auth-core/main_test.go`: 13
-- `cmd/belay/main.go`: 434, 701, 817
+- `cmd/belay/main.go`: 446, 713, 829
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19, 236
 - `cmd/belay/run.go`: 247, 526
 - `cmd/belay/run_test.go`: 207, 222, 240
+- `docs/DIAGNOSTICS.md`: 1345
 - `docs/GRAMMAR.md`: 1709, 1715, 4903, 5190, 5192, 5432, 5661
 - `docs/HISTORY.md`: 1391, 1393, 1400-1411, 2908, 3358, 3379, 3510, 3778, 3784
 - `errors/errors.go`: 280, 1358
 
 #### `M39b`
 
-In-repo: [docs/GRAMMAR.md § M39 the policy file (human grants are files, not flags)](docs/GRAMMAR.md#m39-the-policy-file-human-grants-are-files-not-flags)
+In-repo: [docs/GRAMMAR.md § M39 the policy file (human grants are files, not flags)](GRAMMAR.md#m39-the-policy-file-human-grants-are-files-not-flags)
 
 Cited at:
 
@@ -1374,7 +1391,7 @@ Cited at:
 
 #### `M40`
 
-In-repo: [docs/GRAMMAR.md § M40 the trust root is bounded by the repository (final)](docs/GRAMMAR.md#m40-the-trust-root-is-bounded-by-the-repository-final)
+In-repo: [docs/GRAMMAR.md § M40 the trust root is bounded by the repository (final)](GRAMMAR.md#m40-the-trust-root-is-bounded-by-the-repository-final)
 
 Cited at:
 
@@ -1404,7 +1421,7 @@ Cited at:
 
 #### `M41`
 
-In-repo: [docs/GRAMMAR.md § M34 the discharge rule is enforced at every call site](docs/GRAMMAR.md#m34-the-discharge-rule-is-enforced-at-every-call-site)
+In-repo: [docs/GRAMMAR.md § M34 the discharge rule is enforced at every call site](GRAMMAR.md#m34-the-discharge-rule-is-enforced-at-every-call-site)
 
 Cited at:
 
@@ -1413,7 +1430,7 @@ Cited at:
 
 #### `M42`
 
-In-repo: [docs/GRAMMAR.md § M42 the request artifact: authority needs are legible](docs/GRAMMAR.md#m42-the-request-artifact-authority-needs-are-legible)
+In-repo: [docs/GRAMMAR.md § M42 the request artifact: authority needs are legible](GRAMMAR.md#m42-the-request-artifact-authority-needs-are-legible)
 
 Cited at:
 
@@ -1424,7 +1441,7 @@ Cited at:
 - `check/headline.go`: 11
 - `check/obligations.go`: 37, 62, 181
 - `check/policy.go`: 78, 196
-- `cmd/belay/main.go`: 462, 526, 532
+- `cmd/belay/main.go`: 474, 538, 544
 - `cmd/belay/main_test.go`: 1218
 - `cmd/belay/policy.go`: 21, 48
 - `cmd/belay/run.go`: 514
@@ -1437,11 +1454,12 @@ Cited at:
 
 #### `M43`
 
-In-repo: [docs/GRAMMAR.md § M43 the ledger is structural and the verdict is content-bound](docs/GRAMMAR.md#m43-the-ledger-is-structural-and-the-verdict-is-content-bound)
+In-repo: [docs/GRAMMAR.md § M43 the ledger is structural and the verdict is content-bound](GRAMMAR.md#m43-the-ledger-is-structural-and-the-verdict-is-content-bound)
 
 Cited at:
 
-- `cmd/belay/main.go`: 745, 845
+- `cmd/belay/main.go`: 757, 857
+- `docs/DIAGNOSTICS.md`: 2251
 - `docs/GRAMMAR.md`: 1740, 5610, 5612, 5617, 5756
 - `docs/HISTORY.md`: 1628, 1630, 1635-1640
 - `errors/errors.go`: 313, 1394
@@ -1449,11 +1467,11 @@ Cited at:
 
 #### `M44`
 
-In-repo: [docs/GRAMMAR.md § Status: M44 (telemetry — the tool that checks everything sends nothing)](docs/GRAMMAR.md#status-m44-telemetry--the-tool-that-checks-everything-sends-nothing)
+In-repo: [docs/GRAMMAR.md § Status: M44 (telemetry — the tool that checks everything sends nothing)](GRAMMAR.md#status-m44-telemetry--the-tool-that-checks-everything-sends-nothing)
 
 Cited at:
 
-- `cmd/belay/main.go`: 152
+- `cmd/belay/main.go`: 162
 - `cmd/belay/new.go`: 35
 - `cmd/belay/run.go`: 127
 - `cmd/belay/serve.go`: 141, 1020
@@ -1466,7 +1484,7 @@ Cited at:
 
 #### `TF-1`
 
-In-repo: [docs/DATA-PLANE-AUDIT.md § The typed foreign seam (TF-1..TF-3)](docs/DATA-PLANE-AUDIT.md#the-typed-foreign-seam-tf-1tf-3)
+In-repo: [docs/DATA-PLANE-AUDIT.md § The typed foreign seam (TF-1..TF-3)](DATA-PLANE-AUDIT.md#the-typed-foreign-seam-tf-1tf-3)
 
 Cited at:
 
@@ -1482,7 +1500,7 @@ Cited at:
 
 #### `TF-2`
 
-In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface syntax](docs/GRAMMAR.md#ambiguities-resolved-while-implementing-m1-surface-syntax)
+In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface syntax](GRAMMAR.md#ambiguities-resolved-while-implementing-m1-surface-syntax)
 
 Cited at:
 
@@ -1501,7 +1519,7 @@ Cited at:
 
 #### `TF-3`
 
-In-repo: [docs/DATA-PLANE-AUDIT.md § The typed foreign seam (TF-1..TF-3)](docs/DATA-PLANE-AUDIT.md#the-typed-foreign-seam-tf-1tf-3)
+In-repo: [docs/DATA-PLANE-AUDIT.md § The typed foreign seam (TF-1..TF-3)](DATA-PLANE-AUDIT.md#the-typed-foreign-seam-tf-1tf-3)
 
 Cited at:
 
@@ -1510,7 +1528,7 @@ Cited at:
 
 #### `TF-4`
 
-In-repo: [docs/GRAMMAR.md § NT-1: Decimal<scale> — exact fixed point, type-level scale](docs/GRAMMAR.md#nt-1-decimalscale--exact-fixed-point-type-level-scale)
+In-repo: [docs/GRAMMAR.md § NT-1: Decimal<scale> — exact fixed point, type-level scale](GRAMMAR.md#nt-1-decimalscale--exact-fixed-point-type-level-scale)
 
 Cited at:
 
@@ -1527,7 +1545,7 @@ Cited at:
 
 #### `NET-1`
 
-In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](docs/GRAMMAR.md#net-1-the-net-capability-the-host-scope)
+In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](GRAMMAR.md#net-1-the-net-capability-the-host-scope)
 
 Cited at:
 
@@ -1557,7 +1575,7 @@ Cited at:
 
 #### `NET-2`
 
-In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](docs/GRAMMAR.md#net-1-the-net-capability-the-host-scope)
+In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](GRAMMAR.md#net-1-the-net-capability-the-host-scope)
 
 Cited at:
 
@@ -1575,7 +1593,7 @@ Cited at:
 
 #### `NET-3`
 
-In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](docs/GRAMMAR.md#net-1-the-net-capability-the-host-scope)
+In-repo: [docs/GRAMMAR.md § NET-1 the net capability (the host scope)](GRAMMAR.md#net-1-the-net-capability-the-host-scope)
 
 Cited at:
 
@@ -1597,12 +1615,12 @@ Cited at:
 
 #### `AP-1`
 
-In-repo: [docs/GRAMMAR.md § The kernel session store (AP-1)](docs/GRAMMAR.md#the-kernel-session-store-ap-1)
+In-repo: [docs/GRAMMAR.md § The kernel session store (AP-1)](GRAMMAR.md#the-kernel-session-store-ap-1)
 
 Cited at:
 
 - `backend/asan_session_test.go`: 3
-- `docs/GRAMMAR.md`: 4972, 5003, 6757
+- `docs/GRAMMAR.md`: 4972, 5003, 6759
 - `interp/gym.go`: 124
 - `interp/identity.go`: 360
 - `interp/session_ap1_test.go`: 32, 59, 75, 89, 107, 117, 130
@@ -1610,7 +1628,7 @@ Cited at:
 
 #### `AP-2`
 
-In-repo: [docs/GRAMMAR.md § The named limitation — CLOSED (AP-2)](docs/GRAMMAR.md#the-named-limitation--closed-ap-2)
+In-repo: [docs/GRAMMAR.md § The named limitation — CLOSED (AP-2)](GRAMMAR.md#the-named-limitation--closed-ap-2)
 
 Cited at:
 
@@ -1621,7 +1639,7 @@ Cited at:
 - `backend/serve_parity_test.go`: 11
 - `backend/verify_parity_test.go`: 3
 - `cmd/auth-core/main.go`: 111
-- `docs/GRAMMAR.md`: 3377, 3380, 3392, 5007, 6732, 6741, 6780
+- `docs/GRAMMAR.md`: 3377, 3380, 3392, 5007, 6734, 6743, 6782
 - `docs/HISTORY.md`: 2156
 - `docs/SKILLS.md`: 224
 - `interp/authcore_mint_test.go`: 5
@@ -1633,13 +1651,13 @@ Cited at:
 
 #### `AP-3`
 
-In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)](docs/GRAMMAR.md#the-lifecycle-verbs-and-the-freshness-window-ap-3)
+In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)](GRAMMAR.md#the-lifecycle-verbs-and-the-freshness-window-ap-3)
 
 Cited at:
 
 - `backend/identity_ap3_test.go`: 3
 - `backend/route_emit.go`: 99
-- `docs/GRAMMAR.md`: 5007, 5011, 5013, 6768, 6770
+- `docs/GRAMMAR.md`: 5007, 5011, 5013, 6770, 6772
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3
 - `interp/identity.go`: 179, 190
@@ -1650,7 +1668,7 @@ Cited at:
 
 #### `AP-4`
 
-In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)](docs/GRAMMAR.md#the-lifecycle-verbs-and-the-freshness-window-ap-3)
+In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)](GRAMMAR.md#the-lifecycle-verbs-and-the-freshness-window-ap-3)
 
 Cited at:
 
@@ -1675,7 +1693,7 @@ Cited at:
 
 #### `RK-1`
 
-In-repo: [docs/GRAMMAR.md § M15 collections and comprehensions](docs/GRAMMAR.md#m15-collections-and-comprehensions)
+In-repo: [docs/GRAMMAR.md § M15 collections and comprehensions](GRAMMAR.md#m15-collections-and-comprehensions)
 
 Cited at:
 
@@ -1690,7 +1708,7 @@ Cited at:
 
 #### `IT-1`
 
-In-repo: [docs/GRAMMAR.md § IT-1 the collection loop (the default iteration shape)](docs/GRAMMAR.md#it-1-the-collection-loop-the-default-iteration-shape)
+In-repo: [docs/GRAMMAR.md § IT-1 the collection loop (the default iteration shape)](GRAMMAR.md#it-1-the-collection-loop-the-default-iteration-shape)
 
 Cited at:
 
@@ -1698,6 +1716,7 @@ Cited at:
 - `backend/loop_test.go`: 16
 - `check/check.go`: 924
 - `check/loop_test.go`: 10, 128, 130
+- `docs/DIAGNOSTICS.md`: 769, 816
 - `docs/GRAMMAR.md`: 5786, 6037
 - `docs/HISTORY.md`: 1757, 1813, 2856
 - `errors/errors.go`: 346, 353, 882, 895
@@ -1709,7 +1728,7 @@ Cited at:
 
 #### `IT-2`
 
-In-repo: [docs/GRAMMAR.md § IT-2 the counted loop's bound (at_most is the contract)](docs/GRAMMAR.md#it-2-the-counted-loops-bound-at_most-is-the-contract)
+In-repo: [docs/GRAMMAR.md § IT-2 the counted loop's bound (at_most is the contract)](GRAMMAR.md#it-2-the-counted-loops-bound-at_most-is-the-contract)
 
 Cited at:
 
@@ -1720,6 +1739,7 @@ Cited at:
 - `check/project.go`: 1047
 - `check/proof.go`: 121, 244
 - `check/summary.go`: 117, 128
+- `docs/DIAGNOSTICS.md`: 838
 - `docs/GRAMMAR.md`: 5797, 6038
 - `docs/HISTORY.md`: 1755, 1758, 1766-1772, 1813, 2856
 - `errors/errors.go`: 359, 912, 927, 943
@@ -1730,7 +1750,7 @@ Cited at:
 
 #### `IT-3`
 
-In-repo: [docs/GRAMMAR.md § IT-3 the aggregate verbs (count and its siblings)](docs/GRAMMAR.md#it-3-the-aggregate-verbs-count-and-its-siblings)
+In-repo: [docs/GRAMMAR.md § IT-3 the aggregate verbs (count and its siblings)](GRAMMAR.md#it-3-the-aggregate-verbs-count-and-its-siblings)
 
 Cited at:
 
@@ -1741,6 +1761,7 @@ Cited at:
 - `cmd/belay-db/aggregate_test.go`: 8
 - `cmd/belay-db/main.go`: 145, 163, 803
 - `construct/scope.go`: 64
+- `docs/DIAGNOSTICS.md`: 107
 - `docs/GRAMMAR.md`: 4395, 5841, 5868, 5920, 6039
 - `docs/HISTORY.md`: 1774, 1776, 1783-1793, 1814, 1817, 2869
 - `errors/errors.go`: 366, 2364, 2374
@@ -1755,7 +1776,7 @@ Cited at:
 
 #### `IT-4`
 
-In-repo: [docs/GRAMMAR.md § IT-4 the iteration arc's honesty pass (the bounded forms are the tested truth)](docs/GRAMMAR.md#it-4-the-iteration-arcs-honesty-pass-the-bounded-forms-are-the-tested-truth)
+In-repo: [docs/GRAMMAR.md § IT-4 the iteration arc's honesty pass (the bounded forms are the tested truth)](GRAMMAR.md#it-4-the-iteration-arcs-honesty-pass-the-bounded-forms-are-the-tested-truth)
 
 Cited at:
 
@@ -1764,7 +1785,7 @@ Cited at:
 
 #### `IT-5`
 
-In-repo: [docs/GRAMMAR.md § IT-5 the runloop](docs/GRAMMAR.md#it-5-the-runloop)
+In-repo: [docs/GRAMMAR.md § IT-5 the runloop](GRAMMAR.md#it-5-the-runloop)
 
 Cited at:
 
@@ -1774,7 +1795,7 @@ Cited at:
 - `check/runloop_test.go`: 113
 - `check/runlooplaw.go`: 11
 - `cmd/belay/serve.go`: 1095
-- `docs/GRAMMAR.md`: 6041, 6052, 6055, 6711
+- `docs/GRAMMAR.md`: 6041, 6052, 6055, 6713
 - `docs/HISTORY.md`: 1810, 1814, 1819, 1821, 1832, 1833
 - `docs/SKILLS.md`: 377
 - `docs/TOUR.md`: 32, 58
@@ -1787,7 +1808,7 @@ Cited at:
 
 #### `MF-1`
 
-In-repo: [docs/GRAMMAR.md § M19 modules and visibility](docs/GRAMMAR.md#m19-modules-and-visibility)
+In-repo: [docs/GRAMMAR.md § M19 modules and visibility](GRAMMAR.md#m19-modules-and-visibility)
 
 Cited at:
 
@@ -1796,7 +1817,7 @@ Cited at:
 
 #### `MF-2`
 
-In-repo: [docs/HISTORY.md § Status: MF (the multi-file arc — one construct, three consumers)](docs/HISTORY.md#status-mf-the-multi-file-arc--one-construct-three-consumers)
+In-repo: [docs/HISTORY.md § Status: MF (the multi-file arc — one construct, three consumers)](HISTORY.md#status-mf-the-multi-file-arc--one-construct-three-consumers)
 
 Cited at:
 
@@ -1810,7 +1831,7 @@ Cited at:
 
 #### `MF-3`
 
-In-repo: [docs/GRAMMAR.md § MF-3 — multi-file execution and the one translation unit](docs/GRAMMAR.md#mf-3--multi-file-execution-and-the-one-translation-unit)
+In-repo: [docs/GRAMMAR.md § MF-3 — multi-file execution and the one translation unit](GRAMMAR.md#mf-3--multi-file-execution-and-the-one-translation-unit)
 
 Cited at:
 
@@ -1824,7 +1845,7 @@ Cited at:
 
 #### `MF-4`
 
-In-repo: [docs/GRAMMAR.md § The multi-file project format (MF-4)](docs/GRAMMAR.md#the-multi-file-project-format-mf-4)
+In-repo: [docs/GRAMMAR.md § The multi-file project format (MF-4)](GRAMMAR.md#the-multi-file-project-format-mf-4)
 
 Cited at:
 
@@ -1836,7 +1857,7 @@ Cited at:
 
 #### `RUN-1`
 
-In-repo: [docs/GRAMMAR.md § RUN-1: route execution (no sockets)](docs/GRAMMAR.md#run-1-route-execution-no-sockets)
+In-repo: [docs/GRAMMAR.md § RUN-1: route execution (no sockets)](GRAMMAR.md#run-1-route-execution-no-sockets)
 
 Cited at:
 
@@ -1853,7 +1874,7 @@ Cited at:
 
 #### `RUN-2`
 
-In-repo: [docs/GRAMMAR.md § RUN-2: the HTTP listener (deployment transport)](docs/GRAMMAR.md#run-2-the-http-listener-deployment-transport)
+In-repo: [docs/GRAMMAR.md § RUN-2: the HTTP listener (deployment transport)](GRAMMAR.md#run-2-the-http-listener-deployment-transport)
 
 Cited at:
 
@@ -1873,7 +1894,7 @@ Cited at:
 
 #### `RUN-3`
 
-In-repo: [docs/GRAMMAR.md § RUN-3: real data (the RowStore seam + belay-db)](docs/GRAMMAR.md#run-3-real-data-the-rowstore-seam--belay-db)
+In-repo: [docs/GRAMMAR.md § RUN-3: real data (the RowStore seam + belay-db)](GRAMMAR.md#run-3-real-data-the-rowstore-seam--belay-db)
 
 Cited at:
 
@@ -1891,7 +1912,7 @@ Cited at:
 
 #### `RUN-4`
 
-In-repo: [docs/GRAMMAR.md § RUN-4: confinement + consent (serve reads real data under self-Landlock)](docs/GRAMMAR.md#run-4-confinement--consent-serve-reads-real-data-under-self-landlock)
+In-repo: [docs/GRAMMAR.md § RUN-4: confinement + consent (serve reads real data under self-Landlock)](GRAMMAR.md#run-4-confinement--consent-serve-reads-real-data-under-self-landlock)
 
 Cited at:
 
@@ -1920,7 +1941,7 @@ Cited at:
 
 #### `TP-1`
 
-In-repo: [docs/GRAMMAR.md § The pinned replay record (TP-1)](docs/GRAMMAR.md#the-pinned-replay-record-tp-1)
+In-repo: [docs/GRAMMAR.md § The pinned replay record (TP-1)](GRAMMAR.md#the-pinned-replay-record-tp-1)
 
 Cited at:
 
@@ -1930,7 +1951,7 @@ Cited at:
 - `check/runloop.go`: 252, 262, 447
 - `check/testutil_test.go`: 130
 - `cmd/belay/pin.go`: 25
-- `docs/GRAMMAR.md`: 6165, 6205
+- `docs/GRAMMAR.md`: 6165, 6207
 - `docs/TOUR.md`: 58, 97
 - `interp/runloop.go`: 81
 - `syntax/runloop_test.go`: 167
@@ -1945,7 +1966,7 @@ Cited at:
 - `check/testutil_test.go`: 131
 - `cmd/belay/main_test.go`: 56, 181
 - `cmd/belay/pin.go`: 26, 103, 162
-- `docs/GRAMMAR.md`: 6205
+- `docs/GRAMMAR.md`: 6207
 - `interp/lawstate.go`: 10
 - `interp/program.go`: 260
 - `interp/runloop.go`: 82
@@ -1966,7 +1987,7 @@ Cited at:
 
 #### `TR-1`
 
-In-repo: [docs/GRAMMAR.md § TR-1: the trust arc opens (document-and-confine)](docs/GRAMMAR.md#tr-1-the-trust-arc-opens-document-and-confine)
+In-repo: [docs/GRAMMAR.md § TR-1: the trust arc opens (document-and-confine)](GRAMMAR.md#tr-1-the-trust-arc-opens-document-and-confine)
 
 Cited at:
 
@@ -1979,7 +2000,7 @@ Cited at:
 
 #### `TR-2`
 
-In-repo: [docs/GRAMMAR.md § TR-2: the signing primitive (canonical claims + HMAC-SHA256)](docs/GRAMMAR.md#tr-2-the-signing-primitive-canonical-claims--hmac-sha256)
+In-repo: [docs/GRAMMAR.md § TR-2: the signing primitive (canonical claims + HMAC-SHA256)](GRAMMAR.md#tr-2-the-signing-primitive-canonical-claims--hmac-sha256)
 
 Cited at:
 
@@ -1988,6 +2009,7 @@ Cited at:
 - `check/grants.go`: 79
 - `cmd/belay/datatier.go`: 6, 284
 - `docs/DATA-PLANE-AUDIT.md`: 173, 186, 298
+- `docs/DIAGNOSTICS.md`: 170, 790
 - `docs/GRAMMAR.md`: 4473, 4529, 4531, 4597, 4606, 4615, 4637, 4675, 5601, 5604
 - `docs/HISTORY.md`: 1600, 1663, 1673, 1675, 1677, 1684-1690, 1706, 1712
 - `errors/errors.go`: 320, 327, 1523, 1541
@@ -1997,7 +2019,7 @@ Cited at:
 
 #### `TR-3`
 
-In-repo: [docs/GRAMMAR.md § TR-3: the attested scope (wire v2)](docs/GRAMMAR.md#tr-3-the-attested-scope-wire-v2)
+In-repo: [docs/GRAMMAR.md § TR-3: the attested scope (wire v2)](GRAMMAR.md#tr-3-the-attested-scope-wire-v2)
 
 Cited at:
 
@@ -2019,14 +2041,14 @@ Cited at:
 
 #### `TR-4`
 
-In-repo: [docs/GRAMMAR.md § TR-4: the signed grant (BELAY_GRANTS v2)](docs/GRAMMAR.md#tr-4-the-signed-grant-belay_grants-v2)
+In-repo: [docs/GRAMMAR.md § TR-4: the signed grant (BELAY_GRANTS v2)](GRAMMAR.md#tr-4-the-signed-grant-belay_grants-v2)
 
 Cited at:
 
 - `authcore/claim.go`: 10
 - `check/grants.go`: 18
 - `cmd/belay/datatier_test.go`: 106
-- `cmd/belay/main.go`: 453, 720
+- `cmd/belay/main.go`: 465, 732
 - `cmd/belay/policy.go`: 72
 - `cmd/belay/run.go`: 282
 - `cmd/belay/serve.go`: 481
@@ -2037,7 +2059,7 @@ Cited at:
 
 #### `TR-5`
 
-In-repo: [docs/DATA-PLANE-AUDIT.md § TR-5 status: the deployment matrix and the honesty pass](docs/DATA-PLANE-AUDIT.md#tr-5-status-the-deployment-matrix-and-the-honesty-pass)
+In-repo: [docs/DATA-PLANE-AUDIT.md § TR-5 status: the deployment matrix and the honesty pass](DATA-PLANE-AUDIT.md#tr-5-status-the-deployment-matrix-and-the-honesty-pass)
 
 Cited at:
 
@@ -2045,13 +2067,14 @@ Cited at:
 - `check/worlds.go`: 33, 323
 - `check/worlds_test.go`: 45
 - `cmd/belay/datatier.go`: 128
-- `cmd/belay/main.go`: 441, 480, 708
+- `cmd/belay/main.go`: 453, 492, 720
 - `cmd/belay/run.go`: 269, 503
 - `cmd/belay/serve.go`: 475
 - `cmd/belay/test.go`: 675
 - `cmd/belay/tr5_test.go`: 3
 - `construct/worlds.go`: 23
 - `docs/DATA-PLANE-AUDIT.md`: 16, 107, 126, 151, 316, 342
+- `docs/DIAGNOSTICS.md`: 394
 - `docs/GRAMMAR.md`: 4386, 4497, 4602, 4713, 4715
 - `docs/HISTORY.md`: 1706, 1707, 1722, 1724, 1735, 1737, 1747-1752
 - `errors/errors.go`: 336, 1422, 1484, 1509
@@ -2072,29 +2095,29 @@ Cited at:
 - `backend/asan_test.go`: 9, 15, 46, 341
 - `backend/loop_host_test.go`: 23
 - `backend/serve_test.go`: 717
-- `docs/GRAMMAR.md`: 6708
+- `docs/GRAMMAR.md`: 6710
 - `docs/HISTORY.md`: 2057, 2089, 2092, 2153
 - `docs/RC-SOUNDNESS.md`: 225, 249
 - `interp/gym.go`: 180, 279
 
 #### `C-2`
 
-In-repo: [docs/GRAMMAR.md § C-2 the memory model (Perceus RC in the codegen)](docs/GRAMMAR.md#c-2-the-memory-model-perceus-rc-in-the-codegen)
+In-repo: [docs/GRAMMAR.md § C-2 the memory model (Perceus RC in the codegen)](GRAMMAR.md#c-2-the-memory-model-perceus-rc-in-the-codegen)
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6572, 6574
+- `docs/GRAMMAR.md`: 6574, 6576
 - `docs/HISTORY.md`: 2033, 2035, 2095, 2170
 - `docs/RC-SOUNDNESS.md`: 1, 236, 238, 302, 310
 
 #### `C-3`
 
-In-repo: [docs/GRAMMAR.md § C-3 the compiled serve tier (a Belay web backend compiled to C)](docs/GRAMMAR.md#c-3-the-compiled-serve-tier-a-belay-web-backend-compiled-to-c)
+In-repo: [docs/GRAMMAR.md § C-3 the compiled serve tier (a Belay web backend compiled to C)](GRAMMAR.md#c-3-the-compiled-serve-tier-a-belay-web-backend-compiled-to-c)
 
 Cited at:
 
 - `backend/runloop.go`: 16, 403
-- `docs/GRAMMAR.md`: 6041, 6687, 6689, 6708
+- `docs/GRAMMAR.md`: 6041, 6689, 6691, 6710
 - `docs/HISTORY.md`: 1825, 2099, 2102, 2105, 2153, 2172
 - `docs/RC-SOUNDNESS.md`: 96, 273, 315
 
@@ -2102,7 +2125,7 @@ Cited at:
 
 #### `F-A`
 
-In-repo: [docs/GRAMMAR.md § The gym tier (deterministic users)](docs/GRAMMAR.md#the-gym-tier-deterministic-users)
+In-repo: [docs/GRAMMAR.md § The gym tier (deterministic users)](GRAMMAR.md#the-gym-tier-deterministic-users)
 
 Cited at:
 
@@ -2272,7 +2295,7 @@ Cited at:
 - `backend/session_runtime_test.go`: 14
 - `cmd/belay/serve.go`: 12, 1551
 - `cmd/belay/serve_test.go`: 356, 395
-- `docs/GRAMMAR.md`: 3662, 3718, 3728, 6706, 6747
+- `docs/GRAMMAR.md`: 3662, 3718, 3728, 6708, 6749
 - `docs/HISTORY.md`: 1259, 1260, 2129
 - `docs/VENDORED.md`: 71
 - `interp/identity.go`: 335
@@ -2323,7 +2346,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6504
+- `docs/GRAMMAR.md`: 6506
 
 #### `D-T1`
 
@@ -2331,7 +2354,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/main.go`: 152
+- `cmd/belay/main.go`: 162
 - `cmd/belay/telemetry.go`: 151
 - `docs/GRAMMAR.md`: 5714
 - `docs/HISTORY.md`: 1645, 3366, 3373
@@ -2381,6 +2404,7 @@ Cited at:
 
 - `check/admission_test.go`: 574
 - `construct/load.go`: 567
+- `docs/DIAGNOSTICS.md`: 2308
 - `errors/errors.go`: 482, 1988
 - `pack/manifest.go`: 47
 
