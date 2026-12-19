@@ -41,6 +41,7 @@ import (
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/secretsstore"
+	"github.com/belay-lang/belay/syntax"
 	tel "github.com/belay-lang/belay/telemetry"
 )
 
@@ -118,12 +119,14 @@ type serveRuntime struct {
 	file     string
 
 	// RUN-4: the data grant's resolved pieces. roots are the world's declared
-	// fs roots; dbMapped/dbPath name the persistent sqlite file when the
-	// audited foreign is mapped. governed records every flag this serve
-	// selected, so the policy preamble is complete.
+	// fs roots; dbMapped/dbPath/dbEngine name the persistent sqlite file and
+	// the resolved engine declaration when the audited foreign is mapped.
+	// governed records every flag this serve selected, so the policy preamble
+	// is complete.
 	roots    []string
 	dbMapped bool
 	dbPath   string
+	dbEngine string
 	governed []string
 	authCore bool
 	dataTier string
@@ -549,13 +552,21 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 	}
 
 	// RUN-4/D-DBGRANT: the database grant is a CONJUNCTION, not a flag: the
-	// foreign must be declared (`go.sqlite`), mapped, hash-pinned by
-	// `.belay-audit` (the gate above), and its file must resolve beneath a
-	// declared fs_root. A missing element refuses loudly and names itself.
+	// foreign must be declared (the engine selection reads the declaration —
+	// pack-ization increment 2), mapped, hash-pinned by `.belay-audit` (the
+	// gate above), and its file must resolve beneath a declared fs_root. A
+	// missing element refuses loudly and names itself.
+	engineDecl, eerr := prog.DBEngineDecl()
+	if eerr != nil {
+		writeDiagnostics(stderr, belayerr.List{eerr})
+		return nil, 4
+	}
 	dbMapped := false
 	dbPath := ""
-	if decl, ok := prog.Foreigns["go.sqlite"]; ok {
-		if _, mapped := cfg.foreigns[decl.Name]; mapped {
+	dbEngine := ""
+	if engineDecl != nil {
+		dbEngine = engineDecl.Name
+		if _, mapped := cfg.foreigns[engineDecl.Name]; mapped {
 			dbMapped = true
 			p, derr := prog.ResolveDBPath(cfg.dbPath, roots)
 			if derr != nil {
@@ -597,7 +608,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		}
 		secrets = handle
 	}
-	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
+	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
 	if gym == nil {
 		if secrets != nil {
 			secrets.Close()
@@ -607,7 +618,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 	// IT5-3b: a declared runloop is hosted by this serve process. The plan
 	// validates the v1 rules (one loop, a named stream) and builds the loop's
 	// own runtime; a failure closes the request runtime before returning.
-	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
+	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
 	if lcode != 0 {
 		gym.Close()
 		if secrets != nil {
@@ -631,6 +642,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		roots:      roots,
 		dbMapped:   dbMapped,
 		dbPath:     dbPath,
+		dbEngine:   dbEngine,
 		secrets:    secrets,
 		governed:   governed,
 		authCore:   authCore,
@@ -667,7 +679,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 // and reproducibility is untouched (same rule as `belay test` and the gym).
 // A nil store with declared secrets is the fail-closed shape: the interp
 // door refuses with E_SECRET_MISSING instead of a fake credential.
-func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.Gym, int) {
+func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.Gym, int) {
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetDataTrust(trust)
 	// T-4: serve is the deployment tier for the `time` family. The harness
@@ -726,7 +738,7 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 	// missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
-		if derr := gym.SetDBForeign(prog.Foreigns["go.sqlite"], dbPath, cfg.seed); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, cfg.seed); derr != nil {
 			gym.Close()
 			writeDiagnostics(stderr, derr)
 			return nil, 4
@@ -753,7 +765,7 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 // The `secrets` parameter is the handle loadServe unlocked (SE-2b); the loop's
 // gym carries the same store the request gym does, so a body inside the loop
 // resolves secrets identically.
-func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
+func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
 	if len(prog.Runloops) > 1 {
 		names := make([]string, len(prog.Runloops))
 		for i, rl := range prog.Runloops {
@@ -806,7 +818,7 @@ func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig
 		})
 		return nil, nil, 2
 	}
-	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, secrets, stdout, stderr)
+	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
 	if loopGym == nil {
 		return nil, nil, code
 	}
@@ -899,7 +911,7 @@ func (rt *serveRuntime) dataBannerLine() string {
 	if root := rootForPath(rt.dbPath, rt.roots); root != "" {
 		where = "fs root " + root
 	}
-	return "  data: reads/writes " + rt.dbPath + " via go.sqlite (under " + where + ") — real SQL, persistent"
+	return "  data: reads/writes " + rt.dbPath + " via " + rt.dbEngine + " (under " + where + ") — real SQL, persistent"
 }
 
 // confinementBannerLine states the effective tier in the consent surface. A

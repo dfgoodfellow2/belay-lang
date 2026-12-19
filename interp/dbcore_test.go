@@ -71,6 +71,46 @@ func sqliteGym(t *testing.T, dbPath string) *Gym {
 	return g
 }
 
+// TestDBEngineDeclSelection pins the pack-ization increment-2 selection seam:
+// the db engine is resolved from the declaration, not the literal `go.sqlite`.
+// The default path (no `engine:` clause) and an explicit `engine: go.sqlite`
+// both select the sqlite store; two engines are a refusal, never a guess.
+func TestDBEngineDeclSelection(t *testing.T) {
+	// Default path: no `engine:` clause anywhere → the sqlite child by name.
+	def := &Program{Foreigns: map[string]*syntax.ForeignDecl{
+		"go.sqlite": {Name: "go.sqlite", Trusted: true},
+	}}
+	decl, err := def.DBEngineDecl()
+	if err != nil {
+		t.Fatalf("default DBEngineDecl: %v", err)
+	}
+	if decl == nil || decl.Name != "go.sqlite" {
+		t.Fatalf("default engine = %v, want go.sqlite", decl)
+	}
+
+	// Explicit path: a foreign naming `engine: go.sqlite` selects that
+	// declaration; it drives the same sqlite store as the default.
+	ex := &Program{Foreigns: map[string]*syntax.ForeignDecl{
+		"go.custom": {Name: "go.custom", Trusted: true, Engine: "go.sqlite"},
+	}}
+	decl, err = ex.DBEngineDecl()
+	if err != nil {
+		t.Fatalf("explicit DBEngineDecl: %v", err)
+	}
+	if decl == nil || decl.Name != "go.custom" {
+		t.Fatalf("explicit engine = %v, want go.custom", decl)
+	}
+
+	// More than one engine is refused.
+	both := &Program{Foreigns: map[string]*syntax.ForeignDecl{
+		"go.sqlite": {Name: "go.sqlite", Trusted: true, Engine: "go.sqlite"},
+		"go.pg":     {Name: "go.pg", Trusted: true, Engine: "go.sqlite"},
+	}}
+	if _, err := both.DBEngineDecl(); err == nil {
+		t.Fatal("two engines: want a refusal")
+	}
+}
+
 // TestSQLiteForeignScopeAndAntiOracle drives the real SQLite backend through
 // the db capability exactly as a route would: s1 sees its four rows, another
 // student's row is the SAME answer as a missing row, an admin sees all ten.

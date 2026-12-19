@@ -110,8 +110,16 @@ type RouteDecl struct {
 // ForeignDecl is a quarantined foreign wrapper. M1 records the declared
 // surface; the seam itself is M5.
 type ForeignDecl struct {
-	Name         string
-	Trusted      bool // declared trusted tier (audit-facing); default is sandboxed
+	Name    string
+	Trusted bool // declared trusted tier (audit-facing); default is sandboxed
+	// Engine names the database engine this foreign implements (pack-ization
+	// increment 2). The declaration name IS the engine selection: the kernel
+	// resolves the db foreign by the declared `engine:` clause, defaulting to
+	// the sqlite child (`go.sqlite`) when no declaration names one — so every
+	// pre-pack program keeps its meaning. Empty means "not an engine
+	// declaration". The field participates in the audited content hash, so a
+	// renamed engine re-audits.
+	Engine       string
 	Bounds       []VerbInstance
 	Params       []Param
 	Return       *Type

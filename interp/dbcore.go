@@ -239,6 +239,61 @@ func (g *Gym) SetDataTrust(t DataTrust) {
 // run/serve tier preamble.
 func (g *Gym) DataTrust() DataTrust { return g.dataTrust }
 
+// defaultDBEngine is the engine selected when no foreign declares an `engine:`
+// clause. It is the sqlite child (pack-ization increment 2): every pre-pack
+// program declares `foreign trusted go.sqlite (...)` with no engine field and
+// resolves here, byte-identical to the pre-pack selection.
+const defaultDBEngine = "go.sqlite"
+
+// dbEngineDialects maps a declared engine name to the backend's banner label.
+// The label is derived from the declaration, not a hardcoded literal, so the
+// Postgres pack (increment 3) extends this table without touching the banner.
+var dbEngineDialects = map[string]string{
+	"go.sqlite": "sqlite",
+}
+
+// engineNameFor resolves the effective engine name for a declaration: the
+// declared `engine:` clause, or the sqlite child when none is named.
+func engineNameFor(decl *syntax.ForeignDecl) string {
+	if decl != nil && decl.Engine != "" {
+		return decl.Engine
+	}
+	return defaultDBEngine
+}
+
+// dialectForEngine returns the banner label for an engine name, or "unknown"
+// for a name outside the table (unreachable behind the checker's closed set).
+func dialectForEngine(engine string) string {
+	if label, ok := dbEngineDialects[engine]; ok {
+		return label
+	}
+	return "unknown"
+}
+
+// DBEngineDecl resolves the program's database engine declaration (pack-ization
+// increment 2). The engine is the foreign whose `engine:` clause names one; when
+// no foreign declares an engine, the sqlite child is the default — the pre-pack
+// behavior, byte-identical. More than one engine is a refusal, never a guess.
+func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
+	var engine *syntax.ForeignDecl
+	for _, d := range p.Foreigns {
+		if d == nil || d.Engine == "" {
+			continue
+		}
+		if engine != nil {
+			return nil, belayerr.ForeignFailure(1, 1, d.Name,
+				"more than one engine declaration (also `"+engine.Name+"`)",
+				"one `engine:` clause per program; the declaration names the db engine",
+				"remove one `engine:` clause")
+		}
+		engine = d
+	}
+	if engine != nil {
+		return engine, nil
+	}
+	return p.Foreigns[defaultDBEngine], nil
+}
+
 // SetDBForeign installs the persistent data foreign when its declaration is
 // mapped. An unmapped foreign leaves ScratchDB in place, so a run without
 // --foreign is byte-identical to the sandbox tier. The database path is already
@@ -257,14 +312,16 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64) 
 	}
 	g.db = &sqliteStore{client: client, trust: g.dataTrust}
 	g.dbName = decl.Name
+	g.dbDialect = dialectForEngine(engineNameFor(decl))
 	g.dbConfinement = client.confinement
 	return nil
 }
 
-// DBBackend names the active data backend for the run banner.
+// DBBackend names the active data backend for the run banner. The dialect label
+// is derived from the resolved engine, so the banner follows the declaration.
 func (g *Gym) DBBackend() string {
 	if g.dbName != "" {
-		return g.dbName + " (sqlite foreign, persistent)"
+		return g.dbName + " (" + g.dbDialect + " foreign, persistent)"
 	}
 	return "scratch (deterministic sandbox rows)"
 }

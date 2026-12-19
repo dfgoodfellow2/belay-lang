@@ -367,6 +367,37 @@ func TestParseForeign(t *testing.T) {
 	}
 }
 
+// TestParseForeignEngine pins the pack-ization increment-2 engine clause: a
+// foreign may name the db engine it implements with `engine: NAME`, and the
+// clause parses into ForeignDecl.Engine exactly like `accepted_risk:`.
+func TestParseForeignEngine(t *testing.T) {
+	src := `foreign trusted go.sqlite
+  (op: String) -> Row
+  engine: go.sqlite
+`
+	f, err := syntax.Parse("engine.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d, ok := f.Decls[0].(*syntax.ForeignDecl)
+	if !ok {
+		t.Fatalf("decl = %#v", f.Decls[0])
+	}
+	if d.Engine != "go.sqlite" {
+		t.Fatalf("engine = %q, want go.sqlite", d.Engine)
+	}
+
+	// The engine clause is contextual (not a reserved word), so a foreign with
+	// no clause keeps an empty Engine — the default.
+	bare, err := syntax.Parse("bare.belay", []byte("foreign trusted go.sqlite\n  (op: String) -> Row\n"))
+	if err != nil {
+		t.Fatalf("parse bare: %v", err)
+	}
+	if bd, _ := bare.Decls[0].(*syntax.ForeignDecl); bd.Engine != "" {
+		t.Fatalf("bare engine = %q, want empty", bd.Engine)
+	}
+}
+
 func TestParseEmptyAndMinimalForms(t *testing.T) {
 	tests := []struct {
 		name string

@@ -357,6 +357,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			}
 		case *syntax.ForeignDecl:
 			c.checkForeignTrust(x, site)
+			c.checkForeignEngine(x, site)
 			c.checkSignatureTypes(x.Params, x.Return, nil, site, "foreign `"+x.Name+"`")
 			// TF-1: the seam contract. The lines are checked like any contract,
 			// and a trusted+audited foreign's ensures records audit-verified
@@ -663,6 +664,39 @@ func (c *checker) add(e *belayerr.Err) {
 	if e != nil {
 		c.errs = append(c.errs, e)
 	}
+}
+
+// knownDBEngines is the closed set of database engines the kernel drives
+// (pack-ization increment 2). The sqlite child is the only engine; the
+// Postgres pack adds its name here. A declaration naming an engine outside the
+// set is refused at check, so a typo can never silently fall back to sqlite.
+var knownDBEngines = map[string]bool{"go.sqlite": true}
+
+// checkForeignEngine validates the declared `engine:` clause (pack-ization
+// increment 2). The clause names the db engine a foreign implements; the name
+// must be a known engine (the sqlite child today) or absent (the default). An
+// unknown engine is a check refusal naming the closed set, never a silent
+// fallback to the sqlite child.
+func (c *checker) checkForeignEngine(d *syntax.ForeignDecl, site syntax.DeclSite) {
+	if d == nil || d.Engine == "" {
+		return
+	}
+	if knownDBEngines[d.Engine] {
+		return
+	}
+	c.add(belayerr.ForeignFailure(site.Line, site.Col, d.Name,
+		"unknown engine `"+d.Engine+"`",
+		"the `engine:` clause names the db engine a foreign implements",
+		"known engines: "+strings.Join(knownDBEngineNames(), ", ")))
+}
+
+func knownDBEngineNames() []string {
+	out := make([]string, 0, len(knownDBEngines))
+	for name := range knownDBEngines {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // checkForeignTrust enforces the audited-foreigns gate (M22): a `foreign

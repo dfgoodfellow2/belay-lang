@@ -578,6 +578,29 @@ func (p *parser) parseForeign() *ForeignDecl {
 		}
 	}
 
+	// Pack-ization increment 2: the db engine is declaration-owned. `engine:`
+	// names the engine a foreign implements, mirroring `accepted_risk:`'s
+	// colon-led clause (a contextual identifier, not a reserved word, so an
+	// ordinary name `engine` keeps working). One engine per declaration; the
+	// value is a qualified name, validated by the checker against the closed
+	// engine set.
+	if p.peek().Kind == TokIdent && p.peek().Text == "engine" {
+		p.next()
+		if !p.want(TokColon, "`:` after `engine`",
+			"the engine clause is `engine: go.sqlite`") {
+			return nil
+		}
+		f.Engine = p.expectQualified("engine name after `engine:`")
+		if p.err != nil {
+			return nil
+		}
+		if p.peek().Kind == TokIdent && p.peek().Text == "engine" {
+			p.fail(p.peek(), "a foreign declares one engine",
+				"the engine clause is `engine: NAME`, declared once")
+			return nil
+		}
+	}
+
 	sort.SliceStable(f.Bounds, func(i, j int) bool {
 		return f.Bounds[i].Canonical() < f.Bounds[j].Canonical()
 	})

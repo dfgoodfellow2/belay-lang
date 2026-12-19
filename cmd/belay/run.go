@@ -368,13 +368,19 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 2
 	}
 
-	// RUN-3: when the audited data foreign is mapped, its file is resolved and
-	// confined BEFORE the child spawns. The foreign is trusted, but its data
-	// lives beneath a declared root, exactly like a real-fs write.
+	// RUN-3: the engine selection reads the declaration (pack-ization increment
+	// 2). The foreign whose `engine:` clause names the db engine — defaulting to
+	// the sqlite child when none is named — is resolved, and its file is
+	// confined BEFORE the child spawns, exactly as before.
+	engineDecl, eerr := prog.DBEngineDecl()
+	if eerr != nil {
+		writeDiagnostics(stderr, belayerr.List{eerr})
+		return 4
+	}
 	dbMapped := false
 	var dbPath string
-	if decl, ok := prog.Foreigns["go.sqlite"]; ok {
-		if _, mapped := foreigns[decl.Name]; mapped {
+	if engineDecl != nil {
+		if _, mapped := foreigns[engineDecl.Name]; mapped {
 			dbMapped = true
 			p, derr := prog.ResolveDBPath(*dbPathFlag, roots)
 			if derr != nil {
@@ -474,7 +480,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// so a missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
-		if derr := gym.SetDBForeign(prog.Foreigns["go.sqlite"], dbPath, *seed); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, *seed); derr != nil {
 			writeDiagnostics(stderr, derr)
 			return 4
 		}

@@ -366,6 +366,14 @@ func CanonicalForeignText(d *syntax.ForeignDecl) string {
 	if d.Return != nil {
 		b.WriteString(d.Return.String())
 	}
+	// Pack-ization increment 2: the engine clause is part of the audited
+	// declaration. A renamed engine changes the hash, so the human grant must
+	// be renewed — an agent cannot retarget the db foreign after the audit
+	// without re-audit. Empty (the default) writes nothing, so every pre-pack
+	// declaration hashes byte-identically.
+	if d.Engine != "" {
+		b.WriteString("\n  engine " + d.Engine)
+	}
 	for _, bd := range d.Bounds {
 		b.WriteString("\n  bounds " + bd.Canonical())
 	}

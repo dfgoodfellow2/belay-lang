@@ -30,9 +30,12 @@ type Gym struct {
 	seed   int64
 	stdout io.Writer
 	db     RowStore // RUN-3: the seam; ScratchDB or the belay-db foreign
-	// dbName and dbConfinement describe the installed data foreign for the run
-	// banner. Both are empty on the ScratchDB tier.
+	// dbName, dbDialect, and dbConfinement describe the installed data foreign
+	// for the run banner. All three are empty on the ScratchDB tier; dbDialect
+	// is the engine's banner label, derived from the declaration (pack-ization
+	// increment 2).
 	dbName        string
+	dbDialect     string
 	dbConfinement string
 	// dataTrust is the DECLARED data-plane tier and signing key (TR-3). The
 	// zero value is the keyless local tier: exactly the pre-TR-3 behavior.
