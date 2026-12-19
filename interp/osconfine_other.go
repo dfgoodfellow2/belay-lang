@@ -1,11 +1,14 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package interp
 
-// M32: the OS confinement mechanisms are Linux kernel features. On other
-// platforms the real-fs tier keeps the M28b user-space checks and the foreign
-// tier is cwd-only; both report the degraded tier honestly. The functions here
-// keep the interpreter buildable and keep the fallbacks explicit.
+// M32: the OS confinement mechanisms are Linux kernel features. On the other
+// unix platforms the real-fs tier keeps the M28b user-space checks and the
+// foreign tier is cwd-only; both report the degraded tier honestly. The
+// functions here keep the interpreter buildable and keep the fallbacks
+// explicit. windows has its own file (osconfine_windows.go) because its
+// syscall surface differs — syscall.Open returns a Handle, not an int fd —
+// and it fails closed instead of degrading.
 
 import (
 	"errors"

@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3494** occurrences (Go comments and docs)
+- Citations: **3500** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -20,7 +20,7 @@ specification, and it is never hand-edited: change the source and run
 | Pillars and passes (P) | 11 | 163 | 5 |
 | Safety rules and sessions (S) | 4 | 92 | 3 |
 | Agent-first rules (A) | 2 | 34 | 2 |
-| Milestones (M) | 62 | 2228 | 56 |
+| Milestones (M) | 62 | 2234 | 56 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 74 | 3 |
 | Auth pack (AP) | 4 | 61 | 4 |
@@ -34,7 +34,7 @@ specification, and it is never hand-edited: change the source and run
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 131 | 0 |
-| **Total** | **151** | **3494** | **100** |
+| **Total** | **151** | **3500** | **100** |
 
 ## Index
 
@@ -1087,8 +1087,10 @@ Cited at:
 - `fmt/fmt.go`: 420
 - `fmt/fmt_test.go`: 643
 - `interp/fsreal.go`: 3, 390
+- `interp/fsreal_other.go`: 8
 - `interp/gym.go`: 77, 876
-- `interp/osconfine_other.go`: 6, 75
+- `interp/osconfine_other.go`: 6, 78
+- `interp/osconfine_windows.go`: 12
 - `interp/program.go`: 99, 542
 - `interp/real_fs_test.go`: 3
 - `syntax/ast.go`: 520, 553
@@ -1134,7 +1136,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 2682, 2727, 2741
 - `docs/HISTORY.md`: 652, 672, 711, 714, 738, 870, 2425-2433, 3376, 3377, 3493, 3503, 3507, 3630, 3648
 - `errors/errors.go`: 2085
-- `interp/fsreal.go`: 494
+- `interp/fsreal.go`: 495
 - `migrate/migrate.go`: 482, 484
 - `migrate/migrate_test.go`: 286, 382, 462
 
@@ -1181,10 +1183,13 @@ Cited at:
 - `docs/HISTORY.md`: 465, 469, 626, 630, 804, 868, 870, 915, 2443-2449, 3362, 3363, 3604, 3606, 3609, 3611, 3622, 3624, 3626, 3633
 - `errors/errors.go`: 1034
 - `interp/foreign.go`: 56, 129
-- `interp/fsreal.go`: 31, 42, 397
+- `interp/fsreal.go`: 31, 42, 397, 451
+- `interp/fsreal_linux.go`: 8
+- `interp/fsreal_other.go`: 6
 - `interp/m32_test.go`: 3
 - `interp/osconfine_linux.go`: 5
 - `interp/osconfine_other.go`: 5
+- `interp/osconfine_windows.go`: 5
 - `interp/real_fs_test.go`: 309, 355
 - `interp/sandbox_exec.go`: 3
 - `interp/selfconfine.go`: 5

@@ -446,16 +446,17 @@ func (c *gymCap) callFSReal(method string, args []Value, line, col int) (Value, 
 			return ListValue{StringValue(virtualFSName(addr.root, addr.resolved))}, nil
 		}
 		// Structurally confine the directory before walking it. The walk itself
-		// stays on the resolved, in-root tree and never follows symlinks.
-		dfd, oerr := openConfined(addr.root, addr.resolved, syscall.O_RDONLY|syscall.O_DIRECTORY, 0, true)
-		if oerr != nil {
+		// stays on the resolved, in-root tree and never follows symlinks. The
+		// OS-layer gate is the platform hook confineDirForWalk (fsreal_linux.go
+		// and its shims): on Linux it is the M32 openat2/RESOLVE_IN_ROOT open
+		// with O_DIRECTORY; the non-Linux shims degrade or refuse honestly.
+		if oerr := confineDirForWalk(addr.root, addr.resolved); oerr != nil {
 			if errors.Is(oerr, errFSConfined) {
 				return nil, belayerr.ConfinedBy(line, col, method, raw, confineReason(oerr), g.fsRoots)
 			}
 			return nil, belayerr.Runtime(line, col,
 				"fs.list "+strconv.Quote(raw)+": "+oerr.Error())
 		}
-		syscall.Close(dfd)
 		var names []string
 		walkErr := filepath.Walk(addr.resolved, func(p string, fi os.FileInfo, werr error) error {
 			if werr != nil {

@@ -45,9 +45,11 @@ passphrase key (authcore's pinned profile); only values are sealed.
 `
 
 // promptSecret is the interactive entry point, swappable for tests. The
-// platform-specific implementation lives in prompt_linux.go (echo disabled
-// via /dev/tty termios) and prompt_other.go (an honest refusal elsewhere);
-// tests replace it so no test ever reads a terminal.
+// platform-specific implementation lives in prompt_linux.go and
+// prompt_darwin.go (echo disabled via /dev/tty termios — Linux's TCGETS/
+// TCSETS, darwin's TIOCGETA/TIOCSETA) and prompt_other.go (an honest
+// refusal on the platforms with no echo-off tty, windows chief among
+// them); tests replace it so no test ever reads a terminal.
 var promptSecret = promptSecretTTY
 
 // Compile-time assertion: the opened store installs directly as a run's
