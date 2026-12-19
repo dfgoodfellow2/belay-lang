@@ -1,0 +1,15 @@
+# .mailmap — the identity mapping of the re-filter recipe (scripts/refilter.sh).
+#
+# The 2026-12-19 IDENTITY SCRUB ruling: contact@belay-lang.dev maps to
+# contact@belay-lang.dev across author/committer name+email. This file is the
+# checked-in form of that mapping (filter-repo --mailmap reads the same
+# syntax; refilter.sh uses --email-callback as the primary mechanism and this
+# file as the readable record and the display mapping).
+#
+# HONEST CAVEAT: a mailmap changes DISPLAY only — git log's raw identity
+# fields (%ae/%ce) are untouched until the filter rewrites history. The
+# identity-audit workflow deliberately reads the RAW fields, so it cannot be
+# fooled by this file. The name (Dfg2) is unchanged: mapping author NAMES is
+# an unruled owner call — see scripts/refilter.sh, OWNER-CONFIRM (3).
+Dfg2 <contact@belay-lang.dev> Dfg2 <contact@belay-lang.dev>
+<contact@belay-lang.dev> <contact@belay-lang.dev>

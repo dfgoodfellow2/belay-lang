@@ -1,0 +1,45 @@
+# The scrub-gate — the leak gate on the public surface, ordered BEFORE any
+# mirror. This is the gate pass12 finding #7 asked for: the wiki sync
+# "publishes first and verifies never" — its SCRUB caveat existed only as
+# prose in a comment. This workflow closes the ordering hole by running the
+# scrub scan on every push to main and every PR, and by being the thing the
+# flip checklist blocks on.
+#
+# WHAT IT SCANS — see scripts/scrub-scan.sh for the full definition. In
+# brief: every tracked file under .redteam/ and docs/ plus README.md — the
+# whole surface that goes public at the flip (deliberately WIDER than
+# wiki.yml's *.md-only glob). It fails loudly, naming file + line + pattern
+# id, on:
+#   (a) uncleared SCRUB disposition markers — the consolidation map's flag
+#       legend tokens (`**SCRUB**` = personal path present, `**PRIVATE-PATH**`
+#       = vault-bound, `**JUDGMENT-NEEDED**`, `<!-- SCRUB: ... -->`); a
+#       recorded `**SCRUB-CLEARED**` disposition passes;
+#   (b) the private identity strings — the private gmail, the username, the
+#       /home absolute path — the strings scripts/refilter.sh maps away.
+#
+# EXPECTED STATE AT LANDING (2026-12-19): RED. The current tree carries 8
+# real hits — see .redteam/findings-infra-scrub-gate.md for the file:line
+# list. Those 8 hits ARE the pre-flip scrub work list; the flip requires
+# THIS GATE GREEN. The red is the enforcement, not a bug: it fails on every
+# push and PR until the hits are scrubbed or owner-ratified, and stays green
+# against every future re-commit of the private identity.
+
+name: scrub-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scrub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scrub scan (markers + private identity strings)
+        run: bash scripts/scrub-scan.sh
