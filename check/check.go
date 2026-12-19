@@ -4476,6 +4476,8 @@ func exprPos(e syntax.BodyExpr) (int, int) {
 		return x.Line, x.Col
 	case *syntax.LitBodyExpr:
 		return x.Line, x.Col
+	case *syntax.InterpStringExpr:
+		return x.Line, x.Col
 	case *syntax.CallBodyExpr:
 		return x.Line, x.Col
 	case *syntax.FieldBodyExpr:

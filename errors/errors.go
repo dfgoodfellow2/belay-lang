@@ -504,6 +504,15 @@ const (
 	// an unlisted name is refused with a did-you-mean over the declared set
 	// rather than silently provisioned.
 	ESecretUndeclared Code = "E_SECRET_UNDECLARED"
+
+	// EHeaderInjection reports an Hx header payload carrying CR/LF or another
+	// control byte (htmx-door chain, increment 1). A control byte in a header
+	// value can split or forge an HTTP header, so the closed Hx header channel
+	// refuses it at check — the header-injection rule, mirroring the 201
+	// Location validation's spirit (validLocation in cmd/belay/serve.go) but
+	// enforced before the value ever reaches a build. The runtime mapping
+	// re-validates as defense in depth (increment 2).
+	EHeaderInjection Code = "E_HEADER_INJECTION"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -2660,7 +2669,7 @@ func SecretMissing(name string) *Err {
 	return newErr(ESecretMissing, 1, 1,
 		"declared secret `"+name+"` has no provisioned value", []string{
 			"ask the human to run `belay secrets set " + name + "`",
-			"or remove `"+name+"` from the world's secrets list if it is not needed",
+			"or remove `" + name + "` from the world's secrets list if it is not needed",
 		})
 }
 
@@ -2679,6 +2688,38 @@ func SecretUndeclared(line, col int, name string, candidates []string) *Err {
 		"declare the secret in the world's `secrets` list before citing it")
 	return newErr(ESecretUndeclared, line, col,
 		"secret `"+name+"` is not declared in the world", hints)
+}
+
+// HxHeaderInjection builds an E_HEADER_INJECTION diagnostic for an Hx header
+// payload carrying CR/LF or another control byte. The header channel is a
+// declared set of fixed keys, never an arbitrary header setter, so a control
+// byte is a server-bug class refused at check rather than a runtime surprise.
+func HxHeaderInjection(line, col int, field string, bad byte) *Err {
+	return newErr(EHeaderInjection, line, col,
+		"header payload `"+field+"` carries a control byte", []string{
+			"the Hx header payloads (`trigger`, `redirect`, `push_url`, `retarget`) must not contain CR/LF or control bytes",
+			"a control byte in a header value can split or forge an HTTP header",
+			"offending byte: " + byteLabel(bad),
+		})
+}
+
+// byteLabel renders one byte for a header-injection diagnostic: the named
+// controls (CR/LF) are spelled out, the rest are hex.
+func byteLabel(b byte) string {
+	switch b {
+	case '\r':
+		return "CR (\\r)"
+	case '\n':
+		return "LF (\\n)"
+	case '\t':
+		return "TAB (\\t)"
+	case 0x7f:
+		return "DEL (0x7f)"
+	}
+	if b < 0x20 {
+		return fmt.Sprintf("control byte 0x%02x", b)
+	}
+	return fmt.Sprintf("0x%02x", b)
 }
 
 func itoa(n int) string { return fmt.Sprintf("%d", n) }

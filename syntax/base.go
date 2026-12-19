@@ -70,6 +70,43 @@ func BaseEnums() []*EnumDecl {
 			},
 		},
 		{
+			// Hx is the htmx fragment response surface (htmx-door chain,
+			// increment 1): a CLOSED enum whose cases are the only
+			// html-fragment statuses a route may choose, mirroring Reply's
+			// closed status vocabulary. The status lives in the case, never in
+			// an integer, and the header channel is the four declared string
+			// payloads — never an arbitrary header map to smuggle.
+			//
+			//	fragment(html)                                    200, text/html body
+			//	headers(html, trigger, redirect, push_url, retarget)
+			//	                                                   200, text/html body +
+			//	                                                   the four HX-* headers
+			//	                                                   (empty string = that
+			//	                                                   header omitted)
+			//
+			// The `html` payload position is a render sink (checked in check/):
+			// a Tainted value reaching it is E_TAINT until the `html` escape
+			// verb lands (a later increment). The four header strings refuse
+			// CR/LF/control bytes at check — the header-injection rule,
+			// mirroring the 201 Location validation's spirit at check time.
+			//
+			// The header set is folded into the case payloads rather than a
+			// Base record (`HxHeaders`): zero new kernel machinery, and
+			// refactorable to a record later if header metadata grows. The
+			// runtime mapping (text/html body, HX-* headers) lands in
+			// increment 2.
+			Name: "Hx",
+			Cases: []EnumCase{
+				enumCase("fragment", Param{Name: "html", Type: typeName("String")}),
+				enumCase("headers",
+					Param{Name: "html", Type: typeName("String")},
+					Param{Name: "trigger", Type: typeName("String")},
+					Param{Name: "redirect", Type: typeName("String")},
+					Param{Name: "push_url", Type: typeName("String")},
+					Param{Name: "retarget", Type: typeName("String")}),
+			},
+		},
+		{
 			Name: "LookupError",
 			Cases: []EnumCase{
 				{Name: "out_of_bounds"},
@@ -184,7 +221,7 @@ func BaseTypeNames() []string {
 	// they are reserved so a user declaration cannot shadow the seal. A type
 	// named `Principal` would make the unforgeable token forgeable by naming,
 	// which is exactly the property the type exists to deny.
-	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "LookupError", "NetHost", "Principal", "RegionBuf", "Reply", "Response", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "Hx", "LookupError", "NetHost", "Principal", "RegionBuf", "Reply", "Response", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.

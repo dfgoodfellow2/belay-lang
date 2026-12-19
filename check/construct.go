@@ -389,6 +389,9 @@ func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *sy
 	checkOne := func(arg syntax.BodyExpr, i int) {
 		where := "payload `" + payloadNames[i] + "` of case `" + td.Name + "." + caseName + "`"
 		got := c.checkExpr(fs, scope, arg, payloadTypes[i], where)
+		if c.checkHxPayloadSink(scope, td, caseName, i, payloadNames[i], arg, got) {
+			return
+		}
 		c.checkFlowAt(scope, arg, got, payloadTypes[i], x.Line, x.Col, where)
 	}
 	if named {
@@ -433,6 +436,85 @@ func (c *checker) checkEnumConstruction(fs *FunctionSummary, scope *Scope, x *sy
 		checkOne(a, i)
 	}
 	return resultType
+}
+
+// checkHxPayloadSink applies the Hx fragment enum's sink rules at construction
+// (htmx-door chain, increment 1). The `html` payload (position 0 of both
+// cases) is a render sink: a Tainted value reaching it is E_TAINT with a hint
+// naming the coming `html` escape verb, and this hook is the ONLY taint
+// emitter for that position (the generic checkFlowAt is suppressed). The
+// `headers` case's header payloads (positions 1-4) refuse CR/LF/control bytes
+// in a literal value — the header-injection rule, mirroring the 201 Location
+// validation's spirit (validLocation) but enforced at check time. A
+// non-literal header value skips this increment (the dynamic-value rule lands
+// with the escape verb in increment 3); the runtime mapping re-validates as
+// defense in depth (increment 2).
+//
+// It returns true when it reported, and the caller skips the generic flow
+// check (the specialized diagnostic wins).
+func (c *checker) checkHxPayloadSink(scope *Scope, td *TypeDeclInfo, caseName string, i int, payloadName string, arg syntax.BodyExpr, got Type) bool {
+	if td.Name != "Hx" {
+		return false
+	}
+	line, col := exprPos(arg)
+	if i == 0 {
+		// The html payload is a render sink. A taint carrier that is a declared
+		// record (rather than a Tainted wrapper) is a type mismatch, not this
+		// sink: the payload is declared String, so checkFlowAt reports E_TYPE
+		// for it and the generic path stays intact.
+		if !got.IsTainted() {
+			return false
+		}
+		srcLine, srcCol := c.taintSource(scope, arg)
+		e := belayerr.TaintedFlow(line, col, got.String(), "String", srcLine, srcCol)
+		e.Hints = append(e.Hints,
+			"an Hx fragment is a render sink: a tainted value spliced into the html body is the injection path",
+			"escape it first (the `html` verb lands in a later increment), then pass the clean value")
+		c.add(e)
+		return true
+	}
+	// Header payloads 1-4 (`trigger`, `redirect`, `push_url`, `retarget`):
+	// refuse CR/LF/control bytes in the literal text only.
+	if caseName == "headers" {
+		if bad, ok := hxHeaderControlByte(arg); ok {
+			c.add(belayerr.HxHeaderInjection(line, col, payloadName, bad))
+			return true
+		}
+	}
+	return false
+}
+
+// hxHeaderControlByte returns the first CR/LF/control byte in a statically
+// known string argument: a plain string literal, or an interpolated string's
+// literal segments. ok is false when the argument is not statically known (a
+// variable or call result) or carries no control byte. A dynamic header value
+// is not checkable here; the runtime mapping re-validates it as defense in
+// depth (increment 2).
+func hxHeaderControlByte(arg syntax.BodyExpr) (byte, bool) {
+	scan := func(s string) (byte, bool) {
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b == '\r' || b == '\n' || b < 0x20 || b == 0x7f {
+				return b, true
+			}
+		}
+		return 0, false
+	}
+	switch x := arg.(type) {
+	case *syntax.LitBodyExpr:
+		if x.Kind == syntax.LitString {
+			return scan(x.Text)
+		}
+	case *syntax.InterpStringExpr:
+		for _, seg := range x.Segs {
+			if seg.Kind == syntax.InterpLit {
+				if b, ok := scan(seg.Lit); ok {
+					return b, true
+				}
+			}
+		}
+	}
+	return 0, false
 }
 
 // enumNeedsType is E_TYPE for a parameterized enum construction with no
