@@ -109,6 +109,8 @@ func formatDecl(d syntax.Decl) string {
 		return formatScope(x)
 	case *syntax.RowsDecl:
 		return formatRowsDecl(x)
+	case *syntax.BodyDecl:
+		return formatBodyDecl(x)
 	case *syntax.RunloopDecl:
 		return formatRunloopDecl(x)
 	case *syntax.TypeDecl:
@@ -147,6 +149,12 @@ func formatRoute(d *syntax.RouteDecl) string {
 		head += " as " + d.Alias
 	}
 	lines := []string{head, "  (" + formatParams(d.Params) + ")"}
+	// The nominal `body NAME` clause binds a JSON request schema (T-1). It is
+	// part of the checked surface, so it must survive formatting: dropping it
+	// silently changes the route from a body route to a form route.
+	if d.BodyType != nil {
+		lines = append(lines, "  body "+formatType(d.BodyType))
+	}
 	if d.Return != nil {
 		lines = append(lines, "  -> "+formatType(d.Return))
 	}
@@ -229,6 +237,30 @@ func formatScope(d *syntax.ScopeDecl) string {
 // in declaration order, exactly like a struct declaration.
 func formatRowsDecl(d *syntax.RowsDecl) string {
 	lines := []string{"rows " + d.Name + " {"}
+	for _, f := range d.Fields {
+		line := "  "
+		if f.Taint {
+			line += "taint "
+		}
+		line += f.Name + ": " + formatType(f.Type)
+		if f.Claim != nil {
+			line += " where " + formatExpr(f.Claim, 0)
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, "}")
+	return strings.Join(lines, "\n")
+}
+
+// formatBodyDecl renders a nominal JSON request body schema: one field per
+// line, in declaration order, exactly like a struct declaration. A tainted
+// field keeps its `taint` marker and a field claim keeps its `where` clause.
+// Without this case formatDecl fell through to `default: return ""`, silently
+// dropping the schema (and leaving a route that references `body.X`
+// unparseable). The round-trip pin in TestFormatAllTestdataFixtures catches
+// that drift.
+func formatBodyDecl(d *syntax.BodyDecl) string {
+	lines := []string{"body " + d.Name + " {"}
 	for _, f := range d.Fields {
 		line := "  "
 		if f.Taint {

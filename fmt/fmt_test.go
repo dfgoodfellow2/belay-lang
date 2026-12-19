@@ -209,34 +209,51 @@ fn f(u: Account) -> Int
 	}
 }
 
-// TestFormatAllTestdataFixtures pins the round-trip property on every fixture:
-// parse -> format -> parse yields an equal AST, and the formatter is a fixed
-// point. Globbing means new fixtures are covered automatically.
+// TestFormatAllTestdataFixtures pins the round-trip property on every fixture
+// under testdata/** (recursively): parse -> format -> parse yields an equal AST,
+// and the formatter is a fixed point. Walking the whole tree (not just the
+// top-level glob) means fixtures in subdirectories are covered automatically —
+// this is the drift-pin that caught formatDecl silently dropping `body` decls:
+// all eight affected fixtures lived in subdirectories the old glob never saw.
+//
+// Files that are not standalone sources (expected-output fixtures, negative
+// fixtures that fail to parse on purpose) fail the initial parse and are
+// skipped; their grammar is pinned by the parser corpus. A formatter regression
+// that makes a previously-valid source UNPARSEABLE is still caught at the
+// reparse step below, so the pin keeps its teeth.
 func TestFormatAllTestdataFixtures(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "testdata", "*.belay"))
+	root := filepath.Join("..", "testdata")
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".belay") {
+			return nil
+		}
+		paths = append(paths, path)
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("glob fixtures: %v", err)
+		t.Fatalf("walk fixtures: %v", err)
 	}
 	if len(paths) == 0 {
 		t.Fatal("no testdata fixtures found")
 	}
 	for _, path := range paths {
 		path := path
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			if filepath.Base(path) == "laws.expected.belay" {
-				t.Skip("expected output fixture, not a source")
-			}
+		t.Run(filepath.ToSlash(path), func(t *testing.T) {
 			src, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
+			want, err := syntax.Parse(path, src)
+			if err != nil {
+				t.Skipf("not a standalone source: %v", err)
+			}
 			first, err := belayfmt.FormatSource(path, src)
 			if err != nil {
 				t.Fatalf("format: %v", err)
-			}
-			want, err := syntax.Parse(path, src)
-			if err != nil {
-				t.Fatalf("parse: %v", err)
 			}
 			clearASTPositions(reflect.ValueOf(want).Elem())
 			got, err := syntax.Parse(path+" (formatted)", first)
@@ -768,6 +785,40 @@ fn f(id: Int) -> Int
 	}
 	if again := formatSource(t, got); again != got {
 		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+}
+
+// TestBodyDeclAndRouteBodyClauseFormat pins the canonical form of the T-1
+// `body NAME { ... }` declaration and the route's `body NAME` clause. Both were
+// silently dropped by the formatter (the F1 data-loss bug): the declaration
+// fell through formatDecl's `default: return ""`, and formatRoute never emitted
+// BodyType, turning a body route into a form route. The recursive fixture walk
+// catches the regression on real files; this test pins the exact spelling and
+// the fixed point.
+func TestBodyDeclAndRouteBodyClauseFormat(t *testing.T) {
+	src := `module test exposing ()
+
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+}
+
+role Admin
+
+route POST /claims
+  (p: Principal<Admin, Write>)
+  body NewClaim
+  -> Int
+{
+  body.value
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, src)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("formatter is not a fixed point:\n%s", again)
 	}
 }
 

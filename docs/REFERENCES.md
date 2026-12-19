@@ -443,7 +443,7 @@ Cited at:
 - `check/check.go`: 1918, 2020
 - `docs/GRAMMAR.md`: 19, 179, 201, 204, 302, 371, 654, 795, 1856
 - `docs/HISTORY.md`: 142, 152
-- `fmt/fmt_test.go`: 327
+- `fmt/fmt_test.go`: 344
 - `interp/collections.go`: 62
 - `syntax/ast.go`: 881, 1142, 1178
 - `syntax/body_test.go`: 155
@@ -568,7 +568,7 @@ Cited at:
 - `cmd/belay/main_test.go`: 1017
 - `docs/GRAMMAR.md`: 22, 95, 559, 565, 606, 1649, 2138
 - `docs/HISTORY.md`: 82, 406, 2279-2282, 2539, 3314, 3439, 3453, 3546, 3697, 3944, 3953
-- `fmt/fmt.go`: 526
+- `fmt/fmt.go`: 558
 - `syntax/ast.go`: 842, 850
 - `syntax/lex.go`: 32
 - `syntax/parse.go`: 636
@@ -731,7 +731,7 @@ Cited at:
 
 - `check/check.go`: 4146
 - `docs/GRAMMAR.md`: 913
-- `fmt/fmt_test.go`: 404, 460
+- `fmt/fmt_test.go`: 421, 477
 - `migrate/migrate.go`: 65, 142
 - `migrate/migrate_test.go`: 132
 - `syntax/ast.go`: 976, 1007
@@ -754,7 +754,7 @@ Cited at:
 - `check/proof_test.go`: 297
 - `check/vc.go`: 1311, 2369
 - `docs/GRAMMAR.md`: 528, 529, 684, 914, 947, 971, 983, 1015
-- `fmt/fmt_test.go`: 484
+- `fmt/fmt_test.go`: 501
 - `interp/collections.go`: 206
 - `interp/interp.go`: 1700
 - `interp/interp_test.go`: 1010, 1037
@@ -790,7 +790,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 40, 221, 1061, 1183, 1191, 1523, 1840, 1845, 2194, 2205
 - `docs/HISTORY.md`: 231, 257, 323, 2333-2340, 2487, 2489, 2631, 2651, 2838, 3141, 3193, 3443, 3536, 3542, 3673, 3910
 - `errors/errors.go`: 226, 2210
-- `fmt/fmt_test.go`: 536
+- `fmt/fmt_test.go`: 553
 - `syntax/ast.go`: 383, 428, 458, 589
 - `syntax/base.go`: 288, 300, 321
 - `syntax/parse_test.go`: 654
@@ -811,7 +811,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 45, 72, 221, 1190, 1192, 1193, 1202
 - `docs/HISTORY.md`: 254, 269, 2341-2348, 2640, 2881, 2931, 3541, 3676, 3840
 - `errors/errors.go`: 230
-- `fmt/fmt_test.go`: 604
+- `fmt/fmt_test.go`: 621
 - `interp/gym.go`: 142, 509
 - `interp/program.go`: 74, 124, 386, 630
 - `syntax/ast.go`: 492
@@ -1075,8 +1075,8 @@ Cited at:
 - `docs/GRAMMAR.md`: 72, 1214, 1229, 1276, 1997, 2389, 2536, 2541, 2543, 2609, 2628, 2923
 - `docs/HISTORY.md`: 49, 469, 586, 590, 592, 637, 640, 903, 2345, 2412-2417, 2446, 3415, 3416, 3591, 3601, 3626
 - `errors/errors.go`: 265, 970
-- `fmt/fmt.go`: 388
-- `fmt/fmt_test.go`: 626
+- `fmt/fmt.go`: 420
+- `fmt/fmt_test.go`: 643
 - `interp/fsreal.go`: 3, 390
 - `interp/gym.go`: 74, 872
 - `interp/osconfine_other.go`: 6, 75
@@ -2078,8 +2078,8 @@ Cited at:
 - `docs/GRAMMAR.md`: 4386, 4497, 4602, 4713, 4715
 - `docs/HISTORY.md`: 1706, 1707, 1722, 1724, 1735, 1737, 1747-1752
 - `errors/errors.go`: 336, 1422, 1484, 1509
-- `fmt/fmt.go`: 388
-- `fmt/fmt_test.go`: 650
+- `fmt/fmt.go`: 420
+- `fmt/fmt_test.go`: 667
 - `syntax/ast.go`: 523
 - `syntax/parse.go`: 1308, 1345, 1425
 - `syntax/parse_test.go`: 855
