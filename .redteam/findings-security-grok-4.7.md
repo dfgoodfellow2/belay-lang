@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 # Red-team findings — security (attacker #03, second lineage, independent)
 
 - **Model slot:** grok-4.7 (security, second lineage)

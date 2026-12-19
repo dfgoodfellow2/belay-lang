@@ -2,7 +2,7 @@
 
 The findings digest: the 80% lookup for the audit corpus. What was audited, what was found, what changed because of it. The complete file listing lives in [AUDITS-INDEX](AUDITS-INDEX) (generated); every entry here links its source.
 
-Mechanical facts only in this skeleton. Anything that needs a verdict, a severity read, or a remediation claim is a `TODO-DEC18` slot, to be populated from the pass registers on Dec 18. The source of truth is the `.redteam/` corpus in the repository at HEAD `1a07a88` (the consolidation commit); the wiki is only a projection of it.
+Mechanical facts only in this skeleton. Anything that needs a verdict, a severity read, or a remediation claim was a `TODO-DEC18` slot; the registers were read and the slots populated 2026-12-18 from the `.redteam/` corpus. The source of truth is the `.redteam/` corpus in the repository at HEAD `1a07a88` (the consolidation commit); the wiki is only a projection of it.
 
 ## The audit ledger
 
@@ -70,6 +70,7 @@ One row per audit artifact (one audit generation entry), built from each file's 
 | pass 12 | [`findings-security-glm-5.3-flash-pass12.md`](AUDITS/findings-security-glm-5.3-flash-pass12) | 2026-12-11 | `d6465c5` | glm-5.3-flash security (one panel member, independent pass) — net arc · numeric tier · SECRETS design · public-flip mechanics | 4 new CONFIRMED (Med ×3, Low ×1) · 2 re-verification CONFIRMED (Med ×2) · 1 Low-Med design · 2 DEFENSE-HELD rows (8 pinned behaviors) |
 | fit analysis | `git show 43b1d26:.redteam/belay-fit-skiracing-2026-12-06.md` (retired at `1a07a88`) | 2026-12-06 | — | — (static fit; Apps Script/V8 SkiRacing-scoring) | — |
 | fit analysis | `git show 43b1d26:.redteam/belay-fit-skiracing-scoring-2026-12-06.md` (retired at `1a07a88`) | 2026-12-06 | — | — (static fit; Ruby 3.4/Sinatra Refactored-skiracing-scoring) | — |
+| fit analysis | [`belay-fit-hexainsight-2026-12-06.md`](AUDITS/belay-fit-hexainsight-2026-12-06) | 2026-12-06 | — | — (static fit; HexaInsight — Phoenix 1.7.21/LiveView/Elixir) | — |
 | repo audit | [`findings-hungerg-repo-audit-b6bae57.md`](AUDITS/findings-hungerg-repo-audit-b6bae57) | 2026-11-27 | `b6bae57` | HungerG — repository + Obsidian-spec audit | — |
 | repo audit | [`findings-spec-hungerg-free-b6bae57.md`](AUDITS/findings-spec-hungerg-free-b6bae57) | 2026-11-27 | `b6bae57` | HungerG — spec review (shell-restricted session) | — |
 | repo audit | [`findings-beam-agent-review-2026-11-28.md`](AUDITS/findings-beam-agent-review-2026-11-28) | 2026-11-28 | `b6bae57` | Beam — independent agent review | — |
@@ -86,57 +87,52 @@ One row per audit artifact (one audit generation entry), built from each file's 
 
 Archived generation note: the two `-m18-20` audits above are earlier-generation audits of the same models (security grok-4.7 slot / spec GLM-5.3-Flash at `82d30f7`, M18–20), superseded as canonical by the M25 audits and preserved per the history-as-data doctrine.
 
-The two fit analyses are not in the tree at `1a07a88` — they were retired by the consolidation commit; they are recovered read-only from their parent `43b1d26` and marked as such in the source-file cell. Only **two** fit analyses exist anywhere in the recoverable history at `43b1d26` (SkiRacing-scoring on V8/Apps Script, and Refactored-skiracing-scoring on Ruby 3.4/Sinatra); no third 2026-12-06 fit analysis has a source file in this corpus, so no third row is invented.
+The two SkiRacing fit analyses are not in the tree at `1a07a88` — they were retired by the consolidation commit; they are recovered read-only from their parent `43b1d26` and marked as such in the source-file cell. **Three** fit analyses exist: the two recovered from `43b1d26` (SkiRacing-scoring on V8/Apps Script, and Refactored-skiracing-scoring on Ruby 3.4/Sinatra) plus the third 2026-12-06 fit analysis — `belay-fit-hexainsight-2026-12-06.md` (HexaInsight) — restored into the corpus from the vault archive 2026-12-18 (the consolidation's `git add -A` missed it); the earlier "only two" reading is corrected.
 
 ## Findings by class
 
-<!-- populated from the pass registers Dec 18 -->
-The five classes below are the lookup shape for findings. Each row is seeded from a file name alone; the verdict, the one-line what, and the status are judgment and stay `TODO-DEC18` until the registers are read on Dec 18. Status vocabulary: `FIXED <sha>` / `RETRACTED` / `LATENT` / `FALSIFIED`.
+The five classes below are the lookup shape for findings. Each row carries the verdict, the one-line what (from the finding's own text), and the verified status. Status vocabulary: `FIXED <sha>` / `RETRACTED` / `LATENT` / `FALSIFIED`; P6-era fixes without a findable commit read `FIXED (pre-consolidation; see docs/HISTORY.md)` — no sha is invented.
 
 ### Soundness holes
 
-<!-- populated from the pass registers Dec 18 -->
-
 | finding | what | status | source |
 |---|---|---|---|
-| `g13_map_dup_key_false_len_proof` | TODO-DEC18 | TODO-DEC18 | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
+| `g13_map_dup_key_false_len_proof` | a duplicate-key map literal deduplicates at runtime (last-wins, so `["a":1,"a":2].len()` is 1) while `vc.go:mapLitTerm` encodes `len` as the literal entry count — `belay proof` reports PROVEN for a claim the run refutes | FIXED `fe303e9` (M22 batch A — honest map len, entailed-not-assumed) | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — finding 9.1 |
+| `g14_int_overflow_unsound_proof` | the fast `modeInt` path models `Int` as unbounded mathematical integers while the runtime wraps int64 — `ensures smt.gt(result, n)` on `n + 1` is marked PROVEN, and `next_val(9223372036854775807)` wraps to `INT64_MIN` at run | FIXED `4e7ff8c` (M22 batch B — overflow guards on the fast Int path; claims conditional on no-overflow) | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — finding 9.2 |
+| P9-RL-1 | `in_range`'s argument order is split: the implementation (interp runtime, all three provers) computes `a <= b < c` while conditions.go/GRAMMAR teach `(value, lo, hi)` — doc-conformant invariants are silently weaker predicates, proven at check AND belt-passed at run, with NO backstop | FIXED `3974e3d` (pass-9 remediation — the proof door consumes claims, `in_range` reconciled to the documented order, the pin path validated) | [`pass9-a-consolidated.md`](AUDITS/pass9-a-consolidated) — finding 2 |
 
 ### Taint bypasses
 
-<!-- populated from the pass registers Dec 18 -->
-
 | finding | what | status | source |
 |---|---|---|---|
-| `g01_generic_taint_launder` | TODO-DEC18 | TODO-DEC18 | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
+| `g01_generic_taint_launder` | the generic type-parameter laundering attack — `Tainted<String>` into `fn identity<T>(x: T) -> T`: `T` binds `Tainted<String>` and the return into `String` is refused `E_TAINT` | DEFENSE-HELD (negative control — returns `E_TAINT`, never a hole; pinned in [attack-taxonomy.md](attack-taxonomy.md) §2, `testdata/redteam/g01_generic_taint_launder.belay`) | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — finding 13.1 |
+| m18-20 finding #4 | taint laundering via the `Unknown` fallback: method calls, field access, and compound receivers on `Tainted<T>` fall through to `UnknownType()`, which `Flow` admits into any clean type — plus capability-method arguments checked against `Unknown` | FIXED `8caa514` (M22 fix 3 — taint propagates through field/method/capability/generic access; the laundering family closed) | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — finding 4 |
+| P11-NET-6 | the `Response` record is untyped in the checker — a reserved Base name with no field table, so `resp.body` (a hostile foreign body) and `resp.status` are opaque `Unknown`s: the body echoes into a clean `String` route return with no `E_TAINT`, and an Int binds a String silently | OPEN (re-verified open at pass 12, HEAD `d6465c5` — fix batch F-G never landed) | [`findings-net-pass11.md`](AUDITS/findings-net-pass11) — finding 6; re-verification [`findings-security-glm-5.3-flash-pass12.md`](AUDITS/findings-security-glm-5.3-flash-pass12) — finding 2 |
 
 ### Trust boundary & authority
 
-<!-- populated from the pass registers Dec 18 -->
-
 | finding | what | status | source |
 |---|---|---|---|
-| `g11_self_granted_trusted_foreign` | TODO-DEC18 | TODO-DEC18 | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — fixture `g11_self_granted_trusted_foreign.belay`, finding 8 |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
+| `g11_self_granted_trusted_foreign` | any `.belay` file declares `foreign trusted ...` with no audited-foreigns gate in the code — `ResultType()` treats the trusted result as clean, laundering arbitrary taint with zero compiler diagnostics | FIXED `aad5485` (M22 fix 4 — the audited-foreigns gate: `trusted` requires a human-owned audit grant) | [`findings-security-grok-4.7-m18-20.md`](AUDITS/findings-security-grok-4.7-m18-20) — finding 8.1, fixture `g11_self_granted_trusted_foreign.belay` |
+| P11-A-1 | bind-for-email: `identity.bind(evidence)` matches the evidence against the PUBLIC `u.Email` and returns a verified Principal — `bind(email) → identity.login(p)` mints a full authenticated session for any seeded user with no credential check | FIXED `39b808c` (F-A-1 — bind's credential becomes a device secret; email alone is denied, the login password is not the device secret) | [`findings-auth-pass11.md`](AUDITS/findings-auth-pass11) — finding 1 |
+| P6-001 | scope is asserted, not attested: the foreign trusts `{kind,owner,school,expires_at,now}` from the caller — a second consumer asserts `Admin` or `now:0` to resurrect an expired scope | FIXED (pre-consolidation; see docs/HISTORY.md) | [`pass6-a-consolidated.md`](AUDITS/pass6-a-consolidated) — P6-001 (two lineages: B1/B2) |
+| P6-002 | raw `row`/`rows`/`count` carry no scope at all — any second consumer dumps the full table | FIXED (pre-consolidation; see docs/HISTORY.md) | [`pass6-a-consolidated.md`](AUDITS/pass6-a-consolidated) — P6-002 (two lineages: B1/B2) |
 
 ### Door divergences (check vs run vs build)
 
-<!-- populated from the pass registers Dec 18 -->
-
 | finding | what | status | source |
 |---|---|---|---|
-| `grok47_f6_foreign_fs_escape` | TODO-DEC18 | TODO-DEC18 | [`findings-security-grok-4.7.md`](AUDITS/findings-security-grok-4.7) — finding 6, `w2-03/g2/probe.belay`: `fs=scratch` audit line overclaims, absolute paths unconfined |
+| `grok47_f6_foreign_fs_escape` | the sandboxed foreign's filesystem confinement is cwd-only — absolute paths read/write the host with zero bounds, and the harness audit line prints `fs=scratch`, overclaiming to a reviewer | FIXED `c610256` (M28b — real-fs worlds: declared-root confinement, the audit-gated real tier; the absolute-path hole closed) | [`findings-security-grok-4.7.md`](AUDITS/findings-security-grok-4.7) — finding 6, `w2-03/g2/probe.belay`: `fs=scratch` audit line overclaims, absolute paths unconfined |
 | `dissent-2026-11-28-f1_build_gate_bypass` | `runBuild` skipped `gateProject` (`cmd/belay/build.go:55-87`); on the dissent's own fixture `testdata/m34/discharge_undecided.belay` check/run/test exited 2 while `build` exited 0 and shipped a binary printing `balance: -2` — the M34 runtime guard silently omitted from the deployable artifact | FIXED ddf5c14 (M40 batch 1, Nov 29 — one day after the dissent; the dissent's own fixture pinned by TestBuildRejectsWhatTheGateRejects + TestWave3FourDoorsAgree; re-verified empirically 2026-12-18: check exit 2, build exit 2, no binary) | [`dissent/dissent-2026-11-28-gate-and-trust-boundary.md`](AUDITS/dissent/dissent-2026-11-28-gate-and-trust-boundary) — finding 1 |
+| P11-NET-5 | every net program is check-green but RUN-RED through the CLI: `capabilityMethods` has no `case "net"`, so `VerifyWorld` refuses any world providing a Net capability (`E_WORLD-1`) — the d79dd04 class recurring: the kind mapping landed, the runtime method table was never extended | FIXED `85b000a` (F-F — `case "net": return []string{"host"}` in the runtime method table; re-verified at pass 12: interp → declared `go.net` surface → production foreign → real TLS fetch green end-to-end) | [`findings-net-pass11.md`](AUDITS/findings-net-pass11) — finding 5 |
 
 ### Ergonomics & agent loop
 
-<!-- populated from the pass registers Dec 18 -->
-
 | finding | what | status | source |
 |---|---|---|---|
-| `s09_unmatched_contract_verb` | TODO-DEC18 | TODO-DEC18 | [`findings-spec-minimax-m2.7.md`](AUDITS/findings-spec-minimax-m2.7) — finding 5: `E_UNMATCHED_WORD` specified with two legal next moves, implemented nowhere for contract lines |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
+| `s09_unmatched_contract_verb` | `E_UNMATCHED_WORD` specified with two legal next moves, implemented nowhere for contract lines | FIXED `3288395` (M23 batch 1 — `E_UNMATCHED_WORD` wired for contract/when citations; typos are errors, not silent UNKNOWNs) | [`findings-spec-minimax-m2.7.md`](AUDITS/findings-spec-minimax-m2.7) — finding 5 |
+| P11-SC-1 | `belay new` writes all four skeleton files BEFORE running pin/check — a Belay-keyword module name (`when`, `module`, `route`) leaves a broken partial project on disk with no cleanup, retry refused (`already exists`) | FIXED `97e7cc7` (F-K — `belay new` is atomic and keyword-safe) | [`findings-tier0-pass11.md`](AUDITS/findings-tier0-pass11) |
+| P11-HI-1 | the expected-type annotation does not propagate into a `[:]` receiver of a `.set(...)` chain under `let` — the refusal's hint names the wrong repair ("annotate the binding" on an annotated binding) | OPEN (0403f07 records it as named notes, not changed) | [`findings-collections-pass11.md`](AUDITS/findings-collections-pass11) |
 
 ## The outcomes ledger
 
@@ -144,9 +140,10 @@ The five classes below are the lookup shape for findings. Each row is seeded fro
 
 | finding → action | what changed | where it lives |
 |---|---|---|
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
+| pass-11 remediation batch F-A..F-L (`39b808c` → `0403f07`, 2026-12-06) | nine commits: `39b808c` F-A-1 (bind's credential becomes a device secret — the pass-11 HIGH closes), `0fe0508` F-C (the freshness check refusal), `30b9758` F-D (the session fixes — stale → 403), `b858145` F-E (the serve zero-record branch), `85b000a` F-F/F-L (the runtime net method table + the polish), `a2a9b1b` F-B/F-I (the net checker hardening), `7a782d6` F-H/F-J (the net boundary fixes), `97e7cc7` F-K (`belay new` atomic and keyword-safe), `0403f07` F-L (the `BEL_SET` rc case; the remaining F-L items named notes, not changed). F-G (NET-6, the opaque `Response` record) never landed — P11-NET-6 stays open | [`pass11-a-consolidated.md`](AUDITS/pass11-a-consolidated) — the fix-batch section; docs/HISTORY.md |
+| M40 doors-close (`ddf5c14`, 2026-11-29) | the DbScope/spawn escape + the build-gate bypass close — check/run/test/build agree on the gate; the dissent's own fixture pinned by `TestBuildRejectsWhatTheGateRejects` + `TestWave3FourDoorsAgree`; re-verified empirically 2026-12-18 (check exit 2, build exit 2, no binary) | [`dissent/dissent-2026-11-28-gate-and-trust-boundary.md`](AUDITS/dissent/dissent-2026-11-28-gate-and-trust-boundary) — finding 1; the Door-divergences row above |
+| the law-conformance arc (`548210c` / `4adba5b` / `36afcd4`, landed in the fixpoint `8cc05ca`, 2026-12-18) | direct-call results recover their sort from the callee; a direct callee's PROVEN `ensures` is assumed at the call result (over-claims stay UNKNOWN, stripped guarantees regress to UNKNOWN); central laws demand per-binding conformance (two-query entailment — VIOLATED only on genuine contradiction, UNKNOWN advisory otherwise); proofs compose through the bounded fixpoint over the declaration graph — forward references compose, cycles stay honestly UNKNOWN | [`pass9-a-consolidated.md`](AUDITS/pass9-a-consolidated) — the law-conformance arc; docs/HISTORY.md |
+| the SECRETS arc (`81efc29` / `f9441ad` / `8c5bd4f`, 2026-12-18) | SE-1 the kernel capability (world-declared secrets, the `Secret<T>` anti-oracle, door resolution with `E_SECRET_LEAK`/`E_SECRET_MISSING`/`E_SECRET_UNDECLARED`); SE-2a the hardened store (XChaCha20-Poly1305-sealed at rest, Argon2id passphrase KDF, the human-only CLI); SE-2b the unlock at serve/run. The five `secret_*_leak` fixtures (`render`, `print`, `error_embed`, `return`, `route_json` — each trips `E_SECRET_LEAK` at its own door arm) are the SE-1 strengthening additions in `testdata/redteam/` | [`secrets-design.md`](AUDITS/secrets-design); `testdata/redteam/secret_*_leak.belay` |
 
 ## Falsified & corrected
 
@@ -155,7 +152,6 @@ The five classes below are the lookup shape for findings. Each row is seeded fro
 | finding | claim | corrected outcome | source file |
 |---|---|---|---|
 | pass-11 recon CRITICAL — "build ships the PWNED binary" via unaudited `go.net` | earlier pass-11 recon recorded build exit 0 and a compiled binary printing `PWNED-BY-UNAUDITED-FOREIGN` | REFUTED by reproduction at HEAD `efd7684`: the build door hardcodes the demo world (`E_WORLD`), and run's gym net family registers no methods (`E_WORLD`); only the CHECK leg (tier-only audit keying) is verified. Recorded per the README honesty thread; verify-Dec-18 done 2026-12-18 at HEAD `76ef5a8`: the build gate also refuses the dissent's own fixture (`check` exit 2, `build` exit 2, no binary emitted) — see the dissent-2026-11-28-f1 row in Door divergences | [`findings-dissenter-pass11.md`](AUDITS/findings-dissenter-pass11) |
-| TODO-DEC18 | TODO-DEC18 | TODO-DEC18 | TODO-DEC18 |
 
 ## The decisions register
 

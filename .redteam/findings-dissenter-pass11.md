@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 # Dissent — Pass 11, Lane E (the dissenter) — HEAD efd7684 (2026-12-06)
 
 **Method**: `go build -o /tmp/opencode/belay ./cmd/belay`; adversarial fixtures

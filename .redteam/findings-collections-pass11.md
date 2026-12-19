@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 # Pass 11 — Lane C register: the collection family + the Map semantic + RK-1
 
 Repo `Personal/belay` @ `efd7684` (main). Scope: the collection deltas — R3a `contains` (25df70e), R3b `Set<T>` (0fba4d7), R3c map comprehensions (3adaa96), the sorted-key Map semantic (372cb9c), RK-1 record keys (bb88eb9), the family arc concat/sort/merge/union (270785d). Discipline: design-as-ratified behavior is not a finding; every CONFIRMED has an exact repro or exact file:line evidence. Named futures (sort_by, intersect, merge_with, the Map-result comprehension form, binary-search lookup, composite Set elements) are noted, not audited.

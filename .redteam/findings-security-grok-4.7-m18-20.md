@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 > Earlier-generation audit (repo HEAD 82d30f7, M18–20). Superseded as canonical by the M25 audit; retained per the history-as-data doctrine.
 
 # Red-Team Security Findings — Belay (M21)

@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 # Pass 11 — Lane D: Tier 0 + the scaffold + the pairing guide (PARTIAL — findings file not written)
 
 Repo `Personal/belay` @ `efd7684`. Binary `/tmp/opencode/belay` (`go build ./cmd/belay` clean, `go vet ./...` clean). Scratch rigs `/tmp/opencode/p11/`. Discipline: design-as-ratified behavior is not a finding; every CONFIRMED has verbatim repro. **Step budget expired before this file could be written and before the VB-2/FRONTEND probes completed — the incomplete legs are marked.**

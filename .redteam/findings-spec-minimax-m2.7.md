@@ -1,3 +1,5 @@
+> Historical: findings below were open at the time of audit; see docs/HISTORY.md for the fix record. [fixed-since header added 2026-12-18]
+
 # Red-team findings — spec level (attacker #06, MiniMax-M2.7)
 
 **Level:** spec
