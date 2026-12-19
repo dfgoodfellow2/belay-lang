@@ -15,6 +15,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/syntax"
 )
 
 // foreignEnvFlag collects repeatable `--foreign-env KEY=VALUE` pairs. A value
@@ -48,14 +49,47 @@ func (f foreignEnvFlag) Set(s string) error {
 	return nil
 }
 
+// secretsDeclaringWorld scans the consumer sources for a `world` declaration
+// that names at least one secret (SE-1), returning the first one in source
+// order with its position. A source that does not parse is skipped: the gate
+// reports the real parse diagnostics, and this refusal must never mask one.
+// The decl-site table supplies the keyword position, aligned by declaration
+// order exactly as construct's own world indexing aligns it.
+func secretsDeclaringWorld(sources []check.Source) (name string, secrets []string, line, col int, ok bool) {
+	for _, src := range sources {
+		ast, perr := syntax.Parse(src.Name, src.Src)
+		if perr != nil || ast == nil {
+			continue
+		}
+		sites := syntax.DeclSites(src.Src)
+		for i, d := range ast.Decls {
+			w, isWorld := d.(*syntax.WorldDecl)
+			if !isWorld || len(w.Secrets) == 0 {
+				continue
+			}
+			names := make([]string, 0, len(w.Secrets))
+			for _, s := range w.Secrets {
+				names = append(names, s.Name)
+			}
+			line, col = 1, 1
+			if i < len(sites) {
+				line, col = sites[i].Line, sites[i].Col
+			}
+			return w.Name, names, line, col, true
+		}
+	}
+	return "", nil, 0, 0, false
+}
+
 // runBuild parses, checks, lowers to C, and compiles the program to a native
 // binary with the system C compiler. The check pipeline is identical to
 // `belay run`: a program that would not run must not build.
 //
 // Exit codes follow the driver's split: 0 success, 1 I/O or environment
 // failure (no C compiler), 2 a program error (parse/check, E_HOLE, E_BUILD for
-// out-of-fragment programs or a failing compiler). Compiler stderr is attached
-// to E_BUILD as a hint, so a backend bug is diagnosable from JSON.
+// out-of-fragment programs, build-door refusals such as a secrets-declaring
+// program, or a failing compiler). Compiler stderr is attached to E_BUILD as a
+// hint, so a backend bug is diagnosable from JSON.
 func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -90,6 +124,32 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	path := ""
 	if len(paths) > 0 {
 		path = paths[0]
+	}
+
+	// SE-2b (the pass-13 dissent's build-door suspicion, resolved as an
+	// accidental refusal): the build tier has no secrets resolution. The
+	// compiled binary carries no secrets store behind it — the fail-closed
+	// `belay secrets` unlock exists only on the run and serve doors — so a
+	// secrets-declaring program can never be built honestly. Without this
+	// pre-gate refusal such a program dies in the gate below by accident: as
+	// E_SECRET_UNDECLARED with a misleading "declare the secret" hint when the
+	// gate's world declares no matching secret, or as an unrelated diagnostic
+	// whenever the fragment gate's fixed world selects differently. The
+	// refusal IS the honest limit, naming the actual boundary. `--world` is
+	// deliberately NOT wired into build: the build tier's fragment boundary
+	// stands (the gate stays on its fixed world), and widening the door would
+	// widen the tier past what the binary can carry. The scan reads the
+	// consumer sources' own world declarations — pack sources cannot declare
+	// worlds (E_WORLD_DECLARED_IN_PACK), so the consumer files are the whole
+	// secrets-declaring surface.
+	if wname, snames, line, col, ok := secretsDeclaringWorld(sources); ok {
+		writeDiagnostics(stderr, belayerr.Build(line, col,
+			fmt.Sprintf("world `%s` declares secrets: secrets-declaring programs are run/serve-door only — the build tier has no secrets resolution", wname),
+			"declared secrets: "+strings.Join(snames, ", "),
+			"the compiled binary has no secrets store behind it: no `belay secrets` unlock exists below the build door",
+			"run the program with `belay run` or deploy it with `belay serve` — those doors resolve secrets through the fail-closed unlock",
+			"or remove the world's `secrets` list if the program genuinely needs no secrets"))
+		return 2
 	}
 
 	// M40/F4: build is the fourth door of the one gate (M30). A program that

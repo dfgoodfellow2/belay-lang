@@ -867,7 +867,7 @@ Cited at:
 - `check/proof.go`: 1106, 1116
 - `check/vc.go`: 855, 1876, 2714
 - `check/vocabulary.go`: 90
-- `cmd/belay/build.go`: 248
+- `cmd/belay/build.go`: 308
 - `construct/fnlike.go`: 9
 - `construct/interfaces.go`: 97, 238, 620, 837
 - `construct/types.go`: 27, 40, 342
@@ -1114,7 +1114,7 @@ Cited at:
 - `check/summary.go`: 36
 - `check/vc.go`: 2800
 - `cmd/belay/audit_root_test.go`: 49
-- `cmd/belay/build.go`: 95
+- `cmd/belay/build.go`: 155
 - `cmd/belay/gate.go`: 12, 17
 - `cmd/belay/main_test.go`: 1125
 - `cmd/belay/run.go`: 314, 320
@@ -1218,7 +1218,7 @@ Cited at:
 - `check/project.go`: 1395, 1444
 - `check/summary.go`: 25, 103
 - `check/vc.go`: 1796, 2783, 2784
-- `cmd/belay/build.go`: 98
+- `cmd/belay/build.go`: 158
 - `cmd/belay/gate.go`: 21, 44
 - `cmd/belay/m40_discharge_test.go`: 29
 - `cmd/belay/main.go`: 251
@@ -1407,8 +1407,8 @@ Cited at:
 - `check/scope.go`: 581, 1135, 1196
 - `check/vc.go`: 1808
 - `check/w40_fixtures_test.go`: 12, 57
-- `cmd/belay/build.go`: 95
-- `cmd/belay/build_test.go`: 303, 305
+- `cmd/belay/build.go`: 155
+- `cmd/belay/build_test.go`: 339, 341
 - `cmd/belay/m40_discharge_test.go`: 13
 - `cmd/belay/policy_test.go`: 53, 113
 - `cmd/belay/test.go`: 102
@@ -1980,7 +1980,7 @@ Cited at:
 - `backend/asan_minmax_test.go`: 3, 7
 - `backend/runloop.go`: 246, 359
 - `backend/runloop_test.go`: 303
-- `cmd/belay/build.go`: 157
+- `cmd/belay/build.go`: 217
 - `cmd/belay/pin_build_test.go`: 11
 
 ### Trust arc (TR)

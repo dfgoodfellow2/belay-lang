@@ -300,6 +300,42 @@ func TestBuildChannelsLaterChainLink(t *testing.T) {
 	}
 }
 
+// TestBuildRefusesSecretsDeclaringProgram is the SE-2b pin through the real
+// driver: the build tier has no secrets resolution, so a program whose world
+// declares secrets is refused at the build door even when its body cites no
+// secret and `check --world local` passes. The refusal is honest (E_BUILD,
+// naming the run/serve boundary), not an accidental gate failure — and no
+// binary is left behind. The fixture lives in cmd/belay/testdata, outside the
+// pinned corpus, so the red-team corpus count is unchanged.
+func TestBuildRefusesSecretsDeclaringProgram(t *testing.T) {
+	path := filepath.Join("testdata", "redteam", "secret_build_door.belay")
+
+	// The clean body checks clean: the refusal must fire at the build door,
+	// not leak into check as an accidental diagnostic.
+	if code, _, stderr := runCLI(t, "", "check", "--world", "local", path); code != 0 {
+		t.Fatalf("check --world local exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	out := filepath.Join(t.TempDir(), "prog")
+	code, stdout, stderr := runCLI(t, "", "build", path, "-o", out)
+	if code != 2 {
+		t.Fatalf("build exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("build stdout = %q, want empty", stdout)
+	}
+	e := decodeErr(t, stderr)
+	if e.Code != "E_BUILD" {
+		t.Fatalf("code = %s, want E_BUILD (stderr %q)", e.Code, stderr)
+	}
+	if !strings.Contains(e.Msg, "secrets-declaring programs are run/serve-door only") {
+		t.Fatalf("diagnostic missing the honest boundary %q: %s %v", "secrets-declaring programs are run/serve-door only", e.Msg, e.Hints)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("build emitted %s for a refused program (stat err = %v)", out, err)
+	}
+}
+
 // TestBuildRejectsWhatTheGateRejects is the M40/F4 in-repo adaptation of the
 // dissent build probe: a program `check` and `run` reject must exit 2 at the
 // build door and leave no binary behind. Before M40, build lowered it with a
