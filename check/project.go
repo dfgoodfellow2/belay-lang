@@ -1070,7 +1070,7 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			if d.law == nil {
 				continue
 			}
-			report := proveLaw(pf.Name, d.law, d.site, fns, solver, opts.Bitblast)
+			report := proveLaw(pf.Name, d.law, d.site, fns, solver, opts.Bitblast, proven)
 			res.Laws = append(res.Laws, report)
 			if report.Vacuous {
 				res.Vacuous++
@@ -1088,6 +1088,15 @@ func (p *Project) Prove(solver Solver, opts ProofOptions) *ProjectProof {
 			res.Violated++
 		case VerdictDeprecated, VerdictAuditVerified:
 			// Advisory: never counted as a proof verdict or an exit class.
+		case VerdictUnknown:
+			// Law-conformance UNKNOWN is advisory (L3 stage B): the binding's
+			// proven guarantees neither entail nor contradict the law claim,
+			// which is a decision for a human, not a proof failure. It joins
+			// the advisory skip above — never counted, never an exit class.
+			if c.Kind == "conformance" {
+				continue
+			}
+			res.Unknown++
 		default:
 			res.Unknown++
 		}

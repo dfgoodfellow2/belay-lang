@@ -210,7 +210,7 @@ Cited at:
 - `authcore/evidence.go`: 43
 - `check/interfaces_test.go`: 497
 - `check/m34_test.go`: 9
-- `check/project.go`: 1193, 1322
+- `check/project.go`: 1202, 1331
 - `check/vc.go`: 1812
 - `cmd/auth-core/main.go`: 83
 - `cmd/belay/m34_test.go`: 10
@@ -228,8 +228,8 @@ Cited at:
 - `check/grants_scope_test.go`: 10
 - `check/interfaces_test.go`: 526
 - `check/policy.go`: 14
-- `check/project.go`: 1049, 1196
-- `check/proof.go`: 826
+- `check/project.go`: 1049, 1205
+- `check/proof.go`: 1007
 - `cmd/belay/m34_test.go`: 43
 - `cmd/belay/m42_grant_test.go`: 39
 - `cmd/belay/m43_verdict_test.go`: 12
@@ -319,7 +319,7 @@ Cited at:
 - `check/check_test.go`: 286, 319, 355, 567
 - `check/construct.go`: 462
 - `check/env.go`: 51
-- `check/proof.go`: 151
+- `check/proof.go`: 158
 - `check/proof_test.go`: 187
 - `check/summary.go`: 4, 15
 - `check/typename.go`: 132
@@ -342,8 +342,8 @@ Cited at:
 - `check/check.go`: 386
 - `check/check_test.go`: 181
 - `check/contractclaim.go`: 310
-- `check/law_conformance_test.go`: 118
-- `check/proof.go`: 85, 437, 477, 527
+- `check/law_conformance_test.go`: 146
+- `check/proof.go`: 92, 453, 500, 550
 - `check/selfhost_test.go`: 24, 344
 - `check/summary.go`: 17
 - `check/vc.go`: 10, 158, 181, 838, 2533
@@ -371,7 +371,7 @@ Cited at:
 
 - `check/check.go`: 157, 2551, 2621
 - `check/project.go`: 67, 497
-- `check/proof.go`: 663
+- `check/proof.go`: 844
 - `check/summary.go`: 50, 86
 - `check/valuecall.go`: 23
 - `cmd/belay/run.go`: 463
@@ -532,7 +532,7 @@ In-repo: [docs/GRAMMAR.md § M12 law claim terms](docs/GRAMMAR.md#m12-law-claim-
 Cited at:
 
 - `check/bitblast_test.go`: 224
-- `check/proof.go`: 72, 436, 530, 610
+- `check/proof.go`: 79, 452, 553, 633
 - `check/vc.go`: 181, 1066, 1085
 - `check/vc_test.go`: 358
 - `check/z3_test.go`: 173
@@ -551,7 +551,7 @@ In-repo: [docs/GRAMMAR.md § Operator precedence (pinned)](docs/GRAMMAR.md#opera
 Cited at:
 
 - `check/bitblast_test.go`: 10, 76
-- `check/proof.go`: 88
+- `check/proof.go`: 95
 - `cmd/belay/main_test.go`: 1017
 - `docs/GRAMMAR.md`: 24, 95, 599, 1568, 1576, 3212, 3273, 3277
 - `interp/aggregate_test.go`: 37
@@ -816,8 +816,8 @@ Cited at:
 - `check/check_test.go`: 494
 - `check/generics_test.go`: 107
 - `check/interfaces.go`: 124, 194
-- `check/project.go`: 1044, 1193, 1201, 1223
-- `check/proof.go`: 805, 815
+- `check/project.go`: 1044, 1202, 1210, 1232
+- `check/proof.go`: 986, 996
 - `check/vc.go`: 855, 1872, 2710
 - `check/vocabulary.go`: 90
 - `cmd/belay/build.go`: 248
@@ -931,8 +931,8 @@ Cited at:
 - `check/interfaces_test.go`: 483, 497, 526, 544, 554
 - `check/namedarg.go`: 15, 47
 - `check/namedarg_test.go`: 80
-- `check/project.go`: 1044, 1047, 1189, 1191, 1205, 1226
-- `check/proof.go`: 815, 824, 950
+- `check/project.go`: 1044, 1047, 1198, 1200, 1214, 1235
+- `check/proof.go`: 996, 1005, 1131
 - `check/proof_test.go`: 13
 - `check/redteam_wave2_test.go`: 10
 - `check/typename.go`: 132
@@ -1149,7 +1149,7 @@ Cited at:
 - `backend/emit_test.go`: 82, 526
 - `check/check.go`: 522, 799, 2670
 - `check/construct.go`: 296, 310
-- `check/project.go`: 1309, 1358
+- `check/project.go`: 1318, 1367
 - `check/summary.go`: 25, 103
 - `check/vc.go`: 1796, 2779, 2780
 - `cmd/belay/build.go`: 98
@@ -1181,7 +1181,7 @@ Cited at:
 - `check/check.go`: 90, 301, 359, 445, 2402
 - `check/interfaces.go`: 32
 - `check/project.go`: 406
-- `check/proof.go`: 733
+- `check/proof.go`: 914
 - `check/scope.go`: 22
 - `check/scope_test.go`: 116
 - `check/typename.go`: 248, 259
@@ -1327,7 +1327,7 @@ Cited at:
 - `check/m40_scope_spawn_test.go`: 10
 - `check/policy.go`: 93, 242
 - `check/policy_test.go`: 101
-- `check/project.go`: 1318
+- `check/project.go`: 1327
 - `check/scope.go`: 580, 1134, 1195
 - `check/vc.go`: 1808
 - `check/w40_fixtures_test.go`: 12, 57
@@ -1651,7 +1651,7 @@ Cited at:
 - `check/check.go`: 917, 946, 1026
 - `check/loop_test.go`: 129, 158
 - `check/project.go`: 994
-- `check/proof.go`: 114, 217
+- `check/proof.go`: 121, 224
 - `check/summary.go`: 117, 128
 - `docs/GRAMMAR.md`: 5784, 6025
 - `errors/errors.go`: 359, 892, 907, 923

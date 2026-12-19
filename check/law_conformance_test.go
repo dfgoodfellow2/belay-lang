@@ -69,9 +69,16 @@ const kata4AdvisoryClaim = "law comparison_total binds 1 functions; vocabulary-o
 // reads the bound function's body, so a row naming `bigger` claimed a
 // conformance no prover ran. The bound function stays named only where it is
 // data (LawReport.Targets), and its OWN ensures claims keep its name.
+//
+// The row checks are kind-aware (narrowed at L3 stage B): L1's rule was never
+// "no row may name the function" — it was "no row is verified WITHOUT a
+// conformance check behind it". Stage B adds the conformance checks, so a
+// conformance row's subject IS the function it checked, and the law rows
+// still never name it.
 func TestLawClaimSubjectIsTheLaw(t *testing.T) {
 	res := proveTranslations(t, kata4Source)
 	lawClaims := 0
+	conformance := 0
 	for _, c := range res.Claims {
 		switch c.Kind {
 		case "law":
@@ -83,10 +90,18 @@ func TestLawClaimSubjectIsTheLaw(t *testing.T) {
 			if c.Function != "bigger" {
 				t.Errorf("ensures claim subject = %q, want \"bigger\" (the fn's own claims keep its name)", c.Function)
 			}
+		case "conformance":
+			conformance++
+			if c.Function != "bigger" {
+				t.Errorf("conformance claim subject = %q, want \"bigger\" (a conformance row's subject is the fn it checked)", c.Function)
+			}
 		}
 	}
 	if lawClaims == 0 {
 		t.Fatalf("no law claim rows in %#v", res.Claims)
+	}
+	if conformance == 0 {
+		t.Fatalf("no conformance rows in %#v", res.Claims)
 	}
 }
 
@@ -107,9 +122,22 @@ func TestLawClaimSubjectProvenUnderZ3(t *testing.T) {
 	if law.Verdict.Kind != check.VerdictProven {
 		t.Errorf("law verdict = %s, want proven (reason: %s)", law.Verdict.Kind, law.Verdict.Reason)
 	}
+	// Kind-aware narrowing (L3 stage B): L1's rule was never "no row may name
+	// the function" — it was "no row is verified WITHOUT a conformance check
+	// behind it", and stage B adds the checks. So a LAW row never names the
+	// fn, while a CONFORMANCE row always does. This fixture uses
+	// kata4StrippedSource — no ensures, conformance suppressed — so its
+	// blanket check would still pass; it is narrowed explicitly anyway.
 	for _, c := range res.Claims {
-		if strings.Contains(c.Function, "bigger") {
-			t.Errorf("claim row %#v names the bound function; the binding guess must stay out of proof subjects", c)
+		switch c.Kind {
+		case "law":
+			if strings.Contains(c.Function, "bigger") {
+				t.Errorf("law claim row %#v names the bound function; the binding guess must stay out of proof subjects", c)
+			}
+		case "conformance":
+			if c.Function != "bigger" {
+				t.Errorf("conformance claim subject = %q, want \"bigger\" (a conformance row's subject is the fn it checked)", c.Function)
+			}
 		}
 	}
 }
@@ -228,5 +256,156 @@ func TestLawBindingAdvisoryInObligations(t *testing.T) {
 	}
 	if unproven == 0 {
 		t.Errorf("no status-less (unproven) rows beside the advisory: %#v", obs)
+	}
+}
+
+// --- L3 stage B: the four kata4 quadrant pins ---
+//
+// The quadrant matrix crosses what a binding's PROVEN guarantees say about
+// the law claim. Every fixture shares one shape — the central law
+// ordered_params (for a: Int for b: Int smt.le(a, b)) bound by parameter
+// types to bigger(a: Int, b: Int) -> Int — and only bigger's contracts and
+// body change per quadrant:
+//
+//	1. unproven guarantee      -> conformance UNKNOWN advisory
+//	2. guarantee entails claim -> conformance PROVEN
+//	3. guarantee contradicts   -> conformance VIOLATED (hard error)
+//	4. one-sided guarantee     -> conformance UNKNOWN advisory
+
+// quadrantSource renders one quadrant fixture: the ordered_params law bound
+// by type to bigger, with the caller's contracts and body. The law claim is
+// a plain smt.* verb comparison, so no fixture drags a guard into either
+// entailment query.
+func quadrantSource(contracts, body string) string {
+	return `law ordered_params:
+  for a: Int
+  for b: Int
+  smt.le(a, b)
+
+fn bigger(a: Int, b: Int) -> Int
+` + contracts + `{
+  ` + body + `
+}
+`
+}
+
+// proveZ3 runs one quadrant fixture through the full proof pass under z3,
+// mirroring the five-second budget TestLawClaimSubjectProvenUnderZ3 gives the
+// law row.
+func proveZ3(t *testing.T, src string) *check.ProofResult {
+	t.Helper()
+	requireZ3(t)
+	f, err := parseTestSource("kata4_quadrant.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return check.Prove([]byte(src), f, check.NewZ3(5*time.Second), check.ProofOptions{})
+}
+
+// conformanceRow returns the single conformance row of a one-binding quadrant
+// fixture, and verifies the two-query caveat on it: query 2 re-uses query 1's
+// encoding with only the goal flipped, Guards included, so any guard would
+// route both entailment queries through guardsEntailed and change what
+// PROVEN and VIOLATED mean. The quadrant fixtures speak plain smt.* verbs —
+// no instantiated arithmetic compound, no divisor — so the shared encoding
+// must carry no guards at all.
+func conformanceRow(t *testing.T, res *check.ProofResult) check.ClaimResult {
+	t.Helper()
+	var row *check.ClaimResult
+	for i := range res.Claims {
+		if res.Claims[i].Kind != "conformance" {
+			continue
+		}
+		if row != nil {
+			t.Fatalf("multiple conformance rows in a one-binding fixture: %#v", res.Claims)
+		}
+		row = &res.Claims[i]
+	}
+	if row == nil {
+		t.Fatalf("no conformance row in %#v", res.Claims)
+	}
+	if row.Function != "bigger" {
+		t.Errorf("conformance subject = %q, want \"bigger\" (the fn under test)", row.Function)
+	}
+	if row.VC == nil {
+		t.Fatalf("conformance row carries no VC: %#v", row)
+	}
+	if len(row.VC.Guards) != 0 {
+		t.Errorf("conformance VC carries guards %v; plain smt.* verbs must not trip guardsEntailed on either query", row.VC.Guards)
+	}
+	return *row
+}
+
+// Quadrant 1 — an UNPROVEN guarantee. `ensures smt.le(result, a)` over a body
+// that returns `b` is not discharged (result = b refutes it), so nothing is
+// assumed at the binding. Empty assumptions decide nothing: query 1 is
+// satisfiable and so is its negation, and the conformance row is UNKNOWN —
+// advisory: Err() is nil and the row is never counted. An over-claim must not
+// buy a conformance proof, and an unproven contract must not manufacture a
+// contradiction either.
+func TestLawConformanceUnprovenGuaranteeUnknownAdvisory(t *testing.T) {
+	res := proveZ3(t, quadrantSource("  ensures smt.le(result, a)\n", "b"))
+	row := conformanceRow(t, res)
+	if row.Verdict.Kind != check.VerdictUnknown {
+		t.Errorf("conformance verdict = %s (%s), want UNKNOWN advisory", row.Verdict.Kind, row.Verdict.Reason)
+	}
+	if row.Err() != nil {
+		t.Errorf("Err() = %v, want nil (an undecided conformance is advisory)", row.Err())
+	}
+	if res.Unknown != 0 {
+		t.Errorf("res.Unknown = %d, want 0 (an advisory conformance row is never counted)", res.Unknown)
+	}
+}
+
+// Quadrant 2 — a PROVEN guarantee that ENTAILS the law claim. `requires
+// smt.le(a, b)` discharges `ensures smt.le(a, b)`, and that proven fact is
+// exactly the law claim, so query 1 is UNSAT — the guarantees entail the
+// claim — and the conformance is PROVEN.
+func TestLawConformanceProvenGuaranteeEntailsClaim(t *testing.T) {
+	res := proveZ3(t, quadrantSource("  requires smt.le(a, b)\n  ensures smt.le(a, b)\n", "a"))
+	row := conformanceRow(t, res)
+	if row.Verdict.Kind != check.VerdictProven {
+		t.Errorf("conformance verdict = %s (%s), want PROVEN", row.Verdict.Kind, row.Verdict.Reason)
+	}
+	if row.Err() != nil {
+		t.Errorf("Err() = %v, want nil (PROVEN conformance)", row.Err())
+	}
+}
+
+// Quadrant 3 — a PROVEN guarantee that CONTRADICTS the law claim. `requires
+// smt.lt(b, a)` discharges `ensures smt.lt(b, a)`, and query 2 — the explicit
+// negation — is UNSAT: the guarantees entail the claim's negation, a genuine
+// contradiction between the contract and the law it is bound by. That is a
+// hard VIOLATED: Err() is non-nil and the verdict is counted.
+func TestLawConformanceContradictingGuaranteeViolated(t *testing.T) {
+	res := proveZ3(t, quadrantSource("  requires smt.lt(b, a)\n  ensures smt.lt(b, a)\n", "a"))
+	row := conformanceRow(t, res)
+	if row.Verdict.Kind != check.VerdictViolated {
+		t.Errorf("conformance verdict = %s (%s), want VIOLATED", row.Verdict.Kind, row.Verdict.Reason)
+	}
+	if row.Err() == nil {
+		t.Errorf("Err() = nil, want the contradiction diagnostic (VIOLATED conformance is a hard error)")
+	}
+	if res.Violated == 0 {
+		t.Errorf("res.Violated = 0, want the conformance contradiction counted")
+	}
+}
+
+// Quadrant 4 — a ONE-SIDED proven guarantee. `ensures smt.le(result, a)` over
+// a body that returns `a` is discharged, but the guarantee speaks about
+// `result`, not about the law's a/b relation: it neither entails a ≤ b nor
+// contradicts it. UNKNOWN again, advisory — the honest answer when the
+// binding's proven strength does not reach the claim.
+func TestLawConformanceOneSidedGuaranteeUnknownAdvisory(t *testing.T) {
+	res := proveZ3(t, quadrantSource("  ensures smt.le(result, a)\n", "a"))
+	row := conformanceRow(t, res)
+	if row.Verdict.Kind != check.VerdictUnknown {
+		t.Errorf("conformance verdict = %s (%s), want UNKNOWN advisory", row.Verdict.Kind, row.Verdict.Reason)
+	}
+	if row.Err() != nil {
+		t.Errorf("Err() = %v, want nil (an undecided conformance is advisory)", row.Err())
+	}
+	if res.Unknown != 0 {
+		t.Errorf("res.Unknown = %d, want 0 (an advisory conformance row is never counted)", res.Unknown)
 	}
 }

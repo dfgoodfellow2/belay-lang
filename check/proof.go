@@ -39,6 +39,13 @@ func (r ClaimResult) Err() *belayerr.Err {
 		}
 		e = belayerr.Counterexample(r.Line, r.Col, r.Claim, values)
 	case VerdictUnknown:
+		// Law-conformance UNKNOWN is advisory (L3 stage B): the binding's
+		// proven guarantees neither entail nor contradict the law claim. No
+		// diagnostic — the row is the honest record, and a VIOLATED conformance
+		// (a genuine contradiction) is what flows to exit 2 instead.
+		if r.Kind == "conformance" {
+			return nil
+		}
 		if r.VC != nil && r.VC.OpaqueCitation && r.VC.Unencodable == "" {
 			e = belayerr.UnknownOpaque(r.Line, r.Col, r.Claim, r.reason())
 		} else {
@@ -203,7 +210,7 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 		if d.law == nil {
 			continue
 		}
-		report := proveLaw(res.File, d.law, d.site, fns, solver, opts.Bitblast)
+		report := proveLaw(res.File, d.law, d.site, fns, solver, opts.Bitblast, proven)
 		res.Laws = append(res.Laws, report)
 		if report.Vacuous {
 			res.Vacuous++
@@ -225,6 +232,15 @@ func Prove(src []byte, f *syntax.File, solver Solver, opts ProofOptions) *ProofR
 			res.Proven++
 		case VerdictViolated:
 			res.Violated++
+		case VerdictUnknown:
+			// Law-conformance UNKNOWN is advisory (L3 stage B): the binding's
+			// proven guarantees neither entail nor contradict the law claim,
+			// which is a decision for a human, not a proof failure. It is
+			// never counted as a proof verdict and Err() never surfaces it.
+			if c.Kind == "conformance" {
+				continue
+			}
+			res.Unknown++
 		default:
 			res.Unknown++
 		}
@@ -440,7 +456,7 @@ func needsBitblast(skips []Skip) bool {
 // the law is a translation-level law: it is decided directly, without a
 // function binding. That is how `len(a ++ b) == len(a) + len(b)` is PROVEN by
 // the len-concat rewrite (the structural lemma needs no subject and no search).
-func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver, allowBitblast bool) LawReport {
+func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnLike, solver Solver, allowBitblast bool, proven map[*FnLike]map[string]bool) LawReport {
 	report := LawReport{Name: law.Name, Line: site.Line, Col: site.Col}
 	targets, reason := lawTargets(fns, law)
 	if len(targets) == 0 {
@@ -467,6 +483,13 @@ func proveLaw(file string, law *syntax.LawDecl, site syntax.DeclSite, fns []*FnL
 				vc.bv = lawVC(file, law, site, target, claim, modeBV)
 			}
 			report.Claims = append(report.Claims, evaluate(vc, solver, allowBitblast))
+		}
+		// Law-conformance (L3 stage B): a binding whose fn carries contracts
+		// demands the per-binding conformance check — the fn's PROVEN ensures
+		// must entail the law claim, and must never entail its negation. The
+		// fn's contracts, not its body, are the vocabulary under test.
+		if target.fn != nil {
+			report.Claims = append(report.Claims, conformanceClaims(file, law, site, target, proven, solver, allowBitblast)...)
 		}
 	}
 	return report
@@ -647,6 +670,164 @@ func lawVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTar
 	vc.Display = c.display
 	vc.Skips = c.skips
 	return vc
+}
+
+// conformanceVC builds the law-conformance verification condition for one law
+// claim instantiated at one bound function (arc L3 stage B). It mirrors
+// lawVC's encoding — one context off the lawTarget bindings, quantifier names
+// displayed as the parameters that instantiate them — with two differences
+// forced by the subject change:
+//
+//   - the subject is the FUNCTION: `result` is declared at the fn's result
+//     sort (declResultSort, the same table the fn's own ensures VCs use), so
+//     the fn's guarantees encode against the constants they were proven over;
+//   - the assumptions are ONLY the fn's ensures claims already discharged
+//     PROVEN in this proof pass (the `proven` table, keyed "ensures " +
+//     canonical), each passed through the same guaranteeInstantiable /
+//     translate gates assumeCalleeEnsures applies at a call site. Unproven
+//     guarantees are never assumed: an over-claim must not buy a conformance
+//     proof, so a fn whose contracts are unproven gets an honest UNKNOWN row.
+//
+// The claim is the goal. The caller runs the two-query entailment pair off
+// this one context: query 1 is the returned VC as-is (the runner negates the
+// goal itself, so UNSAT there means assumptions ⊨ claim) and query 2 re-uses
+// the same VC with Goal replaced by `(not <claim.smt>)` — the explicit flip —
+// where UNSAT means assumptions ⊨ ¬claim, a genuine contradiction. The
+// returned string is the unguarded claim term query 2 negates.
+func conformanceVC(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, claim syntax.Expr, mode smtMode, provenEnsures map[string]bool) (*VC, string) {
+	c := newVCContextMode(mode)
+	fn := target.fn
+	bindings := make(map[string]term)
+	var assumptions []string
+	for _, p := range fn.Params {
+		c.declareConst(p.Name, p.Name, sortOfType(p.Type))
+	}
+	for qname, pname := range target.bindings {
+		if t, ok := c.symbols[pname]; ok {
+			bindings[qname] = t
+			c.renameDisplay(t.smt, qname)
+		}
+	}
+	// The fn's result constant, at the sort its own ensures VCs used. Without
+	// it a guarantee citing `result` would encode against a name the lookup
+	// cannot resolve.
+	if s := newFnEnv(fn).declResultSort(fn, nil); s != sortOpaque {
+		c.declareConst("result", "result", s)
+	}
+	lookup := func(name string) (term, bool) {
+		if t, ok := bindings[name]; ok {
+			return t, true
+		}
+		return c.lookup(name)
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind != syntax.ContractEnsures {
+			continue
+		}
+		key := "ensures " + ct.Canonical()
+		if !provenEnsures[key] {
+			continue
+		}
+		if bad, ok := guaranteeInstantiable(ct, fn.Params); !ok {
+			c.skip("assumed "+key, "guarantee cites `"+bad+
+				"`, which is neither a function parameter nor `result`; it is not instantiated at the binding")
+			continue
+		}
+		var t term
+		var ok bool
+		var reason string
+		if ct.Claim != nil {
+			t, ok, reason = c.translateClaim(ct.Claim, lookup)
+		} else {
+			t, ok, reason = c.translateVerb(ct.Verb, lookup)
+		}
+		if !ok {
+			c.incomplete = true
+			c.skip("assumed "+key, "guarantee is outside the M3 decidable fragment: "+reason)
+			continue
+		}
+		assumptions = append(assumptions, t.smt)
+	}
+	vc := &VC{
+		File:     file,
+		Function: fn.Name,
+		Kind:     "conformance",
+		Claim:    "conformance checked for: " + fn.Name + ": " + renderExpr(claim),
+		Line:     site.Line,
+		Col:      site.Col,
+		Bitblast: mode == modeBV,
+	}
+	goal, ok, reason := c.translateClaim(claim, lookup)
+	if !ok {
+		vc.Unencodable = "law claim is outside the M3 decidable fragment: " + reason
+		c.skip(vc.Claim, reason)
+		vc.Skips = c.skips
+		return vc, ""
+	}
+	assumptions = append(assumptions, c.lenAxioms...)
+	vc.Decls = c.decls
+	vc.Assumptions = assumptions
+	vc.Goal, vc.Guards = c.guardedGoal(goal.smt, assumptions)
+	vc.Opaque = c.usesOpaque(assumptions, vc.Goal)
+	vc.OpaqueCitation = c.opaqueCitation
+	vc.uSort = c.uSort
+	vc.Display = c.display
+	vc.Skips = c.skips
+	return vc, goal.smt
+}
+
+// conformanceClaims discharges the law-conformance obligations for one bound
+// function: one row per law claim, decided by the two-query entailment pair
+// off a single encoding.
+//
+//   - query 1 UNSAT (assumptions ⊨ claim): the fn's proven guarantees entail
+//     the law claim — conformance PROVEN.
+//   - query 2 UNSAT (assumptions ⊨ ¬claim): the guarantees entail the claim's
+//     negation — a genuine contradiction, conformance VIOLATED (a hard error).
+//   - both satisfiable: the guarantees neither entail nor contradict the law
+//     claim — UNKNOWN, and advisory: it is never counted as a proof verdict
+//     and never becomes a diagnostic.
+//
+// A binding with no `ensures` contracts at all is suppressed: L2's
+// vocabulary-only advisory already covers it, and a fn whose contracts are
+// merely unproven keeps its row (empty assumptions decide nothing) so the two
+// cases stay distinguishable.
+func conformanceClaims(file string, law *syntax.LawDecl, site syntax.DeclSite, target lawTarget, proven map[*FnLike]map[string]bool, solver Solver, allowBitblast bool) []ClaimResult {
+	fn := target.fn
+	hasEnsures := false
+	for _, ct := range fn.Contracts {
+		if ct.Kind == syntax.ContractEnsures {
+			hasEnsures = true
+			break
+		}
+	}
+	if !hasEnsures {
+		return nil
+	}
+	var out []ClaimResult
+	for _, claim := range law.Claims {
+		vc, claimSMT := conformanceVC(file, law, site, target, claim, modeInt, proven[fn])
+		r := evaluate(vc, solver, allowBitblast)
+		if r.Verdict.Kind != VerdictProven && claimSMT != "" {
+			// Query 2: the same VC with the goal flipped explicitly. A sat
+			// model of query 1 is only "not entailed" — it is never a
+			// counterexample of anything, so a query-1 VIOLATED verdict is
+			// re-decided below exactly like any other non-proven outcome.
+			neg := *vc
+			neg.bv = nil // the twin's goal is the unflipped claim; re-encoding it would answer the wrong query
+			neg.Goal = "(not " + claimSMT + ")"
+			r2 := evaluate(&neg, solver, allowBitblast)
+			switch {
+			case r2.Verdict.Kind == VerdictProven:
+				r.Verdict = Verdict{Kind: VerdictViolated, Reason: "the function's proven guarantees entail the negation of the law claim: the contract contradicts the law it is bound by"}
+				r.Counterexample = nil // query 2's model, if any, satisfies the claim — it refutes nothing
+			default:
+				r.Verdict = Verdict{Kind: VerdictUnknown, Reason: "conformance undecided: the function's proven guarantees neither entail the law claim nor contradict it under the binding's assumptions"}
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // renameDisplay changes the printed name of an SMT constant.
