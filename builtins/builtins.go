@@ -330,6 +330,31 @@ func IsMethodName(name string) bool {
 	return false
 }
 
+// ReceiversOf returns the receiver types whose method set contains name, in
+// table order with duplicates dropped. It backs the check-side method-form
+// refusal's hint (F3), so the diagnostic names the intended surface — the
+// receivers that carry the method — instead of leaving the agent to scan the
+// table.
+func ReceiversOf(name string) []string {
+	var out []string
+	for _, m := range Methods {
+		if m.Name != name {
+			continue
+		}
+		seen := false
+		for _, r := range out {
+			if r == m.Recv {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, m.Recv)
+		}
+	}
+	return out
+}
+
 // Names returns the method names available on recv, sorted. A parametric
 // collection application lists its head's methods.
 func Names(recv string) []string {

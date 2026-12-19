@@ -718,6 +718,23 @@ func UnmatchedSymbol(line, col int, word string, candidates []string) *Err {
 	return newErr(EUnmatchedWord, line, col, "unknown symbol: "+word, hints)
 }
 
+// MethodForm builds an E_TYPE diagnostic for a bare call whose name is a
+// built-in method (F3). Built-in methods carry a receiver — `s.len()`,
+// `xs.count()` — so the bare spelling is not a free function: the free
+// Functions table holds only `min`/`max`. Letting the bare form fall through
+// to the external-call seam passed check and deferred the refusal to the
+// gym's E_RUNTIME, so the two green doors of the same tool disagreed on one
+// program. recvs lists the receiver types that carry the method, in table
+// order, so the hint names the intended surface.
+func MethodForm(line, col int, name string, recvs []string) *Err {
+	return newErr(EType, line, col,
+		"`"+name+"` is a built-in method, not a free function", []string{
+			"`" + name + "` is a method — call it on the value: `v." + name + "()`" +
+				" (receivers carrying `." + name + "`: " + joinComma(recvs) + ")",
+			"the free built-in functions are `min` and `max`; every other built-in lives on its receiver",
+		})
+}
+
 // EnumFieldAccess builds an E_TYPE diagnostic for a field read on an enum
 // value (M25 precision). An enum has cases, not fields; a payload binds
 // through dispatch, so the repair is a dispatch, not a different field name.

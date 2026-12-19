@@ -2804,6 +2804,23 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 	case *syntax.SymExpr:
 		head, method, hasTail := splitHead(calleeExpr.Name)
 		if !hasTail {
+			// F3: a bare call whose name is a built-in method is the method
+			// form misspelled — `len(xs)` instead of `xs.len()`. Refusing
+			// here keeps the two green doors in agreement: the gym already
+			// refuses the same program with E_RUNTIME. The shadowing rule is
+			// untouched: a declared fn, foreign, in-scope binding, or free
+			// built-in (`min`/`max`) of the same spelling wins before this
+			// point, and the receiver form resolved through checkBuiltinCall
+			// above; only a name that would otherwise fall through to the
+			// M4 external-call seam is refused. Truly unknown names keep
+			// that seam: it is a different, intentional surface.
+			if sig == nil && !foreign {
+				if _, inScope := scope.Lookup(calleeExpr.Name); !inScope && builtins.IsMethodName(calleeExpr.Name) {
+					c.add(belayerr.MethodForm(calleeExpr.Line, calleeExpr.Col,
+						calleeExpr.Name, builtins.ReceiversOf(calleeExpr.Name)))
+					return UnknownType()
+				}
+			}
 			// A bare call. A declared function or foreign types the result;
 			// anything else stays opaque, as before.
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})

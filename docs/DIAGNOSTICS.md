@@ -18,7 +18,7 @@ run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
 - Diagnostic codes: **74**
-- Constructors: **137**
+- Constructors: **138**
 
 ## Index
 
@@ -91,7 +91,7 @@ carry the split in their row.
 | `E_SECRET_UNDECLARED` | 2 (the checker refuses with 2; the runtime repeats the rule rather than trusting the front door (4)) | `SecretUndeclared` |
 | `E_SESSION` | 2 | `SessionErr` |
 | `E_TAINT` | 2 | `BodyFieldTaint`, `RouteParamTaint`, `TaintedFlow` |
-| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `IdentityType`, `IntervalZeroDivisor`, `TypeMismatch`, `UnexecutableCondition` |
+| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `IdentityType`, `IntervalZeroDivisor`, `MethodForm`, `TypeMismatch`, `UnexecutableCondition` |
 | `E_UNKNOWN` | 3 | `Unknown`, `UnknownOpaque` |
 | `E_UNKNOWN_TYPE` | 2 | `UnknownTypeName` |
 | `E_UNMATCHED_WORD` | 2 | `NonExposableExpose`, `UnimportedModule`, `UnknownExpose`, `UnknownModule`, `UnknownModuleItem`, `UnknownPackItem`, `UnmatchedSymbol`, `UnmatchedWord` |
@@ -2077,6 +2077,15 @@ Hints:
 - a divisor interval [lo, hi] with lo <= 0 <= hi has no v1 enclosure
 - narrow the divisor so it does not straddle zero, or divide pointwise with Decimal
 - zero-crossing division and the empty-interval proof are named follow-ups
+
+#### `MethodForm`
+
+Message: `{name}` is a built-in method, not a free function
+
+Hints:
+
+- `{name}` is a method — call it on the value: `v.{name}()` (receivers carrying `.{name}`: {joinComma(recvs)})
+- the free built-in functions are `min` and `max`; every other built-in lives on its receiver
 
 #### `TypeMismatch`
 

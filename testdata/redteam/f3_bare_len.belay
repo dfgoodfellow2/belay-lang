@@ -1,0 +1,10 @@
+module f3_bare_len exposing ()
+# F3: a bare `len(xs)` call on a List used to pass check and fail at run with
+# E_RUNTIME — the two green doors of the same tool disagreed on one program.
+# The method form (`xs.len()`) is the intended surface (BUILTINS.md documents
+# `len` only as a method; the free Functions table holds only `min`/`max`), so
+# check now refuses the bare spelling with the method-form hint.
+fn count_items(xs: List<Int>) -> Int
+{
+  len(xs)
+}
