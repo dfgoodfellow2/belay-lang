@@ -574,6 +574,25 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		if exhausted {
 			fuelExhausted = true
 		}
+		// F5 (onboarding-2026-12-19): `--route` on a loop-declaring program
+		// used to be unreachable — this branch returned unconditionally, so
+		// the flag silently did nothing and the door exited 0. The composed
+		// semantics are the compiled door's: the replay runs, the gym settles,
+		// and then the requested route dispatches against the settled state.
+		// The dispatch gets a fresh interpreter over the SAME gym — the gym
+		// survives the replay (it is the capability profile the loop ran
+		// against), and the fresh interp resets fuel per dispatch, exactly
+		// serve's per-dispatch model. A replay that failed (exit 2/4) or
+		// refused at least one event (exit 1) keeps its honest partial
+		// outcome: no dispatch is layered on top of a failed run.
+		if code == 0 && *routeSpec != "" {
+			rcode, rexhausted := dispatchRunRoute(interp.New(prog, gym, interp.Options{Fuel: *fuel}),
+				prog, routeMethod, routePath, params, *jsonBodyFlag, stdout, stderr)
+			if rexhausted {
+				fuelExhausted = true
+			}
+			return rcode
+		}
 		return code
 	}
 	// `--events` without a loop has nothing to drive. Refuse rather than
@@ -588,61 +607,11 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	}
 
 	if *routeSpec != "" {
-		rt := prog.Route(routeMethod, routePath)
-		if rt == nil {
-			hints := []string{"pass `--route 'METHOD /path'` naming a declared route"}
-			if names := prog.RouteNames(); len(names) > 0 {
-				hints = append([]string{"declared routes: " + strings.Join(names, ", ")}, hints...)
-			} else {
-				hints = append([]string{"this program declares no routes"}, hints...)
-			}
-			writeDiagnostics(stderr, belayerr.Runtime(1, 1,
-				"no declared route matches `"+routeMethod+" "+routePath+"`", hints...))
-			return 2
+		rcode, rexhausted := dispatchRunRoute(in, prog, routeMethod, routePath, params, *jsonBodyFlag, stdout, stderr)
+		if rexhausted {
+			fuelExhausted = true
 		}
-		var jsonBody *interp.JSONValue
-		if *jsonBodyFlag != "" {
-			if rt.BodyType == nil {
-				fmt.Fprintf(stderr, "belay run: route %s does not declare a `body`; --json-body is only for JSON routes\n", rt.Label())
-				return 2
-			}
-			body, derr := decodeJSONBodyBytes([]byte(*jsonBodyFlag))
-			if derr != nil {
-				fmt.Fprintf(stderr, "belay run: --json-body: %v\n", derr)
-				return 2
-			}
-			jsonBody = &body
-		}
-		value, rerr := in.RunRouteAuthJSON(routeMethod, routePath, params, nil, jsonBody)
-		if rerr != nil {
-			if rerr.Code == belayerr.EFuel {
-				fuelExhausted = true
-			}
-			writeDiagnostics(stderr, rerr)
-			return 4
-		}
-		resp := interp.MapRouteResponse(value)
-		switch resp.Status {
-		case interp.RouteStatusOK, interp.RouteStatusCreated:
-			// The non-socket form prints the body value. A 201's Location is a
-			// transport header and has no stdout rendering; the socket is the
-			// surface that sends it.
-			if _, err := fmt.Fprintln(stdout, interp.Render(resp.Value)); err != nil {
-				fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
-				return 1
-			}
-			return 0
-		case interp.RouteStatusNoContent:
-			// 204 has no body by definition.
-			return 0
-		}
-		// D-RESP non-socket form: a mapped failure is structured output with
-		// no internal detail. RUN-2's listener reuses the same mapping.
-		if _, err := fmt.Fprintf(stdout, "{\"status\":%d,\"error\":\"%s\"}\n", resp.Status, resp.Error); err != nil {
-			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
-			return 1
-		}
-		return 0
+		return rcode
 	}
 
 	value, runErr := in.RunEntry()
@@ -749,6 +718,70 @@ func runRunloopTrace(in *interp.Interp, prog *interp.Program, baseDir, eventsPat
 		if !ev.OK {
 			return 1, false
 		}
+	}
+	return 0, false
+}
+
+// dispatchRunRoute is the shared route-dispatch body of the run door: the
+// route lookup, the --json-body decode, the authenticated dispatch, and the
+// mapped-response rendering with its exit codes. The plain path and the
+// composed runloop path (a route dispatched after the loop's replay settles)
+// both go through it, so the two surfaces cannot drift. It reports whether a
+// fuel exhaustion caused the failure, matching the loop path's telemetry.
+func dispatchRunRoute(in *interp.Interp, prog *interp.Program, routeMethod, routePath string, params map[string]string, jsonBodyFlag string, stdout, stderr io.Writer) (code int, fuelExhausted bool) {
+	rt := prog.Route(routeMethod, routePath)
+	if rt == nil {
+		hints := []string{"pass `--route 'METHOD /path'` naming a declared route"}
+		if names := prog.RouteNames(); len(names) > 0 {
+			hints = append([]string{"declared routes: " + strings.Join(names, ", ")}, hints...)
+		} else {
+			hints = append([]string{"this program declares no routes"}, hints...)
+		}
+		writeDiagnostics(stderr, belayerr.Runtime(1, 1,
+			"no declared route matches `"+routeMethod+" "+routePath+"`", hints...))
+		return 2, false
+	}
+	var jsonBody *interp.JSONValue
+	if jsonBodyFlag != "" {
+		if rt.BodyType == nil {
+			fmt.Fprintf(stderr, "belay run: route %s does not declare a `body`; --json-body is only for JSON routes\n", rt.Label())
+			return 2, false
+		}
+		body, derr := decodeJSONBodyBytes([]byte(jsonBodyFlag))
+		if derr != nil {
+			fmt.Fprintf(stderr, "belay run: --json-body: %v\n", derr)
+			return 2, false
+		}
+		jsonBody = &body
+	}
+	value, rerr := in.RunRouteAuthJSON(routeMethod, routePath, params, nil, jsonBody)
+	if rerr != nil {
+		if rerr.Code == belayerr.EFuel {
+			fuelExhausted = true
+		}
+		writeDiagnostics(stderr, rerr)
+		return 4, fuelExhausted
+	}
+	resp := interp.MapRouteResponse(value)
+	switch resp.Status {
+	case interp.RouteStatusOK, interp.RouteStatusCreated:
+		// The non-socket form prints the body value. A 201's Location is a
+		// transport header and has no stdout rendering; the socket is the
+		// surface that sends it.
+		if _, err := fmt.Fprintln(stdout, interp.Render(resp.Value)); err != nil {
+			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+			return 1, false
+		}
+		return 0, false
+	case interp.RouteStatusNoContent:
+		// 204 has no body by definition.
+		return 0, false
+	}
+	// D-RESP non-socket form: a mapped failure is structured output with
+	// no internal detail. RUN-2's listener reuses the same mapping.
+	if _, err := fmt.Fprintf(stdout, "{\"status\":%d,\"error\":\"%s\"}\n", resp.Status, resp.Error); err != nil {
+		fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
+		return 1, false
 	}
 	return 0, false
 }

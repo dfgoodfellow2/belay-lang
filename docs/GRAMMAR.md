@@ -3587,6 +3587,16 @@ through repeatable `--param name=value`. A route-only program with no `--route`
 is still `E_NO_MAIN`, but the diagnostic names `--route` and the declared routes
 instead of pretending the file is empty.
 
+**Composed runs.** On a program that also declares a runloop, `--route` does not
+replace the loop: the replay runs first (the committed pin record when
+`--events` is absent) and the loop settles, then the requested route dispatches
+against the settled state — the composed semantics the compiled door's combined
+main serves. The dispatch gets a fresh interpreter over the same gym, resetting
+per-request fuel exactly as `serve` does, so a long replay cannot starve the
+route. A replay that failed or refused an event keeps its honest partial
+outcome: the loop's verdict is printed and **no dispatch is layered on top of a
+failed run**.
+
 **Binding (D-ROUTE).** A route body is a checked `fn` body, so it executes
 through the same binder and task machinery as `fn main`; there is no second
 evaluation semantics.
@@ -6776,7 +6786,7 @@ and the freshness window (AP-3)" above.)*
 | Door | Truth |
 |---|---|
 | `belay check` | unchanged: validates routes, loops, contracts, and the memory model; it never needs a socket or a trace |
-| `belay run` | the interpreter executes routes deterministically (`--route`) and a runloop from a finite trace (`--events`) |
+| `belay run` | the interpreter executes routes deterministically (`--route`) and a runloop from a finite trace (`--events`); on a program with both, `--route` replays the events, settles the loop, then dispatches against the settled state — a failed or refused replay dispatches nothing |
 | `belay serve` | the interpreter serves routes over loopback HTTP and hosts a runloop against `--loop-events`; the stream is required for a declared loop and refused without one |
 | `belay build` | emits a C binary. A plain program has its `main`; a route program is served; a runloop program replays its baked trace; a program with both gets the combined main (`--serve` = live loop + routes) |
 | the compiled binary | binds loopback, confines itself (Landlock), then accepts; parses with the vendored parser; dispatches the checker's route table; keeps sessions per process; **compiles `identity.login` (AP-2)** — a login route mints and sets the cookie via the request-scoped side channel. It has no mapped-db live loop |

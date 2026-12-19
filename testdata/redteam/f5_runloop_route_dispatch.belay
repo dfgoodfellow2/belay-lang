@@ -1,0 +1,38 @@
+module f5_runloop_route_dispatch exposing ()
+
+role User
+
+enum NoteMsg {
+  Timer(now: Int)
+}
+
+type Counter {
+  n: Int
+}
+
+fn boot() -> Counter
+{
+  Counter(n: 0)
+}
+
+fn tick(c: Counter, now: Int) -> Result<Counter, NoteMsg>
+{
+  Result.ok(Counter(n: c.n + 1))
+}
+
+runloop mini_loop
+  on inbox(NoteMsg)
+  capacity 16
+  drain at_most(8)
+  state Counter
+  init boot()
+  pin "f5_runloop_route_dispatch.pin"
+{
+  when NoteMsg.Timer(now) -> tick(mini_loop, now)
+}
+
+route GET /ping as ping
+  (p: Principal<User>) -> Result<Int, NoteMsg>
+{
+  Result.ok(7)
+}

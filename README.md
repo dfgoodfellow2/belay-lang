@@ -135,6 +135,7 @@ go run ./cmd/belay check testdata/verbs.belay testdata/report.belay   # parse + 
 go run ./cmd/belay proof testdata/proof_len_concat.belay       # needs z3 on PATH
 go run ./cmd/belay test                                        # 154/154 pinned verdicts
 go run ./cmd/belay run --seed 42 testdata/run_demo.belay       # deterministic gym
+go run ./cmd/belay run --route 'GET /ping' testdata/redteam/f5_runloop_route_dispatch.belay   # replay settles, then the route dispatches
 go run ./cmd/belay build --seed 42 testdata/run_demo.belay -o /tmp/run_demo
 go run ./cmd/belay new demo-app                                # golden-path scaffold
 ```

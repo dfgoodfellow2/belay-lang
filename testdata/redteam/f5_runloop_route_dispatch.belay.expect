@@ -1,0 +1,1 @@
+{"tool": "run", "expect": "ok", "args": ["--route", "GET /ping"], "stdout": "routes: 1 checked and dispatchable [GET /ping]\nrunloop: mini_loop\nevent: Timer ok fuel 6 principal -\nevent: Timer ok fuel 6 principal -\ndrained: 0\nsettled: 0\nstate: Counter{n: 2}\nmint: h=1 role=User user= school= write=0 exp=0\n7\n"}
