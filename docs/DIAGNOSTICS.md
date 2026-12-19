@@ -17,8 +17,8 @@ program error or refusal, 3 is a claim the proof gate cannot decide
 run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
-- Diagnostic codes: **74**
-- Constructors: **138**
+- Diagnostic codes: **75**
+- Constructors: **139**
 
 ## Index
 
@@ -39,6 +39,7 @@ carry the split in their row.
 | `E_FS_CONFINE` | 4 | `Confined`, `ConfinedBy`, `DBConfined` |
 | `E_FUEL` | 4 | `Fuel`, `LoopFuelReserve` |
 | `E_GET_SAFETY` | 2 | `GetSafety` |
+| `E_HEADER_INJECTION` | 2 | `HxHeaderInjection` |
 | `E_HOLE` | 2 (`check` refuses an incomplete program with 2; a hole hit at run time stops the run with 4) | `Hole`, `RuntimeHole` |
 | `E_IDENTITY_FORGE` | 2 | `IdentityForge` |
 | `E_INTERFACE` | 2 | `ImplMismatch`, `InterfaceCycle`, `InterfaceDefect`, `UnknownInterface` |
@@ -659,6 +660,30 @@ Hints:
 
 - write-class interfaces reachable from `{typ}`: {strings.Join(writes, ", ")}
 - (caller-supplied hints)
+
+### `E_HEADER_INJECTION`
+
+EHeaderInjection reports an Hx header payload carrying CR/LF or another
+control byte (htmx-door chain, increment 1). A control byte in a header
+value can split or forge an HTTP header, so the closed Hx header channel
+refuses it at check — the header-injection rule, mirroring the 201
+Location validation's spirit (validLocation in cmd/belay/serve.go) but
+enforced before the value ever reaches a build. The runtime mapping
+re-validates as defense in depth (increment 2).
+
+Exit class: 2
+
+Emitters:
+
+#### `HxHeaderInjection`
+
+Message: header payload `{field}` carries a control byte
+
+Hints:
+
+- the Hx header payloads (`trigger`, `redirect`, `push_url`, `retarget`) must not contain CR/LF or control bytes
+- a control byte in a header value can split or forge an HTTP header
+- offending byte: {byteLabel(bad)}
 
 ### `E_HOLE`
 

@@ -14,7 +14,7 @@ changes with it. Run `belay verbs` for the canonical list.
 
 Base types are reserved names present in every program (`syntax.BaseTypeNames`):
 
-`Arena`, `AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `LookupError`, `NetHost`, `Principal`, `RegionBuf`, `Reply`, `Response`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
+`Arena`, `AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `Hx`, `LookupError`, `NetHost`, `Principal`, `RegionBuf`, `Reply`, `Response`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
 
 Base enums (`syntax.BaseEnums`):
 
@@ -22,6 +22,7 @@ Base enums (`syntax.BaseEnums`):
 | --- | --- |
 | `Result<T, E>` | `ok(value: T)`, `err(reason: E)` |
 | `Reply<T, E>` | `ok(value: T)`, `created(value: T, location: String)`, `no_content`, `conflict(reason: E)`, `unprocessable(reason: E)`, `err(reason: E)` |
+| `Hx` | `fragment(html: String)`, `headers(html: String, trigger: String, redirect: String, push_url: String, retarget: String)` |
 | `LookupError` | `out_of_bounds`, `empty`, `missing_key`, `missing` |
 | `ChanError` | `closed`, `full`, `empty` |
 | `AuthError` | `denied`, `expired`, `stale`, `csrf`, `locked`, `missing`, `unavailable` |

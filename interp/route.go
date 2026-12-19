@@ -668,7 +668,9 @@ const (
 // Value is set for a 200/201; Error names the stable public outcome for a
 // mapped failure. Location is the 201 Location header (a clean String the
 // adapter still validates). JSON marks a body that must be rendered as JSON
-// regardless of the route kind (a Reply on a form route). LogReason is
+// regardless of the route kind (a Reply on a form route). HTML carries an Hx
+// fragment body (text/html); Headers carries the declared HX-* header channel
+// (validated at check, re-validated here as defense in depth). LogReason is
 // operator-only: it carries the conflict/unprocessable reason to the log and is
 // NEVER written to the network body (the anti-oracle rule). A 500 deliberately
 // carries no internal detail.
@@ -678,6 +680,8 @@ type RouteResponse struct {
 	Error     string
 	Location  string
 	JSON      bool
+	HTML      string
+	Headers   map[string]string
 	LogReason string
 }
 
@@ -704,6 +708,11 @@ func enumPayloadString(e EnumValue, i int) string {
 
 // baseReplyType is the Base response enum's name (T-2).
 const baseReplyType = "Reply"
+
+// baseHxType is the Base htmx fragment response enum's name (htmx-door chain,
+// increment 2). It is a closed enum like Reply; the runtime mapping renders its
+// cases as text/html with a declared HX-* header channel.
+const baseHxType = "Hx"
 
 // MapRouteResponse applies D-RESP. One mapping serves the non-socket and socket
 // forms: transport changes, status/body semantics do not.
@@ -742,6 +751,8 @@ func MapRouteResponse(v Value) RouteResponse {
 			return mapResultEnum(e)
 		case baseReplyType:
 			return mapReplyEnum(e)
+		case baseHxType:
+			return mapHxEnum(e)
 		}
 	}
 	return RouteResponse{Status: RouteStatusOK, Value: v}
@@ -794,6 +805,74 @@ func mapReplyEnum(e EnumValue) RouteResponse {
 		return resp
 	}
 	return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+}
+
+// hxHeaderFields is the closed HX-* header channel (htmx-door chain,
+// increment 2): each header key and its payload index in the `headers` case.
+// The set is fixed — a route can never reach an arbitrary header, so it cannot
+// touch Set-Cookie, Location, or Content-Type directly (the anti-oracle
+// discipline the 201 Location validation already encodes).
+var hxHeaderFields = []struct {
+	key   string
+	index int
+}{
+	{"HX-Trigger", 1},
+	{"HX-Redirect", 2},
+	{"HX-Push-Url", 3},
+	{"HX-Retarget", 4},
+}
+
+// mapHxEnum maps the closed Hx fragment response vocabulary. The status lives
+// in the case, never in an integer, exactly like Reply:
+//
+//	Hx.fragment(html)      -> 200, text/html body
+//	Hx.headers(html, ...)  -> 200, text/html body + the four HX-* headers
+//	                         (empty string = that header omitted)
+//
+// Each header value is re-validated here as defense in depth: the checker
+// already refused a literal CR/LF/control byte at construction, so a bad value
+// reaching the mapping is a hand-built program (a server bug), mapped to the
+// coarse 500 with an operator-only LogReason naming the header.
+func mapHxEnum(e EnumValue) RouteResponse {
+	html := enumPayloadString(e, 0)
+	switch e.Case {
+	case "fragment":
+		return RouteResponse{Status: RouteStatusOK, HTML: html}
+	case "headers":
+		hdrs := make(map[string]string)
+		for _, f := range hxHeaderFields {
+			v := enumPayloadString(e, f.index)
+			if v == "" {
+				continue
+			}
+			if !ValidHeaderValue(v) {
+				return RouteResponse{
+					Status:    RouteStatusInternal,
+					Error:     "internal",
+					LogReason: "Hx.headers(" + f.key + ") carries a control byte",
+				}
+			}
+			hdrs[f.key] = v
+		}
+		return RouteResponse{Status: RouteStatusOK, HTML: html, Headers: hdrs}
+	}
+	return RouteResponse{Status: RouteStatusInternal, Error: "internal"}
+}
+
+// ValidHeaderValue reports whether a header value is safe to emit: no CR/LF or
+// other control byte that could split or forge an HTTP header. It is the
+// defense-in-depth twin of the check-time refusal (check/check.go): the checker
+// refuses a literal control byte at construction; a hand-built value that
+// reaches here is a server bug, refused loud rather than sanitized. It differs
+// from validLocation by not requiring the rooted-path shape — header values
+// need no leading `/`.
+func ValidHeaderValue(v string) bool {
+	for _, r := range v {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // mapRouteErr maps an expected error value to the outward status/body. Every

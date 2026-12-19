@@ -1425,6 +1425,30 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 		if _, err := fmt.Fprintln(w, interp.RenderJSON(resp.Value)); err != nil {
 			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
 		}
+	case resp.HTML != "":
+		// Hx fragment (htmx-door chain, increment 2): a text/html body with the
+		// declared HX-* header channel. Each header value is re-validated here
+		// as belt-and-suspenders with the mapping's validation (a bad value is
+		// a server bug, refused loud like a bad 201 Location).
+		for k, v := range resp.Headers {
+			if !interp.ValidHeaderValue(v) {
+				label := "<unknown route>"
+				if route != nil {
+					label = route.Method + " " + route.Path
+				}
+				fmt.Fprintf(rt.log, "belay serve: %s: refusing invalid Hx header %s\n", label, k)
+				writeRouteError(w, interp.RouteStatusInternal, "internal")
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		for k, v := range resp.Headers {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(resp.Status)
+		if _, err := fmt.Fprintln(w, resp.HTML); err != nil {
+			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+		}
 	case resp.Status == interp.RouteStatusOK:
 		jsonBody := (route != nil && route.BodyType != nil) || resp.JSON
 		if jsonBody {
