@@ -138,7 +138,7 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		if err != nil {
 			return nil, err
 		}
-		secret, err := argString(c.kind, method, args, 1, line, col)
+		secret, err := argCredential(c.kind, method, args, 1, line, col)
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +151,7 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		if err != nil {
 			return nil, err
 		}
-		deviceSecret, err := argString(c.kind, method, args, 1, line, col)
+		deviceSecret, err := argCredential(c.kind, method, args, 1, line, col)
 		if err != nil {
 			return nil, err
 		}

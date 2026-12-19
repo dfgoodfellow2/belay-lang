@@ -526,6 +526,20 @@ type WorldDecl struct {
 	Deployment   string
 	FSRoots      []FSRoot
 	Capabilities []WorldCapability
+	// Secrets are the world's declared secret names (SE-1). Each is a value
+	// the human provisions for this deployment; citing a name outside this
+	// list is refused. Entries are spelled `secrets: "name"` with an optional
+	// `as provided | as generated` kind hint.
+	Secrets []SecretDecl
+}
+
+// SecretDecl is one `secrets: "name"` entry in a world body (SE-1). Kind is
+// the optional provisioning hint, `provided` or `generated`; empty means the
+// default (provided). The name is a clean string literal: a secret is a
+// reviewed deployment declaration, never a computed value.
+type SecretDecl struct {
+	Name string
+	Kind string
 }
 
 // FSRoot is one `fs_root: "path"` entry in a world body (M28b). Path is the

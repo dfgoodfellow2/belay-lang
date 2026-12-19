@@ -386,15 +386,26 @@ func formatCapabilityDecl(d *syntax.CapabilityDecl) string {
 // formatWorldDecl renders a named capability profile: entries sorted by their
 // canonical line text. A world is a set, not a sequence, so sorting is the
 // canonical order. M28b roots render as `fs_root: "path"` entries; TR-5 renders
-// the operator-owned data tier as `deployment: local | ci | shared`.
+// the operator-owned data tier as `deployment: local | ci | shared`; SE-1
+// renders the provisioned secrets as `secrets: "name"` entries, each with the
+// `as provided | as generated` kind hint when one was declared (an empty kind
+// is the default provided hint and renders bare, so reformat is a fixed point
+// for both the bare and the suffixed spellings).
 func formatWorldDecl(d *syntax.WorldDecl) string {
 	lines := []string{"world " + d.Name + " {"}
-	entries := make([]string, 0, len(d.FSRoots)+len(d.Capabilities)+1)
+	entries := make([]string, 0, len(d.FSRoots)+len(d.Capabilities)+len(d.Secrets)+1)
 	if strings.TrimSpace(d.Deployment) != "" {
 		entries = append(entries, "  deployment: "+d.Deployment)
 	}
 	for _, r := range d.FSRoots {
 		entries = append(entries, "  fs_root: "+syntax.QuoteString(r.Path))
+	}
+	for _, s := range d.Secrets {
+		entry := "  secrets: " + syntax.QuoteString(s.Name)
+		if s.Kind != "" {
+			entry += " as " + s.Kind
+		}
+		entries = append(entries, entry)
 	}
 	for _, c := range d.Capabilities {
 		entries = append(entries, "  capability "+c.Name+": "+strings.Join(c.Interfaces, ", "))

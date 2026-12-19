@@ -476,7 +476,7 @@ func (p *Program) checkPackLawScope() {
 // nothing is refused at the construct boundary (P8-S2-5).
 func (p *Program) lawTypeUniverse() map[string]bool {
 	known := make(map[string]bool, len(p.Types)+len(syntax.BaseTypeNames())+12)
-	for _, name := range []string{"Int", "String", "Bool", "Atom", "Unit", "List", "Map", "Tainted", "Validated"} {
+	for _, name := range []string{"Int", "String", "Bool", "Atom", "Unit", "List", "Map", "Tainted", "Validated", "Secret"} {
 		known[name] = true
 	}
 	for _, name := range syntax.BaseTypeNames() {

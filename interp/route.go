@@ -99,6 +99,12 @@ func (in *Interp) RunRouteAuthJSON(method, path string, params map[string]string
 	if stale, ok := in.enforceRouteFreshness(rt, auth); ok {
 		return stale, nil
 	}
+	// SE-1: the secret door, after binding/bounds/freshness and before the
+	// body. A route body is a fn body, so it meets the same admission rule
+	// RunEntry enforces: no declared secret runs unprovisioned.
+	if err := in.runSecretDoor(); err != nil {
+		return nil, err
+	}
 	return in.runEntryFunc(rt.Fn, args)
 }
 

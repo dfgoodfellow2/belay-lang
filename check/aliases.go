@@ -36,6 +36,7 @@ const (
 	FlowOK       = construct.FlowOK
 	FlowTainted  = construct.FlowTainted
 	FlowMismatch = construct.FlowMismatch
+	FlowLeak     = construct.FlowLeak
 )
 
 func typeHead(text string) string { return construct.TypeHead(text) }

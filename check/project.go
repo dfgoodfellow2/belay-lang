@@ -268,6 +268,18 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 		}
 	}
 
+	// SE-1 layer 4: the selected world's declared secret names become the
+	// checker's `secrets.NAME` resolution set. A selected world that declares
+	// no secrets (or no selected world at all) passes nil, keeping the
+	// ordinary unknown-symbol behavior for any secrets citation.
+	var secretNames map[string]bool
+	if w, ok := prog.Worlds.Get(world); ok && len(w.Secrets) > 0 {
+		secretNames = make(map[string]bool, len(w.Secrets))
+		for _, s := range w.Secrets {
+			secretNames[s.Name] = true
+		}
+	}
+
 	for _, f := range prog.Files {
 		pf := &ProjectFile{File: f}
 		if f.AST != nil {
@@ -290,6 +302,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				LoopInboxes:   loopInboxes,
 				BodySchemas:   bodySchemas,
 				Laws:          laws,
+				Secrets:       secretNames,
 				SourcePath:    f.Name,
 				PinFS:         opts.PinFS,
 				GeneratingPin: opts.GeneratingPin,

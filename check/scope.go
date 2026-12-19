@@ -310,9 +310,10 @@ func (c *checker) cleanPublicInput(text string, seen map[string]bool) bool {
 			continue
 		}
 		switch head {
-		case "Tainted", "Validated":
+		case "Tainted", "Validated", "Secret":
 			// The wrapper (or a `taint` field) marks the value; do not look
-			// through it for a clean leaf.
+			// through it for a clean leaf. A Secret is never a clean public
+			// input (SE-1): it is the restricted tier, not trusted text.
 			continue
 		case "String":
 			return true

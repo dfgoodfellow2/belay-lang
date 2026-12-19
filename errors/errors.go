@@ -481,6 +481,26 @@ const (
 	// deployment choices stay outside the pack. A pack that ships a world is
 	// refused rather than merged, strengthening D-P-4.
 	EWorldDeclaredInPack Code = "E_WORLD_DECLARED_IN_PACK"
+
+	// ESecretLeak reports a Secret value flowing outside a declared sink
+	// (SE-1). A Secret is an opaque, restricted string: it may cross only the
+	// sinks the world declares (credential parameters of Identity verify/bind,
+	// trusted-foreign Secret<String> parameters). Rendering, logging, embedding
+	// it in an error, or egressing it over an ordinary seam is refused at
+	// construct time so the leak never reaches a build.
+	ESecretLeak Code = "E_SECRET_LEAK"
+
+	// ESecretMissing reports a world-declared secret with no provisioned value
+	// (SE-1). The declaration is a claim about the deployment: at check time
+	// every declared name must have a value the human provisioned, so a run
+	// never discovers mid-flight that a credential was never set.
+	ESecretMissing Code = "E_SECRET_MISSING"
+
+	// ESecretUndeclared reports a secret name cited outside the world's
+	// declared secret list (SE-1). Secrets are enumerated by the world decl;
+	// an unlisted name is refused with a did-you-mean over the declared set
+	// rather than silently provisioned.
+	ESecretUndeclared Code = "E_SECRET_UNDECLARED"
 )
 
 // NoRepoHint is the shared refusal explanation for a trust-root lookup with no
@@ -2589,6 +2609,50 @@ func RuntimeHole(line, col int, where string) *Err {
 		hints = append(hints, "hole is in "+where)
 	}
 	return newErr(EHole, line, col, "incomplete: this hole was never filled", hints)
+}
+
+// SecretLeak builds an E_SECRET_LEAK diagnostic for a Secret value flowing
+// into a position that is not a declared sink (SE-1). The hint list states
+// both the allowed sinks and the forbidden operations, so the repair is one
+// edit: route the Secret through a sink or drop the flow.
+func SecretLeak(line, col int, what, sink string) *Err {
+	hints := []string{
+		"Secret values may flow only into declared sinks: the credential parameters of Identity.verify and Identity.bind, and trusted-foreign Secret<String> parameters",
+		"secrets cannot be rendered, logged, embedded in errors, or egressed",
+	}
+	if sink != "" {
+		hints = append(hints, "`"+what+"` reaches `"+sink+"`, which is not a declared sink")
+	}
+	return newErr(ESecretLeak, line, col,
+		"a Secret value flowed outside a declared sink: "+what, hints)
+}
+
+// SecretMissing builds an E_SECRET_MISSING diagnostic for a declared secret
+// with no provisioned value (SE-1). The repair is a human action: only the
+// human can provision a credential, so the hint names the command.
+func SecretMissing(name string) *Err {
+	return newErr(ESecretMissing, 1, 1,
+		"declared secret `"+name+"` has no provisioned value", []string{
+			"ask the human to run `belay secrets set " + name + "`",
+			"or remove `"+name+"` from the world's secrets list if it is not needed",
+		})
+}
+
+// SecretUndeclared builds an E_SECRET_UNDECLARED diagnostic for a secret name
+// cited outside the world's declared secret list (SE-1). The hint is a
+// did-you-mean over the declared names, so a typo is repaired in one edit.
+func SecretUndeclared(line, col int, name string, candidates []string) *Err {
+	hints := make([]string, 0, len(candidates)+2)
+	for _, cand := range DidYouMean(name, candidates) {
+		hints = append(hints, "did you mean `"+cand+"`?")
+	}
+	if len(candidates) > 0 {
+		hints = append(hints, "declared secrets: "+strings.Join(candidates, ", "))
+	}
+	hints = append(hints,
+		"declare the secret in the world's `secrets` list before citing it")
+	return newErr(ESecretUndeclared, line, col,
+		"secret `"+name+"` is not declared in the world", hints)
 }
 
 func itoa(n int) string { return fmt.Sprintf("%d", n) }

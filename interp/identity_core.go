@@ -88,7 +88,7 @@ func (c *gymCap) callAuthCore(method string, args []Value, line, col int) (Value
 		if err != nil {
 			return nil, err
 		}
-		secret, err := argString(c.kind, method, args, 1, line, col)
+		secret, err := argCredential(c.kind, method, args, 1, line, col)
 		if err != nil {
 			return nil, err
 		}

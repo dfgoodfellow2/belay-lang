@@ -515,6 +515,12 @@ func Render(v Value) string {
 		return "<scope " + x.Scope + "(" + x.User + ")>"
 	case SessionValue:
 		return "<session " + x.State + ">"
+	case SecretValue:
+		// SE-1: the anti-oracle belt. A secret renders as its declared NAME
+		// and never the provisioned value — print, diagnostics, and the run's
+		// final value all go through here, so there is no display path that
+		// can leak a credential.
+		return "secret(" + x.Name + ")"
 	case ArenaValue:
 		return "<arena #" + strconv.FormatUint(uint64(x.ID), 10) + ">"
 	case RegionValue:
@@ -658,6 +664,11 @@ func writeJSONValue(b *strings.Builder, v Value) {
 		// A region value unwraps for JSON; the wrapper is a liveness belt, not
 		// a distinct JSON shape.
 		writeJSONValue(b, x.Inner)
+	case SecretValue:
+		// SE-1: the anti-oracle belt covers JSON bodies too. A secret
+		// serializes as its canonical display string (`secret(<name>)`), so a
+		// route body can never leak the provisioned value in JSON.
+		writeJSONString(b, Render(x))
 	default:
 		writeJSONString(b, Render(v))
 	}

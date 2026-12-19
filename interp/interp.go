@@ -137,6 +137,12 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 		}
 		args[i] = in.gym.CapabilityFor(p.Type, p.Name)
 	}
+	// SE-1: the secret door. Every declared secret must have a provisioned
+	// value before ANY body runs, entry bodies included: the run refuses at
+	// the door instead of resolving an empty credential mid-body.
+	if err := in.runSecretDoor(); err != nil {
+		return nil, err
+	}
 	return in.runEntryFunc(fn, args)
 }
 
@@ -1289,6 +1295,19 @@ func (in *Interp) evalSym(env *Env, x *syntax.SymExpr) (Value, *belayerr.Err) {
 	head, rest, tail := splitSymbol(x.Name)
 	v, ok := env.Lookup(head)
 	if !ok {
+		// SE-1 layer 5: `secrets.NAME` resolves through the world's declared
+		// secret set at runtime, mirroring the checker's namespace rule (the
+		// checker branch lives in the same env-lookup-miss position). A local
+		// binding owns its head first (we are in the miss branch), and
+		// `secrets` is a world-owned namespace, never a local. A declared
+		// name resolves to the opaque SecretValue from the run's store; a
+		// store miss is E_SECRET_MISSING; an undeclared name is
+		// E_SECRET_UNDECLARED with a did-you-mean over the declared names
+		// (defense in depth: the checker refuses first, the runtime repeats
+		// the rule).
+		if head == "secrets" && tail {
+			return in.resolveSecret(rest, x.Line, x.Col)
+		}
 		// M19: a module file may qualify its own enum case value
 		// (`users.State.ok`). Resolve the self-qualifier to the same-file
 		// declaration; true cross-file runtime resolution is out of scope.

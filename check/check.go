@@ -138,6 +138,13 @@ type CheckOptions struct {
 	// refutation must point at the pack whose claim the consumer just
 	// discharged. A project populates it from the neutral construct's File.Pack.
 	Pack string
+	// Secrets is the selected world's declared secret-name set (SE-1 layer 4).
+	// A dotted `secrets.NAME` citation resolves against it: a declared name
+	// types as `Secret<String>`, an unlisted one is E_SECRET_UNDECLARED with a
+	// did-you-mean over the declared set. A nil set keeps the pre-existing
+	// unknown-symbol behavior, so a standalone single-file check with no world
+	// context is unchanged.
+	Secrets map[string]bool
 }
 
 // standaloneModuleContext builds the single-file module view used by inline
@@ -247,6 +254,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		bodySchemas:   bodySchemas,
 		rounding:      f.Rounding,
 		laws:          laws,
+		secrets:       opts.Secrets,
 		sourcePath:    opts.SourcePath,
 		pinFS:         opts.PinFS,
 		generatingPin: opts.GeneratingPin,
@@ -466,6 +474,12 @@ type checker struct {
 	// laws is the declared law namespace the `ensures` clause resolves
 	// against (TP-1).
 	laws map[string]bool
+	// secrets is the selected world's declared secret-name set (SE-1 layer 4).
+	// It resolves a dotted `secrets.NAME` citation to `Secret<String>` and
+	// supplies the did-you-mean candidates on a miss. A nil set disables the
+	// namespace: an unresolved `secrets` citation keeps the ordinary
+	// unknown-symbol diagnostic, so a standalone check is unchanged.
+	secrets map[string]bool
 	// sourcePath, pinFS, and generatingPin are the pin-record resolution seam
 	// (TP-1). The default reads the sidecar beside SourcePath; PinFS is the
 	// in-memory check/test provision; generatingPin skips the record rows for
@@ -1599,6 +1613,14 @@ func (c *checker) checkInterp(fs *FunctionSummary, scope *Scope, x *syntax.Inter
 		}
 		t := c.checkExpr(fs, scope, seg.Expr, UnknownType(), "interpolation segment")
 		line, col := exprPos(seg.Expr)
+		// SE-1: interpolation renders its part verbatim, so a Secret spliced
+		// into a string is exactly the leak the anti-oracle refuses. The check
+		// sits above the taint arms, which a Secret does not trip on its own
+		// (the wrapper carries no `taint` field).
+		if t.IsSecret() {
+			c.add(belayerr.SecretLeak(line, col, t.String(), "interpolation"))
+			continue
+		}
 		if t.IsTainted() {
 			srcLine, srcCol := c.taintSource(scope, seg.Expr)
 			e := belayerr.TaintedFlow(line, col, t.String(), builtins.String, srcLine, srcCol)
@@ -1754,6 +1776,14 @@ func (c *checker) checkFlowAt(scope *Scope, e syntax.BodyExpr, got, want Type, w
 		if where != "" {
 			err.Hints = append(err.Hints, "tainted value flows in "+where)
 		}
+		c.add(err)
+		return false
+	case FlowLeak:
+		// SE-1: a Secret value flowing outside a declared sink is the
+		// anti-oracle refusal, not a type mismatch: the message names the
+		// Secret wrapper and the sink, and the hints state the repair.
+		line, col := exprPos(e)
+		err := belayerr.SecretLeak(line, col, got.String(), where)
 		c.add(err)
 		return false
 	default:
@@ -2072,6 +2102,19 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 	if c.module != nil {
 		if head, rest, tail := splitHead(x.Name); tail {
 			if _, inScope := scope.Lookup(head); !inScope {
+				// SE-1 layer 4: `secrets.NAME` resolves through the world's
+				// declared secret set. A local binding owns its head first (we
+				// are in the !inScope branch), and `secrets` is a world-owned
+				// namespace, never a module or a local: a declared name types
+				// as the restricted string wrapper, a miss is the dedicated
+				// refusal with a did-you-mean over the declared names.
+				if head == "secrets" && c.secrets != nil {
+					if c.secrets[rest] {
+						return Type{Text: "Secret<String>"}
+					}
+					c.add(belayerr.SecretUndeclared(x.Line, x.Col, rest, c.secretNames()))
+					return UnknownType()
+				}
 				if c.module.IsPackAlias(head) {
 					if typ, handled := c.checkPackQualifiedValue(scope, head, rest, x); handled {
 						return typ
@@ -2131,6 +2174,13 @@ func (c *checker) checkSym(scope *Scope, x *syntax.SymExpr, expected Type) Type 
 		if looksLikeTypeName(head) {
 			// A type or namespace used as a value, e.g. `Report`.
 			// M2 has no type namespaces to resolve; stay opaque.
+			return UnknownType()
+		}
+		if head == "secrets" && c.secrets != nil {
+			// SE-1 layer 4: bare `secrets` is never a value. The namespace is
+			// only ever a dotted citation of one declared secret, so citing it
+			// alone is the dedicated refusal too, not an unknown symbol.
+			c.add(belayerr.SecretUndeclared(x.Line, x.Col, x.Name, c.secretNames()))
 			return UnknownType()
 		}
 		c.add(belayerr.UnmatchedSymbol(x.Line, x.Col, head, scope.Names()))
@@ -2936,6 +2986,15 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		}
 		where := "argument " + strconv.Itoa(i+1) + " to `" + m.String(head) + "`"
 		got := c.checkExpr(fs, scope, arg, want, where)
+		// SE-1: `Identity.verify` and `Identity.bind` take the credential at
+		// index 1. When the argument carries a Secret value, that position is
+		// the one declared sink, so the expectation becomes the wrapper and
+		// the flow check below admits it. Argument 0 (the email) stays
+		// `Tainted<String>`; a non-Secret credential keeps the declared
+		// `Tainted<String>` parameter unchanged.
+		if i == 1 && (method == "verify" || method == "bind") && got.IsSecret() && c.isIdentityHead(head) {
+			want = Type{Text: "Secret<String>"}
+		}
 		// M-arc②: capability methods are call boundaries too. A region value
 		// may not be sent, spawned, written, audited, or printed: copy out
 		// first. This single sink covers chan send, spawn args, DB writes, and
@@ -2945,6 +3004,15 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 			continue
 		}
 		if printHead {
+			// SE-1: Print renders its argument verbatim, so a Secret reaching
+			// it is exactly the leak the anti-oracle refuses. The check sits
+			// above the taint-carrier logic, which a Secret does not trip on
+			// its own (the wrapper carries no `taint` field).
+			if got.IsSecret() {
+				line, col := exprPos(arg)
+				c.add(belayerr.SecretLeak(line, col, got.String(), where))
+				continue
+			}
 			// M26: Print reuses taintCarrier, exactly as interpolation does. A
 			// record with a `taint` field or an enum carrying a Tainted payload
 			// renders that data verbatim; checking only the top-level wrapper
@@ -3036,6 +3104,18 @@ func (c *checker) checkLoopHandleMethod(fs *FunctionSummary, scope *Scope, x *sy
 func (c *checker) isPrintHead(head string) bool {
 	for _, name := range c.auth.ClosureNames(head) {
 		if name == "Print" {
+			return true
+		}
+	}
+	return false
+}
+
+// isIdentityHead reports whether the authority head's interface closure
+// includes the Base `Identity` interface (SE-1): its `verify` and `bind`
+// methods are the credential sinks a Secret may flow into.
+func (c *checker) isIdentityHead(head string) bool {
+	for _, name := range c.auth.ClosureNames(head) {
+		if name == "Identity" {
 			return true
 		}
 	}
@@ -4113,6 +4193,18 @@ func splitHead(name string) (head, rest string, hasTail bool) {
 		return name[:i], name[i+1:], true
 	}
 	return name, "", false
+}
+
+// secretNames returns the checker's declared secret names, sorted (SE-1 layer
+// 4). The resolution set is a name set, so the did-you-mean hint lists the
+// candidates in a deterministic order rather than map order.
+func (c *checker) secretNames() []string {
+	names := make([]string, 0, len(c.secrets))
+	for name := range c.secrets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // looksLikeTypeName reports whether name begins with an uppercase ASCII letter,

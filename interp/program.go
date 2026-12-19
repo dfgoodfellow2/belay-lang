@@ -97,6 +97,12 @@ type Program struct {
 	// stores those and confines every real-fs verb to them.
 	FSRoots []syntax.FSRoot
 
+	// Secrets is the selected world's declared secret-name list (SE-1). It is
+	// the runtime's resolution set for `secrets.NAME` and the door's
+	// admission list: a name the store cannot provision refuses the run
+	// before a body executes.
+	Secrets []syntax.SecretDecl
+
 	// Module is the program's one module name for a single-file program; it is
 	// informational. Qualifiers holds every module qualifier the program binds:
 	// every module name and every import alias any file declares. A qualified
@@ -155,6 +161,7 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 	}
 	p.Capabilities, p.Kinds, p.Methods, p.NetConfig = buildWorldTables(decls, world)
 	p.FSRoots = worldFSRoots(decls, world)
+	p.Secrets = worldSecrets(decls, world)
 	// Every declared runloop owns one live inbox bounded by its declared
 	// capacity. The serve harness and a LoopHandle `send` share this queue;
 	// the gym fold path never reads it, so replay is unaffected.
@@ -543,6 +550,38 @@ func worldFSRoots(decls []syntax.Decl, world string) []syntax.FSRoot {
 		}
 	}
 	return nil
+}
+
+// worldSecrets returns the declared secrets of the selected world (SE-1). A
+// project declaration is authoritative for a name; Base worlds ship no
+// secrets today, but the fallback keeps a future Base profile with secrets
+// honest. The list is the runtime's whole truth about which names a body may
+// cite: it is exactly the set the checker resolved, never a superset.
+func worldSecrets(decls []syntax.Decl, world string) []syntax.SecretDecl {
+	for _, d := range decls {
+		w, ok := d.(*syntax.WorldDecl)
+		if !ok || w.Name != world {
+			continue
+		}
+		return append([]syntax.SecretDecl(nil), w.Secrets...)
+	}
+	for _, w := range syntax.BaseWorlds() {
+		if w.Name == world {
+			return append([]syntax.SecretDecl(nil), w.Secrets...)
+		}
+	}
+	return nil
+}
+
+// secretNames returns the program's declared secret names, sorted, for
+// diagnostics that list candidates in a deterministic order.
+func (p *Program) secretNames() []string {
+	names := make([]string, 0, len(p.Secrets))
+	for _, d := range p.Secrets {
+		names = append(names, d.Name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func dedupe(in []string) []string {

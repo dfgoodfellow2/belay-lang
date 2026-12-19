@@ -186,6 +186,12 @@ func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (L
 	restore := in.withLoop(&loop)
 	defer restore()
 
+	// SE-1: the secret door. A runloop handler body is a body like any other,
+	// so the same admission rule holds before runloopInit runs it.
+	if err := in.runSecretDoor(); err != nil {
+		return out, err
+	}
+
 	state, err := in.runloopInit(p, rl)
 	if err != nil {
 		return out, err

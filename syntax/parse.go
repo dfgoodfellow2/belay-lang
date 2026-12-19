@@ -1310,12 +1310,13 @@ func (p *parser) parseImplMethods(iface, typ string) []ImplMethod {
 //	world NAME {
 //	  deployment: local
 //	  fs_root: "./data"
+//	  secrets: "api_key"
 //	  capability Head: Iface, ...
 //	}
 //
 // The body is re-lexed in declaration mode; each entry starts with the
-// `capability` keyword or a pseudo-keyword (`fs_root`, `deployment`), so entries
-// need no separator.
+// `capability` keyword or a pseudo-keyword (`fs_root`, `deployment`, `secrets`),
+// so entries need no separator.
 func (p *parser) parseWorldDecl() *WorldDecl {
 	p.next() // world
 	d := &WorldDecl{Name: p.expectIdent("world name")}
@@ -1328,22 +1329,27 @@ func (p *parser) parseWorldDecl() *WorldDecl {
 	}
 	sub := &parser{filename: p.filename, lx: NewLexerAt([]byte(text), line, col)}
 	var deployment string
-	d.FSRoots, d.Capabilities, deployment = sub.parseWorldBody(d.Name)
+	var secrets []SecretDecl
+	d.FSRoots, d.Capabilities, secrets, deployment = sub.parseWorldBody(d.Name)
 	if sub.err != nil {
 		p.err = sub.err
 		return nil
 	}
 	d.Deployment = deployment
+	d.Secrets = secrets
 	return d
 }
 
 // parseWorldBody parses the entries of a world body: `deployment: local`,
-// `fs_root: "PATH"` and `capability NAME: Interface, ...` (M28b, TR-5). Roots
-// are returned in declaration order; capabilities in declaration order (the
-// formatter canonicalizes both). A world declares its deployment at most once.
-func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability, string) {
+// `fs_root: "PATH"`, `secrets: "NAME"` and `capability NAME: Interface, ...`
+// (M28b, TR-5, SE-1). Roots, secrets, and capabilities are returned in
+// declaration order (the formatter canonicalizes all of them). A world
+// declares its deployment at most once, and each secret name at most once.
+func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability, []SecretDecl, string) {
 	var roots []FSRoot
 	var caps []WorldCapability
+	var secrets []SecretDecl
+	secretSeen := make(map[string]bool)
 	deployment := ""
 	deploymentSet := false
 	for p.err == nil {
@@ -1351,39 +1357,46 @@ func (p *parser) parseWorldBody(world string) ([]FSRoot, []WorldCapability, stri
 		case p.peek().Kind == TokCapability:
 			c, ok := p.parseWorldCapability(world)
 			if !ok {
-				return roots, caps, deployment
+				return roots, caps, secrets, deployment
 			}
 			caps = append(caps, c)
 		case p.peek().Kind == TokIdent && p.peek().Text == "fs_root":
 			root, ok := p.parseWorldFSRoot(world)
 			if !ok {
-				return roots, caps, deployment
+				return roots, caps, secrets, deployment
 			}
 			roots = append(roots, root)
+		case p.peek().Kind == TokIdent && p.peek().Text == "secrets":
+			decls, ok := p.parseWorldSecrets(world, secretSeen)
+			if !ok {
+				return roots, caps, secrets, deployment
+			}
+			secrets = append(secrets, decls...)
 		case p.peek().Kind == TokIdent && p.peek().Text == "deployment":
 			if deploymentSet {
 				p.fail(p.peek(), "world `"+world+"` declares `deployment` more than once",
 					"a world has exactly one declared data tier",
 					"declared tiers are local, ci, shared")
-				return roots, caps, deployment
+				return roots, caps, secrets, deployment
 			}
 			value, ok := p.parseWorldDeployment(world)
 			if !ok {
-				return roots, caps, deployment
+				return roots, caps, secrets, deployment
 			}
 			deployment = value
 			deploymentSet = true
 		case p.peek().Kind == TokEOF:
-			return roots, caps, deployment
+			return roots, caps, secrets, deployment
 		default:
-			p.fail(p.peek(), "expected a `capability`, `fs_root`, or `deployment` entry in world `"+world+"`",
+			p.fail(p.peek(), "expected a `capability`, `fs_root`, `secrets`, or `deployment` entry in world `"+world+"`",
 				"a world body is a list of `capability Name: Interface, ...` entries",
 				"`fs_root: \"path\"` entries for real-fs worlds",
+				"`secrets: \"name\"` entries for the secrets the human provisions",
 				"and one `deployment: local | ci | shared` entry for the data tier")
-			return roots, caps, deployment
+			return roots, caps, secrets, deployment
 		}
 	}
-	return roots, caps, deployment
+	return roots, caps, secrets, deployment
 }
 
 // parseWorldCapability parses `capability NAME: Interface, Interface`.
@@ -1460,6 +1473,102 @@ func (p *parser) parseWorldFSRoot(world string) (FSRoot, bool) {
 	}
 	root = FSRoot{Path: tok.Text, Line: tok.Line, Col: tok.Col}
 	return root, true
+}
+
+// parseWorldSecrets parses one world secret declaration (SE-1). The canonical
+// spelling is the per-entry form `secrets: "name"`, with an optional
+// provisioning hint `as provided | as generated` (absent means provided); the
+// design note's bracketed list `secrets ["n1", "n2" as generated]` is accepted
+// as an alias and the formatter canonicalizes both to per-entry lines. The
+// name is a clean string literal: interpolation would make the declared secret
+// a runtime value, and a secret name is a reviewed, human-owned declaration.
+// An empty name, an empty list, a duplicate name (across the whole body, both
+// forms), and an unknown kind are diagnostics. `seen` carries the names already
+// declared in this world body.
+func (p *parser) parseWorldSecrets(world string, seen map[string]bool) ([]SecretDecl, bool) {
+	p.next() // secrets
+	var out []SecretDecl
+	if p.peek().Kind == TokLBracket {
+		p.next()
+		if p.peek().Kind == TokRBracket {
+			p.fail(p.peek(), "world `"+world+"` declares an empty secret list",
+				"a world that declares no secrets needs no secrets clause",
+				"e.g. `secrets: \"api_key\"`")
+			return nil, false
+		}
+		for {
+			d, ok := p.parseSecretName(world, seen)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, d)
+			if p.accept(TokComma) {
+				continue
+			}
+			if p.peek().Kind == TokString {
+				continue
+			}
+			break
+		}
+		if !p.want(TokRBracket, "`]` closing the secret list",
+			"the secrets clause spells the declared names as string literals") {
+			return nil, false
+		}
+		return out, true
+	}
+	if !p.want(TokColon, "`:` after `secrets` in world `"+world+"`",
+		"a secret entry is `secrets: \"name\"`") {
+		return nil, false
+	}
+	d, ok := p.parseSecretName(world, seen)
+	if !ok {
+		return nil, false
+	}
+	return []SecretDecl{d}, true
+}
+
+// parseSecretName parses the `"name" [as provided | as generated]` payload of
+// one secret declaration. The kind hint is checked here (not left to the
+// checker) because it is a two-word closed set, not an open identifier: a
+// misspelling is a declaration defect at the exact site.
+func (p *parser) parseSecretName(world string, seen map[string]bool) (SecretDecl, bool) {
+	var d SecretDecl
+	tok := p.peek()
+	if tok.Kind != TokString {
+		p.fail(tok, "expected a string literal name after `secrets:` in world `"+world+"`",
+			"a secret entry is `secrets: \"name\"`")
+		return d, false
+	}
+	p.next()
+	if len(tok.Segs) > 0 {
+		p.fail(tok, "a secret name must be a clean string literal",
+			"the secrets clause is a declaration-time constant, never interpolation",
+			"e.g. `secrets: \"api_key\"`")
+		return d, false
+	}
+	if tok.Text == "" {
+		p.fail(tok, "a secret name must not be empty",
+			"try `secrets: \"api_key\"`")
+		return d, false
+	}
+	if seen[tok.Text] {
+		p.fail(tok, "duplicate secret `"+tok.Text+"` in world `"+world+"`",
+			"each secret name appears once in the world's declaration")
+		return d, false
+	}
+	seen[tok.Text] = true
+	d = SecretDecl{Name: tok.Text}
+	if p.accept(TokAs) {
+		kind := p.peek()
+		if kind.Kind != TokIdent || (kind.Text != "provided" && kind.Text != "generated") {
+			p.fail(kind, "unknown secret kind after `as` in world `"+world+"`",
+				"the provisioning hint is `as provided` or `as generated`")
+			return d, false
+		}
+		p.next()
+		d.Kind = kind.Text
+	}
+	return d, true
 }
 
 // parseCapabilityDecl parses `capability Name: Interface, Interface`.

@@ -133,6 +133,12 @@ type Gym struct {
 	// evidence. Nil keeps the seeded gym tier.
 	authCore *authCoreBackend
 
+	// SE-1: secrets is the run's secret store, the only source a
+	// `secrets.NAME` resolution reads. The default is the deterministic
+	// ScriptedSecrets store (same seed → same fake values); a deployment
+	// installs its real store through SetSecrets before the run starts.
+	secrets SecretStore
+
 	// world is the capability profile this gym implements (M18b). The gym is
 	// the `demo` world's runtime; any other name is refused before a body runs.
 	world string
@@ -191,6 +197,10 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		// seed, different increment), so task scheduling and the program's
 		// `random` capability never perturb each other.
 		sched: rand.New(rand.NewPCG(uint64(seed), 0x5bf03635d3d9f4e3)),
+		// SE-1: the deterministic secret store. Same program + same seed
+		// resolves the same fake values, so replay discipline covers secrets
+		// too; SetSecrets replaces it for a provisioned deployment.
+		secrets: ScriptedSecrets(seed),
 	}
 }
 
@@ -204,6 +214,12 @@ func (g *Gym) SetCapabilityTables(caps map[string][]string, kinds map[string]str
 	g.caps, g.kinds, g.methods = caps, kinds, methods
 	g.netConfig = netConfig
 }
+
+// SetSecrets installs the run's secret store (SE-1). It sits alongside
+// SetCapabilityTables because it is the same altitude of harness-owned
+// provisioning: the deployment supplies values; the program only ever sees
+// the opaque SecretValue handles. Nil is refused at the door, not stored.
+func (g *Gym) SetSecrets(s SecretStore) { g.secrets = s }
 
 // SetForeignHarness installs the out-of-process foreign harness. Without one,
 // a foreign call keeps its E_FOREIGN "not available in the gym" diagnostic.
@@ -1574,6 +1590,23 @@ func argString(kind, method string, args []Value, idx, line, col int) (string, *
 		return "", argTypeErr(kind, method, idx, args[idx], "String", line, col)
 	}
 	return string(s), nil
+}
+
+// argCredential reads one credential argument (SE-1 Layer 5, the runtime half
+// of sink admission). It accepts a plain String or the opaque SecretValue the
+// `secrets` door resolves; anything else keeps argString's refusal. It exists
+// ONLY for the declared sink positions — the credential index of
+// Identity.verify and Identity.bind — so a secret can flow into exactly one
+// place and nowhere else; every other string argument stays String-only, and
+// a SecretValue reaching any other parameter is the loud type error.
+func argCredential(kind, method string, args []Value, idx, line, col int) (string, *belayerr.Err) {
+	switch s := args[idx].(type) {
+	case StringValue:
+		return string(s), nil
+	case SecretValue:
+		return s.secret(), nil
+	}
+	return "", argTypeErr(kind, method, idx, args[idx], "String", line, col)
 }
 
 func argInt(kind, method string, args []Value, idx, line, col int) (int64, *belayerr.Err) {

@@ -26,7 +26,11 @@ type WorldInfo struct {
 	// FSRoots are the world's declared filesystem roots (M28b). The request
 	// artifact (M42) derives a `--fs-real` grant request from a world that
 	// declares at least one root and a program that uses the fs capability.
-	FSRoots   []syntax.FSRoot
+	FSRoots []syntax.FSRoot
+	// Secrets are the world's declared secret names (SE-1): the values the
+	// human provisions for this deployment, and the only names a body may
+	// cite as secret.
+	Secrets   []syntax.SecretDecl
 	Line, Col int
 }
 
@@ -77,7 +81,7 @@ func mergeWorlds(dst, other *WorldTable) {
 }
 
 func worldInfoOf(d *syntax.WorldDecl, line, col int) *WorldInfo {
-	info := &WorldInfo{Name: d.Name, Deployment: d.Deployment, FSRoots: append([]syntax.FSRoot(nil), d.FSRoots...), Line: line, Col: col}
+	info := &WorldInfo{Name: d.Name, Deployment: d.Deployment, FSRoots: append([]syntax.FSRoot(nil), d.FSRoots...), Secrets: append([]syntax.SecretDecl(nil), d.Secrets...), Line: line, Col: col}
 	for _, c := range d.Capabilities {
 		info.Capabilities = append(info.Capabilities, WorldCapabilityInfo{
 			Name:       c.Name,

@@ -16,6 +16,13 @@ import (
 const (
 	taintHead     = "Tainted"
 	validatedHead = "Validated"
+
+	// secretHead is the Secret wrapper head (SE-1). A `Secret<T>` value is an
+	// opaque restricted string: it may cross only the sinks a world declares
+	// (Identity verify/bind credential parameters, trusted-foreign
+	// Secret<String> parameters) and may never be rendered, logged, embedded
+	// in an error, or egressed.
+	secretHead = "Secret"
 )
 
 // IsTainted reports whether the type carries the taint wrapper property. A
@@ -31,6 +38,25 @@ func (t Type) IsTainted() bool {
 // IsValidated reports whether the type carries the Validated wrapper property.
 func (t Type) IsValidated() bool {
 	return t.hasHead(validatedHead)
+}
+
+// IsSecret reports whether the type carries the Secret wrapper property (SE-1).
+// A single `Secret<T>` qualifies, and so does a union with a Secret
+// alternative: a value of a union type may be the secret alternative at
+// runtime, so the whole value is treated as secret. The property needs the
+// parameterized form: a declared record named `Secret` with no type arguments
+// (e.g. the red-team record `type Secret { taint value: String }`) is an
+// ordinary aggregate, not the anti-oracle wrapper.
+func (t Type) IsSecret() bool {
+	if t.Unknown {
+		return false
+	}
+	for _, alt := range splitUnion(t.Text) {
+		if h, args := splitTypeApp(alt); h == secretHead && args != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasHead reports whether any union alternative has the given wrapper head.
@@ -52,6 +78,9 @@ func (t Type) TaintedInner() (Type, bool) { return wrapperInner(t, taintHead) }
 
 // ValidatedInner returns the payload of a single top-level `Validated<...>`.
 func (t Type) ValidatedInner() (Type, bool) { return wrapperInner(t, validatedHead) }
+
+// SecretInner returns the payload of a single top-level `Secret<...>` (SE-1).
+func (t Type) SecretInner() (Type, bool) { return wrapperInner(t, secretHead) }
 
 func wrapperInner(t Type, head string) (Type, bool) {
 	if t.Unknown {
@@ -119,6 +148,11 @@ const (
 	// FlowMismatch means two concrete types disagree for reasons other than
 	// taint; the caller reports E_TYPE as before.
 	FlowMismatch
+	// FlowLeak means a Secret value is reaching a position that is not a
+	// declared sink (SE-1). It is E_SECRET_LEAK, never an implicit unwrap:
+	// a Secret may cross only Identity verify/bind credential parameters and
+	// trusted-foreign Secret<String> parameters.
+	FlowLeak
 )
 
 // Flow decides whether a value of type got may flow into a position declared
@@ -153,16 +187,23 @@ func Flow(got, want Type) FlowKind {
 	}
 	if gk, gv, ok := got.MapKeyVal(); ok {
 		if wk, wv, ok := want.MapKeyVal(); ok {
-			kf := Flow(gk, wk)
-			vf := Flow(gv, wv)
-			if kf == FlowTainted || vf == FlowTainted {
-				return FlowTainted
-			}
-			if kf == FlowMismatch || vf == FlowMismatch {
-				return FlowMismatch
+			for _, f := range []FlowKind{Flow(gk, wk), Flow(gv, wv)} {
+				if f != FlowOK {
+					return f
+				}
 			}
 			return FlowOK
 		}
+	}
+	// A Secret value is a restricted value (SE-1): it may flow only into a
+	// Secret position, and a non-Secret value never implicitly becomes one.
+	if got.IsSecret() {
+		if want.IsSecret() {
+			gi, _ := got.SecretInner()
+			wi, _ := want.SecretInner()
+			return CleanFlow(gi, wi)
+		}
+		return FlowLeak
 	}
 	if got.IsTainted() {
 		if want.IsTainted() {
@@ -192,6 +233,11 @@ func CleanFlow(got, want Type) FlowKind {
 		// Defensive: the caller handles taint, but nested wrappers are
 		// still tainted and must not slip through a clean comparison.
 		return FlowTainted
+	}
+	if got.IsSecret() {
+		// Defensive: the caller handles secrets (SE-1), but a nested Secret
+		// must not slip through a clean comparison into a non-sink.
+		return FlowLeak
 	}
 	if got.IsValidated() {
 		gi, ok := got.ValidatedInner()
@@ -226,9 +272,15 @@ func CleanFlow(got, want Type) FlowKind {
 // Comparable reports whether two values may be compared with `==`/`!=`. A
 // tainted value is safe to compare against its clean payload: comparison is
 // not a sink. This keeps taint from producing false positives in conditions.
+// A Secret is refused against everything (SE-1): comparing a secret — even for
+// equality — observes its value outside a declared sink, so no exception is
+// made and no secret comparison is comparable.
 func Comparable(a, b Type) bool {
 	if a.Unknown || b.Unknown {
 		return true
+	}
+	if a.IsSecret() || b.IsSecret() {
+		return false
 	}
 	if Flow(a, b) == FlowOK || Flow(b, a) == FlowOK {
 		return true
