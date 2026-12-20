@@ -103,7 +103,7 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Var(foreignEnv, "foreign-env", "forward KEY=VALUE to TRUSTED foreigns in the compiled harness (repeatable; the value is baked into the binary)")
 	events := fs.String("events", "", "JSONL event trace baked into the compiled loop main: one {variant,fields} object per line (Shutdown is appended when absent)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [--events FILE] [--foreign NAME=path]... [--foreign-timeout 5s] [--foreign-env KEY=VALUE]... [--no-enforce] [source ...] -o out\n")
+		fmt.Fprint(fs.Output(), "usage: belay build [--seed N] [--events FILE] [--foreign NAME=path]... [--foreign-timeout 5s] [--foreign-env KEY=VALUE]... [--no-enforce] <source> ... -o out  (- names stdin)\n")
 	}
 	if err := fs.Parse(reorderBuildArgs(args)); err != nil {
 		if err == flag.ErrHelp {
@@ -116,6 +116,9 @@ func runBuild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("build", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay build: %v\n", rerr)

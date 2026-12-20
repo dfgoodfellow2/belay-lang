@@ -136,7 +136,7 @@ func runTest(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	seed := fs.Int64("seed", defaultTestSeed, "sampling and scheduler seed; the default is fixed so CI is reproducible")
 	corpus := fs.String("corpus", defaultCorpusDir, "red-team corpus directory with .belay fixtures and .belay.expect sidecars")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay test [--seed N] [--corpus DIR] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay test [--seed N] [--corpus DIR] [source ...]  (no sources runs the default corpus; - names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {

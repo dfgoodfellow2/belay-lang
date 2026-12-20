@@ -31,7 +31,7 @@ func runPin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	update := fs.Bool("update", false, "regenerate the declared pin record (the only supported mode in TP-1)")
 	eventsPath := fs.String("events", "", "first-generation trace: JSONL events replayed to build the record")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay pin --update [--events FILE] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay pin --update [--events FILE] <source>  (- names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -41,11 +41,14 @@ func runPin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if !*update {
 		fmt.Fprint(stderr, "belay pin: only `--update` is supported; it regenerates the declared record\n")
-		fmt.Fprint(stderr, "usage: belay pin --update [--events FILE] [source ...]\n")
+		fmt.Fprint(stderr, "usage: belay pin --update [--events FILE] <source>  (- names stdin)\n")
 		return 2
 	}
 
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("pin", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay pin: %v\n", rerr)

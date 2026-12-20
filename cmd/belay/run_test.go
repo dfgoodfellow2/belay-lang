@@ -161,7 +161,8 @@ func TestRunHolesExitTwo(t *testing.T) {
 	}
 }
 
-// TestRunStdin reads a program from standard input like the other commands.
+// TestRunStdin reads a program from standard input named with `-` — the
+// deliberate stdin source, never an implicit wait (see noSource).
 func TestRunStdin(t *testing.T) {
 	src := `module stdin exposing ()
 
@@ -170,7 +171,7 @@ fn main() -> Int
   5
 }
 `
-	code, stdout, stderr := runCLI(t, src, "run")
+	code, stdout, stderr := runCLI(t, src, "run", "-")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}

@@ -17,7 +17,7 @@ func runMigrate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	write := fs.Bool("w", false, "rewrite files in place instead of printing a diff")
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay migrate [-w] [file ...]\n") }
+	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay migrate [-w] <file>...  (- names stdin)\n") }
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -29,17 +29,22 @@ func runMigrate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "belay migrate: -w requires at least one file")
 		return 2
 	}
+	if len(paths) == 0 {
+		return noSource("migrate", stderr)
+	}
 
 	code := 0
-	if len(paths) == 0 {
-		name, src, err := readInput("", stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "belay migrate: read %s: %v\n", name, err)
-			return 1
-		}
-		return migrateOne(name, src, false, stdout, stderr)
-	}
 	for _, path := range paths {
+		if path == "-" {
+			name, src, err := readInput("-", stdin)
+			if err != nil {
+				fmt.Fprintf(stderr, "belay migrate: read %s: %v\n", name, err)
+				code = atLeast(code, 1)
+				continue
+			}
+			code = atLeast(code, migrateOne(name, src, *write, stdout, stderr))
+			continue
+		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "belay migrate: %v\n", err)

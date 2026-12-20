@@ -284,7 +284,7 @@ func TestRunUnknownCommand(t *testing.T) {
 
 func TestRunFmtStdin(t *testing.T) {
 	in := "fn f() -> T\n    ensures z()\n    requires b()\n{}\n"
-	code, stdout, stderr := runCLI(t, in, "fmt")
+	code, stdout, stderr := runCLI(t, in, "fmt", "-")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -351,7 +351,7 @@ func TestRunFmtWriteInPlaceAndIdempotent(t *testing.T) {
 }
 
 func TestRunFmtParseErrorIsJSON(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "fn", "fmt")
+	code, stdout, stderr := runCLI(t, "fn", "fmt", "-")
 	if code != 2 {
 		t.Errorf("exit = %d, want 2", code)
 	}
@@ -409,7 +409,7 @@ func TestRunParseSummary(t *testing.T) {
 }
 
 func TestRunParseStdin(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "fn f() -> T {}\n", "parse")
+	code, stdout, stderr := runCLI(t, "fn f() -> T {}\n", "parse", "-")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -527,7 +527,7 @@ func TestRunCheckAggregatesErrors(t *testing.T) {
 }
 
 func TestRunCheckStdin(t *testing.T) {
-	code, stdout, stderr := runCLI(t, withModuleHeader("stdin.belay", "scope S(id: I)\n"), "check")
+	code, stdout, stderr := runCLI(t, withModuleHeader("stdin.belay", "scope S(id: I)\n"), "check", "-")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}

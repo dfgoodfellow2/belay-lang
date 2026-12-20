@@ -169,7 +169,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	eventsPath := fs.String("events", "", "the gym's event input for runloops — the trace is replayed deterministically; Shutdown is injected at the end if absent")
 	secretsKeyFile := fs.String("secrets-key-file", "", secretsKeyFileHelp)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--events FILE] [--secrets-key-file FILE] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay run [--world NAME] [--fs-real] [--seed N] [--fuel N] [--foreign NAME=path]... [--db-path PATH] [--no-enforce] [--foreign-timeout 5s] [--events FILE] [--secrets-key-file FILE] [--route 'METHOD /path' [--param name=value]... [--json-body JSON]] <source>  (- names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -230,6 +230,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		asRole, asUser = role, user.ID
 	}
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("run", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay run: %v\n", rerr)

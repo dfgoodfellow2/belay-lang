@@ -234,7 +234,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--loop-events FILE] [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [--secrets-key-file FILE] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay serve --listen HOST:PORT [--loop-events FILE] [--world NAME] [--foreign NAME=path]... [--db-path PATH] [--param name=value]... [--seed N] [--fuel N] [--secrets-key-file FILE] <source>  (- names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -266,6 +266,9 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("serve", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay serve: %v\n", rerr)

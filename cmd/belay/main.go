@@ -3,16 +3,16 @@
 // The driver wires the syntax, fmt, errors, check, proof, interpreter, backend,
 // and foreign harness libraries into these subcommands:
 //
-//	belay fmt [-w] [file ...]   canonical formatting (stdin when no files)
-//	belay parse [file ...]      parse and print a JSON summary per file
-//	belay check [file ...]      parse, declaration checks, and body checking
-//	belay proof [flags] [file ...]  generate VCs and decide them with z3
-//	belay run [flags] [file]    execute in the gym, with mapped foreigns out of process
-//	belay pin --update [--events FILE] [file]  regenerate a runloop's committed replay record
-//	belay serve --listen ADDR [flags] [file]  serve routes over HTTP (deployment transport, RUN-2)
+//	belay fmt [-w] <file>...   canonical formatting
+//	belay parse <file>...      parse and print a JSON summary per file
+//	belay check <file>...      parse, declaration checks, and body checking
+//	belay proof [flags] <file>...  generate VCs and decide them with z3
+//	belay run [flags] <file>    execute in the gym, with mapped foreigns out of process
+//	belay pin --update [--events FILE] <source>  regenerate a runloop's committed replay record
+//	belay serve --listen ADDR [flags] <file>  serve routes over HTTP (deployment transport, RUN-2)
 //	belay test [flags] [file ...]  laws and contract claims as tests, plus the red-team corpus
-//	belay build [flags] [file]  lower to C and compile a native binary
-//	belay migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch
+//	belay build [flags] <file> ... -o out  lower to C and compile a native binary
+//	belay migrate [-w] <file>...  rewrite legacy if/else into when/dispatch
 //	belay packs install|lock|verify  install bytes, write the pin, verify the closure
 //	belay verbs [--json | --markdown]  the machine-derived reference for every
 //	                            built-in verb and primitive
@@ -62,25 +62,25 @@ Usage:
   belay <command> [flags] [file ...]
 
 Commands:
-  fmt [-w] [file ...]   format Belay source canonically (stdin when no files)
-  parse [file ...]      parse and print a JSON summary per file
-  check [file ...]      parse, declaration checks, body checking, and
+  fmt [-w] <file>...    format Belay source canonically
+  parse <file>...       parse and print a JSON summary per file
+  check <file>...       parse, declaration checks, body checking, and
                         single-file call-requirement violations
-  proof [flags] [file ...]  generate verification conditions and decide them
+  proof [flags] <file>...  generate verification conditions and decide them
                         with z3; nonlinear/div/mod UNKNOWNs are retried over
                         BV64 unless --bitblast=false
-  run [flags] [file]    parse, check, then execute in the gym (the demo
+  run [flags] <file>    parse, check, then execute in the gym (the demo
                         capability profile: virtual fs, seeded ScratchDb,
                         logical clock, seeded random, print, audit; no net),
                         with mapped foreigns in the out-of-process harness:
                         --foreign NAME=path (repeatable), --no-enforce,
                         --foreign-timeout 5s
-  pin --update [--events FILE] [file]
+  pin --update [--events FILE] <source>
                         regenerate the committed replay record a runloop's
                         pin clause names; replays the supplied trace (first
                         generation) or the committed record; writes ONLY the
                         record, prints a source/record/events/final manifest
-  serve --listen HOST:PORT [--param name=value]... [file]
+  serve --listen HOST:PORT [--param name=value]... <file>
                         serve declared routes over HTTP (RUN-2); loopback
                         only in v1, and --listen is a governed flag that
                         requires a .belay-policy grant. The program never
@@ -89,8 +89,9 @@ Commands:
   test [--seed N] [--corpus DIR] [file ...]  run laws-as-tests (bounded,
                         deterministic concrete sampling), contract claims, and
                         the red-team corpus; structured JSON verdicts on stdout,
-                        exit 1 on any failure
-  migrate [-w] [file ...]  rewrite legacy if/else into when/dispatch; prints a
+                        exit 1 on any failure; with no sources the default
+                        corpus runs
+  migrate [-w] <file>...  rewrite legacy if/else into when/dispatch; prints a
                         diff by default, rewrites with -w
   new <name>            create <name>/ with the golden-path skeleton (a pinned
                         runloop + scoped CRUD + badge-checked routes), generate
@@ -115,7 +116,7 @@ Commands:
                         with its message template, exit class (0/1/2/3/4),
                         and hints; a code without an exit-class row fails
                         generation, so the reference cannot silently omit one
-  build [--seed N] [--events FILE] [--foreign NAME=path]... [file] -o out
+  build [--seed N] [--events FILE] [--foreign NAME=path]... <file> ... -o out
                         parse, check, lower to C, and compile a native binary
                         with cc/gcc/clang; the binary's output is
                         byte-identical to ` + "`belay run --seed N`" + ` for the
@@ -131,9 +132,12 @@ Commands:
                         the store is the human's; agents must never invoke
                         `+"`secrets`"+` commands
 
-With no file arguments each command reads standard input. ` + "`fmt -w`" + `
-rewrites the named files in place; it requires at least one file. Diagnostics
-are written as structured JSON to standard error. Exit 2 means a program error
+A source-taking command names its sources explicitly; the argument - names
+standard input, deliberately — stdin is never read implicitly, so an
+invocation with no source is refused with exit 2 instead of a silent wait on
+a terminal. fmt -w rewrites the named files in place; it requires at least
+one file. belay test with no sources runs the default red-team corpus.
+Diagnostics are written as structured JSON to standard error. Exit 2 means a program error
 (including a claim violated with a counterexample); among those, E_HOLE means
 the program is incomplete. Exit 3 means the proof gate could not decide a
 claim; unknown is never reported as proven. Exit 4 means the program stopped
@@ -222,6 +226,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+}
+
+// noSource refuses a source-taking invocation that named no source. The old
+// convention — read standard input when no file arguments are given — froze a
+// terminal with no prompt: on a TTY the driver waits forever on a reader that
+// never delivers, and the operator sees a silent hang. The first public user
+// hit that frozen screen twice with `belay run --events X --route Y` and no
+// source. Stdin remains a source, but only when named deliberately with `-`;
+// the refusal names the verb and the usage shape so the repair is one look
+// away, in the same style as the misplaced-flag refusal.
+func noSource(verb string, stderr io.Writer) int {
+	fmt.Fprintf(stderr, "belay %s: no source file\n", verb)
+	fmt.Fprintf(stderr, "usage: belay %s [flags] <source> ...\n", verb)
+	fmt.Fprintln(stderr, "  stdin is a source only when named with `-`")
+	return 2
 }
 
 // sourceCommands are the subcommands whose positional arguments are Belay
@@ -385,7 +404,7 @@ func runFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	write := fs.Bool("w", false, "write the formatted result back to each file in place")
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay fmt [-w] [file ...]\n") }
+	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay fmt [-w] <file>...  (- names stdin)\n") }
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -398,27 +417,39 @@ func runFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "belay fmt: -w requires at least one file")
 		return 2
 	}
-
 	if len(paths) == 0 {
-		name, src, err := readInput("", stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "belay fmt: read %s: %v\n", name, err)
-			return 1
-		}
-		out, err := belayfmt.FormatSource(name, src)
-		if err != nil {
-			writeDiagnostics(stderr, err)
-			return 2
-		}
-		if _, err := stdout.Write(out); err != nil {
-			fmt.Fprintf(stderr, "belay fmt: write stdout: %v\n", err)
-			return 1
-		}
-		return 0
+		return noSource("fmt", stderr)
 	}
 
 	code := 0
 	for _, path := range paths {
+		if path == "-" {
+			// The explicit stdin source: a filter in, a filter out. `-w`
+			// cannot rewrite a stream, so it is refused with the same
+			// honesty as the migrate door's.
+			if *write {
+				fmt.Fprintln(stderr, "belay fmt: -w requires a file path, not stdin")
+				code = atLeast(code, 2)
+				continue
+			}
+			name, src, err := readInput("-", stdin)
+			if err != nil {
+				fmt.Fprintf(stderr, "belay fmt: read %s: %v\n", name, err)
+				code = atLeast(code, 1)
+				continue
+			}
+			out, err := belayfmt.FormatSource(name, src)
+			if err != nil {
+				writeDiagnostics(stderr, err)
+				code = atLeast(code, 2)
+				continue
+			}
+			if _, err := stdout.Write(out); err != nil {
+				fmt.Fprintf(stderr, "belay fmt: write stdout: %v\n", err)
+				code = atLeast(code, 1)
+			}
+			continue
+		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "belay fmt: %v\n", err)
@@ -451,7 +482,7 @@ func runFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func runParse(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("parse", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay parse [file ...]\n") }
+	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: belay parse <file>...  (- names stdin)\n") }
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -461,7 +492,7 @@ func runParse(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	paths := fs.Args()
 	if len(paths) == 0 {
-		paths = []string{""}
+		return noSource("parse", stderr)
 	}
 
 	enc := json.NewEncoder(stdout)
@@ -516,7 +547,7 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	headlineJSON := fs.Bool("headline-json", false, "print the M42 claim headline as machine-readable JSON")
 	diagLog := fs.String("diag-log", "", "append check diagnostics to a local JSONL file: {id, code, surface} (M33; opt-in, local-only)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay check [--world NAME] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [--allow-unaudited-trusted] [--foreign NAME=path]... [--obligations] [--headline] [--headline-json] [--diag-log FILE] <source>...  (- names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -526,6 +557,9 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("check", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay check: %v\n", rerr)
@@ -780,7 +814,7 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
 	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] [source ...]\n")
+		fmt.Fprint(fs.Output(), "usage: belay proof [--timeout 5s] [--verdict path] [--bitblast=true|false] [--allow-vacuous] [--allow-unaudited-trusted] [--deployment local|ci|shared] [--key-fd N] [--key-mount PATH] <source>...  (- names stdin)\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -794,6 +828,9 @@ func runProof(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	paths := fs.Args()
+	if len(paths) == 0 {
+		return noSource("proof", stderr)
+	}
 	sources, rerr := readSources(paths, stdin)
 	if rerr != nil {
 		fmt.Fprintf(stderr, "belay proof: %v\n", rerr)
@@ -998,14 +1035,14 @@ func mergeProofCode(a, b int) int {
 }
 
 // readSources reads the door's positional arguments into one project source
-// list. An empty argument list reads stdin as a single anonymous source (the
-// check/proof convention). A directory expands to its immediately contained
-// `*.belay` files in sorted order; nested directories are not followed — a
-// project is an explicit list, not a directory walk that guesses a closure.
+// list. A `-` argument reads stdin as a single anonymous source, named on the
+// command line on purpose; an empty argument list returns no sources — the
+// verbs refuse a missing source loudly rather than fall through to an
+// indefinite stdin wait (see noSource). A directory expands to its immediately
+// contained `*.belay` files in sorted order; nested directories are not
+// followed — a project is an explicit list, not a directory walk that guesses
+// a closure.
 func readSources(paths []string, stdin io.Reader) ([]check.Source, error) {
-	if len(paths) == 0 {
-		paths = []string{""}
-	}
 	var sources []check.Source
 	for _, path := range paths {
 		expanded, err := expandSourcePath(path)
@@ -1024,12 +1061,12 @@ func readSources(paths []string, stdin io.Reader) ([]check.Source, error) {
 }
 
 // expandSourcePath expands one `<source>` argument. A `.belay` file (or the
-// empty stdin path) passes through; a directory becomes its contained
+// explicit `-` stdin name) passes through; a directory becomes its contained
 // `*.belay` files sorted by name. An empty directory is an explicit error
 // rather than a silently empty program.
 func expandSourcePath(path string) ([]string, error) {
-	if path == "" {
-		return []string{""}, nil
+	if path == "" || path == "-" {
+		return []string{"-"}, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() {
@@ -1054,10 +1091,12 @@ func expandSourcePath(path string) ([]string, error) {
 }
 
 // readInput returns a display name and bytes for path, or reads stdin when
-// path is empty. The empty-path convention keeps the stdin and file flows one
-// code path.
+// path is `-` (the explicit stdin name; the verbs never pass the empty path
+// anymore — a missing source is refused, not silently read). Keeping `-` and
+// the legacy empty path on one branch keeps the stdin and file flows one code
+// path.
 func readInput(path string, stdin io.Reader) (string, []byte, error) {
-	if path == "" {
+	if path == "" || path == "-" {
 		src, err := io.ReadAll(stdin)
 		return "<stdin>", src, err
 	}
