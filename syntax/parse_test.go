@@ -396,6 +396,16 @@ func TestParseForeignEngine(t *testing.T) {
 	if bd, _ := bare.Decls[0].(*syntax.ForeignDecl); bd.Engine != "" {
 		t.Fatalf("bare engine = %q, want empty", bd.Engine)
 	}
+
+	// Pack-ization increment 1: the set opens for go.postgres, and the parser
+	// accepts the name exactly like any engine — the clause is engine-neutral.
+	pg, err := syntax.Parse("pg.belay", []byte("foreign trusted go.postgres\n  (op: String) -> Row\n  engine: go.postgres\n"))
+	if err != nil {
+		t.Fatalf("parse go.postgres: %v", err)
+	}
+	if pd, _ := pg.Decls[0].(*syntax.ForeignDecl); pd.Engine != "go.postgres" {
+		t.Fatalf("go.postgres engine = %q, want go.postgres", pd.Engine)
+	}
 }
 
 func TestParseEmptyAndMinimalForms(t *testing.T) {

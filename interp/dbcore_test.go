@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -247,6 +248,53 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 	}
 	if err.Code != "E_FOREIGN" {
 		t.Fatalf("code = %s, want E_FOREIGN", err.Code)
+	}
+}
+
+// TestDBEngineDialectPostgres pins increment 1's interp side: the dialect
+// table maps the opened engine name to its banner label, and the engine
+// resolver returns a declaration that names it (design-sqlite-postgres-spec
+// §2, increment 1).
+func TestDBEngineDialectPostgres(t *testing.T) {
+	if got := dialectForEngine("go.postgres"); got != "postgres" {
+		t.Fatalf("dialectForEngine(go.postgres) = %q, want postgres", got)
+	}
+	decl := &syntax.ForeignDecl{Name: "go.pg", Trusted: true, Engine: "go.postgres"}
+	if got := engineNameFor(decl); got != "go.postgres" {
+		t.Fatalf("engineNameFor = %q, want go.postgres", got)
+	}
+}
+
+// TestPostgresForeignNotBuiltRefusal pins the child seam's honest not-built
+// refusal (pack-ization increment 1): a go.postgres declaration whose child
+// the build does not ship refuses loudly at the resolution seam, naming the
+// engine, the pack's child, and the spec — never a silent fallback to the
+// sqlite child. The default engine keeps the generic no-binary diagnostic.
+func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
+	h := &Harness{Binaries: map[string]string{}, Timeout: time.Second}
+	decl := &syntax.ForeignDecl{Name: "go.postgres", Trusted: true, Engine: "go.postgres"}
+	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, DataTrust{})
+	if err == nil {
+		t.Fatal("startDBClient for go.postgres with no child = nil, want the not-built refusal")
+	}
+	if err.Code != "E_FOREIGN" {
+		t.Fatalf("code = %s, want E_FOREIGN", err.Code)
+	}
+	want := "the go.postgres engine's child (belay-db-pg) is not built — the pack ships it; see .redteam/design-sqlite-postgres-spec.md §2"
+	if !strings.Contains(err.Msg, want) {
+		t.Fatalf("message = %q, want it to name the engine, the child, and the pack", err.Msg)
+	}
+
+	// The default engine keeps the generic diagnostic: an unmapped go.sqlite
+	// declaration is "no binary provided", not "not built" — the sqlite child
+	// is bundled, so its absence is a mapping gap, not a missing pack.
+	defaultDecl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, DataTrust{})
+	if err == nil {
+		t.Fatal("startDBClient for unmapped go.sqlite = nil, want E_FOREIGN")
+	}
+	if !strings.Contains(err.Msg, "no binary provided for foreign `go.sqlite`") {
+		t.Fatalf("default-engine message = %q, want the generic no-binary diagnostic", err.Msg)
 	}
 }
 

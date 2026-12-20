@@ -667,16 +667,18 @@ func (c *checker) add(e *belayerr.Err) {
 }
 
 // knownDBEngines is the closed set of database engines the kernel drives
-// (pack-ization increment 2). The sqlite child is the only engine; the
-// Postgres pack adds its name here. A declaration naming an engine outside the
+// (pack-ization increment 1). The sqlite child stays bundled as the default;
+// `go.postgres` is legal now that the set opens — its child (`belay-db-pg`)
+// is the pack's executable, and until it is built the child seam refuses
+// honestly (interp.startDBClient). A declaration naming an engine outside the
 // set is refused at check, so a typo can never silently fall back to sqlite.
-var knownDBEngines = map[string]bool{"go.sqlite": true}
+var knownDBEngines = map[string]bool{"go.postgres": true, "go.sqlite": true}
 
 // checkForeignEngine validates the declared `engine:` clause (pack-ization
-// increment 2). The clause names the db engine a foreign implements; the name
-// must be a known engine (the sqlite child today) or absent (the default). An
-// unknown engine is a check refusal naming the closed set, never a silent
-// fallback to the sqlite child.
+// increment 1). The clause names the db engine a foreign implements; the name
+// must be a known engine (`go.sqlite`, or the pack-shipped `go.postgres`) or
+// absent (the default). An unknown engine is a check refusal naming the closed
+// set, never a silent fallback to the sqlite child.
 func (c *checker) checkForeignEngine(d *syntax.ForeignDecl, site syntax.DeclSite) {
 	if d == nil || d.Engine == "" {
 		return

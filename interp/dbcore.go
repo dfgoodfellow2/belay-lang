@@ -248,8 +248,22 @@ const defaultDBEngine = "go.sqlite"
 // dbEngineDialects maps a declared engine name to the backend's banner label.
 // The label is derived from the declaration, not a hardcoded literal, so the
 // Postgres pack (increment 3) extends this table without touching the banner.
+// The set opened for `go.postgres` in pack-ization increment 1: check accepts
+// the name, and the run banner reads `postgres` the moment the pack's child
+// exists. Until then the child seam refuses honestly (startDBClient).
 var dbEngineDialects = map[string]string{
-	"go.sqlite": "sqlite",
+	"go.sqlite":   "sqlite",
+	"go.postgres": "postgres",
+}
+
+// dbEngineChildren names the persistent child binary each engine resolves to
+// (design-sqlite-postgres-spec §1.1: one distinct executable per engine, so a
+// `binary_sha256` pin never covers two dialects). It exists so the child seam's
+// not-built refusal can name the missing child honestly instead of the generic
+// no-binary diagnostic.
+var dbEngineChildren = map[string]string{
+	defaultDBEngine: "belay-db",
+	"go.postgres":   "belay-db-pg",
 }
 
 // engineNameFor resolves the effective engine name for a declaration: the
@@ -310,7 +324,7 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64) 
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	g.db = &sqliteStore{client: client, trust: g.dataTrust}
+	g.db = &dbForeignStore{client: client, trust: g.dataTrust}
 	g.dbName = decl.Name
 	g.dbDialect = dialectForEngine(engineNameFor(decl))
 	g.dbConfinement = client.confinement
@@ -359,8 +373,14 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 		"check the foreign binary, its GLIBC/runtime, and the database path's permissions")
 }
 
-// sqliteStore implements RowStore over the persistent child.
-type sqliteStore struct {
+// dbForeignStore implements RowStore over the persistent child. It is the
+// foreign-child store, dialect-agnostic by construction: every method speaks
+// the newline-JSON child protocol (ops, scopes, tagged values), never SQL, so
+// the same adapter serves the bundled sqlite child and any pack-shipped child
+// alike (menu 4.5: the former `sqliteStore` name was a lie the moment a second
+// dialect entered the closed set). ScratchDB keeps its own name — it is the
+// in-memory deterministic store, not a foreign.
+type dbForeignStore struct {
 	client *dbClient
 	trust  DataTrust
 
@@ -368,7 +388,7 @@ type sqliteStore struct {
 	pending string
 }
 
-func (s *sqliteStore) setErr(err error) {
+func (s *dbForeignStore) setErr(err error) {
 	if err == nil {
 		return
 	}
@@ -378,7 +398,7 @@ func (s *sqliteStore) setErr(err error) {
 }
 
 // TakeBackendError returns and clears the parked failure.
-func (s *sqliteStore) TakeBackendError() string {
+func (s *dbForeignStore) TakeBackendError() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msg := s.pending
@@ -386,7 +406,7 @@ func (s *sqliteStore) TakeBackendError() string {
 	return msg
 }
 
-func (s *sqliteStore) call(req dbRequest) (dbResponse, bool) {
+func (s *dbForeignStore) call(req dbRequest) (dbResponse, bool) {
 	resp, err := s.client.call(req)
 	if err != nil {
 		s.setErr(err)
@@ -395,9 +415,9 @@ func (s *sqliteStore) call(req dbRequest) (dbResponse, bool) {
 	return resp, true
 }
 
-func (s *sqliteStore) Close() error { return s.client.Close() }
+func (s *dbForeignStore) Close() error { return s.client.Close() }
 
-func (s *sqliteStore) Row(id int64) (*RowValue, bool) {
+func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
 	resp, ok := s.call(dbRequest{Op: "row", RowID: id})
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
@@ -410,7 +430,7 @@ func (s *sqliteStore) Row(id int64) (*RowValue, bool) {
 	return row, true
 }
 
-func (s *sqliteStore) Rows() []*RowValue {
+func (s *dbForeignStore) Rows() []*RowValue {
 	resp, ok := s.call(dbRequest{Op: "rows"})
 	if !ok {
 		return nil
@@ -423,7 +443,7 @@ func (s *sqliteStore) Rows() []*RowValue {
 	return out
 }
 
-func (s *sqliteStore) Count() int64 {
+func (s *dbForeignStore) Count() int64 {
 	resp, ok := s.call(dbRequest{Op: "count"})
 	if !ok || resp.Count == nil {
 		return 0
@@ -431,7 +451,7 @@ func (s *sqliteStore) Count() int64 {
 	return *resp.Count
 }
 
-func (s *sqliteStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
+func (s *dbForeignStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
@@ -457,7 +477,7 @@ func (s *sqliteStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	return out
 }
 
-func (s *sqliteStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
+func (s *dbForeignStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	if scopeExpiredAt(sv, nowMillis) {
 		return 0
 	}
@@ -476,7 +496,7 @@ func (s *sqliteStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 // the SAME scopeWhere predicate as rows_for plus `created_at >= ?`, and the
 // interpreter re-applies the scopeVisible belt before returning, so the time
 // bound can never widen the scope.
-func (s *sqliteStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
+func (s *dbForeignStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
@@ -509,7 +529,7 @@ func (s *sqliteStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*
 // the gym's takeStoreError then raises E_FOREIGN, exactly as for the row verbs.
 // A bad field is a value-shaped AggBadField, which the verb layer turns into a
 // fail-closed E_RUNTIME (never a silently skipped row).
-func (s *sqliteStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
+func (s *dbForeignStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
 	if scopeExpiredAt(sv, nowMillis) {
 		return 0, AggEmpty
 	}
@@ -530,7 +550,7 @@ func (s *sqliteStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field str
 	return *resp.Value, AggValue
 }
 
-func (s *sqliteStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
+func (s *dbForeignStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
 	if scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
@@ -557,7 +577,7 @@ func (s *sqliteStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValu
 	return row, true
 }
 
-func (s *sqliteStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
+func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
@@ -605,7 +625,7 @@ func (s *sqliteStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *R
 // DbError.denied). The returned row is the store's stamped copy, re-checked
 // against the scopeVisible belt so a foreign bug that widened the scope cannot
 // hand back a row the scope must not see.
-func (s *sqliteStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
@@ -637,7 +657,7 @@ func (s *sqliteStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (
 	return inserted, true
 }
 
-func (s *sqliteStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
+func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false
 	}
@@ -661,7 +681,7 @@ func (s *sqliteStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
 // attested tier emits the v2 MAC'd claim with NO `now` — the foreign's clock is
 // authoritative. A signing failure parks a loud backend error and refuses the
 // call: it never falls back to an unauthenticated claim.
-func (s *sqliteStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbWireScope, bool) {
+func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbWireScope, bool) {
 	sc, err := scopeToWire(sv, nowMillis, s.trust)
 	if err != nil {
 		s.setErr(err)
@@ -789,6 +809,19 @@ func wireRowsToValues(rows []dbWireRow) ([]*RowValue, error) {
 func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, trust DataTrust) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
+		// The not-built refusal (pack-ization increment 1): a declaration
+		// naming a non-default engine has no child in this build — the pack
+		// ships the child, so until it is built the honest state is a loud
+		// refusal naming the engine and the pack, never a silent fallback to
+		// the sqlite child (design-sqlite-postgres-spec §2, increment 1).
+		if engine := engineNameFor(decl); engine != defaultDBEngine {
+			if child := dbEngineChildren[engine]; child != "" {
+				return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+					"the "+engine+" engine's child ("+child+") is not built — the pack ships it; see .redteam/design-sqlite-postgres-spec.md §2",
+					"the engine name is already legal at check; only the child is missing",
+					"map the child when it is built: --foreign "+decl.Name+"=path/to/"+child)
+			}
+		}
 		return nil, belayerr.ForeignNoBinary(1, 1, decl.Name)
 	}
 	path, err := resolveForeignBinary(bin)
