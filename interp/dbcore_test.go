@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
+	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -303,12 +304,12 @@ func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 // error, not a lossy decode.
 func TestDBWireValueExactOnePointer(t *testing.T) {
 	for _, bad := range []string{`{}`, `{"i":1,"s":"x"}`, `{"a":".x","b":true}`} {
-		var w dbWireValue
+		var w dbproto.Value
 		if err := json.Unmarshal([]byte(bad), &w); err == nil {
 			t.Errorf("json.Unmarshal(%s) = %+v, want the exact-one protocol error", bad, w)
 		}
 	}
-	var w dbWireValue
+	var w dbproto.Value
 	if err := json.Unmarshal([]byte(`{"i":0}`), &w); err != nil {
 		t.Fatalf("json.Unmarshal({\"i\":0}) = %v, want a valid tagged zero", err)
 	}

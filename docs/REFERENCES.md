@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3502** occurrences (Go comments and docs)
+- Citations: **3499** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -26,15 +26,15 @@ specification, and it is never hand-edited: change the source and run
 | Auth pack (AP) | 4 | 61 | 4 |
 | Scaffolder (SC) | 1 | 4 | 0 |
 | Map record keys (RK) | 1 | 11 | 1 |
-| Iteration arc (IT) | 5 | 171 | 5 |
+| Iteration arc (IT) | 5 | 169 | 5 |
 | Multi-file project (MF) | 4 | 48 | 4 |
 | Deployment transport (RUN) | 5 | 133 | 4 |
 | Trace pins (TP) | 3 | 34 | 1 |
-| Trust arc (TR) | 5 | 201 | 5 |
+| Trust arc (TR) | 5 | 200 | 5 |
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 131 | 0 |
-| **Total** | **151** | **3502** | **100** |
+| **Total** | **151** | **3499** | **100** |
 
 ## Index
 
@@ -98,7 +98,7 @@ In-repo: [docs/DATA-PLANE-AUDIT.md § P6-B2 mechanics verified and adopted](DATA
 Cited at:
 
 - `authcore/claim.go`: 65
-- `cmd/belay-db/main_test.go`: 519
+- `cmd/belay-db/main_test.go`: 520
 - `cmd/belay/serve.go`: 1509
 - `cmd/belay/serve_test.go`: 237, 984, 1016
 - `docs/DATA-PLANE-AUDIT.md`: 81, 239
@@ -1772,16 +1772,17 @@ Cited at:
 - `check/aggregate_test.go`: 10
 - `check/check.go`: 99, 463, 4171
 - `check/scope.go`: 491, 504, 522, 681, 687, 879, 890
-- `cmd/belay-db/aggregate_test.go`: 8
-- `cmd/belay-db/main.go`: 148, 166, 808
+- `cmd/belay-db/aggregate_test.go`: 10
+- `cmd/belay-db/main.go`: 652
 - `construct/scope.go`: 64
 - `docs/DIAGNOSTICS.md`: 108
 - `docs/GRAMMAR.md`: 4536, 5982, 6009, 6061, 6180
 - `docs/HISTORY.md`: 1777, 1779, 1786-1796, 1817, 1820, 2872
 - `errors/errors.go`: 369, 2399, 2409
+- `internal/dbproto/dbproto.go`: 122, 144
 - `interp/aggregate_test.go`: 10, 72
 - `interp/collections.go`: 266
-- `interp/dbcore.go`: 138, 158, 526
+- `interp/dbcore.go`: 426
 - `interp/gym.go`: 1035, 1054
 - `interp/program.go`: 63
 - `interp/rowstore.go`: 83
@@ -2028,7 +2029,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 4614, 4670, 4672, 4738, 4747, 4756, 4778, 4816, 5742, 5745
 - `docs/HISTORY.md`: 1603, 1666, 1676, 1678, 1680, 1687-1693, 1709, 1715
 - `errors/errors.go`: 323, 330, 1552, 1570
-- `interp/dbcore.go`: 705
+- `interp/dbcore.go`: 605
 - `pack/manifest.go`: 369
 - `pack/pack.go`: 36
 
@@ -2040,8 +2041,8 @@ Cited at:
 
 - `authcore/claim.go`: 10
 - `check/grants.go`: 20, 81
-- `cmd/belay-db/main.go`: 117, 284
-- `cmd/belay-db/main_test.go`: 492
+- `cmd/belay-db/main.go`: 128
+- `cmd/belay-db/main_test.go`: 493
 - `cmd/belay/datatier.go`: 3
 - `cmd/belay/run.go`: 285
 - `cmd/belay/serve.go`: 487, 691
@@ -2049,7 +2050,8 @@ Cited at:
 - `docs/GRAMMAR.md`: 4085, 4526, 4614, 4642, 4650, 4668, 4674, 4739, 4745, 4747, 4819
 - `docs/HISTORY.md`: 1666, 1674, 1676, 1683, 1694, 1696, 1698, 1704-1711, 1935
 - `errors/errors.go`: 1452
-- `interp/dbcore.go`: 43, 107, 227
+- `internal/dbproto/dbproto.go`: 88
+- `interp/dbcore.go`: 44, 127
 - `interp/gym.go`: 40, 404
 - `interp/time_test.go`: 85
 - `syntax/base.go`: 402

@@ -36,6 +36,7 @@ import (
 
 	"github.com/belay-lang/belay/authcore"
 	belayerr "github.com/belay-lang/belay/errors"
+	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -63,107 +64,6 @@ func (t DataTrust) effectiveTier() authcore.Tier {
 
 // attested reports whether scopes on this gym are MAC'd v2 claims.
 func (t DataTrust) attested() bool { return t.effectiveTier().Attested() }
-
-// dbWireValue is one tagged value. Exactly one pointer is non-nil.
-type dbWireValue struct {
-	I *int64  `json:"i,omitempty"`
-	S *string `json:"s,omitempty"`
-	A *string `json:"a,omitempty"`
-	B *bool   `json:"b,omitempty"`
-}
-
-// UnmarshalJSON enforces the codec contract on the interpreter side too: a
-// child that sends a multi-pointer or zero-pointer value is a protocol
-// violation, not a lossy decode. The decoder's I > S > A > B priority is a
-// fallback for the OLD wire, not an invitation to send more than one tag.
-func (w *dbWireValue) UnmarshalJSON(data []byte) error {
-	type plain dbWireValue
-	var p plain
-	if err := json.Unmarshal(data, &p); err != nil {
-		return err
-	}
-	n := 0
-	if p.I != nil {
-		n++
-	}
-	if p.S != nil {
-		n++
-	}
-	if p.A != nil {
-		n++
-	}
-	if p.B != nil {
-		n++
-	}
-	if n != 1 {
-		return fmt.Errorf("db wire value must have exactly one of i/s/a/b, got %d", n)
-	}
-	*w = dbWireValue(p)
-	return nil
-}
-
-// dbWireScope carries the scope inputs a scoped verb pushes into SQL.
-//
-// Version selects the wire generation (TR-3):
-//
-//   - 0/1 (v1, local tier): the plain fields plus the caller-supplied `Now`.
-//     Accepted only when the declared tier is local; the preamble says the
-//     claim is unattested.
-//   - 2 (v2, attested tier): `MAC` is an authcore scope/v1 claim over the
-//     fields, `ScopeID` cross-checks the role, and `Now` is ABSENT. The foreign
-//     verifies the MAC with its key and stamps liveness with its own clock.
-//     Raw `row`/`rows`/`count` ops are absent from this generation.
-type dbWireScope struct {
-	Version   int    `json:"version,omitempty"`
-	Kind      string `json:"kind"`
-	Owner     string `json:"owner,omitempty"`
-	School    string `json:"school,omitempty"`
-	Write     bool   `json:"write,omitempty"`
-	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Now       int64  `json:"now,omitempty"`      // v1 only
-	ScopeID   string `json:"scope_id,omitempty"` // v2 only
-	MAC       string `json:"mac,omitempty"`      // v2 only
-}
-
-type dbWireRow struct {
-	Fields map[string]dbWireValue `json:"fields"`
-}
-
-type dbRequest struct {
-	ID    int64                  `json:"id"`
-	Op    string                 `json:"op"`
-	Scope *dbWireScope           `json:"scope,omitempty"`
-	RowID int64                  `json:"row_id,omitempty"`
-	Row   map[string]dbWireValue `json:"row,omitempty"`
-	// Field names the row column a scoped aggregate folds (IT-3). It is a
-	// field NAME, never SQL: the foreign folds the typed values in Go, so a
-	// field atom cannot reach a query string.
-	Field string `json:"field,omitempty"`
-	// Since is the lower time bound (epoch millis) for a scoped `rows_since`
-	// (R2). It is a bind parameter against the store's created_at column, never
-	// interpolated into SQL.
-	Since int64 `json:"since,omitempty"`
-}
-
-type dbResponse struct {
-	ID     int64       `json:"id"`
-	OK     bool        `json:"ok"`
-	Error  string      `json:"error,omitempty"`
-	Row    *dbWireRow  `json:"row,omitempty"`
-	Rows   []dbWireRow `json:"rows,omitempty"`
-	Count  *int64      `json:"count,omitempty"`
-	Found  bool        `json:"found,omitempty"`
-	Denied bool        `json:"denied,omitempty"`
-	SQL    string      `json:"sql,omitempty"`
-	// Value is a scoped aggregate's result (IT-3). Empty marks a scope that
-	// saw no rows; BadField names the first row whose field was not Int. Both
-	// are value-shaped protocol facts, not transport failures: the child
-	// answers OK=true and the interpreter maps them to the verb's empty/field
-	// stop.
-	Value    *int64 `json:"value,omitempty"`
-	Empty    bool   `json:"empty,omitempty"`
-	BadField string `json:"bad_field,omitempty"`
-}
 
 // dbClient owns one persistent belay-db child. Calls are serialized: the DB
 // verbs are request/response, and one connection is the foreign's model.
@@ -406,11 +306,11 @@ func (s *dbForeignStore) TakeBackendError() string {
 	return msg
 }
 
-func (s *dbForeignStore) call(req dbRequest) (dbResponse, bool) {
+func (s *dbForeignStore) call(req dbproto.Request) (dbproto.Response, bool) {
 	resp, err := s.client.call(req)
 	if err != nil {
 		s.setErr(err)
-		return dbResponse{}, false
+		return dbproto.Response{}, false
 	}
 	return resp, true
 }
@@ -418,7 +318,7 @@ func (s *dbForeignStore) call(req dbRequest) (dbResponse, bool) {
 func (s *dbForeignStore) Close() error { return s.client.Close() }
 
 func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
-	resp, ok := s.call(dbRequest{Op: "row", RowID: id})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRow, RowID: id})
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
@@ -431,7 +331,7 @@ func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
 }
 
 func (s *dbForeignStore) Rows() []*RowValue {
-	resp, ok := s.call(dbRequest{Op: "rows"})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRows})
 	if !ok {
 		return nil
 	}
@@ -444,7 +344,7 @@ func (s *dbForeignStore) Rows() []*RowValue {
 }
 
 func (s *dbForeignStore) Count() int64 {
-	resp, ok := s.call(dbRequest{Op: "count"})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCount})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -459,7 +359,7 @@ func (s *dbForeignStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbRequest{Op: "rows_for", Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsFor, Scope: scope})
 	if !ok {
 		return nil
 	}
@@ -485,7 +385,7 @@ func (s *dbForeignStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	if !ok {
 		return 0
 	}
-	resp, ok := s.call(dbRequest{Op: "count_for", Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCountFor, Scope: scope})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -504,7 +404,7 @@ func (s *dbForeignStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) 
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbRequest{Op: "rows_since", Scope: scope, Since: sinceMillis})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsSince, Scope: scope, Since: sinceMillis})
 	if !ok {
 		return nil
 	}
@@ -537,7 +437,7 @@ func (s *dbForeignStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field 
 	if !ok {
 		return 0, AggEmpty
 	}
-	resp, ok := s.call(dbRequest{Op: op + "_for", Scope: scope, Field: field})
+	resp, ok := s.call(dbproto.Request{Op: op + "_for", Scope: scope, Field: field})
 	if !ok {
 		return 0, AggEmpty
 	}
@@ -558,8 +458,8 @@ func (s *dbForeignStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowV
 	if !ok {
 		return nil, false
 	}
-	resp, ok := s.call(dbRequest{
-		Op:    "row_for",
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpRowFor,
 		Scope: scope,
 		RowID: id,
 	})
@@ -600,8 +500,8 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 	if !ok {
 		return nil, false
 	}
-	resp, ok := s.call(dbRequest{
-		Op:    "update_for",
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpUpdateFor,
 		Scope: scope,
 		RowID: id,
 		Row:   fields,
@@ -638,8 +538,8 @@ func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue
 	if !ok {
 		return nil, false
 	}
-	resp, ok := s.call(dbRequest{
-		Op:    "insert_for",
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpInsertFor,
 		Scope: scope,
 		Row:   fields,
 	})
@@ -668,8 +568,8 @@ func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) boo
 	if !ok {
 		return false
 	}
-	resp, ok := s.call(dbRequest{
-		Op:    "delete_for",
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpDeleteFor,
 		Scope: scope,
 		RowID: id,
 	})
@@ -681,7 +581,7 @@ func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) boo
 // attested tier emits the v2 MAC'd claim with NO `now` — the foreign's clock is
 // authoritative. A signing failure parks a loud backend error and refuses the
 // call: it never falls back to an unauthenticated claim.
-func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbWireScope, bool) {
+func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbproto.Scope, bool) {
 	sc, err := scopeToWire(sv, nowMillis, s.trust)
 	if err != nil {
 		s.setErr(err)
@@ -690,9 +590,9 @@ func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbWireScope
 	return sc, true
 }
 
-func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbWireScope, error) {
+func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbproto.Scope, error) {
 	if !trust.attested() {
-		return &dbWireScope{
+		return &dbproto.Scope{
 			Version:   1,
 			Kind:      sv.Scope,
 			Owner:     sv.User,
@@ -717,7 +617,7 @@ func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbWireScope,
 	if err != nil {
 		return nil, err
 	}
-	return &dbWireScope{
+	return &dbproto.Scope{
 		Version:   2,
 		Kind:      claim.Kind,
 		Owner:     claim.Owner,
@@ -729,8 +629,8 @@ func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbWireScope,
 	}, nil
 }
 
-func rowToWire(row *RowValue) (map[string]dbWireValue, error) {
-	out := make(map[string]dbWireValue, len(row.Fields))
+func rowToWire(row *RowValue) (map[string]dbproto.Value, error) {
+	out := make(map[string]dbproto.Value, len(row.Fields))
 	for k, v := range row.Fields {
 		w, err := valueToWire(v)
 		if err != nil {
@@ -741,26 +641,26 @@ func rowToWire(row *RowValue) (map[string]dbWireValue, error) {
 	return out, nil
 }
 
-func valueToWire(v Value) (dbWireValue, error) {
+func valueToWire(v Value) (dbproto.Value, error) {
 	switch x := v.(type) {
 	case IntValue:
 		n := int64(x)
-		return dbWireValue{I: &n}, nil
+		return dbproto.Value{I: &n}, nil
 	case StringValue:
 		s := string(x)
-		return dbWireValue{S: &s}, nil
+		return dbproto.Value{S: &s}, nil
 	case AtomValue:
 		a := string(x)
-		return dbWireValue{A: &a}, nil
+		return dbproto.Value{A: &a}, nil
 	case BoolValue:
 		b := bool(x)
-		return dbWireValue{B: &b}, nil
+		return dbproto.Value{B: &b}, nil
 	default:
-		return dbWireValue{}, fmt.Errorf("value of type %s has no db wire representation", TypeName(v))
+		return dbproto.Value{}, fmt.Errorf("value of type %s has no db wire representation", TypeName(v))
 	}
 }
 
-func wireToValue(w dbWireValue) (Value, error) {
+func wireToValue(w dbproto.Value) (Value, error) {
 	switch {
 	case w.I != nil:
 		return IntValue(*w.I), nil
@@ -774,7 +674,7 @@ func wireToValue(w dbWireValue) (Value, error) {
 	return nil, fmt.Errorf("empty tagged value")
 }
 
-func wireRowToValue(row *dbWireRow) (*RowValue, error) {
+func wireRowToValue(row *dbproto.Row) (*RowValue, error) {
 	if row == nil {
 		return nil, fmt.Errorf("nil row")
 	}
@@ -789,7 +689,7 @@ func wireRowToValue(row *dbWireRow) (*RowValue, error) {
 	return &RowValue{Fields: fields}, nil
 }
 
-func wireRowsToValues(rows []dbWireRow) ([]*RowValue, error) {
+func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 	out := make([]*RowValue, 0, len(rows))
 	for i := range rows {
 		row, err := wireRowToValue(&rows[i])
@@ -943,7 +843,7 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 	// Handshake: a child that cannot open or initialize the database exits
 	// before any body runs, so the failure is reported at startup rather than
 	// surfacing as a mysterious missing row later.
-	if _, cerr := c.call(dbRequest{Op: "health"}); cerr != nil {
+	if _, cerr := c.call(dbproto.Request{Op: dbproto.OpHealth}); cerr != nil {
 		_ = c.Close()
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
 			"the data foreign did not start: "+cerr.Error(),
@@ -953,21 +853,21 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 	return c, nil
 }
 
-func (c *dbClient) call(req dbRequest) (dbResponse, error) {
+func (c *dbClient) call(req dbproto.Request) (dbproto.Response, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return dbResponse{}, fmt.Errorf("belay-db is not running")
+		return dbproto.Response{}, fmt.Errorf("belay-db is not running")
 	}
 	c.nextID++
 	req.ID = c.nextID
-	payload, err := json.Marshal(req)
+	frame, err := dbproto.FrameRequest(req)
 	if err != nil {
-		return dbResponse{}, fmt.Errorf("encode request: %w", err)
+		return dbproto.Response{}, fmt.Errorf("encode request: %w", err)
 	}
-	if _, err := c.stdin.Write(append(payload, '\n')); err != nil {
+	if _, err := c.stdin.Write(frame); err != nil {
 		c.shutdownLocked()
-		return dbResponse{}, c.failure("write request: " + err.Error())
+		return dbproto.Response{}, c.failure("write request: " + err.Error())
 	}
 
 	type result struct {
@@ -983,12 +883,12 @@ func (c *dbClient) call(req dbRequest) (dbResponse, error) {
 	case r := <-ch:
 		if r.err != nil {
 			c.shutdownLocked()
-			return dbResponse{}, c.failure("connection lost: " + r.err.Error())
+			return dbproto.Response{}, c.failure("connection lost: " + r.err.Error())
 		}
-		var resp dbResponse
+		var resp dbproto.Response
 		if err := json.Unmarshal(r.line, &resp); err != nil {
 			c.shutdownLocked()
-			return dbResponse{}, c.failure("protocol violation: " + err.Error())
+			return dbproto.Response{}, c.failure("protocol violation: " + err.Error())
 		}
 		if !resp.OK {
 			msg := resp.Error
@@ -1000,7 +900,7 @@ func (c *dbClient) call(req dbRequest) (dbResponse, error) {
 		return resp, nil
 	case <-time.After(c.timeout):
 		c.shutdownLocked()
-		return dbResponse{}, c.failure(fmt.Sprintf("call exceeded its %s timeout and was killed", c.timeout))
+		return dbproto.Response{}, c.failure(fmt.Sprintf("call exceeded its %s timeout and was killed", c.timeout))
 	}
 }
 

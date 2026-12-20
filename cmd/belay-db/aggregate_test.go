@@ -3,6 +3,8 @@ package main
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/belay-lang/belay/internal/dbproto"
 )
 
 // TestScopedAggregatesOverTheWire pins the belay-db aggregate contract (IT-3):
@@ -16,8 +18,8 @@ func TestScopedAggregatesOverTheWire(t *testing.T) {
 	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
 	defer p.stop(t)
 
-	scope := &wireScope{Kind: "Student", Owner: "s1"}
-	rows := p.send(t, request{ID: 1, Op: "rows_for", Scope: scope})
+	scope := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	rows := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpRowsFor, Scope: scope})
 	if !rows.OK || len(rows.Rows) == 0 {
 		t.Fatalf("rows_for = %+v, want s1's rows", rows)
 	}
@@ -38,33 +40,33 @@ func TestScopedAggregatesOverTheWire(t *testing.T) {
 	}
 	wantAvg := wantSum / int64(len(rows.Rows))
 
-	sum := p.send(t, request{ID: 2, Op: "sum_for", Scope: scope, Field: ".value"})
+	sum := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpSumFor, Scope: scope, Field: ".value"})
 	if !sum.OK || sum.Value == nil || *sum.Value != wantSum {
 		t.Fatalf("sum_for = %+v, want %d", sum, wantSum)
 	}
-	avg := p.send(t, request{ID: 3, Op: "avg_for", Scope: scope, Field: "value"})
+	avg := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpAvgFor, Scope: scope, Field: "value"})
 	if !avg.OK || avg.Value == nil || *avg.Value != wantAvg {
 		t.Fatalf("avg_for = %+v, want %d (truncating)", avg, wantAvg)
 	}
-	min := p.send(t, request{ID: 4, Op: "min_for", Scope: scope, Field: "value"})
+	min := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpMinFor, Scope: scope, Field: "value"})
 	if !min.OK || min.Value == nil || *min.Value != wantMin {
 		t.Fatalf("min_for = %+v, want %d", min, wantMin)
 	}
-	max := p.send(t, request{ID: 5, Op: "max_for", Scope: scope, Field: "value"})
+	max := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpMaxFor, Scope: scope, Field: "value"})
 	if !max.OK || max.Value == nil || *max.Value != wantMax {
 		t.Fatalf("max_for = %+v, want %d", max, wantMax)
 	}
 
 	// A non-Int field is a value-shaped field stop, not a transport failure and
 	// never a silent skip.
-	bad := p.send(t, request{ID: 6, Op: "sum_for", Scope: scope, Field: "name"})
+	bad := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpSumFor, Scope: scope, Field: "name"})
 	if !bad.OK || bad.BadField == "" {
 		t.Fatalf("sum_for(.name) = %+v, want OK with BadField", bad)
 	}
 
 	// A scope that sees no rows is Empty; the interpreter maps it to the verb's
 	// empty-set value (sum=0, avg/min/max=err(empty)).
-	none := p.send(t, request{ID: 7, Op: "sum_for", Scope: &wireScope{Kind: "Student", Owner: "nobody"}, Field: "value"})
+	none := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpSumFor, Scope: &dbproto.Scope{Kind: "Student", Owner: "nobody"}, Field: "value"})
 	if !none.OK || !none.Empty || none.Value != nil {
 		t.Fatalf("sum_for(empty scope) = %+v, want Empty with no value", none)
 	}

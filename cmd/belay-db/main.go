@@ -48,6 +48,11 @@
 // a second consumer without that opt-in is refused. That gate makes the
 // unscoped surface explicit, not secret: the real confidentiality boundary is
 // the SQLite file itself (see GRAMMAR RUN-3, "the file is the trust boundary").
+// Shared protocol (pack-ization increment 2): the wire types, the op names,
+// the framing, and the `protocol:` error vocabulary live in
+// internal/dbproto and are imported by both this child and the interpreter's
+// client (interp). This command keeps the sqlite dialect itself: the dispatch,
+// the scope verification and pushdown, and the schema/seeding.
 package main
 
 import (
@@ -63,114 +68,9 @@ import (
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
+	"github.com/belay-lang/belay/internal/dbproto"
 	_ "modernc.org/sqlite"
 )
-
-// wireValue is one tagged language value. Exactly one pointer is non-nil, so a
-// zero value (0, "", false) still encodes: the pointer, not the zero, carries
-// presence.
-type wireValue struct {
-	I *int64  `json:"i,omitempty"`
-	S *string `json:"s,omitempty"`
-	A *string `json:"a,omitempty"`
-	B *bool   `json:"b,omitempty"`
-}
-
-// UnmarshalJSON enforces the codec contract at the boundary: exactly one of
-// i/s/a/b must be present. A multi-pointer value would otherwise be decoded
-// lossily (the I > S > A > B priority silently drops the rest), and a
-// zero-pointer value would be an undecodable tagged value. Both are protocol
-// errors, refused rather than stored or guessed at.
-func (w *wireValue) UnmarshalJSON(data []byte) error {
-	type plain wireValue
-	var p plain
-	if err := json.Unmarshal(data, &p); err != nil {
-		return err
-	}
-	n := 0
-	if p.I != nil {
-		n++
-	}
-	if p.S != nil {
-		n++
-	}
-	if p.A != nil {
-		n++
-	}
-	if p.B != nil {
-		n++
-	}
-	if n != 1 {
-		return fmt.Errorf("wire value must have exactly one of i/s/a/b, got %d", n)
-	}
-	*w = wireValue(p)
-	return nil
-}
-
-func intWire(n int64) wireValue     { return wireValue{I: &n} }
-func stringWire(s string) wireValue { return wireValue{S: &s} }
-func atomWire(s string) wireValue   { return wireValue{A: &s} }
-
-// wireScope is the scope filter a scoped verb carries. Owner and School are
-// bare ids (the ScopeValue fields); ExpiresAt is the scope lifetime.
-//
-// Version selects the wire generation (TR-3). v1 (Version 0/1) is the plain
-// local trusted-consumer claim and carries the caller-supplied `Now`; it is
-// accepted ONLY in a declared local tier. v2 (Version 2) carries a scope/v1
-// MAC and `ScopeID`, has NO `Now`, and is the only claim an attested tier
-// accepts. The foreign verifies the MAC before building any predicate and
-// stamps liveness with its own clock.
-type wireScope struct {
-	Version   int    `json:"version,omitempty"`
-	Kind      string `json:"kind"`
-	Owner     string `json:"owner,omitempty"`
-	School    string `json:"school,omitempty"`
-	Write     bool   `json:"write,omitempty"`
-	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Now       int64  `json:"now,omitempty"`      // v1 only
-	ScopeID   string `json:"scope_id,omitempty"` // v2 only
-	MAC       string `json:"mac,omitempty"`      // v2 only
-}
-
-// wireRow is one row on the wire: the same Fields map the interpreter's
-// RowValue carries, including id/owner/school.
-type wireRow struct {
-	Fields map[string]wireValue `json:"fields"`
-}
-
-type request struct {
-	ID    int64                `json:"id"`
-	Op    string               `json:"op"`
-	Scope *wireScope           `json:"scope,omitempty"`
-	RowID int64                `json:"row_id,omitempty"`
-	Row   map[string]wireValue `json:"row,omitempty"`
-	Trace bool                 `json:"trace,omitempty"`
-	// Field names the row column a scoped aggregate folds (IT-3). It is a
-	// field NAME, never SQL: queryAggregate folds typed values in Go.
-	Field string `json:"field,omitempty"`
-	// Since is the lower time bound (epoch millis) for a scoped rows_since (R2),
-	// bound against the created_at column, never interpolated.
-	Since int64 `json:"since,omitempty"`
-}
-
-type response struct {
-	ID     int64     `json:"id"`
-	OK     bool      `json:"ok"`
-	Error  string    `json:"error,omitempty"`
-	Row    *wireRow  `json:"row,omitempty"`
-	Rows   []wireRow `json:"rows,omitempty"`
-	Count  *int64    `json:"count,omitempty"`
-	Found  bool      `json:"found,omitempty"`
-	Denied bool      `json:"denied,omitempty"`
-	SQL    string    `json:"sql,omitempty"`
-	// IT-3: a scoped aggregate's value. Empty marks a zero-row scope;
-	// BadField names the first row whose named field was not an Int. Both are
-	// value-shaped, so the response stays OK=true and the interpreter maps
-	// them to LookupError.empty / a fail-closed runtime field stop.
-	Value    *int64 `json:"value,omitempty"`
-	Empty    bool   `json:"empty,omitempty"`
-	BadField string `json:"bad_field,omitempty"`
-}
 
 // envSeed reads BELAY_DB_SEED, the transport the interpreter uses when the
 // child is launched through the Landlock shim (which drops argv beyond the
@@ -223,62 +123,6 @@ func mix(x uint64) uint64 {
 	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
 	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
 	return x ^ (x >> 31)
-}
-
-// maxFrameBytes bounds one accepted request frame. It is deliberately far
-// below the reader's internal buffers: an oversized frame is a recoverable
-// protocol error (a response, then the child keeps serving), never a reason to
-// exit and never an unbounded allocation.
-const maxFrameBytes = 1 << 20
-
-// readFrame reads one newline-terminated frame, discarding any frame longer
-// than max. tooLong reports a discarded frame; the caller answers with a
-// protocol error and continues. A final unterminated frame is returned like a
-// terminated one, then the next call reports io.EOF.
-func readFrame(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
-	buf := make([]byte, 0, 64<<10)
-	for {
-		frag, rerr := r.ReadSlice('\n')
-		if !tooLong {
-			if len(buf)+len(frag) > max+1 { // +1 is the terminating newline
-				tooLong = true
-				buf = nil
-			} else {
-				buf = append(buf, frag...)
-			}
-		}
-		switch rerr {
-		case nil:
-			if tooLong {
-				return nil, true, nil
-			}
-			buf = trimFrameNewline(buf)
-			return buf, false, nil
-		case bufio.ErrBufferFull:
-			continue
-		case io.EOF:
-			if tooLong {
-				return nil, true, nil
-			}
-			if len(buf) == 0 {
-				return nil, false, io.EOF
-			}
-			buf = trimFrameNewline(buf)
-			return buf, false, nil
-		default:
-			return nil, false, rerr
-		}
-	}
-}
-
-func trimFrameNewline(buf []byte) []byte {
-	if len(buf) > 0 && buf[len(buf)-1] == '\n' {
-		buf = buf[:len(buf)-1]
-	}
-	if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-		buf = buf[:len(buf)-1]
-	}
-	return buf
 }
 
 // dataPlane is the foreign's declared trust configuration (TR-3). tier is
@@ -397,7 +241,7 @@ func main() {
 	defer out.Flush()
 
 	for {
-		line, tooLong, rerr := readFrame(in, maxFrameBytes)
+		line, tooLong, rerr := dbproto.ReadFrame(in, dbproto.MaxFrameBytes)
 		if rerr == io.EOF {
 			return
 		}
@@ -406,19 +250,19 @@ func main() {
 			os.Exit(1)
 		}
 		if tooLong {
-			emit(out, response{Error: fmt.Sprintf("protocol: frame exceeds %d bytes", maxFrameBytes)})
+			emit(out, dbproto.Response{Error: dbproto.ErrorFrameTooLong(dbproto.MaxFrameBytes)})
 			continue
 		}
 		if strings.TrimSpace(string(line)) == "" {
 			continue
 		}
-		var req request
+		var req dbproto.Request
 		if err := json.Unmarshal(line, &req); err != nil {
-			emit(out, response{Error: "protocol: invalid request: " + err.Error()})
+			emit(out, dbproto.Response{Error: dbproto.ErrorInvalidRequest(err)})
 			continue
 		}
-		if req.Op == "close" {
-			emit(out, response{ID: req.ID, OK: true})
+		if req.Op == dbproto.OpClose {
+			emit(out, dbproto.Response{ID: req.ID, OK: true})
 			return
 		}
 		resp := dispatch(db, req, dp)
@@ -426,7 +270,7 @@ func main() {
 	}
 }
 
-func emit(w *bufio.Writer, resp response) {
+func emit(w *bufio.Writer, resp dbproto.Response) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(resp)
@@ -467,10 +311,10 @@ func initSchema(db *sql.DB, seed int64) error {
 	defer stmt.Close()
 	for id := int64(1); id <= 10; id++ {
 		owner, school := ownerSchool(id)
-		fields := map[string]wireValue{
-			"name":  stringWire(scratchNames[(mix(uint64(seed)^uint64(id)^0x6e616d65)>>33)%uint64(len(scratchNames))]),
-			"tag":   atomWire(scratchTags[(mix(uint64(seed)^uint64(id)^0x746167)>>33)%uint64(len(scratchTags))]),
-			"value": intWire(int64(mix(uint64(seed)^uint64(id)^0x76616c75) % 1000)),
+		fields := map[string]dbproto.Value{
+			"name":  dbproto.NewString(scratchNames[(mix(uint64(seed)^uint64(id)^0x6e616d65)>>33)%uint64(len(scratchNames))]),
+			"tag":   dbproto.NewAtom(scratchTags[(mix(uint64(seed)^uint64(id)^0x746167)>>33)%uint64(len(scratchTags))]),
+			"value": dbproto.NewInt(int64(mix(uint64(seed)^uint64(id)^0x76616c75) % 1000)),
 		}
 		raw, err := json.Marshal(fields)
 		if err != nil {
@@ -499,8 +343,8 @@ func ensureCreatedAt(db *sql.DB) error {
 	return nil
 }
 
-func dispatch(db *sql.DB, req request, dp dataPlane) response {
-	resp := response{ID: req.ID}
+func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
+	resp := dbproto.Response{ID: req.ID}
 	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
 	// a v1 claim outside local) is a refusal; the foreign never falls back to
 	// unverified fields. The verified scope replaces the request's scope.
@@ -514,41 +358,41 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 	}
 	nowMS := dp.clock()
 	switch req.Op {
-	case "row":
+	case dbproto.OpRow:
 		if dp.attested() {
-			return attestedRawRefused(resp, "row")
+			return attestedRawRefused(resp, dbproto.OpRow)
 		}
 		if !dp.admin {
-			return unscopedRefused(resp, "row")
+			return unscopedRefused(resp, dbproto.OpRow)
 		}
 		row, found, sqlText, err := queryOne(db, "id = ?", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
-	case "rows":
+	case dbproto.OpRows:
 		if dp.attested() {
-			return attestedRawRefused(resp, "rows")
+			return attestedRawRefused(resp, dbproto.OpRows)
 		}
 		if !dp.admin {
-			return unscopedRefused(resp, "rows")
+			return unscopedRefused(resp, dbproto.OpRows)
 		}
 		rows, sqlText, err := queryMany(db, "", nil)
 		return fillRows(resp, rows, sqlText, err)
-	case "count":
+	case dbproto.OpCount:
 		if dp.attested() {
-			return attestedRawRefused(resp, "count")
+			return attestedRawRefused(resp, dbproto.OpCount)
 		}
 		if !dp.admin {
-			return unscopedRefused(resp, "count")
+			return unscopedRefused(resp, dbproto.OpCount)
 		}
 		count, sqlText, err := queryCount(db, "", nil)
 		return fillCount(resp, count, sqlText, err)
-	case "rows_for":
+	case dbproto.OpRowsFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
 		rows, sqlText, err := queryMany(db, where, args)
 		return fillRows(resp, rows, sqlText, err)
-	case "rows_since":
+	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
 		// is preserved; created_at >= ? is the only addition, bound (never
 		// interpolated). An expired/unknown scope sees nothing, exactly as
@@ -565,7 +409,7 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		args = append(args, req.Since)
 		rows, sqlText, err := queryMany(db, where, args)
 		return fillRows(resp, rows, sqlText, err)
-	case "count_for":
+	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			count := int64(0)
@@ -573,10 +417,10 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		}
 		count, sqlText, err := queryCount(db, where, args)
 		return fillCount(resp, count, sqlText, err)
-	case "sum_for", "avg_for", "min_for", "max_for":
+	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
 		value, empty, bad, sqlText, err := queryAggregate(db, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
-	case "row_for":
+	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fill(resp, nil, false, "", nil)
@@ -584,17 +428,17 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 		where, args = combine("id = ?", req.RowID, where, args)
 		row, found, sqlText, err := queryOne(db, where, args)
 		return fill(resp, row, found, sqlText, err)
-	case "update_for":
+	case dbproto.OpUpdateFor:
 		return updateFor(db, resp, req, nowMS)
-	case "insert_for":
+	case dbproto.OpInsertFor:
 		return insertFor(db, resp, req, nowMS)
-	case "delete_for":
+	case dbproto.OpDeleteFor:
 		return deleteFor(db, resp, req, nowMS)
-	case "health":
+	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
 	default:
-		resp.Error = "protocol: unknown op " + req.Op
+		resp.Error = dbproto.ErrorUnknownOp(req.Op)
 		return resp
 	}
 }
@@ -602,8 +446,8 @@ func dispatch(db *sql.DB, req request, dp dataPlane) response {
 // scopedOp reports whether an op carries a scope claim that must be verified.
 func scopedOp(op string) bool {
 	switch op {
-	case "rows_for", "rows_since", "count_for", "row_for", "update_for", "delete_for", "insert_for",
-		"sum_for", "avg_for", "min_for", "max_for":
+	case dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor, dbproto.OpUpdateFor, dbproto.OpDeleteFor, dbproto.OpInsertFor,
+		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
 		return true
 	}
 	return false
@@ -613,7 +457,7 @@ func scopedOp(op string) bool {
 // MAC'd scope/v1 claim with no caller clock; v1 is the plain local claim and is
 // refused outside a declared `local` tier. A bad MAC (or a v2 claim in a tier
 // with no key) is a refusal, never a fallback.
-func verifyScope(sc *wireScope, dp dataPlane) (*wireScope, error) {
+func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
 	}
@@ -651,20 +495,20 @@ func verifyScope(sc *wireScope, dp dataPlane) (*wireScope, error) {
 // process was not started as the trusted consumer. Scoped `*_for` verbs remain
 // available; this refusal makes the unscoped surface explicit and opt-in
 // rather than a default capability any second consumer can call.
-func unscopedRefused(resp response, op string) response {
-	resp.Error = "protocol: op " + op + " is unscoped and requires --admin (trusted consumer only)"
+func unscopedRefused(resp dbproto.Response, op string) dbproto.Response {
+	resp.Error = dbproto.ErrorUnscopedOp(op)
 	return resp
 }
 
 // attestedRawRefused is the attested tier's answer to a raw op: the surface is
 // ABSENT there, not merely admin-gated. `--admin` is a local trusted-consumer
 // switch, and a flag a second consumer can pass is not attestation (Q16).
-func attestedRawRefused(resp response, op string) response {
-	resp.Error = "protocol: op " + op + " is absent from the attested wire (raw ops are local --admin only; Q16)"
+func attestedRawRefused(resp dbproto.Response, op string) dbproto.Response {
+	resp.Error = dbproto.ErrorAttestedRawOp(op)
 	return resp
 }
 
-func fill(resp response, row *wireRow, found bool, sqlText string, err error) response {
+func fill(resp dbproto.Response, row *dbproto.Row, found bool, sqlText string, err error) dbproto.Response {
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -676,7 +520,7 @@ func fill(resp response, row *wireRow, found bool, sqlText string, err error) re
 	return resp
 }
 
-func fillRows(resp response, rows []wireRow, sqlText string, err error) response {
+func fillRows(resp dbproto.Response, rows []dbproto.Row, sqlText string, err error) dbproto.Response {
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -687,7 +531,7 @@ func fillRows(resp response, rows []wireRow, sqlText string, err error) response
 	return resp
 }
 
-func fillCount(resp response, count *int64, sqlText string, err error) response {
+func fillCount(resp dbproto.Response, count *int64, sqlText string, err error) dbproto.Response {
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -702,7 +546,7 @@ func fillCount(resp response, count *int64, sqlText string, err error) response 
 // facts (OK=true): the interpreter maps them to LookupError.empty and a
 // fail-closed runtime field stop. Only a SQL/transport error is a protocol
 // failure.
-func fillAggregate(resp response, value *int64, empty bool, badField, sqlText string, err error) response {
+func fillAggregate(resp dbproto.Response, value *int64, empty bool, badField, sqlText string, err error) dbproto.Response {
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -722,7 +566,7 @@ func fillAggregate(resp response, value *int64, empty bool, badField, sqlText st
 //
 // Liveness uses the FOREIGN's clock for a v2 claim (`nowMS`, taken once per
 // request); a v1 local claim still carries its own `Now`, exactly as before.
-func scopeWhere(sc *wireScope, nowMS int64) (where string, args []any, live bool) {
+func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live bool) {
 	if sc == nil {
 		return "", nil, false
 	}
@@ -762,14 +606,14 @@ func selectSQL(where string) string {
 	return q + " ORDER BY id"
 }
 
-func queryMany(db *sql.DB, where string, args []any) ([]wireRow, string, error) {
+func queryMany(db *sql.DB, where string, args []any) ([]dbproto.Row, string, error) {
 	sqlText := selectSQL(where)
 	rows, err := db.Query(sqlText, args...)
 	if err != nil {
 		return nil, sqlText, err
 	}
 	defer rows.Close()
-	var out []wireRow
+	var out []dbproto.Row
 	for rows.Next() {
 		row, err := scanRow(rows)
 		if err != nil {
@@ -780,7 +624,7 @@ func queryMany(db *sql.DB, where string, args []any) ([]wireRow, string, error) 
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(db *sql.DB, where string, args []any) (*wireRow, bool, string, error) {
+func queryOne(db *sql.DB, where string, args []any) (*dbproto.Row, bool, string, error) {
 	sqlText := selectSQL(where)
 	row := db.QueryRow(sqlText, args...)
 	wr, err := scanRow(row)
@@ -817,7 +661,7 @@ func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
 // The arithmetic matches interp.foldScopedRows byte for byte: sum wraps in
 // uint64 (like List.sum), avg is truncating int64 division toward zero (Go's
 // `/`, Q6), min/max are signed comparisons.
-func queryAggregate(db *sql.DB, sc *wireScope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(db *sql.DB, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
@@ -844,7 +688,7 @@ func queryAggregate(db *sql.DB, sc *wireScope, nowMS int64, op, field string) (*
 			return nil, false, "field ." + field + " is not Int on row " + rowIDText(row), sqlText, nil
 		}
 		n := *fv.I
-		if count == 0 || (op == "min_for" && n < best) || (op == "max_for" && n > best) {
+		if count == 0 || (op == dbproto.OpMinFor && n < best) || (op == dbproto.OpMaxFor && n > best) {
 			best = n
 		}
 		total += uint64(n)
@@ -855,11 +699,11 @@ func queryAggregate(db *sql.DB, sc *wireScope, nowMS int64, op, field string) (*
 	}
 	var value int64
 	switch op {
-	case "sum_for":
+	case dbproto.OpSumFor:
 		value = int64(total)
-	case "avg_for":
+	case dbproto.OpAvgFor:
 		value = int64(total) / count
-	case "min_for", "max_for":
+	case dbproto.OpMinFor, dbproto.OpMaxFor:
 		value = best
 	default:
 		return nil, false, "unknown aggregate " + op, sqlText, nil
@@ -868,7 +712,7 @@ func queryAggregate(db *sql.DB, sc *wireScope, nowMS int64, op, field string) (*
 }
 
 // rowIDText renders a row's id for a field-stop message, or "?" when absent.
-func rowIDText(row *wireRow) string {
+func rowIDText(row *dbproto.Row) string {
 	if row == nil {
 		return "?"
 	}
@@ -883,7 +727,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRow(s rowScanner) (*wireRow, error) {
+func scanRow(s rowScanner) (*dbproto.Row, error) {
 	var (
 		id     int64
 		owner  string
@@ -893,19 +737,19 @@ func scanRow(s rowScanner) (*wireRow, error) {
 	if err := s.Scan(&id, &owner, &school, &raw); err != nil {
 		return nil, err
 	}
-	fields := make(map[string]wireValue)
+	fields := make(map[string]dbproto.Value)
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
 		}
 	}
-	fields["id"] = intWire(id)
-	fields["owner"] = atomWire("." + owner)
-	fields["school"] = atomWire("." + school)
-	return &wireRow{Fields: fields}, nil
+	fields["id"] = dbproto.NewInt(id)
+	fields["owner"] = dbproto.NewAtom("." + owner)
+	fields["school"] = dbproto.NewAtom("." + school)
+	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(db *sql.DB, resp response, req request, nowMS int64) response {
+func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -939,7 +783,7 @@ func updateFor(db *sql.DB, resp response, req request, nowMS int64) response {
 	// silently drop a field it did not mention (the wire's old whole-row
 	// replace clobbered `tag`/`value` from a second consumer). Identity
 	// columns are owned by the row and were pinned above.
-	stored := make(map[string]wireValue, len(existing.Fields)+len(req.Row))
+	stored := make(map[string]dbproto.Value, len(existing.Fields)+len(req.Row))
 	for k, v := range existing.Fields {
 		switch k {
 		case "id", "owner", "school":
@@ -1001,7 +845,7 @@ func updateFor(db *sql.DB, resp response, req request, nowMS int64) response {
 // so the id read and the write are atomic. The read-back re-applies the
 // rowVisible belt before returning the row, so a bug that widened the scope
 // cannot hand back a row the scope must not see.
-func insertFor(db *sql.DB, resp response, req request, nowMS int64) response {
+func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -1011,7 +855,7 @@ func insertFor(db *sql.DB, resp response, req request, nowMS int64) response {
 	// Identity columns are pinned out of the request: id/owner/school come from
 	// the store and the scope, exactly as ScratchDB.Insert stamps them. Only the
 	// record's own fields cross into the `fields` JSON column.
-	fields := make(map[string]wireValue, len(req.Row))
+	fields := make(map[string]dbproto.Value, len(req.Row))
 	for k, v := range req.Row {
 		switch k {
 		case "id", "owner", "school":
@@ -1067,7 +911,7 @@ func insertFor(db *sql.DB, resp response, req request, nowMS int64) response {
 	return resp
 }
 
-func deleteFor(db *sql.DB, resp response, req request, nowMS int64) response {
+func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -1109,7 +953,7 @@ func deleteFor(db *sql.DB, resp response, req request, nowMS int64) response {
 // rowVisible is the foreign-side belt for an identity/visibility check. The
 // SQL WHERE is the authority; this re-check refuses to touch a row whose
 // returned owner/school disagrees with the scope.
-func rowVisible(sc *wireScope, row *wireRow) bool {
+func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 	if sc == nil || row == nil {
 		return false
 	}
@@ -1124,14 +968,14 @@ func rowVisible(sc *wireScope, row *wireRow) bool {
 	return false
 }
 
-func atomString(v wireValue) string {
+func atomString(v dbproto.Value) string {
 	if v.A != nil {
 		return *v.A
 	}
 	return ""
 }
 
-func sameWire(a, b wireValue) bool {
+func sameWire(a, b dbproto.Value) bool {
 	switch {
 	case a.A != nil || b.A != nil:
 		return a.A != nil && b.A != nil && *a.A == *b.A
