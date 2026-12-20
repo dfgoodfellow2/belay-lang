@@ -273,7 +273,10 @@ The **same interface declarations** are shared by every world, and a world may
 only **narrow** a capability's declared interface set, never widen it — so
 "same world, less permissions" becomes literal: the same interfaces, safer
 implementations. `demo` is the Base world and the default: the gym's profile,
-where `DbCapability` provides only `DbRead` (the ScratchDb is read-only), the
+where `DbCapability` provides only `DbRead` (read-only **as declared** — the
+scoped write verbs landed later, 2026-12-19, and ride the db head
+structurally, so the write authority is the principal's write bit, not the
+world's set; see GRAMMAR § RUN-3), the
 virtual filesystem provides both halves, and `NetCapability` **does not exist**.
 A production world such as `apsis` is declared by the project and selected with
 `--world apsis`: a world that declares `fs_root` directories has a runtime
@@ -3876,10 +3879,14 @@ Lean-formalizable kernel behind it is not built yet.
   checks. `belay run --route` on a production world still has no Principal
   source (`--as` is demo-only), so that combination is honestly refused rather
   than faked.
-- Rows are **db-owned opaque values**: `Row` has no in-language constructor, so
-  a program cannot fabricate one (the same sealed-data principle as
-  `Principal`). The verbs mutate existing rows (`update_for`/`delete_for`); an
-  insert verb is a named future extension. Joins and aggregates are **not** in
+- Rows are **db-owned opaque values**: `Row` has no free constructor, so a
+  program cannot fabricate one (the same sealed-data principle as
+  `Principal`). The verbs mutate existing rows (`update_for`/`delete_for`);
+  the insert verb was a named future extension until it landed (2026-12-19) as
+  `db.insert_for`: the one permitted construction is the `rows`-schema
+  memberwise form, checker-validated, and the store stamps the identity
+  columns from the scope, so rows stay db-owned. Joins and aggregates are
+  **not** in
   the verb set — they are named, audited foreigns or future verb extensions.
 - The C backend has the same entry restriction and the same fragment. Foreigns
   are rejected at build time (`E_BUILD`), channels are rejected too

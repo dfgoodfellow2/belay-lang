@@ -1250,9 +1250,16 @@ Rules:
    `DbRead` is inside `DbWrite`'s closure. Widening (or an unrelated interface)
    is `E_WORLD`. The demo world is
    the worked example: the Base capability type `DbCapability` is declared
-   `DbRead, DbWrite`, while the demo world provides `DbCapability: DbRead`
-   because the ScratchDb is read-only. The runtime enforces the narrowed set: a
-   method outside it is refused even if the backing family has it.
+   `DbRead, DbWrite`, while the demo world provides `DbCapability: DbRead` —
+   the declared interface set stays narrowed. That narrowing does **not** make
+   the demo ScratchDb read-only: the scoped db verbs are structural on every
+   db head, so the write surface is the scoped verbs carried by a
+   `Principal<R, Write>` — `db.insert_for`/`update_for`/`delete_for` write,
+   `rows_for`/`row_for`/`count_for` read — and a write's authority is the
+   principal's write bit, enforced again at the store seam (a read principal's
+   insert is `DbError.denied`), not the world's interface set. The route-head
+   example is in § RUN-3. The runtime enforces the narrowed set for everything
+   else: a method outside it is refused even if the backing family has it.
 4. **World checking.** Every authority parameter of every `fn` and `route`
    must be provided by the target world. A declared capability head must appear
    in the world's provided heads; an interface-typed parameter must have its
@@ -1596,6 +1603,11 @@ records a skip instead of guessing. `INT64_MIN / -1` wraps to `INT64_MIN`
 (remainder 0) in Go and in the C runtime. `>` and `>=` are not infix operators;
 write `b < a` or extend the table deliberately.
 
+**The arithmetic/concat split, plainly.** `+` is defined over `Int` only;
+string concatenation is `++` at the same additive tier. Mixing them is a
+check-time `E_TYPE` whose hint names the split: "arithmetic `+` is defined
+over Int; use `++` for string concatenation".
+
 **Ring versus order (M13).** Wrapping 64-bit arithmetic is a commutative ring,
 so `a * b == b * a` and `(a + b) * (a - b) == a * a - b * b` are valid under
 `bv*` circuits. Order is not a ring axiom and is not preserved by wraparound:
@@ -1726,15 +1738,21 @@ See § M39 for the inventory, the file format, and the resolution rule; the
 soundness ledger is § Soundness retractions.
 
 **The sealed-data principle (S-family-adjacent, under P4).** Rows are
-**db-owned opaque values**, like the sealed `Principal`: a program can read,
-update, or delete an existing row, but there is deliberately **no in-language
-`Row` constructor**. Data is minted only by the trusted db foreign at the store
-boundary, never fabricated at the language surface; the scope is pushed into
-the foreign, and the store owns the row. The current verbs mutate existing rows
-(`update_for`/`delete_for`); an insert verb is a **named future extension**, not
-an accidental omission. This is the data half of the same rule that seals
-identity — construction is authority, and authority is minted at a boundary,
-never in the body. The full mechanism note is in § RUN-3.
+**db-owned opaque values**, like the sealed `Principal`: the store stamps the
+identity columns (`id`, `owner`, `school`) and `created_at` from the scope,
+never from the request, so an inserted row is always the scope's own. The
+language grants exactly one construction, and the checker validates it: a
+`rows` declaration names the row's schema, and a memberwise literal such as
+`Notes(title: t)` is held to it at check time (an unknown field is
+`E_AGG_FIELD` with a did-you-mean list, a missing or positional one is
+`E_TYPE`, and a construction with no declared schema is `E_SCOPE`). Data is
+still minted only by the trusted db foreign at the store boundary —
+`db.insert_for(p, Notes(title: t))` inserts a new row, `update_for` and
+`delete_for` mutate existing ones, and `rows_for`/`row_for`/`count_for` read
+them back — so the scope is pushed into the foreign, and the store owns the
+row. This is the data half of the same rule that seals identity — construction
+is authority, and authority is minted at a boundary, never fabricated in the
+body. The worked example is in § RUN-3.
 
 ### Soundness retractions (P3)
 
@@ -4343,8 +4361,9 @@ Row{id: 1, name: "Ritchie", owner: .s1, school: .sch1, tag: .gamma, value: 909}
 ```
 
 **The seam.** `interp.RowStore` is the interface the gym holds. It owns the
-eight verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
-`update_for`, `delete_for`) and the scope semantics with them: admin/owner/
+nine verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
+`insert_for`, `update_for`, `delete_for`) and the scope semantics with them:
+admin/owner/
 school filtering, the write bit, expiry, and the anti-oracle rule (an
 out-of-scope read is the same answer as a missing row). `ScratchDB` implements
 it unchanged, so every existing run is byte-identical. `sqliteStore` (in
@@ -4381,12 +4400,95 @@ and out-of-scope), a write denial is `DbError.denied`, and an expired scope
 reads nothing and writes nothing. The foreign never returns a distinct
 out-of-scope error, so the scope cannot become an existence oracle over SQL.
 
-**The sealed-data principle.** Rows are **db-owned opaque values**, like
-`Principal`: a program can read, update, or delete an existing row, but there
-is deliberately **no in-language Row constructor**. Fabricating a row would be
-minting data at the language surface. The current verbs mutate existing rows
-(`update_for`/`delete_for`); an insert verb is a **named future extension**,
-not an accidental omission.
+**The sealed-data principle, landed as the insert path.** Rows are
+**db-owned opaque values**, like `Principal`: the store stamps the identity
+columns (`id`, `owner`, `school`) and `created_at` from the scope, never from
+the request, so an inserted row is always the scope's own. A body cannot
+fabricate a row — there is no free-standing row literal — but it can
+**construct** one, and the construction is checked: a `rows` declaration names
+the row's schema, and the memberwise form `Notes(title: t)` is validated
+against that schema at check time (an unknown field is `E_AGG_FIELD` with a
+did-you-mean list, a missing or positional one is `E_TYPE`, and a construction
+with no declared schema is `E_SCOPE`). The store, not the body, owns the
+identity columns. The write verbs are `insert_for` (a new row), `update_for`
+(a merge, never a replace), and `delete_for`, each held to the same
+`Principal<R, Write>` rule as every other `_for` write; a read principal's
+insert is refused at the seam as `DbError.denied`. The read verbs
+(`rows_for`, `row_for`, `count_for`, and the aggregates) take a plain
+`Principal<R>`.
+
+**The write surface on a route head.** The db parameter is a capability head —
+`db: DbCapability`, or a narrowed interface parameter such as `db: DbRead` —
+and the world's declared interface set does not decide writability: the scoped
+verbs are structural on every db head, and the write authority is the
+principal. So `db: DbWrite` is not the write surface (`E_WORLD` in the demo
+world — use `db: DbCapability` instead); the pair that writes is `db:
+DbCapability` + `Principal<R, Write>` on the route head, and the pair that
+reads is `db: DbRead` + `Principal<R>`. Worked end to end:
+
+```belay
+rows Notes {
+  title: String
+}
+
+body NewNote {
+  title: Tainted<String>
+}
+
+role User
+role Admin
+
+scope User(id: Int) for User
+
+# The write path: a Write principal on the route head inserts. The body's
+# memberwise Notes(title: ...) is checked against the rows schema; the store
+# stamps id/owner/school and created_at from the scope, never the request.
+route POST /note
+  (p: Principal<User, Write>, db: DbCapability)
+  body NewNote
+  -> Result<Row, DbError>
+{
+  db.insert_for(p, Notes(title: body.title.html()))
+}
+
+# The read path: a plain principal reads back through the scoped read verbs.
+route GET /notes/count
+  (p: Principal<User>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}
+```
+
+```console
+$ belay run --as student --route 'POST /note' --json-body '{"title":"hello & <x>"}' app.belay
+Row{id: 11, owner: .s1, school: ., title: "hello &amp; &lt;x&gt;"}
+```
+
+The returned `Row` is the store's stamped copy: `id` 11 is the next row, and
+`owner` `.s1` with `school` `.` come from the scope, while the tainted request
+string was decontaminated by `.html()` before it reached the row. A scope's
+`rows_for(p)`/`count_for(p)` read back exactly the rows that scope may see —
+in one run, `count_for(p)` reports the seeded rows visible to the scope plus
+this one (a non-socket run reseeds the deterministic gym each time; a
+persistent insert-and-read-back pair is the sqlite foreign's job — the
+section's opening example reads a persisted row over `go.sqlite`). The same
+loop in one body:
+
+```belay
+fn main(p: Principal<Student, Write>, db: DbRead) -> Int
+{
+  let _ = db.insert_for(p, Notes(title: "first note"))
+  db.count_for(p)
+}
+```
+
+```console
+$ belay run --as student app.belay
+5
+```
+
+`count_for` sees the inserted row in the same run: the four seeded rows the
+scope owns, plus the one `insert_for` added.
 
 **Updates merge, never replace.** `update_for` overlays the fields a request
 names onto the stored row; a field it does not name keeps its value. A partial
