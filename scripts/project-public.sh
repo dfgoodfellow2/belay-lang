@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# scripts/project-public.sh — the full projection loop as one command.
+#
+# The loop the owner executed manually on 2026-12-07/19, automated end to end:
+#   refilter → gates in the clone → scrub-scan → commit-map archival →
+#   (optional, EXPLICIT) push → (optional) tag.
+#
+# THE STANDING INVARIANT: GitHub never holds pre-filter objects. Every phase
+# works on the freshly filtered clone that scripts/refilter.sh produces; the
+# source repo is only ever read (via a --no-local clone inside refilter). The
+# push happens ONLY when the owner passes --push — the owner's flag is the
+# only path to the push, and the force-push lands the FILTERED history fresh.
+#
+# Fail-closed: every phase aborts the run on failure, naming the phase. There
+# is no partial projection — either the loop reaches the ready state or it
+# stops with the failing phase printed.
+#
+# CONTRACT:
+#   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]
+#
+#   Phase 1  the filter     — scripts/refilter.sh "$SRC" (the clone, the
+#                            filter, all sweeps, the clone identity). Fail → abort.
+#   Phase 2  the gates      — go build ./... && go test -count=1 -timeout 30m ./...
+#                            in the clone (the backend needs the timeout).
+#                            --skip-tests skips the TEST phase for smoke
+#                            purposes ONLY — a loud warning prints; the build
+#                            never skips. Fail → abort.
+#   Phase 3  the scrub      — scripts/scrub-scan.sh inside the clone must be
+#                            green (EXIT=0). Fail → abort.
+#   Phase 4  the commit-map — archive the filter's commit-map into
+#                            .redteam/public-launch/ in the clone, commit it.
+#                            The clone's identity (set by refilter) is verified
+#                            to be "The Belay Authors" first; abort if not.
+#   Phase 5  the push       — EXPLICIT ONLY. Without --push: the exact owner
+#                            commands are printed and the script exits 0 —
+#                            "the projection is ready — the push is yours."
+#                            With --push: force-push to the public remote
+#                            (PUBLIC_REMOTE env, default the ruled coordinates).
+#   Phase 6  the tag        — only with --tag vX.Y.Z: annotated tag + forced
+#                            tag push (the projection replaces it). Without
+#                            the flag: skipped entirely.
+#
+# Env:
+#   WORK           scratch root for refilter's clone
+#                  (default /tmp/opencode/belay-refilter — refilter's default)
+#   PUBLIC_REMOTE  the push coordinates with --push
+#                  (default git@github.com:dfgoodfellow2/belay-lang.git)
+
+set -euo pipefail
+
+# ── the failing phase is always named ────────────────────────────────────────
+PHASE="argument parsing"
+trap '[[ -n "${PHASE:-}" ]] && {
+  echo "ABORT: phase [${PHASE}] failed — nothing was pushed (the projection is fail-closed)." >&2;
+}' ERR
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC=""
+DO_PUSH=0
+TAG=""
+SKIP_TESTS=0
+
+usage() {
+  echo "Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]" >&2
+  exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --push)       DO_PUSH=1 ;;
+    --tag)        [[ $# -ge 2 ]] || usage; TAG="$2"; shift ;;
+    --skip-tests) SKIP_TESTS=1 ;;
+    -h|--help)    usage ;;
+    -*)           echo "unknown flag: $1" >&2; usage ;;
+    *)            [[ -z "$SRC" ]] || usage; SRC="$1" ;;
+  esac
+  shift
+done
+
+[[ -n "$SRC" ]] || usage
+[[ -d "$SRC/.git" ]] || { echo "not a git repository: $SRC" >&2; exit 2; }
+SRC="$(cd "$SRC" && pwd)"
+
+if [[ -n "$TAG" && ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "--tag must be vX.Y.Z (got: $TAG)" >&2; exit 2
+fi
+
+# refilter's scratch layout is the contract for phases 2–4: the filtered clone
+# lives at "$WORK/clone", the archived commit-map at "$WORK/clone-commit-map-<date>".
+WORK="${WORK:-/tmp/opencode/belay-refilter}"
+CLONE="$WORK/clone"
+PUBLIC_REMOTE="${PUBLIC_REMOTE:-git@github.com:dfgoodfellow2/belay-lang.git}"
+EXPECTED_IDENTITY="The Belay Authors"
+
+# ── Phase 1 — the filter ─────────────────────────────────────────────────────
+PHASE="1/the-filter"
+echo "═══ phase 1: the filter (scripts/refilter.sh) ═══"
+bash "$SCRIPT_DIR/refilter.sh" "$SRC"
+echo "phase 1 done: the source was filtered into $CLONE (source untouched; GitHub holds no pre-filter objects)"
+
+[[ -d "$CLONE/.git" ]] || { echo "ABORT: refilter did not leave a clone at $CLONE" >&2; exit 1; }
+
+# ── Phase 2 — the gates in the clone ─────────────────────────────────────────
+PHASE="2/gates-build"
+echo "═══ phase 2: the gates in the clone ═══"
+echo "  gate: go build ./... in $CLONE"
+git -C "$CLONE" status -sb
+(cd "$CLONE" && go build ./...)
+echo "phase 2a done: build green"
+
+if [[ "$SKIP_TESTS" == "1" ]]; then
+  echo "  ╔══════════════════════════════════════════════════════════════╗"
+  echo "  ║ WARNING: --skip-tests — the test gate is SKIPPED.            ║"
+  echo "  ║ This is for smoke purposes ONLY. A projection must NOT be    ║"
+  echo "  ║ pushed on a skipped test gate — re-run without the flag      ║"
+  echo "  ║ (go test -count=1 -timeout 30m ./...) before any push.       ║"
+  echo "  ╚══════════════════════════════════════════════════════════════╝"
+else
+  PHASE="2/gates-tests"
+  echo "  gate: go test -count=1 -timeout 30m ./... in $CLONE"
+  (cd "$CLONE" && go test -count=1 -timeout 30m ./...)
+  echo "phase 2b done: tests green"
+fi
+
+# ── Phase 3 — the scrub gate in the clone ────────────────────────────────────
+PHASE="3/scrub-scan"
+echo "═══ phase 3: the scrub gate (scripts/scrub-scan.sh inside the clone) ═══"
+(cd "$CLONE" && bash ./scripts/scrub-scan.sh)
+echo "phase 3 done: scrub gate green (EXIT=0)"
+
+# ── Phase 4 — the commit-map archival ────────────────────────────────────────
+PHASE="4/commit-map"
+echo "═══ phase 4: the commit-map archival ═══"
+
+# The clone identity is set by refilter (the 2026-12-19 identity ruling).
+# Verify it BEFORE any commit — a post-filter commit under the machine's
+# default identity is the executed trap of the first flip.
+CLONE_IDENTITY="$(git -C "$CLONE" config user.name || true)"
+if [[ "$CLONE_IDENTITY" != "$EXPECTED_IDENTITY" ]]; then
+  echo "ABORT: the clone's git identity is '${CLONE_IDENTITY:-<unset>}', expected '${EXPECTED_IDENTITY}'." >&2
+  echo "waiting on refilter's identity fix (the clone must carry 'The Belay Authors" >&2
+  echo "<contact@belay-lang.dev>' by construction before any post-filter commit)." >&2
+  exit 2
+fi
+echo "  clone identity verified: ${CLONE_IDENTITY} <$(git -C "$CLONE" config user.email)>"
+
+# The archived map: refilter names it clone-commit-map-<UTC date>. Prefer
+# today's; fall back to the newest archived map in the same scratch root.
+MAP="$(date -u +%Y-%m-%d)"
+MAP_FILE="$WORK/clone-commit-map-$MAP"
+if [[ ! -f "$MAP_FILE" ]]; then
+  MAP_FILE="$(ls -1t "$WORK"/clone-commit-map-* 2>/dev/null | head -1 || true)"
+fi
+[[ -n "$MAP_FILE" && -f "$MAP_FILE" ]] || {
+  echo "ABORT: no archived commit-map found in $WORK (refilter phase failed to archive?)" >&2; exit 1; }
+
+mkdir -p "$CLONE/.redteam/public-launch"
+cp "$MAP_FILE" "$CLONE/.redteam/public-launch/commit-map"
+git -C "$CLONE" add .redteam/public-launch/commit-map
+git -C "$CLONE" commit -m "launch: archive the projection commit-map (${MAP})
+
+The filter's old-SHA → new-SHA map, archived per the 2026-12-07 ruling so the
+authority record's hash citations stay resolvable. Identity: The Belay Authors
+(set on the clone by scripts/refilter.sh — never the machine's default)."
+echo "phase 4 done: commit-map archived and committed in the clone ($(git -C "$CLONE" rev-parse --short HEAD))"
+
+CLONE_HEAD="$(git -C "$CLONE" rev-parse HEAD)"
+
+# ── Phase 5 — the push, EXPLICIT ONLY ────────────────────────────────────────
+PHASE="5/push"
+if [[ "$DO_PUSH" != "1" ]]; then
+  echo "═══ phase 5: the push — NOT performed (explicit only) ═══"
+  cat <<EOF
+
+The projection is ready — the push is yours.
+
+  cd $CLONE
+  git remote add public $PUBLIC_REMOTE
+  git push public --force --all
+EOF
+  if [[ -n "$TAG" ]]; then
+    cat <<EOF
+
+  # --tag was given; the tag follows the push:
+  git tag -a $TAG -m "the public projection"
+  git push public --force "$TAG"
+EOF
+  fi
+  echo "phase 5 done: the owner commands are printed above; nothing left this machine."
+  exit 0
+fi
+
+echo "═══ phase 5: the push (--push was passed — the owner's explicit act) ═══"
+if git -C "$CLONE" remote get-url public >/dev/null 2>&1; then
+  git -C "$CLONE" remote set-url public "$PUBLIC_REMOTE"
+else
+  git -C "$CLONE" remote add public "$PUBLIC_REMOTE"
+fi
+git -C "$CLONE" push public --force --all
+echo "phase 5 done: the FILTERED history was force-pushed to $PUBLIC_REMOTE (GitHub holds no pre-filter objects)"
+
+# ── Phase 6 — the tag ────────────────────────────────────────────────────────
+if [[ -n "$TAG" ]]; then
+  PHASE="6/tag"
+  echo "═══ phase 6: the tag ($TAG) ═══"
+  git -C "$CLONE" tag -a "$TAG" -m "the public projection (${CLONE_HEAD})"
+  git -C "$CLONE" push public --force "$TAG"
+  echo "phase 6 done: $TAG annotated and pushed (force — the projection replaces it)"
+else
+  echo "═══ phase 6: the tag — skipped (no --tag given) ═══"
+fi
+
+PHASE=""
+echo
+echo "PROJECTION COMPLETE: $CLONE @ $(git -C "$CLONE" rev-parse --short HEAD)"
