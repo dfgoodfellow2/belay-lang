@@ -51,15 +51,27 @@
 // error; the child keeps serving. The codec contract is enforced at
 // unmarshal: exactly one of i/s/a/b, so no tagged value decodes lossily.
 //
-// Increment status (pack-ization increment 3a): this child wires health,
-// close, the idempotent init/DDL + deterministic 10-row seed, and the raw
-// unscoped row/rows/count surface (admin/attested gates exactly as the sqlite
-// twin's). The scoped *_for family lands in increment 3b and the aggregates
-// in 3c; until then a scoped op is answered with an honest not-implemented
-// protocol error naming the op — never a silent wrong answer. The live-
-// Postgres tests (initSchema and the op→SQL bodies against a real server)
-// are increment 6 per spec §3.1; everything testable without a server is
-// tested here against the pure SQL-rendering functions and a fake responder.
+// Scope pushdown (increment 3b): a scoped verb carries the scope
+// {kind,owner,school}. The generated WHERE clause binds `owner = $1` or
+// `school = $1`; an out-of-scope id matches zero rows, exactly like a missing
+// row. The claim is verified ONCE per request (the wire generation and the
+// downgrade rule, identical error text with the sqlite twin) before any
+// predicate; the verified scope replaces the request's. The interpreter's
+// in-memory belt is mirrored here as rowVisible on every read-back, so a
+// pushdown bug cannot widen a scope.
+//
+// Increment status (pack-ization increment 3b): this child wires the full
+// scoped *_for family — the scope verification (v1/v2, the MAC, the foreign
+// clock), the $n pushdown, the reads (rows_for/rows_since/count_for/row_for),
+// the aggregates (sum/avg/min/max_for, folded in Go over the scoped rows per
+// IT-3 — never SUM(), so a non-Int field is BadField, not a skipped NULL),
+// and the writes (update_for MERGE, insert_for's COALESCE(MAX(id),0)+1
+// transaction, delete_for) with the belt on every read-back. The op set is
+// byte-for-byte the sqlite twin's — there are no count_by children ops; the
+// grouped folds are the interpreter's, over rows_for. The live-Postgres tests
+// (initSchema and the op→SQL bodies against a real server) are increment 6
+// per spec §3.1; everything testable without a server is tested here against
+// the pure SQL-rendering functions, the fold, and canned rows.
 package main
 
 import (
@@ -70,6 +82,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +124,13 @@ const tableDDL = `CREATE TABLE IF NOT EXISTS students (
 // already-populated database (Postgres has ADD COLUMN IF NOT EXISTS, so the
 // sqlite twin's duplicate-column-error matching is unnecessary here).
 const createdAtColumnDDL = "ALTER TABLE students ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0"
+
+// insertSQL is the one row-insert the child performs: the deterministic seed
+// stamps explicit ids through it, and insert_for (3b) stamps the verified
+// scope's identity through the same shape. Every value is a $n bind; the
+// fields record crosses as the ::jsonb cast of a bound string, never
+// interpolated.
+const insertSQL = "INSERT INTO students (id, owner, school, fields, created_at) VALUES ($1, $2, $3, $4::jsonb, $5)"
 
 var scratchNames = []string{
 	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
@@ -168,6 +188,18 @@ type dataPlane struct {
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
+
+// nowMS is the foreign's authoritative liveness clock, taken once per request
+// and handed to scopeWhere. A nil clock (the zero dataPlane) is the no-server
+// test seam 3a established — the loop tests drive dispatch with an empty
+// dataPlane and every frame they send is answered before the clock matters;
+// main always wires the real wall/fixed clock.
+func (dp dataPlane) nowMS() int64 {
+	if dp.clock == nil {
+		return 0
+	}
+	return dp.clock()
+}
 
 func envOr(name, def string) string {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
@@ -370,7 +402,7 @@ func initSchema(db *sql.DB, seed int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare("INSERT INTO students (id, owner, school, fields, created_at) VALUES ($1, $2, $3, $4::jsonb, $5)")
+	stmt, err := tx.Prepare(insertSQL)
 	if err != nil {
 		return err
 	}
@@ -405,13 +437,18 @@ func ensureCreatedAt(db *sql.DB) error {
 
 func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 	resp := dbproto.Response{ID: req.ID}
-	// Increment 3a: the scoped family is not here yet. An honest protocol
-	// error naming the op — never a silent wrong answer, never a fall-through
-	// to a raw read.
+	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
+	// a v1 claim outside local) is a refusal; the foreign never falls back to
+	// unverified fields. The verified scope replaces the request's scope.
 	if scopedOp(req.Op) {
-		resp.Error = notYetImplemented(req.Op)
-		return resp
+		scope, verr := verifyScope(req.Scope, dp)
+		if verr != nil {
+			resp.Error = verr.Error()
+			return resp
+		}
+		req.Scope = scope
 	}
+	nowMS := dp.nowMS()
 	switch req.Op {
 	case dbproto.OpRow:
 		if dp.attested() {
@@ -440,6 +477,56 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		}
 		count, sqlText, err := queryCount(db, "", nil)
 		return fillCount(resp, count, sqlText, err)
+	case dbproto.OpRowsFor:
+		where, args, live := scopeWhere(req.Scope, nowMS)
+		if !live {
+			return fillRows(resp, nil, "", nil)
+		}
+		rows, sqlText, err := queryMany(db, where, args)
+		return fillRows(resp, rows, sqlText, err)
+	case dbproto.OpRowsSince:
+		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
+		// is preserved; created_at >= $n is the only addition, bound (never
+		// interpolated). An expired/unknown scope sees nothing, exactly as
+		// rows_for.
+		where, args, live := scopeWhere(req.Scope, nowMS)
+		if !live {
+			return fillRows(resp, nil, "", nil)
+		}
+		sinceClause := sinceSQL(len(args) + 1)
+		if where == "" {
+			where = sinceClause
+		} else {
+			where = where + " AND " + sinceClause
+		}
+		args = append(args, req.Since)
+		rows, sqlText, err := queryMany(db, where, args)
+		return fillRows(resp, rows, sqlText, err)
+	case dbproto.OpCountFor:
+		where, args, live := scopeWhere(req.Scope, nowMS)
+		if !live {
+			count := int64(0)
+			return fillCount(resp, &count, "", nil)
+		}
+		count, sqlText, err := queryCount(db, where, args)
+		return fillCount(resp, count, sqlText, err)
+	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
+		value, empty, bad, sqlText, err := queryAggregate(db, req.Scope, nowMS, req.Op, req.Field)
+		return fillAggregate(resp, value, empty, bad, sqlText, err)
+	case dbproto.OpRowFor:
+		where, args, live := scopeWhere(req.Scope, nowMS)
+		if !live {
+			return fill(resp, nil, false, "", nil)
+		}
+		where, args = combine("id = $1", req.RowID, where, args)
+		row, found, sqlText, err := queryOne(db, where, args)
+		return fill(resp, row, found, sqlText, err)
+	case dbproto.OpUpdateFor:
+		return updateFor(db, resp, req, nowMS)
+	case dbproto.OpInsertFor:
+		return insertFor(db, resp, req, nowMS)
+	case dbproto.OpDeleteFor:
+		return deleteFor(db, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -449,16 +536,9 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 	}
 }
 
-// notYetImplemented is increment 3a's honest answer to a scoped op: the child
-// names the op and the increment that carries it. The scope claim is not
-// verified here — nothing is done with it, so there is nothing to fall back
-// to; 3b wires verification, the pushdown, and the belt.
-func notYetImplemented(op string) string {
-	return "protocol: op " + op + " is not implemented by belay-db-pg yet (the scoped *_for family is pack-ization increment 3b)"
-}
-
-// scopedOp reports whether an op carries a scope claim. The closed set is the
-// shared one; each name becomes live as its increment lands.
+// scopedOp reports whether an op carries a scope claim that must be verified.
+// The set is exactly the sqlite twin's closed set — there are no count_by
+// children ops: the grouped folds are the interpreter's, over rows_for.
 func scopedOp(op string) bool {
 	switch op {
 	case dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor, dbproto.OpUpdateFor, dbproto.OpDeleteFor, dbproto.OpInsertFor,
@@ -466,6 +546,45 @@ func scopedOp(op string) bool {
 		return true
 	}
 	return false
+}
+
+// verifyScope enforces the wire generation and the downgrade rule, byte-for-
+// byte the sqlite twin's semantics and error text. v2 is a MAC'd scope/v1
+// claim with no caller clock; v1 is the plain local claim and is refused
+// outside a declared `local` tier. A bad MAC (or a v2 claim in a tier with no
+// key) is a refusal, never a fallback.
+func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
+	}
+	if sc.Version >= 2 {
+		// `now` is structurally absent from the attested path: a v2 claim that
+		// carries one is refused rather than silently ignored.
+		if sc.Now != 0 {
+			return nil, fmt.Errorf("scope: v2 claim must not carry a caller `now`; the foreign clock is authoritative")
+		}
+		if len(dp.key) == 0 {
+			return nil, fmt.Errorf("scope: E_KEY: no signing key loaded, so a v2 claim cannot be verified")
+		}
+		claim := authcore.ScopeClaim{
+			Kind:      sc.Kind,
+			Owner:     sc.Owner,
+			School:    sc.School,
+			Write:     sc.Write,
+			ExpiresAt: sc.ExpiresAt,
+			ScopeID:   sc.ScopeID,
+		}
+		if err := authcore.VerifyScopeMAC(dp.key, claim, sc.MAC); err != nil {
+			return nil, fmt.Errorf("scope: claim refused: %v", err)
+		}
+		return sc, nil
+	}
+	// v1: the plain trusted-consumer claim. Accepted only in a declared local
+	// tier; any other tier refuses the downgrade rather than honouring it.
+	if dp.attested() {
+		return nil, fmt.Errorf("scope: E_SCOPE: v1/unkeyed claim refused in the declared %s tier; the attested wire is v2 (an unkeyed tier must declare deployment: local)", dp.tier)
+	}
+	return sc, nil
 }
 
 // unscopedRefused is the loud protocol error for a raw, unscoped op when the
@@ -517,6 +636,81 @@ func fillCount(resp dbproto.Response, count *int64, sqlText string, err error) d
 	resp.Count = count
 	resp.SQL = sqlText
 	return resp
+}
+
+// fillAggregate answers a scoped aggregate, byte-for-byte the sqlite twin's
+// shape. Empty and BadField are value-shaped facts (OK=true): the interpreter
+// maps them to LookupError.empty and a fail-closed runtime field stop. Only a
+// SQL/transport error is a protocol failure.
+func fillAggregate(resp dbproto.Response, value *int64, empty bool, badField, sqlText string, err error) dbproto.Response {
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.Value = value
+	resp.Empty = empty
+	resp.BadField = badField
+	resp.SQL = sqlText
+	return resp
+}
+
+// placeholderRe matches one $n bind placeholder in a rendered WHERE fragment.
+var placeholderRe = regexp.MustCompile(`\$(\d+)`)
+
+// shiftPlaceholders renumbers every $n placeholder in a rendered fragment by
+// adding off, so a fragment composed under an earlier predicate keeps its
+// binds aligned with the argument slice order. Only the placeholder tokens
+// are rewritten; no value is ever interpolated into SQL.
+func shiftPlaceholders(where string, off int) string {
+	return placeholderRe.ReplaceAllStringFunc(where, func(tok string) string {
+		n, err := strconv.Atoi(tok[1:])
+		if err != nil {
+			return tok
+		}
+		return "$" + strconv.Itoa(n+off)
+	})
+}
+
+// scopeWhere renders the scope's pushdown predicate with $n placeholders.
+// live=false means the scope sees nothing (expired, unknown kind, or a non-
+// Admin/Student/School scope), and the caller answers without touching SQL: a
+// missing row is not an oracle and a denial stays a denial.
+//
+// Liveness uses the FOREIGN's clock for a v2 claim (`nowMS`, taken once per
+// request); a v1 local claim still carries its own `Now`, exactly as the
+// sqlite twin.
+func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live bool) {
+	if sc == nil {
+		return "", nil, false
+	}
+	at := sc.Now
+	if sc.Version >= 2 {
+		at = nowMS
+	}
+	if sc.ExpiresAt > 0 && at > sc.ExpiresAt {
+		return "", nil, false
+	}
+	switch sc.Kind {
+	case "Admin":
+		return "", nil, true
+	case "Student":
+		return "owner = $1", []any{sc.Owner}, true
+	case "School":
+		return "school = $1", []any{sc.School}, true
+	}
+	return "", nil, false
+}
+
+// combine joins one mandatory predicate with the scope predicate. The id bind
+// is always $1; the scope fragment's placeholders shift up one number so the
+// argument slice order matches, matching the sqlite twin's id-first combine.
+func combine(idClause string, id int64, where string, args []any) (string, []any) {
+	if where == "" {
+		return idClause, []any{id}
+	}
+	out := idClause + " AND " + shiftPlaceholders(where, 1)
+	return out, append([]any{id}, args...)
 }
 
 // selectSQL renders the SELECT for a WHERE shape built only from $n
@@ -580,6 +774,113 @@ func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
 	return &n, sqlText, nil
 }
 
+// updateSQLText renders the MERGE update for a WHERE shape built from $n
+// placeholders. fields is bound as $1 (the ::jsonb cast of a JSON string, the
+// same shape the seed uses), the id as $2, and the scope fragment's
+// placeholders shift up two to stay aligned with the argument slice.
+func updateSQLText(where string) string {
+	sqlText := "UPDATE students SET fields = $1 WHERE id = $2"
+	if where != "" {
+		sqlText += " AND " + shiftPlaceholders(where, 2)
+	}
+	return sqlText
+}
+
+// deleteSQLText renders the scoped delete. The id bind is $1 and the scope
+// fragment's placeholders shift up one.
+func deleteSQLText(where string) string {
+	sqlText := "DELETE FROM students WHERE id = $1"
+	if where != "" {
+		sqlText += " AND " + shiftPlaceholders(where, 1)
+	}
+	return sqlText
+}
+
+// sinceSQL renders the R2 rows_since range clause with the n-th bind, so the
+// lower time bound crosses as a parameter, never interpolated.
+func sinceSQL(n int) string {
+	return "created_at >= $" + strconv.Itoa(n)
+}
+
+// queryAggregate folds an Int field over a scope's rows (IT-3). It pushes the
+// SAME scopeWhere predicate rows_for uses, then re-applies the in-memory
+// rowVisible belt to every returned row before folding — an aggregate must not
+// see a row outside the scope. The FIELD is never interpolated into SQL: the
+// row's `fields` JSONB column is folded in Go, so a bad field is reported as
+// BadField and fails closed at the verb layer.
+func queryAggregate(db *sql.DB, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+	where, args, live := scopeWhere(sc, nowMS)
+	if !live {
+		return nil, true, "", "", nil
+	}
+	rows, sqlText, err := queryMany(db, where, args)
+	if err != nil {
+		return nil, false, "", sqlText, err
+	}
+	value, empty, bad := aggregateFold(sc, op, field, rows)
+	return value, empty, bad, sqlText, nil
+}
+
+// aggregateFold is queryAggregate's post-query computation, pure so it is
+// testable without a server (3a's seam pattern): the rowVisible belt
+// re-applied per row, then the fold of the named field.
+//
+// The arithmetic matches interp.foldScopedRows byte for byte: sum wraps in
+// uint64 (like List.sum), avg is truncating int64 division toward zero (Go's
+// `/`, Q6), min/max are signed comparisons.
+func aggregateFold(sc *dbproto.Scope, op, field string, rows []dbproto.Row) (*int64, bool, string) {
+	field = strings.TrimPrefix(field, ".")
+	if field == "" {
+		return nil, false, "field name is empty"
+	}
+	var count int64
+	var total uint64
+	var best int64
+	for i := range rows {
+		row := &rows[i]
+		if !rowVisible(sc, row) {
+			// The pushdown and the belt disagree: honour the belt, never widen.
+			continue
+		}
+		fv, ok := row.Fields[field]
+		if !ok || fv.I == nil {
+			return nil, false, "field ." + field + " is not Int on row " + rowIDText(row)
+		}
+		n := *fv.I
+		if count == 0 || (op == dbproto.OpMinFor && n < best) || (op == dbproto.OpMaxFor && n > best) {
+			best = n
+		}
+		total += uint64(n)
+		count++
+	}
+	if count == 0 {
+		return nil, true, ""
+	}
+	var value int64
+	switch op {
+	case dbproto.OpSumFor:
+		value = int64(total)
+	case dbproto.OpAvgFor:
+		value = int64(total) / count
+	case dbproto.OpMinFor, dbproto.OpMaxFor:
+		value = best
+	default:
+		return nil, false, "unknown aggregate " + op
+	}
+	return &value, false, ""
+}
+
+// rowIDText renders a row's id for a field-stop message, or "?" when absent.
+func rowIDText(row *dbproto.Row) string {
+	if row == nil {
+		return "?"
+	}
+	if id, ok := row.Fields["id"]; ok && id.I != nil {
+		return strconv.FormatInt(*id.I, 10)
+	}
+	return "?"
+}
+
 // rowScanner is the *sql.Row / *sql.Rows intersection Scan needs.
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -607,12 +908,208 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	return &dbproto.Row{Fields: fields}, nil
 }
 
+func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	// Identity columns are pinned: an update that tries to change owner or
+	// school is a denial, matching ScratchDB.Update's provider guard.
+	existing, found, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !found || !rowVisible(req.Scope, existing) {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	for _, key := range []string{"owner", "school"} {
+		if got, ok := req.Row[key]; ok {
+			want := existing.Fields[key]
+			if !sameWire(got, want) {
+				resp.OK = true
+				resp.Denied = true
+				return resp
+			}
+		}
+	}
+	// MERGE, never replace: start from the stored non-identity fields and
+	// overlay the fields the request names. A partial update therefore cannot
+	// silently drop a field it did not mention. Identity columns are owned by
+	// the row and were pinned above.
+	stored := make(map[string]dbproto.Value, len(existing.Fields)+len(req.Row))
+	for k, v := range existing.Fields {
+		switch k {
+		case "id", "owner", "school":
+			continue
+		}
+		stored[k] = v
+	}
+	for k, v := range req.Row {
+		switch k {
+		case "id", "owner", "school":
+			continue
+		}
+		stored[k] = v
+	}
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	sqlText := updateSQLText(where)
+	sqlArgs := []any{string(raw), req.RowID}
+	sqlArgs = append(sqlArgs, args...)
+	res, err := db.Exec(sqlText, sqlArgs...)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if affected == 0 {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	updated, _, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.Found = true
+	resp.Row = updated
+	resp.SQL = sqlText
+	return resp
+}
+
+// insertFor adds a NEW row owned by the scope's identity, the layer-4
+// go.postgres half of `db.insert_for`. It mirrors updateFor's write gate —
+// liveness (scopeWhere, the foreign clock) and the Write bit, else a denial —
+// then stamps the identity columns from the VERIFIED scope claim (Owner and
+// School as bare ids), never from the request, so an inserted row is always
+// the scope's own. The id is `COALESCE(MAX(id),0)+1` and created_at is the
+// foreign's own clock, both assigned inside one transaction so the id read and
+// the write are atomic (the seed inserts explicit ids through the same
+// insertSQL shape, so the BIGSERIAL sequence stays untouched by this child's
+// own writes). The read-back re-applies the rowVisible belt before returning
+// the row, so a bug that widened the scope cannot hand back a row the scope
+// must not see.
+func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	_, _, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	// Identity columns are pinned out of the request: id/owner/school come from
+	// the store and the scope, exactly as ScratchDB.Insert stamps them. Only
+	// the record's own fields cross into the `fields` JSONB column.
+	fields := make(map[string]dbproto.Value, len(req.Row))
+	for k, v := range req.Row {
+		switch k {
+		case "id", "owner", "school":
+			continue
+		}
+		fields[k] = v
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// The child is one connection and the loop serial, so two inserts cannot
+	// race; the transaction still keeps the MAX(id)+1 read and the write
+	// atomic as a matter of course rather than as the only correctness line.
+	tx, err := db.Begin()
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	defer tx.Rollback()
+	var newID int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if _, err := tx.Exec(insertSQL, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if err := tx.Commit(); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// Re-read the stamped row and return it. rowVisible is the belt: even
+	// though the insert stamped the scope's own identity, a foreign bug cannot
+	// hand back a row the scope must not see.
+	inserted, found, _, err := queryOne(db, "id = $1", []any{newID})
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !found || inserted == nil || !rowVisible(req.Scope, inserted) {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	resp.OK = true
+	resp.Found = true
+	resp.Row = inserted
+	resp.SQL = insertSQL
+	return resp
+}
+
+func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	existing, found, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !found || !rowVisible(req.Scope, existing) {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	sqlText := deleteSQLText(where)
+	sqlArgs := []any{req.RowID}
+	sqlArgs = append(sqlArgs, args...)
+	res, err := db.Exec(sqlText, sqlArgs...)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.Denied = affected == 0
+	resp.SQL = sqlText
+	return resp
+}
+
 // rowVisible is the foreign-side belt for an identity/visibility check, kept
 // byte-for-byte identical with the sqlite twin: the SQL WHERE is the
 // authority, and this re-check refuses to touch a row whose returned
-// owner/school disagrees with the scope. Increment 3a's raw ops do not scope,
-// so it has no caller yet; it is here so the scoped family (3b) and the
-// aggregates (3c) land with the belt already proven against tests.
+// owner/school disagrees with the scope. The scoped family (3b) applies it on
+// every read-back and inside aggregateFold; the aggregates' caller (the
+// serial loop, 3c) rides the same proven belt.
 func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 	if sc == nil || row == nil {
 		return false
@@ -635,9 +1132,9 @@ func atomString(v dbproto.Value) string {
 	return ""
 }
 
-// sameWire is the wire-value equality the sqlite twin's identity-pinning
-// update path uses; it rides along with the belt so 3b lands against tested
-// code.
+// sameWire is the wire-value equality the identity-pinning update path uses:
+// an update that names owner or school must match the stored row exactly, or
+// it is a denial.
 func sameWire(a, b dbproto.Value) bool {
 	switch {
 	case a.A != nil || b.A != nil:

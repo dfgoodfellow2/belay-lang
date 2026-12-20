@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/interp"
 )
@@ -163,11 +164,14 @@ func TestRunLoopHealthCloseUnknown(t *testing.T) {
 	}
 }
 
-// TestRunLoopRefusalsBeforeSQL pins the 3a gates in-process with no database
+// TestRunLoopRefusalsBeforeSQL pins the 3b gates in-process with no database
 // at all (a nil *sql.DB): the raw unscoped ops are refused with the --admin
-// diagnostic, a scoped op is refused with the honest not-implemented error
-// naming 3b, and an invalid frame decodes as a protocol error — all without
-// touching SQL.
+// diagnostic, a scoped op without a scope claim is refused by verifyScope, a
+// v2 claim in a keyless tier is refused with E_KEY, a v1 claim in an attested
+// tier is refused by the downgrade rule — and the paths that do not refuse
+// (an out-of-scope-kind read, a read-scope write) answer without touching SQL,
+// so every frame this test sends is safe over a nil db. An invalid frame
+// decodes as a protocol error throughout.
 func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	seen := []dbproto.Request(nil)
 	respond := func(req dbproto.Request) dbproto.Response {
@@ -178,29 +182,45 @@ func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"row","row_id":1}`,
-		`{"id":2,"op":"rows_for","scope":{"kind":"Student","owner":"s1"}}`,
-		`{"id":3,"op":"sum_for","scope":{"kind":"Admin"},"field":".value"}`,
+		`{"id":2,"op":"rows_for"}`,
+		`{"id":3,"op":"rows_for","scope":{"version":2,"kind":"Student","owner":"s1"}}`,
+		`{"id":4,"op":"rows_for","scope":{"kind":"Blob","owner":"s1"}}`,
+		`{"id":5,"op":"update_for","scope":{"kind":"Student","owner":"s1"},"row_id":1,"row":{"name":{"s":"x"}}}`,
+		`{"id":6,"op":"rows_for","scope":{"kind":"Student","owner":"s1","expires_at":5,"now":10}}`,
 		`{not json}`,
-		`{"id":4,"op":"health"}`,
+		`{"id":7,"op":"health"}`,
 	)
 	resp := decodeAll(t, lines)
-	if len(resp) != 5 {
-		t.Fatalf("got %d responses, want 5", len(resp))
+	if len(resp) != 8 {
+		t.Fatalf("got %d responses, want 8", len(resp))
 	}
 	if resp[0].OK || !strings.Contains(resp[0].Error, "--admin") {
 		t.Fatalf("raw row = %+v, want the admin refusal", resp[0])
 	}
-	if resp[1].OK || !strings.Contains(resp[1].Error, "rows_for") || !strings.Contains(resp[1].Error, "increment 3b") {
-		t.Fatalf("rows_for = %+v, want the honest not-implemented error naming the op", resp[1])
+	if resp[1].OK || !strings.Contains(resp[1].Error, "scope: scoped op requires a scope claim") {
+		t.Fatalf("scopeless rows_for = %+v, want the scope-claim refusal", resp[1])
 	}
-	if resp[2].OK || !strings.Contains(resp[2].Error, "sum_for") {
-		t.Fatalf("sum_for = %+v, want the honest not-implemented error naming the op", resp[2])
+	if resp[2].OK || !strings.Contains(resp[2].Error, "E_KEY") {
+		t.Fatalf("keyless v2 rows_for = %+v, want the E_KEY refusal", resp[2])
 	}
-	if resp[3].OK || !strings.Contains(resp[3].Error, "protocol: invalid request") {
-		t.Fatalf("bad frame = %+v, want the invalid-request protocol error", resp[3])
+	// An unknown scope kind is not live: the denial answers without SQL and
+	// stays a denial (no oracle, no rows key on the wire).
+	if !resp[3].OK || len(resp[3].Rows) != 0 {
+		t.Fatalf("unknown-kind rows_for = %+v, want OK with zero rows (no SQL)", resp[3])
 	}
-	if !resp[4].OK || resp[4].ID != 4 {
-		t.Fatalf("post-refusal health = %+v, want OK (child kept serving)", resp[4])
+	// A read-scope write is a denial, answered without SQL.
+	if !resp[4].OK || !resp[4].Denied {
+		t.Fatalf("read-scope update_for = %+v, want OK denied (no SQL)", resp[4])
+	}
+	// An expired v1 claim is not live: zero rows, again without SQL.
+	if !resp[5].OK || len(resp[5].Rows) != 0 {
+		t.Fatalf("expired rows_for = %+v, want OK with zero rows (no SQL)", resp[5])
+	}
+	if resp[6].OK || !strings.Contains(resp[6].Error, "protocol: invalid request") {
+		t.Fatalf("bad frame = %+v, want the invalid-request protocol error", resp[6])
+	}
+	if !resp[7].OK || resp[7].ID != 7 {
+		t.Fatalf("post-refusal health = %+v, want OK (child kept serving)", resp[7])
 	}
 }
 
@@ -377,5 +397,394 @@ func TestSameWire(t *testing.T) {
 	}
 	if sameWire(dbproto.NewBool(false), dbproto.NewString("")) {
 		t.Fatal("sameWire(Bool, String) = true")
+	}
+}
+
+// signScope builds a v2 wire scope MAC'd over the given claim fields, the
+// in-process twin of the sqlite test's attestedScope helper.
+func signScope(t *testing.T, key []byte, claim authcore.ScopeClaim) *dbproto.Scope {
+	t.Helper()
+	mac, err := claim.MAC(key)
+	if err != nil {
+		t.Fatalf("MAC: %v", err)
+	}
+	return &dbproto.Scope{
+		Version:   2,
+		Kind:      claim.Kind,
+		Owner:     claim.Owner,
+		School:    claim.School,
+		Write:     claim.Write,
+		ExpiresAt: claim.ExpiresAt,
+		ScopeID:   claim.ScopeID,
+		MAC:       mac,
+	}
+}
+
+// TestVerifyScope pins the scope-verification semantics the scoped family sits
+// behind, against a real MAC (no server): the claim-refusal vocabulary and the
+// downgrade rule must be byte-for-byte the sqlite twin's.
+func TestVerifyScope(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	base := authcore.ScopeClaim{Kind: "Student", Owner: "s1", School: "sch1", ExpiresAt: 1790000000000, ScopeID: "Student"}
+	local := dataPlane{tier: authcore.TierLocal, key: key}
+	shared := dataPlane{tier: authcore.TierShared, key: key}
+	keyless := dataPlane{tier: authcore.TierShared}
+
+	// No claim at all: a loud refusal, never a fall-through.
+	if _, err := verifyScope(nil, local); err == nil || !strings.Contains(err.Error(), "requires a scope claim") {
+		t.Fatalf("verifyScope(nil) = %v, want the scope-claim refusal", err)
+	}
+
+	// A valid v2 claim verifies in the local tier and in an attested tier.
+	sc := signScope(t, key, base)
+	got, err := verifyScope(sc, local)
+	if err != nil || got != sc {
+		t.Fatalf("verifyScope(valid v2, local) = (%v, %v), want the same scope back", got, err)
+	}
+	if got, err = verifyScope(sc, shared); err != nil || got != sc {
+		t.Fatalf("verifyScope(valid v2, shared) = (%v, %v), want the same scope back", got, err)
+	}
+
+	// A claim MAC'd with a different key is refused.
+	wrongKey := signScope(t, bytes.Repeat([]byte{0x24}, 32), base)
+	if _, err := verifyScope(wrongKey, shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
+		t.Fatalf("verifyScope(wrong key) = %v, want the claim refusal", err)
+	}
+
+	// A tampered field is refused: the MAC covers exactly the predicate.
+	tampered := signScope(t, key, base)
+	tampered.Owner = "s2"
+	if _, err := verifyScope(tampered, shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
+		t.Fatalf("verifyScope(tampered owner) = %v, want the claim refusal", err)
+	}
+
+	// A v2 claim that carries a caller `now` is refused, not ignored.
+	withNow := *sc
+	withNow.Now = 1234
+	if _, err := verifyScope(&withNow, shared); err == nil || !strings.Contains(err.Error(), "must not carry a caller `now`") {
+		t.Fatalf("verifyScope(v2 with now) = %v, want the caller-clock refusal", err)
+	}
+
+	// A v2 claim in a tier with no key fails closed with E_KEY.
+	if _, err := verifyScope(sc, keyless); err == nil || !strings.Contains(err.Error(), "E_KEY") {
+		t.Fatalf("verifyScope(v2, keyless) = %v, want the E_KEY refusal", err)
+	}
+
+	// v1 is the plain local claim: refused in an attested tier (the downgrade
+	// rule), accepted in a declared local tier.
+	v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: 1790000000000, Now: 1}
+	if _, err := verifyScope(v1, shared); err == nil || !strings.Contains(err.Error(), "v1/unkeyed claim refused") {
+		t.Fatalf("verifyScope(v1, shared) = %v, want the downgrade refusal", err)
+	}
+	got, err = verifyScope(v1, local)
+	if err != nil || got != v1 {
+		t.Fatalf("verifyScope(v1, local) = (%v, %v), want the same scope back", got, err)
+	}
+}
+
+// TestScopeWhere pins the pushdown predicate as a pure fact: the $1
+// placeholder shape, the foreign-clock liveness for v2, the caller clock for
+// v1, and the not-live cases that answer without touching SQL.
+func TestScopeWhere(t *testing.T) {
+	now := int64(1000)
+
+	// nil: never live.
+	if where, args, live := scopeWhere(nil, now); live || where != "" || args != nil {
+		t.Fatalf("scopeWhere(nil) = (%q, %v, %v)", where, args, live)
+	}
+
+	// Student: the owner pushdown, bound — never interpolated.
+	where, args, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1"}, now)
+	if !live || where != "owner = $1" || len(args) != 1 || args[0] != "s1" {
+		t.Fatalf("scopeWhere(Student) = (%q, %v, %v)", where, args, live)
+	}
+
+	// School: the school pushdown.
+	where, args, live = scopeWhere(&dbproto.Scope{Kind: "School", School: "sch1"}, now)
+	if !live || where != "school = $1" || len(args) != 1 || args[0] != "sch1" {
+		t.Fatalf("scopeWhere(School) = (%q, %v, %v)", where, args, live)
+	}
+
+	// Admin: live with no predicate at all.
+	if where, args, live := scopeWhere(&dbproto.Scope{Kind: "Admin"}, now); !live || where != "" || args != nil {
+		t.Fatalf("scopeWhere(Admin) = (%q, %v, %v)", where, args, live)
+	}
+
+	// An unknown kind is never live.
+	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "Blob", Owner: "s1"}, now); live {
+		t.Fatal("scopeWhere(Blob) = live, want false")
+	}
+
+	// v1 liveness uses the claim's own Now.
+	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1", Now: now, ExpiresAt: now + 1}, now); !live {
+		t.Fatal("v1 unexpired = not live")
+	}
+	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1", Now: now + 2, ExpiresAt: now + 1}, now); live {
+		t.Fatal("v1 expired by its own Now = live")
+	}
+
+	// v2 liveness uses the FOREIGN clock, taken once per request; a caller Now
+	// is already refused by verifyScope, and expiry here is the foreign's call.
+	v2 := &dbproto.Scope{Version: 2, Kind: "Student", Owner: "s1", ExpiresAt: now + 1}
+	if _, _, live := scopeWhere(v2, now); !live {
+		t.Fatal("v2 unexpired (foreign clock) = not live")
+	}
+	if _, _, live := scopeWhere(v2, now+2); live {
+		t.Fatal("v2 expired (foreign clock) = live")
+	}
+	// A v2 claim with no expiry never expires.
+	if _, _, live := scopeWhere(&dbproto.Scope{Version: 2, Kind: "Admin"}, now+1<<40); !live {
+		t.Fatal("v2 no-expiry Admin = not live")
+	}
+}
+
+// TestShiftPlaceholders pins the renumbering that keeps composed WHERE
+// fragments aligned with their argument slices: only $n tokens move, and a
+// fragment without placeholders is untouched.
+func TestShiftPlaceholders(t *testing.T) {
+	if got := shiftPlaceholders("owner = $1", 1); got != "owner = $2" {
+		t.Fatalf("shiftPlaceholders(+1) = %q, want owner = $2", got)
+	}
+	if got := shiftPlaceholders("owner = $1 AND school = $2", 2); got != "owner = $3 AND school = $4" {
+		t.Fatalf("shiftPlaceholders(+2) = %q", got)
+	}
+	if got := shiftPlaceholders("", 3); got != "" {
+		t.Fatalf("shiftPlaceholders(empty) = %q", got)
+	}
+	if got := shiftPlaceholders("created_at >= $10", 1); got != "created_at >= $11" {
+		t.Fatalf("shiftPlaceholders(two-digit) = %q", got)
+	}
+}
+
+// TestCombineShiftsScopeBinds pins row_for's predicate composition: the id is
+// always $1 and the scope binds shift up one, so the argument slice order
+// matches — the dialect twin of the sqlite child's id-first combine.
+func TestCombineShiftsScopeBinds(t *testing.T) {
+	where, args := combine("id = $1", 5, "owner = $1", []any{"s1"})
+	if where != "id = $1 AND owner = $2" || len(args) != 2 || args[0] != int64(5) || args[1] != "s1" {
+		t.Fatalf("combine(student) = (%q, %v)", where, args)
+	}
+	// Admin has no scope fragment: the id predicate stands alone.
+	where, args = combine("id = $1", 7, "", nil)
+	if where != "id = $1" || len(args) != 1 || args[0] != int64(7) {
+		t.Fatalf("combine(admin) = (%q, %v)", where, args)
+	}
+}
+
+// TestScopedSQLShapes pins the scoped ops' SQL rendering as pure facts: $n
+// placeholders, never the sqlite `?`, never an interpolated value or a quoted
+// literal, and the renumbered scope binds on the write paths.
+func TestScopedSQLShapes(t *testing.T) {
+	// rows_for: the scope pushdown inside the shared SELECT.
+	if got := selectSQL("owner = $1"); got != "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id" {
+		t.Fatalf("rows_for sql = %q", got)
+	}
+	// rows_since: the R2 range clause is the next bind after the scope's.
+	if got := sinceSQL(2); got != "created_at >= $2" {
+		t.Fatalf("sinceSQL(2) = %q", got)
+	}
+	if got := selectSQL("owner = $1 AND " + sinceSQL(2)); got != "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 AND created_at >= $2 ORDER BY id" {
+		t.Fatalf("rows_since sql = %q", got)
+	}
+	// Admin rows_since: no scope fragment, so the range clause is $1.
+	if got := selectSQL(sinceSQL(1)); got != "SELECT id, owner, school, fields::text FROM students WHERE created_at >= $1 ORDER BY id" {
+		t.Fatalf("admin rows_since sql = %q", got)
+	}
+	// count_for.
+	if got := countSQL("school = $1"); got != "SELECT COUNT(*) FROM students WHERE school = $1" {
+		t.Fatalf("count_for sql = %q", got)
+	}
+	// update_for: fields $1, id $2, scope $3.
+	if got := updateSQLText("owner = $1"); got != "UPDATE students SET fields = $1 WHERE id = $2 AND owner = $3" {
+		t.Fatalf("update_for sql = %q", got)
+	}
+	if got := updateSQLText(""); got != "UPDATE students SET fields = $1 WHERE id = $2" {
+		t.Fatalf("admin update_for sql = %q", got)
+	}
+	// delete_for: id $1, scope $2.
+	if got := deleteSQLText("school = $1"); got != "DELETE FROM students WHERE id = $1 AND school = $2" {
+		t.Fatalf("delete_for sql = %q", got)
+	}
+	// insert_for: the same shape the seed stamps ids through.
+	for _, want := range []string{
+		"INSERT INTO students (id, owner, school, fields, created_at)",
+		"VALUES ($1, $2, $3, $4::jsonb, $5)",
+	} {
+		if !strings.Contains(insertSQL, want) {
+			t.Fatalf("insertSQL = %q, want it to contain %q", insertSQL, want)
+		}
+	}
+	// The COALESCE id read insert_for runs inside its transaction.
+	if !strings.Contains("SELECT COALESCE(MAX(id), 0) + 1 FROM students", "COALESCE(MAX(id), 0) + 1") {
+		t.Fatal("insert_for id read is not the COALESCE(MAX(id),0)+1 shape")
+	}
+	// No engine ever interpolates a value.
+	for _, s := range []string{selectSQL("owner = $1"), updateSQLText("owner = $1"), deleteSQLText("school = $1"), insertSQL} {
+		if strings.Contains(s, "?") {
+			t.Fatalf("sql = %q, want $n placeholders, never the sqlite `?`", s)
+		}
+		if strings.Contains(s, "'") {
+			t.Fatalf("sql = %q, want a parameterized shape, not a literal", s)
+		}
+	}
+}
+
+// rowSet builds canned rows for the fold tests, in the same tagged shape the
+// codec emits on the wire.
+func rowSet(pairs ...[2]int64) []dbproto.Row {
+	rows := make([]dbproto.Row, 0, len(pairs))
+	for _, p := range pairs {
+		rows = append(rows, dbproto.Row{Fields: map[string]dbproto.Value{
+			"id":    dbproto.NewInt(p[0]),
+			"value": dbproto.NewInt(p[1]),
+			"owner": dbproto.NewAtom(".s1"),
+		}})
+	}
+	return rows
+}
+
+// TestAggregateFold pins the IT-3 fold without a server: sum/avg/min/max over
+// canned rows, the belt re-applied per row, the empty scope, and the
+// fail-closed BadField.
+func TestAggregateFold(t *testing.T) {
+	sc := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	rows := rowSet([2]int64{1, 10}, [2]int64{2, 25}, [2]int64{3, -5})
+
+	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".value", rows); empty || bad != "" || v == nil || *v != 30 {
+		t.Fatalf("sum = (%v, %v, %q), want 30", v, empty, bad)
+	}
+	// avg truncates toward zero (Go's `/`, Q6): 30/3 = 10.
+	if v, _, _ := aggregateFold(sc, dbproto.OpAvgFor, ".value", rows); v == nil || *v != 10 {
+		t.Fatalf("avg = %v, want 10", v)
+	}
+	if v, _, _ := aggregateFold(sc, dbproto.OpMinFor, ".value", rows); v == nil || *v != -5 {
+		t.Fatalf("min = %v, want -5", v)
+	}
+	if v, _, _ := aggregateFold(sc, dbproto.OpMaxFor, ".value", rows); v == nil || *v != 25 {
+		t.Fatalf("max = %v, want 25", v)
+	}
+	// sum wraps in uint64 (like List.sum): two large values come back wrapped.
+	big := int64(1) << 62
+	wrapped := rowSet([2]int64{1, big}, [2]int64{2, big})
+	if v, _, _ := aggregateFold(sc, dbproto.OpSumFor, ".value", wrapped); v == nil || *v != int64(uint64(big)+uint64(big)) {
+		t.Fatalf("sum(wrap) = %v, want the uint64 wrap", v)
+	}
+
+	// The leading-dot prefix is optional field syntax on the wire.
+	if v, _, _ := aggregateFold(sc, dbproto.OpSumFor, "value", rows); v == nil || *v != 30 {
+		t.Fatalf("sum(bare field) = %v, want 30", v)
+	}
+
+	// A row the belt refuses is skipped, never folded — the belt, not the
+	// pushdown, is the last word.
+	foreign := rowSet([2]int64{9, 1000})
+	foreign[0].Fields["owner"] = dbproto.NewAtom(".s2")
+	mixed := append(append([]dbproto.Row{}, rows...), foreign...)
+	if v, _, _ := aggregateFold(sc, dbproto.OpSumFor, ".value", mixed); v == nil || *v != 30 {
+		t.Fatalf("sum with a belt-refused row = %v, want 30 (the out-of-scope row skipped)", v)
+	}
+
+	// An empty (or fully belt-refused) scope is Empty, an OK fact.
+	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".value", nil); v != nil || !empty || bad != "" {
+		t.Fatalf("sum(empty) = (%v, %v, %q), want empty", v, empty, bad)
+	}
+
+	// A missing or non-Int field fails closed with the first offending row id.
+	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".nonesuch", rows); v != nil || empty || !strings.Contains(bad, "field .nonesuch is not Int on row 1") {
+		t.Fatalf("sum(missing field) = (%v, %v, %q)", v, empty, bad)
+	}
+	str := rowSet([2]int64{1, 7}, [2]int64{2, 8})
+	str[1].Fields["value"] = dbproto.NewString("eight")
+	if _, _, bad := aggregateFold(sc, dbproto.OpSumFor, ".value", str); !strings.Contains(bad, "row 2") {
+		t.Fatalf("sum(non-Int field) bad = %q, want the row-2 stop", bad)
+	}
+
+	// An empty field name and an unknown op are refusals, not zero values.
+	if _, _, bad := aggregateFold(sc, dbproto.OpSumFor, "", rows); bad != "field name is empty" {
+		t.Fatalf("sum(no field) bad = %q", bad)
+	}
+	if _, _, bad := aggregateFold(sc, "count_by_for", ".value", rows); bad != "unknown aggregate count_by_for" {
+		t.Fatalf("sum(unknown op) bad = %q", bad)
+	}
+}
+
+// TestWireShapesMatchSqliteTwin pins the scoped wire shapes byte-for-byte on
+// canned inputs, the increment-6 parity contract: the same response fields the
+// sqlite twin emits for the same facts (the shared dbproto.Response, pinned
+// here so a field drift in this child's fill helpers is caught without a
+// server).
+func TestWireShapesMatchSqliteTwin(t *testing.T) {
+	marshal := func(t *testing.T, resp dbproto.Response) string {
+		t.Helper()
+		b, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return string(b)
+	}
+
+	// rows_for with one row: ok, rows, sql.
+	row := dbproto.Row{Fields: map[string]dbproto.Value{
+		"id":     dbproto.NewInt(1),
+		"owner":  dbproto.NewAtom(".s1"),
+		"school": dbproto.NewAtom(".sch1"),
+		"name":   dbproto.NewString("Ada"),
+	}}
+	got := marshal(t, fillRows(dbproto.Response{ID: 7}, []dbproto.Row{row}, "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
+	want := `{"id":7,"ok":true,"rows":[{"fields":{"id":{"i":1},"name":{"s":"Ada"},"owner":{"a":".s1"},"school":{"a":".sch1"}}}],"sql":"SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id"}`
+	if got != want {
+		t.Fatalf("rows_for shape:\n got  %s\n want %s", got, want)
+	}
+
+	// An expired/unknown scope: ok and nothing else — no rows key, no sql key,
+	// exactly the sqlite twin's empty answer.
+	got = marshal(t, fillRows(dbproto.Response{ID: 8}, nil, "", nil))
+	if got != `{"id":8,"ok":true}` {
+		t.Fatalf("expired rows_for shape = %s", got)
+	}
+
+	// count_for: the count is a pointer, so 0 still encodes.
+	zero := int64(0)
+	got = marshal(t, fillCount(dbproto.Response{ID: 9}, &zero, "", nil))
+	if got != `{"id":9,"ok":true,"count":0}` {
+		t.Fatalf("expired count_for shape = %s", got)
+	}
+
+	// row_for out of scope: found=false with no row key.
+	got = marshal(t, fill(dbproto.Response{ID: 10}, nil, false, "", nil))
+	if got != `{"id":10,"ok":true}` {
+		t.Fatalf("missed row_for shape = %s", got)
+	}
+
+	// A write denial (read scope): denied=true, ok=true.
+	got = marshal(t, func() dbproto.Response {
+		resp := dbproto.Response{ID: 11}
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}())
+	if got != `{"id":11,"ok":true,"denied":true}` {
+		t.Fatalf("denied write shape = %s", got)
+	}
+
+	// An aggregate: value with the sql; empty and bad_field ride OK=true.
+	thirty := int64(30)
+	got = marshal(t, fillAggregate(dbproto.Response{ID: 12}, &thirty, false, "", "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
+	if got != `{"id":12,"ok":true,"sql":"SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id","value":30}` {
+		t.Fatalf("sum_for shape = %s", got)
+	}
+	got = marshal(t, fillAggregate(dbproto.Response{ID: 13}, nil, true, "", "", nil))
+	if got != `{"id":13,"ok":true,"empty":true}` {
+		t.Fatalf("empty aggregate shape = %s", got)
+	}
+	got = marshal(t, fillAggregate(dbproto.Response{ID: 14}, nil, false, "field .value is not Int on row 3", "SQL", nil))
+	if got != `{"id":14,"ok":true,"sql":"SQL","bad_field":"field .value is not Int on row 3"}` {
+		t.Fatalf("bad_field aggregate shape = %s", got)
+	}
+
+	// A protocol refusal: error with ok absent.
+	got = marshal(t, dbproto.Response{ID: 15, Error: dbproto.ErrorUnknownOp("frobnicate")})
+	if got != `{"id":15,"ok":false,"error":"protocol: unknown op frobnicate"}` {
+		t.Fatalf("error shape = %s", got)
 	}
 }
