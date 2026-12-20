@@ -1,0 +1,26 @@
+module pg_dsn_missing_refusal exposing ()
+
+# Pack-ization increment 7: the DSN refusal as a corpus fixture. The
+# `engine: go.postgres` declaration is check-green (pin 2 in the sibling
+# audit), but the engine connects through the sealed store: at the run door
+# the harness resolves the connection secret `postgres.dsn` (ruling 4.2) from
+# the unlocked `.belay-secrets` store and delivers it to the child as spawn
+# env — never argv, never the wire, never logged. With NO store provisioned
+# the run refuses loudly BEFORE any child spawns: `E_SECRET_MISSING` naming
+# `belay secrets set postgres.dsn` — the honest refusal, never a silent
+# fallback to the sqlite child. Pinned verbatim at the unit surface by
+# `cmd/belay/db_dsn_test.go`; this fixture exercises the same refusal as a
+# corpus record.
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.postgres
+  (op: String) -> Row
+  engine: go.postgres
+
+fn main(p: Principal<Student, Write>, db: DbCapability) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}

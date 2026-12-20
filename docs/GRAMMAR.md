@@ -4528,9 +4528,93 @@ foreign's clock authoritative — TR-3) and the grant (`grant/v1` — TR-4).
 door. The full audit surface and the deployment checklist are in
 `docs/DATA-PLANE-AUDIT.md`.
 
-**Multi-dialect position.** SQLite is the first backend. PostgreSQL is the next
-arc; it will be a second foreign behind the same `RowStore` protocol, with its
-driver quarantined inside that foreign. The verbs stay the language surface.
+**Multi-dialect position: the Postgres engine is landed (pack-ization
+increments 1–7).** SQLite is the bundled default engine; Postgres is the
+pack-shipped alternative behind the same `RowStore` protocol. The verbs stay
+the language surface — nothing above the seam changes when the engine does.
+The full story:
+
+1. **The engine clause is part of the audited declaration.** A db foreign
+   declares its engine with the `engine:` clause:
+
+   ```belay
+   foreign trusted go.postgres
+     (op: String) -> Row
+     engine: go.postgres
+   ```
+
+   The clause is checked against the **closed engine set** (`check.knownDBEngines`:
+   `go.sqlite`, `go.postgres`); an unknown engine (`go.mysql`, a typo) is a
+   check refusal naming the set — there is no silent fallback to sqlite. The
+   clause is written into `CanonicalForeignText`, so a postgres declaration's
+   `ForeignHash` differs from every sqlite declaration's: retargeting a
+   program sqlite → postgres is a **human re-audit**, never an agent edit.
+
+2. **The engine pack.** `belay/postgres` (`packs/belay/postgres/`) is an
+   ordinary `pack/v1` pack whose whole checked surface is that one foreign
+   declaration; admission verifies the manifest's authored foreign hash
+   against the declaration in both directions. The pack ships Belay sources
+   and declarations, never binaries; the consumer installs it (`belay packs
+   install belay/postgres --from <tree>`, `belay packs lock`), then the human
+   pins three facts in `.belay-audit`: the pack content hash (`pack
+   belay/postgres sha256:…`), the declaration hash, and the child executable
+   (`trusted go.postgres hash <ForeignHash> binary_sha256 <sha256>`) — the
+   three-pin story. The worked wiring is `packs/belay/postgres/README.md`.
+
+3. **The child is a distinct executable per engine.** One `binary_sha256` pin
+   must never cover two dialects, so `go.postgres`'s child is `belay-db-pg`
+   (`dbEngineChildren`; the bundled sqlite child `belay-db` stays the
+   reference implementation). The two children speak the **same
+   dialect-neutral wire** (`internal/dbproto`): identical ops, tagged
+   `i/s/a/b` values, v1/v2 scope MAC tiers, the same refusal texts — proven
+   op-family by op-family by the parity harness
+   (`cmd/belay-db-pg/parity_test.go`), which drives the same request sequence
+   against both children and asserts byte-identical responses (the one
+   expected dialect-specific field, the child-side `sql` diagnostic text, is
+   deleted before compare).
+
+4. **The shared-table model.** One `students` table carries `owner` and
+   `school` scope columns beside a JSONB `fields` column — the scope is a
+   filter over rows, not a namespace, and the anti-oracle is a predicate, so
+   the RowStore parity matrix is meaningful byte-for-byte. The child owns the
+   DDL idempotently at init (the `ensureCreatedAt` idiom, no migrations
+   framework); the child's `binary_sha256` pin is the trust boundary for a
+   schema, because the child is the only process that sees SQL.
+
+5. **The DSN is a sealed-store secret, not a flag.** The connection string is
+   a `Secret<String>` under the fixed, engine-derived name **`postgres.dsn`**,
+   provisioned by the human (`belay secrets set postgres.dsn`) and unlocked at
+   run/serve (SE-2b's unlock path; `--secrets-key-file` on headless hosts). The
+   resolved value is delivered to the child as the spawn env `BELAY_DB_DSN` —
+   the same channel `BELAY_DB_PATH`/`SEED`/`TIER` already use — never argv
+   (`ps` must not show a connect string), never the wire (the child protocol
+   has no op for it and none is added), never logged or recorded. The honest
+   exposure note: an env var is readable by the same UID via
+   `/proc/<pid>/environ` — the accepted channel class for the sqlite
+   path/seed today; the fd-3 pattern is the available hardening, flagged, not
+   built for v1. A store that is missing or holds no `postgres.dsn` refuses
+   loudly at the doors **before any child spawns**:
+
+   ```text
+   E_SECRET_MISSING: the go.postgres engine reads its connection DSN from the
+   `.belay-secrets` store, but no store was unlocked
+     hint: provision the DSN: `belay secrets set postgres.dsn`
+   ```
+
+   Never a silent fallback to the sqlite child.
+
+6. **The pool is sized for resilience under the serialized v1 serve, and the
+   concurrency rider is recorded.** `belay-db-pg` serves through a small
+   bounded `pgxpool` (MaxConns 4, MinConns 1, MaxConnLifetime 30m,
+   MaxConnIdleTime 5m, HealthCheckPeriod 1m) so a dropped or server-restarted
+   connection is re-established instead of killing the child. v1's serve is
+   **serialized** (one request at a time under the shared-runtime lock —
+   deterministic replay depends on it), so the pool never carries more than
+   one in-flight query in practice; the pool is the connection layer only,
+   never a worker pool. True concurrent route serving, and pool sizing
+   under it, is the **unstarted concurrency arc** (the owner's rider,
+   recorded 2026-12-20): nothing here pre-builds for it, and no v1 surface
+   depends on it.
 
 **CRUD limit, named honestly.** The verbs cover single-row CRUD and the closed
 aggregate family (`count`/`sum`/`avg`/`min`/`max`, IT-3) within a scope. Joins,

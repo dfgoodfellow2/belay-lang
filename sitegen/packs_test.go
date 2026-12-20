@@ -9,7 +9,7 @@ import (
 )
 
 // TestPackCatalogFromPin proves the pack gate against the repo's real packs:
-// all three packs load through the compiler's pack package, their content
+// all four packs load through the compiler's pack package, their content
 // hashes recompute to the manifest declarations, and the catalog carries the
 // expected kinds, foreign declarations, and install commands.
 func TestPackCatalogFromPin(t *testing.T) {
@@ -21,10 +21,10 @@ func TestPackCatalogFromPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadPackCatalog() error = %v", err)
 	}
-	if len(catalog.Packs) != 3 {
-		t.Fatalf("catalog has %d pack(s), want 3", len(catalog.Packs))
+	if len(catalog.Packs) != 4 {
+		t.Fatalf("catalog has %d pack(s), want 4", len(catalog.Packs))
 	}
-	wantNames := []string{"acme/auth", "belay/auth", "belay/net"}
+	wantNames := []string{"acme/auth", "belay/auth", "belay/net", "belay/postgres"}
 	byName := make(map[string]packEntry, len(catalog.Packs))
 	for i, p := range catalog.Packs {
 		if p.Name != wantNames[i] {
@@ -99,6 +99,21 @@ func TestPackCatalogFromPin(t *testing.T) {
 	}
 	if len(net.Sources) != 2 {
 		t.Errorf("belay/net derived sources = %d, want 2", len(net.Sources))
+	}
+
+	// The engine pack: the whole checked surface is ONE foreign declaration
+	// naming the postgres engine (pack-ization increment 5). Its manifest
+	// `contents` is explicit, so the catalog lists the foreign from it; the
+	// derived-sources fallback is for manifests with an empty contents.
+	pg := byName["belay/postgres"]
+	if pg.Kinds["foreign"] != 1 {
+		t.Errorf("belay/postgres kinds = %v, want exactly 1 foreign", pg.Kinds)
+	}
+	if len(pg.Contents) != 1 {
+		t.Errorf("belay/postgres contents = %d entries, want 1", len(pg.Contents))
+	}
+	if len(pg.Foreigns) != 1 || pg.Foreigns[0].Name != "go.postgres" {
+		t.Errorf("belay/postgres foreigns = %+v, want the go.postgres declaration", pg.Foreigns)
 	}
 
 	if catalog.ThirdParty.Label != "author-declared hash — verify at install" {
@@ -194,8 +209,8 @@ func TestPackSurfaces(t *testing.T) {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("packs.json is not valid JSON: %v", err)
 	}
-	if len(parsed.Packs) != 3 {
-		t.Fatalf("packs.json has %d packs, want 3", len(parsed.Packs))
+	if len(parsed.Packs) != 4 {
+		t.Fatalf("packs.json has %d packs, want 4", len(parsed.Packs))
 	}
 	if parsed.TrustModel == "" || parsed.Submission == "" {
 		t.Error("packs.json missing top-level trust_model or submission note")

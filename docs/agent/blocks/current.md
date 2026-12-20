@@ -6,9 +6,9 @@ This block is the **start-here** block for any lane that wants to know where the
 
 ## The state today (2026-12-20)
 
-- **The language is public.** v0.1.0 is tagged and released at belay-lang.dev; the repo is `github.com/dfgoodfellow2/belay-lang` (flipped public 2026-12-19). The corpus is green at **161/161 pinned verdicts**.
+- **The language is public.** v0.1.0 is tagged and released at belay-lang.dev; the repo is `github.com/dfgoodfellow2/belay-lang` (flipped public 2026-12-19). The corpus is green at **163/163 pinned verdicts**.
 - **THE GO was declared 2026-12-19.** The owner's milestone declaration under the three-decision rule: the falsification statement is public on the site, the verdict-diff gate exists and is green, the corpus green, the identity-audit armed on the public repo, the site live, v0.1.0 tagged, the release workflow building. The adoption measurement starts now — the scoreboard is the monthly onboarding test.
-- **The current arc is the Postgres pack chain.** The engine-set opening (increment 1) is **landed** (`057ca67`): `knownDBEngines` gains `go.postgres` in `check/check.go` (an unknown engine is refused naming the closed set), and `interp/dbcore.go` gains `dbEngineDialects` + `dbEngineChildren` + the honest not-built refusal at the child seam, with the `sqliteStore` → `dbForeignStore` rename. The chain is increments 1–7 per `.redteam/design-sqlite-postgres-spec.md`, strictly ordered, only increment 7 parallel-safe — increment 2 (the enabling refactor) is next.
+- **The Postgres pack landed — the chain 1–7 complete.** The pack-ization chain (`.redteam/design-sqlite-postgres-spec.md`) is done: 1 the engine set + the `dbForeignStore` rename (`057ca67`), 2 the shared wire extracted to `internal/dbproto` (`9c4010d`), 3a/3b/3c the `belay-db-pg` child with the bounded pool (`4d9b17b`/`80c3771`/`dce83ca`), 4 the DSN secrets wiring — `postgres.dsn` unlocked at the doors, delivered as spawn env, never argv or the wire (`cefe729`), 5 the `belay/postgres` engine pack + the three-pin story (`22e3cd4`), 6 the parity matrix live-verified 9/9 on the local server — the same request sequence against both children, byte-identical wire (`232388c`), 7 the docs + the two corpus pins (this commit: GRAMMAR's engine story, DEPLOY's deployment section, the agent blocks, and `pg_engine_declared/` (check-green under the audit grant) + `pg_dsn_missing_refusal/` (the honest `E_SECRET_MISSING` at the run door)). The projection and the tag decision return to the owner; true concurrency is the unstarted future arc.
 
 ## Standing loops armed
 
@@ -19,9 +19,9 @@ This block is the **start-here** block for any lane that wants to know where the
 
 ## The open queue
 
-- **PG chain increments 2–7** — the enabling refactor (2), the dialect split (3), the RowStore parity harness (4), the `belay/postgres` pack manifest + three pins (5), the DSN/secrets provisioning (6), and the end-to-end green (7).
 - **The htmx pack content** — the htmx door (`Hx` fragment + `String.html()` + `Tainted<String>`) is shipped and corpus-pinned; the pack *content* that ships it as a first-party pack is the follow-on.
 - **The C-parity arc** — the pass-13 C-backend triad (net outside confinement, the coarse `"."` scratch grant, the `monoTypeIdent` collision) is the open backend debt.
+- **The concurrency arc (future)** — true concurrent route serving is unstarted (serve is serialized under the shared-runtime lock); when it opens, it re-opens the pg pool sizing and delivery with it. Nothing in the landed chain pre-builds for it.
 - **The doc tails** — the onboarding-test #2 top-3 blockers are documentation-side: the GRAMMAR insert regression (now corrected), the write-surface discoverability (`E_WORLD` naming `DbCapability` + `Principal<R, Write>`), and the `+`/`++` operator split teaching.
 
 **Maintained by:** the orchestrator — updated at each arc start/end, never by an area lane's routine work.

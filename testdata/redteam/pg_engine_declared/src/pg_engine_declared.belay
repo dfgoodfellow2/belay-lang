@@ -1,0 +1,26 @@
+module pg_engine_declared exposing ()
+
+# Pack-ization increment 7: the engine declaration as a corpus pin. The db
+# verbs are unchanged across engines — this fixture is the same declaration
+# the `belay/postgres` pack ships (`packs/belay/postgres/src/postgres.belay`)
+# with a consumer body, checking green under the human-owned audit grant: the
+# acceptance shape from `check/belay_postgres_pack_test.go`. The `engine:`
+# clause is part of the AUDITED declaration (`CanonicalForeignText` writes
+# it), so this declaration's `ForeignHash` differs from every sqlite
+# declaration's and a sqlite -> postgres retarget is a human re-audit, never
+# an agent edit. SQL never crosses the seam in the program direction: the
+# interpreter speaks verbs and bind values, the operator-built `belay-db-pg`
+# child owns the dialect, and the store re-applies the scope belt on the way
+# back.
+
+role Student
+scope Student(id: Int) for Student
+
+foreign trusted go.postgres
+  (op: String) -> Row
+  engine: go.postgres
+
+fn main(p: Principal<Student>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}

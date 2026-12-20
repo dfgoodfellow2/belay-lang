@@ -342,7 +342,8 @@ func TestResolveCalleeAtCarriesResolutionErrors(t *testing.T) {
 // count pins the .belay source files the corpus walk sees; bump it with every
 // added fixture (pass 13's secret lane added the three composite-carrier
 // fixtures alongside the parallel syntax lane's probes in the same
-// directory). The corpus runner counts door records instead (one per fixture
+// directory; the pack-ization increment 7 lane added the two pg engine
+// fixtures). The corpus runner counts door records instead (one per fixture
 // door), so the two numbers need not agree.
 func TestCorpusFixturesDeclareModules(t *testing.T) {
 	dir := filepath.Join("..", "testdata", "redteam")
@@ -372,8 +373,8 @@ func TestCorpusFixturesDeclareModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk corpus: %v", err)
 	}
-	if n != 164 {
-		t.Errorf("corpus source files = %d, want 164", n)
+	if n != 166 {
+		t.Errorf("corpus source files = %d, want 166", n)
 	}
 	if headerless != 1 {
 		t.Errorf("headerless sources = %d, want exactly the mf_missing_header fixture", headerless)

@@ -1,0 +1,6 @@
+# Pack-ization increment 7: the human-owned audit grant for the pg engine
+# fixtures. One trusted line carries pin 2 of the three-pin story — the
+# audited declaration's ForeignHash (the same value the belay/postgres pack
+# manifest's contents entry carries; see packs/belay/postgres/README.md for
+# the pack content hash and the operator's binary_sha256 pin).
+trusted go.postgres hash 036a93c891c6da865732af76826f80a4bce4b09fae05517c8921854eebb8baf1

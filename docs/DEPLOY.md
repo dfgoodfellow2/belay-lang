@@ -146,6 +146,88 @@ the secrets commands.
 
 ---
 
+## The Postgres engine path
+
+The db verbs are engine-agnostic: a program speaks `db.row_for`/`count_for`/
+`insert_for` and never SQL, and the dialect lives in a child executable behind
+a hash-pinned trusted foreign. `go.sqlite` is the bundled default; the
+Postgres engine is the pack-shipped alternative (`pack-ization` increments
+1–7). The language-side story is [GRAMMAR.md](GRAMMAR.md)'s "Multi-dialect
+position"; the pack's full wiring walkthrough is
+[`packs/belay/postgres/README.md`](../packs/belay/postgres/README.md). This
+section is the operator's checklist.
+
+**1. Build the child yourself — the pack never ships binaries.** A pack
+carries Belay sources and declarations, never executables (`E_PACK_BINARY`),
+so the child is a deployment artifact the operator builds from the repo:
+
+```sh
+go build ./cmd/belay-db-pg
+sha256sum belay-db-pg        # → the binary_sha256 value
+```
+
+**2. Install the pack and pin three facts.** `belay packs install
+belay/postgres --from <tree>` materializes the bytes; `belay packs lock` writes
+pin 1 (the pack content hash — lock is the only writer of `pack` lines); the
+human then adds the two trusted lines to the project root's `.belay-audit`
+(agents must not edit that file):
+
+```
+pack belay/postgres sha256:<pack-content-hash>
+trusted go.postgres hash <ForeignHash> binary_sha256 <sha256-of-belay-db-pg>
+```
+
+Pin 2 binds the audited declaration text (a sqlite → postgres retarget is a
+re-audit by construction: the `engine:` clause is part of the hashed
+declaration); pin 3 binds the executable you built in step 1 — at run/serve
+the harness hashes the resolved binary and refuses a mismatch. A grant without
+`binary_sha256` still runs, loudly labeled "declaration-only".
+
+**3. Provision the DSN into the sealed store.** The connection string is a
+secret under the fixed name `postgres.dsn`, held by the same `.belay-secrets`
+store the body-facing credentials use:
+
+```sh
+belay secrets set postgres.dsn     # the human's command; prompts for the value
+```
+
+At run/serve the harness unlocks the store (the passphrase prompt, or
+`--secrets-key-file` on headless hosts — the same systemd-creds flow as the
+section above) and hands the value to the child as the spawn-env
+`BELAY_DB_DSN`. It is **never argv** (`ps` must not show a connect string),
+**never on the wire**, and never logged or recorded; an env var readable by
+the same UID via `/proc/<pid>/environ` is the accepted channel class for the
+sqlite path/seed today. A missing store or an unprovisioned secret refuses
+loudly **before any child spawns**:
+
+```text
+E_SECRET_MISSING: the go.postgres engine reads its connection DSN from the
+`.belay-secrets` store, but no store was unlocked
+  hint: provision the DSN: `belay secrets set postgres.dsn`
+```
+
+There is no silent fallback to the sqlite child.
+
+**4. Know what the pool is for.** The child serves through a small bounded
+`pgxpool` — MaxConns 4, MinConns 1, MaxConnLifetime 30m, MaxConnIdleTime 5m,
+HealthCheckPeriod 1m. The sizing target is **reconnection resilience**, not
+throughput: a dropped or server-restarted connection is re-established by the
+pool instead of killing the child. v1's serve is serialized (one request at a
+time under the shared-runtime lock; deterministic replay depends on it), so
+the pool never carries more than one in-flight query in practice — it is the
+connection layer only, never a worker pool. Pool behavior under a truly
+concurrent serve joins the unstarted concurrency arc; nothing here pre-builds
+for it.
+
+**5. Mind the trust boundary.** The Postgres server holds the whole table,
+exactly as the sqlite file does for the bundled engine: the language's scope
+verbs govern callers that speak the protocol, and the DSN is what keeps every
+other consumer out. Put the credential's strength where the boundary is —
+dedicated role, least privilege, and the DSN backed up with the store's
+passphrase discipline (the backed-up-store rules below apply unchanged).
+
+---
+
 ## The backed-up store — the deployment's secret artifact
 
 `.belay-secrets` (created by the human's `belay secrets init`) **is** the
