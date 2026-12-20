@@ -82,6 +82,17 @@ command -v git-filter-repo >/dev/null 2>&1 || {
 #      fresh to the public repo (push is an explicit owner step at the end). ──
 rm -rf "$WORK"
 git clone --no-local "$SRC_REPO" "$WORK/clone"
+# ── 0a. The fresh clone carries the public identity BY CONSTRUCTION ──
+# The 2026-12-19 identity ruling: every commit identity is "The Belay Authors
+# <contact@belay-lang.dev>". The EXECUTED TRAP (the first flip): post-filter
+# commits made inside the filtered clone — the commit-map archival step —
+# picked up the MACHINE's default git identity, and the public tip 7ccdede
+# carried Dfg2 <contact@belay-lang.dev> until the re-projection. The filter's
+# callbacks only rewrite EXISTING history; they cannot govern commits the
+# operator makes afterwards. Setting user.name/user.email on the clone itself
+# means ANY post-filter commit carries the public identity, not the machine's.
+git -C "$WORK/clone" config user.name "The Belay Authors"
+git -C "$WORK/clone" config user.email "contact@belay-lang.dev"
 cd "$WORK/clone"
 
 COMMITS_BEFORE="$(git rev-list --all --count)"
