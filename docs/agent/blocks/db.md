@@ -1,0 +1,20 @@
+# DB
+
+The RowStore seam, ScratchDB versus the foreign child, the insert path, and the engine seam.
+
+This block is the **data-plane** block: how a Belay program reads and writes rows, and where the dialect actually lives. The language speaks a dialect-neutral verb set; the database dialect is a foreign concern behind a seam. The files are `interp/rowstore.go` (the seam), `interp/scratchdb.go` (the deterministic test backend), `interp/dbcore.go` (the persistent foreign child), and `cmd/belay-db/` (the SQLite child binary).
+
+## Load-bearing facts
+
+- **The RowStore seam (RUN-3).** `interp/rowstore.go` defines the interface behind the db verbs (`row`/`rows`/`count`/`rows_for`/`count_for`/`row_for`/`update_for`/`delete_for`). The gym holds a `RowStore`, never a concrete backend. The scope filter is *part of the seam, not the call sites*: admin sees all rows; Student sees rows whose `owner` atom matches; School sees its `school`; every other scope sees none; an expired scope sees nothing and grants no write. Out-of-scope reads report exactly like missing rows (false/empty), never a distinct denial — the scope must not become an existence oracle. Copy-on-boundary is the contract: the store never retains a caller's pointer, never exposes an interior pointer.
+- **ScratchDB vs the foreign child.** `ScratchDB` is the gym's synthetic database: 10 rows (`ScratchRows`), every value a pure function of `(seed, id, field)`, so the same seed is byte-identical across platforms. `dbcore.go` is the production backend: a hash-pinned, out-of-process foreign (`go.sqlite` by default) that owns the SQL dialect while the language keeps speaking the verbs. It is *persistent* — spawned once per run/serve, one JSON request per line over stdin, one response per line from stdout — so a route's writes are visible to the next route. SQL never crosses the seam program-ward: the interpreter sends verbs and values, the foreign binds each as a parameter, and the store re-applies the owner/school filter in memory on the way back (the belt).
+- **The insert path (rows-schema memberwise construction).** `rows Notes { title: String }` creates the memberwise `Notes(...)` Row constructor, and `db.insert_for(p, Notes(title: body.title.html()))` inserts into the store (row id 11 appended after the 10 seeded rows). The insert verb is `db.insert_for`, shipped and check-green, and pinned by the `db_insert_readback.belay` corpus fixture. The historical GRAMMAR claim that "an insert verb is a named future extension" was a stale regression — it was corrected 2026-12-20 in the same batch that taught the insert path.
+- **The engine seam (`engine:` clause).** A foreign may declare an `engine:` clause naming the db engine it implements. The **closed set** is `knownDBEngines` (`check/check.go`): `go.sqlite` (the bundled default) and `go.postgres` (the pack-shipped opening, increment 1 in flight). An unknown engine is a check refusal naming the closed set. `interp/dbcore.go` maps each engine to its dialect banner (`dbEngineDialects`) and its persistent child binary (`dbEngineChildren` — `belay-db` for sqlite, `belay-db-pg` for postgres).
+
+## House patterns
+
+- **Never rename the seam's contract casually.** The copy-on-boundary contract is a memory-arc invariant (`docs/MEMORY-AUDIT.md`); a store that retains a pointer breaks region reclamation. ScratchDB deep-copies every field; the SQLite client copies at the JSON wire.
+- **Failure is loud.** A crashed or protocol-violating child leaves a pending backend error that the next db verb surfaces as `E_FOREIGN`; it is never flattened into a missing row or a silent denial (`takeStoreError`).
+- **New engines are pack-ized, not hardcoded.** The engine set opens by adding a name to two closed sets (the check set and the dialect table), then the executable is produced out-of-repo and pinned by `binary_sha256`. The bundled SQLite child stays the reference implementation of the interface. See `.redteam/design-sqlite-postgres-spec.md` for the increment plan.
+
+**Maintained by:** the lane that lands work in this area updates this block in the same commit (the REFERENCES-drift-pin rule).

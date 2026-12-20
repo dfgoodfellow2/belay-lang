@@ -278,7 +278,11 @@ func build(root string) error {
 		}
 	}
 
-	if err := writeFile(filepath.Join(publicDir, "llms.txt"), llmsTxt()); err != nil {
+	llms, err := llmsTxt()
+	if err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(publicDir, "llms.txt"), llms); err != nil {
 		return err
 	}
 

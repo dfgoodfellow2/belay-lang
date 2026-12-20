@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -1172,11 +1173,68 @@ func installPage() page {
 	}
 }
 
-// llmsTxt is the plain-text agent surface: site pages at relative URLs, the
-// raw markdown docs, and one-line pointers to the GitHub docs tree.
-func llmsTxt() []byte {
+// agentBlock is one building-block doc under docs/agent/blocks/.
+type agentBlock struct {
+	Name string // file name, e.g. "discipline.md"
+	Desc string // the one-line "what this area is" summary
+}
+
+// agentBlocks walks docs/agent/blocks/ from the repository tree and returns the
+// blocks sorted by name with their one-line descriptions. The description is
+// the first non-heading, non-blank line after each block's H1 title — the
+// "what the area IS" line. The walk is dynamic, so adding a block needs no
+// edit here (the router and the site stay in sync with the blocks directory).
+func agentBlocks() ([]agentBlock, error) {
+	root, err := repoRoot()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, "docs", "agent", "blocks")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read docs/agent/blocks: %w", err)
+	}
+	var blocks []agentBlock
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("read docs/agent/blocks/%s: %w", e.Name(), err)
+		}
+		blocks = append(blocks, agentBlock{Name: e.Name(), Desc: blockDescription(data)})
+	}
+	sort.Slice(blocks, func(i, j int) bool { return blocks[i].Name < blocks[j].Name })
+	return blocks, nil
+}
+
+// blockDescription extracts the one-line description from a block: the first
+// non-heading, non-blank line after the H1 title.
+func blockDescription(data []byte) string {
+	seenTitle := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			seenTitle = true
+			continue
+		}
+		if seenTitle {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// llmsTxt is the plain-text agent surface in the llmstxt.org shape: an H1, the
+// blockquote summary, then H2 sections for the site pages, the agent-index
+// building blocks, and the source docs — each with a one-line description.
+func llmsTxt() ([]byte, error) {
 	var b strings.Builder
-	b.WriteString("# Belay\n\n")
+	b.WriteString("# belay-lang\n\n")
 	b.WriteString("> Belay is a security-first, agent-first backend language. The review unit is the signature: checked, pinned, runnable — never \"trust the diff\".\n\n")
 	b.WriteString("## Site\n\n")
 	b.WriteString("- [Landing](index.html): Belay is a language for code that agents write and people approve without reading it line by line.\n")
@@ -1203,6 +1261,16 @@ func llmsTxt() []byte {
 	b.WriteString("- [Frontend pairing guide — raw markdown](docs/FRONTEND.md): The compiler's own pairing guide — the source of the Frontends page's pairing layer, verbatim, at a stable URL.\n")
 	b.WriteString("- [Packs inventory — JSON](packs.json): machine-readable pack inventory: content hashes, kinds/counts, foreign declarations with accepted risks, upstream URLs, and install commands.\n")
 	b.WriteString("- [Packs inventory — raw markdown](packs.md): the same pack inventory as a markdown table, at a stable URL.\n\n")
+	b.WriteString("## Agent index\n\n")
+	b.WriteString("- [AGENT-INDEX.md](" + sourceBlobBase + "docs/AGENT-INDEX.md): the router — which block to read for which role; one routing level.\n")
+	blocks, err := agentBlocks()
+	if err != nil {
+		return nil, err
+	}
+	for _, blk := range blocks {
+		b.WriteString("- [" + blk.Name + "](" + sourceBlobBase + "docs/agent/blocks/" + blk.Name + "): " + blk.Desc + "\n")
+	}
+	b.WriteString("\n")
 	b.WriteString("## Source docs\n\n")
 	b.WriteString("- [docs/ tree](" + repoDocsURL + "): every Belay doc file at source.\n")
 	b.WriteString("- [GRAMMAR.md](" + sourceBlobBase + "docs/GRAMMAR.md): the surface grammar and soundness arcs.\n")
@@ -1212,5 +1280,5 @@ func llmsTxt() []byte {
 	b.WriteString("- [DEPLOY.md](" + sourceBlobBase + "docs/DEPLOY.md): the deployment guide — Docker, bare-binary + systemd, and the honest limits.\n")
 	b.WriteString("- [FRONTEND.md](" + sourceBlobBase + "docs/FRONTEND.md): the compiler's own pairing guide — the four promises, three pairings, the Elm note, the seam primitive, and the spine case.\n")
 	b.WriteString("- [Repository](" + repoURL + "): the Belay compiler source.\n")
-	return []byte(b.String())
+	return []byte(b.String()), nil
 }
