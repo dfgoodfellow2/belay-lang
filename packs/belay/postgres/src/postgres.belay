@@ -1,0 +1,30 @@
+module postgres exposing ()
+
+# packs/belay/postgres/src/postgres.belay — the pack's whole checked surface:
+# ONE foreign declaration, and nothing else (design-sqlite-postgres-spec §2,
+# increment 5; design-pack-format §2.1).
+#
+# The declaration names the Postgres engine (`engine: go.postgres`, the closed
+# set in check.knownDBEngines) behind the unchanged db verbs: `db.row_for`,
+# `db.rows_for`, `db.count`, the `*_for` family, and the aggregates. SQL never
+# crosses the seam in the program direction — the interpreter speaks verbs and
+# bind values, the child (the operator-built `belay-db-pg`) owns the dialect,
+# and the store re-applies the scope belt on the way back.
+#
+# The engine clause is part of the AUDITED declaration: CanonicalForeignText
+# writes it, so this declaration's ForeignHash differs from every sqlite
+# declaration's, and retargeting a program sqlite -> postgres is a re-audit by
+# the human, never an agent edit.
+#
+# What travels here is the declaration, never the executable (packs carry
+# Belay sources and declarations, never binaries — design-pack-format §2.1).
+# The consumer pins three facts in `.belay-audit`; see README.md for the three
+# lines and the provisioning story:
+#
+#   pack belay/postgres sha256:<pack content hash>
+#   trusted go.postgres hash <this declaration's ForeignHash>
+#   trusted go.postgres binary_sha256 <sha256 of the operator-built belay-db-pg>
+
+foreign trusted go.postgres
+  (op: String) -> Row
+  engine: go.postgres
