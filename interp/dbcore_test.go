@@ -67,7 +67,7 @@ func sqliteGym(t *testing.T, dbPath string) *Gym {
 	}
 	g.SetForeignHarness(h)
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, 1); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, 1, ""); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	return g
@@ -243,7 +243,7 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(&Harness{Binaries: map[string]string{"go.sqlite": "/bin/true"}, Timeout: time.Second})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), 1)
+	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "")
 	if err == nil {
 		t.Fatal("SetDBForeign with an exited child = nil, want E_FOREIGN")
 	}
@@ -274,7 +274,7 @@ func TestDBEngineDialectPostgres(t *testing.T) {
 func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	h := &Harness{Binaries: map[string]string{}, Timeout: time.Second}
 	decl := &syntax.ForeignDecl{Name: "go.postgres", Trusted: true, Engine: "go.postgres"}
-	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, DataTrust{})
+	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{})
 	if err == nil {
 		t.Fatal("startDBClient for go.postgres with no child = nil, want the not-built refusal")
 	}
@@ -290,7 +290,7 @@ func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	// declaration is "no binary provided", not "not built" — the sqlite child
 	// is bundled, so its absence is a mapping gap, not a missing pack.
 	defaultDecl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, DataTrust{})
+	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{})
 	if err == nil {
 		t.Fatal("startDBClient for unmapped go.sqlite = nil, want E_FOREIGN")
 	}
@@ -333,7 +333,7 @@ func TestSQLiteAttestedScope(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, 32)
 	g.SetDataTrust(DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, 1); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, 1, ""); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()

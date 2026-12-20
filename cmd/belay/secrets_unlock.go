@@ -94,14 +94,36 @@ func secretsStoreExists(dir string) (bool, error) {
 //	(h, nil)    the store is open; the caller installs h on the gym and calls
 //	            h.Close() when the run ends.
 //
-// The passphrase comes from the key file when --secrets-key-file is given
-// (headless hosts; no prompt is ever attempted) and from promptSecret
-// otherwise (the interactive path, the same prompt the `belay secrets` CLI
-// uses).
+// A program that declares no secrets short-circuits here and the store is
+// never opened — except through unlockSecretsForDB, which a DSN-driven db
+// engine requires.
 func unlockSecrets(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, error) {
 	if prog == nil || len(prog.Secrets) == 0 {
 		return nil, nil
 	}
+	return unlockSecretsStore(dir, keyFile)
+}
+
+// unlockSecretsForDB is the pack-ization increment 4 unlock: it opens the
+// store without the declared-secrets short-circuit, because a DSN-driven db
+// engine (go.postgres) reads `postgres.dsn` from the store even when the
+// world declares no body-facing secrets (ruling 4.2). The body-facing rule is
+// unchanged: the caller still installs the handle on the gym only when the
+// program declares secrets, and a nil handle stays fail-closed for both the
+// interp door (E_SECRET_MISSING) and the db DSN resolution (resolveDBDSN).
+func unlockSecretsForDB(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, error) {
+	if prog != nil && len(prog.Secrets) > 0 {
+		return unlockSecrets(prog, dir, keyFile)
+	}
+	return unlockSecretsStore(dir, keyFile)
+}
+
+// unlockSecretsStore opens the human's store with no short-circuit. The
+// passphrase comes from the key file when --secrets-key-file is given
+// (headless hosts; no prompt is ever attempted) and from promptSecret
+// otherwise (the interactive path, the same prompt the `belay secrets` CLI
+// uses).
+func unlockSecretsStore(dir, keyFile string) (*secretsstore.Handle, error) {
 	exists, err := secretsStoreExists(dir)
 	if err != nil {
 		return nil, fmt.Errorf("unlocking .belay-secrets: %w", err)

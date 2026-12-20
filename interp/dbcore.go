@@ -166,6 +166,23 @@ var dbEngineChildren = map[string]string{
 	"go.postgres":   "belay-db-pg",
 }
 
+// dbEngineNeedsDSN reports whether an engine connects through a store-sourced
+// DSN instead of a file path (pack-ization increment 4; ruling 4.2). Only
+// `go.postgres` does today: its connection string is the secret `postgres.dsn`
+// in the unlocked `.belay-secrets` store, resolved in cmd/belay at the run and
+// serve doors and carried to this seam as the dbDSN parameter. The sqlite
+// child owns a file path and needs no DSN.
+func dbEngineNeedsDSN(engine string) bool { return engine == "go.postgres" }
+
+// DBEngineNeedsDSN is the exported half of the DSN seam the run/serve doors
+// use to decide whether the `postgres.dsn` secret must be resolved before the
+// db foreign spawns (design-sqlite-postgres-spec §1.3). It resolves the
+// engine exactly as the child seam does, so a default (no `engine:` clause)
+// declaration is go.sqlite and needs no DSN.
+func DBEngineNeedsDSN(decl *syntax.ForeignDecl) bool {
+	return decl != nil && dbEngineNeedsDSN(engineNameFor(decl))
+}
+
 // engineNameFor resolves the effective engine name for a declaration: the
 // declared `engine:` clause, or the sqlite child when none is named.
 func engineNameFor(decl *syntax.ForeignDecl) string {
@@ -213,11 +230,19 @@ func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
 // --foreign is byte-identical to the sandbox tier. The database path is already
 // resolved and confined by the driver; this method only spawns the child and
 // checks its binary pin.
-func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64) *belayerr.Err {
+//
+// The dbDSN parameter is the pack-ization increment 4 seam: the connection
+// string for a DSN-driven engine (go.postgres), resolved in cmd/belay from the
+// unlocked secrets store (`postgres.dsn`, ruling 4.2) and carried here to the
+// child's spawn env — never argv, never the wire, never logged. An engine that
+// needs a DSN and gets "" fails loudly in startDBClient; go.sqlite ignores the
+// value (the flat string is the chosen seam shape: one field today, a struct
+// would be speculative).
+func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, seed, g.dataTrust)
+	client, err := startDBClient(g.foreign, decl, dbPath, seed, dbDSN, g.dataTrust)
 	if err != nil {
 		return err
 	}
@@ -706,7 +731,7 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 // with the database's directory as the one extra read/write grant. On hosts
 // without Landlock the trusted declaration plus the interpreter's path
 // confinement is the documented (and recorded) fallback.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, trust DataTrust) (*dbClient, *belayerr.Err) {
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string, trust DataTrust) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		// The not-built refusal (pack-ization increment 1): a declaration
@@ -738,6 +763,17 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		if hashErr != nil || got != strings.ToLower(want) {
 			return nil, belayerr.ForeignBinaryMismatch(1, 1, decl.Name, path, want, got)
 		}
+	}
+
+	// Pack-ization increment 4: an engine that connects through a store-sourced
+	// DSN fails loudly when none was resolved. A silent empty connect string
+	// would push a vaguer child-side failure later, and a DSN is never guessed,
+	// never defaulted, never synthesized (design-sqlite-postgres-spec §1.3).
+	if engine := engineNameFor(decl); dbEngineNeedsDSN(engine) && dbDSN == "" {
+		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+			"the "+engine+" engine resolved with no connection DSN",
+			"the run and serve doors read the `postgres.dsn` secret from the unlocked .belay-secrets store before the child spawns; this refusal is the interp-side backstop",
+			"provision it with `belay secrets set postgres.dsn`")
 	}
 
 	scratch, err := os.MkdirTemp("", "belay-db-")
@@ -775,6 +811,15 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		// inherited environment. The foreign enforces the downgrade rule: v1 is
 		// accepted only in `local`; an attested tier verifies a v2 scope MAC.
 		"BELAY_DB_TIER=" + string(tier),
+	}
+	// Pack-ization increment 4: the DSN rides the same spawn-env channel as the
+	// path/seed/tier (design-sqlite-postgres-spec §1.3) — never argv (the
+	// Landlock shim drops argv beyond its own arguments, and `ps` must not show
+	// a connect string) and never the wire (the child protocol has no op for
+	// it). The value leaves the resolved store handle exactly once, into this
+	// slice, and is never logged, recorded, or placed in an error.
+	if dbDSN != "" {
+		env = append(env, "BELAY_DB_DSN="+dbDSN)
 	}
 	var extraFiles []*os.File
 	if trust.attested() {

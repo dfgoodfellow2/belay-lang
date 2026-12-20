@@ -16,6 +16,7 @@ import (
 	"github.com/belay-lang/belay/check"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/secretsstore"
 	tel "github.com/belay-lang/belay/telemetry"
 	"github.com/belay-lang/belay/tracepin"
 )
@@ -427,6 +428,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// E_SECRET_MISSING naming the human repair. An unlock error (unreadable
 	// key file, wrong passphrase, corrupt store) refuses the whole run —
 	// never a silent pass.
+	var secrets *secretsstore.Handle
 	if len(prog.Secrets) > 0 {
 		handle, uerr := unlockSecrets(prog, baseDir, *secretsKeyFile)
 		if uerr != nil {
@@ -437,6 +439,32 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		if handle != nil {
 			defer handle.Close()
 		}
+		secrets = handle
+	}
+	// Pack-ization increment 4 (design-sqlite-postgres-spec §2): the run door
+	// unlocks too, and when the resolved engine connects through a
+	// store-sourced DSN it opens the store even for a world that declares no
+	// body-facing secrets — the DSN is provisioned as `postgres.dsn` (ruling
+	// 4.2) and read below, before the child spawns. The refusals are honest
+	// and name the exact repair; a missing store or secret is never a silent
+	// fallback to sqlite. The value is handed to SetDBForeign and into the
+	// child's env; it is never logged, recorded, or placed in a preamble line.
+	if dbMapped && interp.DBEngineNeedsDSN(engineDecl) && len(prog.Secrets) == 0 {
+		handle, uerr := unlockSecretsForDB(prog, baseDir, *secretsKeyFile)
+		if uerr != nil {
+			fmt.Fprintf(stderr, "belay run: %v\n", uerr)
+			return 1
+		}
+		secrets = handle
+	}
+	dbDSN := ""
+	if dbMapped && interp.DBEngineNeedsDSN(engineDecl) {
+		dsn, rerr := resolveDBDSN(secrets)
+		if rerr != nil {
+			writeDiagnostics(stderr, rerr)
+			return 1
+		}
+		dbDSN = dsn
 	}
 
 	env := envAllowlist(foreignEnv)
@@ -483,7 +511,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// so a missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
-		if derr := gym.SetDBForeign(engineDecl, dbPath, *seed); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, *seed, dbDSN); derr != nil {
 			writeDiagnostics(stderr, derr)
 			return 4
 		}

@@ -611,7 +611,36 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		}
 		secrets = handle
 	}
-	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
+	// Pack-ization increment 4 (design-sqlite-postgres-spec §2): when the
+	// resolved engine connects through a store-sourced DSN, the store must be
+	// unlocked even when the world declares no body-facing secrets — the DSN
+	// is provisioned as `postgres.dsn` (ruling 4.2) and read here, before the
+	// child spawns. The refusals are honest and name the exact repair; a
+	// missing store or secret is never a silent fallback to sqlite. The value
+	// is handed to SetDBForeign and into the child's env; it is never logged,
+	// recorded, or placed in a banner.
+	dbNeedsDSN := dbMapped && interp.DBEngineNeedsDSN(engineDecl)
+	if dbNeedsDSN && len(prog.Secrets) == 0 {
+		handle, uerr := unlockSecretsForDB(prog, baseDir, cfg.secretsKeyFile)
+		if uerr != nil {
+			fmt.Fprintf(stderr, "belay serve: %v\n", uerr)
+			return nil, 1
+		}
+		secrets = handle
+	}
+	dbDSN := ""
+	if dbNeedsDSN {
+		dsn, rerr := resolveDBDSN(secrets)
+		if rerr != nil {
+			if secrets != nil {
+				secrets.Close()
+			}
+			writeDiagnostics(stderr, rerr)
+			return nil, 1
+		}
+		dbDSN = dsn
+	}
+	gym, gcode := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, dbDSN, secrets, stdout, stderr)
 	if gym == nil {
 		if secrets != nil {
 			secrets.Close()
@@ -621,7 +650,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 	// IT5-3b: a declared runloop is hosted by this serve process. The plan
 	// validates the v1 rules (one loop, a named stream) and builds the loop's
 	// own runtime; a failure closes the request runtime before returning.
-	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
+	loop, loopGym, lcode := serveLoopPlan(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, dbDSN, secrets, stdout, stderr)
 	if lcode != 0 {
 		gym.Close()
 		if secrets != nil {
@@ -682,7 +711,12 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 // and reproducibility is untouched (same rule as `belay test` and the gym).
 // A nil store with declared secrets is the fail-closed shape: the interp
 // door refuses with E_SECRET_MISSING instead of a fake credential.
-func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.Gym, int) {
+//
+// The dbDSN parameter is pack-ization increment 4's seam value: the
+// `postgres.dsn` secret resolveDBDSN read from the unlocked store ("" for
+// sqlite and every file-path engine), carried to SetDBForeign and into the
+// child's spawn env. It is never logged, recorded, or placed in a banner.
+func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, dbDSN string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.Gym, int) {
 	gym := interp.NewGymInWorld(cfg.seed, stdout, cfg.world)
 	gym.SetDataTrust(trust)
 	// T-4: serve is the deployment tier for the `time` family. The harness
@@ -741,7 +775,7 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 	// missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
-		if derr := gym.SetDBForeign(engineDecl, dbPath, cfg.seed); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, cfg.seed, dbDSN); derr != nil {
 			gym.Close()
 			writeDiagnostics(stderr, derr)
 			return nil, 4
@@ -768,7 +802,7 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 // The `secrets` parameter is the handle loadServe unlocked (SE-2b); the loop's
 // gym carries the same store the request gym does, so a body inside the loop
 // resolves secrets identically.
-func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
+func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig, policy check.Policy, trust interp.DataTrust, roots []string, authCore, dbMapped bool, dbPath string, engineDecl *syntax.ForeignDecl, dbDSN string, secrets interp.SecretStore, stdout, stderr io.Writer) (*interp.RunloopInfo, *interp.Gym, int) {
 	if len(prog.Runloops) > 1 {
 		names := make([]string, len(prog.Runloops))
 		for i, rl := range prog.Runloops {
@@ -821,7 +855,7 @@ func serveLoopPlan(prog *interp.Program, project *check.Project, cfg serveConfig
 		})
 		return nil, nil, 2
 	}
-	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, secrets, stdout, stderr)
+	loopGym, code := buildServeGym(prog, project, cfg, policy, trust, roots, authCore, dbMapped, dbPath, engineDecl, dbDSN, secrets, stdout, stderr)
 	if loopGym == nil {
 		return nil, nil, code
 	}
