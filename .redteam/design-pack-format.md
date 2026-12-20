@@ -324,18 +324,49 @@ adapter in `interp/dbcore.go` is **already engine-neutral** except its name and 
 
 Today the engine is hardcoded to the declaration name `go.sqlite` at `cmd/belay/run.go:376` and
 `cmd/belay/serve.go:557` (both do `prog.Foreigns["go.sqlite"]` then
-`gym.SetDBForeign(prog.Foreigns["go.sqlite"], dbPath, seed)`). Pack-ization de-hardcodes this:
+`gym.SetDBForeign(prog.Foreigns["go.sqlite"], dbPath, seed)`). ~~Pack-ization de-hardcodes this:
 the selection becomes **"which foreign declaration name the program declares and which binary the
-operator maps and pins"** — which is *already* the `SetDBForeign(decl, …)` shape. The change is:
+operator maps and pins"** — which is *already* the `SetDBForeign(decl, …)` shape. The change is:~~
 
-1. Rename the adapter `sqliteStore` → `dbForeignStore` and drop the hardcoded `go.sqlite` banner
-   (derive the name from `decl.Name`).
-2. Resolve the engine from `prog.Foreigns` by the pack-declared name instead of the literal
-   `go.sqlite`; refuse `E_FOREIGN` when more than one engine declaration is mapped.
+1. ~~Rename the adapter `sqliteStore` → `dbForeignStore` and drop the hardcoded `go.sqlite` banner
+   (derive the name from `decl.Name`).~~ (the banner is already derived via `engineNameFor`; the
+   pure adapter rename remains open — owner menu §4.5 of `design-sqlite-postgres-spec.md`)
+2. ~~Resolve the engine from `prog.Foreigns` by the pack-declared name instead of the literal
+   `go.sqlite`; refuse `E_FOREIGN` when more than one engine declaration is mapped.~~
 3. `db sqlite` / `db postgres` therefore do **not** become kernel syntax. The capability stays
    kernel; the *engine* is selected by the `foreign trusted go.sqlite` vs
    `foreign trusted go.postgres` declaration + the operator's `--foreign NAME=path` + the
    `trusted` audit line — exactly the existing trusted-foreign seam, unchanged.
+
+> **UPDATE (2026-12-20) — ALREADY LANDED, NOT ASPIRATIONAL.** The work the struck-through text
+> above framed as future is **in the tree at `a9dc8e7`+**; this section described it before it
+> landed and is kept (struck through), not deleted. What exists:
+>
+> - `defaultDBEngine` (`interp/dbcore.go:246`) and `dbEngineDialects` (`interp/dbcore.go:251`) —
+>   the engine name is data (default `go.sqlite`, engine → banner label), not a hardcoded
+>   literal at the call sites.
+> - `Program.DBEngineDecl()` (`interp/dbcore.go:277`) — the engine is resolved from the
+>   program's own foreign declarations (the pack-declared name), with the one-engine-per-program
+>   resolution enforced there, not by a `prog.Foreigns["go.sqlite"]` literal.
+> - `knownDBEngines` + `checkForeignEngine` (`check/check.go:673`/`680`) — the closed engine
+>   set; an unknown `engine:` clause is refused at check naming the set, so no engine name can
+>   silently fall back to sqlite.
+> - The `engine:` clause — real syntax (mirroring `accepted_risk:`), and part of
+>   `CanonicalForeignText` (`check/audit.go:374`) and therefore of `ForeignHash`: retargeting a
+>   program's engine changes the audited declaration hash, so it is a re-audit event.
+> - The manifest-gap closer `verifyManifestForeigns` (`check/admission.go:240`, landed in
+>   `ae5bcdb`) — §2.4's gap is **closed**: an authored `contents` `foreign:<hash>` that does not
+>   equal the resolved declaration's `ForeignHash`, and a foreign declaration with no `contents`
+>   entry, both refuse at admission, in both directions.
+>
+> The significance for the Postgres lane: it is **purely additive on an already-opened seam** —
+> one name added to two maps (`knownDBEngines`, `dbEngineDialects`), one child built, one secret
+> wired, one manifest authored, tests written. The seam is not re-architected; the only item
+> from the struck-through list still genuinely open is the cosmetic `sqliteStore` →
+> `dbForeignStore` adapter rename (behavior-neutral; ruled separately in the owner menu §4.5 of
+> `design-sqlite-postgres-spec.md`). The superseding ruling on engine bundling ("the SQLite
+> child stays bundled as the default engine; pack-ize only alternative engines") lives in
+> `design-sqlite-postgres-spec.md` §0.
 
 ### 4.3 The pin/lock story
 
