@@ -107,7 +107,7 @@ func TestRouteOnlyEmitsServeMain(t *testing.T) {
 		"int main(int argc, char **argv)",
 		`strcmp(argv[i], "--port")`,
 		"bel_rt_serve_open(host, port, bel_route_serve_dispatch, &ctx)",
-		"bel_rt_self_confine(\".belay-scratch\", argv[0])",
+		"bel_rt_self_confine(\".belay-scratch\", argv[0], bel_rt_serve_port(srv))",
 		"bel_rt_self_confine_note()",
 		`fprintf(stderr, "serve: listening on http://%s:%d`,
 		"bel_rt_session_store_new()",
@@ -127,11 +127,11 @@ func TestRouteOnlyEmitsServeMain(t *testing.T) {
 	}
 
 	// C3-4c: the startup order is pinned in the artifact itself. The listener
-	// is bound first (so no bind-port rule is needed), self-confinement is
-	// applied second (before any request is parsed), and the accept loop is
-	// entered last.
+	// is bound first (so the resolved port is known and C-P2-1's BIND_TCP pin
+	// can be scoped to exactly it), self-confinement is applied second
+	// (before any request is parsed), and the accept loop is entered last.
 	iBind := strings.Index(csrc, "bel_rt_serve_open(host, port")
-	iConfine := strings.Index(csrc, "bel_rt_self_confine(\".belay-scratch\", argv[0])")
+	iConfine := strings.Index(csrc, "bel_rt_self_confine(\".belay-scratch\", argv[0], bel_rt_serve_port(srv))")
 	iRun := strings.Index(csrc, "bel_rt_serve_run(srv)")
 	if iBind < 0 || iConfine < 0 || iRun < 0 || !(iBind < iConfine && iConfine < iRun) {
 		t.Errorf("route-only serve main lost the pinned order bind < confine < accept (bind=%d confine=%d accept=%d):\n%s",
@@ -403,7 +403,7 @@ func TestCombinedLoopEmitsServeAndReplay(t *testing.T) {
 		"bel_rt_loop_host_feed(c->host, ev.variant, ev.payloads, ev.np)",
 		"bel_rt_loop_host_pump_live(c->host, stdout)",
 		"bel_rt_serve_route_dispatch(c->gym, req, c->table, resp)",
-		"bel_rt_self_confine(\".belay-scratch\", argv[0])",
+		"bel_rt_self_confine(\".belay-scratch\", argv[0], bel_rt_serve_port(srv))",
 		// The default branch is the loop-only replay, with the trace baked and
 		// the Shutdown marker the emitter appends.
 		"if (!serve) {",

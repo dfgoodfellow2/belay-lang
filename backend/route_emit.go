@@ -326,14 +326,17 @@ func emitRouteServeMain(w *strings.Builder, rp *routePlan, seed int64, foreignDe
 	w.WriteString("    return 1;\n")
 	w.WriteString("  }\n")
 	// C3-4c: the pinned startup order. The gym is initialized and the listener
-	// is BOUND, so the kernel-chosen port is known and no bind-port rule is
-	// needed. The compiled serve now restricts ITSELF — the same Landlock
+	// is BOUND, so the kernel-chosen port is known — C-P2-1 passes it
+	// (bel_rt_serve_port, the resolved port, never the requested spelling) and
+	// the runtime pins the interpreter's ABI>=4 BIND_TCP rule on exactly that
+	// port. The compiled serve now restricts ITSELF — the same Landlock
 	// confinement the interpreter's serve applies after its bind — and only
 	// then enters the accept loop (bel_rt_serve_run). A capable kernel that
-	// refuses the ruleset is fatal; an unavailable kernel degrades with a note,
-	// never silently claiming confinement. There is deliberately no opt-out:
-	// serve.go's serve path always calls interp.SelfConfine, so the compiled
-	// tier mirrors it by always confining.
+	// refuses the ruleset is fatal; an unavailable kernel or an ABI below 4
+	// degrades with the interpreter's own note, never silently claiming
+	// confinement. There is deliberately no opt-out: serve.go's serve path
+	// always calls interp.SelfConfine, so the compiled tier mirrors it by
+	// always confining.
 	//
 	// C-P2-2: the scratch grant is the dedicated subtree, not the deployment
 	// cwd. The "." spelling used to grant the whole directory read/write — a
@@ -343,8 +346,10 @@ func emitRouteServeMain(w *strings.Builder, rp *routePlan, seed int64, foreignDe
 	// the same subtree and refuses grants that name or contain a sensitive
 	// store). The runtime maps the old spelling too, so this line says what
 	// the kernel actually grants.
+	// C-P2-1: the resolved serve port rides the confinement call — the
+	// kernel's BIND_TCP pin is scoped to exactly the port this serve bound.
 	w.WriteString("  if (bel_rt_self_confine(\"" + scratchGrantPath +
-		"\", argv[0]) != 0) {\n")
+		"\", argv[0], bel_rt_serve_port(srv)) != 0) {\n")
 	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
 	w.WriteString("    bel_rt_serve_free(srv);\n")
 	w.WriteString("    bel_rt_session_store_free(sessions);\n")
@@ -540,10 +545,11 @@ func emitCombinedLoopServeMain(w *strings.Builder, prog *interp.Program, ll *loo
 	// The tick is installed after bind and before accept. The loop's stream is
 	// read on the listener's own thread at the top of every poll iteration.
 	w.WriteString("  bel_rt_serve_set_tick(srv, bel_combined_loop_tick, &lctx);\n")
-	// C-P2-2: the scratch grant is the dedicated ".belay-scratch" subtree, not
-	// the deployment cwd — see the route-only main above.
+	// C-P2-1: the resolved serve port rides the confinement call — the
+	// kernel's BIND_TCP pin is scoped to exactly the port this serve bound
+	// (see the route-only main above).
 	w.WriteString("  if (bel_rt_self_confine(\"" + scratchGrantPath +
-		"\", argv[0]) != 0) {\n")
+		"\", argv[0], bel_rt_serve_port(srv)) != 0) {\n")
 	w.WriteString("    fprintf(stderr, \"serve: self-confinement failed: %s\\n\", bel_rt_self_confine_note());\n")
 	w.WriteString("    bel_rt_serve_free(srv);\n")
 	w.WriteString("    fclose(stream);\n")

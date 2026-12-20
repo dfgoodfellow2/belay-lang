@@ -50,8 +50,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "scoped") == 0 && argc >= 7) {
         /* The repro spelling exactly: the scratch grant passed as "." from a
-         * cwd that holds a planted .belay-secrets. */
-        rc = bel_rt_self_confine(argv[2], argv[0]);
+         * cwd that holds a planted .belay-secrets. No port is named (0): the
+         * FS-only shape C-P2-1 leaves the foreign shim and the non-net
+         * callers on. */
+        rc = bel_rt_self_confine(argv[2], argv[0], 0);
         printf("stage=confine rc=%d note=%s\n", rc, bel_rt_self_confine_note());
         fflush(stdout);
         if (rc != 0) {
@@ -85,7 +87,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "refuse") == 0 && argc >= 3) {
-        rc = bel_rt_self_confine(argv[2], argv[0]);
+        rc = bel_rt_self_confine(argv[2], argv[0], 0);
         printf("stage=confine rc=%d note=%s\n", rc, bel_rt_self_confine_note());
         fflush(stdout);
         /* rc=0 means the grant was accepted — the deny-list failed. */

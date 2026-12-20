@@ -89,8 +89,15 @@
 #define LL_ACCESS_REFER (UINT64_C(1) << 13)   /* ABI 2 */
 #define LL_ACCESS_TRUNCATE (UINT64_C(1) << 14) /* ABI 3 */
 
+/* C-P2-1: the network half, Landlock ABI 4 (kernel 6.7+) — the interpreter
+ * pins BIND_TCP on the served port (interp/selfconfine_linux.go's net half);
+ * the compiled tier mirrors exactly that and nothing more. No CONNECT_TCP:
+ * egress stays the shared residual both tiers leave unpinned. */
+#define LL_ACCESS_NET_BIND_TCP (UINT64_C(1) << 0) /* ABI 4 */
+
 #define LL_CREATE_RULESET_VERSION 1
 #define LL_RULE_PATH_BENEATH 1
+#define LL_RULE_NET_PORT 2 /* ABI 4 */
 #define LL_RO_FILE (LL_ACCESS_READ_FILE)
 #define LL_RO_DIR (LL_ACCESS_READ_FILE | LL_ACCESS_READ_DIR | LL_ACCESS_EXECUTE)
 
@@ -1851,16 +1858,59 @@ static uint64_t landlock_handled(int abi) {
     return handled;
 }
 
-static int landlock_create(uint64_t handled) {
+/* C-P2-1: the ABI >= 4 ruleset attribute (16 bytes): the filesystem mask plus
+ * the network mask. Older kernels know only the first field, so a zero net
+ * mask falls back to the 8-byte create — an older kernel never sees an
+ * attribute larger than it knows (the interpreter's landlockCreateNet
+ * contract, verbatim). */
+struct ll_ruleset_attr_net {
+    uint64_t handled_access_fs;
+    uint64_t handled_access_net;
+};
+
+/* struct landlock_net_port_attr (16 bytes). */
+struct ll_net_port_attr {
+    uint64_t allowed_access;
+    uint64_t port;
+};
+
+static int landlock_create_net(uint64_t handled_fs, uint64_t handled_net) {
     long create, add, restrict_self;
-    uint64_t attr = handled;
     long fd;
     if (!confine_syscall_nums(&create, &add, &restrict_self)) {
         errno = ENOSYS;
         return -1;
     }
-    fd = syscall(create, &attr, (size_t)sizeof attr, (unsigned int)0);
-    return fd < 0 ? -1 : (int)fd;
+    if (handled_net == 0) {
+        uint64_t attr = handled_fs;
+        fd = syscall(create, &attr, (size_t)sizeof attr, (unsigned int)0);
+        return fd < 0 ? -1 : (int)fd;
+    }
+    {
+        struct ll_ruleset_attr_net attr;
+        attr.handled_access_fs = handled_fs;
+        attr.handled_access_net = handled_net;
+        fd = syscall(create, &attr, (size_t)sizeof attr, (unsigned int)0);
+        return fd < 0 ? -1 : (int)fd;
+    }
+}
+
+/* landlock_add_net_port grants one TCP bind port (rule type LL_RULE_NET_PORT,
+ * a 16-byte attr, flags zero) — the interpreter's landlockAddNetPort. All
+ * other bind ports are denied by omission: Landlock rules are allow-only. */
+static int landlock_add_net_port(int ruleset_fd, int port, uint64_t access) {
+    long create, add, restrict_self;
+    struct ll_net_port_attr attr;
+    long rc;
+    if (!confine_syscall_nums(&create, &add, &restrict_self)) {
+        errno = ENOSYS;
+        return -1;
+    }
+    attr.allowed_access = access;
+    attr.port = (uint64_t)port;
+    rc = syscall(add, (long)ruleset_fd, (long)LL_RULE_NET_PORT, &attr,
+                 (long)0);
+    return rc == 0 ? 0 : -1;
 }
 
 struct ll_path_beneath_attr {
@@ -1998,16 +2048,21 @@ static int scratch_holds_store(const char *dirpath, const char **found) {
 }
 
 /* landlock_confine builds and applies one ruleset. It is shared by two
- * callers: the foreign exec shim (which may add declared extra roots) and
- * bel_rt_self_confine (which does not). The ruleset is intentionally the same
- * in both: scratch RW, the binary RX, the read-only system runtime grants,
- * no_new_privs, then landlock_restrict_self. The scratch grant and every
- * declared extra root pass the sensitive-store deny-list first (C-P2-2). */
+ * callers: the foreign exec shim (which may add declared extra roots and
+ * passes bind_port 0 — its network isolation is `unshare -n`, not Landlock)
+ * and bel_rt_self_confine (which passes the served port). The ruleset is
+ * intentionally the same in both: scratch RW, the binary RX, the read-only
+ * system runtime grants, no_new_privs, then landlock_restrict_self. The
+ * scratch grant and every declared extra root pass the sensitive-store
+ * deny-list first (C-P2-2). C-P2-1: on ABI >= 4 a nonzero bind_port adds the
+ * handled_access_net BIND_TCP mask (the 16-byte create) and the one-port
+ * landlock_add_net_port grant; a zero port or an older ABI builds the exact
+ * FS-only ruleset both callers always built. */
 static int landlock_confine(const char *scratch, const char *exe, char **extra,
-                            int nextra) {
+                            int nextra, int bind_port) {
     long create, add, restrict_self;
     int abi;
-    uint64_t handled;
+    uint64_t handled, handled_net;
     int rfd;
     int i;
     char resolved[4096];
@@ -2045,7 +2100,11 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
         }
     }
     handled = landlock_handled(abi);
-    rfd = landlock_create(handled);
+    /* C-P2-1: the net mask rides only when the caller asks for a port and the
+     * ABI can govern it (ABI >= 4, kernel 6.7+). Otherwise handled_net is 0
+     * and landlock_create_net falls back to the 8-byte create. */
+    handled_net = (bind_port > 0 && abi >= 4) ? LL_ACCESS_NET_BIND_TCP : 0;
+    rfd = landlock_create_net(handled, handled_net);
     if (rfd < 0) {
         snprintf(landlock_err, sizeof landlock_err, "create ruleset: %s",
                  strerror(errno));
@@ -2099,6 +2158,20 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
             return -1;
         }
     }
+    /* C-P2-1: the single-port BIND_TCP pin, in the interpreter's own position
+     * (interp/selfconfine_linux.go adds the net rule after the runtime
+     * grants, before no_new_privs). Every other bind port is denied by
+     * omission — Landlock rules are allow-only — and connect (egress) is not
+     * handled at all: the shared residual both tiers leave unpinned. */
+    if (handled_net != 0) {
+        if (landlock_add_net_port(rfd, bind_port, LL_ACCESS_NET_BIND_TCP) !=
+            0) {
+            snprintf(landlock_err, sizeof landlock_err,
+                     "grant bind port %d: %s", bind_port, strerror(errno));
+            close(rfd);
+            return -1;
+        }
+    }
     if (syscall(SYS_prctl, (long)PR_SET_NO_NEW_PRIVS, (long)1, (long)0,
                 (long)0, (long)0) != 0) {
         snprintf(landlock_err, sizeof landlock_err, "set no_new_privs: %s",
@@ -2126,18 +2199,32 @@ static int landlock_confine(const char *scratch, const char *exe, char **extra,
  * sensitive store (.belay-secrets, .belay-audit, .belay-policy) is refused
  * with a loud note instead of being applied.
  *
+ * C-P2-1: `bind_port` pins the network half the interpreter pins — on
+ * Landlock ABI >= 4 (kernel 6.7+) the ruleset handles BIND_TCP and grants
+ * exactly the served port, so every other bind is denied by the kernel
+ * (interp/selfconfine_linux.go's net half, mirrored). The caller MUST pass
+ * the RESOLVED port (bel_rt_serve_port, the kernel-chosen one when --port 0),
+ * not the requested spelling — the interpreter pins listenerPort the same
+ * way. The foreign exec shim's confinement path passes 0: its network
+ * isolation is `unshare -n`, not Landlock, and its ruleset stays exactly the
+ * FS-only shape it always built.
+ *
  * The caller MUST invoke this only after the listener is bound and before the
- * first accept. Binding first is what removes the need for a bind-port rule:
- * the socket already exists, and accept/recv/send are not file operations
- * Landlock restricts. Confining before the first accept fixes the ruleset
+ * first accept. Binding first is what makes the resolved port known, so the
+ * net rule can be scoped to exactly the served port (the listener socket
+ * itself already exists; accept/recv/send are not operations the BIND_TCP
+ * rule governs). Confining before the first accept fixes the ruleset
  * before a single request byte is parsed, so no handler can race it.
  *
- * Returns 0 when the ruleset is applied, or when this kernel has no Landlock
- * at all (the serve tier degrades loudly, exactly like interp.SelfConfine's
- * Applied=false; the note names the degradation). Returns -1 when a kernel
- * that supports Landlock refuses the ruleset: that is fatal, because a serve
- * must never claim confinement it does not have. */
-int bel_rt_self_confine(const char *scratch_path, const char *binary_path) {
+ * Returns 0 when the ruleset is applied (clean on ABI >= 4; on ABI 1-3 the
+ * FS ruleset applies and the bind-port pin degrades with the interpreter's
+ * own loud note), or when this kernel has no Landlock at all (the serve tier
+ * degrades loudly, exactly like interp.SelfConfine's Applied=false; the note
+ * names the degradation). Returns -1 when a kernel that supports Landlock
+ * refuses the ruleset: that is fatal, because a serve must never claim
+ * confinement it does not have. */
+int bel_rt_self_confine(const char *scratch_path, const char *binary_path,
+                        int bind_port) {
     const char *scratch;
     struct stat st;
     const char *held;
@@ -2214,7 +2301,21 @@ int bel_rt_self_confine(const char *scratch_path, const char *binary_path) {
         errno = EPERM;
         return -1;
     }
-    return landlock_confine(scratch, binary_path, NULL, 0);
+    rc = landlock_confine(scratch, binary_path, NULL, 0, bind_port);
+    if (rc != 0) {
+        return rc;
+    }
+    /* C-P2-1: the honest degradation below ABI 4 — the FS ruleset still
+     * applied, the port unruled, the interpreter's own linuxConfinementStatus
+     * note mirrored byte-for-byte (the clean ABI >= 4 path leaves the note
+     * empty, exactly the interpreter's default branch). */
+    if (bind_port > 0 && landlock_version() < 4) {
+        snprintf(landlock_err, sizeof landlock_err,
+                 "confinement: landlock ABI %d — paths only (bindable-port "
+                 "pin needs ABI 4, kernel 6.7+)",
+                 landlock_version());
+    }
+    return 0;
 }
 
 /* The note or failure text from the last bel_rt_self_confine call. Empty after
@@ -2238,7 +2339,7 @@ int bel_rt_foreign_sandbox_main(int argc, char **argv) {
     }
     scratch = argv[2];
     target = argv[3];
-    if (landlock_confine(scratch, target, argv + 4, argc - 4) != 0) {
+    if (landlock_confine(scratch, target, argv + 4, argc - 4, 0) != 0) {
         fprintf(stderr, "belay fs sandbox: %s\n", landlock_err);
         return FOREIGN_SANDBOX_EXIT_BAD_SETUP;
     }

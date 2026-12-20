@@ -566,14 +566,27 @@ int bel_rt_foreign_sandbox_main(int argc, char **argv);
  * contains one is refused (-1, loud note): Landlock rules are allow-only, so
  * refusal — not narrowing — is the honest enforcement.
  *
+ * C-P2-1: `bind_port` pins the network half the interpreter pins — on
+ * Landlock ABI >= 4 (kernel 6.7+) the ruleset handles BIND_TCP and grants
+ * exactly the served port, so every other bind is denied by the kernel. Pass
+ * the RESOLVED port (bel_rt_serve_port, the kernel-chosen one when --port 0),
+ * not the requested spelling. A port of 0 (or an ABI below 4) builds the
+ * FS-only ruleset: the foreign exec shim passes 0 (its network isolation is
+ * `unshare -n`), and on ABI 1-3 the call still returns 0 — the FS ruleset
+ * applied, the port unruled — with the interpreter's own loud degradation
+ * note ("paths only ... bindable-port pin needs ABI 4"). No CONNECT_TCP:
+ * egress stays the shared residual both tiers leave unpinned.
+ *
  * The pinned startup order is gym init -> bind the listener -> this call ->
- * first accept. Binding first means the ruleset needs no bind-port rule (the
- * listener already exists and accept/recv/send are not file operations), and
- * confining before accept means the ruleset is fixed before any request byte is
- * parsed. Returns 0 when applied or when Landlock is unavailable (degraded,
- * noted), and -1 when a capable kernel refuses. The caller must treat -1 as
- * fatal: never serve while claiming confinement. */
-int bel_rt_self_confine(const char *scratch_path, const char *binary_path);
+ * first accept. Binding first is what makes the resolved port known, so the
+ * net rule can be scoped to exactly the served port (the listener socket
+ * itself already exists), and confining before accept means the ruleset is
+ * fixed before any request byte is parsed. Returns 0 when applied, when
+ * Landlock is unavailable (degraded, noted), or on ABI 1-3 with a port
+ * requested (FS-only, noted); and -1 when a capable kernel refuses. The
+ * caller must treat -1 as fatal: never serve while claiming confinement. */
+int bel_rt_self_confine(const char *scratch_path, const char *binary_path,
+                        int bind_port);
 
 /* The note or failure text from the last bel_rt_self_confine call. Empty after
  * a clean application; a degradation note when Landlock is unavailable; the

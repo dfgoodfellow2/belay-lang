@@ -19,8 +19,8 @@ package backend
 //	             |                                                 | the honest E_BUILD refusal (a later chain link, §6)
 //	scratch      | write + read-back in .belay-scratch; read cwd   | write ok, readback parity; cwd read EACCES
 //	secrets      | read a planted .belay-secrets after confinement | refused in both tiers — never readable
-//	network      | bind the granted port; bind a second port       | the ABI>=4 bind-port pin: interpreter denies the
-//	             |                                                 | second bind, the compiled tier does not (C-P2-1)
+//	network      | bind the granted port; bind a second port       | the ABI>=4 bind-port pin holds in BOTH tiers
+//	             |                                                 | (C-P2-1 closed by increment 2); egress is the shared residual
 //	response     | drive Result.ok / Reply.* / Hx.* routes         | canonical wire byte-identical (Hx red until §3)
 //
 // Door mapping (honest, stated): the `response` world drives the real serve
@@ -42,12 +42,12 @@ package backend
 // divergence stands. Each skip names the increment that closes it; each
 // increment's job is literally "delete the skip, the cell now hard-asserts".
 // A skip that outlives its increment is a finding — the comment is the
-// tripwire. Two divergences were KNOWN when this harness landed:
+// tripwire. The two divergences KNOWN when this harness landed:
 //
-//   - C-P2-1, the network confinement (skipped in `world/network`; closed by
-//     increment 2): the compiled Landlock ruleset handles no network at all, so
-//     a post-confinement bind of an arbitrary port succeeds where the
-//     interpreter's ABI>=4 BIND_TCP pin denies it.
+//   - C-P2-1, the network confinement — CLOSED by increment 2: the compiled
+//     ruleset now mirrors the interpreter's net half (the ABI>=4 BIND_TCP pin
+//     scoped to the served port, plus the same ABI<4 degradation note), and
+//     `world/network` hard-asserts it (no skip).
 //   - compiled-Hx (skipped in `world/response` Hx cells; closed by increment 3):
 //     the compiled D-RESP mapper (`map_route_value`) handles Result and Reply
 //     only; an Hx value falls through to the generic 200-JSON path.
@@ -143,7 +143,8 @@ type probeReport struct {
 }
 
 // parityProbeHarnessC is the compiled door's probe. It applies the exact grant
-// the emitted serve main applies (`bel_rt_self_confine(grant, argv[0])`) and
+// the emitted serve main applies (`bel_rt_self_confine(grant, argv[0],
+// bel_rt_serve_port(srv))` — the probe takes the resolved port as argv[3]) and
 // then performs the directive sequence, printing the same line format the Go
 // probe prints. Public header only: it drives the shipped confinement surface.
 const parityProbeHarnessC = `#include "belay_rt.h"
@@ -212,17 +213,21 @@ static void probe_bind(const char *label, int port) {
 int main(int argc, char **argv) {
     int rc;
     int i;
-    if (argc < 3 || strcmp(argv[1], "confine") != 0) {
-        fprintf(stderr, "usage: probe confine <grant> [read|write|bind l v]...\n");
+    if (argc < 4 || strcmp(argv[1], "confine") != 0) {
+        fprintf(stderr,
+                "usage: probe confine <grant> <port> [read|write|bind l v]...\n");
         return 2;
     }
-    rc = bel_rt_self_confine(argv[2], argv[0]);
+    /* C-P2-1: the resolved serve port rides the confinement call, exactly the
+     * emitted serve main's spelling; a port of 0 is the FS-only shape the
+     * non-net worlds pin. */
+    rc = bel_rt_self_confine(argv[2], argv[0], atoi(argv[3]));
     printf("confine=%d note=%s\n", rc, bel_rt_self_confine_note());
     fflush(stdout);
     if (rc != 0) {
         return 4;
     }
-    for (i = 3; i < argc; i++) {
+    for (i = 4; i < argc; i++) {
         if (strcmp(argv[i], "read") == 0 && i + 2 < argc) {
             probe_read(argv[i + 1], argv[i + 2]);
             i += 2;
@@ -377,10 +382,12 @@ func runParityProbeInterp(t *testing.T, dir string, roots []string, port int, di
 }
 
 // runParityProbeCompiled runs the compiled door's probe (the shipped runtime)
-// with the exact grant spelling the emitted serve main applies.
-func runParityProbeCompiled(t *testing.T, probeBin, dir, grant string, dirs []parityDirective) probeReport {
+// with the exact grant spelling and resolved port the emitted serve main
+// applies.
+func runParityProbeCompiled(t *testing.T, probeBin, dir, grant string, port int,
+	dirs []parityDirective) probeReport {
 	t.Helper()
-	argv := []string{"confine", grant}
+	argv := []string{"confine", grant, strconv.Itoa(port)}
 	for _, d := range dirs {
 		argv = append(argv, d.argv()...)
 	}
@@ -746,7 +753,7 @@ func TestParityHarness(t *testing.T) {
 			{kind: "read", label: "outside", arg: outside},
 		}
 		iRep := runParityProbeInterp(t, cwd, []string{scratch}, 0, dirs)
-		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, dirs)
+		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, 0, dirs)
 		assertParityProbePair(t, iRep, cRep, dirs)
 		// §1's fs-sandbox row, pinned explicitly: confine rc=0 on both doors,
 		// the inside read ok, the outside read EACCES.
@@ -820,7 +827,7 @@ func TestParityHarness(t *testing.T) {
 			{kind: "read", label: "cwdnotes", arg: notes},
 		}
 		iRep := runParityProbeInterp(t, cwd, []string{scratch}, 0, dirs)
-		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, dirs)
+		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, 0, dirs)
 		assertParityProbePair(t, iRep, cRep, dirs)
 		if iRep.outs["scratchwrite"].readback != "parity" || iRep.outs["cwdnotes"].errno != 13 {
 			t.Fatalf("scratch world did not pin C-P2-2's shape: %s", reportText(iRep))
@@ -854,7 +861,7 @@ func TestParityHarness(t *testing.T) {
 			{kind: "read", label: "outside", arg: outside},
 		}
 		iRep := runParityProbeInterp(t, cwd, nil, 0, dirs)
-		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, dirs)
+		cRep := runParityProbeCompiled(t, probeBin, cwd, scratchGrantPath, 0, dirs)
 		assertParityProbePair(t, iRep, cRep, dirs)
 		for _, label := range []string{"secrets", "cwdnotes", "outside"} {
 			if iRep.outs[label].ok != 0 || iRep.outs[label].errno != 13 {
@@ -864,33 +871,35 @@ func TestParityHarness(t *testing.T) {
 	})
 
 	t.Run("world/network", func(t *testing.T) {
-		// C-P2-1's cell, written against the TARGET behavior (the
-		// interpreter's ABI>=4 BIND_TCP pin): the granted port binds, a second
-		// port is denied. Today the compiled Landlock ruleset handles no
-		// network at all, so the second bind SUCCEEDS there — the observed
-		// divergence is the skip's evidence. Increment 2 (the bind-port pin)
-		// deletes the skip; the diff below becomes the hard assert. Egress is
-		// the shared residual: neither tier pins CONNECT_TCP, so it is
-		// documented here, never asserted.
+		// C-P2-1's cell, hard-asserted since increment 2: the compiled
+		// ruleset mirrors the interpreter's net half (design-c-parity-arc.md
+		// §2, option b — the ABI>=4 BIND_TCP pin scoped to the served port,
+		// plus the same ABI<4 degradation note), so the granted port binds
+		// and the second port is denied in BOTH tiers. Egress is the shared
+		// residual: neither tier pins CONNECT_TCP, so it is documented here,
+		// never asserted.
 		p1, p2 := reserveParityPorts(t)
 		dirs := []parityDirective{
 			{kind: "bind", label: "granted", arg: strconv.Itoa(p1)},
 			{kind: "bind", label: "second", arg: strconv.Itoa(p2)},
 		}
 		iRep := runParityProbeInterp(t, t.TempDir(), nil, p1, dirs)
-		cRep := runParityProbeCompiled(t, probeBin, t.TempDir(), scratchGrantPath, dirs)
+		cRep := runParityProbeCompiled(t, probeBin, t.TempDir(), scratchGrantPath, p1, dirs)
 		if iRep.outs["granted"].ok != 1 || cRep.outs["granted"].ok != 1 {
 			t.Fatalf("the granted port was refused in a door:\ninterpreter: %s\ncompiled: %s",
 				iRep.outs["granted"].line("granted"), cRep.outs["granted"].line("granted"))
 		}
-		if iRep.outs["second"].ok == 0 && cRep.outs["second"].ok == 1 {
-			// KNOWN DIVERGENCE C-P2-1 — closed by increment 2
-			// (design-c-parity-arc.md §2, the Landlock BIND_TCP port pin on the
-			// compiled tier). When increment 2 lands, delete this skip; the
-			// assert below is the pin. A skip that outlives its increment is a
-			// finding.
-			t.Skipf("known divergence C-P2-1 (design-c-parity-arc.md §2): the interpreter's BIND_TCP pin denied the second bind (errno=%d) while the compiled Landlock ruleset — which handles no network — allowed it; closed by increment 2, which deletes this skip",
-				iRep.outs["second"].errno)
+		// The hard assert. On a full Landlock kernel (the interpreter's
+		// clean report: empty note, ABI >= 4) the second bind is kernel-
+		// denied in BOTH doors — the pin holds on the compiled tier exactly
+		// where the interpreter's does. On ABI 1-3 the pin degrades loudly
+		// in both tiers (no net mask handled), the second bind succeeds in
+		// both, and the pair diff below still pins the parity.
+		if iRep.note == "" {
+			if iRep.outs["second"].ok != 0 || cRep.outs["second"].ok != 0 {
+				t.Fatalf("on a full Landlock kernel the second bind must be denied in both doors:\ninterpreter: %s\ncompiled: %s",
+					iRep.outs["second"].line("second"), cRep.outs["second"].line("second"))
+			}
 		}
 		assertParityProbePair(t, iRep, cRep, dirs)
 	})
@@ -908,8 +917,13 @@ func TestParityHarness(t *testing.T) {
 
 		// The announcements: identical listening lines (modulo the kernel port)
 		// and, on a full Landlock kernel, no degradation note in either door.
-		// A door that announces a degradation is an environment where the
-		// degradation-matrix parity (§2) cannot be pinned — skip, honestly.
+		// When a door DOES degrade (ABI < 4 or no Landlock), increment 2's
+		// degradation matrix (§2) pins the parity: both doors must degrade —
+		// never just one — and the ABI 1-3 note is the interpreter's own
+		// linuxConfinementStatus string, which the compiled tier mirrors
+		// byte-for-byte modulo the compiled door's "serve: " line prefix. (The
+		// unavailability row's wordings legitimately differ per §2's table;
+		// the pin there is the both-degrade shape above.)
 		li, lc := parityListeningLine(interpStderr), parityListeningLine(compiledStderr)
 		if li == "" || lc == "" {
 			t.Fatalf("a serve door announced no listening line:\ninterpreter:\n%s\ncompiled:\n%s", interpStderr, compiledStderr)
@@ -919,8 +933,12 @@ func TestParityHarness(t *testing.T) {
 		if normalizeParityListening(li) != normalizeParityListening(lc) {
 			t.Fatalf("the serve doors announced different listening lines:\ninterpreter: %s\ncompiled:    %s", li, lc)
 		}
-		if di, dc := parityDegradationNote(interpStderr), parityDegradationNote(compiledStderr); di != "" || dc != "" {
-			t.Skipf("a door announced a confinement degradation (interpreter: %q; compiled: %q); degradation-note parity on an ABI<4 or non-Linux host is the §2 degradation matrix — closed by increment 2", di, dc)
+		if di, dc := parityDegradationNote(interpStderr), parityDegradationNote(compiledStderr); (di == "") != (dc == "") {
+			t.Fatalf("exactly one door announced a confinement degradation:\ninterpreter: %q\ncompiled:   %q", di, dc)
+		} else if di != "" && strings.Contains(strings.TrimPrefix(di, "serve: "), "bindable-port pin") {
+			if icore, ccore := strings.TrimPrefix(di, "serve: "), strings.TrimPrefix(dc, "serve: "); icore != ccore {
+				t.Fatalf("the ABI<4 degradation notes diverged (the compiled tier must mirror the interpreter's linuxConfinementStatus line):\ninterpreter: %q\ncompiled:   %q", icore, ccore)
+			}
 		}
 
 		// runRespCell drives the SAME request through both doors and diffs the

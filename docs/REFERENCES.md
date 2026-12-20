@@ -2284,7 +2284,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `backend/parity_test.go`: 52, 58, 967, 989
+- `backend/parity_test.go`: 52, 58, 985, 1007
 - `backend/serve_test.go`: 15
 - `cmd/belay/run.go`: 824
 - `cmd/belay/run_route_test.go`: 35

@@ -4,7 +4,8 @@ package backend
 // ITSELF, so the test must observe both halves of the claim in one process:
 //
 //   - the socket bound BEFORE confinement still accepts and answers after it
-//     (no bind-port rule is needed because the listener already exists), and
+//     (the listener already exists when the ruleset lands; C-P2-1 adds the
+//     BIND_TCP pin for FUTURE binds, scoped to the resolved port), and
 //   - a path outside the granted scratch root is refused after confinement
 //     while a path inside it remains readable.
 //
@@ -112,7 +113,7 @@ int main(int argc, char **argv) {
     printf("stage=bind ok=1 port=%d\n", port);
     fflush(stdout);
 
-    rc = bel_rt_self_confine(argv[1], argv[0]);
+    rc = bel_rt_self_confine(argv[1], argv[0], 0);
     printf("stage=confine rc=%d note=%s\n", rc, bel_rt_self_confine_note());
     fflush(stdout);
     if (rc != 0) {
