@@ -8,9 +8,27 @@
 // The wire vocabulary (Request/Response, the i/s/a/b tagged-value codec, the
 // framing, the op names, the `protocol:` error text) is internal/dbproto,
 // imported unchanged. Same wire, same ops, same belt semantics — different
-// SQL: `github.com/jackc/pgx/v5` in stdlib mode (`sql.Open("pgx", dsn)`), so
-// this command is to Postgres exactly what cmd/belay-db is to SQLite, the
-// single dialect importer.
+// SQL: `github.com/jackc/pgx/v5/pgxpool` (pgx's native API, not the
+// database/sql adapter), so this command is to Postgres exactly what
+// cmd/belay-db is to SQLite, the single dialect importer.
+//
+// The pool (spec §1.3, ruling 4.3): the child holds a SMALL BOUNDED pgxpool
+// (MaxConns 4, MinConns 1, MaxConnLifetime 30m, MaxConnIdleTime 5m,
+// HealthCheckPeriod 1m — pinned in poolConfig and unit-pinned in the tests).
+// Its job is RECONNECTION RESILIENCE, not concurrency: a dropped or
+// server-restarted connection is re-established by the pool instead of
+// killing the child, so the long-lived interpreter session survives database
+// churn, and MinConns keeps one connection warm so the next request does not
+// pay the handshake. v1's serve is serialized under the shared-runtime lock —
+// one request at a time — so the pool never carries more than one in-flight
+// query in practice; the extra conns are warm spares with a narrow blast
+// radius, and a lifetime/idle bound means a silently-dead connection cannot
+// outlive a health check. THE POOL IS CONNECTION RESILIENCE; REQUEST
+// HANDLING STAYS SERIAL IN V1 — THE CONCURRENCY ARC RE-OPENS POOL SIZING
+// (the rider is recorded in the spec). The pool is the CONNECTION layer
+// only; the loop below takes one request frame at a time and answers it
+// before reading the next, exactly as the sqlite twin does on its single
+// connection.
 //
 // Dialect quarantine: this command is the ONLY place in the repository that
 // imports a Postgres driver. The interpreter and the language surface never
@@ -60,24 +78,29 @@
 // in-memory belt is mirrored here as rowVisible on every read-back, so a
 // pushdown bug cannot widen a scope.
 //
-// Increment status (pack-ization increment 3b): this child wires the full
+// Increment status (pack-ization increment 3c): this child completes the
 // scoped *_for family — the scope verification (v1/v2, the MAC, the foreign
 // clock), the $n pushdown, the reads (rows_for/rows_since/count_for/row_for),
 // the aggregates (sum/avg/min/max_for, folded in Go over the scoped rows per
 // IT-3 — never SUM(), so a non-Int field is BadField, not a skipped NULL),
 // and the writes (update_for MERGE, insert_for's COALESCE(MAX(id),0)+1
-// transaction, delete_for) with the belt on every read-back. The op set is
-// byte-for-byte the sqlite twin's — there are no count_by children ops; the
-// grouped folds are the interpreter's, over rows_for. The live-Postgres tests
-// (initSchema and the op→SQL bodies against a real server) are increment 6
-// per spec §3.1; everything testable without a server is tested here against
-// the pure SQL-rendering functions, the fold, and canned rows.
+// transaction, delete_for) with the belt on every read-back — and moves the
+// connection layer from a one-connection database/sql handle to the bounded
+// pgxpool (ruling 4.3): the poolConfig values are pinned by test, the
+// DDL/seed path runs once at startup on the pool, and every op thereafter
+// serves through the same pool. The op set is byte-for-byte the sqlite
+// twin's — there are no count_by children ops; the grouped folds are the
+// interpreter's, over rows_for. The live-Postgres tests (initSchema and the
+// op→SQL bodies against a real server) are increment 6 per spec §3.1;
+// everything testable without a server is tested here against the pure
+// SQL-rendering functions, the fold, the pool config, and canned rows.
 package main
 
 import (
 	"bufio"
-	"database/sql"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -89,7 +112,8 @@ import (
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // envSeed reads BELAY_DB_SEED, the transport the interpreter uses when the
@@ -247,6 +271,51 @@ func missingDSNError() string {
 	return "belay-db-pg: no DSN: set BELAY_DB_DSN (or --dsn) to a Postgres connection string"
 }
 
+// The ruling-4.3 pool sizing: a small bounded pool for RECONNECTION
+// RESILIENCE, not concurrency. v1's serve is serialized under the
+// shared-runtime lock — one request at a time — so the pool never carries
+// more than one in-flight query in practice; the extra connections are warm
+// spares, not workers. The concurrency arc re-opens pool sizing later (the
+// rider is recorded in the spec).
+const (
+	// MaxConns: bounded small. Four is warm spares and dead-connection
+	// replacement headroom; it is not a worker pool, because the loop is
+	// serial.
+	poolMaxConns = int32(4)
+	// MinConns: one connection kept warm so the next request does not pay
+	// the handshake, and so the health check has a live connection to
+	// maintain between requests (reconnection warmth).
+	poolMinConns = int32(1)
+	// MaxConnLifetime: connections are recycled well inside any plausible
+	// outage window, so a silently-dead connection cannot survive forever
+	// between health checks.
+	poolMaxConnLifetime = 30 * time.Minute
+	// MaxConnIdleTime: an idle spare older than this is dropped; MinConns
+	// re-warms one on demand, so the child is never holding dead weight.
+	poolMaxConnIdleTime = 5 * time.Minute
+	// HealthCheckPeriod: pgxpool's background liveness probe cadence —
+	// the built-in reconnection behavior ruling 4.3 cites, on a one-minute
+	// heartbeat.
+	poolHealthCheckPeriod = time.Minute
+)
+
+// poolConfig parses the DSN and applies the ruling-4.3 sizing on top. Pure
+// over the DSN string: ParseConfig connects nothing, so the values are
+// unit-testable without a server, exactly like resolveDSN and the SQL
+// renderers.
+func poolConfig(dsn string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = poolMaxConns
+	cfg.MinConns = poolMinConns
+	cfg.MaxConnLifetime = poolMaxConnLifetime
+	cfg.MaxConnIdleTime = poolMaxConnIdleTime
+	cfg.HealthCheckPeriod = poolHealthCheckPeriod
+	return cfg, nil
+}
+
 func main() {
 	fs := flag.NewFlagSet("belay-db-pg", flag.ContinueOnError)
 	dsnFlag := fs.String("dsn", os.Getenv("BELAY_DB_DSN"), "postgres connection string (defaults to BELAY_DB_DSN)")
@@ -304,24 +373,32 @@ func main() {
 	}
 	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin}
 
-	db, err := sql.Open("pgx", dsn)
+	// Ruling 4.3: the small bounded pool. poolConfig is pure; NewWithConfig
+	// is where the child actually connects (and refuses loudly, exit 1, if
+	// it cannot — no silent empty-connect). The loop below stays strictly
+	// serial; the pool is the CONNECTION layer only — resilience, not
+	// concurrency.
+	ctx := context.Background()
+	cfg, err := poolConfig(dsn)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "belay-db-pg: open:", err)
+		fmt.Fprintln(os.Stderr, "belay-db-pg: parse DSN:", err)
 		os.Exit(1)
 	}
-	// One connection is the whole process's model for 3a: the loop is serial.
-	// The small bounded pool (pgxpool, ruling 4.3 — sized for the serialized
-	// serve, for resilience not throughput) lands in increment 3c.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	defer db.Close()
-	if err := initSchema(db, *seed); err != nil {
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "belay-db-pg: connect:", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+	// The DDL/seed path runs ONCE at startup, on the pool; every op
+	// thereafter serves through the same pool.
+	if err := initSchema(ctx, pool, *seed); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db-pg: initialize:", err)
 		os.Exit(1)
 	}
 
 	respond := func(req dbproto.Request) dbproto.Response {
-		return dispatch(db, req, dp)
+		return dispatch(ctx, pool, req, dp)
 	}
 	runLoop(bufio.NewReaderSize(os.Stdin, 64<<10), bufio.NewWriter(os.Stdout), respond)
 }
@@ -373,9 +450,12 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 // initSchema creates the schema idempotently at first connection and seeds
 // the same ten deterministic rows as the sqlite child (same ownerSchool/mix
 // permutation, same BELAY_DB_SEED) on an empty table, so a fresh Postgres
-// reproduces ScratchDB byte-for-byte.
-func initSchema(db *sql.DB, seed int64) error {
-	if _, err := db.Exec(tableDDL); err != nil {
+// reproduces ScratchDB byte-for-byte. It runs ONCE at startup on the pool
+// (increment 3c): the DDL is a startup fact, not a per-op cost, and the pool
+// serves every op thereafter. pgx auto-caches statements, so the seed loop
+// execs directly — no explicit Prepare.
+func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64) error {
+	if _, err := pool.Exec(ctx, tableDDL); err != nil {
 		return err
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2
@@ -383,11 +463,11 @@ func initSchema(db *sql.DB, seed int64) error {
 	// schema) and backfill rows that predate it with the migration wall
 	// time. A fresh database backfills nothing (no rows yet) and the seed
 	// inserts stamp each row explicitly below.
-	if err := ensureCreatedAt(db); err != nil {
+	if err := ensureCreatedAt(ctx, pool); err != nil {
 		return err
 	}
 	var n int64
-	if err := db.QueryRow("SELECT COUNT(*) FROM students").Scan(&n); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM students").Scan(&n); err != nil {
 		return err
 	}
 	if n != 0 {
@@ -397,27 +477,22 @@ func initSchema(db *sql.DB, seed int64) error {
 	// its logical clock). One stamp for the seed batch keeps the demo rows
 	// in a single creation window; the foreign's own clock is the authority.
 	createdAt := time.Now().UnixMilli()
-	tx, err := db.Begin()
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	stmt, err := tx.Prepare(insertSQL)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	defer tx.Rollback(ctx)
 	for id := int64(1); id <= 10; id++ {
 		owner, school := ownerSchool(id)
 		raw, err := json.Marshal(seedFields(seed, id))
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.Exec(id, owner, school, string(raw), createdAt); err != nil {
+		if _, err := tx.Exec(ctx, insertSQL, id, owner, school, string(raw), createdAt); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return tx.Commit(ctx)
 }
 
 // ensureCreatedAt adds the R2 created_at column to a pre-existing database
@@ -425,17 +500,17 @@ func initSchema(db *sql.DB, seed int64) error {
 // makes the ALTER idempotent (the sqlite twin matches the duplicate-column
 // error instead). The backfill stamps the migration wall time on legacy rows
 // (created_at = 0); a re-run finds none.
-func ensureCreatedAt(db *sql.DB) error {
-	if _, err := db.Exec(createdAtColumnDDL); err != nil {
+func ensureCreatedAt(ctx context.Context, pool *pgxpool.Pool) error {
+	if _, err := pool.Exec(ctx, createdAtColumnDDL); err != nil {
 		return err
 	}
-	if _, err := db.Exec("UPDATE students SET created_at = $1 WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE students SET created_at = $1 WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	return nil
 }
 
-func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
+func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp dataPlane) dbproto.Response {
 	resp := dbproto.Response{ID: req.ID}
 	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
 	// a v1 claim outside local) is a refusal; the foreign never falls back to
@@ -457,7 +532,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRow)
 		}
-		row, found, sqlText, err := queryOne(db, "id = $1", []any{req.RowID})
+		row, found, sqlText, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpRows:
 		if dp.attested() {
@@ -466,7 +541,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRows)
 		}
-		rows, sqlText, err := queryMany(db, "", nil)
+		rows, sqlText, err := queryMany(ctx, pool, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCount:
 		if dp.attested() {
@@ -475,14 +550,14 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpCount)
 		}
-		count, sqlText, err := queryCount(db, "", nil)
+		count, sqlText, err := queryCount(ctx, pool, "", nil)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpRowsFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
-		rows, sqlText, err := queryMany(db, where, args)
+		rows, sqlText, err := queryMany(ctx, pool, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
@@ -500,7 +575,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			where = where + " AND " + sinceClause
 		}
 		args = append(args, req.Since)
-		rows, sqlText, err := queryMany(db, where, args)
+		rows, sqlText, err := queryMany(ctx, pool, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -508,10 +583,10 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			count := int64(0)
 			return fillCount(resp, &count, "", nil)
 		}
-		count, sqlText, err := queryCount(db, where, args)
+		count, sqlText, err := queryCount(ctx, pool, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
-		value, empty, bad, sqlText, err := queryAggregate(db, req.Scope, nowMS, req.Op, req.Field)
+		value, empty, bad, sqlText, err := queryAggregate(ctx, pool, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -519,14 +594,14 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			return fill(resp, nil, false, "", nil)
 		}
 		where, args = combine("id = $1", req.RowID, where, args)
-		row, found, sqlText, err := queryOne(db, where, args)
+		row, found, sqlText, err := queryOne(ctx, pool, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpUpdateFor:
-		return updateFor(db, resp, req, nowMS)
+		return updateFor(ctx, pool, resp, req, nowMS)
 	case dbproto.OpInsertFor:
-		return insertFor(db, resp, req, nowMS)
+		return insertFor(ctx, pool, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
-		return deleteFor(db, resp, req, nowMS)
+		return deleteFor(ctx, pool, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -734,9 +809,9 @@ func countSQL(where string) string {
 	return q
 }
 
-func queryMany(db *sql.DB, where string, args []any) ([]dbproto.Row, string, error) {
+func queryMany(ctx context.Context, pool *pgxpool.Pool, where string, args []any) ([]dbproto.Row, string, error) {
 	sqlText := selectSQL(where)
-	rows, err := db.Query(sqlText, args...)
+	rows, err := pool.Query(ctx, sqlText, args...)
 	if err != nil {
 		return nil, sqlText, err
 	}
@@ -752,11 +827,11 @@ func queryMany(db *sql.DB, where string, args []any) ([]dbproto.Row, string, err
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(db *sql.DB, where string, args []any) (*dbproto.Row, bool, string, error) {
+func queryOne(ctx context.Context, pool *pgxpool.Pool, where string, args []any) (*dbproto.Row, bool, string, error) {
 	sqlText := selectSQL(where)
-	row := db.QueryRow(sqlText, args...)
+	row := pool.QueryRow(ctx, sqlText, args...)
 	wr, err := scanRow(row)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, sqlText, nil
 	}
 	if err != nil {
@@ -765,10 +840,10 @@ func queryOne(db *sql.DB, where string, args []any) (*dbproto.Row, bool, string,
 	return wr, true, sqlText, nil
 }
 
-func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
+func queryCount(ctx context.Context, pool *pgxpool.Pool, where string, args []any) (*int64, string, error) {
 	sqlText := countSQL(where)
 	var n int64
-	if err := db.QueryRow(sqlText, args...).Scan(&n); err != nil {
+	if err := pool.QueryRow(ctx, sqlText, args...).Scan(&n); err != nil {
 		return nil, sqlText, err
 	}
 	return &n, sqlText, nil
@@ -808,12 +883,12 @@ func sinceSQL(n int) string {
 // see a row outside the scope. The FIELD is never interpolated into SQL: the
 // row's `fields` JSONB column is folded in Go, so a bad field is reported as
 // BadField and fails closed at the verb layer.
-func queryAggregate(db *sql.DB, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(ctx context.Context, pool *pgxpool.Pool, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
 	}
-	rows, sqlText, err := queryMany(db, where, args)
+	rows, sqlText, err := queryMany(ctx, pool, where, args)
 	if err != nil {
 		return nil, false, "", sqlText, err
 	}
@@ -881,7 +956,7 @@ func rowIDText(row *dbproto.Row) string {
 	return "?"
 }
 
-// rowScanner is the *sql.Row / *sql.Rows intersection Scan needs.
+// rowScanner is the *pgx.Row / pgx.Rows intersection Scan needs.
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -908,7 +983,7 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -917,7 +992,7 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	}
 	// Identity columns are pinned: an update that tries to change owner or
 	// school is a denial, matching ScratchDB.Update's provider guard.
-	existing, found, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	existing, found, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -964,22 +1039,19 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	sqlText := updateSQLText(where)
 	sqlArgs := []any{string(raw), req.RowID}
 	sqlArgs = append(sqlArgs, args...)
-	res, err := db.Exec(sqlText, sqlArgs...)
+	tag, err := pool.Exec(ctx, sqlText, sqlArgs...)
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		resp.Error = err.Error()
-		return resp
-	}
+	// pgx v5's CommandTag carries the affected count without an error.
+	affected := tag.RowsAffected()
 	if affected == 0 {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	updated, _, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	updated, _, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1003,7 +1075,7 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 // own writes). The read-back re-applies the rowVisible belt before returning
 // the row, so a bug that widened the scope cannot hand back a row the scope
 // must not see.
-func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func insertFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -1026,32 +1098,34 @@ func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		resp.Error = err.Error()
 		return resp
 	}
-	// The child is one connection and the loop serial, so two inserts cannot
-	// race; the transaction still keeps the MAX(id)+1 read and the write
-	// atomic as a matter of course rather than as the only correctness line.
-	tx, err := db.Begin()
+	// The loop is serial (one request at a time), so two inserts cannot
+	// race — the pool exists for connection resilience, not concurrency
+	// (ruling 4.3); the transaction still keeps the MAX(id)+1 read and the
+	// write atomic as a matter of course rather than as the only
+	// correctness line.
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	defer tx.Rollback()
+	defer tx.Rollback(ctx)
 	var newID int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	if _, err := tx.Exec(insertSQL, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
+	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
 	// Re-read the stamped row and return it. rowVisible is the belt: even
 	// though the insert stamped the scope's own identity, a foreign bug cannot
 	// hand back a row the scope must not see.
-	inserted, found, _, err := queryOne(db, "id = $1", []any{newID})
+	inserted, found, _, err := queryOne(ctx, pool, "id = $1", []any{newID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1068,14 +1142,14 @@ func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	return resp
 }
 
-func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func deleteFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	existing, found, _, err := queryOne(db, "id = $1", []any{req.RowID})
+	existing, found, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1088,16 +1162,12 @@ func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	sqlText := deleteSQLText(where)
 	sqlArgs := []any{req.RowID}
 	sqlArgs = append(sqlArgs, args...)
-	res, err := db.Exec(sqlText, sqlArgs...)
+	tag, err := pool.Exec(ctx, sqlText, sqlArgs...)
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		resp.Error = err.Error()
-		return resp
-	}
+	affected := tag.RowsAffected()
 	resp.OK = true
 	resp.Denied = affected == 0
 	resp.SQL = sqlText

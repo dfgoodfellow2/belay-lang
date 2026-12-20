@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
@@ -67,6 +69,50 @@ func TestResolveDSN(t *testing.T) {
 	t.Setenv("BELAY_DB_DSN", "")
 	if got := resolveDSN(""); got != "" {
 		t.Fatalf("resolveDSN(nothing) = %q, want empty (the refusal trigger)", got)
+	}
+}
+
+// TestPoolConfigPinsRuling43 pins the pool sizing as a pure fact (no server:
+// ParseConfig connects nothing). Ruling 4.3 — spec §1.3 — sizes the pool for
+// the SERIALIZED serve: reconnection resilience, not concurrency. The values
+// are the header's contract: MaxConns 4 (bounded small — warm spares, not a
+// worker pool), MinConns 1 (one warm connection for reconnection warmth),
+// MaxConnLifetime 30m and MaxConnIdleTime 5m (a silently-dead connection
+// cannot outlive the bounds), HealthCheckPeriod 1m (the built-in
+// reconnection heartbeat). The request loop stays serial in v1; the
+// concurrency arc re-opens pool sizing — this test pins the v1 sizing.
+func TestPoolConfigPinsRuling43(t *testing.T) {
+	cfg, err := poolConfig("postgres://u:p@localhost:5432/belay")
+	if err != nil {
+		t.Fatalf("poolConfig: %v", err)
+	}
+	if cfg.MaxConns != poolMaxConns {
+		t.Fatalf("MaxConns = %d, want %d (bounded small)", cfg.MaxConns, poolMaxConns)
+	}
+	if cfg.MinConns != poolMinConns {
+		t.Fatalf("MinConns = %d, want %d (reconnection warmth)", cfg.MinConns, poolMinConns)
+	}
+	if cfg.MaxConnLifetime != poolMaxConnLifetime {
+		t.Fatalf("MaxConnLifetime = %v, want %v", cfg.MaxConnLifetime, poolMaxConnLifetime)
+	}
+	if cfg.MaxConnIdleTime != poolMaxConnIdleTime {
+		t.Fatalf("MaxConnIdleTime = %v, want %v", cfg.MaxConnIdleTime, poolMaxConnIdleTime)
+	}
+	if cfg.HealthCheckPeriod != poolHealthCheckPeriod {
+		t.Fatalf("HealthCheckPeriod = %v, want %v", cfg.HealthCheckPeriod, poolHealthCheckPeriod)
+	}
+	// The literals, not just the constants, are the pinned facts: if a later
+	// edit moves a constant, this asserts which values v1 actually ships.
+	if cfg.MaxConns != 4 || cfg.MinConns != 1 {
+		t.Fatalf("pool = %d/%d conns, want the ruling-4.3 4 max / 1 min", cfg.MaxConns, cfg.MinConns)
+	}
+	if cfg.MaxConnLifetime != 30*time.Minute || cfg.MaxConnIdleTime != 5*time.Minute || cfg.HealthCheckPeriod != time.Minute {
+		t.Fatalf("pool lifetimes = (%v, %v, %v), want (30m, 5m, 1m)", cfg.MaxConnLifetime, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
+	}
+
+	// An unparseable DSN is a loud failure, never a half-configured pool.
+	if _, err := poolConfig("not a dsn"); err == nil {
+		t.Fatal("poolConfig(garbage) = nil error, want a parse refusal")
 	}
 }
 
@@ -130,11 +176,11 @@ func decodeAll(t *testing.T, lines []string) []dbproto.Response {
 // the child keeps serving.
 func TestRunLoopHealthCloseUnknown(t *testing.T) {
 	seen := []dbproto.Request(nil)
-	// health and unknown-op never touch SQL, so a nil *sql.DB is safe here;
-	// the real dispatch answers, exactly as main wires it.
+	// health and unknown-op never touch SQL, so a nil *pgxpool.Pool is safe
+	// here; the real dispatch answers, exactly as main wires it.
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
-		return dispatch(nil, req, dataPlane{})
+		return dispatch(context.Background(), nil, req, dataPlane{})
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"health"}`,
@@ -165,20 +211,20 @@ func TestRunLoopHealthCloseUnknown(t *testing.T) {
 }
 
 // TestRunLoopRefusalsBeforeSQL pins the 3b gates in-process with no database
-// at all (a nil *sql.DB): the raw unscoped ops are refused with the --admin
+// at all (a nil *pgxpool.Pool): the raw unscoped ops are refused with the --admin
 // diagnostic, a scoped op without a scope claim is refused by verifyScope, a
 // v2 claim in a keyless tier is refused with E_KEY, a v1 claim in an attested
 // tier is refused by the downgrade rule — and the paths that do not refuse
 // (an out-of-scope-kind read, a read-scope write) answer without touching SQL,
-// so every frame this test sends is safe over a nil db. An invalid frame
+// so every frame this test sends is safe over a nil pool. An invalid frame
 // decodes as a protocol error throughout.
 func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	seen := []dbproto.Request(nil)
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
-		// nil db: anything that reached SQL would panic; the gates must fire
+		// nil pool: anything that reached SQL would panic; the gates must fire
 		// before that for every op this test sends.
-		return dispatch(nil, req, dataPlane{})
+		return dispatch(context.Background(), nil, req, dataPlane{})
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"row","row_id":1}`,
