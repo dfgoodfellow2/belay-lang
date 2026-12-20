@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3505** occurrences (Go comments and docs)
+- Citations: **3509** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -33,8 +33,8 @@ specification, and it is never hand-edited: change the source and run
 | Trust arc (TR) | 5 | 201 | 5 |
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
-| Design decisions (D) | 24 | 131 | 0 |
-| **Total** | **151** | **3505** | **100** |
+| Design decisions (D) | 24 | 135 | 0 |
+| **Total** | **151** | **3509** | **100** |
 
 ## Index
 
@@ -2284,6 +2284,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
+- `backend/parity_test.go`: 52, 58, 967, 989
 - `backend/serve_test.go`: 15
 - `cmd/belay/run.go`: 824
 - `cmd/belay/run_route_test.go`: 35
