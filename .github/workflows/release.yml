@@ -15,9 +15,13 @@
 # Honest caveats — state, not aspiration:
 #
 # (a) z3 is NOT bundled in any release artifact. The proof door needs z3 on the
-#     host (apt install z3 / brew install z3). The release notes template below
-#     says it in the same breath as the download links, so the installer's
-#     success can never quietly imply proof coverage.
+#     host (apt install z3 / brew install z3). The smoke jobs install it on
+#     their own runners — apt with the z3community PPA fallback (the ci.yml
+#     pattern), brew, choco — so `belay test`'s proof fixtures get their real
+#     verdicts in the smoke evidence. Users' hosts still install z3 by hand;
+#     the release notes template below says it in the same breath as the
+#     download links, so the installer's success can never quietly imply proof
+#     coverage.
 # (b) The repository is private until the flip. Tags pushed before the flip
 #     still produce releases, but install.sh downloads from GitHub Releases
 #     and only works publicly — pre-flip runs are rehearsal, not delivery.
@@ -91,8 +95,12 @@ jobs:
   # evidence (see the header): `belay check` on the pinned showcase fixture,
   # then `belay test` over the red-team corpus. A red smoke blocks the release.
   #
-  # The corpus is committed (testdata/redteam), so a checkout feeds it — the
-  # runner is ephemeral and provisions nothing beyond the checkout.
+  # The corpus is committed (testdata/redteam), so a checkout feeds it. The
+  # runner is ephemeral and provisions one thing beyond the checkout: z3, the
+  # proof door's solver. Without it the proof fixtures degrade to UNKNOWN / ok
+  # and 8 pinned fixtures go red — the v0.1.1 smoke failure, fixed by the
+  # install steps below (the same reason ci.yml and verdict-diff.yml install
+  # z3). Runners are ephemeral; z3 is installed fresh on every run.
   # ---------------------------------------------------------------------------
   smoke:
     name: smoke ${{ matrix.os }} — the supported-systems evidence
@@ -121,6 +129,44 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.artifact }}
+
+      # The proof door's solver, one install per runner OS. The corpus's proof
+      # fixtures are the only z3 consumers in the smoke's `belay test`; without
+      # the solver they report UNKNOWN / ok instead of their pinned verdicts
+      # (8 fixtures — the v0.1.1 smoke failure). Each step ends with a
+      # `z3 --version` check so a bad install fails here, loudly, before the
+      # verdicts run.
+      - name: Install z3 (ubuntu — apt, with the z3community PPA fallback)
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          sudo apt-get update
+          if ! sudo apt-get install -y z3; then
+            echo "z3 not in the distro repos — adding the z3 community PPA and retrying"
+            sudo apt-get install -y software-properties-common
+            sudo add-apt-repository -y ppa:z3community/z3
+            sudo apt-get update
+            sudo apt-get install -y z3
+          fi
+          z3 --version
+
+      - name: Install z3 (macos — brew)
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          brew install z3
+          z3 --version
+
+      # windows: `choco install z3` — the community Chocolatey package
+      # (chocolatey.org/packages/z3) is approved/trusted, tracks the official
+      # Z3Prover GitHub release zips, and shims z3.exe onto PATH, so the smoke
+      # runs the full corpus, proof fixtures included, like the other runners.
+      - name: Install z3 (windows — choco)
+        if: runner.os == 'Windows'
+        run: |
+          set -eu
+          choco install z3 -y --no-progress
+          z3 --version
 
       - name: belay check — the fixture boots and checks on this platform
         run: |
