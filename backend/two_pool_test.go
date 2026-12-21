@@ -404,6 +404,9 @@ func buildRuntimeHarness(t *testing.T, harnessC, name string, extra ...string) s
 		{"runtime.c", source},
 		{"foreign.c", foreign},
 		{"session.c", sessionSource},
+		// The body-binder arc: Build links body_bind.c into every binary, so
+		// this harness mirrors the same translation unit set.
+		{"body_bind.c", bodyBindSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
@@ -417,7 +420,7 @@ func buildRuntimeHarness(t *testing.T, harnessC, name string, extra ...string) s
 	args := []string{"-std=c11", "-O2", "-I", "vendor"}
 	args = append(args, extra...)
 	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c",
-		"session.c", "vendor/monocypher.c")
+		"session.c", "body_bind.c", "vendor/monocypher.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {

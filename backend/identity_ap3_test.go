@@ -143,6 +143,10 @@ static int mode_freshness(void) {
     entry.accepts_guest = 0;
     entry.handler = fresh_handler;
     entry.fresh_window = 2000;
+    /* The body-binder arc's trailing member: a field-by-field hand-built
+     * entry is not zero-filled, so the dispatcher's body-schema read needs
+     * the explicit NULL a positional initializer would zero-fill. */
+    entry.body_schema = NULL;
 
     row = mkrow("Student", "s1", 9, bel_now_millis(&G));
     tok = bel_rt_session_mint(st, &row);

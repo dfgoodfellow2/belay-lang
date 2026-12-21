@@ -59,17 +59,33 @@ type routeEmit struct {
 	needsPrincipal bool
 	acceptsGuest   bool
 	freshWindow    int64
+	// bodySchema is the route's declared JSON request body schema table
+	// (nil for a route that declares none). It is set only by the gated
+	// derivation (deriveRoutePlanBody); the landed derivation refuses a body
+	// route with E_BUILD, so no plan it produces ever carries one.
+	bodySchema *bodySchemaEmit
 }
 
 // routePlan is the whole program's route emission, in declaration order.
 type routePlan struct {
 	routes []routeEmit
+	// bodies is the program's body-schema tables in dependency order (a
+	// referenced schema is emitted before its referent; the checker refuses
+	// recursion, so the graph is a finite DAG). Nil for a plan the landed
+	// derivation built — no body route can be in it.
+	bodies []*bodySchemaEmit
 }
 
 // deriveRoutePlan builds the emission plan from prog.Routes. A route that
 // declares a JSON request body is refused: the landed dispatch surface binds
 // path parameters only, and the compiled tier has no C JSON body binder. That
 // is an honest chain-position refusal, not a silent omission of the route.
+//
+// The body-binder arc (increment 1) lands the machinery WITHOUT the flip: the
+// schema-table emission and the runtime parser exist, but the E_BUILD refusal
+// stays until increment 2 wires the error parity and flips the tests. The
+// gated derivation is deriveRoutePlanBody — a test-visible entry point, so
+// the machinery is exercisable without changing any program's behavior.
 func deriveRoutePlan(prog *interp.Program) (*routePlan, error) {
 	rp := &routePlan{}
 	used := make(map[string]bool, len(prog.Routes))
@@ -119,6 +135,242 @@ func deriveRoutePlan(prog *interp.Program) (*routePlan, error) {
 		rp.routes = append(rp.routes, re)
 	}
 	return rp, nil
+}
+
+// bodyTypeEmit is one declared body-field type as the C table spells it: a
+// type tag plus, for Decimal the scale, for List the element type, and for a
+// named body reference the referenced schema's table. Taint is deliberately
+// absent: the checker discharges it statically, so a `Tainted<String>` leaf
+// and a plain string leaf differ only in which tag the emitter spells
+// (BEL_BODY_STRING versus the backstop BEL_BODY_CSTRING the checker never
+// lets a checked program produce).
+type bodyTypeEmit struct {
+	tag   string
+	scale int
+	elem  *bodyTypeEmit
+	ref   *bodySchemaEmit
+}
+
+// bodyFieldEmit is one declared body field: its name and its type node.
+type bodyFieldEmit struct {
+	name string
+	t    *bodyTypeEmit
+}
+
+// bodySchemaEmit is one named body schema's emission: the record's declared
+// type name and its fields in declaration order.
+type bodySchemaEmit struct {
+	name   string
+	cname  string
+	fields []bodyFieldEmit
+}
+
+// deriveRoutePlanBody is the body-binder arc's gated derivation: the same
+// plan deriveRoutePlan builds, plus the body-schema tables for routes that
+// declare a JSON request body. It is test-visible in increment 1 and is
+// deliberately NOT what EmitProgram calls — the E_BUILD refusal in
+// deriveRoutePlan stays until increment 2 wires the error parity and flips
+// the tests, so no program's behavior changes in this increment.
+func deriveRoutePlanBody(prog *interp.Program) (*routePlan, error) {
+	rp := &routePlan{}
+	used := make(map[string]bool, len(prog.Routes))
+	schemas := make(map[string]*bodySchemaEmit)
+	var order []*bodySchemaEmit
+	building := make(map[string]bool)
+
+	// ensureSchema resolves one named body schema, post-order: a referenced
+	// schema is built (and ordered) before its referent, so the emitted DAG
+	// lays out dependents after their dependencies. A cycle is impossible
+	// after the checker (walkBodyRefs refuses it); a hand-built program
+	// presenting one is refused fail-closed.
+	var ensureSchema func(name string, line, col int) (*bodySchemaEmit, error)
+	ensureSchema = func(name string, line, col int) (*bodySchemaEmit, error) {
+		if s, ok := schemas[name]; ok {
+			return s, nil
+		}
+		if building[name] {
+			return nil, belayerr.Build(line, col,
+				"recursive body schema: `"+name+"` contains itself",
+				"the checker refuses recursive body schemas; this program reached the backend without one",
+				"remove the cycle from the `body` declarations")
+		}
+		building[name] = true
+		defer delete(building, name)
+		decl := prog.Bodies[name]
+		if decl == nil {
+			return nil, belayerr.Build(line, col,
+				"`"+name+"` is not a declared body schema",
+				"the route table lowers `prog.Bodies`; a miss is impossible after the checker",
+				"declare `body "+name+" { ... }`")
+		}
+		s := &bodySchemaEmit{name: name, cname: "bel_body_s_" + cIdent(name)}
+		for _, f := range decl.Fields {
+			bt, err := ensureBodyType(prog, f.Type, f.Taint, line, col, ensureSchema)
+			if err != nil {
+				return nil, err
+			}
+			s.fields = append(s.fields, bodyFieldEmit{name: f.Name, t: bt})
+		}
+		schemas[name] = s
+		order = append(order, s)
+		return s, nil
+	}
+
+	for i, rt := range prog.Routes {
+		if rt == nil || rt.Fn == nil {
+			continue
+		}
+		base := "route_" + cIdent(rt.Fn.Name)
+		body := base
+		for n := 2; used[body]; n++ {
+			body = base + "_" + strconv.Itoa(n)
+		}
+		used[body] = true
+
+		re := routeEmit{
+			route:          rt,
+			bodyCName:      body,
+			handlerCName:   "route_h" + strconv.Itoa(i),
+			needsPrincipal: len(interp.RoutePrincipalNeeds(rt)) > 0,
+			acceptsGuest:   interp.RouteAcceptsGuestSession(rt),
+		}
+		if w, ok := interp.RouteFreshWindow(rt); ok {
+			re.freshWindow = w
+		}
+		if rt.BodyType != nil {
+			// A miss is impossible after the checker (routeBodyParams types
+			// the synthetic `body` parameter with a declared schema name);
+			// the fail-closed E_BUILD stays for a hand-built program.
+			if rt.BodyType.Kind != syntax.TypeName || len(rt.BodyType.Args) != 0 {
+				return nil, belayerr.Build(rt.Fn.Line, rt.Fn.Col,
+					"route `"+rt.Label()+"` declares `"+rt.BodyType.String()+"` as its body",
+					"a route attaches one nominal body: `body NewClaim`")
+			}
+			bs, err := ensureSchema(rt.BodyType.Name, rt.Fn.Line, rt.Fn.Col)
+			if err != nil {
+				return nil, err
+			}
+			re.bodySchema = bs
+		}
+		for _, p := range rt.Fn.Params {
+			// The synthetic `body` parameter is a separate namespace, not a
+			// request parameter: it never participates in path binding and
+			// is not emitted as a bel_route_param. The dispatcher appends
+			// the bound record as the LAST parameter, in the position the
+			// synthetic append in interp/program.go puts it.
+			if p.Name == "body" && rt.BodyType != nil {
+				continue
+			}
+			pe, err := deriveRouteParam(prog, rt, p)
+			if err != nil {
+				return nil, err
+			}
+			re.params = append(re.params, pe)
+		}
+		rp.routes = append(rp.routes, re)
+	}
+	rp.bodies = order
+	return rp, nil
+}
+
+// ensureBodyType lowers one declared body field's type to the C table's type
+// node. The admitted shapes are the checker's (check/bodydecl.go
+// validateBodyField): Tainted<String>, Int, Bool, Decimal<scale>, List<E> of
+// those or a named body reference, and a named body reference. Anything else
+// is a fail-closed E_BUILD — unreachable after the checker. line/col name the
+// declaration site the diagnostic should point at (a body schema's fields
+// carry no positions of their own).
+func ensureBodyType(prog *interp.Program, t *syntax.Type, fieldTaint bool,
+	line, col int,
+	ensureSchema func(name string, line, col int) (*bodySchemaEmit, error)) (*bodyTypeEmit, error) {
+	if t == nil {
+		return nil, belayerr.Build(line, col,
+			"body field has no declared type",
+			"the checker refuses an untyped field; this program reached the backend without one")
+	}
+	// Taint is a checker fact: the wrapper is unwrapped, and a String leaf
+	// carries its taint through the field modifier or the wrapper spelling —
+	// the same fact validateBodyField and bindBodyValue read.
+	tainted := fieldTaint
+	for t.Kind == syntax.TypeName && t.Name == "Tainted" && len(t.Args) == 1 {
+		tainted = true
+		t = t.Args[0]
+	}
+	if t.Kind != syntax.TypeName {
+		return nil, belayerr.Build(line, col,
+			"body field type `"+t.String()+"` is not JSON-representable",
+			"a body field is Tainted<String>, Int, Bool, Decimal<scale>, List<...>, or a named body reference")
+	}
+	switch t.Name {
+	case "String":
+		if tainted {
+			return &bodyTypeEmit{tag: "BEL_BODY_STRING"}, nil
+		}
+		// The checker refuses a clean String leaf, so a checked program
+		// never lands here; the backstop tag keeps a hand-built table as
+		// honest as the interpreter's own refusal.
+		return &bodyTypeEmit{tag: "BEL_BODY_CSTRING"}, nil
+	case "Int":
+		return &bodyTypeEmit{tag: "BEL_BODY_INT"}, nil
+	case "Bool":
+		return &bodyTypeEmit{tag: "BEL_BODY_BOOL"}, nil
+	case "Decimal":
+		if len(t.Args) != 1 {
+			return nil, belayerr.Build(line, col,
+				"body field type `"+t.String()+"` is malformed",
+				"a Decimal field is `Decimal<scale>` with a non-negative integer scale")
+		}
+		scale, ok := decimalScaleEmitArg(t.Args[0])
+		if !ok {
+			return nil, belayerr.Build(line, col,
+				"body field type `"+t.String()+"` has a malformed scale",
+				"a Decimal field is `Decimal<scale>` with a non-negative integer scale")
+		}
+		return &bodyTypeEmit{tag: "BEL_BODY_DECIMAL", scale: scale}, nil
+	case "List":
+		if len(t.Args) != 1 {
+			return nil, belayerr.Build(line, col,
+				"body field type `"+t.String()+"` is malformed",
+				"a list field is `List<E>` with exactly one element type")
+		}
+		elem, err := ensureBodyType(prog, t.Args[0], false, line, col, ensureSchema)
+		if err != nil {
+			return nil, err
+		}
+		if elem.tag == "BEL_BODY_LIST" {
+			return nil, belayerr.Build(line, col,
+				"body field type `"+t.String()+"` nests arrays",
+				"nested arrays are not part of v1; use a named body for structured elements")
+		}
+		return &bodyTypeEmit{tag: "BEL_BODY_LIST", elem: elem}, nil
+	}
+	if len(t.Args) != 0 {
+		return nil, belayerr.Build(line, col,
+			"body field type `"+t.String()+"` is not JSON-representable",
+			"a body field is Tainted<String>, Int, Bool, Decimal<scale>, List<...>, or a named body reference")
+	}
+	ref, err := ensureSchema(t.Name, line, col)
+	if err != nil {
+		return nil, err
+	}
+	return &bodyTypeEmit{tag: "BEL_BODY_RECORD", ref: ref}, nil
+}
+
+// decimalScaleEmitArg reads a Decimal<scale> argument the way
+// interp.decimalScaleArg does (the literal text, an integer, non-negative).
+func decimalScaleEmitArg(t *syntax.Type) (int, bool) {
+	if t == nil {
+		return 0, false
+	}
+	lit := t.String()
+	if t.Kind == syntax.TypeLiteral {
+		lit = t.Lit
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(lit))
+	if err != nil || n < 0 || n > 18 {
+		return 0, false
+	}
+	return n, true
 }
 
 // deriveRouteParam classifies one declared route parameter the same way the
@@ -192,11 +444,86 @@ func routeBodyFns(rp *routePlan) []*interp.Func {
 	return out
 }
 
+// emitBodySchemaTables writes the body-schema tables above the route table:
+// forward declarations for every schema instance (a named reference may point
+// at a schema laid out later), the per-field type nodes, the field arrays, and
+// the schema instances. The layout is deterministic from the checked program,
+// and every reference has a definition or a forward declaration above it.
+func emitBodySchemaTables(w *strings.Builder, bodies []*bodySchemaEmit) {
+	if len(bodies) == 0 {
+		return
+	}
+	for _, bs := range bodies {
+		w.WriteString("static const bel_body_schema " + bs.cname + ";\n")
+	}
+	w.WriteString("\n")
+	used := make(map[string]bool)
+	tnode := func(base string) string {
+		name := base
+		for n := 2; used[name]; n++ {
+			name = base + "_" + strconv.Itoa(n)
+		}
+		used[name] = true
+		return name
+	}
+	var emitType func(prefix string, t *bodyTypeEmit)
+	emitType = func(prefix string, t *bodyTypeEmit) {
+		switch t.tag {
+		case "BEL_BODY_LIST":
+			emitType(prefix+"_e", t.elem)
+			w.WriteString("static const bel_body_type " + prefix + " = { " +
+				t.tag + ", 0, &" + prefix + "_e" + ", NULL };\n")
+		case "BEL_BODY_RECORD":
+			w.WriteString("static const bel_body_type " + prefix + " = { " +
+				t.tag + ", 0, NULL, &" + t.ref.cname + " };\n")
+		default:
+			scale := ", NULL, NULL };\n"
+			if t.tag == "BEL_BODY_DECIMAL" {
+				w.WriteString("static const bel_body_type " + prefix + " = { " +
+					t.tag + ", " + strconv.Itoa(t.scale) + scale)
+				return
+			}
+			w.WriteString("static const bel_body_type " + prefix + " = { " +
+				t.tag + ", 0" + scale)
+		}
+	}
+	for _, bs := range bodies {
+		for _, f := range bs.fields {
+			emitType(tnode("bel_body_ty_"+bs.cname+"_"+cIdent(f.name)), f.t)
+		}
+	}
+	w.WriteString("\n")
+	for _, bs := range bodies {
+		if len(bs.fields) == 0 {
+			continue
+		}
+		w.WriteString("static const bel_body_field bel_body_f_" + bs.cname + "[] = {\n")
+		for _, f := range bs.fields {
+			w.WriteString("  {" + cString(f.name) + ", &bel_body_ty_" + bs.cname + "_" +
+				cIdent(f.name) + "},\n")
+		}
+		w.WriteString("};\n")
+	}
+	w.WriteString("\n")
+	for _, bs := range bodies {
+		n := len(bs.fields)
+		fields := "NULL"
+		if n > 0 {
+			fields = "bel_body_f_" + bs.cname
+		}
+		w.WriteString("static const bel_body_schema " + bs.cname + " = { " +
+			cString(bs.name) + ", " + fields + ", " + strconv.Itoa(n) + " };\n")
+	}
+	w.WriteString("\n")
+}
+
 // emitRouteWrappersAndTable writes the dispatch wrappers, the per-route
 // parameter arrays, and the route entry array. Definitions are ordered so every
-// reference has a definition above it: wrappers call the emitted bodies, and
-// the table names the wrappers.
+// reference has a definition above it: the body-schema tables, then the
+// wrappers (which call the emitted bodies), then the table (which names the
+// wrappers and the body schemas).
 func emitRouteWrappersAndTable(w *strings.Builder, rp *routePlan) {
+	emitBodySchemaTables(w, rp.bodies)
 	for i := range rp.routes {
 		re := &rp.routes[i]
 		if len(re.params) == 0 {
@@ -266,7 +593,16 @@ func emitRouteWrappersAndTable(w *strings.Builder, rp *routePlan) {
 		w.WriteString("  {" + cString(re.route.Method) + ", " + cString(re.route.Path) + ", " +
 			cString(re.route.Label()) + ", " + params + ", " + strconv.Itoa(len(re.params)) + ", " +
 			strconv.Itoa(needs) + ", " + strconv.Itoa(guest) + ", " + re.handlerCName + ", " +
-			"INT64_C(" + strconv.FormatInt(re.freshWindow, 10) + ")},\n")
+			"INT64_C(" + strconv.FormatInt(re.freshWindow, 10) + ")")
+		// The body-binder arc: the declared JSON body's schema table rides
+		// last (the header appends it, so a positional hand-built table that
+		// omits it zero-fills to NULL). Only a body route spells the member,
+		// so a program without body routes emits the same entry line as
+		// before this arc.
+		if re.bodySchema != nil {
+			w.WriteString(", " + re.bodySchema.cname)
+		}
+		w.WriteString("},\n")
 	}
 	w.WriteString("};\n\n")
 }

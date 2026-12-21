@@ -1891,8 +1891,15 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
 
     /* Bind every declared parameter in declaration order. A bad typed value is
      * a client fault, never a 500. */
-    if (entry->nparams > 0) {
-        vals = (bel_val *)calloc((size_t)entry->nparams, sizeof *vals);
+    int nvals = entry->nparams;
+    if (entry->body_schema != NULL) {
+        /* The body-binder arc: the declared JSON body is the LAST parameter —
+         * the synthetic `body` binding order interp/program.go appends — so
+         * the emitted wrapper forwards it positionally. */
+        nvals += 1;
+    }
+    if (nvals > 0) {
+        vals = (bel_val *)calloc((size_t)nvals, sizeof *vals);
         if (vals == NULL) {
             set_owned_error(resp, 500, "internal");
             free(token);
@@ -1910,6 +1917,25 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
             return 0;
         }
     }
+    if (entry->body_schema != NULL) {
+        /* The schema-directed body binder (design §2). A refusal is a client
+         * fault answering the JSON-body 400 literal — the body is a separate
+         * namespace from the typed path/query parameters'
+         * `BadRequest.parameter`, never collapsed with it. The decode-level
+         * gates (415 Content-Type, 413 oversized) are that arc's increment 2;
+         * the HTTP parse layer already answers 413 for an over-cap body. */
+        bel_body_refusal br;
+        if (bel_rt_body_bind(entry->body_schema,
+                             request->body != NULL ? request->body : "",
+                             request->body_len, &vals[entry->nparams],
+                             &br) != 0) {
+            set_owned_error(resp, 400, "BadRequest.json");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    }
 
     if (entry->handler == NULL) {
         set_owned_error(resp, 500, "internal");
@@ -1918,8 +1944,15 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         free(pathbuf);
         return 0;
     }
-    outv = entry->handler(g, vals, entry->nparams);
+    outv = entry->handler(g, vals, nvals);
     map_route_value(outv, &rr);
+    /* The JSON response flag (design §1): a body-declaring route's 200 is
+     * application/json — writeRouteResult's `jsonBody = route body declared
+     * || resp.JSON`. The body declaration is a route fact the value alone
+     * cannot carry, so the dispatcher applies it here. */
+    if (entry->body_schema != NULL) {
+        rr.json = 1;
+    }
 
     /* T-2: an operator-only log reason is written to the log here and NEVER
      * enters the network body (the anti-oracle rule) — serve.go's LogReason

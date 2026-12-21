@@ -36,6 +36,15 @@ var serveSource []byte
 //go:embed runtime/session.c
 var sessionSource []byte
 
+// The body-binder arc increment 1: the schema-directed JSON body binder — a
+// separate translation unit so the request-side walk (the emitted schema
+// tables + the bounded pull parser) is audited independently of the transport
+// and the response mapping. It is compiled beside serve.c by Build and every
+// harness that mirrors Build.
+//
+//go:embed runtime/body_bind.c
+var bodyBindSource []byte
+
 // The vendored TCB additions (C3-1). These are verbatim upstream files, pinned
 // by SHA-256 in docs/VENDORED.md; they are embedded so a build needs nothing
 // outside the compiler binary. Keep the bytes byte-identical to upstream — the
@@ -80,6 +89,11 @@ func ServeSource() []byte { return serveSource }
 // canonical runtime/session.c the compiler ships and the session harness
 // compiles.
 func SessionSource() []byte { return sessionSource }
+
+// BodyBindSource returns the body-binder arc's schema-directed JSON body
+// parser translation unit — the canonical runtime/body_bind.c the compiler
+// ships beside serve.c.
+func BodyBindSource() []byte { return bodyBindSource }
 
 // VendoredFile is one vendored translation unit or header, named relative to
 // the vendored directory a build writes into (e.g. "vendor/monocypher.c").

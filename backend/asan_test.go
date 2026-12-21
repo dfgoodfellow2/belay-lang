@@ -88,6 +88,14 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 		// session substrate Build does. Omitting it would make the ASan target a
 		// different artifact than the shipped one.
 		{"session.c", sessionSource},
+		// C3-2/C3-3b: serve.c is the HTTP perimeter and the route dispatcher;
+		// Build links it (and its picohttpparser dependency) into every binary,
+		// so the sanitizer target audits the same dispatch surface — a body
+		// route's bind rides it.
+		{"serve.c", serveSource},
+		// The body-binder arc: Build links body_bind.c into every binary, so
+		// the sanitizer target audits the same translation unit set.
+		{"body_bind.c", bodyBindSource},
 		{"harness.c", []byte(harnessC)},
 	}
 	for _, f := range files {
@@ -115,7 +123,8 @@ func buildASanHarness(t *testing.T, harnessC, name string, extra ...string) stri
 	}
 	args = append(args, extra...)
 	args = append(args, "-o", bin, "harness.c", "runtime.c", "foreign.c", "scheduler.c",
-		"session.c", "vendor/monocypher.c")
+		"serve.c", "session.c", "body_bind.c", "vendor/monocypher.c",
+		"vendor/picohttpparser.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {

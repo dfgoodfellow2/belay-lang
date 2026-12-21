@@ -81,6 +81,12 @@ func Build(cSource, outPath string) error {
 	if err := os.WriteFile(filepath.Join(dir, "session.c"), sessionSource, 0o644); err != nil {
 		return err
 	}
+	// The body-binder arc: the schema-directed JSON body parser, compiled
+	// beside serve.c into every build — the route dispatcher's body binding
+	// calls it, so a build without it would not link.
+	if err := os.WriteFile(filepath.Join(dir, "body_bind.c"), bodyBindSource, 0o644); err != nil {
+		return err
+	}
 	// The vendored TCB (C3-1): verbatim upstream sources, compiled as their own
 	// translation units with the vendor directory on the include path. C3-2's
 	// serve.c is the first in-tree caller: picohttpparser is the request parser
@@ -97,7 +103,7 @@ func Build(cSource, outPath string) error {
 
 	cmd := exec.Command(cc, "-std=c11", "-O2", "-I", "vendor", "-o", absOut,
 		"main.c", "runtime.c", "foreign.c", "scheduler.c", "serve.c", "session.c",
-		"vendor/monocypher.c", "vendor/picohttpparser.c")
+		"body_bind.c", "vendor/monocypher.c", "vendor/picohttpparser.c")
 	cmd.Dir = dir
 	var output bytes.Buffer
 	cmd.Stdout = &output

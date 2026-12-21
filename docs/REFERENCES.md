@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3508** occurrences (Go comments and docs)
+- Citations: **3509** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -31,10 +31,10 @@ specification, and it is never hand-edited: change the source and run
 | Deployment transport (RUN) | 5 | 134 | 4 |
 | Trace pins (TP) | 3 | 34 | 1 |
 | Trust arc (TR) | 5 | 201 | 5 |
-| C backend and memory (C) | 3 | 41 | 2 |
+| C backend and memory (C) | 3 | 42 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 133 | 0 |
-| **Total** | **151** | **3508** | **100** |
+| **Total** | **151** | **3509** | **100** |
 
 ## Index
 
@@ -1672,7 +1672,7 @@ In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)
 Cited at:
 
 - `backend/identity_ap3_test.go`: 3
-- `backend/route_emit.go`: 106
+- `backend/route_emit.go`: 122
 - `docs/GRAMMAR.md`: 5242, 5246, 5248, 7015, 7017
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3
@@ -2115,9 +2115,10 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `backend/asan_test.go`: 9, 15, 46, 341
+- `backend/asan_body_bind_test.go`: 11
+- `backend/asan_test.go`: 9, 15, 46, 350
 - `backend/loop_host_test.go`: 23
-- `backend/serve_test.go`: 763
+- `backend/serve_test.go`: 766
 - `docs/GRAMMAR.md`: 6945
 - `docs/HISTORY.md`: 2060, 2092, 2095, 2156
 - `docs/RC-SOUNDNESS.md`: 225, 249

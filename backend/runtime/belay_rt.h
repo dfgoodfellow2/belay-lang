@@ -1552,6 +1552,129 @@ typedef struct bel_route_param {
     const char *cap_label;
 } bel_route_param;
 
+/* ------------------------------------------------------------------ */
+/* The JSON body binder (the body-binder arc): the emitted schema      */
+/* tables and the schema-directed parser                               */
+/* ------------------------------------------------------------------ */
+/* A route that declares a nominal `body` schema lowers (from the emitter) to a
+ * static body-schema table, and the runtime binds the request's JSON object
+ * AGAINST that table directly — a pull/binding walk, no intermediate DOM
+ * (design .redteam/design-body-binder-catchup.md §2). The table is the
+ * grammar: field names in declaration order, one type tag per field, and —
+ * for `List<E>` and `Decimal<scale>` — the element type and the scale. A named
+ * body reference is a pointer to that schema's table, so nested bodies walk
+ * the emitted DAG (the checker refuses recursion, so the graph is finite).
+ *
+ * TAINT IS NOT A RUNTIME FACT. The checker discharges it statically (T-1): a
+ * `Tainted<String>` leaf lowers to the same BEL_BODY_STRING tag as a plain
+ * string and binds to a plain BEL_STRING value; the only runtime trace of the
+ * taint rule is the BEL_BODY_CSTRING tag, which the emitter never emits (the
+ * checker refuses a clean String leaf) but a hand-built table may spell, and
+ * which the binder refuses fail-closed exactly as interp.bindBodyValue does.
+ *
+ * Every refusal is fail-closed at the offending byte, and the refusal struct
+ * carries the fields the dispatcher's error mapping needs (the exact 400
+ * literals and the operator-log shapes are that arc's increment 2). The input
+ * is already bounded at the HTTP parse layer (BEL_HTTP_MAX_BODY); the binder
+ * adds the two caps the interpreter's decoder enforces — nesting depth 8 and
+ * one array's element count 1024 — plus the binder's own 64 record-descent
+ * backstop, mirroring interp.bindBodyRecord. */
+
+typedef enum bel_body_tag {
+    BEL_BODY_STRING = 0,  /* Tainted<String>: a JSON string -> BEL_STRING */
+    BEL_BODY_INT,         /* Int: an integer JSON number -> BEL_INT */
+    BEL_BODY_BOOL,        /* Bool: true/false -> BEL_BOOL */
+    BEL_BODY_DECIMAL,     /* Decimal<scale>: exact capture at `scale` */
+    BEL_BODY_CSTRING,     /* a clean String leaf (checker backstop; the
+                           * emitter never emits it — the checker refuses a
+                           * clean String field; hand-built tables may) */
+    BEL_BODY_LIST,        /* List<E>: a JSON array, elements bound by `elem` */
+    BEL_BODY_RECORD       /* a named body reference: a JSON object bound
+                           * against `ref`'s schema table */
+} bel_body_tag;
+
+/* One field's declared type. `scale` carries the Decimal scale, `elem` the
+ * LIST element type, `ref` the RECORD's referenced schema table. The unused
+ * members are ignored per tag. */
+typedef struct bel_body_type {
+    bel_body_tag tag;
+    int scale;                       /* BEL_BODY_DECIMAL */
+    const struct bel_body_type *elem;   /* BEL_BODY_LIST */
+    const struct bel_body_schema *ref;  /* BEL_BODY_RECORD */
+} bel_body_type;
+
+/* One declared body field: its name (compared exactly, byte for byte, like
+ * interp.Member's key lookup) and its type node. */
+typedef struct bel_body_field {
+    const char *name;
+    const bel_body_type *type;
+} bel_body_field;
+
+/* One named body schema: the fields in declaration order (the bound record's
+ * field order, matching interp.RecordValue). */
+typedef struct bel_body_schema {
+    const char *name;             /* the bound record's declared type */
+    const bel_body_field *fields;
+    int nfields;
+} bel_body_schema;
+
+/* The cap set, mirroring cmd/belay/jsonbody.go and interp/route.go. 8 is the
+ * decoder's nesting cap (serveMaxJSONDepth), 1024 one array's element cap
+ * (serveMaxJSONArray), 64 the binder's record-descent backstop. A hand-built
+ * table is refused past 512 declared fields — the emitted tables are far
+ * below it; the bound keeps the parser's per-object bookkeeping on the stack. */
+#define BEL_BODY_MAX_DEPTH 8
+#define BEL_BODY_MAX_ARRAY 1024
+#define BEL_BODY_MAX_RECORD_DEPTH 64
+#define BEL_BODY_MAX_FIELDS 512
+
+/* One fail-closed binder refusal, resolved internally. `kind` selects the
+ * parity table row (the 400 BadRequest.json family, plus the decode-level
+ * MALFORMED/DEPTH/ARRAY rows); `path` is the field path the interpreter's
+ * diagnostic names (a bare field name for record fields, `name[0]` for a list
+ * element — the interp does NOT prefix nested record paths); `detail` carries
+ * the raw evidence (the number text, the duplicate key, the decoder's own
+ * phrasing). Both buffers are bounded; a longer path truncates. */
+typedef enum bel_body_fault {
+    BEL_BODY_OK = 0,
+    /* decode-level (the adapter decoder's refusals: they fire before any
+     * binding fault, exactly as the interp's decode-then-bind order does) */
+    BEL_BODY_MALFORMED,   /* not JSON, empty, trailing token, bad literal */
+    BEL_BODY_DEPTH,       /* nesting exceeds BEL_BODY_MAX_DEPTH */
+    BEL_BODY_ARRAY,       /* one array exceeds BEL_BODY_MAX_ARRAY elements */
+    BEL_BODY_DUP,         /* a declared key appears twice */
+    /* bind-level (interp.bindBodyRecord / bindBodyValue's refusals) */
+    BEL_BODY_NOT_OBJECT,  /* the top level (or a record position) is not {} */
+    BEL_BODY_MISSING,     /* a declared field is absent */
+    BEL_BODY_UNKNOWN,     /* an undeclared key */
+    BEL_BODY_NULL,        /* a field is null */
+    BEL_BODY_TYPE,        /* a mistyped leaf / list / object position */
+    BEL_BODY_CLEAN_STRING,/* a clean String leaf (the checker backstop) */
+    BEL_BODY_FRACTION,    /* an Int leaf that is not a 64-bit integer */
+    BEL_BODY_SCALE,       /* a Decimal leaf that does not fit the scale */
+    /* table-level (a hand-built malformed table; the emitted tables cannot) */
+    BEL_BODY_TABLE
+} bel_body_fault;
+
+typedef struct bel_body_refusal {
+    bel_body_fault kind;
+    char path[256];
+    char detail[192];
+} bel_body_refusal;
+
+/* Bind one JSON request body against one emitted schema table. On success
+ * returns 0 and writes the bound value — a BEL_RECORD with `type_name` =
+ * schema->name and its fields in declaration order (matching
+ * interp.RecordValue), BEL_LIST for arrays, plain leaves below. On refusal
+ * returns -1 and fills *refusal (when non-NULL). Values are constructed on the
+ * GC tier (arena NULL), the same tier the dispatcher's bind_param uses. The
+ * walk is bounded end to end: input length by the caller's buffer, nesting by
+ * BEL_BODY_MAX_DEPTH, arrays by BEL_BODY_MAX_ARRAY, record descent by the 64
+ * backstop, and every allocation by a cap (a string by its own raw length, a
+ * list by the element cap, a record's temp slots by the field cap). */
+int bel_rt_body_bind(const bel_body_schema *schema, const char *json,
+                     size_t len, bel_val *out, bel_body_refusal *refusal);
+
 /* One route handler. It receives the gym and the bound parameters in the
  * entry's declared order and returns the route body's value. The dispatcher owns
  * the parameter array; the handler must not free or retain it. A handler builds
@@ -1578,6 +1701,14 @@ typedef struct bel_route_entry {
      * route's `requires fresh(p, window)` claim. Last field so positional
      * hand-built tables keep compiling (omitted -> 0). */
     int64_t fresh_window;
+    /* The body-binder arc: the declared JSON request body's schema table, or
+     * NULL for a route that declares none (form/path-parameter routes). Last
+     * field for the same reason: a positional hand-built table that omits it
+     * compiles with the member zero-filled. When non-NULL the dispatcher runs
+     * bel_rt_body_bind on the request's body and appends the bound record as
+     * the LAST parameter — the synthetic `body` binding order interp/program.go
+     * appends, so the emitted wrapper forwards it positionally. */
+    const bel_body_schema *body_schema;
 } bel_route_entry;
 
 /* The dispatch table. `sessions` is the per-process session store the Principal
