@@ -584,7 +584,9 @@ authority through `obligations.json` and never grants it.
 | `E_BUILD` | a program the checker accepts but the C backend cannot lower yet | run it on the interpreter (`belay run`/`belay serve`), or remove the uncompiled feature; the diagnostic names the seam |
 | `E_POLICY` | a governed flag (`--fs-real`, `--listen`, and the rest) without its grant | ask the human to add `grant <flag>` to the repository's `.belay-policy` |
 
-These five programs are the exact failures `TestSkillsSnippets` pins:
+The first four programs are the exact failures `TestSkillsSnippets` pins; the
+fifth is the compiled tier's write path — check-green, and `belay build` now
+emits it (the body-binder catch-up, `.redteam/design-body-binder-catchup.md`):
 
 ```belay error=E_NO_IDENTITY
 role Student
@@ -634,7 +636,7 @@ fn main(out: PrintCapability) -> Int {
 Repair: filter first — `[x for x in xs where is_positive(x)]` — and let the loop
 visit every remaining element exactly once.
 
-```belay error=E_BUILD
+```belay
 body NewClaim {
   name: Tainted<String>
   value: Int
@@ -647,9 +649,21 @@ route POST /claims public_write (id: Int) body NewClaim -> Int
 }
 ```
 
-Repair: the checker accepts this route, but the compiled serve tier has no JSON
-body binder yet, so `belay build` refuses it. Run it on the interpreter with
-`belay serve`, or drop the `body` declaration.
+`belay check` admits this route, and `belay build` compiles it — the compiled
+tier binds typed JSON request bodies at full error parity with the interpreter:
+
+```console
+belay build -o claims-serve body.belay   # exits 0; claims-serve is the pure-C serve binary
+```
+
+The declared schema is the binder: every string leaf arrives `Tainted` — a JSON
+string is hostile by definition, so the taint discharge is static, carried by
+the type graph. On the wire, a wrong or missing `Content-Type` answers
+`415 UnsupportedMediaType`, a body over the 1 MiB cap answers
+`413 PayloadTooLarge`, and every schema fault — malformed JSON, an unknown
+field, a null or mistyped leaf — answers `400 BadRequest.json`, the same fault
+wire and operator log the interpreter serves. The parity harness's 13 body
+cells pin the two doors byte-identical (see GRAMMAR's body-binder arc).
 
 ## 10. Packs
 

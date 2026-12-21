@@ -53,7 +53,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1718, 5688, 6050
 - `docs/HISTORY.md`: 3768
 - `docs/RULES.md`: 5, 13
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 
 #### `P2`
 
@@ -89,7 +89,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1721, 1740, 5881
 - `docs/HISTORY.md`: 3772
 - `docs/RULES.md`: 5, 25
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 
 #### `P6`
 
@@ -227,7 +227,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1723, 2513, 2706, 2810, 3182, 5143, 5550
 - `docs/HISTORY.md`: 486, 661, 775, 1104, 1398, 1433, 3773
 - `docs/RULES.md`: 5, 31, 33, 53
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 
 #### `S2`
 
@@ -266,7 +266,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1727
 - `docs/HISTORY.md`: 3777
 - `docs/RULES.md`: 5, 39, 72
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 
 #### `S11`
 
@@ -296,7 +296,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1728, 4829
 - `docs/HISTORY.md`: 814, 1769, 3778
 - `docs/RULES.md`: 5, 45
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 - `errors/errors.go`: 943, 1516, 1554
 
 #### `A2`
@@ -310,7 +310,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1729, 4075, 5138, 5881, 5999
 - `docs/HISTORY.md`: 1398, 1405, 1657, 2911, 3779
 - `docs/RULES.md`: 5, 49
-- `docs/SKILLS.md`: 689
+- `docs/SKILLS.md`: 703
 - `telemetry/telemetry.go`: 21
 
 ### Milestones (M)
@@ -1636,7 +1636,7 @@ In-repo: [docs/GRAMMAR.md § The kernel session store (AP-1)](GRAMMAR.md#the-ker
 Cited at:
 
 - `backend/asan_session_test.go`: 3
-- `docs/GRAMMAR.md`: 5207, 5238, 7004
+- `docs/GRAMMAR.md`: 5207, 5238, 7007
 - `interp/gym.go`: 127
 - `interp/identity.go`: 360
 - `interp/session_ap1_test.go`: 32, 59, 75, 89, 107, 117, 130
@@ -1655,7 +1655,7 @@ Cited at:
 - `backend/serve_parity_test.go`: 11
 - `backend/verify_parity_test.go`: 3
 - `cmd/auth-core/main.go`: 111
-- `docs/GRAMMAR.md`: 3409, 3412, 3424, 5242, 6979, 6988, 7027
+- `docs/GRAMMAR.md`: 3409, 3412, 3424, 5242, 6982, 6991, 7030
 - `docs/HISTORY.md`: 2159
 - `docs/SKILLS.md`: 224
 - `interp/authcore_mint_test.go`: 5
@@ -1673,7 +1673,7 @@ Cited at:
 
 - `backend/identity_ap3_test.go`: 3
 - `backend/route_emit.go`: 157
-- `docs/GRAMMAR.md`: 5242, 5246, 5248, 7015, 7017
+- `docs/GRAMMAR.md`: 5242, 5246, 5248, 7018, 7020
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3
 - `interp/identity.go`: 179, 190
@@ -2320,7 +2320,7 @@ Cited at:
 - `backend/session_runtime_test.go`: 14
 - `cmd/belay/serve.go`: 12, 1624
 - `cmd/belay/serve_test.go`: 356, 395
-- `docs/GRAMMAR.md`: 3704, 3760, 3770, 6943, 6994
+- `docs/GRAMMAR.md`: 3704, 3760, 3770, 6943, 6997
 - `docs/HISTORY.md`: 1262, 1263, 2132
 - `docs/VENDORED.md`: 71
 - `interp/identity.go`: 335

@@ -12,6 +12,10 @@ This block is the **definition of green**. When a lane says "green", it means th
 4. **`go run ./cmd/belay test`** — the red-team corpus, **163/163 pinned verdicts** (the count grows; the README and this block state it, and they must agree — pinned by `cmd/belay/corpus_count_pin_test.go`, which re-counts the sidecars and refuses doc drift). The corpus is the verdict oracle: every fixture carries a human-owned `.belay.expect` sidecar pinning its verdict, so a verdict change is a hard failure, not a warning.
 5. **`go run ./sitegen`** — the site builds clean and `public/llms.txt` emits (a docs/drift failure fails the build, never publishes a stale page).
 
+## The full-suite rule (shared-surface increments)
+
+The ladder is `./...` — the **whole module** — and a package subset is not a green run. An increment that touches anything the `cmd/belay` pins reference — `docs/`, `sitegen/`, the red-team corpus (`.redteam/`, `testdata/redteam/`), or a shared runtime surface (`interp/`, `backend/`, `errors/`) — runs the **full suite** (`go test -count=1 -timeout 30m ./...`), not a package subset. The reason is concrete: `TestSkillsSnippets` and `TestReferencesGenerated` live in `cmd/belay/`, and a lane that runs `go test ./backend/ ./sitegen/` never sees them. Executed finding (2026-12-21, the body-binder catch-up's increments 2–3): increment 2 flipped `E_BUILD` on body routes — `docs/SKILLS.md`'s build snippet went stale (it pinned the old exit-2 refusal) and only the owner's projection caught it; increment 3 struck GRAMMAR lines and left `docs/REFERENCES.md` stale with the regen never committed — both aborts were fail-closed (the projection refused to claim green), so the design worked, but the misses were the gate list's, not the tests'. If an increment cannot afford the full suite (~800s, `backend/` dominates), it is too big to land — split it, or name the subset risk in the increment's report and let the next full-suite gate absorb it.
+
 ## Drift pins (diagnostics-then-refs)
 
 Two docs are **generated**, and a test fails if either is stale:
