@@ -311,8 +311,8 @@ Land-commit-report-STOP sized, each landing green, resumable-chain pattern:
    sites each collapse). The single-increment guarantee: an unMACed selector
    never exists on the wire, not even for one commit.
 2. **I2 — checker + construct.** Multiple named rows schemas accepted; the
-   one-per-program cap lifted; table selection spelling on the verbs (the §8
-   open question resolved before this increment lands); field-vocabulary
+   one-per-program cap lifted; table selection spelling on the verbs
+   (resolved: schema-named receivers — see §8.1); field-vocabulary
    validation against the 4-tag set; reserved tenancy-column names refused.
 3. **I3 — interp plumbing + ScratchDB alignment.** Structured schema metadata
    sent to the child; ScratchDB materializes declared shapes; the demo seed
@@ -333,33 +333,55 @@ guarantee above.
 
 ---
 
-## §8 Open questions (for the scheduling conversation)
+## §8 Resolved rulings (owner, 2026-12-21)
 
-1. **Table-name spelling on the verbs.** `db.scoped(p).rows()` → which table?
-   Candidate: **schema-named receivers** — `Notes.scoped(p)` (the schema is
-   the namespace the scope is derived *for*), or `db.Notes(p)` (the db object
-   carries the selection). The receiver shape determines whether `narrow`
-   stays table-safe and whether the `count_by` family reads naturally.
-2. **Explicit table name in the rows decl.** `rows Notes { ... }` → `notes`
-   today; does the decl ever carry an explicit name (`rows Notes as
-   archive_notes`), and is it worth the surface?
-3. **The public/shared scope Kind.** Ruling 5's mechanism: new Kind value(s)
-   on the signed claim for shared/global data (config, lookups, public
-   content). Design when the arc is scheduled — it interacts with the
-   Kind-check switch in `authcore/claim.go:140-151` and with the child's
-   predicate family (a shared kind must still be non-oracle: rows visible to
-   everyone are visible to the *predicate*, not to a bypass).
-4. **`org` rename mechanics.** The wire `Scope.School` field
-   (`dbproto.go:98`, `json:"school"`) and the `ScopeClaim` MAC input
-   (`authcore/claim.go:180`, the `{"school", c.School}` field list) both
-   spell `school` today — the rename is a **versioned handshake change**:
-   both children and the parent must agree on claim spelling, and v1-tier
-   claims (the local-only downgrade path) must be handled honestly rather
-   than silently accepted under the new spelling.
-5. **Seed default for `belay new`.** Opt-in seed (the scaffold is schema-first,
-   seed on request) vs no seed (empty table, the first write is the demo).
-   The skeleton's routes currently return counts over seeded rows; the choice
-   decides whether `belay new && belay run` prints numbers or zeros.
+1. **Verb spelling: schema-named receivers — `Notes.scoped(p).count()` and
+   friends.** The namespace is whatever name the user declared for their
+   schema (`Notes` here is a placeholder, not a reserved word); the table is
+   bound at handle-creation, which matches the MAC-bound claim — the handle
+   carries the same table the claim's Table field attests. The
+   record-constructor `Notes(...)` keeps working in call position; there is
+   no collision to engineer around. **Un-blocks I2** (the verb-spelling
+   surface on the checker/construct increment).
+2. **No table alias for a single table.** `rows Notes { ... }` maps to
+   `notes` and stays that way — no decl-level `as` renaming surface, ever,
+   for the single-table case. The owner's extension is the house pattern:
+   **composition is functions, not aliases.** Composition over *sets* of
+   tables or sets of filters is achieved by functions — helpers that take a
+   scoped handle (`Notes.scoped(p)`) and return narrowed/derived handles —
+   ordinary code the checker already understands, needing no new
+   declaration-level aliasing mechanism. **Un-blocks I2** and keeps the
+   decl grammar minimal.
+3. **The shared-data Kind: shape now, ship later.** The shape is binding:
+   MAC-bound (a real Kind value on the signed claim, checked by the
+   `authcore/claim.go` switch), predicate-filtered (`org = ?` — a shared
+   row is visible through the *predicate*, never through a no-predicate
+   bypass; **admin stays the ONLY no-predicate kind**), and writes remain
+   owner-attributed. Named **`shared`**, not `public` — the data plane never
+   grants unauthenticated access, and the name should not suggest it. The
+   Kind itself ships as its own small increment AFTER the arc, when a real
+   app needs it; per-org rows cover lookups in the meantime. **Not
+   I-blocking** — nothing in I1–I5 waits on it.
+4. **`org` rename mechanics: clean version bump, fail-closed on the old
+   spelling, no dual-accept ever.** Both children and the parent move to the
+   `org` claim spelling in one release; old-spelling claims are refused
+   loudly, not reinterpreted or silently accepted; the v1-tier local path
+   re-derives under the new spelling. Owner's rationale: the language went
+   public two days ago and has no users yet — the window to fix it properly
+   with minimal backwards-compatibility baggage is NOW, by design. Safety
+   argument: the child is hash-pinned by the parent (`binary_sha256`), so
+   parent/child versions always match — an old released parent mints old
+   claims that its own matched child accepts, released v0.1.1 binaries are
+   internally consistent, and the skew window is zero; the rename lands in
+   the next release. The clean bump breaks no rule. **Un-blocks I1** (the
+   versioned handshake for the claim change).
+5. **Seed: scaffold-owned.** `belay new --seed` emits seed inserts in the
+   app's own Belay source, executed through the real identity/write path —
+   the numbers came through the belt, not from a hidden INSERT. The
+   child-side hidden seed dies entirely. First-run prints real numbers
+   (scaffold-owned seed is the default path the scaffold emits); the
+   onboarding benchmark shape survives. **Un-blocks I3/I4** (the demo-seed
+   move and the opt-in scaffold rework).
 
 ---
 
@@ -371,7 +393,7 @@ file:line cited above was read at `5893565` before being written here; the
 counts (12 `students` sites per child, 18 `w40_*` files, the 4-tag wire map,
 the MAC field list) are from the tree, not from memory. When the arc is
 scheduled, this note plus `docs/AGENT-INDEX.md`'s db block is the read order;
-the scheduling conversation resolves §8 first — question 1 blocks I2,
-question 4 blocks I1, and the rest are decidable in-flight.
+§8 is resolved (owner rulings, 2026-12-21 — see §8): Q1/I2 and Q4/I1 are
+un-blocked and I1/I2 are fully specified; only scheduling remains.
 
 
