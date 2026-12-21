@@ -39,8 +39,16 @@
 #     P2 (the username) has ONE ruled exemption (owner, 2026-12-19): the
 #     repo's own public GitHub URL github.com/dfgoodfellow2/belay-lang —
 #     public by nature (the owner's coordinates ruling), the same exemption
-#     scripts/refilter.sh applies in its tree sweep. The bare username
-#     anywhere else still fails.
+#     scripts/refilter.sh applies in its tree sweep. AMENDED 2026-12-21
+#     (owner ruled): the raw-content URL form joins the exemption —
+#     raw.githubusercontent.com/dfgoodfellow2/belay-lang is the same public
+#     coordinates in the URL form that serves the repo's files (the install
+#     page's curl command in sitegen/templates/install.html is the case), and
+#     the tree sweep FAILED on it because the lookbehind only covered the
+#     github.com form. The exemption covers the ruled public coordinates in
+#     BOTH URL forms and nothing else: a bare dfgoodfellow2 anywhere else
+#     (including the gmail or a non-belay-lang path) still fails — no blanket
+#     username amnesty.
 # (c) It fails loudly naming file + line + pattern id — WITHOUT echoing the
 #     matched text, because post-flip CI logs are public and re-printing the
 #     private string into a log would be the leak all over again.
@@ -73,8 +81,14 @@ from pathlib import Path
 PATTERNS = [
     ("P1", re.compile(r"dfgoodfellow2@gmail\.com"),
      "the private gmail identity"),
-    ("P2", re.compile(r"(?<!github\.com/)dfgoodfellow2"),
-     "the private username (exempt: the public repo URL github.com/dfgoodfellow2/belay-lang)"),
+    # P2: the two lookbehinds exempt ONLY the ruled public coordinates in
+    # their two URL forms — github.com/dfgoodfellow2/... and
+    # raw.githubusercontent.com/dfgoodfellow2/... (2026-12-21 ruling: the
+    # raw-content form joins the exemption; the install page's curl command
+    # is the case). A bare dfgoodfellow2 elsewhere still matches.
+    ("P2", re.compile(r"(?<!github\.com/)(?<!raw\.githubusercontent\.com/)dfgoodfellow2"),
+     "the private username (exempt: the public repo URL github.com/dfgoodfellow2/belay-lang"
+     " and its raw.githubusercontent.com form — both ruled public; the bare username elsewhere still fails)"),
     ("P3", re.compile(r"/home/dfgoodfellow2"),
      "the private home path"),
     ("M1", re.compile(r"\*\*SCRUB\*\*"),

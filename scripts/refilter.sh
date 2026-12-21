@@ -111,7 +111,10 @@ contact@belay-lang.dev==>contact@belay-lang.dev
 RULES
 # The repo's own GitHub URL (github.com/dfgoodfellow2/belay-lang, sitegen)
 # is RULED public by nature (2026-12-19) — no replace rule, the tree sweep
-# exempts it (see step 5). Personal paths/vault are substitution, not deletion.
+# exempts it (see step 5). AMENDED 2026-12-21 (owner ruled): the raw-content
+# URL form raw.githubusercontent.com/dfgoodfellow2/belay-lang joins the
+# exemption (the install page's curl command is the case). Personal
+# paths/vault are substitution, not deletion.
 cp "$WORK/replace-rules.txt" "$WORK/replace-message-rules.txt"
 
 # ── 2. The identity scrub (the 2026-12-19 rulings): every commit identity
@@ -177,18 +180,24 @@ echo "removed-path sweep: clean"
 # The tree sweep. One class is RULED public (2026-12-19): the repo's OWN
 # GitHub URL github.com/dfgoodfellow2/belay-lang (sitegen) — public by nature
 # (the owner's coordinates ruling), the same exception as scrub-scan.sh's P2.
+# AMENDED 2026-12-21 (owner ruled): the raw-content URL form
+# raw.githubusercontent.com/dfgoodfellow2/belay-lang joins the exemption —
+# the install page's curl command (sitegen/templates/install.html:19) served
+# the public repo's files and the tree sweep FAILED on it. Both forms are
+# exempt; a bare dfgoodfellow2 outside them still fails loud.
 # The scan-definition artifacts (scripts/, .mailmap, .github/workflows/) carry
 # the private strings by design to define the sweep, so they are OUT of the
 # sweep — same as scrub-scan.sh's surface rule. Anything else still fails loud.
 SURVIVING_USERNAME="$(git grep -n 'dfgoodfellow2' HEAD -- ':!scripts' ':!.mailmap' ':!.github/workflows' \
-  | grep -v 'github\.com/dfgoodfellow2/belay-lang' || true)"
+  | grep -v -e 'github\.com/dfgoodfellow2/belay-lang' \
+            -e 'raw\.githubusercontent\.com/dfgoodfellow2/belay-lang' || true)"
 if [[ -n "$SURVIVING_USERNAME" ]]; then
   echo "FAIL: the private username survives in the filtered tree (above; outside" >&2
   echo "      the scan-exempt recipe artifacts and the exempt public repo URL)." >&2
   printf '%s\n' "$SURVIVING_USERNAME" >&2
   exit 1
 fi
-echo "tree sweep: clean (the public repo URL github.com/dfgoodfellow2/belay-lang is the ruled exemption)"
+echo "tree sweep: clean (the public repo URL github.com/dfgoodfellow2/belay-lang and its raw.githubusercontent.com form are the ruled exemptions)"
 
 echo "sweep: run 'go build ./... && go test -count=1 ./...' in $WORK/clone before the flip — the filtered tree must stay green."
 
