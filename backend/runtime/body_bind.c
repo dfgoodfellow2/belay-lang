@@ -45,14 +45,23 @@
  * construction transfers each fresh value's payload into the record/list, so
  * the temporaries are freed after the constructor call.
  *
- * RECORDED CORNERS (the accept/refuse set holds; the exact refusal KIND in
- * these two cases can differ from the interp's — the wire literal is the
- * same 400 either way, and the message shape is increment 2's to name):
+ * RECORDED CORNERS (the accept/refuse set holds; the wire literal is the same
+ * 400 either way, and increment 2 renders the bind-level shapes exactly — the
+ * corners that remain are operator-log-local, never wire-visible):
  *   - a duplicate UNdeclared key is refused as BEL_BODY_UNKNOWN (its first
- *     occurrence), where the interp's decoder refuses it as a duplicate;
+ *     occurrence), where the interp's decoder refuses it as a duplicate. This
+ *     is structural, not a message tweak: the directed parser refuses an
+ *     unknown key inline at its FIRST occurrence, before the repeat exists in
+ *     the bytes it has read — reconciling it would mean a full pre-scan
+ *     against the schema-directed shape. Documented and pinned as the known
+ *     corner; the status (400 BadRequest.json) is identical.
  *   - a schema-free object (only possible under an unknown key's value)
  *     cannot duplicate-check its keys (no table to match), so a duplicate
  *     there is refused as the unknown-key fault instead.
+ *   - the MALFORMED details are the directed parser's own phrasing (the
+ *     interp's decode messages are encoding/json's); the structural decode
+ *     messages (duplicate key, depth, array cap, the empty body) DO match the
+ *     adapter decoder's text.
  *
  * This file is platform-neutral C11: libc string/stdlib only, no OS surface,
  * so the emitted serve binary's body path compiles unchanged across the
@@ -102,6 +111,7 @@ static void refuse_fill(bel_body_refusal *r, bel_body_fault kind,
         return;
     }
     r->kind = kind;
+    r->scale = 0; /* only the SCALE site carries a scale */
     if (path_len >= sizeof r->path) {
         path_len = sizeof r->path - 1;
     }
@@ -123,6 +133,49 @@ static void refuse_str(bel_body_refusal *r, bel_body_fault kind,
     refuse_fill(r, kind,
                 path, path != NULL ? strlen(path) : 0,
                 detail, detail != NULL ? strlen(detail) : 0);
+}
+
+/* refuse_array_cap records the adapter decoder's array-cap refusal with the
+ * cap spelled from the macro, so the message can never lie about the bound
+ * (the interp's text: "an array exceeds 1024 elements"). */
+static void refuse_array_cap(bel_body_refusal *r) {
+    char msg[48];
+    static const char pre[] = "an array exceeds ";
+    static const char post[] = " elements";
+    size_t n = 0;
+    size_t i;
+    int capnum = BEL_BODY_MAX_ARRAY;
+    char digits[12];
+    int nd = 0;
+    if (r == NULL) {
+        return;
+    }
+    for (i = 0; i < sizeof pre - 1; i++) {
+        if (n + 1 < sizeof msg) {
+            msg[n++] = pre[i];
+        }
+    }
+    if (capnum == 0) {
+        digits[nd++] = '0';
+    }
+    while (capnum > 0 && nd < (int)sizeof digits) {
+        digits[nd++] = (char)('0' + capnum % 10);
+        capnum /= 10;
+    }
+    while (nd > 0) {
+        if (n + 1 < sizeof msg) {
+            msg[n++] = digits[--nd];
+        } else {
+            nd--;
+        }
+    }
+    for (i = 0; i < sizeof post - 1; i++) {
+        if (n + 1 < sizeof msg) {
+            msg[n++] = post[i];
+        }
+    }
+    msg[n] = '\0';
+    refuse_fill(r, BEL_BODY_ARRAY, "", 0, msg, n);
 }
 
 /* copy_bounded stores src[0..n) into dst (capacity cap), truncating. */
@@ -666,16 +719,23 @@ static int skip_value(bel_body_ctx *c);
 
 /* entry_depth refuses a new container past the nesting cap, exactly as
  * decodeJSONValue does (a container is entered at depth+1; the top-level
- * document is depth 0). */
-static int entry_depth(bel_body_ctx *c) {
+ * document is depth 0). `kind_word` names the container — "object" or
+ * "array" — so the refusal's detail matches the adapter decoder's message
+ * ("object nesting exceeds 8" / "array nesting exceeds 8"). */
+static int entry_depth(bel_body_ctx *c, const char *kind_word) {
     if (c->depth + 1 > BEL_BODY_MAX_DEPTH) {
-        char msg[32];
+        char msg[40];
         size_t n = 0;
-        const char *pre = "nesting exceeds ";
         size_t i;
-        for (i = 0; pre[i] != '\0'; i++) {
+        static const char tail[] = " nesting exceeds ";
+        for (i = 0; kind_word[i] != '\0'; i++) {
             if (n + 1 < sizeof msg) {
-                msg[n++] = pre[i];
+                msg[n++] = kind_word[i];
+            }
+        }
+        for (i = 0; i < sizeof tail - 1; i++) {
+            if (n + 1 < sizeof msg) {
+                msg[n++] = tail[i];
             }
         }
         if (n + 1 < sizeof msg) {
@@ -716,7 +776,7 @@ static int bind_object(bel_body_ctx *c, const bel_body_schema *s,
         }
         memset(vals, 0, (size_t)nfields * sizeof *vals);
     }
-    if (entry_depth(c) != 0) {
+    if (entry_depth(c, "object") != 0) {
         free(vals);
         return -1;
     }
@@ -944,7 +1004,7 @@ static int bind_array(bel_body_ctx *c, const bel_body_type *t,
         refuse_str(c->ref, BEL_BODY_TYPE, path, "must be a JSON array");
         return -1;
     }
-    if (entry_depth(c) != 0) {
+    if (entry_depth(c, "array") != 0) {
         return -1;
     }
     c->p++;
@@ -959,8 +1019,7 @@ static int bind_array(bel_body_ctx *c, const bel_body_type *t,
         char epath[256];
         if (nitems >= BEL_BODY_MAX_ARRAY) {
             /* decode-level: the adapter decoder's array-cap refusal */
-            refuse_str(c->ref, BEL_BODY_ARRAY, "",
-                       "an array exceeds 1024 elements");
+            refuse_array_cap(c->ref);
             free(items);
             return -1;
         }
@@ -1100,6 +1159,11 @@ static int bind_value(bel_body_ctx *c, const bel_body_type *t,
         }
         if (parse_decimal_raw(start, n, t->scale, &dv) != 0) {
             refuse_fill(c->ref, BEL_BODY_SCALE, path, strlen(path), start, n);
+            /* The interp's message spells `Decimal<scale>`; the refusal
+             * carries the declared scale for bel_rt_body_fault_text. */
+            if (c->ref != NULL) {
+                c->ref->scale = t->scale;
+            }
             return -1;
         }
         *out = bel_decimal(NULL, dv, t->scale);
@@ -1173,7 +1237,7 @@ static int skip_value(bel_body_ctx *c) {
         refuse_str(c->ref, BEL_BODY_MALFORMED, "", "invalid literal");
         return -1;
     case '{': {
-        if (entry_depth(c) != 0) {
+        if (entry_depth(c, "object") != 0) {
             return -1;
         }
         c->p++;
@@ -1223,7 +1287,7 @@ static int skip_value(bel_body_ctx *c) {
         return 0;
     }
     case '[':
-        if (entry_depth(c) != 0) {
+        if (entry_depth(c, "array") != 0) {
             return -1;
         }
         c->p++;
@@ -1239,8 +1303,7 @@ static int skip_value(bel_body_ctx *c) {
                 if (nitems >= BEL_BODY_MAX_ARRAY) {
                     /* decode-level: the adapter decoder's array-cap refusal
                      * applies to the whole document */
-                    refuse_str(c->ref, BEL_BODY_ARRAY, "",
-                               "an array exceeds 1024 elements");
+                    refuse_array_cap(c->ref);
                     return -1;
                 }
                 if (skip_value(c) != 0) {
@@ -1341,4 +1404,182 @@ int bel_rt_body_bind(const bel_body_schema *schema, const char *json,
     }
     *out = v;
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Increment 2: the interpreter's operator-log shapes                  */
+/* ------------------------------------------------------------------ */
+/* The dispatcher (serve.c) maps one refusal to the coarse 400
+ * `BadRequest.json` and, before answering, prints the diagnostic the
+ * interpreter prints — the anti-oracle rule: the message is operator-only,
+ * never a network body. Two shapes, both read from the reference:
+ *
+ *   - a DECODE-level fault is the adapter decoder's one-line error text
+ *     (`malformed: duplicate object key a`, `depth: object nesting exceeds
+ *     8`, `array: an array exceeds 1024 elements`) — the jsonBodyError
+ *     `kind + ": " + msg` shape the adapter logs when the decode refuses
+ *     the whole document before any binding starts;
+ *   - a BIND-level fault is bodyFieldErr's message (`route `POST /claims`
+ *     JSON body field `value` must be a JSON integer`) — the run() shape,
+ *     because the body is bindRouteArgs's LAST parameter and the fault
+ *     resolves inside the run.
+ *
+ * bel_rt_body_fault_text renders both shapes so the dispatcher has exactly
+ * one source of the message; the helpers below are its bounded-append
+ * internals (a fixed buffer, a truncating cursor, no allocation). */
+
+static void text_putn(char *buf, size_t cap, size_t *n, const char *s,
+                      size_t len) {
+    size_t room;
+    if (buf == NULL || cap == 0 || s == NULL || *n + 1 >= cap) {
+        return;
+    }
+    room = cap - 1 - *n;
+    if (len > room) {
+        len = room;
+    }
+    memcpy(buf + *n, s, len);
+    *n += len;
+    buf[*n] = '\0';
+}
+
+static void text_put(char *buf, size_t cap, size_t *n, const char *s) {
+    if (s != NULL) {
+        text_putn(buf, cap, n, s, strlen(s));
+    }
+}
+
+/* text_put_uint renders one small non-negative decimal (the declared
+ * Decimal scale: 0..18 by the checker's own bound). */
+static void text_put_uint(char *buf, size_t cap, size_t *n, unsigned v) {
+    char tmp[12];
+    size_t k = 0;
+    if (v == 0) {
+        tmp[k++] = '0';
+    }
+    while (v > 0 && k < sizeof tmp) {
+        tmp[k++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (k > 0) {
+        text_putn(buf, cap, n, tmp + k - 1, 1);
+        k--;
+    }
+}
+
+/* text_put_quote appends the raw number text exactly as strconv.Quote
+ * renders it for the JSON number alphabet the parser refuses: the raw text
+ * is printable ASCII in [-+.0-9eE], so the quote pair is the whole story.
+ * The control-byte escapes are a defensive tail for a hand-built refusal
+ * struct (the walk itself can never produce one); a non-printable byte
+ * escapes as \xNN, strconv.Quote's spelling for the non-UTF8 case. */
+static void text_put_quote(char *buf, size_t cap, size_t *n, const char *s,
+                           size_t len) {
+    size_t i;
+    static const char hexd[] = "0123456789abcdef";
+    text_putn(buf, cap, n, "\"", 1);
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') {
+            text_putn(buf, cap, n, "\\\"", 2);
+        } else if (c == '\\') {
+            text_putn(buf, cap, n, "\\\\", 2);
+        } else if (c == '\n') {
+            text_putn(buf, cap, n, "\\n", 2);
+        } else if (c == '\r') {
+            text_putn(buf, cap, n, "\\r", 2);
+        } else if (c == '\t') {
+            text_putn(buf, cap, n, "\\t", 2);
+        } else if (c < 0x20 || c >= 0x7f) {
+            char esc[4];
+            esc[0] = '\\';
+            esc[1] = 'x';
+            esc[2] = hexd[c >> 4];
+            esc[3] = hexd[c & 0xf];
+            text_putn(buf, cap, n, esc, 4);
+        } else {
+            text_putn(buf, cap, n, s + i, 1);
+        }
+    }
+    text_putn(buf, cap, n, "\"", 1);
+}
+
+int bel_rt_body_fault_is_decode(bel_body_fault kind) {
+    switch (kind) {
+    case BEL_BODY_MALFORMED:
+    case BEL_BODY_DEPTH:
+    case BEL_BODY_ARRAY:
+    case BEL_BODY_DUP:
+    case BEL_BODY_TABLE: /* a hand-built malformed table is refused immediately */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+const char *bel_rt_body_fault_text(const bel_body_refusal *refusal,
+                                   const char *route_label, char *buf,
+                                   size_t cap) {
+    size_t n = 0;
+    if (buf != NULL && cap > 0) {
+        buf[0] = '\0';
+    }
+    if (refusal == NULL || buf == NULL || cap == 0) {
+        return buf;
+    }
+    if (bel_rt_body_fault_is_decode(refusal->kind)) {
+        /* The decode-level one-liner: `kind: msg`, the adapter decoder's
+         * own error shape. The structural messages (a duplicate key, the
+         * depth and array caps, the empty body) match the adapter decoder's
+         * text exactly; the remaining MALFORMED phrasings are the directed
+         * parser's own — the recorded operator-log-local corner. */
+        switch (refusal->kind) {
+        case BEL_BODY_DEPTH:
+            text_put(buf, cap, &n, "depth: ");
+            break;
+        case BEL_BODY_ARRAY:
+            text_put(buf, cap, &n, "array: ");
+            break;
+        case BEL_BODY_DUP:
+            text_put(buf, cap, &n, "malformed: duplicate object key ");
+            break;
+        default:
+            text_put(buf, cap, &n, "malformed: ");
+            break;
+        }
+        text_put(buf, cap, &n, refusal->detail);
+        return buf;
+    }
+    /* The bind-level shape is bodyFieldErr's message:
+     *   route `LABEL` JSON body <name> <detail>
+     * where <name> is `field `path`` for a named field and `the JSON body`
+     * for the top-level refusals (the interp's empty-field spelling). */
+    text_put(buf, cap, &n, "route `");
+    text_put(buf, cap, &n, route_label != NULL ? route_label : "");
+    text_put(buf, cap, &n, "` JSON body ");
+    if (refusal->path[0] != '\0') {
+        text_put(buf, cap, &n, "field `");
+        text_put(buf, cap, &n, refusal->path);
+        text_put(buf, cap, &n, "` ");
+    } else {
+        text_put(buf, cap, &n, "the JSON body ");
+    }
+    switch (refusal->kind) {
+    case BEL_BODY_FRACTION:
+        text_put(buf, cap, &n, "is not a 64-bit integer: ");
+        text_put_quote(buf, cap, &n, refusal->detail, strlen(refusal->detail));
+        break;
+    case BEL_BODY_SCALE:
+        text_put(buf, cap, &n, "does not fit `Decimal<");
+        text_put_uint(buf, cap, &n,
+                      (unsigned)(refusal->scale < 0 ? 0
+                                                    : (unsigned)refusal->scale));
+        text_put(buf, cap, &n, ">`: ");
+        text_put_quote(buf, cap, &n, refusal->detail, strlen(refusal->detail));
+        break;
+    default:
+        text_put(buf, cap, &n, refusal->detail);
+        break;
+    }
+    return buf;
 }

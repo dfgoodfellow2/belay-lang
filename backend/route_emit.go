@@ -60,9 +60,9 @@ type routeEmit struct {
 	acceptsGuest   bool
 	freshWindow    int64
 	// bodySchema is the route's declared JSON request body schema table
-	// (nil for a route that declares none). It is set only by the gated
-	// derivation (deriveRoutePlanBody); the landed derivation refuses a body
-	// route with E_BUILD, so no plan it produces ever carries one.
+	// (nil for a route that declares none). deriveRoutePlan sets it when
+	// the route declares a `body` schema; the dispatcher binds it and
+	// appends the bound record as the LAST parameter.
 	bodySchema *bodySchemaEmit
 }
 
@@ -71,107 +71,23 @@ type routePlan struct {
 	routes []routeEmit
 	// bodies is the program's body-schema tables in dependency order (a
 	// referenced schema is emitted before its referent; the checker refuses
-	// recursion, so the graph is a finite DAG). Nil for a plan the landed
-	// derivation built — no body route can be in it.
+	// recursion, so the graph is a finite DAG). Empty for a program with no
+	// body routes.
 	bodies []*bodySchemaEmit
 }
 
 // deriveRoutePlan builds the emission plan from prog.Routes. A route that
-// declares a JSON request body is refused: the landed dispatch surface binds
-// path parameters only, and the compiled tier has no C JSON body binder. That
-// is an honest chain-position refusal, not a silent omission of the route.
-//
-// The body-binder arc (increment 1) lands the machinery WITHOUT the flip: the
-// schema-table emission and the runtime parser exist, but the E_BUILD refusal
-// stays until increment 2 wires the error parity and flips the tests. The
-// gated derivation is deriveRoutePlanBody — a test-visible entry point, so
-// the machinery is exercisable without changing any program's behavior.
+// declares a JSON request `body` lowers its declared schema to a static
+// body-schema table (body-binder arc increment 2 — the flip): the runtime's
+// schema-directed parser (runtime/body_bind.c, bel_rt_body_bind) binds the
+// buffered request body AGAINST that table, reproducing the interpreter's
+// accept/refuse set, first-fault order, 415/413 gates, and operator-log
+// shapes (.redteam/design-body-binder-catchup.md §1). The synthetic `body`
+// parameter is a separate namespace, not a request parameter: it never
+// participates in path binding and is not emitted as a bel_route_param —
+// the dispatcher appends the bound record as the LAST parameter, the
+// position the synthetic append in interp/program.go puts it in.
 func deriveRoutePlan(prog *interp.Program) (*routePlan, error) {
-	rp := &routePlan{}
-	used := make(map[string]bool, len(prog.Routes))
-	for i, rt := range prog.Routes {
-		if rt == nil || rt.Fn == nil {
-			continue
-		}
-		if rt.BodyType != nil {
-			return nil, belayerr.Build(rt.Fn.Line, rt.Fn.Col,
-				"route `"+rt.Label()+"` declares a JSON request `body`; the compiled serve tier's body binder is a later link",
-				"the emitted C route table has no JSON body binder (the landed dispatch binds path parameters only)",
-				"the compiled serve tier lands in chain order: the route table first, the JSON body binder next",
-				"run the route with `belay serve` (the interpreter binds the body), or remove the `body` declaration")
-		}
-
-		// The body is a normal emitted fn. A route's effective name is derived
-		// from its path (or `as name`); prefixing keeps route bodies out of the
-		// ordinary fn namespace, and a suffix keeps two same-named routes
-		// distinct if a hand-built program ever presents them.
-		base := "route_" + cIdent(rt.Fn.Name)
-		body := base
-		for n := 2; used[body]; n++ {
-			body = base + "_" + strconv.Itoa(n)
-		}
-		used[body] = true
-
-		re := routeEmit{
-			route:          rt,
-			bodyCName:      body,
-			handlerCName:   "route_h" + strconv.Itoa(i),
-			needsPrincipal: len(interp.RoutePrincipalNeeds(rt)) > 0,
-			acceptsGuest:   interp.RouteAcceptsGuestSession(rt),
-		}
-		// AP-3: the freshness window a route's `requires fresh(p, window)`
-		// claim declares (milliseconds). 0 means no freshness claim; the
-		// compiled preflight enforces it as a 403 AuthError.stale refusal.
-		if w, ok := interp.RouteFreshWindow(rt); ok {
-			re.freshWindow = w
-		}
-		for _, p := range rt.Fn.Params {
-			pe, err := deriveRouteParam(prog, rt, p)
-			if err != nil {
-				return nil, err
-			}
-			re.params = append(re.params, pe)
-		}
-		rp.routes = append(rp.routes, re)
-	}
-	return rp, nil
-}
-
-// bodyTypeEmit is one declared body-field type as the C table spells it: a
-// type tag plus, for Decimal the scale, for List the element type, and for a
-// named body reference the referenced schema's table. Taint is deliberately
-// absent: the checker discharges it statically, so a `Tainted<String>` leaf
-// and a plain string leaf differ only in which tag the emitter spells
-// (BEL_BODY_STRING versus the backstop BEL_BODY_CSTRING the checker never
-// lets a checked program produce).
-type bodyTypeEmit struct {
-	tag   string
-	scale int
-	elem  *bodyTypeEmit
-	ref   *bodySchemaEmit
-}
-
-// bodyFieldEmit is one declared body field: its name and its type node.
-type bodyFieldEmit struct {
-	name string
-	t    *bodyTypeEmit
-}
-
-// bodySchemaEmit is one named body schema's emission: the record's declared
-// type name and its fields in declaration order.
-type bodySchemaEmit struct {
-	name   string
-	cname  string
-	fields []bodyFieldEmit
-}
-
-// deriveRoutePlanBody is the body-binder arc's gated derivation: the same
-// plan deriveRoutePlan builds, plus the body-schema tables for routes that
-// declare a JSON request body. It is test-visible in increment 1 and is
-// deliberately NOT what EmitProgram calls — the E_BUILD refusal in
-// deriveRoutePlan stays until increment 2 wires the error parity and flips
-// the tests, so no program's behavior changes in this increment.
-func deriveRoutePlanBody(prog *interp.Program) (*routePlan, error) {
 	rp := &routePlan{}
 	used := make(map[string]bool, len(prog.Routes))
 	schemas := make(map[string]*bodySchemaEmit)
@@ -220,6 +136,10 @@ func deriveRoutePlanBody(prog *interp.Program) (*routePlan, error) {
 		if rt == nil || rt.Fn == nil {
 			continue
 		}
+		// The body is a normal emitted fn. A route's effective name is derived
+		// from its path (or `as name`); prefixing keeps route bodies out of the
+		// ordinary fn namespace, and a suffix keeps two same-named routes
+		// distinct if a hand-built program ever presents them.
 		base := "route_" + cIdent(rt.Fn.Name)
 		body := base
 		for n := 2; used[body]; n++ {
@@ -234,6 +154,9 @@ func deriveRoutePlanBody(prog *interp.Program) (*routePlan, error) {
 			needsPrincipal: len(interp.RoutePrincipalNeeds(rt)) > 0,
 			acceptsGuest:   interp.RouteAcceptsGuestSession(rt),
 		}
+		// AP-3: the freshness window a route's `requires fresh(p, window)`
+		// claim declares (milliseconds). 0 means no freshness claim; the
+		// compiled preflight enforces it as a 403 AuthError.stale refusal.
 		if w, ok := interp.RouteFreshWindow(rt); ok {
 			re.freshWindow = w
 		}
@@ -271,6 +194,34 @@ func deriveRoutePlanBody(prog *interp.Program) (*routePlan, error) {
 	}
 	rp.bodies = order
 	return rp, nil
+}
+
+// bodyTypeEmit is one declared body-field type as the C table spells it: a
+// type tag plus, for Decimal the scale, for List the element type, and for a
+// named body reference the referenced schema's table. Taint is deliberately
+// absent: the checker discharges it statically, so a `Tainted<String>` leaf
+// and a plain string leaf differ only in which tag the emitter spells
+// (BEL_BODY_STRING versus the backstop BEL_BODY_CSTRING the checker never
+// lets a checked program produce).
+type bodyTypeEmit struct {
+	tag   string
+	scale int
+	elem  *bodyTypeEmit
+	ref   *bodySchemaEmit
+}
+
+// bodyFieldEmit is one declared body field: its name and its type node.
+type bodyFieldEmit struct {
+	name string
+	t    *bodyTypeEmit
+}
+
+// bodySchemaEmit is one named body schema's emission: the record's declared
+// type name and its fields in declaration order.
+type bodySchemaEmit struct {
+	name   string
+	cname  string
+	fields []bodyFieldEmit
 }
 
 // ensureBodyType lowers one declared body field's type to the C table's type
@@ -600,7 +551,7 @@ func emitRouteWrappersAndTable(w *strings.Builder, rp *routePlan) {
 		// so a program without body routes emits the same entry line as
 		// before this arc.
 		if re.bodySchema != nil {
-			w.WriteString(", " + re.bodySchema.cname)
+			w.WriteString(", &" + re.bodySchema.cname)
 		}
 		w.WriteString("},\n")
 	}

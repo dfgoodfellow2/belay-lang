@@ -372,6 +372,55 @@ func parityRequest(path, token string) []byte {
 	return []byte(b.String())
 }
 
+// parityPostRequest builds one raw POST with a body. An empty contentType
+// sends NO Content-Type header at all — the doors treat an absent header as
+// JSON (the ratified T-1 rule); an explicit non-JSON type is the 415 cell's
+// input.
+func parityPostRequest(path, body, contentType string) []byte {
+	var b strings.Builder
+	b.WriteString("POST ")
+	b.WriteString(path)
+	b.WriteString(" HTTP/1.1\r\nHost: parity\r\n")
+	if contentType != "" {
+		b.WriteString("Content-Type: ")
+		b.WriteString(contentType)
+		b.WriteString("\r\n")
+	}
+	fmt.Fprintf(&b, "Content-Length: %d\r\n", len(body))
+	b.WriteString("Connection: close\r\n\r\n")
+	b.WriteString(body)
+	return []byte(b.String())
+}
+
+// parityExchangeTolerant is parityExchange for a request a door refuses
+// before reading all of it (the oversized-body 413 cell): the server can
+// answer and close while the client is still writing, so the write side
+// tolerates a mid-flight failure and the read side takes whatever arrived
+// before the close. The response prefix is the observable; a RST after it is
+// the door's transport choice, not a divergence.
+func parityExchangeTolerant(t *testing.T, addr string, raw []byte) []byte {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, _ = conn.Write(raw) // a refused request may be cut off mid-write: the case under test
+	data := make([]byte, 0, 4096)
+	buf := make([]byte, 4096)
+	for {
+		n, rerr := conn.Read(buf)
+		if n > 0 {
+			data = append(data, buf[:n]...)
+		}
+		if rerr != nil {
+			break // EOF, a reset, or the deadline: the response is what arrived
+		}
+	}
+	return data
+}
+
 // parityExchange writes one raw request and reads the response to EOF.
 func parityExchange(t *testing.T, addr string, raw []byte) []byte {
 	t.Helper()

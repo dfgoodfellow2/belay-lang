@@ -50,8 +50,8 @@ func TestEnumConstructionNamedArgCreatedServes(t *testing.T) {
 		t.Fatalf("emit created route: %v", err)
 	}
 	addr, stderr := startParityCompiledServe(t, csrc, "enum_created_serve", t.TempDir())
-	if !strings.Contains(stderr, "serve: listening on http://") {
-		t.Fatalf("compiled door announced no listening line:\n%s", stderr)
+	if !strings.Contains(stderr.String(), "serve: listening on http://") {
+		t.Fatalf("compiled door announced no listening line:\n%s", stderr.String())
 	}
 	raw := parityExchange(t, addr, parityRequest("/created", ""))
 	wire := string(raw)

@@ -1,11 +1,8 @@
 package backend
 
-// The body-binder arc, increment 1: the emitter's schema-table machinery,
-// GATED. The landed derivation (deriveRoutePlan) still refuses a body route
-// with E_BUILD — the flip is increment 2's, deliberate: this increment lands
-// the machinery with no behavior change. The gated derivation
-// (deriveRoutePlanBody) is the test-visible entry point: it builds the same
-// route plan plus the body-schema tables, and the tests here pin
+// The body-binder arc, increment 2: the E_BUILD flip is LANDED. A route that
+// declares a JSON request body emits its schema table through the one
+// derivation (deriveRoutePlan), and the tests here pin
 //
 //   - the tables: field names in declaration order, the type tags
 //     (Tainted<String> -> BEL_BODY_STRING, the checker's clean-String
@@ -17,8 +14,8 @@ package backend
 //     dispatcher appends the bound record as the last parameter);
 //   - the emitted tables compile against the shipped runtime (Build's own
 //     translation-unit list);
-//   - the landed path is untouched: EmitProgram still refuses the same
-//     program (TestRouteBodyRefusedAsLaterLink pins that side).
+//   - the whole program emits: EmitProgram carries the schema tables and the
+//     route entry names them (TestRouteBodyEmitsSchemaTable pins that side).
 
 import (
 	"strings"
@@ -85,14 +82,11 @@ func loadRouteProgram(t *testing.T, src string) *interp.Program {
 	return prog
 }
 
-func TestRouteBodySchemaGatedEmission(t *testing.T) {
+func TestRouteBodySchemaEmission(t *testing.T) {
 	prog := loadRouteProgram(t, richBodyProgram)
-	if _, err := deriveRoutePlan(prog); err == nil {
-		t.Fatal("deriveRoutePlan: want the landed E_BUILD refusal, got a plan")
-	}
-	rp, err := deriveRoutePlanBody(prog)
+	rp, err := deriveRoutePlan(prog)
 	if err != nil {
-		t.Fatalf("deriveRoutePlanBody: %v", err)
+		t.Fatalf("deriveRoutePlan: %v", err)
 	}
 	if len(rp.bodies) != 3 {
 		t.Fatalf("bodies = %d, want 3 (Sub, Claim, Team)", len(rp.bodies))
@@ -182,15 +176,15 @@ func TestRouteBodySchemaGatedEmission(t *testing.T) {
 	}
 }
 
-// TestRouteBodySingleFieldGatedEmission pins the smallest body program (the
-// routeBodyProgram fixture) through the gated derivation, and — with the
-// table wired into the entry line — the entry initializer that the runtime
+// TestRouteBodySingleFieldEmission pins the smallest body program (the
+// routeBodyProgram fixture) through the derivation, and — with the table
+// wired into the entry line — the entry initializer that the runtime
 // dispatcher reads.
-func TestRouteBodySingleFieldGatedEmission(t *testing.T) {
+func TestRouteBodySingleFieldEmission(t *testing.T) {
 	prog := loadRouteProgram(t, routeBodyProgram)
-	rp, err := deriveRoutePlanBody(prog)
+	rp, err := deriveRoutePlan(prog)
 	if err != nil {
-		t.Fatalf("deriveRoutePlanBody: %v", err)
+		t.Fatalf("deriveRoutePlan: %v", err)
 	}
 	if len(rp.bodies) != 1 || rp.bodies[0].name != "Address" {
 		t.Fatalf("bodies = %v, want one Address schema", rp.bodies)
@@ -200,7 +194,7 @@ func TestRouteBodySingleFieldGatedEmission(t *testing.T) {
 	csrc := w.String()
 	for _, want := range []string{
 		"static const bel_body_schema bel_body_s_Address = { \"Address\", bel_body_f_bel_body_s_Address, 1 };",
-		"route_h0, INT64_C(0), bel_body_s_Address},",
+		"route_h0, INT64_C(0), &bel_body_s_Address},",
 	} {
 		if !strings.Contains(csrc, want) {
 			t.Errorf("emitted route table missing %q:\n%s", want, csrc)

@@ -1672,7 +1672,7 @@ In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)
 Cited at:
 
 - `backend/identity_ap3_test.go`: 3
-- `backend/route_emit.go`: 122
+- `backend/route_emit.go`: 157
 - `docs/GRAMMAR.md`: 5242, 5246, 5248, 7015, 7017
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3

@@ -1462,6 +1462,101 @@ static int parse_int64(const char *s, int64_t *out) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The body-binder arc, increment 2: the Content-Type gate and the      */
+/* operator-log shapes                                                  */
+/* ------------------------------------------------------------------ */
+
+/* body_content_type_ok is jsonRequestContentTypeOK's compiled twin (the
+ * ratified T-1 rule): an absent Content-Type is treated as JSON (many
+ * clients omit it); an explicit `application/json`, compared
+ * case-insensitively after `;parameters` are stripped and the media type is
+ * trimmed, is accepted; any other explicit media type is refused with 415
+ * rather than guessed. Bounded and allocation-free, on the borrowed header
+ * view. A value mime.ParseMediaType would refuse (no '/' separator) is
+ * refused too — never guessed. */
+static int body_content_type_ok(const bel_http_request *req) {
+    const bel_http_header *h;
+    const char *v;
+    size_t n;
+    size_t start;
+    size_t end;
+    size_t i;
+    static const char json_mt[] = "application/json";
+    if (req == NULL) {
+        return 1; /* no request view: the gate is not this layer's */
+    }
+    h = bel_rt_http_header(req, "Content-Type");
+    if (h == NULL || h->value == NULL) {
+        return 1; /* absent: JSON */
+    }
+    v = h->value;
+    n = h->value_len;
+    /* Trim OWS on both ends of the whole value. */
+    start = 0;
+    while (start < n && (v[start] == ' ' || v[start] == '\t')) {
+        start++;
+    }
+    while (n > start && (v[n - 1] == ' ' || v[n - 1] == '\t')) {
+        n--;
+    }
+    /* The media type is everything before the first ';'. */
+    for (i = start; i < n; i++) {
+        if (v[i] == ';') {
+            break;
+        }
+    }
+    end = i;
+    while (end > start && (v[end - 1] == ' ' || v[end - 1] == '\t')) {
+        end--;
+    }
+    if (end == start) {
+        return 1; /* an empty value is the absent-header case */
+    }
+    /* mime.ParseMediaType refuses a media type without a '/' separator. */
+    {
+        int slash = 0;
+        for (i = start; i < end; i++) {
+            if (v[i] == '/') {
+                slash = 1;
+                break;
+            }
+        }
+        if (!slash) {
+            return 0;
+        }
+    }
+    return ascii_ieq(v + start, end - start, json_mt, sizeof json_mt - 1);
+}
+
+/* body_refuse writes one body refusal's operator-log lines in the
+ * interpreter's shapes — the anti-oracle rule: the diagnostic is
+ * operator-only, the wire stays the coarse 400 `BadRequest.json` the caller
+ * sets. Two shapes, read from the reference:
+ *
+ *   - a decode-level fault is ONE line, the readJSONBody derr shape:
+ *     `belay serve: METHOD PATH: malformed: duplicate object key a` — the
+ *     adapter decoder refused the whole document before any binding;
+ *   - a bind-level fault is TWO lines, the run() shape: the E_RUNTIME code
+ *     line, then the bodyFieldErr message — the body is bindRouteArgs's
+ *     LAST parameter, so the fault resolves inside the run.
+ */
+static void body_refuse(const bel_route_entry *entry,
+                        const bel_body_refusal *ref) {
+    const char *method = entry->method != NULL ? entry->method : "?";
+    const char *path = entry->path != NULL ? entry->path : "?";
+    char label[512];
+    char text[768];
+    snprintf(label, sizeof label, "%s %s", method, path);
+    bel_rt_body_fault_text(ref, label, text, sizeof text);
+    if (bel_rt_body_fault_is_decode(ref->kind)) {
+        fprintf(stderr, "belay serve: %s: %s\n", label, text);
+        return;
+    }
+    fprintf(stderr, "belay serve: %s: E_RUNTIME\n", label);
+    fprintf(stderr, "belay serve: %s\n", text);
+}
+
+/* ------------------------------------------------------------------ */
 /* The D-RESP response mapping (interp.MapRouteResponse)               */
 /* ------------------------------------------------------------------ */
 
@@ -1473,10 +1568,10 @@ typedef struct route_result {
     const char *location;
     /* The mapping's JSON flag (interp's RouteResponse.JSON): a Reply outcome
      * renders its body as JSON regardless of the route kind; a Result.ok or a
-     * plain 200 value on a form route renders text/plain canonical Render
+     * plain 200 value renders text/plain canonical Render
      * (writeRouteResult's jsonBody = route body declared || resp.JSON; the
-     * compiled tier has no declared request bodies, so the flag alone
-     * decides). */
+     * dispatcher applies the body-declared half after the mapping, since the
+     * body declaration is a route fact the value alone cannot carry). */
     int json;
     /* C-parity increment 3b: the Hx fragment mapping (mapHxEnum). `html` is
      * the escaped-at-construction payload 0, taken verbatim; the closed
@@ -1889,8 +1984,25 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         }
     }
 
+    /* The body-binder arc, increment 2: the Content-Type gate. It sits after
+     * the preflight/freshness gates and before any parameter binding, exactly
+     * as handle() refuses before readJSONBody: an explicit non-JSON media
+     * type is 415 `UnsupportedMediaType`, never guessed; an absent header is
+     * treated as JSON. No operator log line: the coarse refusal is the whole
+     * observable (the interp logs nothing here either). */
+    if (entry->body_schema != NULL && !body_content_type_ok(request)) {
+        set_owned_error(resp, 415, "UnsupportedMediaType");
+        free(token);
+        free(pathbuf);
+        return 0;
+    }
+
     /* Bind every declared parameter in declaration order. A bad typed value is
-     * a client fault, never a 500. */
+     * a client fault, never a 500. The body binder runs FIRST so a
+     * decode-level body fault keeps the decode-first precedence (the interp
+     * decodes the whole body before bindRouteArgs binds any parameter), while
+     * a BIND-level fault — the synthetic `body` is bindRouteArgs's LAST
+     * parameter — is deferred and resolves only after the parameters bound. */
     int nvals = entry->nparams;
     if (entry->body_schema != NULL) {
         /* The body-binder arc: the declared JSON body is the LAST parameter —
@@ -1907,6 +2019,33 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
             return 0;
         }
     }
+    bel_body_refusal br;
+    memset(&br, 0, sizeof br);
+    int body_failed = 0;
+    if (entry->body_schema != NULL) {
+        /* The schema-directed body binder (design §2). Both fault classes
+         * answer the JSON-body 400 literal — the body is a separate
+         * namespace from the typed path/query parameters'
+         * `BadRequest.parameter`, never collapsed with it. The oversized
+         * gate (413) is the HTTP parse layer's own refusal; this binder
+         * never sees an over-cap body. */
+        if (bel_rt_body_bind(entry->body_schema,
+                             request->body != NULL ? request->body : "",
+                             request->body_len, &vals[entry->nparams],
+                             &br) != 0) {
+            if (bel_rt_body_fault_is_decode(br.kind)) {
+                /* Decode-level: the adapter decoder's refusal — it beat the
+                 * params because the decode is done before binding starts. */
+                body_refuse(entry, &br);
+                set_owned_error(resp, 400, "BadRequest.json");
+                free(vals);
+                free(token);
+                free(pathbuf);
+                return 0;
+            }
+            body_failed = 1; /* deferred: the body is the LAST parameter */
+        }
+    }
     for (i = 0; i < entry->nparams; i++) {
         if (bind_param(g, &entry->params[i], bname, bval, nbound, &row, have_row,
                        &vals[i]) != 0) {
@@ -1917,24 +2056,15 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
             return 0;
         }
     }
-    if (entry->body_schema != NULL) {
-        /* The schema-directed body binder (design §2). A refusal is a client
-         * fault answering the JSON-body 400 literal — the body is a separate
-         * namespace from the typed path/query parameters'
-         * `BadRequest.parameter`, never collapsed with it. The decode-level
-         * gates (415 Content-Type, 413 oversized) are that arc's increment 2;
-         * the HTTP parse layer already answers 413 for an over-cap body. */
-        bel_body_refusal br;
-        if (bel_rt_body_bind(entry->body_schema,
-                             request->body != NULL ? request->body : "",
-                             request->body_len, &vals[entry->nparams],
-                             &br) != 0) {
-            set_owned_error(resp, 400, "BadRequest.json");
-            free(vals);
-            free(token);
-            free(pathbuf);
-            return 0;
-        }
+    if (body_failed) {
+        /* Bind-level: the body's fault resolves after the parameters (its
+         * binding order), so a parameter fault still wins over it. */
+        body_refuse(entry, &br);
+        set_owned_error(resp, 400, "BadRequest.json");
+        free(vals);
+        free(token);
+        free(pathbuf);
+        return 0;
     }
 
     if (entry->handler == NULL) {

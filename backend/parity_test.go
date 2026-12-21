@@ -560,6 +560,32 @@ route GET /hx-empty public
 {
   Hx.fragment(html: "")
 }
+
+body NewClaim {
+  name: Tainted<String>
+  value: Int
+  tags: List<Tainted<String>>
+}
+
+body Note {
+  text: Tainted<String>
+}
+
+route POST /claims public_write
+  body NewClaim
+  -> Int
+  requires at_most(10)
+{
+  body.value
+}
+
+route POST /note public_write
+  body Note
+  -> Hx
+  requires at_most(10)
+{
+  Hx.fragment(html: "<ul class=\"notes\"><li>${body.text.html()}</li></ul>")
+}
 `
 
 // parityFSRealProgram is the fs-real world's program: one declared root. The
@@ -580,9 +606,10 @@ route GET /health public
 `
 
 // startParityInterpServe runs the real `belay serve --listen 127.0.0.1:0 <src>`
-// and returns the bound loopback address plus the door's full stderr (the
-// banner and any degradation note are part of the observable).
-func startParityInterpServe(t *testing.T, cli, src string) (addr, stderrText string) {
+// and returns the bound loopback address plus the door's LIVE stderr buffer
+// (the banner, any degradation note, and the per-request operator-log lines
+// the body cells pin are part of the observable).
+func startParityInterpServe(t *testing.T, cli, src string) (string, *parityBuffer) {
 	t.Helper()
 	cmd := exec.Command(cli, "serve", "--listen", "127.0.0.1:0", src)
 	var stdout, stderr parityBuffer
@@ -594,15 +621,14 @@ func startParityInterpServe(t *testing.T, cli, src string) (addr, stderrText str
 	t.Cleanup(func() { stopParityProcess(cmd) })
 
 	const marker = "serve: listening on http://"
-	text := waitForParityText(t, &stderr, []string{marker}, 20*time.Second, "belay serve")
-	addr = parityAnnouncedAddr(t, text)
-	return addr, stderr.String()
+	waitForParityText(t, &stderr, []string{marker}, 20*time.Second, "belay serve")
+	return parityAnnouncedAddr(t, stderr.String()), &stderr
 }
 
 // startParityCompiledServe builds the emitted serve binary (the real
 // deliverable), runs it on an ephemeral port from its deployment directory, and
-// returns the bound loopback address plus the door's full stderr.
-func startParityCompiledServe(t *testing.T, csrc, name, deployDir string) (addr, stderrText string) {
+// returns the bound loopback address plus the door's LIVE stderr buffer.
+func startParityCompiledServe(t *testing.T, csrc, name, deployDir string) (string, *parityBuffer) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), name)
 	if err := Build(csrc, out); err != nil {
@@ -619,9 +645,8 @@ func startParityCompiledServe(t *testing.T, csrc, name, deployDir string) (addr,
 	t.Cleanup(func() { stopParityProcess(cmd) })
 
 	const marker = "serve: listening on http://"
-	text := waitForParityText(t, &stderr, []string{marker}, 20*time.Second, "compiled serve door")
-	addr = parityAnnouncedAddr(t, text)
-	return addr, stderr.String()
+	waitForParityText(t, &stderr, []string{marker}, 20*time.Second, "compiled serve door")
+	return parityAnnouncedAddr(t, stderr.String()), &stderr
 }
 
 // parityAnnouncedAddr extracts the host:port a serve door announced.
@@ -925,6 +950,7 @@ func TestParityHarness(t *testing.T) {
 			t.Fatalf("emit response world: %v", err)
 		}
 		compiledAddr, compiledStderr := startParityCompiledServe(t, csrc, "parity_resp_serve", t.TempDir())
+		interpLog, compiledLog := interpStderr.String(), compiledStderr.String()
 
 		// The announcements: identical listening lines (modulo the kernel port)
 		// and, on a full Landlock kernel, no degradation note in either door.
@@ -935,16 +961,16 @@ func TestParityHarness(t *testing.T) {
 		// byte-for-byte modulo the compiled door's "serve: " line prefix. (The
 		// unavailability row's wordings legitimately differ per §2's table;
 		// the pin there is the both-degrade shape above.)
-		li, lc := parityListeningLine(interpStderr), parityListeningLine(compiledStderr)
+		li, lc := parityListeningLine(interpLog), parityListeningLine(compiledLog)
 		if li == "" || lc == "" {
-			t.Fatalf("a serve door announced no listening line:\ninterpreter:\n%s\ncompiled:\n%s", interpStderr, compiledStderr)
+			t.Fatalf("a serve door announced no listening line:\ninterpreter:\n%s\ncompiled:\n%s", interpLog, compiledLog)
 		}
 		// The lines are identical modulo the kernel-chosen port: normalize the
 		// port so the announcement shape (not the ephemeral number) is pinned.
 		if normalizeParityListening(li) != normalizeParityListening(lc) {
 			t.Fatalf("the serve doors announced different listening lines:\ninterpreter: %s\ncompiled:    %s", li, lc)
 		}
-		if di, dc := parityDegradationNote(interpStderr), parityDegradationNote(compiledStderr); (di == "") != (dc == "") {
+		if di, dc := parityDegradationNote(interpLog), parityDegradationNote(compiledLog); (di == "") != (dc == "") {
 			t.Fatalf("exactly one door announced a confinement degradation:\ninterpreter: %q\ncompiled:   %q", di, dc)
 		} else if di != "" && strings.Contains(strings.TrimPrefix(di, "serve: "), "bindable-port pin") {
 			if icore, ccore := strings.TrimPrefix(di, "serve: "), strings.TrimPrefix(dc, "serve: "); icore != ccore {
@@ -1012,6 +1038,165 @@ func TestParityHarness(t *testing.T) {
 		})
 		t.Run("hx-empty", func(t *testing.T) {
 			runRespCell(t, "/hx-empty", "")
+		})
+
+		// The body-binder arc, increment 2: the WRITE path through both
+		// doors. Each cell drives the SAME POST through both doors and diffs
+		// the canonicalized wire (§5's request cells; the exact 415/413/400
+		// table is design-body-binder-catchup.md §1). The bind-fault cells
+		// additionally pin the operator-log lines BOTH doors print — the
+		// interp's run() shape (E_RUNTIME + the bodyFieldErr message) and the
+		// adapter decoder's one-liner — so the compiled dispatcher's
+		// body_refuse mirrors them byte for byte. Cells whose decode text is
+		// encoding/json's own (the genuinely malformed body) or whose refusal
+		// is the recorded duplicate-UNdeclared-keys corner pin the wire only:
+		// the status and error literal are identical, the operator-log wording
+		// is door-local by the recorded disposition.
+		runPostCell := func(t *testing.T, path, body, contentType string) {
+			t.Helper()
+			rawI := parityExchange(t, interpAddr, parityPostRequest(path, body, contentType))
+			rawC := parityExchange(t, compiledAddr, parityPostRequest(path, body, contentType))
+			wi, wc := parityCanonicalWire(rawI), parityCanonicalWire(rawC)
+			if wi != wc {
+				t.Fatalf("%s: canonical wire diverged\n--- interpreter ---\n%s\n--- compiled ---\n%s", path, wi, wc)
+			}
+		}
+		waitParityLog := func(t *testing.T, buf *parityBuffer, door string, want ...string) {
+			t.Helper()
+			waitForParityText(t, buf, want, 5*time.Second, door+" operator log")
+		}
+		claimHappy := `{"name":"ada","value":7,"tags":["a"]}`
+
+		t.Run("body-happy", func(t *testing.T) {
+			// §5.1: the typed binding. The bound Int renders as JSON with the
+			// derived application/json Content-Type (writeRouteResult's
+			// jsonBody rule).
+			runPostCell(t, "/claims", claimHappy, "application/json")
+		})
+		t.Run("body-happy-absent-content-type", func(t *testing.T) {
+			// An ABSENT Content-Type header is treated as JSON (many clients
+			// omit it) — the ratified rule's first clause.
+			runPostCell(t, "/claims", claimHappy, "")
+		})
+		t.Run("body-happy-content-type-params", func(t *testing.T) {
+			// `; charset=...` parameters strip before the media-type compare.
+			runPostCell(t, "/claims", claimHappy, "application/json; charset=utf-8")
+		})
+		t.Run("body-taint-fragment", func(t *testing.T) {
+			// §5.3: the taint pipeline end to end — the tainted JSON field
+			// flows through `.html()` into Hx.fragment and comes out escaped
+			// as text/html, byte-identically on the compiled tier (the arc's
+			// "it ships" proof; the static-discharge decision §1 pinned).
+			runPostCell(t, "/note", `{"text":"a<b>&c>d"}`, "application/json")
+		})
+		t.Run("body-ct-plain", func(t *testing.T) {
+			// §5.2: an explicit non-JSON Content-Type is 415
+			// UnsupportedMediaType, never guessed.
+			runPostCell(t, "/claims", claimHappy, "text/plain")
+		})
+		t.Run("body-malformed", func(t *testing.T) {
+			// The decode refuses before binding: 400 BadRequest.json on the
+			// wire. The decode one-liner is encoding/json's own text on the
+			// interp door and the directed parser's on the compiled door —
+			// the recorded operator-log-local corner, wire-identical.
+			runPostCell(t, "/claims", `{"name":"ada","value":`, "application/json")
+		})
+		t.Run("body-unknown-field", func(t *testing.T) {
+			// Fail-closed unknown key, named by path in both doors' logs.
+			runPostCell(t, "/claims", `{"name":"ada","value":7,"tags":["a"],"junk":1}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: E_RUNTIME",
+				"belay serve: route `POST /claims` JSON body field `junk` is not a declared body field",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-missing-field", func(t *testing.T) {
+			runPostCell(t, "/claims", `{"name":"ada","tags":["a"]}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: E_RUNTIME",
+				"belay serve: route `POST /claims` JSON body field `value` is required; the JSON object is missing it",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-mistyped-int", func(t *testing.T) {
+			runPostCell(t, "/claims", `{"name":"ada","value":"x","tags":["a"]}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: E_RUNTIME",
+				"belay serve: route `POST /claims` JSON body field `value` must be a JSON integer",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-fractional-int", func(t *testing.T) {
+			// The fractional Int is refused, never truncated, with the raw
+			// number quoted exactly as strconv.Quote quotes it.
+			runPostCell(t, "/claims", `{"name":"ada","value":1.5,"tags":["a"]}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: E_RUNTIME",
+				"belay serve: route `POST /claims` JSON body field `value` is not a 64-bit integer: \"1.5\"",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-null-field", func(t *testing.T) {
+			runPostCell(t, "/claims", `{"name":null,"value":7,"tags":["a"]}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: E_RUNTIME",
+				"belay serve: route `POST /claims` JSON body field `name` may not be null; every declared field is required",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-duplicate-declared-key", func(t *testing.T) {
+			// A duplicate DECLARED key is a decode-level refusal whose text
+			// matches the adapter decoder's — pinned on both doors.
+			runPostCell(t, "/claims", `{"name":"ada","value":7,"value":8,"tags":["a"]}`, "application/json")
+			want := []string{
+				"belay serve: POST /claims: malformed: duplicate object key value",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-duplicate-unknown-key-corner", func(t *testing.T) {
+			// The RECORDED CORNER: two duplicate keys that are both
+			// undeclared. The interp's decoder refuses the duplicate
+			// (decode-level); the directed parser refuses the unknown key at
+			// its first occurrence (bind-level). The wire is the same 400
+			// BadRequest.json; the operator-log wording is door-local by the
+			// recorded disposition (design-body-binder-catchup.md, the
+			// recorded corners; docs/agent/blocks/backend.md). Wire-only pin.
+			runPostCell(t, "/claims", `{"name":"ada","value":7,"tags":["a"],"junk":1,"junk":2}`, "application/json")
+		})
+		t.Run("body-depth-overflow", func(t *testing.T) {
+			// The ninth nested container under an unknown key is refused by
+			// the decode's depth cap; the adapter decoder's text matches.
+			deep := `{"name":"ada","value":7,"tags":["a"],"junk":` +
+				strings.Repeat("[", 9) + "1" + strings.Repeat("]", 9) + `}`
+			runPostCell(t, "/claims", deep, "application/json")
+			want := []string{
+				"belay serve: POST /claims: depth: array nesting exceeds 8",
+			}
+			waitParityLog(t, interpStderr, "interpreter", want...)
+			waitParityLog(t, compiledStderr, "compiled", want...)
+		})
+		t.Run("body-oversized", func(t *testing.T) {
+			// §6.4: an oversized body (>1 MiB) is refused by the interp's
+			// MaxBytesReader and by the compiled HTTP parse layer
+			// (BEL_HTTP_MAX_BODY) with the same 413 PayloadTooLarge. The
+			// exchange is tolerant: either door may answer and close before
+			// the client has written every byte.
+			oversized := `{"name":"` + strings.Repeat("x", 1<<20+64) + `","value":1,"tags":[]}`
+			rawI := parityExchangeTolerant(t, interpAddr, parityPostRequest("/claims", oversized, "application/json"))
+			rawC := parityExchangeTolerant(t, compiledAddr, parityPostRequest("/claims", oversized, "application/json"))
+			wi, wc := parityCanonicalWire(rawI), parityCanonicalWire(rawC)
+			if wi != wc {
+				t.Fatalf("oversized body: canonical wire diverged\n--- interpreter ---\n%s\n--- compiled ---\n%s", wi, wc)
+			}
+			if !strings.Contains(wi, "HTTP/1.1 413 ") || !strings.Contains(wi, `"error":"PayloadTooLarge"`) {
+				t.Fatalf("the oversized body is not the 413 PayloadTooLarge shape:\n%s", wi)
+			}
 		})
 	})
 }

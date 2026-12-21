@@ -663,6 +663,11 @@ bel_val bel_str_starts_with(bel_gym *g, bel_val s, bel_val p, int line,
 bel_val bel_str_ends_with(bel_gym *g, bel_val s, bel_val p, int line, int col);
 bel_val bel_str_upper(bel_gym *g, bel_val s, int line, int col);
 bel_val bel_str_lower(bel_gym *g, bel_val s, int line, int col);
+/* The htmx escape verb (htmx-door chain increment 3): the five metacharacters
+ * entity-escaped in one pass, byte-identical to interp.htmlEscape. The taint
+ * discharge is static (construct/taint.go), so both the receiver and the
+ * result are plain strings. */
+bel_val bel_str_html(bel_gym *g, bel_val s, int line, int col);
 bel_val bel_list_join(bel_gym *g, bel_val list, bel_val sep, int line, int col);
 bel_val bel_interp(bel_gym *g, bel_val v, int line, int col);
 bel_val bel_int_to_str(bel_gym *g, bel_val n, int line, int col);
@@ -1634,7 +1639,10 @@ typedef struct bel_body_schema {
  * diagnostic names (a bare field name for record fields, `name[0]` for a list
  * element — the interp does NOT prefix nested record paths); `detail` carries
  * the raw evidence (the number text, the duplicate key, the decoder's own
- * phrasing). Both buffers are bounded; a longer path truncates. */
+ * phrasing). Both buffers are bounded; a longer path truncates. `scale`
+ * carries the Decimal scale for a BEL_BODY_SCALE refusal (the interp's message
+ * spells `Decimal<scale>`), zero for every other kind — bel_rt_body_bind
+ * zeroes it with the refusal, and only the SCALE site sets it. */
 typedef enum bel_body_fault {
     BEL_BODY_OK = 0,
     /* decode-level (the adapter decoder's refusals: they fire before any
@@ -1660,6 +1668,7 @@ typedef struct bel_body_refusal {
     bel_body_fault kind;
     char path[256];
     char detail[192];
+    int scale;
 } bel_body_refusal;
 
 /* Bind one JSON request body against one emitted schema table. On success
@@ -1674,6 +1683,32 @@ typedef struct bel_body_refusal {
  * list by the element cap, a record's temp slots by the field cap). */
 int bel_rt_body_bind(const bel_body_schema *schema, const char *json,
                      size_t len, bel_val *out, bel_body_refusal *refusal);
+
+/* The body-binder arc's increment 2: the interpreter's operator-log shapes.
+ *
+ * bel_rt_body_fault_is_decode reports whether a refusal is a DECODE-level one
+ * (malformed JSON, the depth/array caps, a duplicate key — the adapter
+ * decoder's refusals, which beat every later fault in the document and, over
+ * HTTP, beat a typed-parameter fault because the interpreter decodes the whole
+ * body before binding any parameter). TABLE counts as decode-level: a
+ * hand-built malformed table is refused immediately. Everything else is
+ * BIND-level and resolves after the route's parameters (the synthetic `body`
+ * is bindRouteArgs's LAST parameter).
+ *
+ * bel_rt_body_fault_text renders one refusal in the interpreter's log shape:
+ * a bind-level fault renders the bodyFieldErr message ("route `POST /claims`
+ * JSON body field `value` must be a JSON integer"; a FRACTION/SCALE leaf
+ * quotes the raw number text exactly as strconv.Quote does for the JSON-safe
+ * number alphabet), and a decode-level fault renders the adapter decoder's
+ * one-line error text ("malformed: duplicate object key a", "depth: object
+ * nesting exceeds 8", "array: an array exceeds 1024 elements"). `route_label`
+ * is the route's declared label ("METHOD /path"). The text is written into
+ * `buf` (capacity `cap`, truncating) and returned; the coarse network body is
+ * the caller's — the wire literal stays the single "BadRequest.json". */
+int bel_rt_body_fault_is_decode(bel_body_fault kind);
+const char *bel_rt_body_fault_text(const bel_body_refusal *refusal,
+                                   const char *route_label, char *buf,
+                                   size_t cap);
 
 /* One route handler. It receives the gym and the bound parameters in the
  * entry's declared order and returns the route body's value. The dispatcher owns

@@ -3940,6 +3940,85 @@ bel_val bel_str_lower(bel_gym *g, bel_val s, int line, int col) {
     return bel_ascii_case(g, s, 0, line, col);
 }
 
+/* bel_str_html is the htmx escape verb's compiled twin (interp.htmlEscape,
+ * htmx-door chain increment 3): the five metacharacters `<`, `>`, `&`, `"`,
+ * and `'` are entity-escaped in ONE pass — each byte replaced at most once,
+ * so `&amp;` escapes to `&amp;amp;` and the idempotence is visible — and
+ * every other byte passes through unchanged (UTF-8 stays opaque). The verb is
+ * the taint discharge's runtime face: the checker discharges a
+ * `Tainted<String>` statically (construct/taint.go — the wrapper never exists
+ * at runtime), so this helper receives and returns plain strings. */
+bel_val bel_str_html(bel_gym *g, bel_val s, int line, int col) {
+    const char *src;
+    size_t n, i, extra = 0;
+    char *out;
+    bel_val v;
+    bel_want_string_recv(g, s, "html", line, col);
+    src = s.s == NULL ? "" : s.s;
+    n = strlen(src);
+    for (i = 0; i < n; i++) {
+        switch (src[i]) {
+        case '<': case '>':
+            extra += 3; /* &lt; / &gt; */
+            break;
+        case '&':
+            extra += 4; /* &amp; */
+            break;
+        case '"': case '\'':
+            extra += 4; /* &#34; / &#39; */
+            break;
+        default:
+            break;
+        }
+    }
+    out = (char *)bel_xmalloc(n + extra + 1);
+    {
+        size_t o = 0;
+        static const char lt[] = "&lt;";
+        static const char gt[] = "&gt;";
+        static const char amp[] = "&amp;";
+        static const char dquo[] = "&#34;";
+        static const char squo[] = "&#39;";
+        for (i = 0; i < n; i++) {
+            const char *rep = NULL;
+            size_t len = 0;
+            switch (src[i]) {
+            case '<':
+                rep = lt;
+                len = 4;
+                break;
+            case '>':
+                rep = gt;
+                len = 4;
+                break;
+            case '&':
+                rep = amp;
+                len = 5;
+                break;
+            case '"':
+                rep = dquo;
+                len = 5;
+                break;
+            case '\'':
+                rep = squo;
+                len = 5;
+                break;
+            default:
+                out[o++] = src[i];
+                continue;
+            }
+            memcpy(out + o, rep, len);
+            o += len;
+        }
+        out[o] = '\0';
+    }
+    memset(&v, 0, sizeof v);
+    v.tag = BEL_STRING;
+    v.s = out;
+    (void)g;
+    return v;
+}
+
 /* bel_list_join concatenates a List<String> with a separator (M17b). The
  * checker proves the element type; a mismatch here means the check was
  * bypassed, so it names the offending index. */
@@ -5098,6 +5177,10 @@ static bel_val bel_builtin_call(bel_gym *g, bel_val recv, const char *method,
         if (strcmp(method, "lower") == 0) {
             bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
             return bel_str_lower(g, recv, line, col);
+        }
+        if (strcmp(method, "html") == 0) {
+            bel_builtin_arity(g, BEL_STRING, method, nargs, 0, line, col);
+            return bel_str_html(g, recv, line, col);
         }
         bel_no_method(g, recv, method, line, col);
     } else if (recv.tag == BEL_INT) {

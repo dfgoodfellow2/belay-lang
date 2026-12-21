@@ -1,9 +1,11 @@
 package backend
 
-// The body-binder arc, increment 1: the schema-directed JSON body parser.
-// These tests drive bel_rt_body_bind (runtime/body_bind.c) through hand-built
-// schema tables — the same shape the emitter emits (backend/route_emit.go's
-// emitBodySchemaTables) — and pin the parity contract the design note states
+// The body-binder arc, increment 2: the error parity is LANDED. These tests
+// drive bel_rt_body_bind and the two operator-log helpers
+// (bel_rt_body_fault_is_decode / bel_rt_body_fault_text,
+// runtime/body_bind.c) through hand-built schema tables — the same shape the
+// emitter emits (backend/route_emit.go's emitBodySchemaTables) — and pin the
+// parity contract the design note states
 // (.redteam/design-body-binder-catchup.md §1/§2):
 //
 //   - the happy path binds a flat record, the full DAG (a nested named body
@@ -17,11 +19,20 @@ package backend
 //     failing declared field, then the first missing field, then the first
 //     unknown key);
 //   - the caps are the interpreter's: nesting depth 8, one array's element
-//     count 1024, and the 64 record-descent backstop.
+//     count 1024, and the 64 record-descent backstop;
+//   - the operator-log shapes are the interpreter's, exactly: `text` mode
+//     pins bel_rt_body_fault_text's two shapes per kind — the bind-level
+//     bodyFieldErr message (route `POST /claims` JSON body field `value`
+//     must be a JSON integer; a FRACTION/SCALE leaf quoting the raw number
+//     like strconv.Quote) and the decode-level adapter-decoder one-liner
+//     (`malformed: duplicate object key a`, `depth: object nesting exceeds
+//     8`, `array: an array exceeds 1024 elements`) — and
+//     bel_rt_body_fault_is_decode's kind classification.
 //
-// The exact 400-literal wiring (415/413 gates, the operator-log shapes, the
-// E_BUILD flip) is increment 2; the dispatcher integration this increment
-// wires is pinned separately by TestBodyBindServesThroughDispatch.
+// The dispatcher wiring (the 415 Content-Type gate, the decode-beats-parameter
+// fault order, and the body_refuse log lines) is pinned by
+// TestBodyBindServesThroughDispatch; the wire parity itself is the harness
+// cells in parity_test.go (world/response).
 
 import (
 	"os"
@@ -507,6 +518,164 @@ static int mode_caps(void) {
     return failures != 0;
 }
 
+/* text_case binds one refusing body and pins the rendered operator-log text
+ * exactly (bel_rt_body_fault_text) plus the is_decode classification
+ * (bel_rt_body_fault_is_decode). */
+static int text_case(const bel_body_schema *s, const char *json,
+                     const char *label, const char *route_label,
+                     const char *want, int decode) {
+    bel_val v;
+    bel_body_refusal ref;
+    char buf[768];
+    if (bel_rt_body_bind(s, json, strlen(json), &v, &ref) == 0) {
+        printf("FAIL %s: bound a value that must be refused\n", label);
+        failures++;
+        return 0;
+    }
+    if (bel_rt_body_fault_is_decode(ref.kind) != decode) {
+        printf("FAIL %s: is_decode=%d want %d (kind=%d)\n", label,
+               bel_rt_body_fault_is_decode(ref.kind), decode, (int)ref.kind);
+        failures++;
+        return 0;
+    }
+    bel_rt_body_fault_text(&ref, route_label, buf, sizeof buf);
+    if (strcmp(buf, want) != 0) {
+        printf("FAIL %s:\n  got  %s\n  want %s\n", label, buf, want);
+        failures++;
+        return 0;
+    }
+    return 1;
+}
+
+static int mode_text(void) {
+    bel_gym G;
+    bel_val v;
+    bel_body_refusal ref;
+    char buf[768];
+    char small[8];
+    char deep[256];
+    int i;
+    bel_gym_init(&G, 1);
+
+    /* The bind-level shape is bodyFieldErr's message, per kind, with the
+     * FRACTION/SCALE leaves quoting the raw number like strconv.Quote. */
+    text_case(&bs_pair, "{\"a\":\"x\"}", "int-type", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "must be a JSON integer", 0);
+    text_case(&bs_pair, "{\"a\":1.5,\"b\":1}", "fractional-int", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "is not a 64-bit integer: \"1.5\"", 0);
+    text_case(&bs_pair, "{\"a\":1e2,\"b\":1}", "exponent-int", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "is not a 64-bit integer: \"1e2\"", 0);
+    text_case(&bs_pair, "{\"a\":99999999999999999999,\"b\":1}", "overflow-int",
+              "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "is not a 64-bit integer: \"99999999999999999999\"", 0);
+    text_case(&bs_claim,
+              "{\"name\":\"x\",\"value\":1,\"ok\":true,\"amount\":1.005,"
+              "\"tags\":[],\"sub\":{\"tag\":\"t\"}}",
+              "scale", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140amount\140 "
+              "does not fit \140Decimal<2>\140: \"1.005\"", 0);
+    text_case(&bs_pair, "{}", "missing", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "is required; the JSON object is missing it", 0);
+    text_case(&bs_pair, "{\"a\":1,\"b\":2,\"zz\":2}", "unknown", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140zz\140 "
+              "is not a declared body field", 0);
+    text_case(&bs_pair, "{\"a\":null,\"b\":1}", "null", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140a\140 "
+              "may not be null; every declared field is required", 0);
+    text_case(&bs_pair, "[1]", "not-object", "POST /claims",
+              "route \140POST /claims\140 JSON body the JSON body "
+              "must be a JSON object", 0);
+    text_case(&bs_note, "{\"text\":5}", "string-type", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140text\140 "
+              "must be a JSON string", 0);
+    text_case(&bs_claim,
+              "{\"name\":\"x\",\"value\":1,\"ok\":1,\"amount\":1,\"tags\":[],"
+              "\"sub\":{\"tag\":\"t\"}}",
+              "bool-type", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140ok\140 "
+              "must be \140true\140 or \140false\140", 0);
+    text_case(&bs_claim,
+              "{\"name\":\"x\",\"value\":1,\"ok\":true,\"amount\":\"x\","
+              "\"tags\":[],\"sub\":{\"tag\":\"t\"}}",
+              "decimal-type", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140amount\140 "
+              "must be a JSON number", 0);
+    text_case(&bs_claim,
+              "{\"name\":\"x\",\"value\":1,\"ok\":true,\"amount\":1,"
+              "\"tags\":\"x\",\"sub\":{\"tag\":\"t\"}}",
+              "list-type", "POST /claims",
+              "route \140POST /claims\140 JSON body field \140tags\140 "
+              "must be a JSON array", 0);
+    text_case(&bs_claim,
+              "{\"name\":\"x\",\"value\":1,\"ok\":true,\"amount\":1,"
+              "\"tags\":[],\"sub\":5}",
+              "record-type", "POST /claims",
+              "route \140POST /claims\140 JSON body the JSON body "
+              "must be a JSON object", 0);
+    text_case(&bs_clean, "{\"s\":\"x\"}", "clean-string", "POST /notes",
+              "route \140POST /notes\140 JSON body field \140s\140 "
+              "is a clean \140String\140; JSON request strings enter as "
+              "\140Tainted<String>\140", 0);
+
+    /* The decode-level shape is the adapter decoder's one-liner. The
+     * structural messages (duplicate key, depth, array cap, the empty body)
+     * match the adapter decoder's text exactly. */
+    text_case(&bs_pair, "{\"a\":1,\"a\":2}", "duplicate", "POST /claims",
+              "malformed: duplicate object key a", 1);
+    strcpy(deep, "{\"a\":1,\"junk\":");
+    for (i = 0; i < 9; i++) {
+        strcat(deep, "[");
+    }
+    strcat(deep, "1");
+    for (i = 0; i < 9; i++) {
+        strcat(deep, "]");
+    }
+    strcat(deep, "}");
+    text_case(&bs_pair, deep, "depth", "POST /claims",
+              "depth: array nesting exceeds 8", 1);
+    {
+        char *json = (char *)malloc(6 * 1030);
+        strcpy(json, "{\"xs\":[");
+        for (i = 0; i < 1025; i++) {
+            strcat(json, i == 0 ? "0" : ",0");
+        }
+        strcat(json, "]}");
+        text_case(&bs_nums, json, "array-cap", "POST /claims",
+                  "array: an array exceeds 1024 elements", 1);
+        free(json);
+    }
+    text_case(&bs_note, "", "empty", "POST /claims",
+              "malformed: the body is empty", 1);
+    text_case(&bs_pair, "{\"a\":1} x", "trailing", "POST /claims",
+              "malformed: trailing token after the JSON value", 1);
+    text_case(&bs_broken, "{\"x\":1}", "table", "POST /claims",
+              "malformed: the schema table is malformed", 1);
+
+    /* The builder truncates without ever writing past the buffer. */
+    if (bel_rt_body_bind(&bs_pair, "[1]", 3, &v, &ref) == 0) {
+        printf("FAIL text-truncation: bound a value that must be refused\n");
+        failures++;
+    } else {
+        bel_rt_body_fault_text(&ref, "POST /claims", buf, sizeof buf);
+        if (strlen(buf) >= sizeof buf) {
+            printf("FAIL text-truncation: the buffer is not NUL-terminated\n");
+            failures++;
+        }
+        memset(small, 'Z', sizeof small);
+        bel_rt_body_fault_text(&ref, "POST /claims", small, sizeof small);
+        check(small[sizeof small - 1] == '\0',
+              "a small buffer stays NUL-terminated (truncating append)");
+        check(small[0] == 'r' && small[1] == 'o',
+              "the truncating append never writes past the cursor");
+    }
+    return failures != 0;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "happy";
     int rc;
@@ -518,6 +687,8 @@ int main(int argc, char **argv) {
         rc = mode_order();
     } else if (strcmp(mode, "caps") == 0) {
         rc = mode_caps();
+    } else if (strcmp(mode, "text") == 0) {
+        rc = mode_text();
     } else {
         fprintf(stderr, "unknown mode %s\n", mode);
         return 2;
@@ -558,7 +729,7 @@ func TestBodyBindParser(t *testing.T) {
 	}
 
 	bin := buildRuntimeHarness(t, bodyBindHarnessC, "body_bind")
-	for _, mode := range []string{"happy", "refuse", "order", "caps"} {
+	for _, mode := range []string{"happy", "refuse", "order", "caps", "text"} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {
 			stdout, stderr, code := runHarness(t, bin, mode)
@@ -632,6 +803,27 @@ static bel_val health_handler(bel_gym *g, bel_val *params, int nparams) {
 
 static const bel_route_entry plain_entries[] = {
     {"GET", "/health", "health", NULL, 0, 0, 0, health_handler},
+};
+
+/* A route with a typed path parameter AND a body schema: the fault-order
+ * pins (a decode-level body fault beats a parameter fault — the interp
+ * decodes the whole body before binding any parameter — while a bind-level
+ * body fault resolves after the parameters, the body being
+ * bindRouteArgs's LAST parameter). */
+static bel_val param_body_handler(bel_gym *g, bel_val *params, int nparams) {
+    (void)g;
+    (void)nparams;
+    handler_hits++;
+    return params[1];
+}
+
+static const bel_route_param param_body_params[] = {
+    {"n", BEL_PARAM_INT, NULL, 0, NULL, NULL},
+};
+
+static const bel_route_entry param_entries[] = {
+    {"POST", "/p/:n", "p", param_body_params, 1, 0, 0, param_body_handler,
+     INT64_C(0), &bs_note},
 };
 
 typedef struct case_out {
@@ -777,6 +969,79 @@ static int mode_dispatch(void) {
     check(strcmp(co.error, "BadRequest.json") == 0,
           "a non-object body answers BadRequest.json");
 
+    /* The 415 Content-Type gate (jsonRequestContentTypeOK's twin): an
+     * absent header is treated as JSON, an explicit application/json —
+     * with parameters, and case-insensitively — is accepted, and any other
+     * explicit media type is 415 UnsupportedMediaType, never guessed. */
+    run_case("body-ct-absent", &G, &table,
+             "POST /note HTTP/1.1\r\nHost: x\r\nContent-Length: 23\r\n\r\n"
+             "{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 200, "an absent Content-Type is treated as JSON");
+    run_case("body-ct-params", &G, &table,
+             "POST /note HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: application/json; charset=utf-8\r\n"
+             "Content-Length: 23\r\n\r\n{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 200, "application/json with parameters is accepted");
+    run_case("body-ct-upper", &G, &table,
+             "POST /note HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: APPLICATION/JSON\r\n"
+             "Content-Length: 23\r\n\r\n{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 200, "the media type compares case-insensitively");
+    run_case("body-ct-wrong", &G, &table,
+             "POST /note HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n"
+             "Content-Length: 23\r\n\r\n{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 415, "an explicit non-JSON media type is 415");
+    check(strcmp(co.error, "UnsupportedMediaType") == 0,
+          "a 415 answers UnsupportedMediaType");
+    run_case("body-ct-noslash", &G, &table,
+             "POST /note HTTP/1.1\r\nHost: x\r\nContent-Type: junk\r\n"
+             "Content-Length: 23\r\n\r\n{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 415, "a media type without a separator is refused, never guessed");
+    check(handler_hits == 4, "the handler ran once per accepted request only");
+
+    /* The fault order: a decode-level body fault beats a parameter fault
+     * (the interp decodes the whole body before binding any parameter),
+     * while a bind-level body fault resolves after the parameters (the
+     * body is bindRouteArgs's LAST parameter). */
+    table.entries = param_entries;
+    table.nentries = (int)(sizeof param_entries / sizeof param_entries[0]);
+    handler_hits = 0;
+    run_case("decode-beats-param", &G, &table,
+             "POST /p/abc HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: application/json\r\nContent-Length: 19\r\n\r\n"
+             "{\"text\":1,\"text\":2}",
+             &co);
+    check(co.status == 400 && strcmp(co.error, "BadRequest.json") == 0,
+          "a decode-level body fault beats a bad parameter");
+    check(handler_hits == 0, "no handler ran on a decode-level refusal");
+    run_case("bind-after-param", &G, &table,
+             "POST /p/abc HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: application/json\r\nContent-Length: 13\r\n\r\n"
+             "{\"text\":\"hi\"}",
+             &co);
+    check(co.status == 400 && strcmp(co.error, "BadRequest.parameter") == 0,
+          "a bind-level body fault loses to a bad parameter");
+    check(handler_hits == 0, "no handler ran on a parameter refusal");
+    run_case("bind-after-param-ok", &G, &table,
+             "POST /p/7 HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: application/json\r\nContent-Length: 13\r\n\r\n"
+             "{\"text\":\"hi\"}",
+             &co);
+    check(co.status == 400 && strcmp(co.error, "BadRequest.json") == 0,
+          "a bind-level body fault resolves after good parameters");
+    run_case("param-ok-body-ok", &G, &table,
+             "POST /p/7 HTTP/1.1\r\nHost: x\r\n"
+             "Content-Type: application/json\r\nContent-Length: 23\r\n\r\n"
+             "{\"text\":\"hi\",\"value\":7}",
+             &co);
+    check(co.status == 200, "good parameters and a bound body reach the handler");
+    check(handler_hits == 1, "the handler ran once for the accepted request");
+
     /* A route without a body schema is untouched by the arc. */
     table.entries = plain_entries;
     table.nentries = (int)(sizeof plain_entries / sizeof plain_entries[0]);
@@ -806,6 +1071,13 @@ int main(int argc, char **argv) {
 }
 `
 
+// TestBodyBindServesThroughDispatch pins the dispatcher wiring end to end:
+// the bound body flows through the real route dispatcher into the handler
+// and the response, the 415 Content-Type gate refuses before any binding,
+// the decode-level/parameter fault order holds, and the refusals write the
+// interpreter's operator-log lines to stderr (the body_refuse shapes — the
+// wire stays the coarse literal, the anti-oracle rule). The stderr is no
+// longer empty: a served refusal logs, exactly like the interp's run().
 func TestBodyBindServesThroughDispatch(t *testing.T) {
 	requireCC(t)
 	bin := buildServeBinary(t, bodyDispatchHarnessC, "body_bind_dispatch", false)
@@ -813,11 +1085,26 @@ func TestBodyBindServesThroughDispatch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("body dispatch exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	if stderr != "" {
-		t.Fatalf("body dispatch wrote stderr:\n%s", stderr)
-	}
 	if !strings.Contains(stdout, "OK dispatch") || strings.Contains(stdout, "FAIL") {
 		t.Fatalf("body dispatch missing the canonical evidence:\n%s", stdout)
+	}
+	// The operator-log shapes: the decode-level one-liner (the duplicate key
+	// is the adapter decoder's structural refusal, named exactly as the
+	// adapter decoder names it) and the bind-level two lines (the E_RUNTIME
+	// code line, then the bodyFieldErr message with the route's DECLARED
+	// label — the interp's rt.Label() spelling, the declared pattern, not the
+	// request's concrete path).
+	for _, want := range []string{
+		"belay serve: POST /p/:n: malformed: duplicate object key text",
+		"belay serve: POST /note: malformed: the body is empty",
+		"belay serve: POST /note: E_RUNTIME",
+		"belay serve: route `POST /note` JSON body field `j` is not a declared body field",
+		"belay serve: POST /p/:n: E_RUNTIME",
+		"belay serve: route `POST /p/:n` JSON body field `value` is required; the JSON object is missing it",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("the body refusals did not log the interp's shape %q:\n%s", want, stderr)
+		}
 	}
 }
 

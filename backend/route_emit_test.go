@@ -11,8 +11,9 @@ package backend
 //   - mf_routes: a program with BOTH a `main` and a route keeps its ordinary
 //     main AND gains the table — the additive guard, so a program that ran
 //     before this increment still runs;
-//   - body-route: a JSON request body is an honest chain-position refusal
-//     (E_BUILD naming the later link), not a silently omitted route;
+//   - body-route: a JSON request body emits its schema table (the flip is
+//     landed — body-binder increment 2); the entry names the table and the
+//     wrapper forwards the bound record positionally;
 //   - serve: the compiled route-only program actually serves — a real
 //     loopback connection gets HTTP/1.1 200 and the handler's body.
 
@@ -32,7 +33,6 @@ import (
 
 	"github.com/belay-lang/belay/check"
 	"github.com/belay-lang/belay/construct"
-	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 )
 
@@ -52,8 +52,10 @@ route GET /health public () -> Health
 `
 
 // routeBodyProgram is the T-1 shape: a route that declares a nominal JSON
-// request body. The compiled serve tier binds path parameters only, so this is
-// refused with E_BUILD naming the body binder as the later link.
+// request body. Since body-binder increment 2 the flip is landed: the route
+// emits, the declared schema lowers to a static body-schema table, and the
+// route entry names it (the dispatcher binds the buffered request body
+// against it and appends the bound record as the LAST parameter).
 const routeBodyProgram = `module claims exposing ()
 
 body Address {
@@ -177,26 +179,34 @@ func TestRouteWithMainKeepsMainAndTable(t *testing.T) {
 	}
 }
 
-// TestRouteBodyRefusedAsLaterLink pins the honest refusal: the compiled serve
-// tier has no JSON body binder, so a body route is E_BUILD naming that later
-// link instead of emitting a route that would bind nothing.
-func TestRouteBodyRefusedAsLaterLink(t *testing.T) {
-	_, err := emitRouteOnly(t, routeBodyProgram)
-	if err == nil {
-		t.Fatal("emit body route: want refusal, got a program")
+// TestRouteBodyEmitsSchemaTable pins the flip (body-binder increment 2): a
+// body route is no longer refused — deriveRoutePlan emits the declared
+// schema's table, the route entry names it, and the wrapper forwards the
+// bound record positionally. The whole-program artifact compiles against
+// the shipped runtime, so the emitted body path is buildable, not just
+// well-formed text.
+func TestRouteBodyEmitsSchemaTable(t *testing.T) {
+	csrc, err := emitRouteOnly(t, routeBodyProgram)
+	if err != nil {
+		t.Fatalf("emit body route: %v (want the emitted serve program, not a refusal)", err)
 	}
-	e, ok := err.(*belayerr.Err)
-	if !ok {
-		t.Fatalf("error = %T %v, want *belayerr.Err", err, err)
-	}
-	if e.Code != belayerr.EBuild {
-		t.Fatalf("code = %s, want %s", e.Code, belayerr.EBuild)
-	}
-	joined := e.Msg + "\n" + strings.Join(e.Hints, "\n")
-	for _, want := range []string{"POST /claims", "body", "a later link"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("refusal missing %q:\n%s", want, joined)
+	for _, want := range []string{
+		"static const bel_body_schema bel_body_s_Address = { \"Address\", bel_body_f_bel_body_s_Address, 1 };",
+		"route_h0, INT64_C(0), &bel_body_s_Address},",
+		// The wrapper forwards the whole Fn.Params positionally: the
+		// declared principal AND the synthetic body record the dispatcher
+		// appended last (len(Fn.Params) == 2, while the entry carries only
+		// the principal as a bel_route_param).
+		"route_claims(g, 13, 2, params[0], params[1]);",
+	} {
+		if !strings.Contains(csrc, want) {
+			t.Errorf("emitted body route missing %q:\n%s", want, csrc)
 		}
+	}
+	requireCC(t)
+	out := t.TempDir() + "/route_body"
+	if err := Build(csrc, out); err != nil {
+		t.Fatalf("Build body route: %v\nC source:\n%s", err, csrc)
 	}
 }
 
