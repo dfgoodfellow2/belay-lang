@@ -2,8 +2,9 @@
 # scripts/project-public.sh — the full projection loop as one command.
 #
 # The loop the owner executed manually on 2026-12-07/19, automated end to end:
-#   backup → refilter → gates in the clone → scrub-scan → commit-map archival →
-#   (optional, EXPLICIT) push → (optional) tag.
+#   pre-flight → backup → refilter → gates in the clone → scrub-scan →
+#   commit-map archival (+ the automated vault copy) →
+#   (optional, EXPLICIT) push → (optional, EXPLICIT) tag.
 #
 # THE THREE-REPO TOPOLOGY (2026-12-21): three repos, two roles. The
 # unfiltered history is sanctioned in exactly two places — the private
@@ -21,6 +22,16 @@
 # information, so no projection can publish it. Without the config, phase 0
 # prints a one-line note and continues (the backup is fail-soft by the
 # recorded decision).
+#
+# THE PRE-FLIGHT (phase 0-pre, BEFORE the backup): the projection ships
+# COMMITS, not working-tree edits. Uncommitted changes in the source repo
+# REFUSE the run (exit 2) — the executed trap this closes is the 2026-12-21
+# manual refs-regen that sat uncommitted while a projection ran and silently
+# didn't ship. --allow-dirty is the deliberate case: the dirty paths print
+# and the run continues. The HEAD check is a WARNING, not a refusal: the
+# projection ships whatever HEAD is, so a detached HEAD or a branch other
+# than `main` (the projection's default expectation) is named loudly and the
+# run continues — the branch choice is the owner's.
 #
 # THE STANDING INVARIANT, restated for the topology: the PUBLIC repo never
 # holds pre-filter objects. Every phase works on the freshly filtered clone
@@ -44,6 +55,14 @@
 # CONTRACT:
 #   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]
 #
+#   Phase 0-pre the pre-flight — BEFORE the backup. The dirty-tree check:
+#                            uncommitted changes in the source repo REFUSE
+#                            the run (exit 2) — the projection ships COMMITS,
+#                            not working-tree edits. --allow-dirty prints the
+#                            dirty paths and continues (the deliberate case).
+#                            The HEAD check: detached HEAD or a branch other
+#                            than main → loud WARNING (the branch/HEAD
+#                            named), the run continues.
 #   Phase 0  the backup    — the SOURCE repo's main pushed (plain, non-force)
 #                            to the PRIVATE mirror (PRIVATE_REMOTE env / git
 #                            config belay.privateRemote) BEFORE anything
@@ -63,8 +82,14 @@
 #   Phase 3  the scrub      — scripts/scrub-scan.sh inside the clone must be
 #                            green (EXIT=0). Fail → abort.
 #   Phase 4  the commit-map — archive the filter's commit-map into
-#                            .redteam/public-launch/ in the clone, commit it.
-#                            The clone's identity (set by refilter) is verified
+#                            .redteam/public-launch/ in the clone, commit it,
+#                            then copy it into the vault:
+#                            $BELAY_VAULT/projects/belay/launch/commit-map-<date>.txt
+#                            (the date from the map's own filename). The
+#                            vault copy is FAIL-SOFT: absent/unwritable vault
+#                            → loud warning and the run continues (the repo
+#                            copy already exists in the clone). The clone's
+#                            identity (set by refilter) is verified
 #                            to be "The Belay Authors" first; abort if not.
 #   Phase 5  the push       — EXPLICIT ONLY. Without --push: the exact owner
 #                            commands are printed and the script exits 0 —
@@ -85,6 +110,9 @@
 #                  (belay.privateRemote). NO default URL is committed — if
 #                  neither is set, phase 0 prints a one-line note and the
 #                  projection continues (the backup is fail-soft).
+#   BELAY_VAULT    the vault root for the phase-4 commit-map archival
+#                  (default ~/Obsidian/Brain). Absent/unwritable → the vault
+#                  copy is skipped with a loud warning (fail-soft).
 
 set -euo pipefail
 
@@ -99,9 +127,10 @@ SRC=""
 DO_PUSH=0
 TAG=""
 SKIP_TESTS=0
+ALLOW_DIRTY=0
 
 usage() {
-  echo "Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]" >&2
+  echo "Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests] [--allow-dirty]" >&2
   exit 2
 }
 
@@ -110,6 +139,7 @@ while [[ $# -gt 0 ]]; do
     --push)       DO_PUSH=1 ;;
     --tag)        [[ $# -ge 2 ]] || usage; TAG="$2"; shift ;;
     --skip-tests) SKIP_TESTS=1 ;;
+    --allow-dirty) ALLOW_DIRTY=1 ;;
     -h|--help)    usage ;;
     -*)           echo "unknown flag: $1" >&2; usage ;;
     *)            [[ -z "$SRC" ]] || usage; SRC="$1" ;;
@@ -136,6 +166,45 @@ PUBLIC_REMOTE="${PUBLIC_REMOTE:-git@github.com:dfgoodfellow2/belay-lang.git}"
 # without the backup after a one-line note.
 PRIVATE_REMOTE="${PRIVATE_REMOTE:-$(git -C "$SRC" config --get belay.privateRemote || true)}"
 EXPECTED_IDENTITY="The Belay Authors"
+# The vault root for the phase-4 commit-map archival (overridable; the
+# default is the owner's vault on this machine — a copy destination, never a
+# published coordinate, and fail-soft if absent).
+BELAY_VAULT="${BELAY_VAULT:-$HOME/Obsidian/Brain}"
+
+# ── Phase 0-pre — the pre-flight (the dirty tree, the HEAD) ──────────────────
+# Runs FIRST, BEFORE the backup. The projection ships COMMITS, not
+# working-tree edits: uncommitted changes in the source repo refuse the run
+# (exit 2). The executed trap this closes: the 2026-12-21 manual refs-regen
+# sat uncommitted while a projection ran — the change shipped to no repo.
+# --allow-dirty is the deliberate case: the dirty paths print, the run
+# continues. The HEAD check is a WARNING, not a refusal: the projection
+# ships whatever HEAD is, so a detached HEAD or a branch other than `main`
+# (the default expectation) is named loudly and the run continues — the
+# branch choice is the owner's.
+PHASE="0/pre-flight"
+echo "═══ phase 0-pre: the pre-flight (the working tree, the HEAD) ═══"
+DIRTY="$(git -C "$SRC" status --porcelain)"
+if [[ -n "$DIRTY" ]]; then
+  if [[ "$ALLOW_DIRTY" == "1" ]]; then
+    echo "phase 0-pre: --allow-dirty — the working tree has uncommitted changes; proceeding (the deliberate case):"
+    printf '%s\n' "$DIRTY" | sed 's/^/    dirty: /'
+  else
+    echo "REFUSAL (phase 0-pre): the working tree has uncommitted changes — the projection ships COMMITS, not working-tree edits; commit or stash first, or pass --allow-dirty." >&2
+    printf '%s\n' "$DIRTY" | sed 's/^/  dirty: /' >&2
+    exit 2
+  fi
+else
+  echo "phase 0-pre done: the working tree is clean (the projection ships commits, not working-tree edits)"
+fi
+
+SRC_BRANCH="$(git -C "$SRC" symbolic-ref --quiet --short HEAD || true)"
+if [[ -z "$SRC_BRANCH" ]]; then
+  echo "WARNING (phase 0-pre): $SRC is on a DETACHED HEAD ($(git -C "$SRC" rev-parse --short HEAD)) — the projection ships whatever HEAD is (this commit), not a branch."
+elif [[ "$SRC_BRANCH" != "main" ]]; then
+  echo "WARNING (phase 0-pre): $SRC is on branch '$SRC_BRANCH', not 'main' (the projection's default expectation) — the projection ships whatever HEAD is (branch '$SRC_BRANCH')."
+else
+  echo "phase 0-pre done: HEAD is on 'main'"
+fi
 
 # ── Phase 0 — the backup to the private mirror (FAIL-SOFT) ───────────────────
 # Runs FIRST, in the SOURCE repo (not the clone): the unfiltered history must
@@ -232,6 +301,27 @@ The filter's old-SHA → new-SHA map, archived per the 2026-12-07 ruling so the
 authority record's hash citations stay resolvable. Identity: The Belay Authors
 (set on the clone by scripts/refilter.sh — never the machine's default)."
 echo "phase 4 done: commit-map archived and committed in the clone ($(git -C "$CLONE" rev-parse --short HEAD))"
+
+# The automated vault copy (FAIL-SOFT): the commit-map lands in the owner's
+# vault so the launch record survives the scratch-root wipe (the repo copy
+# already exists in the clone's history). The vault root is $BELAY_VAULT
+# (default ~/Obsidian/Brain); the destination filename carries the date from
+# the map's own filename. Absent or unwritable vault → loud warning and the
+# run continues — this replaces the manual "copy into the vault" step the
+# loop used to end on.
+VAULT_DIR="$BELAY_VAULT/projects/belay/launch"
+MAP_DATE="$(basename "$MAP_FILE")"
+MAP_DATE="${MAP_DATE#clone-commit-map-}"
+if [[ ! "$MAP_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  MAP_DATE="$MAP"   # the fallback map didn't carry a parseable date — use today's
+fi
+VAULT_FILE="$VAULT_DIR/commit-map-$MAP_DATE.txt"
+if mkdir -p "$VAULT_DIR" 2>/dev/null && cp "$MAP_FILE" "$VAULT_FILE" 2>/dev/null; then
+  echo "phase 4 done: the commit-map is committed in the clone ($(git -C "$CLONE" rev-parse --short HEAD)) AND copied into the vault ($VAULT_FILE) — no manual vault step."
+else
+  echo "  WARNING: the VAULT COPY FAILED — $VAULT_DIR is absent or unwritable (BELAY_VAULT=$BELAY_VAULT). The repo copy already exists in the clone; continuing (fail-soft). Copy it by hand if the launch record needs it:"
+  echo "    cp $MAP_FILE $VAULT_FILE"
+fi
 
 CLONE_HEAD="$(git -C "$CLONE" rev-parse HEAD)"
 
