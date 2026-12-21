@@ -4663,6 +4663,16 @@ port outside the ruleset, because the kernel denies it first. Landlock is
 irreversible, which is exactly why it belongs to a long-lived server that never
 needs host I/O outside those paths after startup.
 
+**The compiled serve mirrors the same ruleset** (the C-parity arc's increment
+2, C-P2-1 closed): the emitted binary confines **itself** after its own bind —
+the identical FS grant set plus the ABI ≥ 4 `BIND_TCP` pin scoped to exactly
+the port it bound (the resolved port, never the requested spelling), the same
+loud degradation notes below ABI 4 and on kernels without Landlock, and no
+opt-out. The parity harness (`backend/parity_test.go`) drives both doors — the
+real `belay serve` and the emitted serve binary — through the same capability
+worlds and hard-asserts the confinement outcome, the errno on the denied
+operation, and the announcement notes byte-identically.
+
 **Degradation is loud, per ABI and platform.** The server never silently serves
 unconfined while claiming confinement:
 
@@ -6955,6 +6965,16 @@ The comparison is deliberately explicit. The status line is kept byte-identical;
 surviving header lines are **sorted**, because Go and the C renderer order them
 differently; the body is kept byte-identical. Status line + sorted headers +
 body match across tiers for all three sequences, including the negative one.
+
+The standing parity harness (`backend/parity_test.go`, the C-parity arc's
+increment 1) generalizes this from one program to the **six-world capability
+matrix** — `fs-sandbox`, `fs-real`, `scratch`, `secrets`, `network`,
+`response` — driving the same world through both doors and diffing the
+canonical wire, the confinement outcome, and the serve announcements. Since the
+arc closed, every cell hard-asserts (zero skips): the compiled tier maps
+`Result`, `Reply`, and `Hx` — the `text/html` fragment door with the validated
+`HX-*` channel — at full parity with the interpreter, and confines itself with
+the same Landlock ruleset (the ABI ≥ 4 bind-port pin included).
 
 ### The named limitation — CLOSED (AP-2)
 

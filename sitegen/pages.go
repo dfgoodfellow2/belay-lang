@@ -910,7 +910,7 @@ func frontendsPage() page {
 					},
 					Limit: &narrativeLimit{
 						Title: "Honest limit",
-						Body:  "The htmx door is the interpreter tier's (`belay serve`, `belay run --route`). The compiled serve tier's D-RESP response mapper maps `Result` and `Reply` only — no `Hx` mapping yet — so an `Hx`-returning route is not the `text/html` door under `belay build`.",
+						Body:  "The htmx door serves on both tiers: the interpreter (`belay serve`, `belay run --route`) and the compiled serve binary (`belay build`) map `Hx.fragment`/`Hx.headers` to the same `text/html` wire — the standing parity harness drives both doors through the same requests and pins the canonical bytes, zero skips. The compiled tier's remaining honest limit is the JSON body binder (JSON routes above): a `body`-declaring route is refused at build (`E_BUILD`).",
 					},
 					LinksLead: "Pairing guide:",
 					Links: []pageLink{
