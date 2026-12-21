@@ -484,5 +484,55 @@ What NOT to build in this arc:
 
 ---
 
-*Sanity at writing: `go run ./cmd/belay test` → 163/163 pinned verdicts, green.
-Not committed — rides the next projection.*
+---
+
+## §8 The close-out (2026-12-21)
+
+The arc landed — the three increments as designed, the compiled tier caught up
+the day after the launch post's honest list named the hole:
+
+- **Increment 1** (`e60a5eb`): the schema-directed parser — the emitted schema
+  tables (`deriveRoutePlanBody`, the post-order DAG) and the 1,344-line bounded
+  pull parser (`backend/runtime/body_bind.c`, `bel_rt_body_bind`), the
+  `body_schema` route-entry member, the dispatcher wiring, and the ASan harness
+  (`backend/asan_body_bind_test.go`) in the same commit, per the banked rule.
+- **Increment 2** (`49e5523`): the wiring + the flip + the parity — the
+  dispatcher's gates mirror `cmd/belay/serve.go`'s `handle` (the Content-Type
+  gate, the 413 at the HTTP parse layer, the 400 `BadRequest.json` namespace
+  distinct from `BadRequest.parameter`), the `E_BUILD` refusal flipped to the
+  emit (`TestRouteBodyRefusedAsLaterLink` → the emit-success pin), the
+  operator-log shapes (`body_refuse`), the static-discharge taint story honored
+  (plain `bel_val` strings, `bel_str_html` the discharge's runtime face), and
+  the parity harness's 13 body cells in `world/response` — green the day they
+  landed, no red-then-green gap.
+- **Increment 3** (this commit): the claim-strikes + the close. The Frontends
+  page's honest-limit lines state the shipped truth (both tiers bind at full
+  error parity; the remaining compiled-tier limits are the named ones — net
+  refuses at build, a chunked request body reads as empty, the serve loop is
+  serialized), the launch post's "Not true yet" list drops the binder, the
+  GRAMMAR wire-parity claim names the body cells, and `current.md` moves the
+  arc to landed.
+
+**The divergence list is empty.** The compiled tier's named divergences: AP-2
+closed `identity.login`, the C-parity arc closed the six-world matrix, and the
+body binder — the last named divergence, this note's thesis — closed here. The
+request half of the HTTP surface is at parity with the response half already
+was. "Compile your backend and ship the binary" is true for real APIs over the
+write path, as §0 put it.
+
+**The recorded corner** (duplicate keys that are both UNdeclared), documented
+as door-local: the interpreter's decoder refuses the duplicate at the second
+occurrence (decode-level); the directed parser refuses the unknown key at the
+FIRST occurrence — it refuses an undeclared key inline, before the repeat
+exists in the bytes it has read, and reconciling would mean a full pre-scan
+against the schema-directed shape. The wire is the identical 400
+`BadRequest.json`; the operator-log wording is door-local by the recorded
+disposition. Documented in `docs/agent/blocks/backend.md` and pinned wire-only
+by the `body-duplicate-unknown-key-corner` cell.
+
+**Gates at close:** `go build ./...`; `go test ./backend/ ./sitegen/ -count=1`;
+`go run ./cmd/belay test` → 163/163 pinned verdicts; `go vet ./...`.
+
+*Sanity at close: the corpus 163/163 green, the six-world parity matrix (now
+including the body cells) hard-asserts with zero skips. The note is committed —
+it rode `e60a5eb`; this close-out rides the increment-3 commit.*

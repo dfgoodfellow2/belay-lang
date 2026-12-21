@@ -6973,7 +6973,10 @@ matrix** — `fs-sandbox`, `fs-real`, `scratch`, `secrets`, `network`,
 canonical wire, the confinement outcome, and the serve announcements. Since the
 arc closed, every cell hard-asserts (zero skips): the compiled tier maps
 `Result`, `Reply`, and `Hx` — the `text/html` fragment door with the validated
-`HX-*` channel — at full parity with the interpreter, and confines itself with
+`HX-*` channel — at full parity with the interpreter, binds typed JSON request
+bodies at full error parity (the 415/413/400 wire and the operator log, the
+taint discharged statically — the body-binder arc's 13 response-world body
+cells, `.redteam/design-body-binder-catchup.md`), and confines itself with
 the same Landlock ruleset (the ABI ≥ 4 bind-port pin included).
 
 ### The named limitation — CLOSED (AP-2)

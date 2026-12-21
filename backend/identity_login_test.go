@@ -237,7 +237,8 @@ func TestASanIdentityLoginDispatch(t *testing.T) {
 }
 
 // compiledLoginProgram is the emitted e2e shape: credentials are PATH params
-// (the compiled serve binds path segments; a request body is a later link), the
+// (the fixture predates the body binder — which has since landed, so a
+// `body`-declaring route compiles too; the path-param shape is unchanged), the
 // public login route does verify-then-login, and /me requires a Student.
 const compiledLoginProgram = `module login_e2e exposing ()
 role Student

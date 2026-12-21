@@ -978,7 +978,7 @@ func frontendsPage() page {
 					},
 					Limit: &narrativeLimit{
 						Title: "Honest limit",
-						Body:  "The compiled serve tier's JSON body binder isn't built yet: body-declaring routes run on the interpreter tier (`E_BUILD` on the compiled tier), while form routes run everywhere.",
+						Body:  "Both tiers bind typed JSON request bodies at full error parity: the compiled serve binary answers a `body`-declaring route with the same 415/413/400 wire and the same operator log as the interpreter, and the taint discharge is static — pinned byte-identical by the parity harness's 13 body cells. The compiled tier's remaining honest limits are the named ones: a net program still refuses at build (the compiled net transport is future work), a chunked request body reads as empty (→ 400, the transport's recorded residual), and the serve loop is serialized one request at a time (the concurrency arc is unstarted).",
 					},
 					LinksLead: "Pairing guide:",
 					Links: []pageLink{
@@ -1019,7 +1019,7 @@ func frontendsPage() page {
 					},
 					Limit: &narrativeLimit{
 						Title: "Honest limit",
-						Body:  "The htmx door serves on both tiers: the interpreter (`belay serve`, `belay run --route`) and the compiled serve binary (`belay build`) map `Hx.fragment`/`Hx.headers` to the same `text/html` wire — the standing parity harness drives both doors through the same requests and pins the canonical bytes, zero skips. The compiled tier's remaining honest limit is the JSON body binder (JSON routes above): a `body`-declaring route is refused at build (`E_BUILD`).",
+						Body:  "The htmx door serves on both tiers: the interpreter (`belay serve`, `belay run --route`) and the compiled serve binary (`belay build`) map `Hx.fragment`/`Hx.headers` to the same `text/html` wire — the standing parity harness drives both doors through the same requests and pins the canonical bytes, zero skips. The write path is pinned too: the harness's taint-fragment cell drives a typed JSON body (`body Note` → `.html()` → `Hx.fragment`) through both doors byte-identically, so a body-declaring htmx route ships on both tiers (JSON routes above). The remaining compiled-tier limits are the named set from JSON routes: net refuses at build, a chunked request body reads as empty, the serve loop is serialized.",
 					},
 					LinksLead: "Pairing guide:",
 					Links: []pageLink{
