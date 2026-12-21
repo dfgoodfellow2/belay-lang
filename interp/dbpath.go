@@ -9,6 +9,8 @@ package interp
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	belayerr "github.com/belay-lang/belay/errors"
 )
@@ -42,11 +44,17 @@ func (p *Program) ResolveDBPath(raw string, roots []string) (string, *belayerr.E
 				"pass --db-path with an absolute path in an existing directory",
 				"the demo world creates the file, not its parent directory")
 		}
-		return "", belayerr.WorldDefect(1, 1,
-			"the data foreign needs a world with a declared fs_root",
+		hints := []string{
 			"the database file is confined to a declared root, like every real-fs write",
 			"declare a root: `world local { fs_root: \"./data\" ... }`",
-			"or run in the demo world with an explicit absolute --db-path (test surface)")
+			"or run in the demo world with an explicit absolute --db-path (test surface)",
+		}
+		if hint := dbpathRootedHint(raw); hint != "" {
+			hints = append(hints, hint)
+		}
+		return "", belayerr.WorldDefect(1, 1,
+			"the data foreign needs a world with a declared fs_root",
+			hints...)
 	}
 	if raw == "" {
 		raw = DefaultDBFileName
@@ -58,6 +66,19 @@ func (p *Program) ResolveDBPath(raw string, roots []string) (string, *belayerr.E
 			"or omit --db-path to create "+DefaultDBFileName+" in the primary root")
 	}
 	return path, nil
+}
+
+// dbpathRootedHint is the one-line diagnostic honesty hint for the E_WORLD
+// refusal above: on Windows a leading `/tmp/…` is rooted but NOT absolute
+// (filepath.IsAbs false), so the "needs a declared fs_root" message does not
+// name the real problem. The hint appears only on Windows and only for a
+// slash-rooted path, so on POSIX (where `/tmp/…` IS absolute) the diagnostic
+// stays exactly as it was. No new E-code.
+func dbpathRootedHint(raw string) string {
+	if runtime.GOOS == "windows" && strings.HasPrefix(raw, "/") {
+		return "on this platform, `/tmp/…` is not an absolute path — pass a drive-lettered path"
+	}
+	return ""
 }
 
 // resolveConfinedTarget maps a path into a root with confineRealPath and then

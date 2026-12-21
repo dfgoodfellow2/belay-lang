@@ -9,6 +9,15 @@ a verdict change is a hard failure, not a warning
 oracle: **163/163 pinned verdicts** as of 2026-12-20, and the count grows only
 deliberately (the doc counts are pinned by `cmd/belay/corpus_count_pin_test.go`).
 
+## The `{TMP}` placeholder
+
+A sidecar `args` entry may carry `{TMP}`: the runner expands it to the OS temp
+dir (`os.TempDir()`) when it prepares the invocation — for fixtures needing a
+platform-honest absolute path. On Windows a literal `/tmp/x.sqlite` is rooted
+but not absolute (`filepath.IsAbs` false), so a gate demanding an absolute path
+refuses it for the wrong reason; `{TMP}/x.sqlite` stays OS-neutral in the
+sidecar while the path the gate sees is absolute on every host.
+
 ## The families
 
 | Family | Pass / arc | What it pins |

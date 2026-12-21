@@ -117,6 +117,12 @@ type corpusExpectation struct {
 	// A relative `--events` path is resolved against the FIXTURE ROOT (the
 	// sidecar's directory), not the process CWD, so a project fixture can own
 	// its trace beside its sources and still be run from anywhere.
+	//
+	// `{TMP}` (any arg) expands to the OS temp dir (`os.TempDir()`) when the
+	// runner prepares the invocation: it is for fixtures needing a
+	// platform-honest absolute path — on Windows a sidecar literal like
+	// `/tmp/x.sqlite` is rooted but NOT absolute (filepath.IsAbs false), so a
+	// gate that demands an absolute path refuses it for the wrong reason.
 	Args []string `json:"args,omitempty"`
 	// Stdout is an optional exact-stdout pin for a `run` entry. When present,
 	// the door's first-run stdout must equal it byte for byte; together with the
@@ -582,7 +588,7 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 		return rec
 	}
 
-	args := exp.Args
+	args := expandTmpArgs(exp.Args)
 	if exp.Tool == "run" {
 		// A fixture owns its trace: resolve a relative --events path against the
 		// sidecar's directory so the corpus is runnable from any CWD.
@@ -636,6 +642,26 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 	rec.Verdict = testFail
 	rec.Reason = fmt.Sprintf("%s: want %s, got %s (exit %d)", exp.Tool, exp.Expect, actual, code)
 	return rec
+}
+
+// tmpPlaceholder is the corpus-runner's platform-honest path affordance: a
+// sidecar arg containing it gets the OS temp dir substituted when the runner
+// prepares the invocation (expandTmpArgs). See the corpusExpectation.Args doc
+// and testdata/redteam/README.md.
+const tmpPlaceholder = "{TMP}"
+
+// expandTmpArgs expands the {TMP} placeholder in every sidecar arg to
+// os.TempDir(). A fixture that needs a scratch file (a --db-path, a trace)
+// pins "{TMP}/name.ext" and stays OS-neutral, while the path the gate sees is
+// always absolute on the host: on Windows the substitution yields a
+// drive-lettered path (filepath.IsAbs true), on POSIX `/tmp` resolves as
+// before. The substitution happens in the runner, so no shell is involved.
+func expandTmpArgs(args []string) []string {
+	out := append([]string(nil), args...)
+	for i, a := range out {
+		out[i] = strings.ReplaceAll(a, tmpPlaceholder, os.TempDir())
+	}
+	return out
 }
 
 // resolveFixtureArgs rewrites a run entry's relative `--events` path so it is

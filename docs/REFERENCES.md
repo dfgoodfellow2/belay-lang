@@ -1131,7 +1131,7 @@ Cited at:
 - `cmd/belay/gate.go`: 12, 17
 - `cmd/belay/main_test.go`: 1125
 - `cmd/belay/run.go`: 318, 324
-- `cmd/belay/test.go`: 50, 81, 227, 331, 356
+- `cmd/belay/test.go`: 50, 81, 233, 337, 362
 - `cmd/belay/wave3_gate_test.go`: 10
 - `cmd/belay/wave3_sampler_test.go`: 9
 - `construct/namedarg.go`: 32, 33
@@ -1844,7 +1844,7 @@ Cited at:
 - `check/check.go`: 3648
 - `check/spawn_test.go`: 246
 - `cmd/belay/multifile_test.go`: 17
-- `cmd/belay/test.go`: 158
+- `cmd/belay/test.go`: 164
 - `docs/GRAMMAR.md`: 1375, 1423, 1482
 - `docs/HISTORY.md`: 2194, 2237
 - `interp/program_construct_test.go`: 12
@@ -1869,7 +1869,7 @@ In-repo: [docs/GRAMMAR.md § The multi-file project format (MF-4)](GRAMMAR.md#th
 
 Cited at:
 
-- `cmd/belay/test.go`: 361
+- `cmd/belay/test.go`: 367
 - `docs/GRAMMAR.md`: 1363, 1420, 1425, 1484, 2718
 - `docs/HISTORY.md`: 2220, 2239
 
@@ -2093,7 +2093,7 @@ Cited at:
 - `cmd/belay/main.go`: 581, 620, 851
 - `cmd/belay/run.go`: 273, 540
 - `cmd/belay/serve.go`: 481
-- `cmd/belay/test.go`: 675
+- `cmd/belay/test.go`: 701
 - `cmd/belay/tr5_test.go`: 3
 - `construct/worlds.go`: 23
 - `docs/DATA-PLANE-AUDIT.md`: 16, 107, 126, 151, 316, 342
@@ -2418,7 +2418,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/test.go`: 158
+- `cmd/belay/test.go`: 164
 
 #### `D-P-4`
 
