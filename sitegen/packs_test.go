@@ -9,7 +9,7 @@ import (
 )
 
 // TestPackCatalogFromPin proves the pack gate against the repo's real packs:
-// all four packs load through the compiler's pack package, their content
+// all five packs load through the compiler's pack package, their content
 // hashes recompute to the manifest declarations, and the catalog carries the
 // expected kinds, foreign declarations, and install commands.
 func TestPackCatalogFromPin(t *testing.T) {
@@ -21,10 +21,10 @@ func TestPackCatalogFromPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadPackCatalog() error = %v", err)
 	}
-	if len(catalog.Packs) != 4 {
-		t.Fatalf("catalog has %d pack(s), want 4", len(catalog.Packs))
+	if len(catalog.Packs) != 5 {
+		t.Fatalf("catalog has %d pack(s), want 5", len(catalog.Packs))
 	}
-	wantNames := []string{"acme/auth", "belay/auth", "belay/net", "belay/postgres"}
+	wantNames := []string{"acme/auth", "belay/auth", "belay/htmx", "belay/net", "belay/postgres"}
 	byName := make(map[string]packEntry, len(catalog.Packs))
 	for i, p := range catalog.Packs {
 		if p.Name != wantNames[i] {
@@ -99,6 +99,21 @@ func TestPackCatalogFromPin(t *testing.T) {
 	}
 	if len(net.Sources) != 2 {
 		t.Errorf("belay/net derived sources = %d, want 2", len(net.Sources))
+	}
+
+	// The htmx pack: the example-content pack for the shipped htmx door. Its
+	// manifest `contents` is empty (the shipped vocabulary-pack shape), so the
+	// summary is derived from the one source's three routes; it declares no
+	// foreign, so the catalog's foreign column is none.
+	htmx := byName["belay/htmx"]
+	if htmx.Kinds["route"] != 3 || htmx.Kinds["type"] != 1 {
+		t.Errorf("belay/htmx kinds = %v, want 3 routes, 1 type", htmx.Kinds)
+	}
+	if len(htmx.Sources) != 1 {
+		t.Errorf("belay/htmx derived sources = %d, want 1", len(htmx.Sources))
+	}
+	if len(htmx.Foreigns) != 0 {
+		t.Errorf("belay/htmx foreigns = %d, want 0 (no foreign seam)", len(htmx.Foreigns))
 	}
 
 	// The engine pack: the whole checked surface is ONE foreign declaration
@@ -209,8 +224,8 @@ func TestPackSurfaces(t *testing.T) {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("packs.json is not valid JSON: %v", err)
 	}
-	if len(parsed.Packs) != 4 {
-		t.Fatalf("packs.json has %d packs, want 4", len(parsed.Packs))
+	if len(parsed.Packs) != 5 {
+		t.Fatalf("packs.json has %d packs, want 5", len(parsed.Packs))
 	}
 	if parsed.TrustModel == "" || parsed.Submission == "" {
 		t.Error("packs.json missing top-level trust_model or submission note")

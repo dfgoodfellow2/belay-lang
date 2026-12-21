@@ -1,0 +1,58 @@
+module htmx exposing ()
+
+# packs/belay/htmx/src/htmx.belay — the example routes for the shipped htmx
+# door. The door itself is kernel-owned: `Hx` is a Base enum, closed like
+# `Reply`, and the interpreter's MapRouteResponse and the compiled tier's
+# `map_hx_enum` serve it at parity. The pack ships no declaration and no
+# capability — just worked, check-green routes an adopter copies.
+#
+# The three routes:
+#
+#   1. GET /note         — the fragment door. The JSON body's Tainted<String>
+#                          field is consumed by the `html` escape before the
+#                          render sink sees it (the corpus-pinned pattern,
+#                          testdata/redteam/hx_fragment_route.belay).
+#   2. GET /note/refresh — the four-slot HX-* header channel (`Hx.headers`):
+#                          trigger, redirect, push_url, retarget; an empty
+#                          string omits that header. The channel is a declared
+#                          map of fixed keys — a route can never reach
+#                          Set-Cookie, Location, or Content-Type directly.
+#   3. GET /notes/count  — the fragment+count pattern: the scoped row count
+#                          rendered as a live-updating fragment (the shape the
+#                          onboarding test exercised end to end).
+#
+# The security story is structural, not developer discipline: `Tainted` data
+# can reach the DOM only through `.html()` (the taint-consuming escape), and a
+# raw Tainted value interpolated into a fragment is E_TAINT — the same refusal
+# a raw Tainted into any clean sink gets.
+
+role Student
+scope Student(id: Int) for Student
+
+body Note {
+  text: Tainted<String>
+}
+
+route GET /note public
+  body Note
+  -> Hx
+{
+  Hx.fragment(html: "<ul class=\"notes\"><li>${body.text.html()}</li></ul>")
+}
+
+route GET /note/refresh public
+  body Note
+  -> Hx
+{
+  Hx.headers(html: "<span class=\"notes\">${body.text.html()}</span>", trigger: "note:saved", redirect: "", push_url: "/notes", retarget: "#notes")
+}
+
+# A route that declares a Principal is authenticated by default; `public` is
+# the read-only anonymous modifier and cannot carry identity.
+route GET /notes/count
+  (p: Principal<Student>, db: DbRead) -> Hx
+{
+  let s = db.scoped(p)
+  let n = s.count()
+  Hx.fragment(html: "<span class=\"note-count\">${n}</span>")
+}
