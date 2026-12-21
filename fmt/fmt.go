@@ -192,6 +192,16 @@ func formatForeign(d *syntax.ForeignDecl) string {
 		sort.Strings(risks)
 		lines = append(lines, "  accepted_risk: "+strings.Join(risks, ", "))
 	}
+	// Pack-ization increment 2: the engine clause is part of the AUDITED
+	// declaration (it participates in the content hash and selects the db
+	// child). Dropping it in formatting silently retargets the foreign — a
+	// postgres declaration would format back to the sqlite default — so the
+	// clause survives, emitted after `accepted_risk:` (its parse position).
+	// Without this case the pack-ization increment-7 fixtures failed the
+	// round-trip pin in TestFormatAllTestdataFixtures.
+	if d.Engine != "" {
+		lines = append(lines, "  engine: "+d.Engine)
+	}
 	return strings.Join(lines, "\n")
 }
 

@@ -288,7 +288,7 @@ func TestRouteOnlyBinaryServes(t *testing.T) {
 	if !strings.HasPrefix(wire, "HTTP/1.1 200 OK") {
 		t.Fatalf("response is not 200:\n%s", wire)
 	}
-	if !strings.Contains(wire, `{"status":"ok"}`) {
+	if !strings.Contains(wire, `Health{status: "ok"}`) {
 		t.Fatalf("response body is not the handler's record:\n%s", wire)
 	}
 }
@@ -569,7 +569,7 @@ func TestCombinedLoopBinaryServesLiveLoop(t *testing.T) {
 	if !strings.HasPrefix(wire, "HTTP/1.1 200 OK") {
 		t.Fatalf("response is not 200:\n%s", wire)
 	}
-	if !strings.Contains(wire, `{"status":"ok"}`) {
+	if !strings.Contains(wire, `Health{status: "ok"}`) {
 		t.Fatalf("response body is not the handler's record:\n%s", wire)
 	}
 }

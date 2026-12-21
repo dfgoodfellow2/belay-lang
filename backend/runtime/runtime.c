@@ -863,8 +863,16 @@ static bel_val bel_copy_value(bel_arena *a, bel_val v) {
         }
         return out;
     case BEL_ENUM:
-        return bel_enum(a, v.type_name, v.case_name, v.nitems > 0,
-                        v.nitems > 0 ? bel_copy_value(a, v.items[0]) : bel_unit(NULL));
+        /* Every payload copies, exactly like the construction stored them
+         * (bel_enum_multi's slot stores). */
+        if (v.nitems > 0) {
+            bel_val *slots = bel_xmalloc((size_t)v.nitems * sizeof *slots);
+            for (i = 0; i < v.nitems; i++) {
+                slots[i] = bel_copy_value(a, v.items[i]);
+            }
+            return bel_enum_multi(a, v.type_name, v.case_name, v.nitems, slots);
+        }
+        return bel_enum_multi(a, v.type_name, v.case_name, 0, NULL);
     case BEL_LIST:
         memset(&out, 0, sizeof out);
         out.tag = BEL_LIST;
@@ -1471,23 +1479,35 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
     return out;
 }
 
-bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
-                 int has_payload, bel_val payload) {
+bel_val bel_enum_multi(bel_arena *a, const char *type, const char *case_name,
+                       int n, bel_val *items) {
     bel_val v;
+    int i;
     memset(&v, 0, sizeof v);
     v.tag = BEL_ENUM;
     v.region = a;
     v.type_name = bel_strdup_a(a, type);
     v.case_name = bel_strdup_a(a, case_name);
-    if (has_payload) {
-        v.nitems = 1;
-        v.items = bel_agg_alloc(a, sizeof *v.items, BEL_RC_KIND_ITEMS);
+    if (n > 0 && items != NULL) {
+        v.nitems = n;
+        v.items = bel_agg_alloc(a, (size_t)n * sizeof *v.items, BEL_RC_KIND_ITEMS);
         /* C2-2 (§6.3): a constructor element-store dispatches on the owning
          * pool, so a region enum never holds an RC pointer and an RC enum
-         * copies a region payload out. */
-        v.items[0] = bel_pool_store(a, payload);
+         * copies a region payload out. One store per payload slot, exactly
+         * like the single-payload spelling below. */
+        for (i = 0; i < n; i++) {
+            v.items[i] = bel_pool_store(a, items[i]);
+        }
     }
     return v;
+}
+
+bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
+                 int has_payload, bel_val payload) {
+    if (has_payload) {
+        return bel_enum_multi(a, type, case_name, 1, &payload);
+    }
+    return bel_enum_multi(a, type, case_name, 0, NULL);
 }
 
 int bel_enum_is(bel_gym *g, bel_val v, const char *case_name, int line, int col) {
@@ -1504,6 +1524,19 @@ bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col) {
     (void)col;
     if (v.tag == BEL_ENUM && v.nitems > 0) {
         return v.items[0];
+    }
+    return bel_unit(NULL);
+}
+
+/* T-2 multi-payload dispatch: bind one payload by index. Out of range lowers
+ * the unit shape (bel_enum_payload's tolerance); the checker refuses an arm
+ * whose arity disagrees with the case. */
+bel_val bel_enum_payload_at(bel_gym *g, bel_val v, int i, int line, int col) {
+    (void)g;
+    (void)line;
+    (void)col;
+    if (v.tag == BEL_ENUM && i >= 0 && i < v.nitems) {
+        return v.items[i];
     }
     return bel_unit(NULL);
 }
@@ -1794,8 +1827,15 @@ static void bel_render_buf(bel_buf *b, bel_val v) {
         bel_buf_putc(b, '.');
         bel_buf_puts(b, v.case_name);
         if (v.nitems > 0) {
+            /* Every payload in declaration order, exactly like interp.Render
+             * (T-2 multi-payload cases: `Reply.made(7, "pos")`). */
             bel_buf_putc(b, '(');
-            bel_render_buf(b, v.items[0]);
+            for (i = 0; i < v.nitems; i++) {
+                if (i > 0) {
+                    bel_buf_puts(b, ", ");
+                }
+                bel_render_buf(b, v.items[i]);
+            }
             bel_buf_putc(b, ')');
         }
         break;
@@ -1879,6 +1919,23 @@ void bel_render_value(FILE *out, bel_val v) {
     bel_render_buf(&b, v);
     fwrite(b.data, 1, b.len, out);
     free(b.data);
+}
+
+/* bel_render_canon renders the canonical form of v (interp.Render) into a
+ * malloc'd, NUL-terminated string the caller owns. It is the serve tier's
+ * text/plain body renderer — writeRouteResult's Render branch for a form
+ * route's plain 200 and a no-body Result.ok — the same bel_render_buf with a
+ * string return instead of a stream, so the parity contract stays
+ * byte-identical with interp.Render through ONE renderer (M17b). Strings
+ * quote, records render `Name{field: value}`, exactly like bel_render_value. */
+char *bel_render_canon(bel_val v, size_t *out_len) {
+    bel_buf b;
+    bel_buf_init(&b);
+    bel_render_buf(&b, v);
+    if (out_len != NULL) {
+        *out_len = b.len;
+    }
+    return b.data;
 }
 
 /* bel_interp renders one interpolation part (interp.Display): a String passes
@@ -3409,7 +3466,17 @@ static int bel_scalar_eq(bel_gym *g, bel_val a, bel_val b, int line, int col) {
         if (a.nitems == 0) {
             return 1;
         }
-        return bel_scalar_eq(g, a.items[0], b.items[0], line, col);
+        /* Every payload participates, exactly like interp's enum equality
+         * (PayloadValues compared in declaration order). */
+        {
+            int k;
+            for (k = 0; k < a.nitems; k++) {
+                if (!bel_scalar_eq(g, a.items[k], b.items[k], line, col)) {
+                    return 0;
+                }
+            }
+            return 1;
+        }
     default: {
         char msg[256];
         const char *hints[2];

@@ -971,49 +971,40 @@ func TestParityHarness(t *testing.T) {
 			})
 		}
 
-		// KNOWN DIVERGENCE (found by this harness, C-parity increment 1; not
-		// yet owned by an arc increment — reported to the orchestrator): the
-		// compiled renderer appends a stray newline after the 204's empty body
-		// where the interpreter writes no body bytes at all (RFC 9110: 204 has
-		// no body). Delete this skip when an increment closes it.
+		// reply-no-content, result-ok, and reply-created hard-assert since
+		// increment 3a: the renderer gates its trailing newline on the body (a
+		// 204 carries no body bytes, RFC 9110); the dispatcher renders the
+		// mapping's plain-Result shape as text/plain canonical Render
+		// (writeRouteResult's jsonBody rule, the compiled tier's one copy); and
+		// the emitted enumConstruction lowers the named-argument and
+		// multi-payload spellings (enum_construction_test.go pins the
+		// lowering), so Reply.created carries its Location and the mapper
+		// answers 201 + Location. The two Hx cells below remain the open
+		// skips, closed by increment 3b.
 		t.Run("reply-no-content", func(t *testing.T) {
-			runRespCell(t, "/no-content", "known divergence (found by this harness, C-parity increment 1): the compiled renderer appends a stray newline after the 204's empty body where the interpreter writes no body bytes — reported to the orchestrator; delete this skip when an increment closes it")
+			runRespCell(t, "/no-content", "")
 		})
-
-		// KNOWN DIVERGENCE (found by this harness, C-parity increment 1; not
-		// yet owned by an arc increment — reported to the orchestrator): the
-		// compiled D-RESP renders a no-body route's Result.ok as JSON where the
-		// interpreter renders text/plain Render(v) (writeRouteResult: jsonBody
-		// = route body declared || resp.JSON; mapResultEnum sets no JSON flag).
-		// Delete this skip when an increment closes it.
 		t.Run("result-ok", func(t *testing.T) {
-			runRespCell(t, "/result", "known divergence (found by this harness, C-parity increment 1): the compiled tier renders Result.ok as JSON where the interpreter renders text/plain Render(v) — reported to the orchestrator; delete this skip when an increment closes it")
+			runRespCell(t, "/result", "")
 		})
-
-		// KNOWN DIVERGENCE (found by this harness, C-parity increment 1; not
-		// yet owned by an arc increment — reported to the orchestrator): the
-		// emitted enum construction drops payloads for named-argument and
-		// multi-payload spellings (enumConstruction handles exactly one
-		// positional arg), so Reply.created lowers to a payloadless enum and
-		// the compiled mapper has no Location — the coarse 500 where the
-		// interpreter answers 201 + Location. Delete this skip when an
-		// increment closes it.
 		t.Run("reply-created", func(t *testing.T) {
-			runRespCell(t, "/created", "known divergence (found by this harness, C-parity increment 1): the emitted enum construction drops named-argument/multi-payload payloads, so Reply.created lowers payloadless and the compiled tier answers the coarse 500 where the interpreter answers 201 + Location — reported to the orchestrator; delete this skip when an increment closes it")
+			runRespCell(t, "/created", "")
 		})
 
-		// KNOWN DIVERGENCE compiled-Hx — closed by increment 3
+		// KNOWN DIVERGENCE compiled-Hx — closed by increment 3b
 		// (design-c-parity-arc.md §3, the Hx branch in map_route_value). The
 		// compiled D-RESP mapper handles Result and Reply only; an Hx value
-		// falls through to the generic 200-JSON path. Hx.headers additionally
-		// needs the named-argument enum-construction fix above (its 5 payloads
-		// are dropped by the emitter today). When increment 3 lands, delete
-		// these skips; the diffs below become the hard asserts.
+		// falls through to the generic 200-JSON path. The named-argument
+		// enum-construction prerequisite is closed (increment 3a), so
+		// Hx.headers' five payloads now lower; what remains is the runtime
+		// Hx branch (map_route_value + the HX-* header channel). When
+		// increment 3b lands, delete these skips; the diffs below become the
+		// hard asserts.
 		t.Run("hx-fragment", func(t *testing.T) {
-			runRespCell(t, "/hx", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html; closed by increment 3, which deletes this skip")
+			runRespCell(t, "/hx", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html; closed by increment 3b, which deletes this skip")
 		})
 		t.Run("hx-headers", func(t *testing.T) {
-			runRespCell(t, "/hx-headers", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html + the HX-* channel; Hx.headers also needs the named-argument enum-construction fix (found by this harness); closed by increment 3, which deletes this skip")
+			runRespCell(t, "/hx-headers", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html + the HX-* channel; the named-argument enum-construction prerequisite is closed (increment 3a), so Hx.headers' five payloads now lower; closed by increment 3b, which deletes this skip")
 		})
 	})
 }

@@ -76,13 +76,16 @@ static bel_val health_value(bel_gym *g) {
 static bel_val health_handler(bel_gym *g, bel_val *params, int nparams) {
     (void)params;
     (void)nparams;
-    return health_value(g);
+    /* Reply.ok(Health(status: "ok")) — the interpreter's /health body, so the
+     * two doors answer the same value (a bare record would render text/plain
+     * Render(v), the other branch of writeRouteResult). */
+    return bel_enum(NULL, "Reply", "ok", 1, health_value(g));
 }
 
 static bel_val me_handler(bel_gym *g, bel_val *params, int nparams) {
     (void)params;
     (void)nparams;
-    return health_value(g);
+    return bel_enum(NULL, "Reply", "ok", 1, health_value(g));
 }
 
 static const bel_route_param me_params[] = {

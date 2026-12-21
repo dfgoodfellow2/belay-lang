@@ -184,23 +184,78 @@ func backendClaimReferencesAny(e syntax.Expr, set map[string]bool) bool {
 	return false
 }
 
-// enumConstruction lowers `SessionState.authed(p)`.
+// enumConstruction lowers `SessionState.authed(p)`, the multi-payload
+// positional form `Reply.created(v, "/accounts/7")`, and the named-argument
+// form `Reply.created(value: v, location: "/accounts/7")`, mirroring
+// interp.evalEnumConstruction exactly: positional payloads map by index,
+// all-named payloads map by declared payload name (mixing the two forms is
+// refused by the checker, so it cannot reach the emitter), and every payload
+// lands in declaration order. Multi-payload cases lower through
+// bel_enum_multi; the legacy single-payload spelling keeps bel_enum.
+// Impossible shapes (wrong arity, unknown names) are checker-refused; the
+// emitter lowers them payloadless rather than mis-shape the value.
 func (fe *fnEmitter) enumConstruction(x *syntax.CallBodyExpr, t *interp.TypeInfo, caseName string) string {
 	cs := t.Case(caseName)
 	tmp := fe.temp()
-	if cs == nil || !cs.HasPayload {
+	payloadless := func() {
 		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
 			tmp, cString(t.Name), cString(caseName))
+	}
+	if cs == nil || (!cs.HasPayload && len(cs.PayloadNames) == 0) {
+		payloadless()
 		return tmp
 	}
-	if len(x.Args) != 1 {
-		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 0, bel_unit(NULL));\n",
-			tmp, cString(t.Name), cString(caseName))
+	names := cs.PayloadNames
+	if len(names) == 0 && cs.HasPayload {
+		names = []string{cs.PayloadName}
+	}
+	if len(x.Args) != len(names) {
+		payloadless()
 		return tmp
 	}
-	payload := fe.expr(x.Args[0])
-	fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 1, %s);\n",
-		tmp, cString(t.Name), cString(caseName), payload)
+	// Slot i holds the C expression for declared payload names[i].
+	slots := make([]string, len(names))
+	named := false
+	for _, a := range x.Args {
+		if _, ok := a.(*syntax.NamedArgExpr); ok {
+			named = true
+			break
+		}
+	}
+	if named {
+		index := make(map[string]int, len(names))
+		for i, n := range names {
+			index[n] = i
+		}
+		for _, a := range x.Args {
+			na, ok := a.(*syntax.NamedArgExpr)
+			if !ok {
+				// Mixed positional/named: the checker refused it; lower
+				// payloadless rather than guess a slot.
+				payloadless()
+				return tmp
+			}
+			i, ok := index[na.Name]
+			if !ok {
+				payloadless()
+				return tmp
+			}
+			slots[i] = fe.expr(na.Value)
+		}
+	} else {
+		for i, a := range x.Args {
+			slots[i] = fe.expr(a)
+		}
+	}
+	if len(slots) == 1 {
+		fmt.Fprintf(fe.w, "  bel_val %s = bel_enum(NULL, %s, %s, 1, %s);\n",
+			tmp, cString(t.Name), cString(caseName), slots[0])
+		return tmp
+	}
+	arr := fe.temp()
+	fmt.Fprintf(fe.w, "  bel_val %s[%d] = { %s };\n", arr, len(slots), strings.Join(slots, ", "))
+	fmt.Fprintf(fe.w, "  bel_val %s = bel_enum_multi(NULL, %s, %s, %d, %s);\n",
+		tmp, cString(t.Name), cString(caseName), len(slots), arr)
 	return tmp
 }
 
@@ -216,11 +271,23 @@ func (fe *fnEmitter) enumDispatchChain(d *syntax.DispatchStmt, t *interp.TypeInf
 	fmt.Fprintf(fe.w, "  if (bel_enum_is(g, %s, %s, %d, %d)) {\n",
 		subj, cString(cs.Cond.Name), cs.CondLine, cs.CondCol)
 	fe.withScope(func() {
-		if ci := t.Case(cs.Cond.Name); ci != nil && ci.HasPayload && len(cs.Cond.Args) == 1 {
-			pay := fe.temp()
-			fmt.Fprintf(fe.w, "  bel_val %s = bel_enum_payload(g, %s, %d, %d);\n",
-				pay, subj, cs.CondLine, cs.CondCol)
-			fe.env[cs.Cond.Args[0].Value] = pay
+		// interp.evalEnumDispatch binds EVERY payload of the matched case
+		// (PayloadValues in declaration order); a multi-payload arm binds
+		// each by index, not just the first.
+		if ci := t.Case(cs.Cond.Name); ci != nil && ci.HasPayload && len(cs.Cond.Args) > 0 {
+			if len(cs.Cond.Args) == 1 {
+				pay := fe.temp()
+				fmt.Fprintf(fe.w, "  bel_val %s = bel_enum_payload(g, %s, %d, %d);\n",
+					pay, subj, cs.CondLine, cs.CondCol)
+				fe.env[cs.Cond.Args[0].Value] = pay
+			} else {
+				for ai, arg := range cs.Cond.Args {
+					pay := fe.temp()
+					fmt.Fprintf(fe.w, "  bel_val %s = bel_enum_payload_at(g, %s, %d, %d, %d);\n",
+						pay, subj, ai, cs.CondLine, cs.CondCol)
+					fe.env[arg.Value] = pay
+				}
+			}
 		}
 		fe.stmts(cs.Body.Stmts)
 		if cs.Body.HasResult {

@@ -74,6 +74,25 @@ func TestForeignLayout(t *testing.T) {
 	}
 }
 
+// TestForeignEngineClauseSurvives pins the engine clause (pack-ization
+// increment 2) through formatting: the clause is part of the audited
+// declaration and selects the db child, so a format that dropped it would
+// silently retarget a postgres declaration to the sqlite default. The
+// clause is emitted in its parse position, after `accepted_risk:`.
+func TestForeignEngineClauseSurvives(t *testing.T) {
+	got := formatSource(t, `foreign trusted go.postgres
+  (op: String) -> Row
+  engine: go.postgres
+`)
+	want := `foreign trusted go.postgres
+  (op: String) -> Row
+  engine: go.postgres
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestLawClaimGroupingAndIndent(t *testing.T) {
 	got := formatSource(t, `law l:
 for e: E

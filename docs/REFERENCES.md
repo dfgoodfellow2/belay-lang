@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3509** occurrences (Go comments and docs)
+- Citations: **3508** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -33,8 +33,8 @@ specification, and it is never hand-edited: change the source and run
 | Trust arc (TR) | 5 | 201 | 5 |
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
-| Design decisions (D) | 24 | 135 | 0 |
-| **Total** | **151** | **3509** | **100** |
+| Design decisions (D) | 24 | 134 | 0 |
+| **Total** | **151** | **3508** | **100** |
 
 ## Index
 
@@ -452,7 +452,7 @@ Cited at:
 - `check/check.go`: 2071, 2213
 - `docs/GRAMMAR.md`: 19, 179, 201, 204, 302, 371, 657, 798, 1884
 - `docs/HISTORY.md`: 142, 152
-- `fmt/fmt_test.go`: 344
+- `fmt/fmt_test.go`: 363
 - `interp/collections.go`: 62
 - `syntax/ast.go`: 889, 1150, 1186
 - `syntax/body_test.go`: 155
@@ -577,7 +577,7 @@ Cited at:
 - `cmd/belay/main_test.go`: 1017
 - `docs/GRAMMAR.md`: 22, 95, 562, 568, 609, 1671, 2166
 - `docs/HISTORY.md`: 82, 409, 2282-2285, 2542, 3317, 3442, 3456, 3549, 3700, 3951, 3960
-- `fmt/fmt.go`: 558
+- `fmt/fmt.go`: 568
 - `syntax/ast.go`: 850, 858
 - `syntax/lex.go`: 32
 - `syntax/parse.go`: 659
@@ -740,7 +740,7 @@ Cited at:
 
 - `check/check.go`: 4420
 - `docs/GRAMMAR.md`: 916
-- `fmt/fmt_test.go`: 421, 477
+- `fmt/fmt_test.go`: 440, 496
 - `migrate/migrate.go`: 65, 142
 - `migrate/migrate_test.go`: 132
 - `syntax/ast.go`: 984, 1015
@@ -763,7 +763,7 @@ Cited at:
 - `check/proof_test.go`: 297
 - `check/vc.go`: 1311, 2369
 - `docs/GRAMMAR.md`: 528, 529, 538, 687, 917, 950, 974, 986, 1018, 3952
-- `fmt/fmt_test.go`: 501
+- `fmt/fmt_test.go`: 520
 - `interp/collections.go`: 206
 - `interp/interp.go`: 1706
 - `interp/interp_test.go`: 1010, 1037
@@ -799,7 +799,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 40, 221, 1071, 1193, 1201, 1540, 1868, 1873, 2222, 2233
 - `docs/HISTORY.md`: 231, 257, 326, 2336-2343, 2490, 2492, 2634, 2654, 2841, 3144, 3196, 3446, 3539, 3545, 3676, 3917
 - `errors/errors.go`: 229, 2245
-- `fmt/fmt_test.go`: 553
+- `fmt/fmt_test.go`: 572
 - `syntax/ast.go`: 391, 436, 466, 597
 - `syntax/base.go`: 325, 337, 358
 - `syntax/parse_test.go`: 695
@@ -820,7 +820,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 45, 72, 221, 1200, 1202, 1203, 1212
 - `docs/HISTORY.md`: 254, 269, 2344-2351, 2643, 2884, 2934, 3544, 3679, 3843
 - `errors/errors.go`: 233
-- `fmt/fmt_test.go`: 621
+- `fmt/fmt_test.go`: 640
 - `interp/gym.go`: 145, 512
 - `interp/program.go`: 79, 129, 392, 636
 - `syntax/ast.go`: 500
@@ -1085,8 +1085,8 @@ Cited at:
 - `docs/GRAMMAR.md`: 72, 1224, 1239, 1293, 2025, 2417, 2564, 2569, 2571, 2637, 2656, 2951
 - `docs/HISTORY.md`: 49, 472, 589, 593, 595, 640, 643, 906, 2348, 2415-2420, 2449, 3418, 3419, 3594, 3604, 3629
 - `errors/errors.go`: 268, 999
-- `fmt/fmt.go`: 420
-- `fmt/fmt_test.go`: 643
+- `fmt/fmt.go`: 430
+- `fmt/fmt_test.go`: 662
 - `interp/fsreal.go`: 3, 390
 - `interp/fsreal_other.go`: 8
 - `interp/gym.go`: 77, 876
@@ -1163,7 +1163,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 243, 246, 277, 446, 447, 880, 881, 2038, 2039, 2205, 2207, 2209, 2835, 2837, 2842, 2943, 3060
 - `docs/HISTORY.md`: 188, 426, 811, 813, 1016, 2437-2445, 3465, 3562, 3660-3662, 3713
 - `errors/errors.go`: 879
-- `fmt/fmt_test.go`: 169
+- `fmt/fmt_test.go`: 188
 - `interp/foreign.go`: 75
 - `interp/interp.go`: 325
 - `interp/interp_test.go`: 1085
@@ -2100,8 +2100,8 @@ Cited at:
 - `docs/GRAMMAR.md`: 4527, 4722, 4827, 4938, 4940
 - `docs/HISTORY.md`: 1709, 1710, 1725, 1727, 1738, 1740, 1750-1755
 - `errors/errors.go`: 339, 1451, 1513, 1538
-- `fmt/fmt.go`: 420
-- `fmt/fmt_test.go`: 667
+- `fmt/fmt.go`: 430
+- `fmt/fmt_test.go`: 686
 - `syntax/ast.go`: 531
 - `syntax/parse.go`: 1331, 1368, 1448
 - `syntax/parse_test.go`: 896
@@ -2284,7 +2284,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `backend/parity_test.go`: 52, 58, 985, 1007
+- `backend/parity_test.go`: 52, 58, 996
 - `backend/serve_test.go`: 15
 - `cmd/belay/run.go`: 824
 - `cmd/belay/run_route_test.go`: 35

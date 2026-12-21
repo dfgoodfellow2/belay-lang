@@ -428,8 +428,17 @@ bel_val bel_record_with(bel_gym *g, bel_val rec, const char *const *names,
                         bel_val *vals, int n, int line, int col);
 bel_val bel_enum(bel_arena *a, const char *type, const char *case_name,
                  int has_payload, bel_val payload);
+/* T-2 multi-payload cases: `Reply.created(value, location)` and the named
+ * spelling `Reply.created(value: v, location: "/x")` carry every payload in
+ * declaration order. `items` is a caller-built array of n payload values; a
+ * non-positive n lowers the payloadless shape. bel_enum is this entry with
+ * n==1 (or the payloadless shape). */
+bel_val bel_enum_multi(bel_arena *a, const char *type, const char *case_name,
+                       int n, bel_val *items);
 int bel_enum_is(bel_gym *g, bel_val v, const char *case_name, int line, int col);
 bel_val bel_enum_payload(bel_gym *g, bel_val v, int line, int col);
+/* One payload by index (T-2 multi-payload cases). */
+bel_val bel_enum_payload_at(bel_gym *g, bel_val v, int i, int line, int col);
 bel_val bel_rt_field_check(bel_gym *g, bel_val cond, const char *claim,
                            int line, int col);
 bel_val bel_rt_enum_dispatch_fallthrough(bel_gym *g, int line, int col);
@@ -1240,8 +1249,11 @@ int bel_rt_session_count(const bel_session_store *st);
 
 /* Canonical rendering. `bel_render_value` matches interp.Render; the final
  * line of a compiled program is this form. Display (raw strings) is internal
- * to print. */
+ * to print. `bel_render_canon` is the same renderer with a malloc'd string
+ * return — the serve tier's text/plain body renderer (writeRouteResult's
+ * Render branch: a form route's plain 200 and a no-body Result.ok). */
 void bel_render_value(FILE *out, bel_val v);
+char *bel_render_canon(bel_val v, size_t *out_len);
 
 /* ------------------------------------------------------------------ */
 /* C3-2: the serve perimeter (sockets + HTTP parsing)                  */

@@ -672,8 +672,16 @@ static char *render_response(int status, const char *content_type,
             goto fail;
         }
     }
-    if (buf_putc(&b, '\n') != 0) {
-        goto fail;
+    /* The trailing newline is the Go Fprintln contract — it rides a BODY. A
+     * 204 (emit_length 0, no body, RFC 9110) carries no body bytes at all:
+     * appending the newline unconditionally left a stray byte after the
+     * empty body where the interpreter writes none (C-parity increment 1's
+     * reply-no-content divergence). Every emit_length caller has a body, so
+     * the gate is the same flag that gates Content-Length. */
+    if (emit_length) {
+        if (buf_putc(&b, '\n') != 0) {
+            goto fail;
+        }
     }
 
     /* NUL-terminate for callers that want strlen, without counting it in the
@@ -1370,6 +1378,13 @@ typedef struct route_result {
     bel_val value;
     const char *error;
     const char *location;
+    /* The mapping's JSON flag (interp's RouteResponse.JSON): a Reply outcome
+     * renders its body as JSON regardless of the route kind; a Result.ok or a
+     * plain 200 value on a form route renders text/plain canonical Render
+     * (writeRouteResult's jsonBody = route body declared || resp.JSON; the
+     * compiled tier has no declared request bodies, so the flag alone
+     * decides). */
+    int json;
 } route_result;
 
 static bel_val enum_payload(bel_val v, int i) {
@@ -1444,23 +1459,29 @@ static void map_route_value(bel_val v, route_result *rr) {
             if (strcmp(c, "ok") == 0) {
                 rr->status = 200;
                 rr->value = enum_payload(v, 0);
+                rr->json = 1;
             } else if (strcmp(c, "created") == 0) {
                 rr->status = 201;
                 rr->value = enum_payload(v, 0);
                 rr->location = enum_payload_string(v, 1);
+                rr->json = 1;
             } else if (strcmp(c, "no_content") == 0) {
                 rr->status = 204;
                 rr->has_value = 0;
+                rr->json = 1;
             } else if (strcmp(c, "conflict") == 0) {
                 rr->status = 409;
                 rr->error = "Conflict";
                 rr->has_value = 0;
+                rr->json = 1;
             } else if (strcmp(c, "unprocessable") == 0) {
                 rr->status = 422;
                 rr->error = "Unprocessable";
                 rr->has_value = 0;
+                rr->json = 1;
             } else if (strcmp(c, "err") == 0) {
                 map_route_err(enum_payload(v, 0), rr);
+                rr->json = 1;
             } else {
                 rr->status = 500;
                 rr->error = "internal";
@@ -1723,10 +1744,24 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
     outv = entry->handler(g, vals, entry->nparams);
     map_route_value(outv, &rr);
 
-    /* Build the body. A 200/201 body is the bounded JSON encoder; 204 carries
-     * none; every other status is the coarse D-RESP error JSON. */
+    /* Build the body. A Reply outcome renders JSON (the mapping's flag);
+     * a Result.ok or a plain 200 value renders text/plain canonical Render —
+     * writeRouteResult's jsonBody = route body declared || resp.JSON, with no
+     * declared request bodies on the compiled tier, so the mapping's flag
+     * alone decides. 204 carries none; every other status is the coarse
+     * D-RESP error JSON. */
     if ((rr.status == 200 || rr.status == 201) && rr.has_value) {
-        body = bel_render_json(g, rr.value, &body_len);
+        if (rr.json) {
+            body = bel_render_json(g, rr.value, &body_len);
+        } else {
+            body = bel_render_canon(rr.value, &body_len);
+            /* The plain body is bounded by the same cap as the JSON one: an
+             * oversized render is a server fault, refused as the coarse 500. */
+            if (body != NULL && body_len > BEL_ROUTE_JSON_MAX) {
+                free(body);
+                body = NULL;
+            }
+        }
         if (body == NULL) {
             set_owned_error(resp, 500, "internal");
             free(vals);
@@ -1737,7 +1772,7 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
         resp->body_owned = body;
         resp->body = body;
         resp->body_len = body_len;
-        resp->json = 1;
+        resp->json = rr.json;
         body = NULL; /* ownership moved to resp */
     }
 

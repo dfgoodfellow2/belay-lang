@@ -318,9 +318,13 @@ static void mode_noauth(void) {
     run_case("noauth-get", &G, &table,
              "GET /items HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "GET /items is 200");
-    check(co.json == 1, "GET /items is JSON");
-    check(co.has_body && co.body_len == strlen("{\"id\":7,\"name\":\"widget\"}") &&
-              strcmp(co.body, "{\"id\":7,\"name\":\"widget\"}") == 0,
+    /* A bare-record 200 on a form route is text/plain canonical Render
+     * (writeRouteResult's jsonBody rule): resp->json is 0 and the body is
+     * interp.Render's canonical record form in declaration order. The old
+     * pin (JSON) was the compiled tier's own divergent shape. */
+    check(co.json == 0, "GET /items plain 200 is text/plain, not JSON");
+    check(co.has_body && co.body_len == strlen("Item{id: 7, name: \"widget\"}") &&
+              strcmp(co.body, "Item{id: 7, name: \"widget\"}") == 0,
           "GET /items body is the Record in declaration order");
     check(co.wire_head[0] != '\0' && strcmp(co.wire_head, "HTTP/1.1 200 OK") == 0,
           "wire status line is 200");
@@ -464,7 +468,7 @@ static void mode_auth(void) {
     request_with_cookie(req, sizeof req, "GET", "/me", good);
     run_case("auth-valid", &G, &table, req, &co);
     check(co.status == 200, "valid token is 200");
-    check(co.has_body && strcmp(co.body, "{\"role\":\"Student\",\"user\":\"u1\"}") == 0,
+    check(co.has_body && strcmp(co.body, "Me{role: \"Student\", user: \"u1\"}") == 0,
           "valid token binds the row Principal into the body");
     check(co.wire_head[0] != '\0' && strcmp(co.wire_head, "HTTP/1.1 200 OK") == 0,
           "valid token wire is 200");
@@ -531,7 +535,7 @@ static void mode_paths(void) {
     run_case("paths-space", &G, &table,
              "GET /widgets/a%20b HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "decoded space matches :id");
-    check(co.has_body && strcmp(co.body, "{\"id\":\"a b\"}") == 0,
+    check(co.has_body && strcmp(co.body, "Echo{id: \"a b\"}") == 0,
           "id binds the decoded space");
 
     /* %2F decodes to '/', but it cannot forge a new segment: the request had
@@ -539,7 +543,7 @@ static void mode_paths(void) {
     run_case("paths-encoded-slash", &G, &table,
              "GET /widgets/a%2Fb HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "%2F does not forge a segment");
-    check(co.has_body && strcmp(co.body, "{\"id\":\"a/b\"}") == 0,
+    check(co.has_body && strcmp(co.body, "Echo{id: \"a/b\"}") == 0,
           "id binds a decoded slash inside one segment");
 
     /* A real second segment is a genuine mismatch, never a widened match. */
@@ -558,7 +562,7 @@ static void mode_paths(void) {
     run_case("paths-bad-escape", &G, &table,
              "GET /widgets/%zz HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "invalid escape keeps the raw segment");
-    check(co.has_body && strcmp(co.body, "{\"id\":\"%zz\"}") == 0,
+    check(co.has_body && strcmp(co.body, "Echo{id: \"%zz\"}") == 0,
           "bad escape binds its raw text");
 
     /* Literal matching is decode-before-match: /he%61lth is /health. */
@@ -572,7 +576,7 @@ static void mode_paths(void) {
     run_case("paths-two-params", &G, &table,
              "GET /a/one/b/two HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "two :params match");
-    check(co.has_body && strcmp(co.body, "{\"x\":\"one\",\"y\":\"two\"}") == 0,
+    check(co.has_body && strcmp(co.body, "Pair{x: \"one\", y: \"two\"}") == 0,
           "both params bind in order");
 
     run_case("paths-two-short", &G, &table,
@@ -583,7 +587,7 @@ static void mode_paths(void) {
     run_case("paths-int", &G, &table,
              "GET /nums/42 HTTP/1.1\r\nHost: x\r\n\r\n", &co);
     check(co.status == 200, "Int param parses");
-    check(co.has_body && strcmp(co.body, "{\"n\":42}") == 0,
+    check(co.has_body && strcmp(co.body, "Num{n: 42}") == 0,
           "Int param body is an integer");
 
     run_case("paths-int-bad", &G, &table,
@@ -654,8 +658,8 @@ func TestRouteDispatch(t *testing.T) {
 	t.Run("noauth", func(t *testing.T) {
 		out := runRouteMode(t, bin, "noauth", nil)
 		wantAll(t, "noauth", out, []string{
-			"case=noauth-get status=200 json=1",
-			"case=noauth-get body={\"id\":7,\"name\":\"widget\"}",
+			"case=noauth-get status=200 json=0",
+			"case=noauth-get body=Item{id: 7, name: \"widget\"}",
 			"case=noauth-get wire=HTTP/1.1 200 OK",
 			"case=noauth-get nosniff=1",
 			"case=noauth-get freed=1",
@@ -689,7 +693,7 @@ func TestRouteDispatch(t *testing.T) {
 		out := runRouteMode(t, bin, "auth", nil)
 		wantAll(t, "auth", out, []string{
 			"case=auth-valid status=200",
-			"case=auth-valid body={\"role\":\"Student\",\"user\":\"u1\"}",
+			"case=auth-valid body=Me{role: \"Student\", user: \"u1\"}",
 			"case=auth-valid wire=HTTP/1.1 200 OK",
 			"case=auth-valid freed=1",
 			"ok valid token ran the handler once",
@@ -709,16 +713,16 @@ func TestRouteDispatch(t *testing.T) {
 	t.Run("paths", func(t *testing.T) {
 		out := runRouteMode(t, bin, "paths", nil)
 		wantAll(t, "paths", out, []string{
-			"case=paths-space body={\"id\":\"a b\"}",
+			"case=paths-space body=Echo{id: \"a b\"}",
 			"case=paths-encoded-slash status=200",
-			"case=paths-encoded-slash body={\"id\":\"a/b\"}",
+			"case=paths-encoded-slash body=Echo{id: \"a/b\"}",
 			"case=paths-two-segments status=404",
 			"case=paths-empty status=404",
-			"case=paths-bad-escape body={\"id\":\"%zz\"}",
+			"case=paths-bad-escape body=Echo{id: \"%zz\"}",
 			"case=paths-literal-decode body=\"ok\"",
-			"case=paths-two-params body={\"x\":\"one\",\"y\":\"two\"}",
+			"case=paths-two-params body=Pair{x: \"one\", y: \"two\"}",
 			"case=paths-two-short status=404",
-			"case=paths-int body={\"n\":42}",
+			"case=paths-int body=Num{n: 42}",
 			"case=paths-int-bad status=400",
 			"case=paths-int-bad error=BadRequest.parameter",
 			"case=paths-int-bad wire=HTTP/1.1 400 Bad Request",
