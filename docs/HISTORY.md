@@ -1,6 +1,6 @@
 # The Belay work log
 
-The project's full development record, M1 → present. The front door is [README.md](../README.md); this file is the history.
+The project's milestone record: M1 through AUTH-1 (the first pack-with-foreign). The working record after that point continues in `.redteam/AUDITS.md` (the findings digest, updated per pass); this file is the history through AUTH-1 and is not backfilled beyond it. The front door is [README.md](../README.md).
 
 # Belay
 

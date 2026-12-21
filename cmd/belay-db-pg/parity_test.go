@@ -55,7 +55,7 @@
 //
 // THE SKIP-CLEAN BEHAVIOR (spec §3.1): with no BELAY_TEST_POSTGRES_DSN the
 // whole matrix skips with the ruling named, so `go test ./cmd/belay-db-pg/`
-// and `go run ./cmd/belay test` (161) stay green on a machine without
+// and `go run ./cmd/belay test` (163) stay green on a machine without
 // Postgres. The sqlite twin is always available (it is bundled), so the
 // matrix never skips for ITS half.
 //

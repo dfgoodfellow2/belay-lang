@@ -19,8 +19,10 @@ the suite pass — these record what the attacker actually wrote.
 ## Do not move or rename
 
 150 references in `../findings-*.md` point at exactly these paths
-(`.redteam/fixtures/<name>.belay`). The directory is intentionally flat so
-those citations stay valid. Add new probes here with a fresh family prefix
+(`.redteam/fixtures/<name>.belay`). The top level stays flat so those
+citations stay valid; the one exception is `waves/`, the wave-archive probes
+kept as historical raw material — those live under it because the findings do
+not cite them by flat path. Add new probes here with a fresh family prefix
 instead of introducing subdirectories.
 
 ## Families
@@ -34,8 +36,10 @@ instead of introducing subdirectories.
 | `m_*` | 2 | `m_caller.belay` / `m_generic.belay`: a two-module pair for cross-module call and `use` behavior; keep them side by side, the caller imports `m_generic`. |
 
 `probe.txt` is a stray one-word artifact from a manual capability probe, not
-a Belay source file. It is kept only because it is untracked history; delete
-it whenever convenient.
+a Belay source file. It is tracked in the repository (it ships with the
+corpus, so public clones see it too); it is kept only because the corpus
+snapshot should match what the waves actually ran against. Delete it whenever
+convenient — nothing cites it.
 
 ## Running a probe
 

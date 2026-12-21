@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3507** occurrences (Go comments and docs)
+- Citations: **3508** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -20,7 +20,7 @@ specification, and it is never hand-edited: change the source and run
 | Pillars and passes (P) | 11 | 164 | 5 |
 | Safety rules and sessions (S) | 4 | 92 | 3 |
 | Agent-first rules (A) | 2 | 34 | 2 |
-| Milestones (M) | 62 | 2234 | 56 |
+| Milestones (M) | 62 | 2235 | 56 |
 | Typed foreign seam (TF) | 4 | 37 | 4 |
 | Net capability (NET) | 4 | 74 | 3 |
 | Auth pack (AP) | 4 | 61 | 4 |
@@ -34,7 +34,7 @@ specification, and it is never hand-edited: change the source and run
 | C backend and memory (C) | 3 | 41 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 133 | 0 |
-| **Total** | **151** | **3507** | **100** |
+| **Total** | **151** | **3508** | **100** |
 
 ## Index
 
@@ -321,6 +321,7 @@ In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface 
 
 Cited at:
 
+- `docs/AGENT-INDEX.md`: 44
 - `docs/GRAMMAR.md`: 1568, 1879, 1883, 1889, 1892, 1897, 1901, 1904, 1907, 1938, 1942, 1944, 1953, 1961, 1964
 - `docs/HISTORY.md`: 3, 310, 1980, 2553, 3973
 - `interp/arena_test.go`: 138

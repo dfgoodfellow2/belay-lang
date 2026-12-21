@@ -2,6 +2,8 @@
 
 Belay is a security-first, agent-first backend language — the review unit is the signature: checked, pinned, runnable, never "trust the diff".
 
+Module path: `github.com/belay-lang/belay` (go.mod); the repository is `github.com/dfgoodfellow2/belay-lang`.
+
 This is the **router**. It does not teach; it tells a lane which block to read for its role, and where the deep docs live. One routing level: read this, read your role's blocks, read the deep docs only when the work calls for them.
 
 ## Role → read
@@ -18,7 +20,7 @@ This is the **router**. It does not teach; it tells a lane which block to read f
 ## Blocks
 
 - [discipline](agent/blocks/discipline.md): The house rules for how work lands — incremental-write, explicit git add, the resumable chain, the step budget, STOP-after-increment, provenance.
-- [gates](agent/blocks/gates.md): The gate ladder — build, tests, the 161 corpus, vet, the drift pins, the GOOS matrix, the backend-timeout note.
+- [gates](agent/blocks/gates.md): The gate ladder — build, tests, the 163 corpus, vet, the drift pins, the GOOS matrix, the backend-timeout note.
 - [checker](agent/blocks/checker.md): The law/proof machinery — the fixpoint, the vacuity rule, guard handling, taint and the sinks, the refusal shapes.
 - [db](agent/blocks/db.md): The RowStore seam, ScratchDB vs the foreign child, the insert path, the engine seam.
 - [secrets](agent/blocks/secrets.md): The sealed store, era discrimination, the anti-oracle, the tty rule.
@@ -39,7 +41,7 @@ This is the **router**. It does not teach; it tells a lane which block to read f
 - [GRAMMAR.md](GRAMMAR.md): the normative grammar and arc decisions — the truth.
 - [TOUR.md](TOUR.md): a working, pinned reading log through the showcase program — the worked path.
 - [SKILLS.md](SKILLS.md): the agent-facing golden path — complete, machine-checked programs.
-- [HISTORY.md](HISTORY.md): the full development record, first milestone to present.
+- [HISTORY.md](HISTORY.md): the milestone record, M1 through AUTH-1; the working record after AUTH-1 continues in [.redteam/AUDITS.md](../.redteam/AUDITS.md).
 - [DEPLOY.md](DEPLOY.md) / [FRONTEND.md](FRONTEND.md) / [MIGRATIONS.md](MIGRATIONS.md) / [VENDORED.md](VENDORED.md): the deployment, frontend-pairing, migration, and vendored-base guides.
 
 ## Maintenance rule

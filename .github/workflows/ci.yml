@@ -3,10 +3,11 @@
 #
 # Honest caveats — state, not aspiration:
 #
-# 1. This repository is PRIVATE until the public flip. Actions on a private
-#    repo consume free-tier minutes (2,000/month on the free plan); after the
-#    flip it is a public repo and minutes are unlimited. Failed or throttled
-#    runs before the flip are expected, not a bug.
+# 1. This repository is PUBLIC (flipped 2026-12-19; the repo is
+#    github.com/dfgoodfellow2/belay-lang), so Actions minutes are unlimited
+#    and the free-tier private-repo throttle no longer applies. The caveat's
+#    older form ("failed or throttled runs before the flip are expected") is
+#    history.
 # 2. The `-timeout 30m` on the test step is DELIBERATE: the backend C-compile
 #    tests are slow (they drive a real C compiler), and a cold runner cache
 #    makes the full suite tight on GitHub-hosted hardware. The known fix is
@@ -30,6 +31,11 @@ on:
     paths:
       - '**.go'
       - 'testdata/**'
+      - 'packs/**'
+      - 'docs/**'
+      - '.redteam/**'
+      - 'scripts/**'
+      - 'sitegen/**'
       - 'go.mod'
       - 'go.sum'
   pull_request:
@@ -37,6 +43,11 @@ on:
     paths:
       - '**.go'
       - 'testdata/**'
+      - 'packs/**'
+      - 'docs/**'
+      - '.redteam/**'
+      - 'scripts/**'
+      - 'sitegen/**'
       - 'go.mod'
       - 'go.sum'
   # On while the Actions setup is being learned; the step order and
@@ -82,7 +93,7 @@ jobs:
         run: go build -o belay ./cmd/belay
 
       # The pinned red-team corpus: every fixture's verdict is pinned and
-      # every pin must hold. A count change (146 today) is a deliberate event,
+      # every pin must hold. A count change (163 today) is a deliberate event,
       # never drift — see CONTRIBUTING.md.
       - name: Red-team corpus
         run: go run ./cmd/belay test

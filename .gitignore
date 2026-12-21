@@ -7,6 +7,15 @@ bin/
 coverage.out
 .gotmp/
 
+# Editor and OS droppings
+*.swp
+*~
+.DS_Store
+
+# The compiled serve/build confinement directory, created on demand by the
+# runtime's self-confinement grant (backend/route_emit.go) — never commit it.
+.belay-scratch/
+
 # Generated website output (CI builds it from sitegen/ + docs/; never committed)
 /public/
 
