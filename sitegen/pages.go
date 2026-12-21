@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"html/template"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -191,6 +192,114 @@ func measurementsPage() (page, error) {
 			},
 		},
 	}, nil
+}
+
+// blogPostMeta is the launcher-authoritative metadata for one blog post: the
+// slug, the absolute publication date, the title, and the one-line index
+// summary. The body lives in content/blog/<slug>.md; adding a post means
+// adding both the file and this entry — a file without an entry fails the
+// build (the same drift rule the rule glosses follow).
+type blogPostMeta struct {
+	Slug    string
+	Date    string // absolute, e.g. "2026-12-20" — never a relative "yesterday"
+	Title   string
+	Summary string
+}
+
+// blogMeta keys the metadata by slug.
+var blogMeta = map[string]blogPostMeta{
+	"2026-12-20-launch": {
+		Slug:  "2026-12-20-launch",
+		Date:  "2026-12-20",
+		Title: "Belay is public — the first receipts are in.",
+		Summary: "The flip (2026-12-19), the red team's three examples, the two onboarding tests (3/5 then 4/5), what landed on 2026-12-20, Rattle (released 2026-12-17) at a different layer, and the falsifiable thesis.",
+	},
+}
+
+// blogPost is one rendered blog post: the metadata plus the goldmark-rendered
+// body and the raw-markdown href (served alongside the page at /blog/).
+type blogPost struct {
+	blogPostMeta
+	RawHref string
+	Body    template.HTML
+}
+
+type blogIndexContent struct {
+	Posts []blogPost
+}
+
+// blogPosts renders every post under content/blog/: metadata from blogMeta,
+// the body through the shared markdown pipeline with relative links kept
+// blog-relative (the rendered page and the raw markdown both live at /blog/,
+// so one relative link serves both). Posts are sorted newest-first by date,
+// then slug.
+func blogPosts() ([]blogPost, error) {
+	entries, err := fs.ReadDir(siteFS, "content/blog")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded content/blog: %w", err)
+	}
+	var posts []blogPost
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		slug := strings.TrimSuffix(entry.Name(), ".md")
+		meta, ok := blogMeta[slug]
+		if !ok {
+			return nil, fmt.Errorf("content/blog/%s: no blogMeta entry (add the post's metadata alongside the file)", slug)
+		}
+		src, err := readEmbedded("content/blog/" + entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read content/blog/%s: %w", slug, err)
+		}
+		body, _, err := renderMarkdownOpts(src, false)
+		if err != nil {
+			return nil, fmt.Errorf("render content/blog/%s: %w", slug, err)
+		}
+		posts = append(posts, blogPost{
+			blogPostMeta: meta,
+			RawHref:      slug + ".md",
+			Body:         body,
+		})
+	}
+	if len(posts) == 0 {
+		return nil, fmt.Errorf("content/blog: no posts")
+	}
+	sort.Slice(posts, func(i, j int) bool {
+		if posts[i].Date != posts[j].Date {
+			return posts[i].Date > posts[j].Date
+		}
+		return posts[i].Slug > posts[j].Slug
+	})
+	return posts, nil
+}
+
+// blogIndexPage is the /blog/ index: every post, newest first, each linking to
+// its page and its raw markdown.
+func blogIndexPage(posts []blogPost) page {
+	return page{
+		Path:        "blog/index.html",
+		Template:    "blog.html",
+		Title:       "Blog",
+		Description: "The Belay project blog: dated posts from the build — receipts, honest limits, and the launch record — newest first, each also served as raw markdown at a stable URL.",
+		Content:     &blogIndexContent{Posts: posts},
+	}
+}
+
+// blogPostPages renders one page per post at blog/<slug>.html. The page
+// description is the post's index summary.
+func blogPostPages(posts []blogPost) []page {
+	pages := make([]page, 0, len(posts))
+	for _, post := range posts {
+		pages = append(pages, page{
+			Path:        "blog/" + post.Slug + ".html",
+			Template:    "blog-post.html",
+			Title:       post.Title,
+			Description: post.Summary,
+			Content:     post,
+		})
+	}
+	return pages
 }
 
 // ruleCard is one of the nine pillar rules parsed from the pillar-key section
@@ -1240,6 +1349,8 @@ func llmsTxt() ([]byte, error) {
 	b.WriteString("- [Landing](index.html): Belay is a language for code that agents write and people approve without reading it line by line.\n")
 	b.WriteString("- [Why Belay](why.html): Why the review unit is the signature — the problem, the idea, what the machine does, what you keep, and the nine rules in short.\n")
 	b.WriteString("- [Measurements](measurements.html): The thesis, measured monthly by a fresh-agent onboarding test — dated receipts published as written, including the ratings that hurt.\n")
+	b.WriteString("- [Blog](blog/index.html): The project blog — dated posts from the build, newest first, each also served as raw markdown at a stable URL.\n")
+	b.WriteString("- [Launch post, 2026-12-20](blog/2026-12-20-launch.html): The announcement the launch links to — the flip (2026-12-19), the red team's three examples, the two onboarding tests (3/5 then 4/5), what landed 2026-12-20, Rattle (released 2026-12-17) at a different layer, and the falsifiable thesis.\n")
 	b.WriteString("- [The Tour](tour.html): A working, pinned reading log through the showcase program, construct by construct.\n")
 	b.WriteString("- [Frontends](frontends.html): Pairing a frontend — the four promises, three pairings that work, the Elm note, JSON and form routes today, sessions, server-driven hypermedia shipped (the Hx response enum + the html escape verb + the fragment-door corpus pin), the named belay surface --ts future, the projection boundary, and the spine case.\n")
 	b.WriteString("- [Playground](playground.html): Check Belay in your browser via WebAssembly (check-only tier; the site's one JavaScript page, running locally).\n")
@@ -1252,6 +1363,7 @@ func llmsTxt() ([]byte, error) {
 	b.WriteString("- [Docs mirror](docs.html): Index of every doc in the belay repository; TOUR.md, RULES.md, SKILLS.md, BUILTINS.md, DIAGNOSTICS.md, DEPLOY.md, and FRONTEND.md are rendered from the repo's docs/ tree and raw markdown is served.\n")
 	b.WriteString("- [Install](install.html): Install paths and the belay new scaffold.\n")
 	b.WriteString("- [Onboarding record, December 2026 — raw markdown](measurements/onboarding-record-2026-12-19.md): The first fresh-agent onboarding test receipt, verbatim, at a stable URL.\n")
+	b.WriteString("- [Launch post, 2026-12-20 — raw markdown](blog/2026-12-20-launch.md): The launch announcement, verbatim, at a stable URL.\n")
 	b.WriteString("- [Tour — raw markdown](docs/TOUR.md): The Tour source, verbatim, at a stable URL.\n")
 	b.WriteString("- [Design rules — raw markdown](docs/RULES.md): The public distillation of Belay's design rules, verbatim.\n")
 	b.WriteString("- [Golden path — raw markdown](docs/SKILLS.md): The agent-facing golden path, verbatim, at a stable URL.\n")

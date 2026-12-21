@@ -1,0 +1,18 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="blog-post-heading">
+      <p class="why-kicker">Blog</p>
+      <h1 id="blog-post-heading" class="why-title">{{.Content.Title}}</h1>
+      <p class="why-sub">{{.Content.Date}} · <a href="index.html">All posts</a> · <a href="{{.Content.RawHref}}">Raw markdown (.md)</a></p>
+    </section>
+    <article class="doc-body">
+{{.Content.Body}}
+    </article>
+    <section class="why-end" aria-label="Keep going">
+      <div class="why-end-body">
+        <div class="cta-group">
+          <a class="btn btn-primary" href="index.html">Back to the blog</a>
+          <a class="btn btn-secondary" href="../index.html">The landing page</a>
+        </div>
+      </div>
+    </section>
+{{end}}

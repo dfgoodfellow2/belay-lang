@@ -1,0 +1,18 @@
+{{define "content"}}
+    <section class="why-hero" aria-labelledby="blog-heading">
+      <p class="why-kicker">Blog</p>
+      <h1 id="blog-heading" class="why-title">From the build.</h1>
+      <p class="why-sub">Dated posts from inside the project — receipts, honest limits, and the day-spread told as it happened. Newest first. Every post is also served as raw markdown at a stable URL.</p>
+    </section>
+{{with .Content}}
+{{range .Posts}}
+    <section class="blog-entry" aria-labelledby="blog-{{.Slug}}">
+      <article class="record-card">
+        <p class="record-meta">{{.Date}} · <a href="{{.Slug}}.html" id="blog-{{.Slug}}">{{.Title}}</a></p>
+        <p class="record-summary">{{.Summary}}</p>
+        <p class="record-links"><a href="{{.Slug}}.html">Read the post →</a> · <a href="{{.Slug}}.md">Raw markdown (.md)</a></p>
+      </article>
+    </section>
+{{end}}
+{{end}}
+{{end}}

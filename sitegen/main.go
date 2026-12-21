@@ -21,7 +21,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/*.html static/* content/measurements/*.md
+//go:embed templates/*.html static/* content/measurements/*.md content/blog/*.md
 var siteFS embed.FS
 
 // asset is a read-only input copied verbatim from the repository into public/.
@@ -58,11 +58,14 @@ const colophonContent = "Content pages are static: no JavaScript, no analytics, 
 // on-page exception banner: only local checker assets, nothing leaves the page.
 const colophonPlayground = "Playground exception: this one page loads only the site's local checker (wasm_exec.js + checkwasm.js, the checker embedded as base64) and a small vanilla glue script — no analytics, no third-party requests, no network calls."
 
-// pageData is the dot passed to the base layout.
+// pageData is the dot passed to the base layout. Root is the "../"-style
+// prefix that keeps the layout's relative hrefs correct on nested pages
+// (everything under blog/): empty for root-level pages.
 type pageData struct {
 	Title        string
 	Description  string
 	Path         string
+	Root         string
 	Nav          []navItem
 	Footer       []footerLink
 	Content      any
@@ -83,6 +86,7 @@ func nav() []navItem {
 	return []navItem{
 		{Label: "Landing", Href: "index.html"},
 		{Label: "Why", Href: "why.html"},
+		{Label: "Blog", Href: "blog/index.html"},
 		{Label: "Tour", Href: "tour.html"},
 		{Label: "Frontends", Href: "frontends.html"},
 		{Label: "Playground", Href: "playground.html"},
@@ -130,7 +134,11 @@ func pages(gate snippetGateResult, catalog *packCatalog) ([]page, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []page{
+	posts, err := blogPosts()
+	if err != nil {
+		return nil, err
+	}
+	out := []page{
 		landingPage(gate),
 		why,
 		tour,
@@ -145,7 +153,10 @@ func pages(gate snippetGateResult, catalog *packCatalog) ([]page, error) {
 		docsPage(),
 		installPage(),
 		measurements,
-	}, nil
+	}
+	out = append(out, blogIndexPage(posts))
+	out = append(out, blogPostPages(posts)...)
+	return out, nil
 }
 
 func landingPage(gate snippetGateResult) page {
@@ -264,6 +275,28 @@ func build(root string) error {
 		}
 	}
 
+	// Every blog post under content/blog/ is emitted verbatim to public/blog/
+	// alongside its rendered page, so the raw markdown of each post lives at a
+	// stable URL (/blog/<slug>.md), byte-identical to the embedded source the
+	// renderer read. The post's relative links are authored blog-relative and
+	// resolve identically from the page and the raw file.
+	rawBlog, err := fs.ReadDir(siteFS, "content/blog")
+	if err != nil {
+		return fmt.Errorf("read embedded content/blog: %w", err)
+	}
+	for _, entry := range rawBlog {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		data, err := fs.ReadFile(siteFS, "content/blog/"+entry.Name())
+		if err != nil {
+			return fmt.Errorf("read embedded content/blog/%s: %w", entry.Name(), err)
+		}
+		if err := writeFile(filepath.Join(publicDir, "blog", entry.Name()), data); err != nil {
+			return err
+		}
+	}
+
 	pageList, err := pages(gate, catalog)
 	if err != nil {
 		return err
@@ -366,6 +399,17 @@ func renderPage(p page) ([]byte, error) {
 			return template.HTML("<!-- " + strings.ReplaceAll(text, "--", "—") + " -->")
 		},
 		"inline": inlineCode,
+		// rooted prefixes a nav/footer href with the page's depth prefix,
+		// leaving absolute URLs and anchors untouched (the footer links to
+		// GitHub and llms.txt is a root-level file).
+		"rooted": func(root, href string) string {
+			for _, skip := range []string{"#", "http://", "https://", "mailto:"} {
+				if strings.HasPrefix(href, skip) {
+					return href
+				}
+			}
+			return root + href
+		},
 	}
 	tmpl, err := template.New("site").Funcs(funcs).Option("missingkey=error").ParseFS(siteFS,
 		"templates/base.html",
@@ -382,6 +426,7 @@ func renderPage(p page) ([]byte, error) {
 		Title:        p.Title,
 		Description:  p.Description,
 		Path:         p.Path,
+		Root:         rootPrefix(p.Path),
 		Nav:          nav(),
 		Footer:       footerLinks(),
 		Content:      p.Content,
@@ -392,6 +437,18 @@ func renderPage(p page) ([]byte, error) {
 		return nil, fmt.Errorf("execute base: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// rootPrefix returns the relative prefix that walks from a page's output
+// location back to the site root: "" at the root, "../" one level deep
+// (blog/index.html, blog/<slug>.html). The base layout prefixes its asset,
+// brand, nav, and footer hrefs with it so one template serves every depth.
+func rootPrefix(pagePath string) string {
+	depth := strings.Count(pagePath, "/")
+	if depth == 0 {
+		return ""
+	}
+	return strings.Repeat("../", depth)
 }
 
 func writeFile(path string, data []byte) error {

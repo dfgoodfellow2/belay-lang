@@ -31,6 +31,14 @@ type tocItem struct {
 // template supplies its own h1), rewrites repo-relative links to the source
 // repository, and returns the rendered HTML plus a heading TOC.
 func renderMarkdown(src []byte) (template.HTML, []tocItem, error) {
+	return renderMarkdownOpts(src, true)
+}
+
+// renderMarkdownOpts is renderMarkdown with a link-rewrite switch. Blog posts
+// pass false: their relative links are authored blog-relative on purpose (the
+// rendered page and the raw markdown both live at /blog/), and the docs
+// rewrite would silently retarget them into the source repository's docs/ tree.
+func renderMarkdownOpts(src []byte, rewriteLinks bool) (template.HTML, []tocItem, error) {
 	src = stripProvenance(src)
 	src = stripLeadingComments(src)
 
@@ -62,7 +70,9 @@ func renderMarkdown(src []byte) (template.HTML, []tocItem, error) {
 		}
 		switch node := n.(type) {
 		case *ast.Link:
-			node.Destination = []byte(rewriteDocLink(string(node.Destination)))
+			if rewriteLinks {
+				node.Destination = []byte(rewriteDocLink(string(node.Destination)))
+			}
 		case *ast.Heading:
 			if node.Level < 2 || node.Level > 3 {
 				return ast.WalkContinue, nil

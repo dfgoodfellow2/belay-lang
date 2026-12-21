@@ -2333,6 +2333,12 @@ a:hover { color: var(--umber); }
   scroll-margin-top: 20px;
 }
 
+/* ---------- blog: dated posts ---------- */
+
+.blog-entry {
+  margin-top: clamp(24px, 4vw, 40px);
+}
+
 @media (max-width: 640px) {
   .narrative-item {
     grid-template-columns: 1fr;
