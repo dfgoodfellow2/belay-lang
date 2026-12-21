@@ -7,13 +7,20 @@
 #
 # THE THREE-REPO TOPOLOGY (2026-12-21): three repos, two roles. The
 # unfiltered history is sanctioned in exactly two places — the private
-# working repo (this checkout) and the PRIVATE mirror on GitHub
-# (belay-lang-private, `origin` in the working repo's remote naming) — and
-# nowhere else. The third repo is the public projection (belay-lang,
-# `public` in the working repo's remote naming), which receives only
-# FILTERED objects. The private mirror closes the single-copy risk: if this
-# machine loses the working repo, the full unfiltered history (private
-# identities included) survives on GitHub, PRIVATE by repo setting.
+# working repo (this checkout) and the PRIVATE mirror repo (`origin` in
+# the working repo's remote naming) — and nowhere else. The third repo is
+# the public projection (belay-lang, `public` in the working repo's remote
+# naming), which receives only FILTERED objects. The private mirror closes
+# the single-copy risk: if this machine loses the working repo, the full
+# unfiltered history (private identities included) survives on GitHub,
+# PRIVATE by repo setting.
+#
+# THE MIRROR'S COORDINATES ARE NOT IN THIS FILE (2026-12-21): the private
+# mirror's URL lives in the owner's local git config (belay.privateRemote)
+# or the PRIVATE_REMOTE env — the committed script carries no private-repo
+# information, so no projection can publish it. Without the config, phase 0
+# prints a one-line note and continues (the backup is fail-soft by the
+# recorded decision).
 #
 # THE STANDING INVARIANT, restated for the topology: the PUBLIC repo never
 # holds pre-filter objects. Every phase works on the freshly filtered clone
@@ -38,12 +45,14 @@
 #   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]
 #
 #   Phase 0  the backup    — the SOURCE repo's main pushed (plain, non-force)
-#                            to the PRIVATE mirror (PRIVATE_REMOTE env) BEFORE
-#                            anything else, so the private mirror always holds
-#                            the newest unfiltered history even if the
-#                            projection aborts. FAIL-SOFT: failure warns loudly
-#                            and the run continues (the recorded decision —
-#                            see above).
+#                            to the PRIVATE mirror (PRIVATE_REMOTE env / git
+#                            config belay.privateRemote) BEFORE anything
+#                            else, so the private mirror always holds the
+#                            newest unfiltered history even if the
+#                            projection aborts. If neither is configured,
+#                            a one-line note prints and the run continues.
+#                            FAIL-SOFT: failure warns loudly and the run
+#                            continues (the recorded decision — see above).
 #   Phase 1  the filter     — scripts/refilter.sh "$SRC" (the clone, the
 #                            filter, all sweeps, the clone identity). Fail → abort.
 #   Phase 2  the gates      — go build ./... && go test -count=1 -timeout 30m ./...
@@ -71,10 +80,11 @@
 #                  (default /tmp/opencode/belay-refilter — refilter's default)
 #   PUBLIC_REMOTE  the push coordinates with --push
 #                  (default git@github.com:dfgoodfellow2/belay-lang.git)
-#   PRIVATE_REMOTE the backup target — the private mirror. The phase 0 push
-#                  targets this URL explicitly (the source repo's own remote
-#                  naming is the owner's and is not assumed).
-#                  (default git@github.com:dfgoodfellow2/belay-lang-private.git)
+#   PRIVATE_REMOTE the backup target — the private mirror's URL. Resolution
+#                  order: this env var, then the owner's local git config
+#                  (belay.privateRemote). NO default URL is committed — if
+#                  neither is set, phase 0 prints a one-line note and the
+#                  projection continues (the backup is fail-soft).
 
 set -euo pipefail
 
@@ -120,7 +130,11 @@ fi
 WORK="${WORK:-/tmp/opencode/belay-refilter}"
 CLONE="$WORK/clone"
 PUBLIC_REMOTE="${PUBLIC_REMOTE:-git@github.com:dfgoodfellow2/belay-lang.git}"
-PRIVATE_REMOTE="${PRIVATE_REMOTE:-git@github.com:dfgoodfellow2/belay-lang-private.git}"
+# The private mirror's URL resolves from the env or the owner's LOCAL git
+# config (belay.privateRemote) — never a committed default, so the public
+# surface carries no private-repo information. Empty ⇒ phase 0 continues
+# without the backup after a one-line note.
+PRIVATE_REMOTE="${PRIVATE_REMOTE:-$(git -C "$SRC" config --get belay.privateRemote || true)}"
 EXPECTED_IDENTITY="The Belay Authors"
 
 # ── Phase 0 — the backup to the private mirror (FAIL-SOFT) ───────────────────
@@ -133,7 +147,9 @@ EXPECTED_IDENTITY="The Belay Authors"
 # explicitly; the source repo's own remote naming is the owner's.)
 PHASE="0/the-backup"
 echo "═══ phase 0: the backup (the unfiltered history → the private mirror) ═══"
-if git -C "$SRC" push "$PRIVATE_REMOTE" main; then
+if [[ -z "$PRIVATE_REMOTE" ]]; then
+  echo "phase 0 note: no private mirror configured — set \`git config belay.privateRemote <url>\` for the automatic backup; continuing without it."
+elif git -C "$SRC" push "$PRIVATE_REMOTE" main; then
   echo "phase 0 done: the private mirror holds the newest unfiltered history ($PRIVATE_REMOTE)"
 else
   echo "  ╔══════════════════════════════════════════════════════════════════╗"
