@@ -2,22 +2,48 @@
 # scripts/project-public.sh — the full projection loop as one command.
 #
 # The loop the owner executed manually on 2026-12-07/19, automated end to end:
-#   refilter → gates in the clone → scrub-scan → commit-map archival →
+#   backup → refilter → gates in the clone → scrub-scan → commit-map archival →
 #   (optional, EXPLICIT) push → (optional) tag.
 #
-# THE STANDING INVARIANT: GitHub never holds pre-filter objects. Every phase
-# works on the freshly filtered clone that scripts/refilter.sh produces; the
-# source repo is only ever read (via a --no-local clone inside refilter). The
-# push happens ONLY when the owner passes --push — the owner's flag is the
-# only path to the push, and the force-push lands the FILTERED history fresh.
+# THE THREE-REPO TOPOLOGY (2026-12-21): three repos, two roles. The
+# unfiltered history is sanctioned in exactly two places — the private
+# working repo (this checkout) and the PRIVATE mirror on GitHub
+# (belay-lang-private, `origin` in the working repo's remote naming) — and
+# nowhere else. The third repo is the public projection (belay-lang,
+# `public` in the working repo's remote naming), which receives only
+# FILTERED objects. The private mirror closes the single-copy risk: if this
+# machine loses the working repo, the full unfiltered history (private
+# identities included) survives on GitHub, PRIVATE by repo setting.
+#
+# THE STANDING INVARIANT, restated for the topology: the PUBLIC repo never
+# holds pre-filter objects. Every phase works on the freshly filtered clone
+# that scripts/refilter.sh produces; the source repo is only ever read (via a
+# --no-local clone inside refilter) — except by the backup phase, which pushes
+# the SOURCE's own branch to the PRIVATE mirror URL explicitly. The push
+# happens ONLY when the owner passes --push — the owner's flag is the only
+# path to the public push, and the force-push lands the FILTERED history
+# fresh.
 #
 # Fail-closed: every phase aborts the run on failure, naming the phase. There
 # is no partial projection — either the loop reaches the ready state or it
-# stops with the failing phase printed.
+# stops with the failing phase printed. ONE deliberate exception: phase 0
+# (the backup) is FAIL-SOFT — a failed backup WARNS LOUDLY and the projection
+# continues. The decision, recorded 2026-12-21: the backup is the safety net,
+# but the projection's purpose is the public push, and a failed backup must
+# not block it — it must be LOUD instead (the boxed warning prints, and the
+# mirror's staleness is visible in the output). Every other phase stays
+# fail-closed.
 #
 # CONTRACT:
 #   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]
 #
+#   Phase 0  the backup    — the SOURCE repo's main pushed (plain, non-force)
+#                            to the PRIVATE mirror (PRIVATE_REMOTE env) BEFORE
+#                            anything else, so the private mirror always holds
+#                            the newest unfiltered history even if the
+#                            projection aborts. FAIL-SOFT: failure warns loudly
+#                            and the run continues (the recorded decision —
+#                            see above).
 #   Phase 1  the filter     — scripts/refilter.sh "$SRC" (the clone, the
 #                            filter, all sweeps, the clone identity). Fail → abort.
 #   Phase 2  the gates      — go build ./... && go test -count=1 -timeout 30m ./...
@@ -45,6 +71,10 @@
 #                  (default /tmp/opencode/belay-refilter — refilter's default)
 #   PUBLIC_REMOTE  the push coordinates with --push
 #                  (default git@github.com:dfgoodfellow2/belay-lang.git)
+#   PRIVATE_REMOTE the backup target — the private mirror. The phase 0 push
+#                  targets this URL explicitly (the source repo's own remote
+#                  naming is the owner's and is not assumed).
+#                  (default git@github.com:dfgoodfellow2/belay-lang-private.git)
 
 set -euo pipefail
 
@@ -90,7 +120,30 @@ fi
 WORK="${WORK:-/tmp/opencode/belay-refilter}"
 CLONE="$WORK/clone"
 PUBLIC_REMOTE="${PUBLIC_REMOTE:-git@github.com:dfgoodfellow2/belay-lang.git}"
+PRIVATE_REMOTE="${PRIVATE_REMOTE:-git@github.com:dfgoodfellow2/belay-lang-private.git}"
 EXPECTED_IDENTITY="The Belay Authors"
+
+# ── Phase 0 — the backup to the private mirror (FAIL-SOFT) ───────────────────
+# Runs FIRST, in the SOURCE repo (not the clone): the unfiltered history must
+# reach the private mirror before the projection touches anything, so even an
+# aborted run leaves the mirror holding the newest full history. The push is
+# plain (non-force) and accumulates. Failure WARNS LOUDLY and continues — the
+# recorded 2026-12-21 decision: the backup is the safety net, not the gate;
+# it must be loud, not blocking. (The push targets the PRIVATE_REMOTE URL
+# explicitly; the source repo's own remote naming is the owner's.)
+PHASE="0/the-backup"
+echo "═══ phase 0: the backup (the unfiltered history → the private mirror) ═══"
+if git -C "$SRC" push "$PRIVATE_REMOTE" main; then
+  echo "phase 0 done: the private mirror holds the newest unfiltered history ($PRIVATE_REMOTE)"
+else
+  echo "  ╔══════════════════════════════════════════════════════════════════╗"
+  echo "  ║ WARNING: THE BACKUP PUSH FAILED — the projection CONTINUES.      ║"
+  echo "  ║ The private mirror may be STALE: it does not hold this run's     ║"
+  echo "  ║ unfiltered history. Re-run the backup manually before trusting   ║"
+  echo "  ║ the mirror as a copy:                                            ║"
+  echo "  ║   git -C $SRC push $PRIVATE_REMOTE main"
+  echo "  ╚══════════════════════════════════════════════════════════════════╝"
+fi
 
 # ── Phase 1 — the filter ─────────────────────────────────────────────────────
 PHASE="1/the-filter"
