@@ -551,6 +551,24 @@ static int valid_location(const char *loc) {
     return 1;
 }
 
+/* serve.go: ValidHeaderValue. The header-value twin of valid_location: no
+ * CR/LF or other control byte that could split or forge an HTTP header, but no
+ * rooted-path shape — an Hx header value needs no leading `/` (the checker
+ * already refused a literal control byte at construction; a bad value reaching
+ * the runtime is a server bug, refused loud, never sanitized). */
+static int valid_header_value(const char *v) {
+    const unsigned char *p;
+    if (v == NULL) {
+        return 0;
+    }
+    for (p = (const unsigned char *)v; *p != '\0'; p++) {
+        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7f) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* A minimal JSON string escaper for the D-RESP error body. The message is a
  * fixed literal from the runtime, never request data, but escaping it here
  * keeps the formatter total even if a future caller passes a longer reason. */
@@ -616,21 +634,30 @@ static int build_error_body(bel_buf *b, int status, const char *msg) {
 /* Emit the canonical response. `content_type` NULL means no Content-Type
  * header. `emit_length` is false only for 204. `body`/`body_len` are the exact
  * payload bytes; callers pass the rendered value WITHOUT a trailing newline,
- * and the renderer appends exactly one (the Go Fprintln contract). */
+ * and the renderer appends exactly one (the Go Fprintln contract). `hx` is the
+ * closed Hx channel in payload order (NULL slots omitted); the 200 text/html
+ * branch is the only caller that passes values — no other status carries the
+ * channel in either tier. */
 static char *render_response(int status, const char *content_type,
                              const char *location, const char *set_cookie,
                              const char *body, size_t body_len, int emit_length,
+                             const char *const hx[BEL_HTTP_RESPONSE_HX_SLOTS],
                              size_t *out_len) {
     bel_buf b;
     size_t wire_body_len = body_len + 1; /* the appended newline */
+    int i;
     memset(&b, 0, sizeof b);
 
     if (buf_printf(&b, "HTTP/1.1 %d %s\r\n", status, reason_phrase(status)) != 0) {
         goto fail;
     }
     /* Headers in sorted order (ASCII): Connection, Content-Length,
-     * Content-Type, Location, X-Content-Type-Options. Determinism is the point:
-     * the replay diff compares these bytes. */
+     * Content-Type, the Hx HX-* channel, Location, Set-Cookie,
+     * X-Content-Type-Options. Determinism is the point: the replay diff
+     * compares these bytes, and Go's sorted header writer puts the
+     * interpreter's HX-* headers in the same slot ("H" sorts after "C",
+     * before "L"). Within the channel the fixed names are pre-sorted:
+     * HX-Push-Url, HX-Redirect, HX-Retarget, HX-Trigger. */
     if (buf_puts(&b, "Connection: close\r\n") != 0) {
         goto fail;
     }
@@ -642,6 +669,23 @@ static char *render_response(int status, const char *content_type,
     if (content_type != NULL) {
         if (buf_puts(&b, "Content-Type: ") != 0 ||
             buf_puts(&b, content_type) != 0 ||
+            buf_puts(&b, "\r\n") != 0) {
+            goto fail;
+        }
+    }
+    for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+        static const char *const hx_sorted[BEL_HTTP_RESPONSE_HX_SLOTS] = {
+            "HX-Push-Url", "HX-Redirect", "HX-Retarget", "HX-Trigger"};
+        /* Payload slot -> sorted name: 2=Push-Url, 1=Redirect, 3=Retarget,
+         * 0=Trigger. */
+        static const int hx_sorted_slot[BEL_HTTP_RESPONSE_HX_SLOTS] = {2, 1, 3, 0};
+        const char *value = hx[hx_sorted_slot[i]];
+        if (value == NULL) {
+            continue;
+        }
+        if (buf_puts(&b, hx_sorted[i]) != 0 ||
+            buf_puts(&b, ": ") != 0 ||
+            buf_puts(&b, value) != 0 ||
             buf_puts(&b, "\r\n") != 0) {
             goto fail;
         }
@@ -702,18 +746,27 @@ fail:
 
 char *bel_rt_serve_format_response(const bel_http_response *resp,
                                    size_t *out_len) {
+    /* The all-omitted channel: every status except the validated 200 carries
+     * no Hx headers in either tier. */
+    static const char *const no_hx[BEL_HTTP_RESPONSE_HX_SLOTS] = {
+        NULL, NULL, NULL, NULL};
+    const char *hx[BEL_HTTP_RESPONSE_HX_SLOTS];
     int status;
     const char *body;
     size_t body_len;
     int json;
     const char *error;
+    int i;
 
     if (out_len != NULL) {
         *out_len = 0;
     }
+    for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+        hx[i] = resp != NULL ? resp->hx[i] : NULL;
+    }
     if (resp == NULL) {
         return render_response(500, "application/json", NULL, NULL, NULL, 0, 1,
-                               out_len);
+                               no_hx, out_len);
     }
 
     status = resp->status;
@@ -726,7 +779,7 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
         /* No body, no Content-Type, no Content-Length (RFC 9110). A Set-Cookie,
          * when present, is still a response header and is emitted. */
         return render_response(204, NULL, NULL, resp->set_cookie, NULL, 0, 0,
-                               out_len);
+                               no_hx, out_len);
     }
 
     if (status == 201) {
@@ -743,19 +796,47 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
             /* b.p already ends with '\n'; pass len-1 because render_response
              * appends the one newline. */
             wire = render_response(500, "application/json", NULL,
-                                   resp->set_cookie, b.p, b.len - 1, 1, out_len);
+                                   resp->set_cookie, b.p, b.len - 1, 1, no_hx,
+                                   out_len);
             free(b.p);
             return wire;
         }
         return render_response(201, "application/json", resp->location,
-                               resp->set_cookie, body, body_len, 1, out_len);
+                               resp->set_cookie, body, body_len, 1, no_hx,
+                               out_len);
     }
 
     if (status == 200) {
-        const char *ct = json ? "application/json"
-                              : "text/plain; charset=utf-8";
+        const char *ct;
+        /* writeRouteResult's defense-in-depth twin (C-parity increment 3b): a
+         * bad Hx header value is a server bug, refused loud as the coarse 500
+         * internal — never sanitized, never emitted, exactly like the 201's
+         * invalid Location above. The mapper already refused its own values;
+         * this is the boundary for a response built by hand. */
+        for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+            if (hx[i] != NULL && !valid_header_value(hx[i])) {
+                bel_buf b;
+                char *wire;
+                memset(&b, 0, sizeof b);
+                if (build_error_body(&b, 500, "internal") != 0) {
+                    free(b.p);
+                    return NULL;
+                }
+                wire = render_response(500, "application/json", NULL,
+                                       resp->set_cookie, b.p, b.len - 1, 1,
+                                       no_hx, out_len);
+                free(b.p);
+                return wire;
+            }
+        }
+        /* The derived Content-Type, never chosen by the route: an Hx fragment
+         * outcome is text/html; a Reply/JSON shape is application/json; a
+         * plain 200 value is text/plain canonical Render. */
+        ct = resp->body_type_html ? "text/html; charset=utf-8"
+             : json               ? "application/json"
+                                  : "text/plain; charset=utf-8";
         return render_response(200, ct, NULL, resp->set_cookie, body, body_len,
-                               1, out_len);
+                               1, hx, out_len);
     }
 
     /* Every other status is the coarse D-RESP error shape. */
@@ -770,7 +851,8 @@ char *bel_rt_serve_format_response(const bel_http_response *resp,
         /* build_error_body ends with '\n'; render_response adds one more, so
          * pass the body without its final byte. */
         wire = render_response(status, "application/json", NULL,
-                               resp->set_cookie, b.p, b.len - 1, 1, out_len);
+                               resp->set_cookie, b.p, b.len - 1, 1, no_hx,
+                               out_len);
         free(b.p);
         return wire;
     }
@@ -806,6 +888,17 @@ void bel_rt_http_response_free(bel_http_response *resp) {
     resp->location_owned = NULL;
     resp->set_cookie_owned = NULL;
     resp->error_owned = NULL;
+    {
+        int i;
+        for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+            free(resp->hx_owned[i]);
+            resp->hx_owned[i] = NULL;
+            /* The borrowed views named the freed bytes; drop them so a later
+             * reader cannot reach them. */
+            resp->hx[i] = NULL;
+        }
+    }
+    resp->body_type_html = 0;
     /* The borrowed views named the freed bytes; drop them so a later reader
      * cannot reach them. */
     resp->body = NULL;
@@ -1385,7 +1478,38 @@ typedef struct route_result {
      * compiled tier has no declared request bodies, so the flag alone
      * decides). */
     int json;
+    /* C-parity increment 3b: the Hx fragment mapping (mapHxEnum). `html` is
+     * the escaped-at-construction payload 0, taken verbatim; the closed
+     * four-slot channel is payload-ordered like bel_http_response's (NULL =
+     * that header omitted). The interpreter's writeRouteResult switches on
+     * `resp.HTML != ""`, so an EMPTY html payload falls THROUGH to the plain
+     * 200 shape with a nil value — text/plain `<nil>` on the wire, no HX-*
+     * headers emitted even when the headers case filled them; `nil_body`
+     * carries that exact fallthrough. */
+    const char *html;
+    const char *hx[BEL_HTTP_RESPONSE_HX_SLOTS];
+    int nil_body;
+    /* The operator-only log reason (RouteResponse.LogReason): a mapped refusal
+     * names itself to the log and NEVER to the network body. The dispatcher
+     * prints it with the route label (serve.go's LogReason line). */
+    char log_reason[96];
 } route_result;
+
+/* The closed Hx header channel (hxHeaderFields, interp/route.go): each fixed
+ * header name and its payload index in the `headers` case. The set is fixed —
+ * a route can never reach an arbitrary header, so it cannot touch Set-Cookie,
+ * Location, or Content-Type directly (the anti-oracle discipline the 201
+ * Location validation already encodes). Slot order matches
+ * bel_http_response's. */
+static const struct {
+    const char *key;
+    int index;
+} hx_field_slots[BEL_HTTP_RESPONSE_HX_SLOTS] = {
+    {"HX-Trigger", 1},
+    {"HX-Redirect", 2},
+    {"HX-Push-Url", 3},
+    {"HX-Retarget", 4},
+};
 
 static bel_val enum_payload(bel_val v, int i) {
     if (v.tag == BEL_ENUM && i >= 0 && i < v.nitems) {
@@ -1431,6 +1555,52 @@ static void map_route_err(bel_val p, route_result *rr) {
             rr->error = "Conflict";
         }
     }
+}
+
+/* mapHxEnum (interp/route.go): the closed Hx fragment vocabulary. The html
+ * payload was already escaped at construction (the checker's rule), so the
+ * runtime takes it verbatim. Each non-empty HX-* value is re-validated here as
+ * defense in depth — a bad value is a hand-built program (a server bug),
+ * refused loud as the coarse 500 with an operator-only log reason naming the
+ * header, never sanitized and never emitted. An EMPTY html payload falls
+ * through to the plain-200 nil shape, exactly as writeRouteResult's
+ * `resp.HTML != ""` switch does (the nil fallthrough carries no HX-* headers
+ * even when the headers case filled them). */
+static void map_hx_enum(bel_val v, route_result *rr) {
+    const char *html = enum_payload_string(v, 0);
+    const char *c = v.case_name == NULL ? "" : v.case_name;
+    int i;
+    if (strcmp(c, "fragment") != 0 && strcmp(c, "headers") != 0) {
+        rr->status = 500;
+        rr->error = "internal";
+        rr->has_value = 0;
+        return;
+    }
+    if (strcmp(c, "headers") == 0) {
+        for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+            const char *value = enum_payload_string(v, hx_field_slots[i].index);
+            if (value[0] == '\0') {
+                continue; /* an empty payload is that header omitted */
+            }
+            if (!valid_header_value(value)) {
+                memset(rr, 0, sizeof *rr);
+                rr->status = 500;
+                rr->error = "internal";
+                snprintf(rr->log_reason, sizeof rr->log_reason,
+                         "Hx.headers(%s) carries a control byte",
+                         hx_field_slots[i].key);
+                return;
+            }
+            rr->hx[i] = value;
+        }
+    }
+    if (html[0] == '\0') {
+        /* writeRouteResult's fallthrough: HTML == "" is the plain-200 nil
+         * shape (text/plain `<nil>`), not an empty text/html body. */
+        rr->nil_body = 1;
+        return;
+    }
+    rr->html = html;
 }
 
 /* Map one route value through D-RESP. A non-Result, non-Reply value is a 200
@@ -1487,6 +1657,13 @@ static void map_route_value(bel_val v, route_result *rr) {
                 rr->error = "internal";
                 rr->has_value = 0;
             }
+            return;
+        }
+        if (strcmp(v.type_name, "Hx") == 0) {
+            /* mapHxEnum: the closed fragment vocabulary maps to a text/html
+             * body plus the fixed HX-* channel (C-parity increment 3b). */
+            rr->has_value = 0;
+            map_hx_enum(v, rr);
             return;
         }
     }
@@ -1744,13 +1921,67 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
     outv = entry->handler(g, vals, entry->nparams);
     map_route_value(outv, &rr);
 
-    /* Build the body. A Reply outcome renders JSON (the mapping's flag);
-     * a Result.ok or a plain 200 value renders text/plain canonical Render —
-     * writeRouteResult's jsonBody = route body declared || resp.JSON, with no
-     * declared request bodies on the compiled tier, so the mapping's flag
-     * alone decides. 204 carries none; every other status is the coarse
-     * D-RESP error JSON. */
-    if ((rr.status == 200 || rr.status == 201) && rr.has_value) {
+    /* T-2: an operator-only log reason is written to the log here and NEVER
+     * enters the network body (the anti-oracle rule) — serve.go's LogReason
+     * line, the compiled tier's one copy. */
+    if (rr.log_reason[0] != '\0') {
+        fprintf(stderr, "belay serve: %s %s: %s\n",
+                entry->method != NULL ? entry->method : "?",
+                entry->path != NULL ? entry->path : "?", rr.log_reason);
+    }
+
+    /* The Hx fragment body (C-parity increment 3b): the checker escaped the
+     * payload at construction, so the runtime takes it verbatim, bounded by
+     * the same cap as the rendered bodies — an oversized fragment is a server
+     * fault, refused as the coarse 500. The closed four-slot channel rides
+     * along; a 500 from a bad value carries neither body nor channel. */
+    if (rr.status == 200 && rr.html != NULL) {
+        size_t n = strlen(rr.html);
+        int bad = 0;
+        if (n > BEL_ROUTE_JSON_MAX) {
+            bad = 1;
+        }
+        if (!bad) {
+            char *copy = strdup(rr.html);
+            if (copy == NULL) {
+                bad = 1;
+            } else {
+                resp->body_owned = copy;
+                resp->body = copy;
+                resp->body_len = n;
+                resp->body_type_html = 1;
+            }
+        }
+        if (!bad) {
+            for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+                char *copy;
+                if (rr.hx[i] == NULL) {
+                    continue;
+                }
+                copy = strdup(rr.hx[i]);
+                if (copy == NULL) {
+                    bad = 1;
+                    break;
+                }
+                resp->hx_owned[i] = copy;
+                resp->hx[i] = copy;
+            }
+        }
+        if (bad) {
+            set_owned_error(resp, 500, "internal");
+            free(vals);
+            free(token);
+            free(pathbuf);
+            return 0;
+        }
+    } else if (rr.status == 200 && rr.nil_body) {
+        /* writeRouteResult's `resp.HTML != ""` fallthrough: an EMPTY html
+         * payload is the plain-200 nil shape — text/plain `<nil>` — with no
+         * HX-* channel even when the headers case filled one (the borrowed
+         * literal needs no owned copy). */
+        resp->body = "<nil>";
+        resp->body_len = 5;
+    } else if ((rr.status == 200 || rr.status == 201) && rr.has_value) {
         if (rr.json) {
             body = bel_render_json(g, rr.value, &body_len);
         } else {

@@ -21,7 +21,7 @@ package backend
 //	secrets      | read a planted .belay-secrets after confinement | refused in both tiers — never readable
 //	network      | bind the granted port; bind a second port       | the ABI>=4 bind-port pin holds in BOTH tiers
 //	             |                                                 | (C-P2-1 closed by increment 2); egress is the shared residual
-//	response     | drive Result.ok / Reply.* / Hx.* routes         | canonical wire byte-identical (Hx red until §3)
+//	response     | drive Result.ok / Reply.* / Hx.* routes         | canonical wire byte-identical (the Hx cells hard-assert since increment 3b)
 //
 // Door mapping (honest, stated): the `response` world drives the real serve
 // processes — the interpreter door is `belay serve --listen 127.0.0.1:0` in a
@@ -42,15 +42,20 @@ package backend
 // divergence stands. Each skip names the increment that closes it; each
 // increment's job is literally "delete the skip, the cell now hard-asserts".
 // A skip that outlives its increment is a finding — the comment is the
-// tripwire. The two divergences KNOWN when this harness landed:
+// tripwire. The two divergences KNOWN when this harness landed are both
+// CLOSED, and every cell now hard-asserts:
 //
 //   - C-P2-1, the network confinement — CLOSED by increment 2: the compiled
 //     ruleset now mirrors the interpreter's net half (the ABI>=4 BIND_TCP pin
 //     scoped to the served port, plus the same ABI<4 degradation note), and
 //     `world/network` hard-asserts it (no skip).
-//   - compiled-Hx (skipped in `world/response` Hx cells; closed by increment 3):
-//     the compiled D-RESP mapper (`map_route_value`) handles Result and Reply
-//     only; an Hx value falls through to the generic 200-JSON path.
+//   - compiled-Hx — CLOSED by increment 3b (§3): the runtime's D-RESP mapper
+//     gained the Hx branch (mapHxEnum's compiled twin — the text/html fragment
+//     body, the fixed HX-* channel with omit-empty, the control-byte refusal
+//     as the coarse 500 with the operator log line, and the empty-fragment
+//     fallthrough), and the `world/response` Hx cells hard-assert the wire
+//     byte-identically. The prerequisite (the named-argument multi-payload
+//     enum construction) landed with increment 3a.
 //
 // Two divergences were FOUND by this harness while it landed (not owned by an
 // arc increment; reported to the orchestrator; each cell skips naming it):
@@ -549,6 +554,12 @@ route GET /hx-headers public
 {
   Hx.headers(html: "<p>parity</p>", trigger: "save", redirect: "", push_url: "", retarget: "/resp")
 }
+
+route GET /hx-empty public
+  -> Hx
+{
+  Hx.fragment(html: "")
+}
 `
 
 // parityFSRealProgram is the fs-real world's program: one declared root. The
@@ -971,16 +982,19 @@ func TestParityHarness(t *testing.T) {
 			})
 		}
 
-		// reply-no-content, result-ok, and reply-created hard-assert since
-		// increment 3a: the renderer gates its trailing newline on the body (a
-		// 204 carries no body bytes, RFC 9110); the dispatcher renders the
-		// mapping's plain-Result shape as text/plain canonical Render
-		// (writeRouteResult's jsonBody rule, the compiled tier's one copy); and
-		// the emitted enumConstruction lowers the named-argument and
-		// multi-payload spellings (enum_construction_test.go pins the
-		// lowering), so Reply.created carries its Location and the mapper
-		// answers 201 + Location. The two Hx cells below remain the open
-		// skips, closed by increment 3b.
+		// reply-no-content, result-ok, reply-created, and both Hx cells
+		// hard-assert since increments 3a and 3b: the renderer gates its
+		// trailing newline on the body (a 204 carries no body bytes, RFC
+		// 9110); the dispatcher renders the mapping's plain-Result shape as
+		// text/plain canonical Render (writeRouteResult's jsonBody rule, the
+		// compiled tier's one copy); the emitted enumConstruction lowers the
+		// named-argument and multi-payload spellings (enum_construction_test.go
+		// pins the lowering), so Reply.created carries its Location and the
+		// mapper answers 201 + Location; and the runtime's Hx branch
+		// (mapHxEnum's compiled twin) serves text/html fragments with the
+		// validated HX-* channel, the control-byte refusal as the coarse 500,
+		// and the empty-fragment fallthrough to the plain-200 nil shape —
+		// byte-identical on the canonical wire. No skips remain.
 		t.Run("reply-no-content", func(t *testing.T) {
 			runRespCell(t, "/no-content", "")
 		})
@@ -990,21 +1004,14 @@ func TestParityHarness(t *testing.T) {
 		t.Run("reply-created", func(t *testing.T) {
 			runRespCell(t, "/created", "")
 		})
-
-		// KNOWN DIVERGENCE compiled-Hx — closed by increment 3b
-		// (design-c-parity-arc.md §3, the Hx branch in map_route_value). The
-		// compiled D-RESP mapper handles Result and Reply only; an Hx value
-		// falls through to the generic 200-JSON path. The named-argument
-		// enum-construction prerequisite is closed (increment 3a), so
-		// Hx.headers' five payloads now lower; what remains is the runtime
-		// Hx branch (map_route_value + the HX-* header channel). When
-		// increment 3b lands, delete these skips; the diffs below become the
-		// hard asserts.
 		t.Run("hx-fragment", func(t *testing.T) {
-			runRespCell(t, "/hx", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html; closed by increment 3b, which deletes this skip")
+			runRespCell(t, "/hx", "")
 		})
 		t.Run("hx-headers", func(t *testing.T) {
-			runRespCell(t, "/hx-headers", "known divergence: compiled-Hx absent (design-c-parity-arc.md §3) — the compiled D-RESP renders Hx as JSON where the interpreter maps text/html + the HX-* channel; the named-argument enum-construction prerequisite is closed (increment 3a), so Hx.headers' five payloads now lower; closed by increment 3b, which deletes this skip")
+			runRespCell(t, "/hx-headers", "")
+		})
+		t.Run("hx-empty", func(t *testing.T) {
+			runRespCell(t, "/hx-empty", "")
 		})
 	})
 }

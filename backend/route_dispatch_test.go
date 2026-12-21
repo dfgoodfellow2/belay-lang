@@ -18,7 +18,13 @@ package backend
 //   - paths:  ':param' binding with percent-decoding, including the
 //     '%2F'-cannot-forge-a-segment case, empty/bad-escape segments, literal
 //     decode-before-match, multi-parameter routes, and a typed Int parameter's
-//     400 on a bad value.
+//     400 on a bad value;
+//   - hx:     the compiled Hx mapping (C-parity increment 3b) — the fragment's
+//     200 text/html wire, the closed HX-* channel with omit-empty and its
+//     sorted ASCII emission, the control-byte refusal (coarse 500 + the
+//     operator log line, never sanitized), and the empty-fragment fallthrough
+//     to the plain-200 nil shape (writeRouteResult's `resp.HTML != ""`
+//     switch).
 //
 // Every case goes through bel_rt_serve_format_response and then
 // bel_rt_http_response_free; the harness asserts the owned fields are released
@@ -155,6 +161,75 @@ static bel_val health_handler(bel_gym *g, bel_val *params, int nparams) {
     return bel_string(NULL, "ok");
 }
 
+/* ---------------- the Hx mapping (C-parity increment 3b) ---------------- */
+
+static bel_val hx_fragment_handler(bel_gym *g, bel_val *params, int nparams) {
+    bel_val html;
+    (void)g;
+    (void)params;
+    (void)nparams;
+    handler_hits++;
+    html = bel_string(NULL, "<p>parity</p>");
+    return bel_enum(NULL, "Hx", "fragment", 1, html);
+}
+
+static bel_val hx_headers_handler(bel_gym *g, bel_val *params, int nparams) {
+    bel_val items[5];
+    (void)g;
+    (void)params;
+    (void)nparams;
+    handler_hits++;
+    items[0] = bel_string(NULL, "<p>parity</p>");
+    items[1] = bel_string(NULL, "save"); /* HX-Trigger */
+    items[2] = bel_string(NULL, "");     /* HX-Redirect: omitted */
+    items[3] = bel_string(NULL, "");     /* HX-Push-Url: omitted */
+    items[4] = bel_string(NULL, "/resp"); /* HX-Retarget */
+    return bel_enum_multi(NULL, "Hx", "headers", 5, items);
+}
+
+static bel_val hx_all_handler(bel_gym *g, bel_val *params, int nparams) {
+    bel_val items[5];
+    (void)g;
+    (void)params;
+    (void)nparams;
+    handler_hits++;
+    items[0] = bel_string(NULL, "<p>parity</p>");
+    items[1] = bel_string(NULL, "save");
+    items[2] = bel_string(NULL, "/go");
+    items[3] = bel_string(NULL, "/push");
+    items[4] = bel_string(NULL, "/ret");
+    return bel_enum_multi(NULL, "Hx", "headers", 5, items);
+}
+
+/* A control byte in a declared HX-* value: the checker refuses the literal at
+ * construction; a hand-built table reaching the mapper is a server bug, and
+ * the mapping refuses it loud (the coarse 500 + the operator log line). */
+static bel_val hx_bad_handler(bel_gym *g, bel_val *params, int nparams) {
+    bel_val items[5];
+    (void)g;
+    (void)params;
+    (void)nparams;
+    handler_hits++;
+    items[0] = bel_string(NULL, "<p>parity</p>");
+    items[1] = bel_string(NULL, "save\r\nX-Evil: 1");
+    items[2] = bel_string(NULL, "");
+    items[3] = bel_string(NULL, "");
+    items[4] = bel_string(NULL, "/resp");
+    return bel_enum_multi(NULL, "Hx", "headers", 5, items);
+}
+
+/* The EMPTY fragment: writeRouteResult's resp.HTML-not-empty switch falls
+ * through to the plain-200 nil shape — text/plain nil, no text/html. */
+static bel_val hx_empty_handler(bel_gym *g, bel_val *params, int nparams) {
+    bel_val html;
+    (void)g;
+    (void)params;
+    (void)nparams;
+    handler_hits++;
+    html = bel_string(NULL, "");
+    return bel_enum(NULL, "Hx", "fragment", 1, html);
+}
+
 /* ---------------- the route tables ------------------------------------- */
 
 static const bel_route_entry noauth_entries[] = {
@@ -193,12 +268,21 @@ static const bel_route_entry path_entries[] = {
     {"GET", "/health", "health", NULL, 0, 0, 0, health_handler},
 };
 
+static const bel_route_entry hx_entries[] = {
+    {"GET", "/hx", "hxf", NULL, 0, 0, 0, hx_fragment_handler},
+    {"GET", "/hxh", "hxh", NULL, 0, 0, 0, hx_headers_handler},
+    {"GET", "/hxall", "hxa", NULL, 0, 0, 0, hx_all_handler},
+    {"GET", "/hx-bad", "hxb", NULL, 0, 0, 0, hx_bad_handler},
+    {"GET", "/hx-empty", "hxe", NULL, 0, 0, 0, hx_empty_handler},
+};
+
 /* ---------------- one dispatch, reported ------------------------------- */
 
 typedef struct case_out {
     int status;
     int json;
     int body_type_json;
+    int body_type_html;
     int has_body;
     size_t body_len;
     char body[1024];
@@ -206,6 +290,11 @@ typedef struct case_out {
     char location[256];
     char cookie[512];
     char wire_head[128];
+    /* The full wire with CR/LF escaped, so the Go side can assert the exact
+     * sorted header order byte-exactly. */
+    char wire[2048];
+    /* The response's four Hx channel slots as the dispatcher carried them. */
+    char hx[BEL_HTTP_RESPONSE_HX_SLOTS][128];
     int nosniff;
     int freed;
 } case_out;
@@ -219,6 +308,7 @@ static void run_case(const char *label, bel_gym *g, const bel_route_table *table
     size_t wire_len = 0;
     char *wire;
     int r;
+    int i;
 
     memset(co, 0, sizeof *co);
     memset(&req, 0, sizeof req);
@@ -239,6 +329,12 @@ static void run_case(const char *label, bel_gym *g, const bel_route_table *table
     co->status = resp.status;
     co->json = resp.json;
     co->body_type_json = resp.body_type_json;
+    co->body_type_html = resp.body_type_html;
+    for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+        if (resp.hx[i] != NULL) {
+            snprintf(co->hx[i], sizeof co->hx[i], "%s", resp.hx[i]);
+        }
+    }
     if (resp.body != NULL) {
         co->has_body = 1;
         co->body_len = resp.body_len;
@@ -259,7 +355,9 @@ static void run_case(const char *label, bel_gym *g, const bel_route_table *table
      * strings. */
     wire = bel_rt_serve_format_response(&resp, &wire_len);
     if (wire != NULL) {
-        size_t i = 0;
+        size_t j = 0;
+        size_t k = 0;
+        i = 0;
         while (i + 1 < sizeof co->wire_head && i < wire_len &&
                wire[i] != '\r' && wire[i] != '\n') {
             co->wire_head[i] = wire[i];
@@ -268,18 +366,41 @@ static void run_case(const char *label, bel_gym *g, const bel_route_table *table
         co->wire_head[i] = '\0';
         co->nosniff =
             strstr(wire, "X-Content-Type-Options: nosniff\r\n") != NULL;
+        while (j < wire_len && k + 2 < sizeof co->wire) {
+            if (wire[j] == '\r') {
+                co->wire[k++] = '\\';
+                co->wire[k++] = 'r';
+            } else if (wire[j] == '\n') {
+                co->wire[k++] = '\\';
+                co->wire[k++] = 'n';
+            } else {
+                co->wire[k++] = wire[j];
+            }
+            j++;
+        }
+        co->wire[k] = '\0';
     }
 
-    printf("case=%s status=%d json=%d btype=%d bodylen=%zu\n", label, co->status,
-           co->json, co->body_type_json, co->body_len);
+    printf("case=%s status=%d json=%d btype=%d html=%d bodylen=%zu\n", label,
+           co->status, co->json, co->body_type_json, co->body_type_html,
+           co->body_len);
     printf("case=%s body=%s\n", label, co->has_body ? co->body : "-");
     printf("case=%s error=%s\n", label, co->error[0] != '\0' ? co->error : "-");
     printf("case=%s location=%s\n", label,
            co->location[0] != '\0' ? co->location : "-");
     printf("case=%s cookie=%s\n", label,
            co->cookie[0] != '\0' ? co->cookie : "-");
+    {
+        int s;
+        for (s = 0; s < BEL_HTTP_RESPONSE_HX_SLOTS; s++) {
+            printf("case=%s hx%d=%s\n", label, s,
+                   co->hx[s][0] != '\0' ? co->hx[s] : "-");
+        }
+    }
     printf("case=%s wire=%s\n", label,
            co->wire_head[0] != '\0' ? co->wire_head : "-");
+    printf("case=%s wfull=%s\n", label,
+           co->wire[0] != '\0' ? co->wire : "-");
     printf("case=%s nosniff=%d\n", label, co->nosniff);
 
     free(wire);
@@ -287,7 +408,13 @@ static void run_case(const char *label, bel_gym *g, const bel_route_table *table
     co->freed = resp.body == NULL && resp.body_owned == NULL &&
                 resp.location == NULL && resp.location_owned == NULL &&
                 resp.set_cookie == NULL && resp.set_cookie_owned == NULL &&
-                resp.error == NULL && resp.error_owned == NULL;
+                resp.error == NULL && resp.error_owned == NULL &&
+                resp.body_type_html == 0;
+    for (i = 0; i < BEL_HTTP_RESPONSE_HX_SLOTS; i++) {
+        if (resp.hx[i] != NULL || resp.hx_owned[i] != NULL) {
+            co->freed = 0;
+        }
+    }
     printf("case=%s freed=%d\n", label, co->freed);
     if (!co->freed) {
         printf("FAIL response did not release its owned strings\n");
@@ -600,6 +727,120 @@ static void mode_paths(void) {
           "bad Int param wire is 400");
 }
 
+static void mode_hx(void) {
+    bel_gym G;
+    bel_route_table table;
+    case_out co;
+    const char *w;
+
+    bel_gym_init(&G, 1);
+    handler_hits = 0;
+    table.entries = hx_entries;
+    table.nentries = (int)(sizeof hx_entries / sizeof hx_entries[0]);
+    table.sessions = NULL;
+
+    /* The fragment: 200, text/html, the escaped payload verbatim, one
+     * appended newline (the Go Fprintln contract), no HX-* headers. */
+    run_case("hx-fragment", &G, &table,
+             "GET /hx HTTP/1.1\r\nHost: x\r\n\r\n", &co);
+    check(co.status == 200, "Hx.fragment is 200");
+    check(co.body_type_html == 1, "Hx.fragment body is the text/html shape");
+    check(co.has_body && strcmp(co.body, "<p>parity</p>") == 0,
+          "Hx.fragment body is the escaped payload verbatim");
+    check(strcmp(co.wire_head, "HTTP/1.1 200 OK") == 0,
+          "Hx.fragment wire status line is 200");
+    w = co.wire;
+    check(strstr(w, "Content-Type: text/html; charset=utf-8\\r\\n") != NULL,
+          "Hx.fragment Content-Type is text/html; charset=utf-8");
+    check(strstr(w, "HX-") == NULL, "Hx.fragment carries no HX-* headers");
+    check(strstr(w, "\\r\\n\\r\\n<p>parity</p>\\n") != NULL,
+          "Hx.fragment body ends with exactly one newline");
+    check(co.hx[0][0] == '\0' && co.hx[1][0] == '\0' && co.hx[2][0] == '\0' &&
+              co.hx[3][0] == '\0',
+          "Hx.fragment leaves every channel slot omitted");
+    check(co.nosniff == 1, "Hx.fragment carries nosniff");
+    check(co.freed == 1, "Hx.fragment released its owned strings");
+    check(handler_hits == 1, "fragment handler ran once");
+
+    /* The headers case: the non-empty values ride the channel, the empty
+     * payloads are omitted, and the emitted order is sorted ASCII
+     * (HX-Retarget before HX-Trigger). */
+    run_case("hx-headers", &G, &table,
+             "GET /hxh HTTP/1.1\r\nHost: x\r\n\r\n", &co);
+    check(co.status == 200, "Hx.headers is 200");
+    check(co.body_type_html == 1, "Hx.headers body is the text/html shape");
+    check(co.has_body && strcmp(co.body, "<p>parity</p>") == 0,
+          "Hx.headers keeps the fragment body");
+    check(strcmp(co.hx[0], "save") == 0, "HX-Trigger rides slot 0");
+    check(co.hx[1][0] == '\0' && co.hx[2][0] == '\0',
+          "empty HX-Redirect/HX-Push-Url payloads are omitted");
+    check(strcmp(co.hx[3], "/resp") == 0, "HX-Retarget rides slot 3");
+    w = co.wire;
+    {
+        const char *ret = strstr(w, "HX-Retarget: /resp\\r\\n");
+        const char *trg = strstr(w, "HX-Trigger: save\\r\\n");
+        const char *ct = strstr(w, "Content-Type: text/html");
+        const char *red = strstr(w, "HX-Redirect:");
+        const char *push = strstr(w, "HX-Push-Url:");
+        check(ret != NULL && trg != NULL && ct != NULL,
+              "Hx.headers emits the validated channel");
+        check(red == NULL && push == NULL,
+              "Hx.headers omits the empty payloads byte-exactly");
+        check(ct != NULL && ret != NULL && trg != NULL && ct < ret &&
+                  ret < trg,
+              "the channel is sorted after Content-Type");
+    }
+    check(co.freed == 1, "Hx.headers released its owned channel copies");
+
+    /* All four values: the full sorted ASCII order — HX-Push-Url,
+     * HX-Redirect, HX-Retarget, HX-Trigger — byte-exact on the wire. */
+    run_case("hx-all", &G, &table,
+             "GET /hxall HTTP/1.1\r\nHost: x\r\n\r\n", &co);
+    check(co.status == 200, "all-slot Hx.headers is 200");
+    w = co.wire;
+    {
+        const char *push = strstr(w, "HX-Push-Url: /push\\r\\n");
+        const char *red = strstr(w, "HX-Redirect: /go\\r\\n");
+        const char *ret = strstr(w, "HX-Retarget: /ret\\r\\n");
+        const char *trg = strstr(w, "HX-Trigger: save\\r\\n");
+        check(push != NULL && red != NULL && ret != NULL && trg != NULL,
+              "all four HX-* headers emitted");
+        check(push < red && red < ret && ret < trg,
+              "the four HX-* headers are in sorted ASCII order");
+    }
+    check(co.freed == 1, "Hx.all released its owned channel copies");
+
+    /* A control byte in a declared value: the coarse 500 + the operator log
+     * line (the interpreter's mapHxEnum LogReason shape), never sanitized,
+     * never emitted. The log line rides stderr; the Go side asserts it. */
+    run_case("hx-bad", &G, &table,
+             "GET /hx-bad HTTP/1.1\r\nHost: x\r\n\r\n", &co);
+    check(co.status == 500, "a control-byte Hx value is the coarse 500");
+    check(strcmp(co.error, "internal") == 0, "the 500 carries no detail");
+    check(co.body_type_html == 0, "the 500 is not the text/html shape");
+    check(co.hx[0][0] == '\0' && co.hx[3][0] == '\0',
+          "the 500 carries no HX-* channel");
+    check(strstr(co.wire, "HX-") == NULL, "the 500 wire carries no HX-*");
+    check(strstr(co.wire, "X-Evil") == NULL,
+          "the injected header never reaches the wire");
+
+    /* The EMPTY fragment: writeRouteResult's resp.HTML-not-empty fallthrough —
+     * text/plain nil, no text/html, no channel. */
+    run_case("hx-empty", &G, &table,
+             "GET /hx-empty HTTP/1.1\r\nHost: x\r\n\r\n", &co);
+    check(co.status == 200, "the empty fragment is still 200");
+    check(co.body_type_html == 0, "the empty fragment is not text/html");
+    check(co.has_body && strcmp(co.body, "<nil>") == 0,
+          "the empty fragment renders the plain-200 nil shape");
+    check(strstr(co.wire, "Content-Type: text/plain; charset=utf-8\\r\\n") !=
+              NULL,
+          "the empty fragment is text/plain");
+    check(strstr(co.wire, "HX-") == NULL,
+          "the empty fragment carries no HX-* headers");
+    check(co.freed == 1, "the empty fragment released its strings");
+    check(handler_hits == 5, "each of the five Hx routes ran once");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "mode required\n");
@@ -613,6 +854,8 @@ int main(int argc, char **argv) {
         mode_auth();
     } else if (strcmp(argv[1], "paths") == 0) {
         mode_paths();
+    } else if (strcmp(argv[1], "hx") == 0) {
+        mode_hx();
     } else {
         fprintf(stderr, "unknown mode %s\n", argv[1]);
         return 2;
@@ -623,8 +866,9 @@ int main(int argc, char **argv) {
 
 // runRouteMode runs one harness mode and fails on a non-zero exit, any FAIL
 // line, or a dispatched response that did not release its owned strings. It
-// returns stdout for the caller's canonical-evidence checks.
-func runRouteMode(t *testing.T, bin, mode string, env []string) string {
+// returns stdout and stderr for the caller's canonical-evidence checks (the
+// dispatcher's operator-only log reason rides stderr).
+func runRouteMode(t *testing.T, bin, mode string, env []string) (string, string) {
 	t.Helper()
 	stdout, stderr, code := runServeProcess(t, bin, env, mode)
 	if code != 0 {
@@ -637,7 +881,7 @@ func runRouteMode(t *testing.T, bin, mode string, env []string) string {
 	if strings.Count(stdout, "freed=1") != strings.Count(stdout, "nosniff=") {
 		t.Fatalf("route/%s left an owned response unreleased:\n%s", mode, stdout)
 	}
-	return stdout
+	return stdout, stderr
 }
 
 func wantAll(t *testing.T, mode, stdout string, want []string) {
@@ -656,7 +900,7 @@ func TestRouteDispatch(t *testing.T) {
 	bin := buildServeBinary(t, routeDispatchHarnessC, "route_dispatch", false)
 
 	t.Run("noauth", func(t *testing.T) {
-		out := runRouteMode(t, bin, "noauth", nil)
+		out, _ := runRouteMode(t, bin, "noauth", nil)
 		wantAll(t, "noauth", out, []string{
 			"case=noauth-get status=200 json=0",
 			"case=noauth-get body=Item{id: 7, name: \"widget\"}",
@@ -672,7 +916,7 @@ func TestRouteDispatch(t *testing.T) {
 	})
 
 	t.Run("login", func(t *testing.T) {
-		out := runRouteMode(t, bin, "login", nil)
+		out, _ := runRouteMode(t, bin, "login", nil)
 		wantAll(t, "login", out, []string{
 			"case=login status=200",
 			"case=login cookie=belay_session=",
@@ -690,7 +934,7 @@ func TestRouteDispatch(t *testing.T) {
 	})
 
 	t.Run("auth", func(t *testing.T) {
-		out := runRouteMode(t, bin, "auth", nil)
+		out, _ := runRouteMode(t, bin, "auth", nil)
 		wantAll(t, "auth", out, []string{
 			"case=auth-valid status=200",
 			"case=auth-valid body=Me{role: \"Student\", user: \"u1\"}",
@@ -711,7 +955,7 @@ func TestRouteDispatch(t *testing.T) {
 	})
 
 	t.Run("paths", func(t *testing.T) {
-		out := runRouteMode(t, bin, "paths", nil)
+		out, _ := runRouteMode(t, bin, "paths", nil)
 		wantAll(t, "paths", out, []string{
 			"case=paths-space body=Echo{id: \"a b\"}",
 			"case=paths-encoded-slash status=200",
@@ -729,6 +973,74 @@ func TestRouteDispatch(t *testing.T) {
 			"case=paths-int-bad freed=1",
 		})
 	})
+
+	// The compiled Hx mapping (C-parity increment 3b): the fragment, the
+	// validated HX-* channel with omit-empty, the sorted wire order, the
+	// control-byte refusal (coarse 500 + the operator log line, mirroring
+	// mapHxEnum's LogReason shape), and the empty-fragment fallthrough.
+	t.Run("hx", func(t *testing.T) {
+		out, stderr := runRouteMode(t, bin, "hx", nil)
+		wantAll(t, "hx", out, []string{
+			"case=hx-fragment status=200 json=0 btype=0 html=1",
+			"case=hx-fragment body=<p>parity</p>",
+			"case=hx-fragment wire=HTTP/1.1 200 OK",
+			"case=hx-fragment nosniff=1",
+			"case=hx-fragment freed=1",
+			"case=hx-headers status=200 json=0 btype=0 html=1",
+			"case=hx-headers hx0=save",
+			"case=hx-headers hx1=-",
+			"case=hx-headers hx2=-",
+			"case=hx-headers hx3=/resp",
+			"case=hx-headers freed=1",
+			"case=hx-all status=200 json=0 btype=0 html=1",
+			"case=hx-all hx0=save",
+			"case=hx-all hx1=/go",
+			"case=hx-all hx2=/push",
+			"case=hx-all hx3=/ret",
+			"case=hx-all freed=1",
+			"case=hx-bad status=500 json=0 btype=0 html=0",
+			"case=hx-bad error=internal",
+			"case=hx-bad freed=1",
+			"case=hx-empty status=200 json=0 btype=0 html=0",
+			"case=hx-empty body=<nil>",
+			"case=hx-empty freed=1",
+			"ok the injected header never reaches the wire",
+			"ok the empty fragment carries no HX-* headers",
+		})
+		if !strings.Contains(stderr,
+			"belay serve: GET /hx-bad: Hx.headers(HX-Trigger) carries a control byte") {
+			t.Errorf("route/hx: the control-byte refusal wrote no operator log line:\nstderr:\n%s",
+				stderr)
+		}
+		if strings.Count(stderr, "carries a control byte") != 1 {
+			t.Errorf("route/hx: expected exactly one control-byte log line:\nstderr:\n%s", stderr)
+		}
+		// The sorted full wires, byte-exact where the increment's contract
+		// is exact: the channel after Content-Type, sorted ASCII within.
+		wireOf := func(label string) string {
+			for _, line := range strings.Split(out, "\n") {
+				if strings.HasPrefix(line, "case="+label+" wfull=") {
+					return strings.TrimPrefix(line, "case="+label+" wfull=")
+				}
+			}
+			t.Fatalf("route/hx: no wfull line for %q", label)
+			return ""
+		}
+		fw := wireOf("hx-all")
+		if !strings.Contains(fw, "Content-Type: text/html; charset=utf-8\\r\\nHX-Push-Url: /push\\r\\nHX-Redirect: /go\\r\\nHX-Retarget: /ret\\r\\nHX-Trigger: save\\r\\n") {
+			t.Errorf("route/hx: hx-all wire header order diverged:\n%s", fw)
+		}
+		if !strings.Contains(fw, "\\r\\n\\r\\n<p>parity</p>\\n") {
+			t.Errorf("route/hx: hx-all body framing diverged:\n%s", fw)
+		}
+		hw := wireOf("hx-headers")
+		if strings.Contains(hw, "HX-Redirect") || strings.Contains(hw, "HX-Push-Url") {
+			t.Errorf("route/hx: the empty payloads were emitted:\n%s", hw)
+		}
+		if !strings.Contains(hw, "HX-Retarget: /resp\\r\\nHX-Trigger: save\\r\\n") {
+			t.Errorf("route/hx: hx-headers channel order diverged:\n%s", hw)
+		}
+	})
 }
 
 // TestASanRouteDispatch is the sanitizer pass over the same four modes. The
@@ -739,10 +1051,10 @@ func TestASanRouteDispatch(t *testing.T) {
 	requireASan(t)
 	bin := buildServeBinary(t, routeDispatchHarnessC, "route_dispatch_asan", true)
 
-	for _, mode := range []string{"noauth", "login", "auth", "paths"} {
+	for _, mode := range []string{"noauth", "login", "auth", "paths", "hx"} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {
-			stdout := runRouteMode(t, bin, mode, asanRunEnv())
+			stdout, _ := runRouteMode(t, bin, mode, asanRunEnv())
 			if strings.Contains(stdout, "dispatch_fail=") ||
 				strings.Contains(stdout, "parse_fail=") {
 				t.Fatalf("route/%s did not complete its dispatch:\n%s", mode, stdout)

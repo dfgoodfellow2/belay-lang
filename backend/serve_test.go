@@ -170,6 +170,28 @@ static void mode_respond(void) {
     r.status = 400;
     r.error = "BadRequest";
     print_wire("badrequest", &r);
+
+    /* C-parity increment 3b: a 200 body_type_html response is text/html and
+     * carries the validated HX-* channel in sorted ASCII order (after
+     * Content-Type, before where a Location would sit). */
+    memset(&r, 0, sizeof r);
+    r.status = 200;
+    r.body_type_html = 1;
+    r.body = "<p>ok</p>";
+    r.body_len = 9;
+    r.hx[0] = "t";  /* HX-Trigger */
+    r.hx[3] = "/r"; /* HX-Retarget */
+    print_wire("hxwire", &r);
+
+    /* Defense in depth at the render seam (writeRouteResult's twin): a bad
+     * channel value is a server bug, refused loud as the coarse 500. */
+    memset(&r, 0, sizeof r);
+    r.status = 200;
+    r.body_type_html = 1;
+    r.body = "<p>ok</p>";
+    r.body_len = 9;
+    r.hx[1] = "bad\x01val";
+    print_wire("hxbadwire", &r);
 }
 
 typedef struct replay_ctx {
@@ -557,6 +579,18 @@ func TestServeHarness(t *testing.T) {
 				"HTTP/1.1 400 Bad Request\r\n",
 				"{\"status\":400,\"error\":\"BadRequest\"}\n",
 			}},
+			{"hxwire", []string{
+				"HTTP/1.1 200 OK\r\n",
+				"Content-Length: 10\r\n",
+				"Content-Type: text/html; charset=utf-8\r\n",
+				"HX-Retarget: /r\r\n",
+				"HX-Trigger: t\r\n",
+				"X-Content-Type-Options: nosniff\r\n\r\n<p>ok</p>\n",
+			}},
+			{"hxbadwire", []string{
+				"HTTP/1.1 500 Internal Server Error\r\n",
+				"{\"status\":500,\"error\":\"internal\"}\n",
+			}},
 		}
 		for _, c := range checks {
 			block := wireBlock(t, stdout, c.label)
@@ -576,6 +610,18 @@ func TestServeHarness(t *testing.T) {
 		}
 		if strings.Contains(wireBlock(t, stdout, "badloc"), "Location:") {
 			t.Errorf("invalid 201 Location was echoed:\n%s", wireBlock(t, stdout, "badloc"))
+		}
+		// The Hx channel's render-seam discipline: the refusal drops both the
+		// body and the channel, and the good wire carries no stray header.
+		for _, bad := range []string{"HX-Redirect", "text/html", "<p>ok</p>"} {
+			if strings.Contains(wireBlock(t, stdout, "hxbadwire"), bad) {
+				t.Errorf("bad Hx value was not refused loud:\n%s",
+					wireBlock(t, stdout, "hxbadwire"))
+			}
+		}
+		hxw := wireBlock(t, stdout, "hxwire")
+		if strings.Contains(hxw, "HX-Push-Url") || strings.Contains(hxw, "HX-Redirect") {
+			t.Errorf("hxwire emitted the omitted slots:\n%s", hxw)
 		}
 	})
 

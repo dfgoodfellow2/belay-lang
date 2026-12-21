@@ -1357,10 +1357,17 @@ const bel_http_header *bel_rt_http_header(const bel_http_request *req,
 char *bel_rt_cookie_get(const bel_http_request *req, const char *name);
 char *bel_rt_cookie_render(const char *name, const char *value);
 
+/* The closed Hx HX-* header channel's width (C-parity increment 3b). The
+ * vocabulary is FIXED — HX-Trigger, HX-Redirect, HX-Push-Url, HX-Retarget, in
+ * that payload order (hxHeaderFields, interp/route.go) — so a route can never
+ * reach an arbitrary header, and the channel is four named slots, not a map. */
+#define BEL_HTTP_RESPONSE_HX_SLOTS 4
+
 /* One response as the handler produces it. `body` is borrowed (valid only for
  * the formatting call). `json` is the Reply/MappedResponse JSON shape;
  * `body_type_json` is the route's declared JSON body (either makes a 200
- * application/json). `error` is the coarse D-RESP literal used by every status
+ * application/json); `body_type_html` is an Hx fragment outcome (a 200
+ * text/html). `error` is the coarse D-RESP literal used by every status
  * other than 200/201/204; it is never request data. */
 typedef struct bel_http_response {
     int status;
@@ -1369,10 +1376,19 @@ typedef struct bel_http_response {
      * or NULL. The renderer emits it in sorted order after Location and before
      * X-Content-Type-Options. */
     const char *set_cookie;
+    /* C-parity increment 3b: the closed Hx HX-* channel, one value per fixed
+     * slot in payload order (0=HX-Trigger, 1=HX-Redirect, 2=HX-Push-Url,
+     * 3=HX-Retarget). NULL is that header omitted (an empty payload). Each
+     * value is validated by the mapper and re-validated by the renderer; a bad
+     * one is the coarse 500, never sanitized. A 200 text/html fragment carries
+     * them; no other status does (the interpreter's writeRouteResult emits the
+     * channel only on the resp.HTML branch). */
+    const char *hx[BEL_HTTP_RESPONSE_HX_SLOTS];
     const char *body;
     size_t body_len;
     int json;
     int body_type_json;
+    int body_type_html;
     const char *error;
 
     /* C3-3b-i: ownership for a dispatch-built response. The borrowed pointers
@@ -1387,6 +1403,10 @@ typedef struct bel_http_response {
     char *location_owned;
     char *set_cookie_owned;
     char *error_owned;
+    /* C-parity increment 3b: owned copies of the dispatcher's Hx channel
+     * values, positionally parallel to `hx` (NULL when the slot is omitted or
+     * borrowed). `bel_rt_http_response_free` releases them and clears both. */
+    char *hx_owned[BEL_HTTP_RESPONSE_HX_SLOTS];
 } bel_http_response;
 
 /* Render one canonical HTTP/1.1 response. Returns a malloc'd buffer and its
@@ -1395,7 +1415,10 @@ typedef struct bel_http_response {
  * 201 Location validation, the derived Content-Type, and the always-present
  * X-Content-Type-Options: nosniff are the whole discipline; the body is
  * followed by exactly one '\n' for every non-204 response, matching the Go
- * renderer's Fprintln/Fprintf. */
+ * renderer's Fprintln/Fprintf. A 200 `body_type_html` response is
+ * `text/html; charset=utf-8` and carries the validated HX-* channel in sorted
+ * ASCII order (after Content-Type, before Location, where Go's sorted header
+ * writer puts it); a bad channel value is refused loud as the coarse 500. */
 char *bel_rt_serve_format_response(const bel_http_response *resp,
                                    size_t *out_len);
 
