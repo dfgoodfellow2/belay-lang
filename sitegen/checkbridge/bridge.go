@@ -38,6 +38,16 @@ type Diagnostics []Diagnostic
 // for internal bridge failures; compiler diagnostics are returned in the
 // Diagnostics slice, including syntax errors.
 func Check(name, src string) (Diagnostics, error) {
+	return CheckWithPins(name, src, nil)
+}
+
+// CheckWithPins is Check with an in-memory pin-record table (check's PinFS
+// seam, TP-1). A snippet whose runloop declares `pin "<file>"` cannot read a
+// sidecar from disk — the source is in memory — so the embedding supplies the
+// committed record's bytes keyed by PinKey(name, pin). A nil map keeps the
+// default sidecar-from-disk resolution, which is what the plain Check path
+// uses.
+func CheckWithPins(name, src string, pins map[string][]byte) (Diagnostics, error) {
 	src = withModuleHeader(name, src)
 	f, err := syntax.Parse(name, []byte(src))
 	if err != nil {
@@ -46,7 +56,13 @@ func Check(name, src string) (Diagnostics, error) {
 		}
 		return fromList(belayerr.List{belayerr.Parse(1, 1, err.Error())}), nil
 	}
-	return fromList(check.Check([]byte(src), f).Errors), nil
+	// A pinned snippet needs SourcePath (it keys the PinFS table); a pinless
+	// snippet keeps the zero-value options the plain Check path always used.
+	opts := check.CheckOptions{PinFS: pins}
+	if pins != nil {
+		opts.SourcePath = name
+	}
+	return fromList(check.CheckWithOptions([]byte(src), f, opts).Errors), nil
 }
 
 // CheckJSON returns the stable JSON payload for the WASM boundary:
@@ -74,6 +90,13 @@ func CheckJSON(name, src string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+// Header exposes the module-header prepend for embeddings that must build the
+// same headered source the Check path uses (sitegen's snippet gate synthesizes
+// covering pin records for pinned snippets and needs identical bytes).
+func Header(name, src string) string {
+	return withModuleHeader(name, src)
 }
 
 // withModuleHeader mirrors cmd/belay's withModuleHeader: docs/SKILLS.md fences

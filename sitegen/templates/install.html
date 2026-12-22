@@ -43,4 +43,12 @@
       <p>Then follow the <a href="tour.html">Tour</a> for a richer worked example of the same shape, or read the <a href="docs.html">docs</a>.</p>
       <p>Running it in earnest — the Docker path, the bare-binary + systemd path, and the honest limits — is covered by the deploy guide: <a href="docs/DEPLOY.md">raw markdown</a> (listed in the <a href="docs.html">docs index</a>).</p>
     </section>
+
+    <section class="path" aria-labelledby="path-agent">
+      <p class="path-no">Path 5</p>
+      <h2 id="path-agent">Install your agent</h2>
+      <p>Installed the binary? Now install your agent — one copy-paste curl. The <a href="skill.md">skill card</a> (served at <code>/skill.md</code>) is the SKILL.md-style distillation of the checked docs: the five declaration kinds, identity and taint, the check/proof/run/serve/build doors, the pinned-runloop spine, and the operational gates. The site build emits it from the same verified snippets its gate runs through the compiler, so the card cannot drift from the language.</p>
+      <pre><code>mkdir -p ~/.claude/skills/belay &amp;&amp; curl -fsSL https://belay-lang.dev/skill.md -o ~/.claude/skills/belay/SKILL.md</code></pre>
+      <p>Any agent that reads a SKILL.md works the same way — point its skills directory at <code>https://belay-lang.dev/skill.md</code> and the install is the file itself. The card ends with pointers to the full docs: the <a href="tour.html">Tour</a>, the <a href="skills.html">golden path</a>, the <a href="docs.html">docs mirror</a>, and the <a href="packs.html">pack shelf</a>.</p>
+    </section>
 {{end}}

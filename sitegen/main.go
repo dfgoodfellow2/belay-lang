@@ -188,6 +188,14 @@ func build(root string) error {
 		return err
 	}
 
+	// Skill gate: every fenced snippet the agent skill card serves must be
+	// check-green / pinned-diagnostic against the real compiler before any
+	// output is rewritten. The verified sources feed skillMd() below.
+	skillGate, err := verifySkillGate()
+	if err != nil {
+		return err
+	}
+
 	// Pack gate: every pack under the repo's packs/ tree is loaded through the
 	// compiler's pack package and its content hash is recomputed over the
 	// exact bytes. A mismatch fails the build before public/ is touched, the
@@ -316,6 +324,19 @@ func build(root string) error {
 		return err
 	}
 	if err := writeFile(filepath.Join(publicDir, "llms.txt"), llms); err != nil {
+		return err
+	}
+
+	// The agent skill card: the SKILL.md install for coding agents, served at
+	// the site root (/skill.md) like llms.txt. Its fenced snippets come only
+	// from the skill gate's verified result (verifySkillGate, run above with
+	// the snippet gate), so the card is emitted from the checked sources and
+	// cannot drift from the compiler.
+	skill, err := skillMd(skillGate)
+	if err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(publicDir, "skill.md"), skill); err != nil {
 		return err
 	}
 

@@ -9,7 +9,7 @@ specification, and it is never hand-edited: change the source and run
 `go run ./cmd/belay refs`.
 
 - Distinct citation tokens: **151**
-- Citations: **3509** occurrences (Go comments and docs)
+- Citations: **3510** occurrences (Go comments and docs)
 - Resolved in-repo: **100** tokens
 - Defined outside the repository by design: **51** tokens
 
@@ -29,12 +29,12 @@ specification, and it is never hand-edited: change the source and run
 | Iteration arc (IT) | 5 | 172 | 5 |
 | Multi-file project (MF) | 4 | 48 | 4 |
 | Deployment transport (RUN) | 5 | 134 | 4 |
-| Trace pins (TP) | 3 | 34 | 1 |
+| Trace pins (TP) | 3 | 35 | 1 |
 | Trust arc (TR) | 5 | 201 | 5 |
 | C backend and memory (C) | 3 | 42 | 2 |
 | Auth findings (F) | 9 | 33 | 1 |
 | Design decisions (D) | 24 | 133 | 0 |
-| **Total** | **151** | **3509** | **100** |
+| **Total** | **151** | **3510** | **100** |
 
 ## Index
 
@@ -1975,6 +1975,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 6400, 6442
 - `docs/TOUR.md`: 58, 97
 - `interp/runloop.go`: 81
+- `sitegen/checkbridge/bridge.go`: 45
 - `syntax/runloop_test.go`: 167
 
 #### `TP-2`

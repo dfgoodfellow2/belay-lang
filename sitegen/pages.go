@@ -1278,7 +1278,7 @@ func installPage() page {
 		Path:        "install.html",
 		Template:    "install.html",
 		Title:       "Install",
-		Description: "Install the Belay compiler with go install, release binaries (ships at the public flip), the Docker image, and scaffold a checked, pinned, runnable project with belay new.",
+		Description: "Install the Belay compiler with go install, release binaries (ships at the public flip), the Docker image, scaffold a checked, pinned, runnable project with belay new, and install your agent's skill card with one copy-paste curl.",
 	}
 }
 
@@ -1347,6 +1347,7 @@ func llmsTxt() ([]byte, error) {
 	b.WriteString("> Belay is a security-first, agent-first backend language. The review unit is the signature: checked, pinned, runnable — never \"trust the diff\".\n\n")
 	b.WriteString("## Site\n\n")
 	b.WriteString("- [Landing](index.html): Belay is a language for code that agents write and people approve without reading it line by line.\n")
+	b.WriteString("- [Agent skill card](skill.md): the SKILL.md-style install for coding agents — a compact distillation of the checked docs (the five declaration kinds, identity and taint, the doors, the runloop spine, the operational gates), emitted from the same verified snippets the site gate runs through the compiler; installed the binary? now install your agent with one copy-paste curl.\n")
 	b.WriteString("- [Why Belay](why.html): Why the review unit is the signature — the problem, the idea, what the machine does, what you keep, and the nine rules in short.\n")
 	b.WriteString("- [Measurements](measurements.html): The thesis, measured monthly by a fresh-agent onboarding test — dated receipts published as written, including the ratings that hurt.\n")
 	b.WriteString("- [Blog](blog/index.html): The project blog — dated posts from the build, newest first, each also served as raw markdown at a stable URL.\n")
