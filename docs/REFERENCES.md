@@ -61,7 +61,7 @@ In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#desig
 
 Cited at:
 
-- `cmd/belay/main.go`: 960
+- `cmd/belay/main.go`: 971
 - `cmd/belay/policy_test.go`: 236
 - `docs/GRAMMAR.md`: 1718
 - `docs/HISTORY.md`: 3768
@@ -244,7 +244,7 @@ Cited at:
 - `cmd/belay/m34_test.go`: 43
 - `cmd/belay/m42_grant_test.go`: 39
 - `cmd/belay/m43_verdict_test.go`: 12
-- `cmd/belay/main.go`: 574, 844, 888, 988
+- `cmd/belay/main.go`: 585, 855, 899, 999
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19
 - `cmd/belay/run.go`: 251, 563
@@ -369,7 +369,7 @@ Cited at:
 - `check/selfhost_test.go`: 24, 344
 - `check/summary.go`: 17
 - `check/vc.go`: 10, 158, 181, 838, 2537
-- `cmd/belay/main.go`: 32
+- `cmd/belay/main.go`: 35
 - `cmd/belay/run.go`: 111
 - `docs/DIAGNOSTICS.md`: 2145, 2161
 - `docs/GRAMMAR.md`: 2096, 3312
@@ -1003,7 +1003,7 @@ Cited at:
 - `check/vc.go`: 1202
 - `check/worlds_test.go`: 146
 - `check/z3_test.go`: 163
-- `cmd/belay/main.go`: 804
+- `cmd/belay/main.go`: 815
 - `cmd/belay/main_test.go`: 643, 658
 - `construct/dispatch.go`: 18
 - `construct/interfaces.go`: 474, 616, 916, 918
@@ -1179,7 +1179,7 @@ In-repo: [docs/GRAMMAR.md § M32 OS-level confinement: Landlock foreigns and ope
 
 Cited at:
 
-- `cmd/belay/main.go`: 149
+- `cmd/belay/main.go`: 158
 - `cmd/belay/shim_test.go`: 11
 - `docs/GRAMMAR.md`: 2014, 2015, 2025, 2272, 2907, 2909, 2916, 2952, 4659
 - `docs/HISTORY.md`: 468, 472, 629, 633, 807, 871, 873, 918, 2446-2452, 3365, 3366, 3607, 3609, 3612, 3614, 3625, 3627, 3629, 3636
@@ -1215,7 +1215,7 @@ Cited at:
 - `check/types_test.go`: 40, 364, 382, 403
 - `cmd/belay/m34_test.go`: 74
 - `cmd/belay/m40_discharge_test.go`: 30, 74
-- `cmd/belay/main.go`: 693, 704, 740
+- `cmd/belay/main.go`: 704, 715, 751
 - `cmd/belay/main_test.go`: 1149, 1170, 1238, 1336, 1363
 - `docs/GRAMMAR.md`: 2996, 2998, 3044, 3062, 3087, 3118, 3188, 3231, 5629
 - `docs/HISTORY.md`: 933, 935, 942, 990, 1074, 1104, 2453-2456, 2460-2462, 3310, 3523, 3644
@@ -1237,7 +1237,7 @@ Cited at:
 - `cmd/belay/build.go`: 161
 - `cmd/belay/gate.go`: 21, 44
 - `cmd/belay/m40_discharge_test.go`: 29
-- `cmd/belay/main.go`: 364
+- `cmd/belay/main.go`: 375
 - `cmd/belay/test.go`: 107
 - `docs/GRAMMAR.md`: 1803, 1807, 2733, 3045, 3078, 3089, 3106, 3136, 3147, 3149, 3177, 5495, 5526
 - `docs/HISTORY.md`: 1008, 1011, 1013, 1072, 1075, 1087, 1095, 1406, 1641, 2263, 2456-2459, 3805
@@ -1386,7 +1386,7 @@ Cited at:
 - `check/policy.go`: 14
 - `cmd/auth-core/main.go`: 83
 - `cmd/auth-core/main_test.go`: 13
-- `cmd/belay/main.go`: 574, 844, 960
+- `cmd/belay/main.go`: 585, 855, 971
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19, 236
 - `cmd/belay/run.go`: 251, 563
@@ -1457,7 +1457,7 @@ Cited at:
 - `check/headline.go`: 11
 - `check/obligations.go`: 37, 62, 181
 - `check/policy.go`: 78, 196
-- `cmd/belay/main.go`: 602, 666, 672
+- `cmd/belay/main.go`: 613, 677, 683
 - `cmd/belay/main_test.go`: 1218
 - `cmd/belay/policy.go`: 21, 48
 - `cmd/belay/run.go`: 551
@@ -1474,7 +1474,7 @@ In-repo: [docs/GRAMMAR.md § M43 the ledger is structural and the verdict is con
 
 Cited at:
 
-- `cmd/belay/main.go`: 888, 988
+- `cmd/belay/main.go`: 899, 999
 - `docs/DIAGNOSTICS.md`: 2292
 - `docs/GRAMMAR.md`: 1768, 5845, 5847, 5852, 5991
 - `docs/HISTORY.md`: 1631, 1633, 1638-1643
@@ -1487,7 +1487,7 @@ In-repo: [docs/GRAMMAR.md § Status: M44 (telemetry — the tool that checks eve
 
 Cited at:
 
-- `cmd/belay/main.go`: 166
+- `cmd/belay/main.go`: 175
 - `cmd/belay/new.go`: 37
 - `cmd/belay/run.go`: 128
 - `cmd/belay/serve.go`: 144, 1069
@@ -2072,7 +2072,7 @@ Cited at:
 - `authcore/claim.go`: 10
 - `check/grants.go`: 18
 - `cmd/belay/datatier_test.go`: 106
-- `cmd/belay/main.go`: 593, 863
+- `cmd/belay/main.go`: 604, 874
 - `cmd/belay/policy.go`: 72
 - `cmd/belay/run.go`: 286
 - `cmd/belay/serve.go`: 487
@@ -2091,7 +2091,7 @@ Cited at:
 - `check/worlds.go`: 33, 323
 - `check/worlds_test.go`: 45
 - `cmd/belay/datatier.go`: 128
-- `cmd/belay/main.go`: 581, 620, 851
+- `cmd/belay/main.go`: 592, 631, 862
 - `cmd/belay/run.go`: 273, 540
 - `cmd/belay/serve.go`: 481
 - `cmd/belay/test.go`: 701
@@ -2380,7 +2380,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/main.go`: 166
+- `cmd/belay/main.go`: 175
 - `cmd/belay/telemetry.go`: 151
 - `docs/GRAMMAR.md`: 5949
 - `docs/HISTORY.md`: 1648, 3369, 3376

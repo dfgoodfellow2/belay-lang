@@ -18,6 +18,9 @@
 //	                            built-in verb and primitive
 //	belay refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of
 //	                            rule and milestone citations in comments and docs
+//	belay map [--stdout | --check]  regenerate docs/REPO-MAP.md, the ranked,
+//	                            door-seeded map of the module's Go packages
+//	                            (a pure function of the tree; deterministic)
 //	belay diagnostics [--markdown | --check]  regenerate docs/DIAGNOSTICS.md, the
 //	                            generated E-code reference derived from the
 //	                            errors registry (codes, message templates,
@@ -110,6 +113,12 @@ Commands:
   refs [--stdout | --check]  regenerate docs/REFERENCES.md, the index of rule
                         and milestone citations in Go comments and docs/*.md;
                         --check verifies the committed file, --stdout prints it
+  map [--stdout | --check] [--root DIR]
+                        regenerate docs/REPO-MAP.md, the ranked, token-budgeted
+                        map of the module's Go packages: personalized PageRank
+                        over the import graph seeded by the mechanical door
+                        rule (every main package is a door); a pure function
+                        of the tree, deterministic by construction
   diagnostics [--markdown | --stdout | --check] [--root DIR]
                         regenerate docs/DIAGNOSTICS.md, the E-code reference
                         derived from the errors registry: every stable code
@@ -212,6 +221,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runVerbs(args[1:], stdout, stderr)
 	case "refs":
 		return runRefs(args[1:], stdout, stderr)
+	case "map":
+		return runMap(args[1:], stdout, stderr)
 	case "diagnostics":
 		return runDiagnostics(args[1:], stdout, stderr)
 	case "telemetry":

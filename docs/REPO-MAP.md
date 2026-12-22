@@ -1,0 +1,83 @@
+<!-- generated — run `go run ./cmd/belay map` to regenerate. Do not edit by hand. -->
+
+# Repository map
+
+This file is generated — a pure function of the Go tree: the same tree renders
+the same bytes. It ranks the module's packages so an agent can decide where
+to read first without walking the tree. Regenerate with `go run ./cmd/belay
+map`; never hand-edit it (the drift gate fails closed on a stale file).
+
+- Ranking: personalized PageRank over the in-module import graph, seeded by
+  the **mechanical door rule** — every `main` package is a door (discovered
+  by `go list ./...`, never a maintained list); importance flows from
+  importers to imported. Plain fan-in rides beside the score as the
+  mechanical cross-check.
+- Determinism: sorted keys everywhere, fixed-iteration scoring — two runs
+  on the same tree produce identical bytes.
+- Boundary (v1): the map reads **Go source only** (`go list` for packages
+  and imports, the std-lib go/parser for exported top-level symbols;
+  methods fold into their receiver type). Belay-language sources are a
+  future extension, not v1 coverage — the absence is stated scope.
+- Budget: the map is token-budgeted; the ranked tail truncates at the cap
+  with an explicit line, never a silent cut.
+
+- Packages: **23** · doors: **7** · in-module import edges: **55**
+- Module: `github.com/belay-lang/belay` (package paths below drop this prefix)
+
+## Doors (the seed)
+
+Discovered mechanically: every package `go list ./...` reports with
+`Name == "main"` — the tree's binaries, not a maintained list.
+
+- `cmd/auth-core`
+- `cmd/belay`
+- `cmd/belay-db`
+- `cmd/belay-db-pg`
+- `cmd/belay-net`
+- `cmd/foreign-demo`
+- `sitegen`
+
+## Ranked packages
+
+Score: personalized PageRank (door seed). Fan-in: in-module importers.
+
+1. **`errors`** — score 0.0750 · fan-in 10 · 221 exported symbols
+   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +209 more
+2. **`authcore`** — score 0.0481 · fan-in 7 · 72 exported symbols
+   types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
+3. **`internal/dbproto`** — score 0.0222 · fan-in 3 · 34 exported symbols
+   types: `Request` `Response` `Row` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorFrameTooLong` `ErrorInvalidRequest` `ErrorUnknownOp` `ErrorUnscopedOp` `FrameRequest` `NewAtom` · +22 more
+4. **`cmd/auth-core`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+5. **`cmd/belay`** — score 0.0214 · fan-in 0 · 1 exported symbol · door
+   consts: `ToolchainVersion`
+6. **`cmd/belay-db`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+7. **`cmd/belay-db-pg`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+8. **`cmd/belay-net`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+9. **`cmd/foreign-demo`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+10. **`sitegen`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+11. **`syntax`** — score 0.0123 · fan-in 9 · 264 exported symbols
+   types: `Arg` `ArgKind` `AtomExpr` `BinExpr` `BinaryExpr` `BlockSite` `Body` `BodyDecl` `BodyExpr` `CallBodyExpr` `CallExpr` `CapabilityDecl` · +252 more
+12. **`check`** — score 0.0066 · fan-in 4 · 184 exported symbols
+   types: `AuditConfig` `AuditGrant` `AuthorityTable` `Call` `CalleeKind` `CapabilityHeadline` `CapabilityInfo` `CapabilityRequirement` `CaseInfo` `CheckOptions` `ClaimResult` `ContractClaim` · +172 more
+13. **`pack`** — score 0.0058 · fan-in 3 · 34 exported symbols
+   types: `Closure` `Content` `DirMap` `File` `Locator` `Manifest` `Pin` `PinSet` `Requirement` `ResolvedPack` `SignatureVerifier` · funcs: `ContentHash` · +22 more
+14. **`tracepin`** — score 0.0058 · fan-in 3 · 7 exported symbols
+   types: `Event` `Record` · funcs: `Encode` `Parse` `StateDigest` · consts: `FormatVersion` `StateDomain`
+15. **`interp`** — score 0.0053 · fan-in 3 · 144 exported symbols
+   types: `Admission` `AggStatus` `ArenaValue` `AtomValue` `AuditEntryValue` `BoolValue` `BuiltinVerb` `CapValue` `Capability` `CaseInfo` `ChanValue` `DataTrust` · +132 more
+16. **`sitegen/checkbridge`** — score 0.0031 · fan-in 1 · 6 exported symbols
+   types: `Diagnostic` `Diagnostics` · funcs: `Check` `CheckJSON` `CheckWithPins` `Header`
+17. **`fmt`** — score 0.0027 · fan-in 2 · 2 exported symbols
+   funcs: `Format` `FormatSource`
+18. **`builtins`** — score 0.0024 · fan-in 3 · 21 exported symbols
+   types: `Function` `Method` · funcs: `IsMethodName` `IsRecv` `Lookup` `Names` `ReceiversOf` `ResultOf` `Substitute` · consts: `Bool` `Int` `List` · +9 more
+19. **`construct`** — score 0.0021 · fan-in 3 · 92 exported symbols
+   types: `AuthorityTable` `CalleeKind` `CapabilityInfo` `CaseInfo` `FieldInfo` `File` `FileContext` `FlowKind` `FnLike` `ForeignSig` `FuncSignature` `Function` · +80 more
+20. **`backend`** — score 0.0018 · fan-in 1 · 34 exported symbols
+   types: `ForeignConfig` `ForeignSpec` `Instantiation` `RCBinding` `RCBody` `RCClass` `RCKind` `RCSite` `RCSummary` `VendoredFile` · funcs: `AnalyzeRC` `BodyBindSource` · +22 more
+21. **`migrate`** — score 0.0018 · fan-in 1 · 4 exported symbols
+   types: `Proposal` `Result` · funcs: `Migrate` `UnifiedDiff`
+22. **`secretsstore`** — score 0.0018 · fan-in 1 · 15 exported symbols
+   types: `Handle` · funcs: `Generate` `Init` `List` `Open` `Set` `StoreRoot` · consts: `FileName` · vars: `ErrCorrupt` `ErrDuplicate` `ErrEmptyValue` `ErrExists` · +3 more
+23. **`telemetry`** — score 0.0018 · fan-in 1 · 34 exported symbols
+   types: `Event` · funcs: `Emit` `EmitAll` `Enabled` `NewRunID` `OffNotice` `OutcomeForExit` `Path` `ReadEvents` `Write` · consts: `ClassGate` `ClassRun` · +22 more

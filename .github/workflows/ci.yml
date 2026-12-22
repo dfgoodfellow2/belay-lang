@@ -97,3 +97,21 @@ jobs:
       # never drift — see CONTRIBUTING.md.
       - name: Red-team corpus
         run: go run ./cmd/belay test
+
+  # The repo map's public regen-check: docs/REPO-MAP.md is generated
+  # (`belay map`), and a stale map fails closed here, in the published tree,
+  # independently of the full test suite — the same never-drift contract the
+  # suite's TestRepoMapGenerated enforces, surfaced as a named job.
+  repo-map-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go (pinned by go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Repo map regen-check
+        run: go run ./cmd/belay map --check
