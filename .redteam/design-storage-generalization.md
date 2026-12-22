@@ -235,6 +235,8 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   about it.
 - **No new CRUD ops** — §3.2. One selector field on `Request`, not sixteen
   `*_table` op variants.
+- **No privileged default engine (ruling 6)** — SQLite is a pack like
+  Postgres; ScratchDB remains the in-kernel sandbox tier.
 
 ---
 
@@ -253,6 +255,10 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   belt; both are deleted. The remaining full-arc band is evolution
   (additive column changes on declared tables across dialects) plus the
   scaffold/demo rework.
+- **The ruling-6 pack fold (SQLite pack-ized): ~200–400 LOC on top of the
+  minimal band** — pack manifest + declaration handling; the engine registry
+  already exists (it opened with the Postgres pack, `057ca67`). The fold rides
+  the arc's already-mapped churn — incremental, not additive.
 - **Zero C work.** The compiled tier speaks no dbproto — interpreter-only db
   today. The C ScratchDB twin is a **sync burden, not a parity gate**: no
   parity cell can fail because the C rows lack tenancy columns, and this arc
@@ -317,12 +323,18 @@ Land-commit-report-STOP sized, each landing green, resumable-chain pattern:
 3. **I3 — interp plumbing + ScratchDB alignment.** Structured schema metadata
    sent to the child; ScratchDB materializes declared shapes; the demo seed
    moves behind the scaffold boundary; `scopeWhere`/`rowVisible`/
-   `scopeVisible` renamed-in-column (`school` → `org`), logic untouched.
+   `scopeVisible` renamed-in-column (`school` → `org`), logic untouched;
+   per ruling 6, the default-engine special case in the interp engine
+   selection (`dbcore`'s `dbForeignStore` path — `defaultDBEngine`) is
+   removed — mapped db requires a declared engine; unmapped keeps ScratchDB.
 4. **I4 — scaffold + seed opt-in + demo rework.** `belay new` provides its own
    schema; the seeded store becomes opt-in; the demo vocabulary goes
-   `.acme`-shaped (ruling 4).
+   `.acme`-shaped (ruling 4); per ruling 6, the scaffold carries the
+   `go.sqlite` engine declaration (+ the schema + optional seed — first-run
+   fully explicit).
 5. **I5 — fixtures/corpus/docs/gates.** The §6 families re-pinned; the
-   SKILLS/GRAMMAR/db.md/DATA-PLANE-AUDIT/sitegen updates; the gates run the
+   SKILLS/GRAMMAR/db.md/DATA-PLANE-AUDIT/sitegen updates; per ruling 6,
+   engine-declaration churn in the fixtures/docs families; the gates run the
    **full-suite rule** (the ladder rule landed at `5893565`: cmd/belay pins
    reference these surfaces, so the whole suite runs, not just the touched
    packages).
@@ -382,6 +394,30 @@ guarantee above.
    (scaffold-owned seed is the default path the scaffold emits); the
    onboarding benchmark shape survives. **Un-blocks I3/I4** (the demo-seed
    move and the opt-in scaffold rework).
+6. **SQLite pack-ized (owner, 2026-12-22): folded into the arc.** With the
+   default table gone (§1.1), the only remaining justification for
+   SQLite-as-in-kernel was "no engine declaration needed" — and the scaffold
+   (schema-first per §8.5) already carries declarations, so one more line
+   preserves the first-run experience **through the scaffold** instead of
+   through a language privilege: the `belay new` skeleton carries
+   `foreign trusted go.sqlite ... engine: go.sqlite` (the Postgres pack's
+   spelling) plus the schema and optional seed. This completes engine
+   symmetry: the engine registry opened with the Postgres pack (`057ca67`,
+   pack-ization increment 1 — not the `0577ca67` first cited), and pack-izing
+   SQLite means **no privileged storage engine in the language core** — the
+   "no default" thesis extended from tables to engines; one story for every
+   engine (the same one-idiom logic that refused per-schema tenancy, §1.3).
+   The db capability/checker model goes uniform: all mapped-db access through
+   the pack-declared foreign-engine path (the `defaultDBEngine` special case
+   in the interp engine selection is removed — I3). **Stays in-kernel
+   regardless:** ScratchDB (the interpreter's in-memory rowstore for unmapped
+   programs) is NOT SQLite and not a storage engine — it is the sandbox
+   tier's simulation, language behavior like the checker; it stays.
+   **Distribution unchanged:** packs are vendored in-repo; the `belay-db`
+   child still ships with every release. **Cost:** rides the arc's
+   already-mapped churn (same fixtures/docs/scaffold surface) — incremental,
+   not additive; existing programs using db without declaring an engine
+   break, but the arc already breaks those surfaces (~200–400 LOC, §5).
 
 ---
 
