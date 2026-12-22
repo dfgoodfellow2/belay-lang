@@ -239,6 +239,9 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   Postgres; ScratchDB remains the in-kernel sandbox tier.
 - **No name-based sealing guesses** — the type (`Secret<String>`) is the
   mechanism; the name lint is advisory only (§10.2.3).
+- **No implicit server-side field querying** — field querying is an explicit
+  per-field capability (defaults never expose; §11); no range/full-text search
+  over sealed fields.
 
 ---
 
@@ -439,6 +442,9 @@ security-critical I1–I2 reviews stay focused (§10).
    break, but the arc already breaks those surfaces (~200–400 LOC, §5).
 7. **Sealed at rest: designed (see §10), scheduled as the closing chain
    I6–I7 (owner, 2026-12-22).**
+8. **The field-query future: designed for coherence now (see §11) — whole-db
+   sealing stays the default (owner, 2026-12-22); the query arc itself
+   unscheduled.**
 
 ---
 
@@ -500,6 +506,79 @@ season, **NOT simultaneous increments**.
 4. **Rotation: era-tagged blobs.** Each sealed row records its key era; the
    child reads current + previous era and writes current. Rotation is a
    deployment-run re-encrypt; **no online rotation in v1**.
+
+---
+
+## §11 The field-query future (designed 2026-12-22 for coherence; the arc itself unscheduled)
+
+The owner raised the slow-db concern: "if all things are encrypted the db is
+largely unusable or very slow." The answer has two halves. **The v1 data plane
+has no server-side field queries** — addressing is `id` + plaintext scope
+columns; aggregates fold in Go over opened rows; apps parse client-side — so
+blob sealing (§10) costs one AEAD op per row and **removes nothing that
+exists**. The real tension is the *future* query arc: if it is designed later
+without reference to sealing, it either breaks the at-rest story or forces a
+rework. So it is **designed now, for coherence** — the interaction is pinned
+today so that "least work later" holds. The arc itself remains unscheduled.
+
+### 11.1 The principle: defaults never expose; capabilities are explicit
+
+The same asymmetry as the rest of the arc (§1.3): **tenancy protection is
+structural because forgetting = a leak; server-side field querying is an
+explicit per-field capability because implicit querying = the same leak from
+the other side** — a field sealed by default and implicitly queryable is a
+field stored in an index the app never consented to. Sealing and querying
+compose under one rule: the default is opaque, the capability is declared.
+
+### 11.2 The field-class model (pinned NOW so the query arc is purely additive)
+
+Three classes in rows schemas:
+
+- plain `String` — **blob-sealed by default** (§10), not individually
+  addressed;
+- `Secret<String>` — **always sealed, never queryable, never echoed** (the
+  §10.2.3 taint face);
+- a **queryable mark** — the concept is pinned now; the **spelling is decided
+  at build**. An explicitly marked field is the only field the future query
+  arc ever touches.
+
+The **schema-metadata channel carries a RESERVED queryable flag from day
+one** (the channel this arc builds for table names/types/secrecy flags,
+§3.1/§10.2.3). Consequence: when the query arc is built there is **no
+wire/claim version bump for the flag, no schema-syntax reshape, and no
+migration of declared schemas** — the reserved bit flips from ignored to
+consumed. The additive guarantee is the point of pinning the classes now.
+
+### 11.3 The query arc's two-tier contract
+
+1. **Base tier — scope predicate FIRST, then decrypt-and-filter in Go.** The
+   child applies the scope predicate on the plaintext columns (`id/owner/org/
+   created_at`, §10.1), the store opens the candidate rows' blobs and filters
+   on field values in Go. The cost is **O(scope-narrowed candidate set), not
+   O(table)** — and it is **correct with sealing by construction**: the
+   accidental-slow-db scenario is bounded by the scoped model itself, not by
+   an extra mechanism.
+2. **Fast tier — blind-index derivatives for explicitly marked fields.** An
+   **HMAC of the field value** is stored alongside the row, keyed by an
+   **era-tagged key derived from the db key**; equality lookup runs on the
+   ciphertext-side index (**no plaintext at rest, no decrypt** to answer an
+   equality query). Indexes are **re-derived on rotation with the existing
+   era machinery** (§10.2.4) — same rule as the sealed blobs themselves.
+
+### 11.4 The honest limits (stated up front)
+
+**No range queries and no full-text search over sealed fields.** Order-
+preserving schemes leak, and inverted full-text indexes are the leak from the
+other side — both are outside the design's boundary, named here in the house
+honest-limits style. Marked fields get equality only; everything richer stays
+client-side or unsealed-by-declaration.
+
+### 11.5 What the query arc adds when scheduled
+
+The **verb surface for field filtering**, the **child-side blind-index
+machinery**, and the **mark spelling** — nothing else moves. Metadata is
+already reserved (§11.2), schema syntax is stable, sealing is untouched. That
+short list is the "least work later" payoff of designing the interaction now.
 
 ---
 
