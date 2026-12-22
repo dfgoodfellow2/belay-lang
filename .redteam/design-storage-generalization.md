@@ -237,6 +237,8 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   `*_table` op variants.
 - **No privileged default engine (ruling 6)** — SQLite is a pack like
   Postgres; ScratchDB remains the in-kernel sandbox tier.
+- **No name-based sealing guesses** — the type (`Secret<String>`) is the
+  mechanism; the name lint is advisory only (§10.2.3).
 
 ---
 
@@ -264,6 +266,10 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   parity cell can fail because the C rows lack tenancy columns, and this arc
   does not close that gap — the interpreter-only db boundary stays named as
   the compiled tier's honest limit.
+- **The sealed-at-rest chain (I6–I7, §10): ~300–500 LOC per child** (seal/
+  open in the parameterized INSERT/SELECT bodies, key path, era tags)
+  **+ ~300–500 LOC across checker/interp/metadata/lint for the `Secret<String>`
+  field layer** — on top of the arc's existing bands.
 
 ---
 
@@ -338,10 +344,23 @@ Land-commit-report-STOP sized, each landing green, resumable-chain pattern:
    **full-suite rule** (the ladder rule landed at `5893565`: cmd/belay pins
    reference these surfaces, so the whole suite runs, not just the touched
    packages).
+6. **I6 — the sealing key path + db-level sealing (the closing chain,
+   designed 2026-12-22, §10).** `db.key` auto-generated into the sealed
+   secrets store on first sealed use; spawn delivery to the child (env first,
+   fd-passing as the hardening path); locked-store fail-closed refusal in the
+   serve loop; seal/open in both children's parameterized INSERT/SELECT
+   bodies (the fields blob only — §10.1); era tags on the sealed rows.
+7. **I7 — the `Secret<String>` field layer.** Checker type rules in rows
+   schemas; metadata secrecy flags riding the schema-metadata channel; child
+   field envelopes (individual AEAD inside the blob, effective even under the
+   engine-level opt-out); the no-echo/taint guarantees; the advisory
+   did-you-mean lint; docs.
 
 The chain is strictly ordered; I1 is the security-critical increment and the
 only one where a partial landing is a hazard, hence the MAC-binding-first
-guarantee above.
+guarantee above. I6–I7 are the arc's closing chain: designed now for one
+storage story, landed AFTER I5 on the parameterized storage layer, so the
+security-critical I1–I2 reviews stay focused (§10).
 
 ---
 
@@ -418,6 +437,69 @@ guarantee above.
    already-mapped churn (same fixtures/docs/scaffold surface) — incremental,
    not additive; existing programs using db without declaring an engine
    break, but the arc already breaks those surfaces (~200–400 LOC, §5).
+7. **Sealed at rest: designed (see §10), scheduled as the closing chain
+   I6–I7 (owner, 2026-12-22).**
+
+---
+
+## §10 Sealed at rest (designed 2026-12-22, scheduled as I6–I7)
+
+The db-at-rest sealing investigation (vault Spec Preferences, 2026-12-21) is
+now DESIGNED — the owner ratified the design on 2026-12-22 in conversation.
+It lands as the arc's **closing chain (I6–I7, after I5, on the parameterized
+storage layer)** — designed now for one storage story, landed after the
+tenancy/table work so the security-critical I1–I2 reviews stay focused.
+"While we're breaking things anyway" = shared child files + one review
+season, **NOT simultaneous increments**.
+
+### 10.1 Fixed points (forced)
+
+- **Scope: the fields blob only.** `id/owner/org/created_at` stay plaintext —
+  the child predicate-filters on them (§3.3); sealing them would turn every
+  scope query into a decrypt-every-row pass. The boundary survives the table
+  generalization by construction: per-table blobs, same shape (the fields
+  blob + tenancy columns model of §3.1).
+- **Primitives: XChaCha20-Poly1305 AEAD**, per-row random nonce stored with
+  the blob. Key handling follows the secrets store's existing patterns (an
+  argon2id-derived store master wrapping the db key); **no new crypto
+  dependency**.
+- **Wrong-key = loud refusal** — the canary pattern; the child never decrypts
+  to silent garbage.
+- **Locked store = fail-closed.** A sealed db with a locked secrets store is
+  unreadable **BY DESIGN**: the serve loop reports the specific refusal and
+  never falls back to plaintext.
+- **ScratchDB unaffected** — in-memory, nothing at rest.
+
+### 10.2 The owner's rulings (2026-12-22)
+
+1. **Key: AUTO-GENERATED into the sealed secrets store on first sealed use**
+   (`db.key`, the `postgres.dsn` pattern), delivered to the child at spawn
+   (env first, fd-passing as the hardening path). The honest cost is named
+   here, not discovered later: an app that never opted into secrets depends
+   on the store being unlocked — **the db's availability couples to the key
+   system**. That coupling is the coherent completion of the
+   automatic-sealing ruling; it is documented, not discovered.
+2. **Opt-out: ONE flag at the engine level.** Mapped engines are sealed by
+   default; the engine declaration opts out (spelling decided at build —
+   candidate `plain`). All tables sealed or none; one audited path; **no
+   per-table opt-out** — the mis-declaration failure mode (passwords on disk
+   in the clear) stays refused, by the same structural-vs-declarative
+   argument that killed per-schema tenancy (§1.3).
+3. **Field layer: `Secret<String>` in rows schemas.** A Secret-typed field is
+   individually sealed inside the blob with its own AEAD envelope —
+   **ciphertext at rest EVEN under the engine-level opt-out**. It is never
+   echoed in logs/errors/traces (the taint face), and it is naturally opaque
+   to aggregation (no server-side field queries exist today — no loss). The
+   per-field secrecy flags ride the schema-metadata channel this arc builds
+   for table names/types (§3.1). The checker carries an **ADVISORY lint**: a
+   sensitive-looking field name (password/username/email/token-class)
+   declared plain `String` gets a check-time did-you-mean warning suggesting
+   `Secret<String>` — static, honest, no false guarantee. **NO
+   name-list-guessing for actual protection**: name lists are incomplete and
+   fail silently — the guessing is refused, the type is the mechanism.
+4. **Rotation: era-tagged blobs.** Each sealed row records its key era; the
+   child reads current + previous era and writes current. Rotation is a
+   deployment-run re-encrypt; **no online rotation in v1**.
 
 ---
 
