@@ -246,7 +246,9 @@ func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *be
 // child's spawn env — never argv, never the wire, never logged. An engine that
 // needs a DSN and gets "" fails loudly in startDBClient; go.sqlite ignores the
 // value (the flat string is the chosen seam shape: one field today, a struct
-// would be speculative).
+// would be speculative). There is no seed parameter: the child creates the
+// declared table EMPTY (storage-generalization I5, ruling 5) — the only
+// seeding is the scaffold's `--seed` route or the app's own inserts.
 //
 // The declared `rows` schemas are the run's table surface (storage-
 // generalization §3.1): the single declared schema becomes the declare op's
@@ -255,7 +257,7 @@ func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *be
 // client. A declared field whose type has no tagged wire representation
 // (anything outside Int/String/Atom/Bool) is a loud refusal in dbSchemaMeta,
 // at startup, never a silent widening mid-run.
-func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string) *belayerr.Err {
+func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
@@ -263,7 +265,7 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, 
 	if serr != nil {
 		return serr
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, seed, dbDSN, g.dataTrust, schema)
+	client, err := startDBClient(g.foreign, decl, dbPath, dbDSN, g.dataTrust, schema)
 	if err != nil {
 		return err
 	}
@@ -831,7 +833,7 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 // Declare-ONCE is the child's gate: its table registry starts EMPTY (the
 // built-in demo table is gone, storage-generalization I3), so a second
 // declare of the same name is refused loudly here.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		// The not-built refusal (pack-ization increment 1): an engine whose
@@ -894,8 +896,11 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 	cmd.Dir = scratch
 	// Minimal environment plus the values the protocol needs. The child is
 	// launched through the Landlock shim when available, and the shim's exec
-	// drops argv beyond its own arguments, so the path/seed/tier travel as
+	// drops argv beyond its own arguments, so the path/tier travel as
 	// environment (never as a SQL fragment, never as a caller-supplied clock).
+	// BELAY_DB_SEED is GONE (storage-generalization I5, ruling 5): the
+	// child-side demo seed died, so there is no seed transport to send —
+	// a declared table starts EMPTY and the app's own inserts populate it.
 	tier := trust.effectiveTier()
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -904,14 +909,13 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		"LANG=C",
 		"TZ=UTC",
 		"BELAY_DB_PATH=" + dbPath,
-		"BELAY_DB_SEED=" + strconv.FormatInt(seed, 10),
 		// The DECLARED data tier travels to the foreign through the shim's
 		// inherited environment. The foreign enforces the downgrade rule: v1 is
 		// accepted only in `local`; an attested tier verifies a v2 scope MAC.
 		"BELAY_DB_TIER=" + string(tier),
 	}
 	// Pack-ization increment 4: the DSN rides the same spawn-env channel as the
-	// path/seed/tier (design-sqlite-postgres-spec §1.3) — never argv (the
+	// path/tier (design-sqlite-postgres-spec §1.3) — never argv (the
 	// Landlock shim drops argv beyond its own arguments, and `ps` must not show
 	// a connect string) and never the wire (the child protocol has no op for
 	// it). The value leaves the resolved store handle exactly once, into this
@@ -990,7 +994,7 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 		_ = c.Close()
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
 			"the data foreign did not start: "+cerr.Error(),
-			"the child opens and seeds the database before the run body executes",
+			"the child opens the database and takes the declared schema before the run body executes",
 			"check the db path, its permissions, and that the binary is the audited build")
 	}
 	// The declared schema rides the op stream right after the handshake

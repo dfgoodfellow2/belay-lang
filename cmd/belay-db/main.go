@@ -25,13 +25,15 @@
 // Tables: the child serves EXACTLY the tables its declare ops name
 // (storage-generalization I3): the registry starts EMPTY — there is no
 // built-in demo table and no empty-selector default; a CRUD op on an
-// undeclared name refuses. A declared table is created and seeded with the
-// same deterministic demo rows on its declare (the I1 shape; the demo seed
-// becomes opt-in in I4), so a `rows Notes` program sees the same row surface
-// as the sandbox. Declare is ONCE: the metadata (table name, field
-// names/types, secrecy/queryable flags) arrives inside the MAC'd op stream
-// after the health handshake, the child validates every name and type
-// itself, and a re-declaration is refused rather than merged or re-derived.
+// undeclared name refuses. A declared table is created EMPTY (storage-
+// generalization I5, ruling 5): the child-side demo seed is GONE — the only
+// seeding is the app's own inserts (the scaffold's `--seed` route is app
+// source through the real identity/write path), so a fresh store answers
+// zero rows and the first numbers the run prints came through the belt.
+// Declare is ONCE: the metadata (table name, field names/types, secrecy/
+// queryable flags) arrives inside the MAC'd op stream after the health
+// handshake, the child validates every name and type itself, and a
+// re-declaration is refused rather than merged or re-derived.
 //
 // Scope pushdown: a scoped verb carries the scope {kind,owner,org}. The
 // generated WHERE clause binds `owner = ?` or `org = ?`; an out-of-scope id
@@ -39,9 +41,9 @@
 // same filter in memory as a belt, so a pushdown bug cannot widen a scope.
 //
 // Schema: the command creates no table at startup (the registry is empty).
-// A declare creates the declared table (id, owner, org, fields) and seeds it
-// with the same ten deterministic rows as interp.ScratchDB for the declared
-// seed (the I1 shape; the seed becomes opt-in in I4). `fields` is a JSON
+// A declare creates the declared table (id, owner, org, fields) EMPTY —
+// no rows are ever inserted behind the app's back (storage-generalization
+// I5, ruling 5). `fields` is a JSON
 // object of tagged values: {"i":int} / {"s":string} / {"a":atom} / {"b":bool}.
 // The `owner` and `org` columns hold bare ids ("s1", "sch1"); the row codec
 // adds the language's leading-dot atom spelling when it reads them back.
@@ -70,7 +72,7 @@
 // the framing, and the `protocol:` error vocabulary live in
 // internal/dbproto and are imported by both this child and the interpreter's
 // client (interp). This command keeps the sqlite dialect itself: the dispatch,
-// the scope verification and pushdown, and the schema/seeding.
+// the scope verification and pushdown, and the declared-table DDL.
 package main
 
 import (
@@ -91,34 +93,21 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// envSeed reads BELAY_DB_SEED, the transport the interpreter uses when the
-// child is launched through the Landlock shim (which drops argv beyond the
-// shim's own arguments). An unparseable value falls back to 1.
-func envSeed() int64 {
-	if raw := os.Getenv("BELAY_DB_SEED"); raw != "" {
-		var n int64
-		if _, err := fmt.Sscan(raw, &n); err == nil {
-			return n
-		}
-	}
-	return 1
-}
-
 const (
 	// demoTable is the pre-I3 built-in table name. It is kept ONLY as the
-	// seeded permutation's doc anchor: the startup demo table is GONE
+	// test suite's declared-table anchor: the startup demo table is GONE
 	// (storage-generalization I3, ruling 6's table thesis) — the registry
 	// starts EMPTY, the empty selector refuses as undeclared, and a declared
-	// table is created and seeded (the I1 shape, seed opt-in in I4) by its
+	// table is created EMPTY (I5, ruling 5 — the app seeds itself) by its
 	// declare op. No op resolves a table the registry never declared.
 	demoTable = "students"
 )
 
 // createTableSQL is the deterministic, documented DDL a child derives for a
 // table (§11.4): the tenancy columns (id/owner/org/created_at) are real
-// columns; the declared fields live in the fields blob exactly as the seed
-// does. The derivation is the same for the demo table and for a declared
-// one — `table` has already passed the identifier allowlist by the time this
+// columns; the declared fields live in the fields blob exactly as an
+// inserted row does. The derivation is the same for every declared table —
+// `table` has already passed the identifier allowlist by the time this
 // string is built, which is what makes the interpolation safe (§11.5).
 func createTableSQL(table string) string {
 	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
@@ -167,49 +156,19 @@ func (t *tableSet) allows(name string) bool {
 	return t.m[name]
 }
 
-var scratchNames = []string{
-	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
-	"Grace", "Hopper", "Lovelace", "Noether", "Ritchie", "Turing",
-}
-
-var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
-
-// ownerOrg is the deterministic IDOR map, byte-for-byte the same as
-// interp.OwnerOrg: s1 owns 1-4 (sch1), s2 owns 5-8 (sch1) and 9-10 (sch2).
-func ownerOrg(id int64) (owner, org string) {
-	switch {
-	case id >= 1 && id <= 4:
-		return "s1", "sch1"
-	case id >= 5 && id <= 8:
-		return "s2", "sch1"
-	case id >= 9 && id <= 10:
-		return "s2", "sch2"
-	}
-	return "", ""
-}
-
-// mix is the splitmix64 finalizer, the same permutation ScratchDB uses, so a
-// seeded SQLite file reproduces the sandbox rows exactly.
-func mix(x uint64) uint64 {
-	x += 0x9e3779b97f4a7c15
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	return x ^ (x >> 31)
-}
-
 // dataPlane is the foreign's declared trust configuration (TR-3). tier is
 // operator configuration (never sniffed); key is the verification key (attested
 // only); clock is the foreign's authoritative liveness clock in unix ms. A
 // caller can never supply `now` on the v2 wire. tables is the declared-table
-// allowlist (the selector resolves against it; declare registers into it);
-// seed is the deterministic demo seed a declared table is created with.
+// allowlist (the selector resolves against it; declare registers into it).
+// There is no seed: the child creates declared tables EMPTY (storage-
+// generalization I5, ruling 5) and the app's own inserts populate them.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
-	seed   int64
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -248,7 +207,6 @@ func envInt64Default(name string, def int64) int64 {
 func main() {
 	fs := flag.NewFlagSet("belay-db", flag.ContinueOnError)
 	dbPath := fs.String("db", os.Getenv("BELAY_DB_PATH"), "path to the SQLite database file (defaults to BELAY_DB_PATH)")
-	seed := fs.Int64("seed", envSeed(), "seed for the demo rows created on an empty file")
 	admin := fs.Bool("admin", os.Getenv("BELAY_DB_ADMIN") == "1", "enable the unscoped raw row/rows/count ops in the LOCAL tier (the trusted interpreter sets BELAY_DB_ADMIN=1)")
 	deployment := fs.String("deployment", envOr("BELAY_DB_TIER", string(authcore.TierLocal)), "declared data tier: local | ci | shared (defaults to BELAY_DB_TIER, then local)")
 	keyFD := fs.Int("key-fd", envIntDefault("BELAY_DB_KEY_FD", authcore.SupervisorKeyFD), "supervisor key descriptor (attested tiers); -1 means unconfigured")
@@ -297,7 +255,7 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(), seed: *seed}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet()}
 
 	db, err := sql.Open("sqlite", "file:"+*dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -349,63 +307,24 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 	_ = w.Flush()
 }
 
-// initSchema creates one table idempotently and seeds it with the same ten
-// deterministic demo rows as the sandbox (the same ownerOrg/mix permutation,
-// the same BELAY_DB_SEED) when it is empty. It runs ONCE per table, at
-// declare time — the declare op is the ONLY DDL path (storage-generalization
-// I3: no startup demo table). The demo seed rides every declared table so a
-// declared schema reproduces the sandbox row surface (the seed becomes
-// opt-in in I4). `table` is allowlist-vetted by every caller; a declared
-// table's DDL is the same deterministic derivation (createTableSQL),
-// documented per §11.4.
-func initSchema(db *sql.DB, seed int64, table string) error {
+// initSchema creates one table idempotently — and NOTHING else. It runs ONCE
+// per table, at declare time, and the declare op is the ONLY DDL path
+// (storage-generalization I3: no startup demo table). The declared table
+// starts EMPTY (storage-generalization I5, ruling 5): the child-side demo
+// seed is GONE, so a fresh store answers zero rows and every number a run
+// prints came through the belt — the scaffold's `--seed` route (app source
+// through the real identity/write path) or the app's own inserts. `table` is
+// allowlist-vetted by every caller; a declared table's DDL is the same
+// deterministic derivation (createTableSQL), documented per §11.4.
+func initSchema(db *sql.DB, table string) error {
 	if _, err := db.Exec(createTableSQL(table)); err != nil {
 		return err
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2 database
 	// has no column, so add it (a no-op on a fresh schema) and backfill existing
 	// rows with the migration wall time. A fresh database backfills nothing (no
-	// rows yet) and the seed inserts stamp each row explicitly below.
-	if err := ensureCreatedAt(db, table); err != nil {
-		return err
-	}
-	var n int64
-	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
-		return err
-	}
-	if n != 0 {
-		return nil
-	}
-	// R2: the sqlite tier stamps WALL time at insert (the gym's ScratchDB uses
-	// its logical clock). One stamp for the seed batch keeps the demo rows in a
-	// single creation window; the foreign's own clock is the authority here.
-	createdAt := time.Now().UnixMilli()
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	stmt, err := tx.Prepare("INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES (?, ?, ?, ?, ?)")
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for id := int64(1); id <= 10; id++ {
-		owner, org := ownerOrg(id)
-		fields := map[string]dbproto.Value{
-			"name":  dbproto.NewString(scratchNames[(mix(uint64(seed)^uint64(id)^0x6e616d65)>>33)%uint64(len(scratchNames))]),
-			"tag":   dbproto.NewAtom(scratchTags[(mix(uint64(seed)^uint64(id)^0x746167)>>33)%uint64(len(scratchTags))]),
-			"value": dbproto.NewInt(int64(mix(uint64(seed)^uint64(id)^0x76616c75) % 1000)),
-		}
-		raw, err := json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-		if _, err := stmt.Exec(id, owner, org, string(raw), createdAt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	// rows yet); inserts stamp their rows through insertFor.
+	return ensureCreatedAt(db, table)
 }
 
 // ensureCreatedAt adds the R2 created_at column to a pre-existing table and
@@ -467,9 +386,9 @@ func tableOp(op string) bool {
 // name and type itself (the checker is not the child's trust boundary), and
 // the DDL is derived deterministically from the metadata. Declare-ONCE: the
 // registry takes the name exactly once, so a re-declaration — of the same
-// shape or a different one — is refused. The declared table is created and
-// seeded with the same deterministic demo rows (the I1 shape; the seed
-// becomes opt-in in I4). This is the ONLY DDL path in the child
+// shape or a different one — is refused. The declared table is created EMPTY
+// (storage-generalization I5, ruling 5 — the app seeds itself through its
+// own inserts). This is the ONLY DDL path in the child
 // (storage-generalization I3): nothing is created at startup.
 func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dataPlane) dbproto.Response {
 	meta := req.Schema
@@ -485,7 +404,7 @@ func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dat
 		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
 		return resp
 	}
-	if err := initSchema(db, dp.seed, meta.Table); err != nil {
+	if err := initSchema(db, meta.Table); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}

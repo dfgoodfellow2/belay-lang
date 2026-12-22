@@ -71,6 +71,7 @@ func TestServeProjectDBOverWire(t *testing.T) {
 		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
 	}
 	sessionCookie(t, resp)
+	elevateAndSeed(t, client, base)
 
 	resp, err := client.Get(base + "/student/1/report")
 	if err != nil {

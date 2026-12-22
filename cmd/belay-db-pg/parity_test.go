@@ -20,7 +20,9 @@
 //     own unit tests (TestScopedSQLShapes there, TestSQLShapesUsePlaceholders
 //     here).
 //   - OFF-WIRE (never compared, cannot diverge into the wire): `created_at` —
-//     each foreign stamps its own wall clock at seed and insert time, so the
+//     each foreign stamps its own wall clock at insert time (the child-side
+//     demo seed is GONE — storage-generalization I5, ruling 5 — so only app
+//     inserts stamp), so the
 //     two stores legitimately hold different stamps. The stamps drive
 //     `rows_since`, and the matrix coordinates through since=0 (everything
 //     matches) and since=1<<62 (nothing matches) bounds, so both dialects
@@ -60,10 +62,13 @@
 // matrix never skips for ITS half.
 //
 // THE SPAWN PATTERN: both children are configured EXCLUSIVELY through their
-// env contract — BELAY_DB_PATH/BELAY_DB_SEED/BELAY_DB_ADMIN for the sqlite
-// twin, BELAY_DB_DSN/BELAY_DB_SEED/BELAY_DB_ADMIN for this child (ruling 4.2:
+// env contract — BELAY_DB_PATH/BELAY_DB_ADMIN for the sqlite
+// twin, BELAY_DB_DSN/BELAY_DB_ADMIN for this child (ruling 4.2:
 // the DSN is env-delivered, never argv, never the wire) — with empty argv,
-// exactly how the interpreter drives them through the Landlock shim. The
+// exactly how the interpreter drives them through the Landlock shim. (There
+// is no BELAY_DB_SEED since I5: the child-side demo seed died, a declared
+// table starts EMPTY, and the parity matrix runs over EMPTY declared tables —
+// child-vs-child parity, so zero rows compare equal.) The
 // attested-tier subtest passes the shared key on fd 3 the same way
 // startTestDBKey does for the sqlite child.
 package main
@@ -190,7 +195,9 @@ func paritySchemaName(t *testing.T, parts ...string) string {
 // isolation approach documented in the file header) and returns the child
 // DSN: base DSN + search_path runtime parameter. Any stale schema from a
 // crashed earlier run is dropped before CREATE, so the child always sees an
-// empty database and seeds deterministically.
+// empty database: the child creates its declared tables EMPTY (storage-
+// generalization I5, ruling 5 — no seed, so child-vs-child parity needs
+// nothing more than an empty store).
 func paritySchema(t *testing.T, baseDSN string, parts ...string) string {
 	t.Helper()
 	schema := paritySchemaName(t, parts...)
@@ -339,13 +346,13 @@ func (c *parityChild) stop(t *testing.T) {
 }
 
 // startSQLiteTwin spawns the bundled sqlite child through its env contract:
-// BELAY_DB_PATH for the file, BELAY_DB_SEED for the demo rows — no argv, the
-// channel the interpreter uses through the Landlock shim.
+// BELAY_DB_PATH for the file — no argv, the
+// channel the interpreter uses through the Landlock shim. (BELAY_DB_SEED is
+// GONE since I5: the demo seed died, a declared table starts EMPTY.)
 func startSQLiteTwin(t *testing.T, bin, dbPath string, key []byte, extras ...string) *parityChild {
 	t.Helper()
 	env := parityEnv(append([]string{
 		"BELAY_DB_PATH=" + dbPath,
-		"BELAY_DB_SEED=1",
 	}, extras...)...)
 	return startChild(t, "sqlite", bin, env, key)
 }
@@ -356,14 +363,14 @@ func startPostgresTwin(t *testing.T, bin, dsn string, key []byte, extras ...stri
 	t.Helper()
 	env := parityEnv(append([]string{
 		"BELAY_DB_DSN=" + dsn,
-		"BELAY_DB_SEED=1",
 	}, extras...)...)
 	return startChild(t, "postgres", bin, env, key)
 }
 
 // startParityPair spawns both children against fresh stores (a fresh sqlite
 // file; a fresh schema via the child DSN) and handshakes health on both, so
-// every subtest begins from the same deterministic seed.
+// every subtest begins from the same EMPTY declared-table state (I5, ruling
+// 5: declare = create-empty, the only seeding is app inserts).
 func startParityPair(t *testing.T, sqliteBin, pgBin, childDSN string, key []byte, extras ...string) (sq, pgc *parityChild) {
 	t.Helper()
 	sq = startSQLiteTwin(t, sqliteBin, filepath.Join(t.TempDir(), "parity.sqlite"), key, extras...)
@@ -740,12 +747,14 @@ func TestParityMatrix(t *testing.T) {
 					{Name: "value", Type: "Int"},
 				},
 			}},
-			// Scoped hits on the minted table (the declared table rides the
-			// demo seed in I1 — the I4 increment makes the seed opt-in).
-			{ID: 2, Op: dbproto.OpRowsFor, Table: "notes", Scope: notesToken},          // 4 s1 rows
-			{ID: 3, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 1}, // in-scope hit
-			{ID: 4, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 5}, // out-of-scope miss
-			{ID: 5, Op: dbproto.OpCountFor, Table: "notes", Scope: notesToken},         // 4
+			// Scoped hits on the minted table: the declared table is EMPTY
+			// (storage-generalization I5, ruling 5 — declare = create-empty),
+			// so the scoped family answers ZERO rows on BOTH dialects,
+			// identically — the empty store is itself the parity fixture.
+			{ID: 2, Op: dbproto.OpRowsFor, Table: "notes", Scope: notesToken},          // 0 rows (empty table)
+			{ID: 3, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 1}, // miss (no rows)
+			{ID: 4, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 5}, // miss
+			{ID: 5, Op: dbproto.OpCountFor, Table: "notes", Scope: notesToken},         // 0
 			// THE REPLAY: the notes token against `salaries` — never minted
 			// for it — is refused at verification (claim rebuilt with the
 			// request's selector), before any predicate, on both dialects.
@@ -775,10 +784,10 @@ func TestParityMatrix(t *testing.T) {
 				Table:  "salaries",
 				Fields: []dbproto.FieldMeta{{Name: "amount", Type: "Int"}},
 			}},
-			{ID: 12, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}, // 4 s1 rows
+			{ID: 12, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}, // 0 rows (empty table)
 			{ID: 13, Op: dbproto.OpRowsFor, Table: "salaries", Scope: notesToken},    // still the replay refusal
-			// The demo table is untouched throughout: the empty selector with a
-			// demo-bound token still answers identically.
+			// The empty selector stays refused throughout (I3): there is no
+			// built-in demo table for it to ride, on either dialect.
 			{ID: 14, Op: dbproto.OpRowsFor, Scope: signScope(t, key, authcore.ScopeClaim{
 				Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student",
 			})},

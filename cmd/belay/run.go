@@ -530,7 +530,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		// schema. interp.New's own SetProgram call sets the same value and
 		// stays idempotent.
 		gym.SetProgram(prog)
-		if derr := gym.SetDBForeign(engineDecl, dbPath, *seed, dbDSN); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, dbDSN); derr != nil {
 			writeDiagnostics(stderr, derr)
 			return 4
 		}

@@ -7,9 +7,15 @@
 > records the `--admin` decision (trust-arc Q16), and gives the deployment the
 > checklist that makes "scoped reads" true for an untrusted local process.
 > **TR-3 lands the attested tier alongside local**: with `--deployment ci|shared`
-> the interpreter sends a MAC'd `scope/v1` claim (wire v2), the foreign verifies
+> the interpreter sends a MAC'd `scope/v2` claim (wire v2), the foreign verifies
 > it with a supervisor-provisioned key and stamps liveness with its own clock,
 > and a v1/unkeyed claim is refused. `local` stays keyless and exactly as before.
+> **The storage-generalization arc bumped the claim generation in lockstep with
+> the wire (the atomic rename, §8.4/§11.3):** the claim's `org` field (org
+> tenancy beside `owner`), the `Org` Kind spelling, and the MAC-bound `table`
+> selector all changed the canonical bytes, so the claim domain is `scope/v2` —
+> a claim minted under `scope/v1` cannot verify, and an old-spelling Kind fails
+> claim construction; both are loud refusals, never a reinterpretation.
 > **TR-4 signs the grant**: `BELAY_GRANTS` carries a `grant/v1` MAC verified by
 > the checker; an unsigned token is local-only, and a forged/expired/wrong-key
 > token is absent.
@@ -32,13 +38,13 @@ this document is the audit surface the deployment reads.
 | `cmd/belay-db/main.go` | The `go.sqlite` foreign: the ONLY importer of `modernc.org/sqlite`; scoped pushdown, raw-op admin gate, frame discipline, codec, merge |
 | `interp/dbcore.go` | The interpreter-side store/client: scope→wire, one JSON request per line, belt re-filter, `BELAY_DB_ADMIN=1` opt-in |
 | `interp/dbpath.go` | `ResolveDBPath`: symlink-aware confinement beneath a declared `fs_root` (`E_FS_CONFINE`) |
-| `interp/rowstore.go` | The `RowStore` seam and its scope semantics (admin/owner/school, write bit, expiry, anti-oracle) |
+| `interp/rowstore.go` | The `RowStore` seam and its scope semantics (admin/owner/org, write bit, expiry, anti-oracle) |
 | `interp/scratchdb.go` | The deterministic reference implementation; same scope semantics, no file |
 | `interp/selfconfine_linux.go` | Serve's self-applied Landlock ruleset (declared roots + db file) |
 | `testdata` / `cmd/belay/*_db_test.go` | Served-path and confinement fixtures |
 
 The foreign **returns rows, never identity or authority**. The scope is a plain
-`{kind, owner, school, write, expires_at, now}` record; the foreign builds a
+`{kind, owner, org, write, expires_at, now}` record; the foreign builds a
 parameterized `WHERE` from it and never sees a `Principal` or a `DbScope`. SQL
 text is never built from program data: every value crosses as a bind parameter.
 
@@ -73,7 +79,7 @@ process that opened the same stdio pipe:
 
 - a second consumer may assert `kind: Admin` (empty `WHERE`) or `now: 0` (skips
   the expiry comparison);
-- it may assert any `owner`/`school`;
+- it may assert any `owner`/`org`;
 - the raw `row`/`rows`/`count` verbs carry no scope at all.
 
 That is the honest boundary: **scope enforcement governs callers that speak the
@@ -110,7 +116,7 @@ overrides that print a loud mismatch warning when they contradict the world.
 
 ```text
   data tier: trusted-consumer local (world local: declared local; unattested v1; keyless) — the file is the boundary
-  data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
+  data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v2 MAC verified, foreign clock authoritative)
 ```
 
 The operator therefore always sees which boundary is in force, where the tier
@@ -169,9 +175,23 @@ truth).
 
 Declaring `ci` or `shared` switches the scoped wire to v2:
 
-- The interpreter signs a `scope/v1` claim (`kind`, `owner`, `school`, `write`,
-  `expires_at`, `scope_id`) with the TR-2 key and sends it with `version: 2` and
-  a `mac`. **No `now` is on the wire.**
+- The interpreter signs a `scope/v2` claim (`kind`, `owner`, `org`, `table`,
+  `write`, `expires_at`, `scope_id`) with the TR-2 key and sends it with
+  `version: 2` and a `mac`. **No `now` is on the wire.**
+- **Org tenancy rides the claim (the storage-generalization rename).** The
+  claim carries `org` beside `owner` — the tenancy columns are
+  `id`/`owner`/`org`/`created_at` on every table, and an `Org`-kind claim
+  filters `org = ?` while an `Owner` claim filters `owner = ?`; the MAC covers
+  the org exactly as it covers the owner, so a cross-tenant `org` cannot be
+  asserted by a pipe consumer any more than an `owner` can.
+- **The table selector is MAC-bound (risk register (b), made structural).** A
+  v2 claim is minted for ONE declared table and the selector is INSIDE the MAC
+  input: the child rebuilds the verified claim with exactly the request's
+  `Table` before building any predicate. Replaying the same token against
+  another table — declared or not — fails verification before any SQL; a token
+  minted for an undeclared name verifies fine but the declared-name allowlist
+  refuses it before any SQL. The declare op's metadata rides the same MAC'd op
+  stream. Pinned by `cmd/belay-db/main_test.go`'s `TestSelectorMACBinding`.
 - The foreign recomputes the canonical bytes, verifies the MAC in constant time,
   and only then builds the `WHERE`. A bad MAC is a refusal; there is no fallback
   to unverified fields.
@@ -300,7 +320,7 @@ the unkeyed raw surface, not a universal claim that the data is safe.
 ## The attestation status (TR-4 landed)
 
 TR-3 attached the audited primitive to the data wire: a canonical scope claim,
-HMAC-SHA256 with `scope/v1` domain separation, a key from a supervisor fd or a
+HMAC-SHA256 with `scope/v2` domain separation, a key from a supervisor fd or a
 read-only secret mount, a foreign-authoritative clock (`now` leaves the v2
 wire), and the downgrade rule (v1 only in a declared `local` tier). In the
 attested tier the raw `row`/`rows`/`count` surface is absent.
@@ -331,7 +351,7 @@ document-and-confine; attested tiers = verified claims.**
   Tests: `cmd/belay/tr5_test.go`, `check/grants_signed_test.go`,
   `interp/dbcore_test.go`, `cmd/belay-db/main_test.go`.
 - **The residual is unchanged and named:** one master key plus mandatory domain
-  labels (`grant/v1`, `scope/v1`) in v1, with independent derived subkeys as the
+  labels (`grant/v1`, `scope/v2`) in v1, with independent derived subkeys as the
   documented fallback for a deployment that cannot share the master. The SQLite
   file remains the confidentiality boundary; a compromised supervisor, a pipe
   MITM, or a malicious dependency is outside what the claim proves.

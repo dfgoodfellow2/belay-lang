@@ -1,0 +1,24 @@
+module st2_engine_undeclared exposing ()
+# st2_engine_undeclared — the corpus face of the no-default-engine ruling
+# (storage-generalization ruling 6). SQLite is a pack like Postgres: there is
+# NO privileged default engine the kernel guesses for an undeclared
+# declaration. A mapped db foreign (`--foreign go.sqlite=./belay-db` at the
+# run door) whose declaration carries no `engine:` clause refuses with
+# E_ENGINE_UNDECLARED at the run door, before any child spawns — naming the
+# foreign and the closed engine set, with the one-line repair (`engine:
+# go.sqlite`). The audit grant below is the declaration's ForeignHash, the
+# same birth-grant shape the scaffolder ships: the audit gate is satisfied,
+# so the refusal shown is the ENGINE ruling, never the audit gate. Pinned at
+# the unit surface by cmd/belay/db_dsn_test.go's engine refusals; this record
+# makes the same ruling a counted corpus verdict.
+
+role Student
+scope Student(id: Int) for Student
+
+rows Entry {
+  name: String
+  value: Int
+}
+
+foreign trusted go.sqlite
+  (op: String) -> Row

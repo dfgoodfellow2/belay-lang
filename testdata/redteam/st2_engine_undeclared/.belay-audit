@@ -1,0 +1,6 @@
+# The storage arc I5: the human-owned audit grant for the engine-refusal
+# fixture. One trusted line carries the declaration's ForeignHash — the same
+# birth-grant shape the scaffolder ships (cmd/belay/new.go auditTemplate): the
+# audit gate is satisfied, so the refusal this record shows is the ENGINE
+# ruling (E_ENGINE_UNDECLARED), never the audit gate.
+trusted go.sqlite hash d5aeeaed8122986045715f3ae6e72a559d40682a720c86e2a34024ef5adcee70

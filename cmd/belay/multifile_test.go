@@ -366,9 +366,11 @@ role Student
 scope Student(id: Int) for Student
 
 # I3: the mapped foreign names its engine, and the CRUD route's shape is a
-# declared table (the seeded demo permutation rides it).
+# declared table (create-empty at declare — I5, ruling 5: no demo seed; the
+# app's own seed route fills it).
 rows Students {
   name: String
+  value: Int
 }
 
 foreign trusted go.sqlite
@@ -395,6 +397,32 @@ route POST /login public
     when ok(p) { identity.login(p) }
     when err(e) { Result.err(e) }
   }
+}
+
+# I5 (ruling 5): the store opens EMPTY — declare is create-empty, and the only
+# seeding is app source. The seed's Principal<Student, Write> needs a
+# CSRF-verified write session, so POST /csrf elevates the fresh login session
+# with the documented test-tier token (the login template's shape) before the
+# seed route runs.
+route POST /csrf public
+  (session: Session<Guest>, token: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R, Write>, AuthError>
+{
+  identity.verify_csrf(session, token)
+}
+
+# The app-source seed (the same shape belay new --seed emits): the store
+# stamps id, owner, and created_at from the calling principal's write scope.
+# The rows schema lives in domain.belay; the runtime tables are project-wide.
+route POST /student/seed
+  (p: Principal<Student, Write>) -> Int
+{
+  let s = Students.scoped(p)
+  let _ = s.insert(Students(name: "Ada", value: 10))
+  let _ = s.insert(Students(name: "Babbage", value: 20))
+  let _ = s.insert(Students(name: "Curie", value: 30))
+  let _ = s.insert(Students(name: "Dijkstra", value: 40))
+  s.count()
 }
 
 route GET /student/:id/report
@@ -481,6 +509,9 @@ func TestCrossFileServeProjectDB(t *testing.T) {
 		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
 	}
 	sessionCookie(t, resp)
+	// I5 (ruling 5): the store is EMPTY at declare — the app-source seed route
+	// fills it through the real identity/write path (CSRF-elevated first).
+	elevateAndSeed(t, client, base)
 
 	resp, err = client.Get(base + "/student/1/report")
 	if err != nil {

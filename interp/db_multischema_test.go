@@ -39,7 +39,7 @@ func TestMultiSchemaForeignRunIsRefused(t *testing.T) {
 		},
 	})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "")
+	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), "")
 	if err == nil {
 		t.Fatal("two rows schemas + a foreign db = nil, want the loud startup refusal")
 	}

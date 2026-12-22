@@ -1,0 +1,23 @@
+module st1_row_reserved exposing ()
+# st1_row_reserved — the corpus face of the rows-naming refusal (storage-
+# generalization ruling 2/§3.3, I2). A `rows` declaration IS a table, and
+# every table automatically carries the tenancy columns (id, owner, org,
+# created_at), so a declared field named `id` is E_ROW_RESERVED — the
+# diagnostic names the whole reserved set, never a silent shadowing. Pinned
+# at the unit surface by check/rows_reserved_test.go; this record makes the
+# refusal part of the counted verdict oracle.
+
+role Student
+scope Student(id: Int) for Student
+
+rows Entry {
+  id: String
+  name: String
+}
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = Entry.scoped(p)
+  let _ = s.count()
+  0
+}

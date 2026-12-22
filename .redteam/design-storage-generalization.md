@@ -540,6 +540,21 @@ surface — caught by the golden-fixture byte-compare; (b) `--seed` writes a
 secret/credential into generated source — the seed is demo-only, never a real
 credential; the report names this explicitly.
 
+**Amendment (I5, 2026-12-22) — the `.belay-audit` birth-grant discovery.** I4's
+scaffold work surfaced a fact the design under-specified: the scaffolder ships
+the human-owned `.belay-audit` itself — `auditTemplate` (`cmd/belay/new.go`)
+emits ONE grant line, `trusted go.sqlite hash <ForeignHash>`, where the hash is
+`check.ForeignHash` over the declaration's canonical text (`CanonicalForeignText`),
+computed at emit time and never hand-maintained (template drift would fail the
+scaffolder's own check). So a fresh scaffold admits its own engine declaration
+out of the box: the audit gate is satisfied by the birth grant, and any refusal
+a fresh scaffold shows is a real ruling, never the audit gate. The arc's corpus
+record `testdata/redteam/st2_engine_undeclared/` leans on exactly this: its
+`.belay-audit` is the birth-grant shape, so its pinned `E_ENGINE_UNDECLARED`
+refusal is the ENGINE ruling. The honesty note stands: a birth grant is the
+scaffolder vouching for the declaration it itself emitted; re-audits after
+edits stay human (`grant` / the mismatch labels).
+
 ### 7.5 I5 — fixtures / corpus / docs / gates
 
 **Files (exact):**
@@ -655,6 +670,24 @@ interaction with I7 is unresolved until I7 — the plan pins it there.
 Total: ~3,000–5,400 LOC, ~9–12 lane-increments. This matches §5's "full arc"
 band (evolution + scaffold rework + the sealed chain), with the tenancy
 redesign already refused (ruling 3) so the upper band stays honest.
+
+**The honest actuals (reconstructed from the session records, 2026-12-22):**
+
+| increment | estimated lanes / steps | actual lanes / steps | reading |
+|---|---|---|---|
+| I1 | 1 / 150–200 | 4 / ~700 | the atomic rename fanned into more surfaces than the wire estimate saw (checker, claim, Kind, C attribute, both children, the rename pins); the 1-lane estimate was the design error |
+| I2 | 1–2 / 120–160 | 3 / ~550 | many-schemas + schema-named receivers + the reserved-column refusals crossed checker/construct/interp |
+| I3 | 1–2 / 130–170 | 5 / ~1,000 | the plumbing (table-parameterized seam, ScratchDB materialization, engine symmetry, DSN tests) was the arc's real mass; per-surface re-pins dominate the step count |
+| I4 | 1 / 60–90 | 2 / ~350 | scaffold + golden fixture + the `.acme` demo + the `--seed` route through the real write path; plus the verify_csrf state-variance checker finding the seed route surfaced |
+| I5 | 1 / 100–140 | ~5 lanes, in flight | de-seed both children + re-pins, identity fixtures' seed routes, the csrf amendment, two new corpus fixtures, the docs sweep, the full gates ladder — landing |
+
+Pattern, stated plainly: the estimate under-counted by ~3–6× on every
+increment, and the error is systematic — **the pins, not the code, are the
+budget**: each touched surface carries test re-pins, golden fixtures, and doc
+mirrors whose step cost the LOC-band sizing never modeled. I5's own estimate
+(100–140 steps) was already a ~3× under-count by the time the landing stretch
+began; the corpus + docs + gates ladder, not the fixture writing, is the mass.
+A future arc should size in *pin surfaces touched*, not LOC.
 
 ---
 

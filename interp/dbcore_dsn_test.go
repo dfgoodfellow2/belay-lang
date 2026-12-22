@@ -54,7 +54,7 @@ func pgDecl() *syntax.ForeignDecl {
 
 // TestPostgresDSNRidesChildEnv pins the delivery contract: the resolved DSN
 // travels to the child as spawn env BELAY_DB_DSN, on the same channel as
-// BELAY_DB_PATH/SEED/TIER (design-sqlite-postgres-spec §1.3) — never argv,
+// BELAY_DB_PATH/TIER (design-sqlite-postgres-spec §1.3) — never argv,
 // never the wire, and never in the harness's recorded lines.
 func TestPostgresDSNRidesChildEnv(t *testing.T) {
 	dir := t.TempDir()
@@ -66,7 +66,7 @@ func TestPostgresDSNRidesChildEnv(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
 	dsn := "postgres://belay:sekret@example.invalid:5432/app"
-	if err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), 1, dsn); err != nil {
+	if err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), dsn); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()
@@ -100,7 +100,7 @@ func TestPostgresNoDSNRefusalAtSpawnSeam(t *testing.T) {
 	}
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
-	err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), 1, "")
+	err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), "")
 	if err == nil {
 		t.Fatal("SetDBForeign with an empty DSN = nil, want the loud refusal")
 	}
@@ -138,8 +138,9 @@ func TestDBEngineNeedsDSNSeam(t *testing.T) {
 }
 
 // TestSQLiteForeignEnvGainsNoDSN pins the no-change half: the sqlite child's
-// env is exactly what it was before increment 4 — path/seed/tier/admin — and
-// an empty DSN adds no BELAY_DB_DSN line.
+// env is exactly what it was before increment 4 minus the dead seed —
+// path/tier/admin (BELAY_DB_SEED is GONE since I5: the child-side demo seed
+// died) — and an empty DSN adds no BELAY_DB_DSN line.
 func TestSQLiteForeignEnvGainsNoDSN(t *testing.T) {
 	dir := t.TempDir()
 	bin, envFile := envSpyChild(t, dir)
@@ -150,16 +151,19 @@ func TestSQLiteForeignEnvGainsNoDSN(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, filepath.Join(dir, "app.sqlite"), 1, ""); err != nil {
+	if err := g.SetDBForeign(decl, filepath.Join(dir, "app.sqlite"), ""); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()
 
 	env := envLines(t, envFile)
-	for _, name := range []string{"BELAY_DB_PATH", "BELAY_DB_SEED", "BELAY_DB_TIER", "BELAY_DB_ADMIN"} {
+	for _, name := range []string{"BELAY_DB_PATH", "BELAY_DB_TIER", "BELAY_DB_ADMIN"} {
 		if env[name] == "" {
 			t.Fatalf("sqlite child env lost %s: %v", name, env)
 		}
+	}
+	if _, ok := env["BELAY_DB_SEED"]; ok {
+		t.Fatalf("sqlite child env still carries BELAY_DB_SEED (dead since I5): %v", env)
 	}
 	if _, ok := env["BELAY_DB_DSN"]; ok {
 		t.Fatalf("sqlite child env gained BELAY_DB_DSN: %v", env)

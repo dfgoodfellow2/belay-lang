@@ -59,9 +59,10 @@ func belayDBBinary(t *testing.T) string {
 // declaredRowsSchemas is the single declared `rows` schema every db fixture
 // uses: a `rows` declaration IS a table declaration (storage-generalization
 // §3.1), so the table surface — sandbox materialization AND the child's
-// declare-op seeding — comes from this schema. There is no built-in table
-// anymore; the demo permutation rides the declared table until I4 moves the
-// seed behind the scaffold boundary.
+// declare-op DDL — comes from this schema. There is no built-in table
+// anymore, and the child's declare creates the table EMPTY
+// (storage-generalization I5, ruling 5): the only seeding is the app's own
+// inserts, which these tests perform through the real db verbs.
 func declaredRowsSchemas() map[string]*construct.RowsSchema {
 	return map[string]*construct.RowsSchema{
 		"Students": {
@@ -94,8 +95,8 @@ func declaredSandboxGym() *Gym {
 // returns the gym plus that file's path. Enforce is off so the test does not
 // depend on Landlock availability; the path is already confined by the caller
 // in production. The Students schema is declared BEFORE the foreign installs,
-// so the child's declare op seeds the same demo permutation the sandbox
-// materializes — the parity differential's shared shape.
+// and the declared table starts EMPTY (storage-generalization I5, ruling 5) —
+// a test that wants rows seeds them through seedSQLiteForeign.
 func sqliteGym(t *testing.T, dbPath string) *Gym {
 	t.Helper()
 	g := NewGym(1, nil)
@@ -106,10 +107,92 @@ func sqliteGym(t *testing.T, dbPath string) *Gym {
 	}
 	g.SetForeignHarness(h)
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, 1, ""); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, ""); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	return g
+}
+
+// seedSQLiteForeign seeds the declared table through the REAL write path —
+// the `db.insert_for` verb a route would call — because declare =
+// create-empty (storage-generalization I5, ruling 5): the child-side hidden
+// demo seed is GONE. s1 (student@demo.belay) gets four rows and s2
+// (other@demo.belay) gets one, which keeps the anti-oracle tooth: s1's
+// out-of-scope id 5 is s2's row, so the miss stays a miss and row ids stay
+// dense from 1. The same surface is what appSeededScratch mirrors.
+func seedSQLiteForeign(t *testing.T, g *Gym) {
+	t.Helper()
+	db := capOf(t, g, "DbCapability")
+	write := func(email string, n int, name, tag string, base int64) {
+		t.Helper()
+		p := bindPrincipal(t, g, email)
+		p.Write = true
+		// The v2 (attested) scope claim must carry a live expiry: a freshly
+		// bound principal has ExpiresAt 0, and the child refuses a claim
+		// without expires_at. One minute is live for the whole test. The v1
+		// local claims are unaffected — scopeToWire carries ExpiresAt with
+		// Now, so a future expiry reads as live there too.
+		p.ExpiresAt = time.Now().Add(time.Minute).UnixMilli()
+		for i := 0; i < n; i++ {
+			row := &RowValue{Fields: map[string]Value{
+				"name":  StringValue(name),
+				"tag":   AtomValue(tag),
+				"value": IntValue(base + int64(10*i)),
+			}}
+			v, err := db.Call("insert_for", []Value{p, row}, 1, 1)
+			if err != nil {
+				t.Fatalf("seed insert_for (%s): %v", email, err)
+			}
+			if caseName, _ := resultOf(t, v); caseName != "ok" {
+				t.Fatalf("seed insert_for (%s) = %v, want ok", email, v)
+			}
+		}
+	}
+	write("student@demo.belay", 4, "Ada", ".alpha", 10)
+	write("other@demo.belay", 1, "Babbage", ".beta", 999)
+}
+
+// appSeededScratch is the sandbox fixture that mirrors the app-seeded foreign
+// state (storage-generalization I5, ruling 5): a declared table starts EMPTY,
+// so materialize's 10 determinism rows are deleted and the same rows the
+// foreign seeds through insert_for go in through the same InsertFor path.
+// ScratchDB.InsertFor stamps ids over the fixture's row count, which Delete
+// does not rewind, so the empty table's counter is rewound in-package —
+// fixture bookkeeping, not store behavior under test — to keep the ids the
+// app-seeded foreign carries (1..5, dense).
+func appSeededScratch() *ScratchDB {
+	scratch := NewScratchDB(1)
+	scratch.Materialize(declaredRowsSchemas())
+	for id := int64(1); id <= ScratchRows; id++ {
+		scratch.Delete(studentsTable, id)
+	}
+	tbl := scratch.table(studentsTable)
+	tbl.count = 0
+	// The emptied-out table's delete marks shadow the re-inserted ids: Row
+	// consults the overlay's deleted map BEFORE the overrides, so an id
+	// emptied above would answer missing even after InsertFor re-stamps it
+	// under the same id. In-package fixture bookkeeping — clear the marks so
+	// the app-seeded rows are visible; a production table never carries a
+	// delete mark for an id at or below its counter.
+	for id := int64(1); id <= ScratchRows; id++ {
+		delete(tbl.deleted, id)
+	}
+	now := demoEpoch.UnixMilli() // any live instant works; InsertFor stamps its own
+	seed := func(user string, n int, name, tag string, base int64) {
+		sv := ScopeValue{Scope: "Student", Role: "Student", User: user, Write: true}
+		for i := 0; i < n; i++ {
+			if _, ok := scratch.InsertFor(studentsTable, sv, now, &RowValue{Fields: map[string]Value{
+				"name":  StringValue(name),
+				"tag":   AtomValue(tag),
+				"value": IntValue(base + int64(10*i)),
+			}}); !ok {
+				panic("scratch seed insert denied")
+			}
+		}
+	}
+	seed("s1", 4, "Ada", ".alpha", 10)
+	seed("s2", 1, "Babbage", ".beta", 999)
+	return scratch
 }
 
 // TestDBEngineDeclSelection pins the ruling-6 selection seam: the engine is
@@ -175,11 +258,13 @@ func TestDBEngineDeclSelection(t *testing.T) {
 
 // TestSQLiteForeignScopeAndAntiOracle drives the real SQLite backend through
 // the db capability exactly as a route would: s1 sees its four rows, another
-// student's row is the SAME answer as a missing row, an admin sees all ten.
+// student's row is the SAME answer as a missing row, an admin sees all five
+// (the app-seeded surface: 4 rows owned by s1, 1 by s2).
 func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := sqliteGym(t, dbPath)
 	defer g.Close()
+	seedSQLiteForeign(t, g)
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
@@ -210,8 +295,8 @@ func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
 		t.Fatalf("s1 scoped count = %d, want 4", got)
 	}
 	v, _ = db.Call("count_for", []Value{admin}, 1, 1)
-	if got := int64(v.(IntValue)); got != ScratchRows {
-		t.Fatalf("admin scoped count = %d, want %d", got, ScratchRows)
+	if got := int64(v.(IntValue)); got != 5 {
+		t.Fatalf("admin scoped count = %d, want 5 (the app-seeded surface)", got)
 	}
 
 	// The file is a real SQLite database, not the sandbox map.
@@ -230,13 +315,13 @@ func TestSQLiteForeignWritesPersist(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := sqliteGym(t, dbPath)
 	db := capOf(t, g, "DbCapability")
+	seedSQLiteForeign(t, g)
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s1.Write = true
 
+	// The identity columns are the store's: the update names only the record's
+	// own fields, and the merge preserves the rest.
 	row := &RowValue{Fields: map[string]Value{
-		"id":    IntValue(1),
-		"owner": AtomValue(".s1"),
-		"org":   AtomValue(".sch1"),
 		"name":  StringValue("Renamed"),
 		"tag":   AtomValue(".alpha"),
 		"value": IntValue(7),
@@ -303,7 +388,7 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(&Harness{Binaries: map[string]string{"go.sqlite": "/bin/true"}, Timeout: time.Second})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "")
+	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), "")
 	if err == nil {
 		t.Fatal("SetDBForeign with an exited child = nil, want E_FOREIGN")
 	}
@@ -340,7 +425,7 @@ func TestDBEngineDialectPostgres(t *testing.T) {
 func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	h := &Harness{Binaries: map[string]string{}, Timeout: time.Second}
 	decl := &syntax.ForeignDecl{Name: "go.postgres", Trusted: true, Engine: "go.postgres"}
-	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{}, nil)
+	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), "", DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for go.postgres with no child = nil, want the not-built refusal")
 	}
@@ -356,7 +441,7 @@ func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	// declaration is "no binary provided", not "not built" — the sqlite child
 	// is bundled, so its absence is a mapping gap, not a missing pack.
 	defaultDecl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{}, nil)
+	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), "", DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for unmapped go.sqlite = nil, want E_FOREIGN")
 	}
@@ -400,7 +485,7 @@ func TestSQLiteAttestedScope(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, 32)
 	g.SetDataTrust(DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, 1, ""); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, ""); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()
@@ -408,6 +493,9 @@ func TestSQLiteAttestedScope(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s1.ExpiresAt = time.Now().Add(time.Minute).UnixMilli()
+	// Declare = create-empty (I5, ruling 5): the attested seed rides the same
+	// insert_for verb under the live s1 write claim.
+	seedSQLiteForeign(t, g)
 
 	v, err := db.Call("count_for", []Value{s1}, 1, 1)
 	if err != nil {
@@ -453,14 +541,16 @@ func TestSQLiteRowsSinceParity(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := sqliteGym(t, dbPath)
 	defer g.Close()
+	seedSQLiteForeign(t, g)
 
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	adminSV := g.scopeFromPrincipal(admin)
 	s1SV := g.scopeFromPrincipal(s1)
 	now := g.nowMillis()
-	scratch := NewScratchDB(1)
-	scratch.Materialize(declaredRowsSchemas())
+	// The scratch fixture mirrors the app-seeded state (I5, ruling 5): the
+	// determinism rows are gone, the same app rows go in through InsertFor.
+	scratch := appSeededScratch()
 
 	for _, tc := range []struct {
 		name string

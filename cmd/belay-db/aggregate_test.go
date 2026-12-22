@@ -21,6 +21,12 @@ func TestScopedAggregatesOverTheWire(t *testing.T) {
 	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
 	}
+	// Declare = create-empty (storage-generalization I5, ruling 5): the seed
+	// rides insert_for — the old hidden demo rows are gone, and an empty scope
+	// here would panic the avg fold, which is exactly the point.
+	p.seedRows(t, demoTable, "s1", 4, func(i int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))}
+	})
 	scope := &dbproto.Scope{Kind: "Student", Owner: "s1"}
 	rows := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: demoTable, Scope: scope})
 	if !rows.OK || len(rows.Rows) == 0 {

@@ -782,7 +782,7 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 		// schema. Each request's interp.New sets the same value and stays
 		// idempotent.
 		gym.SetProgram(prog)
-		if derr := gym.SetDBForeign(engineDecl, dbPath, cfg.seed, dbDSN); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, dbDSN); derr != nil {
 			gym.Close()
 			writeDiagnostics(stderr, derr)
 			return nil, 4

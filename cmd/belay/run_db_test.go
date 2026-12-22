@@ -86,13 +86,35 @@ func dbFixture(t *testing.T) string {
 	return string(raw)
 }
 
+// seedDBRun runs the fixture's app-source seed route over the mapped child.
+// A declared table starts EMPTY (storage-generalization ruling 5): the demo
+// rows enter only through this run — real Belay source through the real
+// identity/write path, never a hidden INSERT.
+func seedDBRun(t *testing.T, program, bin, dbPath string) {
+	t.Helper()
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", dbPath,
+		"--route", "POST /student/seed",
+		program)
+	if code != 0 {
+		t.Fatalf("seed run: exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if !strings.HasSuffix(stdout, "4\n") {
+		t.Fatalf("seed run stdout = %q, want the seeded count 4", stdout)
+	}
+}
+
 // TestRunDBDemoScopedRead is the CLI end-to-end: the demo world binds s1
-// through `--as`, the mapped go.sqlite foreign answers from a REAL .sqlite
-// file, and the row comes back with the seeded owner atom.
+// through `--as`, the seed route fills the EMPTY declared table through the
+// real write path (I5, ruling 5), the mapped go.sqlite foreign answers from a
+// REAL .sqlite file, and the row comes back with the store-stamped owner atom.
 func TestRunDBDemoScopedRead(t *testing.T) {
 	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	seedDBRun(t, program, bin, dbPath)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
@@ -123,13 +145,16 @@ func TestRunDBDemoScopedRead(t *testing.T) {
 	}
 }
 
-// TestRunDBDemoOutOfScopeIsMissing is the anti-oracle over real SQL: s1
-// asking for s2's row returns the SAME answer as a missing row (404), not a
-// denial that would reveal the row exists.
+// TestRunDBDemoOutOfScopeIsMissing is the anti-oracle over real SQL: after the
+// app-source seed, s1 asking for s2's id returns the SAME answer as a missing
+// row (404), not a denial that would reveal the row exists. The seed matters
+// here: with an empty store the 404 proves nothing, so the miss must be
+// demonstrated against a store where s1's own rows 1-4 are live.
 func TestRunDBDemoOutOfScopeIsMissing(t *testing.T) {
 	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	seedDBRun(t, program, bin, dbPath)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
@@ -145,12 +170,13 @@ func TestRunDBDemoOutOfScopeIsMissing(t *testing.T) {
 	}
 }
 
-// TestRunDBDemoScopedCount reads the count through the scoped verb: s1 owns
-// four of the ten seeded rows.
+// TestRunDBDemoScopedCount reads the count through the scoped verb: after the
+// app-source seed, s1's write scope owns exactly the four rows it inserted.
 func TestRunDBDemoScopedCount(t *testing.T) {
 	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	seedDBRun(t, program, bin, dbPath)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
@@ -180,8 +206,10 @@ func TestRunDBUnmappedKeepsScratch(t *testing.T) {
 	if strings.Contains(stdout, "db: go.sqlite") {
 		t.Fatalf("stdout = %q, want no data preamble on the ScratchDB tier", stdout)
 	}
-	// ScratchDB's scoped count for s1 is the same four rows the SQLite backend
-	// answers: the unmapped tier is unchanged, not a different shape.
+	// ScratchDB's scoped count for s1 is still the four rows of the sandbox's
+	// determinism fixture (the sandbox tier KEEPS its fixture under ruling 5 —
+	// only the foreign children seed nothing): the unmapped tier is unchanged,
+	// not a different shape.
 	if !strings.HasSuffix(stdout, "4\n") {
 		t.Fatalf("stdout = %q, want the sandbox scoped count 4", stdout)
 	}

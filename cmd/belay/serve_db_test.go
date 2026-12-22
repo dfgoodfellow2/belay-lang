@@ -51,9 +51,37 @@ func dbServeConfig(bin, dbPath string) serveConfig {
 	}
 }
 
+// postForm POSTs a form body with the client's cookie jar and returns the
+// status and body.
+func postForm(t *testing.T, client *http.Client, base, path, form string) (int, string) {
+	t.Helper()
+	resp, err := client.Post(base+path, "application/x-www-form-urlencoded", strings.NewReader(form))
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// elevateAndSeed runs the documented test-tier write flow over the socket:
+// verify_csrf elevates the fresh login session with the demo token (setting
+// the write bit), then the app-source seed route fills the EMPTY declared
+// table (storage-generalization ruling 5).
+func elevateAndSeed(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	if status, body := postForm(t, client, base, "/csrf", "token=demo-csrf-s1"); status != http.StatusOK {
+		t.Fatalf("csrf status = %d, want 200 (body %q)", status, body)
+	}
+	if status, body := postForm(t, client, base, "/student/seed", ""); status != http.StatusOK {
+		t.Fatalf("seed status = %d, want 200 (body %q)", status, body)
+	}
+}
+
 // TestServeDBOverWireScopedRead is the RUN-4 headline at the socket: login
-// mints the cookie, the cookie reads its own row from REAL SQL (200), and a
-// non-owned id is the same 404 as a missing row (anti-oracle over HTTP).
+// mints the cookie, the seed route fills the EMPTY store through the real
+// write path (I5, ruling 5), the cookie reads its own row from REAL SQL (200),
+// and a non-owned id is the same 404 as a missing row (anti-oracle over HTTP).
 func TestServeDBOverWireScopedRead(t *testing.T) {
 	program, _ := writeDBRepo(t, "app.belay", serveDBFixture(t), "--listen")
 	bin := belayDBBinary(t)
@@ -71,6 +99,7 @@ func TestServeDBOverWireScopedRead(t *testing.T) {
 		t.Fatalf("login status = %d, body %q", resp.StatusCode, body)
 	}
 	sessionCookie(t, resp)
+	elevateAndSeed(t, client, base)
 
 	// The same jar carries the cookie; row 1 is s1's, answered by SQLite.
 	resp, err := client.Get(base + "/student/1/report")
@@ -101,7 +130,8 @@ func TestServeDBOverWireScopedRead(t *testing.T) {
 		t.Fatalf("other row body = %q, want the coarse missing outcome", other)
 	}
 
-	// The scoped count is the SQLite answer (s1 owns four seeded rows).
+	// The scoped count is the SQLite answer (the seed inserted four rows
+	// under s1's write scope).
 	resp, err = client.Get(base + "/student/count")
 	if err != nil {
 		t.Fatalf("GET count: %v", err)

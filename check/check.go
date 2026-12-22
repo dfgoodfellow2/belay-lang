@@ -3279,6 +3279,29 @@ func (c *checker) checkCapabilityMethodCall(fs *FunctionSummary, scope *Scope, x
 		if want.IsUnknown() {
 			continue
 		}
+		// Identity-session state variance (the storage-arc amendment): the
+		// Identity core's session-consuming verbs (`principal`, `verify_csrf`,
+		// `logout`, `revoke_lineage`) declare their session parameter as
+		// `Session<R>`, but `R` documents the resolved role — it is not a
+		// filter the program must pre-satisfy. The runtime dispatch
+		// (`argSession`, and the compiled tier's `BEL_SESSION` tag check)
+		// already accepts any SessionValue, because these verbs run BEFORE the
+		// session state upgrades: `verify_csrf`'s entire purpose is taking the
+		// fresh login's `Session<Guest>` and minting the write bit — the
+		// transition the route law itself names ("the login template calls
+		// `identity.verify_csrf(session, token)` for unsafe methods"). Only
+		// the checker demanded the exact state, which made that elevation
+		// route inexpressible in app source: the checker was stricter than
+		// the runtime it mirrors. The narrow amendment: at the identity-method
+		// dispatch a session argument accepts any `Session<State>` — variance
+		// for this parameter only, never a general session covariance, and
+		// never at a route parameter or a `let` boundary. A non-Session
+		// argument still refuses, and the runtime state story (Guest before
+		// login, R after) stays the store's to own: a wrong-state session
+		// binds, resolves, and answers AuthError at the core, fail-closed.
+		if c.isIdentityHead(head) && typeHead(want.Text) == "Session" && typeHead(got.Text) == "Session" {
+			continue
+		}
 		if printHead {
 			// SE-1: Print renders its argument verbatim, so a Secret reaching
 			// it is exactly the leak the anti-oracle refuses. The check sits

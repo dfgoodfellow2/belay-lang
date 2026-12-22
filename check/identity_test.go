@@ -226,3 +226,52 @@ role Student
 		t.Fatalf("duplicate role = %v, want one E_COLLISION", dup.AllErrors())
 	}
 }
+
+// TestVerifyCsrfAcceptsAnySessionState pins the identity-session state
+// variance (the storage-arc amendment): `verify_csrf`'s entire purpose is
+// running BEFORE the session state upgrades — it takes the fresh login's
+// `Session<Guest>` and mints the write bit. The runtime dispatch already
+// accepts any SessionValue (`argSession`); only the checker demanded the exact
+// `Session<R>`, which made the elevation route the route law itself names
+// ("the login template calls `identity.verify_csrf(session, token)` for
+// unsafe methods") inexpressible. A `Session<Guest>` passed to
+// `verify_csrf` inside a login-shaped route checks green, and the other
+// session-consuming verbs take any state the same way.
+func TestVerifyCsrfAcceptsAnySessionState(t *testing.T) {
+	elevation := `role Student
+
+route POST /csrf public
+  (session: Session<Guest>, token: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R, Write>, AuthError>
+{
+  identity.verify_csrf(session, token)
+}
+`
+	if res := checkSource(t, elevation); len(res.Errors) != 0 {
+		t.Fatalf("elevation route = %v, want none", res.Errors)
+	}
+}
+
+// TestIdentitySessionArgumentStillRefusesNonSession pins the narrowness: the
+// variance admits any `Session<State>`, never a non-Session value in the
+// session slot, and never a general session covariance elsewhere (a route
+// parameter boundary is unchanged).
+func TestIdentitySessionArgumentStillRefusesNonSession(t *testing.T) {
+	wrong := `role Student
+
+route POST /csrf public
+  (n: Int, session: Session<Guest>, token: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R, Write>, AuthError>
+{
+  identity.verify_csrf(n, token)
+}
+`
+	res := checkSource(t, wrong)
+	errs := errorsWithCode(res.Errors, belayerr.EType)
+	if len(errs) != 1 {
+		t.Fatalf("non-Session session argument = %v, want one E_TYPE", res.Errors)
+	}
+	if !strings.Contains(errs[0].Msg, "got Int, want Session<R>") {
+		t.Errorf("refusal does not name the mismatch: %q", errs[0].Msg)
+	}
+}

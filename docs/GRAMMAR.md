@@ -4360,6 +4360,19 @@ db: go.sqlite (sqlite foreign, persistent) backend sqlite, file ./data/app.sqlit
 Row{id: 1, name: "Ritchie", owner: .s1, school: .sch1, tag: .gamma, value: 909}
 ```
 
+**The store is create-empty (storage-generalization §8.5, landed I5).** Declare
+is DDL-from-metadata and nothing else: the wire's `declare` op
+(`internal/dbproto`'s `OpDeclare`) carries the schema metadata — the table's
+name and typed fields — and the child emits idempotent `CREATE TABLE IF NOT
+EXISTS` DDL from it. There is no demo table, no hidden seed, no init-time rows:
+a fresh mapped store holds exactly the rows the app has written. The row above
+exists because the app wrote it first — through `belay new --seed`'s demo seed
+route or through an insert route of its own, both ordinary Belay writes through
+the real identity/write path. A store no app has written reads as the honest
+missing (`LookupError.missing`), never a demo row: **the only seeding is app
+source.** (The sandbox tier keeps its deterministic demo fixture — language
+behavior; the child tier is create-empty by design.)
+
 **The seam.** `interp.RowStore` is the interface the gym holds. It owns the
 nine verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
 `insert_for`, `update_for`, `delete_for`) and the scope semantics with them:
@@ -4529,8 +4542,13 @@ door. The full audit surface and the deployment checklist are in
 `docs/DATA-PLANE-AUDIT.md`.
 
 **Multi-dialect position: the Postgres engine is landed (pack-ization
-increments 1–7).** SQLite is the bundled default engine; Postgres is the
-pack-shipped alternative behind the same `RowStore` protocol. The verbs stay
+increments 1–7).** SQLite is the bundled **reference** engine (`belay-db` the
+reference child); Postgres is the pack-shipped alternative behind the same
+`RowStore` protocol — and there is **no default engine** (storage-
+generalization ruling 6): a db foreign the program actually *maps* must declare
+its engine with the `engine:` clause, and one with no clause refuses at the
+run/serve doors with `E_ENGINE_UNDECLARED` before any child spawns (the corpus
+record `testdata/redteam/st2_engine_undeclared/` pins the refusal). The verbs stay
 the language surface — nothing above the seam changes when the engine does.
 The full story:
 
@@ -4573,13 +4591,20 @@ The full story:
    expected dialect-specific field, the child-side `sql` diagnostic text, is
    deleted before compare).
 
-4. **The shared-table model.** One `students` table carries `owner` and
-   `school` scope columns beside a JSONB `fields` column — the scope is a
-   filter over rows, not a namespace, and the anti-oracle is a predicate, so
-   the RowStore parity matrix is meaningful byte-for-byte. The child owns the
-   DDL idempotently at init (the `ensureCreatedAt` idiom, no migrations
-   framework); the child's `binary_sha256` pin is the trust boundary for a
-   schema, because the child is the only process that sees SQL.
+4. **The shared-table model, DDL from the declare op.** One table carries the
+   `owner` and `school` scope columns beside a JSONB `fields` column — the
+   scope is a filter over rows, not a namespace, and the anti-oracle is a
+   predicate, so the RowStore parity matrix is meaningful byte-for-byte. The
+   child owns the DDL idempotently, and the ONLY DDL path is the declare op:
+   the wire's `declare` (`OpDeclare`) carries the `SchemaMeta` — table name +
+   typed fields — and the child emits `CREATE TABLE IF NOT EXISTS` from it
+   (the `ensureCreatedAt` idiom, no migrations framework). The child's table
+   registry starts EMPTY at startup, and its allowlist refuses any op naming a
+   table no declare op named (the child-side face of declare-first). A
+   declared table starts EMPTY — no demo rows, no seed: declare is
+   create-empty, and the only seeding is app source (§8.5). The child's
+   `binary_sha256` pin is the trust boundary for a schema, because the child
+   is the only process that sees SQL.
 
 5. **The DSN is a sealed-store secret, not a flag.** The connection string is
    a `Secret<String>` under the fixed, engine-derived name **`postgres.dsn`**,
@@ -5013,6 +5038,25 @@ Principal<Student, Write> # the handler's write authority
   on a read scope is `E_SCOPE`.
 - `identity.verify_csrf(session, token)` returns
   `Result<Session<R, Write>, AuthError>`; a mismatch is `AuthError.csrf`.
+- **Session variance at the identity-method dispatch (the storage-arc I5
+  amendment).** The identity methods (`login`/`bind`/`principal`/`logout`/
+  `verify_csrf`) accept a session argument of ANY `Session<State>`: at that
+  dispatch the checker skips the exact-state flow check when both sides are
+  Session-headed. The runtime always accepted this — `argSession` binds any
+  `SessionValue`, the route binder treats the declared state as a static
+  contract on what the body may do (the store still owns the role), and the
+  compiled tier's `verify_csrf` checks only the session tag + token — so the
+  checker being stricter than the runtime was an inconsistency, struck
+  2026-12-22. The reason the rule must exist: the elevation idiom
+  (`public` route + `Session<Guest>` + `IdentityCapability` + `verify_csrf`,
+  the login-template shape) needs a session that the route's declared state
+  does not pin — a `Session<Guest>` route parameter binds the LIVE session when
+  the cookie resolved. This is variance for the identity session parameter
+  ONLY, not general session covariance: a non-Session argument is still
+  `E_TYPE`, and route params / let boundaries elsewhere still flow-check exact
+  states. Pinned by `check/identity_test.go`'s
+  `TestVerifyCsrfAcceptsAnySessionState` /
+  `TestIdentitySessionArgumentStillRefusesNonSession`.
 - The write bit is the CSRF-relevant authority: a state-changing handler cannot
   obtain write authority without the core's transition.
 

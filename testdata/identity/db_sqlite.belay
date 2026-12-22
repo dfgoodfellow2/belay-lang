@@ -9,11 +9,14 @@ module db_sqlite exposing ()
 # This fixture targets the DEMO world on purpose: `--as` is a demo-only test
 # harness affordance, and it is the deterministic way to bind a Principal at
 # the CLI without a socket. Project-world scoped routes over real data are
-# exercised at the interpreter level until RUN-4 wires go.sqlite into serve.
+# exercised over the socket by serve_db.belay (RUN-4) and serve_project_db.belay
+# (RUN-5).
 #
-# Rows are db-owned opaque values. There is deliberately no in-language Row
-# constructor: a program can read, update, or delete an existing row, but it
-# cannot fabricate one. An insert verb is a named future extension.
+# A declared table starts EMPTY (storage-generalization ruling 5): the child
+# seeds NOTHING at declare, and the only seed is the app's own inserts.
+# `POST /student/seed` inserts the four demo rows as Belay SOURCE through the
+# real identity/write path — the numbers came through the belt, never from a
+# hidden INSERT (demo values only, never a credential or a secret).
 
 role Student
 scope Student(id: Int) for Student
@@ -26,6 +29,21 @@ rows Students {
 foreign trusted go.sqlite
   (op: String) -> Row
   engine: go.sqlite
+
+# The app-source seed (the same shape `belay new --seed` emits). The declared
+# Rows schema IS the memberwise Row constructor, so the inserts are ordinary
+# checked source: the store stamps id, owner, and created_at from the calling
+# principal's write scope. Running the route twice adds another batch.
+route POST /student/seed
+  (p: Principal<Student, Write>) -> Int
+{
+  let s = Students.scoped(p)
+  let _ = s.insert(Students(name: "Ada", value: 10))
+  let _ = s.insert(Students(name: "Babbage", value: 20))
+  let _ = s.insert(Students(name: "Curie", value: 30))
+  let _ = s.insert(Students(name: "Dijkstra", value: 40))
+  s.count()
+}
 
 route POST /student/:id/report
   (p: Principal<Student, Write>, db: DbCapability, id: Int) -> Result<Row, LookupError>

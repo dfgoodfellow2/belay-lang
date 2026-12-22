@@ -14,7 +14,6 @@ import (
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
-	"github.com/belay-lang/belay/interp"
 )
 
 // buildBelayDBPG builds the belay-db-pg binary for the startup-refusal tests.
@@ -360,37 +359,42 @@ func TestSQLShapesUsePlaceholders(t *testing.T) {
 	}
 }
 
-// TestSeedParityWithInterp pins the deterministic seed machinery
-// byte-for-byte against the reference: the IDOR map and the mix permutation
-// must agree with interp.OwnerOrg, so a seeded Postgres reproduces
-// ScratchDB's rows exactly.
-func TestSeedParityWithInterp(t *testing.T) {
-	for id := int64(-1); id <= 12; id++ {
-		owner, org := ownerOrg(id)
-		wantOwner, wantOrg := interp.OwnerOrg(id)
-		if owner != wantOwner || org != wantOrg {
-			t.Fatalf("ownerOrg(%d) = (%q, %q), want (%q, %q)", id, owner, org, wantOwner, wantOrg)
+// TestSeedParityWithInterp is GONE (storage-generalization I5, ruling 5): the
+// seed machinery it pinned — ownerOrg, mix, seedFields — died with the
+// child-side demo seed. A declared table starts EMPTY; parity between the
+// engines is pinned on the EMPTY store by the parity harness, and on
+// app-seeded rows through the parity fixtures' own inserts.
+
+// TestTableNameInjectionRefused pins the wire-level face of the identifier
+// allowlist (§11.5) in-process with no database (a nil *pgxpool.Pool — the
+// refusal must fire before any SQL): a table name carrying a quote or a
+// space — the injection shapes — is refused on BOTH the declare op (the
+// metadata's table never reaches the derived DDL) and the CRUD dispatch (the
+// selector never reaches the interpolated query). The compiler cannot produce
+// such a name (dbSchemaMeta lowercases the declared schema name; the parser
+// constrains identifiers), so this is the child's own trust boundary speaking
+// — the same refusal text dbproto_test pins, byte-identical with the twin.
+func TestTableNameInjectionRefused(t *testing.T) {
+	// nil pool: anything that reached SQL would panic; the identifier gate
+	// must fire before that for every op this test sends.
+	respond := func(req dbproto.Request) dbproto.Response {
+		return dispatch(context.Background(), nil, req, dataPlane{})
+	}
+	for _, bad := range []string{`notes"`, "notes drop", "notes;drop", "notes'"} {
+		decl := respond(dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+			Table:  bad,
+			Fields: []dbproto.FieldMeta{{Name: "body", Type: "String"}},
+		}})
+		if decl.OK || !strings.Contains(decl.Error, "is not a legal identifier") {
+			t.Fatalf("declare %q = %+v, want the identifier refusal", bad, decl)
 		}
-	}
-	// mix is a pure permutation: same input, same output, across both twins.
-	if mix(42) != mix(42) {
-		t.Fatal("mix is not deterministic")
-	}
-	// The seed fields are tagged values with exactly the demo shape.
-	fields := seedFields(7, 3)
-	if len(fields) != 3 {
-		t.Fatalf("seedFields = %d entries, want name/tag/value", len(fields))
-	}
-	for _, key := range []string{"name", "tag", "value"} {
-		if _, ok := fields[key]; !ok {
-			t.Fatalf("seedFields missing %q", key)
+		// The refused declare registered NOTHING, and the CRUD dispatch's
+		// selector gate fires before the allowlist — the identifier refusal,
+		// over a nil pool, before any SQL.
+		rows := respond(dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}})
+		if rows.OK || !strings.Contains(rows.Error, "is not a legal identifier") {
+			t.Fatalf("rows_for %q = %+v, want the identifier refusal", bad, rows)
 		}
-	}
-	if fields["value"].I == nil {
-		t.Fatalf("seed value = %+v, want an Int", fields["value"])
-	}
-	if fields["tag"].A == nil || !strings.HasPrefix(*fields["tag"].A, ".") {
-		t.Fatalf("seed tag = %+v, want a leading-dot atom", fields["tag"])
 	}
 }
 
@@ -656,7 +660,8 @@ func TestScopedSQLShapes(t *testing.T) {
 	if got := deleteSQLText(demoTable, "org = $1"); got != "DELETE FROM students WHERE id = $1 AND org = $2" {
 		t.Fatalf("delete_for sql = %q", got)
 	}
-	// insert_for: the same shape the seed stamps ids through.
+	// insert_for: the same shape an app's insert stamps ids through (the
+	// child-side demo seed is GONE — storage-generalization I5, ruling 5).
 	for _, want := range []string{
 		"INSERT INTO students (id, owner, org, fields, created_at)",
 		"VALUES ($1, $2, $3, $4::jsonb, $5)",

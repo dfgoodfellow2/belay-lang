@@ -9,7 +9,7 @@ This block is the **definition of green**. When a lane says "green", it means th
 1. **`go build ./...`** — the whole module compiles. First, because it is the cheapest total check.
 2. **`go test -count=1 -timeout 30m ./...`** — every package test. The `-timeout 30m` matters: the C backend's tests (ASan harnesses, differential parity, the compile tier) are slow and will exceed Go's default 10m timeout on a cold cache. This rung *includes* the drift pins and the generated-doc parity tests.
 3. **`go vet ./...`** — the static-analysis pass.
-4. **`go run ./cmd/belay test`** — the red-team corpus, **164/164 pinned verdicts** (the count grows; the README and this block state it, and they must agree — pinned by `cmd/belay/corpus_count_pin_test.go`, which re-counts the sidecars and refuses doc drift). The corpus is the verdict oracle: every fixture carries a human-owned `.belay.expect` sidecar pinning its verdict, so a verdict change is a hard failure, not a warning.
+4. **`go run ./cmd/belay test`** — the red-team corpus, **166/166 pinned verdicts** (the count grows; the README and this block state it, and they must agree — pinned by `cmd/belay/corpus_count_pin_test.go`, which re-counts the sidecars and refuses doc drift). The corpus is the verdict oracle: every fixture carries a human-owned `.belay.expect` sidecar pinning its verdict, so a verdict change is a hard failure, not a warning.
 5. **`go run ./sitegen`** — the site builds clean and `public/llms.txt` emits (a docs/drift failure fails the build, never publishes a stale page).
 
 ## The full-suite rule (shared-surface increments)

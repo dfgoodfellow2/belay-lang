@@ -9,6 +9,12 @@ module serve_project_db exposing ()
 # The login route uses the gym's seeded identity in this world; mapping the
 # audited `go.sqlite` foreign selects real SQL behind the unchanged db verbs.
 # The `.belay-audit` pin is written by the test helper from this declaration.
+#
+# A declared table starts EMPTY (storage-generalization ruling 5), so the demo
+# rows enter through `POST /student/seed` — app source through the real
+# identity/write path. The seed's `Principal<Student, Write>` needs a
+# CSRF-verified write session, so `POST /csrf` elevates the fresh login
+# session with the documented test-tier token first.
 
 role Student
 scope Student(id: Int) for Student
@@ -39,6 +45,36 @@ route POST /login public
     when ok(p) { identity.login(p) }
     when err(e) { Result.err(e) }
   }
+}
+
+# The test-tier CSRF elevation. A fresh login session is READ-only, and a
+# state-changing route's `Principal<Student, Write>` is minted ONLY from a
+# CSRF-verified session — so the elevation rides the login template's shape
+# (`public`, a `Session<Guest>` parameter, the Identity source) with the core's
+# CSRF transition in the body. `verify_csrf` accepts the literal demo token
+# `demo-csrf-<subject>` (here `demo-csrf-s1`) and returns the session with its
+# write bit set; without a live session the core answers AuthError.denied. The
+# demo spelling is a documented test convenience — a production program
+# derives the token from `go.auth_core` and never accepts `demo-csrf-*`.
+route POST /csrf public
+  (session: Session<Guest>, token: Tainted<String>,
+   identity: IdentityCapability) -> Result<Session<R, Write>, AuthError>
+{
+  identity.verify_csrf(session, token)
+}
+
+# The app-source seed (the same shape `belay new --seed` emits): the store
+# stamps id, owner, and created_at from the calling principal's write scope.
+# Running the route twice adds another batch.
+route POST /student/seed
+  (p: Principal<Student, Write>) -> Int
+{
+  let s = Students.scoped(p)
+  let _ = s.insert(Students(name: "Ada", value: 10))
+  let _ = s.insert(Students(name: "Babbage", value: 20))
+  let _ = s.insert(Students(name: "Curie", value: 30))
+  let _ = s.insert(Students(name: "Dijkstra", value: 40))
+  s.count()
 }
 
 route GET /student/:id/report

@@ -146,8 +146,11 @@ func TestSQLiteAggregateParity(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 			g := sqliteGym(t, dbPath)
 			defer g.Close()
-			scratch := NewScratchDB(1)
-			scratch.Materialize(declaredRowsSchemas())
+			seedSQLiteForeign(t, g)
+			// The scratch fixture mirrors the app-seeded state (I5, ruling 5):
+			// the determinism rows are gone, the same app rows go in through
+			// InsertFor, so the differential compares the same row surface.
+			scratch := appSeededScratch()
 			p := bindPrincipal(t, g, email)
 			sv := g.scopeFromPrincipal(p)
 			for _, op := range []string{"sum", "avg", "min", "max"} {
@@ -157,7 +160,12 @@ func TestSQLiteAggregateParity(t *testing.T) {
 					t.Fatalf("%s(.value): sqlite (%d,%v) != scratch (%d,%v)", op, got, gs, want, ws)
 				}
 			}
-			if _, s := g.db.AggregateFor(studentsTable, sv, g.nowMillis(), "sum", "name"); s != AggBadField {
+			// The bad-field probe needs a scope that sees rows: the app-seeded
+			// rows carry no org (students have none), so the teacher's set is
+			// legitimately empty (AggEmpty); admin sees all five rows, whose
+			// `name` is a String, so the fold refuses with AggBadField.
+			admin := bindPrincipal(t, g, "admin@demo.belay")
+			if _, s := g.db.AggregateFor(studentsTable, g.scopeFromPrincipal(admin), g.nowMillis(), "sum", "name"); s != AggBadField {
 				t.Fatalf("sqlite sum(.name) status = %v, want AggBadField", s)
 			}
 			expired := PrincipalValue{Role: "Student", User: p.User, ExpiresAt: 1}

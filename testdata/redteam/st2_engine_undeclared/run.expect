@@ -1,0 +1,1 @@
+{"tool":"run","expect":"E_ENGINE_UNDECLARED","args":["--foreign","go.sqlite=./belay-db","--db-path","{TMP}/st2_engine_undeclared.sqlite"]}

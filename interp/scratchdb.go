@@ -8,13 +8,14 @@ package interp
 // (the gym's dbTableFor), never a guessed built-in table.
 //
 // Every materialized table carries the same deterministic demo permutation the
-// sandbox has always answered (the I1 preserved decision: the seed rides
-// declared tables until I4 moves it behind the scaffold boundary). Every value
-// is a pure function of (seed, id, field), so the same seed is byte-identical
+// sandbox has always answered (the I1 preserved decision). Every value is a
+// pure function of (seed, id, field), so the same seed is byte-identical
 // across platforms and every run; a different seed means different values.
-// This seed is a DETERMINISM-ONLY TEST FIXTURE, not a contract: I4 replaces it
-// with scaffold-owned seed inserts executed through the real identity/write
-// path (ruling 5).
+// This seed is the SANDBOX TIER's determinism fixture, not a contract: the
+// foreign engines' hidden seed is gone (storage-generalization ruling 5 — a
+// declared child table starts EMPTY and is fed by scaffold `--seed` inserts or
+// the app's own writes), while the sandbox keeps its fixture so sandbox runs
+// stay byte-reproducible without a seeding step.
 //
 // M36b's deterministic OWNERSHIP map is unchanged. The map is fixed by id (not
 // seed-derived), so two runs with different seeds still agree on who owns row
@@ -30,8 +31,9 @@ import (
 	"github.com/belay-lang/belay/construct"
 )
 
-// ScratchRows is the number of rows in the demo seed each materialized table
-// starts with (until I4 the seed rides declared tables). row(id) accepts ids
+// ScratchRows is the number of rows in the sandbox's determinism demo seed
+// (the fixture ScratchDB keeps under ruling 5; the foreign children seed
+// NOTHING at declare). row(id) accepts ids
 // in [1, ScratchRows]; count() reports this value for a fresh table.
 const ScratchRows = 10
 
@@ -86,9 +88,9 @@ func (d *ScratchDB) Materialize(schemas map[string]*construct.RowsSchema) {
 	}
 }
 
-// DemoTable materializes one demo-seeded table: the determinism-only test
-// fixture the storage arc keeps until I4 moves the seed behind the scaffold
-// boundary (ruling 5). Tests pin the permutation through it; production runs
+// DemoTable materializes one demo-seeded table: the sandbox tier's determinism
+// fixture (ScratchDB keeps it under ruling 5; the foreign children start every
+// declared table EMPTY). Tests pin the permutation through it; production runs
 // materialize only declared schemas (Materialize).
 func (d *ScratchDB) DemoTable(name string) { d.materialize(strings.ToLower(name)) }
 
@@ -178,8 +180,8 @@ func (d *ScratchDB) Row(table string, id int64) (*RowValue, bool) {
 }
 
 // seedRow builds one demo row for (seed, id): the splitmix64 permutation, the
-// same shapes the sqlite child's initSchema seeds (until I4 the seed rides
-// declared tables on every engine).
+// sandbox tier's own fixture — the foreign children seed nothing at declare
+// (ruling 5), so no cross-engine parity is claimed for these values.
 func (d *ScratchDB) seedRow(seed uint64, id int64) *RowValue {
 	n := uint64(id)
 	name := scratchNames[(mix(seed^n^0x6e616d65)>>33)%uint64(len(scratchNames))]

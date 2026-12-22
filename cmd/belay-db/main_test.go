@@ -18,9 +18,9 @@ import (
 
 // declareStudents declares the demo-table name through the wire
 // (storage-generalization I3: the child's registry starts EMPTY — the declare
-// op is the only DDL path, and the demo seed rides the declared table). The
-// CRUD tests declare first, so the seeded permutation their counts rely on
-// exists; a test that wants an empty registry simply does not call it.
+// op is the only DDL path). The declared table is created EMPTY
+// (storage-generalization I5, ruling 5): declare = create-empty ONLY, so a
+// test that wants rows seeds them itself through seedRows.
 func (p *dbProc) declareStudents(t *testing.T) {
 	t.Helper()
 	if resp := p.send(t, dbproto.Request{ID: 0, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
@@ -28,9 +28,25 @@ func (p *dbProc) declareStudents(t *testing.T) {
 	}
 }
 
-// demoSchemaMeta is the declare metadata for the demo-table name: the seeded
-// permutation's field surface (name/tag/value), the same shapes initSchema
-// inserts.
+// seedRows inserts n rows through the wire's insert_for op with a Write scope
+// for owner — the same op an app's `db.insert_for` verb rides, so the seed is
+// app source through the real identity/write path (storage-generalization I5,
+// ruling 5: the child-side hidden demo seed is GONE; a declared table starts
+// EMPTY). fieldsFor builds row i's record; ids are stamped MAX(id)+1 and
+// owner/org are stamped from the VERIFIED scope, exactly as the store does.
+func (p *dbProc) seedRows(t *testing.T, table, owner string, n int, fieldsFor func(i int) map[string]dbproto.Value) {
+	t.Helper()
+	scope := &dbproto.Scope{Kind: "Student", Owner: owner, Org: "sch1", Write: true}
+	for i := 0; i < n; i++ {
+		resp := p.send(t, dbproto.Request{ID: 1000 + int64(i), Op: dbproto.OpInsertFor, Table: table, Scope: scope, Row: fieldsFor(i)})
+		if !resp.OK || resp.Denied {
+			t.Fatalf("seed insert %d = %+v, want OK", i+1, resp)
+		}
+	}
+}
+
+// demoSchemaMeta is the declare metadata for the demo-table name: the demo
+// row surface (name/tag/value), the shapes the tests seed through insert_for.
 func demoSchemaMeta() *dbproto.SchemaMeta {
 	return &dbproto.SchemaMeta{
 		Table: demoTable,
@@ -50,7 +66,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 	bin := buildBelayDB(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 
-	cmd := exec.Command(bin, "--db", dbPath, "--seed", "1")
+	cmd := exec.Command(bin, "--db", dbPath)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +100,21 @@ func TestRowsForPushdownSQL(t *testing.T) {
 	}
 	if resp := send(dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
+
+	// Declare = create-empty (I5, ruling 5): the test seeds s1's four rows
+	// through the same insert_for op the app's verb rides.
+	for i := 0; i < 4; i++ {
+		ins := send(dbproto.Request{
+			ID:    20 + int64(i),
+			Op:    dbproto.OpInsertFor,
+			Table: demoTable,
+			Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+			Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))},
+		})
+		if !ins.OK || ins.Denied {
+			t.Fatalf("seed insert %d = %+v, want OK", i+1, ins)
+		}
 	}
 
 	resp := send(dbproto.Request{
@@ -148,7 +179,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 func TestScopedUpdateSQL(t *testing.T) {
 	bin := buildBelayDB(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
-	cmd := exec.Command(bin, "--db", dbPath, "--seed", "1")
+	cmd := exec.Command(bin, "--db", dbPath)
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	var stderr bytes.Buffer
@@ -169,6 +200,25 @@ func TestScopedUpdateSQL(t *testing.T) {
 	}
 	if !dresp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, dresp)
+	}
+
+	// Declare = create-empty (I5, ruling 5): seed row 1 through insert_for so
+	// the update has a row to address.
+	if err := enc.Encode(dbproto.Request{
+		ID:    10,
+		Op:    dbproto.OpInsertFor,
+		Table: demoTable,
+		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var iresp dbproto.Response
+	if err := dec.Decode(&iresp); err != nil {
+		t.Fatalf("decode seed insert: %v (stderr %q)", err, stderr.String())
+	}
+	if !iresp.OK || iresp.Denied {
+		t.Fatalf("seed insert = %+v, want OK", iresp)
 	}
 
 	if err := enc.Encode(dbproto.Request{
@@ -241,7 +291,7 @@ func startTestDB(t *testing.T, bin, dbPath string, extra ...string) *dbProc {
 // passing the flag, which is exactly how the interpreter opts in.
 func startTestDBEnv(t *testing.T, bin, dbPath string, env []string, extra ...string) *dbProc {
 	t.Helper()
-	args := append([]string{"--db", dbPath, "--seed", "1"}, extra...)
+	args := append([]string{"--db", dbPath}, extra...)
 	cmd := exec.Command(bin, args...)
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
@@ -336,6 +386,15 @@ func TestRawOpsRequireAdmin(t *testing.T) {
 	if resp := plain.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
 	}
+	// Declare = create-empty (I5, ruling 5): the seed rides insert_for —
+	// the old hidden demo arithmetic (4 rows owned by s1, 6 by s2) rebuilt
+	// through the real write path, so the counts below stay honest.
+	plain.seedRows(t, demoTable, "s1", 4, func(i int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))}
+	})
+	plain.seedRows(t, demoTable, "s2", 6, func(i int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Babbage"), "tag": dbproto.NewAtom(".beta"), "value": dbproto.NewInt(int64(100 + i))}
+	})
 	for _, op := range []string{"row", "rows", "count"} {
 		resp := plain.send(t, dbproto.Request{ID: 3, Op: op, Table: demoTable, RowID: 1})
 		if resp.OK || !strings.Contains(resp.Error, "--admin") {
@@ -376,6 +435,14 @@ func TestRawOpsAdminEnvOptIn(t *testing.T) {
 	if resp := on.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
 	}
+	// Declare = create-empty (I5, ruling 5): seed through insert_for — 4 rows
+	// owned by s1, 6 by s2 — so the raw surface has rows to answer with.
+	on.seedRows(t, demoTable, "s1", 4, func(i int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))}
+	})
+	on.seedRows(t, demoTable, "s2", 6, func(i int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Babbage"), "tag": dbproto.NewAtom(".beta"), "value": dbproto.NewInt(int64(100 + i))}
+	})
 	if resp := on.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRows, Table: demoTable}); !resp.OK || len(resp.Rows) != 10 {
 		t.Fatalf("BELAY_DB_ADMIN=1 rows = %+v, want 10 rows", resp)
 	}
@@ -443,6 +510,11 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
 	}
+	// Declare = create-empty (I5, ruling 5): seed the row the merge addresses,
+	// with all three fields so the partial update has something to preserve.
+	p.seedRows(t, demoTable, "s1", 1, func(int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)}
+	})
 
 	scope := &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
 	before := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: scope, RowID: 1})
@@ -487,7 +559,7 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 // --clock-ms/--admin. The tier travels as BELAY_DB_TIER.
 func startTestDBKey(t *testing.T, bin, dbPath string, key []byte, extra ...string) *dbProc {
 	t.Helper()
-	args := append([]string{"--db", dbPath, "--seed", "1"}, extra...)
+	args := append([]string{"--db", dbPath}, extra...)
 	cmd := exec.Command(bin, args...)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -577,6 +649,25 @@ func TestAttestedScopeVerification(t *testing.T) {
 	// is declared through the same MAC'd op stream before any CRUD rides it.
 	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
+	// Declare = create-empty (I5, ruling 5): the seed rides insert_for under a
+	// MAC'd v2 Write claim — the same path the app's verb uses at an attested
+	// foreign — so s1's four rows exist for the read claim below.
+	writeClaim, err := attestedScope(t, key, "Student", "s1", "", demoTable, true, expires)
+	if err != nil {
+		t.Fatalf("sign write scope: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		ins := p.send(t, dbproto.Request{
+			ID:    20 + int64(i),
+			Op:    dbproto.OpInsertFor,
+			Table: demoTable,
+			Scope: writeClaim,
+			Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))},
+		})
+		if !ins.OK || ins.Denied {
+			t.Fatalf("seed insert %d = %+v, want OK", i+1, ins)
+		}
 	}
 
 	// A valid v2 claim: s1 sees its four rows over a verified MAC. The claim's
@@ -680,8 +771,25 @@ func TestSelectorMACBinding(t *testing.T) {
 	}
 
 	// A claim MAC-bound to `notes`: scoped hits on the minted table answer
-	// over the verified MAC (the declared table rides the demo seed in I1,
-	// so s1 sees its four rows there too).
+	// over the verified MAC (the table is EMPTY after its declare — I5,
+	// ruling 5 — so the test seeds s1's four rows through insert_for under a
+	// Write claim minted for the same table).
+	notesWrite, err := attestedScope(t, key, "Student", "s1", "", "notes", true, expires)
+	if err != nil {
+		t.Fatalf("sign notes write scope: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		ins := p.send(t, dbproto.Request{
+			ID:    30 + int64(i),
+			Op:    dbproto.OpInsertFor,
+			Table: "notes",
+			Scope: notesWrite,
+			Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "value": dbproto.NewInt(int64(10 * (i + 1)))},
+		})
+		if !ins.OK || ins.Denied {
+			t.Fatalf("notes seed insert %d = %+v, want OK", i+1, ins)
+		}
+	}
 	notesToken, err := attestedScope(t, key, "Student", "s1", "", "notes", false, expires)
 	if err != nil {
 		t.Fatalf("sign notes scope: %v", err)
@@ -743,7 +851,8 @@ func TestSelectorMACBinding(t *testing.T) {
 	}
 
 	// An undeclared-but-legal name is only reachable through a declare: after
-	// declaring `salaries`, its own minted token finally answers.
+	// declaring `salaries` and seeding it the same way, its own minted token
+	// finally answers.
 	if resp := p.send(t, dbproto.Request{ID: 10, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
 		Table: "salaries",
 		Fields: []dbproto.FieldMeta{
@@ -751,6 +860,22 @@ func TestSelectorMACBinding(t *testing.T) {
 		},
 	}}); !resp.OK {
 		t.Fatalf("declare salaries = %+v, want OK", resp)
+	}
+	salariesWrite, err := attestedScope(t, key, "Student", "s1", "", "salaries", true, expires)
+	if err != nil {
+		t.Fatalf("sign salaries write scope: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		ins := p.send(t, dbproto.Request{
+			ID:    40 + int64(i),
+			Op:    dbproto.OpInsertFor,
+			Table: "salaries",
+			Scope: salariesWrite,
+			Row:   map[string]dbproto.Value{"amount": dbproto.NewInt(int64(10 * (i + 1)))},
+		})
+		if !ins.OK || ins.Denied {
+			t.Fatalf("salaries seed insert %d = %+v, want OK", i+1, ins)
+		}
 	}
 	if resp := p.send(t, dbproto.Request{ID: 11, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("salaries-scoped rows_for = %+v, want 4 s1 rows on the now-declared table", resp)
@@ -765,6 +890,38 @@ func TestSelectorMACBinding(t *testing.T) {
 	}
 	if resp := p.send(t, dbproto.Request{ID: 12, Op: dbproto.OpRowsFor, Scope: demoToken}); resp.OK {
 		t.Fatalf("empty-selector rows_for = %+v, want the declare-first refusal", resp)
+	}
+}
+
+// TestTableNameInjectionRefused pins the wire-level face of the identifier
+// allowlist (§11.5): a table name carrying a quote or a space — the injection
+// shapes — is refused before any SQL, on BOTH the declare op (the metadata's
+// table never reaches the derived DDL) and the CRUD dispatch (the selector
+// never reaches the interpolated query). The compiler cannot produce such a
+// name (dbSchemaMeta lowercases the declared schema name; the parser
+// constrains identifiers), so this is the child's own trust boundary speaking
+// — the same refusal text dbproto_test pins, now over a live wire.
+func TestTableNameInjectionRefused(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpHealth}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+	for _, bad := range []string{`notes"`, "notes drop", "notes;drop", "notes'"} {
+		if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+			Table:  bad,
+			Fields: []dbproto.FieldMeta{{Name: "body", Type: "String"}},
+		}}); resp.OK || !strings.Contains(resp.Error, "is not a legal identifier") {
+			t.Fatalf("declare %q = %+v, want the identifier refusal", bad, resp)
+		}
+		// The refused declare registered NOTHING: the allowlist still starts
+		// empty for that name, so a CRUD op on it is undeclared, not resolved.
+		if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); resp.OK {
+			t.Fatalf("rows_for %q = %+v, want a refusal", bad, resp)
+		} else if !strings.Contains(resp.Error, "is not a legal identifier") {
+			t.Fatalf("rows_for %q error = %q, want the identifier refusal", bad, resp.Error)
+		}
 	}
 }
 
@@ -796,6 +953,11 @@ func TestLocalKeylessV1(t *testing.T) {
 	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
 	}
+	// Declare = create-empty (I5, ruling 5): the seed rides insert_for under
+	// the same v1 plain claim shape the read below uses.
+	p.seedRows(t, demoTable, "s1", 4, func(int) map[string]dbproto.Value {
+		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)}
+	})
 	v1 := &dbproto.Scope{Version: 1, Kind: "Student", Owner: "s1", ExpiresAt: 2, Now: 1}
 	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: demoTable, Scope: v1}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("local keyless v1 = %+v, want 4 s1 rows", resp)

@@ -6,7 +6,7 @@ human-owned `.belay.expect` sidecar pinning its verdict — a single fixture is
 root `check.expect`/`run.expect`/`proof.expect` sidecar selects the door — so
 a verdict change is a hard failure, not a warning
 ([gates.md](../../docs/agent/blocks/gates.md)). The corpus is the verdict
-oracle: **163/163 pinned verdicts** as of 2026-12-20, and the count grows only
+oracle: **166/166 pinned verdicts** as of 2026-12-22, and the count grows only
 deliberately (the doc counts are pinned by `cmd/belay/corpus_count_pin_test.go`).
 
 ## The `{TMP}` placeholder
@@ -44,6 +44,7 @@ sidecar while the path the gate sees is absolute on every host.
 | `r1_/r2_/r3b_*` | the report-chain / rows_since arc (FRICTION-1/2) | sealed enum code sets, the scoped range query `rows_since(t)`, the sealed-day `Set<Int>` field |
 | `rk1_*` | pass 11 collections (RK-1) | a Map keyed by a flat composite record upserts on the structural key at its sorted position |
 | `secret_*` | the SECRETS arc (SE-1/SE-2) | the leak spellings — print, render, return, error-embed, enum payload, composite carrier, route JSON — each refuses `E_SECRET_LEAK` at its own door arm |
+| `st1_`, `st2_*` | the storage arc (I5) | a declared field named `id` is `E_ROW_RESERVED` (ruling 2/3), and a mapped `go.sqlite` foreign with no `engine:` clause refuses `E_ENGINE_UNDECLARED` at the run door behind its birth-grant audit (ruling 6 — no default engine) |
 | `t1_/t2_/t3_/t4_*` | the transport / run / time arcs (T-1..T-4) | body schema taint, the Reply status surface, the pagination cap, and duration-literal sugar (pass 8 S5: year/month refused `E_PARSE`) |
 | `tp1_/tp2_*` | the trace-pin arc (TP-1/TP-2) | the committed record format and uncovered arms; the ensures failure and the replay divergence at run |
 | `trusted_*` | M22 fix 4 (the audited-foreigns gate) | a source-declared `foreign trusted` is refused `E_FOREIGN` — trust requires the human audit grant |

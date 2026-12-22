@@ -41,10 +41,13 @@
 // interpolation (dbproto's identifier pattern, §11.5 — the same refusal TEXT
 // as the twin, byte-for-byte, because the parity harness compares it).
 //
-// Tables: the child serves a BUILT-IN demo table (`students`) for the empty
-// selector plus every table the declare op names, exactly as the sqlite twin;
-// a declared table is created and seeded with the same deterministic demo
-// rows on its declare (the I1 shape; the seed becomes opt-in in I4). Declare
+// Tables: the child serves EXACTLY the tables its declare ops name
+// (storage-generalization I3, the sqlite twin's shape): the registry starts
+// EMPTY — there is no built-in demo table and no empty-selector default; a
+// CRUD op on an undeclared name refuses. A declared table is created EMPTY
+// (storage-generalization I5, ruling 5): the child-side demo seed is GONE —
+// the only seeding is the app's own inserts (the scaffold's `--seed` route is
+// app source through the real identity/write path). Declare
 // is ONCE, the metadata rides the MAC'd op stream after the handshake, and a
 // re-declaration is refused.
 //
@@ -54,7 +57,8 @@
 // wire, never in argv, never logged here; the secrets-store DELIVERY (the
 // interpreter emitting BELAY_DB_DSN from the unlocked store handle) is
 // pack-ization increment 4 — this child only reads the env, like
-// BELAY_DB_PATH/BELAY_DB_SEED already do for the sqlite twin.
+// BELAY_DB_PATH already does for the sqlite twin. (BELAY_DB_SEED died with
+// the child-side demo seed — storage-generalization I5, ruling 5.)
 //
 // Schema: the child owns the DDL, idempotently, at first connection (spec
 // §1.2, ruling 4.1 — shared-table + scope-columns, the same logical shape as
@@ -100,7 +104,7 @@
 // transaction, delete_for) with the belt on every read-back — and moves the
 // connection layer from a one-connection database/sql handle to the bounded
 // pgxpool (ruling 4.3): the poolConfig values are pinned by test, the
-// DDL/seed path runs once at startup on the pool, and every op thereafter
+// DDL path runs once at declare time on the pool, and every op thereafter
 // serves through the same pool. The op set is byte-for-byte the sqlite
 // twin's — there are no count_by children ops; the grouped folds are the
 // interpreter's, over rows_for. The live-Postgres tests (initSchema and the
@@ -130,37 +134,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// envSeed reads BELAY_DB_SEED, the transport the interpreter uses when the
-// child is launched through the Landlock shim (which drops argv beyond the
-// shim's own arguments). An unparseable value falls back to 1. Identical to
-// the sqlite twin, so the same seed value reproduces the same rows on both
-// engines.
-func envSeed() int64 {
-	if raw := os.Getenv("BELAY_DB_SEED"); raw != "" {
-		var n int64
-		if _, err := fmt.Sscan(raw, &n); err == nil {
-			return n
-		}
-	}
-	return 1
-}
+// envSeed is GONE (storage-generalization I5, ruling 5): the child-side demo
+// seed died with the increment, so BELAY_DB_SEED has no reader here and the
+// --seed flag no longer exists.
 
 // demoTable is the pre-I3 built-in table name. It is kept ONLY as the
-// seeded permutation's doc anchor: the startup demo table is GONE
+// test suite's declared-table anchor: the startup demo table is GONE
 // (storage-generalization I3) — the registry starts EMPTY, the empty selector
-// refuses as undeclared, and a declared table is created and seeded by its
-// declare op. No op resolves a table the registry never declared. The name
-// stays the sqlite twin's, so the parity matrix's selector semantics are
-// identical across dialects.
+// refuses as undeclared, and a declared table is created EMPTY (I5, ruling 5
+// — the app seeds itself) by its declare op. No op resolves a table the
+// registry never declared. The name stays the sqlite twin's, so the parity
+// matrix's selector semantics are identical across dialects.
 const demoTable = "students"
 
 // createTableSQL is the deterministic, documented DDL a child derives for a
 // table (§11.4), the Postgres dialect of the sqlite twin's derivation: id is
 // BIGSERIAL (the sequence default exists so a future writer can use it, but
 // this child stamps ids itself), the tenancy columns are real columns, and
-// the declared fields live in the JSONB fields blob exactly as the seed
-// does. `table` has already passed the identifier allowlist by the time this
-// string is built, which is what makes the interpolation safe (§11.5).
+// the declared fields live in the JSONB fields blob exactly as an inserted
+// row does. `table` has already passed the identifier allowlist by the time
+// this string is built, which is what makes the interpolation safe (§11.5).
 func createTableSQL(table string) string {
 	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 	id         BIGSERIAL PRIMARY KEY,
@@ -178,56 +171,12 @@ func createdAtColumnSQL(table string) string {
 	return "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0"
 }
 
-// insertSQLFor is the one row-insert shape the child performs, per table: the
-// deterministic seed stamps explicit ids through it, and insert_for stamps
-// the verified scope's identity through the same shape. Every value is a $n
-// bind; the fields record crosses as the ::jsonb cast of a bound string,
+// insertSQLFor is the one row-insert shape the child performs, per table:
+// insert_for stamps the verified scope's identity through it. Every value is
+// a $n bind; the fields record crosses as the ::jsonb cast of a bound string,
 // never interpolated. `table` is allowlist-vetted by every caller.
 func insertSQLFor(table string) string {
 	return "INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES ($1, $2, $3, $4::jsonb, $5)"
-}
-
-var scratchNames = []string{
-	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
-	"Grace", "Hopper", "Lovelace", "Noether", "Ritchie", "Turing",
-}
-
-var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
-
-// ownerOrg is the deterministic IDOR map, byte-for-byte the same as
-// interp.OwnerOrg (and cmd/belay-db's copy): s1 owns 1-4 (sch1), s2 owns
-// 5-8 (sch1) and 9-10 (sch2). main_test.go asserts the parity against
-// interp.OwnerOrg directly, so the two engines seed the same rows.
-func ownerOrg(id int64) (owner, org string) {
-	switch {
-	case id >= 1 && id <= 4:
-		return "s1", "sch1"
-	case id >= 5 && id <= 8:
-		return "s2", "sch1"
-	case id >= 9 && id <= 10:
-		return "s2", "sch2"
-	}
-	return "", ""
-}
-
-// mix is the splitmix64 finalizer, the same permutation ScratchDB uses, so a
-// seeded Postgres database reproduces the sandbox rows exactly.
-func mix(x uint64) uint64 {
-	x += 0x9e3779b97f4a7c15
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	return x ^ (x >> 31)
-}
-
-// seedFields builds the three demo fields for one seeded row — the same
-// tagged-value construction the sqlite twin's initSchema performs, named once
-// here so the seed stays a single comparable block.
-func seedFields(seed, id int64) map[string]dbproto.Value {
-	return map[string]dbproto.Value{
-		"name":  dbproto.NewString(scratchNames[(mix(uint64(seed)^uint64(id)^0x6e616d65)>>33)%uint64(len(scratchNames))]),
-		"tag":   dbproto.NewAtom(scratchTags[(mix(uint64(seed)^uint64(id)^0x746167)>>33)%uint64(len(scratchTags))]),
-		"value": dbproto.NewInt(int64(mix(uint64(seed)^uint64(id)^0x76616c75) % 1000)),
-	}
 }
 
 // dataPlane is the foreign's declared trust configuration (TR-3), identical
@@ -235,15 +184,15 @@ func seedFields(seed, id int64) map[string]dbproto.Value {
 // is the verification key (attested only); clock is the foreign's
 // authoritative liveness clock in unix ms. A caller can never supply `now`
 // on the v2 wire. tables is the declared-table allowlist (the selector
-// resolves against it; declare registers into it); seed is the deterministic
-// demo seed a declared table is created with.
+// resolves against it; declare registers into it). There is no seed: the
+// child creates declared tables EMPTY (storage-generalization I5, ruling 5)
+// and the app's own inserts populate them.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
-	seed   int64
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -427,9 +376,9 @@ func tableOp(op string) bool {
 // the child validates every name and type itself, and the DDL is derived
 // deterministically from the metadata (createTableSQL). Declare-ONCE: the
 // registry takes the name exactly once, so a re-declaration — of the same
-// shape or a different one — is refused. The declared table is created and
-// seeded with the same deterministic demo rows as the built-in table (the
-// I1 shape; the seed becomes opt-in in I4).
+// shape or a different one — is refused. The declared table is created EMPTY
+// (storage-generalization I5, ruling 5 — the app seeds itself through its
+// own inserts).
 func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, dp dataPlane) dbproto.Response {
 	meta := req.Schema
 	if meta == nil {
@@ -444,7 +393,7 @@ func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response
 		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
 		return resp
 	}
-	if err := initSchema(ctx, pool, dp.seed, meta.Table); err != nil {
+	if err := initSchema(ctx, pool, meta.Table); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
@@ -485,7 +434,6 @@ func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 func main() {
 	fs := flag.NewFlagSet("belay-db-pg", flag.ContinueOnError)
 	dsnFlag := fs.String("dsn", os.Getenv("BELAY_DB_DSN"), "postgres connection string (defaults to BELAY_DB_DSN)")
-	seed := fs.Int64("seed", envSeed(), "seed for the demo rows created on an empty database")
 	admin := fs.Bool("admin", os.Getenv("BELAY_DB_ADMIN") == "1", "enable the unscoped raw row/rows/count ops in the LOCAL tier (the trusted interpreter sets BELAY_DB_ADMIN=1)")
 	deployment := fs.String("deployment", envOr("BELAY_DB_TIER", string(authcore.TierLocal)), "declared data tier: local | ci | shared (defaults to BELAY_DB_TIER, then local)")
 	keyFD := fs.Int("key-fd", envIntDefault("BELAY_DB_KEY_FD", authcore.SupervisorKeyFD), "supervisor key descriptor (attested tiers); -1 means unconfigured")
@@ -537,7 +485,7 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(), seed: *seed}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet()}
 
 	// Ruling 4.3: the small bounded pool. poolConfig is pure; NewWithConfig
 	// is where the child actually connects (and refuses loudly, exit 1, if
@@ -610,55 +558,25 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 	_ = w.Flush()
 }
 
-// initSchema creates one table idempotently and seeds it with the same ten
-// deterministic demo rows as the sqlite child (same ownerOrg/mix
-// permutation, same BELAY_DB_SEED) when it is empty, so a fresh Postgres
-// reproduces the sandbox rows byte-for-byte. It runs ONCE per table, at
-// declare time — the declare op is the ONLY DDL path (storage-generalization
-// I3: no startup demo table); the demo seed rides every declared table so a
-// declared schema reproduces the sandbox row surface (the seed becomes
-// opt-in in I4). pgx auto-caches statements, so the seed loop execs
-// directly — no explicit Prepare. `table` is allowlist-vetted by every caller.
-func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64, table string) error {
+// initSchema creates one table idempotently — and NOTHING else. It runs ONCE
+// per table, at declare time — the declare op is the ONLY DDL path
+// (storage-generalization I3: no startup demo table). The declared table
+// starts EMPTY (storage-generalization I5, ruling 5): the child-side demo
+// seed is GONE, so a fresh Postgres answers zero rows and every number a run
+// prints came through the belt — the scaffold's `--seed` route (app source
+// through the real identity/write path) or the app's own inserts.
+// pgx auto-caches statements, so nothing here needs an explicit Prepare.
+// `table` is allowlist-vetted by every caller.
+func initSchema(ctx context.Context, pool *pgxpool.Pool, table string) error {
 	if _, err := pool.Exec(ctx, createTableSQL(table)); err != nil {
 		return err
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2
 	// database has no column, so add it idempotently (a no-op on a fresh
 	// schema) and backfill rows that predate it with the migration wall
-	// time. A fresh database backfills nothing (no rows yet) and the seed
-	// inserts stamp each row explicitly below.
-	if err := ensureCreatedAt(ctx, pool, table); err != nil {
-		return err
-	}
-	var n int64
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
-		return err
-	}
-	if n != 0 {
-		return nil
-	}
-	// R2: the foreign stamps WALL time at insert (the gym's ScratchDB uses
-	// its logical clock). One stamp for the seed batch keeps the demo rows
-	// in a single creation window; the foreign's own clock is the authority.
-	createdAt := time.Now().UnixMilli()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	insertSQL := insertSQLFor(table)
-	for id := int64(1); id <= 10; id++ {
-		owner, org := ownerOrg(id)
-		raw, err := json.Marshal(seedFields(seed, id))
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, insertSQL, id, owner, org, string(raw), createdAt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	// time. A fresh database backfills nothing (no rows yet); inserts stamp
+	// their rows through insertFor.
+	return ensureCreatedAt(ctx, pool, table)
 }
 
 // ensureCreatedAt adds the R2 created_at column to a pre-existing table

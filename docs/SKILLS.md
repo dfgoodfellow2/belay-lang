@@ -265,6 +265,16 @@ constructor, so a program can read, update, or delete a row but cannot fabricate
 one. Empty sets are decided, not inherited: `sum` and `count` are `0`,
 `avg`/`min`/`max` are `err(LookupError.empty)`.
 
+**Where the rows come from.** The `demo` world answers through the sandboxed
+gym, whose declared tables carry a deterministic fixture so a snippet runs
+without a store. A production store is a declared `foreign trusted` with an
+`engine:` clause (`go.sqlite`, `go.postgres`) mapped at the run door, and its
+declared tables start **empty** — declare is create-empty, never a demo load.
+The only seeding is app source: `belay new --seed` appends a demo seed route
+whose inserts are ordinary Belay writes through the real identity path, and any
+other row is one your own route inserted. A fresh store therefore answers `0`
+to `count()` until the app has written; that is the honest empty, not a bug.
+
 ```belay
 role Student
 scope Student(id: Int) for Student
