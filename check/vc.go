@@ -1870,8 +1870,8 @@ type fnEnv struct {
 	// its guarantee is never assumed. A guarantee is proven per site and
 	// assumed where it is used.
 	provenEnsures map[*FnLike]map[string]bool
-	requires   []syntax.VerbInstance
-	ensures    []syntax.VerbInstance
+	requires      []syntax.VerbInstance
+	ensures       []syntax.VerbInstance
 	// requiresClaims and ensuresClaims are the compound Boolean contract lines
 	// (M20). They are translated through the claim grammar, with type
 	// parameters as fresh constants and the bounds' laws as assumptions.

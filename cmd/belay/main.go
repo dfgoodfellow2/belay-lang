@@ -139,7 +139,7 @@ Commands:
   secrets init|set|list|get|generate
                         the human's local secret store, sealed at rest;
                         the store is the human's; agents must never invoke
-                        `+"`secrets`"+` commands
+                        ` + "`secrets`" + ` commands
 
 A source-taking command names its sources explicitly; the argument - names
 standard input, deliberately — stdin is never read implicitly, so an

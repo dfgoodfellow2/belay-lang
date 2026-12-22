@@ -31,9 +31,9 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 			canaryNonce: bytes.Repeat([]byte{0x5A}, nonceLen),
 			canaryCT:    bytes.Repeat([]byte{0xC3}, canaryPlainLen+16),
 			entries: map[string]entry{
-				"api-key":    {nonce: bytes.Repeat([]byte{0x01}, nonceLen), ct: bytes.Repeat([]byte{0x11}, 40)},
+				"api-key":     {nonce: bytes.Repeat([]byte{0x01}, nonceLen), ct: bytes.Repeat([]byte{0x11}, 40)},
 				"db-password": {nonce: bytes.Repeat([]byte{0x02}, nonceLen), ct: bytes.Repeat([]byte{0x22}, 17)},
-				"z-token":    {nonce: bytes.Repeat([]byte{0x03}, nonceLen), ct: bytes.Repeat([]byte{0x33}, 48)},
+				"z-token":     {nonce: bytes.Repeat([]byte{0x03}, nonceLen), ct: bytes.Repeat([]byte{0x33}, 48)},
 			},
 		}
 		out := roundTrip(t, in)

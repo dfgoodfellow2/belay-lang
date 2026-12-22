@@ -271,7 +271,9 @@ func TestSecretsStoreInstallsAsSecretStore(t *testing.T) {
 	defer h.Close()
 	// The Handle satisfies the seam the harness provisions through; a
 	// deployment installs it with Gym.SetSecrets.
-	var store interface{ Lookup(name string) (string, bool) } = h
+	var store interface {
+		Lookup(name string) (string, bool)
+	} = h
 	got, ok := store.Lookup("api-key")
 	if !ok || got != "the-credential" {
 		t.Fatalf("Lookup through the seam = (%q, %v)", got, ok)

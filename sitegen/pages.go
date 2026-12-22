@@ -209,9 +209,9 @@ type blogPostMeta struct {
 // blogMeta keys the metadata by slug.
 var blogMeta = map[string]blogPostMeta{
 	"2026-12-20-launch": {
-		Slug:  "2026-12-20-launch",
-		Date:  "2026-12-20",
-		Title: "Belay is public — the first receipts are in.",
+		Slug:    "2026-12-20-launch",
+		Date:    "2026-12-20",
+		Title:   "Belay is public — the first receipts are in.",
 		Summary: "The flip (2026-12-19), the red team's three examples, the two onboarding tests (3/5 then 4/5), what landed on 2026-12-20, Rattle (released 2026-12-17) at a different layer, and the falsifiable thesis.",
 	},
 }
