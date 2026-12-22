@@ -163,6 +163,21 @@ the MAC-bound selector are the two halves of the same property: **tenancy and
 reach are both facts about the signed token, never about the unsigned
 request.**
 
+**The schema-metadata channel: a `declare` op inside the MAC'd op stream
+(RESOLVED by the owner, 2026-12-22).** The child learns the schema metadata —
+table names, field names/types, secrecy flags, and the reserved queryable
+flag — via a new `declare` op, authenticated like every op: it rides the
+MAC'd op stream after the handshake, and the same-UID threat model covers
+socket attackers. Declare-ONCE semantics: re-declaration is refused. The
+child's table-name allowlist is **exactly the declared names** — that is the
+SQL-injection defense of §11.5, since identifiers cannot be bind parameters.
+The DDL derivation from the metadata is **deterministic and DOCUMENTED in
+this note** (§3.1): the old `binary_sha256` pin covered fixed DDL;
+runtime-generated DDL is covered by the documented derivation + the MAC'd
+declare. This is not a CRUD op — the "no new CRUD ops" refusal (§4) stands
+for the sixteen-row vocabulary; `declare` is a separate, one-shot
+metadata op.
+
 ### 3.3 Tenancy auto-inject — the belt stays ONE audited path
 
 Every app-declared table gets `id / owner / org / created_at` **automatically**
@@ -203,8 +218,9 @@ open item, §8).
 - The four-copy problem collapses toward **one**: ScratchDB and the children
   stop *owning* a hardcoded table and start *materializing* whatever the
   program declared. The C ScratchDB twin (`runtime.c:2013-2059`) stays a
-  partial, interpreter-only test backend (§5: zero C work) — but its hardcoded
-  demo shape is no longer a *contract*, only a test convenience.
+  partial, interpreter-only test backend (§5: zero C *db-protocol* work) —
+  but its hardcoded demo shape is no longer a *contract*, only a test
+  convenience.
 - The seed's deterministic IDOR map (`s1`/`s2`, `sch1`/`sch2`) is a **demo
   fixture**, not a semantic: with org renames, the demo vocabulary becomes
   `.acme`-shaped (ruling 4), and it exists only when the scaffold asks for it.
@@ -231,10 +247,14 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   not add a version table, and does not give the child an up/down runner. The
   child's idempotent `CREATE TABLE IF NOT EXISTS` + additive column evolution
   (the `ensureCreatedAt` idiom, spec §1.2) remains the whole story.
-- **No compiled-tier work (zero C)** — the compiled tier speaks no dbproto;
-  the interpreter-only db boundary holds (§5). Nothing in this arc touches
-  `backend/runtime` beyond what the ScratchDB twin's *documentation* says
-  about it.
+- **No compiled-tier *db-protocol* work** — the compiled tier speaks no
+  dbproto; the interpreter-only db boundary holds (§5). Amended per the
+  owner's ruling of 2026-12-22 (§11.1/§11.2 RESOLVED): the full `org` rename
+  adds a small **MECHANICAL identity rename** in the C tier — the
+  `bel_rt_principal_school` attribute, the C role spelling, the mint banner,
+  and 4 backend test files — riding I1's rename window. No db-protocol
+  behavior in `backend/runtime` changes; the ScratchDB twin's *documentation*
+  statement stands.
 - **No new CRUD ops** — §3.2. One selector field on `Request`, not sixteen
   `*_table` op variants.
 - **No privileged default engine (ruling 6)** — SQLite is a pack like
@@ -266,11 +286,15 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   minimal band** — pack manifest + declaration handling; the engine registry
   already exists (it opened with the Postgres pack, `057ca67`). The fold rides
   the arc's already-mapped churn — incremental, not additive.
-- **Zero C work.** The compiled tier speaks no dbproto — interpreter-only db
-  today. The C ScratchDB twin is a **sync burden, not a parity gate**: no
-  parity cell can fail because the C rows lack tenancy columns, and this arc
-  does not close that gap — the interpreter-only db boundary stays named as
-  the compiled tier's honest limit.
+- **Zero C *db-protocol* work** (amended 2026-12-22, §11.1/§11.2 RESOLVED).
+  The compiled tier speaks no dbproto — interpreter-only db today. The C
+  ScratchDB twin is a **sync burden, not a parity gate**: no parity cell can
+  fail because the C rows lack tenancy columns, and this arc does not close
+  that gap — the interpreter-only db boundary stays named as the compiled
+  tier's honest limit. The full `org` rename adds a small MECHANICAL identity
+  rename (the `bel_rt_principal_school` → org attribute, the mint banner, 4
+  backend test files) riding I1 — that is identity-surface churn, not
+  db-protocol work.
 - **The sealed-at-rest chain (I6–I7, §9): ~300–500 LOC per child** (seal/
   open in the parameterized INSERT/SELECT bodies, key path, era tags)
   **+ ~300–500 LOC across checker/interp/metadata/lint for the `Secret<String>`
@@ -349,7 +373,7 @@ and I3's belt work shrinks to "already renamed".
   `<increment commit>`; land `<next>`." Each increment's report names the
   next increment's first file and its gate.
 
-### 7.1 I1 — wire + claim + the atomic org rename
+### 7.1 I1 — wire + claim + the atomic org rename (column, claim field, row key, Kind, C attribute)
 
 **Files (exact):**
 
@@ -357,13 +381,17 @@ and I3's belt work shrinks to "already renamed".
   to `Request`; rename `Scope.School` → `Scope.Org` (json `"org"`); add the
   schema-metadata message struct (`SchemaMeta{Table, Fields []FieldMeta,
   Secrecy map[string]bool, Queryable map[string]bool}`) and one new op
-  `OpDeclare = "declare"` (the transport §7.1 note). Comment the selector-is-
-  MAC-bound invariant.
+  `OpDeclare = "declare"` (the transport §7.1 note; RESOLVED 2026-12-22,
+  §11.4 — authenticated like every op in the MAC'd stream, **declare-ONCE:
+  re-declaration refused**, the child's table-name allowlist = exactly the
+  declared names). Comment the selector-is-MAC-bound invariant.
 - `authcore/claim.go` — `ScopeClaim.School` → `Org`; canonical TLV field
   `school` → `org`; add `table` to the fixed field order in both `Canonical`
-  and `ParseScopeClaim`; **decide + pin the claim-domain label** (see the
-  Review-findings FLAG: `scope/v1` → `scope/v2`, or an explicit "the MAC
-  field list IS the version, domain stays `scope/v1`, roundTrip enforces").
+  and `ParseScopeClaim`; **PIN the claim-domain bump `scope/v1` → `scope/v2`**
+  (RESOLVED 2026-12-22, §11.3 — the wire `Scope.Version` bumps in lockstep;
+  children refuse `scope/v1` claims at handshake by domain string, loudly);
+  rename the scope **Kind `School` → `Org`** in the `Canonical` switch
+  (RESOLVED 2026-12-22, §11.1/§11.2 — the Kind programs spell must be `Org`).
 - `cmd/belay-db/main.go` — parameterize every op→SQL body over the table
   (the 12 literal `students` sites: `tableDDL`, `initSchema` seed, `selectSQL`,
   `queryCount`, `updateFor`, `insertFor`, `deleteFor`, `ensureCreatedAt`,
@@ -377,9 +405,21 @@ and I3's belt work shrinks to "already renamed".
   `OpDeclare` metadata at spawn (after the `health` handshake).
 - `interp/scratchdb.go`, `interp/rowstore.go`, `interp/value.go` (`ScopeValue`
   .School → .Org), `interp/identity.go` (`schoolForUser` → `orgForUser`,
-  `PrincipalValue.School` → .Org), `interp/gym.go` (mint line) — the
-  ScratchDB/interp half of the rename (the C half is the Review-findings
-  FLAG; decide before landing).
+  `PrincipalValue.School` → .Org, the `School(sch1)` scope spelling →
+  `Org(sch1)`), `interp/gym.go` (mint line) — the ScratchDB/interp half of
+  the rename (the C half is RESOLVED — the mechanical rename below,
+  §11.1/§11.2).
+- **The C mechanical identity rename (RESOLVED 2026-12-22 — rides I1's
+  rename window, atomic with the rest):** `backend/runtime/identity.c` —
+  `bel_rt_principal_school` → the org attribute, the C role `School` →
+  `Org`, the mint banner `… school=sch1 …` → `org=sch1`; plus the 4 backend
+  test files (`backend/session_runtime_test.go`,
+  `backend/serve_parity_test.go`, `backend/asan_session_test.go`,
+  `backend/route_dispatch_test.go` — `row.school` and the role spellings)
+  and the mint-banner pins (`backend/identity_runtime_test.go:281`,
+  `cmd/belay/run_test.go:50`). Mechanical identity-surface churn only —
+  zero C *db-protocol* work (the C tier speaks no dbproto; the
+  interpreter-only db boundary holds).
 - `authcore/claim_test.go`, `internal/dbproto/dbproto_test.go` (if absent,
   create) — new pins for the field list and the selector.
 
@@ -391,14 +431,18 @@ re-pin not a re-verdict). The parity harness
 `orgScope`, `sch1`/`sch2` → org ids) and drives BOTH children with the table
 selector.
 
-**Commit:** `db: the table selector is MAC-bound and the claim bumps to org — wire, claim, both children, one atomic rename`
+**Commit:** `db: the table selector is MAC-bound and the claim bumps to org — wire, claim, Kind, C attribute, both children, one atomic rename`
 
 **Risk register:** (a) a half-landed rename leaves a child verifying `org`
 against a `school` column — caught by `TestSeedParityWithInterp` +
 `TestRowVisibleBelt`; (b) an unMACed selector replay across tables — caught by
 a new fixture (below) that mints an owner-scoped `notes` token and replays it
-against `salaries`; (c) the claim-domain decision deferred silently — this
-increment refuses to land until the domain-label question is answered.
+against `salaries`; (c) the claim-domain question is ANSWERED — `scope/v2`
+(2026-12-22); this increment still refuses to land if the bump is not pinned
+in the code, but the decision no longer blocks; (d) a half-landed Kind or C
+rename (`School` over an `org` column, or `bel_rt_principal_school` beside an
+org attribute) — the atomic-increment rule covers it: claim + column +
+row-key + Kind + c-attribute land in the SAME commit.
 
 ### 7.2 I2 — checker + construct: many schemas, schema-named receivers
 
@@ -832,10 +876,13 @@ short list is the "least work later" payoff of designing the interaction now.
 ## §11 Review findings (the stronger-tier lane, 2026-12-22)
 
 Critical review of §1–§10 against the tree at `7a21d99`. Each finding →
-resolution, or FLAG for the owner. The FLAGs are the items that need an
-OWNER decision before scheduling; nothing below was silently re-decided.
+resolution, or FLAG for the owner. The FLAGs were the items that needed an
+OWNER decision before scheduling; **all four FLAGs (§11.1–§11.4) are
+RESOLVED by the owner's rulings of 2026-12-22** — each section records the
+ruling verbatim in intent below its original FLAG statement. Nothing was
+silently re-decided.
 
-### 11.1 FLAG — the `school` → `org` rename collides with "zero C work"
+### 11.1 FLAG → RESOLVED — the `school` → `org` rename collides with "zero C work"
 
 §8.4 says "both children AND the parent move to the org claim spelling …
 fail-closed, no dual-accept." §4 and §5 say "zero C work; no compiled-tier
@@ -856,7 +903,23 @@ seam-local spelling split), or (b) accept a small C identity churn inside I1
 (breaks "zero C" as stated).** The plan's I1 currently assumes (b) is at
 least *audited*; it refuses to claim "zero C" until the owner picks.
 
-### 11.2 FLAG — does the scope Kind `School` rename to `Org`?
+**RESOLVED (owner, 2026-12-22): FULL RENAME EVERYWHERE — option (b), and the
+"zero C" claims amend rather than the rename narrows.** `school` → `org`
+reaches the db column, the claim field, the wire json tag, the row field
+key, the scope Kind programs spell (`School(sch1)` → `Org(sch1)`), the C
+Principal attribute (`bel_rt_principal_school` → org), and the mint banner.
+One concept, one name — the dual-name wart is refused across layers exactly
+as it was refused across versions (§8.4). The note's "zero C work" claims
+amend to: **zero C *db-protocol* work** (the C tier speaks no dbproto) + a
+small **MECHANICAL identity rename** (the attribute + banner + 4 backend
+test files) riding the rename window. Owner rationale: the `org` name was
+chosen as what agents reach for first — agents write the Kind in program
+code too, so the Kind must be `Org`; the no-users window applies to the
+language surface as it did to the wire (§8.4). Plan impact: I1 (the atomic
+rename cutover) gains the Kind spelling + the C mechanical rename; I5's
+corpus churn already covers the fixture updates.
+
+### 11.2 FLAG → RESOLVED — does the scope Kind `School` rename to `Org`?
 
 §1.4/§8.4 rename `school` → `org` for the column and the claim spelling, but
 never say whether the scope **Kind** `School` renames. The Kind is a wire
@@ -871,7 +934,19 @@ the `schoolForUser` parser, and the C role all rename — another C-identity
 touch. **FLAG: owner decides Kind-only-column, or Kind+attribute+spelling.**
 This is the same decision surface as §11.1 and should be answered together.
 
-### 11.3 FLAG — the claim version semantics are under-specified (I1)
+**RESOLVED (owner, 2026-12-22): Kind + attribute + spelling — all rename.**
+The scope Kind programs spell renames `School` → `Org` (`School(sch1)` →
+`Org(sch1)`): the Kind is a wire constant in `authcore/claim.go`'s
+`Canonical` switch, the demo scope spelling in `interp/identity.go`,
+`schoolForUser`'s parser (→ `orgForUser`), and the C role — every one
+renames with the column. Owner rationale: agents write the Kind in program
+code, and the `org` name was chosen as what agents reach for first, so the
+Kind must be `Org` too; a Kind named `School` over an `org` column is
+exactly the one-concept-two-spellings wart the full rename exists to kill.
+Answered together with §11.1; the C touches are the same MECHANICAL
+identity rename (zero C *db-protocol* work) riding I1's rename window.
+
+### 11.3 FLAG → RESOLVED — the claim version semantics are under-specified (I1)
 
 Two distinct version axes exist: (a) wire `Scope.Version` (1=plain local,
 2=MAC'd attested — `dbproto.go:88-104`), and (b) the claim domain label
@@ -885,7 +960,16 @@ label) when the field list changes, or does the domain stay `scope/v1` with
 parent/child)?** The plan's I1 refuses to land until this is answered; there
 is no separate claim-version constant today beyond the domain label.
 
-### 11.4 FLAG — the schema-metadata channel has no transport specified
+**RESOLVED (owner, 2026-12-22): the claim domain BUMPS to `scope/v2`, the
+wire version bumps in lockstep.** An explicit, nameable version is what
+makes the fail-closed ruling (§8.4: old claims refused LOUDLY) enforceable —
+children refuse `scope/v1` claims at handshake by domain string. "The MAC
+field list IS the version" is implicit and uncheckable, refused. Plan
+impact: I1's `authcore/claim.go` work pins the new domain label and the
+lockstep `Scope.Version` bump; the roundTrip refusal becomes the
+*v2-accepts, v1-refuses-loudly* pin.
+
+### 11.4 FLAG → RESOLVED — the schema-metadata channel has no transport specified
 
 `dbproto`'s op set is the 16 CRUD/health/close ops; there is NO
 schema/metadata op, and the spawn handshake is a bare `health` (§3.1 says
@@ -900,6 +984,20 @@ the `declare` op and the child validates the table name itself (finding
 §11.5) — the checker is NOT the child's trust boundary. Whether the metadata
 additionally rides a signed handshake is an owner-level call; the plan keeps
 it unauthenticated but allowlist-gated unless the owner says otherwise.
+
+**RESOLVED (owner, 2026-12-22): a `declare` op inside the MAC'd op stream.**
+The child learns the schema metadata (table names, field names/types,
+secrecy flags, the reserved queryable flag) via a new `declare` op,
+authenticated like every op (after the handshake; the same-UID threat model
+covers socket attackers) — the metadata is NOT an unauthenticated channel.
+Declare-ONCE semantics: re-declaration is refused. The child's table-name
+allowlist = exactly the declared names (the SQL-injection defense of §11.5;
+identifiers can't be bind params). The DDL derivation from the metadata is
+deterministic and DOCUMENTED in the note (§3.1/§3.2) — the old
+`binary_sha256` pin covered fixed DDL; runtime-generated DDL is covered by
+the documented derivation + the MAC'd declare, stated honestly. Plan
+impact: §3.2 and I1's work list carry the op + its declare-once gate; I3's
+"declare-first" fixture re-pins the re-declaration refusal.
 
 ### 11.5 Finding — table-name interpolation is a new SQL-injection surface; pin the allowlist as a gate
 
@@ -983,7 +1081,9 @@ file:line citations added in §7 and §11 were read at `7a21d99`; the counts
 numbering skip (§8 → §10) is fixed: §10 is now §9, §11 is now §10, and the
 review findings are §11. When the arc is scheduled, this note plus
 `docs/AGENT-INDEX.md`'s db block is the read order; §8 is resolved (owner
-rulings); the four FLAGs in §11.1–§11.4 are the owner decisions that precede
-scheduling.
+rulings); the four FLAGs in §11.1–§11.4 are RESOLVED (owner rulings,
+2026-12-22 — full org rename everywhere, the `scope/v2` bump in lockstep,
+the `declare` op in the MAC'd stream) and recorded in their sections; the
+arc is decision-complete and schedulable.
 
 
