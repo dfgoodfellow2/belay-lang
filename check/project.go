@@ -298,7 +298,7 @@ func LoadProjectInWorldWithOptions(sources []Source, world string, opts ProjectO
 				Authority:     prog.Auth,
 				Roles:         prog.Roles,
 				Scopes:        prog.Scopes,
-				Rows:          prog.Rows,
+				RowsSchemas:   prog.RowsSchemas,
 				LoopInboxes:   loopInboxes,
 				BodySchemas:   bodySchemas,
 				Laws:          laws,

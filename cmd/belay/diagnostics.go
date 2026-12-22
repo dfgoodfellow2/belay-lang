@@ -98,6 +98,7 @@ var exitClasses = map[string]diagExit{
 	"E_ITER_NOT_COLLECTION":           {class: "2"},
 	"E_LOOP_UNBOUNDED":                {class: "2"},
 	"E_AGG_FIELD":                     {class: "2"},
+	"E_ROW_RESERVED":                  {class: "2"},
 	"E_AGG_TYPE":                      {class: "2"},
 	"E_REGION_ESCAPE":                 {class: "2"},
 	"E_REGION_QUOTA":                  {class: "2", note: "constant cases fire at check time (2); the runtime belt refuses symbolic cases with 4"},

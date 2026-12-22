@@ -21,14 +21,15 @@ const insertSchema = `rows Notes {
 
 // TestInsertRowRecordChecksClean is the positive control: a write principal's
 // scoped insert of a schema-valid record literal is green, on both the
-// `_for` one-shot and the scope receiver.
+// `_for` one-shot and the table-scoped handle receiver (`Notes.scoped(p)`
+// mints the write view `DbTable<Notes, Student, Write>`).
 func TestInsertRowRecordChecksClean(t *testing.T) {
 	src := insertSchema + `role Student
 scope Student(id: Int) for Student
 
 fn edit(p: Principal<Student, Write>, db: DbRead) -> Result<Row, DbError>
 {
-  let s = db.scoped(p)
+  let s = Notes.scoped(p)
   let a: Result<Row, DbError> = db.insert_for(p, Notes(title: "hi", body: "there"))
   let b: Result<Row, DbError> = s.insert(Notes(title: "yo", body: "again"))
   let _ = a

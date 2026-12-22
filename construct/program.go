@@ -231,7 +231,7 @@ type Program struct {
 	Types       map[string]*TypeDeclInfo
 	Roles       map[string]bool
 	Scopes      map[string]*ScopeInfo
-	Rows        *RowsSchema
+	RowsSchemas map[string]*RowsSchema
 	Verbs       map[string]bool
 	VerbParams  map[string][]string
 

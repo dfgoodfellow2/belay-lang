@@ -37,14 +37,16 @@ func hasPrincipalType(t *syntax.Type) bool {
 // sealedIdentityCtor returns the sealed head when a call's callee names one of
 // the unforgeable identity types. `Principal(...)` and the parser-accepted
 // `Principal<Role>(...)` are both forges; `DbScope`/`Session` are sealed for
-// the same reason and keep the diagnostic future-proof for M36b.
+// the same reason and keep the diagnostic future-proof for M36b. `DbTable` —
+// the table-scoped handle (storage-generalization I2) — joins the set: a
+// handle is minted only by `Notes.scoped(p)`, never by naming.
 func sealedIdentityCtor(callee syntax.BodyExpr) (string, bool) {
 	sym, ok := callee.(*syntax.SymExpr)
 	if !ok {
 		return "", false
 	}
 	switch sym.Name {
-	case "Principal", "DbScope", "Session":
+	case "Principal", "DbScope", "Session", "DbTable":
 		return sym.Name, true
 	}
 	return "", false
@@ -82,8 +84,9 @@ func containsPrincipalType(t *syntax.Type) bool {
 
 // sealedIdentityNameInType returns the first sealed identity head mentioned
 // anywhere in t, or "" when none is. The sealed set is `Principal`, `Session`,
-// and `DbScope`: identity does not cross the foreign seam in any position,
-// including a Result payload (design §2.11, M36c).
+// `DbScope`, and `DbTable` (the table-scoped handle, storage-generalization
+// I2): identity and table-scoped authority do not cross the foreign seam in
+// any position, including a Result payload (design §2.11, M36c).
 func sealedIdentityNameInType(t *syntax.Type) string {
 	if t == nil {
 		return ""
@@ -97,7 +100,7 @@ func sealedIdentityNameInType(t *syntax.Type) string {
 		}
 		return ""
 	case syntax.TypeName:
-		if t.Name == "Principal" || t.Name == "Session" || t.Name == "DbScope" {
+		if t.Name == "Principal" || t.Name == "Session" || t.Name == "DbScope" || t.Name == "DbTable" {
 			return t.Name
 		}
 		for _, arg := range t.Args {

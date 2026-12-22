@@ -14,7 +14,7 @@ changes with it. Run `belay verbs` for the canonical list.
 
 Base types are reserved names present in every program (`syntax.BaseTypeNames`):
 
-`Arena`, `AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `FsNode`, `Hx`, `LookupError`, `NetHost`, `Principal`, `RegionBuf`, `Reply`, `Response`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
+`Arena`, `AuditEntry`, `AuthError`, `ChanError`, `DbError`, `DbScope`, `DbTable`, `FsNode`, `Hx`, `LookupError`, `NetHost`, `Principal`, `RegionBuf`, `Reply`, `Response`, `Result`, `Row`, `Session`, `TaskStatus`, `Unit`, `chan`, `task`.
 
 Base enums (`syntax.BaseEnums`):
 

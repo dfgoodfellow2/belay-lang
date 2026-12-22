@@ -2,6 +2,7 @@ package construct
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/belay-lang/belay/syntax"
 )
@@ -60,28 +61,66 @@ func mergeScopes(dst, other map[string]*ScopeInfo) {
 	}
 }
 
-// RowsSchema is the checker's view of an optional `rows NAME { ... }`
-// declaration (IT-3 phase 2). Fields maps each declared field name to its
-// canonical type; Order preserves declaration order for diagnostics. At most
-// one schema is used per program: collectRowsSchema and mergeRowsSchema pick
-// the lexicographically smallest name deterministically, so two files that
-// declare different schemas do not make the check nondeterministic.
+// RowsSchema is the checker's view of one `rows NAME { ... }` declaration
+// (storage-generalization §3.1: a rows schema IS a table declaration). Fields
+// maps each declared field name to its canonical type; Order preserves
+// declaration order for diagnostics. A program declares any number of
+// schemas — collectRowsSchemas and mergeRowsSchemas build a map keyed by the
+// declared name with NO name pick, so `rows Notes` and `rows Salaries` are
+// two real tables in one program.
+//
+// Table is the table selector the wire requests carry: the schema's name
+// lowercased (`rows Notes` → `notes`). There is no decl-level alias surface
+// (§8.2's ruling: composition is functions, not aliases), so the lowering is
+// the whole story.
+//
+// Secrecy and Queryable carry the §11-pinned reserved flags on a field:
+// Secrecy marks a field the sealed-at-rest layer envelopes individually (the
+// `Secret<String>` field layer, the arc's I7), and Queryable marks a field a
+// future field-query may filter on (§10: defaults never expose). Neither flag
+// has a source spelling yet; the maps exist so the construct table is the one
+// place the flags live when the syntax lands.
 type RowsSchema struct {
-	Name   string
-	Fields map[string]Type
-	Order  []string
+	Name      string
+	Table     string
+	Fields    map[string]Type
+	Order     []string
+	Secrecy   map[string]bool
+	Queryable map[string]bool
 }
 
-// collectRowsSchema indexes this file's rows declaration, if any. A nil result
-// means no schema is declared and aggregate field references stay dynamic.
-func collectRowsSchema(decls []syntax.Decl) *RowsSchema {
-	var out *RowsSchema
+// reservedTenancyColumns is the auto-injected set (ruling 2): every declared
+// table carries id/owner/org/created_at structurally, so an app-declared
+// field or schema with one of these names is E_ROW_RESERVED.
+var reservedTenancyColumns = []string{"id", "owner", "org", "created_at"}
+
+// ReservedTenancyColumn reports whether name is one of the auto-injected
+// tenancy columns. The compare is on the lowercased name because a table's
+// name IS its schema's name lowercased: `rows Id` selects the `id` column the
+// same way `rows Notes` selects `notes`.
+func ReservedTenancyColumn(name string) bool {
+	lower := strings.ToLower(name)
+	for _, r := range reservedTenancyColumns {
+		if lower == r {
+			return true
+		}
+	}
+	return false
+}
+
+// collectRowsSchemas indexes this file's rows declarations into a map keyed by
+// the declared name. The first declaration of a name wins; within one file a
+// duplicate is a declaration defect the checker reports (E_COLLISION), so the
+// pick only matters across files, where the house rule is "first wins".
+// Collecting is diagnosis-free by construction.
+func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
+	out := make(map[string]*RowsSchema)
 	for _, d := range decls {
 		x, ok := d.(*syntax.RowsDecl)
 		if !ok {
 			continue
 		}
-		if out != nil && out.Name <= x.Name {
+		if _, exists := out[x.Name]; exists {
 			continue
 		}
 		fields := make(map[string]Type, len(x.Fields))
@@ -90,21 +129,26 @@ func collectRowsSchema(decls []syntax.Decl) *RowsSchema {
 			fields[f.Name] = FromSyntax(f.Type)
 			order = append(order, f.Name)
 		}
-		out = &RowsSchema{Name: x.Name, Fields: fields, Order: order}
+		out[x.Name] = &RowsSchema{
+			Name:      x.Name,
+			Table:     strings.ToLower(x.Name),
+			Fields:    fields,
+			Order:     order,
+			Secrecy:   map[string]bool{},
+			Queryable: map[string]bool{},
+		}
 	}
 	return out
 }
 
-// mergeRowsSchema merges another file's schema into dst, keeping the
-// lexicographically smallest name so the project-wide choice is deterministic.
-func mergeRowsSchema(dst, other *RowsSchema) *RowsSchema {
-	if other == nil {
-		return dst
+// mergeRowsSchemas adds every schema other does not already define: the map
+// is keyed by the declared name and the first declaration of a name wins.
+func mergeRowsSchemas(dst, other map[string]*RowsSchema) {
+	for name, schema := range other {
+		if _, exists := dst[name]; !exists {
+			dst[name] = schema
+		}
 	}
-	if dst == nil || other.Name < dst.Name {
-		return other
-	}
-	return dst
 }
 
 // buildRoleScope derives the role -> scope map. A role has at most one scope in
@@ -135,11 +179,12 @@ func CollectScopes(decls []syntax.Decl) map[string]*ScopeInfo { return collectSc
 // MergeScopes adds every scope other does not already define.
 func MergeScopes(dst, other map[string]*ScopeInfo) { mergeScopes(dst, other) }
 
-// CollectRowsSchema indexes one file's optional rows declaration.
-func CollectRowsSchema(decls []syntax.Decl) *RowsSchema { return collectRowsSchema(decls) }
+// CollectRowsSchemas indexes one file's rows declarations into a map keyed by
+// the declared name.
+func CollectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema { return collectRowsSchemas(decls) }
 
-// MergeRowsSchema merges two schemas deterministically.
-func MergeRowsSchema(dst, other *RowsSchema) *RowsSchema { return mergeRowsSchema(dst, other) }
+// MergeRowsSchemas adds every schema other does not already define.
+func MergeRowsSchemas(dst, other map[string]*RowsSchema) { mergeRowsSchemas(dst, other) }
 
 // BuildRoleScope derives the role -> scope map.
 func BuildRoleScope(scopes map[string]*ScopeInfo) map[string]string { return buildRoleScope(scopes) }

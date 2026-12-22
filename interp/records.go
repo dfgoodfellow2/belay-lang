@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -97,14 +98,13 @@ func (in *Interp) evalConstruction(env *Env, x *syntax.CallBodyExpr, t *TypeInfo
 }
 
 // evalRowsConstruction evaluates a memberwise Row-literal construction against
-// the declared `rows NAME { ... }` schema. The result is a *RowValue (the
-// store's row shape), not a RecordValue: rows are db-owned, so the literal is
-// the only construction spelling, and it validates the exact declared field
-// set. A positional argument, an unknown field, a duplicate, or a missing
-// field is a fail-closed E_RUNTIME here — defense in depth behind the checker,
-// which already refused the same literal at check time.
-func (in *Interp) evalRowsConstruction(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.Err) {
-	schema := in.prog.Rows
+// the `rows NAME { ... }` schema the literal's callee names. The result is a
+// *RowValue (the store's row shape), not a RecordValue: rows are db-owned, so
+// the literal is the only construction spelling, and it validates the exact
+// declared field set. A positional argument, an unknown field, a duplicate, or
+// a missing field is a fail-closed E_RUNTIME here — defense in depth behind
+// the checker, which already refused the same literal at check time.
+func (in *Interp) evalRowsConstruction(env *Env, x *syntax.CallBodyExpr, schema *construct.RowsSchema) (Value, *belayerr.Err) {
 	vals := make(map[string]Value, len(schema.Fields))
 	for _, a := range x.Args {
 		na, ok := a.(*syntax.NamedArgExpr)

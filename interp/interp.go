@@ -1403,10 +1403,11 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 				return in.evalConstruction(env, x, t)
 			}
 			// A `rows NAME { ... }` name is a Row-literal constructor, not a
-			// declared struct; it lives in the Rows slot, so the type-table
-			// branch above does not reach it.
-			if in.prog.Rows != nil && callee.Name == in.prog.Rows.Name {
-				return in.evalRowsConstruction(env, x)
+			// declared struct; it lives in the RowsSchemas table, so the
+			// type-table branch above does not reach it. The schema resolves
+			// BY NAME (storage-generalization I2: many schemas, no pick).
+			if schema := in.prog.RowsSchemas[callee.Name]; schema != nil {
+				return in.evalRowsConstruction(env, x, schema)
 			}
 		} else if head, rest, tail := splitSymbol(callee.Name); tail && !strings.Contains(rest, ".") {
 			if t := in.prog.Types[head]; t != nil && t.Enum {

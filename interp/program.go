@@ -60,11 +60,12 @@ type Program struct {
 	Routes   []*Route
 	Foreigns map[string]*syntax.ForeignDecl
 	Types    map[string]*TypeInfo
-	// Rows is the optional `rows NAME { ... }` declaration (IT-3 phase 2),
+	// RowsSchemas is the project's `rows NAME { ... }` table (IT-3 phase 2,
+	// pluralized by storage-generalization I2), keyed by the declared name,
 	// carried so the interpreter can validate a Row-literal construction
 	// against the declared field set at run time (fail-closed defense in
-	// depth behind the checker).
-	Rows *construct.RowsSchema
+	// depth behind the checker). A construction resolves BY NAME.
+	RowsSchemas map[string]*construct.RowsSchema
 	// Runloops is the interpreter's view of every declared runloop (IT5-2b),
 	// in declaration order. The declaration is the source of every field.
 	Runloops []*RunloopInfo
@@ -154,13 +155,13 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 	}
 	decls := projectDecls(cp)
 	p := &Program{
-		Fns:      make(map[string]*Func),
-		Foreigns: make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
-		Types:    buildTypeInfo(decls),
-		Rows:     cp.Rows,
-		Bodies:   buildBodySchemas(decls),
-		Runloops: buildRunloops(cp),
-		World:    world,
+		Fns:         make(map[string]*Func),
+		Foreigns:    make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
+		Types:       buildTypeInfo(decls),
+		RowsSchemas: cp.RowsSchemas,
+		Bodies:      buildBodySchemas(decls),
+		Runloops:    buildRunloops(cp),
+		World:       world,
 	}
 	for name, fd := range cp.Foreign {
 		p.Foreigns[name] = fd

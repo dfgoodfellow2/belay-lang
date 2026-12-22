@@ -177,13 +177,21 @@ func (c *checker) checkTypeName(t *syntax.Type, known map[string]bool, candidate
 		c.checkDbScopeType(t, site, where)
 		return
 	}
+	// DbTable is the table-scoped handle (storage-generalization I2): the
+	// same sealed-argument discipline as DbScope, with the first argument
+	// naming a declared rows schema instead of a scope.
+	if t.Name == "DbTable" {
+		c.checkDbTableType(t, site, where)
+		return
+	}
 	// Read and Write are sealed Base markers: they are legal only as the
-	// second argument of Principal, DbScope, and Session.
+	// second argument of Principal, DbScope, and Session, or as the third
+	// argument of DbTable.
 	if t.Name == "Read" || t.Name == "Write" {
 		c.add(belayerr.IdentityType(site.Line, site.Col,
 			"`"+t.Name+"` is a sealed marker, not a value type",
-			"`Read` and `Write` are legal only as the second argument of `Principal`, `DbScope`, or `Session`",
-			"write `Principal<Student, "+t.Name+">` or `DbScope<Student, "+t.Name+">`"))
+			"`Read` and `Write` are legal only as the second argument of `Principal`, `DbScope`, or `Session`, or the third argument of `DbTable`",
+			"write `Principal<Student, "+t.Name+">`, `DbScope<Student, "+t.Name+">`, or `DbTable<Notes, Student, "+t.Name+">`"))
 		return
 	}
 	// RK-1: a Map key must be a scalar or a flat record of scalars.
@@ -365,14 +373,21 @@ func (c *checker) checkDbScopeType(t *syntax.Type, site syntax.DeclSite, where s
 		return
 	}
 	scopeArg := t.Args[0]
-	alts := []*syntax.Type{scopeArg}
-	if scopeArg.Kind == syntax.TypeUnion {
-		alts = scopeArg.Union
+	c.checkScopeTypeArg(scopeArg, "DbScope", site, where)
+}
+
+// checkScopeTypeArg validates one scope-union argument of a sealed db head:
+// every alternative must be the plain name of a declared scope. head names the
+// sealed head for the diagnostics ("DbScope" or "DbTable").
+func (c *checker) checkScopeTypeArg(arg *syntax.Type, head string, site syntax.DeclSite, where string) {
+	alts := []*syntax.Type{arg}
+	if arg.Kind == syntax.TypeUnion {
+		alts = arg.Union
 	}
 	for _, alt := range alts {
 		if alt == nil || alt.Kind != syntax.TypeName || len(alt.Args) > 0 {
 			c.add(belayerr.IdentityType(site.Line, site.Col,
-				"`DbScope` takes a declared scope, got `"+alt.String()+"` in "+where,
+				"`"+head+"` takes a declared scope, got `"+alt.String()+"` in "+where,
 				"declare `scope Name(id: Int) for Role` first",
 				"a scope is nominal: it names the data view, not a row type"))
 			continue
@@ -396,6 +411,57 @@ func (c *checker) checkDbScopeType(t *syntax.Type, site syntax.DeclSite, where s
 				"`"+alt.Name+"` is not a declared scope in "+where, hints...))
 		}
 	}
+}
+
+// checkDbTableType validates the sealed `DbTable<T, S[, Write]>` handle
+// (storage-generalization I2). T must name a declared rows schema — the table
+// the handle carries; S is a declared scope (or union of scopes), exactly like
+// DbScope's; Write is the optional write bit. The only producer is
+// `T.scoped(p)`; a hand-written annotation appears in a signature only when it
+// names a real table and a real scope.
+func (c *checker) checkDbTableType(t *syntax.Type, site syntax.DeclSite, where string) {
+	if len(t.Args) < 2 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`DbTable` requires a table and a scope — e.g. `DbTable<Notes, Student>`",
+			"the table names a declared `rows Notes { ... }` declaration; the scope comes from a declared `scope ... for Role`",
+			"the only producer is `Notes.scoped(p)`"))
+		return
+	}
+	if len(t.Args) > 3 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+t.String()+"` carries more than three arguments",
+			"`DbTable<Table, Scope>` is read authority; `DbTable<Table, Scope, Write>` adds the write bit"))
+		return
+	}
+	if len(t.Args) == 3 && !isMarker(t.Args[2], "Read") && !isMarker(t.Args[2], "Write") {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`DbTable` third argument must be `Read` or `Write`, got `"+t.Args[2].String()+"`",
+			"`DbTable<Notes, Student, Write>` is the write view"))
+		return
+	}
+	tableArg := t.Args[0]
+	if tableArg == nil || tableArg.Kind != syntax.TypeName || len(tableArg.Args) > 0 {
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`DbTable` takes a rows-schema name, got `"+tableArg.String()+"` in "+where,
+			"declare `rows Notes { ... }` first",
+			"the table is the schema's name lowercased: `rows Notes` selects `notes`"))
+		return
+	}
+	if _, ok := c.rowsSchemas[tableArg.Name]; !ok {
+		known := c.rowsSchemaNames()
+		hints := make([]string, 0, len(known)+2)
+		for _, cand := range belayerr.DidYouMean(tableArg.Name, known) {
+			hints = append(hints, "did you mean `"+cand+"`?")
+		}
+		if len(known) > 0 {
+			hints = append(hints, "declared rows schemas: "+strings.Join(known, ", "))
+		}
+		hints = append(hints, "declare it first: `rows "+tableArg.Name+" { ... }`")
+		c.add(belayerr.IdentityType(site.Line, site.Col,
+			"`"+tableArg.Name+"` is not a declared rows schema in "+where, hints...))
+		return
+	}
+	c.checkScopeTypeArg(t.Args[1], "DbTable", site, where)
 }
 
 // checkPrincipalRole validates one role argument of a Principal.

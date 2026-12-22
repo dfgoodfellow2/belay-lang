@@ -96,10 +96,12 @@ type CheckOptions struct {
 	// checker collect f's own `scope ... for` declarations; a project passes
 	// the shared table so a scope declared in one file resolves in another.
 	Scopes map[string]*ScopeInfo
-	// Rows is the optional aggregate row schema (IT-3 phase 2). A nil schema
-	// makes the checker collect f's own `rows` declaration; a project passes
-	// the shared schema so a `rows` declared in one file validates every file.
-	Rows *RowsSchema
+	// RowsSchemas is the project-wide rows-schema table (IT-3 phase 2,
+	// pluralized by storage-generalization I2): every `rows NAME { ... }`
+	// declaration keyed by its declared name. A nil map makes the checker
+	// collect f's own declarations; a project passes the shared table so a
+	// schema declared in one file is a real table for every file.
+	RowsSchemas map[string]*RowsSchema
 	// LoopInboxes is the project-wide set of declared runloop inbox heads
 	// (IT5-3a-iii). A `LoopHandle<M>` is legal only when M names one of these:
 	// the handle's message type is the loop it may enqueue into. A nil set
@@ -214,9 +216,9 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	if scopes == nil {
 		scopes = collectScopes(f.Decls)
 	}
-	rowsSchema := opts.Rows
-	if rowsSchema == nil {
-		rowsSchema = collectRowsSchema(f.Decls)
+	rowsSchemas := opts.RowsSchemas
+	if rowsSchemas == nil {
+		rowsSchemas = collectRowsSchemas(f.Decls)
 	}
 	loopInboxes := opts.LoopInboxes
 	if loopInboxes == nil {
@@ -249,7 +251,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		roles:         roles,
 		scopes:        scopes,
 		roleScope:     buildRoleScope(scopes),
-		rowsSchema:    rowsSchema,
+		rowsSchemas:   rowsSchemas,
 		loopInboxes:   loopInboxes,
 		bodySchemas:   bodySchemas,
 		rounding:      f.Rounding,
@@ -295,6 +297,11 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 	lawFns := lawBindingCandidates(src, f)
 	// M36b: validate the role -> scope map declarations before any body check.
 	c.checkScopeDecls(f, decls)
+	// Storage-generalization I2: a rows schema IS a table, and its name is a
+	// namespace for the mint and the record constructor — validate the
+	// declarations (reserved tenancy names, reserved heads, same-file
+	// duplicates) before any body check can dispatch through them.
+	c.checkRowsDecls(f, decls)
 	implMethodSites := syntax.ImplMethodSites(src, f)
 	bi, di, ii := 0, 0, 0
 	for _, d := range f.Decls {
@@ -374,7 +381,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 					"foreign `"+x.Name+"` names `"+name+"` in its return type",
 					"identity does not cross the seam: return evidence (a plain record), not "+name,
 					"the audited core binds evidence in its runtime `Identity` implementation",
-					"`Principal`, `Session`, and `DbScope` are minted only by the identity core"))
+					"`Principal`, `Session`, `DbScope`, and `DbTable` are minted only by the identity core or a scoped mint inside the request"))
 			}
 			// A foreign is a seam, not a handler: it never receives identity.
 			if param, typ, boundBy, ok := c.boundParam(x.Params); ok {
@@ -460,10 +467,12 @@ type checker struct {
 	// role -> scope map. The map is the only source of `db.scoped(p)`'s type.
 	scopes    map[string]*ScopeInfo
 	roleScope map[string]string
-	// rowsSchema is the optional `rows NAME { ... }` declaration (IT-3 phase
-	// 2). When present, every aggregate field atom is validated at check time;
-	// nil keeps the runtime fail-closed field guard.
-	rowsSchema *RowsSchema
+	// rowsSchemas is the project's `rows NAME { ... }` table (IT-3 phase 2,
+	// pluralized by storage-generalization I2), keyed by the declared name.
+	// Every entry is a real table; the `Notes(...)` constructor resolves
+	// against it by name, and the `Notes.scoped(p)` mint produces a
+	// table-scoped handle bound to one entry.
+	rowsSchemas map[string]*RowsSchema
 	// loopInboxes is the set of declared runloop inbox heads (IT5-3a-iii).
 	// `LoopHandle<M>` is accepted only when M names one of them.
 	loopInboxes map[string]bool
@@ -2677,6 +2686,21 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		}
 	}
 
+	// Storage-generalization I2: a declared rows schema's name is a namespace
+	// for the table-scoped mint. `Notes.scoped(p)` binds the table at
+	// handle-creation (§8.1) — the handle carries the same table the claim's
+	// Table field attests — and the dispatch precedes the construction
+	// branches so a schema name is never read as a receiver value (§11.10).
+	// A module qualifier of the same spelling keeps its M19 priority: the
+	// qualified-call branch above runs first.
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		if head, rest, hasTail := splitHead(sym.Name); hasTail && !strings.Contains(rest, ".") && rest == "scoped" {
+			if schema := c.rowsSchemas[head]; schema != nil {
+				return c.checkTableScopedMint(fs, scope, x, schema)
+			}
+		}
+	}
+
 	// M14a: a call whose callee names a declared type is construction, not a
 	// function call. `Account(...)` builds a struct memberwise;
 	// `SessionState.authed(p)` builds an enum case. M16: a parameterized enum
@@ -2687,11 +2711,13 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 				return c.checkConstruction(fs, scope, x, td)
 			}
 			// A `rows NAME { ... }` name is a memberwise Row-literal constructor,
-			// not a declared struct: it lives in the rowsSchema slot, not the type
-			// table, so the struct branch above does not reach it. Validating here
-			// keeps a Row literal's field set checked against the declared schema.
-			if c.rowsSchema != nil && sym.Name == c.rowsSchema.Name {
-				return c.checkRowRecord(fs, scope, x, sym.Name)
+			// not a declared struct: it lives in the rowsSchemas table, not the
+			// type table, so the struct branch above does not reach it. The
+			// schema resolves BY NAME (storage-generalization I2: many schemas,
+			// no lexicographic pick), and validating here keeps a Row literal's
+			// field set checked against the named schema.
+			if schema := c.rowsSchemas[sym.Name]; schema != nil {
+				return c.checkRowRecord(fs, scope, x, sym.Name, schema)
 			}
 		} else if head, rest, hasTail := splitHead(sym.Name); hasTail && !strings.Contains(rest, ".") {
 			if td := c.types[head]; td != nil && td.Kind == "enum" {
@@ -2754,6 +2780,10 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 			head, _, tail := splitHead(sym.Name)
 			if tail {
 				if s, found := scope.Lookup(head); found && dbScopeTypeInfo(s.Type.String()).OK {
+					capCall = true
+				}
+				// A table-scoped handle owns its verbs' arguments the same way.
+				if s, found := scope.Lookup(head); found && dbTableTypeInfo(s.Type.String()).OK {
 					capCall = true
 				}
 				// NET-1: a NetHost receiver owns its request verbs.
@@ -2929,7 +2959,15 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		// branch (and its arguments were already claimed by capCall above).
 		if info := dbScopeTypeInfo(sym.Type.String()); info.OK {
 			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
-			return c.checkScopeMethod(fs, scope, x, info, method)
+			return c.checkScopeMethod(fs, scope, x, info, method, nil)
+		}
+		// Storage-generalization I2: a table-scoped handle (minted by
+		// `Notes.scoped(p)`) carries the same verb surface as a DbScope, with
+		// the row schema bound to the handle — aggregate field atoms and row
+		// records resolve against THAT schema, not the project's whole table.
+		if info := dbTableTypeInfo(sym.Type.String()); info.OK {
+			fs.Calls = append(fs.Calls, Call{Function: fs.Name, Callee: calleeExpr.Name, Line: x.Line, Col: x.Col})
+			return c.checkTableMethod(fs, scope, x, info, method)
 		}
 		// NET-1: the sealed NetHost receiver's request verbs are structural.
 		if isNetHostType(sym.Type) {

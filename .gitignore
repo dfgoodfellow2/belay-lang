@@ -2,6 +2,13 @@
 bin/
 /belay
 
+# The db engine children, built locally for `--foreign go.sqlite=belay-db`
+# mapping. Untracked binaries at the root would dirty the tree and refuse the
+# projection preflight (scripts/project-public.sh phase 0-pre ships commits,
+# not working-tree edits).
+/belay-db
+/belay-db-pg
+
 # Local test and coverage artifacts
 *.test
 coverage.out

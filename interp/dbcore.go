@@ -29,12 +29,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/syntax"
@@ -315,12 +317,16 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 // rows schema's name lowercased (`rows Notes` → `notes`). A program with no
 // rows schema — or a Gym whose program is not yet installed — selects nothing:
 // the empty selector is the pre-declare shape, and the child resolves it to
-// its own demo table.
+// its own demo table. With several schemas declared the run is refused before
+// this point (dbSchemaMeta), so the multi-schema shape never reaches the wire.
 func dbTableName(prog *Program) string {
-	if prog == nil || prog.Rows == nil {
+	if prog == nil || len(prog.RowsSchemas) != 1 {
 		return ""
 	}
-	return strings.ToLower(prog.Rows.Name)
+	for _, schema := range prog.RowsSchemas {
+		return strings.ToLower(schema.Name)
+	}
+	return ""
 }
 
 // dbSchemaMeta renders the declared rows schema as the declare op's metadata
@@ -330,11 +336,30 @@ func dbTableName(prog *Program) string {
 // refused loudly here — at startup, naming the field and its type — never
 // stored, never guessed at. A program with no rows schema yields nil: the
 // spawn sends no declare and the run rides the child's demo table.
+//
+// A program with TWO OR MORE rows schemas is a loud refusal at startup: the
+// child takes exactly one declare op, so the single-foreign run has one table
+// surface. The multi-table wire surface (a declare per table on one child) is
+// a future extension of the protocol, never a silent pick of one schema.
 func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *belayerr.Err) {
-	if prog == nil || prog.Rows == nil {
+	if prog == nil || len(prog.RowsSchemas) == 0 {
 		return nil, nil
 	}
-	rows := prog.Rows
+	if len(prog.RowsSchemas) > 1 {
+		names := make([]string, 0, len(prog.RowsSchemas))
+		for name := range prog.RowsSchemas {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return nil, belayerr.ForeignFailure(1, 1, foreignName,
+			"the program declares "+strconv.Itoa(len(prog.RowsSchemas))+" rows schemas ("+strings.Join(names, ", ")+"); the db foreign takes one declare per child",
+			"each db foreign implements one table: give each table its own declared db foreign",
+			"the multi-table wire surface is a future protocol extension; a silent single-table pick would drop the other tables' declares")
+	}
+	var rows *construct.RowsSchema
+	for _, schema := range prog.RowsSchemas {
+		rows = schema
+	}
 	meta := &dbproto.SchemaMeta{
 		Table:  strings.ToLower(rows.Name),
 		Fields: make([]dbproto.FieldMeta, 0, len(rows.Order)),

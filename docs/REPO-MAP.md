@@ -41,8 +41,8 @@ Discovered mechanically: every package `go list ./...` reports with
 
 Score: personalized PageRank (door seed). Fan-in: in-module importers.
 
-1. **`errors`** — score 0.0750 · fan-in 10 · 221 exported symbols
-   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +209 more
+1. **`errors`** — score 0.0750 · fan-in 10 · 224 exported symbols
+   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +212 more
 2. **`authcore`** — score 0.0481 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
 3. **`internal/dbproto`** — score 0.0222 · fan-in 3 · 50 exported symbols
@@ -71,8 +71,8 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
    funcs: `Format` `FormatSource`
 18. **`builtins`** — score 0.0024 · fan-in 3 · 21 exported symbols
    types: `Function` `Method` · funcs: `IsMethodName` `IsRecv` `Lookup` `Names` `ReceiversOf` `ResultOf` `Substitute` · consts: `Bool` `Int` `List` · +9 more
-19. **`construct`** — score 0.0021 · fan-in 3 · 92 exported symbols
-   types: `AuthorityTable` `CalleeKind` `CapabilityInfo` `CaseInfo` `FieldInfo` `File` `FileContext` `FlowKind` `FnLike` `ForeignSig` `FuncSignature` `Function` · +80 more
+19. **`construct`** — score 0.0021 · fan-in 3 · 93 exported symbols
+   types: `AuthorityTable` `CalleeKind` `CapabilityInfo` `CaseInfo` `FieldInfo` `File` `FileContext` `FlowKind` `FnLike` `ForeignSig` `FuncSignature` `Function` · +81 more
 20. **`backend`** — score 0.0018 · fan-in 1 · 34 exported symbols
    types: `ForeignConfig` `ForeignSpec` `Instantiation` `RCBinding` `RCBody` `RCClass` `RCKind` `RCSite` `RCSummary` `VendoredFile` · funcs: `AnalyzeRC` `BodyBindSource` · +22 more
 21. **`migrate`** — score 0.0018 · fan-in 1 · 4 exported symbols

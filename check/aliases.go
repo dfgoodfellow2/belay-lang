@@ -83,12 +83,12 @@ func collectScopes(decls []syntax.Decl) map[string]*ScopeInfo {
 
 func mergeScopes(dst, other map[string]*ScopeInfo) { construct.MergeScopes(dst, other) }
 
-func collectRowsSchema(decls []syntax.Decl) *RowsSchema {
-	return construct.CollectRowsSchema(decls)
+func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
+	return construct.CollectRowsSchemas(decls)
 }
 
-func mergeRowsSchema(dst, other *RowsSchema) *RowsSchema {
-	return construct.MergeRowsSchema(dst, other)
+func mergeRowsSchemas(dst, other map[string]*RowsSchema) {
+	construct.MergeRowsSchemas(dst, other)
 }
 
 func buildRoleScope(scopes map[string]*ScopeInfo) map[string]string {

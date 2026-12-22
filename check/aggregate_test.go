@@ -160,35 +160,37 @@ func TestListAggregateElementConstraints(t *testing.T) {
 }
 
 // rowsSchema is the declaration every positive/negative field-check test uses.
+// The fields avoid the auto-injected tenancy columns (id/owner/org/created_at
+// are structural — E_ROW_RESERVED), so the declared business vocabulary here is
+// name/value/unit.
 const rowsSchema = `rows Entry {
-  id: Int
   name: String
   value: Int
-  owner: Atom
-  org: Atom
+  unit: Atom
 }
 `
 
 // TestGroupedAggregateSurfaceChecksClean is the positive control for the fused
-// `*_by` family: every verb types as Map<String, Int> on both the scope receiver
-// and the `_for` one-shots, and a declared schema accepts the real fields.
+// `*_by` family: every verb types as Map<String, Int> on both the handle
+// receiver (`Entry.scoped(p)`) and the `_for` one-shots, and a declared schema
+// accepts the real fields.
 func TestGroupedAggregateSurfaceChecksClean(t *testing.T) {
 	src := rowsSchema + `role Student
 scope Student(id: Int) for Student
 
 fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
 {
-  let s = db.scoped(p)
-  let a: Map<String, Int> = s.count_by(.org)
-  let b: Map<String, Int> = s.sum_by(.org, .value)
-  let c: Map<String, Int> = s.avg_by(.org, .value)
-  let d: Map<String, Int> = s.min_by(.org, .value)
-  let e: Map<String, Int> = s.max_by(.org, .value)
-  let f: Map<String, Int> = db.count_by_for(p, .org)
-  let g: Map<String, Int> = db.sum_by_for(p, .org, .value)
-  let h: Map<String, Int> = db.avg_by_for(p, .org, .value)
-  let i: Map<String, Int> = db.min_by_for(p, .org, .value)
-  let j: Map<String, Int> = db.max_by_for(p, .org, .value)
+  let s = Entry.scoped(p)
+  let a: Map<String, Int> = s.count_by(.name)
+  let b: Map<String, Int> = s.sum_by(.name, .value)
+  let c: Map<String, Int> = s.avg_by(.name, .value)
+  let d: Map<String, Int> = s.min_by(.name, .value)
+  let e: Map<String, Int> = s.max_by(.name, .value)
+  let f: Map<String, Int> = db.count_by_for(p, .name)
+  let g: Map<String, Int> = db.sum_by_for(p, .name, .value)
+  let h: Map<String, Int> = db.avg_by_for(p, .name, .value)
+  let i: Map<String, Int> = db.min_by_for(p, .name, .value)
+  let j: Map<String, Int> = db.max_by_for(p, .name, .value)
   let _ = a
   let _ = b
   let _ = c
@@ -199,7 +201,7 @@ fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
   let _ = h
   let _ = i
   let _ = j
-  s.count_by(.org)
+  s.count_by(.name)
 }
 `
 	if res := checkSource(t, src); len(res.Errors) != 0 {
@@ -208,8 +210,9 @@ fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
 }
 
 // TestAggFieldUndeclaredIsCompileError pins E_AGG_FIELD: with a declared rows
-// schema, a field the schema does not declare is rejected at check time. Both
-// the value position and the group position are checked.
+// schema bound to the receiver (the table-scoped handle `Entry.scoped(p)`), a
+// field the schema does not declare is rejected at check time. Both the value
+// position and the group position are checked.
 func TestAggFieldUndeclaredIsCompileError(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -218,7 +221,7 @@ func TestAggFieldUndeclaredIsCompileError(t *testing.T) {
 	}{
 		{"value", "s.sum(.nonesuch)", "nonesuch"},
 		{"group", "s.count_by(.nonesuch)", "nonesuch"},
-		{"grouped_value", "s.sum_by(.org, .nonesuch)", "nonesuch"},
+		{"grouped_value", "s.sum_by(.name, .nonesuch)", "nonesuch"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,7 +230,7 @@ scope Student(id: Int) for Student
 
 fn report(p: Principal<Student>, db: DbRead) -> Int
 {
-  let s = db.scoped(p)
+  let s = Entry.scoped(p)
   let _ = ` + tc.call + `
   0
 }
@@ -249,7 +252,9 @@ fn report(p: Principal<Student>, db: DbRead) -> Int
 }
 
 // TestAggFieldWrongTypeIsCompileError pins E_AGG_TYPE: a declared field of the
-// wrong type is a check-time type error, not a runtime surprise.
+// wrong type is a check-time type error, not a runtime surprise. The receiver
+// is the table-scoped handle (`Entry.scoped(p)`); a table-unbound `db.scoped(p)`
+// receiver stays dynamic (pinned separately).
 func TestAggFieldWrongTypeIsCompileError(t *testing.T) {
 	cases := []struct {
 		name string
@@ -257,7 +262,7 @@ func TestAggFieldWrongTypeIsCompileError(t *testing.T) {
 	}{
 		{"value_string", "s.sum(.name)"},
 		{"group_int", "s.count_by(.value)"},
-		{"grouped_value_string", "s.sum_by(.org, .name)"},
+		{"grouped_value_atom", "s.sum_by(.name, .unit)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,7 +271,7 @@ scope Student(id: Int) for Student
 
 fn report(p: Principal<Student>, db: DbRead) -> Int
 {
-  let s = db.scoped(p)
+  let s = Entry.scoped(p)
   let _ = ` + tc.call + `
   0
 }
@@ -298,6 +303,97 @@ fn report(p: Principal<Student>, db: DbRead) -> Int
 	if len(res.Errors) != 0 {
 		t.Fatalf("unexpected errors without a schema: %v", res.Errors)
 	}
+}
+
+// TestTableUnboundAggregatesStayDynamic pins the I2 ruling on the dynamic
+// fallback: even when rows schemas ARE declared, a table-unbound `db.scoped(p)`
+// receiver binds no schema, so its aggregate field atoms stay dynamic (the
+// runtime field guard owns them). Schema-aware checking rides the
+// `Entry.scoped(p)` handle only.
+func TestTableUnboundAggregatesStayDynamic(t *testing.T) {
+	for _, call := range []string{"s.sum(.nonesuch)", "s.count_by(.nonesuch)", "s.sum_by(.nonesuch, .alsogone)", "s.sum(.value)"} {
+		t.Run(call, func(t *testing.T) {
+			src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  let _ = ` + call + `
+  0
+}
+`
+			res := checkSource(t, src)
+			if hasCode(res.Errors, belayerr.EAggField) || hasCode(res.Errors, belayerr.EAggType) {
+				t.Fatalf("table-unbound %s must stay dynamic, got %v", call, res.Errors)
+			}
+			if len(res.Errors) != 0 {
+				t.Fatalf("unexpected errors: %v", res.Errors)
+			}
+		})
+	}
+}
+
+// TestAggFieldGroupPositionCheckedFirst re-pins the diagnostic ordering the
+// fused `*_by` family promises: the group field is checked before the folded
+// value field, so the group diagnostic is the first one reported — in both the
+// undeclared-field case (E_AGG_FIELD) and the wrong-type case (E_AGG_TYPE).
+func TestAggFieldGroupPositionCheckedFirst(t *testing.T) {
+	t.Run("undeclared", func(t *testing.T) {
+		src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = Entry.scoped(p)
+  let _ = s.sum_by(.gone, .missing)
+  0
+}
+`
+		res := checkSource(t, src)
+		errs := errorsWithCode(res.Errors, belayerr.EAggField)
+		if len(errs) != 2 {
+			t.Fatalf("E_AGG_FIELD = %d, want 2: %v", len(errs), res.Errors)
+		}
+		if !strings.Contains(errs[0].Msg, ".gone") {
+			t.Errorf("first diagnostic should be the GROUP field `.gone`: %s", errs[0].Msg)
+		}
+		if !strings.Contains(errs[1].Msg, ".missing") {
+			t.Errorf("second diagnostic should be the value field `.missing`: %s", errs[1].Msg)
+		}
+	})
+	t.Run("wrong_type", func(t *testing.T) {
+		src := rowsSchema + `role Student
+scope Student(id: Int) for Student
+
+fn report(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = Entry.scoped(p)
+  let _ = s.sum_by(.value, .name)
+  0
+}
+`
+		res := checkSource(t, src)
+		errs := errorsWithCode(res.Errors, belayerr.EAggType)
+		if len(errs) != 2 {
+			t.Fatalf("E_AGG_TYPE = %d, want 2: %v", len(errs), res.Errors)
+		}
+		// The group position names `.value` and asks for the key shapes (Atom
+		// or String); the value position names `.name` and asks for the folded
+		// type (Int). Order proves the group position was checked first.
+		if !strings.Contains(errs[0].Msg, ".value") {
+			t.Errorf("first diagnostic should name the GROUP field `.value`: %s", errs[0].Msg)
+		}
+		if !strings.Contains(strings.Join(errs[0].Hints, "\n"), "Atom or String") {
+			t.Errorf("first diagnostic should carry the group key-shape hint: %v", errs[0].Hints)
+		}
+		if !strings.Contains(errs[1].Msg, ".name") {
+			t.Errorf("second diagnostic should name the value field `.name`: %s", errs[1].Msg)
+		}
+		if !strings.Contains(strings.Join(errs[1].Hints, "\n"), "`Int`") {
+			t.Errorf("second diagnostic should carry the value Int hint: %v", errs[1].Hints)
+		}
+	})
 }
 
 // TestRawGroupedAggregateIdentity pins R3/R5 for the grouped family: without a

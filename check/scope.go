@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/belay-lang/belay/builtins"
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -17,6 +19,107 @@ func (c *checker) scopeNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// reservedRowHeads returns the closed reserved-head set for a rows-schema
+// NAME (storage-generalization §11.10): the db receiver head, whose `scoped`
+// mint the schema dispatch would shadow, and every built-in verb name, whose
+// bare-call surface the record-constructor dispatch precedes. The set is
+// closed: it grows only with the builtin table it mirrors.
+func reservedRowHeads() map[string]bool {
+	out := map[string]bool{"db": true}
+	for _, m := range builtins.Methods {
+		out[m.Name] = true
+	}
+	for _, f := range builtins.Functions {
+		out[f.Name] = true
+	}
+	return out
+}
+
+// rowsSchemaNames returns the declared rows-schema names, sorted, for
+// did-you-mean diagnostics.
+func (c *checker) rowsSchemaNames() []string {
+	out := make([]string, 0, len(c.rowsSchemas))
+	for name := range c.rowsSchemas {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// checkRowsDecls validates the `rows NAME { ... }` declarations of one file
+// (storage-generalization I2). A schema IS a table, and its name is a
+// namespace for the mint and the record constructor, so:
+//
+//   - a schema or field named one of the auto-injected tenancy columns
+//     (`id`, `owner`, `org`, `created_at`) is E_ROW_RESERVED — the column
+//     exists before the app names a single field, and there is no
+//     declaration-level opt-out (ruling 3);
+//   - a schema named like a reserved call head (`db`, a built-in verb, a
+//     declared fn/foreign/type) is E_ROW_RESERVED — the mint and the record
+//     constructor dispatch BEFORE ordinary call resolution, so the collision
+//     is refused, never silently shadowed;
+//   - a schema named like a Base type is E_COLLISION (the same rule a type
+//     declaration obeys);
+//   - two schemas of one name in one file is E_COLLISION. Across files the
+//     construct keeps the first declaration (the house rule), so the
+//     duplicate is only a same-file defect here.
+func (c *checker) checkRowsDecls(f *syntax.File, sites []syntax.DeclSite) {
+	if f == nil {
+		return
+	}
+	heads := reservedRowHeads()
+	seen := make(map[string]syntax.DeclSite)
+	for i, d := range f.Decls {
+		x, ok := d.(*syntax.RowsDecl)
+		if !ok {
+			continue
+		}
+		site := syntax.DeclSite{}
+		if i < len(sites) {
+			site = sites[i]
+		}
+		if construct.ReservedTenancyColumn(x.Name) {
+			c.add(belayerr.RowReserved(site.Line, site.Col, "schema", x.Name, x.Name))
+			continue
+		}
+		if heads[x.Name] {
+			c.add(belayerr.RowNameReserved(site.Line, site.Col, x.Name, x.Name,
+				"a reserved receiver or built-in verb head"))
+			continue
+		}
+		if syntax.IsBaseName(x.Name) {
+			c.add(belayerr.ReservedType(site.Line, site.Col, x.Name, "rows schema"))
+			continue
+		}
+		if _, ok := c.types[x.Name]; ok {
+			c.add(belayerr.RowNameReserved(site.Line, site.Col, x.Name, x.Name,
+				"a declared type"))
+			continue
+		}
+		if _, ok := c.sigs[x.Name]; ok {
+			c.add(belayerr.RowNameReserved(site.Line, site.Col, x.Name, x.Name,
+				"a declared fn"))
+			continue
+		}
+		if _, ok := c.foreignSigs[x.Name]; ok {
+			c.add(belayerr.RowNameReserved(site.Line, site.Col, x.Name, x.Name,
+				"a declared foreign"))
+			continue
+		}
+		if prev, dup := seen[x.Name]; dup {
+			c.add(belayerr.NameCollision(site.Line, site.Col, x.Name,
+				"rows schema", "rows schema", "", "", prev.Line, prev.Col))
+			continue
+		}
+		seen[x.Name] = site
+		for _, field := range x.Fields {
+			if construct.ReservedTenancyColumn(field.Name) {
+				c.add(belayerr.RowReserved(site.Line, site.Col, "field", field.Name, x.Name))
+			}
+		}
+	}
 }
 
 // checkScopeDecls validates the scope declarations in one file (M36b). M36a
@@ -146,6 +249,20 @@ type dbScopeInfo struct {
 	OK     bool
 }
 
+// dbTableInfo is the parsed shape of the table-scoped handle type minted by
+// `Notes.scoped(p)` (storage-generalization I2). It is DISTINCT from
+// `DbScope<S>`: the handle carries the table its scope was minted over, which
+// is the same table the claim's Table field attests.
+//
+//	DbTable<Notes, Student>          read-only over table `notes`
+//	DbTable<Notes, Student, Write>   the write view
+type dbTableInfo struct {
+	Table  string
+	Scopes []string
+	Write  bool
+	OK     bool
+}
+
 // dbScopeTypeInfo parses a canonical DbScope type.
 func dbScopeTypeInfo(text string) dbScopeInfo {
 	var out dbScopeInfo
@@ -171,9 +288,42 @@ func dbScopeTypeInfo(text string) dbScopeInfo {
 	return out
 }
 
-// containsSealedScopeType reports whether a canonical checker type mentions
-// DbScope anywhere: directly, as a union alternative, or nested inside a type
-// argument (`List<DbScope<Student>>`, `Result<DbScope<S>, E>`). It mirrors
+// dbTableTypeInfo parses a canonical DbTable type — the table-scoped handle
+// minted by `Notes.scoped(p)`. The first argument names the rows schema, the
+// second the scope (a union of declared scope names, exactly like DbScope's),
+// and an optional third is the Write marker.
+func dbTableTypeInfo(text string) dbTableInfo {
+	var out dbTableInfo
+	for _, alt := range splitUnion(text) {
+		head, args := splitTypeApp(alt)
+		if head != "DbTable" {
+			return dbTableInfo{}
+		}
+		parts := sealedArgParts(args)
+		if len(parts) < 2 {
+			return dbTableInfo{}
+		}
+		if len(parts) > 3 || (len(parts) == 3 && parts[2] != "Write") {
+			return dbTableInfo{}
+		}
+		out.Table = parts[0]
+		for _, scope := range splitUnion(parts[1]) {
+			if scope != "" {
+				out.Scopes = append(out.Scopes, scope)
+			}
+		}
+		if len(parts) == 3 {
+			out.Write = true
+		}
+	}
+	out.OK = len(out.Scopes) > 0 && out.Table != ""
+	return out
+}
+
+// containsSealedScopeType reports whether a canonical checker type mentions a
+// sealed scope (DbScope, or the table-scoped DbTable handle) anywhere:
+// directly, as a union alternative, or nested inside a type argument
+// (`List<DbScope<Student>>`, `Result<DbTable<Notes, S>, E>`). It mirrors
 // containsSealedIdentityType for the checker's canonical Type, so callers that
 // hold an inferred type (a spawn argument, a container element) can apply the
 // same sealed-token rule.
@@ -181,7 +331,7 @@ func containsSealedScopeType(t Type) bool {
 	if t.Unknown {
 		return false
 	}
-	return canonicalTypeContainsHead(t.Text, "DbScope")
+	return canonicalTypeContainsHead(t.Text, "DbScope") || canonicalTypeContainsHead(t.Text, "DbTable")
 }
 
 // canonicalTypeContainsHead walks canonical type text, respecting unions and
@@ -237,10 +387,11 @@ func isMarker(t *syntax.Type, name string) bool {
 	return t != nil && t.Kind == syntax.TypeName && t.Name == name && len(t.Args) == 0
 }
 
-// declStoresScope reports whether the named declared type stores a DbScope,
-// directly or through another declared type. A record field and an enum
-// payload are storage positions: a scope copied there can be returned, spawned,
-// or retained past the request that derived it. seen guards recursive records.
+// declStoresScope reports whether the named declared type stores a sealed db
+// authority (a DbScope or a table-scoped DbTable handle), directly or through
+// another declared type. A record field and an enum payload are storage
+// positions: a scope copied there can be returned, spawned, or retained past
+// the request that derived it. seen guards recursive records.
 func (c *checker) declStoresScope(name string, seen map[string]bool) bool {
 	if seen == nil {
 		seen = make(map[string]bool)
@@ -268,13 +419,13 @@ func (c *checker) declStoresScope(name string, seen map[string]bool) bool {
 
 // typeTextStoresScope walks canonical type text and follows named declared
 // types. canonicalTypeContainsHead already covers unions and type arguments
-// (`List<DbScope<S>>`); the named follow catches a record that embeds another
-// record whose field is the scope.
+// (`List<DbScope<S>>`, `Result<DbTable<Notes, S>, E>`); the named follow
+// catches a record that embeds another record whose field is the scope.
 func (c *checker) typeTextStoresScope(text string, seen map[string]bool) bool {
 	if text == "" {
 		return false
 	}
-	if canonicalTypeContainsHead(text, "DbScope") {
+	if canonicalTypeContainsHead(text, "DbScope") || canonicalTypeContainsHead(text, "DbTable") {
 		return true
 	}
 	for _, alt := range splitUnion(text) {
@@ -495,7 +646,7 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
 			return UnknownType(), true
 		}
-		c.checkAggField(fs, scope, x, 1, method, aggValueField)
+		c.checkAggField(fs, scope, x, 1, method, aggValueField, nil)
 		if method == "sum_for" {
 			return IntType(), true
 		}
@@ -513,9 +664,9 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		if _, ok := c.checkPrincipalArg(fs, scope, x, 0, method); !ok {
 			return UnknownType(), true
 		}
-		c.checkAggField(fs, scope, x, 1, method, aggGroupField)
+		c.checkAggField(fs, scope, x, 1, method, aggGroupField, nil)
 		if method != "count_by_for" {
-			c.checkAggField(fs, scope, x, 2, method, aggValueField)
+			c.checkAggField(fs, scope, x, 2, method, aggValueField, nil)
 		}
 		return MapType(StringType(), IntType()), true
 	case "sum", "avg", "min", "max":
@@ -524,7 +675,7 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		// receiver (E_SCOPE); without one the aggregate has no identity at all
 		// (E_NO_IDENTITY). There is no unscoped aggregate verb.
 		c.expectArgs(x, method, 1)
-		c.checkAggField(fs, scope, x, 0, method, aggValueField)
+		c.checkAggField(fs, scope, x, 0, method, aggValueField, nil)
 		if c.hasPrincipal {
 			scopeHint := "scope: " + c.currentScopeHint()
 			if c.currentScopeHint() == "" {
@@ -555,9 +706,9 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 			want = 2
 		}
 		c.expectArgs(x, method, want)
-		c.checkAggField(fs, scope, x, 0, method, aggGroupField)
+		c.checkAggField(fs, scope, x, 0, method, aggGroupField, nil)
 		if method != "count_by" {
-			c.checkAggField(fs, scope, x, 1, method, aggValueField)
+			c.checkAggField(fs, scope, x, 1, method, aggValueField, nil)
 		}
 		if c.hasPrincipal {
 			c.add(belayerr.Scope(x.Line, x.Col,
@@ -615,7 +766,7 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		}
 		if len(x.Args) > 1 {
 			if record, ok := x.Args[1].(*syntax.CallBodyExpr); ok {
-				c.checkRowRecord(fs, scope, record, method)
+				c.checkRowRecord(fs, scope, record, method, c.rowRecordSchema(record))
 			} else {
 				c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row argument to `insert_for`")
 			}
@@ -681,11 +832,12 @@ const (
 // checkAggField checks the atom field selector of an aggregate verb (IT-3).
 // `s.sum(.amount)` names a row column with an atom, consistent with the
 // contract-arg discipline. A String expression is refused now. When a `rows`
-// schema is declared the atom is also validated at check time: an undeclared
-// field is E_AGG_FIELD and a wrongly typed field is E_AGG_TYPE. Without a
-// schema the field stays dynamic and a bad field is the runtime fail-closed
-// E_RUNTIME (the original IT-3 behavior).
-func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind) {
+// schema is bound to the receiver the atom is also validated at check time: an
+// undeclared field is E_AGG_FIELD and a wrongly typed field is E_AGG_TYPE.
+// Without a schema (a table-unbound `db.scoped(p)` receiver) the field stays
+// dynamic and a bad field is the runtime fail-closed E_RUNTIME (the original
+// IT-3 behavior).
+func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind, schema *RowsSchema) {
 	if idx >= len(x.Args) {
 		return
 	}
@@ -702,15 +854,16 @@ func (c *checker) checkAggField(fs *FunctionSummary, scope *Scope, x *syntax.Cal
 		c.add(e)
 		return
 	}
-	c.checkAggSchema(x, idx, method, kind)
+	c.checkAggSchema(x, idx, method, kind, schema)
 }
 
-// checkAggSchema validates a literal atom field selector against the optional
-// `rows` schema. Only a literal is checkable: a variable Atom is dynamic by
-// construction and keeps the runtime guard. The group field is held to the v1
-// key shapes (Atom/String); a folded value field must be Int.
-func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind) {
-	if c.rowsSchema == nil || idx >= len(x.Args) {
+// checkAggSchema validates a literal atom field selector against the rows
+// schema bound to the receiver (nil: no schema, the field stays dynamic). Only
+// a literal is checkable: a variable Atom is dynamic by construction and keeps
+// the runtime guard. The group field is held to the v1 key shapes
+// (Atom/String); a folded value field must be Int.
+func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string, kind aggFieldKind, schema *RowsSchema) {
+	if schema == nil || idx >= len(x.Args) {
 		return
 	}
 	atom, ok := x.Args[idx].(*syntax.AtomExpr)
@@ -719,9 +872,9 @@ func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string,
 	}
 	field := strings.TrimPrefix(atom.Name, ".")
 	line, col := exprPos(x.Args[idx])
-	declared, ok := c.rowsSchema.Fields[field]
+	declared, ok := schema.Fields[field]
 	if !ok {
-		c.add(belayerr.AggField(line, col, method, field, c.rowsSchema.Order))
+		c.add(belayerr.AggField(line, col, method, field, schema.Order))
 		return
 	}
 	if kind == aggGroupField {
@@ -735,18 +888,32 @@ func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string,
 	}
 }
 
+// rowRecordSchema resolves the rows schema a record literal names: the
+// callee's head IS the schema selector (`Notes(title: "x")` names `notes`).
+// Storage-generalization I2 pluralized the schema table, so the record
+// constructor resolves BY NAME; a callee that names no rows schema returns nil
+// and the caller falls through to ordinary expression checking (a declared
+// struct construction or an unknown-symbol error), never a wrong-table read.
+func (c *checker) rowRecordSchema(record *syntax.CallBodyExpr) *RowsSchema {
+	sym, ok := record.Callee.(*syntax.SymExpr)
+	if !ok {
+		return nil
+	}
+	return c.rowsSchemas[sym.Name]
+}
+
 // checkRowRecord validates a row record literal for `insert`/`insert_for`
-// against the declared `rows` schema. Without a schema the record stays
-// unchecked and the runtime row guard is fail-closed; with a schema the record
-// is held to the memberwise-construction rules exactly like a struct: every
-// field named once, each value checked against the declared field type.
-func (c *checker) checkRowRecord(fs *FunctionSummary, scope *Scope, record *syntax.CallBodyExpr, verb string) Type {
-	if c.rowsSchema == nil {
+// against the rows schema the record's callee names. Without a schema the
+// record stays unchecked and the runtime row guard is fail-closed; with a
+// schema the record is held to the memberwise-construction rules exactly like
+// a struct: every field named once, each value checked against the declared
+// field type.
+func (c *checker) checkRowRecord(fs *FunctionSummary, scope *Scope, record *syntax.CallBodyExpr, verb string, schema *RowsSchema) Type {
+	if schema == nil {
 		c.add(belayerr.Scope(record.Line, record.Col,
 			verb+": no rows schema is declared; declare one with `rows <Name> { ... }` first"))
 		return Type{Text: "Row"}
 	}
-	schema := c.rowsSchema
 	values := make(map[string]syntax.BodyExpr, len(record.Args))
 	for _, a := range record.Args {
 		na, ok := a.(*syntax.NamedArgExpr)
@@ -852,14 +1019,63 @@ func scopeRowVerb(method string) string {
 
 // --- the scope receiver --------------------------------------------------
 
-// checkScopeMethod types a method call on a `DbScope<S>` value. The receiver is
-// a local value, not an authority handle; its surface is the scope's own verbs.
-func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, info dbScopeInfo, method string) Type {
-	scopeText := strings.Join(info.Scopes, " | ")
-	if len(info.Scopes) == 0 {
-		scopeText = "S"
+// dbReceiver is one method-bearing db receiver: the table-unbound `DbScope<S>`
+// (minted by `db.scoped(p)`) or the table-scoped `DbTable<T, S[, Write]>`
+// handle (storage-generalization I2, minted by `Notes.scoped(p)`). The verb
+// surface is shared; the receiver decides the write-view spelling, the narrow
+// result, and whether a rows schema is bound (schema-aware field and record
+// checking rides the handle, per the I2 ruling — a plain DbScope stays
+// dynamic).
+type dbReceiver struct {
+	// kind is "DbScope" or "DbTable": the head the diagnostics name.
+	kind string
+	// table is the rows-schema name the handle carries (DbTable only).
+	table string
+	// scopes is the receiver's declared scope union.
+	scopes []string
+	// write is the write bit.
+	write bool
+	// schema is the rows schema bound to the receiver, or nil when the
+	// receiver is table-unbound and aggregate field atoms stay dynamic.
+	schema *RowsSchema
+}
+
+// scopeText renders the receiver's scope union for diagnostics; an empty union
+// keeps the design's `S` placeholder.
+func (r dbReceiver) scopeText() string {
+	text := strings.Join(r.scopes, " | ")
+	if len(r.scopes) == 0 {
+		text = "S"
 	}
-	key, keyOK := c.scopeKeyForScopes(info.Scopes)
+	return text
+}
+
+// writeView spells the write view a read-only receiver's mutating verb asks
+// for: `DbScope<S, Write>` or `DbTable<T, S, Write>`.
+func (r dbReceiver) writeView() string {
+	if r.kind == "DbTable" {
+		return "DbTable<" + r.table + ", " + r.scopeText() + ", Write>"
+	}
+	return "DbScope<" + r.scopeText() + ", Write>"
+}
+
+// narrowType is `narrow`'s result: the same receiver with only the Write bit
+// dropped (R6 rule 3 — narrow never changes the scope, and on a handle it
+// never changes the table either).
+func (r dbReceiver) narrowType() Type {
+	if r.kind == "DbTable" {
+		return Type{Text: "DbTable<" + r.table + ", " + r.scopeText() + ">"}
+	}
+	return Type{Text: "DbScope<" + r.scopeText() + ">"}
+}
+
+// checkDbReceiverMethod types a method call on a db receiver. The receiver is
+// a local value, not an authority handle; its surface is the scope's own verbs.
+// The body is shared by checkScopeMethod (the table-unbound DbScope) and
+// checkTableMethod (the table-scoped DbTable handle); the receiver descriptor
+// carries the only differences.
+func (c *checker) checkDbReceiverMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, method string, r dbReceiver) Type {
+	key, keyOK := c.scopeKeyForScopes(r.scopes)
 	switch method {
 	case "rows":
 		c.expectArgs(x, method, 0)
@@ -878,10 +1094,11 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	case "sum", "avg", "min", "max":
 		// IT-3: the aggregate family beside count. The receiver is the scope,
 		// so the scope does the proving; the field is an atom selector. A bad
-		// field is a runtime E_RUNTIME until a `rows` schema is declared, when
-		// it becomes E_AGG_FIELD at check time (Q5 phase 2).
+		// field is a runtime E_RUNTIME while the receiver is table-unbound;
+		// with a schema bound to the receiver (the DbTable handle) it becomes
+		// E_AGG_FIELD at check time (Q5 phase 2, storage-generalization I2).
 		c.expectArgs(x, method, 1)
-		c.checkAggField(fs, scope, x, 0, method, aggValueField)
+		c.checkAggField(fs, scope, x, 0, method, aggValueField, r.schema)
 		if method == "sum" {
 			return IntType()
 		}
@@ -896,9 +1113,9 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		} else {
 			c.expectArgs(x, method, 2)
 		}
-		c.checkAggField(fs, scope, x, 0, method, aggGroupField)
+		c.checkAggField(fs, scope, x, 0, method, aggGroupField, r.schema)
 		if method != "count_by" {
-			c.checkAggField(fs, scope, x, 1, method, aggValueField)
+			c.checkAggField(fs, scope, x, 1, method, aggValueField, r.schema)
 		}
 		return MapType(StringType(), IntType())
 	case "row":
@@ -907,9 +1124,9 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		return ResultType(Type{Text: "Row"}, LookupErrorType())
 	case "update":
 		c.expectArgs(x, method, 2)
-		if !info.Write {
+		if !r.write {
 			c.add(belayerr.Scope(x.Line, x.Col,
-				"the scope is read-only; `update` needs `DbScope<"+scopeText+", Write>` (R6)",
+				"the receiver is read-only; `update` needs `"+r.writeView()+"` (R6)",
 				"derive it from `p: Principal<R, Write>`",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
@@ -920,15 +1137,23 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"})
 	case "insert":
 		c.expectArgs(x, method, 1)
-		if !info.Write {
+		if !r.write {
 			c.add(belayerr.Scope(x.Line, x.Col,
-				"the scope is read-only; `insert` needs `DbScope<"+scopeText+", Write>` (R6)",
+				"the receiver is read-only; `insert` needs `"+r.writeView()+"` (R6)",
 				"derive it from `p: Principal<R, Write>`",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
 		if len(x.Args) > 0 {
 			if record, ok := x.Args[0].(*syntax.CallBodyExpr); ok {
-				c.checkRowRecord(fs, scope, record, method)
+				// The record literal names its own table (`Notes(...)`); the
+				// schema resolves by that name, not by the receiver. A callee
+				// that names no rows schema falls through to ordinary
+				// expression checking.
+				if schema := c.rowRecordSchema(record); schema != nil {
+					c.checkRowRecord(fs, scope, record, method, schema)
+				} else {
+					c.checkExpr(fs, scope, x.Args[0], UnknownType(), "row argument to `insert`")
+				}
 			} else {
 				c.checkExpr(fs, scope, x.Args[0], UnknownType(), "row argument to `insert`")
 			}
@@ -936,9 +1161,9 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"})
 	case "delete":
 		c.expectArgs(x, method, 1)
-		if !info.Write {
+		if !r.write {
 			c.add(belayerr.Scope(x.Line, x.Col,
-				"the scope is read-only; `delete` needs `DbScope<"+scopeText+", Write>` (R6)",
+				"the receiver is read-only; `delete` needs `"+r.writeView()+"` (R6)",
 				"derive it from `p: Principal<R, Write>`",
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
@@ -947,13 +1172,70 @@ func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.
 	case "narrow":
 		c.expectArgs(x, method, 0)
 		// R6 rule 3: narrow may only drop the Write bit, never change S.
-		return Type{Text: "DbScope<" + scopeText + ">"}
+		return r.narrowType()
 	}
 	c.add(belayerr.Scope(x.Line, x.Col,
-		"`DbScope` has no method `"+method+"`",
+		"`"+r.kind+"` has no method `"+method+"`",
 		"available: rows, rows_since(t), row(id), count, update(id, row), insert(row), delete(id), narrow",
 		"row access is always through the scope derived from the Principal"))
 	return UnknownType()
+}
+
+// checkScopeMethod types a method call on a `DbScope<S>` value. The receiver is
+// a local value, not an authority handle; its surface is the scope's own verbs.
+// schema is the rows schema bound to the receiver, or nil: a DbScope is
+// table-unbound, so its aggregate field atoms stay dynamic (the I2 ruling —
+// schema-aware checking rides the DbTable handle, never the plain scope).
+func (c *checker) checkScopeMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, info dbScopeInfo, method string, schema *RowsSchema) Type {
+	return c.checkDbReceiverMethod(fs, scope, x, method, dbReceiver{
+		kind:   "DbScope",
+		scopes: info.Scopes,
+		write:  info.Write,
+		schema: schema,
+	})
+}
+
+// checkTableMethod types a method call on the table-scoped `DbTable<T, S[, Write]>`
+// handle minted by `Notes.scoped(p)` (storage-generalization I2). The verb
+// surface is the DbScope's, and the rows schema bound to the handle — the same
+// table the claim's Table field attests — makes the aggregate field atoms and
+// the insert row records schema-aware.
+func (c *checker) checkTableMethod(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, info dbTableInfo, method string) Type {
+	return c.checkDbReceiverMethod(fs, scope, x, method, dbReceiver{
+		kind:   "DbTable",
+		table:  info.Table,
+		scopes: info.Scopes,
+		write:  info.Write,
+		schema: c.rowsSchemas[info.Table],
+	})
+}
+
+// checkTableScopedMint types the table-scoped handle mint `Notes.scoped(p)`
+// (storage-generalization §8.1): the rows schema's name is the receiver head,
+// `scoped` is the verb, and the handle binds the table at creation. The scope
+// arithmetic is exactly `db.scoped(p)`'s — the same Principal argument, the
+// same role-to-scope resolution, the same R6-rule-4 refusal — only the result
+// carries the table, which is what makes the handle's later verbs schema-aware.
+func (c *checker) checkTableScopedMint(fs *FunctionSummary, scope *Scope, x *syntax.CallBodyExpr, schema *RowsSchema) Type {
+	c.expectArgs(x, "scoped", 1)
+	info, ok := c.checkPrincipalArg(fs, scope, x, 0, "scoped")
+	if !ok {
+		return UnknownType()
+	}
+	c.scopeDerived = true
+	scopeText, missing := c.scopeForRoles(info.Roles)
+	if len(missing) > 0 {
+		c.add(belayerr.Scope(x.Line, x.Col,
+			"role `"+missing[0]+"` has no data scope (R6 rule 4)",
+			"declare it first: `scope "+missing[0]+"(id: Int) for "+missing[0]+"`",
+			"a role with no scope cannot reach rows at all",
+			"an admin is an ordinary named scope, not an exemption"))
+		return UnknownType()
+	}
+	if info.Write {
+		return Type{Text: "DbTable<" + schema.Name + ", " + scopeText + ", Write>"}
+	}
+	return Type{Text: "DbTable<" + schema.Name + ", " + scopeText + ">"}
 }
 
 // checkScopedKey checks a scoped row key against the scope's declared key
@@ -1321,7 +1603,8 @@ func (c *checker) checkScopeWiden(line, col int, got, want Type, where string) b
 	return false
 }
 
-// checkScopeEscape rejects a DbScope in return position. A scope is
+// checkScopeEscape rejects a sealed db authority in return position. A scope
+// (or the table-scoped DbTable handle, storage-generalization I2) is
 // request-scoped: returning it would outlive the request that derived it
 // (R6 rule 5).
 func (c *checker) checkScopeEscape(ret *syntax.Type, site syntax.DeclSite, where string) {
@@ -1334,6 +1617,12 @@ func (c *checker) checkScopeEscape(ret *syntax.Type, site syntax.DeclSite, where
 			"a scope is request-scoped: pass the row, not the scope",
 			"the scope is derived from a Principal inside the handler"))
 	}
+	if containsHead(ret, "DbTable") {
+		c.add(belayerr.Scope(site.Line, site.Col,
+			"a `DbTable` cannot be a return type ("+where+", R6 rule 5)",
+			"a table-scoped handle is request-scoped: pass the row, not the handle",
+			"the handle is derived from `Notes.scoped(p)` inside the handler"))
+	}
 	// F-I: the same R6-rule-5 refusal for the sealed NetHost scoped client.
 	if containsHead(ret, "NetHost") {
 		c.add(belayerr.Scope(site.Line, site.Col,
@@ -1343,19 +1632,18 @@ func (c *checker) checkScopeEscape(ret *syntax.Type, site syntax.DeclSite, where
 	}
 }
 
-// chanOfSealed returns the sealed head (DbScope or NetHost) nested inside a
-// `chan<...>` type, or "". A channel of a sealed authority is a storage position
-// (F-I): the value could outlive the request that minted it.
+// chanOfSealed returns the sealed head (DbScope, DbTable, or NetHost) nested
+// inside a `chan<...>` type, or "". A channel of a sealed authority is a
+// storage position (F-I): the value could outlive the request that minted it.
 func chanOfSealed(t *syntax.Type) string {
 	if t == nil {
 		return ""
 	}
 	if t.Kind == syntax.TypeName && t.Name == "chan" && len(t.Args) == 1 {
-		if containsHead(t.Args[0], "DbScope") {
-			return "DbScope"
-		}
-		if containsHead(t.Args[0], "NetHost") {
-			return "NetHost"
+		for _, head := range []string{"DbScope", "DbTable", "NetHost"} {
+			if containsHead(t.Args[0], head) {
+				return head
+			}
 		}
 	}
 	for _, a := range t.Args {

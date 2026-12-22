@@ -367,7 +367,7 @@ func (p *parser) parsePostfix() BodyExpr {
 // type arguments in a body expression (see parsePostfix).
 func isSealedIdentityHead(name string) bool {
 	switch name {
-	case "Principal", "DbScope", "Session":
+	case "Principal", "DbScope", "Session", "DbTable":
 		return true
 	}
 	return false

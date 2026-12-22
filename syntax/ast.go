@@ -225,23 +225,22 @@ type BodyDecl struct {
 	Fields []FieldDecl
 }
 
-// RowsDecl is the optional row schema an aggregate field reference is checked
-// against (IT-3 phase 2):
+// RowsDecl declares a rows schema — a table (storage-generalization §3.1):
 //
 //	rows Entry {
-//	  id: Int
 //	  name: String
 //	  amount: Int
-//	  owner: Atom
-//	  org: Atom
 //	}
 //
 // A rows schema is deliberately NOT a `type`: it describes the opaque `Row` the
 // data foreign returns, so it has no constructors and no values of its own. It
 // is dynamic at the seam without a declaration; with one, every aggregate field
-// atom is validated at check time (E_AGG_FIELD / E_AGG_TYPE). At most one rows
-// schema is used per program (the first in deterministic order when several are
-// declared); it is the row shape every DbScope sees.
+// atom is validated at check time (E_AGG_FIELD / E_AGG_TYPE). A program may
+// declare any number of schemas — each is a real table, and the schema's name
+// is the namespace for its table mint (`Entry.scoped(p)`) and its record
+// constructor (`Entry(...)`). The table is the schema's name lowercased
+// (`rows Entry` → `entry`); there is no decl-level alias surface — composition
+// over tables and filters is functions, not aliases (§8.2).
 type RowsDecl struct {
 	Name   string
 	Fields []FieldDecl

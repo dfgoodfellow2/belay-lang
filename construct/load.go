@@ -58,6 +58,7 @@ func Construct(sources []Source, world string) *Program {
 		Types:       make(map[string]*TypeDeclInfo),
 		Roles:       make(map[string]bool),
 		Scopes:      make(map[string]*ScopeInfo),
+		RowsSchemas: make(map[string]*RowsSchema),
 		Verbs:       make(map[string]bool),
 		VerbParams:  make(map[string][]string),
 		World:       world,
@@ -143,7 +144,7 @@ func Construct(sources []Source, world string) *Program {
 		MergeTypes(p.Types, CollectTypes(f.AST.Decls))
 		MergeRoles(p.Roles, CollectRoles(f.AST.Decls))
 		MergeScopes(p.Scopes, CollectScopes(f.AST.Decls))
-		p.Rows = MergeRowsSchema(p.Rows, CollectRowsSchema(f.AST.Decls))
+		MergeRowsSchemas(p.RowsSchemas, CollectRowsSchemas(f.AST.Decls))
 	}
 
 	// Authority and worlds are project-wide too.

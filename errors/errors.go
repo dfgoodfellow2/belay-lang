@@ -379,6 +379,18 @@ const (
 	// typo from a type error.
 	EAggType Code = "E_AGG_TYPE"
 
+	// ERowReserved reports a `rows` schema (or one of its fields) whose name
+	// is one of the auto-injected tenancy columns: `id`, `owner`, `org`,
+	// `created_at` (storage-generalization ruling 2/§3.3). Every declared
+	// table gets those four columns structurally — present before the app
+	// names a single field — so a business field with a reserved name
+	// collides with an injected column, and a schema named one (the table
+	// name is the schema's name lowercased, `rows Id` → `id`) would collide
+	// with the column the same way. The diagnostic always names the reserved
+	// set; the repair is a rename, never a declaration-level opt-out (ruling
+	// 3: tenancy is structural, not per-schema declarable).
+	ERowReserved Code = "E_ROW_RESERVED"
+
 	// ERegionEscape reports a region-owned value flowing into a position that
 	// outlives its region (M-arc②): a return, a GC record field, a call
 	// argument, a channel send, a spawn argument, a DB write, an audit record,
@@ -2431,6 +2443,39 @@ func AggType(line, col int, verb, field, got, want string, hints ...string) *Err
 	hs = append(hs, hints...)
 	return newErr(EAggType, line, col,
 		"`"+verb+"` cannot use field `."+field+"` of declared type `"+got+"`", hs)
+}
+
+// RowReserved builds E_ROW_RESERVED for a rows-schema name or field that is
+// one of the auto-injected tenancy columns. what names the refused position
+// (`field` or `schema`), name is the offending spelling, and schema is the
+// declaration it appears in. The hints always state the reserved set so an
+// agent can repair without reading this source.
+func RowReserved(line, col int, what, name, schema string, hints ...string) *Err {
+	hs := []string{
+		"the reserved tenancy set is: id, owner, org, created_at",
+		"every table automatically carries those columns (tenancy is structural, never declared)",
+		"rename the " + what + " `" + name + "` in `rows " + schema + "`",
+	}
+	hs = append(hs, hints...)
+	return newErr(ERowReserved, line, col,
+		"`"+schema+"` declares "+what+" `"+name+"`, which is a reserved tenancy column", hs)
+}
+
+// RowNameReserved builds E_ROW_RESERVED for a rows schema whose NAME would
+// shadow a reserved call head (storage-generalization §11.10): the db
+// receiver (`db`), a built-in verb, or a declared fn/foreign/type. A schema's
+// name is a namespace for the `Name.scoped(p)` mint and the `Name(...)`
+// record constructor, and those dispatches precede the ordinary call
+// resolution — so a colliding head is refused, never silently shadowed.
+func RowNameReserved(line, col int, name, schema, collides string, hints ...string) *Err {
+	hs := []string{
+		"`rows " + schema + "` makes `" + name + "` a namespace for the table mint `" + schema + ".scoped(p)` and the record constructor `" + schema + "(...)`",
+		"that spelling already names " + collides,
+		"rename the schema",
+	}
+	hs = append(hs, hints...)
+	return newErr(ERowReserved, line, col,
+		"`rows "+schema+"` declares a schema named `"+name+"`, which is a reserved name", hs)
 }
 
 // NoIdentityRoute builds the M36b world-blanket E_NO_IDENTITY diagnostic: a

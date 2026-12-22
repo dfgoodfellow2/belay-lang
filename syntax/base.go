@@ -217,11 +217,12 @@ func BaseEnums() []*EnumDecl {
 // `poll` reports. Both are opaque to the type system: a task handle carries
 // identity, not values, exactly like a channel handle.
 func BaseTypeNames() []string {
-	// Principal, DbScope, and Session are SEALED identity types (M36a/M36b):
-	// they are reserved so a user declaration cannot shadow the seal. A type
-	// named `Principal` would make the unforgeable token forgeable by naming,
-	// which is exactly the property the type exists to deny.
-	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "FsNode", "Hx", "LookupError", "NetHost", "Principal", "RegionBuf", "Reply", "Response", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
+	// Principal, DbScope, Session, and DbTable are SEALED identity/authority
+	// types (M36a/M36b; DbTable is the storage-generalization I2 table-scoped
+	// handle): they are reserved so a user declaration cannot shadow the seal.
+	// A type named `Principal` would make the unforgeable token forgeable by
+	// naming, which is exactly the property the type exists to deny.
+	return []string{"Arena", "AuditEntry", "AuthError", "ChanError", "DbError", "DbScope", "DbTable", "FsNode", "Hx", "LookupError", "NetHost", "Principal", "RegionBuf", "Reply", "Response", "Result", "Row", "Session", "TaskStatus", "Unit", "chan", "task"}
 }
 
 // IsBaseType reports whether name is a reserved Base type name.
