@@ -744,7 +744,7 @@ func (p *parser) parseScope() *ScopeDecl {
 		return nil
 	}
 	// M36a: the optional `for ROLE` mapping. The legacy contract-scope form
-	// (`scope School(id: SchoolId)`) stays legal with For empty; the mapping
+	// (`scope Org(id: OrgId)`) stays legal with For empty; the mapping
 	// form names the role whose Principal may derive this data view (M36b).
 	var role string
 	if p.accept(TokFor) {
@@ -2057,7 +2057,7 @@ func (p *parser) parseTypeAtom() *Type {
 		p.next()
 		if t.Segs != nil {
 			p.fail(t, "a type literal cannot use string interpolation",
-				"a literal type is a plain string, e.g. `School(\"apsis\")`",
+				"a literal type is a plain string, e.g. `Org(\"apsis\")`",
 				"`$name` and `${expr}` are value interpolation, not type syntax")
 			return nil
 		}
@@ -2085,7 +2085,7 @@ func (p *parser) parseTypeAtom() *Type {
 			typ.Style = ArgsAngle
 			typ.Args = p.parseTypeArgs(TokRBracket)
 		case TokLParen:
-			// Call-style type application (`School("apsis")`) must be
+			// Call-style type application (`Org("apsis")`) must be
 			// adjacent; otherwise the `(` starts the next law claim line.
 			if adjacent(t, p.peek()) {
 				p.next()

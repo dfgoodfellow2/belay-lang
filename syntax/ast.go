@@ -168,7 +168,7 @@ type RoleDecl struct {
 
 // ScopeDecl declares a named scope over a typed identifier:
 //
-//	scope School(id: SchoolId)
+//	scope Org(id: OrgId)
 //	scope Student(id: Int) for Student
 //
 // The pre-M36 form (no `for`) names a contract scope. M36a adds the optional
@@ -233,7 +233,7 @@ type BodyDecl struct {
 //	  name: String
 //	  amount: Int
 //	  owner: Atom
-//	  school: Atom
+//	  org: Atom
 //	}
 //
 // A rows schema is deliberately NOT a `type`: it describes the opaque `Row` the
@@ -468,7 +468,7 @@ type ImplMethod struct {
 //	capability DbCapability: DbRead, DbWrite
 //
 // The declaration is head-level: every application of the head
-// (`DbCapability<School("apsis")>`) carries the declared set. The interface set
+// (`DbCapability<Org("apsis")>`) carries the declared set. The interface set
 // IS the capability's authority: a parameter typed with the capability can
 // invoke exactly the methods of that closure, and GET-safety is decided from
 // the declared set instead of a name marker.
@@ -763,11 +763,11 @@ type TypeKind int
 const (
 	TypeName    TypeKind = iota // ident, optionally applied to type arguments
 	TypeUnion                   // A | B
-	TypeLiteral                 // string literal type argument, e.g. School("apsis")
+	TypeLiteral                 // string literal type argument, e.g. Org("apsis")
 )
 
 // TypeArgStyle records how type arguments were written. `[T]` is normalized to
-// the canonical `<T>` at parse time; `School("apsis")` keeps its parentheses.
+// the canonical `<T>` at parse time; `Org("apsis")` keeps its parentheses.
 type TypeArgStyle int
 
 const (

@@ -38,7 +38,7 @@ func TestRunDemoHappyPath(t *testing.T) {
 	if !strings.Contains(stdout, "/scratch/row.txt") {
 		t.Fatalf("stdout = %q, want the fs effect", stdout)
 	}
-	// M36b: the teacher scope sees the 8 rows in school sch1; `count_for(p)`
+	// M36b: the teacher scope sees the 8 rows in org sch1; `count_for(p)`
 	// is scoped, so the demo's final value is 8 rather than the unscoped 10.
 	if !strings.HasSuffix(stdout, "\n8\n") {
 		t.Fatalf("stdout = %q, want the rendered final value 8", stdout)
@@ -47,7 +47,7 @@ func TestRunDemoHappyPath(t *testing.T) {
 	// program's effects (both tiers, cross-tier parity). The output is now the
 	// mint line, 7 effect lines, and the final value; TrimSuffix drops the final
 	// newline, leaving 8 separators.
-	if !strings.HasPrefix(stdout, "mint: h=1 role=Teacher user=t1 school=sch1 write=0 exp=0\n") {
+	if !strings.HasPrefix(stdout, "mint: h=1 role=Teacher user=t1 org=sch1 write=0 exp=0\n") {
 		t.Fatalf("stdout = %q, want the entry mint receipt first", stdout)
 	}
 	if got := strings.Count(strings.TrimSuffix(stdout, "\n"), "\n"); got != 8 {
@@ -104,7 +104,7 @@ fn main(p: Principal<Student>, db: DbCapability<Int>) -> Int
 	// identity infrastructure, not program work, and charges no fuel; `spin(1)`
 	// then exhausts the budget before producing any effect. Adapting to the real
 	// behavior here, not weakening it: the fuel stop still wins the exit code.
-	wantMint := "mint: h=1 role=Student user=s1 school= write=0 exp=0\n"
+	wantMint := "mint: h=1 role=Student user=s1 org= write=0 exp=0\n"
 	if stdout != wantMint {
 		t.Fatalf("stdout = %q, want the entry mint receipt %q", stdout, wantMint)
 	}

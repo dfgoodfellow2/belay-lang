@@ -865,7 +865,7 @@ func TestInterpolationRejectedOutsideValues(t *testing.T) {
 	cases := []struct{ name, src, wantSub string }{
 		{
 			name:    "type literal",
-			src:     "fn f() -> School(\"$name\") {}\n",
+			src:     "fn f() -> Org(\"$name\") {}\n",
 			wantSub: "type literal cannot use string interpolation",
 		},
 		{

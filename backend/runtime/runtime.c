@@ -1003,22 +1003,22 @@ void bel_leave(bel_gym *g) {
 /* The seed table is a CONSTANT, not seed-derived: the compiled runtime carries
  * the same five rows in the same declaration order as interp/identity.go's
  * SeededUsers. `--seed` changes the scratch DB and the random stream, never
- * the user table. `school` is schoolForUser(scope): only a Teacher has one,
- * and it is the scope's parenthesised interior (`School(sch1)` -> `sch1`). */
+ * the user table. `org` is orgForUser(scope): only a Teacher has one,
+ * and it is the scope's parenthesised interior (`Org(sch1)` -> `sch1`). */
 typedef struct {
     const char *id;
     const char *email;
     const char *secret;
     const char *role;
     const char *scope;
-    const char *school;
+    const char *org;
 } bel_seed_user;
 
 static const bel_seed_user bel_seed_users[] = {
     {"s1", "student@demo.belay", "demo-student", "Student", "Student(s1)", ""},
     {"s2", "other@demo.belay", "demo-other", "Student", "Student(s2)", ""},
-    {"t1", "teacher@demo.belay", "demo-teacher", "Teacher", "School(sch1)", "sch1"},
-    {"t2", "teacher2@demo.belay", "demo-teacher2", "Teacher", "School(sch2)", "sch2"},
+    {"t1", "teacher@demo.belay", "demo-teacher", "Teacher", "Org(sch1)", "sch1"},
+    {"t2", "teacher2@demo.belay", "demo-teacher2", "Teacher", "Org(sch2)", "sch2"},
     {"a1", "admin@demo.belay", "demo-admin", "Admin", "All", ""},
 };
 
@@ -1083,7 +1083,7 @@ static char *bel_receipt_row(const bel_principal_row *row, uint32_t idx);
  * latch is the belt for a runtime bug, not a user-visible path.
  * Returns the monotonic index, or 0 when the space is latched exhausted. */
 static bel_principal principal_append(bel_gym *g, const char *role,
-                                     const char *user, const char *school,
+                                     const char *user, const char *org,
                                      int write, int64_t expires_at) {
     bel_principal zero;
     bel_principal_row *row;
@@ -1104,7 +1104,7 @@ static bel_principal principal_append(bel_gym *g, const char *role,
     row = &g->principals[g->nprincipals];
     row->role = bel_xstrdup(role == NULL ? "" : role);
     row->user = bel_xstrdup(user == NULL ? "" : user);
-    row->school = bel_xstrdup(school == NULL ? "" : school);
+    row->org = bel_xstrdup(org == NULL ? "" : org);
     row->write = (uint8_t)(write != 0);
     row->expires_at = expires_at;
     g->nprincipals++;
@@ -1113,7 +1113,7 @@ static bel_principal principal_append(bel_gym *g, const char *role,
 }
 
 bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
-                                    const char *school, int write,
+                                    const char *org, int write,
                                     int64_t expires_at) {
     bel_principal p;
 
@@ -1121,7 +1121,7 @@ bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *us
      * the fuel budget is the bound on the table, and exhaustion is E_FUEL. */
     bel_tick(g, 0, 0);
 
-    p = principal_append(g, role, user, school, write, expires_at);
+    p = principal_append(g, role, user, org, write, expires_at);
     if (p.idx == 0) {
         return p;
     }
@@ -1153,7 +1153,7 @@ bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
         }
     }
     p = bel_rt_principal_mint(g, role, user == NULL ? "" : user->id,
-                              user == NULL ? "" : user->school, write, 0);
+                              user == NULL ? "" : user->org, write, 0);
     if (p.idx == 0) {
         const char *hints[2];
         hints[0] = "the handle space is exhausted and latched; the mint refuses forever";
@@ -1182,7 +1182,7 @@ bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
  *
  * WHY a table row at all when the interpreter builds a bare value: the C
  * identity model is a validated handle, not a value bag. A handler's reader
- * (live/has_role/user/school) must be able to validate the handle it is
+ * (live/has_role/user/org) must be able to validate the handle it is
  * handed, so the runtime records one row per dispatch. The row append is
  * program-invisible; it is the representation the compiled tier needs to make
  * the interpreter's pure value semantics work behind a capability handle.
@@ -1206,7 +1206,7 @@ bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write) {
         }
     }
     p = principal_append(g, role, user == NULL ? "" : user->id,
-                         user == NULL ? "" : user->school, write, 0);
+                         user == NULL ? "" : user->org, write, 0);
     memset(&v, 0, sizeof v);
     v.tag = BEL_PRINCIPAL;
     v.i = (int64_t)p.idx;
@@ -1221,11 +1221,11 @@ bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write) {
  * validated Principal handle. It is PURE like the event mint (no tick, no
  * receipt): resolving a stored session is not a program-visible effect, and the
  * compiled tier must not add fuel the interpreter's socket binder does not. The
- * row's `user`/`school` are authoritative; nothing here is request-derived. */
+ * row's `user`/`org` are authoritative; nothing here is request-derived. */
 bel_val bel_rt_principal_mint_session(bel_gym *g, const char *role,
-                                      const char *user, const char *school,
+                                      const char *user, const char *org,
                                       int write, int64_t expires_at) {
-    bel_principal p = principal_append(g, role, user, school, write, expires_at);
+    bel_principal p = principal_append(g, role, user, org, write, expires_at);
     bel_val v;
     memset(&v, 0, sizeof v);
     v.tag = BEL_PRINCIPAL;
@@ -1271,9 +1271,9 @@ const char *bel_rt_principal_user(bel_gym *g, bel_principal p, int line, int col
     return bel_principal_row_of(g, p, line, col)->user;
 }
 
-const char *bel_rt_principal_school(bel_gym *g, bel_principal p, int line,
+const char *bel_rt_principal_org(bel_gym *g, bel_principal p, int line,
                                     int col) {
-    return bel_principal_row_of(g, p, line, col)->school;
+    return bel_principal_row_of(g, p, line, col)->org;
 }
 
 int bel_rt_principal_exhausted(bel_gym *g) {
@@ -1287,13 +1287,13 @@ char *bel_rt_principal_receipt(bel_gym *g, bel_principal p, int line, int col);
  * reader. The public receipt validates first; the mint already owns the row. */
 static char *bel_receipt_row(const bel_principal_row *row, uint32_t idx) {
     int n = snprintf(NULL, 0,
-                     "mint: h=%u role=%s user=%s school=%s write=%d exp=%" PRId64,
-                     idx, row->role, row->user, row->school,
+                     "mint: h=%u role=%s user=%s org=%s write=%d exp=%" PRId64,
+                     idx, row->role, row->user, row->org,
                      (int)row->write, row->expires_at);
     char *out = bel_xmalloc((size_t)n + 1);
     snprintf(out, (size_t)n + 1,
-             "mint: h=%u role=%s user=%s school=%s write=%d exp=%" PRId64,
-             idx, row->role, row->user, row->school, (int)row->write,
+             "mint: h=%u role=%s user=%s org=%s write=%d exp=%" PRId64,
+             idx, row->role, row->user, row->org, (int)row->write,
              row->expires_at);
     return out;
 }
@@ -2440,7 +2440,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
         const char *secret;
         const char *role;
         const char *user;
-        const char *school;
+        const char *org;
     } seeds[] = {
         {"student@demo.belay", "demo-student", "Student", "s1", "sch1"},
         {"other@demo.belay", "demo-other", "Student", "s2", "sch1"},
@@ -2463,7 +2463,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
                 strcmp(secret, seeds[i].secret) == 0) {
                 bel_val p = bel_rt_principal_mint_session(g, seeds[i].role,
                                                           seeds[i].user,
-                                                          seeds[i].school, 0, 0);
+                                                          seeds[i].org, 0, 0);
                 return bel_enum(NULL, "Result", "ok", 1, p);
             }
         }
@@ -2489,7 +2489,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
         memset(&srow, 0, sizeof srow);
         srow.role = row->role;
         srow.user = row->user;
-        srow.school = row->school;
+        srow.org = row->org;
         srow.write = row->write;
         srow.lineage = g->lineage_next++;
         srow.created = now;
@@ -2531,7 +2531,7 @@ static bel_val bel_call_identity(bel_gym *g, const char *method, bel_val *args,
         }
         return bel_enum(NULL, "Result", "ok", 1,
                         bel_rt_principal_mint_session(g, r.role, r.user,
-                                                      r.school, r.write,
+                                                      r.org, r.write,
                                                       r.expires_at));
     }
     if (strcmp(method, "logout") == 0) {

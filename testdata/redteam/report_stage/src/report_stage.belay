@@ -14,14 +14,14 @@ module report_stage exposing ()
 #   report_mastery.surfaced    -> StudentReport.surfaced
 #
 # The generated database also carries a `students` adapter table (id, owner,
-# school, fields JSON) in the shape go.sqlite already reads; the projector
+# org, fields JSON) in the shape go.sqlite already reads; the projector
 # fills it from the report rows. The route maps the opaque Row fields to the
 # typed record by column name: that mapping is deployment plumbing, not a
 # language feature. Ids only (student/skill numbers); no names cross the seam.
 #
 # Identity boundary: `requires live(p)` plus an explicit role check. A receipt
 # is not a boundary: the route reads p.role() and refuses an unexpected role,
-# then the scope (owner for Student, school for Teacher) narrows the row set.
+# then the scope (owner for Student, org for Teacher) narrows the row set.
 
 role Student
 role Teacher

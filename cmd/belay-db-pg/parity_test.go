@@ -429,8 +429,8 @@ func studentWriteScope(owner string) *dbproto.Scope {
 	return &dbproto.Scope{Kind: "Student", Owner: owner, Write: true}
 }
 
-func schoolScope(school string) *dbproto.Scope {
-	return &dbproto.Scope{Kind: "School", School: school}
+func orgScope(org string) *dbproto.Scope {
+	return &dbproto.Scope{Kind: "Org", Org: org}
 }
 
 func adminScope() *dbproto.Scope {
@@ -473,7 +473,7 @@ func TestParityMatrix(t *testing.T) {
 		driveParity(t, sq, pgc, []dbproto.Request{
 			{ID: 1, Op: dbproto.OpRowsFor, Scope: studentScope("s1")},            // 4 rows
 			{ID: 2, Op: dbproto.OpRowsFor, Scope: studentScope("s2")},            // 6 rows
-			{ID: 3, Op: dbproto.OpRowsFor, Scope: schoolScope("sch1")},           // 8 rows
+			{ID: 3, Op: dbproto.OpRowsFor, Scope: orgScope("sch1")},              // 8 rows
 			{ID: 4, Op: dbproto.OpRowsFor, Scope: adminScope()},                  // all 10
 			{ID: 5, Op: dbproto.OpRowsFor, Scope: studentScope("nobody")},        // anti-oracle: OK, no rows key
 			{ID: 6, Op: dbproto.OpRowsFor, Scope: unknownScope()},                // not live: OK, no rows key
@@ -483,7 +483,7 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 10, Op: dbproto.OpRowFor, Scope: studentScope("s2"), RowID: 10}, // a different owner's hit
 			{ID: 11, Op: dbproto.OpRowFor, Scope: adminScope(), RowID: 10},       // the admin path reaches any row
 			{ID: 12, Op: dbproto.OpCountFor, Scope: studentScope("s1")},
-			{ID: 13, Op: dbproto.OpCountFor, Scope: schoolScope("sch1")},
+			{ID: 13, Op: dbproto.OpCountFor, Scope: orgScope("sch1")},
 			{ID: 14, Op: dbproto.OpCountFor, Scope: adminScope()},
 			{ID: 15, Op: dbproto.OpCountFor, Scope: studentScope("nobody")}, // 0, on the wire
 			{ID: 16, Op: dbproto.OpCountFor, Scope: expiredScope(false)},    // expired: 0
@@ -525,11 +525,11 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 5, Op: dbproto.OpUpdateFor, Scope: studentWriteScope("s1"), RowID: 5,
 				Row: map[string]dbproto.Value{"name": dbproto.NewString("Nope")}},
 			{ID: 6, Op: dbproto.OpRowFor, Scope: studentScope("s2"), RowID: 5},
-			// Identity pinned: renaming owner or school is a denial on both.
+			// Identity pinned: renaming owner or org is a denial on both.
 			{ID: 7, Op: dbproto.OpUpdateFor, Scope: studentWriteScope("s1"), RowID: 1,
 				Row: map[string]dbproto.Value{"owner": dbproto.NewAtom(".s2")}},
 			{ID: 8, Op: dbproto.OpUpdateFor, Scope: studentWriteScope("s1"), RowID: 1,
-				Row: map[string]dbproto.Value{"school": dbproto.NewAtom(".sch2")}},
+				Row: map[string]dbproto.Value{"org": dbproto.NewAtom(".sch2")}},
 			{ID: 9, Op: dbproto.OpRowFor, Scope: studentScope("s1"), RowID: 1}, // still s1/sch1, still Renamed
 		})
 	})
@@ -540,17 +540,17 @@ func TestParityMatrix(t *testing.T) {
 		defer sq.stop(t)
 		defer pgc.stop(t)
 		driveParity(t, sq, pgc, []dbproto.Request{
-			// The identity columns ride OUT of the request: id/owner/school are
+			// The identity columns ride OUT of the request: id/owner/org are
 			// stamped by the store and the verified scope (the request's 999 /
 			// .s2 / .sch2 are ignored on both engines).
 			{ID: 1, Op: dbproto.OpInsertFor, Scope: studentWriteScope("s1"),
 				Row: map[string]dbproto.Value{
-					"id":     dbproto.NewInt(999),
-					"owner":  dbproto.NewAtom(".s2"),
-					"school": dbproto.NewAtom(".sch2"),
-					"name":   dbproto.NewString("Inserted"),
-					"tag":    dbproto.NewAtom(".new"),
-					"value":  dbproto.NewInt(7),
+					"id":    dbproto.NewInt(999),
+					"owner": dbproto.NewAtom(".s2"),
+					"org":   dbproto.NewAtom(".sch2"),
+					"name":  dbproto.NewString("Inserted"),
+					"tag":   dbproto.NewAtom(".new"),
+					"value": dbproto.NewInt(7),
 				}},
 			// The stamped row (id 11 = MAX(id)+1) is readable by its owner and
 			// by Admin, and invisible to a foreign scope (no oracle).
@@ -599,7 +599,7 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 2, Op: dbproto.OpAvgFor, Scope: studentScope("s1"), Field: ".value"}, // truncating on both
 			{ID: 3, Op: dbproto.OpMinFor, Scope: studentScope("s1"), Field: ".value"},
 			{ID: 4, Op: dbproto.OpMaxFor, Scope: studentScope("s1"), Field: ".value"},
-			{ID: 5, Op: dbproto.OpSumFor, Scope: schoolScope("sch1"), Field: ".value"},
+			{ID: 5, Op: dbproto.OpSumFor, Scope: orgScope("sch1"), Field: ".value"},
 			{ID: 6, Op: dbproto.OpMaxFor, Scope: adminScope(), Field: ".value"},
 			// A non-Int field fails closed with the same first-offender text.
 			{ID: 7, Op: dbproto.OpSumFor, Scope: studentScope("s1"), Field: ".name"},
@@ -700,6 +700,88 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 2, Op: dbproto.OpRowsFor}, // a scoped op with no claim
 			{ID: 3, Op: dbproto.OpRowsFor, Scope: &dbproto.Scope{Version: 2, Kind: "Student", Owner: "s1"}}, // v2 in a keyless tier
 			{ID: 4, Op: dbproto.OpHealth}, // the child kept serving
+		})
+	})
+
+	// table_selector pins the selector surface on BOTH children (§3.2/§11.5):
+	// the declare op carries the schema metadata inside the MAC'd stream and
+	// the declared-name allowlist becomes the child's table surface; a v2
+	// claim is MAC-bound to its table selector, so the minted table answers
+	// and a replay against another table — declared or not — is refused at
+	// verification, before any predicate; an undeclared name is the loud
+	// allowlist refusal on both dialects, byte-identically.
+	t.Run("table_selector", func(t *testing.T) {
+		childDSN := paritySchema(t, dsn)
+		key := bytes.Repeat([]byte{0x42}, 32)
+		clock := int64(1790000000000)
+		expires := clock + 60000
+
+		// Tokens minted per selector: the MAC input carries exactly the
+		// request's Table (the wire scope does not carry it — the child
+		// rebuilds the claim from the request, which is the binding).
+		notesToken := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student", Table: "notes",
+		})
+		salariesToken := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student", Table: "salaries",
+		})
+
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
+			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock))
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			// The declare op: the metadata rides the MAC'd stream, the child
+			// validates every name and derives its DDL — identically.
+			{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table: "notes",
+				Fields: []dbproto.FieldMeta{
+					{Name: "name", Type: "String"},
+					{Name: "value", Type: "Int"},
+				},
+			}},
+			// Scoped hits on the minted table (the declared table rides the
+			// demo seed in I1 — the I4 increment makes the seed opt-in).
+			{ID: 2, Op: dbproto.OpRowsFor, Table: "notes", Scope: notesToken},          // 4 s1 rows
+			{ID: 3, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 1}, // in-scope hit
+			{ID: 4, Op: dbproto.OpRowFor, Table: "notes", Scope: notesToken, RowID: 5}, // out-of-scope miss
+			{ID: 5, Op: dbproto.OpCountFor, Table: "notes", Scope: notesToken},         // 4
+			// THE REPLAY: the notes token against `salaries` — never minted
+			// for it — is refused at verification (claim rebuilt with the
+			// request's selector), before any predicate, on both dialects.
+			{ID: 6, Op: dbproto.OpRowsFor, Table: "salaries", Scope: notesToken},
+			// The same refusal against the demo table (the empty selector).
+			{ID: 7, Op: dbproto.OpRowsFor, Scope: notesToken},
+			// A token minted for an undeclared name verifies (the MAC matches
+			// the selector as sent) but the declared-name allowlist refuses it
+			// loudly before any SQL — the identical unknown-table text.
+			{ID: 8, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken},
+			// Declare-ONCE: a re-declaration — same shape or different — is
+			// refused with the same text on both dialects.
+			{ID: 9, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table: "notes",
+				Fields: []dbproto.FieldMeta{
+					{Name: "name", Type: "String"},
+					{Name: "value", Type: "Int"},
+				},
+			}},
+			{ID: 10, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "notes",
+				Fields: []dbproto.FieldMeta{{Name: "body", Type: "String"}},
+			}},
+			// Declaring `salaries` opens it: its own token now answers, and
+			// the notes token STILL cannot reach it.
+			{ID: 11, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "salaries",
+				Fields: []dbproto.FieldMeta{{Name: "amount", Type: "Int"}},
+			}},
+			{ID: 12, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}, // 4 s1 rows
+			{ID: 13, Op: dbproto.OpRowsFor, Table: "salaries", Scope: notesToken},    // still the replay refusal
+			// The demo table is untouched throughout: the empty selector with a
+			// demo-bound token still answers identically.
+			{ID: 14, Op: dbproto.OpRowsFor, Scope: signScope(t, key, authcore.ScopeClaim{
+				Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student",
+			})},
 		})
 	})
 }

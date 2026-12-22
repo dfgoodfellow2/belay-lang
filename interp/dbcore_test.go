@@ -174,12 +174,12 @@ func TestSQLiteForeignWritesPersist(t *testing.T) {
 	s1.Write = true
 
 	row := &RowValue{Fields: map[string]Value{
-		"id":     IntValue(1),
-		"owner":  AtomValue(".s1"),
-		"school": AtomValue(".sch1"),
-		"name":   StringValue("Renamed"),
-		"tag":    AtomValue(".alpha"),
-		"value":  IntValue(7),
+		"id":    IntValue(1),
+		"owner": AtomValue(".s1"),
+		"org":   AtomValue(".sch1"),
+		"name":  StringValue("Renamed"),
+		"tag":   AtomValue(".alpha"),
+		"value": IntValue(7),
 	}}
 	v, err := db.Call("update_for", []Value{s1, IntValue(1), row}, 1, 1)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestDBEngineDialectPostgres(t *testing.T) {
 func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	h := &Harness{Binaries: map[string]string{}, Timeout: time.Second}
 	decl := &syntax.ForeignDecl{Name: "go.postgres", Trusted: true, Engine: "go.postgres"}
-	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{})
+	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for go.postgres with no child = nil, want the not-built refusal")
 	}
@@ -290,7 +290,7 @@ func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	// declaration is "no binary provided", not "not built" — the sqlite child
 	// is bundled, so its absence is a mapping gap, not a missing pack.
 	defaultDecl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{})
+	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), 1, "", DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for unmapped go.sqlite = nil, want E_FOREIGN")
 	}

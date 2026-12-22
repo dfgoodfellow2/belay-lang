@@ -6,9 +6,9 @@ package interp
 //
 // M36b adds the deterministic OWNERSHIP map the IDOR fixtures exercise. The map
 // is fixed by id (not seed-derived), so two runs with different seeds still
-// agree on who owns row 5. Rows 1-4 belong to s1 (school sch1), 5-8 to s2
-// (school sch1), and 9-10 to s2 (school sch2); an admin scope sees all rows.
-// The `owner` and `school` fields are pinned keys, not user-visible columns a
+// agree on who owns row 5. Rows 1-4 belong to s1 (org sch1), 5-8 to s2
+// (org sch1), and 9-10 to s2 (org sch2); an admin scope sees all rows.
+// The `owner` and `org` fields are pinned keys, not user-visible columns a
 // scoped update may change (the provider guard is the write path).
 type ScratchDB struct {
 	seed  uint64
@@ -56,10 +56,10 @@ var scratchNames = []string{
 
 var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
-// OwnerSchool returns the fixed owner and school for a row id. It is the
-// deterministic IDOR map: s1 owns 1-4, s2 owns 5-10, school sch1 covers 1-8,
-// school sch2 covers 9-10. Out-of-range ids are unowned.
-func OwnerSchool(id int64) (owner, school string) {
+// OwnerOrg returns the fixed owner and org for a row id. It is the
+// deterministic IDOR map: s1 owns 1-4, s2 owns 5-10, org sch1 covers 1-8,
+// org sch2 covers 9-10. Out-of-range ids are unowned.
+func OwnerOrg(id int64) (owner, org string) {
 	switch {
 	case id >= 1 && id <= 4:
 		return "s1", "sch1"
@@ -104,14 +104,14 @@ func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
 	name := scratchNames[(mix(d.seed^n^0x6e616d65)>>33)%uint64(len(scratchNames))]
 	tag := scratchTags[(mix(d.seed^n^0x746167)>>33)%uint64(len(scratchTags))]
 	value := int64(mix(d.seed^n^0x76616c75) % 1000)
-	owner, school := OwnerSchool(id)
+	owner, org := OwnerOrg(id)
 	return cloneRow(&RowValue{Fields: map[string]Value{
-		"id":     IntValue(id),
-		"name":   StringValue(name),
-		"tag":    AtomValue(tag),
-		"value":  IntValue(value),
-		"owner":  AtomValue("." + owner),
-		"school": AtomValue("." + school),
+		"id":    IntValue(id),
+		"name":  StringValue(name),
+		"tag":   AtomValue(tag),
+		"value": IntValue(value),
+		"owner": AtomValue("." + owner),
+		"org":   AtomValue("." + org),
 	}}), true
 }
 
@@ -131,7 +131,7 @@ func (d *ScratchDB) Rows() []*RowValue {
 // Update MERGES a row's named fields into the stored row and returns the merged
 // result. A field the request does not name keeps its stored value, so a
 // partial update can never silently drop `tag`/`value`. The provider pins the
-// identity columns: an update that tries to change `owner` or `school` reports
+// identity columns: an update that tries to change `owner` or `org` reports
 // denied at the call site.
 //
 // COPY-ON-BOUNDARY (memory-arc milestone ①): the merged row is STORE-OWNED.
@@ -150,12 +150,12 @@ func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 	if !ok {
 		return nil, false
 	}
-	owner, school := OwnerSchool(id)
-	for _, key := range []string{"owner", "school"} {
+	owner, org := OwnerOrg(id)
+	for _, key := range []string{"owner", "org"} {
 		if got, ok := row.Fields[key]; ok {
 			want := AtomValue("." + owner)
-			if key == "school" {
-				want = AtomValue("." + school)
+			if key == "org" {
+				want = AtomValue("." + org)
 			}
 			if got != want {
 				return nil, false
@@ -185,7 +185,7 @@ func (d *ScratchDB) Delete(id int64) bool {
 }
 
 // RowsFor returns the rows a scope may see, in id order. It implements the
-// RowStore seam: expiry and the owner/school filter live here so every backend
+// RowStore seam: expiry and the owner/org filter live here so every backend
 // answers the scoped verbs identically.
 func (d *ScratchDB) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
@@ -208,7 +208,7 @@ func (d *ScratchDB) CountFor(sv ScopeValue, nowMillis int64) int64 {
 
 // RowsSince returns the scope's visible rows whose store-stamped created_at is
 // >= sinceMillis (R2). It is RowsFor's set with one lower time bound, so the
-// scope predicate (owner/school/expiry) is preserved exactly.
+// scope predicate (owner/org/expiry) is preserved exactly.
 func (d *ScratchDB) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
 	rows := d.RowsFor(sv, nowMillis)
 	out := make([]*RowValue, 0, len(rows))
@@ -291,7 +291,7 @@ func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *Row
 }
 
 // InsertFor adds a NEW row owned by the scope's identity. The store stamps the
-// identity columns from the scope — owner, school, and a freshly assigned id —
+// identity columns from the scope — owner, org, and a freshly assigned id —
 // never from the request, so an inserted row is always the scope's own. A read
 // scope, an expired scope, or a nil row returns false. COPY-ON-BOUNDARY: the
 // stored overlay holds a deep copy of every field value, and the return value
@@ -311,7 +311,7 @@ func (d *ScratchDB) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*R
 		stored.Fields[k] = cloneValue(v)
 	}
 	stored.Fields["owner"] = AtomValue("." + sv.User)
-	stored.Fields["school"] = AtomValue("." + sv.School)
+	stored.Fields["org"] = AtomValue("." + sv.Org)
 	stored.Fields["id"] = IntValue(newID)
 	d.overrides[newID] = stored
 	d.createdAt[newID] = demoEpoch.UnixMilli()

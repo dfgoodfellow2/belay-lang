@@ -262,7 +262,7 @@ CREATE TABLE report_meta (
 CREATE TABLE students (
   id INTEGER PRIMARY KEY,
   owner TEXT NOT NULL,
-  school TEXT NOT NULL,
+  org TEXT NOT NULL,
   fields TEXT NOT NULL
 );`); err != nil {
 		return err
@@ -290,10 +290,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			"surfaced":    map[string]any{"b": r.surfaced},
 		})
 		// The adapter table is the deployment-side mapping the existing
-		// go.sqlite foreign already reads (id, owner, school, fields JSON). It
+		// go.sqlite foreign already reads (id, owner, org, fields JSON). It
 		// carries the report columns under the field names the fixture maps;
 		// no kernel change is needed to read it.
-		if _, err := tx.Exec(`INSERT INTO students (id, owner, school, fields) VALUES (?, ?, ?, ?)`,
+		if _, err := tx.Exec(`INSERT INTO students (id, owner, org, fields) VALUES (?, ?, ?, ?)`,
 			r.student, fmt.Sprintf("s%d", r.student), "sch1", string(fields)); err != nil {
 			tx.Rollback()
 			return err

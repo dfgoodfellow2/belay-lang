@@ -281,7 +281,7 @@ func (g *Gym) PrincipalFor(t *syntax.Type, param string) Value {
 //
 // WHY cross-tier receipt parity per C-1 §6.2: the checker teaches, and the
 // receipt is the evidence both tiers agree. The format is copied from
-// runtime.c's bel_receipt_row: `mint: h=%u role=%s user=%s school=%s
+// runtime.c's bel_receipt_row: `mint: h=%u role=%s user=%s org=%s
 // write=%d exp=%d`.
 //
 // principalForRole stays a pure value builder: session reads, route binds, and
@@ -296,8 +296,8 @@ func (g *Gym) mintPrincipal(role string, write bool) PrincipalValue {
 	if write {
 		w = 1
 	}
-	fmt.Fprintf(g.stdout, "mint: h=%d role=%s user=%s school=%s write=%d exp=%d\n",
-		idx, p.Role, p.User, p.School, w, p.ExpiresAt)
+	fmt.Fprintf(g.stdout, "mint: h=%d role=%s user=%s org=%s write=%d exp=%d\n",
+		idx, p.Role, p.User, p.Org, w, p.ExpiresAt)
 	return p
 }
 
@@ -310,16 +310,16 @@ func (g *Gym) principalForRole(role string, write bool) PrincipalValue {
 		return PrincipalValue{Role: role, Write: write}
 	}
 	return PrincipalValue{
-		Role:   role,
-		User:   user.ID,
-		School: schoolForUser(user),
-		Write:  write,
+		Role:  role,
+		User:  user.ID,
+		Org:   orgForUser(user),
+		Write: write,
 	}
 }
 
-// schoolForUser extracts the school id from a seeded teacher's scope spelling
-// (`School(sch1)`). A student/admin has no school; an admin sees all rows.
-func schoolForUser(u SeedUser) string {
+// orgForUser extracts the org id from a seeded teacher's scope spelling
+// (`Org(sch1)`). A student/admin has no org; an admin sees all rows.
+func orgForUser(u SeedUser) string {
 	if u.Role != "Teacher" {
 		return ""
 	}
@@ -336,7 +336,7 @@ func scopeNameForRole(role string) string {
 	case "Student":
 		return "Student"
 	case "Teacher":
-		return "School"
+		return "Org"
 	case "Admin":
 		return "Admin"
 	case "System":
@@ -446,17 +446,17 @@ func (g *Gym) observedMillis() int64 {
 // principalFromValue returns the identity and scope a Principal implies, for
 // the db scoped surface.
 func (g *Gym) scopeFromPrincipal(p PrincipalValue) ScopeValue {
-	school := p.School
-	if school == "" {
+	org := p.Org
+	if org == "" {
 		if u, ok := SeededUserForRole(p.Role); ok {
-			school = schoolForUser(u)
+			org = orgForUser(u)
 		}
 	}
 	return ScopeValue{
 		Scope:     scopeNameForRole(p.Role),
 		Role:      p.Role,
 		User:      p.User,
-		School:    school,
+		Org:       org,
 		Write:     p.Write,
 		ExpiresAt: p.ExpiresAt,
 	}

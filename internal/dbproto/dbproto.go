@@ -32,6 +32,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 )
 
 // Value is one tagged language value on the wire. Exactly one pointer is
@@ -82,20 +84,37 @@ func NewString(s string) Value { return Value{S: &s} }
 func NewAtom(s string) Value   { return Value{A: &s} }
 func NewBool(b bool) Value     { return Value{B: &b} }
 
-// Scope is the scope filter a scoped verb carries. Owner and School are bare
+// Scope is the scope filter a scoped verb carries. Owner and Org are bare
 // ids (the interpreter's ScopeValue fields); ExpiresAt is the scope lifetime.
 //
 // Version selects the wire generation (TR-3). v1 (Version 0/1) is the plain
 // local trusted-consumer claim and carries the caller-supplied `Now`; it is
-// accepted ONLY in a declared local tier. v2 (Version 2) carries a scope/v1
+// accepted ONLY in a declared local tier. v2 (Version 2) carries a scope/v2
 // MAC and `ScopeID`, has NO `Now`, and is the only claim an attested tier
-// accepts. The child verifies the MAC before building any predicate and stamps
-// liveness with its own clock.
+// accepts. The claim generation bumped WITH the storage-generalization arc's
+// atomic rename (§8.4/§11.3): the claim's `org` field, the `Org` Kind
+// spelling, and the MAC-bound `table` selector all changed the canonical
+// bytes, so the claim domain bumped `scope/v1` → `scope/v2` in lockstep with
+// this wire version. A claim minted under scope/v1 cannot verify here — the
+// MAC input starts with the bumped domain — and an old-spelling Kind fails
+// the claim construction itself; both are loud refusals, never a
+// reinterpretation. The child verifies the MAC before building any predicate
+// and stamps liveness with its own clock.
+//
+// Table is the table/schema selector the same frame's Request carries (§3.2).
+// On v1 it is the trusted consumer's own binding: there is no MAC, and the
+// declared local posture is the authority that binds the selector. On v2 the
+// selector's authority is the claim itself — the child rebuilds the verified
+// claim with exactly Request.Table, so the MAC covers the selector and this
+// field carries the same fact for the frame's readability; the child never
+// reads it as an independent input, because tenancy and reach are facts about
+// the signed token, never about an unsigned field.
 type Scope struct {
 	Version   int    `json:"version,omitempty"`
 	Kind      string `json:"kind"`
 	Owner     string `json:"owner,omitempty"`
-	School    string `json:"school,omitempty"`
+	Org       string `json:"org,omitempty"`
+	Table     string `json:"table,omitempty"`
 	Write     bool   `json:"write,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	Now       int64  `json:"now,omitempty"`      // v1 only
@@ -104,21 +123,66 @@ type Scope struct {
 }
 
 // Row is one row on the wire: the same Fields map the interpreter's RowValue
-// carries, including id/owner/school.
+// carries, including id/owner/org.
 type Row struct {
 	Fields map[string]Value `json:"fields"`
+}
+
+// FieldMeta is one declared row field on the declare op's metadata: the
+// field's name and its 4-tag wire type ("Int", "String", "Atom", "Bool" —
+// the same closed vocabulary valueToWire enforces). A type outside the
+// vocabulary is refused by the child; a field that cannot cross the wire
+// never reaches a child (§3.1).
+type FieldMeta struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// SchemaMeta is the schema-metadata payload of the `declare` op (§3.1/§3.2):
+// the table name, the declared field names/types in declaration order, and
+// the per-field secrecy/queryable flags. The DDL a child derives from it is
+// deterministic and documented in the design note: tenancy columns
+// (id/owner/org/created_at) are real columns; the declared fields live in
+// the fields blob exactly as the seed does. The metadata is NOT an
+// unauthenticated channel: it rides the declare op inside the MAC'd op
+// stream after the handshake (RESOLVED §11.4), the child validates the table
+// name itself against the identifier allowlist (§11.5 — the checker is not
+// the child's trust boundary), and re-declaration is refused.
+type SchemaMeta struct {
+	Table  string      `json:"table"`
+	Fields []FieldMeta `json:"fields"`
+	// Secrecy and Queryable are per-field flags keyed by field name. Empty
+	// (the I1 shape: no Secret field type yet, every field queryable) means
+	// all-false; the flags ride so the channel does not change shape when
+	// they gain meaning (I6/I7).
+	Secrecy   map[string]bool `json:"secrecy,omitempty"`
+	Queryable map[string]bool `json:"queryable,omitempty"`
 }
 
 // Request is one framed request. Trace is a child-side diagnostic hook (it
 // makes a child echo the SQL it generated); the interpreter never sets it and
 // never receives SQL.
 type Request struct {
-	ID    int64            `json:"id"`
-	Op    string           `json:"op"`
-	Scope *Scope           `json:"scope,omitempty"`
-	RowID int64            `json:"row_id,omitempty"`
-	Row   map[string]Value `json:"row,omitempty"`
-	Trace bool             `json:"trace,omitempty"`
+	ID int64  `json:"id"`
+	Op string `json:"op"`
+	// Table is the table/schema selector (§3.2). IT IS MAC-BOUND: the child
+	// builds the verified ScopeClaim with exactly this value, so the selector
+	// is inside the MAC input and a scope token minted for one table cannot
+	// be verified or replayed against another. It is a declared table NAME,
+	// never SQL: the child refuses any selector outside its declared
+	// allowlist before any interpolation, because an identifier cannot be a
+	// bind parameter (§11.5). An empty selector rides an empty claim field
+	// (the interpreter's pre-declare shape) and resolves to the child's own
+	// demo table.
+	Table string `json:"table,omitempty"`
+	// Schema is the declare op's metadata payload (SchemaMeta). Present only
+	// on OpDeclare; every other op that carries it is refused rather than
+	// guessed at.
+	Schema *SchemaMeta      `json:"schema,omitempty"`
+	Scope  *Scope           `json:"scope,omitempty"`
+	RowID  int64            `json:"row_id,omitempty"`
+	Row    map[string]Value `json:"row,omitempty"`
+	Trace  bool             `json:"trace,omitempty"`
 	// Field names the row column a scoped aggregate folds (IT-3). It is a
 	// field NAME, never SQL: the child folds typed values in Go.
 	Field string `json:"field,omitempty"`
@@ -170,6 +234,14 @@ const (
 	OpMaxFor    = "max_for"
 	OpHealth    = "health"
 	OpClose     = "close"
+	// OpDeclare is the schema-metadata op (§11.4, RESOLVED): the child learns
+	// the declared table's name, field names/types, and the per-field
+	// secrecy/queryable flags through it, inside the MAC'd op stream after
+	// the health handshake — the metadata is NOT an unauthenticated channel.
+	// Declare-ONCE: a re-declaration is refused. The child derives its DDL
+	// deterministically from the metadata and validates the table name
+	// itself, so the declare op's allowlist IS the child's table surface.
+	OpDeclare = "declare"
 )
 
 // ErrorFrameTooLong is the answer to a discarded over-limit frame. It carries
@@ -202,6 +274,110 @@ func ErrorUnscopedOp(op string) string {
 // switch, and a flag a second consumer can pass is not attestation (Q16).
 func ErrorAttestedRawOp(op string) string {
 	return "protocol: op " + op + " is absent from the attested wire (raw ops are local --admin only; Q16)"
+}
+
+// The selector and declare vocabulary. The table selector is MAC-bound (the
+// child builds the verified claim with exactly the request's Table), and the
+// declare op carries SchemaMeta — so every data child needs the SAME
+// validation rules and the SAME refusal texts: the parity harness compares
+// `error` byte-for-byte across dialects, and a divergence in a refusal is a
+// divergence on the wire. These helpers are that shared vocabulary: pure
+// string/type predicates, no SQL, so the package stays dialect-neutral by
+// construction (an identifier pattern is wire vocabulary, not a dialect).
+
+// identifierPattern is the allowlist a table name (and, by the same hygiene,
+// a declared field name) must match before a child may use it. A table name
+// CANNOT be a bind parameter — `FROM <table>` is the one checker-authored
+// interpolation in the system — so the child refuses anything outside this
+// pattern before any interpolation (§11.5: defense in depth behind the
+// checker's identifier rule, never a replacement for it).
+const identifierPattern = `^[a-zA-Z_][a-zA-Z0-9_]*$`
+
+var identifierRe = regexp.MustCompile(identifierPattern)
+
+// ValidIdentifier reports whether name matches the identifier allowlist.
+// Empty is never valid: the empty selector means "the child's own demo table"
+// and resolves before this check, never through it.
+func ValidIdentifier(name string) bool { return identifierRe.MatchString(name) }
+
+// FieldTypes is the closed 4-tag type vocabulary a declared field may name on
+// the declare wire (§3.1): exactly the shapes valueToWire can carry. A field
+// whose type is outside it cannot cross the wire, so it never reaches a
+// child — the refusal is loud, not a silent widening.
+var FieldTypes = []string{"Int", "String", "Atom", "Bool"}
+
+// ValidFieldType reports whether t is in the declared-field type vocabulary.
+func ValidFieldType(t string) bool {
+	for _, ok := range FieldTypes {
+		if t == ok {
+			return true
+		}
+	}
+	return false
+}
+
+// TenancyFields are the columns every table carries beside its fields blob
+// (id, owner, org, created_at): the row's identity and tenancy. A declared
+// field with one of these names would shadow a tenancy column in the blob or
+// contradict the belt's identity pinning, so the declare op refuses it.
+var TenancyFields = []string{"id", "owner", "org", "created_at"}
+
+// IsTenancyField reports whether name is one of the reserved tenancy columns.
+func IsTenancyField(name string) bool {
+	for _, reserved := range TenancyFields {
+		if name == reserved {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrorBadTableName is the allowlist refusal: a selector outside the
+// identifier pattern, before any interpolation.
+func ErrorBadTableName(name string) string {
+	return "table: selector " + strconv.Quote(name) + " is not a legal identifier (" + identifierPattern + ")"
+}
+
+// ErrorUndeclaredTable is the unknown-selector refusal: a syntactically legal
+// name the child has not received on a declare op. The child's table surface
+// is exactly its declared names plus its own demo table — nothing is guessed.
+func ErrorUndeclaredTable(name string) string {
+	return "table: selector " + strconv.Quote(name) + " is not a declared table (declare it with the declare op first)"
+}
+
+// ErrorRedeclaredTable is the declare-ONCE refusal (§11.4): the metadata
+// arrives once per child lifetime; a second declare for any table — the same
+// shape or a different one — is refused rather than merged or re-derived.
+func ErrorRedeclaredTable(name string) string {
+	return "declare: table " + strconv.Quote(name) + " is already declared (declare-once)"
+}
+
+// ErrorNoSchema is the answer to a declare op whose frame carries no metadata.
+func ErrorNoSchema() string {
+	return "declare: the declare op requires schema metadata"
+}
+
+// ErrorBadFieldName is the answer to a declared field whose name is empty or
+// outside the identifier allowlist.
+func ErrorBadFieldName(name string) string {
+	return "declare: field " + strconv.Quote(name) + " is not a legal identifier (" + identifierPattern + ")"
+}
+
+// ErrorReservedField is the tenancy-collision refusal: a declared field named
+// like a column the child owns (id, owner, org, created_at).
+func ErrorReservedField(name string) string {
+	return "declare: field " + strconv.Quote(name) + " collides with the reserved tenancy columns (id, owner, org, created_at)"
+}
+
+// ErrorDuplicateField is the answer to a schema declaring one field name twice.
+func ErrorDuplicateField(name string) string {
+	return "declare: field " + strconv.Quote(name) + " is declared twice"
+}
+
+// ErrorBadFieldType is the 4-tag vocabulary refusal: a field whose declared
+// type has no tagged wire representation.
+func ErrorBadFieldType(name, t string) string {
+	return "declare: field " + strconv.Quote(name) + " has type " + strconv.Quote(t) + ", outside the wire vocabulary (Int, String, Atom, Bool)"
 }
 
 // MaxFrameBytes bounds one accepted request frame. It is deliberately far

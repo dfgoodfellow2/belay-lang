@@ -316,7 +316,7 @@ func splitTypeArgs(s string) []string {
 }
 
 // IsCapability reports whether the type's head names a capability, at the top
-// level or as any union alternative. `DbCapability<School("apsis")>`,
+// level or as any union alternative. `DbCapability<Org("apsis")>`,
 // `NetCapability`, and `AuthCapability` all qualify.
 func (t Type) IsCapability() bool {
 	if t.Unknown {
@@ -447,7 +447,7 @@ func matchTypeVars(pattern, concrete string, tvars map[string]bool, bindings map
 //   - both sides must be capabilities;
 //   - the heads must be equal;
 //   - a required head with no type arguments is satisfied by any application
-//     of the same head (`DbCapability` accepts `DbCapability<School("apsis")>`);
+//     of the same head (`DbCapability` accepts `DbCapability<Org("apsis")>`);
 //   - when both sides carry type arguments they must be canonically equal.
 //
 // A union alternative on either side is compatible when any pairing is.
@@ -483,8 +483,8 @@ func capabilityAltCompatible(actual, required string) bool {
 }
 
 // splitTypeApp splits a canonical type application into its head and the text
-// inside the outer delimiters. `DbCapability<School("apsis")>` becomes
-// ("DbCapability", `School("apsis")`); a bare `NetCapability` becomes
+// inside the outer delimiters. `DbCapability<Org("apsis")>` becomes
+// ("DbCapability", `Org("apsis")`); a bare `NetCapability` becomes
 // ("NetCapability", "").
 func splitTypeApp(s string) (head, args string) {
 	s = strings.TrimSpace(s)
@@ -534,7 +534,7 @@ func isAlphaNum(b byte) bool {
 }
 
 // splitUnion splits a rendered type on top-level `|`, respecting nested angle,
-// paren, and bracket groups and string literals so `School("a|b")` stays one
+// paren, and bracket groups and string literals so `Org("a|b")` stays one
 // alternative.
 func splitUnion(s string) []string {
 	var out []string

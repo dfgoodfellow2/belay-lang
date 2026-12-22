@@ -8,7 +8,7 @@ import (
 )
 
 // This file implements the M36b scoped row view's runtime. A ScopeValue is
-// produced only by `db.scoped(p)`; its filter inputs (owner/school) come from
+// produced only by `db.scoped(p)`; its filter inputs (owner/org) come from
 // the principal, never from the request. An out-of-scope read is reported as
 // LookupError.missing, identical to a missing row, so the scope is not an
 // existence oracle. A write may report DbError.denied only after the same scope
@@ -62,7 +62,7 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		return out, nil
 	case "rows_since":
 		// R2: the scoped range query. `t` is an epoch-millis lower bound; the
-		// scope's predicate (owner/school/expiry) is unchanged, so a Student sees
+		// scope's predicate (owner/org/expiry) is unchanged, so a Student sees
 		// only its own rows created at/after t.
 		if err := wantArgs("DbScope", method, args, 1, line, col); err != nil {
 			return nil, err

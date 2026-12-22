@@ -775,6 +775,12 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 	// missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
+		// The declared rows schema is the run's table surface (§3.2): the gym
+		// sees the program before the db child spawns, so SetDBForeign can
+		// derive the table selector and the declare op's metadata from the
+		// schema. Each request's interp.New sets the same value and stays
+		// idempotent.
+		gym.SetProgram(prog)
 		if derr := gym.SetDBForeign(engineDecl, dbPath, cfg.seed, dbDSN); derr != nil {
 			gym.Close()
 			writeDiagnostics(stderr, derr)

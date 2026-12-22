@@ -13,7 +13,7 @@ package interp
 // SQL never crosses this seam in the program direction. The interpreter sends
 // verbs and values; the foreign binds every value as a parameter. The scope is
 // part of the request so the foreign can push it into the WHERE clause, and
-// the store re-applies the same owner/school filter in memory on the way back
+// the store re-applies the same owner/org filter in memory on the way back
 // (the belt).
 //
 // Failure is loud. A crashed or protocol-violating child leaves a pending
@@ -238,18 +238,31 @@ func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
 // needs a DSN and gets "" fails loudly in startDBClient; go.sqlite ignores the
 // value (the flat string is the chosen seam shape: one field today, a struct
 // would be speculative).
+//
+// The declared `rows` schema (g.prog.Rows) is the table surface this run
+// speaks (storage-generalization §3.2): its name lowercased is the table
+// selector every request carries, and its fields are the SchemaMeta the child
+// receives on the declare op at spawn. A program with no rows schema keeps
+// the pre-declare shape — empty selector, no declare — and the child resolves
+// it to its own demo table. A declared field whose type has no tagged wire
+// representation (anything outside Int/String/Atom/Bool) is a loud refusal
+// here, at startup, never a silent widening mid-run.
 func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, seed, dbDSN, g.dataTrust)
+	schema, serr := dbSchemaMeta(g.prog, decl.Name)
+	if serr != nil {
+		return serr
+	}
+	client, err := startDBClient(g.foreign, decl, dbPath, seed, dbDSN, g.dataTrust, schema)
 	if err != nil {
 		return err
 	}
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	g.db = &dbForeignStore{client: client, trust: g.dataTrust}
+	g.db = &dbForeignStore{client: client, trust: g.dataTrust, table: dbTableName(g.prog)}
 	g.dbName = decl.Name
 	g.dbDialect = dialectForEngine(engineNameFor(decl))
 	g.dbConfinement = client.confinement
@@ -298,6 +311,47 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 		"check the foreign binary, its GLIBC/runtime, and the database path's permissions")
 }
 
+// dbTableName derives the table selector a run's requests carry: the declared
+// rows schema's name lowercased (`rows Notes` → `notes`). A program with no
+// rows schema — or a Gym whose program is not yet installed — selects nothing:
+// the empty selector is the pre-declare shape, and the child resolves it to
+// its own demo table.
+func dbTableName(prog *Program) string {
+	if prog == nil || prog.Rows == nil {
+		return ""
+	}
+	return strings.ToLower(prog.Rows.Name)
+}
+
+// dbSchemaMeta renders the declared rows schema as the declare op's metadata
+// (storage-generalization §3.1/§3.2): the lowercased table name and every
+// declared field with its 4-tag wire type. A field whose construct type is
+// outside the Int/String/Atom/Bool vocabulary cannot cross the wire, so it is
+// refused loudly here — at startup, naming the field and its type — never
+// stored, never guessed at. A program with no rows schema yields nil: the
+// spawn sends no declare and the run rides the child's demo table.
+func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *belayerr.Err) {
+	if prog == nil || prog.Rows == nil {
+		return nil, nil
+	}
+	rows := prog.Rows
+	meta := &dbproto.SchemaMeta{
+		Table:  strings.ToLower(rows.Name),
+		Fields: make([]dbproto.FieldMeta, 0, len(rows.Order)),
+	}
+	for _, name := range rows.Order {
+		t := rows.Fields[name].Text
+		if !dbproto.ValidFieldType(t) {
+			return nil, belayerr.ForeignFailure(1, 1, foreignName,
+				"declared row field `"+name+"` has type `"+t+"`, outside the wire vocabulary (Int, String, Atom, Bool)",
+				"a declared table's fields cross the db wire as tagged values; only the 4-tag vocabulary has a representation",
+				"change the field's type to Int, String, Atom, or Bool")
+		}
+		meta.Fields = append(meta.Fields, dbproto.FieldMeta{Name: name, Type: t})
+	}
+	return meta, nil
+}
+
 // dbForeignStore implements RowStore over the persistent child. It is the
 // foreign-child store, dialect-agnostic by construction: every method speaks
 // the newline-JSON child protocol (ops, scopes, tagged values), never SQL, so
@@ -305,9 +359,16 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 // alike (menu 4.5: the former `sqliteStore` name was a lie the moment a second
 // dialect entered the closed set). ScratchDB keeps its own name — it is the
 // in-memory deterministic store, not a foreign.
+//
+// table is the run's table selector (§3.2): the declared rows schema's name
+// lowercased, empty on the pre-declare shape. It rides EVERY request frame,
+// and in an attested tier it is inside the v2 scope MAC's input — the child
+// rebuilds the verified claim with exactly this selector, so a token minted
+// for one table cannot be verified or replayed against another.
 type dbForeignStore struct {
 	client *dbClient
 	trust  DataTrust
+	table  string
 
 	mu      sync.Mutex
 	pending string
@@ -343,7 +404,7 @@ func (s *dbForeignStore) call(req dbproto.Request) (dbproto.Response, bool) {
 func (s *dbForeignStore) Close() error { return s.client.Close() }
 
 func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRow, RowID: id})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRow, Table: s.table, RowID: id})
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
@@ -356,7 +417,7 @@ func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
 }
 
 func (s *dbForeignStore) Rows() []*RowValue {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRows})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRows, Table: s.table})
 	if !ok {
 		return nil
 	}
@@ -369,7 +430,7 @@ func (s *dbForeignStore) Rows() []*RowValue {
 }
 
 func (s *dbForeignStore) Count() int64 {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCount})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCount, Table: s.table})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -384,7 +445,7 @@ func (s *dbForeignStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsFor, Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: s.table, Scope: scope})
 	if !ok {
 		return nil
 	}
@@ -410,7 +471,7 @@ func (s *dbForeignStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 	if !ok {
 		return 0
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCountFor, Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCountFor, Table: s.table, Scope: scope})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -429,7 +490,7 @@ func (s *dbForeignStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) 
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsSince, Scope: scope, Since: sinceMillis})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsSince, Table: s.table, Scope: scope, Since: sinceMillis})
 	if !ok {
 		return nil
 	}
@@ -462,7 +523,7 @@ func (s *dbForeignStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field 
 	if !ok {
 		return 0, AggEmpty
 	}
-	resp, ok := s.call(dbproto.Request{Op: op + "_for", Scope: scope, Field: field})
+	resp, ok := s.call(dbproto.Request{Op: op + "_for", Table: s.table, Scope: scope, Field: field})
 	if !ok {
 		return 0, AggEmpty
 	}
@@ -485,6 +546,7 @@ func (s *dbForeignStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowV
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpRowFor,
+		Table: s.table,
 		Scope: scope,
 		RowID: id,
 	})
@@ -511,7 +573,7 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 		return nil, false
 	}
 	// The provider guard: identity columns are pinned.
-	for _, key := range []string{"owner", "school"} {
+	for _, key := range []string{"owner", "org"} {
 		if got, present := row.Fields[key]; present && got != existing.Fields[key] {
 			return nil, false
 		}
@@ -527,6 +589,7 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpUpdateFor,
+		Table: s.table,
 		Scope: scope,
 		RowID: id,
 		Row:   fields,
@@ -544,7 +607,7 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 
 // InsertFor adds a NEW row owned by the scope's identity. It mirrors UpdateFor:
 // a write-scope guard, then the request row over the wire, and the foreign
-// stamps the identity columns (owner/school/id) and created_at — never from the
+// stamps the identity columns (owner/org/id) and created_at — never from the
 // request — so an inserted row is always the scope's own. A read scope, an
 // expired scope, or a nil row returns false (the verb maps false to
 // DbError.denied). The returned row is the store's stamped copy, re-checked
@@ -565,6 +628,7 @@ func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpInsertFor,
+		Table: s.table,
 		Scope: scope,
 		Row:   fields,
 	})
@@ -595,6 +659,7 @@ func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) boo
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpDeleteFor,
+		Table: s.table,
 		Scope: scope,
 		RowID: id,
 	})
@@ -604,10 +669,15 @@ func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) boo
 // scopeWire renders the request scope for the declared tier. Local emits the
 // v1 plain claim (with the caller-supplied `now`, exactly as today); an
 // attested tier emits the v2 MAC'd claim with NO `now` — the foreign's clock is
-// authoritative. A signing failure parks a loud backend error and refuses the
-// call: it never falls back to an unauthenticated claim.
+// authoritative. The table selector is threaded through BOTH arms (§3.2): on
+// the v1 claim it rides the wire scope beside the identity facts (the local
+// trusted consumer is the authority that binds it); on the v2 claim it enters
+// the MAC input beside them, so the child — which rebuilds the claim with
+// exactly the request's Table — verifies the SAME selector the requests carry.
+// A signing failure parks a loud backend error and refuses the call: it never
+// falls back to an unauthenticated claim.
 func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbproto.Scope, bool) {
-	sc, err := scopeToWire(sv, nowMillis, s.trust)
+	sc, err := scopeToWire(sv, nowMillis, s.trust, s.table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -615,13 +685,14 @@ func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbproto.Sco
 	return sc, true
 }
 
-func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbproto.Scope, error) {
+func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust, table string) (*dbproto.Scope, error) {
 	if !trust.attested() {
 		return &dbproto.Scope{
 			Version:   1,
 			Kind:      sv.Scope,
 			Owner:     sv.User,
-			School:    sv.School,
+			Org:       sv.Org,
+			Table:     table,
 			Write:     sv.Write,
 			ExpiresAt: sv.ExpiresAt,
 			Now:       nowMillis,
@@ -633,8 +704,9 @@ func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbproto.Scop
 	claim := authcore.ScopeClaim{
 		Kind:      sv.Scope,
 		Owner:     sv.User,
-		School:    sv.School,
+		Org:       sv.Org,
 		Write:     sv.Write,
+		Table:     table,
 		ExpiresAt: sv.ExpiresAt,
 		ScopeID:   sv.Scope,
 	}
@@ -646,7 +718,8 @@ func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust) (*dbproto.Scop
 		Version:   2,
 		Kind:      claim.Kind,
 		Owner:     claim.Owner,
-		School:    claim.School,
+		Org:       claim.Org,
+		Table:     claim.Table,
 		Write:     claim.Write,
 		ExpiresAt: claim.ExpiresAt,
 		ScopeID:   claim.ScopeID,
@@ -726,12 +799,20 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 	return out, nil
 }
 
-// startDBClient resolves, pins, and spawns the persistent child. The child
+// startDBClient resolves, pins, and spawns the persistent data foreign. The child
 // inherits the sandboxed tier's Landlock ruleset when the kernel supports it,
 // with the database's directory as the one extra read/write grant. On hosts
 // without Landlock the trusted declaration plus the interpreter's path
 // confinement is the documented (and recorded) fallback.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string, trust DataTrust) (*dbClient, *belayerr.Err) {
+//
+// schema is the declared rows schema as the declare op's metadata (§3.1/§3.2),
+// nil on the pre-declare shape. It is sent AFTER the health handshake, inside
+// the op stream (RESOLVED §11.4 — the metadata is NOT an unauthenticated
+// channel): a child that cannot take the declared schema fails the run at
+// startup, before any body runs, never as a mysterious missing row later.
+// Declare-ONCE is the child's gate: the demo table is pre-registered, so a
+// schema naming it is refused loudly here.
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		// The not-built refusal (pack-ization increment 1): a declaration
@@ -894,6 +975,23 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 			"the data foreign did not start: "+cerr.Error(),
 			"the child opens and seeds the database before the run body executes",
 			"check the db path, its permissions, and that the binary is the audited build")
+	}
+	// The declared schema rides the op stream right after the handshake
+	// (RESOLVED §11.4): the child validates the table and field names itself
+	// (§11.5 — the checker is not the child's trust boundary), derives its DDL
+	// deterministically, and registers the name declare-ONCE. A refusal here
+	// — an illegal name, a reserved field, a type outside the 4-tag
+	// vocabulary, or a re-declared demo name — is a loud startup failure that
+	// names the child's own refusal text, never a silent ride on the demo
+	// table.
+	if schema != nil {
+		if _, cerr := c.call(dbproto.Request{Op: dbproto.OpDeclare, Schema: schema}); cerr != nil {
+			_ = c.Close()
+			return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+				"the data foreign refused the declared schema for table "+strconv.Quote(schema.Table)+": "+cerr.Error(),
+				"the declare op carries the declared rows schema's names and types; the child validates and derives the DDL itself",
+				"check the declared rows schema: field names must not collide with the tenancy columns (id, owner, org, created_at) and types must be Int, String, Atom, or Bool")
+		}
 	}
 	return c, nil
 }

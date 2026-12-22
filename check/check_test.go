@@ -84,13 +84,13 @@ func TestIsCapability(t *testing.T) {
 		text string
 		want bool
 	}{
-		{`DbCapability<School("apsis")>`, true},
+		{`DbCapability<Org("apsis")>`, true},
 		{"NetCapability", true},
 		{"AuthCapability", true},
 		{"Principal<Student>", false},
 		{"Principal<Student> | NetCapability", true},
 		{"Tainted<Bytes>", false},
-		{`School("apsis")`, false},
+		{`Org("apsis")`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {

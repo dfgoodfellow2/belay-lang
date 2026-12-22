@@ -48,7 +48,7 @@ func TestParseReportFixture(t *testing.T) {
 	}
 
 	sc0, ok := f.Decls[2].(*syntax.ScopeDecl)
-	if !ok || sc0.Name != "School" || sc0.Param.Name != "id" || sc0.Param.Type.Name != "SchoolId" {
+	if !ok || sc0.Name != "Org" || sc0.Param.Name != "id" || sc0.Param.Type.Name != "OrgId" {
 		t.Fatalf("unexpected first scope: %#v", f.Decls[2])
 	}
 	sc1, ok := f.Decls[3].(*syntax.ScopeDecl)
@@ -70,12 +70,12 @@ func TestParseReportFixture(t *testing.T) {
 	if db.Name != "DbCapability" || db.Style != syntax.ArgsAngle || len(db.Args) != 1 {
 		t.Fatalf("second param type: %#v", db)
 	}
-	school := db.Args[0]
-	if school.Name != "School" || school.Style != syntax.ArgsParen || len(school.Args) != 1 {
-		t.Fatalf("School application: %#v", school)
+	org := db.Args[0]
+	if org.Name != "Org" || org.Style != syntax.ArgsParen || len(org.Args) != 1 {
+		t.Fatalf("Org application: %#v", org)
 	}
-	if school.Args[0].Kind != syntax.TypeLiteral || school.Args[0].Lit != "apsis" {
-		t.Errorf("School literal = %#v", school.Args[0])
+	if org.Args[0].Kind != syntax.TypeLiteral || org.Args[0].Lit != "apsis" {
+		t.Errorf("Org literal = %#v", org.Args[0])
 	}
 	if fn.Return.Name != "Report" || len(fn.Return.Args) != 1 || fn.Return.Args[0].Name != "Private" {
 		t.Errorf("return type = %#v", fn.Return)
@@ -415,7 +415,7 @@ func TestParseEmptyAndMinimalForms(t *testing.T) {
 	}{
 		{"empty function", "fn f() -> T {}"},
 		{"empty verb", "verb v():\n  ensures ok()"},
-		{"scope", "scope School(id: SchoolId)"},
+		{"scope", "scope Org(id: OrgId)"},
 		{"bare foreign", "foreign go.f(p: X) -> Y"},
 		{"law without quantifier", "law simple: a == b"},
 	}

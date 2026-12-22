@@ -344,25 +344,25 @@ func (ScopeValue) isValue()      {}
 // PrincipalValue is the M36a/M36b proof value bound to a `Principal<Role>`
 // parameter. The gym mints it only at the harness boundary and the Identity
 // capability; app code has no constructor. It carries the role, the seeded user
-// id, the user's school (for a teacher scope), the CSRF write bit, and the
+// id, the user's org (for a teacher scope), the CSRF write bit, and the
 // session expiry the runtime checks at every identity-bound call.
 type PrincipalValue struct {
 	Role      string
 	User      string
-	School    string
+	Org       string
 	Write     bool
 	ExpiresAt int64
 }
 
 // ScopeValue is the M36b derived row view. It is produced only by
 // `db.scoped(p)` and is request-scoped: it is not a capability, not storable,
-// and not returnable. It carries the filter inputs (owner/school) from the
+// and not returnable. It carries the filter inputs (owner/org) from the
 // principal, never from the request.
 type ScopeValue struct {
 	Scope     string
 	Role      string
 	User      string
-	School    string
+	Org       string
 	Write     bool
 	ExpiresAt int64
 }

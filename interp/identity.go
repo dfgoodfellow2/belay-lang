@@ -38,8 +38,8 @@ func SeededUsers() []SeedUser {
 	return []SeedUser{
 		{ID: "s1", Email: "student@demo.belay", Secret: "demo-student", DeviceSecret: "device-s1", Role: "Student", Scope: "Student(s1)"},
 		{ID: "s2", Email: "other@demo.belay", Secret: "demo-other", DeviceSecret: "device-s2", Role: "Student", Scope: "Student(s2)"},
-		{ID: "t1", Email: "teacher@demo.belay", Secret: "demo-teacher", DeviceSecret: "device-t1", Role: "Teacher", Scope: "School(sch1)"},
-		{ID: "t2", Email: "teacher2@demo.belay", Secret: "demo-teacher2", DeviceSecret: "device-t2", Role: "Teacher", Scope: "School(sch2)"},
+		{ID: "t1", Email: "teacher@demo.belay", Secret: "demo-teacher", DeviceSecret: "device-t1", Role: "Teacher", Scope: "Org(sch1)"},
+		{ID: "t2", Email: "teacher2@demo.belay", Secret: "demo-teacher2", DeviceSecret: "device-t2", Role: "Teacher", Scope: "Org(sch2)"},
 		{ID: "a1", Email: "admin@demo.belay", Secret: "demo-admin", DeviceSecret: "device-a1", Role: "Admin", Scope: "All"},
 	}
 }
@@ -320,9 +320,9 @@ func (g *Gym) verify(email, secret string) Value {
 	}
 	u := SeededUsers()[match]
 	return resultOK(PrincipalValue{
-		Role:   u.Role,
-		User:   u.ID,
-		School: schoolForUser(u),
+		Role: u.Role,
+		User: u.ID,
+		Org:  orgForUser(u),
 	})
 }
 
@@ -390,7 +390,7 @@ func (g *Gym) principalForSession(s SessionValue, write bool) PrincipalValue {
 	}
 	for _, u := range SeededUsers() {
 		if u.ID == s.User {
-			p.School = schoolForUser(u)
+			p.Org = orgForUser(u)
 			break
 		}
 	}
@@ -434,9 +434,9 @@ func (g *Gym) bind(email, deviceSecret string) Value {
 	}
 	u := SeededUsers()[match]
 	return resultOK(PrincipalValue{
-		Role:   u.Role,
-		User:   u.ID,
-		School: schoolForUser(u),
+		Role: u.Role,
+		User: u.ID,
+		Org:  orgForUser(u),
 	})
 }
 

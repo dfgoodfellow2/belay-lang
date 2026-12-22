@@ -311,12 +311,12 @@ func TestDescribeTokenRecoversDurationSpelling(t *testing.T) {
 			},
 		},
 		{
-			// A call expression (`School(3d)`) is valid in a body position, and
-			// `School(3d)` as a value is a call too. Type application in a return
+			// A call expression (`Org(3d)`) is valid in a body position, and
+			// `Org(3d)` as a value is a call too. Type application in a return
 			// type is where `3d` sits in a position that demands a type, so the
 			// "expected a type" hint is the one that must name the source spelling.
 			name: "applied type argument",
-			src:  "fn f() -> School(3d) {}\n",
+			src:  "fn f() -> Org(3d) {}\n",
 			parse: func(src string) *belayerr.Err {
 				_, err := Parse("x.belay", []byte(src))
 				if err == nil {

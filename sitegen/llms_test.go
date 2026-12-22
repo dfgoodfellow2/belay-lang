@@ -31,7 +31,7 @@ func TestLlmsTxtListsTheAgentIndex(t *testing.T) {
 	for _, name := range []string{
 		"discipline.md", "gates.md", "checker.md", "db.md", "secrets.md",
 		"packs.md", "backend.md", "cli.md", "redteam.md", "site.md",
-		"projection.md", "current.md",
+		"projection.md", "current.md", "map.md",
 	} {
 		if !strings.Contains(s, "docs/agent/blocks/"+name+")") {
 			t.Errorf("llms.txt does not list docs/agent/blocks/%s", name)
@@ -61,8 +61,8 @@ func TestAgentBlocksWalksTheDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agentBlocks() error = %v, want nil", err)
 	}
-	if len(blocks) != 12 {
-		t.Errorf("agentBlocks() returned %d blocks, want 12", len(blocks))
+	if len(blocks) != 13 {
+		t.Errorf("agentBlocks() returned %d blocks, want 13", len(blocks))
 	}
 	for i := 1; i < len(blocks); i++ {
 		if blocks[i-1].Name >= blocks[i].Name {

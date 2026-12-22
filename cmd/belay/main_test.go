@@ -1112,7 +1112,7 @@ func TestRunInterfaceTypedEntry(t *testing.T) {
 	// Both tiers print it (cross-tier parity); the receipt is evidence, not an
 	// effect, so the scoped count remains the final line.
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "mint: h=1 role=Student user=s1 school= write=0 exp=0") {
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "mint: h=1 role=Student user=s1 org= write=0 exp=0") {
 		t.Fatalf("stdout = %q, want the entry mint receipt then the result", stdout)
 	}
 	// M36b: the student scope sees 4 rows (s1 owns 1-4); the scoped count is

@@ -57,7 +57,7 @@ func TestReportStageReadsGeneratedProjection(t *testing.T) {
 		t.Fatalf("projector row = %+v, want the fold's student-1 row", row)
 	}
 
-	// Teacher t1 reads the same row through the school scope.
+	// Teacher t1 reads the same row through the org scope.
 	code, stdout, stderr = runStage("teacher", "1")
 	if code != 0 {
 		t.Fatalf("teacher report exit = %d, want 0 (stdout %q stderr %q)", code, stdout, stderr)

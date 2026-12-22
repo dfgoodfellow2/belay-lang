@@ -94,8 +94,8 @@ func TestAuthCoreScopeAlias(t *testing.T) {
 		t.Fatalf("scope_value alias = %q, want Student(s1) (the fixture's field)", got)
 	}
 	// The runtime's fallback accepts an alias-only row too.
-	aliasOnly := &RowValue{Fields: map[string]Value{"scope_value": StringValue("School(sch1)")}}
-	if got := evidenceScope(aliasOnly); got != "School(sch1)" {
+	aliasOnly := &RowValue{Fields: map[string]Value{"scope_value": StringValue("Org(sch1)")}}
+	if got := evidenceScope(aliasOnly); got != "Org(sch1)" {
 		t.Fatalf("evidenceScope(alias-only) = %q", got)
 	}
 }

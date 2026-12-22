@@ -33,7 +33,20 @@
 // Dialect quarantine: this command is the ONLY place in the repository that
 // imports a Postgres driver. The interpreter and the language surface never
 // see SQL. Every value crosses as a $n bind parameter — never interpolated —
-// so injection is inexpressible, the same rule the sqlite twin holds.
+// so injection is inexpressible, the same rule the sqlite twin holds. The ONE
+// interpolation is the table name in `FROM <table>` — an identifier cannot be
+// a bind parameter — and it is gated twice: the selector crosses the wire
+// MAC-bound (the verified claim is built with exactly the request's Table) and
+// the child refuses any name outside its declared allowlist before any
+// interpolation (dbproto's identifier pattern, §11.5 — the same refusal TEXT
+// as the twin, byte-for-byte, because the parity harness compares it).
+//
+// Tables: the child serves a BUILT-IN demo table (`students`) for the empty
+// selector plus every table the declare op names, exactly as the sqlite twin;
+// a declared table is created and seeded with the same deterministic demo
+// rows on its declare (the I1 shape; the seed becomes opt-in in I4). Declare
+// is ONCE, the metadata rides the MAC'd op stream after the handshake, and a
+// re-declaration is refused.
 //
 // The DSN contract (spec §1.3, ruling 4.2): the child reads its connect
 // string from BELAY_DB_DSN (or --dsn). Absent, the child refuses to start,
@@ -50,7 +63,7 @@
 //	CREATE TABLE IF NOT EXISTS students (
 //	    id         BIGSERIAL PRIMARY KEY,
 //	    owner      TEXT NOT NULL,
-//	    school     TEXT NOT NULL,
+//	    org     TEXT NOT NULL,
 //	    fields     JSONB NOT NULL DEFAULT '{}',
 //	    created_at BIGINT NOT NULL DEFAULT 0
 //	)
@@ -58,7 +71,7 @@
 // `fields` is JSONB rather than TEXT-holding-JSON, but the WIRE SHAPE IS
 // IDENTICAL: the child scans it back into the same tagged-value map
 // (`fields::text`, then the i/s/a/b codec) and re-adds the leading-dot atom
-// spelling for owner/school on read-back, so `db.row_for` is
+// spelling for owner/org on read-back, so `db.row_for` is
 // dialect-identical across engines. There is no migration framework: an
 // evolved database is brought forward by idempotent, additive DDL here
 // (`ensureCreatedAt`, via Postgres's `ADD COLUMN IF NOT EXISTS`) — never by a
@@ -70,8 +83,8 @@
 // unmarshal: exactly one of i/s/a/b, so no tagged value decodes lossily.
 //
 // Scope pushdown (increment 3b): a scoped verb carries the scope
-// {kind,owner,school}. The generated WHERE clause binds `owner = $1` or
-// `school = $1`; an out-of-scope id matches zero rows, exactly like a missing
+// {kind,owner,org}. The generated WHERE clause binds `owner = $1` or
+// `org = $1`; an out-of-scope id matches zero rows, exactly like a missing
 // row. The claim is verified ONCE per request (the wire generation and the
 // downgrade rule, identical error text with the sqlite twin) before any
 // predicate; the verified scope replaces the request's. The interpreter's
@@ -108,6 +121,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
@@ -131,30 +145,43 @@ func envSeed() int64 {
 	return 1
 }
 
-// tableDDL is the child-owned schema (ruling 4.1, spec §1.2). id is
-// BIGSERIAL: the sequence default exists so a future writer can use it, but
-// the child stamps ids itself (the deterministic seed inserts explicit ids,
-// and insert_for's MAX(id)+1 ruling lands in 3b), so the sequence stays
-// untouched by this child's own writes.
-const tableDDL = `CREATE TABLE IF NOT EXISTS students (
+// demoTable is the built-in table the empty selector resolves to — the same
+// name the sqlite twin serves, so the parity matrix's selector semantics are
+// identical across dialects.
+const demoTable = "students"
+
+// createTableSQL is the deterministic, documented DDL a child derives for a
+// table (§11.4), the Postgres dialect of the sqlite twin's derivation: id is
+// BIGSERIAL (the sequence default exists so a future writer can use it, but
+// this child stamps ids itself), the tenancy columns are real columns, and
+// the declared fields live in the JSONB fields blob exactly as the seed
+// does. `table` has already passed the identifier allowlist by the time this
+// string is built, which is what makes the interpolation safe (§11.5).
+func createTableSQL(table string) string {
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 	id         BIGSERIAL PRIMARY KEY,
 	owner      TEXT NOT NULL,
-	school     TEXT NOT NULL,
+	org     TEXT NOT NULL,
 	fields     JSONB NOT NULL DEFAULT '{}',
 	created_at BIGINT NOT NULL DEFAULT 0
-)`
+)`, table)
+}
 
-// createdAtColumnDDL is the idempotent column add for the R2 evolution on an
-// already-populated database (Postgres has ADD COLUMN IF NOT EXISTS, so the
+// createdAtColumnSQL is the idempotent column add for the R2 evolution on an
+// already-populated table (Postgres has ADD COLUMN IF NOT EXISTS, so the
 // sqlite twin's duplicate-column-error matching is unnecessary here).
-const createdAtColumnDDL = "ALTER TABLE students ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0"
+func createdAtColumnSQL(table string) string {
+	return "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0"
+}
 
-// insertSQL is the one row-insert the child performs: the deterministic seed
-// stamps explicit ids through it, and insert_for (3b) stamps the verified
-// scope's identity through the same shape. Every value is a $n bind; the
-// fields record crosses as the ::jsonb cast of a bound string, never
-// interpolated.
-const insertSQL = "INSERT INTO students (id, owner, school, fields, created_at) VALUES ($1, $2, $3, $4::jsonb, $5)"
+// insertSQLFor is the one row-insert shape the child performs, per table: the
+// deterministic seed stamps explicit ids through it, and insert_for stamps
+// the verified scope's identity through the same shape. Every value is a $n
+// bind; the fields record crosses as the ::jsonb cast of a bound string,
+// never interpolated. `table` is allowlist-vetted by every caller.
+func insertSQLFor(table string) string {
+	return "INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES ($1, $2, $3, $4::jsonb, $5)"
+}
 
 var scratchNames = []string{
 	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
@@ -163,11 +190,11 @@ var scratchNames = []string{
 
 var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
-// ownerSchool is the deterministic IDOR map, byte-for-byte the same as
-// interp.OwnerSchool (and cmd/belay-db's copy): s1 owns 1-4 (sch1), s2 owns
+// ownerOrg is the deterministic IDOR map, byte-for-byte the same as
+// interp.OwnerOrg (and cmd/belay-db's copy): s1 owns 1-4 (sch1), s2 owns
 // 5-8 (sch1) and 9-10 (sch2). main_test.go asserts the parity against
-// interp.OwnerSchool directly, so the two engines seed the same rows.
-func ownerSchool(id int64) (owner, school string) {
+// interp.OwnerOrg directly, so the two engines seed the same rows.
+func ownerOrg(id int64) (owner, org string) {
 	switch {
 	case id >= 1 && id <= 4:
 		return "s1", "sch1"
@@ -203,12 +230,16 @@ func seedFields(seed, id int64) map[string]dbproto.Value {
 // to the sqlite twin's. tier is operator configuration (never sniffed); key
 // is the verification key (attested only); clock is the foreign's
 // authoritative liveness clock in unix ms. A caller can never supply `now`
-// on the v2 wire.
+// on the v2 wire. tables is the declared-table allowlist (the selector
+// resolves against it; declare registers into it); seed is the deterministic
+// demo seed a declared table is created with.
 type dataPlane struct {
-	tier  authcore.Tier
-	key   []byte
-	clock func() int64
-	admin bool
+	tier   authcore.Tier
+	key    []byte
+	clock  func() int64
+	admin  bool
+	tables *tableSet
+	seed   int64
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -316,6 +347,140 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// tableSet is the child's table registry: the declared-name allowlist the
+// selector resolves against, plus the declare-ONCE gate — the same shape the
+// sqlite twin holds, so the selector semantics are identical across dialects.
+// The built-in demo table is registered at startup; a declare registers one
+// new name and a second declare for any registered name is refused.
+type tableSet struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+// newTableSet seeds the registry with one built-in name.
+func newTableSet(builtin string) *tableSet {
+	return &tableSet{m: map[string]bool{builtin: true}}
+}
+
+// declare registers a new table name. It reports false when the name is
+// already registered — the declare-ONCE refusal.
+func (t *tableSet) declare(name string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m[name] {
+		return false
+	}
+	t.m[name] = true
+	return true
+}
+
+// allows reports whether name is a declared table (the selector allowlist).
+func (t *tableSet) allows(name string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.m[name]
+}
+
+// resolveTable resolves the request's table selector to the SQL table the op
+// touches — the sqlite twin's rule byte-for-byte: the empty selector rides
+// the built-in demo table; anything else must pass the identifier allowlist
+// AND be a declared name, or the op is refused loudly before any SQL. The
+// resolved name is the only string ever interpolated into SQL. The built-in
+// demo table is always allowed (newTableSet seeds it and nothing unregisters
+// it), so a nil registry — the zero dataPlane, as the in-process tests build
+// it — still admits exactly the demo table and nothing else.
+func resolveTable(selector string, dp dataPlane) (string, error) {
+	name := selector
+	if name == "" {
+		name = demoTable
+	}
+	if !dbproto.ValidIdentifier(name) {
+		return "", fmt.Errorf("%s", dbproto.ErrorBadTableName(name))
+	}
+	if name != demoTable && !dp.tables.allows(name) {
+		return "", fmt.Errorf("%s", dbproto.ErrorUndeclaredTable(name))
+	}
+	return name, nil
+}
+
+// tableOp reports whether the op's dispatch path resolves a table selector:
+// every SQL-touching op, plus the declare (its schema table is validated in
+// the handler, but the selector gate rides the same resolution). Health,
+// close, and an unknown op are answered without consulting the allowlist, so
+// an unknown op keeps its unknown-op diagnostic rather than a table error.
+// The set is exactly the sqlite twin's.
+func tableOp(op string) bool {
+	switch op {
+	case dbproto.OpRow, dbproto.OpRows, dbproto.OpCount,
+		dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor,
+		dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor,
+		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor,
+		dbproto.OpDeclare:
+		return true
+	}
+	return false
+}
+
+// declareTable is the OpDeclare handler (§11.4, RESOLVED), the pg dialect of
+// the sqlite twin's: the schema metadata arrives inside the MAC'd op stream,
+// the child validates every name and type itself, and the DDL is derived
+// deterministically from the metadata (createTableSQL). Declare-ONCE: the
+// registry takes the name exactly once, so a re-declaration — of the same
+// shape or a different one — is refused. The declared table is created and
+// seeded with the same deterministic demo rows as the built-in table (the
+// I1 shape; the seed becomes opt-in in I4).
+func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, dp dataPlane) dbproto.Response {
+	meta := req.Schema
+	if meta == nil {
+		resp.Error = dbproto.ErrorNoSchema()
+		return resp
+	}
+	if err := validateSchemaMeta(meta); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !dp.tables.declare(meta.Table) {
+		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
+		return resp
+	}
+	if err := initSchema(ctx, pool, dp.seed, meta.Table); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.SQL = createTableSQL(meta.Table)
+	return resp
+}
+
+// validateSchemaMeta enforces the declare metadata's contract before the
+// child does anything with it, byte-identically with the sqlite twin: the
+// table name is a legal identifier, every field name is a legal non-reserved
+// identifier, no name is declared twice, and every field type is in the
+// closed 4-tag wire vocabulary. Every failure text comes from dbproto, so
+// both dialect children refuse byte-identically on the wire.
+func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
+	if meta.Table == "" || !dbproto.ValidIdentifier(meta.Table) {
+		return fmt.Errorf("%s", dbproto.ErrorBadTableName(meta.Table))
+	}
+	seen := make(map[string]bool, len(meta.Fields))
+	for _, f := range meta.Fields {
+		if f.Name == "" || !dbproto.ValidIdentifier(f.Name) {
+			return fmt.Errorf("%s", dbproto.ErrorBadFieldName(f.Name))
+		}
+		if dbproto.IsTenancyField(f.Name) {
+			return fmt.Errorf("%s", dbproto.ErrorReservedField(f.Name))
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("%s", dbproto.ErrorDuplicateField(f.Name))
+		}
+		seen[f.Name] = true
+		if !dbproto.ValidFieldType(f.Type) {
+			return fmt.Errorf("%s", dbproto.ErrorBadFieldType(f.Name, f.Type))
+		}
+	}
+	return nil
+}
+
 func main() {
 	fs := flag.NewFlagSet("belay-db-pg", flag.ContinueOnError)
 	dsnFlag := fs.String("dsn", os.Getenv("BELAY_DB_DSN"), "postgres connection string (defaults to BELAY_DB_DSN)")
@@ -371,7 +536,7 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(demoTable), seed: *seed}
 
 	// Ruling 4.3: the small bounded pool. poolConfig is pure; NewWithConfig
 	// is where the child actually connects (and refuses loudly, exit 1, if
@@ -392,7 +557,7 @@ func main() {
 	defer pool.Close()
 	// The DDL/seed path runs ONCE at startup, on the pool; every op
 	// thereafter serves through the same pool.
-	if err := initSchema(ctx, pool, *seed); err != nil {
+	if err := initSchema(ctx, pool, *seed, demoTable); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db-pg: initialize:", err)
 		os.Exit(1)
 	}
@@ -447,15 +612,17 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 	_ = w.Flush()
 }
 
-// initSchema creates the schema idempotently at first connection and seeds
-// the same ten deterministic rows as the sqlite child (same ownerSchool/mix
-// permutation, same BELAY_DB_SEED) on an empty table, so a fresh Postgres
-// reproduces ScratchDB byte-for-byte. It runs ONCE at startup on the pool
-// (increment 3c): the DDL is a startup fact, not a per-op cost, and the pool
-// serves every op thereafter. pgx auto-caches statements, so the seed loop
-// execs directly — no explicit Prepare.
-func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64) error {
-	if _, err := pool.Exec(ctx, tableDDL); err != nil {
+// initSchema creates one table idempotently and seeds it with the same ten
+// deterministic demo rows as the sqlite child (same ownerOrg/mix
+// permutation, same BELAY_DB_SEED) when it is empty, so a fresh Postgres
+// reproduces the sandbox rows byte-for-byte. It runs ONCE per table: at
+// startup for the built-in demo table, and at declare time for a declared
+// one — the I1 shape, where the demo seed rides every table so a declared
+// schema reproduces the sandbox row surface (the seed becomes opt-in in I4).
+// pgx auto-caches statements, so the seed loop execs directly — no explicit
+// Prepare. `table` is allowlist-vetted by every caller.
+func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64, table string) error {
+	if _, err := pool.Exec(ctx, createTableSQL(table)); err != nil {
 		return err
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2
@@ -463,11 +630,11 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64) error {
 	// schema) and backfill rows that predate it with the migration wall
 	// time. A fresh database backfills nothing (no rows yet) and the seed
 	// inserts stamp each row explicitly below.
-	if err := ensureCreatedAt(ctx, pool); err != nil {
+	if err := ensureCreatedAt(ctx, pool, table); err != nil {
 		return err
 	}
 	var n int64
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM students").Scan(&n); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
 		return err
 	}
 	if n != 0 {
@@ -482,29 +649,30 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool, seed int64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	insertSQL := insertSQLFor(table)
 	for id := int64(1); id <= 10; id++ {
-		owner, school := ownerSchool(id)
+		owner, org := ownerOrg(id)
 		raw, err := json.Marshal(seedFields(seed, id))
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, insertSQL, id, owner, school, string(raw), createdAt); err != nil {
+		if _, err := tx.Exec(ctx, insertSQL, id, owner, org, string(raw), createdAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-// ensureCreatedAt adds the R2 created_at column to a pre-existing database
+// ensureCreatedAt adds the R2 created_at column to a pre-existing table
 // and backfills rows that predate it. Postgres's ADD COLUMN IF NOT EXISTS
 // makes the ALTER idempotent (the sqlite twin matches the duplicate-column
 // error instead). The backfill stamps the migration wall time on legacy rows
 // (created_at = 0); a re-run finds none.
-func ensureCreatedAt(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, createdAtColumnDDL); err != nil {
+func ensureCreatedAt(ctx context.Context, pool *pgxpool.Pool, table string) error {
+	if _, err := pool.Exec(ctx, createdAtColumnSQL(table)); err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, "UPDATE students SET created_at = $1 WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE "+table+" SET created_at = $1 WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	return nil
@@ -512,19 +680,46 @@ func ensureCreatedAt(ctx context.Context, pool *pgxpool.Pool) error {
 
 func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp dataPlane) dbproto.Response {
 	resp := dbproto.Response{ID: req.ID}
-	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
-	// a v1 claim outside local) is a refusal; the foreign never falls back to
-	// unverified fields. The verified scope replaces the request's scope.
+	// The schema metadata belongs to the declare op alone: any other op that
+	// carries one is refused rather than guessed at, byte-identically with
+	// the sqlite twin (the parity harness compares this text).
+	if req.Schema != nil && req.Op != dbproto.OpDeclare {
+		resp.Error = fmt.Sprintf("protocol: op %s does not carry schema metadata (the declare op does)", req.Op)
+		return resp
+	}
+	// A scoped op's claim is verified ONCE, before any predicate. The claim is
+	// built with exactly the request's table selector, so the selector is
+	// INSIDE the MAC input: a scope token minted for one table cannot be
+	// verified or replayed against another (§3.2). A bad MAC (or a v1 claim
+	// outside local) is a refusal; the foreign never falls back to unverified
+	// fields. The verified scope replaces the request's scope.
 	if scopedOp(req.Op) {
-		scope, verr := verifyScope(req.Scope, dp)
+		scope, verr := verifyScope(req.Scope, req.Table, dp)
 		if verr != nil {
 			resp.Error = verr.Error()
 			return resp
 		}
 		req.Scope = scope
 	}
+	// The selector resolves after the claim is verified (the MAC binds the
+	// selector as SENT, then the child resolves it) — the sqlite twin's rule
+	// byte-for-byte. The resolved name is the only string interpolated into
+	// SQL, and it is gated on the declared allowlist (§11.5). Only
+	// SQL-touching ops resolve: health, close, and an unknown op are
+	// answered on their own protocol terms.
+	var table string
+	if tableOp(req.Op) {
+		var terr error
+		table, terr = resolveTable(req.Table, dp)
+		if terr != nil {
+			resp.Error = terr.Error()
+			return resp
+		}
+	}
 	nowMS := dp.nowMS()
 	switch req.Op {
+	case dbproto.OpDeclare:
+		return declareTable(ctx, pool, resp, req, dp)
 	case dbproto.OpRow:
 		if dp.attested() {
 			return attestedRawRefused(resp, dbproto.OpRow)
@@ -532,7 +727,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRow)
 		}
-		row, found, sqlText, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
+		row, found, sqlText, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpRows:
 		if dp.attested() {
@@ -541,7 +736,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRows)
 		}
-		rows, sqlText, err := queryMany(ctx, pool, "", nil)
+		rows, sqlText, err := queryMany(ctx, pool, table, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCount:
 		if dp.attested() {
@@ -550,14 +745,14 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpCount)
 		}
-		count, sqlText, err := queryCount(ctx, pool, "", nil)
+		count, sqlText, err := queryCount(ctx, pool, table, "", nil)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpRowsFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
-		rows, sqlText, err := queryMany(ctx, pool, where, args)
+		rows, sqlText, err := queryMany(ctx, pool, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
@@ -575,7 +770,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 			where = where + " AND " + sinceClause
 		}
 		args = append(args, req.Since)
-		rows, sqlText, err := queryMany(ctx, pool, where, args)
+		rows, sqlText, err := queryMany(ctx, pool, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -583,10 +778,10 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 			count := int64(0)
 			return fillCount(resp, &count, "", nil)
 		}
-		count, sqlText, err := queryCount(ctx, pool, where, args)
+		count, sqlText, err := queryCount(ctx, pool, table, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
-		value, empty, bad, sqlText, err := queryAggregate(ctx, pool, req.Scope, nowMS, req.Op, req.Field)
+		value, empty, bad, sqlText, err := queryAggregate(ctx, pool, table, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -594,14 +789,14 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 			return fill(resp, nil, false, "", nil)
 		}
 		where, args = combine("id = $1", req.RowID, where, args)
-		row, found, sqlText, err := queryOne(ctx, pool, where, args)
+		row, found, sqlText, err := queryOne(ctx, pool, table, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpUpdateFor:
-		return updateFor(ctx, pool, resp, req, nowMS)
+		return updateFor(ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpInsertFor:
-		return insertFor(ctx, pool, resp, req, nowMS)
+		return insertFor(ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
-		return deleteFor(ctx, pool, resp, req, nowMS)
+		return deleteFor(ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -624,11 +819,14 @@ func scopedOp(op string) bool {
 }
 
 // verifyScope enforces the wire generation and the downgrade rule, byte-for-
-// byte the sqlite twin's semantics and error text. v2 is a MAC'd scope/v1
+// byte the sqlite twin's semantics and error text. v2 is a MAC'd scope/v2
 // claim with no caller clock; v1 is the plain local claim and is refused
-// outside a declared `local` tier. A bad MAC (or a v2 claim in a tier with no
+// outside a declared `local` tier. The claim is built with exactly the
+// request's table selector (the MAC-bound Table field), so the selector is
+// inside the MAC input and a cross-table replay fails verification before
+// any predicate is built (§3.2). A bad MAC (or a v2 claim in a tier with no
 // key) is a refusal, never a fallback.
-func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
+func verifyScope(sc *dbproto.Scope, table string, dp dataPlane) (*dbproto.Scope, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
 	}
@@ -644,10 +842,11 @@ func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
 		claim := authcore.ScopeClaim{
 			Kind:      sc.Kind,
 			Owner:     sc.Owner,
-			School:    sc.School,
+			Org:       sc.Org,
 			Write:     sc.Write,
 			ExpiresAt: sc.ExpiresAt,
 			ScopeID:   sc.ScopeID,
+			Table:     table,
 		}
 		if err := authcore.VerifyScopeMAC(dp.key, claim, sc.MAC); err != nil {
 			return nil, fmt.Errorf("scope: claim refused: %v", err)
@@ -749,7 +948,7 @@ func shiftPlaceholders(where string, off int) string {
 
 // scopeWhere renders the scope's pushdown predicate with $n placeholders.
 // live=false means the scope sees nothing (expired, unknown kind, or a non-
-// Admin/Student/School scope), and the caller answers without touching SQL: a
+// Admin/Student/Org scope), and the caller answers without touching SQL: a
 // missing row is not an oracle and a denial stays a denial.
 //
 // Liveness uses the FOREIGN's clock for a v2 claim (`nowMS`, taken once per
@@ -771,8 +970,8 @@ func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live 
 		return "", nil, true
 	case "Student":
 		return "owner = $1", []any{sc.Owner}, true
-	case "School":
-		return "school = $1", []any{sc.School}, true
+	case "Org":
+		return "org = $1", []any{sc.Org}, true
 	}
 	return "", nil, false
 }
@@ -791,9 +990,9 @@ func combine(idClause string, id int64, where string, args []any) (string, []any
 // selectSQL renders the SELECT for a WHERE shape built only from $n
 // placeholders. fields is cast to text so the JSONB column scans into the
 // same string the codec unmarshals on the sqlite twin — identical wire shape,
-// different column type.
-func selectSQL(where string) string {
-	q := "SELECT id, owner, school, fields::text FROM students"
+// different column type. `table` is allowlist-vetted by every caller.
+func selectSQL(table, where string) string {
+	q := "SELECT id, owner, org, fields::text FROM " + table
 	if where != "" {
 		q += " WHERE " + where
 	}
@@ -801,16 +1000,16 @@ func selectSQL(where string) string {
 }
 
 // countSQL renders the COUNT for a $n-placeholder WHERE shape.
-func countSQL(where string) string {
-	q := "SELECT COUNT(*) FROM students"
+func countSQL(table, where string) string {
+	q := "SELECT COUNT(*) FROM " + table
 	if where != "" {
 		q += " WHERE " + where
 	}
 	return q
 }
 
-func queryMany(ctx context.Context, pool *pgxpool.Pool, where string, args []any) ([]dbproto.Row, string, error) {
-	sqlText := selectSQL(where)
+func queryMany(ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) ([]dbproto.Row, string, error) {
+	sqlText := selectSQL(table, where)
 	rows, err := pool.Query(ctx, sqlText, args...)
 	if err != nil {
 		return nil, sqlText, err
@@ -827,8 +1026,8 @@ func queryMany(ctx context.Context, pool *pgxpool.Pool, where string, args []any
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(ctx context.Context, pool *pgxpool.Pool, where string, args []any) (*dbproto.Row, bool, string, error) {
-	sqlText := selectSQL(where)
+func queryOne(ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) (*dbproto.Row, bool, string, error) {
+	sqlText := selectSQL(table, where)
 	row := pool.QueryRow(ctx, sqlText, args...)
 	wr, err := scanRow(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -840,8 +1039,8 @@ func queryOne(ctx context.Context, pool *pgxpool.Pool, where string, args []any)
 	return wr, true, sqlText, nil
 }
 
-func queryCount(ctx context.Context, pool *pgxpool.Pool, where string, args []any) (*int64, string, error) {
-	sqlText := countSQL(where)
+func queryCount(ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) (*int64, string, error) {
+	sqlText := countSQL(table, where)
 	var n int64
 	if err := pool.QueryRow(ctx, sqlText, args...).Scan(&n); err != nil {
 		return nil, sqlText, err
@@ -853,8 +1052,8 @@ func queryCount(ctx context.Context, pool *pgxpool.Pool, where string, args []an
 // placeholders. fields is bound as $1 (the ::jsonb cast of a JSON string, the
 // same shape the seed uses), the id as $2, and the scope fragment's
 // placeholders shift up two to stay aligned with the argument slice.
-func updateSQLText(where string) string {
-	sqlText := "UPDATE students SET fields = $1 WHERE id = $2"
+func updateSQLText(table, where string) string {
+	sqlText := "UPDATE " + table + " SET fields = $1 WHERE id = $2"
 	if where != "" {
 		sqlText += " AND " + shiftPlaceholders(where, 2)
 	}
@@ -863,8 +1062,8 @@ func updateSQLText(where string) string {
 
 // deleteSQLText renders the scoped delete. The id bind is $1 and the scope
 // fragment's placeholders shift up one.
-func deleteSQLText(where string) string {
-	sqlText := "DELETE FROM students WHERE id = $1"
+func deleteSQLText(table, where string) string {
+	sqlText := "DELETE FROM " + table + " WHERE id = $1"
 	if where != "" {
 		sqlText += " AND " + shiftPlaceholders(where, 1)
 	}
@@ -883,12 +1082,12 @@ func sinceSQL(n int) string {
 // see a row outside the scope. The FIELD is never interpolated into SQL: the
 // row's `fields` JSONB column is folded in Go, so a bad field is reported as
 // BadField and fails closed at the verb layer.
-func queryAggregate(ctx context.Context, pool *pgxpool.Pool, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(ctx context.Context, pool *pgxpool.Pool, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
 	}
-	rows, sqlText, err := queryMany(ctx, pool, where, args)
+	rows, sqlText, err := queryMany(ctx, pool, table, where, args)
 	if err != nil {
 		return nil, false, "", sqlText, err
 	}
@@ -963,12 +1162,12 @@ type rowScanner interface {
 
 func scanRow(s rowScanner) (*dbproto.Row, error) {
 	var (
-		id     int64
-		owner  string
-		school string
-		raw    string
+		id    int64
+		owner string
+		org   string
+		raw   string
 	)
-	if err := s.Scan(&id, &owner, &school, &raw); err != nil {
+	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
 	}
 	fields := make(map[string]dbproto.Value)
@@ -979,11 +1178,11 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	}
 	fields["id"] = dbproto.NewInt(id)
 	fields["owner"] = dbproto.NewAtom("." + owner)
-	fields["school"] = dbproto.NewAtom("." + school)
+	fields["org"] = dbproto.NewAtom("." + org)
 	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -991,8 +1190,8 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		return resp
 	}
 	// Identity columns are pinned: an update that tries to change owner or
-	// school is a denial, matching ScratchDB.Update's provider guard.
-	existing, found, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
+	// org is a denial, matching ScratchDB.Update's provider guard.
+	existing, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1002,7 +1201,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		resp.Denied = true
 		return resp
 	}
-	for _, key := range []string{"owner", "school"} {
+	for _, key := range []string{"owner", "org"} {
 		if got, ok := req.Row[key]; ok {
 			want := existing.Fields[key]
 			if !sameWire(got, want) {
@@ -1019,14 +1218,14 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 	stored := make(map[string]dbproto.Value, len(existing.Fields)+len(req.Row))
 	for k, v := range existing.Fields {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		stored[k] = v
 	}
 	for k, v := range req.Row {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		stored[k] = v
@@ -1036,7 +1235,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		resp.Error = err.Error()
 		return resp
 	}
-	sqlText := updateSQLText(where)
+	sqlText := updateSQLText(table, where)
 	sqlArgs := []any{string(raw), req.RowID}
 	sqlArgs = append(sqlArgs, args...)
 	tag, err := pool.Exec(ctx, sqlText, sqlArgs...)
@@ -1051,7 +1250,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		resp.Denied = true
 		return resp
 	}
-	updated, _, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
+	updated, _, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1067,7 +1266,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 // go.postgres half of `db.insert_for`. It mirrors updateFor's write gate —
 // liveness (scopeWhere, the foreign clock) and the Write bit, else a denial —
 // then stamps the identity columns from the VERIFIED scope claim (Owner and
-// School as bare ids), never from the request, so an inserted row is always
+// Org as bare ids), never from the request, so an inserted row is always
 // the scope's own. The id is `COALESCE(MAX(id),0)+1` and created_at is the
 // foreign's own clock, both assigned inside one transaction so the id read and
 // the write are atomic (the seed inserts explicit ids through the same
@@ -1075,20 +1274,20 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 // own writes). The read-back re-applies the rowVisible belt before returning
 // the row, so a bug that widened the scope cannot hand back a row the scope
 // must not see.
-func insertFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	// Identity columns are pinned out of the request: id/owner/school come from
+	// Identity columns are pinned out of the request: id/owner/org come from
 	// the store and the scope, exactly as ScratchDB.Insert stamps them. Only
 	// the record's own fields cross into the `fields` JSONB column.
 	fields := make(map[string]dbproto.Value, len(req.Row))
 	for k, v := range req.Row {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		fields[k] = v
@@ -1109,12 +1308,13 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		return resp
 	}
 	defer tx.Rollback(ctx)
+	insertSQL := insertSQLFor(table)
 	var newID int64
-	if err := tx.QueryRow(ctx, "SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(MAX(id), 0) + 1 FROM "+table).Scan(&newID); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
+	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.Org, string(raw), nowMS); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
@@ -1125,7 +1325,7 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 	// Re-read the stamped row and return it. rowVisible is the belt: even
 	// though the insert stamped the scope's own identity, a foreign bug cannot
 	// hand back a row the scope must not see.
-	inserted, found, _, err := queryOne(ctx, pool, "id = $1", []any{newID})
+	inserted, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{newID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1142,14 +1342,14 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 	return resp
 }
 
-func deleteFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func deleteFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	existing, found, _, err := queryOne(ctx, pool, "id = $1", []any{req.RowID})
+	existing, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1159,7 +1359,7 @@ func deleteFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 		resp.Denied = true
 		return resp
 	}
-	sqlText := deleteSQLText(where)
+	sqlText := deleteSQLText(table, where)
 	sqlArgs := []any{req.RowID}
 	sqlArgs = append(sqlArgs, args...)
 	tag, err := pool.Exec(ctx, sqlText, sqlArgs...)
@@ -1177,7 +1377,7 @@ func deleteFor(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response, r
 // rowVisible is the foreign-side belt for an identity/visibility check, kept
 // byte-for-byte identical with the sqlite twin: the SQL WHERE is the
 // authority, and this re-check refuses to touch a row whose returned
-// owner/school disagrees with the scope. The scoped family (3b) applies it on
+// owner/org disagrees with the scope. The scoped family (3b) applies it on
 // every read-back and inside aggregateFold; the aggregates' caller (the
 // serial loop, 3c) rides the same proven belt.
 func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
@@ -1189,8 +1389,8 @@ func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 		return true
 	case "Student":
 		return atomString(row.Fields["owner"]) == "."+sc.Owner
-	case "School":
-		return atomString(row.Fields["school"]) == "."+sc.School
+	case "Org":
+		return atomString(row.Fields["org"]) == "."+sc.Org
 	}
 	return false
 }
@@ -1203,7 +1403,7 @@ func atomString(v dbproto.Value) string {
 }
 
 // sameWire is the wire-value equality the identity-pinning update path uses:
-// an update that names owner or school must match the stored row exactly, or
+// an update that names owner or org must match the stored row exactly, or
 // it is a denial.
 func sameWire(a, b dbproto.Value) bool {
 	switch {

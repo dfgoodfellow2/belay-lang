@@ -211,7 +211,7 @@ func TestIdentityReceiptParity(t *testing.T) {
 				t.Fatalf("identity output diverged:\n--- interpreted ---\n%q\n--- compiled ---\n%q", want, got)
 			}
 			for _, line := range []string{
-				"mint: h=1 role=Student user=s1 school= write=0 exp=0\n",
+				"mint: h=1 role=Student user=s1 org= write=0 exp=0\n",
 				"<principal Student>\n",
 				"0\n",
 			} {
@@ -354,7 +354,7 @@ func TestDifferentialForeign(t *testing.T) {
 			}
 			for _, line := range []string{
 				"harness: foreign ping tier=sandboxed ",
-				"mint: h=1 role=Student user=s1 school= write=0 exp=0\n",
+				"mint: h=1 role=Student user=s1 org= write=0 exp=0\n",
 				"<principal Student>\n",
 				"true\n",
 			} {

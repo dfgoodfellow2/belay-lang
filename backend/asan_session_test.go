@@ -37,7 +37,7 @@ static int mode_session(void) {
     memset(&row, 0, sizeof row);
     row.role = "Student";
     row.user = "s1";
-    row.school = "sch1";
+    row.org = "sch1";
     row.write = 0;
     row.lineage = 7;
     row.created = 10;

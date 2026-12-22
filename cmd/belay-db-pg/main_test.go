@@ -309,21 +309,21 @@ func TestRunLoopBlankLineIgnored(t *testing.T) {
 // shared-table shape, BIGSERIAL identity, JSONB fields, and the created_at
 // evolution's idempotent column add.
 func TestTableDDL(t *testing.T) {
-	ddl := tableDDL
+	ddl := createTableSQL(demoTable)
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS students",
 		"id         BIGSERIAL PRIMARY KEY",
 		"owner      TEXT NOT NULL",
-		"school     TEXT NOT NULL",
+		"org     TEXT NOT NULL",
 		"fields     JSONB NOT NULL DEFAULT '{}'",
 		"created_at BIGINT NOT NULL DEFAULT 0",
 	} {
 		if !strings.Contains(ddl, want) {
-			t.Fatalf("tableDDL = %q, want it to contain %q", ddl, want)
+			t.Fatalf("createTableSQL = %q, want it to contain %q", ddl, want)
 		}
 	}
-	if !strings.Contains(createdAtColumnDDL, "ADD COLUMN IF NOT EXISTS created_at") {
-		t.Fatalf("createdAtColumnDDL = %q, want the idempotent column add", createdAtColumnDDL)
+	if !strings.Contains(createdAtColumnSQL(demoTable), "ADD COLUMN IF NOT EXISTS created_at") {
+		t.Fatalf("createdAtColumnSQL(demoTable) = %q, want the idempotent column add", createdAtColumnSQL(demoTable))
 	}
 }
 
@@ -331,18 +331,18 @@ func TestTableDDL(t *testing.T) {
 // placeholders, never a `?` (the sqlite idiom) and never an interpolated
 // value — the injection-proof shape the dialect twin must hold.
 func TestSQLShapesUsePlaceholders(t *testing.T) {
-	selectScoped := selectSQL("owner = $1")
-	want := "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id"
+	selectScoped := selectSQL(demoTable, "owner = $1")
+	want := "SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id"
 	if selectScoped != want {
 		t.Fatalf("selectSQL = %q, want %q", selectScoped, want)
 	}
-	if !strings.Contains(selectSQL(""), " ORDER BY id") {
-		t.Fatalf("selectSQL(\"\") = %q, want the ORDER BY id tail", selectSQL(""))
+	if !strings.Contains(selectSQL(demoTable, ""), " ORDER BY id") {
+		t.Fatalf("selectSQL(\"\") = %q, want the ORDER BY id tail", selectSQL(demoTable, ""))
 	}
-	if got := countSQL("school = $1"); got != "SELECT COUNT(*) FROM students WHERE school = $1" {
+	if got := countSQL(demoTable, "org = $1"); got != "SELECT COUNT(*) FROM students WHERE org = $1" {
 		t.Fatalf("countSQL = %q", got)
 	}
-	for _, s := range []string{selectSQL("id = $1"), countSQL("")} {
+	for _, s := range []string{selectSQL(demoTable, "id = $1"), countSQL(demoTable, "")} {
 		if strings.Contains(s, "?") {
 			t.Fatalf("sql = %q, want $n placeholders, never the sqlite `?`", s)
 		}
@@ -350,21 +350,21 @@ func TestSQLShapesUsePlaceholders(t *testing.T) {
 			t.Fatalf("sql = %q, want a parameterized shape, not a literal", s)
 		}
 	}
-	if got := selectSQL("id = $1 AND owner = $2"); !strings.Contains(got, "WHERE id = $1 AND owner = $2") {
+	if got := selectSQL(demoTable, "id = $1 AND owner = $2"); !strings.Contains(got, "WHERE id = $1 AND owner = $2") {
 		t.Fatalf("selectSQL(combined) = %q", got)
 	}
 }
 
 // TestSeedParityWithInterp pins the deterministic seed machinery
 // byte-for-byte against the reference: the IDOR map and the mix permutation
-// must agree with interp.OwnerSchool, so a seeded Postgres reproduces
+// must agree with interp.OwnerOrg, so a seeded Postgres reproduces
 // ScratchDB's rows exactly.
 func TestSeedParityWithInterp(t *testing.T) {
 	for id := int64(-1); id <= 12; id++ {
-		owner, school := ownerSchool(id)
-		wantOwner, wantSchool := interp.OwnerSchool(id)
-		if owner != wantOwner || school != wantSchool {
-			t.Fatalf("ownerSchool(%d) = (%q, %q), want (%q, %q)", id, owner, school, wantOwner, wantSchool)
+		owner, org := ownerOrg(id)
+		wantOwner, wantOrg := interp.OwnerOrg(id)
+		if owner != wantOwner || org != wantOrg {
+			t.Fatalf("ownerOrg(%d) = (%q, %q), want (%q, %q)", id, owner, org, wantOwner, wantOrg)
 		}
 	}
 	// mix is a pure permutation: same input, same output, across both twins.
@@ -392,11 +392,11 @@ func TestSeedParityWithInterp(t *testing.T) {
 // TestRowVisibleBelt pins the belt semantics the scoped family (3b) and the
 // aggregates (3c) will re-apply, so the belt is proven before it has callers.
 func TestRowVisibleBelt(t *testing.T) {
-	row := func(owner, school string) *dbproto.Row {
+	row := func(owner, org string) *dbproto.Row {
 		return &dbproto.Row{Fields: map[string]dbproto.Value{
-			"id":     dbproto.NewInt(1),
-			"owner":  dbproto.NewAtom("." + owner),
-			"school": dbproto.NewAtom("." + school),
+			"id":    dbproto.NewInt(1),
+			"owner": dbproto.NewAtom("." + owner),
+			"org":   dbproto.NewAtom("." + org),
 		}}
 	}
 	s1 := row("s1", "sch1")
@@ -408,8 +408,8 @@ func TestRowVisibleBelt(t *testing.T) {
 		{&dbproto.Scope{Kind: "Admin"}, s1, true},
 		{&dbproto.Scope{Kind: "Student", Owner: "s1"}, s1, true},
 		{&dbproto.Scope{Kind: "Student", Owner: "s2"}, s1, false},
-		{&dbproto.Scope{Kind: "School", School: "sch1"}, s1, true},
-		{&dbproto.Scope{Kind: "School", School: "sch2"}, s1, false},
+		{&dbproto.Scope{Kind: "Org", Org: "sch1"}, s1, true},
+		{&dbproto.Scope{Kind: "Org", Org: "sch2"}, s1, false},
 		{&dbproto.Scope{Kind: "Unknown", Owner: "s1"}, s1, false},
 		{nil, s1, false},
 		{&dbproto.Scope{Kind: "Student", Owner: "s1"}, nil, false},
@@ -458,7 +458,7 @@ func signScope(t *testing.T, key []byte, claim authcore.ScopeClaim) *dbproto.Sco
 		Version:   2,
 		Kind:      claim.Kind,
 		Owner:     claim.Owner,
-		School:    claim.School,
+		Org:       claim.Org,
 		Write:     claim.Write,
 		ExpiresAt: claim.ExpiresAt,
 		ScopeID:   claim.ScopeID,
@@ -471,58 +471,58 @@ func signScope(t *testing.T, key []byte, claim authcore.ScopeClaim) *dbproto.Sco
 // downgrade rule must be byte-for-byte the sqlite twin's.
 func TestVerifyScope(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
-	base := authcore.ScopeClaim{Kind: "Student", Owner: "s1", School: "sch1", ExpiresAt: 1790000000000, ScopeID: "Student"}
+	base := authcore.ScopeClaim{Kind: "Student", Owner: "s1", Org: "sch1", ExpiresAt: 1790000000000, ScopeID: "Student"}
 	local := dataPlane{tier: authcore.TierLocal, key: key}
 	shared := dataPlane{tier: authcore.TierShared, key: key}
 	keyless := dataPlane{tier: authcore.TierShared}
 
 	// No claim at all: a loud refusal, never a fall-through.
-	if _, err := verifyScope(nil, local); err == nil || !strings.Contains(err.Error(), "requires a scope claim") {
+	if _, err := verifyScope(nil, "", local); err == nil || !strings.Contains(err.Error(), "requires a scope claim") {
 		t.Fatalf("verifyScope(nil) = %v, want the scope-claim refusal", err)
 	}
 
 	// A valid v2 claim verifies in the local tier and in an attested tier.
 	sc := signScope(t, key, base)
-	got, err := verifyScope(sc, local)
+	got, err := verifyScope(sc, "", local)
 	if err != nil || got != sc {
 		t.Fatalf("verifyScope(valid v2, local) = (%v, %v), want the same scope back", got, err)
 	}
-	if got, err = verifyScope(sc, shared); err != nil || got != sc {
+	if got, err = verifyScope(sc, "", shared); err != nil || got != sc {
 		t.Fatalf("verifyScope(valid v2, shared) = (%v, %v), want the same scope back", got, err)
 	}
 
 	// A claim MAC'd with a different key is refused.
 	wrongKey := signScope(t, bytes.Repeat([]byte{0x24}, 32), base)
-	if _, err := verifyScope(wrongKey, shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
+	if _, err := verifyScope(wrongKey, "", shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
 		t.Fatalf("verifyScope(wrong key) = %v, want the claim refusal", err)
 	}
 
 	// A tampered field is refused: the MAC covers exactly the predicate.
 	tampered := signScope(t, key, base)
 	tampered.Owner = "s2"
-	if _, err := verifyScope(tampered, shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
+	if _, err := verifyScope(tampered, "", shared); err == nil || !strings.Contains(err.Error(), "claim refused") {
 		t.Fatalf("verifyScope(tampered owner) = %v, want the claim refusal", err)
 	}
 
 	// A v2 claim that carries a caller `now` is refused, not ignored.
 	withNow := *sc
 	withNow.Now = 1234
-	if _, err := verifyScope(&withNow, shared); err == nil || !strings.Contains(err.Error(), "must not carry a caller `now`") {
+	if _, err := verifyScope(&withNow, "", shared); err == nil || !strings.Contains(err.Error(), "must not carry a caller `now`") {
 		t.Fatalf("verifyScope(v2 with now) = %v, want the caller-clock refusal", err)
 	}
 
 	// A v2 claim in a tier with no key fails closed with E_KEY.
-	if _, err := verifyScope(sc, keyless); err == nil || !strings.Contains(err.Error(), "E_KEY") {
+	if _, err := verifyScope(sc, "", keyless); err == nil || !strings.Contains(err.Error(), "E_KEY") {
 		t.Fatalf("verifyScope(v2, keyless) = %v, want the E_KEY refusal", err)
 	}
 
 	// v1 is the plain local claim: refused in an attested tier (the downgrade
 	// rule), accepted in a declared local tier.
 	v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: 1790000000000, Now: 1}
-	if _, err := verifyScope(v1, shared); err == nil || !strings.Contains(err.Error(), "v1/unkeyed claim refused") {
+	if _, err := verifyScope(v1, "", shared); err == nil || !strings.Contains(err.Error(), "v1/unkeyed claim refused") {
 		t.Fatalf("verifyScope(v1, shared) = %v, want the downgrade refusal", err)
 	}
-	got, err = verifyScope(v1, local)
+	got, err = verifyScope(v1, "", local)
 	if err != nil || got != v1 {
 		t.Fatalf("verifyScope(v1, local) = (%v, %v), want the same scope back", got, err)
 	}
@@ -545,10 +545,10 @@ func TestScopeWhere(t *testing.T) {
 		t.Fatalf("scopeWhere(Student) = (%q, %v, %v)", where, args, live)
 	}
 
-	// School: the school pushdown.
-	where, args, live = scopeWhere(&dbproto.Scope{Kind: "School", School: "sch1"}, now)
-	if !live || where != "school = $1" || len(args) != 1 || args[0] != "sch1" {
-		t.Fatalf("scopeWhere(School) = (%q, %v, %v)", where, args, live)
+	// Org: the org pushdown.
+	where, args, live = scopeWhere(&dbproto.Scope{Kind: "Org", Org: "sch1"}, now)
+	if !live || where != "org = $1" || len(args) != 1 || args[0] != "sch1" {
+		t.Fatalf("scopeWhere(Org) = (%q, %v, %v)", where, args, live)
 	}
 
 	// Admin: live with no predicate at all.
@@ -591,7 +591,7 @@ func TestShiftPlaceholders(t *testing.T) {
 	if got := shiftPlaceholders("owner = $1", 1); got != "owner = $2" {
 		t.Fatalf("shiftPlaceholders(+1) = %q, want owner = $2", got)
 	}
-	if got := shiftPlaceholders("owner = $1 AND school = $2", 2); got != "owner = $3 AND school = $4" {
+	if got := shiftPlaceholders("owner = $1 AND org = $2", 2); got != "owner = $3 AND org = $4" {
 		t.Fatalf("shiftPlaceholders(+2) = %q", got)
 	}
 	if got := shiftPlaceholders("", 3); got != "" {
@@ -622,42 +622,42 @@ func TestCombineShiftsScopeBinds(t *testing.T) {
 // literal, and the renumbered scope binds on the write paths.
 func TestScopedSQLShapes(t *testing.T) {
 	// rows_for: the scope pushdown inside the shared SELECT.
-	if got := selectSQL("owner = $1"); got != "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id" {
+	if got := selectSQL(demoTable, "owner = $1"); got != "SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id" {
 		t.Fatalf("rows_for sql = %q", got)
 	}
 	// rows_since: the R2 range clause is the next bind after the scope's.
 	if got := sinceSQL(2); got != "created_at >= $2" {
 		t.Fatalf("sinceSQL(2) = %q", got)
 	}
-	if got := selectSQL("owner = $1 AND " + sinceSQL(2)); got != "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 AND created_at >= $2 ORDER BY id" {
+	if got := selectSQL(demoTable, "owner = $1 AND "+sinceSQL(2)); got != "SELECT id, owner, org, fields::text FROM students WHERE owner = $1 AND created_at >= $2 ORDER BY id" {
 		t.Fatalf("rows_since sql = %q", got)
 	}
 	// Admin rows_since: no scope fragment, so the range clause is $1.
-	if got := selectSQL(sinceSQL(1)); got != "SELECT id, owner, school, fields::text FROM students WHERE created_at >= $1 ORDER BY id" {
+	if got := selectSQL(demoTable, sinceSQL(1)); got != "SELECT id, owner, org, fields::text FROM students WHERE created_at >= $1 ORDER BY id" {
 		t.Fatalf("admin rows_since sql = %q", got)
 	}
 	// count_for.
-	if got := countSQL("school = $1"); got != "SELECT COUNT(*) FROM students WHERE school = $1" {
+	if got := countSQL(demoTable, "org = $1"); got != "SELECT COUNT(*) FROM students WHERE org = $1" {
 		t.Fatalf("count_for sql = %q", got)
 	}
 	// update_for: fields $1, id $2, scope $3.
-	if got := updateSQLText("owner = $1"); got != "UPDATE students SET fields = $1 WHERE id = $2 AND owner = $3" {
+	if got := updateSQLText(demoTable, "owner = $1"); got != "UPDATE students SET fields = $1 WHERE id = $2 AND owner = $3" {
 		t.Fatalf("update_for sql = %q", got)
 	}
-	if got := updateSQLText(""); got != "UPDATE students SET fields = $1 WHERE id = $2" {
+	if got := updateSQLText(demoTable, ""); got != "UPDATE students SET fields = $1 WHERE id = $2" {
 		t.Fatalf("admin update_for sql = %q", got)
 	}
 	// delete_for: id $1, scope $2.
-	if got := deleteSQLText("school = $1"); got != "DELETE FROM students WHERE id = $1 AND school = $2" {
+	if got := deleteSQLText(demoTable, "org = $1"); got != "DELETE FROM students WHERE id = $1 AND org = $2" {
 		t.Fatalf("delete_for sql = %q", got)
 	}
 	// insert_for: the same shape the seed stamps ids through.
 	for _, want := range []string{
-		"INSERT INTO students (id, owner, school, fields, created_at)",
+		"INSERT INTO students (id, owner, org, fields, created_at)",
 		"VALUES ($1, $2, $3, $4::jsonb, $5)",
 	} {
-		if !strings.Contains(insertSQL, want) {
-			t.Fatalf("insertSQL = %q, want it to contain %q", insertSQL, want)
+		if !strings.Contains(insertSQLFor(demoTable), want) {
+			t.Fatalf("insertSQLFor = %q, want it to contain %q", insertSQLFor(demoTable), want)
 		}
 	}
 	// The COALESCE id read insert_for runs inside its transaction.
@@ -665,7 +665,7 @@ func TestScopedSQLShapes(t *testing.T) {
 		t.Fatal("insert_for id read is not the COALESCE(MAX(id),0)+1 shape")
 	}
 	// No engine ever interpolates a value.
-	for _, s := range []string{selectSQL("owner = $1"), updateSQLText("owner = $1"), deleteSQLText("school = $1"), insertSQL} {
+	for _, s := range []string{selectSQL(demoTable, "owner = $1"), updateSQLText(demoTable, "owner = $1"), deleteSQLText(demoTable, "org = $1"), insertSQLFor(demoTable)} {
 		if strings.Contains(s, "?") {
 			t.Fatalf("sql = %q, want $n placeholders, never the sqlite `?`", s)
 		}
@@ -771,13 +771,13 @@ func TestWireShapesMatchSqliteTwin(t *testing.T) {
 
 	// rows_for with one row: ok, rows, sql.
 	row := dbproto.Row{Fields: map[string]dbproto.Value{
-		"id":     dbproto.NewInt(1),
-		"owner":  dbproto.NewAtom(".s1"),
-		"school": dbproto.NewAtom(".sch1"),
-		"name":   dbproto.NewString("Ada"),
+		"id":    dbproto.NewInt(1),
+		"owner": dbproto.NewAtom(".s1"),
+		"org":   dbproto.NewAtom(".sch1"),
+		"name":  dbproto.NewString("Ada"),
 	}}
-	got := marshal(t, fillRows(dbproto.Response{ID: 7}, []dbproto.Row{row}, "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
-	want := `{"id":7,"ok":true,"rows":[{"fields":{"id":{"i":1},"name":{"s":"Ada"},"owner":{"a":".s1"},"school":{"a":".sch1"}}}],"sql":"SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id"}`
+	got := marshal(t, fillRows(dbproto.Response{ID: 7}, []dbproto.Row{row}, "SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
+	want := `{"id":7,"ok":true,"rows":[{"fields":{"id":{"i":1},"name":{"s":"Ada"},"org":{"a":".sch1"},"owner":{"a":".s1"}}}],"sql":"SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id"}`
 	if got != want {
 		t.Fatalf("rows_for shape:\n got  %s\n want %s", got, want)
 	}
@@ -815,8 +815,8 @@ func TestWireShapesMatchSqliteTwin(t *testing.T) {
 
 	// An aggregate: value with the sql; empty and bad_field ride OK=true.
 	thirty := int64(30)
-	got = marshal(t, fillAggregate(dbproto.Response{ID: 12}, &thirty, false, "", "SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
-	if got != `{"id":12,"ok":true,"sql":"SELECT id, owner, school, fields::text FROM students WHERE owner = $1 ORDER BY id","value":30}` {
+	got = marshal(t, fillAggregate(dbproto.Response{ID: 12}, &thirty, false, "", "SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id", nil))
+	if got != `{"id":12,"ok":true,"sql":"SELECT id, owner, org, fields::text FROM students WHERE owner = $1 ORDER BY id","value":30}` {
 		t.Fatalf("sum_for shape = %s", got)
 	}
 	got = marshal(t, fillAggregate(dbproto.Response{ID: 13}, nil, true, "", "", nil))

@@ -123,7 +123,7 @@ func (c *checker) boundCandidates() []string {
 //     cannot hide as an unconstrained type.
 //   - An APPLIED unknown head is an opaque type scheme. The design's worked
 //     surface uses illustrative constructors (`Principal<Student>`,
-//     `Report<Private>`, `School("apsis")`) that have no declaration and are
+//     `Report<Private>`, `Org("apsis")`) that have no declaration and are
 //     meant to stay opaque; its arguments are part of the opaque type, so the
 //     walk does not descend into them. A KNOWN head (`List`, `Map`,
 //     `Tainted`, `Validated`, a declared enum) still has its arguments

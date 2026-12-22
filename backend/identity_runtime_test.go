@@ -75,26 +75,26 @@ static void mode_readers(void) {
     bel_principal pt = handle_of(tv);
     bel_principal pa = handle_of(av);
 
-    printf("student role=%s write=%d user=%s school=%s live=%d hasStudent=%d hasTeacher=%d\n",
+    printf("student role=%s write=%d user=%s org=%s live=%d hasStudent=%d hasTeacher=%d\n",
            bel_rt_principal_role_name(&G, ps, 0, 0),
            bel_rt_principal_write(&G, ps, 0, 0),
            bel_rt_principal_user(&G, ps, 0, 0),
-           bel_rt_principal_school(&G, ps, 0, 0),
+           bel_rt_principal_org(&G, ps, 0, 0),
            bel_rt_principal_live(&G, ps, 0, 0, 0),
            bel_rt_principal_has_role(&G, ps, "Student", 0, 0),
            bel_rt_principal_has_role(&G, ps, "Teacher", 0, 0));
-    printf("teacher role=%s write=%d user=%s school=%s hasTeacher=%d hasStudent=%d\n",
+    printf("teacher role=%s write=%d user=%s org=%s hasTeacher=%d hasStudent=%d\n",
            bel_rt_principal_role_name(&G, pt, 0, 0),
            bel_rt_principal_write(&G, pt, 0, 0),
            bel_rt_principal_user(&G, pt, 0, 0),
-           bel_rt_principal_school(&G, pt, 0, 0),
+           bel_rt_principal_org(&G, pt, 0, 0),
            bel_rt_principal_has_role(&G, pt, "Teacher", 0, 0),
            bel_rt_principal_has_role(&G, pt, "Student", 0, 0));
-    printf("admin role=%s write=%d user=%s school=%s\n",
+    printf("admin role=%s write=%d user=%s org=%s\n",
            bel_rt_principal_role_name(&G, pa, 0, 0),
            bel_rt_principal_write(&G, pa, 0, 0),
            bel_rt_principal_user(&G, pa, 0, 0),
-           bel_rt_principal_school(&G, pa, 0, 0));
+           bel_rt_principal_org(&G, pa, 0, 0));
     /* The bind scan picks the FIRST seeded user for the role (s1, t1, a1) and
      * the handles are monotonic in bind order. */
     printf("order=%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n", ps.idx, pt.idx, pa.idx);
@@ -126,8 +126,8 @@ static void use_zero(const char *op) {
         (void)bel_rt_principal_write(&G, z, 0, 0);
     } else if (strcmp(op, "user") == 0) {
         (void)bel_rt_principal_user(&G, z, 0, 0);
-    } else if (strcmp(op, "school") == 0) {
-        (void)bel_rt_principal_school(&G, z, 0, 0);
+    } else if (strcmp(op, "org") == 0) {
+        (void)bel_rt_principal_org(&G, z, 0, 0);
     } else if (strcmp(op, "receipt") == 0) {
         free(bel_rt_principal_receipt(&G, z, 0, 0));
     } else {
@@ -277,9 +277,9 @@ var idxLine = regexp.MustCompile(`idx=(\d+)`)
 // Nothing in the receipt is seed-derived, clock-derived, or secret.
 func TestIdentityReceiptsDeterministic(t *testing.T) {
 	want := strings.Join([]string{
-		"mint: h=1 role=Student user=s1 school= write=0 exp=0",
-		"mint: h=2 role=Teacher user=t1 school=sch1 write=0 exp=0",
-		"mint: h=3 role=Admin user=a1 school= write=0 exp=0",
+		"mint: h=1 role=Student user=s1 org= write=0 exp=0",
+		"mint: h=2 role=Teacher user=t1 org=sch1 write=0 exp=0",
+		"mint: h=3 role=Admin user=a1 org= write=0 exp=0",
 	}, "\n") + "\n"
 
 	first, stderr, code := runIdentityHarness(t, "receipts")
@@ -356,7 +356,7 @@ func TestIdentityLatchRejectsWrap(t *testing.T) {
 	}
 }
 
-// TestIdentityReadersRoundTrip pins role/write/user/school on minted handles,
+// TestIdentityReadersRoundTrip pins role/write/user/org on minted handles,
 // the first-seeded-user bind scan, monotonic bind order, and expiry semantics.
 func TestIdentityReadersRoundTrip(t *testing.T) {
 	stdout, stderr, code := runIdentityHarness(t, "readers")
@@ -364,9 +364,9 @@ func TestIdentityReadersRoundTrip(t *testing.T) {
 		t.Fatalf("readers exit = %d, stderr: %s", code, stderr)
 	}
 	for _, want := range []string{
-		"student role=Student write=0 user=s1 school= live=1 hasStudent=1 hasTeacher=0",
-		"teacher role=Teacher write=1 user=t1 school=sch1 hasTeacher=1 hasStudent=0",
-		"admin role=Admin write=1 user=a1 school=",
+		"student role=Student write=0 user=s1 org= live=1 hasStudent=1 hasTeacher=0",
+		"teacher role=Teacher write=1 user=t1 org=sch1 hasTeacher=1 hasStudent=0",
+		"admin role=Admin write=1 user=a1 org=",
 		"order=1,2,3",
 		"live_before=1 live_at=1 live_after=0",
 	} {
@@ -379,7 +379,7 @@ func TestIdentityReadersRoundTrip(t *testing.T) {
 // TestIdentityZeroHandleRefused pins handle 0 (Guest) as unusable: every reader
 // dies with E_IDENTITY_INVALID. There is no reader that treats 0 as a live row.
 func TestIdentityZeroHandleRefused(t *testing.T) {
-	ops := []string{"live", "has_role", "role_name", "write", "user", "school", "receipt"}
+	ops := []string{"live", "has_role", "role_name", "write", "user", "org", "receipt"}
 	for _, op := range ops {
 		t.Run(op, func(t *testing.T) {
 			stdout, stderr, code := runIdentityHarness(t, "zero", op)

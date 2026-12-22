@@ -199,7 +199,7 @@ typedef struct {
 typedef struct {
     const char *role;       /* interned role name, e.g. "Student" */
     const char *user;       /* subject id from the seed table or evidence */
-    const char *school;     /* "" when the role has no school */
+    const char *org;        /* "" when the role has no org */
     uint8_t write;          /* the CSRF write bit */
     int64_t expires_at;     /* harness-clock millis; 0 = no expiry */
 } bel_principal_row;
@@ -259,7 +259,7 @@ struct bel_gym {
  * seed table for the declared role and mints (readers below are the only
  * operations application code can emit). `expires_at` is always 0 at bind. */
 bel_principal bel_rt_principal_mint(bel_gym *g, const char *role, const char *user,
-                                    const char *school, int write, int64_t expires_at);
+                                    const char *org, int write, int64_t expires_at);
 bel_val bel_rt_principal_bind(bel_gym *g, const char *role, int write, int line,
                               int col);
 
@@ -274,11 +274,11 @@ bel_val bel_rt_principal_mint_event(bel_gym *g, const char *role, int write);
  * server-side session row (already resolved from the opaque cookie token) is
  * turned into a validated Principal handle. Like the runloop event mint it is
  * PURE — no fuel tick, no receipt — because minting from a stored row is not a
- * program-visible effect. `user` and `school` come from the row, never from
+ * program-visible effect. `user` and `org` come from the row, never from
  * request data. A latched handle space yields the zero handle, which a reader
  * rejects. */
 bel_val bel_rt_principal_mint_session(bel_gym *g, const char *role,
-                                      const char *user, const char *school,
+                                      const char *user, const char *org,
                                       int write, int64_t expires_at);
 
 /* C3-3: the Session value constructor. `state` is the state text the renderer
@@ -297,13 +297,13 @@ int         bel_rt_principal_has_role(bel_gym *g, bel_principal p, const char *r
 const char *bel_rt_principal_role_name(bel_gym *g, bel_principal p, int line, int col);
 int         bel_rt_principal_write(bel_gym *g, bel_principal p, int line, int col);
 const char *bel_rt_principal_user(bel_gym *g, bel_principal p, int line, int col);
-const char *bel_rt_principal_school(bel_gym *g, bel_principal p, int line, int col);
+const char *bel_rt_principal_org(bel_gym *g, bel_principal p, int line, int col);
 
 /* The 2^32-1 handle latch. Fuel makes it unreachable in a normal run; it is
  * the belt for a runtime bug, never a wraparound. */
 int bel_rt_principal_exhausted(bel_gym *g);
 
-/* The canonical mint receipt (`mint: h=… role=… user=… school=… write=… exp=…`).
+/* The canonical mint receipt (`mint: h=… role=… user=… org=… write=… exp=…`).
  * Evidence, not a bearer credential: no secret, no token, no wall time. The
  * string is malloc'd; both renderers share this exact shape so a diff is a
  * parity break. */
@@ -1189,7 +1189,7 @@ const char *bel_rt_json_bind_last_error(void);
 typedef struct bel_session_row {
     const char *role;       /* the resolved role, e.g. "Student" */
     const char *user;       /* subject id from the store's row */
-    const char *school;     /* "" when the role has no school */
+    const char *org;     /* "" when the role has no org */
     uint8_t write;          /* the CSRF write bit */
     int64_t expires_at;     /* absolute TTL in clock millis; 0 = no expiry */
     /* AP-1: the session record. Lineage groups rotated descendants; created is

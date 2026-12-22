@@ -15,7 +15,7 @@ func TestGymLoginMintsFromPrincipal(t *testing.T) {
 
 	// A Principal the gym never saw a credential for still mints a session: the
 	// authority being exercised is the session store, not credential authority.
-	p := PrincipalValue{Role: "Teacher", User: "t1", School: "sch1"}
+	p := PrincipalValue{Role: "Teacher", User: "t1", Org: "sch1"}
 	v := g.login(p)
 	e, ok := v.(EnumValue)
 	if !ok || e.Case != "ok" {

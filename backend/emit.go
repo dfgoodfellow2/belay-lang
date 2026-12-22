@@ -2067,7 +2067,7 @@ func monoCName(name string, typeArgs []string) string {
 // A plain identifier passes through unchanged (`Int` -> Int, `A_Int` ->
 // A_Int): those fragments are byte-stable and the differential corpus pins
 // them. Anything else — a type application like `List<Int>`, `Result<Int,
-// String>`, or a capability arg like `DbCapability<School("apsis")>` — is
+// String>`, or a capability arg like `DbCapability<Org("apsis")>` — is
 // sanitized as before and then suffixed with a deterministic FNV-1a hash of
 // the RAW text, hex-encoded: `List<Int>` -> List_Int_<16 hex digits>.
 //

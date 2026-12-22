@@ -13,7 +13,7 @@ package backend
 // compiles and runs both harnesses without it.
 //
 // The leak policy (C-1 §6.3): detect_leaks is DISABLED. The GC tier is
-// deliberately malloc-never-free — a principal row's role/user/school strings
+// deliberately malloc-never-free — a principal row's role/user/org strings
 // outlive every reader by design, and the C backend's original contract leaks
 // per request. LeakSanitizer would therefore report the intentional design as a
 // finding and teach the wrong lesson. The sanitizer's job here is the class of
@@ -191,7 +191,7 @@ func TestASanIdentitySurface(t *testing.T) {
 			}
 			// Guard against a vacuous pass: the mode must have produced its
 			// canonical evidence, not silently returned before the work.
-			if mode == "receipts" && !strings.Contains(stdout, "mint: h=1 role=Student user=s1 school= write=0 exp=0") {
+			if mode == "receipts" && !strings.Contains(stdout, "mint: h=1 role=Student user=s1 org= write=0 exp=0") {
 				t.Errorf("identity/receipts missing the first mint receipt:\n%s", stdout)
 			}
 		})

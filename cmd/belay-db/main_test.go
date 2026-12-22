@@ -66,7 +66,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 	if !resp.OK {
 		t.Fatalf("rows_for = %+v", resp)
 	}
-	wantSQL := "SELECT id, owner, school, fields FROM students WHERE owner = ? ORDER BY id"
+	wantSQL := "SELECT id, owner, org, fields FROM students WHERE owner = ? ORDER BY id"
 	if resp.SQL != wantSQL {
 		t.Fatalf("sql = %q, want %q", resp.SQL, wantSQL)
 	}
@@ -133,10 +133,10 @@ func TestScopedUpdateSQL(t *testing.T) {
 		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
 		RowID: 1,
 		Row: map[string]dbproto.Value{
-			"id":     dbproto.NewInt(1),
-			"owner":  dbproto.NewAtom(".s1"),
-			"school": dbproto.NewAtom(".sch1"),
-			"name":   dbproto.NewString("Renamed"),
+			"id":    dbproto.NewInt(1),
+			"owner": dbproto.NewAtom(".s1"),
+			"org":   dbproto.NewAtom(".sch1"),
+			"name":  dbproto.NewString("Renamed"),
 		},
 		Trace: true,
 	}); err != nil {
@@ -461,18 +461,22 @@ func startTestDBKey(t *testing.T, bin, dbPath string, key []byte, extra ...strin
 	}
 }
 
-// attestedScope builds a v2 claim for the wire, signing it with key. expires is
-// absolute millis; the fixed test clock is passed to the child, never on the
-// wire.
-func attestedScope(t *testing.T, key []byte, kind, owner, school string, write bool, expires int64) (*dbproto.Scope, error) {
+// attestedScope builds a v2 claim for the wire, signing it with key. expires
+// is absolute millis; the fixed test clock is passed to the child, never on
+// the wire. table is the MAC-bound table selector the claim is minted for —
+// empty rides the built-in demo table; the child rebuilds the claim with
+// exactly the request's selector, so a token minted for one table cannot
+// verify against another (§3.2).
+func attestedScope(t *testing.T, key []byte, kind, owner, org, table string, write bool, expires int64) (*dbproto.Scope, error) {
 	t.Helper()
 	claim := authcore.ScopeClaim{
 		Kind:      kind,
 		Owner:     owner,
-		School:    school,
+		Org:       org,
 		Write:     write,
 		ExpiresAt: expires,
 		ScopeID:   kind,
+		Table:     table,
 	}
 	mac, err := claim.MAC(key)
 	if err != nil {
@@ -482,7 +486,7 @@ func attestedScope(t *testing.T, key []byte, kind, owner, school string, write b
 		Version:   2,
 		Kind:      kind,
 		Owner:     owner,
-		School:    school,
+		Org:       org,
 		Write:     write,
 		ExpiresAt: expires,
 		ScopeID:   kind,
@@ -509,7 +513,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 	}
 
 	// A valid v2 claim: s1 sees its four rows over a verified MAC.
-	good, err := attestedScope(t, key, "Student", "s1", "", false, expires)
+	good, err := attestedScope(t, key, "Student", "s1", "", "", false, expires)
 	if err != nil {
 		t.Fatalf("sign valid scope: %v", err)
 	}
@@ -528,7 +532,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 
 	// A claim signed with a different key is refused.
 	wrongKey := bytes.Repeat([]byte{0x24}, 32)
-	forged, err := attestedScope(t, wrongKey, "Admin", "", "", false, expires)
+	forged, err := attestedScope(t, wrongKey, "Admin", "", "", "", false, expires)
 	if err != nil {
 		t.Fatalf("sign forged scope: %v", err)
 	}
@@ -552,7 +556,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 	}
 
 	// An expired v2 claim sees nothing: the FOREIGN clock is authoritative.
-	expired, err := attestedScope(t, key, "Student", "s1", "", false, clock-1000)
+	expired, err := attestedScope(t, key, "Student", "s1", "", "", false, clock-1000)
 	if err != nil {
 		t.Fatalf("sign expired scope: %v", err)
 	}
@@ -566,6 +570,132 @@ func TestAttestedScopeVerification(t *testing.T) {
 		if resp.OK || !strings.Contains(resp.Error, "absent from the attested wire") {
 			t.Fatalf("attested raw %s = %+v, want the absent-surface refusal", op, resp)
 		}
+	}
+}
+
+// TestSelectorMACBinding pins the table selector's MAC binding end to end at
+// the child seam (§3.2 — risk register (b), made structural): a v2 claim is
+// minted for a declared table and its selector is INSIDE the MAC input, so
+// (1) a scoped read on the minted table answers over the verified MAC, (2)
+// replaying the SAME token against another table — declared or not — fails
+// verification before any predicate (the child rebuilds the claim with
+// exactly the request's Table), and (3) a token minted for an UNDECLARED name
+// verifies fine but is refused by the declared-name allowlist before any SQL.
+// The declare op's own contract rides the same stream: the metadata arrives
+// inside the MAC'd op stream after the handshake, declare-ONCE refuses a
+// re-declaration, and the unknown-table refusal is the allowlist speaking.
+func TestSelectorMACBinding(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	key := bytes.Repeat([]byte{0x42}, 32)
+	clock := int64(1790000000000)
+	expires := clock + 60000
+
+	p := startTestDBKey(t, bin, dbPath, key, "--clock-ms", strconv.FormatInt(clock, 10), "--admin")
+	defer p.stop(t)
+
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpHealth}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+
+	// Declare `notes` through the declare op: the metadata rides the same
+	// MAC'd op stream, the child validates every name and derives its DDL.
+	notesSchema := &dbproto.SchemaMeta{
+		Table: "notes",
+		Fields: []dbproto.FieldMeta{
+			{Name: "name", Type: "String"},
+			{Name: "value", Type: "Int"},
+		},
+	}
+	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: notesSchema}); !resp.OK {
+		t.Fatalf("declare notes = %+v, want OK", resp)
+	}
+
+	// A claim MAC-bound to `notes`: scoped hits on the minted table answer
+	// over the verified MAC (the declared table rides the demo seed in I1,
+	// so s1 sees its four rows there too).
+	notesToken, err := attestedScope(t, key, "Student", "s1", "", "notes", false, expires)
+	if err != nil {
+		t.Fatalf("sign notes scope: %v", err)
+	}
+	if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: "notes", Scope: notesToken}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("notes-scoped rows_for = %+v, want 4 s1 rows over the verified MAC", resp)
+	}
+
+	// THE REPLAY: the same token against `salaries` — a table the token was
+	// never minted for — is refused at verification, before any predicate.
+	// The child rebuilt the claim with Request.Table = "salaries", so the MAC
+	// cannot match.
+	if resp := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: "salaries", Scope: notesToken}); resp.OK {
+		t.Fatalf("cross-table replay = %+v, want the MAC-binding refusal", resp)
+	} else if !strings.Contains(resp.Error, "scope: claim refused") {
+		t.Fatalf("cross-table replay error = %q, want the claim refusal", resp.Error)
+	}
+
+	// The same refusal holds against the demo table: the selector is bound
+	// even where the selector would resolve.
+	if resp := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpRowsFor, Scope: notesToken}); resp.OK {
+		t.Fatalf("demo-table replay = %+v, want the MAC-binding refusal", resp)
+	}
+
+	// A token minted for an UNDECLARED name verifies (the MAC matches the
+	// selector as sent) but is refused by the declared-name allowlist before
+	// any SQL — the loud unknown-table refusal.
+	salariesToken, err := attestedScope(t, key, "Student", "s1", "", "salaries", false, expires)
+	if err != nil {
+		t.Fatalf("sign salaries scope: %v", err)
+	}
+	if resp := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}); resp.OK ||
+		resp.Error != dbproto.ErrorUndeclaredTable("salaries") {
+		t.Fatalf("undeclared salaries = %+v, want %q", resp, dbproto.ErrorUndeclaredTable("salaries"))
+	}
+
+	// The admin path hits the same allowlist: a raw rows op against an
+	// undeclared name is refused before SQL, with the same text.
+	if resp := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRows, Table: "salaries"}); resp.OK ||
+		resp.Error != dbproto.ErrorUndeclaredTable("salaries") {
+		t.Fatalf("raw rows on salaries = %+v, want %q", resp, dbproto.ErrorUndeclaredTable("salaries"))
+	}
+
+	// Declare-ONCE: a second declare of a registered name is refused — the
+	// same shape or a different one; the refusal text names the table.
+	if resp := p.send(t, dbproto.Request{ID: 8, Op: dbproto.OpDeclare, Schema: notesSchema}); resp.OK ||
+		resp.Error != dbproto.ErrorRedeclaredTable("notes") {
+		t.Fatalf("re-declare notes = %+v, want %q", resp, dbproto.ErrorRedeclaredTable("notes"))
+	}
+	otherShape := &dbproto.SchemaMeta{
+		Table: "notes",
+		Fields: []dbproto.FieldMeta{
+			{Name: "body", Type: "String"},
+		},
+	}
+	if resp := p.send(t, dbproto.Request{ID: 9, Op: dbproto.OpDeclare, Schema: otherShape}); resp.OK ||
+		resp.Error != dbproto.ErrorRedeclaredTable("notes") {
+		t.Fatalf("re-declare notes (other shape) = %+v, want %q", resp, dbproto.ErrorRedeclaredTable("notes"))
+	}
+
+	// An undeclared-but-legal name is only reachable through a declare: after
+	// declaring `salaries`, its own minted token finally answers.
+	if resp := p.send(t, dbproto.Request{ID: 10, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+		Table: "salaries",
+		Fields: []dbproto.FieldMeta{
+			{Name: "amount", Type: "Int"},
+		},
+	}}); !resp.OK {
+		t.Fatalf("declare salaries = %+v, want OK", resp)
+	}
+	if resp := p.send(t, dbproto.Request{ID: 11, Op: dbproto.OpRowsFor, Table: "salaries", Scope: salariesToken}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("salaries-scoped rows_for = %+v, want 4 s1 rows on the now-declared table", resp)
+	}
+
+	// The demo table is untouched throughout: the empty selector still rides
+	// it, and a demo-bound token still verifies against it.
+	demoToken, err := attestedScope(t, key, "Student", "s1", "", "", false, expires)
+	if err != nil {
+		t.Fatalf("sign demo scope: %v", err)
+	}
+	if resp := p.send(t, dbproto.Request{ID: 12, Op: dbproto.OpRowsFor, Scope: demoToken}); !resp.OK || len(resp.Rows) != 4 {
+		t.Fatalf("demo rows_for = %+v, want 4 s1 rows (demo table untouched)", resp)
 	}
 }
 

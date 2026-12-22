@@ -59,7 +59,7 @@ struct bel_session_slot {
     uint64_t born;
     char *role;
     char *user;
-    char *school;
+    char *org;
     uint8_t write;
     int64_t expires_at;
     int64_t lineage;
@@ -143,7 +143,7 @@ static void token_digest(const char *token, uint8_t out[32]) {
 static void slot_clear(struct bel_session_slot *s) {
     free(s->role);
     free(s->user);
-    free(s->school);
+    free(s->org);
     free(s->device);
     memset(s, 0, sizeof *s);
 }
@@ -207,12 +207,12 @@ static int slot_fill(struct bel_session_slot *s, const uint8_t digest[32],
                      const bel_session_row *row, uint64_t born) {
     char *role = strdup(row->role == NULL ? "" : row->role);
     char *user = strdup(row->user == NULL ? "" : row->user);
-    char *school = strdup(row->school == NULL ? "" : row->school);
+    char *org = strdup(row->org == NULL ? "" : row->org);
     char *device = strdup(row->device == NULL ? "" : row->device);
-    if (role == NULL || user == NULL || school == NULL || device == NULL) {
+    if (role == NULL || user == NULL || org == NULL || device == NULL) {
         free(role);
         free(user);
-        free(school);
+        free(org);
         free(device);
         return -1;
     }
@@ -222,7 +222,7 @@ static int slot_fill(struct bel_session_slot *s, const uint8_t digest[32],
     s->born = born;
     s->role = role;
     s->user = user;
-    s->school = school;
+    s->org = org;
     s->write = (uint8_t)(row->write != 0);
     s->expires_at = row->expires_at;
     s->lineage = row->lineage;
@@ -336,7 +336,7 @@ const char *bel_rt_session_resolve(bel_session_store *st, const char *token,
         if (out != NULL) {
             out->role = s->role;
             out->user = s->user;
-            out->school = s->school;
+            out->org = s->org;
             out->write = s->write;
             out->expires_at = s->expires_at;
             out->lineage = s->lineage;

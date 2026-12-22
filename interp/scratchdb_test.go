@@ -28,7 +28,7 @@ func TestScratchDBUpdateMergesPartialRow(t *testing.T) {
 	if got.Fields["value"] != value {
 		t.Fatalf("value = %v, want preserved %v", got.Fields["value"], value)
 	}
-	for _, key := range []string{"id", "owner", "school"} {
+	for _, key := range []string{"id", "owner", "org"} {
 		if got.Fields[key] != before.Fields[key] {
 			t.Errorf("%s = %v, want preserved %v", key, got.Fields[key], before.Fields[key])
 		}

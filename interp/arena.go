@@ -193,9 +193,9 @@ func valueSize(v Value) int64 {
 	case RegionBufValue:
 		return x.Size
 	case PrincipalValue:
-		return int64(len(x.Role)+len(x.User)+len(x.School)) + 16
+		return int64(len(x.Role)+len(x.User)+len(x.Org)) + 16
 	case ScopeValue:
-		return int64(len(x.Scope)+len(x.Role)+len(x.User)+len(x.School)) + 16
+		return int64(len(x.Scope)+len(x.Role)+len(x.User)+len(x.Org)) + 16
 	case SessionValue:
 		return int64(len(x.State)+len(x.Role)+len(x.User)+len(x.Token)) + 16
 	case CapValue, ChanValue, TaskValue, ArenaValue:

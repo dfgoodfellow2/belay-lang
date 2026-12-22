@@ -1829,7 +1829,7 @@ static int bind_param(bel_gym *g, const bel_route_param *p,
         *out = bel_rt_principal_mint_session(
             g, row->role == NULL ? "" : row->role,
             row->user == NULL ? "" : row->user,
-            row->school == NULL ? "" : row->school, row->write,
+            row->org == NULL ? "" : row->org, row->write,
             row->expires_at);
         return 0;
     case BEL_PARAM_SESSION:
@@ -2204,7 +2204,7 @@ int bel_rt_serve_route_dispatch(bel_gym *g, const bel_http_request *request,
             memset(&srow, 0, sizeof srow);
             srow.role = rr.value.s == NULL ? "" : rr.value.s;
             srow.user = rr.value.label == NULL ? "" : rr.value.label;
-            srow.school = "";
+            srow.org = "";
             srow.write = (uint8_t)(rr.value.b != 0);
             /* F-E: mint an HONEST record, not the legacy zero-record. The
              * emitted login mints via the side channel; this fallback is for a

@@ -788,7 +788,7 @@ fn main(p: Principal<Student>, out: PrintCapability) -> Int
 `
 	got := runCompiled(t, src, 1)
 	for _, want := range []string{
-		"mint: h=1 role=Student user=s1 school= write=0 exp=0",
+		"mint: h=1 role=Student user=s1 org= write=0 exp=0",
 		"<principal Student>",
 	} {
 		if !strings.Contains(got, want) {

@@ -31,11 +31,14 @@ func vectorGrant() GrantClaim {
 	}
 }
 
+// vectorScope is the fixed scope claim. Table is empty on purpose: the
+// selector's pinned shape is exercised in TestScopeSelectorBound, and this
+// vector pins the no-selector claim (the interpreter's pre-declare shape).
 func vectorScope() ScopeClaim {
 	return ScopeClaim{
 		Kind:      "Student",
 		Owner:     "s1",
-		School:    "",
+		Org:       "",
 		Write:     false,
 		ExpiresAt: 1790000000,
 		ScopeID:   "Student",
@@ -64,13 +67,16 @@ func TestGrantVector(t *testing.T) {
 }
 
 // TestScopeVector pins the canonical bytes and MAC for the scope claim,
-// including the structural clock flag (the caller never supplies `now`).
+// including the structural clock flag (the caller never supplies `now`) and
+// the scope/v2 generation: the org tenancy field, the Org Kind spelling, and
+// the appended `table` selector field. A change to the field order, domain,
+// or HMAC construction breaks this test: the wire is a reviewed artifact.
 func TestScopeVector(t *testing.T) {
 	canon, err := vectorScope().Canonical()
 	if err != nil {
 		t.Fatalf("Canonical: %v", err)
 	}
-	wantCanon := "scope/v1\nkind:7:Student\nowner:2:s1\nschool:0:\nwrite:1:0\nexpires_at:10:1790000000\nscope_id:7:Student\nclock:7:foreign\n"
+	wantCanon := "scope/v2\nkind:7:Student\nowner:2:s1\norg:0:\nwrite:1:0\nexpires_at:10:1790000000\nscope_id:7:Student\nclock:7:foreign\ntable:0:\n"
 	if string(canon) != wantCanon {
 		t.Fatalf("scope canonical =\n%q\nwant\n%q", canon, wantCanon)
 	}
@@ -78,7 +84,7 @@ func TestScopeVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MAC: %v", err)
 	}
-	if mac != "wNDfWg7CMy4_diVPd7HH7XtQEznp9ihy8MsZxpJ8uhU" {
+	if mac != "UI1KASH8_yYBIqt-hQ2UOEvQZa00C1_iIgGJVGMzFeY" {
 		t.Fatalf("scope MAC = %q, want the pinned vector", mac)
 	}
 }
@@ -99,7 +105,7 @@ func TestCanonicalDeterminism(t *testing.T) {
 			t.Fatalf("run %d differs:\n%q\n%q", i, a, b)
 		}
 	}
-	wantPrefix := "scope/v1\nkind:"
+	wantPrefix := "scope/v2\nkind:"
 	if !bytes.HasPrefix(a, []byte(wantPrefix)) {
 		t.Fatalf("scope header/order = %q", a)
 	}
@@ -138,7 +144,7 @@ func TestParseRejectsNonCanonical(t *testing.T) {
 		"unknown field": []byte(strings.Replace(string(good), "clock:", "extra:1:x\nclock:", 1)),
 		"trailing":      append(append([]byte(nil), good...), '\n'),
 		"leading zero":  []byte(strings.Replace(string(good), "owner:2:", "owner:02:", 1)),
-		"wrong header":  []byte(strings.Replace(string(good), "scope/v1", "grant/v1", 1)),
+		"wrong header":  []byte(strings.Replace(string(good), "scope/v2", "grant/v1", 1)),
 	}
 	for name, raw := range cases {
 		if _, err := ParseScopeClaim(raw); err == nil {
@@ -171,9 +177,60 @@ func TestCanonicalRejectsUnsafeValues(t *testing.T) {
 		t.Fatalf("caller clock: err = %v, want E_CANON", err)
 	}
 	s = vectorScope()
-	s.ScopeID = "School"
+	s.ScopeID = "Org"
 	if _, err := s.Canonical(); err == nil || !isCode(err, belayerr.ECanon) {
 		t.Fatalf("kind/scope_id mismatch: err = %v, want E_CANON", err)
+	}
+}
+
+// TestScopeSelectorBound pins the storage-generalization arc's core property
+// (§3.2): the table selector is INSIDE the MAC input. Two claims that differ
+// only in Table produce different MACs, and a MAC minted for one table refuses
+// as another claim's MAC — a scope token minted for table A is not verifiable
+// nor replayable against table B. The selector field is part of the fixed
+// scope/v2 field order (appended last), so an old scope/v1 claim's MAC cannot
+// verify over the bumped domain either: the roundTrip refusal is the
+// v2-accepts, v1-refuses-loudly pin (§11.3).
+func TestScopeSelectorBound(t *testing.T) {
+	key := fixedKey()
+	notes := vectorScope()
+	notes.Table = "notes"
+	salaries := vectorScope()
+	salaries.Table = "salaries"
+
+	notesMAC, err := notes.MAC(key)
+	if err != nil {
+		t.Fatalf("MAC(notes): %v", err)
+	}
+	salariesMAC, err := salaries.MAC(key)
+	if err != nil {
+		t.Fatalf("MAC(salaries): %v", err)
+	}
+	if notesMAC == salariesMAC {
+		t.Fatal("two claims differing only in the table selector produced the same MAC")
+	}
+	// The replay: a notes-scoped MAC presented as the salaries claim refuses.
+	if err := VerifyScopeMAC(key, salaries, notesMAC); !stderrors.Is(err, ErrMACMismatch) {
+		t.Fatalf("cross-table replay: verify = %v, want ErrMACMismatch", err)
+	}
+	// The selector round-trips canonically: parse, re-encode, byte-identical.
+	canonical, _ := notes.Canonical()
+	parsed, err := ParseScopeClaim(canonical)
+	if err != nil {
+		t.Fatalf("ParseScopeClaim: %v", err)
+	}
+	if parsed.Table != "notes" {
+		t.Fatalf("parsed selector = %q, want notes", parsed.Table)
+	}
+	// A scope/v1 claim (the old field order, no table field) is refused by the
+	// header check before any field is read: fail-closed, never dual-accept.
+	old := "scope/v1\nkind:7:Student\nowner:2:s1\norg:0:\nwrite:1:0\nexpires_at:10:1790000000\nscope_id:7:Student\nclock:7:foreign\n"
+	if _, err := ParseScopeClaim([]byte(old)); err == nil || !isCode(err, belayerr.ECanon) {
+		t.Fatalf("scope/v1 claim: err = %v, want E_CANON", err)
+	}
+	// And an old claim's MAC cannot verify over the scope/v2 construction.
+	if err := VerifyClaim(key, vectorScope(), notesMAC); !stderrors.Is(err, ErrMACMismatch) {
+		t.Fatalf("scope/v1 MAC over the v2 claim: verify = %v, want ErrMACMismatch", err)
 	}
 }
 

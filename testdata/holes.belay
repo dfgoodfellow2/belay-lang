@@ -4,7 +4,7 @@ role Student
 # position (expected `Report<Private>`). `belay check` reports both as E_HOLE
 # and exits 2: holes are incomplete, never silently filled.
 
-fn draft_report(p: Principal<Student>, student_db: DbCapability<School("apsis")>, id: Int) -> Report<Private>
+fn draft_report(p: Principal<Student>, student_db: DbCapability<Org("apsis")>, id: Int) -> Report<Private>
 {
   let row = student_db.row_for(p, ...)
   ...

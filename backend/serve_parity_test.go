@@ -128,7 +128,7 @@ int main(void) {
     memset(&row, 0, sizeof row);
     row.role = "Student";
     row.user = "s1";
-    row.school = "";
+    row.org = "";
     row.write = 0;
     row.expires_at = 0;
     token = bel_rt_session_mint(store, &row);

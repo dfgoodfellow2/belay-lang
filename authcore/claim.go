@@ -12,20 +12,31 @@ package authcore
 //
 // Canonical form (TLV, fixed field order, length-prefixed values):
 //
-//	scope/v1\n
+//	scope/v2\n
 //	kind:7:Student\n
 //	owner:2:s1\n
-//	school:0:\n
+//	org:0:\n
 //	write:1:0\n
 //	expires_at:10:1790000000\n
 //	scope_id:7:Student\n
 //	clock:7:foreign\n
+//	table:0:\n
 //
 // The header is the domain label and the claim kind. A field is
 // `tag:decimal-length:value\n`; the length prefix means a value can never be
 // confused with a separator. A value carrying a line break or NUL is refused
 // (the canonical form is one line per field). Field order is fixed by the
 // encoder and re-checked by the parser, so two encoders cannot disagree.
+//
+// The storage-generalization arc's claim changes land as ONE version bump
+// (design-storage-generalization §8.4/§11.3): the `org` tenancy field (the
+// atomic `school` → `org` rename), the Kind spelling `Org`, and the `table`
+// selector field appended last. Every one of them changes the canonical bytes,
+// so every MAC changes — the domain label bumps `scope/v1` → `scope/v2` with
+// the wire `Scope.Version` in lockstep, and a child that meets a `scope/v1`
+// claim refuses it loudly (the MAC cannot verify over the bumped domain; an
+// old-spelling Kind fails the claim construction itself). There is no
+// dual-accept: the MAC field list IS the version, and it is nameable.
 //
 // The MAC is `HMAC-SHA256(key, domain || "\n" || canonical_bytes)`, base64url
 // on the wire. The domain is written twice on purpose (once as the canonical
@@ -57,7 +68,7 @@ const MinKeyBytes = 32
 // they are wire constants, not free-form strings.
 const (
 	GrantDomain = "grant/v1"
-	ScopeDomain = "scope/v1"
+	ScopeDomain = "scope/v2"
 )
 
 // Clock values bound into a scope claim. The foreign's clock is authoritative;
@@ -96,14 +107,22 @@ type GrantClaim struct {
 func (GrantClaim) Domain() string { return GrantDomain }
 
 // ScopeClaim is the signed data-scope payload (trust-arc §4.1). It binds
-// exactly what the foreign uses to build its predicate and decide liveness.
-// `now` is not a field: the foreign clock is authoritative and is represented
-// by ClockForeign.
+// exactly what the foreign uses to build its predicate and decide liveness,
+// plus what it may reach: `Table` is the table/schema selector the
+// storage-generalization arc adds (§3.2), MAC-bound with the rest so tenancy
+// and reach are both facts about the signed token, never about the unsigned
+// request. `now` is not a field: the foreign clock is authoritative and is
+// represented by ClockForeign.
 type ScopeClaim struct {
-	Kind      string
-	Owner     string
-	School    string
-	Write     bool
+	Kind  string
+	Owner string
+	Org   string
+	Write bool
+	// Table is the MAC-bound table/schema selector. Empty means the claim
+	// does not narrow reach beyond the scope itself (the interpreter's
+	// pre-declare shape); a claim minted for one table cannot be replayed
+	// against another, because the table is inside the MAC input.
+	Table     string
 	ExpiresAt int64
 	ScopeID   string
 	// Clock is the liveness authority. Empty selects ClockForeign; any other
@@ -133,11 +152,11 @@ func (c GrantClaim) Canonical() ([]byte, error) {
 	})
 }
 
-// Canonical encodes a scope claim in the fixed scope/v1 field order:
-// kind, owner, school, write, expires_at, scope_id, clock.
+// Canonical encodes a scope claim in the fixed scope/v2 field order:
+// kind, owner, org, write, expires_at, scope_id, clock, table.
 func (c ScopeClaim) Canonical() ([]byte, error) {
 	switch c.Kind {
-	case "Admin", "Student", "School":
+	case "Admin", "Student", "Org":
 	default:
 		return nil, belayerr.Canon(1, 1, "scope claim has unknown kind "+strconv.Quote(c.Kind))
 	}
@@ -146,9 +165,9 @@ func (c ScopeClaim) Canonical() ([]byte, error) {
 		if c.Owner == "" {
 			return nil, belayerr.Canon(1, 1, "Student scope claim has no owner")
 		}
-	case "School":
-		if c.School == "" {
-			return nil, belayerr.Canon(1, 1, "School scope claim has no school")
+	case "Org":
+		if c.Org == "" {
+			return nil, belayerr.Canon(1, 1, "Org scope claim has no org")
 		}
 	}
 	if c.ExpiresAt <= 0 {
@@ -177,11 +196,12 @@ func (c ScopeClaim) Canonical() ([]byte, error) {
 	return encodeTLV(ScopeDomain, []field{
 		{"kind", c.Kind},
 		{"owner", c.Owner},
-		{"school", c.School},
+		{"org", c.Org},
 		{"write", write},
 		{"expires_at", strconv.FormatInt(c.ExpiresAt, 10)},
 		{"scope_id", scopeID},
 		{"clock", clock},
+		{"table", c.Table},
 	})
 }
 
@@ -211,11 +231,13 @@ func ParseGrantClaim(raw []byte) (GrantClaim, error) {
 	return c, nil
 }
 
-// ParseScopeClaim parses canonical scope/v1 bytes with the same strictness as
-// ParseGrantClaim.
+// ParseScopeClaim parses canonical scope/v2 bytes with the same strictness as
+// ParseGrantClaim. The fixed field order includes the MAC-bound `table`
+// selector; a claim bytes-shaped for the old scope/v1 order is refused by the
+// header check before any field is read.
 func ParseScopeClaim(raw []byte) (ScopeClaim, error) {
 	values, err := parseTLV(raw, ScopeDomain,
-		[]string{"kind", "owner", "school", "write", "expires_at", "scope_id", "clock"})
+		[]string{"kind", "owner", "org", "write", "expires_at", "scope_id", "clock", "table"})
 	if err != nil {
 		return ScopeClaim{}, err
 	}
@@ -231,11 +253,12 @@ func ParseScopeClaim(raw []byte) (ScopeClaim, error) {
 	c := ScopeClaim{
 		Kind:      values[0],
 		Owner:     values[1],
-		School:    values[2],
+		Org:       values[2],
 		Write:     values[3] == "1",
 		ExpiresAt: expires,
 		ScopeID:   values[5],
 		Clock:     values[6],
+		Table:     values[7],
 	}
 	if err := roundTrip(c, raw); err != nil {
 		return ScopeClaim{}, err

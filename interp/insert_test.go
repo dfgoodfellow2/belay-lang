@@ -5,7 +5,7 @@ import (
 )
 
 // The checked insert path's runtime half: `db.insert_for` (and the scope's
-// `insert`) stamp the identity columns from the scope — owner, school, and a
+// `insert`) stamp the identity columns from the scope — owner, org, and a
 // fresh id — never from the request, so an inserted row is always the scope's
 // own. A read scope is denied at the store seam.
 
@@ -47,8 +47,8 @@ func TestScopedInsertStampsIdentityAndRowsForSeesIt(t *testing.T) {
 	if got := inserted.Fields["owner"]; got != AtomValue("."+sv.User) {
 		t.Fatalf("inserted owner = %v, want .%s", got, sv.User)
 	}
-	if got := inserted.Fields["school"]; got != AtomValue("."+sv.School) {
-		t.Fatalf("inserted school = %v, want .%s", got, sv.School)
+	if got := inserted.Fields["org"]; got != AtomValue("."+sv.Org) {
+		t.Fatalf("inserted org = %v, want .%s", got, sv.Org)
 	}
 	if id, ok := inserted.Fields["id"].(IntValue); !ok || int64(id) != ScratchRows+1 {
 		t.Fatalf("inserted id = %v, want %d", inserted.Fields["id"], ScratchRows+1)

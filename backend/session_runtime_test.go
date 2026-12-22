@@ -76,7 +76,7 @@ static bel_session_row make_row(const char *user, int64_t exp) {
     memset(&r, 0, sizeof r);
     r.role = "Student";
     r.user = user;
-    r.school = "school-9";
+    r.org = "org-9";
     r.write = 1;
     r.expires_at = exp;
     return r;
@@ -110,10 +110,10 @@ static void mode_session(void) {
     check(s != NULL && s[0] == '\0', "mint resolves live");
     check(got.role != NULL && strcmp(got.role, "Student") == 0, "row role");
     check(got.user != NULL && strcmp(got.user, "u1") == 0, "row user");
-    check(got.school != NULL && strcmp(got.school, "school-9") == 0, "row school");
+    check(got.org != NULL && strcmp(got.org, "org-9") == 0, "row org");
     check(got.write == 1, "row write bit");
-    printf("verify status=%s role=%s user=%s school=%s write=%d exp=%" PRId64 "\n",
-           word(s), got.role, got.user, got.school, (int)got.write, got.expires_at);
+    printf("verify status=%s role=%s user=%s org=%s write=%d exp=%" PRId64 "\n",
+           word(s), got.role, got.user, got.org, (int)got.write, got.expires_at);
 
     /* Absent and empty tokens fail closed. */
     check(strcmp(bel_rt_session_resolve(st, "deadbeefdeadbeef", 0, NULL),
@@ -312,21 +312,21 @@ static void mode_value(void) {
 
     /* The dispatch's sealed conversion: a resolved row becomes a Principal. */
     bel_gym_init(&G, 1);
-    pv = bel_rt_principal_mint_session(&G, "Student", "s1", "school-9", 1, 0);
+    pv = bel_rt_principal_mint_session(&G, "Student", "s1", "org-9", 1, 0);
     check(pv.tag == BEL_PRINCIPAL, "session principal mint tags BEL_PRINCIPAL");
     p.idx = (uint32_t)pv.i;
-    printf("principal tag_is_principal=%d role=%s user=%s school=%s write=%d\n",
+    printf("principal tag_is_principal=%d role=%s user=%s org=%s write=%d\n",
            pv.tag == BEL_PRINCIPAL ? 1 : 0,
            bel_rt_principal_role_name(&G, p, 0, 0),
            bel_rt_principal_user(&G, p, 0, 0),
-           bel_rt_principal_school(&G, p, 0, 0),
+           bel_rt_principal_org(&G, p, 0, 0),
            bel_rt_principal_write(&G, p, 0, 0));
     check(strcmp(bel_rt_principal_role_name(&G, p, 0, 0), "Student") == 0,
           "session principal has the row role");
     check(strcmp(bel_rt_principal_user(&G, p, 0, 0), "s1") == 0,
           "session principal has the row user");
-    check(strcmp(bel_rt_principal_school(&G, p, 0, 0), "school-9") == 0,
-          "session principal has the row school");
+    check(strcmp(bel_rt_principal_org(&G, p, 0, 0), "org-9") == 0,
+          "session principal has the row org");
     check(bel_rt_principal_write(&G, p, 0, 0) == 1,
           "session principal has the row write bit");
 }
@@ -376,7 +376,7 @@ func TestSessionStore(t *testing.T) {
 	t.Run("session", func(t *testing.T) {
 		run(t, "session", []string{
 			"mint token_len=64 count=1",
-			"verify status=live role=Student user=u1 school=school-9 write=1 exp=0",
+			"verify status=live role=Student user=u1 org=org-9 write=1 exp=0",
 			"unknown=denied empty=denied",
 			"rotate fresh=1 distinct=1 count=1",
 			"old=denied",
@@ -414,7 +414,7 @@ func TestSessionStore(t *testing.T) {
 			"tag_is_session=1",
 			"render=<session Guest>",
 			"render2=<session Student>",
-			"principal tag_is_principal=1 role=Student user=s1 school=school-9 write=1",
+			"principal tag_is_principal=1 role=Student user=s1 org=org-9 write=1",
 		})
 	})
 }

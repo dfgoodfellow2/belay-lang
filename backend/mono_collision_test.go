@@ -90,7 +90,7 @@ fn main(out: PrintCapability) -> Int {
 // pure identifiers pass through unchanged, so the differential corpus pins
 // (`fn_same__Int(`, `fn_same__String(`) do not drift.
 func TestMonoTypeIdentPlainStable(t *testing.T) {
-	for _, s := range []string{"Int", "String", "Bool", "A_Int", "School"} {
+	for _, s := range []string{"Int", "String", "Bool", "A_Int", "Org"} {
 		if got := monoTypeIdent(s); got != s {
 			t.Errorf("monoTypeIdent(%q) = %q, want identity", s, got)
 		}
@@ -104,7 +104,7 @@ func TestMonoTypeIdentDeterministic(t *testing.T) {
 		"A<Int>",
 		"List<Int>",
 		"Result<Int, String>",
-		`DbCapability<School("apsis")>`,
+		`DbCapability<Org("apsis")>`,
 		"List<List<Int>>",
 		"A_Int", // collides under sanitize alone; must not under the hash tail
 	}

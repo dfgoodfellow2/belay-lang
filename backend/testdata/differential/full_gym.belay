@@ -4,10 +4,10 @@ role Teacher
 # binary must agree byte for byte, including print order, audit order, clock
 # readings, ScratchDb rows, and the final Render line.
 
-scope School(id: SchoolId)
+scope Org(id: OrgId)
 
 fn main(p: Principal<Teacher>,
-         student_db: DbCapability<School("apsis")>,
+         student_db: DbCapability<Org("apsis")>,
          scratch: FsCapability,
          log: AuditCapability,
          out: PrintCapability,

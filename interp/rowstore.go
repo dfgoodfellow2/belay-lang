@@ -12,7 +12,7 @@ package interp
 // enforce, for its own rows:
 //
 //   - Admin sees every row; Student sees rows whose `owner` atom equals its
-//     user; School sees rows whose `school` atom equals its school; every other
+//     user; Org sees rows whose `org` atom equals its org; every other
 //     scope sees none.
 //   - An expired scope (ExpiresAt > 0 && nowMillis > ExpiresAt) sees no rows and
 //     grants no write.
@@ -51,7 +51,7 @@ type RowStore interface {
 	RowsFor(sv ScopeValue, nowMillis int64) []*RowValue
 	// RowsSince returns the live rows a scope may see whose store-stamped
 	// created_at is >= sinceMillis, in id order. The scope predicate is
-	// identical to RowsFor's (owner/school/expiry preserved); only a lower time
+	// identical to RowsFor's (owner/org/expiry preserved); only a lower time
 	// bound is added. It is the scoped `rows_since(t)` range query (R2). The
 	// store owns created_at: the gym's ScratchDB stamps its logical clock, the
 	// SQLite foreign stamps wall time at insert.
@@ -67,7 +67,7 @@ type RowStore interface {
 	// out-of-scope id, or an identity-column change returns false.
 	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
 	// InsertFor adds a NEW row owned by the scope's identity. The store stamps
-	// the identity columns (owner/school/id) from the scope, never from the
+	// the identity columns (owner/org/id) from the scope, never from the
 	// request, so an inserted row is always the scope's own. A read scope, an
 	// expired scope, or a nil row returns false (the verb maps false to
 	// DbError.denied). COPY-ON-BOUNDARY: every field value is cloned out of
@@ -111,7 +111,7 @@ func scopeExpiredAt(sv ScopeValue, nowMillis int64) bool {
 	return sv.ExpiresAt > 0 && nowMillis > sv.ExpiresAt
 }
 
-// scopeVisible reports whether a row passes the scope's owner/school filter.
+// scopeVisible reports whether a row passes the scope's owner/org filter.
 // It is the in-memory belt the SQLite backend re-applies after its WHERE clause
 // and the whole filter for ScratchDB.
 func scopeVisible(sv ScopeValue, row *RowValue) bool {
@@ -124,9 +124,9 @@ func scopeVisible(sv ScopeValue, row *RowValue) bool {
 	case "Student":
 		owner, ok := row.Fields["owner"].(AtomValue)
 		return ok && string(owner) == "."+sv.User
-	case "School":
-		school, ok := row.Fields["school"].(AtomValue)
-		return ok && string(school) == "."+sv.School
+	case "Org":
+		org, ok := row.Fields["org"].(AtomValue)
+		return ok && string(org) == "."+sv.Org
 	}
 	return false
 }

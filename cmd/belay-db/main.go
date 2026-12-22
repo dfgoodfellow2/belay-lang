@@ -14,18 +14,34 @@
 // see SQL. A program speaks the dialect-neutral db verbs; this foreign turns
 // them into parameterized SQLite statements. SQL text is never built from
 // program data: every value crosses as a bind parameter, so injection is
-// inexpressible.
+// inexpressible. The ONE interpolation is the table name in `FROM <table>` —
+// an identifier cannot be a bind parameter — and it is gated twice: the
+// selector crosses the wire MAC-bound (the verified claim is built with
+// exactly the request's Table, so a scope token minted for one table cannot
+// be verified or replayed against another) and the child refuses any name
+// outside its declared allowlist before any interpolation (dbproto's
+// identifier pattern, §11.5).
 //
-// Scope pushdown: a scoped verb carries the scope {kind,owner,school}. The
-// generated WHERE clause binds `owner = ?` or `school = ?`; an out-of-scope id
+// Tables: the child serves a BUILT-IN demo table (`students`) for the empty
+// selector — the pre-declare shape — plus every table the declare op names.
+// A declared table is created and seeded with the same deterministic demo
+// rows on its declare (the I1 shape; the demo seed becomes opt-in in I4), so
+// a `rows Notes` program sees the same row surface as the sandbox. Declare
+// is ONCE: the metadata (table name, field names/types, secrecy/queryable
+// flags) arrives inside the MAC'd op stream after the health handshake, the
+// child validates every name and type itself, and a re-declaration is
+// refused rather than merged or re-derived.
+//
+// Scope pushdown: a scoped verb carries the scope {kind,owner,org}. The
+// generated WHERE clause binds `owner = ?` or `org = ?`; an out-of-scope id
 // matches zero rows, exactly like a missing row. The interpreter re-applies the
 // same filter in memory as a belt, so a pushdown bug cannot widen a scope.
 //
 // Schema: on an empty database file the command creates the demo `students`
-// table (id, owner, school, fields) and seeds the same ten deterministic rows
+// table (id, owner, org, fields) and seeds the same ten deterministic rows
 // as interp.ScratchDB for the declared seed. `fields` is a JSON object of
 // tagged values: {"i":int} / {"s":string} / {"a":atom} / {"b":bool}. The
-// `owner` and `school` columns hold bare ids ("s1", "sch1"); the row codec
+// `owner` and `org` columns hold bare ids ("s1", "sch1"); the row codec
 // adds the language's leading-dot atom spelling when it reads them back.
 //
 // Frame discipline: one accepted request frame is at most 1 MiB. A longer
@@ -38,7 +54,7 @@
 // Write semantics: `update_for` MERGES the fields a request names into the
 // stored row. A partial update preserves every field it did not mention; it is
 // never a whole-row replace. `insert_for` adds a NEW row whose identity columns
-// (id, owner, school) and created_at are stamped by the foreign from the
+// (id, owner, org) and created_at are stamped by the foreign from the
 // VERIFIED scope claim — never from the request — so an inserted row is always
 // the scope's own.
 //
@@ -65,6 +81,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
@@ -86,14 +103,61 @@ func envSeed() int64 {
 }
 
 const (
-	tableDDL = `CREATE TABLE IF NOT EXISTS students (
+	// demoTable is the built-in table the empty selector resolves to (the
+	// pre-declare shape). It is pre-registered in the table set, so it is
+	// part of the allowlist and its declare is refused (declare-once).
+	demoTable = "students"
+)
+
+// createTableSQL is the deterministic, documented DDL a child derives for a
+// table (§11.4): the tenancy columns (id/owner/org/created_at) are real
+// columns; the declared fields live in the fields blob exactly as the seed
+// does. The derivation is the same for the demo table and for a declared
+// one — `table` has already passed the identifier allowlist by the time this
+// string is built, which is what makes the interpolation safe (§11.5).
+func createTableSQL(table string) string {
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 		id     INTEGER PRIMARY KEY,
 		owner  TEXT NOT NULL,
-		school TEXT NOT NULL,
+		org TEXT NOT NULL,
 		fields TEXT NOT NULL DEFAULT '{}',
 		created_at INTEGER NOT NULL DEFAULT 0
-	)`
-)
+	)`, table)
+}
+
+// tableSet is the child's table registry: the declared-name allowlist the
+// selector resolves against, plus the declare-ONCE gate. The built-in demo
+// table is registered at startup; a declare registers one new name and a
+// second declare for any registered name is refused. The loop is serial, so
+// the mutex is a formality kept for the same reason the transport is.
+type tableSet struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+// newTableSet seeds the registry with one built-in name.
+func newTableSet(builtin string) *tableSet {
+	return &tableSet{m: map[string]bool{builtin: true}}
+}
+
+// declare registers a new table name. It reports false when the name is
+// already registered — the declare-ONCE refusal.
+func (t *tableSet) declare(name string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m[name] {
+		return false
+	}
+	t.m[name] = true
+	return true
+}
+
+// allows reports whether name is a declared table (the selector allowlist).
+func (t *tableSet) allows(name string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.m[name]
+}
 
 var scratchNames = []string{
 	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
@@ -102,9 +166,9 @@ var scratchNames = []string{
 
 var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
-// ownerSchool is the deterministic IDOR map, byte-for-byte the same as
-// interp.OwnerSchool: s1 owns 1-4 (sch1), s2 owns 5-8 (sch1) and 9-10 (sch2).
-func ownerSchool(id int64) (owner, school string) {
+// ownerOrg is the deterministic IDOR map, byte-for-byte the same as
+// interp.OwnerOrg: s1 owns 1-4 (sch1), s2 owns 5-8 (sch1) and 9-10 (sch2).
+func ownerOrg(id int64) (owner, org string) {
 	switch {
 	case id >= 1 && id <= 4:
 		return "s1", "sch1"
@@ -128,12 +192,16 @@ func mix(x uint64) uint64 {
 // dataPlane is the foreign's declared trust configuration (TR-3). tier is
 // operator configuration (never sniffed); key is the verification key (attested
 // only); clock is the foreign's authoritative liveness clock in unix ms. A
-// caller can never supply `now` on the v2 wire.
+// caller can never supply `now` on the v2 wire. tables is the declared-table
+// allowlist (the selector resolves against it; declare registers into it);
+// seed is the deterministic demo seed a declared table is created with.
 type dataPlane struct {
-	tier  authcore.Tier
-	key   []byte
-	clock func() int64
-	admin bool
+	tier   authcore.Tier
+	key    []byte
+	clock  func() int64
+	admin  bool
+	tables *tableSet
+	seed   int64
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -221,7 +289,7 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(demoTable), seed: *seed}
 
 	db, err := sql.Open("sqlite", "file:"+*dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -231,7 +299,7 @@ func main() {
 	// A single connection is the whole process's model: the loop is serial.
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	if err := initSchema(db, *seed); err != nil {
+	if err := initSchema(db, *seed, demoTable); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db: initialize:", err)
 		os.Exit(1)
 	}
@@ -277,19 +345,27 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 	_ = w.Flush()
 }
 
-func initSchema(db *sql.DB, seed int64) error {
-	if _, err := db.Exec(tableDDL); err != nil {
+// initSchema creates one table idempotently and seeds it with the same ten
+// deterministic demo rows as the sandbox (the same ownerOrg/mix permutation,
+// the same BELAY_DB_SEED) when it is empty. It runs ONCE per table: at
+// startup for the built-in demo table, and at declare time for a declared
+// one — the I1 shape, where the demo seed rides every table so a declared
+// schema reproduces the sandbox row surface (the seed becomes opt-in in I4).
+// `table` is allowlist-vetted by every caller; a declared table's DDL is the
+// same deterministic derivation (createTableSQL), documented per §11.4.
+func initSchema(db *sql.DB, seed int64, table string) error {
+	if _, err := db.Exec(createTableSQL(table)); err != nil {
 		return err
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2 database
 	// has no column, so add it (a no-op on a fresh schema) and backfill existing
 	// rows with the migration wall time. A fresh database backfills nothing (no
 	// rows yet) and the seed inserts stamp each row explicitly below.
-	if err := ensureCreatedAt(db); err != nil {
+	if err := ensureCreatedAt(db, table); err != nil {
 		return err
 	}
 	var n int64
-	if err := db.QueryRow("SELECT COUNT(*) FROM students").Scan(&n); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
 		return err
 	}
 	if n != 0 {
@@ -304,13 +380,13 @@ func initSchema(db *sql.DB, seed int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare("INSERT INTO students (id, owner, school, fields, created_at) VALUES (?, ?, ?, ?, ?)")
+	stmt, err := tx.Prepare("INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES (?, ?, ?, ?, ?)")
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for id := int64(1); id <= 10; id++ {
-		owner, school := ownerSchool(id)
+		owner, org := ownerOrg(id)
 		fields := map[string]dbproto.Value{
 			"name":  dbproto.NewString(scratchNames[(mix(uint64(seed)^uint64(id)^0x6e616d65)>>33)%uint64(len(scratchNames))]),
 			"tag":   dbproto.NewAtom(scratchTags[(mix(uint64(seed)^uint64(id)^0x746167)>>33)%uint64(len(scratchTags))]),
@@ -320,44 +396,170 @@ func initSchema(db *sql.DB, seed int64) error {
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.Exec(id, owner, school, string(raw), createdAt); err != nil {
+		if _, err := stmt.Exec(id, owner, org, string(raw), createdAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// ensureCreatedAt adds the R2 created_at column to a pre-existing database and
-// backfills rows that predate it. A fresh database already has the column
-// (tableDDL), so the ALTER is a duplicate-column no-op. The backfill stamps the
-// migration wall time on legacy rows (created_at = 0); a re-run finds none.
-func ensureCreatedAt(db *sql.DB) error {
-	if _, err := db.Exec("ALTER TABLE students ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"); err != nil {
+// ensureCreatedAt adds the R2 created_at column to a pre-existing table and
+// backfills rows that predate it. A fresh table already has the column
+// (createTableSQL), so the ALTER is a duplicate-column no-op. The backfill
+// stamps the migration wall time on legacy rows (created_at = 0); a re-run
+// finds none.
+func ensureCreatedAt(db *sql.DB, table string) error {
+	if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"); err != nil {
 		if !strings.Contains(err.Error(), "duplicate column name") {
 			return err
 		}
 	}
-	if _, err := db.Exec("UPDATE students SET created_at = ? WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
+	if _, err := db.Exec("UPDATE "+table+" SET created_at = ? WHERE created_at = 0", time.Now().UnixMilli()); err != nil {
 		return err
+	}
+	return nil
+}
+
+// resolveTable resolves the request's table selector to the SQL table the op
+// touches. The empty selector rides the built-in demo table (the pre-declare
+// shape); anything else must pass the identifier allowlist AND be a declared
+// name — an unknown selector is a loud refusal, never a guessed table. The
+// resolved name is the only string ever interpolated into SQL. The built-in
+// demo table is always allowed (newTableSet seeds it and nothing unregisters
+// it), so a nil registry — the zero dataPlane, as the in-process tests build
+// it — still admits exactly the demo table and nothing else.
+func resolveTable(selector string, dp dataPlane) (string, error) {
+	name := selector
+	if name == "" {
+		name = demoTable
+	}
+	if !dbproto.ValidIdentifier(name) {
+		return "", fmt.Errorf("%s", dbproto.ErrorBadTableName(name))
+	}
+	if name != demoTable && !dp.tables.allows(name) {
+		return "", fmt.Errorf("%s", dbproto.ErrorUndeclaredTable(name))
+	}
+	return name, nil
+}
+
+// tableOp reports whether the op's dispatch path resolves a table selector:
+// every SQL-touching op, plus the declare (its schema table is validated in
+// the handler, but the selector gate rides the same resolution). Health,
+// close, and an unknown op are answered without consulting the allowlist, so
+// an unknown op keeps its unknown-op diagnostic rather than a table error.
+func tableOp(op string) bool {
+	switch op {
+	case dbproto.OpRow, dbproto.OpRows, dbproto.OpCount,
+		dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor,
+		dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor,
+		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor,
+		dbproto.OpDeclare:
+		return true
+	}
+	return false
+}
+
+// declareTable is the OpDeclare handler (§11.4, RESOLVED): the schema
+// metadata arrives inside the MAC'd op stream, the child validates every
+// name and type itself (the checker is not the child's trust boundary), and
+// the DDL is derived deterministically from the metadata. Declare-ONCE: the
+// registry takes the name exactly once, so a re-declaration — of the same
+// shape or a different one — is refused. The declared table is created and
+// seeded with the same deterministic demo rows as the built-in table (the
+// I1 shape; the seed becomes opt-in in I4).
+func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dataPlane) dbproto.Response {
+	meta := req.Schema
+	if meta == nil {
+		resp.Error = dbproto.ErrorNoSchema()
+		return resp
+	}
+	if err := validateSchemaMeta(meta); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !dp.tables.declare(meta.Table) {
+		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
+		return resp
+	}
+	if err := initSchema(db, dp.seed, meta.Table); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.SQL = createTableSQL(meta.Table)
+	return resp
+}
+
+// validateSchemaMeta enforces the declare metadata's contract before the
+// child does anything with it: the table name is a legal identifier, every
+// field name is a legal non-reserved identifier, no name is declared twice,
+// and every field type is in the closed 4-tag wire vocabulary. Every failure
+// text comes from dbproto so both dialect children refuse byte-identically.
+func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
+	if meta.Table == "" || !dbproto.ValidIdentifier(meta.Table) {
+		return fmt.Errorf("%s", dbproto.ErrorBadTableName(meta.Table))
+	}
+	seen := make(map[string]bool, len(meta.Fields))
+	for _, f := range meta.Fields {
+		if f.Name == "" || !dbproto.ValidIdentifier(f.Name) {
+			return fmt.Errorf("%s", dbproto.ErrorBadFieldName(f.Name))
+		}
+		if dbproto.IsTenancyField(f.Name) {
+			return fmt.Errorf("%s", dbproto.ErrorReservedField(f.Name))
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("%s", dbproto.ErrorDuplicateField(f.Name))
+		}
+		seen[f.Name] = true
+		if !dbproto.ValidFieldType(f.Type) {
+			return fmt.Errorf("%s", dbproto.ErrorBadFieldType(f.Name, f.Type))
+		}
 	}
 	return nil
 }
 
 func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 	resp := dbproto.Response{ID: req.ID}
-	// A scoped op's claim is verified ONCE, before any predicate. A bad MAC (or
-	// a v1 claim outside local) is a refusal; the foreign never falls back to
-	// unverified fields. The verified scope replaces the request's scope.
+	// The schema metadata belongs to the declare op alone: any other op that
+	// carries one is refused rather than guessed at (the wire field exists so
+	// the channel has one shape, not so non-declare ops can smuggle DDL).
+	if req.Schema != nil && req.Op != dbproto.OpDeclare {
+		resp.Error = fmt.Sprintf("protocol: op %s does not carry schema metadata (the declare op does)", req.Op)
+		return resp
+	}
+	// A scoped op's claim is verified ONCE, before any predicate. The claim is
+	// built with exactly the request's table selector, so the selector is
+	// INSIDE the MAC input: a scope token minted for one table cannot be
+	// verified or replayed against another (§3.2). A bad MAC (or a v1 claim
+	// outside local) is a refusal; the foreign never falls back to unverified
+	// fields. The verified scope replaces the request's scope.
 	if scopedOp(req.Op) {
-		scope, verr := verifyScope(req.Scope, dp)
+		scope, verr := verifyScope(req.Scope, req.Table, dp)
 		if verr != nil {
 			resp.Error = verr.Error()
 			return resp
 		}
 		req.Scope = scope
 	}
+	// The selector resolves after the claim is verified (the MAC binds the
+	// selector as SENT, then the child resolves it). An unknown or illegal
+	// selector is a loud refusal before any SQL: the table allowlist is the
+	// child's own surface, and the interpolation is gated on it (§11.5).
+	// Only SQL-touching ops resolve: health, close, and an unknown op are
+	// answered on their own protocol terms.
+	var table string
+	if tableOp(req.Op) {
+		var terr error
+		table, terr = resolveTable(req.Table, dp)
+		if terr != nil {
+			resp.Error = terr.Error()
+			return resp
+		}
+	}
 	nowMS := dp.clock()
 	switch req.Op {
+	case dbproto.OpDeclare:
+		return declareTable(db, resp, req, dp)
 	case dbproto.OpRow:
 		if dp.attested() {
 			return attestedRawRefused(resp, dbproto.OpRow)
@@ -365,7 +567,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRow)
 		}
-		row, found, sqlText, err := queryOne(db, "id = ?", []any{req.RowID})
+		row, found, sqlText, err := queryOne(db, table, "id = ?", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpRows:
 		if dp.attested() {
@@ -374,7 +576,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRows)
 		}
-		rows, sqlText, err := queryMany(db, "", nil)
+		rows, sqlText, err := queryMany(db, table, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCount:
 		if dp.attested() {
@@ -383,14 +585,14 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpCount)
 		}
-		count, sqlText, err := queryCount(db, "", nil)
+		count, sqlText, err := queryCount(db, table, "", nil)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpRowsFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
-		rows, sqlText, err := queryMany(db, where, args)
+		rows, sqlText, err := queryMany(db, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
@@ -407,7 +609,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			where = where + " AND created_at >= ?"
 		}
 		args = append(args, req.Since)
-		rows, sqlText, err := queryMany(db, where, args)
+		rows, sqlText, err := queryMany(db, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -415,10 +617,10 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			count := int64(0)
 			return fillCount(resp, &count, "", nil)
 		}
-		count, sqlText, err := queryCount(db, where, args)
+		count, sqlText, err := queryCount(db, table, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
-		value, empty, bad, sqlText, err := queryAggregate(db, req.Scope, nowMS, req.Op, req.Field)
+		value, empty, bad, sqlText, err := queryAggregate(db, table, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -426,14 +628,14 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			return fill(resp, nil, false, "", nil)
 		}
 		where, args = combine("id = ?", req.RowID, where, args)
-		row, found, sqlText, err := queryOne(db, where, args)
+		row, found, sqlText, err := queryOne(db, table, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpUpdateFor:
-		return updateFor(db, resp, req, nowMS)
+		return updateFor(db, table, resp, req, nowMS)
 	case dbproto.OpInsertFor:
-		return insertFor(db, resp, req, nowMS)
+		return insertFor(db, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
-		return deleteFor(db, resp, req, nowMS)
+		return deleteFor(db, table, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -454,10 +656,13 @@ func scopedOp(op string) bool {
 }
 
 // verifyScope enforces the wire generation and the downgrade rule. v2 is a
-// MAC'd scope/v1 claim with no caller clock; v1 is the plain local claim and is
-// refused outside a declared `local` tier. A bad MAC (or a v2 claim in a tier
-// with no key) is a refusal, never a fallback.
-func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
+// MAC'd scope/v2 claim with no caller clock; v1 is the plain local claim and is
+// refused outside a declared `local` tier. The claim is built with exactly the
+// request's table selector (the MAC-bound Table field), so the selector is
+// inside the MAC input and a cross-table replay fails verification before any
+// predicate is built (§3.2 — risk register (b), made structural). A bad MAC
+// (or a v2 claim in a tier with no key) is a refusal, never a fallback.
+func verifyScope(sc *dbproto.Scope, table string, dp dataPlane) (*dbproto.Scope, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
 	}
@@ -473,10 +678,11 @@ func verifyScope(sc *dbproto.Scope, dp dataPlane) (*dbproto.Scope, error) {
 		claim := authcore.ScopeClaim{
 			Kind:      sc.Kind,
 			Owner:     sc.Owner,
-			School:    sc.School,
+			Org:       sc.Org,
 			Write:     sc.Write,
 			ExpiresAt: sc.ExpiresAt,
 			ScopeID:   sc.ScopeID,
+			Table:     table,
 		}
 		if err := authcore.VerifyScopeMAC(dp.key, claim, sc.MAC); err != nil {
 			return nil, fmt.Errorf("scope: claim refused: %v", err)
@@ -560,7 +766,7 @@ func fillAggregate(resp dbproto.Response, value *int64, empty bool, badField, sq
 }
 
 // scopeWhere renders the scope's pushdown predicate. live=false means the scope
-// sees nothing (expired, unknown kind, or a non-Admin/Student/School scope), and
+// sees nothing (expired, unknown kind, or a non-Admin/Student/Org scope), and
 // the caller answers without touching SQL: a missing row is not an oracle and a
 // denial stays a denial.
 //
@@ -582,8 +788,8 @@ func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live 
 		return "", nil, true
 	case "Student":
 		return "owner = ?", []any{sc.Owner}, true
-	case "School":
-		return "school = ?", []any{sc.School}, true
+	case "Org":
+		return "org = ?", []any{sc.Org}, true
 	}
 	return "", nil, false
 }
@@ -598,16 +804,16 @@ func combine(idClause string, id int64, where string, args []any) (string, []any
 	return out, append([]any{id}, args...)
 }
 
-func selectSQL(where string) string {
-	q := "SELECT id, owner, school, fields FROM students"
+func selectSQL(table, where string) string {
+	q := "SELECT id, owner, org, fields FROM " + table
 	if where != "" {
 		q += " WHERE " + where
 	}
 	return q + " ORDER BY id"
 }
 
-func queryMany(db *sql.DB, where string, args []any) ([]dbproto.Row, string, error) {
-	sqlText := selectSQL(where)
+func queryMany(db *sql.DB, table, where string, args []any) ([]dbproto.Row, string, error) {
+	sqlText := selectSQL(table, where)
 	rows, err := db.Query(sqlText, args...)
 	if err != nil {
 		return nil, sqlText, err
@@ -624,8 +830,8 @@ func queryMany(db *sql.DB, where string, args []any) ([]dbproto.Row, string, err
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(db *sql.DB, where string, args []any) (*dbproto.Row, bool, string, error) {
-	sqlText := selectSQL(where)
+func queryOne(db *sql.DB, table, where string, args []any) (*dbproto.Row, bool, string, error) {
+	sqlText := selectSQL(table, where)
 	row := db.QueryRow(sqlText, args...)
 	wr, err := scanRow(row)
 	if err == sql.ErrNoRows {
@@ -637,8 +843,8 @@ func queryOne(db *sql.DB, where string, args []any) (*dbproto.Row, bool, string,
 	return wr, true, sqlText, nil
 }
 
-func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
-	sqlText := "SELECT COUNT(*) FROM students"
+func queryCount(db *sql.DB, table, where string, args []any) (*int64, string, error) {
+	sqlText := "SELECT COUNT(*) FROM " + table
 	if where != "" {
 		sqlText += " WHERE " + where
 	}
@@ -661,12 +867,12 @@ func queryCount(db *sql.DB, where string, args []any) (*int64, string, error) {
 // The arithmetic matches interp.foldScopedRows byte for byte: sum wraps in
 // uint64 (like List.sum), avg is truncating int64 division toward zero (Go's
 // `/`, Q6), min/max are signed comparisons.
-func queryAggregate(db *sql.DB, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(db *sql.DB, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
 	}
-	rows, sqlText, err := queryMany(db, where, args)
+	rows, sqlText, err := queryMany(db, table, where, args)
 	if err != nil {
 		return nil, false, "", sqlText, err
 	}
@@ -729,12 +935,12 @@ type rowScanner interface {
 
 func scanRow(s rowScanner) (*dbproto.Row, error) {
 	var (
-		id     int64
-		owner  string
-		school string
-		raw    string
+		id    int64
+		owner string
+		org   string
+		raw   string
 	)
-	if err := s.Scan(&id, &owner, &school, &raw); err != nil {
+	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
 	}
 	fields := make(map[string]dbproto.Value)
@@ -745,11 +951,11 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	}
 	fields["id"] = dbproto.NewInt(id)
 	fields["owner"] = dbproto.NewAtom("." + owner)
-	fields["school"] = dbproto.NewAtom("." + school)
+	fields["org"] = dbproto.NewAtom("." + org)
 	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -757,8 +963,8 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		return resp
 	}
 	// Identity columns are pinned: an update that tries to change owner or
-	// school is a denial, matching ScratchDB.Update's provider guard.
-	existing, found, _, err := queryOne(db, "id = ?", []any{req.RowID})
+	// org is a denial, matching ScratchDB.Update's provider guard.
+	existing, found, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -768,7 +974,7 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		resp.Denied = true
 		return resp
 	}
-	for _, key := range []string{"owner", "school"} {
+	for _, key := range []string{"owner", "org"} {
 		if got, ok := req.Row[key]; ok {
 			want := existing.Fields[key]
 			if !sameWire(got, want) {
@@ -786,14 +992,14 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	stored := make(map[string]dbproto.Value, len(existing.Fields)+len(req.Row))
 	for k, v := range existing.Fields {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		stored[k] = v
 	}
 	for k, v := range req.Row {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		stored[k] = v
@@ -803,7 +1009,7 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		resp.Error = err.Error()
 		return resp
 	}
-	sqlText := "UPDATE students SET fields = ? WHERE id = ?"
+	sqlText := "UPDATE " + table + " SET fields = ? WHERE id = ?"
 	sqlArgs := []any{string(raw), req.RowID}
 	if where != "" {
 		sqlText += " AND " + where
@@ -824,7 +1030,7 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		resp.Denied = true
 		return resp
 	}
-	updated, _, _, err := queryOne(db, "id = ?", []any{req.RowID})
+	updated, _, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -839,26 +1045,26 @@ func updateFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 // insertFor adds a NEW row owned by the scope's identity, the layer-4 sqlite
 // half of `db.insert_for`. It mirrors updateFor's write gate — liveness and the
 // Write bit, else a denial — then stamps the identity columns from the VERIFIED
-// scope claim (Owner/School bare ids), never from the request, so an inserted
+// scope claim (Owner/Org bare ids), never from the request, so an inserted
 // row is always the scope's own. The id is `COALESCE(MAX(id),0)+1` and
 // created_at is the foreign's own clock, both assigned inside one transaction
 // so the id read and the write are atomic. The read-back re-applies the
 // rowVisible belt before returning the row, so a bug that widened the scope
 // cannot hand back a row the scope must not see.
-func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	// Identity columns are pinned out of the request: id/owner/school come from
+	// Identity columns are pinned out of the request: id/owner/org come from
 	// the store and the scope, exactly as ScratchDB.Insert stamps them. Only the
 	// record's own fields cross into the `fields` JSON column.
 	fields := make(map[string]dbproto.Value, len(req.Row))
 	for k, v := range req.Row {
 		switch k {
-		case "id", "owner", "school":
+		case "id", "owner", "org":
 			continue
 		}
 		fields[k] = v
@@ -878,12 +1084,12 @@ func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	}
 	defer tx.Rollback()
 	var newID int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) + 1 FROM students").Scan(&newID); err != nil {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) + 1 FROM " + table).Scan(&newID); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
-	sqlText := "INSERT INTO students (id, owner, school, fields, created_at) VALUES (?, ?, ?, ?, ?)"
-	if _, err := tx.Exec(sqlText, newID, req.Scope.Owner, req.Scope.School, string(raw), nowMS); err != nil {
+	sqlText := "INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES (?, ?, ?, ?, ?)"
+	if _, err := tx.Exec(sqlText, newID, req.Scope.Owner, req.Scope.Org, string(raw), nowMS); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
@@ -894,7 +1100,7 @@ func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	// Re-read the stamped row and return it. rowVisible is the belt: even
 	// though the insert stamped the scope's own identity, a foreign bug cannot
 	// hand back a row the scope must not see.
-	inserted, found, _, err := queryOne(db, "id = ?", []any{newID})
+	inserted, found, _, err := queryOne(db, table, "id = ?", []any{newID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -911,14 +1117,14 @@ func insertFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 	return resp
 }
 
-func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func deleteFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	existing, found, _, err := queryOne(db, "id = ?", []any{req.RowID})
+	existing, found, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -928,7 +1134,7 @@ func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 		resp.Denied = true
 		return resp
 	}
-	sqlText := "DELETE FROM students WHERE id = ?"
+	sqlText := "DELETE FROM " + table + " WHERE id = ?"
 	sqlArgs := []any{req.RowID}
 	if where != "" {
 		sqlText += " AND " + where
@@ -952,7 +1158,7 @@ func deleteFor(db *sql.DB, resp dbproto.Response, req dbproto.Request, nowMS int
 
 // rowVisible is the foreign-side belt for an identity/visibility check. The
 // SQL WHERE is the authority; this re-check refuses to touch a row whose
-// returned owner/school disagrees with the scope.
+// returned owner/org disagrees with the scope.
 func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 	if sc == nil || row == nil {
 		return false
@@ -962,8 +1168,8 @@ func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 		return true
 	case "Student":
 		return atomString(row.Fields["owner"]) == "."+sc.Owner
-	case "School":
-		return atomString(row.Fields["school"]) == "."+sc.School
+	case "Org":
+		return atomString(row.Fields["org"]) == "."+sc.Org
 	}
 	return false
 }

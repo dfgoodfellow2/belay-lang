@@ -6,7 +6,7 @@ import (
 )
 
 // The M36b IDOR matrix. The seeded ownership map is fixed: s1 owns rows 1-4
-// (school sch1), s2 owns 5-8 (sch1) and 9-10 (sch2); an admin sees all rows.
+// (org sch1), s2 owns 5-8 (sch1) and 9-10 (sch2); an admin sees all rows.
 // Every read of another user's row must return LookupError.missing, never a
 // denial, because a distinct denial would turn the scope into an existence
 // oracle.
@@ -84,13 +84,13 @@ func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
 	}
 }
 
-func TestIDORTeacherSchoolScope(t *testing.T) {
+func TestIDORTeacherOrgScope(t *testing.T) {
 	g := NewGym(1, nil)
 	db := capOf(t, g, "DbCapability")
 	t1 := bindPrincipal(t, g, "teacher@demo.belay")
 	t2 := bindPrincipal(t, g, "teacher2@demo.belay")
 
-	// t1 (sch1) sees s2's row 5, because it is in the same school.
+	// t1 (sch1) sees s2's row 5, because it is in the same org.
 	v, err := db.Call("row_for", []Value{t1, IntValue(5)}, 1, 1)
 	if err != nil {
 		t.Fatalf("t1 row 5: %v", err)

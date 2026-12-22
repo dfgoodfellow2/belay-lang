@@ -165,7 +165,7 @@ const rowsSchema = `rows Entry {
   name: String
   value: Int
   owner: Atom
-  school: Atom
+  org: Atom
 }
 `
 
@@ -179,16 +179,16 @@ scope Student(id: Int) for Student
 fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
 {
   let s = db.scoped(p)
-  let a: Map<String, Int> = s.count_by(.school)
-  let b: Map<String, Int> = s.sum_by(.school, .value)
-  let c: Map<String, Int> = s.avg_by(.school, .value)
-  let d: Map<String, Int> = s.min_by(.school, .value)
-  let e: Map<String, Int> = s.max_by(.school, .value)
-  let f: Map<String, Int> = db.count_by_for(p, .school)
-  let g: Map<String, Int> = db.sum_by_for(p, .school, .value)
-  let h: Map<String, Int> = db.avg_by_for(p, .school, .value)
-  let i: Map<String, Int> = db.min_by_for(p, .school, .value)
-  let j: Map<String, Int> = db.max_by_for(p, .school, .value)
+  let a: Map<String, Int> = s.count_by(.org)
+  let b: Map<String, Int> = s.sum_by(.org, .value)
+  let c: Map<String, Int> = s.avg_by(.org, .value)
+  let d: Map<String, Int> = s.min_by(.org, .value)
+  let e: Map<String, Int> = s.max_by(.org, .value)
+  let f: Map<String, Int> = db.count_by_for(p, .org)
+  let g: Map<String, Int> = db.sum_by_for(p, .org, .value)
+  let h: Map<String, Int> = db.avg_by_for(p, .org, .value)
+  let i: Map<String, Int> = db.min_by_for(p, .org, .value)
+  let j: Map<String, Int> = db.max_by_for(p, .org, .value)
   let _ = a
   let _ = b
   let _ = c
@@ -199,7 +199,7 @@ fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
   let _ = h
   let _ = i
   let _ = j
-  s.count_by(.school)
+  s.count_by(.org)
 }
 `
 	if res := checkSource(t, src); len(res.Errors) != 0 {
@@ -218,7 +218,7 @@ func TestAggFieldUndeclaredIsCompileError(t *testing.T) {
 	}{
 		{"value", "s.sum(.nonesuch)", "nonesuch"},
 		{"group", "s.count_by(.nonesuch)", "nonesuch"},
-		{"grouped_value", "s.sum_by(.school, .nonesuch)", "nonesuch"},
+		{"grouped_value", "s.sum_by(.org, .nonesuch)", "nonesuch"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,7 +257,7 @@ func TestAggFieldWrongTypeIsCompileError(t *testing.T) {
 	}{
 		{"value_string", "s.sum(.name)"},
 		{"group_int", "s.count_by(.value)"},
-		{"grouped_value_string", "s.sum_by(.school, .name)"},
+		{"grouped_value_string", "s.sum_by(.org, .name)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,7 +306,7 @@ func TestRawGroupedAggregateIdentity(t *testing.T) {
 	t.Run("no_identity", func(t *testing.T) {
 		res := checkSource(t, `fn report(db: DbRead) -> Map<String, Int>
 {
-  db.count_by(.school)
+  db.count_by(.org)
 }
 `)
 		errs := errorsWithCode(res.Errors, belayerr.ENoIdentity)
@@ -333,7 +333,7 @@ scope Student(id: Int) for Student
 
 fn report(p: Principal<Student>, db: DbRead) -> Map<String, Int>
 {
-  db.count_by(.school)
+  db.count_by(.org)
 }
 `)
 		errs := errorsWithCode(res.Errors, belayerr.EScope)

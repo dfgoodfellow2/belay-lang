@@ -45,8 +45,8 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
    types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +209 more
 2. **`authcore`** — score 0.0481 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
-3. **`internal/dbproto`** — score 0.0222 · fan-in 3 · 34 exported symbols
-   types: `Request` `Response` `Row` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorFrameTooLong` `ErrorInvalidRequest` `ErrorUnknownOp` `ErrorUnscopedOp` `FrameRequest` `NewAtom` · +22 more
+3. **`internal/dbproto`** — score 0.0222 · fan-in 3 · 50 exported symbols
+   types: `FieldMeta` `Request` `Response` `Row` `SchemaMeta` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorBadFieldName` `ErrorBadFieldType` `ErrorBadTableName` `ErrorDuplicateField` · +38 more
 4. **`cmd/auth-core`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
 5. **`cmd/belay`** — score 0.0214 · fan-in 0 · 1 exported symbol · door
    consts: `ToolchainVersion`

@@ -227,7 +227,7 @@ func (g *Gym) principalFromEvidence(ev *RowValue, line, col int) Value {
 	return resultOK(PrincipalValue{
 		Role:      coreRowString(ev, "role"),
 		User:      coreRowString(ev, "subject"),
-		School:    schoolFromScope(scope),
+		Org:       orgFromScope(scope),
 		ExpiresAt: coreRowInt(ev, "expires_at"),
 	})
 }
@@ -278,12 +278,12 @@ func coreRowInt(row *RowValue, name string) int64 {
 	return 0
 }
 
-// schoolFromScope reads the school identity out of a production scope string
-// (`School(sch1)`). The scope is configuration from the audited provisioning
+// orgFromScope reads the org identity out of a production scope string
+// (`Org(sch1)`). The scope is configuration from the audited provisioning
 // map, never a request value; an unrecognized shape yields "".
-func schoolFromScope(scope string) string {
-	if !strings.HasPrefix(scope, "School(") || !strings.HasSuffix(scope, ")") {
+func orgFromScope(scope string) string {
+	if !strings.HasPrefix(scope, "Org(") || !strings.HasSuffix(scope, ")") {
 		return ""
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(scope, "School("), ")")
+	return strings.TrimSuffix(strings.TrimPrefix(scope, "Org("), ")")
 }

@@ -109,7 +109,7 @@ func TestHarnessAsIsLoudAndAudited(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetAsRole("Teacher", "t1")
 	banner := g.IdentityBanner("Teacher")
-	if banner != "identity: t1 (Teacher, scope School(sch1))" {
+	if banner != "identity: t1 (Teacher, scope Org(sch1))" {
 		t.Fatalf("banner = %q", banner)
 	}
 	entries := g.AuditEntries()

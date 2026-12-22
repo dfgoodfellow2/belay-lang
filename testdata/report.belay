@@ -4,11 +4,11 @@ role Teacher
 # arguments with a literal ("apsis"), symbol-citation contracts, and a body
 # that also checks clean: the M22 Result binds and passes as a value (M25).
 
-scope School(id: SchoolId)
+scope Org(id: OrgId)
 scope Student(id: S)
 
 fn student_report(p: Principal<Student> | Principal<Teacher>,
-                  student_db: DbCapability<School("apsis")>,
+                  student_db: DbCapability<Org("apsis")>,
                   id: Int) -> Report<Private>
   requires live(p)
   requires lawful_student_data_access(p, id)      # one composite line replaces three

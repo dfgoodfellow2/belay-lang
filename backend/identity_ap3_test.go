@@ -35,7 +35,7 @@ static bel_session_row mkrow(const char *role, const char *user, int64_t lineage
     memset(&r, 0, sizeof r);
     r.role = role;
     r.user = user;
-    r.school = "";
+    r.org = "";
     r.lineage = lineage;
     r.created = created;
     return r;

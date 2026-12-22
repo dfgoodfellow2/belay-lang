@@ -13,10 +13,10 @@ role Teacher
 # extraction itself stays dispatch-statement, so the row's fields are used
 # INSIDE the `when ok(row)` branch.
 
-scope School(id: SchoolId)
+scope Org(id: OrgId)
 
 fn main(p: Principal<Teacher>,
-         student_db: DbCapability<School("apsis")>,
+         student_db: DbCapability<Org("apsis")>,
          scratch: FsCapability,
          log: AuditCapability,
          out: PrintCapability,

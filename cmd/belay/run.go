@@ -511,6 +511,12 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// so a missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
+		// The declared rows schema is the run's table surface (§3.2): the gym
+		// sees the program before the db child spawns, so SetDBForeign can
+		// derive the table selector and the declare op's metadata from the
+		// schema. interp.New's own SetProgram call sets the same value and
+		// stays idempotent.
+		gym.SetProgram(prog)
 		if derr := gym.SetDBForeign(engineDecl, dbPath, *seed, dbDSN); derr != nil {
 			writeDiagnostics(stderr, derr)
 			return 4

@@ -576,7 +576,7 @@ static void mode_auth(void) {
     memset(&row, 0, sizeof row);
     row.role = "Student";
     row.user = "u1";
-    row.school = "school-9";
+    row.org = "org-9";
     row.write = 1;
     row.expires_at = 0;
     good = bel_rt_session_mint(st, &row);
