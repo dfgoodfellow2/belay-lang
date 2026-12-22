@@ -1,8 +1,9 @@
 # Design — the storage-generalization arc: rows schemas become real tables
 
 > **STATUS: DESIGN — DESIGNED 2026-12-21, RATIFIED BY OWNER (§1's five rulings);
-> ARC UNSCHEDULED.** INVESTIGATION → DESIGN note only; nothing in this file is
-> scheduled to build. This note supersedes nothing. It **composes with**:
+> ARC UNSCHEDULED, BUILD-PLANNED 2026-12-22 (see §7).** INVESTIGATION → DESIGN
+> note only; nothing in this file is scheduled to build. This note supersedes
+> nothing. It **composes with**:
 > - `.redteam/design-sqlite-postgres-spec.md` — the **child-owned DDL model**.
 >   That arc's ruling stands: the child owns `CREATE TABLE IF NOT EXISTS` at
 >   init, idempotently, and SQL never crosses the seam program-ward. This arc
@@ -13,8 +14,9 @@
 >   That boundary **survives generalization**: a named rows schema describes the
 >   *field vocabulary inside* the blob; the at-rest shape stays blob-plus-columns.
 >
-> Written at `5893565` (clean). Product code unchanged by this pass; this note
-> is the pass.
+> Written at `5893565` (clean); §7 reworked into the build plan, §8→§10
+> renumbered (§9 sealed, §10 field-query), and §11 review findings added at
+> `7a21d99`. Product code unchanged by this pass; this note is the pass.
 
 ---
 
@@ -238,9 +240,9 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
 - **No privileged default engine (ruling 6)** — SQLite is a pack like
   Postgres; ScratchDB remains the in-kernel sandbox tier.
 - **No name-based sealing guesses** — the type (`Secret<String>`) is the
-  mechanism; the name lint is advisory only (§10.2.3).
+  mechanism; the name lint is advisory only (§9.2.3).
 - **No implicit server-side field querying** — field querying is an explicit
-  per-field capability (defaults never expose; §11); no range/full-text search
+  per-field capability (defaults never expose; §10); no range/full-text search
   over sealed fields.
 
 ---
@@ -269,7 +271,7 @@ Enumerated so the lane does not gold-plate, and so the refusals are on record:
   parity cell can fail because the C rows lack tenancy columns, and this arc
   does not close that gap — the interpreter-only db boundary stays named as
   the compiled tier's honest limit.
-- **The sealed-at-rest chain (I6–I7, §10): ~300–500 LOC per child** (seal/
+- **The sealed-at-rest chain (I6–I7, §9): ~300–500 LOC per child** (seal/
   open in the parameterized INSERT/SELECT bodies, key path, era tags)
   **+ ~300–500 LOC across checker/interp/metadata/lint for the `Secret<String>`
   field layer** — on top of the arc's existing bands.
@@ -315,55 +317,300 @@ scheduling conversation can size the fixture work:
 
 ---
 
-## §7 Increment sketch (for when scheduled)
+## §7 The build plan
 
-Land-commit-report-STOP sized, each landing green, resumable-chain pattern:
+Seven increments, land-commit-report-STOP each, the resumable-chain pattern.
+File paths below are from the tree at `7a21d99`, verified, not from memory.
+One correction to the sketch that preceded this plan is folded in: **the
+`school` → `org` rename is one ATOMIC increment**, not split across I1
+(claim) and I3 (belt). §8.4's "clean version bump, no dual-accept" and the
+MAC-field-list reality demand it: the claim's `school`/`org` field, the wire
+`Scope.School` tag, the row field key `"school"`, and the child's `school`
+column all rename in the SAME commit or a claim's `org` value fails to match
+the row's `org` key. The plan below therefore lands the rename inside I1,
+and I3's belt work shrinks to "already renamed".
 
-1. **I1 — wire + claim.** The selector on `dbproto.Request`; the Table field
-   on `ScopeClaim` and inside the MAC input (`authcore/claim.go`); the
-   versioned handshake for the claim change; **both children parameterized**
-   (the op→SQL bodies take the table as a parameter — 12 literal `students`
-   sites each collapse). The single-increment guarantee: an unMACed selector
-   never exists on the wire, not even for one commit.
-2. **I2 — checker + construct.** Multiple named rows schemas accepted; the
-   one-per-program cap lifted; table selection spelling on the verbs
-   (resolved: schema-named receivers — see §8.1); field-vocabulary
-   validation against the 4-tag set; reserved tenancy-column names refused.
-3. **I3 — interp plumbing + ScratchDB alignment.** Structured schema metadata
-   sent to the child; ScratchDB materializes declared shapes; the demo seed
-   moves behind the scaffold boundary; `scopeWhere`/`rowVisible`/
-   `scopeVisible` renamed-in-column (`school` → `org`), logic untouched;
-   per ruling 6, the default-engine special case in the interp engine
-   selection (`dbcore`'s `dbForeignStore` path — `defaultDBEngine`) is
-   removed — mapped db requires a declared engine; unmapped keeps ScratchDB.
-4. **I4 — scaffold + seed opt-in + demo rework.** `belay new` provides its own
-   schema; the seeded store becomes opt-in; the demo vocabulary goes
-   `.acme`-shaped (ruling 4); per ruling 6, the scaffold carries the
-   `go.sqlite` engine declaration (+ the schema + optional seed — first-run
-   fully explicit).
-5. **I5 — fixtures/corpus/docs/gates.** The §6 families re-pinned; the
-   SKILLS/GRAMMAR/db.md/DATA-PLANE-AUDIT/sitegen updates; per ruling 6,
-   engine-declaration churn in the fixtures/docs families; the gates run the
-   **full-suite rule** (the ladder rule landed at `5893565`: cmd/belay pins
-   reference these surfaces, so the whole suite runs, not just the touched
-   packages).
-6. **I6 — the sealing key path + db-level sealing (the closing chain,
-   designed 2026-12-22, §10).** `db.key` auto-generated into the sealed
-   secrets store on first sealed use; spawn delivery to the child (env first,
-   fd-passing as the hardening path); locked-store fail-closed refusal in the
-   serve loop; seal/open in both children's parameterized INSERT/SELECT
-   bodies (the fields blob only — §10.1); era tags on the sealed rows.
-7. **I7 — the `Secret<String>` field layer.** Checker type rules in rows
-   schemas; metadata secrecy flags riding the schema-metadata channel; child
-   field envelopes (individual AEAD inside the blob, effective even under the
-   engine-level opt-out); the no-echo/taint guarantees; the advisory
-   did-you-mean lint; docs.
+### 7.0 Dependency spine, parallelism, resumption
 
-The chain is strictly ordered; I1 is the security-critical increment and the
-only one where a partial landing is a hazard, hence the MAC-binding-first
-guarantee above. I6–I7 are the arc's closing chain: designed now for one
-storage story, landed AFTER I5 on the parameterized storage layer, so the
-security-critical I1–I2 reviews stay focused (§10).
+- **Strict order:** I1 → I2 → I3 → I4 → I5 → I6 → I7. I1 is the
+  security-critical cutover (the only partial-landing hazard); I2–I3 are the
+  checker/interp spine; I4 depends on I3; I5 depends on I1–I4; I6–I7 land
+  on the parameterized layer after I5 (§9). I6 → I7 is ordered (I7's field
+  envelopes nest inside I6's blob seal; the layering must exist first).
+- **Parallelism within an increment:** file-level lanes are safe (single
+  repo, no concurrent *commits* — discipline §parallel-file-etiquette). I2
+  and I3 can be drafted in parallel lanes, but each LANDS alone (no
+  interleaved commits), because I2's checker must accept what I3's interp
+  emits.
+- **Pause points:** the arc can stop cleanly after I1 (a releasable, fully
+  green wire/claim change), after I5 (the storage arc is user-visible), and
+  after I7 (the sealed chain). Never mid-increment.
+- **Resume prompt per increment:** "verify `git log --oneline -1` is
+  `<increment commit>`; land `<next>`." Each increment's report names the
+  next increment's first file and its gate.
+
+### 7.1 I1 — wire + claim + the atomic org rename
+
+**Files (exact):**
+
+- `internal/dbproto/dbproto.go` — add `Table string \`json:"table,omitempty"\``
+  to `Request`; rename `Scope.School` → `Scope.Org` (json `"org"`); add the
+  schema-metadata message struct (`SchemaMeta{Table, Fields []FieldMeta,
+  Secrecy map[string]bool, Queryable map[string]bool}`) and one new op
+  `OpDeclare = "declare"` (the transport §7.1 note). Comment the selector-is-
+  MAC-bound invariant.
+- `authcore/claim.go` — `ScopeClaim.School` → `Org`; canonical TLV field
+  `school` → `org`; add `table` to the fixed field order in both `Canonical`
+  and `ParseScopeClaim`; **decide + pin the claim-domain label** (see the
+  Review-findings FLAG: `scope/v1` → `scope/v2`, or an explicit "the MAC
+  field list IS the version, domain stays `scope/v1`, roundTrip enforces").
+- `cmd/belay-db/main.go` — parameterize every op→SQL body over the table
+  (the 12 literal `students` sites: `tableDDL`, `initSchema` seed, `selectSQL`,
+  `queryCount`, `updateFor`, `insertFor`, `deleteFor`, `ensureCreatedAt`,
+  `scopeWhere` `school = ?` → `org = ?`, `rowVisible`, `scanRow`); the
+  `OpDeclare` handler (DDL-from-metadata, child-owned); org rename in the
+  seed/DDL/read-back.
+- `cmd/belay-db-pg/main.go` — the same twin work, `$n` placeholders, `JSONB`,
+  `org` column, `OpDeclare` handler.
+- `interp/dbcore.go` — `scopeToWire` org rename (both v1 and v2 arms);
+  thread the table through `dbForeignStore`'s request builders; send
+  `OpDeclare` metadata at spawn (after the `health` handshake).
+- `interp/scratchdb.go`, `interp/rowstore.go`, `interp/value.go` (`ScopeValue`
+  .School → .Org), `interp/identity.go` (`schoolForUser` → `orgForUser`,
+  `PrincipalValue.School` → .Org), `interp/gym.go` (mint line) — the
+  ScratchDB/interp half of the rename (the C half is the Review-findings
+  FLAG; decide before landing).
+- `authcore/claim_test.go`, `internal/dbproto/dbproto_test.go` (if absent,
+  create) — new pins for the field list and the selector.
+
+**Gates:** `go build ./...`; `go test -count=1 -timeout 30m ./...` (full
+suite — `interp/` is shared surface); `go vet ./...`;
+`go run ./cmd/belay test` (corpus still 163/163 — no verdict change; I1 is a
+re-pin not a re-verdict). The parity harness
+`cmd/belay-db-pg/parity_test.go` re-pins its scope helpers (`schoolScope` →
+`orgScope`, `sch1`/`sch2` → org ids) and drives BOTH children with the table
+selector.
+
+**Commit:** `db: the table selector is MAC-bound and the claim bumps to org — wire, claim, both children, one atomic rename`
+
+**Risk register:** (a) a half-landed rename leaves a child verifying `org`
+against a `school` column — caught by `TestSeedParityWithInterp` +
+`TestRowVisibleBelt`; (b) an unMACed selector replay across tables — caught by
+a new fixture (below) that mints an owner-scoped `notes` token and replays it
+against `salaries`; (c) the claim-domain decision deferred silently — this
+increment refuses to land until the domain-label question is answered.
+
+### 7.2 I2 — checker + construct: many schemas, schema-named receivers
+
+**Files (exact):**
+
+- `construct/scope.go` — `collectRowsSchema`/`mergeRowsSchema` (the
+  lexicographic-smallest pick, lines 77–108) die; replaced by a plural
+  `collectRowsSchemas` returning `map[string]*RowsSchema` with NO name pick;
+  `RowsSchema` gains a `Table` (the lowered name) and a `Secrecy`/`Queryable`
+  flag map.
+- `construct/load.go` (line 146) + `construct/program.go` (line 234) — the
+  plural table flows through the project context.
+- `check/check.go` — `CheckOptions.Rows *RowsSchema` (line 102) →
+  `map[string]*RowsSchema`; `checker.rowsSchema` (line 466) → a map;
+  `collectRowsSchema` (line 219) → plural; the `Notes(...)` constructor
+  branch (line 2693) resolves against the map by name.
+- `check/scope.go` — new dispatch: a callee whose head names a rows schema
+  and whose tail is `scoped` produces a **table-scoped handle type** (distinct
+  from `DbScope<S>`); `checkRowRecord`/`checkAggSchema`/`checkAggField` take
+  the schema explicitly instead of reading `c.rowsSchema`; reserved-name
+  refusal (a field or schema named `id`/`owner`/`org`/`created_at` is
+  E_ROW_RESERVED, naming the reserved set).
+- `syntax/ast.go` — the "at most one rows schema" doc text (lines 239–244)
+  dissolves; `RowsDecl` may carry an explicit table name if §8's "open item"
+  spelling is resolved (else `rows Notes` → `notes` only).
+- `syntax/parse.go` — `parseRowsDecl` (line 783) accepts the field vocabulary
+  unchanged; reserved-name check is the checker's job, not the parser's.
+
+**Gates:** full suite; new checker tests (`check/insert_test.go`,
+`check/aggregate_test.go` re-point to the named-schema spelling); the
+`163/163` corpus unchanged.
+
+**Commit:** `check: named rows schemas become real tables — many schemas, schema-named receivers, reserved-column refusal`
+
+**Risk register:** (a) the `Notes` dispatch shadows the existing
+`Notes(...)` constructor — a schema named like a builtin verb (`rows`,
+`count`) or a declared type; caught by a new reserved-name fixture; (b) the
+plural map drops the deterministic order diagnostics relied on — re-pin
+`E_AGG_FIELD` ordering in `check/aggregate_test.go`.
+
+### 7.3 I3 — interp plumbing + ScratchDB materialization + engine symmetry
+
+**Files (exact):**
+
+- `interp/dbcore.go` — `dbForeignStore` becomes table-parameterized (each
+  method takes/derives the table); `OpDeclare` metadata is built from the
+  program's declared schemas and sent once at spawn; **`defaultDBEngine`
+  dies** (lines 142–192, 225, 742): `DBEngineDecl()` refuses a mapped foreign
+  with no `engine:` clause (E_ENGINE_UNDECLARED) instead of defaulting to
+  `go.sqlite`; `dbEngineChildren`/`dbEngineDialects` drop the special case.
+- `interp/scratchdb.go` — ScratchDB materializes whatever schemas the program
+  declared (empty = no rows, no seeded `students`); the `OwnerSchool`/seed
+  permutation move behind the scaffold boundary (I4) — ScratchDB keeps a
+  determinism-only test fixture, not a contract.
+- `interp/rowstore.go` — the `RowStore` seam gains a table dimension (or the
+  store is keyed by table); `scopeVisible`/`scopeExpiredAt` unchanged in
+  logic (the rename already landed in I1).
+- `cmd/belay-db/main.go` + `cmd/belay-db-pg/main.go` — the `OpDeclare`
+  handler is the ONLY DDL path now (the hardcoded `students` table + hidden
+  seed die); `initSchema` runs from received metadata, idempotently.
+- `interp/dbcore_test.go`, `interp/scratchdb_test.go`, `interp/insert_test.go`
+  — re-pin to the materialized-shape model.
+
+**Gates:** full suite; the parity harness drives both children through
+`OpDeclare` then the CRUD sequence; `go run ./cmd/belay test` stays 163/163
+(existing db fixtures re-pin their engine declaration if they map a foreign).
+
+**Commit:** `interp: the store is table-parameterized and ScratchDB materializes declared shapes — metadata channel, no default engine`
+
+**Risk register:** (a) a program that mapped a foreign without `engine:`
+silently now refuses at run — this is the intended ruling-6 break; caught by
+the `db_sqlite.belay`/`serve_db.belay` identity fixtures re-pinned to declare
+the engine; (b) `OpDeclare` ordering — a CRUD op before declare must refuse,
+never guess; caught by a new "declare-first" fixture.
+
+### 7.4 I4 — scaffold + seed opt-in + `.acme` demo
+
+**Files (exact):**
+
+- `cmd/belay/new.go` — `skeletonTemplate` (lines 317–416) gains a scaffold-
+  owned `rows` schema and the `foreign trusted go.sqlite ... engine: go.sqlite`
+  declaration (ruling 6); routes re-point from the implicit seed to the
+  declared table (`Notes.scoped(p)`); `--seed` emits the seed inserts as
+  Belay source run through the real identity/write path (§8.5).
+- `cmd/belay/new_test.go` (and the golden fixture dir
+  `cmd/belay/testdata/new/demoapp/`) — re-pin the emitted skeleton.
+- The demo vocabulary goes `.acme`-shaped (the IDOR map becomes org ids).
+
+**Gates:** full suite; the `new` golden-fixture test; corpus unchanged.
+
+**Commit:** `cli: the scaffold owns its schema and seed — belay new --seed, .acme demo, go.sqlite declaration`
+
+**Risk register:** (a) the golden skeleton drifts from the checker's accepted
+surface — caught by the golden-fixture byte-compare; (b) `--seed` writes a
+secret/credential into generated source — the seed is demo-only, never a real
+credential; the report names this explicitly.
+
+### 7.5 I5 — fixtures / corpus / docs / gates
+
+**Files (exact):**
+
+- Corpus fixtures under `testdata/redteam/`: `db_insert_readback`,
+  `r2_rows_since`, the `it3_*` aggregate family, the 18 `w40_*` files, the
+  `pg_*` fixtures, `kimi_missing_db_row` — re-pinned to the named-schema +
+  engine-declaration spelling. **New fixtures:** a table-name-injection
+  refusal (a table name carrying a quote/space is refused by the child
+  allowlist), a MAC-cross-table replay refusal, an `E_ROW_RESERVED` case, an
+  `E_ENGINE_UNDECLARED` case. **The 163 count WILL change** — update
+  `README.md` + `docs/agent/blocks/gates.md` (both pinned by
+  `corpus_count_pin_test.go`) AND the hardcoded "163/163" in
+  `sitegen/content.go:127` (see Review findings: the sitegen count is NOT
+  covered by the pin).
+- `testdata/identity/` `db_sqlite.belay` / `serve_db.belay` /
+  `serve_project_db.belay` — re-pin for engine declaration.
+- `docs/SKILLS.md` data section, `docs/GRAMMAR.md` shared-table + "at most one
+  rows schema" text, `docs/agent/blocks/db.md`, `docs/DATA-PLANE-AUDIT.md`,
+  `sitegen/` mirrors.
+
+**Gates:** the full ladder including `go run ./cmd/belay test` (the re-pinned
+count) and `go run ./sitegen` (the STATUS.md sentence). Regen
+diagnostics-then-refs if an E-code is added.
+
+**Commit:** `docs: the storage arc re-pins fixtures, docs, and the corpus — full-suite gates, re-counted verdicts`
+
+**Risk register:** (a) a verdict change (a fixture that newly passes/fails)
+lands silently — the verdict-diff gate catches it; (b) the sitegen "163/163"
+drift the pin misses — update it in the same commit.
+
+### 7.6 I6 — sealed at rest (the key path + db-level sealing)
+
+**Files (exact):**
+
+- `secretsstore/store.go` + a new `cmd/belay` resolver — `db.key`
+  auto-generated on first sealed use (the `postgres.dsn` pattern, §9.2.1);
+  locked-store fail-closed refusal in the serve/run doors.
+- `interp/dbcore.go` — spawn delivery of the db key (env first, fd-passing as
+  the hardening path, mirroring `BELAY_DB_KEY_FD`).
+- `cmd/belay-db/main.go` + `cmd/belay-db-pg/main.go` — seal/open around the
+  fields blob in the parameterized INSERT/SELECT bodies; era tags on the
+  sealed rows; wrong-key = loud refusal (canary), never silent garbage.
+- New tests: `cmd/belay-db/*seal*_test.go` (seal/open round-trip, wrong-key
+  refusal, era read-current-write-current, the engine-level `plain` opt-out).
+
+**Gates:** full suite; the parity harness's response diff is byte-identical
+(the seal is invisible on the wire — the child opens before `fill*`). The
+exact-SQL pins survive UNCHANGED (the SELECT column list is still
+`fields`/`fields::text`; only the stored bytes differ).
+
+**Commit:** `db: sealed at rest — db.key auto-gen, era-tagged AEAD on the fields blob, locked-store fail-closed`
+
+**Risk register:** (a) a scope predicate now runs on plaintext `owner`/`org`
+while the blob is opaque — unchanged by design (§9.1); (b) the double-seal
+interaction with I7 is unresolved until I7 — the plan pins it there.
+
+### 7.7 I7 — the `Secret<String>` field layer
+
+**Files (exact):**
+
+- `check/` — `Secret<String>` admitted as a rows-schema field type (the
+  `Secret` head is already a type-level wrapper); `checkRowRecord`/the
+  memberwise constructor accept a `Secret<String>` field value as a `String`
+  at the seam, carrying the secrecy flag.
+- `internal/dbproto/dbproto.go` + both children — the metadata `Secrecy`
+  flag rides the `OpDeclare` channel; a Secret field is individually
+  enveloped (AEAD) INSIDE the blob, first, before the whole-blob seal —
+  **the double-seal resolution: field-envelope always, blob-seal unless
+  `plain`** — so ciphertext survives the engine-level opt-out.
+- `interp/dbcore.go` — `valueToWire`/`wireToValue` carry the secrecy flag
+  (Secret rides as the `s` tag + flag, the 4-tag map is unchanged).
+- The no-echo guarantee: a Secret field is never logged/rendered (the taint
+  face already exists for `Secret<String>`); the advisory did-you-mean lint
+  (a sensitive-looking name declared plain `String` warns).
+- Docs: `docs/GRAMMAR.md`, `docs/SKILLS.md`, the db block.
+
+**Gates:** full suite; new `Secret`-field fixtures (at-rest ciphertext under
+`plain`; a Secret field refused to echo).
+
+**Commit:** `check: the Secret<String> field layer — per-field envelopes, metadata secrecy flags, no-echo guarantee`
+
+### 7.8 Definition of done (the whole arc)
+
+- The six-world parity harness is green with BOTH children driven through
+  `OpDeclare` + the CRUD sequence + the org scope.
+- The corpus is re-pinned (a NEW count, stated in README + gates.md +
+  sitegen STATUS.md, all three in the same commit) and `go run ./cmd/belay
+  test` is N/N.
+- `go build ./...`, `go test -count=1 -timeout 30m ./...`, `go vet ./...`,
+  `go run ./sitegen` all green; diagnostics-then-refs regenerated if any
+  E-code changed.
+- `db.md` / `backend.md` / `gates.md` / `SKILLS.md` / `GRAMMAR.md` /
+  `DATA-PLANE-AUDIT.md` updated in the increments that touched them (the
+  drift-pin rule).
+- The four hardcoded copies (§2.1) are ONE: no literal `students` remains in
+  any child; ScratchDB materializes declared shapes; the C ScratchDB twin is
+  DOCUMENTED as the interpreter-only demo convenience it already is (the gap
+  stays named, §5).
+
+### 7.9 Estimates
+
+| increment | LOC band | lanes | step budget |
+|---|---|---|---|
+| I1 | 700–1,100 | 1 (atomic, no split) | 150–200 |
+| I2 | 500–800 | 1–2 (draft-parallel) | 120–160 |
+| I3 | 600–900 | 1–2 | 130–170 |
+| I4 | 250–450 | 1 | 60–90 |
+| I5 | 400–700 | 1 | 100–140 |
+| I6 | 300–500/child + 300–500 | 1–2 | 140–180 |
+| I7 | 300–500 | 1 | 100–140 |
+
+Total: ~3,000–5,400 LOC, ~9–12 lane-increments. This matches §5's "full arc"
+band (evolution + scaffold rework + the sealed chain), with the tenancy
+redesign already refused (ruling 3) so the upper band stays honest.
 
 ---
 
@@ -440,15 +687,15 @@ security-critical I1–I2 reviews stay focused (§10).
    already-mapped churn (same fixtures/docs/scaffold surface) — incremental,
    not additive; existing programs using db without declaring an engine
    break, but the arc already breaks those surfaces (~200–400 LOC, §5).
-7. **Sealed at rest: designed (see §10), scheduled as the closing chain
+7. **Sealed at rest: designed (see §9), scheduled as the closing chain
    I6–I7 (owner, 2026-12-22).**
-8. **The field-query future: designed for coherence now (see §11) — whole-db
+8. **The field-query future: designed for coherence now (see §10) — whole-db
    sealing stays the default (owner, 2026-12-22); the query arc itself
    unscheduled.**
 
 ---
 
-## §10 Sealed at rest (designed 2026-12-22, scheduled as I6–I7)
+## §9 Sealed at rest (designed 2026-12-22, scheduled as I6–I7)
 
 The db-at-rest sealing investigation (vault Spec Preferences, 2026-12-21) is
 now DESIGNED — the owner ratified the design on 2026-12-22 in conversation.
@@ -458,7 +705,7 @@ tenancy/table work so the security-critical I1–I2 reviews stay focused.
 "While we're breaking things anyway" = shared child files + one review
 season, **NOT simultaneous increments**.
 
-### 10.1 Fixed points (forced)
+### 9.1 Fixed points (forced)
 
 - **Scope: the fields blob only.** `id/owner/org/created_at` stay plaintext —
   the child predicate-filters on them (§3.3); sealing them would turn every
@@ -476,7 +723,7 @@ season, **NOT simultaneous increments**.
   never falls back to plaintext.
 - **ScratchDB unaffected** — in-memory, nothing at rest.
 
-### 10.2 The owner's rulings (2026-12-22)
+### 9.2 The owner's rulings (2026-12-22)
 
 1. **Key: AUTO-GENERATED into the sealed secrets store on first sealed use**
    (`db.key`, the `postgres.dsn` pattern), delivered to the child at spawn
@@ -509,19 +756,19 @@ season, **NOT simultaneous increments**.
 
 ---
 
-## §11 The field-query future (designed 2026-12-22 for coherence; the arc itself unscheduled)
+## §10 The field-query future (designed 2026-12-22 for coherence; the arc itself unscheduled)
 
 The owner raised the slow-db concern: "if all things are encrypted the db is
 largely unusable or very slow." The answer has two halves. **The v1 data plane
 has no server-side field queries** — addressing is `id` + plaintext scope
 columns; aggregates fold in Go over opened rows; apps parse client-side — so
-blob sealing (§10) costs one AEAD op per row and **removes nothing that
+blob sealing (§9) costs one AEAD op per row and **removes nothing that
 exists**. The real tension is the *future* query arc: if it is designed later
 without reference to sealing, it either breaks the at-rest story or forces a
 rework. So it is **designed now, for coherence** — the interaction is pinned
 today so that "least work later" holds. The arc itself remains unscheduled.
 
-### 11.1 The principle: defaults never expose; capabilities are explicit
+### 10.1 The principle: defaults never expose; capabilities are explicit
 
 The same asymmetry as the rest of the arc (§1.3): **tenancy protection is
 structural because forgetting = a leak; server-side field querying is an
@@ -530,30 +777,30 @@ the other side** — a field sealed by default and implicitly queryable is a
 field stored in an index the app never consented to. Sealing and querying
 compose under one rule: the default is opaque, the capability is declared.
 
-### 11.2 The field-class model (pinned NOW so the query arc is purely additive)
+### 10.2 The field-class model (pinned NOW so the query arc is purely additive)
 
 Three classes in rows schemas:
 
-- plain `String` — **blob-sealed by default** (§10), not individually
+- plain `String` — **blob-sealed by default** (§9), not individually
   addressed;
 - `Secret<String>` — **always sealed, never queryable, never echoed** (the
-  §10.2.3 taint face);
+  §9.2.3 taint face);
 - a **queryable mark** — the concept is pinned now; the **spelling is decided
   at build**. An explicitly marked field is the only field the future query
   arc ever touches.
 
 The **schema-metadata channel carries a RESERVED queryable flag from day
 one** (the channel this arc builds for table names/types/secrecy flags,
-§3.1/§10.2.3). Consequence: when the query arc is built there is **no
+§3.1/§9.2.3). Consequence: when the query arc is built there is **no
 wire/claim version bump for the flag, no schema-syntax reshape, and no
 migration of declared schemas** — the reserved bit flips from ignored to
 consumed. The additive guarantee is the point of pinning the classes now.
 
-### 11.3 The query arc's two-tier contract
+### 10.3 The query arc's two-tier contract
 
 1. **Base tier — scope predicate FIRST, then decrypt-and-filter in Go.** The
    child applies the scope predicate on the plaintext columns (`id/owner/org/
-   created_at`, §10.1), the store opens the candidate rows' blobs and filters
+   created_at`, §9.1), the store opens the candidate rows' blobs and filters
    on field values in Go. The cost is **O(scope-narrowed candidate set), not
    O(table)** — and it is **correct with sealing by construction**: the
    accidental-slow-db scenario is bounded by the scoped model itself, not by
@@ -563,9 +810,9 @@ consumed. The additive guarantee is the point of pinning the classes now.
    **era-tagged key derived from the db key**; equality lookup runs on the
    ciphertext-side index (**no plaintext at rest, no decrypt** to answer an
    equality query). Indexes are **re-derived on rotation with the existing
-   era machinery** (§10.2.4) — same rule as the sealed blobs themselves.
+   era machinery** (§9.2.4) — same rule as the sealed blobs themselves.
 
-### 11.4 The honest limits (stated up front)
+### 10.4 The honest limits (stated up front)
 
 **No range queries and no full-text search over sealed fields.** Order-
 preserving schemes leak, and inverted full-text indexes are the leak from the
@@ -573,24 +820,170 @@ other side — both are outside the design's boundary, named here in the house
 honest-limits style. Marked fields get equality only; everything richer stays
 client-side or unsealed-by-declaration.
 
-### 11.5 What the query arc adds when scheduled
+### 10.5 What the query arc adds when scheduled
 
 The **verb surface for field filtering**, the **child-side blind-index
 machinery**, and the **mark spelling** — nothing else moves. Metadata is
-already reserved (§11.2), schema syntax is stable, sealing is untouched. That
+already reserved (§10.2), schema syntax is stable, sealing is untouched. That
 short list is the "least work later" payoff of designing the interaction now.
 
 ---
 
+## §11 Review findings (the stronger-tier lane, 2026-12-22)
+
+Critical review of §1–§10 against the tree at `7a21d99`. Each finding →
+resolution, or FLAG for the owner. The FLAGs are the items that need an
+OWNER decision before scheduling; nothing below was silently re-decided.
+
+### 11.1 FLAG — the `school` → `org` rename collides with "zero C work"
+
+§8.4 says "both children AND the parent move to the org claim spelling …
+fail-closed, no dual-accept." §4 and §5 say "zero C work; no compiled-tier
+work." But the compiled tier carries the tenancy concept as a first-class
+Principal attribute: `bel_rt_principal_school` and
+`bel_rt_principal_mint(&G, "Student", "s1", "", …)` (the `""` is the school/
+org arg) in `backend/runtime/identity.c`; `row.school` in
+`backend/session_runtime_test.go`, `backend/serve_parity_test.go`,
+`backend/asan_session_test.go`, `backend/route_dispatch_test.go`; and the
+mint banner `… school=sch1 …` pinned in `backend/identity_runtime_test.go:281`
+and `cmd/belay/run_test.go:50`. If the rename is "everywhere", the C identity
+runtime renames too — C churn, contradicting "zero C." If it is NOT
+everywhere, the Principal attribute stays `school` while the tenancy column
+becomes `org` — one concept, two spellings. **Resolution needed (owner):
+(a) scope the rename to the db tenancy column/claim/wire only, leaving the
+Principal `school` attribute and the C identity runtime as-is (document the
+seam-local spelling split), or (b) accept a small C identity churn inside I1
+(breaks "zero C" as stated).** The plan's I1 currently assumes (b) is at
+least *audited*; it refuses to claim "zero C" until the owner picks.
+
+### 11.2 FLAG — does the scope Kind `School` rename to `Org`?
+
+§1.4/§8.4 rename `school` → `org` for the column and the claim spelling, but
+never say whether the scope **Kind** `School` renames. The Kind is a wire
+constant in `authcore/claim.go`'s `Canonical` switch (Admin/Student/School,
+line 140), and the demo scope spelling is `School(sch1)` (SeededUsers
+`Scope` strings in `interp/identity.go:41-42`, `schoolForUser`'s parser at
+`interp/identity.go:320-322`, `identity_core.go:230/282`, `evidenceScope`'s
+`"School(sch1)"` in `interp/m37_test.go`, and the C role `School`). If the
+Kind stays `School` over an `org` column, the scope is named School over an
+org column — incoherent. If Kind → `Org`, then the `School(sch1)` spelling,
+the `schoolForUser` parser, and the C role all rename — another C-identity
+touch. **FLAG: owner decides Kind-only-column, or Kind+attribute+spelling.**
+This is the same decision surface as §11.1 and should be answered together.
+
+### 11.3 FLAG — the claim version semantics are under-specified (I1)
+
+Two distinct version axes exist: (a) wire `Scope.Version` (1=plain local,
+2=MAC'd attested — `dbproto.go:88-104`), and (b) the claim domain label
+`scope/v1` (`authcore/claim.go` `ScopeDomain`). Adding a `table` field to
+`ScopeClaim` + renaming `school`→`org` changes the canonical TLV field list,
+so every MAC changes; `roundTrip` re-encodes and refuses the old shape. The
+note's "versioned handshake" (§7 sketch, §8.4 "clean version bump") never
+pins WHICH constant bumps. **FLAG: does `scope/v1` → `scope/v2` (a new domain
+label) when the field list changes, or does the domain stay `scope/v1` with
+"the MAC field list IS the version" (enforced by roundTrip + the hash-pinned
+parent/child)?** The plan's I1 refuses to land until this is answered; there
+is no separate claim-version constant today beyond the domain label.
+
+### 11.4 FLAG — the schema-metadata channel has no transport specified
+
+`dbproto`'s op set is the 16 CRUD/health/close ops; there is NO
+schema/metadata op, and the spawn handshake is a bare `health` (§3.1 says
+"sends structured schema metadata" but not HOW). Options: a new `declare` op
+(the plan's I1/I3), a spawn-env `BELAY_DB_SCHEMA` (argv is dropped by the
+Landlock shim, and a multi-field schema is JSON), or a pre-query handshake
+frame. Also unresolved: **is the metadata MAC-bound?** §3.2 binds only the
+per-request selector into the claim; the DDL-time metadata (table name +
+field list + secrecy/queryable flags) is a separate, currently-unauthenticated
+channel. **Resolution (buildable, but pin it):** the metadata is carried on
+the `declare` op and the child validates the table name itself (finding
+§11.5) — the checker is NOT the child's trust boundary. Whether the metadata
+additionally rides a signed handshake is an owner-level call; the plan keeps
+it unauthenticated but allowlist-gated unless the owner says otherwise.
+
+### 11.5 Finding — table-name interpolation is a new SQL-injection surface; pin the allowlist as a gate
+
+Today every value crosses as a bind parameter. A table name CANNOT be a bind
+parameter — `FROM <table>` is a new, checker-authored interpolation. `rows
+Notes` → `notes` is parse-restricted (a bare identifier), but the metadata
+arrives on a wire frame the child cannot trust the checker to have sanitized.
+**Resolution:** the child refuses any table name outside a strict allowlist
+(e.g. `^[a-zA-Z_][a-zA-Z0-9_]*$` after canonicalization) before ANY
+interpolation, and a new refusal fixture (a table name carrying a
+quote/space/semicolon) pins it. This is defense-in-depth, not a replacement
+for the checker's identifier rule.
+
+### 11.6 Finding — the org rename's interp/key surface is bigger than §3.3 implies
+
+§3.3 says `school = ?` → `org = ?` is "the entire diff to the belt's shape."
+The verified surface is larger: the row field KEY `"school"` in
+`interp/scratchdb.go` (Row/Update/InsertFor), `interp/rowstore.go`
+(`scopeVisible`), `interp/dbcore.go` (`scopeToWire`, the provider guard
+`[]string{"owner","school"}`), `interp/value.go` (`ScopeValue.School`),
+`interp/identity.go` (`schoolForUser`, `PrincipalValue.School`),
+`interp/gym.go` (the mint line), plus the claim TLV tag, the wire
+`Scope.School` json tag, both children's `school` column/`school = ?`/
+`school = $1`/`scanRow`/seed, and the `School(sch1)` scope spelling. The
+plan's I1 enumerates these; the note understated them as "one column rename."
+
+### 11.7 Finding — "at most one rows schema" is a structural slot, not just prose
+
+The single-schema cap is enforced by more than `syntax/ast.go:239-244`: it is
+`construct/scope.go`'s lexicographic pick (`collectRowsSchema`/`mergeRowsSchema`,
+lines 77–108), `check/check.go`'s single `CheckOptions.Rows` (line 102) and
+`checker.rowsSchema` (line 466), `construct/program.go:234`, and
+`interp/program.go:67` (`Rows *construct.RowsSchema`). I2 pluralizes the WHOLE
+construct→check→interp pipeline, not just the checker. The note's §6 lists
+GRAMMAR + ast.go but misses these five sites.
+
+### 11.8 Finding — the sitegen STATUS count is a third drift pin the count test misses
+
+`corpus_count_pin_test.go` checks `README.md` + `docs/agent/blocks/gates.md`,
+but `sitegen/content.go:127` hardcodes `163/163 pinned verdicts pass` in the
+STATUS sentence and is NOT covered by the pin. When I5 changes the count, all
+THREE must move in the same commit (the plan's I5 and §7.8 already say so).
+
+### 11.9 Finding — I6's SQL pins survive unchanged; the note's own question answers "no churn"
+
+The `fields` blob is selected as `fields`/`fields::text` in the exact-SQL pins
+(`cmd/belay-db-pg/main_test.go:780`); sealing changes only the stored BYTES,
+not the column list, and `queryAggregate` folds over already-opened rows. So
+I6 changes no SQL column list — the exact-SQL pins that move are I1/I3's
+table re-pins, not I6's. The `sql` debug field is only emitted on `trace`,
+which the interpreter never sets. Confirmed: no additional I6 SQL-pin churn.
+
+### 11.10 Finding — the `Notes.scoped(p)` dispatch needs a NEW type, not a re-route
+
+`Notes(...)` is a memberwise Row constructor (check.go:2693, the
+`c.rowsSchema.Name` match). `Notes.scoped(p)` is a dotted call that today
+falls through to unknown-symbol. I2 introduces a **table-scoped handle type**
+distinct from `DbScope<S>` (which is scope-typed, with no table dimension),
+and the checker dispatches `head = schema-name, tail = scoped` BEFORE the
+struct/enum/constructor branches. Schema names live in their own namespace
+and a collision with a type name or a builtin verb is refused (E_ROW_RESERVED).
+The note's §8.1 "no collision to engineer around" understates the dispatch:
+the constructor-vs-handle disambiguation and the reserved-name namespace are
+the real I2 work.
+
+### 11.11 Finding — the note's own §7 split the org rename across I1 and I3
+
+The prior §7 sketch put the claim-level rename in I1 (§8.4 "un-blocks I1")
+but the belt/column rename in I3 (§7 I3). Those cannot be separate commits:
+the claim's `org` value must match the row's `org` key, or verification fails.
+The reworked §7 lands the rename atomically in I1 and shrinks I3's belt work.
+Resolved in the plan; recorded here so the inconsistency is on the record.
+
 ## Sanity
 
 This pass changes no product code: `go build ./...` and
-`go run ./cmd/belay test` are unaffected by committing this note. Every
-file:line cited above was read at `5893565` before being written here; the
-counts (12 `students` sites per child, 18 `w40_*` files, the 4-tag wire map,
-the MAC field list) are from the tree, not from memory. When the arc is
-scheduled, this note plus `docs/AGENT-INDEX.md`'s db block is the read order;
-§8 is resolved (owner rulings, 2026-12-21 — see §8): Q1/I2 and Q4/I1 are
-un-blocked and I1/I2 are fully specified; only scheduling remains.
+`go run ./cmd/belay test` are unaffected by committing this note. The
+file:line citations added in §7 and §11 were read at `7a21d99`; the counts
+(12 `students` sites per child, 18 `w40_*` files, 163 corpus sidecars, the
+4-tag wire map, the MAC field list) are from the tree, not from memory. The
+numbering skip (§8 → §10) is fixed: §10 is now §9, §11 is now §10, and the
+review findings are §11. When the arc is scheduled, this note plus
+`docs/AGENT-INDEX.md`'s db block is the read order; §8 is resolved (owner
+rulings); the four FLAGs in §11.1–§11.4 are the owner decisions that precede
+scheduling.
 
 
