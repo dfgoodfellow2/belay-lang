@@ -1488,7 +1488,7 @@ In-repo: [docs/GRAMMAR.md § Status: M44 (telemetry — the tool that checks eve
 Cited at:
 
 - `cmd/belay/main.go`: 175
-- `cmd/belay/new.go`: 37
+- `cmd/belay/new.go`: 49
 - `cmd/belay/run.go`: 139
 - `cmd/belay/serve.go`: 144, 1076
 - `cmd/belay/shim_test.go`: 15
@@ -2229,8 +2229,8 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/new.go`: 101, 196
-- `cmd/belay/new_test.go`: 153
+- `cmd/belay/new.go`: 130, 238
+- `cmd/belay/new_test.go`: 154
 
 ### Design decisions (D)
 

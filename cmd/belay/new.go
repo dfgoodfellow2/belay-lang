@@ -1,13 +1,20 @@
 package main
 
 // SC-1: `belay new <name>` — the scaffolder. It emits the golden path as a
-// working app: roles + scopes, one CRUD resource (scoped reads + a body-schema
-// create), a minimal pinned Timer/entity runloop, one proven law and one honest
+// working app: roles + scopes, one CRUD resource over the app's OWN declared
+// table (scoped reads through the table-bound handle + a body-schema create),
+// a minimal pinned Timer/entity runloop, one proven law and one honest
 // unproven row, the project manifest with the toolchain pin, a sample trace, a
 // README, and the agent cards (AGENTS.md with the project's rules, CLAUDE.md
-// as the one-line pointer to it). Then it GENERATES THE PIN and CHECKS ITS
-// OWN OUTPUT in-process: the generated project is check-green and run-green
-// before the verb returns 0.
+// as the one-line pointer to it). The table and the engine are DECLARED, never
+// implicit (storage-generalization I4): `rows Notes` is the app's table and
+// the trusted go.sqlite foreign carries an `engine: go.sqlite` clause — there
+// is no default engine and no implicit demo table. `--seed` appends the demo
+// seed route: seed inserts as Belay source run through the real identity/write
+// path (ruling 5 — demo values only, never a credential). Then it GENERATES
+// THE PIN, SHIPS THE AUDIT GRANT for its own engine declaration, and CHECKS
+// ITS OWN OUTPUT in-process: the generated project is check-green and
+// run-green before the verb returns 0.
 //
 // CHOICES (recorded):
 //   - Templates are Go string constants here, not an embedded FS. The skeleton is
@@ -19,6 +26,11 @@ package main
 //   - The pin filename is "<name>.pin" beside the source; `belay new` runs the
 //     real `belay pin --update --events` and then the real `belay check`, so the
 //     generator proves its own output rather than asserting it.
+//   - The scaffold ships ONE `.belay-audit` grant line — for the engine
+//     declaration the scaffold itself emits — hashed from the EMITTED source
+//     (check.ForeignHash), never a hand-maintained constant: template drift
+//     re-hashes, and a drifted grant fails the scaffolder's own check. The
+//     audit file is otherwise human-owned; the header states that boundary.
 
 import (
 	"flag"
@@ -38,11 +50,16 @@ import (
 // the milestone the README status line reports.
 const ToolchainVersion = "M44"
 
-const newUsage = `usage: belay new <name>
+const newUsage = `usage: belay new [--seed] <name>
 
-Create <name>/ with the golden-path skeleton, generate its replay pin, and check
-it. The generated project is check-green and run-green; the command exits nonzero
-if it is not (the generator verifies its own output).
+Create <name>/ with the golden-path skeleton, generate its replay pin, and
+check it. The generated project is check-green and run-green; the command
+exits nonzero if it is not (the generator verifies its own output).
+
+--seed appends the demo seed route: seed inserts as Belay source that run
+through the real identity/write path (demo values only, never a credential).
+The sandbox tier is per-run memory, so seed against the persistent store —
+map the engine's child and name an absolute --db-path (the README shows it).
 
 The name must start with a letter or '_' and use only lowercase letters, digits,
 and '_' — it becomes the module name and the source file's basename.
@@ -76,6 +93,7 @@ const scaffoldPolicy = `# .belay-policy — this project's policy: zero governed
 func runNew(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	seed := fs.Bool("seed", false, "append the demo seed route: seed inserts as Belay source through the real identity/write path (demo values only, never a credential)")
 	fs.Usage = func() { fmt.Fprint(fs.Output(), newUsage) }
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -85,6 +103,17 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) != 1 {
+		// F4 for the name-taking verb: a `--`-flag written after the project
+		// name is not a flag (Go's flag package stops parsing at the first
+		// non-flag argument), so `belay new demoapp --seed` would run without
+		// the seed the command line says it has. Refuse with the corrected
+		// invocation instead of the bare usage.
+		if boundary, bad, ok := misplacedFlag(rest); ok {
+			fmt.Fprintf(stderr, "belay new: %s comes after the project name; flags come before the name\n", bad)
+			fmt.Fprintf(stderr, "  as written, parsing stops at the name and %s is dropped\n", bad)
+			fmt.Fprintf(stderr, "  corrected: belay new %s\n", reorderFlagsFirst(rest, boundary))
+			return 2
+		}
 		fmt.Fprint(stderr, newUsage)
 		return 2
 	}
@@ -111,17 +140,30 @@ func runNew(args []string, stdout, stderr io.Writer) int {
 
 	srcPath := filepath.Join(root, "src", name+".belay")
 	eventsPath := filepath.Join(root, "events", name+".sample.jsonl")
+	source := skeletonSource(name, *seed)
 	files := []struct {
 		path string
 		data string
 	}{
 		{filepath.Join(root, "belay.toml"), manifestTemplate(name)},
-		{srcPath, skeletonSource(name)},
+		{srcPath, source},
 		{eventsPath, sampleEvents},
 		{filepath.Join(root, check.PolicyFile), scaffoldPolicy},
-		{filepath.Join(root, "README.md"), readmeTemplate(name)},
+		{filepath.Join(root, "README.md"), readmeTemplate(name, *seed)},
 		{filepath.Join(root, "AGENTS.md"), agentsTemplate(name)},
 		{filepath.Join(root, "CLAUDE.md"), claudeTemplate()},
+	}
+	// Ruling 6, the audit face: the scaffold's engine declaration is `foreign
+	// trusted`, and the audit gate refuses a trusted foreign with no grant.
+	// The scaffolder ships the grant for its OWN emitted declaration — hashed
+	// from the emitted source, never a hand-maintained constant — and the
+	// file's header states the boundary: everything beyond that line is the
+	// human's to grant.
+	if declName, hash, ok := emittedEngineForeign(srcPath, source); ok {
+		files = append(files, struct {
+			path string
+			data string
+		}{filepath.Join(root, check.AuditFile), auditTemplate(declName, hash)})
 	}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
@@ -221,9 +263,10 @@ const sampleEvents = `{"variant":"Saved","fields":{"id":1}}
 `
 
 // readmeTemplate is the generated project's README: next steps, the TOUR
-// pointer, the auth-slice boundary note, and the audit one-liner.
-func readmeTemplate(name string) string {
-	return "# " + name + "\n\n" +
+// pointer, the auth-slice boundary note, the audit one-liner, and — when the
+// scaffold emitted the seed route — the mapped-run recipe (demo values only).
+func readmeTemplate(name string, seeded bool) string {
+	s := "# " + name + "\n\n" +
 		"A Belay service skeleton: a pinned event loop, a scoped CRUD resource, and\n" +
 		"badge-checked routes.\n\n" +
 		"## Run it\n\n" +
@@ -240,11 +283,12 @@ func readmeTemplate(name string) string {
 		"card.\n\n" +
 		"## Auth\n\n" +
 		"The data plane is identity-complete: every route takes a `Principal<Role>`,\n" +
-		"scoped reads go through `db.scoped(p)`, and the loop folds already-authorized\n" +
-		"events. The session/login flow lives in the auth pack\n" +
-		"(`packs/belay/auth/`): the login template, the revocation flows, and the\n" +
-		"remember-device exchange. The former named limitation (`identity.login` is\n" +
-		"not compiled) is CLOSED — the compiled tier runs the login flow.\n\n" +
+		"scoped reads go through the declared table's handle (`Notes.scoped(p)`),\n" +
+		"and the loop folds already-authorized events. The session/login flow lives\n" +
+		"in the auth pack (`packs/belay/auth/`): the login template, the revocation\n" +
+		"flows, and the remember-device exchange. The former named limitation\n" +
+		"(`identity.login` is not compiled) is CLOSED — the compiled tier runs the\n" +
+		"login flow.\n\n" +
 		"## Audit\n\n" +
 		"The pin beside the source is the committed replay expectation: `belay run`\n" +
 		"compares against it and never rewrites it; `belay pin --update` is the only\n" +
@@ -255,8 +299,36 @@ func readmeTemplate(name string) string {
 		"(`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,\n" +
 		"`--no-enforce`, `--listen`) is refused with `E_POLICY` until the human\n" +
 		"adds a matching `grant` line — grants are added by the human, never by an\n" +
-		"agent. The project is its own git repository: the repository root is the\n" +
+		"agent. `.belay-audit` ships with exactly one grant: the engine declaration\n" +
+		"the scaffold itself emitted, hashed from the emitted source at birth —\n" +
+		"every further `foreign trusted` declaration needs a grant the human added.\n" +
+		"The project is its own git repository: the repository root is the\n" +
 		"trust boundary the policy resolver walks up to.\n"
+	if seeded {
+		s += "\n## Seed the demo data (demo values only)\n\n" +
+			"`--seed` appended the demo seed route (`POST /demo/seed`): seed inserts\n" +
+			"that run the app's own write path — a real principal's write scope, the\n" +
+			"store stamping `id`/`owner`/`org`/`created_at`. The values are placeholder\n" +
+			"content for a first run, never a credential or a secret.\n\n" +
+			"The sandbox tier is per-run memory, so seed against the persistent store:\n" +
+			"build the `go.sqlite` child in the compiler repository, map it, and name\n" +
+			"an ABSOLUTE `--db-path` (the demo world refuses a relative one). The\n" +
+			"harness identity is governed — `--as` only selects a grant the human\n" +
+			"pre-authorized, so the human adds one line to `.belay-policy` first:\n\n" +
+			"```console\n" +
+			"# .belay-policy (human-owned): add the grant line  grant --as\n" +
+			"go build -o belay-db ./cmd/belay-db\n" +
+			"belay run --as student \\\n" +
+			"  --foreign go.sqlite=./belay-db \\\n" +
+			"  --db-path /absolute/path/to/" + name + ".sqlite \\\n" +
+			"  --route 'POST /demo/seed' src/" + name + ".belay\n" +
+			"```\n\n" +
+			"The demo world creates the db file, not its parent directory — the\n" +
+			"`--db-path` parent must exist. Running the seed again adds another batch\n" +
+			"of demo rows. Reads are scoped: seed as one demo org and read as another,\n" +
+			"and the out-of-scope rows answer exactly like missing ones.\n"
+	}
+	return s
 }
 
 // agentsTemplate is the generated project's agent-facing card (the AGENTS.md
@@ -297,8 +369,11 @@ func agentsTemplate(name string) string {
 		"`belay.toml` is the project manifest. `.belay-policy` (at the project\n" +
 		"root) and `.belay-audit` files are human-owned: agents request authority,\n" +
 		"never grant it, and a dangerous flag only selects among grants the files\n" +
-		"already authorize. Do not edit `.belay-policy`; ask the human for the\n" +
-		"grant you need.\n\n" +
+		"already authorize. The one exception is birth: `belay new` ships a single\n" +
+		"`.belay-audit` grant for the engine declaration the scaffold itself\n" +
+		"emitted, hashed from the emitted source — a drifted grant fails the\n" +
+		"scaffolder's own check. Do not edit `.belay-policy` or `.belay-audit`;\n" +
+		"ask the human for the grant you need.\n\n" +
 		"## References (the compiler repository)\n\n" +
 		"- Design rules: https://github.com/belay-lang/belay/blob/main/docs/RULES.md\n" +
 		"- Grammar (the truth): https://github.com/belay-lang/belay/blob/main/docs/GRAMMAR.md\n" +
@@ -312,17 +387,42 @@ func claudeTemplate() string {
 	return "See AGENTS.md for the rules of this repository.\n"
 }
 
-// skeletonSource is the golden path. __NAME__ is replaced with the project name
-// (module header and the pin filename).
+// skeletonTemplate is the golden path. __NAME__ is replaced with the project
+// name (module header and the pin filename).
 const skeletonTemplate = `module __NAME__ exposing ()
 
-# The golden-path skeleton a service starts from: an event grammar, a pure state,
-# a closed pinned loop, one scoped CRUD resource, and badge-checked routes.
+# The golden-path skeleton a service starts from: an event grammar, a pure
+# state, a closed pinned loop, one scoped CRUD resource over the app's own
+# declared table, and badge-checked routes. The table and the engine are
+# DECLARED, never implicit: rows Notes is the app's table, and the trusted
+# go.sqlite foreign carries an engine: go.sqlite clause because there is no
+# default engine — the scaffold's grant for this declaration ships in
+# .belay-audit at the project root.
 
 role User
 role Admin
 
+# The data plane's kinds: an owner sees the rows it created, an org sees every
+# row in its org (say .acme), and admin sees all; every other scope sees none,
+# and an out-of-scope read answers exactly like a missing row — never a
+# distinct denial, so the scope is no existence oracle. A role with no scope
+# cannot reach rows at all.
 scope User(id: Int) for User
+
+# The app's table. A rows declaration IS a table declaration (the table is
+# the lowercased name), and the memberwise Notes(title: ...) call is the Row
+# constructor, checked against this schema at check time.
+rows Notes {
+  title: String
+}
+
+# The store: a trusted, hash-pinned foreign, engine-declared. The engine clause
+# is part of the AUDITED declaration, so a sqlite -> postgres retarget is a
+# human re-audit, never an edit. SQL never crosses the seam program-ward: the
+# program speaks verbs and bind values, the child owns every byte of dialect.
+foreign trusted go.sqlite
+  (op: String) -> Row
+  engine: go.sqlite
 
 enum AppMsg {
   Saved(id: Int)
@@ -340,7 +440,6 @@ type AppState {
 
 body NewRecord {
   name: Tainted<String>
-  value: Int
 }
 
 fn boot() -> AppState
@@ -385,36 +484,120 @@ runloop record_loop
   when AppMsg.Timer(now) -> on_timer(record_loop, now)
 }
 
+# The scoped reads go through the declared table: Notes.scoped(p) mints the
+# table-bound handle — the same table the claim attests — and the handle's
+# verbs are the scope's own. In the demo harness (--as), a student principal
+# sees its own rows and a teacher principal sees its org's rows; the belt is
+# the point: seed as one demo org (say .acme), read as another (say .globex),
+# and the out-of-scope rows answer exactly like missing ones.
 route GET /records/count
-  (p: Principal<User>, db: DbRead) -> Int
+  (p: Principal<User>) -> Int
 {
-  let s = db.scoped(p)
-  s.count()
+  Notes.scoped(p).count()
 }
 
+# The write path: a Write principal inserts through the declared table. The
+# body's memberwise record is checked against the rows schema, and the store
+# stamps id, owner, org, and created_at from the scope — never the request.
 route POST /records
   (p: Principal<User, Write>, n: Int)
   body NewRecord
-  -> Int
+  -> Result<Row, DbError>
   requires at_most(10, n)
 {
-  body.value
+  let s = Notes.scoped(p)
+  s.insert(Notes(title: body.name.html()))
 }
 
 route GET /records/:id as record_get
-  (p: Principal<User>, db: DbRead, id: Int) -> Result<Row, LookupError>
+  (p: Principal<User>, id: Int) -> Result<Row, LookupError>
 {
-  db.row_for(p, id)
+  Notes.scoped(p).row(id)
 }
 
+# R2: the scoped range query — the handle's rows_since(t) is the scope's
+# visible rows at/after an epoch-millis lower bound, store-stamped created_at.
 route GET /records/recent
-  (p: Principal<User>, db: DbRead, since: Int) -> Int
+  (p: Principal<User>, since: Int) -> Int
 {
-  let s = db.scoped(p)
+  let s = Notes.scoped(p)
   s.rows_since(since).count()
 }
 `
 
-func skeletonSource(name string) string {
-	return strings.ReplaceAll(skeletonTemplate, "__NAME__", name)
+// skeletonSeedRoute is appended when --seed is set (ruling 5): the seed
+// inserts are the app's OWN source, executed through the real identity/write
+// path — the numbers came through the belt, not from a hidden INSERT. The
+// values are DEMO-ONLY: placeholder content for a first run, never a
+// credential or a secret (a secret is a Secret<T> the human provisions). The
+// sandbox tier is per-run memory, so the seed matters against the persistent
+// foreign store; the README shows the mapped run.
+const skeletonSeedRoute = `
+# The demo seed (belay new --seed). These are DEMO VALUES ONLY — placeholder
+# content for a first run, never a credential or a secret: a real value enters
+# the store through the app's own routes, and a secret is a Secret<T> the human
+# provisions with the secrets verb. The inserts run the REAL identity/write
+# path: the calling principal's write scope, the store stamping id, owner,
+# org, and created_at from the scope — nothing here touches the store behind
+# the belt. Running the route twice adds another batch of demo rows.
+route POST /demo/seed
+  (p: Principal<User, Write>) -> Int
+{
+  let s = Notes.scoped(p)
+  let _ = s.insert(Notes(title: "acme kickoff"))
+  let _ = s.insert(Notes(title: "acme onboarding"))
+  let _ = s.insert(Notes(title: "acme retro"))
+  s.count()
+}
+`
+
+// skeletonSource is the golden path: the declared-table skeleton, plus the
+// demo seed route when --seed is set. __NAME__ is replaced with the project
+// name (module header and the pin filename).
+func skeletonSource(name string, seeded bool) string {
+	src := strings.ReplaceAll(skeletonTemplate, "__NAME__", name)
+	if seeded {
+		src += strings.ReplaceAll(skeletonSeedRoute, "__NAME__", name)
+	}
+	return src
+}
+
+// emittedEngineForeign finds the trusted, engine-declared foreign the scaffold
+// emitted and hashes its canonical text. The .belay-audit grant pins this same
+// value (check.ForeignHash), so the shipped grant always matches the emitted
+// declaration byte-for-byte; a template that declares no engine foreign ships
+// no grant. A malformed skeleton is a scaffolder bug — the later in-process
+// check refuses it loudly, so the soft false here only skips the grant write.
+func emittedEngineForeign(srcPath, source string) (declName, hash string, ok bool) {
+	ast, err := syntax.Parse(srcPath, []byte(source))
+	if err != nil {
+		return "", "", false
+	}
+	for _, d := range ast.Decls {
+		fd, is := d.(*syntax.ForeignDecl)
+		if !is || !fd.Trusted || fd.Engine == "" {
+			continue
+		}
+		return fd.Name, check.ForeignHash(fd), true
+	}
+	return "", "", false
+}
+
+// auditTemplate is the .belay-audit the scaffolder ships: ONE grant line for
+// the engine declaration the scaffold itself emits (storage-generalization
+// ruling 6), hashed from the emitted source by emittedEngineForeign. The
+// header states the provenance and the boundary: the line is the birth grant
+// for the scaffold's own audited seam; every further trusted declaration is
+// the human's to grant — agents and tools never edit this file.
+func auditTemplate(declName, hash string) string {
+	return "# .belay-audit — the audited-foreigns grant file.\n" +
+		"#\n" +
+		"# The trusted line below was emitted by `belay new` at birth: it grants\n" +
+		"# THIS project's own " + declName + " declaration (the scaffold's engine\n" +
+		"# declaration), by the SHA-256 of that declaration's canonical text.\n" +
+		"# Everything beyond it is human-owned: agents and tools must not edit this\n" +
+		"# file, and every further `foreign trusted` declaration needs a grant the\n" +
+		"# human added. Source alone cannot confer trust; this file is the transport\n" +
+		"# for the human's decision to trust the scaffold's audited seam.\n" +
+		"trusted " + declName + " hash " + hash + "\n"
 }

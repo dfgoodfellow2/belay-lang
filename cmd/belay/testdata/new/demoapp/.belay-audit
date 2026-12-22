@@ -1,0 +1,10 @@
+# .belay-audit — the audited-foreigns grant file.
+#
+# The trusted line below was emitted by `belay new` at birth: it grants
+# THIS project's own go.sqlite declaration (the scaffold's engine
+# declaration), by the SHA-256 of that declaration's canonical text.
+# Everything beyond it is human-owned: agents and tools must not edit this
+# file, and every further `foreign trusted` declaration needs a grant the
+# human added. Source alone cannot confer trust; this file is the transport
+# for the human's decision to trust the scaffold's audited seam.
+trusted go.sqlite hash 8675184128dc98d929a579031bc9dcbc0cb2a09bde61489d44942a1003db294d

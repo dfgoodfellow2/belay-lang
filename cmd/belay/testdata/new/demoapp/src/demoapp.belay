@@ -1,12 +1,37 @@
 module demoapp exposing ()
 
-# The golden-path skeleton a service starts from: an event grammar, a pure state,
-# a closed pinned loop, one scoped CRUD resource, and badge-checked routes.
+# The golden-path skeleton a service starts from: an event grammar, a pure
+# state, a closed pinned loop, one scoped CRUD resource over the app's own
+# declared table, and badge-checked routes. The table and the engine are
+# DECLARED, never implicit: rows Notes is the app's table, and the trusted
+# go.sqlite foreign carries an engine: go.sqlite clause because there is no
+# default engine — the scaffold's grant for this declaration ships in
+# .belay-audit at the project root.
 
 role User
 role Admin
 
+# The data plane's kinds: an owner sees the rows it created, an org sees every
+# row in its org (say .acme), and admin sees all; every other scope sees none,
+# and an out-of-scope read answers exactly like a missing row — never a
+# distinct denial, so the scope is no existence oracle. A role with no scope
+# cannot reach rows at all.
 scope User(id: Int) for User
+
+# The app's table. A rows declaration IS a table declaration (the table is
+# the lowercased name), and the memberwise Notes(title: ...) call is the Row
+# constructor, checked against this schema at check time.
+rows Notes {
+  title: String
+}
+
+# The store: a trusted, hash-pinned foreign, engine-declared. The engine clause
+# is part of the AUDITED declaration, so a sqlite -> postgres retarget is a
+# human re-audit, never an edit. SQL never crosses the seam program-ward: the
+# program speaks verbs and bind values, the child owns every byte of dialect.
+foreign trusted go.sqlite
+  (op: String) -> Row
+  engine: go.sqlite
 
 enum AppMsg {
   Saved(id: Int)
@@ -24,7 +49,6 @@ type AppState {
 
 body NewRecord {
   name: Tainted<String>
-  value: Int
 }
 
 fn boot() -> AppState
@@ -69,31 +93,42 @@ runloop record_loop
   when AppMsg.Timer(now) -> on_timer(record_loop, now)
 }
 
+# The scoped reads go through the declared table: Notes.scoped(p) mints the
+# table-bound handle — the same table the claim attests — and the handle's
+# verbs are the scope's own. In the demo harness (--as), a student principal
+# sees its own rows and a teacher principal sees its org's rows; the belt is
+# the point: seed as one demo org (say .acme), read as another (say .globex),
+# and the out-of-scope rows answer exactly like missing ones.
 route GET /records/count
-  (p: Principal<User>, db: DbRead) -> Int
+  (p: Principal<User>) -> Int
 {
-  let s = db.scoped(p)
-  s.count()
+  Notes.scoped(p).count()
 }
 
+# The write path: a Write principal inserts through the declared table. The
+# body's memberwise record is checked against the rows schema, and the store
+# stamps id, owner, org, and created_at from the scope — never the request.
 route POST /records
   (p: Principal<User, Write>, n: Int)
   body NewRecord
-  -> Int
+  -> Result<Row, DbError>
   requires at_most(10, n)
 {
-  body.value
+  let s = Notes.scoped(p)
+  s.insert(Notes(title: body.name.html()))
 }
 
 route GET /records/:id as record_get
-  (p: Principal<User>, db: DbRead, id: Int) -> Result<Row, LookupError>
+  (p: Principal<User>, id: Int) -> Result<Row, LookupError>
 {
-  db.row_for(p, id)
+  Notes.scoped(p).row(id)
 }
 
+# R2: the scoped range query — the handle's rows_since(t) is the scope's
+# visible rows at/after an epoch-millis lower bound, store-stamped created_at.
 route GET /records/recent
-  (p: Principal<User>, db: DbRead, since: Int) -> Int
+  (p: Principal<User>, since: Int) -> Int
 {
-  let s = db.scoped(p)
+  let s = Notes.scoped(p)
   s.rows_since(since).count()
 }

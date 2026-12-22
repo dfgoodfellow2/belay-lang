@@ -40,8 +40,11 @@ class this rule exists to prevent.
 `belay.toml` is the project manifest. `.belay-policy` (at the project
 root) and `.belay-audit` files are human-owned: agents request authority,
 never grant it, and a dangerous flag only selects among grants the files
-already authorize. Do not edit `.belay-policy`; ask the human for the
-grant you need.
+already authorize. The one exception is birth: `belay new` ships a single
+`.belay-audit` grant for the engine declaration the scaffold itself
+emitted, hashed from the emitted source — a drifted grant fails the
+scaffolder's own check. Do not edit `.belay-policy` or `.belay-audit`;
+ask the human for the grant you need.
 
 ## References (the compiler repository)
 

@@ -22,11 +22,12 @@ card.
 ## Auth
 
 The data plane is identity-complete: every route takes a `Principal<Role>`,
-scoped reads go through `db.scoped(p)`, and the loop folds already-authorized
-events. The session/login flow lives in the auth pack
-(`packs/belay/auth/`): the login template, the revocation flows, and the
-remember-device exchange. The former named limitation (`identity.login` is
-not compiled) is CLOSED — the compiled tier runs the login flow.
+scoped reads go through the declared table's handle (`Notes.scoped(p)`),
+and the loop folds already-authorized events. The session/login flow lives
+in the auth pack (`packs/belay/auth/`): the login template, the revocation
+flows, and the remember-device exchange. The former named limitation
+(`identity.login` is not compiled) is CLOSED — the compiled tier runs the
+login flow.
 
 ## Audit
 
@@ -41,5 +42,8 @@ ships with zero grants and agents must not edit it. A governed flag
 (`--allow-unaudited-trusted`, `--fs-real`, `--foreign-env`, `--as`,
 `--no-enforce`, `--listen`) is refused with `E_POLICY` until the human
 adds a matching `grant` line — grants are added by the human, never by an
-agent. The project is its own git repository: the repository root is the
+agent. `.belay-audit` ships with exactly one grant: the engine declaration
+the scaffold itself emitted, hashed from the emitted source at birth —
+every further `foreign trusted` declaration needs a grant the human added.
+The project is its own git repository: the repository root is the
 trust boundary the policy resolver walks up to.
