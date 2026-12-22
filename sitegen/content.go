@@ -124,7 +124,7 @@ func landingContent(gate snippetGateResult) *landing {
 		ThesisQuote:   "The step nobody wrote is the bug — a forgotten login check, an unaccounted route, a missing claim, an unowned resource. In Belay those omissions are compile errors or explicitly accounted entries, never silent defaults.",
 
 		StatusHeading: "Status",
-		StatusBody:    template.HTML(`<strong>M44 / RUN-4</strong> — post MF (multi-file projects) and C-3 (the compiled serve tier), with the NET arc (NET-1–3), the auth pack (AP-1–4), and the secrets arc (SE-1–2b) landed. <code>go test ./...</code> is green, the red-team corpus is <strong>163/163 pinned verdicts pass</strong>. (A generated <code>STATUS.md</code> becomes a wiki Pattern C artifact; this sentence is the front-door status.)`),
+		StatusBody:    template.HTML(`<strong>M44 / RUN-4</strong> — post MF (multi-file projects) and C-3 (the compiled serve tier), with the NET arc (NET-1–3), the auth pack (AP-1–4), and the secrets arc (SE-1–2b) landed. <code>go test ./...</code> is green, the red-team corpus is <strong>164/164 pinned verdicts pass</strong>. (A generated <code>STATUS.md</code> becomes a wiki Pattern C artifact; this sentence is the front-door status.)`),
 
 		WorksHeading: "What works today",
 		Works: []workRow{
@@ -161,7 +161,7 @@ func landingContent(gate snippetGateResult) *landing {
 			{
 				Surface: `<code>test</code>`,
 				State:   `[today]`,
-				Limit:   `163/163 pinned verdicts, plus sampled laws — a sample is evidence, never a proof.`,
+				Limit:   `164/164 pinned verdicts, plus sampled laws — a sample is evidence, never a proof.`,
 			},
 			{
 				Surface: `<code>serve</code>`,

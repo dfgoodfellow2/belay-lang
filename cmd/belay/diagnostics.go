@@ -99,6 +99,7 @@ var exitClasses = map[string]diagExit{
 	"E_LOOP_UNBOUNDED":                {class: "2"},
 	"E_AGG_FIELD":                     {class: "2"},
 	"E_ROW_RESERVED":                  {class: "2"},
+	"E_ENGINE_UNDECLARED":             {class: "4", note: "the run/serve doors refuse before any child spawns, so the refusal is the run's first output"},
 	"E_AGG_TYPE":                      {class: "2"},
 	"E_REGION_ESCAPE":                 {class: "2"},
 	"E_REGION_QUOTA":                  {class: "2", note: "constant cases fire at check time (2); the runtime belt refuses symbolic cases with 4"},

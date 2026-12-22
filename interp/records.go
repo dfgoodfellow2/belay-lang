@@ -134,7 +134,7 @@ func (in *Interp) evalRowsConstruction(env *Env, x *syntax.CallBodyExpr, schema 
 				"every field is required")
 		}
 	}
-	return &RowValue{Fields: vals}, nil
+	return &RowValue{Fields: vals, Table: strings.ToLower(schema.Name)}, nil
 }
 
 // evalUpdate evaluates `{ recv | field = value, ... }`: it copies the unchanged

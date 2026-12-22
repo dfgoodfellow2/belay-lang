@@ -1,7 +1,13 @@
 module dbread_entry exposing ()
 role Student
 # `db: DbRead` resolves through the demo world's declared table to the gym's db
-# family; the world provides exactly the read surface it uses.
+# family; the world provides exactly the read surface it uses. I3 declare-first:
+# the CRUD verb addresses the declared table — the seeded demo permutation
+# rides it (the teacher's scoped count of 8; the student scope sees its own 4).
+
+rows Students {
+  name: String
+}
 
 fn main(p: Principal<Student>, db: DbRead) -> Int
 {

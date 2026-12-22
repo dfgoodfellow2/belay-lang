@@ -62,7 +62,12 @@ func TestDemoWorldTables(t *testing.T) {
 // TestInterfaceEntryPointRuns pins the interface-typed entry point: `db: DbRead`
 // binds to the demo capability that provides DbRead.
 func TestInterfaceEntryPointRuns(t *testing.T) {
-	res := runSource(t, `fn main(db: DbRead) -> Int
+	res := runSource(t, `rows Students {
+  name: String
+  value: Int
+}
+
+fn main(db: DbRead) -> Int
 {
   db.count()
 }`, 1, Options{})

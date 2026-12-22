@@ -391,6 +391,18 @@ const (
 	// 3: tenancy is structural, not per-schema declarable).
 	ERowReserved Code = "E_ROW_RESERVED"
 
+	// EEngineUndeclared reports a mapped db foreign whose declaration carries
+	// no `engine:` clause (storage-generalization ruling 6): SQLite is a pack
+	// like Postgres, so there is NO privileged default engine the kernel
+	// guesses for an undeclared declaration. The diagnostic names the foreign
+	// and the closed engine set, and the repair is the one line the Postgres
+	// pack's spelling already uses — `engine: go.sqlite` (or `go.postgres`)
+	// on the declaration. It fires at the run/serve doors, before any child
+	// spawns; an unmapped db-shaped declaration stays inert (the sandbox tier
+	// answers it), and a CRUD op with no declared `rows` schema refuses
+	// declare-first at the verb, never this code.
+	EEngineUndeclared Code = "E_ENGINE_UNDECLARED"
+
 	// ERegionEscape reports a region-owned value flowing into a position that
 	// outlives its region (M-arc②): a return, a GC record field, a call
 	// argument, a channel send, a spawn argument, a DB write, an audit record,
@@ -2476,6 +2488,22 @@ func RowNameReserved(line, col int, name, schema, collides string, hints ...stri
 	hs = append(hs, hints...)
 	return newErr(ERowReserved, line, col,
 		"`rows "+schema+"` declares a schema named `"+name+"`, which is a reserved name", hs)
+}
+
+// EngineUndeclared builds E_ENGINE_UNDECLARED for a mapped db foreign whose
+// declaration carries no `engine:` clause (storage-generalization ruling 6).
+// foreign is the declaration's name; the hints always state the closed engine
+// set so an agent can repair without reading this source. There is no default
+// engine to fall back to — the refusal is the repair's other half.
+func EngineUndeclared(line, col int, foreign string, hints ...string) *Err {
+	hs := []string{
+		"the closed engine set is: go.sqlite, go.postgres",
+		"declare the engine on the foreign: `engine: go.sqlite` (the Postgres pack's spelling)",
+		"SQLite is a pack like Postgres: the kernel never guesses a default engine",
+	}
+	hs = append(hs, hints...)
+	return newErr(EEngineUndeclared, line, col,
+		"the foreign `"+foreign+"` is mapped but declares no `engine:` clause", hs)
 }
 
 // NoIdentityRoute builds the M36b world-blanket E_NO_IDENTITY diagnostic: a

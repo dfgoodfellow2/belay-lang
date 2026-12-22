@@ -15,8 +15,14 @@ module serve_db exposing ()
 role Student
 scope Student(id: Int) for Student
 
+rows Students {
+  name: String
+  value: Int
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,

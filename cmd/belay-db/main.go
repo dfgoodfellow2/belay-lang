@@ -22,26 +22,28 @@
 // outside its declared allowlist before any interpolation (dbproto's
 // identifier pattern, §11.5).
 //
-// Tables: the child serves a BUILT-IN demo table (`students`) for the empty
-// selector — the pre-declare shape — plus every table the declare op names.
-// A declared table is created and seeded with the same deterministic demo
-// rows on its declare (the I1 shape; the demo seed becomes opt-in in I4), so
-// a `rows Notes` program sees the same row surface as the sandbox. Declare
-// is ONCE: the metadata (table name, field names/types, secrecy/queryable
-// flags) arrives inside the MAC'd op stream after the health handshake, the
-// child validates every name and type itself, and a re-declaration is
-// refused rather than merged or re-derived.
+// Tables: the child serves EXACTLY the tables its declare ops name
+// (storage-generalization I3): the registry starts EMPTY — there is no
+// built-in demo table and no empty-selector default; a CRUD op on an
+// undeclared name refuses. A declared table is created and seeded with the
+// same deterministic demo rows on its declare (the I1 shape; the demo seed
+// becomes opt-in in I4), so a `rows Notes` program sees the same row surface
+// as the sandbox. Declare is ONCE: the metadata (table name, field
+// names/types, secrecy/queryable flags) arrives inside the MAC'd op stream
+// after the health handshake, the child validates every name and type
+// itself, and a re-declaration is refused rather than merged or re-derived.
 //
 // Scope pushdown: a scoped verb carries the scope {kind,owner,org}. The
 // generated WHERE clause binds `owner = ?` or `org = ?`; an out-of-scope id
 // matches zero rows, exactly like a missing row. The interpreter re-applies the
 // same filter in memory as a belt, so a pushdown bug cannot widen a scope.
 //
-// Schema: on an empty database file the command creates the demo `students`
-// table (id, owner, org, fields) and seeds the same ten deterministic rows
-// as interp.ScratchDB for the declared seed. `fields` is a JSON object of
-// tagged values: {"i":int} / {"s":string} / {"a":atom} / {"b":bool}. The
-// `owner` and `org` columns hold bare ids ("s1", "sch1"); the row codec
+// Schema: the command creates no table at startup (the registry is empty).
+// A declare creates the declared table (id, owner, org, fields) and seeds it
+// with the same ten deterministic rows as interp.ScratchDB for the declared
+// seed (the I1 shape; the seed becomes opt-in in I4). `fields` is a JSON
+// object of tagged values: {"i":int} / {"s":string} / {"a":atom} / {"b":bool}.
+// The `owner` and `org` columns hold bare ids ("s1", "sch1"); the row codec
 // adds the language's leading-dot atom spelling when it reads them back.
 //
 // Frame discipline: one accepted request frame is at most 1 MiB. A longer
@@ -103,9 +105,12 @@ func envSeed() int64 {
 }
 
 const (
-	// demoTable is the built-in table the empty selector resolves to (the
-	// pre-declare shape). It is pre-registered in the table set, so it is
-	// part of the allowlist and its declare is refused (declare-once).
+	// demoTable is the pre-I3 built-in table name. It is kept ONLY as the
+	// seeded permutation's doc anchor: the startup demo table is GONE
+	// (storage-generalization I3, ruling 6's table thesis) — the registry
+	// starts EMPTY, the empty selector refuses as undeclared, and a declared
+	// table is created and seeded (the I1 shape, seed opt-in in I4) by its
+	// declare op. No op resolves a table the registry never declared.
 	demoTable = "students"
 )
 
@@ -126,18 +131,21 @@ func createTableSQL(table string) string {
 }
 
 // tableSet is the child's table registry: the declared-name allowlist the
-// selector resolves against, plus the declare-ONCE gate. The built-in demo
-// table is registered at startup; a declare registers one new name and a
-// second declare for any registered name is refused. The loop is serial, so
-// the mutex is a formality kept for the same reason the transport is.
+// selector resolves against, plus the declare-ONCE gate. The registry starts
+// EMPTY (storage-generalization I3): a declare registers one new name, a
+// second declare for any registered name is refused, and every selector must
+// name a registered table — an undeclared one (including the empty selector)
+// is the child-side face of declare-first, a loud refusal, never a guessed
+// table. The loop is serial, so the mutex is a formality kept for the same
+// reason the transport is.
 type tableSet struct {
 	mu sync.Mutex
 	m  map[string]bool
 }
 
-// newTableSet seeds the registry with one built-in name.
-func newTableSet(builtin string) *tableSet {
-	return &tableSet{m: map[string]bool{builtin: true}}
+// newTableSet builds the empty registry. There is no built-in table.
+func newTableSet() *tableSet {
+	return &tableSet{m: map[string]bool{}}
 }
 
 // declare registers a new table name. It reports false when the name is
@@ -289,7 +297,7 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(demoTable), seed: *seed}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(), seed: *seed}
 
 	db, err := sql.Open("sqlite", "file:"+*dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -299,10 +307,6 @@ func main() {
 	// A single connection is the whole process's model: the loop is serial.
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	if err := initSchema(db, *seed, demoTable); err != nil {
-		fmt.Fprintln(os.Stderr, "belay-db: initialize:", err)
-		os.Exit(1)
-	}
 
 	in := bufio.NewReaderSize(os.Stdin, 64<<10)
 	out := bufio.NewWriter(os.Stdout)
@@ -347,12 +351,13 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 
 // initSchema creates one table idempotently and seeds it with the same ten
 // deterministic demo rows as the sandbox (the same ownerOrg/mix permutation,
-// the same BELAY_DB_SEED) when it is empty. It runs ONCE per table: at
-// startup for the built-in demo table, and at declare time for a declared
-// one — the I1 shape, where the demo seed rides every table so a declared
-// schema reproduces the sandbox row surface (the seed becomes opt-in in I4).
-// `table` is allowlist-vetted by every caller; a declared table's DDL is the
-// same deterministic derivation (createTableSQL), documented per §11.4.
+// the same BELAY_DB_SEED) when it is empty. It runs ONCE per table, at
+// declare time — the declare op is the ONLY DDL path (storage-generalization
+// I3: no startup demo table). The demo seed rides every declared table so a
+// declared schema reproduces the sandbox row surface (the seed becomes
+// opt-in in I4). `table` is allowlist-vetted by every caller; a declared
+// table's DDL is the same deterministic derivation (createTableSQL),
+// documented per §11.4.
 func initSchema(db *sql.DB, seed int64, table string) error {
 	if _, err := db.Exec(createTableSQL(table)); err != nil {
 		return err
@@ -421,39 +426,37 @@ func ensureCreatedAt(db *sql.DB, table string) error {
 }
 
 // resolveTable resolves the request's table selector to the SQL table the op
-// touches. The empty selector rides the built-in demo table (the pre-declare
-// shape); anything else must pass the identifier allowlist AND be a declared
-// name — an unknown selector is a loud refusal, never a guessed table. The
-// resolved name is the only string ever interpolated into SQL. The built-in
-// demo table is always allowed (newTableSet seeds it and nothing unregisters
-// it), so a nil registry — the zero dataPlane, as the in-process tests build
-// it — still admits exactly the demo table and nothing else.
+// touches. There is no built-in table and no empty-selector default
+// (storage-generalization I3): the selector must be a legal identifier AND a
+// declared name — an undeclared one, including the empty selector, is the
+// child-side face of declare-first, a loud refusal, never a guessed table.
+// The resolved name is the only string ever interpolated into SQL; the
+// identifier gate is what makes the interpolation safe (§11.5).
 func resolveTable(selector string, dp dataPlane) (string, error) {
 	name := selector
-	if name == "" {
-		name = demoTable
-	}
 	if !dbproto.ValidIdentifier(name) {
 		return "", fmt.Errorf("%s", dbproto.ErrorBadTableName(name))
 	}
-	if name != demoTable && !dp.tables.allows(name) {
+	if !dp.tables.allows(name) {
 		return "", fmt.Errorf("%s", dbproto.ErrorUndeclaredTable(name))
 	}
 	return name, nil
 }
 
 // tableOp reports whether the op's dispatch path resolves a table selector:
-// every SQL-touching op, plus the declare (its schema table is validated in
-// the handler, but the selector gate rides the same resolution). Health,
-// close, and an unknown op are answered without consulting the allowlist, so
-// an unknown op keeps its unknown-op diagnostic rather than a table error.
+// every SQL-touching op. The declare is NOT in the set (storage-generalization
+// I3): its table is the SCHEMA's table (meta.Table), validated inside the
+// declare handler — identifier gate, allowlist-registry take, and the
+// interpolated DDL — so an empty request selector cannot block a declare.
+// Health, close, and an unknown op are answered without consulting the
+// allowlist, so an unknown op keeps its unknown-op diagnostic rather than a
+// table error.
 func tableOp(op string) bool {
 	switch op {
 	case dbproto.OpRow, dbproto.OpRows, dbproto.OpCount,
 		dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor,
 		dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor,
-		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor,
-		dbproto.OpDeclare:
+		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
 		return true
 	}
 	return false
@@ -465,8 +468,9 @@ func tableOp(op string) bool {
 // the DDL is derived deterministically from the metadata. Declare-ONCE: the
 // registry takes the name exactly once, so a re-declaration — of the same
 // shape or a different one — is refused. The declared table is created and
-// seeded with the same deterministic demo rows as the built-in table (the
-// I1 shape; the seed becomes opt-in in I4).
+// seeded with the same deterministic demo rows (the I1 shape; the seed
+// becomes opt-in in I4). This is the ONLY DDL path in the child
+// (storage-generalization I3): nothing is created at startup.
 func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dataPlane) dbproto.Response {
 	meta := req.Schema
 	if meta == nil {

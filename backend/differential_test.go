@@ -473,15 +473,18 @@ func TestScratchDBParity(t *testing.T) {
 `
 	for _, seed := range []int64{1, 7, 42, -3} {
 		db := interp.NewScratchDB(seed)
-		rows := make(interp.ListValue, 0, db.Count())
-		for id := int64(1); id <= db.Count(); id++ {
-			row, ok := db.Row(id)
+		// Table-parameterized store (I3): the demo permutation materializes
+		// on an explicitly named table, never a seeded default.
+		db.DemoTable("students")
+		rows := make(interp.ListValue, 0, db.Count("students"))
+		for id := int64(1); id <= db.Count("students"); id++ {
+			row, ok := db.Row("students", id)
 			if !ok {
 				t.Fatalf("seed %d: row %d missing", seed, id)
 			}
 			rows = append(rows, row)
 		}
-		want := fmt.Sprintf("%s\n%d\n", interp.Render(rows), db.Count())
+		want := fmt.Sprintf("%s\n%d\n", interp.Render(rows), db.Count("students"))
 		got := runCompiled(t, src, seed)
 		if got != want {
 			t.Fatalf("seed %d: ScratchDb rows diverged:\nwant:\n%s\ngot:\n%s", seed, want, got)

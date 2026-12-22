@@ -1,5 +1,13 @@
 package interp
 
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	belayerr "github.com/belay-lang/belay/errors"
+)
+
 // RUN-3: the RowStore seam.
 //
 // The db capability's verbs (row/rows/count/rows_for/count_for/row_for/
@@ -40,32 +48,38 @@ type RowStore interface {
 	// TRUSTED CONSUMER's own surface (the interpreter); the foreign gates them
 	// behind `--admin`, and a second consumer without it is refused. They are
 	// never a scoping primitive: scoped routes use the `*_for` verbs.
-	Row(id int64) (*RowValue, bool)
+	//
+	// Every method is table-parameterized (storage-generalization I3): table
+	// is the resolved selector the verb addresses, and a store serves exactly
+	// the tables it materialized (ScratchDB: the declared schemas; the foreign
+	// child: the declared table the declare op named). The store never guesses
+	// a table; an undeclared one is refused by the child's allowlist.
+	Row(table string, id int64) (*RowValue, bool)
 	// Rows returns every live row in id order. It is the unscoped `db.rows`.
-	Rows() []*RowValue
+	Rows(table string) []*RowValue
 	// Count returns the number of live rows. It is the unscoped `db.count`.
-	Count() int64
+	Count(table string) int64
 
 	// RowsFor returns the live rows a scope may see, in id order. An expired
 	// scope returns an empty slice, never nil's absence semantics.
-	RowsFor(sv ScopeValue, nowMillis int64) []*RowValue
+	RowsFor(table string, sv ScopeValue, nowMillis int64) []*RowValue
 	// RowsSince returns the live rows a scope may see whose store-stamped
 	// created_at is >= sinceMillis, in id order. The scope predicate is
 	// identical to RowsFor's (owner/org/expiry preserved); only a lower time
 	// bound is added. It is the scoped `rows_since(t)` range query (R2). The
 	// store owns created_at: the gym's ScratchDB stamps its logical clock, the
 	// SQLite foreign stamps wall time at insert.
-	RowsSince(sv ScopeValue, nowMillis int64, sinceMillis int64) []*RowValue
+	RowsSince(table string, sv ScopeValue, nowMillis int64, sinceMillis int64) []*RowValue
 	// CountFor returns the number of rows a scope may see.
-	CountFor(sv ScopeValue, nowMillis int64) int64
+	CountFor(table string, sv ScopeValue, nowMillis int64) int64
 	// RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
 	// expired, and deleted are deliberately the same answer.
-	RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool)
+	RowFor(table string, sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool)
 	// UpdateFor MERGES the request row's named fields into the in-scope row: a
 	// field the caller does not name keeps its stored value, so a partial
 	// update cannot destroy `tag`/`value`. A read scope, an expired scope, an
 	// out-of-scope id, or an identity-column change returns false.
-	UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
+	UpdateFor(table string, sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool)
 	// InsertFor adds a NEW row owned by the scope's identity. The store stamps
 	// the identity columns (owner/org/id) from the scope, never from the
 	// request, so an inserted row is always the scope's own. A read scope, an
@@ -74,9 +88,9 @@ type RowStore interface {
 	// the caller's row into the store, and the return value is a second clone,
 	// so the store never retains a program-owned pointer and never exposes its
 	// own state.
-	InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
+	InsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
-	DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool
+	DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool
 
 	// AggregateFor folds an Int field over exactly the rows a scope may see.
 	// The row set is RowsFor's set: same provider predicate, same belt, no
@@ -85,7 +99,7 @@ type RowStore interface {
 	// report AggEmpty for a scope that sees no rows and AggBadField when an
 	// in-scope row lacks an Int field: it never silently skips a non-numeric
 	// row, because skipping would turn a type error into a wrong number.
-	AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (value int64, status AggStatus)
+	AggregateFor(table string, sv ScopeValue, nowMillis int64, op, field string) (value int64, status AggStatus)
 }
 
 // AggStatus is the outcome of a scoped aggregate fold. The verb layer decides
@@ -129,4 +143,76 @@ func scopeVisible(sv ScopeValue, row *RowValue) bool {
 		return ok && string(org) == "."+sv.Org
 	}
 	return false
+}
+
+// dbTableFor resolves the table selector a db verb addresses
+// (storage-generalization §3.2, I3): the verbs speak tables, and the selector
+// is a fact about the resolved request, never a guess the store makes.
+//
+// A table-bound scope (the `Notes.scoped(p)` mint, whose Table rides the same
+// handle the MAC'd claim attests) resolves to exactly that table, validated
+// against the program's declared schemas. The table-unbound `db.` surface
+// resolves from the declared schemas alone: exactly one declared schema names
+// the surface's table; ZERO declared schemas is the declare-first refusal
+// (a CRUD op before any declare refuses — it never guesses a built-in table,
+// the demo table is gone); several declared schemas are ambiguous for the
+// unbound surface and refuse naming the mint that disambiguates.
+func (g *Gym) dbTableFor(sv ScopeValue, line, col int) (string, *belayerr.Err) {
+	if sv.Table != "" {
+		table := strings.ToLower(sv.Table)
+		if !g.declaredTable(table) {
+			return "", belayerr.Runtime(line, col,
+				"the db scope names table `"+table+"`, which no declared `rows` schema provides", []string{
+					"declare the table: `rows " + sv.Table + " { ... }`",
+					"a db scope addresses exactly the tables the program declared",
+				}...)
+		}
+		return table, nil
+	}
+	schemas := g.declaredSchemaNames()
+	switch len(schemas) {
+	case 0:
+		return "", belayerr.Runtime(line, col,
+			"the db verbs address a table, but the program declares no `rows` schema", []string{
+				"declare the table first: `rows Notes { title: String }` — then `db.count_for(p)`",
+				"declare-first: a CRUD op before any declared schema refuses; the interpreter never guesses a built-in table",
+				"the storage arc (design-storage-generalization §3.1): a `rows` declaration IS the table declaration",
+			}...)
+	case 1:
+		return strings.ToLower(schemas[0]), nil
+	default:
+		return "", belayerr.Runtime(line, col,
+			"the program declares "+strconv.Itoa(len(schemas))+" rows schemas ("+strings.Join(schemas, ", ")+"); the table-unbound db verbs are ambiguous", []string{
+				"mint a table-bound scope: `Notes.scoped(p)` — the handle carries its table",
+				"the `db.` verbs resolve a table only when exactly one schema is declared",
+			}...)
+	}
+}
+
+// declaredTable reports whether table (already lowercased) is one of the
+// program's declared schemas.
+func (g *Gym) declaredTable(table string) bool {
+	if g.prog == nil {
+		return false
+	}
+	for name := range g.prog.RowsSchemas {
+		if strings.ToLower(name) == table {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredSchemaNames lists the program's declared schema names, sorted so the
+// diagnostics are deterministic.
+func (g *Gym) declaredSchemaNames() []string {
+	if g.prog == nil {
+		return nil
+	}
+	names := make([]string, 0, len(g.prog.RowsSchemas))
+	for name := range g.prog.RowsSchemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }

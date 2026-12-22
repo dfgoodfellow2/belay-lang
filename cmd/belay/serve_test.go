@@ -26,6 +26,12 @@ import (
 
 const serveProgram = `role Student
 
+# I3 declare-first: the CRUD route's shape is a declared table; the seeded demo
+# permutation rides it (row 1 owned by s1).
+rows Students {
+  name: String
+}
+
 route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,
    identity: IdentityCapability) -> Result<Session<R>, AuthError>

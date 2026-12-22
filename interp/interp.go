@@ -1464,6 +1464,37 @@ func (in *Interp) evalCall(env *Env, x *syntax.CallBodyExpr) (Value, *belayerr.E
 			}
 			return nil, in.unknownCall(callee.Name, x.Line, x.Col, env)
 		}
+		// Storage-generalization I2/I3: the table-scoped mint's runtime half.
+		// The checker accepts `Notes.scoped(p)` (checkTableScopedMint) and the
+		// interp mints the handle here: a request-scoped ScopeValue whose
+		// Table is the schema's name lowercased, exactly the selector the
+		// MAC'd claim attests and the store resolves against. The dispatch
+		// precedes the isTypeName refusal so a declared schema name is never
+		// read as a type namespace (the mint is the namespace's one verb; any
+		// other tail refuses naming that).
+		if tail && !strings.Contains(rest, ".") && in.prog.RowsSchemas[head] != nil {
+			if rest != "scoped" {
+				return nil, belayerr.Runtime(x.Line, x.Col,
+					"`"+head+"` is a declared `rows` schema and has no method `"+rest+"`", []string{
+						"the schema namespace mints exactly one handle: `" + head + ".scoped(p)`",
+						"the handle carries the table; its row verbs are the DbScope surface",
+					}...)
+			}
+			args, aerr := in.evalArgs(env, x.Args)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if err := wantArgs(head, "scoped", args, 1, x.Line, x.Col); err != nil {
+				return nil, err
+			}
+			p, err := argPrincipal(head, "scoped", args, 0, x.Line, x.Col)
+			if err != nil {
+				return nil, err
+			}
+			sv := in.gym.scopeFromPrincipal(p)
+			sv.Table = strings.ToLower(head)
+			return sv, nil
+		}
 		if isTypeName(head) {
 			return nil, belayerr.Runtime(x.Line, x.Col,
 				"type namespace `"+head+"` is not available in the gym", []string{

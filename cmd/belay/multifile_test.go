@@ -365,8 +365,15 @@ const crossFileDomain = `module domain exposing ()
 role Student
 scope Student(id: Int) for Student
 
+# I3: the mapped foreign names its engine, and the CRUD route's shape is a
+# declared table (the seeded demo permutation rides it).
+rows Students {
+  name: String
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 capability DbReadCapability: DbRead
 

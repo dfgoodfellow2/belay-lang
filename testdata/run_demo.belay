@@ -13,6 +13,13 @@ role Teacher
 # extraction itself stays dispatch-statement, so the row's fields are used
 # INSIDE the `when ok(row)` branch.
 
+# I3 declare-first: the db verbs address a table and the table is a
+# declaration; the seeded demo permutation rides this declared table (rows
+# 1-8 org sch1, the teacher's scoped count of 8).
+rows Students {
+  name: String
+}
+
 scope Org(id: OrgId)
 
 fn main(p: Principal<Teacher>,

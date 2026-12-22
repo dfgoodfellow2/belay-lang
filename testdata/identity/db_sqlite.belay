@@ -18,8 +18,14 @@ module db_sqlite exposing ()
 role Student
 scope Student(id: Int) for Student
 
+rows Students {
+  name: String
+  value: Int
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 route POST /student/:id/report
   (p: Principal<Student, Write>, db: DbCapability, id: Int) -> Result<Row, LookupError>

@@ -54,7 +54,7 @@ func errCase(t *testing.T, v Value) string {
 }
 
 func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s2 := bindPrincipal(t, g, "other@demo.belay")
@@ -85,7 +85,7 @@ func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
 }
 
 func TestIDORTeacherOrgScope(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	t1 := bindPrincipal(t, g, "teacher@demo.belay")
 	t2 := bindPrincipal(t, g, "teacher2@demo.belay")
@@ -115,7 +115,7 @@ func TestIDORTeacherOrgScope(t *testing.T) {
 }
 
 func TestIDORAdminSeesAllRows(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
@@ -135,7 +135,7 @@ func TestIDORAdminSeesAllRows(t *testing.T) {
 }
 
 func TestScopedWriteRequiresTheWriteBit(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
@@ -152,7 +152,7 @@ func TestScopedWriteRequiresTheWriteBit(t *testing.T) {
 	// own rows and not another user's.
 	write := s1
 	write.Write = true
-	row, _ := g.db.Row(1)
+	row, _ := g.db.Row(studentsTable, 1)
 	v, err = db.Call("update_for", []Value{write, IntValue(1), row}, 1, 1)
 	if err != nil {
 		t.Fatalf("write-scope update: %v", err)
@@ -171,7 +171,7 @@ func TestScopedWriteRequiresTheWriteBit(t *testing.T) {
 }
 
 func TestScopeNarrowDropsWrite(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	write := PrincipalValue{Role: "Student", User: "s1", Write: true}
 	sv := g.scopeFromPrincipal(write)
 	in := &Interp{gym: g}
@@ -197,7 +197,14 @@ func TestScopeNarrowDropsWrite(t *testing.T) {
 // handler derives the scope once and reads only through it. Row 5 is s2's, so
 // the second read is the anti-oracle miss.
 func TestScopedProgramExercisesTheDerivation(t *testing.T) {
-	src := `role Student
+	// The table is declared first (I3): the materialized shape is the declared
+	// schema's table; there is no built-in seeded table to lean on.
+	src := `rows Students {
+  name: String
+  value: Int
+}
+
+role Student
 scope Student(id: Int) for Student
 
 fn main(p: Principal<Student>, db: DbCapability, out: PrintCapability) -> Int

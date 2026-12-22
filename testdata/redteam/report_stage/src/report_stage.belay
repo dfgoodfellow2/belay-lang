@@ -29,8 +29,18 @@ role Admin
 
 scope Student(id: Int) for Student
 
+# I3: the mapped foreign declares its engine, and the CRUD route's shape is a
+# declared table. The projection ships a populated `students` adapter table
+# (id/owner/org/fields), so the declare is an idempotent no-op against it —
+# reads land on the projection, never a guessed built-in.
+rows Students {
+  name: String
+  value: Int
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 enum ReportError {
   Forbidden

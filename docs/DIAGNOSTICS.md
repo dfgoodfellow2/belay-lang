@@ -17,8 +17,8 @@ program error or refusal, 3 is a claim the proof gate cannot decide
 run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
-- Diagnostic codes: **76**
-- Constructors: **141**
+- Diagnostic codes: **77**
+- Constructors: **142**
 
 ## Index
 
@@ -35,6 +35,7 @@ carry the split in their row.
 | `E_DEPLOYMENT` | 2 | `Deployment`, `DeploymentUnknown`, `GrantUnsigned` |
 | `E_DISPATCH` | 2 | `Dispatch` |
 | `E_DRAIN_EXCEEDED` | 4 | `DrainExceeded` |
+| `E_ENGINE_UNDECLARED` | 4 (the run/serve doors refuse before any child spawns, so the refusal is the run's first output) | `EngineUndeclared` |
 | `E_FOREIGN` | 2 (a declaration/audit-grant refusal is 2; a foreign call attempted in the gym is 4) | `Foreign`, `ForeignAmbiguous`, `ForeignBinaryMismatch`, `ForeignFailure`, `ForeignHashMismatch`, `ForeignNoBinary`, `ForeignUnaudited` |
 | `E_FS_CONFINE` | 4 | `Confined`, `ConfinedBy`, `DBConfined` |
 | `E_FUEL` | 4 | `Fuel`, `LoopFuelReserve` |
@@ -471,6 +472,34 @@ Hints:
 - the drain bound is the declared `drain at_most(D)` ceiling on events admitted after Shutdown
 - every admitted event is handled deterministically; the bound is never a silent drop
 - raise the loop's `drain at_most(...)` bound if the arrival rate is genuinely higher
+
+### `E_ENGINE_UNDECLARED`
+
+EEngineUndeclared reports a mapped db foreign whose declaration carries
+no `engine:` clause (storage-generalization ruling 6): SQLite is a pack
+like Postgres, so there is NO privileged default engine the kernel
+guesses for an undeclared declaration. The diagnostic names the foreign
+and the closed engine set, and the repair is the one line the Postgres
+pack's spelling already uses — `engine: go.sqlite` (or `go.postgres`)
+on the declaration. It fires at the run/serve doors, before any child
+spawns; an unmapped db-shaped declaration stays inert (the sandbox tier
+answers it), and a CRUD op with no declared `rows` schema refuses
+declare-first at the verb, never this code.
+
+Exit class: 4 (the run/serve doors refuse before any child spawns, so the refusal is the run's first output)
+
+Emitters:
+
+#### `EngineUndeclared`
+
+Message: the foreign `{foreign}` is mapped but declares no `engine:` clause
+
+Hints:
+
+- the closed engine set is: go.sqlite, go.postgres
+- declare the engine on the foreign: `engine: go.sqlite` (the Postgres pack's spelling)
+- SQLite is a pack like Postgres: the kernel never guesses a default engine
+- (caller-supplied hints)
 
 ### `E_FOREIGN`
 

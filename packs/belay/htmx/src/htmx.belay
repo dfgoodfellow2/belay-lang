@@ -29,6 +29,12 @@ module htmx exposing ()
 role Student
 scope Student(id: Int) for Student
 
+# I3 declare-first: the count route's shape is a declared table; the seeded
+# demo permutation rides it, so the student scope still sees its own 4 rows.
+rows Students {
+  name: String
+}
+
 body Note {
   text: Tainted<String>
 }

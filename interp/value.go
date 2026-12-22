@@ -73,7 +73,7 @@ func cloneValue(v Value) Value {
 		for k, f := range x.Fields {
 			fields[k] = cloneValue(f)
 		}
-		return &RowValue{Fields: fields}
+		return &RowValue{Fields: fields, Table: x.Table}
 	case *RecordValue:
 		if x == nil {
 			return (*RecordValue)(nil)
@@ -187,8 +187,16 @@ type UnitValue struct{}
 
 // RowValue is one synthetic ScratchDb row: a field table keyed by name. The
 // `id` field is always present; the rest are v0 generic columns.
+//
+// Table is the declared `rows` schema the construction resolved against,
+// lowercased, stamped by evalRowsConstruction (storage-generalization I3):
+// `db.insert_for(p, Notes(title: ...))` derives its table from the row's tag,
+// so the insert addresses exactly the table the declaration named. A
+// hand-built RowValue carries no Table; the verb then resolves the selector
+// the ordinary way (the scope's binding, or the single declared schema).
 type RowValue struct {
 	Fields map[string]Value
+	Table  string
 }
 
 // FsNodeValue is one file in the virtual scratch filesystem. Bytes is derived
@@ -354,10 +362,14 @@ type PrincipalValue struct {
 	ExpiresAt int64
 }
 
-// ScopeValue is the M36b derived row view. It is produced only by
-// `db.scoped(p)` and is request-scoped: it is not a capability, not storable,
-// and not returnable. It carries the filter inputs (owner/org) from the
-// principal, never from the request.
+// ScopeValue is the M36b derived row view. It is produced by `db.scoped(p)`
+// (table-unbound: the table resolves at the verb from the program's declared
+// schemas) and by the table-scoped mint `Notes.scoped(p)` (storage-generalization
+// I2: the handle carries its table the way the MAC'd claim attests it). It is
+// request-scoped: it is not a capability, not storable, and not returnable. It
+// carries the filter inputs (owner/org) from the principal, never from the
+// request. An empty Table is the unbound shape; a non-empty one is the
+// lowercased table name the store resolves against.
 type ScopeValue struct {
 	Scope     string
 	Role      string
@@ -365,6 +377,7 @@ type ScopeValue struct {
 	Org       string
 	Write     bool
 	ExpiresAt int64
+	Table     string
 }
 
 // SessionValue is the M36a session typestate value. `State` is the role name

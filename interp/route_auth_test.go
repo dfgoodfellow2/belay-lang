@@ -9,7 +9,12 @@ import (
 // opaque cookie to a live per-process session; these tests pin the store lookup
 // and the harness-only Principal mint that the route binder consumes.
 
-const routeAuthProgram = `role Student
+const routeAuthProgram = `rows Students {
+  name: String
+  value: Int
+}
+
+role Student
 
 route POST /login public
   (session: Session<Guest>, email: Tainted<String>, secret: Tainted<String>,

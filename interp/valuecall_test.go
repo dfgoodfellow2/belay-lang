@@ -77,7 +77,14 @@ fn main() -> Bool
 // every position the design names: a let-bound Result, argument position, an
 // interpolated part, and the final return of a capability call.
 func TestRunCapabilityCallsInValuePosition(t *testing.T) {
-	src := `fn show(r: Result<Row, LookupError>, out: PrintCapability) -> String
+	// The table is declared first (I3 declare-first): the materialized shape
+	// is the declared schema's table, never a built-in.
+	src := `rows Students {
+  name: String
+  value: Int
+}
+
+fn show(r: Result<Row, LookupError>, out: PrintCapability) -> String
 {
   dispatch r on Result {
     when ok(row) { out.print(row.name) }
@@ -99,7 +106,9 @@ fn main(db: DbCapability, out: PrintCapability) -> String
 	if res.err != nil {
 		t.Fatalf("run: %v", res.err)
 	}
-	row, _ := NewScratchDB(3).Row(2)
+	sdb := NewScratchDB(3)
+	sdb.Materialize(declaredRowsSchemas())
+	row, _ := sdb.Row(studentsTable, 2)
 	wantName, _ := row.Fields["name"].(StringValue)
 	wantOut := string(wantName) + "\ncount=10\n"
 	if res.out != wantOut {

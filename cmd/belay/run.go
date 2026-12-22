@@ -79,6 +79,17 @@ func parseRouteSpec(s string) (method, path string, err error) {
 // binds one declared foreign to the binary the harness spawns for it.
 type foreignFlag map[string]string
 
+// mapped reports the mapping's names as a set, the shape the engine
+// resolution reads (DBEngineDecl refuses a MAPPED db foreign with no
+// `engine:` clause — ruling 6; an inert declaration never refuses).
+func (f foreignFlag) mapped() map[string]bool {
+	out := make(map[string]bool, len(f))
+	for name := range f {
+		out[name] = true
+	}
+	return out
+}
+
 func (f foreignFlag) String() string {
 	if len(f) == 0 {
 		return ""
@@ -372,11 +383,13 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 2
 	}
 
-	// RUN-3: the engine selection reads the declaration (pack-ization increment
-	// 2). The foreign whose `engine:` clause names the db engine — defaulting to
-	// the sqlite child when none is named — is resolved, and its file is
-	// confined BEFORE the child spawns, exactly as before.
-	engineDecl, eerr := prog.DBEngineDecl()
+	// RUN-3: the engine selection reads the declaration (pack-ization
+	// increment 2; storage-generalization ruling 6). The foreign whose
+	// `engine:` clause names the db engine is resolved, and its file is
+	// confined BEFORE the child spawns, exactly as before. There is no default
+	// engine: a mapped db foreign with no `engine:` clause refuses with
+	// E_ENGINE_UNDECLARED (DBEngineDecl), naming the foreign and the engines.
+	engineDecl, eerr := prog.DBEngineDecl(foreigns.mapped())
 	if eerr != nil {
 		writeDiagnostics(stderr, belayerr.List{eerr})
 		return 4

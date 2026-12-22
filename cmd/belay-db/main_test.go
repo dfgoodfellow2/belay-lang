@@ -16,6 +16,32 @@ import (
 	"github.com/belay-lang/belay/internal/dbproto"
 )
 
+// declareStudents declares the demo-table name through the wire
+// (storage-generalization I3: the child's registry starts EMPTY — the declare
+// op is the only DDL path, and the demo seed rides the declared table). The
+// CRUD tests declare first, so the seeded permutation their counts rely on
+// exists; a test that wants an empty registry simply does not call it.
+func (p *dbProc) declareStudents(t *testing.T) {
+	t.Helper()
+	if resp := p.send(t, dbproto.Request{ID: 0, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
+}
+
+// demoSchemaMeta is the declare metadata for the demo-table name: the seeded
+// permutation's field surface (name/tag/value), the same shapes initSchema
+// inserts.
+func demoSchemaMeta() *dbproto.SchemaMeta {
+	return &dbproto.SchemaMeta{
+		Table: demoTable,
+		Fields: []dbproto.FieldMeta{
+			{Name: "name", Type: "String"},
+			{Name: "tag", Type: "Atom"},
+			{Name: "value", Type: "Int"},
+		},
+	}
+}
+
 // TestRowsForPushdownSQL spawns the real binary, sends a scoped rows_for over
 // the persistent stdio protocol, and asserts the generated SQL pushes the
 // scope into a parameterized WHERE clause. The trace field is the test hook;
@@ -56,10 +82,14 @@ func TestRowsForPushdownSQL(t *testing.T) {
 	if resp := send(dbproto.Request{ID: 1, Op: dbproto.OpHealth}); !resp.OK {
 		t.Fatalf("health = %+v", resp)
 	}
+	if resp := send(dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 
 	resp := send(dbproto.Request{
-		ID:    2,
+		ID:    3,
 		Op:    dbproto.OpRowsFor,
+		Table: demoTable,
 		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"},
 		Trace: true,
 	})
@@ -79,8 +109,9 @@ func TestRowsForPushdownSQL(t *testing.T) {
 
 	// Out-of-scope id: zero rows, the same answer as missing.
 	out := send(dbproto.Request{
-		ID:    3,
+		ID:    4,
 		Op:    dbproto.OpRowFor,
+		Table: demoTable,
 		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"},
 		RowID: 5,
 	})
@@ -93,8 +124,9 @@ func TestRowsForPushdownSQL(t *testing.T) {
 
 	// A read scope cannot write.
 	denied := send(dbproto.Request{
-		ID:    4,
+		ID:    5,
 		Op:    dbproto.OpUpdateFor,
+		Table: demoTable,
 		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: false},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": dbproto.NewString("x")},
@@ -103,7 +135,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 		t.Fatalf("read-scope update_for = %+v, want denied", denied)
 	}
 
-	if resp := send(dbproto.Request{ID: 5, Op: dbproto.OpClose}); !resp.OK {
+	if resp := send(dbproto.Request{ID: 6, Op: dbproto.OpClose}); !resp.OK {
 		t.Fatalf("close = %+v", resp)
 	}
 	_ = stdin.Close()
@@ -127,9 +159,22 @@ func TestScopedUpdateSQL(t *testing.T) {
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(bufio.NewReader(stdout))
 
+	// The registry starts empty (I3): declare the table the update addresses.
+	if err := enc.Encode(dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); err != nil {
+		t.Fatal(err)
+	}
+	var dresp dbproto.Response
+	if err := dec.Decode(&dresp); err != nil {
+		t.Fatalf("decode declare: %v (stderr %q)", err, stderr.String())
+	}
+	if !dresp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, dresp)
+	}
+
 	if err := enc.Encode(dbproto.Request{
-		ID:    1,
+		ID:    2,
 		Op:    dbproto.OpUpdateFor,
+		Table: demoTable,
 		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
 		RowID: 1,
 		Row: map[string]dbproto.Value{
@@ -288,27 +333,33 @@ func TestRawOpsRequireAdmin(t *testing.T) {
 	if resp := plain.send(t, dbproto.Request{ID: 1, Op: dbproto.OpHealth}); !resp.OK {
 		t.Fatalf("health = %+v", resp)
 	}
+	if resp := plain.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 	for _, op := range []string{"row", "rows", "count"} {
-		resp := plain.send(t, dbproto.Request{ID: 2, Op: op, RowID: 1})
+		resp := plain.send(t, dbproto.Request{ID: 3, Op: op, Table: demoTable, RowID: 1})
 		if resp.OK || !strings.Contains(resp.Error, "--admin") {
 			t.Fatalf("raw %s without --admin = %+v, want the admin refusal", op, resp)
 		}
 	}
 	// Scoped reads still work, and the child is alive.
-	if resp := plain.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || len(resp.Rows) != 4 {
+	if resp := plain.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("scoped rows_for without --admin = %+v, want 4 s1 rows", resp)
 	}
 	plain.stop(t)
 
 	admin := startTestDB(t, bin, dbPath, "--admin")
 	defer admin.stop(t)
-	if resp := admin.send(t, dbproto.Request{ID: 1, Op: dbproto.OpRow, RowID: 1}); !resp.OK || !resp.Found {
+	if resp := admin.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("admin declare %s = %+v, want OK", demoTable, resp)
+	}
+	if resp := admin.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRow, Table: demoTable, RowID: 1}); !resp.OK || !resp.Found {
 		t.Fatalf("admin row = %+v, want found", resp)
 	}
-	if resp := admin.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRows}); !resp.OK || len(resp.Rows) != 10 {
+	if resp := admin.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRows, Table: demoTable}); !resp.OK || len(resp.Rows) != 10 {
 		t.Fatalf("admin rows = %+v, want 10 rows", resp)
 	}
-	if resp := admin.send(t, dbproto.Request{ID: 3, Op: dbproto.OpCount}); !resp.OK || resp.Count == nil || *resp.Count != 10 {
+	if resp := admin.send(t, dbproto.Request{ID: 4, Op: dbproto.OpCount, Table: demoTable}); !resp.OK || resp.Count == nil || *resp.Count != 10 {
 		t.Fatalf("admin count = %+v, want 10", resp)
 	}
 }
@@ -322,21 +373,27 @@ func TestRawOpsAdminEnvOptIn(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 
 	on := startTestDBEnv(t, bin, dbPath, append(os.Environ(), "BELAY_DB_ADMIN=1"))
-	if resp := on.send(t, dbproto.Request{ID: 1, Op: dbproto.OpRows}); !resp.OK || len(resp.Rows) != 10 {
+	if resp := on.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
+	if resp := on.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRows, Table: demoTable}); !resp.OK || len(resp.Rows) != 10 {
 		t.Fatalf("BELAY_DB_ADMIN=1 rows = %+v, want 10 rows", resp)
 	}
 	on.stop(t)
 
 	off := startTestDBEnv(t, bin, dbPath, append(os.Environ(), "BELAY_DB_ADMIN=0"))
 	defer off.stop(t)
+	if resp := off.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 	for _, op := range []string{"row", "rows", "count"} {
-		resp := off.send(t, dbproto.Request{ID: 2, Op: op, RowID: 1})
+		resp := off.send(t, dbproto.Request{ID: 3, Op: op, Table: demoTable, RowID: 1})
 		if resp.OK || !strings.Contains(resp.Error, "--admin") {
 			t.Fatalf("raw %s with BELAY_DB_ADMIN=0 = %+v, want the admin refusal", op, resp)
 		}
 	}
 	// The scoped surface still answers: the gate is on the unscoped ops only.
-	if resp := off.send(t, dbproto.Request{ID: 3, Op: dbproto.OpCountFor, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || resp.Count == nil || *resp.Count != 4 {
+	if resp := off.send(t, dbproto.Request{ID: 4, Op: dbproto.OpCountFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || resp.Count == nil || *resp.Count != 4 {
 		t.Fatalf("scoped count_for with BELAY_DB_ADMIN=0 = %+v, want 4", resp)
 	}
 }
@@ -383,9 +440,12 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 	bin := buildBelayDB(t)
 	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
 	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 
 	scope := &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
-	before := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpRowFor, Scope: scope, RowID: 1})
+	before := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: scope, RowID: 1})
 	if !before.OK || !before.Found || before.Row == nil {
 		t.Fatalf("row_for before = %+v", before)
 	}
@@ -393,8 +453,9 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 	value := before.Row.Fields["value"]
 
 	updated := p.send(t, dbproto.Request{
-		ID:    2,
+		ID:    3,
 		Op:    dbproto.OpUpdateFor,
+		Table: demoTable,
 		Scope: scope,
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": dbproto.NewString("Renamed")},
@@ -412,7 +473,7 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 		t.Fatalf("value after partial update = %+v, want preserved %+v", got, value)
 	}
 
-	after := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowFor, Scope: scope, RowID: 1})
+	after := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowFor, Table: demoTable, Scope: scope, RowID: 1})
 	if !after.OK || after.Row == nil {
 		t.Fatalf("row_for after = %+v", after)
 	}
@@ -464,9 +525,10 @@ func startTestDBKey(t *testing.T, bin, dbPath string, key []byte, extra ...strin
 // attestedScope builds a v2 claim for the wire, signing it with key. expires
 // is absolute millis; the fixed test clock is passed to the child, never on
 // the wire. table is the MAC-bound table selector the claim is minted for —
-// empty rides the built-in demo table; the child rebuilds the claim with
-// exactly the request's selector, so a token minted for one table cannot
-// verify against another (§3.2).
+// the child rebuilds the claim with exactly the request's selector, so a
+// token minted for one table cannot verify against another (§3.2). There is
+// no default selector: a claim names a declared table, and the request
+// repeats it.
 func attestedScope(t *testing.T, key []byte, kind, owner, org, table string, write bool, expires int64) (*dbproto.Scope, error) {
 	t.Helper()
 	claim := authcore.ScopeClaim{
@@ -511,13 +573,19 @@ func TestAttestedScopeVerification(t *testing.T) {
 	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpHealth}); !resp.OK {
 		t.Fatalf("health = %+v", resp)
 	}
+	// The registry starts empty (I3): the table every claim below addresses
+	// is declared through the same MAC'd op stream before any CRUD rides it.
+	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 
-	// A valid v2 claim: s1 sees its four rows over a verified MAC.
-	good, err := attestedScope(t, key, "Student", "s1", "", "", false, expires)
+	// A valid v2 claim: s1 sees its four rows over a verified MAC. The claim's
+	// Table is the MAC-bound selector the request must repeat (§3.2).
+	good, err := attestedScope(t, key, "Student", "s1", "", demoTable, false, expires)
 	if err != nil {
 		t.Fatalf("sign valid scope: %v", err)
 	}
-	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Scope: good}); !resp.OK || len(resp.Rows) != 4 {
+	if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: demoTable, Scope: good}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("valid v2 rows_for = %+v, want 4 s1 rows", resp)
 	}
 
@@ -526,17 +594,17 @@ func TestAttestedScopeVerification(t *testing.T) {
 	admin := *good
 	admin.Kind, admin.ScopeID, admin.Owner = "Admin", "Admin", ""
 	admin.MAC = "not-a-real-mac"
-	if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Scope: &admin}); resp.OK {
+	if resp := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &admin}); resp.OK {
 		t.Fatalf("asserted Admin = %+v, want a refusal", resp)
 	}
 
 	// A claim signed with a different key is refused.
 	wrongKey := bytes.Repeat([]byte{0x24}, 32)
-	forged, err := attestedScope(t, wrongKey, "Admin", "", "", "", false, expires)
+	forged, err := attestedScope(t, wrongKey, "Admin", "", "", demoTable, false, expires)
 	if err != nil {
 		t.Fatalf("sign forged scope: %v", err)
 	}
-	if resp := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Scope: forged}); resp.OK {
+	if resp := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpRowsFor, Table: demoTable, Scope: forged}); resp.OK {
 		t.Fatalf("wrong-key Admin = %+v, want a refusal", resp)
 	}
 
@@ -544,29 +612,29 @@ func TestAttestedScopeVerification(t *testing.T) {
 	// non-zero `now` is refused rather than silently ignored.
 	withNow := *good
 	withNow.Now = clock
-	if resp := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpRowsFor, Scope: &withNow}); resp.OK {
+	if resp := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &withNow}); resp.OK {
 		t.Fatalf("v2 with a caller now = %+v, want a refusal", resp)
 	}
 
 	// v1 is refused outside a declared local tier (the downgrade rule).
 	v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: expires, Now: clock}
-	if resp := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpRowsFor, Scope: v1}); resp.OK ||
+	if resp := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowsFor, Table: demoTable, Scope: v1}); resp.OK ||
 		!strings.Contains(resp.Error, "v1/unkeyed claim refused") {
 		t.Fatalf("v1 in shared = %+v, want the downgrade refusal", resp)
 	}
 
 	// An expired v2 claim sees nothing: the FOREIGN clock is authoritative.
-	expired, err := attestedScope(t, key, "Student", "s1", "", "", false, clock-1000)
+	expired, err := attestedScope(t, key, "Student", "s1", "", demoTable, false, clock-1000)
 	if err != nil {
 		t.Fatalf("sign expired scope: %v", err)
 	}
-	if resp := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowsFor, Scope: expired}); !resp.OK || len(resp.Rows) != 0 {
+	if resp := p.send(t, dbproto.Request{ID: 8, Op: dbproto.OpRowsFor, Table: demoTable, Scope: expired}); !resp.OK || len(resp.Rows) != 0 {
 		t.Fatalf("expired v2 rows_for = %+v, want zero rows (foreign clock)", resp)
 	}
 
 	// Raw ops are ABSENT from the attested wire even with --admin (Q16).
 	for _, op := range []string{"row", "rows", "count"} {
-		resp := p.send(t, dbproto.Request{ID: 8, Op: op, RowID: 1})
+		resp := p.send(t, dbproto.Request{ID: 9, Op: op, Table: demoTable, RowID: 1})
 		if resp.OK || !strings.Contains(resp.Error, "absent from the attested wire") {
 			t.Fatalf("attested raw %s = %+v, want the absent-surface refusal", op, resp)
 		}
@@ -688,14 +756,15 @@ func TestSelectorMACBinding(t *testing.T) {
 		t.Fatalf("salaries-scoped rows_for = %+v, want 4 s1 rows on the now-declared table", resp)
 	}
 
-	// The demo table is untouched throughout: the empty selector still rides
-	// it, and a demo-bound token still verifies against it.
+	// The empty selector is refused (I3): there is no built-in demo table for
+	// it to ride — an undeclared selector (and the empty one) is the
+	// child-side face of declare-first.
 	demoToken, err := attestedScope(t, key, "Student", "s1", "", "", false, expires)
 	if err != nil {
 		t.Fatalf("sign demo scope: %v", err)
 	}
-	if resp := p.send(t, dbproto.Request{ID: 12, Op: dbproto.OpRowsFor, Scope: demoToken}); !resp.OK || len(resp.Rows) != 4 {
-		t.Fatalf("demo rows_for = %+v, want 4 s1 rows (demo table untouched)", resp)
+	if resp := p.send(t, dbproto.Request{ID: 12, Op: dbproto.OpRowsFor, Scope: demoToken}); resp.OK {
+		t.Fatalf("empty-selector rows_for = %+v, want the declare-first refusal", resp)
 	}
 }
 
@@ -724,8 +793,11 @@ func TestLocalKeylessV1(t *testing.T) {
 	bin := buildBelayDB(t)
 	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
 	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("declare %s = %+v, want OK", demoTable, resp)
+	}
 	v1 := &dbproto.Scope{Version: 1, Kind: "Student", Owner: "s1", ExpiresAt: 2, Now: 1}
-	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpRowsFor, Scope: v1}); !resp.OK || len(resp.Rows) != 4 {
+	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: demoTable, Scope: v1}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("local keyless v1 = %+v, want 4 s1 rows", resp)
 	}
 }

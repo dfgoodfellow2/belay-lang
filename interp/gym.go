@@ -230,7 +230,19 @@ func (g *Gym) SetForeignHarness(h *Harness) { g.foreign = h }
 
 // SetProgram installs the run's program. `spawn` resolves a task name through
 // it, so a gym without a program can still bind capabilities but cannot spawn.
-func (g *Gym) SetProgram(p *Program) { g.prog = p }
+//
+// Storage-generalization I3: installing the program materializes its declared
+// `rows` schemas as ScratchDB tables, before any body runs — a `rows`
+// declaration IS a table declaration (§3.1). A program with no declared schema
+// materializes nothing (no rows, no seeded `students`); a CRUD verb on it
+// refuses declare-first at the verb layer. The foreign store is untouched: the
+// child learns its table through the declare op, not through this install.
+func (g *Gym) SetProgram(p *Program) {
+	g.prog = p
+	if sdb, ok := g.db.(*ScratchDB); ok && p != nil {
+		sdb.Materialize(p.RowsSchemas)
+	}
+}
 
 // SetInterp installs the interpreter whose pump runs spawned tasks and whose
 // fuel counter every task charges. One Gym belongs to one run; the back-pointer
@@ -976,7 +988,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		if err != nil {
 			return nil, err
 		}
-		row, ok := c.g.db.Row(id)
+		table, terr := c.g.dbTableFor(ScopeValue{}, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		row, ok := c.g.db.Row(table, id)
 		if !ok {
 			// M22: a missing row is expected data-dependent failure, a value.
 			return resultErr("missing"), nil
@@ -986,12 +1002,20 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		return IntValue(c.g.db.Count()), nil
+		table, terr := c.g.dbTableFor(ScopeValue{}, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		return IntValue(c.g.db.Count(table)), nil
 	case "rows":
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		rows := c.g.db.Rows()
+		table, terr := c.g.dbTableFor(ScopeValue{}, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := c.g.db.Rows(table)
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -1015,7 +1039,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		rows := c.g.db.RowsFor(sv, c.g.nowMillis())
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := c.g.db.RowsFor(table, sv, c.g.nowMillis())
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -1030,7 +1058,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		return IntValue(c.g.db.CountFor(sv, c.g.nowMillis())), nil
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		return IntValue(c.g.db.CountFor(table, sv, c.g.nowMillis())), nil
 	case "sum_for", "avg_for", "min_for", "max_for":
 		// IT-3: the one-shot aggregate beside count_for. It reads rows, so R3
 		// applies: the Principal is mandatory (the checker rejects a raw
@@ -1048,7 +1080,12 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, err
 		}
 		op := strings.TrimSuffix(method, "_for")
-		value, status := c.g.db.AggregateFor(c.g.scopeFromPrincipal(p), c.g.nowMillis(), op, field)
+		sv := c.g.scopeFromPrincipal(p)
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		value, status := c.g.db.AggregateFor(table, sv, c.g.nowMillis(), op, field)
 		return aggValue(method, value, status, field, line, col)
 	case "count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for":
 		// IT-3 phase 2: the raw grouped one-shots beside count_for. R3 applies
@@ -1079,7 +1116,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			}
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		rows := c.g.db.RowsFor(sv, c.g.nowMillis())
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := c.g.db.RowsFor(table, sv, c.g.nowMillis())
 		groups, bad, status := groupScopedRows(rows, op, group, valueField)
 		return groupValue(method, groups, bad, status, line, col)
 	case "row_for":
@@ -1094,7 +1135,12 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		if err != nil {
 			return nil, err
 		}
-		row, ok := c.g.db.RowFor(c.g.scopeFromPrincipal(p), c.g.nowMillis(), id)
+		sv := c.g.scopeFromPrincipal(p)
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		row, ok := c.g.db.RowFor(table, sv, c.g.nowMillis(), id)
 		if !ok {
 			return resultErr("missing"), nil
 		}
@@ -1116,7 +1162,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, argTypeErr(c.kind, method, 2, args[2], "Row", line, col)
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		updated, ok := c.g.db.UpdateFor(sv, c.g.nowMillis(), id, row)
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		updated, ok := c.g.db.UpdateFor(table, sv, c.g.nowMillis(), id, row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -1134,7 +1184,21 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, argTypeErr(c.kind, method, 1, args[1], "Row", line, col)
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		inserted, ok := c.g.db.InsertFor(sv, c.g.nowMillis(), row)
+		// Storage-generalization I3: the row literal carries its own table tag
+		// (stamped by evalRowsConstruction), so `db.insert_for(p, Notes(...))`
+		// inserts into exactly the table the declaration named — the tag is
+		// validated declared like a scope's bound table. A hand-built row (no
+		// tag) resolves the ordinary way: the scope's binding, or the single
+		// declared schema.
+		sel := sv
+		if row.Table != "" {
+			sel.Table = strings.ToLower(row.Table)
+		}
+		table, terr := c.g.dbTableFor(sel, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		inserted, ok := c.g.db.InsertFor(table, sv, c.g.nowMillis(), row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -1152,7 +1216,11 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, err
 		}
 		sv := c.g.scopeFromPrincipal(p)
-		if !c.g.db.DeleteFor(sv, c.g.nowMillis(), id) {
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		if !c.g.db.DeleteFor(table, sv, c.g.nowMillis(), id) {
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(UnitValue{}), nil

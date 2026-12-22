@@ -41,8 +41,8 @@ Discovered mechanically: every package `go list ./...` reports with
 
 Score: personalized PageRank (door seed). Fan-in: in-module importers.
 
-1. **`errors`** — score 0.0750 · fan-in 10 · 224 exported symbols
-   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +212 more
+1. **`errors`** — score 0.0750 · fan-in 10 · 226 exported symbols
+   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +214 more
 2. **`authcore`** — score 0.0481 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
 3. **`internal/dbproto`** — score 0.0222 · fan-in 3 · 50 exported symbols

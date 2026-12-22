@@ -13,8 +13,14 @@ module serve_project_db exposing ()
 role Student
 scope Student(id: Int) for Student
 
+rows Students {
+  name: String
+  value: Int
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 capability DbReadCapability: DbRead
 

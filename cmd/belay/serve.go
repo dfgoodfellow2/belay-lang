@@ -556,10 +556,11 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 
 	// RUN-4/D-DBGRANT: the database grant is a CONJUNCTION, not a flag: the
 	// foreign must be declared (the engine selection reads the declaration —
-	// pack-ization increment 2), mapped, hash-pinned by `.belay-audit` (the
+	// pack-ization increment 2; ruling 6 refuses a mapped db foreign with no
+	// `engine:` clause), mapped, hash-pinned by `.belay-audit` (the
 	// gate above), and its file must resolve beneath a declared fs_root. A
 	// missing element refuses loudly and names itself.
-	engineDecl, eerr := prog.DBEngineDecl()
+	engineDecl, eerr := prog.DBEngineDecl(cfg.foreigns.mapped())
 	if eerr != nil {
 		writeDiagnostics(stderr, belayerr.List{eerr})
 		return nil, 4

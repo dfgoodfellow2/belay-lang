@@ -4,6 +4,13 @@ module it3_cross_scope_aggregate exposing ()
 # equal the manual fold of the same scope, and the student scope must be
 # narrower than the admin scope. The failure branches force a closed bound stop,
 # so a widened aggregate cannot pass this fixture silently.
+#
+# I3 declare-first: the scoped set rides this declared table (the demo
+# permutation), so the fold and the aggregate see the same rows.
+rows Students {
+  value: Int
+}
+
 role Student
 role Admin
 scope Student(id: Int) for Student

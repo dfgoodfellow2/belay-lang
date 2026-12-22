@@ -5,8 +5,18 @@ module student_rating exposing ()
 role Student
 scope Student(id: Int) for Student
 
+# I3: the mapped foreign names its engine, and the CRUD route's shape is a
+# declared table. The migration's engine-owned DDL keeps the fields blob shape,
+# so the declared table is the same one the migrations touch.
+rows Students {
+  name: String
+  value: Int
+  rating: Int
+}
+
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 type StudentRow {
   name: String

@@ -220,19 +220,24 @@ func TestRunLoopHealthCloseUnknown(t *testing.T) {
 // decodes as a protocol error throughout.
 func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	seen := []dbproto.Request(nil)
+	// I3 declare-first: the registry starts EMPTY, so this test pre-registers
+	// the table its frames address — no SQL runs (nil pool), but the selector
+	// must resolve before any op is answered, refusals included.
+	dp := dataPlane{tables: newTableSet()}
+	dp.tables.declare("students")
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
 		// nil pool: anything that reached SQL would panic; the gates must fire
 		// before that for every op this test sends.
-		return dispatch(context.Background(), nil, req, dataPlane{})
+		return dispatch(context.Background(), nil, req, dp)
 	}
 	lines, _ := runFrames(t, respond,
-		`{"id":1,"op":"row","row_id":1}`,
-		`{"id":2,"op":"rows_for"}`,
-		`{"id":3,"op":"rows_for","scope":{"version":2,"kind":"Student","owner":"s1"}}`,
-		`{"id":4,"op":"rows_for","scope":{"kind":"Blob","owner":"s1"}}`,
-		`{"id":5,"op":"update_for","scope":{"kind":"Student","owner":"s1"},"row_id":1,"row":{"name":{"s":"x"}}}`,
-		`{"id":6,"op":"rows_for","scope":{"kind":"Student","owner":"s1","expires_at":5,"now":10}}`,
+		`{"id":1,"op":"row","table":"students","row_id":1}`,
+		`{"id":2,"op":"rows_for","table":"students"}`,
+		`{"id":3,"op":"rows_for","table":"students","scope":{"version":2,"kind":"Student","owner":"s1"}}`,
+		`{"id":4,"op":"rows_for","table":"students","scope":{"kind":"Blob","owner":"s1"}}`,
+		`{"id":5,"op":"update_for","table":"students","scope":{"kind":"Student","owner":"s1"},"row_id":1,"row":{"name":{"s":"x"}}}`,
+		`{"id":6,"op":"rows_for","table":"students","scope":{"kind":"Student","owner":"s1","expires_at":5,"now":10}}`,
 		`{not json}`,
 		`{"id":7,"op":"health"}`,
 	)

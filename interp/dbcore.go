@@ -141,18 +141,14 @@ func (g *Gym) SetDataTrust(t DataTrust) {
 // run/serve tier preamble.
 func (g *Gym) DataTrust() DataTrust { return g.dataTrust }
 
-// defaultDBEngine is the engine selected when no foreign declares an `engine:`
-// clause. It is the sqlite child (pack-ization increment 2): every pre-pack
-// program declares `foreign trusted go.sqlite (...)` with no engine field and
-// resolves here, byte-identical to the pre-pack selection.
-const defaultDBEngine = "go.sqlite"
-
 // dbEngineDialects maps a declared engine name to the backend's banner label.
 // The label is derived from the declaration, not a hardcoded literal, so the
 // Postgres pack (increment 3) extends this table without touching the banner.
 // The set opened for `go.postgres` in pack-ization increment 1: check accepts
 // the name, and the run banner reads `postgres` the moment the pack's child
-// exists. Until then the child seam refuses honestly (startDBClient).
+// exists. Until then the child seam refuses honestly (startDBClient). There is
+// no default row and no default engine (ruling 6): SQLite is a pack like
+// Postgres, so an engine the declaration does not name is not resolved at all.
 var dbEngineDialects = map[string]string{
 	"go.sqlite":   "sqlite",
 	"go.postgres": "postgres",
@@ -162,10 +158,11 @@ var dbEngineDialects = map[string]string{
 // (design-sqlite-postgres-spec §1.1: one distinct executable per engine, so a
 // `binary_sha256` pin never covers two dialects). It exists so the child seam's
 // not-built refusal can name the missing child honestly instead of the generic
-// no-binary diagnostic.
+// no-binary diagnostic. A declaration with no `engine:` clause resolves to no
+// child at all: the doors refuse it with E_ENGINE_UNDECLARED (DBEngineDecl).
 var dbEngineChildren = map[string]string{
-	defaultDBEngine: "belay-db",
-	"go.postgres":   "belay-db-pg",
+	"go.sqlite":   "belay-db",
+	"go.postgres": "belay-db-pg",
 }
 
 // dbEngineNeedsDSN reports whether an engine connects through a store-sourced
@@ -178,20 +175,11 @@ func dbEngineNeedsDSN(engine string) bool { return engine == "go.postgres" }
 
 // DBEngineNeedsDSN is the exported half of the DSN seam the run/serve doors
 // use to decide whether the `postgres.dsn` secret must be resolved before the
-// db foreign spawns (design-sqlite-postgres-spec §1.3). It resolves the
-// engine exactly as the child seam does, so a default (no `engine:` clause)
-// declaration is go.sqlite and needs no DSN.
+// db foreign spawns (design-sqlite-postgres-spec §1.3). It resolves the engine
+// exactly as the child seam does; a declaration with no `engine:` clause names
+// no engine at all (ruling 6 — no default), so it never needs a DSN.
 func DBEngineNeedsDSN(decl *syntax.ForeignDecl) bool {
-	return decl != nil && dbEngineNeedsDSN(engineNameFor(decl))
-}
-
-// engineNameFor resolves the effective engine name for a declaration: the
-// declared `engine:` clause, or the sqlite child when none is named.
-func engineNameFor(decl *syntax.ForeignDecl) string {
-	if decl != nil && decl.Engine != "" {
-		return decl.Engine
-	}
-	return defaultDBEngine
+	return decl != nil && decl.Engine != "" && dbEngineNeedsDSN(decl.Engine)
 }
 
 // dialectForEngine returns the banner label for an engine name, or "unknown"
@@ -203,11 +191,21 @@ func dialectForEngine(engine string) string {
 	return "unknown"
 }
 
-// DBEngineDecl resolves the program's database engine declaration (pack-ization
-// increment 2). The engine is the foreign whose `engine:` clause names one; when
-// no foreign declares an engine, the sqlite child is the default — the pre-pack
-// behavior, byte-identical. More than one engine is a refusal, never a guess.
-func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
+// DBEngineDecl resolves the program's database engine declaration
+// (pack-ization increment 2, storage-generalization ruling 6). The engine is
+// the foreign whose `engine:` clause names one; a program with no engine
+// clause resolves to NO db foreign — the sqlite privilege is gone, so an
+// unmapped db-shaped declaration stays inert and the sandbox tier answers it.
+// More than one engine is a refusal, never a guess.
+//
+// mapped is the door's `--foreign` mapping (name → mapped). A MAPPED db
+// foreign with no `engine:` clause is the ruling-6 break made loud: the
+// pre-pack spelling used to default to the sqlite child, and defaulting is
+// exactly the privilege ruling 6 refuses — E_ENGINE_UNDECLARED names the
+// foreign and the closed engine set. The declaration's NAME in the engine
+// set is what marks it db-intended; a mapped foreign of any other family
+// (auth, json, a probe binary) is not a db mapping and never refuses here.
+func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *belayerr.Err) {
 	var engine *syntax.ForeignDecl
 	for _, d := range p.Foreigns {
 		if d == nil || d.Engine == "" {
@@ -224,7 +222,16 @@ func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
 	if engine != nil {
 		return engine, nil
 	}
-	return p.Foreigns[defaultDBEngine], nil
+	for _, d := range p.Foreigns {
+		if d == nil || d.Engine != "" || !mapped[d.Name] {
+			continue
+		}
+		if dbEngineDialects[d.Name] == "" {
+			continue
+		}
+		return nil, belayerr.EngineUndeclared(1, 1, d.Name)
+	}
+	return nil, nil
 }
 
 // SetDBForeign installs the persistent data foreign when its declaration is
@@ -241,14 +248,13 @@ func (p *Program) DBEngineDecl() (*syntax.ForeignDecl, *belayerr.Err) {
 // value (the flat string is the chosen seam shape: one field today, a struct
 // would be speculative).
 //
-// The declared `rows` schema (g.prog.Rows) is the table surface this run
-// speaks (storage-generalization §3.2): its name lowercased is the table
-// selector every request carries, and its fields are the SchemaMeta the child
-// receives on the declare op at spawn. A program with no rows schema keeps
-// the pre-declare shape — empty selector, no declare — and the child resolves
-// it to its own demo table. A declared field whose type has no tagged wire
-// representation (anything outside Int/String/Atom/Bool) is a loud refusal
-// here, at startup, never a silent widening mid-run.
+// The declared `rows` schemas are the run's table surface (storage-
+// generalization §3.1): the single declared schema becomes the declare op's
+// metadata the child receives at spawn, and the run's table selector is
+// resolved per verb (the gym's dbTableFor, rowstore.go) — never stored on the
+// client. A declared field whose type has no tagged wire representation
+// (anything outside Int/String/Atom/Bool) is a loud refusal in dbSchemaMeta,
+// at startup, never a silent widening mid-run.
 func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
@@ -264,9 +270,9 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, seed int64, 
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	g.db = &dbForeignStore{client: client, trust: g.dataTrust, table: dbTableName(g.prog)}
+	g.db = &dbForeignStore{client: client, trust: g.dataTrust}
 	g.dbName = decl.Name
-	g.dbDialect = dialectForEngine(engineNameFor(decl))
+	g.dbDialect = dialectForEngine(decl.Engine)
 	g.dbConfinement = client.confinement
 	return nil
 }
@@ -313,29 +319,15 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 		"check the foreign binary, its GLIBC/runtime, and the database path's permissions")
 }
 
-// dbTableName derives the table selector a run's requests carry: the declared
-// rows schema's name lowercased (`rows Notes` → `notes`). A program with no
-// rows schema — or a Gym whose program is not yet installed — selects nothing:
-// the empty selector is the pre-declare shape, and the child resolves it to
-// its own demo table. With several schemas declared the run is refused before
-// this point (dbSchemaMeta), so the multi-schema shape never reaches the wire.
-func dbTableName(prog *Program) string {
-	if prog == nil || len(prog.RowsSchemas) != 1 {
-		return ""
-	}
-	for _, schema := range prog.RowsSchemas {
-		return strings.ToLower(schema.Name)
-	}
-	return ""
-}
-
 // dbSchemaMeta renders the declared rows schema as the declare op's metadata
 // (storage-generalization §3.1/§3.2): the lowercased table name and every
 // declared field with its 4-tag wire type. A field whose construct type is
 // outside the Int/String/Atom/Bool vocabulary cannot cross the wire, so it is
 // refused loudly here — at startup, naming the field and its type — never
 // stored, never guessed at. A program with no rows schema yields nil: the
-// spawn sends no declare and the run rides the child's demo table.
+// spawn sends no declare, and the child's table registry stays empty (the
+// demo table is gone, I3) — a db verb on the empty registry is the child's
+// undeclared-table refusal, the child-side face of declare-first.
 //
 // A program with TWO OR MORE rows schemas is a loud refusal at startup: the
 // child takes exactly one declare op, so the single-foreign run has one table
@@ -385,15 +377,16 @@ func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *bela
 // dialect entered the closed set). ScratchDB keeps its own name — it is the
 // in-memory deterministic store, not a foreign.
 //
-// table is the run's table selector (§3.2): the declared rows schema's name
-// lowercased, empty on the pre-declare shape. It rides EVERY request frame,
-// and in an attested tier it is inside the v2 scope MAC's input — the child
-// rebuilds the verified claim with exactly this selector, so a token minted
-// for one table cannot be verified or replayed against another.
+// Every method is table-parameterized (§3.2, I3): the table is the resolved
+// selector the verb addresses, and it rides EVERY request frame. In an
+// attested tier it is inside the v2 scope MAC's input — the child rebuilds the
+// verified claim with exactly this selector, so a token minted for one table
+// cannot be verified or replayed against another. The child's allowlist is
+// exactly the declared names, so a selector the declare never named refuses at
+// the child, never a guessed table.
 type dbForeignStore struct {
 	client *dbClient
 	trust  DataTrust
-	table  string
 
 	mu      sync.Mutex
 	pending string
@@ -428,8 +421,8 @@ func (s *dbForeignStore) call(req dbproto.Request) (dbproto.Response, bool) {
 
 func (s *dbForeignStore) Close() error { return s.client.Close() }
 
-func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRow, Table: s.table, RowID: id})
+func (s *dbForeignStore) Row(table string, id int64) (*RowValue, bool) {
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRow, Table: table, RowID: id})
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
@@ -441,8 +434,8 @@ func (s *dbForeignStore) Row(id int64) (*RowValue, bool) {
 	return row, true
 }
 
-func (s *dbForeignStore) Rows() []*RowValue {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRows, Table: s.table})
+func (s *dbForeignStore) Rows(table string) []*RowValue {
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRows, Table: table})
 	if !ok {
 		return nil
 	}
@@ -454,23 +447,23 @@ func (s *dbForeignStore) Rows() []*RowValue {
 	return out
 }
 
-func (s *dbForeignStore) Count() int64 {
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCount, Table: s.table})
+func (s *dbForeignStore) Count(table string) int64 {
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCount, Table: table})
 	if !ok || resp.Count == nil {
 		return 0
 	}
 	return *resp.Count
 }
 
-func (s *dbForeignStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
+func (s *dbForeignStore) RowsFor(table string, sv ScopeValue, nowMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: s.table, Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: table, Scope: scope})
 	if !ok {
 		return nil
 	}
@@ -488,15 +481,15 @@ func (s *dbForeignStore) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 	return out
 }
 
-func (s *dbForeignStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
+func (s *dbForeignStore) CountFor(table string, sv ScopeValue, nowMillis int64) int64 {
 	if scopeExpiredAt(sv, nowMillis) {
 		return 0
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return 0
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCountFor, Table: s.table, Scope: scope})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpCountFor, Table: table, Scope: scope})
 	if !ok || resp.Count == nil {
 		return 0
 	}
@@ -507,15 +500,15 @@ func (s *dbForeignStore) CountFor(sv ScopeValue, nowMillis int64) int64 {
 // the SAME scopeWhere predicate as rows_for plus `created_at >= ?`, and the
 // interpreter re-applies the scopeVisible belt before returning, so the time
 // bound can never widen the scope.
-func (s *dbForeignStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
+func (s *dbForeignStore) RowsSince(table string, sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return nil
 	}
-	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsSince, Table: s.table, Scope: scope, Since: sinceMillis})
+	resp, ok := s.call(dbproto.Request{Op: dbproto.OpRowsSince, Table: table, Scope: scope, Since: sinceMillis})
 	if !ok {
 		return nil
 	}
@@ -540,15 +533,15 @@ func (s *dbForeignStore) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) 
 // the gym's takeStoreError then raises E_FOREIGN, exactly as for the row verbs.
 // A bad field is a value-shaped AggBadField, which the verb layer turns into a
 // fail-closed E_RUNTIME (never a silently skipped row).
-func (s *dbForeignStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
+func (s *dbForeignStore) AggregateFor(table string, sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
 	if scopeExpiredAt(sv, nowMillis) {
 		return 0, AggEmpty
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return 0, AggEmpty
 	}
-	resp, ok := s.call(dbproto.Request{Op: op + "_for", Table: s.table, Scope: scope, Field: field})
+	resp, ok := s.call(dbproto.Request{Op: op + "_for", Table: table, Scope: scope, Field: field})
 	if !ok {
 		return 0, AggEmpty
 	}
@@ -561,17 +554,17 @@ func (s *dbForeignStore) AggregateFor(sv ScopeValue, nowMillis int64, op, field 
 	return *resp.Value, AggValue
 }
 
-func (s *dbForeignStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
+func (s *dbForeignStore) RowFor(table string, sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
 	if scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return nil, false
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpRowFor,
-		Table: s.table,
+		Table: table,
 		Scope: scope,
 		RowID: id,
 	})
@@ -589,11 +582,11 @@ func (s *dbForeignStore) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowV
 	return row, true
 }
 
-func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
+func (s *dbForeignStore) UpdateFor(table string, sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
-	existing, ok := s.RowFor(sv, nowMillis, id)
+	existing, ok := s.RowFor(table, sv, nowMillis, id)
 	if !ok {
 		return nil, false
 	}
@@ -608,13 +601,13 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 		s.setErr(err)
 		return nil, false
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return nil, false
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpUpdateFor,
-		Table: s.table,
+		Table: table,
 		Scope: scope,
 		RowID: id,
 		Row:   fields,
@@ -638,7 +631,7 @@ func (s *dbForeignStore) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row
 // DbError.denied). The returned row is the store's stamped copy, re-checked
 // against the scopeVisible belt so a foreign bug that widened the scope cannot
 // hand back a row the scope must not see.
-func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+func (s *dbForeignStore) InsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
@@ -647,13 +640,13 @@ func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue
 		s.setErr(err)
 		return nil, false
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return nil, false
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpInsertFor,
-		Table: s.table,
+		Table: table,
 		Scope: scope,
 		Row:   fields,
 	})
@@ -671,20 +664,20 @@ func (s *dbForeignStore) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue
 	return inserted, true
 }
 
-func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
+func (s *dbForeignStore) DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false
 	}
-	if _, ok := s.RowFor(sv, nowMillis, id); !ok {
+	if _, ok := s.RowFor(table, sv, nowMillis, id); !ok {
 		return false
 	}
-	scope, ok := s.scopeWire(sv, nowMillis)
+	scope, ok := s.scopeWire(table, sv, nowMillis)
 	if !ok {
 		return false
 	}
 	resp, ok := s.call(dbproto.Request{
 		Op:    dbproto.OpDeleteFor,
-		Table: s.table,
+		Table: table,
 		Scope: scope,
 		RowID: id,
 	})
@@ -701,8 +694,8 @@ func (s *dbForeignStore) DeleteFor(sv ScopeValue, nowMillis int64, id int64) boo
 // exactly the request's Table — verifies the SAME selector the requests carry.
 // A signing failure parks a loud backend error and refuses the call: it never
 // falls back to an unauthenticated claim.
-func (s *dbForeignStore) scopeWire(sv ScopeValue, nowMillis int64) (*dbproto.Scope, bool) {
-	sc, err := scopeToWire(sv, nowMillis, s.trust, s.table)
+func (s *dbForeignStore) scopeWire(table string, sv ScopeValue, nowMillis int64) (*dbproto.Scope, bool) {
+	sc, err := scopeToWire(sv, nowMillis, s.trust, table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -831,27 +824,26 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 // confinement is the documented (and recorded) fallback.
 //
 // schema is the declared rows schema as the declare op's metadata (§3.1/§3.2),
-// nil on the pre-declare shape. It is sent AFTER the health handshake, inside
+// nil on the no-schema shape. It is sent AFTER the health handshake, inside
 // the op stream (RESOLVED §11.4 — the metadata is NOT an unauthenticated
 // channel): a child that cannot take the declared schema fails the run at
 // startup, before any body runs, never as a mysterious missing row later.
-// Declare-ONCE is the child's gate: the demo table is pre-registered, so a
-// schema naming it is refused loudly here.
+// Declare-ONCE is the child's gate: its table registry starts EMPTY (the
+// built-in demo table is gone, storage-generalization I3), so a second
+// declare of the same name is refused loudly here.
 func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int64, dbDSN string, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
-		// The not-built refusal (pack-ization increment 1): a declaration
-		// naming a non-default engine has no child in this build — the pack
-		// ships the child, so until it is built the honest state is a loud
-		// refusal naming the engine and the pack, never a silent fallback to
-		// the sqlite child (design-sqlite-postgres-spec §2, increment 1).
-		if engine := engineNameFor(decl); engine != defaultDBEngine {
-			if child := dbEngineChildren[engine]; child != "" {
-				return nil, belayerr.ForeignFailure(1, 1, decl.Name,
-					"the "+engine+" engine's child ("+child+") is not built — the pack ships it; see .redteam/design-sqlite-postgres-spec.md §2",
-					"the engine name is already legal at check; only the child is missing",
-					"map the child when it is built: --foreign "+decl.Name+"=path/to/"+child)
-			}
+		// The not-built refusal (pack-ization increment 1): an engine whose
+		// child is not in this build refuses loudly — the pack ships the
+		// child, so until it is built the honest state is a loud refusal
+		// naming the engine and the pack, never a silent fallback to another
+		// engine's child (design-sqlite-postgres-spec §2, increment 1).
+		if child := dbEngineChildren[decl.Engine]; child != "" {
+			return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+				"the "+decl.Engine+" engine's child ("+child+") is not built — the pack ships it; see .redteam/design-sqlite-postgres-spec.md §2",
+				"the engine name is already legal at check; only the child is missing",
+				"map the child when it is built: --foreign "+decl.Name+"=path/to/"+child)
 		}
 		return nil, belayerr.ForeignNoBinary(1, 1, decl.Name)
 	}
@@ -875,7 +867,7 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, seed int
 	// DSN fails loudly when none was resolved. A silent empty connect string
 	// would push a vaguer child-side failure later, and a DSN is never guessed,
 	// never defaulted, never synthesized (design-sqlite-postgres-spec §1.3).
-	if engine := engineNameFor(decl); dbEngineNeedsDSN(engine) && dbDSN == "" {
+	if engine := decl.Engine; dbEngineNeedsDSN(engine) && dbDSN == "" {
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
 			"the "+engine+" engine resolved with no connection DSN",
 			"the run and serve doors read the `postgres.dsn` secret from the unlocked .belay-secrets store before the child spawns; this refusal is the interp-side backstop",

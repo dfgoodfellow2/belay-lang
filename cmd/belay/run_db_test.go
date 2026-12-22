@@ -200,6 +200,7 @@ func TestRunDBPathEscapeConfined(t *testing.T) {
 
 foreign trusted go.sqlite
   (op: String) -> Row
+  engine: go.sqlite
 
 fn main() -> Int
 {

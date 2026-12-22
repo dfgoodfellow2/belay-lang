@@ -99,8 +99,15 @@ func TestEnvLookupAndShadowing(t *testing.T) {
 func TestRunLetAndFieldChains(t *testing.T) {
 	// M22: db.row returns Result<Row, LookupError>, so the caller dispatches to
 	// reach the row's fields. This tests binding, enum dispatch, and field
-	// chains together.
-	src := `fn main(db: DbCapability<X>, out: PrintCapability) -> String
+	// chains together. The table is declared first (I3 declare-first): the
+	// materialized-shape model has no built-in seeded table.
+	src := `rows Students {
+  name: String
+  tag: Atom
+  value: Int
+}
+
+fn main(db: DbCapability<X>, out: PrintCapability) -> String
 {
   let r = db.row(2)
   dispatch r on Result {
@@ -121,7 +128,9 @@ func TestRunLetAndFieldChains(t *testing.T) {
 	if got, want := res.val, StringValue("done"); got != want {
 		t.Fatalf("value = %s, want %s", Render(got), Render(want))
 	}
-	row, _ := NewScratchDB(3).Row(2)
+	sdb := NewScratchDB(3)
+	sdb.Materialize(declaredRowsSchemas())
+	row, _ := sdb.Row(studentsTable, 2)
 	wantName, _ := row.Fields["name"].(StringValue)
 	want := string(wantName) + "\n" + Render(row.Fields["tag"]) + "\n"
 	if res.out != want {
@@ -167,7 +176,14 @@ func TestRunPrintCaptureAndImplicitReturn(t *testing.T) {
 }
 
 func TestRunDatabaseCountAndRows(t *testing.T) {
-	count := runSource(t, `fn main(db: DbCapability<X>) -> Int
+	// I3 declare-first: the table is declared before any db verb — the
+	// materialized shape is the declared schema's table.
+	count := runSource(t, `rows Students {
+  name: String
+  value: Int
+}
+
+fn main(db: DbCapability<X>) -> Int
 {
   db.count()
 }`, 9, Options{})
@@ -178,7 +194,12 @@ func TestRunDatabaseCountAndRows(t *testing.T) {
 		t.Fatalf("count = %s, want %d", Render(count.val), ScratchRows)
 	}
 
-	rows := runSource(t, `fn main(db: DbCapability<X>) -> List<Row>
+	rows := runSource(t, `rows Students {
+  name: String
+  value: Int
+}
+
+fn main(db: DbCapability<X>) -> List<Row>
 {
   db.rows()
 }`, 9, Options{})
@@ -405,31 +426,34 @@ func TestRunEntryRejectsNonCapabilityParameter(t *testing.T) {
 func TestScratchDBDeterminism(t *testing.T) {
 	a := NewScratchDB(1)
 	b := NewScratchDB(1)
-	if a.Count() != ScratchRows || len(a.Rows()) != ScratchRows {
-		t.Fatalf("count = %d, rows = %d", a.Count(), len(a.Rows()))
+	a.Materialize(declaredRowsSchemas())
+	b.Materialize(declaredRowsSchemas())
+	if a.Count(studentsTable) != ScratchRows || len(a.Rows(studentsTable)) != ScratchRows {
+		t.Fatalf("count = %d, rows = %d", a.Count(studentsTable), len(a.Rows(studentsTable)))
 	}
 	for id := int64(1); id <= ScratchRows; id++ {
-		ra, ok := a.Row(id)
+		ra, ok := a.Row(studentsTable, id)
 		if !ok {
 			t.Fatalf("row %d missing", id)
 		}
-		rb, _ := b.Row(id)
+		rb, _ := b.Row(studentsTable, id)
 		if Render(ra) != Render(rb) {
 			t.Fatalf("row %d differs: %s vs %s", id, Render(ra), Render(rb))
 		}
 	}
-	if _, ok := a.Row(0); ok {
+	if _, ok := a.Row(studentsTable, 0); ok {
 		t.Fatal("row 0 should not exist")
 	}
-	if _, ok := a.Row(ScratchRows + 1); ok {
+	if _, ok := a.Row(studentsTable, ScratchRows+1); ok {
 		t.Fatal("row past the end should not exist")
 	}
 
 	other := NewScratchDB(2)
+	other.Materialize(declaredRowsSchemas())
 	differs := false
 	for id := int64(1); id <= ScratchRows; id++ {
-		ra, _ := a.Row(id)
-		rb, _ := other.Row(id)
+		ra, _ := a.Row(studentsTable, id)
+		rb, _ := other.Row(studentsTable, id)
 		if Render(ra) != Render(rb) {
 			differs = true
 			break

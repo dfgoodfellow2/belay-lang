@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/belay-lang/belay/authcore"
+	"github.com/belay-lang/belay/construct"
+	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -54,13 +56,50 @@ func belayDBBinary(t *testing.T) string {
 	return belayDBBin
 }
 
+// declaredRowsSchemas is the single declared `rows` schema every db fixture
+// uses: a `rows` declaration IS a table declaration (storage-generalization
+// §3.1), so the table surface — sandbox materialization AND the child's
+// declare-op seeding — comes from this schema. There is no built-in table
+// anymore; the demo permutation rides the declared table until I4 moves the
+// seed behind the scaffold boundary.
+func declaredRowsSchemas() map[string]*construct.RowsSchema {
+	return map[string]*construct.RowsSchema{
+		"Students": {
+			Name:  "Students",
+			Table: "students",
+			Fields: map[string]construct.Type{
+				"name":  {Text: "String"},
+				"tag":   {Text: "Atom"},
+				"value": {Text: "Int"},
+			},
+			Order: []string{"name", "tag", "value"},
+		},
+	}
+}
+
+// studentsTable is the table the declared Students schema materializes: the
+// selector dbTableFor resolves and the wire Table every store call carries.
+const studentsTable = "students"
+
+// declaredSandboxGym builds the sandbox-tier gym with the Students schema
+// declared: SetProgram materializes the demo-permutation table, and the db
+// verbs resolve `students` through dbTableFor's exactly-one-schema path.
+func declaredSandboxGym() *Gym {
+	g := NewGym(1, nil)
+	g.SetProgram(&Program{RowsSchemas: declaredRowsSchemas()})
+	return g
+}
+
 // sqliteGym installs the persistent SQLite foreign over a fresh temp file and
 // returns the gym plus that file's path. Enforce is off so the test does not
 // depend on Landlock availability; the path is already confined by the caller
-// in production.
+// in production. The Students schema is declared BEFORE the foreign installs,
+// so the child's declare op seeds the same demo permutation the sandbox
+// materializes — the parity differential's shared shape.
 func sqliteGym(t *testing.T, dbPath string) *Gym {
 	t.Helper()
 	g := NewGym(1, nil)
+	g.SetProgram(&Program{RowsSchemas: declaredRowsSchemas()})
 	h := &Harness{
 		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
 		Timeout:  10 * time.Second,
@@ -73,29 +112,50 @@ func sqliteGym(t *testing.T, dbPath string) *Gym {
 	return g
 }
 
-// TestDBEngineDeclSelection pins the pack-ization increment-2 selection seam:
-// the db engine is resolved from the declaration, not the literal `go.sqlite`.
-// The default path (no `engine:` clause) and an explicit `engine: go.sqlite`
-// both select the sqlite store; two engines are a refusal, never a guess.
+// TestDBEngineDeclSelection pins the ruling-6 selection seam: the engine is
+// resolved only from an explicit `engine:` clause — there is NO default
+// engine. A MAPPED db foreign with no clause refuses loudly with
+// E_ENGINE_UNDECLARED, naming the closed engine set; an UNMAPPED db-shaped
+// declaration stays inert ((nil, nil), the sandbox tier answers it). Two
+// engines are a refusal, never a guess.
 func TestDBEngineDeclSelection(t *testing.T) {
-	// Default path: no `engine:` clause anywhere → the sqlite child by name.
-	def := &Program{Foreigns: map[string]*syntax.ForeignDecl{
+	// Mapped db foreign, no `engine:` clause → the loud ruling-6 refusal.
+	// The message and hints name the foreign and the closed engine set.
+	mapped := &Program{Foreigns: map[string]*syntax.ForeignDecl{
 		"go.sqlite": {Name: "go.sqlite", Trusted: true},
 	}}
-	decl, err := def.DBEngineDecl()
-	if err != nil {
-		t.Fatalf("default DBEngineDecl: %v", err)
+	decl, err := mapped.DBEngineDecl(map[string]bool{"go.sqlite": true})
+	if err == nil {
+		t.Fatalf("mapped no-clause DBEngineDecl = %v, want E_ENGINE_UNDECLARED", decl)
 	}
-	if decl == nil || decl.Name != "go.sqlite" {
-		t.Fatalf("default engine = %v, want go.sqlite", decl)
+	if err.Code != belayerr.EEngineUndeclared {
+		t.Fatalf("mapped no-clause code = %s, want E_ENGINE_UNDECLARED", err.Code)
+	}
+	for _, want := range []string{"go.sqlite", "go.sqlite, go.postgres"} {
+		if !strings.Contains(err.Msg+"\n"+strings.Join(err.Hints, "\n"), want) {
+			t.Fatalf("E_ENGINE_UNDECLARED does not name %q: %s %v", want, err.Msg, err.Hints)
+		}
+	}
+
+	// Unmapped db-shaped foreign, no clause → inert: (nil, nil). The run
+	// without --foreign stays byte-identical to the sandbox tier.
+	unmapped := &Program{Foreigns: map[string]*syntax.ForeignDecl{
+		"go.sqlite": {Name: "go.sqlite", Trusted: true},
+	}}
+	decl, err = unmapped.DBEngineDecl(nil)
+	if err != nil {
+		t.Fatalf("unmapped no-clause DBEngineDecl: %v", err)
+	}
+	if decl != nil {
+		t.Fatalf("unmapped no-clause engine = %v, want nil", decl)
 	}
 
 	// Explicit path: a foreign naming `engine: go.sqlite` selects that
-	// declaration; it drives the same sqlite store as the default.
+	// declaration; it drives the sqlite store.
 	ex := &Program{Foreigns: map[string]*syntax.ForeignDecl{
 		"go.custom": {Name: "go.custom", Trusted: true, Engine: "go.sqlite"},
 	}}
-	decl, err = ex.DBEngineDecl()
+	decl, err = ex.DBEngineDecl(nil)
 	if err != nil {
 		t.Fatalf("explicit DBEngineDecl: %v", err)
 	}
@@ -108,7 +168,7 @@ func TestDBEngineDeclSelection(t *testing.T) {
 		"go.sqlite": {Name: "go.sqlite", Trusted: true, Engine: "go.sqlite"},
 		"go.pg":     {Name: "go.pg", Trusted: true, Engine: "go.sqlite"},
 	}}
-	if _, err := both.DBEngineDecl(); err == nil {
+	if _, err := both.DBEngineDecl(nil); err == nil {
 		t.Fatal("two engines: want a refusal")
 	}
 }
@@ -253,16 +313,22 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 }
 
 // TestDBEngineDialectPostgres pins increment 1's interp side: the dialect
-// table maps the opened engine name to its banner label, and the engine
-// resolver returns a declaration that names it (design-sqlite-postgres-spec
-// §2, increment 1).
+// table maps the opened engine name to its banner label, and the engine a
+// program resolves is exactly the declaration the `engine:` clause names
+// (design-sqlite-postgres-spec §2, increment 1) — there is no resolver that
+// renames or defaults it (ruling 6).
 func TestDBEngineDialectPostgres(t *testing.T) {
 	if got := dialectForEngine("go.postgres"); got != "postgres" {
 		t.Fatalf("dialectForEngine(go.postgres) = %q, want postgres", got)
 	}
 	decl := &syntax.ForeignDecl{Name: "go.pg", Trusted: true, Engine: "go.postgres"}
-	if got := engineNameFor(decl); got != "go.postgres" {
-		t.Fatalf("engineNameFor = %q, want go.postgres", got)
+	prog := &Program{Foreigns: map[string]*syntax.ForeignDecl{"go.pg": decl}}
+	resolved, err := prog.DBEngineDecl(map[string]bool{"go.pg": true})
+	if err != nil {
+		t.Fatalf("DBEngineDecl: %v", err)
+	}
+	if resolved != decl {
+		t.Fatalf("resolved engine = %v, want the `engine: go.postgres` declaration", resolved)
 	}
 }
 
@@ -326,6 +392,7 @@ func TestDBWireValueExactOnePointer(t *testing.T) {
 func TestSQLiteAttestedScope(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := NewGym(1, nil)
+	g.SetProgram(&Program{RowsSchemas: declaredRowsSchemas()})
 	g.SetForeignHarness(&Harness{
 		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
 		Timeout:  10 * time.Second,
@@ -393,6 +460,7 @@ func TestSQLiteRowsSinceParity(t *testing.T) {
 	s1SV := g.scopeFromPrincipal(s1)
 	now := g.nowMillis()
 	scratch := NewScratchDB(1)
+	scratch.Materialize(declaredRowsSchemas())
 
 	for _, tc := range []struct {
 		name string
@@ -401,8 +469,8 @@ func TestSQLiteRowsSinceParity(t *testing.T) {
 		{"admin", adminSV},
 		{"student", s1SV},
 	} {
-		want := scratch.RowsSince(tc.sv, now, 0)
-		got := g.db.RowsSince(tc.sv, now, 0)
+		want := scratch.RowsSince(studentsTable, tc.sv, now, 0)
+		got := g.db.RowsSince(studentsTable, tc.sv, now, 0)
 		if !sameRowIDs(want, got) {
 			t.Fatalf("%s rows_since(0): sqlite %d rows, scratch %d rows (scope pushdown diverged)",
 				tc.name, len(got), len(want))
@@ -411,17 +479,17 @@ func TestSQLiteRowsSinceParity(t *testing.T) {
 
 	// A lower bound in the future sees nothing on either tier.
 	future := time.Now().Add(365 * 24 * time.Hour).UnixMilli()
-	if n := len(g.db.RowsSince(adminSV, now, future)); n != 0 {
+	if n := len(g.db.RowsSince(studentsTable, adminSV, now, future)); n != 0 {
 		t.Fatalf("sqlite rows_since(future) = %d rows, want 0", n)
 	}
-	if n := len(scratch.RowsSince(adminSV, now, future)); n != 0 {
+	if n := len(scratch.RowsSince(studentsTable, adminSV, now, future)); n != 0 {
 		t.Fatalf("scratch rows_since(future) = %d rows, want 0", n)
 	}
 
 	// An expired scope reads nothing, time bound or not.
 	expired := adminSV
 	expired.ExpiresAt = now - 1
-	if n := len(g.db.RowsSince(expired, now, 0)); n != 0 {
+	if n := len(g.db.RowsSince(studentsTable, expired, now, 0)); n != 0 {
 		t.Fatalf("sqlite expired rows_since(0) = %d rows, want 0", n)
 	}
 }

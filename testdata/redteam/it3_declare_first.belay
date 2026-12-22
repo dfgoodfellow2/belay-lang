@@ -1,0 +1,16 @@
+module it3_declare_first exposing ()
+# Storage-arc I3 declare-first pin (risk (b)): the db verbs address a table,
+# and the table is a DECLARATION, never a guessed built-in. This program sends
+# a CRUD verb (`count_for`) while declaring no `rows` schema at all — the
+# interpreter refuses loudly (E_RUNTIME) instead of silently materializing a
+# demo table. Design ruling 6: the default is gone; a program that wants the
+# store declares its shape first (`rows Notes { title: String }`), exactly as
+# db_insert_readback.belay does.
+
+role Student
+scope Student(id: Int) for Student
+
+fn main(p: Principal<Student>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}

@@ -54,7 +54,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err := wantArgs("DbScope", method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		rows := g.db.RowsFor(sv, g.nowMillis())
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := g.db.RowsFor(table, sv, g.nowMillis())
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -71,7 +75,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err != nil {
 			return nil, err
 		}
-		rows := g.db.RowsSince(sv, g.nowMillis(), since)
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := g.db.RowsSince(table, sv, g.nowMillis(), since)
 		out := make(ListValue, len(rows))
 		for i, r := range rows {
 			out[i] = r
@@ -81,7 +89,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err := wantArgs("DbScope", method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		return IntValue(g.db.CountFor(sv, g.nowMillis())), nil
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		return IntValue(g.db.CountFor(table, sv, g.nowMillis())), nil
 	case "sum", "avg", "min", "max":
 		// IT-3: the aggregate family beside count. The scope does the proving:
 		// the row set is exactly rows()'s set, so the anti-oracle carries over
@@ -95,7 +107,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err != nil {
 			return nil, err
 		}
-		value, status := g.db.AggregateFor(sv, g.nowMillis(), method, field)
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		value, status := g.db.AggregateFor(table, sv, g.nowMillis(), method, field)
 		return aggValue(method, value, status, field, line, col)
 	case "count_by", "sum_by", "avg_by", "min_by", "max_by":
 		// The fused grouped family (IT-3 phase 2): fold each group of the
@@ -124,7 +140,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 				return nil, err
 			}
 		}
-		rows := g.db.RowsFor(sv, g.nowMillis())
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		rows := g.db.RowsFor(table, sv, g.nowMillis())
 		groups, bad, status := groupScopedRows(rows, op, group, valueField)
 		return groupValue(method, groups, bad, status, line, col)
 	case "row":
@@ -135,7 +155,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err != nil {
 			return nil, err
 		}
-		row, ok := g.db.RowFor(sv, g.nowMillis(), id)
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		row, ok := g.db.RowFor(table, sv, g.nowMillis(), id)
 		if !ok {
 			return resultErr("missing"), nil
 		}
@@ -152,7 +176,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if !ok {
 			return nil, argTypeErr("DbScope", method, 1, args[1], "Row", line, col)
 		}
-		updated, ok := g.db.UpdateFor(sv, g.nowMillis(), id, row)
+		table, terr := in.gym.dbTableFor(tableBound(sv, row), line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		updated, ok := g.db.UpdateFor(table, sv, g.nowMillis(), id, row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -165,7 +193,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if !ok {
 			return nil, argTypeErr("DbScope", method, 0, args[0], "Row", line, col)
 		}
-		inserted, ok := g.db.InsertFor(sv, g.nowMillis(), row)
+		table, terr := in.gym.dbTableFor(tableBound(sv, row), line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		inserted, ok := g.db.InsertFor(table, sv, g.nowMillis(), row)
 		if !ok {
 			return resultErrDb("denied"), nil
 		}
@@ -178,7 +210,11 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 		if err != nil {
 			return nil, err
 		}
-		if !g.db.DeleteFor(sv, g.nowMillis(), id) {
+		table, terr := in.gym.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		if !g.db.DeleteFor(table, sv, g.nowMillis(), id) {
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(UnitValue{}), nil
@@ -192,6 +228,21 @@ func (in *Interp) dispatchScopeInner(sv ScopeValue, method string, args []Value,
 	return nil, belayerr.Runtime(line, col,
 		"`DbScope` has no method `"+method+"`",
 		"available: rows, row(id), count, sum(field), avg(field), min(field), max(field), count_by(group), sum_by(group, field), avg_by(group, field), min_by(group, field), max_by(group, field), insert(row), update(id, row), delete(id), narrow")
+}
+
+// tableBound merges a row literal's table tag into a scope selector
+// (storage-generalization I3): a row built through `Notes(...)` carries its
+// declared table, and the verb addresses exactly that table — validated
+// declared by the gym's dbTableFor. A hand-built row carries no tag, so the
+// scope's own binding is left in place and the resolution falls back to the
+// ordinary rule (the bound table, or the single declared schema).
+func tableBound(sv ScopeValue, row *RowValue) ScopeValue {
+	if row != nil && row.Table != "" {
+		sel := sv
+		sel.Table = strings.ToLower(row.Table)
+		return sel
+	}
+	return sv
 }
 
 // aggFieldArg reads the atom field selector of an aggregate verb. `sum(.amount)`

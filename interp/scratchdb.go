@@ -1,38 +1,104 @@
 package interp
 
-// ScratchDB is the gym's synthetic database: a fixed number of rows whose every
-// value is a pure function of (seed, id, field). Same seed means identical rows
-// on every platform and every run; a different seed means different values.
+// ScratchDB is the gym's synthetic database, table-parameterized
+// (storage-generalization I3): it materializes exactly the tables the
+// program's `rows` schemas declare, keyed by the lowercased table name. A
+// program with no declared schema has NO tables — no rows, no seeded
+// `students` — and a db verb on it refuses declare-first at the verb layer
+// (the gym's dbTableFor), never a guessed built-in table.
 //
-// M36b adds the deterministic OWNERSHIP map the IDOR fixtures exercise. The map
-// is fixed by id (not seed-derived), so two runs with different seeds still
-// agree on who owns row 5. Rows 1-4 belong to s1 (org sch1), 5-8 to s2
-// (org sch1), and 9-10 to s2 (org sch2); an admin scope sees all rows.
-// The `owner` and `org` fields are pinned keys, not user-visible columns a
-// scoped update may change (the provider guard is the write path).
+// Every materialized table carries the same deterministic demo permutation the
+// sandbox has always answered (the I1 preserved decision: the seed rides
+// declared tables until I4 moves it behind the scaffold boundary). Every value
+// is a pure function of (seed, id, field), so the same seed is byte-identical
+// across platforms and every run; a different seed means different values.
+// This seed is a DETERMINISM-ONLY TEST FIXTURE, not a contract: I4 replaces it
+// with scaffold-owned seed inserts executed through the real identity/write
+// path (ruling 5).
+//
+// M36b's deterministic OWNERSHIP map is unchanged. The map is fixed by id (not
+// seed-derived), so two runs with different seeds still agree on who owns row
+// 5. Rows 1-4 belong to s1 (org sch1), 5-8 to s2 (org sch1), and 9-10 to s2
+// (org sch2); an admin scope sees all rows. The `owner` and `org` fields are
+// pinned keys, not user-visible columns a scoped update may change (the
+// provider guard is the write path).
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/belay-lang/belay/construct"
+)
+
+// ScratchRows is the number of rows in the demo seed each materialized table
+// starts with (until I4 the seed rides declared tables). row(id) accepts ids
+// in [1, ScratchRows]; count() reports this value for a fresh table.
+const ScratchRows = 10
+
+// ScratchDB is the gym's synthetic database: a map from the lowercased table
+// name to that table's deterministic row state.
 type ScratchDB struct {
-	seed  uint64
+	seed   uint64
+	tables map[string]*scratchTable
+}
+
+// scratchTable is one materialized table's state: the seeded demo permutation
+// (reproducible from seed and id) plus the small mutation overlay — the seeded
+// value is always reproducible, and a scoped write records a delta here.
+type scratchTable struct {
 	count int64
-	// deleted and overrides are the small mutation overlay: the seeded value is
+	// deleted and overrides are the mutation overlay: the seeded value is
 	// always reproducible, and a scoped write records a delta here.
 	deleted   map[int64]bool
 	overrides map[int64]*RowValue
-	// createdAt is the store-maintained creation stamp (R2), keyed by row id. The
-	// gym's ScratchDB is deterministic, so the stamp is a fixed logical spread
-	// from demoEpoch (never wall time): rows 1..N are created 20 days apart,
-	// newest first, so a lookback window selects a stable prefix.
+	// createdAt is the store-maintained creation stamp (R2), keyed by row id.
+	// The gym's ScratchDB is deterministic, so the stamp is a fixed logical
+	// spread from demoEpoch (never wall time): rows 1..N are created 20 days
+	// apart, newest first, so a lookback window selects a stable prefix.
 	createdAt map[int64]int64
 }
 
-// ScratchRows is the number of rows in the demo database. row(id) accepts ids
-// in [1, ScratchRows]; count() reports this value.
-const ScratchRows = 10
-
-// NewScratchDB builds the deterministic row set for seed. The rows are
-// generated eagerly so determinism does not depend on evaluation order.
+// NewScratchDB builds an EMPTY synthetic database for seed: no tables, no
+// rows. The declared schemas materialize at SetProgram (Materialize); the
+// determinism-only fixture tables materialize explicitly (DemoTable) in the
+// tests that pin the seeded permutation.
 func NewScratchDB(seed int64) *ScratchDB {
-	d := &ScratchDB{
-		seed:      uint64(seed),
+	return &ScratchDB{
+		seed:   uint64(seed),
+		tables: make(map[string]*scratchTable),
+	}
+}
+
+// Materialize creates one seeded table per declared `rows` schema
+// (storage-generalization §3.1: a `rows` declaration IS a table declaration).
+// The gym calls it when the run's program is installed, before any body runs.
+// An already-materialized name is left alone (idempotent, declare-ONCE in
+// spirit). The table name is the schema's name lowercased, exactly the
+// selector the child allowlist derives.
+func (d *ScratchDB) Materialize(schemas map[string]*construct.RowsSchema) {
+	names := make([]string, 0, len(schemas))
+	for name := range schemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		d.materialize(strings.ToLower(name))
+	}
+}
+
+// DemoTable materializes one demo-seeded table: the determinism-only test
+// fixture the storage arc keeps until I4 moves the seed behind the scaffold
+// boundary (ruling 5). Tests pin the permutation through it; production runs
+// materialize only declared schemas (Materialize).
+func (d *ScratchDB) DemoTable(name string) { d.materialize(strings.ToLower(name)) }
+
+// materialize creates the table when absent, seeded with the demo
+// permutation.
+func (d *ScratchDB) materialize(name string) {
+	if _, ok := d.tables[name]; ok {
+		return
+	}
+	t := &scratchTable{
 		count:     ScratchRows,
 		deleted:   make(map[int64]bool),
 		overrides: make(map[int64]*RowValue),
@@ -44,17 +110,17 @@ func NewScratchDB(seed int64) *ScratchDB {
 	const dayMillis = int64(24 * 60 * 60 * 1000)
 	base := demoEpoch.UnixMilli()
 	for id := int64(1); id <= ScratchRows; id++ {
-		d.createdAt[id] = base - (id-1)*20*dayMillis
+		t.createdAt[id] = base - (id-1)*20*dayMillis
 	}
-	return d
+	d.tables[name] = t
 }
 
-var scratchNames = []string{
-	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
-	"Grace", "Hopper", "Lovelace", "Noether", "Ritchie", "Turing",
+// table returns the named table's state, or nil when it was never
+// materialized (the store then answers empty — the verb layer has already
+// refused an undeclared table, so nil is the belt, not the gate).
+func (d *ScratchDB) table(name string) *scratchTable {
+	return d.tables[name]
 }
-
-var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
 // OwnerOrg returns the fixed owner and org for a row id. It is the
 // deterministic IDOR map: s1 owns 1-4, s2 owns 5-10, org sch1 covers 1-8,
@@ -71,11 +137,15 @@ func OwnerOrg(id int64) (owner, org string) {
 	return "", ""
 }
 
-// Count returns the number of live rows.
-func (d *ScratchDB) Count() int64 {
+// Count returns the number of live rows in the table.
+func (d *ScratchDB) Count(table string) int64 {
+	t := d.table(table)
+	if t == nil {
+		return 0
+	}
 	var n int64
-	for id := int64(1); id <= d.count; id++ {
-		if !d.deleted[id] {
+	for id := int64(1); id <= t.count; id++ {
+		if !t.deleted[id] {
 			n++
 		}
 	}
@@ -90,36 +160,51 @@ func (d *ScratchDB) Count() int64 {
 // table, and the store must never be able to mutate a value the caller still
 // holds. The same rule applies to the freshly generated base row so every path
 // through this method has one shape. See docs/MEMORY-AUDIT.md.
-func (d *ScratchDB) Row(id int64) (*RowValue, bool) {
-	if d.deleted[id] {
+func (d *ScratchDB) Row(table string, id int64) (*RowValue, bool) {
+	t := d.table(table)
+	if t == nil {
 		return nil, false
 	}
-	if row, ok := d.overrides[id]; ok {
+	if t.deleted[id] {
+		return nil, false
+	}
+	if row, ok := t.overrides[id]; ok {
 		return cloneRow(row), true
 	}
-	if id < 1 || id > d.count {
+	if id < 1 || id > t.count {
 		return nil, false
 	}
+	return cloneRow(d.seedRow(d.seed, id)), true
+}
+
+// seedRow builds one demo row for (seed, id): the splitmix64 permutation, the
+// same shapes the sqlite child's initSchema seeds (until I4 the seed rides
+// declared tables on every engine).
+func (d *ScratchDB) seedRow(seed uint64, id int64) *RowValue {
 	n := uint64(id)
-	name := scratchNames[(mix(d.seed^n^0x6e616d65)>>33)%uint64(len(scratchNames))]
-	tag := scratchTags[(mix(d.seed^n^0x746167)>>33)%uint64(len(scratchTags))]
-	value := int64(mix(d.seed^n^0x76616c75) % 1000)
+	name := scratchNames[(mix(seed^n^0x6e616d65)>>33)%uint64(len(scratchNames))]
+	tag := scratchTags[(mix(seed^n^0x746167)>>33)%uint64(len(scratchTags))]
+	value := int64(mix(seed^n^0x76616c75) % 1000)
 	owner, org := OwnerOrg(id)
-	return cloneRow(&RowValue{Fields: map[string]Value{
+	return &RowValue{Fields: map[string]Value{
 		"id":    IntValue(id),
 		"name":  StringValue(name),
 		"tag":   AtomValue(tag),
 		"value": IntValue(value),
 		"owner": AtomValue("." + owner),
 		"org":   AtomValue("." + org),
-	}}), true
+	}}
 }
 
-// Rows returns every live row in id order.
-func (d *ScratchDB) Rows() []*RowValue {
-	out := make([]*RowValue, 0, d.count)
-	for id := int64(1); id <= d.count; id++ {
-		row, ok := d.Row(id)
+// Rows returns every live row of the table in id order.
+func (d *ScratchDB) Rows(table string) []*RowValue {
+	t := d.table(table)
+	if t == nil {
+		return []*RowValue{}
+	}
+	out := make([]*RowValue, 0, t.count)
+	for id := int64(1); id <= t.count; id++ {
+		row, ok := d.Row(table, id)
 		if !ok {
 			continue
 		}
@@ -142,11 +227,15 @@ func (d *ScratchDB) Rows() []*RowValue {
 // This is the named retention site from the aliasing correction; it must hold
 // before any region exists, because the overlay outlives the program's
 // statement.
-func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
-	if id < 1 || id > d.count || d.deleted[id] {
+func (d *ScratchDB) Update(table string, id int64, row *RowValue) (*RowValue, bool) {
+	t := d.table(table)
+	if t == nil {
 		return nil, false
 	}
-	base, ok := d.Row(id)
+	if id < 1 || id > t.count || t.deleted[id] {
+		return nil, false
+	}
+	base, ok := d.Row(table, id)
 	if !ok {
 		return nil, false
 	}
@@ -170,28 +259,32 @@ func (d *ScratchDB) Update(id int64, row *RowValue) (*RowValue, bool) {
 		merged[k] = cloneValue(v)
 	}
 	stored := &RowValue{Fields: merged}
-	d.overrides[id] = stored
+	t.overrides[id] = stored
 	return cloneRow(stored), true
 }
 
-// Delete removes a row from the live set.
-func (d *ScratchDB) Delete(id int64) bool {
-	if id < 1 || id > d.count || d.deleted[id] {
+// Delete removes a row from the table's live set.
+func (d *ScratchDB) Delete(table string, id int64) bool {
+	t := d.table(table)
+	if t == nil {
 		return false
 	}
-	d.deleted[id] = true
-	delete(d.overrides, id)
+	if id < 1 || id > t.count || t.deleted[id] {
+		return false
+	}
+	t.deleted[id] = true
+	delete(t.overrides, id)
 	return true
 }
 
 // RowsFor returns the rows a scope may see, in id order. It implements the
 // RowStore seam: expiry and the owner/org filter live here so every backend
 // answers the scoped verbs identically.
-func (d *ScratchDB) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
+func (d *ScratchDB) RowsFor(table string, sv ScopeValue, nowMillis int64) []*RowValue {
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
-	all := d.Rows()
+	all := d.Rows(table)
 	out := make([]*RowValue, 0, len(all))
 	for _, row := range all {
 		if scopeVisible(sv, row) {
@@ -202,22 +295,22 @@ func (d *ScratchDB) RowsFor(sv ScopeValue, nowMillis int64) []*RowValue {
 }
 
 // CountFor returns the number of rows a scope may see.
-func (d *ScratchDB) CountFor(sv ScopeValue, nowMillis int64) int64 {
-	return int64(len(d.RowsFor(sv, nowMillis)))
+func (d *ScratchDB) CountFor(table string, sv ScopeValue, nowMillis int64) int64 {
+	return int64(len(d.RowsFor(table, sv, nowMillis)))
 }
 
 // RowsSince returns the scope's visible rows whose store-stamped created_at is
 // >= sinceMillis (R2). It is RowsFor's set with one lower time bound, so the
 // scope predicate (owner/org/expiry) is preserved exactly.
-func (d *ScratchDB) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
-	rows := d.RowsFor(sv, nowMillis)
+func (d *ScratchDB) RowsSince(table string, sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
+	rows := d.RowsFor(table, sv, nowMillis)
 	out := make([]*RowValue, 0, len(rows))
 	for _, row := range rows {
-		id, ok := row.Fields["id"].(IntValue)
+		id, ok := rowInt(row, "id")
 		if !ok {
 			continue
 		}
-		if d.createdAt[int64(id)] >= sinceMillis {
+		if t := d.table(table); t != nil && t.createdAt[int64(id)] >= sinceMillis {
 			out = append(out, row)
 		}
 	}
@@ -229,8 +322,8 @@ func (d *ScratchDB) RowsSince(sv ScopeValue, nowMillis, sinceMillis int64) []*Ro
 // after its scoped query. The sum wraps like List.sum (uint64 accumulation),
 // `avg` truncates toward zero, and an empty scope is AggEmpty. A row without an
 // Int field is AggBadField: the fold never skips it.
-func (d *ScratchDB) AggregateFor(sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
-	return foldScopedRows(d.RowsFor(sv, nowMillis), op, field)
+func (d *ScratchDB) AggregateFor(table string, sv ScopeValue, nowMillis int64, op, field string) (int64, AggStatus) {
+	return foldScopedRows(d.RowsFor(table, sv, nowMillis), op, field)
 }
 
 // foldScopedRows is the shared in-memory aggregate fold. It returns AggEmpty
@@ -265,11 +358,11 @@ func foldScopedRows(rows []*RowValue, op, field string) (int64, AggStatus) {
 
 // RowFor returns one in-scope row, or false. Out-of-range, out-of-scope,
 // expired, and deleted are deliberately the same answer.
-func (d *ScratchDB) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
+func (d *ScratchDB) RowFor(table string, sv ScopeValue, nowMillis int64, id int64) (*RowValue, bool) {
 	if scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
-	for _, row := range d.RowsFor(sv, nowMillis) {
+	for _, row := range d.RowsFor(table, sv, nowMillis) {
 		if rowID, ok := rowInt(row, "id"); ok && rowID == id {
 			return row, true
 		}
@@ -280,14 +373,14 @@ func (d *ScratchDB) RowFor(sv ScopeValue, nowMillis int64, id int64) (*RowValue,
 // UpdateFor merges an in-scope row's named fields into the stored row. A read
 // scope, an expired scope, an out-of-scope id, or an identity-column change
 // returns false.
-func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
+func (d *ScratchDB) UpdateFor(table string, sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
-	if _, ok := d.RowFor(sv, nowMillis, id); !ok {
+	if _, ok := d.RowFor(table, sv, nowMillis, id); !ok {
 		return nil, false
 	}
-	return d.Update(id, row)
+	return d.Update(table, id, row)
 }
 
 // InsertFor adds a NEW row owned by the scope's identity. The store stamps the
@@ -300,12 +393,16 @@ func (d *ScratchDB) UpdateFor(sv ScopeValue, nowMillis int64, id int64, row *Row
 // created_at is stamped at demoEpoch so a `rows_since` lookback includes the
 // new row (R2): the store's logical clock is demoEpoch + request steps, and a
 // just-inserted row must be visible to a zero-offset lookback.
-func (d *ScratchDB) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
-	d.count++
-	newID := d.count
+	t := d.table(table)
+	if t == nil {
+		return nil, false
+	}
+	t.count++
+	newID := t.count
 	stored := &RowValue{Fields: make(map[string]Value, len(row.Fields))}
 	for k, v := range row.Fields {
 		stored.Fields[k] = cloneValue(v)
@@ -313,21 +410,28 @@ func (d *ScratchDB) InsertFor(sv ScopeValue, nowMillis int64, row *RowValue) (*R
 	stored.Fields["owner"] = AtomValue("." + sv.User)
 	stored.Fields["org"] = AtomValue("." + sv.Org)
 	stored.Fields["id"] = IntValue(newID)
-	d.overrides[newID] = stored
-	d.createdAt[newID] = demoEpoch.UnixMilli()
+	t.overrides[newID] = stored
+	t.createdAt[newID] = demoEpoch.UnixMilli()
 	return cloneRow(stored), true
 }
 
 // DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
-func (d *ScratchDB) DeleteFor(sv ScopeValue, nowMillis int64, id int64) bool {
+func (d *ScratchDB) DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false
 	}
-	if _, ok := d.RowFor(sv, nowMillis, id); !ok {
+	if _, ok := d.RowFor(table, sv, nowMillis, id); !ok {
 		return false
 	}
-	return d.Delete(id)
+	return d.Delete(table, id)
 }
+
+var scratchNames = []string{
+	"Ada", "Babbage", "Curie", "Dijkstra", "Euler", "Feynman",
+	"Grace", "Hopper", "Lovelace", "Noether", "Ritchie", "Turing",
+}
+
+var scratchTags = []string{".alpha", ".beta", ".gamma", ".delta"}
 
 // mix is the splitmix64 finalizer. It is a fixed integer permutation, so row
 // generation is deterministic across platforms and Go versions; no library RNG

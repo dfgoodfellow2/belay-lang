@@ -13,7 +13,7 @@ import (
 // a read principal is denied, a write principal's insert returns the stamped
 // row with a fresh id, and rows_for sees it.
 func TestScopedInsertStampsIdentityAndRowsForSeesIt(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 

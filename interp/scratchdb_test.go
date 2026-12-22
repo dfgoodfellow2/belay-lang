@@ -7,13 +7,14 @@ import "testing"
 // mention (the old whole-row replace dropped tag/value).
 func TestScratchDBUpdateMergesPartialRow(t *testing.T) {
 	d := NewScratchDB(1)
-	before, ok := d.Row(1)
+	d.Materialize(declaredRowsSchemas())
+	before, ok := d.Row(studentsTable, 1)
 	if !ok {
 		t.Fatal("seed row 1 is missing")
 	}
 	tag, value := before.Fields["tag"], before.Fields["value"]
 
-	got, ok := d.Update(1, &RowValue{Fields: map[string]Value{
+	got, ok := d.Update(studentsTable, 1, &RowValue{Fields: map[string]Value{
 		"name": StringValue("Renamed"),
 	}})
 	if !ok {
@@ -39,12 +40,13 @@ func TestScratchDBUpdateMergesPartialRow(t *testing.T) {
 // scoped seam the routes use.
 func TestScratchDBUpdateForMergesPartialRow(t *testing.T) {
 	d := NewScratchDB(1)
+	d.Materialize(declaredRowsSchemas())
 	sv := ScopeValue{Scope: "Student", User: "s1", Write: true}
-	before, ok := d.RowFor(sv, 0, 1)
+	before, ok := d.RowFor(studentsTable, sv, 0, 1)
 	if !ok {
 		t.Fatal("s1 cannot read its own row 1")
 	}
-	got, ok := d.UpdateFor(sv, 0, 1, &RowValue{Fields: map[string]Value{
+	got, ok := d.UpdateFor(studentsTable, sv, 0, 1, &RowValue{Fields: map[string]Value{
 		"name": StringValue("Scoped"),
 	}})
 	if !ok {
@@ -64,12 +66,13 @@ func TestScratchDBUpdateForMergesPartialRow(t *testing.T) {
 // (a shallow map copy would still share the element slice).
 func TestScratchDBUpdateCopiesProgramRow(t *testing.T) {
 	d := NewScratchDB(1)
+	d.Materialize(declaredRowsSchemas())
 	programTags := ListValue{StringValue("first")}
 	programRow := &RowValue{Fields: map[string]Value{
 		"name": StringValue("Program"),
 		"tags": programTags,
 	}}
-	got, ok := d.Update(1, programRow)
+	got, ok := d.Update(studentsTable, 1, programRow)
 	if !ok {
 		t.Fatal("Update returned false")
 	}
@@ -78,7 +81,7 @@ func TestScratchDBUpdateCopiesProgramRow(t *testing.T) {
 	programRow.Fields["name"] = StringValue("Mutated")
 	programTags[0] = StringValue("mutated")
 
-	stored, ok := d.Row(1)
+	stored, ok := d.Row(studentsTable, 1)
 	if !ok {
 		t.Fatal("row 1 disappeared after Update")
 	}
@@ -93,7 +96,7 @@ func TestScratchDBUpdateCopiesProgramRow(t *testing.T) {
 	// The returned row is a second copy: mutating it must not reach the store.
 	got.Fields["name"] = StringValue("Returned")
 	got.Fields["tags"].(ListValue)[0] = StringValue("returned")
-	again, _ := d.Row(1)
+	again, _ := d.Row(studentsTable, 1)
 	if name := again.Fields["name"]; name != StringValue("Program") {
 		t.Fatalf("store name = %v after mutating the returned row, want Program", name)
 	}
@@ -107,7 +110,8 @@ func TestScratchDBUpdateCopiesProgramRow(t *testing.T) {
 // read) cannot rewrite a row the caller is still holding.
 func TestScratchDBRowCopiesOut(t *testing.T) {
 	d := NewScratchDB(1)
-	first, ok := d.Row(1)
+	d.Materialize(declaredRowsSchemas())
+	first, ok := d.Row(studentsTable, 1)
 	if !ok {
 		t.Fatal("seed row 1 is missing")
 	}
@@ -115,13 +119,13 @@ func TestScratchDBRowCopiesOut(t *testing.T) {
 
 	// Mutate the program's copy; a later read must still see the seeded value.
 	first.Fields["name"] = StringValue("ProgramMutation")
-	second, _ := d.Row(1)
+	second, _ := d.Row(studentsTable, 1)
 	if second.Fields["name"] != original {
 		t.Fatalf("read after program mutation = %v, want %v", second.Fields["name"], original)
 	}
 
 	// Change the store; the row the program still holds must not change.
-	if _, ok := d.Update(1, &RowValue{Fields: map[string]Value{"name": StringValue("StoredMutation")}}); !ok {
+	if _, ok := d.Update(studentsTable, 1, &RowValue{Fields: map[string]Value{"name": StringValue("StoredMutation")}}); !ok {
 		t.Fatal("Update returned false")
 	}
 	if first.Fields["name"] != StringValue("ProgramMutation") {
@@ -132,12 +136,12 @@ func TestScratchDBRowCopiesOut(t *testing.T) {
 	}
 
 	// The override path has the same copy-out rule.
-	third, _ := d.Row(1)
+	third, _ := d.Row(studentsTable, 1)
 	if third.Fields["name"] != StringValue("StoredMutation") {
 		t.Fatalf("override read = %v, want StoredMutation", third.Fields["name"])
 	}
 	third.Fields["name"] = StringValue("MutatedOverrideCopy")
-	fourth, _ := d.Row(1)
+	fourth, _ := d.Row(studentsTable, 1)
 	if fourth.Fields["name"] != StringValue("StoredMutation") {
 		t.Fatalf("override read after mutating a copy = %v, want StoredMutation", fourth.Fields["name"])
 	}
@@ -147,13 +151,14 @@ func TestScratchDBRowCopiesOut(t *testing.T) {
 // receives is independent of both the overlay and the rows handed out earlier.
 func TestScratchDBRowsForCopiesOut(t *testing.T) {
 	d := NewScratchDB(1)
+	d.Materialize(declaredRowsSchemas())
 	sv := ScopeValue{Scope: "Admin"}
-	rows := d.RowsFor(sv, 0)
+	rows := d.RowsFor(studentsTable, sv, 0)
 	if len(rows) != ScratchRows {
 		t.Fatalf("RowsFor returned %d rows, want %d", len(rows), ScratchRows)
 	}
 	rows[0].Fields["name"] = StringValue("Hijacked")
-	again := d.RowsFor(sv, 0)
+	again := d.RowsFor(studentsTable, sv, 0)
 	if again[0].Fields["name"] == StringValue("Hijacked") {
 		t.Fatal("RowsFor handed out a pointer into store state")
 	}

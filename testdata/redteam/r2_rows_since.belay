@@ -3,6 +3,12 @@ module r2_rows_since exposing ()
 # created_at is the store's own clock (logical in the gym, wall in the sqlite
 # foreign). The scope predicate is preserved: a Student sees only its own rows
 # at/after t; an Admin sees every row at/after t.
+#
+# I3 declare-first: the seeded shape rides this declared table — the 10-row demo
+# spread (rows 1-5 inside the 90-day window) reproduces the committed stdout.
+rows Students {
+  value: Int
+}
 
 role Student
 role Admin

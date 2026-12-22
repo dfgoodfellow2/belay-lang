@@ -74,20 +74,20 @@ func TestListReductions(t *testing.T) {
 // the whole table; an admin sees all ten. The scratch fold is the reference the
 // SQLite foreign must agree with.
 func TestScopedAggregatesOwnerCorrect(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
 	wantS1, wantAdmin := int64(0), int64(0)
-	for _, row := range g.db.RowsFor(g.scopeFromPrincipal(s1), g.nowMillis()) {
+	for _, row := range g.db.RowsFor(studentsTable, g.scopeFromPrincipal(s1), g.nowMillis()) {
 		n, ok := rowInt(row, "value")
 		if !ok {
 			t.Fatalf("seed row lost its Int value field")
 		}
 		wantS1 += n
 	}
-	for _, row := range g.db.RowsFor(g.scopeFromPrincipal(admin), g.nowMillis()) {
+	for _, row := range g.db.RowsFor(studentsTable, g.scopeFromPrincipal(admin), g.nowMillis()) {
 		n, _ := rowInt(row, "value")
 		wantAdmin += n
 	}
@@ -112,7 +112,7 @@ func TestScopedAggregatesOwnerCorrect(t *testing.T) {
 // in the set, so it cannot influence the sum. s1's sum must exclude row 5 (s2's)
 // and the whole sch2 tail.
 func TestScopedAggregateAntiOracle(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s2 := bindPrincipal(t, g, "other@demo.belay")
@@ -147,20 +147,21 @@ func TestSQLiteAggregateParity(t *testing.T) {
 			g := sqliteGym(t, dbPath)
 			defer g.Close()
 			scratch := NewScratchDB(1)
+			scratch.Materialize(declaredRowsSchemas())
 			p := bindPrincipal(t, g, email)
 			sv := g.scopeFromPrincipal(p)
 			for _, op := range []string{"sum", "avg", "min", "max"} {
-				got, gs := g.db.AggregateFor(sv, g.nowMillis(), op, "value")
-				want, ws := scratch.AggregateFor(sv, g.nowMillis(), op, "value")
+				got, gs := g.db.AggregateFor(studentsTable, sv, g.nowMillis(), op, "value")
+				want, ws := scratch.AggregateFor(studentsTable, sv, g.nowMillis(), op, "value")
 				if gs != ws || got != want {
 					t.Fatalf("%s(.value): sqlite (%d,%v) != scratch (%d,%v)", op, got, gs, want, ws)
 				}
 			}
-			if _, s := g.db.AggregateFor(sv, g.nowMillis(), "sum", "name"); s != AggBadField {
+			if _, s := g.db.AggregateFor(studentsTable, sv, g.nowMillis(), "sum", "name"); s != AggBadField {
 				t.Fatalf("sqlite sum(.name) status = %v, want AggBadField", s)
 			}
 			expired := PrincipalValue{Role: "Student", User: p.User, ExpiresAt: 1}
-			if _, s := g.db.AggregateFor(g.scopeFromPrincipal(expired), g.nowMillis(), "avg", "value"); s != AggEmpty {
+			if _, s := g.db.AggregateFor(studentsTable, g.scopeFromPrincipal(expired), g.nowMillis(), "avg", "value"); s != AggEmpty {
 				t.Fatalf("sqlite avg(expired) status = %v, want AggEmpty", s)
 			}
 		})
@@ -171,7 +172,7 @@ func TestSQLiteAggregateParity(t *testing.T) {
 // layer: an expired scope sees nothing, so sum is 0 and avg/min/max are
 // Result.err(LookupError.empty). No sentinel, no denial.
 func TestScopedAggregateEmptySet(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
 
@@ -197,7 +198,7 @@ func TestScopedAggregateEmptySet(t *testing.T) {
 // non-Int field (here the String `name`) is E_RUNTIME, never a silently skipped
 // row and never a wrong number (Q5's runtime face).
 func TestScopedAggregateBadFieldFailsClosed(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
@@ -218,7 +219,7 @@ func TestScopedAggregateBadFieldFailsClosed(t *testing.T) {
 // is the scope doing the proving; there is no separate scope argument. The
 // `_for` one-shot and the receiver agree exactly.
 func TestScopeReceiverAggregates(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	sv := g.scopeFromPrincipal(s1)
@@ -273,7 +274,7 @@ func TestAggregateDeterministic(t *testing.T) {
 // groups are exactly the rows the scope already admits. s1 owns only sch1 rows;
 // admin sees both orgs. Keys are sorted, so the rendered map is stable.
 func TestGroupedAggregatesOwnerCorrect(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s2 := bindPrincipal(t, g, "other@demo.belay")
@@ -305,13 +306,13 @@ func TestGroupedAggregatesOwnerCorrect(t *testing.T) {
 // in the set, so it cannot influence any group. s1's grouped sum equals the
 // manual fold of s1's own rows and never contains a sch2 key.
 func TestGroupedAggregateAntiOracle(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	sv := g.scopeFromPrincipal(s1)
 
 	var want int64
-	for _, row := range g.db.RowsFor(sv, g.nowMillis()) {
+	for _, row := range g.db.RowsFor(studentsTable, sv, g.nowMillis()) {
 		n, ok := rowInt(row, "value")
 		if !ok {
 			t.Fatalf("seed row lost its Int value field")
@@ -334,7 +335,7 @@ func TestGroupedAggregateAntiOracle(t *testing.T) {
 // TestGroupedAggregateEmptySet pins the honest empty case: an expired scope sees
 // nothing, so every grouped verb returns an empty Map, never a sentinel.
 func TestGroupedAggregateEmptySet(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
 
@@ -375,7 +376,7 @@ func TestGroupedAvgTruncatesPerGroup(t *testing.T) {
 // TestGroupedAggregateSortedKeys pins the determinism thesis: map keys are
 // sorted lexicographically, not insertion- or hash-ordered.
 func TestGroupedAggregateSortedKeys(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
@@ -399,7 +400,7 @@ func TestGroupedAggregateSortedKeys(t *testing.T) {
 // TestGroupedAggregateOneShotMatchesScope pins the receiver/one-shot agreement:
 // `s.count_by(g)` and `db.count_by_for(p, g)` are the same fold of the same set.
 func TestGroupedAggregateOneShotMatchesScope(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	sv := g.scopeFromPrincipal(s1)
@@ -429,7 +430,7 @@ func TestGroupedAggregateOneShotMatchesScope(t *testing.T) {
 // grouped family: a non-Int value field and a non-key group field are
 // E_RUNTIME, never a skipped row or a stringified Int.
 func TestGroupedAggregateBadFieldFailsClosed(t *testing.T) {
-	g := NewGym(1, nil)
+	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
