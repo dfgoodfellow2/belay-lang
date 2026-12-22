@@ -321,7 +321,7 @@ In-repo: [docs/GRAMMAR.md § Ambiguities resolved while implementing M1 surface 
 
 Cited at:
 
-- `docs/AGENT-INDEX.md`: 44
+- `docs/AGENT-INDEX.md`: 47
 - `docs/GRAMMAR.md`: 1568, 1879, 1883, 1889, 1892, 1897, 1901, 1904, 1907, 1938, 1942, 1944, 1953, 1961, 1964
 - `docs/HISTORY.md`: 3, 310, 1980, 2553, 3973
 - `interp/arena_test.go`: 138

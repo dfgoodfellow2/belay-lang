@@ -15,6 +15,7 @@ This is the **router**. It does not teach; it tells a lane which block to read f
 | db / pack work | discipline, db, packs, current |
 | red-team | discipline, redteam, gates, current |
 | release / projection | discipline, projection, gates, current |
+| map / tree-surface | discipline, map, gates, current |
 | new-agent onboarding | discipline, current — then the tour and the golden path |
 
 ## Blocks
@@ -30,12 +31,14 @@ This is the **router**. It does not teach; it tells a lane which block to read f
 - [redteam](agent/blocks/redteam.md): The method — probes → findings → fixtures — the severity policy, AUDITS.md, the scrub-gate identity rules.
 - [site](agent/blocks/site.md): Sitegen in-repo, the gates in the suite, the llms.txt emission, Pages/deploy.
 - [projection](agent/blocks/projection.md): The two-repo model, refilter + project-public, the identity ruling, the standing invariant.
+- [map](agent/blocks/map.md): The ranked repo map — the door-rule seed, the PageRank-over-imports ranking, the determinism contract, the token budget, and its three gates plus the `repo-map-drift` CI job.
 - [current](agent/blocks/current.md): The living block — today's state; rewritten at each arc start/end by the orchestrator.
 
 ## Docs
 
 - [RULES.md](RULES.md): the nine design rules (the pillar key) and the governance monotonicity family.
 - [REFERENCES.md](REFERENCES.md): generated — where each rule and milestone is cited in code and docs (`go run ./cmd/belay refs`).
+- [REPO-MAP.md](REPO-MAP.md): generated — the ranked, door-seeded map of the module's Go packages, a pure function of the tree (`go run ./cmd/belay map`).
 - [DIAGNOSTICS.md](DIAGNOSTICS.md): generated — every stable E-code and its exit class (`go run ./cmd/belay diagnostics`).
 - [BUILTINS.md](BUILTINS.md): generated — the built-in verbs and primitives (`belay verbs --markdown`).
 - [GRAMMAR.md](GRAMMAR.md): the normative grammar and arc decisions — the truth.

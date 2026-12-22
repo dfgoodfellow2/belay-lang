@@ -18,10 +18,11 @@ The ladder is `./...` — the **whole module** — and a package subset is not a
 
 ## Drift pins (diagnostics-then-refs)
 
-Two docs are **generated**, and a test fails if either is stale:
+Three docs are **generated**, and a test fails if any is stale:
 
 - `go run ./cmd/belay diagnostics --markdown` → `docs/DIAGNOSTICS.md` (the E-code reference, from the errors registry).
 - `go run ./cmd/belay refs` → `docs/REFERENCES.md` (the citation index, from Go comments + `docs/*.md`).
+- `go run ./cmd/belay map` → `docs/REPO-MAP.md` (the ranked, door-seeded repo map, from the Go tree; deterministic, token-budgeted — see the map block). Its public regen-check is the named `repo-map-drift` job in `ci.yml`, which runs `belay map --check` against the published tree independently of the full suite; `TestRepoMapGenerated`/`TestRepoMapDeterministic`/`TestRepoMapBudget` pin it in-suite.
 
 **Regen order is diagnostics-then-refs**: `refs` indexes `docs/*.md`, which *includes* `DIAGNOSTICS.md`, so refs must run after diagnostics to index the fresh content. When a change adds an E-code or a rule citation, regen diagnostics first, then refs, then re-run the tests. Never hand-edit either file — change the source and regenerate.
 

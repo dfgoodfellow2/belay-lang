@@ -6,7 +6,7 @@ This block is the **driver** block: `cmd/belay/main.go` and its per-verb files a
 
 ## The verbs
 
-`fmt`, `parse`, `check`, `proof`, `run`, `pin`, `serve`, `test`, `build`, `migrate`, `new`, `packs`, `verbs`, `refs`, `diagnostics`, `telemetry`, `secrets`, `help`. The dispatch is one `switch` in `run()`.
+`fmt`, `parse`, `check`, `proof`, `run`, `pin`, `serve`, `test`, `build`, `migrate`, `new`, `packs`, `verbs`, `refs`, `map`, `diagnostics`, `telemetry`, `secrets`, `help`. The dispatch is one `switch` in `run()`.
 
 ## Load-bearing facts
 
@@ -14,7 +14,7 @@ This block is the **driver** block: `cmd/belay/main.go` and its per-verb files a
 - **The source-positional rule (no stdin-wait).** A source-taking command names its sources explicitly; the argument `-` names standard input. Stdin is **never read implicitly**: an invocation with no source is refused with exit 2 rather than a silent wait on a terminal (`05ba1eb`). `fmt -w` requires at least one named file; `belay test` with no sources runs the default red-team corpus.
 - **`belay test` = laws + corpus.** Laws-as-tests (bounded deterministic concrete sampling), contract claims, and the red-team corpus; structured JSON verdicts on stdout, exit 1 on any failure. A named-file run does not silently pull in the corpus.
 - **`belay serve` is governed.** `--listen` requires a `.belay-policy` grant; loopback only in v1; sessions are per-process, in memory (restart = re-login). The program never receives a socket (D-NET).
-- **`belay build` / `belay pin` / `belay refs` / `belay diagnostics`.** Build lowers to C and compiles with cc/gcc/clang (`-o out`); pin regenerates a runloop's committed replay record (`pin --update`); refs and diagnostics regenerate the two generated docs (see the gates block for the diagnostics-then-refs order).
+- **`belay build` / `belay pin` / `belay refs` / `belay map` / `belay diagnostics`.** Build lowers to C and compiles with cc/gcc/clang (`-o out`); pin regenerates a runloop's committed replay record (`pin --update`); refs and diagnostics regenerate the two generated docs (see the gates block for the diagnostics-then-refs order); map regenerates the third — the ranked, door-seeded repo map (see the map block).
 
 ## The refusal shapes
 
