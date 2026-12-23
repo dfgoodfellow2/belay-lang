@@ -1,6 +1,6 @@
 # Design — tenancy kinds: agnostic or extensible (RFC)
 
-> **STATUS: RESOLVED (owner, 2026-12-23) — the indexer-prerequisites arc; increments below; NOT YET BUILT.**
+> **STATUS: RESOLVED (owner, 2026-12-23) — the indexer-prerequisites arc; increments below. BUILT: I1+I2+I3 landed (`e5abc42` / `bb05ee8` / `a0fa670` on `design/tenancy-kind-agnosticism`, each green) — the zero-row trap closes at check; next: the agent-records-indexer.**
 > Written at `2c13b14dd53dafa42b3988e212073bf24114aa6d` (clean), 2026-12-23. Read-only
 > recon: no product code changed; this pass writes only this file. First customer:
 > **agent-records-indexer** (a separate repo; ingests a document corpus into Belay
