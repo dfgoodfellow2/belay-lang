@@ -990,4 +990,66 @@ func TestParityMatrix(t *testing.T) {
 		sq.stop(t)
 		pgc.stop(t)
 	})
+
+	// two_table_wire pins the multi-table wire's parity face (I1 of the
+	// indexer-prerequisites arc): N declares of N distinct names on ONE
+	// child, CRUD across BOTH tables, the undeclared third name's refusal,
+	// and the same-table re-declare refusal — byte-identical on both
+	// dialects, with the other table's CRUD unaffected after each refusal.
+	// The declares ride the same op stream (no new op, no wire change); the
+	// registry is per-table on both children by construction.
+	t.Run("two_table_wire", func(t *testing.T) {
+		childDSN := paritySchema(t, dsn, "twotable")
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		write := func(table string) *dbproto.Scope {
+			return &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
+		}
+		read := studentScope("s1")
+		driveParity(t, sq, pgc, []dbproto.Request{
+			// Two declares, two distinct names, one child: both register.
+			{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "notes",
+				Fields: []dbproto.FieldMeta{{Name: "title", Type: "String"}},
+			}},
+			{ID: 2, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "salaries",
+				Fields: []dbproto.FieldMeta{{Name: "amount", Type: "Int"}},
+			}},
+			// CRUD across BOTH tables: an insert each (independent id
+			// sequences), then a read-back of each.
+			{ID: 3, Op: dbproto.OpInsertFor, Table: "notes", Scope: write("notes"),
+				Row: map[string]dbproto.Value{"title": dbproto.NewString("hello")}},
+			{ID: 4, Op: dbproto.OpInsertFor, Table: "salaries", Scope: write("salaries"),
+				Row: map[string]dbproto.Value{"amount": dbproto.NewInt(42)}},
+			{ID: 5, Op: dbproto.OpRowFor, Table: "notes", Scope: read, RowID: 1},
+			{ID: 6, Op: dbproto.OpRowFor, Table: "salaries", Scope: read, RowID: 1},
+			{ID: 7, Op: dbproto.OpCountFor, Table: "notes", Scope: read},
+			{ID: 8, Op: dbproto.OpCountFor, Table: "salaries", Scope: read},
+			// The undeclared third name: the allowlist refusal, before any
+			// SQL, byte-identically.
+			{ID: 9, Op: dbproto.OpRowFor, Table: "employees", Scope: read, RowID: 1},
+			// The same-table re-declare — same shape and a different one — is
+			// the byte-identical declare-ONCE refusal on both dialects.
+			{ID: 10, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "notes",
+				Fields: []dbproto.FieldMeta{{Name: "title", Type: "String"}},
+			}},
+			{ID: 11, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "notes",
+				Fields: []dbproto.FieldMeta{{Name: "body", Type: "String"}},
+			}},
+			// The refusals consumed nothing: both tables still serve.
+			{ID: 12, Op: dbproto.OpRowFor, Table: "notes", Scope: read, RowID: 1},
+			{ID: 13, Op: dbproto.OpRowFor, Table: "salaries", Scope: read, RowID: 1},
+			// An update through each table's own belt still lands.
+			{ID: 14, Op: dbproto.OpUpdateFor, Table: "notes", Scope: write("notes"), RowID: 1,
+				Row: map[string]dbproto.Value{"title": dbproto.NewString("renamed")}},
+			{ID: 15, Op: dbproto.OpUpdateFor, Table: "salaries", Scope: write("salaries"), RowID: 1,
+				Row: map[string]dbproto.Value{"amount": dbproto.NewInt(43)}},
+			{ID: 16, Op: dbproto.OpRowFor, Table: "notes", Scope: read, RowID: 1},
+			{ID: 17, Op: dbproto.OpRowFor, Table: "salaries", Scope: read, RowID: 1},
+		})
+	})
 }

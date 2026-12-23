@@ -981,3 +981,98 @@ func TestLocalKeylessV1(t *testing.T) {
 		t.Fatalf("local keyless v1 = %+v, want 4 s1 rows", resp)
 	}
 }
+
+// twoTableMetas is the multi-table wire's two declare payloads (I1 of the
+// indexer-prerequisites arc): `notes` (a String field) and `salaries` (an
+// Int) under ONE child — the registry is a map, so both register.
+func twoTableMetas() []*dbproto.SchemaMeta {
+	return []*dbproto.SchemaMeta{
+		{Table: "notes", Fields: []dbproto.FieldMeta{{Name: "title", Type: "String"}}},
+		{Table: "salaries", Fields: []dbproto.FieldMeta{{Name: "amount", Type: "Int"}}},
+	}
+}
+
+// TestTwoTableDeclareAndCRUD pins the child-side face of the multi-table
+// wire: N declares of N distinct names all register on one child, CRUD runs
+// across BOTH tables through their own selectors, a third UNDECLARED name is
+// still the loud allowlist refusal (declare-first holds per table), and a
+// re-declare of an already-registered table is refused byte-identically to
+// the declare-ONCE text — with the other table's CRUD unaffected.
+func TestTwoTableDeclareAndCRUD(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+
+	if resp := p.send(t, dbproto.Request{ID: 0, Op: dbproto.OpHealth}); !resp.OK {
+		t.Fatalf("health = %+v", resp)
+	}
+	for i, meta := range twoTableMetas() {
+		resp := p.send(t, dbproto.Request{ID: int64(1 + i), Op: dbproto.OpDeclare, Schema: meta})
+		if !resp.OK {
+			t.Fatalf("declare %s = %+v, want OK (different tables register)", meta.Table, resp)
+		}
+	}
+
+	// CRUD on both tables through the real write path: one insert each, ids
+	// stamped per table (independent sequences), then a scoped read of each.
+	write := &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
+	read := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	ins := p.send(t, dbproto.Request{ID: 10, Op: dbproto.OpInsertFor, Table: "notes", Scope: write,
+		Row: map[string]dbproto.Value{"title": dbproto.NewString("hello")}})
+	if !ins.OK || ins.Denied || ins.Row == nil {
+		t.Fatalf("notes insert = %+v, want OK stamped row", ins)
+	}
+	ins = p.send(t, dbproto.Request{ID: 11, Op: dbproto.OpInsertFor, Table: "salaries", Scope: write,
+		Row: map[string]dbproto.Value{"amount": dbproto.NewInt(42)}})
+	if !ins.OK || ins.Denied || ins.Row == nil {
+		t.Fatalf("salaries insert = %+v, want OK stamped row", ins)
+	}
+	for _, tc := range []struct {
+		table string
+		rowID int64
+	}{
+		{"notes", 1},
+		{"salaries", 1},
+	} {
+		resp := p.send(t, dbproto.Request{ID: 20, Op: dbproto.OpRowFor, Table: tc.table, Scope: read, RowID: tc.rowID})
+		if !resp.OK || !resp.Found || resp.Row == nil {
+			t.Fatalf("%s row_for(1) = %+v, want the inserted row (the registry serves both tables)", tc.table, resp)
+		}
+	}
+
+	// The undeclared-table refusal holds per table with two registered: a
+	// third name the declares never carried is refused before any SQL.
+	resp := p.send(t, dbproto.Request{ID: 30, Op: dbproto.OpRowFor, Table: "employees", Scope: read, RowID: 1})
+	if resp.OK || !strings.Contains(resp.Error, dbproto.ErrorUndeclaredTable("employees")) {
+		t.Fatalf("undeclared employees = %+v, want the byte-identical allowlist refusal", resp)
+	}
+
+	// Declare-PER-TABLE's same-table face: a second declare of `notes` — the
+	// same shape or a different one — is refused with the declare-ONCE text,
+	// byte-identically (dbproto's shared string).
+	redecl := p.send(t, dbproto.Request{ID: 31, Op: dbproto.OpDeclare, Schema: twoTableMetas()[0]})
+	if redecl.OK || !strings.Contains(redecl.Error, dbproto.ErrorRedeclaredTable("notes")) {
+		t.Fatalf("re-declare notes = %+v, want the byte-identical declare-ONCE refusal", redecl)
+	}
+	redecl = p.send(t, dbproto.Request{ID: 32, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+		Table:  "notes",
+		Fields: []dbproto.FieldMeta{{Name: "body", Type: "String"}},
+	}})
+	if redecl.OK || !strings.Contains(redecl.Error, dbproto.ErrorRedeclaredTable("notes")) {
+		t.Fatalf("re-declare notes (different shape) = %+v, want the byte-identical declare-ONCE refusal", redecl)
+	}
+
+	// The refusal consumed nothing: both tables still serve CRUD.
+	for _, tc := range []struct {
+		table string
+		rowID int64
+	}{
+		{"notes", 1},
+		{"salaries", 1},
+	} {
+		resp := p.send(t, dbproto.Request{ID: 40, Op: dbproto.OpRowFor, Table: tc.table, Scope: read, RowID: tc.rowID})
+		if !resp.OK || !resp.Found {
+			t.Fatalf("post-refusal %s row_for = %+v, want OK (the refusal consumed nothing)", tc.table, resp)
+		}
+	}
+}

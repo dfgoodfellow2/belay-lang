@@ -844,3 +844,61 @@ func TestWireShapesMatchSqliteTwin(t *testing.T) {
 		t.Fatalf("error shape = %s", got)
 	}
 }
+
+// TestTwoTableRegistryFace pins the postgres child's per-table registry in
+// process (the multi-table wire, I1 — the child-side face reachable without a
+// server): the registry is a map keyed by table name, so a second declare of
+// an ALREADY-registered table is refused byte-identically to the declare-ONCE
+// text while the OTHER registered table's re-declare is its own independent
+// refusal, and an undeclared third name is still the loud allowlist refusal.
+// The full two-table declare/CRUD round-trip over a live server is the parity
+// harness's two-table cell (parity_test.go), which drives BOTH dialect
+// children byte-identically.
+func TestTwoTableRegistryFace(t *testing.T) {
+	seen := []dbproto.Request(nil)
+	// The registry carries BOTH declared tables (the multi-table wire's
+	// registry state); a nil pool is safe because every frame below is
+	// refused before SQL.
+	dp := dataPlane{tables: newTableSet()}
+	dp.tables.declare("notes", nil)
+	dp.tables.declare("salaries", nil)
+	respond := func(req dbproto.Request) dbproto.Response {
+		seen = append(seen, req)
+		return dispatch(context.Background(), nil, req, dp)
+	}
+	lines, _ := runFrames(t, respond,
+		`{"id":1,"op":"declare","schema":{"table":"notes","fields":[{"name":"title","type":"String"}]}}`,
+		`{"id":2,"op":"declare","schema":{"table":"salaries","fields":[{"name":"amount","type":"Int"}]}}`,
+		`{"id":3,"op":"declare","schema":{"table":"notes","fields":[{"name":"body","type":"String"}]}}`,
+		`{"id":4,"op":"rows_for","table":"employees","scope":{"kind":"Student","owner":"s1"}}`,
+		`{"id":5,"op":"health"}`,
+	)
+	resp := decodeAll(t, lines)
+	if len(resp) != 5 {
+		t.Fatalf("got %d responses, want 5", len(resp))
+	}
+	// The re-declare of notes — a different shape than it was registered
+	// with — is the byte-identical declare-ONCE refusal (dbproto's shared
+	// text), not a merge or a re-derive.
+	if resp[0].OK || !strings.Contains(resp[0].Error, dbproto.ErrorRedeclaredTable("notes")) {
+		t.Fatalf("re-declare notes = %+v, want the byte-identical declare-ONCE refusal", resp[0])
+	}
+	// The other table's re-declare is its own refusal naming ITS table: the
+	// registry is per-table, never one shared declare bit.
+	if resp[1].OK || !strings.Contains(resp[1].Error, dbproto.ErrorRedeclaredTable("salaries")) {
+		t.Fatalf("re-declare salaries = %+v, want the byte-identical declare-ONCE refusal naming salaries", resp[1])
+	}
+	// A re-declare of notes with a DIFFERENT shape is the same refusal: the
+	// registry take is by name, never by shape.
+	if resp[2].OK || !strings.Contains(resp[2].Error, dbproto.ErrorRedeclaredTable("notes")) {
+		t.Fatalf("re-declare notes (different shape) = %+v, want the byte-identical declare-ONCE refusal", resp[2])
+	}
+	// An undeclared third name is the allowlist refusal, before any SQL.
+	if resp[3].OK || !strings.Contains(resp[3].Error, dbproto.ErrorUndeclaredTable("employees")) {
+		t.Fatalf("undeclared employees = %+v, want the byte-identical allowlist refusal", resp[3])
+	}
+	// The refusals consumed nothing: the child kept serving.
+	if !resp[4].OK || resp[4].ID != 5 {
+		t.Fatalf("post-refusal health = %+v, want OK", resp[4])
+	}
+}

@@ -590,3 +590,228 @@ func TestSQLiteRowsSinceParity(t *testing.T) {
 		t.Fatalf("sqlite expired rows_since(0) = %d rows, want 0", n)
 	}
 }
+
+// twoSecretTableSchemas is the multi-table wire's Secret-bearing pair (risk
+// register (a) of I1): `Notes` declares a `Secret<String>` field, `Salaries`
+// a plain Int — the shape the single-schema read-back pick would have missed
+// (a Secret<String> on table B echoing plaintext on table A).
+func twoSecretTableSchemas() map[string]*construct.RowsSchema {
+	return map[string]*construct.RowsSchema{
+		"Notes": {
+			Name:    "Notes",
+			Table:   "notes",
+			Fields:  map[string]construct.Type{"title": {Text: "Secret<String>"}},
+			Order:   []string{"title"},
+			Secrecy: map[string]bool{"title": true},
+		},
+		"Salaries": {
+			Name:   "Salaries",
+			Table:  "salaries",
+			Fields: map[string]construct.Type{"amount": {Text: "Int"}},
+			Order:  []string{"amount"},
+		},
+	}
+}
+
+// twoTableGym is the sqlite foreign gym over a TWO-schema program (the
+// multi-table wire): both tables declare at spawn, one OpDeclare per table.
+func twoTableGym(t *testing.T, dbPath string, schemas map[string]*construct.RowsSchema) *Gym {
+	t.Helper()
+	g := NewGym(1, nil)
+	g.SetProgram(&Program{RowsSchemas: schemas})
+	h := &Harness{
+		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
+		Timeout:  10 * time.Second,
+	}
+	g.SetForeignHarness(h)
+	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	if err := g.SetDBForeign(decl, dbPath, "", DBSeal{Key: testSealKeyEnv}); err != nil {
+		t.Fatalf("SetDBForeign: %v", err)
+	}
+	return g
+}
+
+// TestSQLiteForeignTwoTableCRUD drives the full declare/CRUD round-trip
+// across BOTH tables on ONE child (the multi-table wire, I1): insert,
+// select, and update on notes and salaries through the same store handle —
+// the per-table registry the declares built serves every selector, and the
+// tables' ids are independent sequences.
+func TestSQLiteForeignTwoTableCRUD(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := twoTableGym(t, dbPath, twoTableRowsSchemas())
+	defer g.Close()
+	sv := ScopeValue{Scope: "Student", Role: "Student", User: "s1", Write: true}
+	now := int64(1000)
+
+	// Insert into both tables (declare = create-empty; the app seeds itself).
+	if _, ok := g.db.InsertFor("notes", sv, now, &RowValue{
+		Table:  "notes",
+		Fields: map[string]Value{"title": StringValue("first")},
+	}); !ok {
+		t.Fatal("notes insert = denied")
+	}
+	if _, ok := g.db.InsertFor("notes", sv, now, &RowValue{
+		Table:  "notes",
+		Fields: map[string]Value{"title": StringValue("second")},
+	}); !ok {
+		t.Fatal("notes insert 2 = denied")
+	}
+	if _, ok := g.db.InsertFor("salaries", sv, now, &RowValue{
+		Table:  "salaries",
+		Fields: map[string]Value{"amount": IntValue(42)},
+	}); !ok {
+		t.Fatal("salaries insert = denied")
+	}
+
+	// Select: each table's rows come back from its own sequence.
+	if got := g.db.Count("notes"); got != 2 {
+		t.Fatalf("notes count = %d, want 2", got)
+	}
+	if got := g.db.Count("salaries"); got != 1 {
+		t.Fatalf("salaries count = %d, want 1", got)
+	}
+	row, ok := g.db.Row("notes", 2)
+	if !ok {
+		t.Fatal("notes row 2 missing")
+	}
+	if title, _ := row.Fields["title"].(StringValue); title != "second" {
+		t.Fatalf("notes row 2 title = %v, want second", row.Fields["title"])
+	}
+	row, ok = g.db.Row("salaries", 1)
+	if !ok {
+		t.Fatal("salaries row 1 missing")
+	}
+	if amount, _ := row.Fields["amount"].(IntValue); amount != 42 {
+		t.Fatalf("salaries row 1 amount = %v, want 42", row.Fields["amount"])
+	}
+
+	// Update across both tables: the merge writes through each table's own
+	// belt.
+	updated, ok := g.db.UpdateFor("notes", sv, now, 2, &RowValue{
+		Table:  "notes",
+		Fields: map[string]Value{"title": StringValue("renamed")},
+	})
+	if !ok {
+		t.Fatal("notes update = denied")
+	}
+	if title, _ := updated.Fields["title"].(StringValue); title != "renamed" {
+		t.Fatalf("notes update read-back = %v, want renamed", updated.Fields["title"])
+	}
+	updated, ok = g.db.UpdateFor("salaries", sv, now, 1, &RowValue{
+		Table:  "salaries",
+		Fields: map[string]Value{"amount": IntValue(43)},
+	})
+	if !ok {
+		t.Fatal("salaries update = denied")
+	}
+	if amount, _ := updated.Fields["amount"].(IntValue); amount != 43 {
+		t.Fatalf("salaries update read-back = %v, want 43", updated.Fields["amount"])
+	}
+
+	// The persisted state survives a reopen: a fresh gym over the same file
+	// re-declares both tables (the DDL is idempotent) and reads both.
+	g.Close()
+	g2 := twoTableGym(t, dbPath, twoTableRowsSchemas())
+	defer g2.Close()
+	row, ok = g2.db.Row("notes", 2)
+	if !ok {
+		t.Fatal("reopened notes row 2 missing")
+	}
+	if title, _ := row.Fields["title"].(StringValue); title != "renamed" {
+		t.Fatalf("reopened notes row 2 title = %v, want renamed", row.Fields["title"])
+	}
+	row, ok = g2.db.Row("salaries", 1)
+	if !ok {
+		t.Fatal("reopened salaries row 1 missing")
+	}
+	if amount, _ := row.Fields["amount"].(IntValue); amount != 43 {
+		t.Fatalf("reopened salaries row 1 amount = %v, want 43", row.Fields["amount"])
+	}
+}
+
+// TestSQLiteForeignTwoTableSecretNoEcho is the multi-table wire's dedicated
+// cross-table no-echo test (risk register (a)): a `Secret<String>` field
+// declared on table B (Notes.title) must NEVER surface on table A's
+// (Salaries) read-backs — the read-back layer is per-table now, keyed by the
+// addressed table's own secrecy set — and table B's own read-back still
+// wraps the field as the opaque SecretValue (the no-echo belt unchanged).
+func TestSQLiteForeignTwoTableSecretNoEcho(t *testing.T) {
+	const marker = "sk-live-two-table-noecho"
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	g := twoTableGym(t, dbPath, twoSecretTableSchemas())
+	defer g.Close()
+	sv := ScopeValue{Scope: "Student", Role: "Student", User: "s1", Write: true}
+	now := int64(1000)
+
+	// The app's own plaintext rides the memberwise seam into Notes.title
+	// (I7): a String, no widening, no laundering. Salaries gets its plain
+	// Int beside it on the SAME child.
+	if _, ok := g.db.InsertFor("notes", sv, now, &RowValue{
+		Table:  "notes",
+		Fields: map[string]Value{"title": StringValue(marker)},
+	}); !ok {
+		t.Fatal("notes insert = denied")
+	}
+	if _, ok := g.db.InsertFor("salaries", sv, now, &RowValue{
+		Table:  "salaries",
+		Fields: map[string]Value{"amount": IntValue(77)},
+	}); !ok {
+		t.Fatal("salaries insert = denied")
+	}
+
+	// CROSS-TABLE NO-ECHO: Salaries' read-back is a plain Int. No SecretValue
+	// wrap (that is Notes' secrecy set, not Salaries'), and — the actual
+	// hazard the old single-schema pick carried — no plaintext of the
+	// Notes secret anywhere in the row.
+	row, ok := g.db.Row("salaries", 1)
+	if !ok {
+		t.Fatal("salaries row 1 missing")
+	}
+	if _, wrapped := row.Fields["amount"].(SecretValue); wrapped {
+		t.Fatalf("salaries amount came back as a SecretValue %v — table A must not consult table B's secrecy set", row.Fields["amount"])
+	}
+	if amount, _ := row.Fields["amount"].(IntValue); amount != 77 {
+		t.Fatalf("salaries amount = %v, want 77 (plain Int read-back)", row.Fields["amount"])
+	}
+	for name, v := range row.Fields {
+		if name == "amount" || name == "id" || name == "owner" || name == "org" || name == "created_at" {
+			continue
+		}
+		t.Fatalf("salaries row carries unexpected field %q = %v (a cross-table leak shape)", name, v)
+	}
+	if strings.Contains(renderValue(t, row), marker) {
+		t.Fatalf("salaries row renders the Notes secret marker — cross-table echo")
+	}
+
+	// The second salary row read (the list shape) carries the same guarantee.
+	rows := g.db.Rows("salaries")
+	if len(rows) != 1 {
+		t.Fatalf("salaries rows = %d, want 1", len(rows))
+	}
+
+	// TABLE B's OWN read-back: the wrap fires — the field is the opaque
+	// SecretValue named `<Schema>.<field>`, and the stored value rides
+	// unexported (only a declared sink reads it; a render shows the name).
+	nrow, ok := g.db.Row("notes", 1)
+	if !ok {
+		t.Fatal("notes row 1 missing")
+	}
+	sec, ok := nrow.Fields["title"].(SecretValue)
+	if !ok {
+		t.Fatalf("notes title = %T %v, want the SecretValue wrap", nrow.Fields["title"], nrow.Fields["title"])
+	}
+	if sec.Name != "Notes.title" {
+		t.Fatalf("secret name = %q, want Notes.title", sec.Name)
+	}
+}
+
+// renderValue renders a row the way a display path would (the anti-oracle's
+// concern is the RENDERED form, not the Go type).
+func renderValue(t *testing.T, row *RowValue) string {
+	t.Helper()
+	var sb strings.Builder
+	for _, v := range row.Fields {
+		sb.WriteString(Display(v))
+	}
+	return sb.String()
+}

@@ -282,39 +282,43 @@ func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *be
 // plaintext store.
 //
 // The declared `rows` schemas are the run's table surface (storage-
-// generalization §3.1): the single declared schema becomes the declare op's
-// metadata the child receives at spawn, and the run's table selector is
+// generalization §3.1, the multi-table wire): EVERY declared schema becomes
+// its own declare op's metadata the child receives at spawn (one OpDeclare
+// per table, in sorted name order), and the run's table selector is
 // resolved per verb (the gym's dbTableFor, rowstore.go) — never stored on the
 // client. A declared field whose type has no tagged wire representation
-// (anything outside Int/String/Atom/Bool) is a loud refusal in dbSchemaMeta,
-// at startup, never a silent widening mid-run.
+// (anything outside Int/String/Atom/Bool) is a loud refusal in
+// buildSchemaMeta, at startup, never a silent widening mid-run — and the
+// refusal names ITS table.
 func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
-	schema, serr := dbSchemaMeta(g.prog, decl.Name)
+	schemas, serr := dbSchemaMetas(g.prog, decl.Name)
 	if serr != nil {
 		return serr
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, dbDSN, seal, g.dataTrust, schema)
+	client, err := startDBClient(g.foreign, decl, dbPath, dbDSN, seal, g.dataTrust, schemas)
 	if err != nil {
 		return err
 	}
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	// The Secret<String> read-back layer (§9.2.3, I7): the declared schema's
-	// name and Secret field names thread into the store so every read-back
-	// wraps a secret field's value as the opaque SecretValue named
-	// `<Schema>.<field>`. The names come from the construct table — the same
-	// source the declare metadata was rendered from (one schema per child,
-	// refused otherwise).
+	// The Secret<String> read-back layer (§9.2.3, I7), per table: EVERY
+	// declared schema's name and Secret field names thread into the store so
+	// every read-back wraps a secret field's value as the opaque SecretValue
+	// named `<Schema>.<field>`. The names come from the construct table — the
+	// same source the declare metadata was rendered from — and the map is
+	// keyed by the lowered table name the verbs resolve, so a `Secret<String>`
+	// field on table B echoes NOWHERE: table A's read-backs consult A's own
+	// secrecy set (the dedicated cross-table no-echo test pins the shape the
+	// single-schema pick would have missed).
 	store := &dbForeignStore{client: client, trust: g.dataTrust}
 	if g.prog != nil {
+		store.schemas = make(map[string]dbTableSecrecy, len(g.prog.RowsSchemas))
 		for name, rs := range g.prog.RowsSchemas {
-			store.schema = name
-			store.secrets = rs.Secrecy
-			break
+			store.schemas[strings.ToLower(name)] = dbTableSecrecy{name: name, secrets: rs.Secrecy}
 		}
 	}
 	g.db = store
@@ -366,45 +370,26 @@ func (g *Gym) takeStoreError(line, col int) *belayerr.Err {
 		"check the foreign binary, its GLIBC/runtime, and the database path's permissions")
 }
 
-// dbSchemaMeta renders the declared rows schema as the declare op's metadata
-// (storage-generalization §3.1/§3.2): the lowercased table name and every
-// declared field with its 4-tag wire type. A field whose construct type is
-// outside the Int/String/Atom/Bool vocabulary cannot cross the wire, so it is
-// refused loudly here — at startup, naming the field and its type — never
-// stored, never guessed at. A program with no rows schema yields nil: the
-// spawn sends no declare, and the child's table registry stays empty (the
-// demo table is gone, I3) — a db verb on the empty registry is the child's
-// undeclared-table refusal, the child-side face of declare-first.
-//
-// A program with TWO OR MORE rows schemas is a loud refusal at startup: the
-// child takes exactly one declare op, so the single-foreign run has one table
-// surface. The multi-table wire surface (a declare per table on one child) is
-// a future extension of the protocol, never a silent pick of one schema.
-func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *belayerr.Err) {
-	if prog == nil || len(prog.RowsSchemas) == 0 {
+// buildSchemaMeta renders ONE declared rows schema as its declare op's
+// metadata (storage-generalization §3.1/§3.2, the multi-table wire): the
+// lowercased table name and every declared field with its 4-tag wire type. A
+// field whose construct type is outside the Int/String/Atom/Bool vocabulary
+// cannot cross the wire, so it is refused loudly here — at startup, naming
+// the field, its type, and its table — never stored, never guessed at. The
+// foreignName parameter stays exactly what it was pre-wire: the failing
+// foreign's name in the refusal text (the declare's Table is the schema's
+// lowered name — the identical derivation the single-schema path used, so no
+// renaming and no collision rule beyond the child's per-table registry).
+func buildSchemaMeta(schema *construct.RowsSchema, foreignName string) (*dbproto.SchemaMeta, *belayerr.Err) {
+	if schema == nil {
 		return nil, nil
 	}
-	if len(prog.RowsSchemas) > 1 {
-		names := make([]string, 0, len(prog.RowsSchemas))
-		for name := range prog.RowsSchemas {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		return nil, belayerr.ForeignFailure(1, 1, foreignName,
-			"the program declares "+strconv.Itoa(len(prog.RowsSchemas))+" rows schemas ("+strings.Join(names, ", ")+"); the db foreign takes one declare per child",
-			"each db foreign implements one table: give each table its own declared db foreign",
-			"the multi-table wire surface is a future protocol extension; a silent single-table pick would drop the other tables' declares")
-	}
-	var rows *construct.RowsSchema
-	for _, schema := range prog.RowsSchemas {
-		rows = schema
-	}
 	meta := &dbproto.SchemaMeta{
-		Table:  strings.ToLower(rows.Name),
-		Fields: make([]dbproto.FieldMeta, 0, len(rows.Order)),
+		Table:  strings.ToLower(schema.Name),
+		Fields: make([]dbproto.FieldMeta, 0, len(schema.Order)),
 	}
-	for _, name := range rows.Order {
-		t := rows.Fields[name]
+	for _, name := range schema.Order {
+		t := schema.Fields[name]
 		wire := t.Text
 		// The Secret<String> field layer (§9.2.3, I7): a Secret field rides
 		// the declare metadata as its `s`-tag payload type `String` plus the
@@ -426,13 +411,45 @@ func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *bela
 					"change the field's type to Secret<String>")
 			}
 			return nil, belayerr.ForeignFailure(1, 1, foreignName,
-				"declared row field `"+name+"` has type `"+wire+"`, outside the wire vocabulary (Int, String, Atom, Bool)",
+				"declared row field `"+name+"` (table "+strconv.Quote(meta.Table)+") has type `"+wire+"`, outside the wire vocabulary (Int, String, Atom, Bool)",
 				"a declared table's fields cross the db wire as tagged values; only the 4-tag vocabulary has a representation",
 				"change the field's type to Int, String, Atom, or Bool")
 		}
 		meta.Fields = append(meta.Fields, dbproto.FieldMeta{Name: name, Type: wire})
 	}
 	return meta, nil
+}
+
+// dbSchemaMetas renders EVERY declared rows schema as its own declare op's
+// metadata (the multi-table wire, I1 of the indexer-prerequisites arc): one
+// OpDeclare per table, in sorted name order — the house order — so N tables
+// under one child are N metas on the same MAC'd op stream (no new op, no
+// wire change). The historical ≥2-schemas E_FOREIGN refusal is DEAD: a
+// multi-schema foreign run is legal now, and each table registers under its
+// own name in the child's per-table registry. A program with no rows schema
+// yields nil: the spawn sends no declare, and the child's table registry
+// stays empty (the demo table is gone, I3) — a db verb on the empty registry
+// is the child's undeclared-table refusal, the child-side face of
+// declare-first. The per-field vocabulary refusals stay per table (an
+// illegal field names its table, buildSchemaMeta above).
+func dbSchemaMetas(prog *Program, foreignName string) ([]*dbproto.SchemaMeta, *belayerr.Err) {
+	if prog == nil || len(prog.RowsSchemas) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(prog.RowsSchemas))
+	for name := range prog.RowsSchemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	metas := make([]*dbproto.SchemaMeta, 0, len(names))
+	for _, name := range names {
+		meta, err := buildSchemaMeta(prog.RowsSchemas[name], foreignName)
+		if err != nil {
+			return nil, err
+		}
+		metas = append(metas, meta)
+	}
+	return metas, nil
 }
 
 // DBEngineNeedsFieldKey is the I7 fields-key seam the run/serve doors use to
@@ -474,6 +491,22 @@ func schemaHasSecretField(schema *dbproto.SchemaMeta) bool {
 	return false
 }
 
+// anySchemaHasSecretField is the backstop's per-run disjunction over the
+// declared tables (the multi-table wire): a `plain` declaration whose run
+// declares a Secret<String> field on ANY table still needs the key — the
+// fields-only mode's rule is per-tables-disjunction, never per-table, so a
+// secret-bearing table cannot ride a keyless plain spawn because a
+// secretless sibling table existed (the single-schema read of the old
+// signature would have missed it).
+func anySchemaHasSecretField(schemas []*dbproto.SchemaMeta) bool {
+	for _, schema := range schemas {
+		if schemaHasSecretField(schema) {
+			return true
+		}
+	}
+	return false
+}
+
 // dbForeignStore implements RowStore over the persistent child. It is the
 // foreign-child store, dialect-agnostic by construction: every method speaks
 // the newline-JSON child protocol (ops, scopes, tagged values), never SQL, so
@@ -493,38 +526,55 @@ type dbForeignStore struct {
 	client *dbClient
 	trust  DataTrust
 
-	// The Secret<String> read-back layer (§9.2.3, I7): the declared schema's
-	// NAME and its Secret field names. Every read-back wraps a secret
-	// field's StringValue as the opaque SecretValue (the anti-oracle's
+	// The Secret<String> read-back layer (§9.2.3, I7), per table (the
+	// multi-table wire): EVERY declared schema's NAME and its Secret field
+	// names, keyed by the lowered table name the verbs resolve. Every
+	// read-back consults the addressed table's own secrecy set and wraps a
+	// secret field's StringValue as the opaque SecretValue (the anti-oracle's
 	// runtime form), so a secret row value renders `secret(<Schema>.<field>)`
 	// everywhere — print, diagnostics, the run's final value, JSON bodies —
-	// and no display path can echo the field's stored value.
-	schema  string
-	secrets map[string]bool
+	// and no display path can echo the field's stored value. The per-table
+	// keying is the cross-table no-echo guarantee: a Secret<String> on table
+	// B is invisible to table A's read-backs, which consult A's (empty)
+	// secrecy set.
+	schemas map[string]dbTableSecrecy
 
 	mu      sync.Mutex
 	pending string
 }
 
+// dbTableSecrecy is one declared table's read-back secrecy facts: the
+// schema's declared NAME (the casing the program wrote — the `<Schema>`
+// half of a Secret render) and its Secret field set (the construct's Secrecy
+// map — the type decided the flag, never the name).
+type dbTableSecrecy struct {
+	name    string
+	secrets map[string]bool
+}
+
 // decodeRow is the read-back conversion every dbForeignStore read goes
-// through: the tagged wire row becomes a RowValue, then the Secret fields'
-// StringValues are wrapped as SecretValues (the no-echo guarantee — the wire
-// carried the plaintext the AEAD layer had to open; the interpreter's belt is
-// that it is never DISPLAYED).
-func (s *dbForeignStore) decodeRow(row *dbproto.Row) (*RowValue, error) {
+// through: the tagged wire row becomes a RowValue, then the addressed
+// table's Secret fields' StringValues are wrapped as SecretValues (the
+// no-echo guarantee — the wire carried the plaintext the AEAD layer had to
+// open; the interpreter's belt is that it is never DISPLAYED). The table is
+// the request's own selector, so the secrecy set consulted is exactly that
+// table's.
+func (s *dbForeignStore) decodeRow(row *dbproto.Row, table string) (*RowValue, error) {
 	rv, err := wireRowToValue(row)
 	if err != nil {
 		return nil, err
 	}
-	wrapSecretReadback(s.schema, s.secrets, rv.Fields)
+	if sec, ok := s.schemas[table]; ok {
+		wrapSecretReadback(sec.name, sec.secrets, rv.Fields)
+	}
 	return rv, nil
 }
 
 // decodeRows is decodeRow over a list of wire rows.
-func (s *dbForeignStore) decodeRows(rows []dbproto.Row) ([]*RowValue, error) {
+func (s *dbForeignStore) decodeRows(rows []dbproto.Row, table string) ([]*RowValue, error) {
 	out := make([]*RowValue, 0, len(rows))
 	for i := range rows {
-		rv, err := s.decodeRow(&rows[i])
+		rv, err := s.decodeRow(&rows[i], table)
 		if err != nil {
 			return nil, err
 		}
@@ -587,7 +637,7 @@ func (s *dbForeignStore) Row(table string, id int64) (*RowValue, bool) {
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	row, err := s.decodeRow(resp.Row)
+	row, err := s.decodeRow(resp.Row, table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -600,7 +650,7 @@ func (s *dbForeignStore) Rows(table string) []*RowValue {
 	if !ok {
 		return nil
 	}
-	out, err := s.decodeRows(resp.Rows)
+	out, err := s.decodeRows(resp.Rows, table)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -628,7 +678,7 @@ func (s *dbForeignStore) RowsFor(table string, sv ScopeValue, nowMillis int64) [
 	if !ok {
 		return nil
 	}
-	rows, err := s.decodeRows(resp.Rows)
+	rows, err := s.decodeRows(resp.Rows, table)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -673,7 +723,7 @@ func (s *dbForeignStore) RowsSince(table string, sv ScopeValue, nowMillis, since
 	if !ok {
 		return nil
 	}
-	rows, err := s.decodeRows(resp.Rows)
+	rows, err := s.decodeRows(resp.Rows, table)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -732,7 +782,7 @@ func (s *dbForeignStore) RowFor(table string, sv ScopeValue, nowMillis int64, id
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	row, err := s.decodeRow(resp.Row)
+	row, err := s.decodeRow(resp.Row, table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -776,7 +826,7 @@ func (s *dbForeignStore) UpdateFor(table string, sv ScopeValue, nowMillis int64,
 	if !ok || resp.Denied || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	updated, err := s.decodeRow(resp.Row)
+	updated, err := s.decodeRow(resp.Row, table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -814,7 +864,7 @@ func (s *dbForeignStore) InsertFor(table string, sv ScopeValue, nowMillis int64,
 	if !ok || resp.Denied || resp.Row == nil {
 		return nil, false
 	}
-	inserted, err := s.decodeRow(resp.Row)
+	inserted, err := s.decodeRow(resp.Row, table)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -984,15 +1034,18 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 // without Landlock the trusted declaration plus the interpreter's path
 // confinement is the documented (and recorded) fallback.
 //
-// schema is the declared rows schema as the declare op's metadata (§3.1/§3.2),
-// nil on the no-schema shape. It is sent AFTER the health handshake, inside
-// the op stream (RESOLVED §11.4 — the metadata is NOT an unauthenticated
-// channel): a child that cannot take the declared schema fails the run at
-// startup, before any body runs, never as a mysterious missing row later.
-// Declare-ONCE is the child's gate: its table registry starts EMPTY (the
-// built-in demo table is gone, storage-generalization I3), so a second
-// declare of the same name is refused loudly here.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
+// schemas are the declared rows schemas as the declare ops' metadata
+// (§3.1/§3.2, the multi-table wire), nil on the no-schema shape. ONE
+// OpDeclare PER TABLE is sent AFTER the health handshake, inside the op
+// stream (RESOLVED §11.4 — the metadata is NOT an unauthenticated channel):
+// a child that cannot take a declared schema fails the run at startup,
+// before any body runs, never as a mysterious missing row later. Declare-
+// PER-TABLE is the child's gate: its table registry starts EMPTY (the
+// built-in demo table is gone, storage-generalization I3) and each name
+// registers exactly once — a second declare of the SAME table is refused
+// byte-identically to the declare-ONCE refusal (the registry is a map keyed
+// by table name, so different tables all register).
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal, trust DataTrust, schemas []*dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		// The not-built refusal (pack-ization increment 1): an engine whose
@@ -1048,15 +1101,18 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 			"unlock the store at the door: answer the passphrase prompt, or pass --secrets-key-file <file> on headless hosts (the store is created by `belay secrets init`)")
 	}
 	// The Secret<String> field layer (§9.2.3, I7): the fields-only mode's
-	// interp-side backstop. A `plain` declaration whose schema carries a
-	// Secret field still needs the key — the field envelope must be writable
-	// and openable — so a keyless plain spawn of a secret-bearing schema
-	// refuses here exactly as a sealed engine does. The doors refuse first
+	// interp-side backstop, per run over the declared tables (the
+	// multi-table wire). A `plain` declaration whose run declares a Secret
+	// field on ANY table still needs the key — the field envelope must be
+	// writable and openable — so a keyless plain spawn of a secret-bearing
+	// table refuses here exactly as a sealed engine does, even when a
+	// secretless sibling table exists (anySchemaHasSecretField is the
+	// disjunction, never a per-table pick). The doors refuse first
 	// (E_SECRET_MISSING via DBEngineNeedsFieldKey), so this arm is reachable
 	// only through a caller that bypassed them; the invariant is the point:
 	// a missing key NEVER becomes a silent plaintext store of an individually
 	// sealed field.
-	if decl.Plain && schemaHasSecretField(schema) && seal.Key == "" {
+	if decl.Plain && anySchemaHasSecretField(schemas) && seal.Key == "" {
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
 			"the "+decl.Engine+" engine declared `plain` but its rows schema carries a Secret<String> field and resolved with no seal key",
 			"the field envelope must be written on insert and opened on read-back, so a Secret field needs the db key in every at-rest mode — the declared opt-out covers the fields blob only",
@@ -1213,15 +1269,21 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 			"the child opens the database and takes the declared schema before the run body executes",
 			"check the db path, its permissions, and that the binary is the audited build")
 	}
-	// The declared schema rides the op stream right after the handshake
-	// (RESOLVED §11.4): the child validates the table and field names itself
-	// (§11.5 — the checker is not the child's trust boundary), derives its DDL
-	// deterministically, and registers the name declare-ONCE. A refusal here
-	// — an illegal name, a reserved field, a type outside the 4-tag
-	// vocabulary, or a re-declared demo name — is a loud startup failure that
-	// names the child's own refusal text, never a silent ride on the demo
-	// table.
-	if schema != nil {
+	// The declared schemas ride the op stream right after the handshake
+	// (RESOLVED §11.4), ONE OpDeclare PER TABLE in the sorted order
+	// dbSchemaMetas built: the child validates each table and its field
+	// names itself (§11.5 — the checker is not the child's trust boundary),
+	// derives its DDL deterministically, and registers each name
+	// declare-PER-TABLE (the registry is a map: different tables all
+	// register; a same-table re-declare is refused). A refusal here — an
+	// illegal name, a reserved field, a type outside the 4-tag vocabulary,
+	// or a re-declared name — is a loud startup failure that names the
+	// child's own refusal text and the offending table, never a silent ride
+	// on a previously declared table.
+	for _, schema := range schemas {
+		if schema == nil {
+			continue
+		}
 		if _, cerr := c.call(dbproto.Request{Op: dbproto.OpDeclare, Schema: schema}); cerr != nil {
 			_ = c.Close()
 			return nil, belayerr.ForeignFailure(1, 1, decl.Name,

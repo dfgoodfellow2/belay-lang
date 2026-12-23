@@ -1785,7 +1785,7 @@ Cited at:
 - `internal/dbproto/dbproto.go`: 188, 210
 - `interp/aggregate_test.go`: 10, 72
 - `interp/collections.go`: 266
-- `interp/dbcore.go`: 691
+- `interp/dbcore.go`: 741
 - `interp/gym.go`: 1067, 1091
 - `interp/program.go`: 63
 - `interp/rowstore.go`: 97
@@ -2033,7 +2033,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 4825, 4881, 4883, 4949, 4958, 4967, 4989, 5027, 5972, 5975
 - `docs/HISTORY.md`: 1603, 1666, 1676, 1678, 1680, 1687-1693, 1709, 1715
 - `errors/errors.go`: 323, 330, 1576, 1594
-- `interp/dbcore.go`: 880
+- `interp/dbcore.go`: 930
 - `pack/manifest.go`: 369
 - `pack/pack.go`: 36
 
