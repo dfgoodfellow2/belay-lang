@@ -1,13 +1,17 @@
 package interp
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -814,4 +818,659 @@ func renderValue(t *testing.T, row *RowValue) string {
 		sb.WriteString(Display(v))
 	}
 	return sb.String()
+}
+
+// ---------------------------------------------------------------------------
+// The child-set pins (the concurrency arc I3, design-concurrency §5.5 + §9.3).
+// The dbClient is the CHILD-SET MANAGER now; these tests drive it over
+// test-double children — in-proc io.Pipe fakes that speak the newline-JSON
+// child protocol — so the pins hold at set sizes the v1 constant does not
+// build, exactly as §5.5's proof/pin asks: test doubles, not real pool
+// children (the pool increment's harness work is I8's).
+//
+// The pins:
+//   - the wire-identity golden (§5.5's v1 behavior-identity pin): at set size
+//     1 the parent's wire traffic is the historical single-pipe traffic,
+//     byte for byte — same IDs from one set-wide counter, same declare
+//     sequence, same v1 claim bytes;
+//   - the broadcast-declare pin (req b): every child of the set receives the
+//     health handshake and the SAME declare sequence, so each child holds ALL
+//     tables, and the broadcast bypasses the routing policy;
+//   - the dbRoutePolicy pin (req e): routeAll is v1's whole policy, and a
+//     test-double policy routes reads and writes to different children of a
+//     two-child set without touching the call path — pluggability, proven;
+//   - the set-wide ID pin (req a): concurrent ops across the set mint
+//     DISTINCT Request.IDs from the ONE per-client counter — the exact
+//     bake-in §5.5(a) forbids (a per-pipe counter) shows up here as duplicate
+//     IDs across the two fakes, so the pin catches it even at v1's
+//     serialization;
+//   - the claim-coverage pin (req c): a v3 claim binds exactly the tenancy
+//     facts the MAC covers and names NO child, so the same claim verifies
+//     against any child holding the shared key.
+// ---------------------------------------------------------------------------
+
+// fakeDBChild is one test-double child of a set: a dbChild whose pipes are
+// in-proc os.Pipes and whose "process" is the serve goroutine below. It
+// records every request line byte-for-byte (the parent's wire traffic — the
+// bytes the wire-identity pin compares) and answers each request through the
+// caller's handler with the request's own ID echoed back, exactly as a real
+// child must.
+type fakeDBChild struct {
+	child *dbChild
+
+	// the pipe ends the fake's own loop owns; closed in stop
+	reqR  *os.File // reads what the parent writes to child.stdin
+	respW *os.File // writes what child.stdout reads
+
+	mu       sync.Mutex
+	frames   [][]byte          // raw request lines, including the '\n'
+	requests []dbproto.Request // the decoded requests, in arrival order
+
+	done chan struct{} // closed when the serve loop exits
+}
+
+// newFakeDBChild builds one fake child. handle answers one decoded request;
+// the returned Response's ID is assigned by the loop (a real child echoes the
+// request's ID — the same rule roundTripLocked verifies).
+func newFakeDBChild(t *testing.T, handle func(dbproto.Request) dbproto.Response) *fakeDBChild {
+	t.Helper()
+	reqR, reqW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("fake child request pipe: %v", err)
+	}
+	respR, respW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("fake child response pipe: %v", err)
+	}
+	f := &fakeDBChild{reqR: reqR, respW: respW, done: make(chan struct{})}
+	// The command is never started: the fake's "process" is the serve loop.
+	// Close/Wait on an unstarted Cmd are the no-ops the dbChild cleanup paths
+	// already treat as ignorable (Process is nil, Wait errors).
+	f.child = &dbChild{
+		cmd:         exec.Command("belay-test-fake-child"),
+		stdin:       reqW,
+		stdout:      bufio.NewReaderSize(respR, 1<<20),
+		stderr:      &lockedBuffer{limit: harnessStderrLimit},
+		scratch:     t.TempDir(),
+		confinement: "test double (in-proc pipe child)",
+	}
+	go f.serve(reqR, respW, handle)
+	t.Cleanup(f.stop)
+	return f
+}
+
+// serve is the fake child's main loop: one framed request per line in, one
+// framed response per line out — the newline-JSON protocol, verbatim.
+func (f *fakeDBChild) serve(reqR, respW *os.File, handle func(dbproto.Request) dbproto.Response) {
+	defer func() {
+		_ = respW.Close()
+		close(f.done)
+	}()
+	r := bufio.NewReader(reqR)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return // EOF: the parent closed the set — a real child exits too
+		}
+		f.mu.Lock()
+		f.frames = append(f.frames, append([]byte(nil), line...))
+		f.mu.Unlock()
+		var req dbproto.Request
+		if err := json.Unmarshal(dbproto.TrimFrameNewline(line), &req); err != nil {
+			return // a protocol violation ends the fake, like a real child
+		}
+		f.mu.Lock()
+		f.requests = append(f.requests, req)
+		f.mu.Unlock()
+		resp := handle(req)
+		resp.ID = req.ID
+		out, err := json.Marshal(resp)
+		if err != nil {
+			return
+		}
+		if _, err := respW.Write(append(out, '\n')); err != nil {
+			return
+		}
+	}
+}
+
+// stop tears the fake down in dependency order: close the set's stdin (the
+// child's shutdown path: pipe, kill-if-any, wait), wait for the loop, then
+// close the remaining fds.
+func (f *fakeDBChild) stop() {
+	f.child.shutdown()
+	select {
+	case <-f.done:
+	case <-time.After(5 * time.Second):
+	}
+	_ = f.reqR.Close()
+	_ = f.respW.Close()
+}
+
+// recordedFrames returns the raw request lines the fake saw.
+func (f *fakeDBChild) recordedFrames() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]byte, len(f.frames))
+	copy(out, f.frames)
+	return out
+}
+
+// recordedRequests returns the decoded requests the fake saw.
+func (f *fakeDBChild) recordedRequests() []dbproto.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]dbproto.Request, len(f.requests))
+	copy(out, f.requests)
+	return out
+}
+
+// newFakeChildSet builds a client over n fake children with the given policy.
+// Every cleanup registers itself; Close of the returned client is the test's
+// to do (the fakes' stop handles the pipes).
+func newFakeChildSet(t *testing.T, n int, policy dbRoutePolicy, handle func(dbproto.Request) dbproto.Response) (*dbClient, []*fakeDBChild) {
+	t.Helper()
+	c := &dbClient{policy: policy, timeout: 10 * time.Second}
+	var fakes []*fakeDBChild
+	for i := 0; i < n; i++ {
+		f := newFakeDBChild(t, handle)
+		c.children = append(c.children, f.child)
+		fakes = append(fakes, f)
+	}
+	return c, fakes
+}
+
+// stampedFakeRow is the fake child's canned stamped row: the tenancy columns
+// a real child stamps (id, owner, org, created_at) plus the declared fields.
+// The store's belt re-checks the owner against the scope, so the row must
+// carry it.
+func stampedFakeRow(id int64, name string) dbproto.Row {
+	return dbproto.Row{Fields: map[string]dbproto.Value{
+		"id":         dbproto.NewInt(id),
+		"name":       dbproto.NewString(name),
+		"tag":        dbproto.NewAtom(".alpha"),
+		"value":      dbproto.NewInt(10),
+		"owner":      dbproto.NewAtom(".s1"),
+		"org":        dbproto.NewAtom(".sch1"),
+		"created_at": dbproto.NewInt(1000),
+	}}
+}
+
+// TestDBChildSetWireIdentity is §5.5's v1 behavior-identity pin: at set size
+// 1, the parent's wire traffic over one fixed op sequence is the historical
+// single-pipe traffic BYTE FOR BYTE — the health handshake id 1, one declare
+// per table in sorted order, then the data ops with sequential set-wide IDs
+// and the v1 plain claim's exact bytes. The expected frames below are
+// hand-written (a golden, not a re-encode), so a change to the ID allocator,
+// the declare sequence, the claim shape, or the framing fails loudly — the
+// cheap pin that makes I8's N-child pin a comparison.
+func TestDBChildSetWireIdentity(t *testing.T) {
+	handle := func(req dbproto.Request) dbproto.Response {
+		switch req.Op {
+		case dbproto.OpHealth, dbproto.OpDeclare, dbproto.OpDeleteFor:
+			return dbproto.Response{OK: true}
+		case dbproto.OpCount, dbproto.OpCountFor:
+			n := int64(0)
+			return dbproto.Response{OK: true, Count: &n}
+		case dbproto.OpRowsFor:
+			return dbproto.Response{OK: true}
+		case dbproto.OpRowFor, dbproto.OpInsertFor, dbproto.OpUpdateFor:
+			name := "Ada"
+			if req.Row != nil {
+				if v, ok := req.Row["name"]; ok && v.S != nil {
+					name = *v.S
+				}
+			}
+			id := req.RowID
+			if id == 0 {
+				id = 1
+			}
+			row := stampedFakeRow(id, name)
+			return dbproto.Response{OK: true, Found: true, Row: &row}
+		case dbproto.OpSumFor:
+			v := int64(42)
+			return dbproto.Response{OK: true, Value: &v}
+		default:
+			return dbproto.Response{OK: false, Error: "the wire-identity fixture does not serve op " + req.Op}
+		}
+	}
+	c, fakes := newFakeChildSet(t, 1, routeAll, handle)
+	store := &dbForeignStore{client: c}
+
+	// The Students schema rides the spawn exactly as a real run's does.
+	schema, err := buildSchemaMeta(declaredRowsSchemas()["Students"], "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta: %v", err)
+	}
+	if serr := c.bootstrapChild(fakes[0].child, []*dbproto.SchemaMeta{schema}, "go.sqlite"); serr != nil {
+		t.Fatalf("bootstrapChild: %v", serr)
+	}
+
+	// The scripted op sequence, through the REAL store surface (the belt and
+	// the scope rendering are production code, so the golden covers their
+	// bytes too).
+	sv := ScopeValue{Scope: "owner", Role: "Student", User: "s1", Write: true}
+	now := int64(1000)
+	if got := store.Count(studentsTable); got != 0 {
+		t.Fatalf("count = %d, want 0", got)
+	}
+	if rows := store.RowsFor(studentsTable, sv, now); len(rows) != 0 {
+		t.Fatalf("rows_for = %d rows, want 0", len(rows))
+	}
+	if got := store.CountFor(studentsTable, sv, now); got != 0 {
+		t.Fatalf("count_for = %d, want 0", got)
+	}
+	inserted, ok := store.InsertFor(studentsTable, sv, now, &RowValue{Table: studentsTable,
+		Fields: map[string]Value{"name": StringValue("Ada")}})
+	if !ok {
+		t.Fatal("insert_for = denied, want ok")
+	}
+	if name, _ := inserted.Fields["name"].(StringValue); name != "Ada" {
+		t.Fatalf("insert read-back name = %v, want Ada", inserted.Fields["name"])
+	}
+	updated, ok := store.UpdateFor(studentsTable, sv, now, 1, &RowValue{Table: studentsTable,
+		Fields: map[string]Value{"name": StringValue("Renamed")}})
+	if !ok {
+		t.Fatal("update_for = denied, want ok")
+	}
+	if name, _ := updated.Fields["name"].(StringValue); name != "Renamed" {
+		t.Fatalf("update read-back name = %v, want Renamed", updated.Fields["name"])
+	}
+	if ok := store.DeleteFor(studentsTable, sv, now, 1); !ok {
+		t.Fatal("delete_for = denied, want ok")
+	}
+	if got, status := store.AggregateFor(studentsTable, sv, now, "sum", "value"); got != 42 || status != AggValue {
+		t.Fatalf("sum_for = (%d, %v), want (42, AggValue)", got, status)
+	}
+	if msg := store.TakeBackendError(); msg != "" {
+		t.Fatalf("the fixture parked a backend error: %s", msg)
+	}
+
+	// THE GOLDEN: the recorded frames are the expected bytes, in order.
+	want := []string{
+		`{"id":1,"op":"health"}`,
+		`{"id":2,"op":"declare","schema":{"table":"students","fields":[{"name":"name","type":"String"},{"name":"tag","type":"Atom"},{"name":"value","type":"Int"}]}}`,
+		`{"id":3,"op":"count","table":"students"}`,
+		`{"id":4,"op":"rows_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000}}`,
+		`{"id":5,"op":"count_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000}}`,
+		`{"id":6,"op":"insert_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"row":{"name":{"s":"Ada"}}}`,
+		`{"id":7,"op":"row_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"row_id":1}`,
+		`{"id":8,"op":"update_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"row_id":1,"row":{"name":{"s":"Renamed"}}}`,
+		`{"id":9,"op":"row_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"row_id":1}`,
+		`{"id":10,"op":"delete_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"row_id":1}`,
+		`{"id":11,"op":"sum_for","table":"students","scope":{"version":1,"kind":"owner","owner":"s1","table":"students","write":true,"now":1000},"field":"value"}`,
+	}
+	frames := fakes[0].recordedFrames()
+	if len(frames) != len(want) {
+		t.Fatalf("recorded %d frames, want %d:\n%s", len(frames), len(want), rawFrameDump(frames))
+	}
+	for i, got := range frames {
+		if string(got) != want[i]+"\n" {
+			t.Fatalf("frame %d wire bytes diverged:\n got  %s\n want %s", i, got, want[i]+"\n")
+		}
+	}
+	// One set-wide counter: eleven frames, nextID 11 — the per-client counter
+	// (req a), not a per-pipe one, and the framing carries no routing field
+	// (§5.5 g-iv: no "which child" anywhere in these bytes).
+	if got := c.nextID; got != int64(len(want)) {
+		t.Fatalf("nextID = %d, want %d (the set-wide counter's final value)", got, len(want))
+	}
+}
+
+// rawFrameDump renders recorded frames for a failure message.
+func rawFrameDump(frames [][]byte) string {
+	var sb strings.Builder
+	for i, f := range frames {
+		sb.WriteString(fmt.Sprintf("  %d: %s", i, f))
+	}
+	return sb.String()
+}
+
+// TestDBDeclareBroadcastReachesEveryChild is req b's pin over a set of TWO
+// fake children: bootstrapChild (the broadcast the real spawn runs) gives
+// EVERY child the health handshake and the SAME declare sequence, so each
+// child's table registry holds ALL declared tables and any child can serve
+// any op the policy routes to it. The set-wide ID counter numbers the whole
+// broadcast sequentially across both children (req a) — child 0 gets 1..3,
+// child 1 gets 4..6 — and the routing policy is NEVER consulted: a declare
+// is a set operation, not a routed one. A policy that routed declares would
+// leave the un-picked children holding an empty registry the moment the set
+// grows past one.
+func TestDBDeclareBroadcastReachesEveryChild(t *testing.T) {
+	handle := func(dbproto.Request) dbproto.Response { return dbproto.Response{OK: true} }
+	rec := &routingRecord{}
+	c, fakes := newFakeChildSet(t, 2, rec.policy, handle)
+
+	notes, err := buildSchemaMeta(twoTableRowsSchemas()["Notes"], "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta(notes): %v", err)
+	}
+	salaries, err := buildSchemaMeta(twoTableRowsSchemas()["Salaries"], "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta(salaries): %v", err)
+	}
+	metas := []*dbproto.SchemaMeta{notes, salaries} // the sorted order dbSchemaMetas builds
+
+	for _, child := range c.children {
+		if serr := c.bootstrapChild(child, metas, "go.sqlite"); serr != nil {
+			t.Fatalf("bootstrapChild: %v", serr)
+		}
+	}
+
+	wantFrames := []string{
+		`{"id":%d,"op":"health"}`,
+		`{"id":%d,"op":"declare","schema":{"table":"notes","fields":[{"name":"title","type":"String"}]}}`,
+		`{"id":%d,"op":"declare","schema":{"table":"salaries","fields":[{"name":"amount","type":"Int"}]}}`,
+	}
+	// EVERY child holds ALL tables (req b), with the SAME sequence; the IDs
+	// are the set-wide counter's, sequential across the broadcast (req a).
+	for i, f := range fakes {
+		frames := f.recordedFrames()
+		if len(frames) != len(wantFrames) {
+			t.Fatalf("child %d recorded %d frames, want %d:\n%s", i, len(frames), len(wantFrames), rawFrameDump(frames))
+		}
+		for j, frame := range frames {
+			want := fmt.Sprintf(wantFrames[j], i*len(wantFrames)+j+1)
+			if string(frame) != want+"\n" {
+				t.Fatalf("child %d frame %d:\n got  %s\n want %s", i, j, frame, want+"\n")
+			}
+		}
+		reqs := f.recordedRequests()
+		tables := map[string]bool{}
+		for _, req := range reqs {
+			if req.Op == dbproto.OpDeclare {
+				tables[req.Schema.Table] = true
+			}
+		}
+		if !tables["notes"] || !tables["salaries"] {
+			t.Fatalf("child %d's registry got tables %v, want notes AND salaries (each child holds ALL tables)", i, tables)
+		}
+	}
+	// The broadcast bypassed the policy: zero routed ops.
+	if got := len(rec.ops); got != 0 {
+		t.Fatalf("the broadcast consulted the routing policy %d times — a declare is a set operation, not a routed one", got)
+	}
+}
+
+// routingRecord is the policy test-double's recorder: it routes writes to
+// child 0 and reads to child 1 and remembers what it was asked.
+type routingRecord struct {
+	mu  sync.Mutex
+	ops []string
+}
+
+func (r *routingRecord) policy(op dbOp, _ childSet) childRef {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ops = append(r.ops, op.req.Op)
+	if op.write() {
+		return 0
+	}
+	return 1
+}
+
+// TestDBRoutePolicyPluggable is req e's pin: the policy is a plain function
+// the manager consults per op — a test-double that splits reads and writes
+// across a two-child set routes each op to the child its class names, WITHOUT
+// touching the call path (the pool increment is a new function plus tests,
+// not a rewrite). routeAll is pinned as v1's whole policy — it names child 0
+// whatever the set holds, which is exactly why widening the set replaces the
+// policy — and a policy naming a child outside the set is refused
+// fail-closed, never guessed.
+func TestDBRoutePolicyPluggable(t *testing.T) {
+	handle := func(req dbproto.Request) dbproto.Response {
+		if req.Op == dbproto.OpCountFor || req.Op == dbproto.OpRowsFor {
+			n := int64(0)
+			return dbproto.Response{OK: true, Count: &n}
+		}
+		return dbproto.Response{OK: true}
+	}
+	rec := &routingRecord{}
+	c, fakes := newFakeChildSet(t, 2, rec.policy, handle)
+
+	// A read lands on child 1; a write lands on child 0 — the policy chose,
+	// the framing learned nothing.
+	if _, err := c.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: studentsTable}); err != nil {
+		t.Fatalf("rows_for through the double: %v", err)
+	}
+	if _, err := c.call(dbproto.Request{Op: dbproto.OpInsertFor, Table: studentsTable}); err != nil {
+		t.Fatalf("insert_for through the double: %v", err)
+	}
+	if got := len(fakes[1].recordedRequests()); got != 1 {
+		t.Fatalf("child 1 served %d ops, want 1 (the read)", got)
+	}
+	if got := len(fakes[0].recordedRequests()); got != 1 {
+		t.Fatalf("child 0 served %d ops, want 1 (the write)", got)
+	}
+	if fakes[0].recordedRequests()[0].Op != dbproto.OpInsertFor {
+		t.Fatalf("child 0 served %q, want the write-class op", fakes[0].recordedRequests()[0].Op)
+	}
+	if fakes[1].recordedRequests()[0].Op != dbproto.OpRowsFor {
+		t.Fatalf("child 1 served %q, want the read-class op", fakes[1].recordedRequests()[0].Op)
+	}
+
+	// routeAll is v1's policy: child 0, at any set size — the degenerate
+	// broadcast that widening must replace (a wider set with routeAll would
+	// pin every op to child 0).
+	if got := routeAll(dbOp{}, childSet{fakes[0].child}); got != 0 {
+		t.Fatalf("routeAll over a one-child set = %d, want 0", got)
+	}
+	if got := routeAll(dbOp{}, childSet{fakes[0].child, fakes[1].child}); got != 0 {
+		t.Fatalf("routeAll over a two-child set = %d, want 0 (routeAll is v1's, not a pool policy)", got)
+	}
+
+	// Fail-closed: a policy naming a child outside the set is a programming
+	// error the manager refuses, and the set survives the refusal (a routing
+	// bug is not a transport failure).
+	for _, bad := range []childRef{5, -1} {
+		badC := &dbClient{
+			policy:   func(dbOp, childSet) childRef { return bad },
+			timeout:  5 * time.Second,
+			children: childSet{fakes[0].child, fakes[1].child},
+		}
+		for round := 0; round < 2; round++ {
+			_, err := badC.call(dbproto.Request{Op: dbproto.OpCountFor, Table: studentsTable})
+			if err == nil {
+				t.Fatalf("policy ref %d: call %d = nil error, want the fail-closed refusal", bad, round)
+			}
+			want := fmt.Sprintf("the routing policy named child %d outside the set's 2 children", int(bad))
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("policy ref %d: error = %v, want it to name the out-of-set child", bad, err)
+			}
+		}
+	}
+}
+
+// TestDBChildSetIDsUniqueUnderConcurrentOps is req a's pin: 32 goroutines
+// fire 256 ops through the set at once (the manager serializes the round
+// trips, but the CALLERS do not), and the union of the IDs the two fake
+// children saw on the wire is 256 DISTINCT values from the ONE per-client
+// counter. This is the exact bake-in §5.5(a) forbids, made loud: a per-pipe
+// counter shows up here as duplicate IDs across the two children (both
+// starting at 1), a collision being a correctness bug the day the set grows
+// past one pipe. The classes are mixed so both sides of the pluggable policy
+// get traffic, and every response matched its request (the manager's set-wide
+// matching held under load).
+func TestDBChildSetIDsUniqueUnderConcurrentOps(t *testing.T) {
+	handle := func(req dbproto.Request) dbproto.Response {
+		if req.Op == dbproto.OpCountFor || req.Op == dbproto.OpRowsFor {
+			n := int64(0)
+			return dbproto.Response{OK: true, Count: &n}
+		}
+		return dbproto.Response{OK: true}
+	}
+	rec := &routingRecord{}
+	c, fakes := newFakeChildSet(t, 2, rec.policy, handle)
+
+	const workers = 32
+	const perWorker = 8
+	var wg sync.WaitGroup
+	var callErrs atomic.Int64
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				req := dbproto.Request{Op: dbproto.OpInsertFor, Table: studentsTable}
+				if w%2 == 0 {
+					req.Op = dbproto.OpCountFor
+				}
+				if _, err := c.call(req); err != nil {
+					callErrs.Add(1)
+					t.Errorf("concurrent call %d/%d: %v", w, i, err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	if got := callErrs.Load(); got != 0 {
+		t.Fatalf("%d concurrent calls failed", got)
+	}
+
+	seen := make(map[int64]bool, workers*perWorker)
+	for _, f := range fakes {
+		for _, req := range f.recordedRequests() {
+			if seen[req.ID] {
+				t.Fatalf("Request.ID %d appeared twice across the set — a duplicated mint or a per-pipe counter (req a forbids both)", req.ID)
+			}
+			seen[req.ID] = true
+		}
+	}
+	if len(seen) != workers*perWorker {
+		t.Fatalf("saw %d distinct IDs, want %d (a lost or duplicated mint)", len(seen), workers*perWorker)
+	}
+	if got := c.nextID; got != int64(workers*perWorker) {
+		t.Fatalf("nextID = %d, want %d (ONE counter over the whole set)", got, workers*perWorker)
+	}
+	// Both classes routed: the mixed load crossed the pluggable policy.
+	if len(rec.ops) != workers*perWorker {
+		t.Fatalf("the policy saw %d ops, want %d", len(rec.ops), workers*perWorker)
+	}
+}
+
+// TestDBScopeClaimChildAgnostic is req c's pin: a v3 claim binds exactly the
+// tenancy facts the MAC covers — kind, owner, org, write, table, expiry,
+// scope id — and names NO child, so the same claim verifies identically
+// against ANY child holding the shared key. Three layers:
+//
+//  1. the coverage pin: the claim rebuilt from the wire scope's fields re-MACs
+//     to the identical MAC — the MAC input is exactly the tenancy facts on
+//     the wire, with no hidden input;
+//  2. the field-set pin: authcore.ScopeClaim's fields are exactly the
+//     tenancy facts plus the liveness authority — a future child-identifying
+//     field on a claim is a design-epoch break (§5.5 c's standing rule:
+//     claims are minted at check time and verified at serve time, so a
+//     portable claim must survive the set's size changing between the two),
+//     and this pin makes adding one loud;
+//  3. the cross-child pin: two REAL children (two gyms sharing the key —
+//     two single-child sets, the same shape a wider set repeats) both verify
+//     the ONE minted claim, and a tampered field refuses on the wire while
+//     the child keeps serving — the MAC, not the pipe, is the authority.
+func TestDBScopeClaimChildAgnostic(t *testing.T) {
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	trust := DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD}
+
+	// (1) The coverage pin: rebuild from the wire, re-MAC, compare.
+	sv := ScopeValue{
+		Scope:     "owner",
+		Role:      "Student",
+		User:      "s1",
+		ExpiresAt: time.Now().Add(time.Minute).UnixMilli(),
+	}
+	scope, err := scopeToWire(sv, 0, trust, studentsTable)
+	if err != nil {
+		t.Fatalf("scopeToWire (the attested v3 arm): %v", err)
+	}
+	if scope.Version != 3 || scope.MAC == "" || scope.Now != 0 {
+		t.Fatalf("v3 scope shape = %+v, want version 3, a MAC, and no Now", scope)
+	}
+	rebuilt := authcore.ScopeClaim{
+		Kind:      scope.Kind,
+		Owner:     scope.Owner,
+		Org:       scope.Org,
+		Write:     scope.Write,
+		Table:     scope.Table,
+		ExpiresAt: scope.ExpiresAt,
+		ScopeID:   scope.ScopeID,
+	}
+	mac2, err := rebuilt.MAC(key)
+	if err != nil {
+		t.Fatalf("rebuilt claim MAC: %v", err)
+	}
+	if mac2 != scope.MAC {
+		t.Fatalf("the claim rebuilt from the wire MACs to %q, want the minted %q — the MAC input must be exactly the tenancy facts on the wire", mac2, scope.MAC)
+	}
+
+	// (2) The field-set pin: exactly the tenancy facts plus the clock.
+	claimType := reflect.TypeOf(authcore.ScopeClaim{})
+	fields := make(map[string]bool, claimType.NumField())
+	for i := 0; i < claimType.NumField(); i++ {
+		fields[claimType.Field(i).Name] = true
+	}
+	wantFields := map[string]bool{
+		"Kind": true, "Owner": true, "Org": true, "Write": true,
+		"Table": true, "ExpiresAt": true, "ScopeID": true, "Clock": true,
+	}
+	if len(fields) != len(wantFields) {
+		t.Fatalf("ScopeClaim grew to %d fields (%v) — a field outside the tenancy facts is a claim-coverage change and needs a design-epoch review (§5.5 c)", len(fields), fields)
+	}
+	for name := range wantFields {
+		if !fields[name] {
+			t.Fatalf("ScopeClaim lost field %s — the claim's coverage pin is stale", name)
+		}
+	}
+
+	// (3) The cross-child pin over two REAL children sharing the key.
+	ga := attestedSQLiteGym(t, filepath.Join(t.TempDir(), "a.sqlite"), key)
+	gb := attestedSQLiteGym(t, filepath.Join(t.TempDir(), "b.sqlite"), key)
+	clientA := ga.db.(*dbForeignStore).client
+	clientB := gb.db.(*dbForeignStore).client
+	for _, side := range []struct {
+		name   string
+		client *dbClient
+	}{{"child A", clientA}, {"child B", clientB}} {
+		resp, err := side.client.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: studentsTable, Scope: scope})
+		if err != nil {
+			t.Fatalf("the minted claim failed verification on %s: %v (a child-agnostic claim verifies on any child)", side.name, err)
+		}
+		if !resp.OK {
+			t.Fatalf("the minted claim was refused on %s: %s", side.name, resp.Error)
+		}
+	}
+
+	// Tamper one MAC-covered field: the claim no longer verifies, on ANY
+	// child — and the refusal is a value-level answer, not a transport
+	// failure (the set keeps serving a valid claim right after).
+	tampered := *scope
+	tampered.Write = !tampered.Write
+	_, err = clientB.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: studentsTable, Scope: &tampered})
+	if err == nil {
+		t.Fatal("a tampered claim verified — the MAC is not covering the fields")
+	}
+	resp, err := clientB.call(dbproto.Request{Op: dbproto.OpRowsFor, Table: studentsTable, Scope: scope})
+	if err != nil || !resp.OK {
+		t.Fatalf("the valid claim stopped verifying after a refusal: (%v, %v) — a claim refusal is a value, the child stays serving", resp, err)
+	}
+}
+
+// attestedSQLiteGym is sqliteGym over the attested (shared) tier: the shared
+// key travels to the child over fd 3 and the tier env, exactly as a
+// door-resolved attested run does. The Students schema declares before the
+// foreign installs; the table starts empty (declare = create-empty).
+func attestedSQLiteGym(t *testing.T, dbPath string, key []byte) *Gym {
+	t.Helper()
+	g := NewGym(1, nil)
+	g.SetProgram(&Program{RowsSchemas: declaredRowsSchemas()})
+	g.SetForeignHarness(&Harness{
+		Binaries: map[string]string{"go.sqlite": belayDBBinary(t)},
+		Timeout:  10 * time.Second,
+	})
+	g.SetDataTrust(DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD})
+	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
+	if err := g.SetDBForeign(decl, dbPath, "", DBSeal{Key: testSealKeyEnv}); err != nil {
+		t.Fatalf("attested SetDBForeign: %v", err)
+	}
+	t.Cleanup(g.Close)
+	return g
 }

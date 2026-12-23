@@ -48,12 +48,15 @@ func regionSite(line, col int) string {
 
 // newRegion registers one arena. The id is monotonic; a wrap is refused rather
 // than reused, because a process that has minted 2^32 regions has a different
-// problem (design §3.6).
+// problem (design §3.6). The registry mint (counter + map insert) is one
+// write under the region guard (the census, §2.2).
 func (g *Gym) newRegion(quota int64, line, col int) (uint32, *belayerr.Err) {
+	g.regionMu.Lock()
 	if g.regions == nil {
 		g.regions = make(map[uint32]*region)
 	}
 	if g.regionNext == math.MaxUint32 {
+		g.regionMu.Unlock()
 		return 0, belayerr.RegionQuota(line, col,
 			"the region id space is exhausted (2^32 regions minted)",
 			"region ids are monotonic and never reused: minting must stop here",
@@ -68,9 +71,11 @@ func (g *Gym) newRegion(quota int64, line, col int) (uint32, *belayerr.Err) {
 		alive: true,
 		site:  regionSite(line, col),
 	}
+	g.regionMu.Unlock()
 	// M-arc②: the loud preamble line. It is printed at mint, before any
 	// allocation, so a run/serve log states the region's quota and source. The
-	// sealed default is named as such by the quota's value.
+	// sealed default is named as such by the quota's value. The print is
+	// outside the registry lock — the summary read re-takes the read lock.
 	if line, ok := g.regionSummary(id); ok {
 		if g.stdout != nil {
 			fmt.Fprintln(g.stdout, line)
@@ -79,11 +84,16 @@ func (g *Gym) newRegion(quota int64, line, col int) (uint32, *belayerr.Err) {
 	return id, nil
 }
 
-// regionByID returns a registry entry, or nil for an unknown id.
+// regionByID returns a registry entry, or nil for an unknown id. The lookup
+// takes the region guard's read lock; the returned region's own fields
+// (alive/used/freeSite) are the owning request's, so they stay outside the
+// registry lock.
 func (g *Gym) regionByID(id uint32) *region {
 	if g == nil {
 		return nil
 	}
+	g.regionMu.RLock()
+	defer g.regionMu.RUnlock()
 	return g.regions[id]
 }
 

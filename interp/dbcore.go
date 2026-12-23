@@ -68,22 +68,118 @@ func (t DataTrust) effectiveTier() authcore.Tier {
 // attested reports whether scopes on this gym are MAC'd claims.
 func (t DataTrust) attested() bool { return t.effectiveTier().Attested() }
 
-// dbClient owns one persistent belay-db child. Calls are serialized: the DB
-// verbs are request/response, and one connection is the foreign's model.
-type dbClient struct {
+// dbChild is ONE pipe to one persistent belay-db child process: the command,
+// its stdin/stdout, its stderr sink, its scratch dir, and its confinement
+// banner. A child is a PEER, never a primary: every child of a set is spawned
+// with the same path, the same declared engine, and the same delivered
+// environment, and each holds ALL declared tables (req b — the declare
+// broadcast), so any child can serve any op the policy routes to it (req e).
+//
+// The child's own internal dispatch is UNCHANGED by the set (req f): inside a
+// child, reads parallel in its Go loop and writes serialize against the store
+// — that structure is per-child, load-bearing, and the pool is a PARENT-side
+// abstraction over N copies of the same child, never a new kind of child.
+//
+// The child's mutable state (closed, waitOnce) is mutated only while the
+// OWNING dbClient's mutex is held — the set manager owns the wire, one
+// serialized round-trip at a time (§2.3).
+type dbChild struct {
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
 	stdout      *bufio.Reader
 	stderr      *lockedBuffer
-	timeout     time.Duration
 	scratch     string
 	confinement string
 
-	mu       sync.Mutex
-	nextID   int64
 	closed   bool
 	waitOnce sync.Once
 }
+
+// dbClient is the CHILD-SET MANAGER (design-concurrency §5.5, the
+// writer-pool-ready shape): it owns 1..N child pipes, routes every data op
+// through the pluggable dbRoutePolicy, and matches every response by a
+// SET-WIDE Request.ID. The v1 set is size 1 (dbChildSetSize) and the v1
+// policy is routeAll, so the wire traffic is byte-identical to the
+// single-pipe client this replaced; the future pool (§7 I8) changes the
+// set's size and the policy — nothing else. The four bake-ins §5.5(g)
+// forbids are absent BY CONSTRUCTION here: the ID counter is set-wide (a),
+// declare is a broadcast to every child (b), no claim carries child identity
+// (c), and the framing carries no routing field (g-iv).
+type dbClient struct {
+	// children is the set, index-stable from startDBClient onward: the
+	// declare broadcast addressed every member in this order, and the policy
+	// routes over this order. The set never re-orders and never re-keys.
+	children childSet
+	// policy routes every data op (req e). It is fixed at construction —
+	// v1's routeAll; the pool swaps the function, not the call path.
+	policy  dbRoutePolicy
+	timeout time.Duration
+	// confinement describes the set's confinement banner (identical for
+	// every member, so the first child's is the banner).
+	confinement string
+
+	mu sync.Mutex
+	// nextID is the SET-WIDE Request.ID counter (req a): ONE per-CLIENT
+	// counter assigns every request's ID across every pipe — never a
+	// per-pipe counter, the exact bake-in §5.5(a) forbids (a collision
+	// between two pipes' counters would be a correctness bug the day the set
+	// grows). v1 behavior unchanged: one counter, one pipe, same wire bytes.
+	nextID int64
+	closed bool
+}
+
+// dbChildSetSize is the set's size (§5.5: the pool increment widens exactly
+// this constant and the policy — nothing else). v1 is one child: the
+// serialized v1 serve, one SQLite writer. A wider set is the pool increment's
+// design question (the writer-gate vs round-robin ruling, §5.5's "what the
+// pool does NOT solve"), named here, not made here.
+const dbChildSetSize = 1
+
+// childSet is the read-only view of the set a routing policy routes over:
+// every member holds every declared table (req b), so any child can serve
+// any op. The order is the set's stable construction order.
+type childSet []*dbChild
+
+// childRef names one child of a set for one routed op: the set index the
+// manager dereferences after the policy returns. A policy that names a child
+// outside the set is a programming error; the manager refuses it fail-closed
+// rather than guessing a child.
+type childRef int
+
+// dbOp is one op about to cross a child pipe, as the routing policy sees it:
+// the request WITH its set-wide ID already assigned (req a — the counter
+// assigns before the policy runs, so an ID exists no matter which child the
+// policy names) plus the write classification the pool's read/write split
+// routes on.
+type dbOp struct {
+	req dbproto.Request
+}
+
+// write reports whether the op mutates the store: the three scoped write ops
+// are the write class (the raw row/rows/count surface is admin-only and the
+// v1 serve's db reads ride the *_for family); declare and health are set
+// operations that never route — they ride the broadcast (req b).
+func (o dbOp) write() bool {
+	switch o.req.Op {
+	case dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor:
+		return true
+	}
+	return false
+}
+
+// dbRoutePolicy routes one op to one child of the set (req e). PARENT-SIDE
+// only: the framing never learns which pipe carried an op (req g-iv — the
+// wire carries no "which child" field; routing is policy over identical
+// children), and the child protocol never gains set-awareness (req f). The
+// future pool lands as a new function plus its tests, not a rewrite of the
+// call path.
+type dbRoutePolicy func(op dbOp, set childSet) childRef
+
+// routeAll is v1's policy: every op to the single child (set size 1 — the
+// degenerate broadcast). It is deliberately NOT a pool policy: at any wider
+// size it would pin every op to child 0, which is why widening the set
+// replaces the policy (req e).
+func routeAll(dbOp, childSet) childRef { return 0 }
 
 // lockedBuffer is a bounded, thread-safe stderr sink. The reader goroutine
 // writes while a failing call reads the tail, so a plain bytes.Buffer would
@@ -1028,23 +1124,30 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 	return out, nil
 }
 
-// startDBClient resolves, pins, and spawns the persistent data foreign. The child
-// inherits the sandboxed tier's Landlock ruleset when the kernel supports it,
-// with the database's directory as the one extra read/write grant. On hosts
-// without Landlock the trusted declaration plus the interpreter's path
-// confinement is the documented (and recorded) fallback.
+// startDBClient resolves, pins, and spawns the persistent data foreign — the
+// CHILD SET (design-concurrency §5.5): dbChildSetSize identical children,
+// each self-confining under the sandboxed tier's Landlock ruleset when the
+// kernel supports it, with the database's directory as the one extra
+// read/write grant. On hosts without Landlock the trusted declaration plus
+// the interpreter's path confinement is the documented (and recorded)
+// fallback.
 //
 // schemas are the declared rows schemas as the declare ops' metadata
 // (§3.1/§3.2, the multi-table wire), nil on the no-schema shape. ONE
-// OpDeclare PER TABLE is sent AFTER the health handshake, inside the op
-// stream (RESOLVED §11.4 — the metadata is NOT an unauthenticated channel):
-// a child that cannot take a declared schema fails the run at startup,
-// before any body runs, never as a mysterious missing row later. Declare-
-// PER-TABLE is the child's gate: its table registry starts EMPTY (the
-// built-in demo table is gone, storage-generalization I3) and each name
-// registers exactly once — a second declare of the SAME table is refused
-// byte-identically to the declare-ONCE refusal (the registry is a map keyed
-// by table name, so different tables all register).
+// OpDeclare PER TABLE is BROADCAST TO EVERY CHILD IN THE SET (req b), after
+// that child's health handshake, inside the op stream (RESOLVED §11.4 — the
+// metadata is NOT an unauthenticated channel): each child must hold ALL
+// tables so any child can serve any op, and a child never learns "I am child
+// 2 of 3, I own table B" — that is what keeps the child's tableSet registry
+// self-contained under a set. At the v1 set size of one the broadcast
+// degenerates to the historical single send, byte-identically. A child that
+// cannot take a declared schema fails the run at startup, before any body
+// runs, never as a mysterious missing row later. Declare-PER-TABLE is the
+// child's gate: its table registry starts EMPTY (the built-in demo table is
+// gone, storage-generalization I3) and each name registers exactly once — a
+// second declare of the SAME table is refused byte-identically to the
+// declare-ONCE refusal (the registry is a map keyed by table name, so
+// different tables all register).
 func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal, trust DataTrust, schemas []*dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
@@ -1119,18 +1222,110 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 			"resolve the `db.key` secret at the door (auto-generated on first use), or declare the field plain `String` if it is not a secret")
 	}
 
+	// THE SET (§5.5): dbChildSetSize identical children, each with its own
+	// scratch dir, its own confinement decision, and the same delivered
+	// environment every sibling gets (req d — the seal keyring and the DSN
+	// ride spawn env to EACH child identically, exactly as the DSN does
+	// today; nothing about the keyring is re-opened by a set). The binary
+	// was resolved and hash-checked once above: every member of the set runs
+	// the same audited file.
+	c := &dbClient{policy: routeAll, timeout: h.timeout()}
+	for i := 0; i < dbChildSetSize; i++ {
+		child, serr := spawnDBChild(h, decl, dbPath, dbDSN, seal, trust, path)
+		if serr != nil {
+			if len(c.children) > 0 {
+				_ = c.Close()
+			}
+			return nil, serr
+		}
+		c.children = append(c.children, child)
+	}
+	c.confinement = c.children[0].confinement
+
+	// THE HANDSHAKE AND THE DECLARE BROADCAST (req b): every child of the
+	// set receives the health handshake and then the SAME declare sequence —
+	// each child holds ALL tables, so any child can serve any op, and no
+	// child ever learns "I am child 2 of 3, I own table B". The requests ride
+	// callOn: the set's ID counter assigns sequentially across the whole
+	// broadcast (req a), but the routing policy is bypassed — a declare is a
+	// SET operation, not a routed one. At the v1 set size of one this is
+	// byte-identical to the historical single send.
+	for _, child := range c.children {
+		if serr := c.bootstrapChild(child, schemas, decl.Name); serr != nil {
+			_ = c.Close()
+			return nil, serr
+		}
+	}
+	return c, nil
+}
+
+// bootstrapChild runs ONE child of the set through its startup share of the
+// declare broadcast (req b): the health handshake, then the SAME declare
+// sequence every sibling gets — each child holds ALL tables, so any child can
+// serve any op the policy routes to it, and a child never learns "I am child
+// 2 of 3, I own table B". The requests ride callOn: the set's ID counter
+// assigns sequentially across the whole broadcast (req a), and the routing
+// policy is bypassed — a declare is a SET operation, not a routed one. It is
+// a method of the set manager (not a free function) so the broadcast is
+// drivable against a test-double set — the pin that keeps the broadcast an
+// every-child operation as the set widens.
+func (c *dbClient) bootstrapChild(child *dbChild, schemas []*dbproto.SchemaMeta, foreignName string) *belayerr.Err {
+	// Handshake: a child that cannot open or initialize the database exits
+	// before any body runs, so the failure is reported at startup rather
+	// than surfacing as a mysterious missing row later.
+	if _, cerr := c.callOn(child, dbproto.Request{Op: dbproto.OpHealth}); cerr != nil {
+		return belayerr.ForeignFailure(1, 1, foreignName,
+			"the data foreign did not start: "+cerr.Error(),
+			"the child opens the database and takes the declared schema before the run body executes",
+			"check the db path, its permissions, and that the binary is the audited build")
+	}
+	// The declared schemas ride the op stream right after the handshake
+	// (RESOLVED §11.4), ONE OpDeclare PER TABLE in the sorted order
+	// dbSchemaMetas built: the child validates each table and its field
+	// names itself (§11.5 — the checker is not the child's trust boundary),
+	// derives its DDL deterministically, and registers each name
+	// declare-PER-TABLE (the registry is a map: different tables all
+	// register; a same-table re-declare is refused). A refusal here — an
+	// illegal name, a reserved field, a type outside the 4-tag vocabulary,
+	// or a re-declared name — is a loud startup failure that names the
+	// child's own refusal text and the offending table, never a silent ride
+	// on a previously declared table.
+	for _, schema := range schemas {
+		if schema == nil {
+			continue
+		}
+		if _, cerr := c.callOn(child, dbproto.Request{Op: dbproto.OpDeclare, Schema: schema}); cerr != nil {
+			return belayerr.ForeignFailure(1, 1, foreignName,
+				"the data foreign refused the declared schema for table "+strconv.Quote(schema.Table)+": "+cerr.Error(),
+				"the declare op carries the declared rows schema's names and types; the child validates and derives the DDL itself",
+				"check the declared rows schema: field names must not collide with the tenancy columns (id, owner, org, created_at) and types must be Int, String, Atom, or Bool")
+		}
+	}
+	return nil
+}
+
+// spawnDBChild spawns ONE child pipe of the set: its own scratch dir, its own
+// confinement decision, and the same delivered environment every sibling gets
+// (req d — the seal keyring and the DSN ride spawn env to each child
+// identically, exactly as the DSN does today; nothing about the keyring is
+// re-opened by a set). bin is the already-resolved, hash-checked child binary
+// (startDBClient validates once — every member of the set runs the same
+// audited file). The child comes back RUNNING; the caller owns the health
+// handshake and the declare broadcast. The child's own internal dispatch is
+// per-child and untouched by the set (req f).
+func spawnDBChild(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal, trust DataTrust, bin string) (*dbChild, *belayerr.Err) {
 	scratch, err := os.MkdirTemp("", "belay-db-")
 	if err != nil {
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name, "create scratch dir: "+err.Error())
 	}
 
-	argv := []string{path}
+	argv := []string{bin}
 	confinement := "path-confined (trusted declaration; landlock unavailable or disabled)"
 	dbRoot := filepath.Dir(dbPath)
 	if h.Enforce && landlockAvailable() {
 		self, exeErr := os.Executable()
 		if exeErr == nil {
-			argv = []string{self, ForeignSandboxArg, scratch, path, dbRoot}
+			argv = []string{self, ForeignSandboxArg, scratch, bin, dbRoot}
 			confinement = "landlock (read/write beneath " + dbRoot + " only)"
 		}
 	}
@@ -1236,12 +1431,11 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 		os.RemoveAll(scratch)
 		return nil, belayerr.ForeignFailure(1, 1, decl.Name, "stderr pipe: "+err.Error())
 	}
-	c := &dbClient{
+	child := &dbChild{
 		cmd:         cmd,
 		stdin:       stdin,
 		stdout:      bufio.NewReaderSize(stdout, 1<<20),
 		stderr:      &lockedBuffer{limit: harnessStderrLimit},
-		timeout:     h.timeout(),
 		scratch:     scratch,
 		confinement: confinement,
 	}
@@ -1257,59 +1451,77 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 	for _, f := range extraFiles {
 		_ = f.Close()
 	}
-	go func() { _, _ = io.Copy(c.stderr, stderrPipe) }()
-
-	// Handshake: a child that cannot open or initialize the database exits
-	// before any body runs, so the failure is reported at startup rather than
-	// surfacing as a mysterious missing row later.
-	if _, cerr := c.call(dbproto.Request{Op: dbproto.OpHealth}); cerr != nil {
-		_ = c.Close()
-		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
-			"the data foreign did not start: "+cerr.Error(),
-			"the child opens the database and takes the declared schema before the run body executes",
-			"check the db path, its permissions, and that the binary is the audited build")
-	}
-	// The declared schemas ride the op stream right after the handshake
-	// (RESOLVED §11.4), ONE OpDeclare PER TABLE in the sorted order
-	// dbSchemaMetas built: the child validates each table and its field
-	// names itself (§11.5 — the checker is not the child's trust boundary),
-	// derives its DDL deterministically, and registers each name
-	// declare-PER-TABLE (the registry is a map: different tables all
-	// register; a same-table re-declare is refused). A refusal here — an
-	// illegal name, a reserved field, a type outside the 4-tag vocabulary,
-	// or a re-declared name — is a loud startup failure that names the
-	// child's own refusal text and the offending table, never a silent ride
-	// on a previously declared table.
-	for _, schema := range schemas {
-		if schema == nil {
-			continue
-		}
-		if _, cerr := c.call(dbproto.Request{Op: dbproto.OpDeclare, Schema: schema}); cerr != nil {
-			_ = c.Close()
-			return nil, belayerr.ForeignFailure(1, 1, decl.Name,
-				"the data foreign refused the declared schema for table "+strconv.Quote(schema.Table)+": "+cerr.Error(),
-				"the declare op carries the declared rows schema's names and types; the child validates and derives the DDL itself",
-				"check the declared rows schema: field names must not collide with the tenancy columns (id, owner, org, created_at) and types must be Int, String, Atom, or Bool")
-		}
-	}
-	return c, nil
+	go func() { _, _ = io.Copy(child.stderr, stderrPipe) }()
+	return child, nil
 }
 
+// call sends one DATA op through the set: the set-wide ID counter assigns the
+// request's ID (req a), the routing policy picks the child (req e), and the
+// round-trip runs on that child's pipe. Calls are serialized by the set's ONE
+// mutex — the DB verbs are request/response, and the v1 set's serialized wire
+// is the foreign's model (§2.3); the pool's concurrent dispatch is I8's and
+// will replace exactly this lock's hold, not the shape around it.
 func (c *dbClient) call(req dbproto.Request) (dbproto.Response, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return dbproto.Response{}, fmt.Errorf("belay-db is not running")
+		return dbproto.Response{}, fmt.Errorf("the child set is not running")
 	}
 	c.nextID++
 	req.ID = c.nextID
+	child, err := c.routeLocked(dbOp{req: req})
+	if err != nil {
+		return dbproto.Response{}, err
+	}
+	return c.roundTripLocked(child, req)
+}
+
+// callOn sends one request to one NAMED child of the set: the ID counter is
+// still the set-wide one (req a), but the routing policy is bypassed. This is
+// the path the declare broadcast (req b) rides — a declare must reach EVERY
+// child, not the one the policy would pick — and nothing else: data ops route.
+func (c *dbClient) callOn(child *dbChild, req dbproto.Request) (dbproto.Response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return dbproto.Response{}, fmt.Errorf("the child set is not running")
+	}
+	c.nextID++
+	req.ID = c.nextID
+	return c.roundTripLocked(child, req)
+}
+
+// routeLocked asks the policy which child serves this op (req e) and
+// dereferences its ref. A policy that names a child outside the set is a
+// programming error; the manager refuses it fail-closed rather than guessing
+// a child. The caller holds c.mu.
+func (c *dbClient) routeLocked(op dbOp) (*dbChild, error) {
+	ref := c.policy(op, c.children)
+	i := int(ref)
+	if i < 0 || i >= len(c.children) {
+		return nil, fmt.Errorf("the routing policy named child %d outside the set's %d children", i, len(c.children))
+	}
+	return c.children[i], nil
+}
+
+// roundTripLocked writes one framed request to the child and reads one
+// response. The caller holds c.mu — the v1 set serializes the whole
+// request/response round-trip exactly as the single pipe did. Response
+// matching is SET-WIDE (req a): the one outstanding request per serialized
+// set owns the read, and the response's ID must be THE REQUEST'S ID — a
+// foreign ID is a protocol violation, never a plausible answer. On any
+// transport failure the whole set shuts down: a set with a dead member is not
+// a serving set (the store's pending backend error then refuses every later
+// verb loudly, per takeStoreError); per-child respawn is the pool
+// increment's question, not v1's.
+func (c *dbClient) roundTripLocked(child *dbChild, req dbproto.Request) (dbproto.Response, error) {
 	frame, err := dbproto.FrameRequest(req)
 	if err != nil {
 		return dbproto.Response{}, fmt.Errorf("encode request: %w", err)
 	}
-	if _, err := c.stdin.Write(frame); err != nil {
+	if _, err := child.stdin.Write(frame); err != nil {
 		c.shutdownLocked()
-		return dbproto.Response{}, c.failure("write request: " + err.Error())
+		return dbproto.Response{}, child.failure("write request: " + err.Error())
 	}
 
 	type result struct {
@@ -1318,19 +1530,23 @@ func (c *dbClient) call(req dbproto.Request) (dbproto.Response, error) {
 	}
 	ch := make(chan result, 1)
 	go func() {
-		line, err := c.stdout.ReadBytes('\n')
+		line, err := child.stdout.ReadBytes('\n')
 		ch <- result{line: line, err: err}
 	}()
 	select {
 	case r := <-ch:
 		if r.err != nil {
 			c.shutdownLocked()
-			return dbproto.Response{}, c.failure("connection lost: " + r.err.Error())
+			return dbproto.Response{}, child.failure("connection lost: " + r.err.Error())
 		}
 		var resp dbproto.Response
 		if err := json.Unmarshal(r.line, &resp); err != nil {
 			c.shutdownLocked()
-			return dbproto.Response{}, c.failure("protocol violation: " + err.Error())
+			return dbproto.Response{}, child.failure("protocol violation: " + err.Error())
+		}
+		if resp.ID != req.ID {
+			c.shutdownLocked()
+			return dbproto.Response{}, child.failure(fmt.Sprintf("protocol violation: response id %d does not match request id %d", resp.ID, req.ID))
 		}
 		if !resp.OK {
 			msg := resp.Error
@@ -1342,51 +1558,65 @@ func (c *dbClient) call(req dbproto.Request) (dbproto.Response, error) {
 		return resp, nil
 	case <-time.After(c.timeout):
 		c.shutdownLocked()
-		return dbproto.Response{}, c.failure(fmt.Sprintf("call exceeded its %s timeout and was killed", c.timeout))
+		return dbproto.Response{}, child.failure(fmt.Sprintf("call exceeded its %s timeout and was killed", c.timeout))
 	}
 }
 
-// failure appends the child's stderr tail, but never response data.
-func (c *dbClient) failure(prefix string) error {
-	if tail := strings.TrimSpace(c.stderr.String()); tail != "" {
+// failure appends THAT child's stderr tail, but never response data.
+func (ch *dbChild) failure(prefix string) error {
+	if tail := strings.TrimSpace(ch.stderr.String()); tail != "" {
 		return fmt.Errorf("%s: %s", prefix, truncate(tail, 400))
 	}
 	return fmt.Errorf("%s", prefix)
 }
 
-// shutdownLocked closes the pipes, kills the child, and waits. The caller holds
-// c.mu; c.waitOnce makes a later Close idempotent.
+// shutdownLocked closes every child's pipes, kills every child, and waits.
+// The caller holds c.mu; the per-child waitOnce makes a later Close
+// idempotent.
 func (c *dbClient) shutdownLocked() {
 	c.closed = true
-	_ = c.stdin.Close()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+	for _, ch := range c.children {
+		ch.shutdown()
 	}
-	c.waitOnce.Do(func() { _ = c.cmd.Wait() })
+}
+
+// shutdown is one child's fail path: close the pipe, kill, wait.
+func (ch *dbChild) shutdown() {
+	ch.closed = true
+	_ = ch.stdin.Close()
+	if ch.cmd.Process != nil {
+		_ = ch.cmd.Process.Kill()
+	}
+	ch.waitOnce.Do(func() { _ = ch.cmd.Wait() })
 }
 
 func (c *dbClient) Close() error {
 	c.mu.Lock()
 	if !c.closed {
-		// A clean child exits when stdin closes; the timeout is the backstop
-		// for one that ignores EOF.
 		c.closed = true
-		_ = c.stdin.Close()
-		done := make(chan struct{})
-		go func() {
-			c.waitOnce.Do(func() { _ = c.cmd.Wait() })
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			if c.cmd.Process != nil {
-				_ = c.cmd.Process.Kill()
+		for _, ch := range c.children {
+			// A clean child exits when stdin closes; the timeout is the
+			// backstop for one that ignores EOF.
+			_ = ch.stdin.Close()
+			done := make(chan struct{})
+			go func(ch *dbChild) {
+				ch.waitOnce.Do(func() { _ = ch.cmd.Wait() })
+				close(done)
+			}(ch)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				if ch.cmd.Process != nil {
+					_ = ch.cmd.Process.Kill()
+				}
+				<-done
 			}
-			<-done
 		}
 	}
 	c.mu.Unlock()
-	os.RemoveAll(c.scratch)
+	// Every child of the set owns its own scratch dir; each is removed.
+	for _, ch := range c.children {
+		os.RemoveAll(ch.scratch)
+	}
 	return nil
 }

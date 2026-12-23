@@ -27,6 +27,7 @@ package interp
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/belay-lang/belay/construct"
 )
@@ -39,8 +40,26 @@ const ScratchRows = 10
 
 // ScratchDB is the gym's synthetic database: a map from the lowercased table
 // name to that table's deterministic row state.
+//
+// THE GUARD (the concurrency arc's census, design-concurrency §2.3 + §5.1):
+// ScratchDB is the sandbox tier's deterministic simulation, and its mutation
+// overlay is SHARED-MUTABLE host state once a serve runs requests
+// concurrently, so the store carries ONE `sync.RWMutex`, unsharded — the
+// demo tier's honest statement of what a simulation's shared state costs,
+// not a place to teach fine-grained locking. Reads (Row/Rows/Count and the
+// scoped reads) take the read lock; every overlay write (Update/Delete/
+// InsertFor and materialization) takes the write lock. COPY-ON-BOUNDARY (the
+// memory-arc contract) means no interior pointer escapes, so the lock covers
+// the overlay mutation, never a returned row: every row a method returns is
+// a clone the caller owns. The lock discipline is flat — no method calls
+// another locking method while holding the lock; the lock-free halves are
+// the `*Locked` helpers, each documented with the lock its caller must hold.
 type ScratchDB struct {
-	seed   uint64
+	seed uint64
+	// mu is the store's ONE guard (§5.1). It covers the tables map, every
+	// scratchTable's overlay (count/deleted/overrides/createdAt), and the
+	// secrecy map — nothing under ScratchDB mutates outside it.
+	mu     sync.RWMutex
 	tables map[string]*scratchTable
 	// secrecy carries the per-table Secret<String> field names the declared
 	// schema marked (the I7 field layer), keyed by the lowercased table name
@@ -97,8 +116,10 @@ func (d *ScratchDB) Materialize(schemas map[string]*construct.RowsSchema) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for _, name := range names {
-		d.materialize(strings.ToLower(name))
+		d.materializeLocked(strings.ToLower(name))
 		if s := secretTableOf(schemas[name]); s != nil {
 			if d.secrecy == nil {
 				d.secrecy = map[string]*tableSecrets{}
@@ -135,6 +156,8 @@ func secretTableOf(schema *construct.RowsSchema) *tableSecrets {
 // field's StringValue becomes the opaque SecretValue named `<Schema>.<field>`,
 // so every render path sees `secret(...)` and never the stored value. The
 // input row must already be a copy (every caller of this method clones first).
+// The secrecy map is guarded by d.mu (it is written under the write lock in
+// Materialize), so every caller holds d.mu when calling this.
 func (d *ScratchDB) wrapSecrets(table string, row *RowValue) *RowValue {
 	if s := d.secrecy[table]; s != nil {
 		wrapSecretReadback(s.schema, s.fields, row.Fields)
@@ -146,11 +169,15 @@ func (d *ScratchDB) wrapSecrets(table string, row *RowValue) *RowValue {
 // fixture (ScratchDB keeps it under ruling 5; the foreign children start every
 // declared table EMPTY). Tests pin the permutation through it; production runs
 // materialize only declared schemas (Materialize).
-func (d *ScratchDB) DemoTable(name string) { d.materialize(strings.ToLower(name)) }
+func (d *ScratchDB) DemoTable(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.materializeLocked(strings.ToLower(name))
+}
 
-// materialize creates the table when absent, seeded with the demo
-// permutation.
-func (d *ScratchDB) materialize(name string) {
+// materializeLocked creates the table when absent, seeded with the demo
+// permutation. The caller holds d.mu for writing.
+func (d *ScratchDB) materializeLocked(name string) {
 	if _, ok := d.tables[name]; ok {
 		return
 	}
@@ -173,8 +200,14 @@ func (d *ScratchDB) materialize(name string) {
 
 // table returns the named table's state, or nil when it was never
 // materialized (the store then answers empty — the verb layer has already
-// refused an undeclared table, so nil is the belt, not the gate).
+// refused an undeclared table, so nil is the belt, not the gate). The lookup
+// takes the read lock; the returned pointer is store state, so a caller must
+// not mutate it outside the lock — production code never does (the store's
+// own methods read the map under the lock they already hold), and the test
+// fixture that touches it is single-threaded.
 func (d *ScratchDB) table(name string) *scratchTable {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	return d.tables[name]
 }
 
@@ -195,7 +228,9 @@ func OwnerOrg(id int64) (owner, org string) {
 
 // Count returns the number of live rows in the table.
 func (d *ScratchDB) Count(table string) int64 {
-	t := d.table(table)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	t := d.tables[table]
 	if t == nil {
 		return 0
 	}
@@ -217,20 +252,47 @@ func (d *ScratchDB) Count(table string) int64 {
 // holds. The same rule applies to the freshly generated base row so every path
 // through this method has one shape. See docs/MEMORY-AUDIT.md.
 func (d *ScratchDB) Row(table string, id int64) (*RowValue, bool) {
-	t := d.table(table)
-	if t == nil {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.rowLiveLocked(table, id) {
 		return nil, false
 	}
-	if t.deleted[id] {
-		return nil, false
+	return d.rowLocked(table, id), true
+}
+
+// rowLocked is the lock-free half of Row: it returns the row COPY the caller
+// owns (wrapSecrets included), or nil. The caller holds d.mu (read or write).
+func (d *ScratchDB) rowLocked(table string, id int64) *RowValue {
+	t := d.tables[table]
+	if t == nil {
+		return nil
 	}
 	if row, ok := t.overrides[id]; ok {
-		return d.wrapSecrets(table, cloneRow(row)), true
+		return d.wrapSecrets(table, cloneRow(row))
 	}
 	if id < 1 || id > t.count {
-		return nil, false
+		return nil
 	}
-	return d.wrapSecrets(table, cloneRow(d.seedRow(d.seed, id))), true
+	return d.wrapSecrets(table, cloneRow(d.seedRow(d.seed, id)))
+}
+
+// rowLiveLocked reports whether the row id is live (not deleted; an override
+// exists or the id is in the seeded range). The check order is Row's
+// historical one — deleted first, then the override, then the range — so the
+// overlay's answers are byte-identical. The caller holds d.mu (read or
+// write).
+func (d *ScratchDB) rowLiveLocked(table string, id int64) bool {
+	t := d.tables[table]
+	if t == nil {
+		return false
+	}
+	if t.deleted[id] {
+		return false
+	}
+	if _, ok := t.overrides[id]; ok {
+		return true
+	}
+	return id >= 1 && id <= t.count
 }
 
 // seedRow builds one demo row for (seed, id): the splitmix64 permutation, the
@@ -254,17 +316,24 @@ func (d *ScratchDB) seedRow(seed uint64, id int64) *RowValue {
 
 // Rows returns every live row of the table in id order.
 func (d *ScratchDB) Rows(table string) []*RowValue {
-	t := d.table(table)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.rowsLocked(table)
+}
+
+// rowsLocked is the lock-free half of Rows. The caller holds d.mu (read or
+// write).
+func (d *ScratchDB) rowsLocked(table string) []*RowValue {
+	t := d.tables[table]
 	if t == nil {
 		return []*RowValue{}
 	}
 	out := make([]*RowValue, 0, t.count)
 	for id := int64(1); id <= t.count; id++ {
-		row, ok := d.Row(table, id)
-		if !ok {
+		if !d.rowLiveLocked(table, id) {
 			continue
 		}
-		out = append(out, row)
+		out = append(out, d.rowLocked(table, id))
 	}
 	return out
 }
@@ -284,15 +353,23 @@ func (d *ScratchDB) Rows(table string) []*RowValue {
 // before any region exists, because the overlay outlives the program's
 // statement.
 func (d *ScratchDB) Update(table string, id int64, row *RowValue) (*RowValue, bool) {
-	t := d.table(table)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.updateLocked(table, id, row)
+}
+
+// updateLocked is the lock-free half of Update. The caller holds d.mu for
+// writing.
+func (d *ScratchDB) updateLocked(table string, id int64, row *RowValue) (*RowValue, bool) {
+	t := d.tables[table]
 	if t == nil {
 		return nil, false
 	}
 	if id < 1 || id > t.count || t.deleted[id] {
 		return nil, false
 	}
-	base, ok := d.Row(table, id)
-	if !ok {
+	base := d.rowLocked(table, id)
+	if base == nil {
 		return nil, false
 	}
 	owner, org := OwnerOrg(id)
@@ -321,7 +398,15 @@ func (d *ScratchDB) Update(table string, id int64, row *RowValue) (*RowValue, bo
 
 // Delete removes a row from the table's live set.
 func (d *ScratchDB) Delete(table string, id int64) bool {
-	t := d.table(table)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.deleteLocked(table, id)
+}
+
+// deleteLocked is the lock-free half of Delete. The caller holds d.mu for
+// writing.
+func (d *ScratchDB) deleteLocked(table string, id int64) bool {
+	t := d.tables[table]
 	if t == nil {
 		return false
 	}
@@ -340,7 +425,15 @@ func (d *ScratchDB) RowsFor(table string, sv ScopeValue, nowMillis int64) []*Row
 	if scopeExpiredAt(sv, nowMillis) {
 		return []*RowValue{}
 	}
-	all := d.Rows(table)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.rowsForLocked(table, sv)
+}
+
+// rowsForLocked is the lock-free half of RowsFor (expiry, a pure predicate,
+// stays with the public method). The caller holds d.mu for reading.
+func (d *ScratchDB) rowsForLocked(table string, sv ScopeValue) []*RowValue {
+	all := d.rowsLocked(table)
 	out := make([]*RowValue, 0, len(all))
 	for _, row := range all {
 		if scopeVisible(sv, row) {
@@ -359,14 +452,19 @@ func (d *ScratchDB) CountFor(table string, sv ScopeValue, nowMillis int64) int64
 // >= sinceMillis (R2). It is RowsFor's set with one lower time bound, so the
 // scope predicate (owner/org/expiry) is preserved exactly.
 func (d *ScratchDB) RowsSince(table string, sv ScopeValue, nowMillis, sinceMillis int64) []*RowValue {
-	rows := d.RowsFor(table, sv, nowMillis)
+	if scopeExpiredAt(sv, nowMillis) {
+		return []*RowValue{}
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows := d.rowsForLocked(table, sv)
 	out := make([]*RowValue, 0, len(rows))
 	for _, row := range rows {
 		id, ok := rowInt(row, "id")
 		if !ok {
 			continue
 		}
-		if t := d.table(table); t != nil && t.createdAt[int64(id)] >= sinceMillis {
+		if t := d.tables[table]; t != nil && t.createdAt[int64(id)] >= sinceMillis {
 			out = append(out, row)
 		}
 	}
@@ -418,7 +516,9 @@ func (d *ScratchDB) RowFor(table string, sv ScopeValue, nowMillis int64, id int6
 	if scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
-	for _, row := range d.RowsFor(table, sv, nowMillis) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, row := range d.rowsForLocked(table, sv) {
 		if rowID, ok := rowInt(row, "id"); ok && rowID == id {
 			return row, true
 		}
@@ -429,14 +529,20 @@ func (d *ScratchDB) RowFor(table string, sv ScopeValue, nowMillis int64, id int6
 // UpdateFor merges an in-scope row's named fields into the stored row. A read
 // scope, an expired scope, an out-of-scope id, or an identity-column change
 // returns false.
+//
+// The visibility check and the merge run under ONE write lock, so a
+// concurrent delete can never slip between the check and the write: the
+// scoped write is atomic against the overlay.
 func (d *ScratchDB) UpdateFor(table string, sv ScopeValue, nowMillis int64, id int64, row *RowValue) (*RowValue, bool) {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return nil, false
 	}
-	if _, ok := d.RowFor(table, sv, nowMillis, id); !ok {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.rowForLocked(table, sv, id); !ok {
 		return nil, false
 	}
-	return d.Update(table, id, row)
+	return d.updateLocked(table, id, row)
 }
 
 // InsertFor adds a NEW row owned by the scope's identity. The store stamps the
@@ -453,7 +559,9 @@ func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row 
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
 		return nil, false
 	}
-	t := d.table(table)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.tables[table]
 	if t == nil {
 		return nil, false
 	}
@@ -472,14 +580,29 @@ func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row 
 }
 
 // DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
+// The visibility check and the delete run under ONE write lock, so the
+// scoped delete is atomic against the overlay.
 func (d *ScratchDB) DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false
 	}
-	if _, ok := d.RowFor(table, sv, nowMillis, id); !ok {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.rowForLocked(table, sv, id); !ok {
 		return false
 	}
-	return d.Delete(table, id)
+	return d.deleteLocked(table, id)
+}
+
+// rowForLocked is the lock-free half of RowFor. The caller holds d.mu (read
+// or write).
+func (d *ScratchDB) rowForLocked(table string, sv ScopeValue, id int64) (*RowValue, bool) {
+	for _, row := range d.rowsForLocked(table, sv) {
+		if rowID, ok := rowInt(row, "id"); ok && rowID == id {
+			return row, true
+		}
+	}
+	return nil, false
 }
 
 var scratchNames = []string{

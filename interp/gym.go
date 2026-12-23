@@ -44,9 +44,21 @@ type Gym struct {
 	// zero value is the keyless local tier: exactly the pre-TR-3 behavior.
 	dataTrust DataTrust
 
-	fs    map[string]string
-	audit []AuditEntryValue
-	rng   *rand.Rand
+	fs map[string]string
+	// audit is the append-only audit sink. THE GUARD (the census, §2.2):
+	// auditMu is ONE sync.RWMutex over the slice — record is a write
+	// (append), count/entries read it back, so appends and reads are
+	// synchronized; the demo tier's coarse lock is the honest statement.
+	auditMu sync.RWMutex
+	audit   []AuditEntryValue
+	// fs is the sandbox scratch filesystem (the M28a map). THE GUARD (the
+	// census, §2.2): fsMu is ONE sync.RWMutex over the map — write/delete
+	// take the write lock, read/exists/list the read lock. The fs-real tier
+	// does not consult the map (callFSReal), so the guard covers exactly the
+	// sandbox store's shared surface.
+	fsMu sync.RWMutex
+
+	rng *rand.Rand
 
 	// The logical clock is SPLIT (P7-B4a, D-T-c). reqSteps is HARNESS-OWNED:
 	// AdvanceRequestClock advances it exactly once per served request, and no
@@ -67,7 +79,10 @@ type Gym struct {
 	// Guest and is never minted, so the first mint is h=1 — exactly the C
 	// runtime's bel_gym_init (runtime.c). It exists only to print the receipt:
 	// a Go PrincipalValue carries no handle, and nothing in the language may
-	// observe this counter.
+	// observe this counter. THE GUARD (the census, §2.2 — "mint counters;
+	// assign under the session lock"): the increment runs under sessionMu,
+	// the same one lock the session store guards, so concurrent binds mint
+	// unique handles with no lost update.
 	principalNext uint32
 
 	foreign *Harness // out-of-process foreign harness, nil when unconfigured
@@ -77,8 +92,13 @@ type Gym struct {
 	// gym's logical clock. The program can neither see nor set it: only the
 	// harness constructs a Gym, and no language surface mutates it (D-T-b).
 	// timeLast is the monotonic floor for wall readings so a program never
-	// observes the deployment clock moving backwards.
+	// observes the deployment clock moving backwards. THE GUARD (the census,
+	// §2.2): timeMu is ONE sync.Mutex over the (timeLast, timeSeen) pair —
+	// the floor is a two-field invariant, so its read-modify-write in
+	// callTime and its reset in SetWallClock hold one lock, never an
+	// unsynchronized pair.
 	wallClock func() int64
+	timeMu    sync.Mutex
 	timeLast  int64
 	timeSeen  bool
 
@@ -93,14 +113,29 @@ type Gym struct {
 	// is a bounded FIFO of values. Identity is a monotonic integer handed out
 	// by chanNext, so a channel value is cheap to copy and two channels are
 	// never confused. The store is per-Gym (per-run), which is what keeps
-	// channel behavior deterministic and seedable.
+	// channel behavior deterministic and seedable. THE GUARD (the census,
+	// §2.2): chanMu is ONE sync.RWMutex over the REGISTRY — the map and the
+	// chanNext counter (mint under the write lock, lookup under the read
+	// lock). A channel's FIFO state itself is NOT shared across requests: a
+	// ChanValue never crosses a request boundary (capabilities bind per
+	// request), so one channel's buffer/parked queues are touched by one
+	// request's interpreter flow — the guard's job is the shared registry,
+	// not per-channel serialization.
+	chanMu   sync.RWMutex
 	chans    map[int64]*chanState
 	chanNext int64
 
 	// M-arc②: the region registry. One Gym owns one run's arenas. IDs are a
 	// monotonic uint32 assigned at `arena.new`, never reused; a dead entry is
 	// kept (alive=false) so a later use can name the id and both sites. The
-	// registry is the deterministic interpreter's use-after-free belt.
+	// registry is the deterministic interpreter's use-after-free belt. THE
+	// GUARD (the census, §2.2): regionMu is ONE sync.RWMutex over the
+	// REGISTRY — the map and the regionNext counter (the mint in newRegion
+	// under the write lock, the lookup in regionByID under the read lock). A
+	// region's own quota fields (alive/used/freeSite) are touched by the one
+	// request that owns the Arena handle, so they stay outside the registry
+	// lock, exactly like a channel's FIFO.
+	regionMu   sync.RWMutex
 	regions    map[uint32]*region
 	regionNext uint32
 
@@ -319,8 +354,14 @@ func (g *Gym) PrincipalFor(t *syntax.Type, param string) Value {
 // receipt-emitting mint, called by the entry binder and the `--as` bypass.
 func (g *Gym) mintPrincipal(role string, write bool) PrincipalValue {
 	p := g.principalForRole(role, write)
+	// The mint counter assigns under the session lock (the census, §2.2 —
+	// "mint counters; assign under the session lock"): concurrent binds mint
+	// unique handles with no lost update. The receipt print releases the lock
+	// first — the print is stdout io, not store state.
+	g.sessionMu.Lock()
 	idx := g.principalNext
 	g.principalNext++
+	g.sessionMu.Unlock()
 	w := 0
 	if write {
 		w = 1
@@ -456,8 +497,13 @@ func (g *Gym) AdvanceRequestClock() {
 // clock, which is the default for `belay run`/`check`.
 func (g *Gym) SetWallClock(fn func() int64) {
 	g.wallClock = fn
+	// The reset holds the floor's guard (the census, §2.2), even though the
+	// call is load-time: the invariant is the pair, so every site that
+	// touches it synchronizes.
+	g.timeMu.Lock()
 	g.timeLast = 0
 	g.timeSeen = false
+	g.timeMu.Unlock()
 }
 
 // TimeTier names the tier-selected source of `time.now`:
@@ -955,7 +1001,9 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 		if err != nil {
 			return nil, err
 		}
+		c.g.fsMu.Lock()
 		c.g.fs[p] = content
+		c.g.fsMu.Unlock()
 		return FsNodeValue{Path: p, Content: content}, nil
 	case "read":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
@@ -965,7 +1013,9 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 		if err != nil {
 			return nil, err
 		}
+		c.g.fsMu.RLock()
 		content, ok := c.g.fs[p]
+		c.g.fsMu.RUnlock()
 		if !ok {
 			// M22: a missing file is expected data-dependent failure, a value.
 			return resultErr("missing"), nil
@@ -979,7 +1029,9 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 		if err != nil {
 			return nil, err
 		}
+		c.g.fsMu.RLock()
 		_, ok := c.g.fs[p]
+		c.g.fsMu.RUnlock()
 		return BoolValue(ok), nil
 	case "list":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
@@ -990,11 +1042,13 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 			return nil, err
 		}
 		var keys []string
+		c.g.fsMu.RLock()
 		for k := range c.g.fs {
 			if pathUnder(k, p) {
 				keys = append(keys, k)
 			}
 		}
+		c.g.fsMu.RUnlock()
 		sort.Strings(keys)
 		out := make(ListValue, len(keys))
 		for i, k := range keys {
@@ -1009,11 +1063,17 @@ func (c *gymCap) callFS(method string, args []Value, line, col int) (Value, *bel
 		if err != nil {
 			return nil, err
 		}
+		// The exists check and the delete hold ONE write lock, so a
+		// concurrent delete can never slip between them: the refusal and the
+		// deletion are atomic against the map.
+		c.g.fsMu.Lock()
 		if _, ok := c.g.fs[p]; !ok {
+			c.g.fsMu.Unlock()
 			return nil, belayerr.Runtime(line, col,
 				"no such file in the scratch fs: "+fmt.Sprintf("%q", p))
 		}
 		delete(c.g.fs, p)
+		c.g.fsMu.Unlock()
 		return UnitValue{}, nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `fs` has no method `"+method+"`")
@@ -1313,11 +1373,15 @@ func (c *gymCap) callTime(method string, args []Value, line, col int) (Value, *b
 	}
 	if c.g.wallClock != nil {
 		ms := c.g.wallClock()
+		// THE GUARD: the monotonic floor is a two-field invariant
+		// (timeLast, timeSeen), so the read-modify-write holds timeMu.
+		c.g.timeMu.Lock()
 		if c.g.timeSeen && ms < c.g.timeLast {
 			ms = c.g.timeLast
 		}
 		c.g.timeLast = ms
 		c.g.timeSeen = true
+		c.g.timeMu.Unlock()
 		return IntValue(ms), nil
 	}
 	ms := c.g.observedMillis()
@@ -1382,22 +1446,32 @@ func (c *gymCap) callAudit(method string, args []Value, line, col int) (Value, *
 					"try `audit.record(.report_read)`",
 				}...)
 		}
+		// THE GUARD: the append and the seq it stamps are one write under
+		// auditMu, so a concurrent record can never mint a duplicate seq or
+		// lose an entry.
+		c.g.auditMu.Lock()
 		entry := AuditEntryValue{Seq: int64(len(c.g.audit)) + 1, Event: args[0]}
 		c.g.audit = append(c.g.audit, entry)
+		c.g.auditMu.Unlock()
 		return entry, nil
 	case "count":
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		return IntValue(len(c.g.audit)), nil
+		c.g.auditMu.RLock()
+		n := len(c.g.audit)
+		c.g.auditMu.RUnlock()
+		return IntValue(n), nil
 	case "entries":
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err
 		}
+		c.g.auditMu.RLock()
 		out := make(ListValue, len(c.g.audit))
 		for i, e := range c.g.audit {
 			out[i] = e
 		}
+		c.g.auditMu.RUnlock()
 		return out, nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `audit` has no method `"+method+"`")
@@ -1489,9 +1563,14 @@ func (c *gymCap) callChan(in *Interp, method string, args []Value, line, col int
 					"try `let ch: chan<Int> = channels.new(0)`",
 				}...)
 		}
+		// The registry mint (counter + map insert) is one write under the
+		// chan guard (the census, §2.2): two concurrent requests can mint
+		// channels at once, and the ids must never collide.
+		c.g.chanMu.Lock()
 		c.g.chanNext++
 		id := c.g.chanNext
 		c.g.chans[id] = &chanState{capacity: int(capacity)}
+		c.g.chanMu.Unlock()
 		return ChanValue{ID: id}, nil
 	case "send":
 		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
@@ -1665,13 +1744,17 @@ func (c *gymCap) callSpawn(in *Interp, method string, args []Value, line, col in
 
 // chanArg resolves one argument to its channel state. A non-channel argument
 // and a channel id the gym never issued are both runtime errors: the first is
-// a checker bypass, the second a corrupted handle.
+// a checker bypass, the second a corrupted handle. The registry lookup takes
+// the chan guard's read lock; the returned state is the one request-owned
+// FIFO the caller then uses (the guard covers the registry, not the FIFO).
 func (c *gymCap) chanArg(method string, args []Value, idx, line, col int) (*chanState, *belayerr.Err) {
 	ch, ok := args[idx].(ChanValue)
 	if !ok {
 		return nil, argTypeErr(c.kind, method, idx, args[idx], "chan", line, col)
 	}
+	c.g.chanMu.RLock()
 	state := c.g.chans[ch.ID]
+	c.g.chanMu.RUnlock()
 	if state == nil {
 		return nil, belayerr.Runtime(line, col,
 			fmt.Sprintf("channel handle #%d is not live in this run", ch.ID), []string{

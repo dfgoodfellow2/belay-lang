@@ -78,18 +78,24 @@ func (g *Gym) SetAsRole(role, user string) {
 		return
 	}
 	// The audit event is the provenance: delegation carries its origin and
-	// dies with the harness (the vault's test-as model).
+	// dies with the harness (the vault's test-as model). The append is a
+	// write under the audit guard (the census, §2.2).
+	g.auditMu.Lock()
 	g.audit = append(g.audit, AuditEntryValue{
 		Seq:   int64(len(g.audit)) + 1,
 		Event: StringValue("identity.as: " + role + " delegated_by: .test_harness"),
 	})
+	g.auditMu.Unlock()
 }
 
 // AsRole returns the harness-selected role, or "".
 func (g *Gym) AsRole() string { return g.asRole }
 
-// AuditEntries returns the audit log (a copy) for tests and callers.
+// AuditEntries returns the audit log (a copy) for tests and callers. The read
+// takes the audit guard's read lock, so a concurrent record never races it.
 func (g *Gym) AuditEntries() []AuditEntryValue {
+	g.auditMu.RLock()
+	defer g.auditMu.RUnlock()
 	return append([]AuditEntryValue(nil), g.audit...)
 }
 

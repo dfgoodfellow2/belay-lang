@@ -1,6 +1,10 @@
 package interp
 
-import "testing"
+import (
+	"fmt"
+	"sync"
+	"testing"
+)
 
 // TestScratchDBUpdateMergesPartialRow pins the RowStore merge contract on the
 // deterministic backend: a named-field update preserves the fields it did not
@@ -161,5 +165,98 @@ func TestScratchDBRowsForCopiesOut(t *testing.T) {
 	again := d.RowsFor(studentsTable, sv, 0)
 	if again[0].Fields["name"] == StringValue("Hijacked") {
 		t.Fatal("RowsFor handed out a pointer into store state")
+	}
+}
+
+// TestScratchDBConcurrentOverlay is the store guard's -race pin (the
+// concurrency arc I3, design-concurrency §9.3): 32 goroutines hammer ONE
+// ScratchDB — heavy mixed reads (Row/Rows/Count/CountFor/RowsFor/RowFor/
+// RowsSince/AggregateFor over the seeded permutation and the overlay) racing
+// each goroutine's own 10 scoped inserts plus an update and a delete of its
+// OWN row — and the race detector is the primary witness that the one
+// unsharded RWMutex holds. The lost-update witness is the arithmetic: 320
+// inserts mint 320 DISTINCT ids (the counter never loses an increment), every
+// id lands in [11, 330], and the settled live count is exactly
+// ScratchRows + 32·9 (the last insert of each goroutine ends deleted).
+func TestScratchDBConcurrentOverlay(t *testing.T) {
+	d := NewScratchDB(1)
+	d.Materialize(declaredRowsSchemas())
+	sv := ScopeValue{Scope: "owner", Role: "Student", User: "s1", Write: true}
+	admin := ScopeValue{Scope: "admin"}
+	now := demoEpoch.UnixMilli()
+	since := demoEpoch.AddDate(0, 0, -1).UnixMilli()
+
+	const workers = 32
+	const inserts = 10
+	ids := make(chan int64, workers*inserts)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for r := 0; r < 50; r++ {
+				if _, ok := d.Row(studentsTable, int64(r%ScratchRows)+1); !ok && r < ScratchRows {
+					t.Errorf("seed row %d went missing mid-overlay", r+1)
+					return
+				}
+				_ = d.Rows(studentsTable)
+				_ = d.Count(studentsTable)
+				_ = d.CountFor(studentsTable, admin, now)
+				_ = d.RowsFor(studentsTable, sv, now)
+				if _, ok := d.RowFor(studentsTable, sv, now, 1); !ok {
+					t.Errorf("s1 lost its own row 1 mid-overlay")
+					return
+				}
+				_ = d.RowsSince(studentsTable, admin, now, since)
+				// The fold is value-shaped: AggValue while every visible row
+				// carries `value`, AggBadField the moment a concurrent
+				// goroutine's name-only insert is visible — both are honest
+				// answers; a lost update is what the race detector watches.
+				if _, status := d.AggregateFor(studentsTable, admin, now, "sum", "value"); status != AggValue && status != AggBadField {
+					t.Errorf("aggregate mid-overlay returned a non-value status: %v", status)
+					return
+				}
+			}
+			last := int64(0)
+			for i := 0; i < inserts; i++ {
+				inserted, ok := d.InsertFor(studentsTable, sv, now, &RowValue{Table: studentsTable,
+					Fields: map[string]Value{"name": StringValue(fmt.Sprintf("w%d", w))}})
+				if !ok {
+					t.Errorf("scoped insert denied mid-overlay")
+					return
+				}
+				last = int64(inserted.Fields["id"].(IntValue))
+				ids <- last
+			}
+			// The goroutine's own row: update it, then delete it. No other
+			// writer touches this id, so the overlay answers are deterministic.
+			if _, ok := d.UpdateFor(studentsTable, sv, now, int64(last), &RowValue{Table: studentsTable,
+				Fields: map[string]Value{"name": StringValue("own")}}); !ok {
+				t.Errorf("scoped update of own row %d denied", last)
+				return
+			}
+			if !d.DeleteFor(studentsTable, sv, now, int64(last)) {
+				t.Errorf("scoped delete of own row %d denied", last)
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(ids)
+
+	seen := make(map[int64]bool, workers*inserts)
+	for id := range ids {
+		if seen[id] {
+			t.Fatalf("insert id %d minted twice — the overlay counter lost an update under the guard", id)
+		}
+		if id < ScratchRows+1 || id > ScratchRows+workers*inserts {
+			t.Fatalf("insert id %d outside [%d, %d]", id, ScratchRows+1, ScratchRows+workers*inserts)
+		}
+		seen[id] = true
+	}
+	if len(seen) != workers*inserts {
+		t.Fatalf("saw %d distinct insert ids, want %d", len(seen), workers*inserts)
+	}
+	if got := d.Count(studentsTable); got != ScratchRows+workers*(inserts-1) {
+		t.Fatalf("settled count = %d, want %d (seeded + %d inserts, one deleted each)", got, ScratchRows+workers*(inserts-1), workers*inserts)
 	}
 }
