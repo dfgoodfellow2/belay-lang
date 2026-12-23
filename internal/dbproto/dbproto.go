@@ -4,7 +4,7 @@
 // them. It is the protocol both engines speak, extracted from the sqlite child
 // and the interpreter in pack-ization increment 2 so no second child copies it:
 //
-//	{"id":1,"op":"rows_for","scope":{"kind":"Student","owner":"s1",...}}
+//	{"id":1,"op":"rows_for","scope":{"kind":"owner","owner":"s1",...}}
 //	{"id":1,"ok":true,"rows":[{"fields":{"id":{"i":1},...}}]}
 //
 // One request frame per line, one response frame per line, over the child's
@@ -91,7 +91,7 @@ func NewBool(b bool) Value     { return Value{B: &b} }
 //
 // Version selects the wire generation (TR-3). v1 (Version 0/1) is the plain
 // local trusted-consumer claim and carries the caller-supplied `Now`; it is
-// accepted ONLY in a declared local tier. v2 (Version 2) carries a scope/v2
+// accepted ONLY in a declared local tier. v3 (Version 3) carries a scope/v3
 // MAC and `ScopeID`, has NO `Now`, and is the only claim an attested tier
 // accepts. The claim generation bumped WITH the storage-generalization arc's
 // atomic rename (§8.4/§11.3): the claim's `org` field, the `Org` Kind
@@ -103,9 +103,21 @@ func NewBool(b bool) Value     { return Value{B: &b} }
 // reinterpretation. The child verifies the MAC before building any predicate
 // and stamps liveness with its own clock.
 //
+// The indexer-prerequisites arc's I2 repeats the ruling for the tenancy-kind
+// rename (design-tenancy-kinds §8.2): the kind tokens rename to the closed
+// owner/org/admin set, which changes the canonical bytes again — the claim
+// domain bumps `scope/v2` → `scope/v3`, wire Version 3, no dual-accept. A
+// v2-era claim is refused two ways: the MAC cannot verify over the bumped
+// domain, and an old-spelling kind token (`Student`/`Org`/`Admin`) fails the
+// claim construction itself. The `>= 2` version gates stay uniformly MAC-only:
+// any MAC'd generation verifies against the CURRENT domain, so a v2 wire
+// version number with a scope/v3 MAC is not a downgrade vector — the MAC is
+// the authority, and the number names only the structural shape (v2/v3 are
+// the same shape: MAC'd, no `Now`, ScopeID-bound).
+//
 // Table is the table/schema selector the same frame's Request carries (§3.2).
 // On v1 it is the trusted consumer's own binding: there is no MAC, and the
-// declared local posture is the authority that binds the selector. On v2 the
+// declared local posture is the authority that binds the selector. On v3 the
 // selector's authority is the claim itself — the child rebuilds the verified
 // claim with exactly Request.Table, so the MAC covers the selector and this
 // field carries the same fact for the frame's readability; the child never
@@ -120,8 +132,8 @@ type Scope struct {
 	Write     bool   `json:"write,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	Now       int64  `json:"now,omitempty"`      // v1 only
-	ScopeID   string `json:"scope_id,omitempty"` // v2 only
-	MAC       string `json:"mac,omitempty"`      // v2 only
+	ScopeID   string `json:"scope_id,omitempty"` // v2/v3 only
+	MAC       string `json:"mac,omitempty"`      // v2/v3 only
 }
 
 // Row is one row on the wire: the same Fields map the interpreter's RowValue

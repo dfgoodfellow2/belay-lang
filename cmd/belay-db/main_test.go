@@ -36,7 +36,7 @@ func (p *dbProc) declareStudents(t *testing.T) {
 // owner/org are stamped from the VERIFIED scope, exactly as the store does.
 func (p *dbProc) seedRows(t *testing.T, table, owner string, n int, fieldsFor func(i int) map[string]dbproto.Value) {
 	t.Helper()
-	scope := &dbproto.Scope{Kind: "Student", Owner: owner, Org: "sch1", Write: true}
+	scope := &dbproto.Scope{Kind: "owner", Owner: owner, Org: "sch1", Write: true}
 	for i := 0; i < n; i++ {
 		resp := p.send(t, dbproto.Request{ID: 1000 + int64(i), Op: dbproto.OpInsertFor, Table: table, Scope: scope, Row: fieldsFor(i)})
 		if !resp.OK || resp.Denied {
@@ -110,7 +110,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 			ID:    20 + int64(i),
 			Op:    dbproto.OpInsertFor,
 			Table: demoTable,
-			Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+			Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 			Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))},
 		})
 		if !ins.OK || ins.Denied {
@@ -122,7 +122,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 		ID:    3,
 		Op:    dbproto.OpRowsFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"},
 		Trace: true,
 	})
 	if !resp.OK {
@@ -144,7 +144,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 		ID:    4,
 		Op:    dbproto.OpRowFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"},
 		RowID: 5,
 	})
 	if !out.OK || out.Found {
@@ -159,7 +159,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 		ID:    5,
 		Op:    dbproto.OpUpdateFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: false},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: false},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": dbproto.NewString("x")},
 	})
@@ -210,7 +210,7 @@ func TestScopedUpdateSQL(t *testing.T) {
 		ID:    10,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row:   map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)},
 	}); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestScopedUpdateSQL(t *testing.T) {
 		ID:    2,
 		Op:    dbproto.OpUpdateFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 		RowID: 1,
 		Row: map[string]dbproto.Value{
 			"id":    dbproto.NewInt(1),
@@ -419,7 +419,7 @@ func TestRawOpsRequireAdmin(t *testing.T) {
 		}
 	}
 	// Scoped reads still work, and the child is alive.
-	if resp := plain.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || len(resp.Rows) != 4 {
+	if resp := plain.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("scoped rows_for without --admin = %+v, want 4 s1 rows", resp)
 	}
 	plain.stop(t)
@@ -477,7 +477,7 @@ func TestRawOpsAdminEnvOptIn(t *testing.T) {
 		}
 	}
 	// The scoped surface still answers: the gate is on the unscoped ops only.
-	if resp := off.send(t, dbproto.Request{ID: 4, Op: dbproto.OpCountFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); !resp.OK || resp.Count == nil || *resp.Count != 4 {
+	if resp := off.send(t, dbproto.Request{ID: 4, Op: dbproto.OpCountFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}}); !resp.OK || resp.Count == nil || *resp.Count != 4 {
 		t.Fatalf("scoped count_for with BELAY_DB_ADMIN=0 = %+v, want 4", resp)
 	}
 }
@@ -495,7 +495,7 @@ func TestWireValueCodecRejectsMultiAndZeroPointer(t *testing.T) {
 	multi := p.send(t, dbproto.Request{
 		ID:    1,
 		Op:    dbproto.OpUpdateFor,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": {I: &n, S: &s}},
 	})
@@ -505,7 +505,7 @@ func TestWireValueCodecRejectsMultiAndZeroPointer(t *testing.T) {
 	zero := p.send(t, dbproto.Request{
 		ID:    2,
 		Op:    dbproto.OpUpdateFor,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": {}},
 	})
@@ -533,7 +533,7 @@ func TestUpdateForMergesPartialRow(t *testing.T) {
 		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)}
 	})
 
-	scope := &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
+	scope := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
 	before := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: scope, RowID: 1})
 	if !before.OK || !before.Found || before.Row == nil {
 		t.Fatalf("row_for before = %+v", before)
@@ -634,7 +634,7 @@ func attestedScope(t *testing.T, key []byte, kind, owner, org, table string, wri
 		return nil, err
 	}
 	return &dbproto.Scope{
-		Version:   2,
+		Version:   3,
 		Kind:      kind,
 		Owner:     owner,
 		Org:       org,
@@ -670,7 +670,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 	// Declare = create-empty (I5, ruling 5): the seed rides insert_for under a
 	// MAC'd v2 Write claim — the same path the app's verb uses at an attested
 	// foreign — so s1's four rows exist for the read claim below.
-	writeClaim, err := attestedScope(t, key, "Student", "s1", "", demoTable, true, expires)
+	writeClaim, err := attestedScope(t, key, "owner", "s1", "", demoTable, true, expires)
 	if err != nil {
 		t.Fatalf("sign write scope: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 
 	// A valid v2 claim: s1 sees its four rows over a verified MAC. The claim's
 	// Table is the MAC-bound selector the request must repeat (§3.2).
-	good, err := attestedScope(t, key, "Student", "s1", "", demoTable, false, expires)
+	good, err := attestedScope(t, key, "owner", "s1", "", demoTable, false, expires)
 	if err != nil {
 		t.Fatalf("sign valid scope: %v", err)
 	}
@@ -700,7 +700,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 	// Asserted Admin with no valid MAC is refused (P6-001: the second consumer
 	// can no longer assert).
 	admin := *good
-	admin.Kind, admin.ScopeID, admin.Owner = "Admin", "Admin", ""
+	admin.Kind, admin.ScopeID, admin.Owner = "admin", "admin", ""
 	admin.MAC = "not-a-real-mac"
 	if resp := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: demoTable, Scope: &admin}); resp.OK {
 		t.Fatalf("asserted Admin = %+v, want a refusal", resp)
@@ -708,7 +708,7 @@ func TestAttestedScopeVerification(t *testing.T) {
 
 	// A claim signed with a different key is refused.
 	wrongKey := bytes.Repeat([]byte{0x24}, 32)
-	forged, err := attestedScope(t, wrongKey, "Admin", "", "", demoTable, false, expires)
+	forged, err := attestedScope(t, wrongKey, "admin", "", "", demoTable, false, expires)
 	if err != nil {
 		t.Fatalf("sign forged scope: %v", err)
 	}
@@ -725,14 +725,14 @@ func TestAttestedScopeVerification(t *testing.T) {
 	}
 
 	// v1 is refused outside a declared local tier (the downgrade rule).
-	v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: expires, Now: clock}
+	v1 := &dbproto.Scope{Kind: "admin", ExpiresAt: expires, Now: clock}
 	if resp := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowsFor, Table: demoTable, Scope: v1}); resp.OK ||
 		!strings.Contains(resp.Error, "v1/unkeyed claim refused") {
 		t.Fatalf("v1 in shared = %+v, want the downgrade refusal", resp)
 	}
 
 	// An expired v2 claim sees nothing: the FOREIGN clock is authoritative.
-	expired, err := attestedScope(t, key, "Student", "s1", "", demoTable, false, clock-1000)
+	expired, err := attestedScope(t, key, "owner", "s1", "", demoTable, false, clock-1000)
 	if err != nil {
 		t.Fatalf("sign expired scope: %v", err)
 	}
@@ -791,7 +791,7 @@ func TestSelectorMACBinding(t *testing.T) {
 	// over the verified MAC (the table is EMPTY after its declare — I5,
 	// ruling 5 — so the test seeds s1's four rows through insert_for under a
 	// Write claim minted for the same table).
-	notesWrite, err := attestedScope(t, key, "Student", "s1", "", "notes", true, expires)
+	notesWrite, err := attestedScope(t, key, "owner", "s1", "", "notes", true, expires)
 	if err != nil {
 		t.Fatalf("sign notes write scope: %v", err)
 	}
@@ -807,7 +807,7 @@ func TestSelectorMACBinding(t *testing.T) {
 			t.Fatalf("notes seed insert %d = %+v, want OK", i+1, ins)
 		}
 	}
-	notesToken, err := attestedScope(t, key, "Student", "s1", "", "notes", false, expires)
+	notesToken, err := attestedScope(t, key, "owner", "s1", "", "notes", false, expires)
 	if err != nil {
 		t.Fatalf("sign notes scope: %v", err)
 	}
@@ -834,7 +834,7 @@ func TestSelectorMACBinding(t *testing.T) {
 	// A token minted for an UNDECLARED name verifies (the MAC matches the
 	// selector as sent) but is refused by the declared-name allowlist before
 	// any SQL — the loud unknown-table refusal.
-	salariesToken, err := attestedScope(t, key, "Student", "s1", "", "salaries", false, expires)
+	salariesToken, err := attestedScope(t, key, "owner", "s1", "", "salaries", false, expires)
 	if err != nil {
 		t.Fatalf("sign salaries scope: %v", err)
 	}
@@ -878,7 +878,7 @@ func TestSelectorMACBinding(t *testing.T) {
 	}}); !resp.OK {
 		t.Fatalf("declare salaries = %+v, want OK", resp)
 	}
-	salariesWrite, err := attestedScope(t, key, "Student", "s1", "", "salaries", true, expires)
+	salariesWrite, err := attestedScope(t, key, "owner", "s1", "", "salaries", true, expires)
 	if err != nil {
 		t.Fatalf("sign salaries write scope: %v", err)
 	}
@@ -901,7 +901,7 @@ func TestSelectorMACBinding(t *testing.T) {
 	// The empty selector is refused (I3): there is no built-in demo table for
 	// it to ride — an undeclared selector (and the empty one) is the
 	// child-side face of declare-first.
-	demoToken, err := attestedScope(t, key, "Student", "s1", "", "", false, expires)
+	demoToken, err := attestedScope(t, key, "owner", "s1", "", "", false, expires)
 	if err != nil {
 		t.Fatalf("sign demo scope: %v", err)
 	}
@@ -934,7 +934,7 @@ func TestTableNameInjectionRefused(t *testing.T) {
 		}
 		// The refused declare registered NOTHING: the allowlist still starts
 		// empty for that name, so a CRUD op on it is undeclared, not resolved.
-		if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}}); resp.OK {
+		if resp := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}}); resp.OK {
 			t.Fatalf("rows_for %q = %+v, want a refusal", bad, resp)
 		} else if !strings.Contains(resp.Error, "is not a legal identifier") {
 			t.Fatalf("rows_for %q error = %q, want the identifier refusal", bad, resp.Error)
@@ -976,7 +976,7 @@ func TestLocalKeylessV1(t *testing.T) {
 	p.seedRows(t, demoTable, "s1", 4, func(int) map[string]dbproto.Value {
 		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(10)}
 	})
-	v1 := &dbproto.Scope{Version: 1, Kind: "Student", Owner: "s1", ExpiresAt: 2, Now: 1}
+	v1 := &dbproto.Scope{Version: 1, Kind: "owner", Owner: "s1", ExpiresAt: 2, Now: 1}
 	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: demoTable, Scope: v1}); !resp.OK || len(resp.Rows) != 4 {
 		t.Fatalf("local keyless v1 = %+v, want 4 s1 rows", resp)
 	}
@@ -1015,8 +1015,8 @@ func TestTwoTableDeclareAndCRUD(t *testing.T) {
 
 	// CRUD on both tables through the real write path: one insert each, ids
 	// stamped per table (independent sequences), then a scoped read of each.
-	write := &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
-	read := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+	read := &dbproto.Scope{Kind: "owner", Owner: "s1"}
 	ins := p.send(t, dbproto.Request{ID: 10, Op: dbproto.OpInsertFor, Table: "notes", Scope: write,
 		Row: map[string]dbproto.Value{"title": dbproto.NewString("hello")}})
 	if !ins.OK || ins.Denied || ins.Row == nil {

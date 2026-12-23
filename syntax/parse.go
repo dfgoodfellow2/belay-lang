@@ -769,7 +769,23 @@ func (p *parser) parseScope() *ScopeDecl {
 			return nil
 		}
 	}
-	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}, For: role}
+	// I2 (tenancy RFC ruling Q1): the optional `kind TOKEN` clause on the
+	// role→scope edge. `kind` is a contextual keyword beside `for` (the
+	// `role`/`body`/`rows` precedent): only an identifier spelled `kind`
+	// directly after the role mapping — or positionally after the parameter
+	// list on a no-`for` scope — opens the clause. No other declaration can
+	// begin with the identifier `kind`, so the look-ahead is unambiguous.
+	// The CHECKER refuses a kind on a no-`for` scope (no role edge to bind)
+	// and refuses a token outside the closed owner/org/admin set.
+	var kind string
+	if p.peek().Kind == TokIdent && p.peek().Text == "kind" {
+		p.next()
+		kind = p.expectIdent("kind token after `kind`")
+		if p.err != nil {
+			return nil
+		}
+	}
+	return &ScopeDecl{Name: name, Param: Param{Name: pname, Type: ptype}, For: role, Kind: kind}
 }
 
 // parseBodyDecl parses `body NAME { field: Type ... }` (T-1). The field grammar

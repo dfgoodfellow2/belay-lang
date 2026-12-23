@@ -1,0 +1,1 @@
+{"tool": "run", "expect": "ok", "stdout": "mint: h=1 role=Agent user= org= write=1 exp=0\n1\n"}

@@ -57,7 +57,7 @@ func declareAndInsert(t *testing.T, p *dbProc, marker string) dbproto.Response {
 		ID:    2,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row: map[string]dbproto.Value{
 			"name":  dbproto.NewString(marker),
 			"tag":   dbproto.NewAtom(".alpha"),
@@ -83,7 +83,7 @@ func TestSealRoundTripAndAtRestBlob(t *testing.T) {
 	const marker = "seal-rt-marker-ada"
 	declareAndInsert(t, p, marker)
 
-	read := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if !read.OK || !read.Found || read.Row == nil {
 		t.Fatalf("row_for = %+v (stderr %q)", read, p.stderr.String())
 	}
@@ -129,7 +129,7 @@ func TestSealWrongKeyLoud(t *testing.T) {
 		// process's empty registry. Only the read below must refuse.
 		_ = resp
 	}
-	read := reader.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := reader.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if read.OK {
 		t.Fatalf("row_for under the wrong key = %+v, want the loud canary refusal", read)
 	}
@@ -160,7 +160,7 @@ func TestSealEraWindow(t *testing.T) {
 	if resp := dual.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare = %+v (stderr %q)", resp, dual.stderr.String())
 	}
-	read := dual.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := dual.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if !read.OK || !read.Found || read.Row == nil || *read.Row.Fields["name"].S != "era-window-marker" {
 		t.Fatalf("row_for under the dual-era keyring = %+v, want the plaintext row", read)
 	}
@@ -172,7 +172,7 @@ func TestSealEraWindow(t *testing.T) {
 	if resp := prevWriter.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare = %+v (stderr %q)", resp, prevWriter.stderr.String())
 	}
-	prevRead := prevWriter.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	prevRead := prevWriter.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if prevRead.OK {
 		t.Fatalf("row_for under era 1 alone = %+v, want the out-of-window refusal (the row is sealed under era 2)", prevRead)
 	}
@@ -217,7 +217,7 @@ func TestSealPlainModeRefusesSealedRow(t *testing.T) {
 	if resp := reader.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare = %+v (stderr %q)", resp, reader.stderr.String())
 	}
-	read := reader.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := reader.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if read.OK {
 		t.Fatalf("row_for in plain mode over a sealed row = %+v, want the loud refusal", read)
 	}
@@ -251,7 +251,7 @@ func TestSealLegacyPlaintextReadsAndSealsOnWrite(t *testing.T) {
 	if resp := sealed.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("declare = %+v (stderr %q)", resp, sealed.stderr.String())
 	}
-	read := sealed.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := sealed.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if !read.OK || !read.Found || read.Row == nil || *read.Row.Fields["name"].S != "legacy-marker" {
 		t.Fatalf("row_for over the legacy plaintext row = %+v, want it read as-is", read)
 	}
@@ -260,7 +260,7 @@ func TestSealLegacyPlaintextReadsAndSealsOnWrite(t *testing.T) {
 		ID:    3,
 		Op:    dbproto.OpUpdateFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"name": dbproto.NewString("legacy-migrated")},
 	})
@@ -274,7 +274,7 @@ func TestSealLegacyPlaintextReadsAndSealsOnWrite(t *testing.T) {
 	if !bytes.Contains(raw2, []byte(dbsealPrefix+"1:")) || bytes.Contains(raw2, []byte("legacy-marker")) {
 		t.Fatalf("after the sealed write the row should carry the sealed framing, not the plaintext marker")
 	}
-	reread := sealed.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	reread := sealed.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if !reread.OK || reread.Row == nil || *reread.Row.Fields["name"].S != "legacy-migrated" {
 		t.Fatalf("row_for after migration-on-write = %+v, want the merged plaintext", reread)
 	}
@@ -474,7 +474,7 @@ func TestSecretFieldsOnlyModeAtRest(t *testing.T) {
 		ID:    2,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row:   secretRow(marker),
 	})
 	if !ins.OK || ins.Denied {
@@ -497,7 +497,7 @@ func TestSecretFieldsOnlyModeAtRest(t *testing.T) {
 		t.Fatalf("the PLAIN String field should stay plaintext at rest (only Secret fields envelope)")
 	}
 	// The wire read-back: the child opens the envelope before fill.
-	read := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if !read.OK || !read.Found || read.Row == nil {
 		t.Fatalf("row_for = %+v (stderr %q)", read, p.stderr.String())
 	}
@@ -509,7 +509,7 @@ func TestSecretFieldsOnlyModeAtRest(t *testing.T) {
 		ID:    4,
 		Op:    dbproto.OpUpdateFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
 		RowID: 1,
 		Row:   map[string]dbproto.Value{"token": dbproto.NewString("rotated-marker-11")},
 	})
@@ -553,7 +553,7 @@ func TestSecretFieldEnvelopeKeylessCanary(t *testing.T) {
 		ID:    2,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row:   secretRow("canary-marker-22"),
 	}); !ins.OK || ins.Denied {
 		t.Fatalf("insert = %+v (stderr %q)", ins, writer.stderr.String())
@@ -567,7 +567,7 @@ func TestSecretFieldEnvelopeKeylessCanary(t *testing.T) {
 	if resp := keyless.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
 		t.Fatalf("secretless re-declare = %+v (stderr %q)", resp, keyless.stderr.String())
 	}
-	read := keyless.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 1})
+	read := keyless.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
 	if read.OK {
 		t.Fatalf("row_for over an envelope with no key = %+v, want the loud canary", read)
 	}
@@ -582,13 +582,13 @@ func TestSecretFieldEnvelopeKeylessCanary(t *testing.T) {
 		ID:    3,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row:   secretRow("keyless-plain-row-33"),
 	})
 	if !ins.OK || ins.Denied {
 		t.Fatalf("a keyless child's own secretless-schema insert = %+v (stderr %q)", ins, keyless.stderr.String())
 	}
-	reread := keyless.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}, RowID: 2})
+	reread := keyless.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 2})
 	if !reread.OK || reread.Row == nil || *reread.Row.Fields["token"].S != "keyless-plain-row-33" {
 		t.Fatalf("row_for over the keyless child's own plaintext row = %+v, want it read as-is", reread)
 	}
@@ -617,7 +617,7 @@ func TestSecretSealedModeAtRest(t *testing.T) {
 		ID:    2,
 		Op:    dbproto.OpInsertFor,
 		Table: demoTable,
-		Scope: &dbproto.Scope{Kind: "Student", Owner: "s1", Org: "sch1", Write: true},
+		Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Org: "sch1", Write: true},
 		Row:   secretRow(marker),
 	}); !ins.OK || ins.Denied {
 		t.Fatalf("insert = %+v (stderr %q)", ins, p.stderr.String())

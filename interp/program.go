@@ -69,6 +69,13 @@ type Program struct {
 	// Runloops is the interpreter's view of every declared runloop (IT5-2b),
 	// in declaration order. The declaration is the source of every field.
 	Runloops []*RunloopInfo
+	// RoleKinds is the role -> declared-kind map (tenancy RFC ruling Q2, I2):
+	// the program-derived binding built from the declared ScopeDecls' `kind`
+	// clauses. scopeFromPrincipal reads it FIRST; the legacy name-derived
+	// mapping (gym.go's legacyRoleKind) applies only when no kind is declared.
+	// A program that declares no kinds carries an empty map, which is exactly
+	// the pre-I2 behavior.
+	RoleKinds map[string]string
 	// Bodies index the nominal `body` request schemas (T-1). The binder walks a
 	// declared schema by name; the transport never invents a shape.
 	Bodies map[string]*syntax.BodyDecl
@@ -159,6 +166,7 @@ func LoadProgram(cp *construct.Program) (*Program, *belayerr.Err) {
 		Foreigns:    make(map[string]*syntax.ForeignDecl, len(cp.Foreign)),
 		Types:       buildTypeInfo(decls),
 		RowsSchemas: cp.RowsSchemas,
+		RoleKinds:   roleKindsFromScopes(cp.Scopes),
 		Bodies:      buildBodySchemas(decls),
 		Runloops:    buildRunloops(cp),
 		World:       world,

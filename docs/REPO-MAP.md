@@ -73,8 +73,8 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
    funcs: `Format` `FormatSource`
 19. **`builtins`** — score 0.0022 · fan-in 3 · 21 exported symbols
    types: `Function` `Method` · funcs: `IsMethodName` `IsRecv` `Lookup` `Names` `ReceiversOf` `ResultOf` `Substitute` · consts: `Bool` `Int` `List` · +9 more
-20. **`construct`** — score 0.0020 · fan-in 3 · 93 exported symbols
-   types: `AuthorityTable` `CalleeKind` `CapabilityInfo` `CaseInfo` `FieldInfo` `File` `FileContext` `FlowKind` `FnLike` `ForeignSig` `FuncSignature` `Function` · +81 more
+20. **`construct`** — score 0.0020 · fan-in 3 · 94 exported symbols
+   types: `AuthorityTable` `CalleeKind` `CapabilityInfo` `CaseInfo` `FieldInfo` `File` `FileContext` `FlowKind` `FnLike` `ForeignSig` `FuncSignature` `Function` · +82 more
 21. **`backend`** — score 0.0016 · fan-in 1 · 34 exported symbols
    types: `ForeignConfig` `ForeignSpec` `Instantiation` `RCBinding` `RCBody` `RCClass` `RCKind` `RCSite` `RCSummary` `VendoredFile` · funcs: `AnalyzeRC` `BodyBindSource` · +22 more
 22. **`migrate`** — score 0.0016 · fan-in 1 · 4 exported symbols

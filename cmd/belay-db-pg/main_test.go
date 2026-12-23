@@ -233,10 +233,10 @@ func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"row","table":"students","row_id":1}`,
 		`{"id":2,"op":"rows_for","table":"students"}`,
-		`{"id":3,"op":"rows_for","table":"students","scope":{"version":2,"kind":"Student","owner":"s1"}}`,
+		`{"id":3,"op":"rows_for","table":"students","scope":{"version":3,"kind":"owner","owner":"s1"}}`,
 		`{"id":4,"op":"rows_for","table":"students","scope":{"kind":"Blob","owner":"s1"}}`,
-		`{"id":5,"op":"update_for","table":"students","scope":{"kind":"Student","owner":"s1"},"row_id":1,"row":{"name":{"s":"x"}}}`,
-		`{"id":6,"op":"rows_for","table":"students","scope":{"kind":"Student","owner":"s1","expires_at":5,"now":10}}`,
+		`{"id":5,"op":"update_for","table":"students","scope":{"kind":"owner","owner":"s1"},"row_id":1,"row":{"name":{"s":"x"}}}`,
+		`{"id":6,"op":"rows_for","table":"students","scope":{"kind":"owner","owner":"s1","expires_at":5,"now":10}}`,
 		`{not json}`,
 		`{"id":7,"op":"health"}`,
 	)
@@ -391,7 +391,7 @@ func TestTableNameInjectionRefused(t *testing.T) {
 		// The refused declare registered NOTHING, and the CRUD dispatch's
 		// selector gate fires before the allowlist — the identifier refusal,
 		// over a nil pool, before any SQL.
-		rows := respond(dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "Student", Owner: "s1"}})
+		rows := respond(dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: bad, Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
 		if rows.OK || !strings.Contains(rows.Error, "is not a legal identifier") {
 			t.Fatalf("rows_for %q = %+v, want the identifier refusal", bad, rows)
 		}
@@ -414,14 +414,14 @@ func TestRowVisibleBelt(t *testing.T) {
 		row  *dbproto.Row
 		want bool
 	}{
-		{&dbproto.Scope{Kind: "Admin"}, s1, true},
-		{&dbproto.Scope{Kind: "Student", Owner: "s1"}, s1, true},
-		{&dbproto.Scope{Kind: "Student", Owner: "s2"}, s1, false},
-		{&dbproto.Scope{Kind: "Org", Org: "sch1"}, s1, true},
-		{&dbproto.Scope{Kind: "Org", Org: "sch2"}, s1, false},
+		{&dbproto.Scope{Kind: "admin"}, s1, true},
+		{&dbproto.Scope{Kind: "owner", Owner: "s1"}, s1, true},
+		{&dbproto.Scope{Kind: "owner", Owner: "s2"}, s1, false},
+		{&dbproto.Scope{Kind: "org", Org: "sch1"}, s1, true},
+		{&dbproto.Scope{Kind: "org", Org: "sch2"}, s1, false},
 		{&dbproto.Scope{Kind: "Unknown", Owner: "s1"}, s1, false},
 		{nil, s1, false},
-		{&dbproto.Scope{Kind: "Student", Owner: "s1"}, nil, false},
+		{&dbproto.Scope{Kind: "owner", Owner: "s1"}, nil, false},
 	}
 	for i, c := range cases {
 		if got := rowVisible(c.sc, c.row); got != c.want {
@@ -464,7 +464,7 @@ func signScope(t *testing.T, key []byte, claim authcore.ScopeClaim) *dbproto.Sco
 		t.Fatalf("MAC: %v", err)
 	}
 	return &dbproto.Scope{
-		Version:   2,
+		Version:   3,
 		Kind:      claim.Kind,
 		Owner:     claim.Owner,
 		Org:       claim.Org,
@@ -480,7 +480,7 @@ func signScope(t *testing.T, key []byte, claim authcore.ScopeClaim) *dbproto.Sco
 // downgrade rule must be byte-for-byte the sqlite twin's.
 func TestVerifyScope(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
-	base := authcore.ScopeClaim{Kind: "Student", Owner: "s1", Org: "sch1", ExpiresAt: 1790000000000, ScopeID: "Student"}
+	base := authcore.ScopeClaim{Kind: "owner", Owner: "s1", Org: "sch1", ExpiresAt: 1790000000000, ScopeID: "owner"}
 	local := dataPlane{tier: authcore.TierLocal, key: key}
 	shared := dataPlane{tier: authcore.TierShared, key: key}
 	keyless := dataPlane{tier: authcore.TierShared}
@@ -527,7 +527,7 @@ func TestVerifyScope(t *testing.T) {
 
 	// v1 is the plain local claim: refused in an attested tier (the downgrade
 	// rule), accepted in a declared local tier.
-	v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: 1790000000000, Now: 1}
+	v1 := &dbproto.Scope{Kind: "admin", ExpiresAt: 1790000000000, Now: 1}
 	if _, err := verifyScope(v1, "", shared); err == nil || !strings.Contains(err.Error(), "v1/unkeyed claim refused") {
 		t.Fatalf("verifyScope(v1, shared) = %v, want the downgrade refusal", err)
 	}
@@ -549,19 +549,19 @@ func TestScopeWhere(t *testing.T) {
 	}
 
 	// Student: the owner pushdown, bound — never interpolated.
-	where, args, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1"}, now)
+	where, args, live := scopeWhere(&dbproto.Scope{Kind: "owner", Owner: "s1"}, now)
 	if !live || where != "owner = $1" || len(args) != 1 || args[0] != "s1" {
 		t.Fatalf("scopeWhere(Student) = (%q, %v, %v)", where, args, live)
 	}
 
 	// Org: the org pushdown.
-	where, args, live = scopeWhere(&dbproto.Scope{Kind: "Org", Org: "sch1"}, now)
+	where, args, live = scopeWhere(&dbproto.Scope{Kind: "org", Org: "sch1"}, now)
 	if !live || where != "org = $1" || len(args) != 1 || args[0] != "sch1" {
 		t.Fatalf("scopeWhere(Org) = (%q, %v, %v)", where, args, live)
 	}
 
 	// Admin: live with no predicate at all.
-	if where, args, live := scopeWhere(&dbproto.Scope{Kind: "Admin"}, now); !live || where != "" || args != nil {
+	if where, args, live := scopeWhere(&dbproto.Scope{Kind: "admin"}, now); !live || where != "" || args != nil {
 		t.Fatalf("scopeWhere(Admin) = (%q, %v, %v)", where, args, live)
 	}
 
@@ -571,16 +571,16 @@ func TestScopeWhere(t *testing.T) {
 	}
 
 	// v1 liveness uses the claim's own Now.
-	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1", Now: now, ExpiresAt: now + 1}, now); !live {
+	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "owner", Owner: "s1", Now: now, ExpiresAt: now + 1}, now); !live {
 		t.Fatal("v1 unexpired = not live")
 	}
-	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "Student", Owner: "s1", Now: now + 2, ExpiresAt: now + 1}, now); live {
+	if _, _, live := scopeWhere(&dbproto.Scope{Kind: "owner", Owner: "s1", Now: now + 2, ExpiresAt: now + 1}, now); live {
 		t.Fatal("v1 expired by its own Now = live")
 	}
 
 	// v2 liveness uses the FOREIGN clock, taken once per request; a caller Now
 	// is already refused by verifyScope, and expiry here is the foreign's call.
-	v2 := &dbproto.Scope{Version: 2, Kind: "Student", Owner: "s1", ExpiresAt: now + 1}
+	v2 := &dbproto.Scope{Version: 3, Kind: "owner", Owner: "s1", ExpiresAt: now + 1}
 	if _, _, live := scopeWhere(v2, now); !live {
 		t.Fatal("v2 unexpired (foreign clock) = not live")
 	}
@@ -588,7 +588,7 @@ func TestScopeWhere(t *testing.T) {
 		t.Fatal("v2 expired (foreign clock) = live")
 	}
 	// A v2 claim with no expiry never expires.
-	if _, _, live := scopeWhere(&dbproto.Scope{Version: 2, Kind: "Admin"}, now+1<<40); !live {
+	if _, _, live := scopeWhere(&dbproto.Scope{Version: 3, Kind: "admin"}, now+1<<40); !live {
 		t.Fatal("v2 no-expiry Admin = not live")
 	}
 }
@@ -703,7 +703,7 @@ func rowSet(pairs ...[2]int64) []dbproto.Row {
 // canned rows, the belt re-applied per row, the empty scope, and the
 // fail-closed BadField.
 func TestAggregateFold(t *testing.T) {
-	sc := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	sc := &dbproto.Scope{Kind: "owner", Owner: "s1"}
 	rows := rowSet([2]int64{1, 10}, [2]int64{2, 25}, [2]int64{3, -5})
 
 	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".value", rows); empty || bad != "" || v == nil || *v != 30 {
@@ -870,7 +870,7 @@ func TestTwoTableRegistryFace(t *testing.T) {
 		`{"id":1,"op":"declare","schema":{"table":"notes","fields":[{"name":"title","type":"String"}]}}`,
 		`{"id":2,"op":"declare","schema":{"table":"salaries","fields":[{"name":"amount","type":"Int"}]}}`,
 		`{"id":3,"op":"declare","schema":{"table":"notes","fields":[{"name":"body","type":"String"}]}}`,
-		`{"id":4,"op":"rows_for","table":"employees","scope":{"kind":"Student","owner":"s1"}}`,
+		`{"id":4,"op":"rows_for","table":"employees","scope":{"kind":"owner","owner":"s1"}}`,
 		`{"id":5,"op":"health"}`,
 	)
 	resp := decodeAll(t, lines)

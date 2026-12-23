@@ -2,7 +2,7 @@
 // RUN-3 RowStore seam. It speaks a persistent, newline-framed JSON protocol
 // over stdio:
 //
-//	{"id":1,"op":"rows_for","scope":{"kind":"Student","owner":"s1",...}}
+//	{"id":1,"op":"rows_for","scope":{"kind":"owner","owner":"s1",...}}
 //	{"id":1,"ok":true,"rows":[{"fields":{"id":{"i":1},...}}]}
 //
 // Unlike the one-shot auth-core foreign, belay-db is spawned ONCE per run (or
@@ -177,7 +177,7 @@ func (t *tableSet) secretsOf(name string) []string {
 // dataPlane is the foreign's declared trust configuration (TR-3). tier is
 // operator configuration (never sniffed); key is the verification key (attested
 // only); clock is the foreign's authoritative liveness clock in unix ms. A
-// caller can never supply `now` on the v2 wire. tables is the declared-table
+// caller can never supply `now` on the MAC'd wire. tables is the declared-table
 // allowlist (the selector resolves against it; declare registers into it).
 // There is no seed: the child creates declared tables EMPTY (storage-
 // generalization I5, ruling 5) and the app's own inserts populate them.
@@ -645,13 +645,14 @@ func scopedOp(op string) bool {
 	return false
 }
 
-// verifyScope enforces the wire generation and the downgrade rule. v2 is a
-// MAC'd scope/v2 claim with no caller clock; v1 is the plain local claim and is
-// refused outside a declared `local` tier. The claim is built with exactly the
-// request's table selector (the MAC-bound Table field), so the selector is
-// inside the MAC input and a cross-table replay fails verification before any
-// predicate is built (§3.2 — risk register (b), made structural). A bad MAC
-// (or a v2 claim in a tier with no key) is a refusal, never a fallback.
+// verifyScope enforces the wire generation and the downgrade rule. A MAC'd
+// claim (the scope/v3 generation, wire Version 3) carries no caller clock; v1
+// is the plain local claim and is refused outside a declared `local` tier.
+// The claim is built with exactly the request's table selector (the MAC-bound
+// Table field), so the selector is inside the MAC input and a cross-table
+// replay fails verification before any predicate is built (§3.2 — risk
+// register (b), made structural). A bad MAC (or a MAC'd claim in a tier with
+// no key) is a refusal, never a fallback.
 func verifyScope(sc *dbproto.Scope, table string, dp dataPlane) (*dbproto.Scope, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("scope: scoped op requires a scope claim")
@@ -660,10 +661,10 @@ func verifyScope(sc *dbproto.Scope, table string, dp dataPlane) (*dbproto.Scope,
 		// `now` is structurally absent from the attested path: a v2 claim that
 		// carries one is refused rather than silently ignored.
 		if sc.Now != 0 {
-			return nil, fmt.Errorf("scope: v2 claim must not carry a caller `now`; the foreign clock is authoritative")
+			return nil, fmt.Errorf("scope: a MAC'd claim must not carry a caller `now`; the foreign clock is authoritative")
 		}
 		if len(dp.key) == 0 {
-			return nil, fmt.Errorf("scope: E_KEY: no signing key loaded, so a v2 claim cannot be verified")
+			return nil, fmt.Errorf("scope: E_KEY: no signing key loaded, so a MAC'd claim cannot be verified")
 		}
 		claim := authcore.ScopeClaim{
 			Kind:      sc.Kind,
@@ -682,7 +683,7 @@ func verifyScope(sc *dbproto.Scope, table string, dp dataPlane) (*dbproto.Scope,
 	// v1: the plain trusted-consumer claim. Accepted only in a declared local
 	// tier; any other tier refuses the downgrade rather than honouring it.
 	if dp.attested() {
-		return nil, fmt.Errorf("scope: E_SCOPE: v1/unkeyed claim refused in the declared %s tier; the attested wire is v2 (an unkeyed tier must declare deployment: local)", dp.tier)
+		return nil, fmt.Errorf("scope: E_SCOPE: v1/unkeyed claim refused in the declared %s tier; the attested wire is v3 (an unkeyed tier must declare deployment: local)", dp.tier)
 	}
 	return sc, nil
 }
@@ -756,11 +757,11 @@ func fillAggregate(resp dbproto.Response, value *int64, empty bool, badField, sq
 }
 
 // scopeWhere renders the scope's pushdown predicate. live=false means the scope
-// sees nothing (expired, unknown kind, or a non-Admin/Student/Org scope), and
+// sees nothing (expired, unknown kind, or a non-owner/org/admin scope), and
 // the caller answers without touching SQL: a missing row is not an oracle and a
 // denial stays a denial.
 //
-// Liveness uses the FOREIGN's clock for a v2 claim (`nowMS`, taken once per
+// Liveness uses the FOREIGN's clock for a MAC'd claim (`nowMS`, taken once per
 // request); a v1 local claim still carries its own `Now`, exactly as before.
 func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live bool) {
 	if sc == nil {
@@ -774,11 +775,11 @@ func scopeWhere(sc *dbproto.Scope, nowMS int64) (where string, args []any, live 
 		return "", nil, false
 	}
 	switch sc.Kind {
-	case "Admin":
+	case "admin":
 		return "", nil, true
-	case "Student":
+	case "owner":
 		return "owner = ?", []any{sc.Owner}, true
-	case "Org":
+	case "org":
 		return "org = ?", []any{sc.Org}, true
 	}
 	return "", nil, false
@@ -1177,11 +1178,11 @@ func rowVisible(sc *dbproto.Scope, row *dbproto.Row) bool {
 		return false
 	}
 	switch sc.Kind {
-	case "Admin":
+	case "admin":
 		return true
-	case "Student":
+	case "owner":
 		return atomString(row.Fields["owner"]) == "."+sc.Owner
-	case "Org":
+	case "org":
 		return atomString(row.Fields["org"]) == "."+sc.Org
 	}
 	return false

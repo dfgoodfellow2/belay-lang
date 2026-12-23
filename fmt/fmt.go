@@ -240,6 +240,9 @@ func formatScope(d *syntax.ScopeDecl) string {
 	if d.For != "" {
 		line += " for " + d.For
 	}
+	if d.Kind != "" {
+		line += " kind " + d.Kind
+	}
 	return line
 }
 

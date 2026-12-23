@@ -181,13 +181,13 @@ func TestSignedGrantWrongKeyAbsent(t *testing.T) {
 	}
 }
 
-// TestSignedGrantWrongDomainAbsent pins domain separation: a scope/v1 MAC is
+// TestSignedGrantWrongDomainAbsent pins domain separation: a scope/v3 MAC is
 // not a grant/v1 MAC, even with the same key and analogous values.
 func TestSignedGrantWrongDomainAbsent(t *testing.T) {
 	now := time.Now()
 	key := grantKey(0x66)
 	scope := authcore.ScopeClaim{
-		Kind:      "Student",
+		Kind:      "owner",
 		Owner:     "s1",
 		ExpiresAt: now.Add(time.Hour).Unix(),
 	}

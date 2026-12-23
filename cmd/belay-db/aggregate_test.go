@@ -27,7 +27,7 @@ func TestScopedAggregatesOverTheWire(t *testing.T) {
 	p.seedRows(t, demoTable, "s1", 4, func(i int) map[string]dbproto.Value {
 		return map[string]dbproto.Value{"name": dbproto.NewString("Ada"), "tag": dbproto.NewAtom(".alpha"), "value": dbproto.NewInt(int64(10 * (i + 1)))}
 	})
-	scope := &dbproto.Scope{Kind: "Student", Owner: "s1"}
+	scope := &dbproto.Scope{Kind: "owner", Owner: "s1"}
 	rows := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpRowsFor, Table: demoTable, Scope: scope})
 	if !rows.OK || len(rows.Rows) == 0 {
 		t.Fatalf("rows_for = %+v, want s1's rows", rows)
@@ -75,7 +75,7 @@ func TestScopedAggregatesOverTheWire(t *testing.T) {
 
 	// A scope that sees no rows is Empty; the interpreter maps it to the verb's
 	// empty-set value (sum=0, avg/min/max=err(empty)).
-	none := p.send(t, dbproto.Request{ID: 8, Op: dbproto.OpSumFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "Student", Owner: "nobody"}, Field: "value"})
+	none := p.send(t, dbproto.Request{ID: 8, Op: dbproto.OpSumFor, Table: demoTable, Scope: &dbproto.Scope{Kind: "owner", Owner: "nobody"}, Field: "value"})
 	if !none.OK || !none.Empty || none.Value != nil {
 		t.Fatalf("sum_for(empty scope) = %+v, want Empty with no value", none)
 	}

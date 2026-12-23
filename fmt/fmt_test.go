@@ -859,3 +859,54 @@ func TestFormatEnumPayloadPreserved(t *testing.T) {
 		}
 	}
 }
+
+// TestScopeKindClauseRoundTrip pins the I2 kind clause emission (tenancy RFC
+// ruling Q1): `formatScope` emits ` kind <token>` after the `for` role when
+// the declaration carries one, and the emission round-trips — format, reparse,
+// reformat is stable and the clause survives.
+func TestScopeKindClauseRoundTrip(t *testing.T) {
+	src := `role Agent
+role Librarian
+scope AgentRows(id: Int) for Agent kind owner
+scope Library(id: Int) for Librarian kind org
+scope Legacy(id: Int) kind admin
+scope Plain(id: Int) for Agent
+`
+	got := formatSource(t, src)
+	want := `role Agent
+
+role Librarian
+
+scope AgentRows(id: Int) for Agent kind owner
+
+scope Library(id: Int) for Librarian kind org
+
+scope Legacy(id: Int) kind admin
+
+scope Plain(id: Int) for Agent
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("format is not a fixed point:\n%s", again)
+	}
+
+	f, err := syntax.Parse("roundtrip.belay", []byte(got))
+	if err != nil {
+		t.Fatalf("reparse: %v", err)
+	}
+	kinds := map[string]string{}
+	for _, d := range f.Decls {
+		if sc, ok := d.(*syntax.ScopeDecl); ok {
+			kinds[sc.Name] = sc.Kind
+		}
+	}
+	for name, token := range map[string]string{
+		"AgentRows": "owner", "Library": "org", "Legacy": "admin", "Plain": "",
+	} {
+		if kinds[name] != token {
+			t.Errorf("reparse kind[%s] = %q, want %q", name, kinds[name], token)
+		}
+	}
+}

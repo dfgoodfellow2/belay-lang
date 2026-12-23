@@ -407,3 +407,75 @@ fn peek(p: Principal<Student>, db: DbRead, id: Int) -> Int
 		}
 	}
 }
+
+// TestScopeKindClauseIsValidated pins the I2 kind clause (tenancy RFC ruling
+// Q1): a declared token from the closed set is accepted, an unknown token is
+// refused naming the set, a kind on a legacy no-`for` scope is refused, the
+// duplicate-scope rule is unchanged by the clause, and an absent clause stays
+// diagnostic-free.
+func TestScopeKindClauseIsValidated(t *testing.T) {
+	accepted := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent kind owner
+
+fn peek(p: Principal<Agent>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(accepted.Errors) != 0 {
+		t.Fatalf("declared kind = %v, want none", accepted.Errors)
+	}
+
+	unknown := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent kind Ghost
+`)
+	errs := errorsWithCode(unknown.Errors, belayerr.EType)
+	if len(errs) != 1 {
+		t.Fatalf("unknown kind = %v, want one E_TYPE", unknown.Errors)
+	}
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{
+		"declares unknown kind \"Ghost\"",
+		"known kinds: admin, org, owner",
+		"kind owner", "kind org", "kind admin",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("unknown-kind diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+
+	noFor := checkSource(t, `scope Legacy(id: Int) kind owner
+`)
+	errs = errorsWithCode(noFor.Errors, belayerr.EType)
+	if len(errs) != 1 {
+		t.Fatalf("kind on no-`for` scope = %v, want one E_TYPE", noFor.Errors)
+	}
+	joined = errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{
+		"declares `kind owner` but has no `for` clause",
+		"no role edge to bind",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no-`for` diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+
+	// One-scope-per-role is unchanged: the kind clause does not create a
+	// second role→scope edge.
+	duplicate := checkSource(t, `role Agent
+scope One(id: Int) for Agent kind owner
+scope Two(id: Int) for Agent kind org
+`)
+	if errs := errorsWithCode(duplicate.Errors, belayerr.EType); len(errs) != 1 {
+		t.Fatalf("duplicate scope with kinds = %v, want one E_TYPE", duplicate.Errors)
+	}
+
+	// The absent clause is diagnostic-free on a legacy role shape.
+	absent := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent
+`)
+	if len(absent.Errors) != 0 {
+		t.Fatalf("absent clause = %v, want none", absent.Errors)
+	}
+}

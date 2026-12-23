@@ -65,7 +65,7 @@ func (t DataTrust) effectiveTier() authcore.Tier {
 	return t.Tier
 }
 
-// attested reports whether scopes on this gym are MAC'd v2 claims.
+// attested reports whether scopes on this gym are MAC'd claims.
 func (t DataTrust) attested() bool { return t.effectiveTier().Attested() }
 
 // dbClient owns one persistent belay-db child. Calls are serialized: the DB
@@ -897,10 +897,10 @@ func (s *dbForeignStore) DeleteFor(table string, sv ScopeValue, nowMillis int64,
 
 // scopeWire renders the request scope for the declared tier. Local emits the
 // v1 plain claim (with the caller-supplied `now`, exactly as today); an
-// attested tier emits the v2 MAC'd claim with NO `now` — the foreign's clock is
+// attested tier emits the v3 MAC'd claim with NO `now` — the foreign's clock is
 // authoritative. The table selector is threaded through BOTH arms (§3.2): on
 // the v1 claim it rides the wire scope beside the identity facts (the local
-// trusted consumer is the authority that binds it); on the v2 claim it enters
+// trusted consumer is the authority that binds it); on the v3 claim it enters
 // the MAC input beside them, so the child — which rebuilds the claim with
 // exactly the request's Table — verifies the SAME selector the requests carry.
 // A signing failure parks a loud backend error and refuses the call: it never
@@ -944,7 +944,7 @@ func scopeToWire(sv ScopeValue, nowMillis int64, trust DataTrust, table string) 
 		return nil, err
 	}
 	return &dbproto.Scope{
-		Version:   2,
+		Version:   3,
 		Kind:      claim.Kind,
 		Owner:     claim.Owner,
 		Org:       claim.Org,

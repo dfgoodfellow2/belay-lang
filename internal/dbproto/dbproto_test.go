@@ -44,7 +44,7 @@ func TestRequestTableSelector(t *testing.T) {
 // org field is json `org` on both claim generations, beside owner — the field
 // the MAC covers and the child's `org = ?`/`org = $1` predicate binds.
 func TestScopeOrgField(t *testing.T) {
-	b, err := json.Marshal(Scope{Kind: "Org", Org: "sch1"})
+	b, err := json.Marshal(Scope{Kind: "org", Org: "sch1"})
 	if err != nil {
 		t.Fatal(err)
 	}

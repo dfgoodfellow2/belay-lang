@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/syntax"
 )
@@ -341,20 +342,53 @@ func orgForUser(u SeedUser) string {
 	return ""
 }
 
-// scopeNameForRole maps a role to its declared scope name. A role with no scope
-// (or an unknown role) gets an empty name and no rows.
-func scopeNameForRole(role string) string {
+// legacyRoleKind is the storage arc's name-derived role mapping, kept as the
+// compatibility shim (tenancy RFC §8.2's resolved fallback table): a program
+// that declares no `kind` clause keeps working on the demo school vocabulary.
+// `Student` maps to the owner predicate, `Teacher` to org, `Admin` to admin.
+// `System` maps to "" — it was never in the claim's closed set, so a System
+// principal always answered zero rows; "" is behavior-preserving (the §8.5
+// flag, decided by absence not by a ghost token). I3's honest-role refusal is
+// the end-date logic for this shim.
+func legacyRoleKind(role string) string {
 	switch role {
 	case "Student":
-		return "Student"
+		return "owner"
 	case "Teacher":
-		return "Org"
+		return "org"
 	case "Admin":
-		return "Admin"
-	case "System":
-		return "System"
+		return "admin"
 	}
 	return ""
+}
+
+// roleKindsFromScopes lowers the construct's scope table into the role ->
+// declared-kind map (tenancy RFC ruling Q2: the program's ScopeDecls are the
+// ONE source of the binding — no second source of truth).
+func roleKindsFromScopes(scopes map[string]*construct.ScopeInfo) map[string]string {
+	out := make(map[string]string, len(scopes))
+	for _, info := range scopes {
+		if info == nil || info.Role == "" || info.Kind == "" {
+			continue
+		}
+		if _, exists := out[info.Role]; !exists {
+			out[info.Role] = info.Kind
+		}
+	}
+	return out
+}
+
+// roleKind resolves a role's tenancy kind: the program's declared kind
+// bindings first (program-derived, ruling Q2), the legacy name-derived
+// mapping second. A role with neither binding resolves to "" — the predicate
+// selectors match nothing, which is the zero-row answer, exactly as before.
+func (g *Gym) roleKind(role string) string {
+	if g.prog != nil {
+		if kind, ok := g.prog.RoleKinds[role]; ok && kind != "" {
+			return kind
+		}
+	}
+	return legacyRoleKind(role)
 }
 
 // DefaultSessionTTLMillis is the design's absolute session lifetime (12 h).
@@ -465,7 +499,7 @@ func (g *Gym) scopeFromPrincipal(p PrincipalValue) ScopeValue {
 		}
 	}
 	return ScopeValue{
-		Scope:     scopeNameForRole(p.Role),
+		Scope:     g.roleKind(p.Role),
 		Role:      p.Role,
 		User:      p.User,
 		Org:       org,

@@ -186,7 +186,7 @@ func appSeededScratch() *ScratchDB {
 	}
 	now := demoEpoch.UnixMilli() // any live instant works; InsertFor stamps its own
 	seed := func(user string, n int, name, tag string, base int64) {
-		sv := ScopeValue{Scope: "Student", Role: "Student", User: user, Write: true}
+		sv := ScopeValue{Scope: "owner", Role: "Student", User: user, Write: true}
 		for i := 0; i < n; i++ {
 			if _, ok := scratch.InsertFor(studentsTable, sv, now, &RowValue{Fields: map[string]Value{
 				"name":  StringValue(name),
@@ -640,7 +640,7 @@ func TestSQLiteForeignTwoTableCRUD(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := twoTableGym(t, dbPath, twoTableRowsSchemas())
 	defer g.Close()
-	sv := ScopeValue{Scope: "Student", Role: "Student", User: "s1", Write: true}
+	sv := ScopeValue{Scope: "owner", Role: "Student", User: "s1", Write: true}
 	now := int64(1000)
 
 	// Insert into both tables (declare = create-empty; the app seeds itself).
@@ -740,7 +740,7 @@ func TestSQLiteForeignTwoTableSecretNoEcho(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	g := twoTableGym(t, dbPath, twoSecretTableSchemas())
 	defer g.Close()
-	sv := ScopeValue{Scope: "Student", Role: "Student", User: "s1", Write: true}
+	sv := ScopeValue{Scope: "owner", Role: "Student", User: "s1", Write: true}
 	now := int64(1000)
 
 	// The app's own plaintext rides the memberwise seam into Notes.title

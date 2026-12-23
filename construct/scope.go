@@ -27,7 +27,12 @@ type ScopeInfo struct {
 	Key Type
 	// Role is the declared role this scope serves ("" for a legacy contract
 	// scope, which is not derivable from a Principal).
+	// Kind is the declared tenancy kind token on the role→scope edge
+	// (tenancy RFC ruling Q1, I2): owner/org/admin, or "" when the scope
+	// carries no `kind` clause (the legacy name-derived mapping then applies,
+	// until I3's honest-role refusal).
 	Role      string
+	Kind      string
 	Line, Col int
 }
 
@@ -47,6 +52,7 @@ func collectScopes(decls []syntax.Decl) map[string]*ScopeInfo {
 			Name: x.Name,
 			Key:  FromSyntax(x.Param.Type),
 			Role: x.For,
+			Kind: x.Kind,
 		}
 	}
 	return out
@@ -197,5 +203,34 @@ func CollectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema { return col
 // MergeRowsSchemas adds every schema other does not already define.
 func MergeRowsSchemas(dst, other map[string]*RowsSchema) { mergeRowsSchemas(dst, other) }
 
+// BuildRoleKind derives the role -> declared-kind map.
+func BuildRoleKind(scopes map[string]*ScopeInfo) map[string]string { return buildRoleKind(scopes) }
+
 // BuildRoleScope derives the role -> scope map.
 func BuildRoleScope(scopes map[string]*ScopeInfo) map[string]string { return buildRoleScope(scopes) }
+
+// buildRoleKind derives the role -> declared-kind map (tenancy RFC ruling Q2,
+// I2: the binding derives from the program's declared ScopeDecls — no second
+// source of truth). Same discipline as buildRoleScope: a duplicate role is a
+// declaration defect reported by checkScopeDecls and the lexicographically
+// first name wins here, deterministically. A scope with no `kind` clause
+// contributes nothing — the legacy name-derived mapping covers it (gym.go's
+// legacyRoleKind) until I3's honest-role refusal.
+func buildRoleKind(scopes map[string]*ScopeInfo) map[string]string {
+	names := make([]string, 0, len(scopes))
+	for name := range scopes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make(map[string]string)
+	for _, name := range names {
+		info := scopes[name]
+		if info == nil || info.Role == "" || info.Kind == "" {
+			continue
+		}
+		if _, exists := out[info.Role]; !exists {
+			out[info.Role] = info.Kind
+		}
+	}
+	return out
+}

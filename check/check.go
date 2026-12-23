@@ -251,6 +251,7 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 		roles:         roles,
 		scopes:        scopes,
 		roleScope:     buildRoleScope(scopes),
+		roleKind:      buildRoleKind(scopes),
 		rowsSchemas:   rowsSchemas,
 		loopInboxes:   loopInboxes,
 		bodySchemas:   bodySchemas,
@@ -467,6 +468,11 @@ type checker struct {
 	// role -> scope map. The map is the only source of `db.scoped(p)`'s type.
 	scopes    map[string]*ScopeInfo
 	roleScope map[string]string
+	// roleKind is the derived role -> declared-kind map (tenancy RFC ruling
+	// Q2, I2): the program-derived binding the kind clause validates against
+	// and I3's honest-role refusal consults. A role with no declared kind is
+	// absent (or "") — the legacy name-derived mapping covers it at run time.
+	roleKind map[string]string
 	// rowsSchemas is the project's `rows NAME { ... }` table (IT-3 phase 2,
 	// pluralized by storage-generalization I2), keyed by the declared name.
 	// Every entry is a real table; the `Notes(...)` constructor resolves
@@ -682,6 +688,23 @@ func (c *checker) add(e *belayerr.Err) {
 // honestly (interp.startDBClient). A declaration naming an engine outside the
 // set is refused at check, so a typo can never silently fall back to sqlite.
 var knownDBEngines = map[string]bool{"go.postgres": true, "go.sqlite": true}
+
+// knownScopeKinds is the closed set of tenancy kinds the `kind` clause binds
+// on the role→scope edge (tenancy RFC ruling Q1, I2). The tokens renamed from
+// the storage arc's spelling (`Student`→`owner`, `Org`→`org`, `Admin`→
+// `admin`) and the claim domain bumped `scope/v2` → `scope/v3` in the same
+// increment, so the set is closed AND nameable: a token outside the set is a
+// check refusal naming it, never a silent zero-row filter.
+var knownScopeKinds = map[string]bool{"owner": true, "org": true, "admin": true}
+
+func knownScopeKindNames() []string {
+	out := make([]string, 0, len(knownScopeKinds))
+	for name := range knownScopeKinds {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // checkForeignEngine validates the declared `engine:` clause (pack-ization
 // increment 1). The clause names the db engine a foreign implements; the name

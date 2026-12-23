@@ -187,6 +187,12 @@ type ScopeDecl struct {
 	Name  string
 	Param Param
 	For   string // declared role this scope serves, "" when absent
+	// Kind is the declared tenancy kind token on the role→scope edge
+	// (tenancy RFC ruling Q1, I2): `scope X(...) for R kind owner|org|admin`.
+	// Empty when absent. A kind on a scope with no `for` clause is a checker
+	// refusal (there is no role edge to bind); the token set is closed —
+	// owner/org/admin — and validated at check time.
+	Kind string
 }
 
 // TypeDecl is a user-defined struct declaration (M14a):

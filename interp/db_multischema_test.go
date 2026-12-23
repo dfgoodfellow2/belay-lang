@@ -65,7 +65,7 @@ func TestMultiSchemaForeignRunDeclaresBoth(t *testing.T) {
 	// CRUD across BOTH tables on the ONE child: an insert into each, then a
 	// read-back of each. A table the child never declared would park the
 	// child's undeclared-table refusal here (loud, not an empty answer).
-	sv := ScopeValue{Scope: "Student", Role: "Student", User: "s1", Write: true}
+	sv := ScopeValue{Scope: "owner", Role: "Student", User: "s1", Write: true}
 	now := int64(1000)
 	inserted, ok := g.db.InsertFor("notes", sv, now, &RowValue{
 		Table:  "notes",

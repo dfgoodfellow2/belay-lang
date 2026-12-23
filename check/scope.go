@@ -3,6 +3,7 @@ package check
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/belay-lang/belay/builtins"
@@ -235,7 +236,25 @@ func (c *checker) checkScopeDecls(f *syntax.File, sites []syntax.DeclSite) {
 		}
 		if x.For == "" {
 			// A legacy contract scope keeps its pre-M36 shape; its key is a
-			// citation type and is not a data-scope derivation source.
+			// citation type and is not a data-scope derivation source. A
+			// `kind` clause on it is refused (I2, ruling Q1): a kind binds a
+			// role to a tenancy predicate, and a no-`for` scope has no role
+			// edge to bind.
+			if x.Kind != "" {
+				c.add(belayerr.IdentityType(site.Line, site.Col,
+					"scope `"+x.Name+"` declares `kind "+x.Kind+"` but has no `for` clause",
+					"a kind binds a role to a tenancy predicate; a legacy contract scope has no role edge to bind",
+					"add the role mapping (`for ROLE`) before the kind clause",
+					"or drop the kind clause from the contract scope"))
+			}
+			continue
+		}
+		if x.Kind != "" && !knownScopeKinds[x.Kind] {
+			c.add(belayerr.IdentityType(site.Line, site.Col,
+				"scope `"+x.Name+"` declares unknown kind "+strconv.Quote(x.Kind),
+				"a kind token is one member of the closed tenancy set (tenancy RFC ruling Q1)",
+				"known kinds: "+strings.Join(knownScopeKindNames(), ", "),
+				"write `kind owner`, `kind org`, or `kind admin`"))
 			continue
 		}
 		if c.roles != nil && !c.roles[x.For] {

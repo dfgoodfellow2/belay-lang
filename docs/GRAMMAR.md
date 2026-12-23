@@ -3342,7 +3342,7 @@ role Teacher
 role Admin
 role Guest                      # Base pre-login marker; never a Principal
 
-scope Student(id: Int) for Student   # role -> data-view mapping (M36b verbs)
+scope Student(id: Int) for Student kind owner   # role -> data-view mapping (M36b verbs)
 scope Legacy(id: SchoolId)           # legacy contract scope, no `for` clause
 
 interface DbRead read binds_identity {
@@ -3355,7 +3355,13 @@ capability DbCapability: DbRead, DbWrite binds_identity
 - `role` is a **contextual** keyword, not reserved: `fn role(role: Int)` still
   parses. At top level it is recognized only where a declaration can begin.
 - `scope ... for ROLE` is the M36a addition; the `for` clause is optional so
-  every pre-M36 contract scope keeps its meaning.
+  every pre-M36 contract scope keeps its meaning. The optional `kind TOKEN`
+  clause (I2) declares the scope's tenancy kind on the role→scope edge —
+  `owner`, `org`, or `admin`, the same closed set the claim carries. A `kind`
+  on a no-`for` scope is refused (no role edge to bind), and a token outside
+  the set is `E_TYPE` naming the set. Without the clause the kind is derived
+  from the role's legacy name mapping; with it, the declared kind is
+  authoritative end to end (predicate, wire `kind`, claim).
 - `binds_identity` is a contextual modifier on an interface or capability. It
   is transitive through `extends` and through a capability's interface set; a
   world narrowing the set cannot remove it. Base `DbRead` and `DbWrite` carry
@@ -3508,9 +3514,9 @@ blanket, the session write bit, and the runtime/obligation record.
 ### `DbScope<S>`: the only row view
 
 ```belay
-scope Student(id: Int) for Student
-scope School(id: Int) for Teacher
-scope Admin(id: Int) for Admin
+scope Student(id: Int) for Student kind owner
+scope School(id: Int) for Teacher kind org
+scope Admin(id: Int) for Admin kind admin
 
 let s  = db.scoped(p)      # DbScope<Student> for p: Principal<Student>
 let s2 = db.scoped(p)      # DbScope<School>  for p: Principal<Teacher>
@@ -3526,7 +3532,7 @@ let sw = db.scoped(p)      # DbScope<Student, Write> for Principal<Student, Writ
   Write bit and never changes `S`.
 - `rows_since(t)` is the scoped range query (R2): the rows the scope may see
   whose store-stamped `created_at` is `>= t` (an Int epoch-millis lower bound).
-  The scope predicate (owner/school/expiry) is preserved — it is `rows()`'s set
+  The scope predicate (owner/org/expiry) is preserved — it is `rows()`'s set
   with one lower time bound, never a widening. `created_at` is the store's own
   clock per tier: the gym's ScratchDB stamps a deterministic **logical** spread
   (rows 1..N, 20 days apart from `demoEpoch`, so a 90-day lookback selects a
@@ -4402,11 +4408,12 @@ input). The tagged-value codec validates at unmarshal: **exactly one** of
 lossily and a zero-pointer value is a loud error.
 
 **Scope pushed down, belt kept.** A scoped request carries the scope
-`{kind, owner, school}`. The foreign generates a parameterized predicate:
-`WHERE owner = ?` for a student, `WHERE school = ?` for a school, no predicate
-for an admin, and no rows for any other scope or an expired one. The
-interpreter re-applies the same owner/school filter in memory on the returned
-rows. The WHERE clause is the authority; the in-memory filter is the belt.
+`{kind, owner, org, table}`. The foreign generates a parameterized predicate:
+`WHERE owner = ?` for an owner-kind scope, `WHERE org = ?` for an org-kind
+scope, no predicate for an admin, and no rows for any other scope or an expired
+one. The interpreter re-applies the same owner/org filter in memory on the
+returned rows. The WHERE clause is the authority; the in-memory filter is the
+belt.
 
 **Errors over the wire.** A miss is `missing` (the same answer for out-of-range
 and out-of-scope), a write denial is `DbError.denied`, and an expired scope
@@ -4523,7 +4530,7 @@ world always confines the file to a declared root.
 **The file is the trust boundary (trusted consumer).** The SQLite file is the
 real confidentiality boundary, and this section says so plainly: anyone who can
 read the file has the full table, independent of the language's scope verbs.
-Scope enforcement is **foreign-side**: `belay-db` pushes `{kind, owner, school}`
+Scope enforcement is **foreign-side**: `belay-db` pushes `{kind, owner, org, table}`
 into the parameterized WHERE clause and the interpreter re-applies the filter in
 memory. That governs callers that speak the protocol; it does not govern a
 process that opens the file directly. A second consumer with stdio or file
@@ -4535,7 +4542,7 @@ secret; it is not a cryptographic boundary. Deployment must confine the file
 itself: filesystem permissions plus the Landlock grant above are what keep
 "scoped reads" true for an untrusted local process. The trust arc has landed its
 full hybrid: **phase 1 documents and confines** (TR-1), and **phase 2 attests
-the two claims** — the scope (a MAC over `kind`/`owner`/`school` with the
+the two claims** — the scope (a MAC over `kind`/`owner`/`org` with the
 foreign's clock authoritative — TR-3) and the grant (`grant/v1` — TR-4).
 **TR-5** makes the tier a declared part of the world and prints it at every
 door. The full audit surface and the deployment checklist are in
@@ -4843,7 +4850,7 @@ boundary real.
 
 ```text
 data tier: trusted-consumer local (world local: declared local; unattested v1; keyless) — the file is the boundary
-data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
+data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v3 MAC verified, foreign clock authoritative)
 ```
 
 The tier is the **world's declared `deployment:`** (TR-5), not ambient
@@ -4893,28 +4900,33 @@ carrying a line break or NUL is refused. Two encoders cannot disagree, and the
 parser refuses any bytes the canonical encoder would not reproduce (`E_CANON`).
 
 ```text
-grant/v1                                    scope/v1
-capability:7:fs-real                        kind:7:Student
+grant/v1                                    scope/v3
+capability:7:fs-real                        kind:5:owner
 scope:18:world local: data/                 owner:2:s1
-expires_at:10:1790000000                    school:0:
+expires_at:10:1790000000                    org:0:
 source:2:ci                                 write:1:0
 grant_id:6:g-0001                           expires_at:10:1790000000
-                                            scope_id:7:Student
+                                            scope_id:5:owner
                                             clock:7:foreign
+                                            table:0:
 ```
 
 - **Grant claim fields:** `capability`, `scope`, `expires_at`, `source`,
   `grant_id`. `source` is a signed claim, not a label; `grant_id` makes an audit
   line traceable. The capability is the normalized id, never an alias.
-- **Scope claim fields:** `kind` (`Admin`/`Student`/`School`), `owner`,
-  `school`, `write`, `expires_at`, `scope_id`, `clock`. `scope_id` must equal
-  `kind`; `clock` is structurally `foreign`. **`now` is not encodable**, which
+- **Scope claim fields:** `kind` (`owner`/`org`/`admin` — the closed set, and
+  the same tokens a `scope` declaration's `kind` clause declares), `owner`,
+  `org`, `write`, `expires_at`, `scope_id`, `clock`, `table`. `scope_id` must
+  equal `kind`; `clock` is structurally `foreign`; `table` is the MAC-bound
+  selector (empty means the claim does not narrow reach beyond the scope
+  itself). The per-kind field rules hold: an `owner` claim must carry its
+  `owner`, an `org` claim its `org`. **`now` is not encodable**, which
   removes the P6-001 `now:0` resurrection vector: liveness is the foreign's
   clock, never the caller's.
 
 **MAC and domain separation.** `HMAC-SHA256(key, domain || "\n" || canonical
 bytes)`, base64url on the wire. The domain labels are `grant/v1` and
-`scope/v1`. The label is written twice — as the canonical header and as the MAC
+`scope/v3`. The label is written twice — as the canonical header and as the MAC
 prefix — so a verifier handed the wrong claim type fails the explicit domain
 check before comparison. A grant MAC therefore cannot be replayed as a scope MAC
 even with the same key and analogous values. Verification is constant-time
@@ -4953,25 +4965,26 @@ applies the downgrade rule (an unkeyed claim is refused outside a declared
 `local` tier). Until that wire landed, the TR-1 tier line was the honest
 statement; with TR-5 it names the world's declared tier and its source.
 
-### TR-3: the attested scope (wire v2)
+### TR-3: the attested scope (wire v3)
 
 TR-3 attaches the TR-2 primitive to the data foreign. The tier is **declared by
 the operator** (`--deployment local|ci|shared`, or `BELAY_DEPLOYMENT`), never
 sniffed from the host: detection by uid or container marker is ambient and
 fragile. `local` keeps phase 1 exactly (the keyless trusted consumer); `ci` and
-`shared` require an attested key and a MAC'd v2 scope. The mode is **not**
-either/or: v1 and v2 live side by side and the declared tier selects.
+`shared` require an attested key and a MAC'd v3 scope. The mode is **not**
+either/or: v1 and v3 live side by side and the declared tier selects.
 
-**Wire v2.** A scoped request carries `version: 2`, the claim fields
-(`kind`, `owner`, `school`, `write`, `expires_at`, `scope_id`) and a `mac`
-(base64url HMAC-SHA256 over the TR-2 canonical `scope/v1` bytes). **`now` is
-not on the v2 wire.** The foreign recomputes the canonical claim from the
-fields it received, verifies the MAC in constant time, and only then builds the
+**Wire v3.** A scoped request carries `version: 3`, the claim fields
+(`kind`, `owner`, `org`, `table`, `write`, `expires_at`, `scope_id`) and a `mac`
+(base64url HMAC-SHA256 over the TR-2 canonical `scope/v3` bytes). **`now` is
+not on the v3 wire.** The foreign recomputes the canonical claim from the
+fields it received (with exactly the request's table selector as the MAC-bound
+`table`), verifies the MAC in constant time, and only then builds the
 `WHERE`. A bad MAC is a refusal (`E_SCOPE` at the seam); it never falls back to
-unverified fields. A v2 message that carries a caller `now` is refused, so the
-P6-001 resurrection vector is structurally absent.
+unverified fields. A MAC'd message that carries a caller `now` is refused, so
+the P6-001 resurrection vector is structurally absent.
 
-**The foreign clock is authoritative.** Liveness for a v2 claim is
+**The foreign clock is authoritative.** Liveness for a v3 claim is
 `expires_at` compared against the foreign's own clock (wall time; a test may pin
 it at process start with `--clock-ms`, never per request). The caller cannot
 move it. The interpreter still checks expiry before sending (defense in depth),
@@ -4991,7 +5004,7 @@ foreign over an inherited descriptor (fd 3), and prints the effective key
 **source** in the tier line, never material:
 
 ```text
-data tier: attested (key: supervisor-fd; tier shared; scope/v1 MAC verified, foreign clock authoritative)
+data tier: attested (key: supervisor-fd; tier shared; scope/v3 MAC verified, foreign clock authoritative)
 ```
 
 No key in an attested tier is a fail-closed `E_DEPLOYMENT` (attestation
@@ -5036,7 +5049,7 @@ fallback for a deployment that cannot share the master.
 
 **Verification is fail-closed.** `ParseGrantTokensWithConfig` reconstructs the
 claim, verifies the MAC in constant time, and only then lets the token grant.
-A forged MAC, a wrong key, a scope/v1 MAC, a missing key, or a token with no
+A forged MAC, a wrong key, a scope/v3 MAC under a grant's domain, a missing key, or a token with no
 `grant_id` is **absent** with a loud `E_POLICY`; the checker never falls back to
 the unauthenticated fields. An expired token remains absent with its own
 `E_POLICY`. The signed `source` and `grant_id` are recorded in the preamble
@@ -5109,7 +5122,7 @@ foreigns, so there is no scope or grant claim to attest).
 consumer; the file is the boundary); attested tiers = **verified claims** (the
 scope and grant MACs verify before authority is used). The residual is named in
 `docs/DATA-PLANE-AUDIT.md`: one master key plus mandatory domain labels
-(`grant/v1`, `scope/v1`) in v1, with independent derived subkeys as the
+(`grant/v1`, `scope/v3`), with independent derived subkeys as the
 documented fallback for a deployment that cannot share the master; a compromised
 supervisor or a readable file is outside what the claim proves. `belay doctor`
 — a local check of file modes, root confinement, and per-tier key presence, in a
@@ -5206,7 +5219,7 @@ and the **audit grant** choose the implementation.
 
 ```belay
 role Student
-scope Student(id: Int) for Student
+scope Student(id: Int) for Student kind owner
 
 type AuthEvidence {
   status: String

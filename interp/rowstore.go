@@ -133,12 +133,12 @@ func scopeVisible(sv ScopeValue, row *RowValue) bool {
 		return false
 	}
 	switch sv.Scope {
-	case "Admin":
+	case "admin":
 		return true
-	case "Student":
+	case "owner":
 		owner, ok := row.Fields["owner"].(AtomValue)
 		return ok && string(owner) == "."+sv.User
-	case "Org":
+	case "org":
 		org, ok := row.Fields["org"].(AtomValue)
 		return ok && string(org) == "."+sv.Org
 	}

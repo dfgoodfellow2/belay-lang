@@ -41,7 +41,7 @@ func TestScratchDBUpdateMergesPartialRow(t *testing.T) {
 func TestScratchDBUpdateForMergesPartialRow(t *testing.T) {
 	d := NewScratchDB(1)
 	d.Materialize(declaredRowsSchemas())
-	sv := ScopeValue{Scope: "Student", User: "s1", Write: true}
+	sv := ScopeValue{Scope: "owner", User: "s1", Write: true}
 	before, ok := d.RowFor(studentsTable, sv, 0, 1)
 	if !ok {
 		t.Fatal("s1 cannot read its own row 1")
@@ -152,7 +152,7 @@ func TestScratchDBRowCopiesOut(t *testing.T) {
 func TestScratchDBRowsForCopiesOut(t *testing.T) {
 	d := NewScratchDB(1)
 	d.Materialize(declaredRowsSchemas())
-	sv := ScopeValue{Scope: "Admin"}
+	sv := ScopeValue{Scope: "admin"}
 	rows := d.RowsFor(studentsTable, sv, 0)
 	if len(rows) != ScratchRows {
 		t.Fatalf("RowsFor returned %d rows, want %d", len(rows), ScratchRows)

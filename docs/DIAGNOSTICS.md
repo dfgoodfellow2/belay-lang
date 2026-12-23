@@ -188,7 +188,7 @@ Hints:
 
 - use the canonical encoder (GrantClaim/ScopeClaim Canonical); do not hand-build the TLV
 - fixed field order, length-prefixed values; a line break or NUL is not a claim value
-- the domain label is grant/v1 or scope/v1 and is part of the MAC input
+- the domain label is grant/v1 or scope/v3 and is part of the MAC input
 - (caller-supplied hints)
 
 ### `E_CLAIM`

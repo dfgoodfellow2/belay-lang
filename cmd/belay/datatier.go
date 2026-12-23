@@ -269,7 +269,7 @@ func dataTierLine(c tierChoice, trust interp.DataTrust) string {
 			source = "unknown"
 		}
 		return "data tier: attested (" + prov + "; key: " + source + "; tier " + string(trust.Tier) +
-			"; scope/v1 MAC verified, foreign clock authoritative)"
+			"; scope/v3 MAC verified, foreign clock authoritative)"
 	}
 	return "data tier: trusted-consumer local (" + prov + "; unattested v1; keyless) — the file is the boundary"
 }

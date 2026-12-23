@@ -95,6 +95,10 @@ func buildRoleScope(scopes map[string]*ScopeInfo) map[string]string {
 	return construct.BuildRoleScope(scopes)
 }
 
+func buildRoleKind(scopes map[string]*ScopeInfo) map[string]string {
+	return construct.BuildRoleKind(scopes)
+}
+
 func collectPartitions(decls []syntax.Decl) map[string]*Partition {
 	return construct.CollectPartitions(decls)
 }

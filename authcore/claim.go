@@ -12,13 +12,13 @@ package authcore
 //
 // Canonical form (TLV, fixed field order, length-prefixed values):
 //
-//	scope/v2\n
-//	kind:7:Student\n
+//	scope/v3\n
+//	kind:5:owner\n
 //	owner:2:s1\n
 //	org:0:\n
 //	write:1:0\n
 //	expires_at:10:1790000000\n
-//	scope_id:7:Student\n
+//	scope_id:5:owner\n
 //	clock:7:foreign\n
 //	table:0:\n
 //
@@ -37,6 +37,14 @@ package authcore
 // claim refuses it loudly (the MAC cannot verify over the bumped domain; an
 // old-spelling Kind fails the claim construction itself). There is no
 // dual-accept: the MAC field list IS the version, and it is nameable.
+//
+// The indexer-prerequisites arc's I2 repeats the ruling for the tenancy-kind
+// rename (design-tenancy-kinds §8.2): the kind tokens rename to the closed
+// owner/org/admin set (`Student`→`owner`, `Org`→`org`, `Admin`→`admin`),
+// which again changes the canonical bytes and every MAC — the domain bumps
+// `scope/v2` → `scope/v3`, wire `Scope.Version` 3, no dual-accept. A
+// `scope/v2` claim is refused two ways: the MAC cannot verify over the bumped
+// domain, and an old-spelling kind token fails the claim construction itself.
 //
 // The MAC is `HMAC-SHA256(key, domain || "\n" || canonical_bytes)`, base64url
 // on the wire. The domain is written twice on purpose (once as the canonical
@@ -68,7 +76,7 @@ const MinKeyBytes = 32
 // they are wire constants, not free-form strings.
 const (
 	GrantDomain = "grant/v1"
-	ScopeDomain = "scope/v2"
+	ScopeDomain = "scope/v3"
 )
 
 // Clock values bound into a scope claim. The foreign's clock is authoritative;
@@ -152,22 +160,22 @@ func (c GrantClaim) Canonical() ([]byte, error) {
 	})
 }
 
-// Canonical encodes a scope claim in the fixed scope/v2 field order:
+// Canonical encodes a scope claim in the fixed scope/v3 field order:
 // kind, owner, org, write, expires_at, scope_id, clock, table.
 func (c ScopeClaim) Canonical() ([]byte, error) {
 	switch c.Kind {
-	case "Admin", "Student", "Org":
+	case "admin", "owner", "org":
 	default:
 		return nil, belayerr.Canon(1, 1, "scope claim has unknown kind "+strconv.Quote(c.Kind))
 	}
 	switch c.Kind {
-	case "Student":
+	case "owner":
 		if c.Owner == "" {
-			return nil, belayerr.Canon(1, 1, "Student scope claim has no owner")
+			return nil, belayerr.Canon(1, 1, "owner scope claim has no owner")
 		}
-	case "Org":
+	case "org":
 		if c.Org == "" {
-			return nil, belayerr.Canon(1, 1, "Org scope claim has no org")
+			return nil, belayerr.Canon(1, 1, "org scope claim has no org")
 		}
 	}
 	if c.ExpiresAt <= 0 {
@@ -231,10 +239,10 @@ func ParseGrantClaim(raw []byte) (GrantClaim, error) {
 	return c, nil
 }
 
-// ParseScopeClaim parses canonical scope/v2 bytes with the same strictness as
+// ParseScopeClaim parses canonical scope/v3 bytes with the same strictness as
 // ParseGrantClaim. The fixed field order includes the MAC-bound `table`
-// selector; a claim bytes-shaped for the old scope/v1 order is refused by the
-// header check before any field is read.
+// selector; a claim bytes-shaped for an older generation (scope/v1, scope/v2)
+// is refused by the header check before any field is read.
 func ParseScopeClaim(raw []byte) (ScopeClaim, error) {
 	values, err := parseTLV(raw, ScopeDomain,
 		[]string{"kind", "owner", "org", "write", "expires_at", "scope_id", "clock", "table"})

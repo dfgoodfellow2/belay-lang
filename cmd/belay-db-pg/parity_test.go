@@ -448,19 +448,19 @@ func driveParity(t *testing.T, sq, pgc *parityChild, reqs []dbproto.Request) {
 // trusted-consumer generation); the attested v2 family has its own subtest
 // with real MACs.
 func studentScope(owner string) *dbproto.Scope {
-	return &dbproto.Scope{Kind: "Student", Owner: owner}
+	return &dbproto.Scope{Kind: "owner", Owner: owner}
 }
 
 func studentWriteScope(owner string) *dbproto.Scope {
-	return &dbproto.Scope{Kind: "Student", Owner: owner, Write: true}
+	return &dbproto.Scope{Kind: "owner", Owner: owner, Write: true}
 }
 
 func orgScope(org string) *dbproto.Scope {
-	return &dbproto.Scope{Kind: "Org", Org: org}
+	return &dbproto.Scope{Kind: "org", Org: org}
 }
 
 func adminScope() *dbproto.Scope {
-	return &dbproto.Scope{Kind: "Admin"}
+	return &dbproto.Scope{Kind: "admin"}
 }
 
 func unknownScope() *dbproto.Scope {
@@ -470,7 +470,7 @@ func unknownScope() *dbproto.Scope {
 // expiredScope is a v1 claim whose own clock (Now) is past its expiry — the
 // foreign answers not-live without touching SQL, on both dialects.
 func expiredScope(write bool) *dbproto.Scope {
-	return &dbproto.Scope{Kind: "Student", Owner: "s1", Write: write, ExpiresAt: 10, Now: 11}
+	return &dbproto.Scope{Kind: "owner", Owner: "s1", Write: write, ExpiresAt: 10, Now: 11}
 }
 
 // paritySealKey is the ONE seal key both parity children receive (sealed-at-
@@ -655,16 +655,19 @@ func TestParityMatrix(t *testing.T) {
 
 		// The valid v2 Student claim everything else is derived from.
 		good := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student",
+			Kind: "owner", Owner: "s1", ExpiresAt: expires, ScopeID: "owner",
 		})
 		// An asserted Admin whose MAC does not cover the changed kind (P6-001:
-		// the second consumer can no longer assert).
+		// the second consumer can no longer assert). The OLD spelling is
+		// deliberate: a v2-era `Admin` token is refused at the claim
+		// construction itself (I2's fail-closed bump), so this cell covers
+		// both refusal paths at the wire on both dialects.
 		badAdmin := *good
 		badAdmin.Kind, badAdmin.ScopeID, badAdmin.Owner = "Admin", "Admin", ""
 		badAdmin.MAC = "not-a-real-mac"
 		// A claim signed with a different key.
 		forged := signScope(t, bytes.Repeat([]byte{0x24}, 32), authcore.ScopeClaim{
-			Kind: "Admin", ExpiresAt: expires, ScopeID: "Admin",
+			Kind: "admin", ExpiresAt: expires, ScopeID: "admin",
 		})
 		// A tampered field: the MAC covers exactly the predicate.
 		tampered := *good
@@ -674,10 +677,10 @@ func TestParityMatrix(t *testing.T) {
 		withNow.Now = clock
 		// An expired v2 claim: the FOREIGN clock (fixed here) decides liveness.
 		expired := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Student", Owner: "s1", ExpiresAt: clock - 1000, ScopeID: "Student",
+			Kind: "owner", Owner: "s1", ExpiresAt: clock - 1000, ScopeID: "owner",
 		})
 		// v1 is the plain local claim: refused outside a declared local tier.
-		v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: expires, Now: clock}
+		v1 := &dbproto.Scope{Kind: "admin", ExpiresAt: expires, Now: clock}
 
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
 			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock),
@@ -740,7 +743,7 @@ func TestParityMatrix(t *testing.T) {
 		driveParity(t, sq, pgc, []dbproto.Request{
 			{ID: 1, Op: "frobnicate"},      // the shared unknown-op refusal
 			{ID: 2, Op: dbproto.OpRowsFor}, // a scoped op with no claim
-			{ID: 3, Op: dbproto.OpRowsFor, Scope: &dbproto.Scope{Version: 2, Kind: "Student", Owner: "s1"}}, // v2 in a keyless tier
+			{ID: 3, Op: dbproto.OpRowsFor, Scope: &dbproto.Scope{Version: 3, Kind: "owner", Owner: "s1"}}, // v2 in a keyless tier
 			{ID: 4, Op: dbproto.OpHealth}, // the child kept serving
 		})
 	})
@@ -762,10 +765,10 @@ func TestParityMatrix(t *testing.T) {
 		// request's Table (the wire scope does not carry it — the child
 		// rebuilds the claim from the request, which is the binding).
 		notesToken := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student", Table: "notes",
+			Kind: "owner", Owner: "s1", ExpiresAt: expires, ScopeID: "owner", Table: "notes",
 		})
 		salariesToken := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student", Table: "salaries",
+			Kind: "owner", Owner: "s1", ExpiresAt: expires, ScopeID: "owner", Table: "salaries",
 		})
 
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
@@ -825,7 +828,7 @@ func TestParityMatrix(t *testing.T) {
 			// The empty selector stays refused throughout (I3): there is no
 			// built-in demo table for it to ride, on either dialect.
 			{ID: 14, Op: dbproto.OpRowsFor, Scope: signScope(t, key, authcore.ScopeClaim{
-				Kind: "Student", Owner: "s1", ExpiresAt: expires, ScopeID: "Student",
+				Kind: "owner", Owner: "s1", ExpiresAt: expires, ScopeID: "owner",
 			})},
 		})
 	})
@@ -849,20 +852,20 @@ func TestParityMatrix(t *testing.T) {
 		// The seeding claim: a v2 Student WRITE token bound to `notes`, its
 		// org the School the org tier reads back.
 		seedToken := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Student", Owner: "s1", Org: "sch1", Write: true,
-			ExpiresAt: expires, ScopeID: "Student", Table: "notes",
+			Kind: "owner", Owner: "s1", Org: "sch1", Write: true,
+			ExpiresAt: expires, ScopeID: "owner", Table: "notes",
 		})
 		// The reads under parity: an Org claim (the School→Org teacher tier)
 		// and an Admin claim, both MAC-bound to the same declared table; plus
 		// a foreign-org claim for the anti-oracle shape.
 		orgToken := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Org", Org: "sch1", ExpiresAt: expires, ScopeID: "Org", Table: "notes",
+			Kind: "org", Org: "sch1", ExpiresAt: expires, ScopeID: "org", Table: "notes",
 		})
 		adminToken := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Admin", ExpiresAt: expires, ScopeID: "Admin", Table: "notes",
+			Kind: "admin", ExpiresAt: expires, ScopeID: "admin", Table: "notes",
 		})
 		orgForeign := signScope(t, key, authcore.ScopeClaim{
-			Kind: "Org", Org: "sch2", ExpiresAt: expires, ScopeID: "Org", Table: "notes",
+			Kind: "org", Org: "sch2", ExpiresAt: expires, ScopeID: "org", Table: "notes",
 		})
 
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
@@ -927,7 +930,7 @@ func TestParityMatrix(t *testing.T) {
 			}
 		}
 		scope := func(owner string, write bool) *dbproto.Scope {
-			return &dbproto.Scope{Kind: "Student", Owner: owner, Table: "credentials", Write: write}
+			return &dbproto.Scope{Kind: "owner", Owner: owner, Table: "credentials", Write: write}
 		}
 		secretRow := func(token string) map[string]dbproto.Value {
 			return map[string]dbproto.Value{
@@ -1004,7 +1007,7 @@ func TestParityMatrix(t *testing.T) {
 		defer sq.stop(t)
 		defer pgc.stop(t)
 		write := func(table string) *dbproto.Scope {
-			return &dbproto.Scope{Kind: "Student", Owner: "s1", Write: true}
+			return &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
 		}
 		read := studentScope("s1")
 		driveParity(t, sq, pgc, []dbproto.Request{

@@ -1127,3 +1127,73 @@ type Holder {
 		t.Fatalf("fn = %#v, want fn role(role: Int)", f.Decls[2])
 	}
 }
+
+// TestParseScopeKindClause pins the I2 kind clause (tenancy RFC ruling Q1):
+// `scope X(...) for R kind TOKEN` parses the token into ScopeDecl.Kind beside
+// the role mapping, and the positional form on a no-`for` scope also parses
+// (carrying Kind with an empty For) so the checker can refuse it there — a
+// legacy contract scope has no role edge for the kind to bind.
+func TestParseScopeKindClause(t *testing.T) {
+	f, err := syntax.Parse("kinds.belay", []byte(`role Agent
+role Librarian
+scope AgentRows(id: Int) for Agent kind owner
+scope Library(id: Int) for Librarian kind org
+scope Legacy(id: Int) kind admin
+scope Plain(id: Int) for Agent
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 6 {
+		t.Fatalf("decls = %d, want 6", len(f.Decls))
+	}
+	sc := f.Decls[2].(*syntax.ScopeDecl)
+	if sc.Name != "AgentRows" || sc.For != "Agent" || sc.Kind != "owner" {
+		t.Errorf("scope = %#v, want AgentRows for Agent kind owner", sc)
+	}
+	sc = f.Decls[3].(*syntax.ScopeDecl)
+	if sc.Name != "Library" || sc.For != "Librarian" || sc.Kind != "org" {
+		t.Errorf("scope = %#v, want Library for Librarian kind org", sc)
+	}
+	// The positional form parses; the refusal lives in the checker.
+	sc = f.Decls[4].(*syntax.ScopeDecl)
+	if sc.Name != "Legacy" || sc.For != "" || sc.Kind != "admin" {
+		t.Errorf("legacy scope = %#v, want Legacy with empty For kind admin", sc)
+	}
+	// The absent clause stays empty.
+	sc = f.Decls[5].(*syntax.ScopeDecl)
+	if sc.Name != "Plain" || sc.Kind != "" {
+		t.Errorf("absent-kind scope = %#v, want empty Kind", sc)
+	}
+}
+
+// TestKindStaysContextual pins that `kind` is a contextual keyword beside
+// `for`: a role named Kind, a parameter named kind, and a field named kind all
+// still parse, and an identifier `kind` after a role mapping only opens the
+// clause (no other declaration can begin with it).
+func TestKindStaysContextual(t *testing.T) {
+	f, err := syntax.Parse("contextual.belay", []byte(`role Kind
+
+fn f(kind: Int) -> Int { kind }
+
+type Holder {
+  kind: Int
+}
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(f.Decls) != 3 {
+		t.Fatalf("decls = %d, want 3 (role, fn, type)", len(f.Decls))
+	}
+	if r := f.Decls[0].(*syntax.RoleDecl); r.Name != "Kind" {
+		t.Errorf("role = %#v, want Kind", r)
+	}
+	fn := f.Decls[1].(*syntax.FnDecl)
+	if fn.Name != "f" || fn.Params[0].Name != "kind" {
+		t.Errorf("fn = %#v, want f(kind: Int)", fn)
+	}
+	if ty := f.Decls[2].(*syntax.TypeDecl); ty.Fields[0].Name != "kind" {
+		t.Errorf("field = %#v, want kind", ty.Fields[0])
+	}
+}

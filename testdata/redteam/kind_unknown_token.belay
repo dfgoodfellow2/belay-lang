@@ -1,0 +1,11 @@
+module kind_unknown_token exposing ()
+
+# I2 tenancy pin (RFC §4, ruling Q1): the kind set is CLOSED — owner/org/admin
+# — and an unknown token is refused at CHECK time naming the set. The refusal
+# is the fail-closed face: a typo (`kind Owner`, `kind ghost`, `kind shared`
+# before its scheduling) can never mint a scope whose kind the runtime has to
+# guess at; the zero-row fall-through stays a runtime property, never a
+# checked-then-silent one.
+
+role Agent
+scope AgentDocs(id: Int) for Agent kind ghost

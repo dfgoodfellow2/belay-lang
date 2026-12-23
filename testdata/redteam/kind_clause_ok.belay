@@ -1,0 +1,24 @@
+module kind_clause_ok exposing ()
+
+# I2 tenancy pin (RFC §4, ruling Q1): the declared `kind owner` on the
+# role→scope edge carries an HONEST role to the owner predicate. Pre-I2 an
+# honest role (`Agent`) name-derived to no kind at all and answered ZERO rows —
+# the silent trap this clause closes. Here the agent's own insert is
+# owner-attributed and read back through the declared kind: the count is the
+# honest observable. The filter is real, not the admin no-predicate view — the
+# seeded demo rows (owner `.s1`/`.s2`) must stay invisible, so 10 seeded + 1
+# inserted answers 1, and an unfiltered or broken answer would be 11 or 0.
+# A zero answer (the pre-I2 trap) and a widened answer both fail this pin.
+
+rows Documents {
+  title: String
+}
+
+role Agent
+scope AgentDocs(id: Int) for Agent kind owner
+
+fn main(p: Principal<Agent, Write>, db: DbRead) -> Int
+{
+  let _ = db.insert_for(p, Documents(title: "indexed"))
+  db.count_for(p)
+}
