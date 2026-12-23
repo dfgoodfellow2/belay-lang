@@ -1,6 +1,6 @@
 # Design — the concurrency arc: per-request concurrency and the language
 
-> **STATUS: DESIGN — INVESTIGATION → DESIGN note; ARC UNSCHEDULED.**
+> **STATUS: DESIGN — INVESTIGATION → DESIGN note; BUILD-PLANNED (§9), ARC UNSCHEDULED (I8).**
 > This note is the philosophy proof and the mutable-surface census for the
 > concurrency arc. It **composes with**:
 > - `.redteam/design-storage-generalization.md` — the honest-limits and
@@ -21,6 +21,15 @@
 > recorded (§0; folded into §3.3, §4.3, §5.2, §5.3, §6, §8), and the
 > writer-pool-ready child-set shape designed (§5.5) with its increment
 > distribution (§7). Product code still unchanged by this pass.
+>
+> **UPDATED 2026-12-23 at `41b1d56`** (the build plan landed): §9 is the
+> file-level build plan — eight increments (I1–I7 scheduled, I8 the unscheduled
+> pool), the dependency spine, per-increment files/gates/commits/risk-registers,
+> the definition of done, and the pin-surface-led estimates. Every §1–§5
+> citation was re-verified at HEAD (product code unchanged since the §0–§8
+> pass; the small line-drifts are named inline in §9). One OWNER-flagged item
+> is recorded at §9.9 (the bounded-default window). Product code still unchanged
+> by this pass.
 
 ---
 
@@ -960,6 +969,367 @@ section is the closure record:
 five rulings close every question the note raised; the arc is now
 decision-complete and schedulable (behind the indexer, per the sequencing
 ruling, §0.5 item 9).
+
+---
+
+## §9 The build plan
+
+Eight increments (I1–I7 scheduled, I8 unscheduled), land-commit-report-STOP
+each, the resumable-chain pattern. File paths below are verified at HEAD
+`41b1d56` (the concurrency-rulings commit); the product code is unchanged since
+the §0–§8 pass, so every §1–§5 citation holds, with the small line-drifts noted
+inline (e.g. serve.go:884 → 889, serve.go:64 → 77–80). The storage arc's §7.9
+calibration is folded in: **sizing is in pin surfaces, not LOC**, and every
+increment's estimate carries the 3–6× actuals lesson from that close-out.
+
+### 9.0 Dependency spine, parallelism, resumption
+
+- **Strict order:** I1 → I2 → I3 → I4 → I5 → I6 → I7. I1 is the only
+  *structural* change (the `gym.in` split); every later increment assumes the
+  per-request interpreter is clean. I2 is the security-critical cutover (bodies
+  begin running concurrently). I3–I4 depend on I1 (both touch the per-request
+  interpreter / the door). I5 depends on I1–I4 (the harness needs the whole
+  stack). I6–I7 close on I5's green. I8 is UNSCHEDULED and depends on I3's
+  child-set (§5.5) — an extension, not a rework.
+- **The child-set abstraction attaches to the seam, not a number (§7's binding
+  rule):** §5.5 requirements (a)–(g) land in I3, the increment that first
+  touches the parent's db seam (`interp/dbcore.go`). No increment lands a
+  single-pipe assumption forward — I3 introduces set-wide `Request.ID`
+  uniqueness, broadcast declare, child-agnostic claims, and the
+  `dbRoutePolicy` interface even while the set is exactly one child.
+- **Parallelism within an increment:** file-level lanes are safe; each LANDS
+  alone (discipline §parallel-file-etiquette — no concurrent commits). I3 and
+  I4 can be drafted in parallel lanes but land separately.
+- **Pause points:** after I1 (releasable; the serve is still serialized), after
+  I2 (the named rule is mechanical, the cutover green), after I5 (the property
+  is pinned). Never mid-increment.
+- **Resume prompt per increment:** "verify `git log --oneline -1` is
+  `<increment commit>`; land `<next>`." Each report names the next increment's
+  first file and its gate.
+
+### 9.1 I1 — the gym split: `gym.in` → the per-request interpreter pump (B1)
+
+The §4.2 B1 redesign item. Today `interp.New` calls `gym.SetInterp(in)`
+(interp.go:77), and every capability method that needs the scheduler reads the
+shared `c.g.in` (gym.go:1554, 1584, 1633, 1639, 1644, 1647) — last-writer-wins
+under N concurrent requests. The fix completes the split the code already names
+("state in the gym, control in the interpreter", gym.go:100): **the interpreter
+threads itself through the capability call; the gym holds no back-pointer.**
+
+**Files (exact):**
+
+- `interp/value.go` — the `Capability` interface's `Call` (value.go:415) gains
+  the interpreter: `Call(in *Interp, method string, args []Value, line, col
+  int) (Value, *belayerr.Err)`.
+- `interp/interp.go` — remove `gym.SetInterp(in)` (interp.go:77); the sole
+  `Cap.Call` dispatch site (interp.go:1655) passes `in`:
+  `capv.Cap.Call(in, method, args, line, col)`.
+- `interp/gym.go` — remove the `in *Interp` field (gym.go:114) and `SetInterp`
+  (gym.go:251); `gymCap.Call` (gym.go:845) and `missingCap.Call` (gym.go:1682)
+  take `in`, and the six `c.g.in` reads become the passed `in`; rewrite the
+  M28a comment (gym.go:100–117) to state the split is complete.
+- `interp/loophandle.go` — `loopHandleCap.Call` (loophandle.go:72) takes `in`.
+- `interp/sched.go` — no structural change; verify `pumpUntil`/`runTask`/
+  `spawnTask`/`pollTask` remain reachable from the `*Interp` receiver (they
+  already are — a confirmation, not a rewrite).
+
+**Gates:** full suite (`go build ./...`; `go test -count=1 -timeout 30m ./...`
+— `interp/` is shared runtime surface; `go vet ./...`); `go run ./cmd/belay
+test` stays **172/172** (a refactor, not a re-verdict); the `-race` run of the
+spawn/channel/loop suites is the catching gate (below).
+
+**Commit:** `interp: the gym back-pointer dies — the interpreter threads itself through the capability call, no shared pump field`
+
+**Risk register:** (a) a capability method still reaching `c.g.in` after the
+field is removed — compile-fail is the cheap catch; the *semantic* miss (a path
+that read `g.in` indirectly) is caught by a concurrent `-race` test: two
+requests, one spawning a task while the other runs, each pump reaching its own
+interpreter (new `interp/sched_concurrent_test.go`, or `sched_test.go`/
+`chan_test.go` re-run under `-race` with a two-goroutine spawn/channel
+fixture). (b) the runloop's own interpreter becomes unreachable (the loop's gym
+used `SetInterp` too) — caught by `interp/loop_test.go` +
+`cmd/belay/runloop_gate_test.go`; the loop's `Interp` (serve.go:1227) must still
+reach its scheduler through the loop goroutine, not a shared field. (c) the
+interface change ripples to a capability grep missed — caught by `go build
+./...` (all three `Call` implementations must match).
+
+### 9.2 I2 — the session store guard + the HOST-OWNS-MUTATION rule in code (ruling 3)
+
+The ruling: ONE `sync.RWMutex` over `gym.sessions` and its counters, unsharded
+(§3.3). And the cutover: **narrow `rt.mu` from serializing route execution to
+guarding only the cookie/session-token map and the login budget**, releasing
+before the body runs (§2.1).
+
+**Files (exact):**
+
+- `cmd/belay/serve.go` — `serveRuntime.run` (serve.go:1589) today holds `rt.mu`
+  (serve.go:1590) across the whole body; restructure so `rt.mu` guards the
+  preflight (cookie resolution, the session re-validation at serve.go:1616, the
+  login budget) and releases before `interp.New` + the route body
+  (serve.go:1631). The `defer rt.mu.Unlock()` (serve.go:1602) narrows.
+- `interp/gym.go` — add `sessionMu sync.RWMutex` to `Gym`; guard
+  `sessions`/`sessionNext`/`lineageNext` (gym.go:123–125) and the identity
+  methods that read/write them (`ResolveSessionAuth`, the login/logout/principal
+  path). Name the HOST-OWNS-MUTATION rule at the `Gym.sessions` field (the
+  rule's code face).
+- `interp/identity.go` / `interp/identity_core.go` — the identity capability
+  methods take the read/write lock.
+
+**Gates:** full suite; `interp/login_principal_test.go`, `interp/identity_test.go`,
+`cmd/belay/serve_test.go`; `-race` over the serve suite.
+
+**Commit:** `serve: the session store gets its one RWMutex — rt.mu narrows to the adapter map, the HOST-OWNS-MUTATION rule lands in code`
+
+**Risk register:** (a) **the cutover leaves the serve unbounded** — rt.mu
+released before the body with no semaphore means N bodies run at once with no
+bound, violating ruling 2 between I2 and I6. **OWNER-flagged (§9.9 note): the
+`serveMaxInFlight = 64` semaphore either lands here (bounded from the cutover)
+or the window is named and accepted.** (b) a stale-identity regression (§0.5
+item 6): a session resolved in preflight and reused after the lock releases
+must be re-validated under the lock — caught by `interp/login_principal_test.go`'s
+TTL/expiry pins and the serve re-validation path (serve.go:1616, today under
+`rt.mu`; it must stay under a lock). (c) the login budget's check-then-update
+(serve.go:1605–1621) races under concurrent attempts — caught by a concurrent
+login-budget `-race` test (N clients hammering one address).
+
+### 9.3 I3 — the store guards + the child-set abstraction (§5.5, ruling 4)
+
+Two things land: (1) the census's remaining SHARED-MUTABLE cells get their
+guards; (2) the `dbClient` becomes the **child-set manager** (§5.5 a–g) —
+designed, not a pool.
+
+**Files (exact):**
+
+- `interp/scratchdb.go` — one `sync.RWMutex` over `ScratchDB.tables` and the
+  `scratchTable` overlay (`count`/`deleted`/`overrides`/`createdAt`,
+  scratchdb.go:62–75); the lock covers only overlay mutation (copy-on-boundary
+  means no returned row is held).
+- `interp/dbcore.go` — the child-set shape: `dbClient` (dbcore.go:73) becomes a
+  set manager owning 1..N pipes; **set-wide `Request.ID`** (the `nextID` counter,
+  dbcore.go:83, unchanged in mechanism, *documented* set-wide — req a);
+  **broadcast declare** (`dbSchemaMetas` → N `OpDeclare`s becomes a set
+  operation, req b; at size 1 it degenerates to the current single send,
+  byte-identical); the claim coverage *asserted* child-agnostic (a comment + a
+  test pin, req c); the shared keyring stated, not re-opened (req d); the
+  **`dbRoutePolicy` interface** with `routeAll` as v1 (req e); the framing
+  carries no routing field — the §5.5(g) review checklist rides the commit.
+- `interp/gym.go` — the remaining census cells guarded, each guard named at its
+  field: `fs` (gym.go:45), `audit` (gym.go:46), `chans`/`chanNext` (gym.go:90–91),
+  `regions`/`regionNext` (gym.go:97–98), `timeLast`/`timeSeen` (gym.go:75–76),
+  `principalNext` (gym.go:64), `reqSteps` (gym.go:56).
+- `interp/dbcore_test.go`, `interp/scratchdb_test.go` — the wire-identity pin,
+  the two-child test-double policy test, the ScratchDB concurrent-overlay test.
+- `cmd/belay-db/` + `cmd/belay-db-pg/` — **unchanged** (§5.5(f): the child's own
+  dispatch is per-child and untouched).
+
+**Gates:** full suite; the parity harness `cmd/belay-db-pg/parity_test.go` (both
+children still byte-identical on the wire — the refactor is parent-side);
+`-race` over the db/aggregate/store suites.
+
+**Commit:** `db: the child-set shape lands — set-wide IDs, broadcast declare, the dbRoutePolicy seam; the census's stores get their guards`
+
+**Risk register:** (a) **the wire-identity break** — the refactor changes db
+wire traffic when it must be byte-identical. **Catching test:** the wire-identity
+pin drives the corpus's db fixtures through the child-set at size 1 and diffs the
+wire bytes against the pre-refactor traffic (§5.5's proof/pin). This is the cheap
+pin that makes I8's N-child pin a comparison. (b) **a single-pipe assumption baked
+forward** ("the child" in an error string, a per-pipe ID counter, a one-child
+declare state) — caught by the §5.5(g) review, executed in this increment, not a
+test. (c) **a guard missed** — a census cell left unguarded races under I5's
+harness; the I3 report names every cell and its guard so I5 can audit the claim.
+(d) **routing leaks into the framing** — a "which child" field on the wire; caught
+by the §5.5(g)(iv) review + the wire-identity pin (the wire bytes must not change
+shape).
+
+### 9.4 I4 — the program-observable stream split (ruling 1)
+
+The redesign items: `rng` and `obsSteps` become **per-admission-order streams**
+seeded from (gym seed, admission sequence number). The serial door stays
+byte-identical (in serial, admission order ≡ execution order).
+
+**Files (exact):**
+
+- `cmd/belay/serve.go` — the door mints a per-request **admission sequence**
+  (a guarded monotonic `rt.admissionNext`) and delivers it to the request's gym
+  at `interp.New` time; the serial path's admission seq ≡ its execution seq
+  (byte-identical).
+- `interp/gym.go` — `rng` (gym.go:47) and `obsSteps` (gym.go:57) become
+  per-request: the `random.next`/`random.int` stream (gym.go:1329) and
+  `clock.now`/`time.now` (obsSteps advances at gym.go:1271/1308) derive from a
+  per-request seed/offset instead of the shared `g.rng`/`g.obsSteps`; `reqSteps`
+  (gym.go:56, the expiry authority) stays a guarded shared counter (harness-owned,
+  not program-observable).
+- `interp/gym.go` `NewGym` / `interp.New` — the per-request gym carries the
+  admission-derived stream state (the `Interp` owns it, completing I1's split).
+
+**Gates:** full suite; the random/clock determinism pins (`interp/` random/clock
+tests, the corpus's `random`/`clock` fixtures); the serial door byte-identical
+assertion (the existing serve tests re-run — no serial response may change).
+
+**Commit:** `interp: random and clock derive from the admission order — the program-observable streams stop leaking the schedule`
+
+**Risk register:** (a) **a serial response changes** — caught by the existing
+random/clock/serve tests re-run unchanged; a serial fixture that newly differs is
+the failure. (b) **the admission seq races** — caught by the `-race` serve run;
+`rt.admissionNext` is a guarded/atomic counter. (c) **`reqSteps` accidentally
+becomes per-request** — sessions stop expiring correctly; caught by
+`interp/login_principal_test.go`'s TTL pins (a session must still expire on
+`reqSteps`, not a per-request clock).
+
+### 9.5 I5 — the concurrent-serve harness + the PIP pin (§4.4)
+
+The load-bearing proof lands as a test. A new harness drives the serve-able
+corpus fixtures (the identity/db/route programs the serve tests already drive)
+through the real serve door with N clients under `-race`, asserting
+schedule-invariance.
+
+**Files (exact):**
+
+- `cmd/belay/serve_concurrent_test.go` (new) — the harness: a FIFO admission
+  queue (a deterministic, logged admission order — not the OS goroutine
+  lottery), N concurrent clients, and the three assertions §4.4.3: (a) each
+  per-request response == the serial response for that request; (b) the store's
+  final state == the serial final state for the same committed write order;
+  (c) `random`/`clock` observations == the per-admission-order seeded values.
+  The whole file runs under `go test -race`.
+- `cmd/belay/serve_test.go` / `serve_db_test.go` / `serve_project_db_test.go` —
+  refactor the shared fixture-driving helpers so serial and concurrent drive the
+  *same* fixtures.
+- A `.belay.expect`-style property sidecar if a new fixture is added (the
+  response set is schedule-invariant); a new fixture changes the count (below).
+
+**Gates:** full suite + `go test -race -count=1 -timeout 30m ./...` (the race
+witness, §4.4.4); `go run ./cmd/belay test` — **172/172 unless a fixture is
+added**; if added, the count changes and the count sites (README + gates.md +
+sitegen/content.go + sitegen/skill.go) update in the same commit.
+
+**Commit:** `serve: the concurrent-serve harness pins the program-identity property — N clients, FIFO admission, -race`
+
+**Risk register:** (a) **the PIP is violated** — a schedule-dependent response
+sneaks through. **Catching test:** the harness itself; a divergence between a
+concurrent response and its serial twin fails the pin — the arc's single "it
+ships" proof. (b) **the admission order isn't deterministic** — the harness's
+"FIFO" is secretly the OS lottery, making the pin flaky; caught by a determinism
+self-test asserting the harness's own admission order is the fixed input. (c) **a
+host race `-race` misses** (an unsynchronized access that doesn't trigger in one
+run) — caught by the HOST-OWNS-MUTATION audit (I3's named guards) reviewed against
+the census (§2), plus a *stressed* N (clients > 64) to force contention.
+
+### 9.6 I6 — `--max-in-flight N` + the runloop trace under concurrency (rulings 2, 5)
+
+**Files (exact):**
+
+- `cmd/belay/serve.go` — the `--max-in-flight N` flag (semantics per §6: N ≥ 1
+  bounds concurrent route bodies, preflight/write outside the bound; the named
+  constant `serveMaxInFlight = 64`; `0` = explicit unbounded). *If the semaphore
+  landed in I2 (the §9.9 flag), this increment adds only the flag spelling; if
+  not, the semaphore + constant land here.*
+- `cmd/belay/serve_test.go` — flag tests: N bounds bodies; `0` unbounds; the
+  banner names the bound.
+- `interp/loopinbox.go` / `interp/runloop.go` / `cmd/belay/run.go` — the
+  runloop's admission-order trace equivalence: **the committed `tracepin.Record`
+  is identical whether events arrive serially or concurrently in the same
+  admission order** (the inbox's `push` serialization, loopinbox.go:73, already
+  defines admission = trace order; this increment *pins* it). The db + live-loop
+  refusal (serve.go:889) is *asserted* still refused under concurrency (ruling 5
+  — the refusal stands).
+- `cmd/belay/runloop_gate_test.go` + a new concurrent-trace test — the
+  equivalence pin.
+
+**Gates:** full suite; the flag tests; the runloop pin/replay fixtures; the
+corpus `runloop`/`loop` fixtures unchanged.
+
+**Commit:** `serve: --max-in-flight bounds concurrent bodies — the named 64 default, and the runloop trace is admission-order-equivalent`
+
+**Risk register:** (a) **the flag is silently unbounded by default** (a
+magic-number default instead of the named constant) — caught by a flag test
+asserting the default is `serveMaxInFlight` and the banner names it. (b) **the
+runloop trace diverges under concurrent event arrival** (an untraced choice
+sneaks in) — **catching test:** the concurrent-trace equivalence pin drives the
+same event sequence through serial and concurrent serve and diffs the
+`tracepin.Record` bytes (§0.5 items 4/5: admission order IS the trace order; no
+untraced choice). (c) **the db + live-loop refusal is silently re-opened** —
+caught by an existing refusal test re-run (serve.go:889); ruling 5 makes this a
+regression, not a feature.
+
+### 9.7 I7 — docs + the CONCURRENCY POSTURE rewrite
+
+**Files (exact):**
+
+- `docs/agent/blocks/db.md` — the §Concurrency posture section rewritten to the
+  landed posture (the census verdict: the three-item mutable set is now guarded,
+  the child-set is the parent's serialization point).
+- `docs/agent/blocks/backend.md` — the parity-contract note: the C tier stays
+  serialized (the §0.5 item 7 deferral is now a documented honest limit).
+- `docs/agent/blocks/gates.md` — the corpus count (if I5 changed it) and the
+  `-race` rung (the concurrent harness is a named gate).
+- `docs/agent/blocks/current.md` — the arc-boundary rewrite (reserved for the
+  orchestrator; a build lane flags it, the lead owns the rewrite).
+- `docs/GRAMMAR.md` / `docs/SKILLS.md` / `sitegen/` mirrors — the concurrency
+  story (zero language surface; the host flag documented, not a language
+  feature); the honest-limits docs (`docs/DATA-PLANE-AUDIT.md`, the Frontends
+  page) name the child-set's single-writer ceiling and the pg-pool rider's
+  maturation at I8.
+- `README.md` — the `[today]` serve row gains the concurrency statement (bounded
+  default, the flag).
+
+**Gates:** the full ladder including `go run ./cmd/belay test` (N/N) and `go run
+./sitegen`; **regen diagnostics-then-refs** if any E-code or citation changed.
+
+**Commit:** `docs: the concurrency posture is landed — the census verdict, the child-set ceiling, the honest-limits mirrors`
+
+**Risk register:** (a) **a doc drift the pins miss** — caught by the drift pins
+(`TestSkillsSnippets`, `TestReferencesGenerated`, the corpus count pin) + `go run
+./sitegen`. (b) **the current block rewritten by a build lane** — the current
+block is the orchestrator's; the report flags it, the lead owns the rewrite.
+
+### 9.8 Definition of done (the whole arc)
+
+- **The PIP pin is green under `-race` with N clients** (I5): each concurrent
+  response == its serial twin, the store's final state == the serial final state,
+  `random`/`clock` == the admission-order-seeded values, zero races.
+- **The corpus is N/N** (172/172, or the re-counted N if I5 adds a fixture), with
+  README + gates.md + sitegen content + sitegen/skill all agreeing in the same
+  commit.
+- **The CONCURRENCY POSTURE contract is audited** (I3 named every census cell and
+  its guard; I5's `-race` run is the witness; nothing outside the three-item
+  mutable set was mutated).
+- **The writer-pool shape's seven requirements are present** (§5.5 a–g, landed in
+  I3; the §5.5(g) review executed; I8 is a routing-policy extension, not a
+  rework).
+- **The honest-limits docs updated** (the single-writer ceiling, the C-tier
+  serialized deferral, the pg-pool rider maturing at I8).
+- **The five rulings folded** (I4 admission-order, I6 default-64, I2 one-RWMutex,
+  I6 refusal-stands, I3 pool-designed-not-implemented) and **the three redesign
+  items scheduled** (I1 `gym.in`, I4 `rng`, I4 `obsSteps`).
+- **The C-tier boundary honored** — no concurrently-served compiled cell, the
+  parity contract unwidened (§0.5 item 7).
+
+### 9.9 Estimates (pin-surface-led)
+
+| increment | pin surfaces (the budget) | lanes | step budget |
+|---|---|---|---|
+| I1 | the `Capability.Call` ripple (3 impls + 1 dispatch + 6 `g.in` reads); spawn/chan/loop re-pins under `-race` | 1 (structural, no split) | 120–160 |
+| I2 | session/login-budget/cookie re-pins; the cutover's stale-identity + login-budget pins | 1 (security cutover) | 120–160 |
+| I3 | the wire-identity pin (byte-identical); the two-child test-double; 8 census-cell guards; the parity harness | 1–2 | 180–240 |
+| I4 | random/clock determinism pins; serial byte-identical assertion | 1 | 100–140 |
+| I5 | the harness itself (the PIP pin + the race witness) + fixture re-use | 1–2 | 200–280 |
+| I6 | flag tests + the runloop trace-equivalence pin + the refusal re-assert | 1 | 100–140 |
+| I7 | the drift pins + sitegen + the count agreement | 1 | 80–120 |
+
+Total ~900–1,340 steps across 7 increments, sized in pin surfaces per the
+storage §7.9 lesson (each touched surface carries test re-pins, golden fixtures,
+and doc mirrors whose cost LOC bands never modeled — that arc's actuals ran
+3–6× their LOC estimate on every increment).
+
+**The OWNER-flagged item (do not decide here):** the §9.2(a) bounded-default
+window — the `serveMaxInFlight = 64` semaphore either lands **in I2** (with the
+rt.mu narrowing, so the cutover is bounded from day one, honoring ruling 2's
+"defaults never expose") or **in I6** (per the §7 sketch, leaving I2–I5
+unbounded). The design's §7 assigns the flag to I6, but ruling 2's rationale
+("unbounded is a goroutine-and-memory leak with a fixed response cost") argues
+for bounding at the cutover. This is a policy decision the lead takes to the
+owner before I1.
 
 ---
 
