@@ -58,22 +58,28 @@ type Gym struct {
 	// sandbox store's shared surface.
 	fsMu sync.RWMutex
 
-	rng *rand.Rand
-
 	// The logical clock is SPLIT (P7-B4a, D-T-c). reqSteps is HARNESS-OWNED:
 	// AdvanceRequestClock advances it exactly once per served request, and no
 	// language surface can reach it. It is the ONLY counter session and scope
-	// expiry read (nowMillis). obsSteps is PROGRAM-OBSERVABLE: clock.now and the
-	// gym tier's time.now advance it. The value a program observes is
-	// demoEpoch + (reqSteps + obsSteps)·step, byte-identical to the pre-split
-	// single counter; the split changes only which counter the authority reads.
+	// expiry read (nowMillis) — the expiry authority, deliberately NOT
+	// program-observable, so a program spinning clock.now cannot mass-expire
+	// sessions (D-T-c, the p7_b4a fixture's attack).
 	//
 	// reqSteps is an ATOMIC counter (the I2 cutover): the adapter advances it
 	// per request while concurrent bodies read it through nowMillis (session
 	// TTL checks, the freshness window), so the expiry authority's one write
 	// per request must never race a body's read.
+	//
+	// The PROGRAM-OBSERVABLE half of the old split — the clock's obsSteps and
+	// the `random` stream — is NO LONGER HERE (the concurrency arc's I4
+	// cutover, design-concurrency §4.3, owner ruling 1:
+	// ADMISSION-ORDER-SEEDED). Both streams are per-request state owned by the
+	// request's Interp (rng/harnessSteps/obsSteps there), derived from (gym
+	// seed, the request's admission sequence number) at SetAdmission time. A shared
+	// gym-level stream would make one request's observations shift every other
+	// request's values — a schedule leak into program values. The gym keeps
+	// only the seed the streams derive from.
 	reqSteps atomic.Int64 // harness request steps (expiry authority)
-	obsSteps int64        // program clock observations (presented to the program)
 
 	// principalNext is the next harness-bound principal handle. Handle 0 is
 	// Guest and is never minted, so the first mint is h=1 — exactly the C
@@ -244,7 +250,6 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		principalNext: 1, // handle 0 is Guest; the first mint is h=1 (C-1)
 		db:            NewScratchDB(seed),
 		fs:            make(map[string]string),
-		rng:           rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15)),
 		world:         world,
 		chans:         make(map[int64]*chanState),
 		// M-arc②: one region registry per run.
@@ -478,8 +483,9 @@ func (g *Gym) SetSessionIdleTTL(ms int64) {
 // on the serve path, where wall-clock time would otherwise never move it.
 //
 // P7-B4a: this advances the HARNESS-OWNED counter (reqSteps), the only input to
-// expiry. A program spinning clock.now moves obsSteps alone and therefore
-// cannot mass-expire sessions (D-T-c).
+// expiry. A program spinning clock.now advances only its own per-request
+// obsSteps (the I4 cutover — the stream lives on the request's Interp) and
+// therefore cannot mass-expire sessions (D-T-c).
 //
 // The step is per REQUEST COUNT, never per wall-clock instant: serving the same
 // requests in the same order observes the same timestamps, so deterministic
@@ -538,18 +544,49 @@ func (g *Gym) TimeSource() string {
 
 // nowMillis is the HARNESS time: demoEpoch plus the request counter alone. It
 // is the authority session and scope expiry read (P7-B4a, D-T-c): a program can
-// move only obsSteps, so nothing a program does can expire its own session.
+// move nothing it reads, so nothing a program does can expire its own session.
 // It does not advance the clock.
 func (g *Gym) nowMillis() int64 {
 	return demoEpoch.UnixMilli() + g.reqSteps.Load()*clockStepMillis
 }
 
-// observedMillis is the value clock.now/time.now present to the program:
-// demoEpoch plus BOTH counters. It is byte-identical to the pre-split clock
-// (the old single counter was exactly reqSteps + obsSteps), so traces and
-// fixtures observe the same timestamps while expiry reads nowMillis.
-func (g *Gym) observedMillis() int64 {
-	return demoEpoch.UnixMilli() + (g.reqSteps.Load()+g.obsSteps)*clockStepMillis
+// gymStreamBase is the PCG stream constant the program `random` family has
+// used since the seeded gym landed. It is also the C runtime's pcg_lo in
+// bel_gym_init, so stream position 0 is the cross-engine contract: `belay
+// run`, the compiled tier, and a serve's first-admitted request all draw from
+// the same seeded stream (the differential parity's byte-for-byte story).
+const gymStreamBase uint64 = 0x9e3779b97f4a7c15
+
+// admissionStream builds the program `random` stream for one ADMISSION
+// position (design-concurrency §4.3, owner ruling 1 of 2026-12-23:
+// ADMISSION-ORDER-SEEDED). Position 0 IS the legacy gym stream; position k
+// starts a fresh PCG over the same seed with the stream constant advanced two
+// steps per position, so no two admission positions ever share a stream and no
+// position ever shares the scheduler's stream (a different constant entirely).
+// The derivation is a pure function of (gym seed, admission sequence): two
+// serves of the same request sequence in the same admission order produce
+// identical observations regardless of OS interleaving — the values are
+// admission-order-dependent, never goroutine-lottery-dependent.
+func admissionStream(seed int64, seq int64) *rand.Rand {
+	return rand.New(rand.NewPCG(uint64(seed), gymStreamBase+2*uint64(seq)))
+}
+
+// observedMillis is the value the logical tier of clock.now/time.now presents
+// to ONE request: demoEpoch plus (the request's harness base + the request's
+// OWN observations)·step. The request's Interp owns both halves (I4): its
+// harnessSteps is the admission-derived base — the position this request's
+// arrival occupies in the harness clock, seq+1 on the serve door and 0 on the
+// run/check/loop doors — and obsSteps counts only this request's observations.
+// The value is therefore a pure function of (admission order, the request's
+// own observation count): scheduling other requests shifts nobody's clock,
+// and in serial serving (admission order ≡ execution order) the sequence a
+// serial serve observes is exactly the pinned deterministic one.
+//
+// The expiry authority deliberately does not read this (nowMillis reads
+// reqSteps alone): a program spinning clock.now advances only its own
+// obsSteps, so it cannot move the harness clock a TTL expires on (D-T-c).
+func (in *Interp) observedMillis() int64 {
+	return demoEpoch.UnixMilli() + (in.harnessSteps+in.obsSteps)*clockStepMillis
 }
 
 // principalFromValue returns the identity and scope a Principal implies, for
@@ -961,11 +998,11 @@ func (c *gymCap) Call(in *Interp, method string, args []Value, line, col int) (V
 	case "db":
 		return c.callDB(method, args, line, col)
 	case "clock":
-		return c.callClock(method, args, line, col)
+		return c.callClock(in, method, args, line, col)
 	case "time":
-		return c.callTime(method, args, line, col)
+		return c.callTime(in, method, args, line, col)
 	case "random":
-		return c.callRandom(method, args, line, col)
+		return c.callRandom(in, method, args, line, col)
 	case "print":
 		return c.callPrint(method, args, line, col)
 	case "audit":
@@ -1339,12 +1376,16 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 	return nil, belayerr.Runtime(line, col, "capability `db` has no method `"+method+"`")
 }
 
-func (c *gymCap) callClock(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) callClock(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 		return nil, err
 	}
-	ms := c.g.observedMillis()
-	c.g.obsSteps++
+	// The I4 cutover: the observation order is the request's OWN stream. The
+	// base came from the admission sequence (harnessSteps); each observation
+	// advances this request's clock exactly one step, and no other request's
+	// observations shift it.
+	ms := in.observedMillis()
+	in.obsSteps++
 	if method == "iso" {
 		return StringValue(time.UnixMilli(ms).UTC().Format(time.RFC3339)), nil
 	}
@@ -1364,7 +1405,7 @@ func (c *gymCap) callClock(method string, args []Value, line, col int) (Value, *
 //     injected reading, floored at the last value so the program never sees
 //     time run backwards. The per-request R4 step still advances `clock`; the
 //     two families share one authority per tier and cannot fork.
-func (c *gymCap) callTime(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) callTime(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if method != "now" {
 		return nil, belayerr.Runtime(line, col, "capability `time` has no method `"+method+"`")
 	}
@@ -1384,18 +1425,25 @@ func (c *gymCap) callTime(method string, args []Value, line, col int) (Value, *b
 		c.g.timeMu.Unlock()
 		return IntValue(ms), nil
 	}
-	ms := c.g.observedMillis()
-	c.g.obsSteps++
+	// The gym tier reads the SAME per-request logical stream clock.now reads,
+	// advancing one observation exactly like callClock, so a recorded sequence
+	// replays byte-for-byte (the admission-derived base + this request's own
+	// observations — see Interp.observedMillis).
+	ms := in.observedMillis()
+	in.obsSteps++
 	return IntValue(ms), nil
 }
 
-func (c *gymCap) callRandom(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) callRandom(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "next":
 		if err := wantArgs(c.kind, method, args, 0, line, col); err != nil {
 			return nil, err
 		}
-		return IntValue(int64(c.g.rng.Uint64() >> 1)), nil
+		// The I4 cutover: the stream is the request's own, derived from (gym
+		// seed, the request's admission sequence) — see admissionStream. One
+		// request's draws never shift another request's values.
+		return IntValue(int64(in.rng.Uint64() >> 1)), nil
 	case "int":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
@@ -1411,7 +1459,7 @@ func (c *gymCap) callRandom(method string, args []Value, line, col int) (Value, 
 					"try `random.int(100)`",
 				}...)
 		}
-		return IntValue(c.g.rng.Int64N(max)), nil
+		return IntValue(in.rng.Int64N(max)), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `random` has no method `"+method+"`")
 }

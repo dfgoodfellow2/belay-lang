@@ -52,6 +52,34 @@ type Interp struct {
 	// decoder is installed (the serve path is the only one that needs it).
 	decodeJSON func(string) (JSONValue, bool)
 
+	// I4 (design-concurrency §4.3, owner ruling 1: ADMISSION-ORDER-SEEDED).
+	// The PROGRAM-OBSERVABLE environment streams live here, per request — the
+	// I1 split completed for the two streams the program can read:
+	//
+	//   - rng is the `random` family's stream, derived from (gym seed, the
+	//     request's admission sequence number) — admissionStream. A shared
+	//     gym-level stream would make one request's draws shift every other
+	//     request's values (a schedule leak into program values); per-request
+	//     derivation makes the values a pure function of the admission order.
+	//
+	//   - harnessSteps is the request's harness clock base: the position this
+	//     request's arrival occupies in the logical clock, seq+1 on the serve
+	//     door and 0 on the run/check/loop doors (a single-shot run advances
+	//     the harness clock by no request steps).
+	//
+	//   - obsSteps counts THIS request's clock.now/time.now observations; the
+	//     presented logical clock is demoEpoch + (harnessSteps + obsSteps)·step
+	//     (observedMillis). The expiry authority never reads it (the gym's
+	//     reqSteps — D-T-c).
+	//
+	// New derives the defaults (position 0: the legacy gym stream, byte-identical
+	// to the compiled tier's seeding); the serve door arms the request's real
+	// position with SetAdmission before the body runs. Nothing shares either
+	// stream across requests, so no guard is needed and no schedule can leak.
+	rng          *rand.Rand
+	harnessSteps int64
+	obsSteps     int64
+
 	// M28a: the run's scheduler data. tasks is the task table in creation
 	// order (tasks[0] is the main task once RunEntry starts; a task id is
 	// index+1), ready is the FIFO of UNSTARTED task ids, and sched is the
@@ -93,6 +121,12 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 		// `random` rand (same seed, different increment), so task scheduling
 		// and the program's random capability never perturb each other.
 		in.sched = rand.New(rand.NewPCG(uint64(gym.seed), 0x5bf03635d3d9f4e3))
+		// I4: the per-request environment streams at their default position —
+		// admission 0, the legacy gym stream the compiled tier mirrors. The
+		// serve door re-arms them for the request's real admission position
+		// (SetAdmission) before the body runs; the run/check/loop doors keep
+		// the default, which is why a single-shot run's outputs are unchanged.
+		in.rng = admissionStream(gym.seed, 0)
 		if prog != nil && gym.prog != prog {
 			// The install is IDEMPOTENT per program: the serve door builds a
 			// fresh Interp per request over one shared gym, so a concurrent
@@ -104,6 +138,28 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 		}
 	}
 	return in
+}
+
+// SetAdmission arms the per-request environment streams from the request's
+// ADMISSION SEQUENCE (design-concurrency §4.3, owner ruling 1:
+// ADMISSION-ORDER-SEEDED; the §9.4 increment). The serve door mints the
+// sequence — a guarded monotonic counter, one per request that reaches the
+// runtime — and delivers it here right after interp.New, before any body
+// runs. The request's `random` stream re-derives from (gym seed, seq) and its
+// harness clock base becomes seq+1, the clock position this request's arrival
+// occupies; in serial serving the admission order IS the execution order, so
+// the serial serve observes exactly the pinned deterministic sequence.
+//
+// The streams are per-Interp, so arming is single-goroutine by construction —
+// no guard, no shared cell, no schedule leak. A sequence is consumed exactly
+// once per request; a door that never calls this keeps the default position 0
+// (the run/check/loop doors, and the compiled tier's contract).
+func (in *Interp) SetAdmission(seq int64) {
+	if in.gym == nil || seq < 0 {
+		return
+	}
+	in.harnessSteps = seq + 1
+	in.rng = admissionStream(in.gym.seed, seq)
 }
 
 // Steps reports how many evaluation steps the run consumed.

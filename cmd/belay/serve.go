@@ -171,6 +171,20 @@ type serveRuntime struct {
 	// the preflight sit outside the bound). The serve is never unbounded.
 	inflight chan struct{}
 
+	// I4 (design-concurrency §9.4, owner ruling 1: ADMISSION-ORDER-SEEDED).
+	// admissionNext is the door's per-request ADMISSION SEQUENCE: the guarded
+	// monotonic counter the preflight mints under rt.mu, one increment per
+	// request that reaches the runtime (preflight-refused requests included —
+	// the same requests reqSteps counts, so serial serving keeps
+	// seq ≡ reqSteps−1 exactly). The sequence is delivered to the request's
+	// Interp (SetAdmission) before its body runs, and from it the request's
+	// `random` stream and harness clock base derive. The order requests are
+	// admitted is therefore a defined, door-owned input: the program-observable
+	// streams depend on that order and on nothing else about the schedule.
+	// THE GUARD: rt.mu — minted in the same hold as the harness clock step,
+	// never read or written outside it.
+	admissionNext int64
+
 	// M44: per-process outcome counters. Requests increment these in memory
 	// under telMu; they are flushed once, as serve events, when the listener
 	// stops. No request writes a telemetry file on the hot path, and the
@@ -1673,6 +1687,13 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 	// below, which is what lets a policy-owned TTL fire on serve. A request
 	// refused at preflight never runs a body and never advances the clock.
 	rt.mu.Lock()
+	// I4: mint the request's ADMISSION SEQUENCE in the same guarded hold as
+	// the harness clock step. Serial serving admits in execution order, so
+	// request k carries seq k and its harness base is k+1 — exactly the
+	// reqSteps position the preflight's own bump produces, which is what keeps
+	// the serial door's observable streams the pinned deterministic sequence.
+	seq := rt.admissionNext
+	rt.admissionNext++
 	rt.gym.AdvanceRequestClock()
 	if login && rt.loginBudgetExceededLocked(client) {
 		rt.mu.Unlock()
@@ -1705,6 +1726,11 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 		defer func() { <-rt.inflight }()
 		// Fresh fuel per request; the Gym's shared state is guarded by name.
 		in := interp.New(rt.prog, rt.gym, rt.opts)
+		// I4: arm the request's program-observable streams from its admission
+		// sequence — the `random` stream and the harness clock base derive
+		// from (gym seed, seq), never from the interleaving (owner ruling 1).
+		// The fresh Interp is this goroutine's alone, so arming needs no lock.
+		in.SetAdmission(seq)
 		// NET-1c: install the adapter JSON decoder as the response-decode hook.
 		// The interpreter core gains no JSON library; this adapter owns the parser.
 		in.SetJSONDecoder(func(text string) (interp.JSONValue, bool) {
