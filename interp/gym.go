@@ -349,7 +349,8 @@ func orgForUser(u SeedUser) string {
 // `System` maps to "" — it was never in the claim's closed set, so a System
 // principal always answered zero rows; "" is behavior-preserving (the §8.5
 // flag, decided by absence not by a ghost token). I3's honest-role refusal is
-// the end-date logic for this shim.
+// the end-date logic for this shim: a db-reaching program whose role has no
+// declared kind and no entry here now refuses at check.
 func legacyRoleKind(role string) string {
 	switch role {
 	case "Student":

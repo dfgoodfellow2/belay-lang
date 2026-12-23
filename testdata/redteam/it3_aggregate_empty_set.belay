@@ -3,14 +3,18 @@ module it3_aggregate_empty_set exposing ()
 # seeded owner has an empty scope, where sum and count are 0 and avg is
 # Result.err(LookupError.empty) — no null, no sentinel, no denial oracle.
 #
-# I3 declare-first: the seeded shape rides this declared table; the External
-# scope stays empty exactly as before (rows 1-10 belong to s1/s2).
+# The declared `kind owner` is the tenancy arc's honest binding (ruling Q3):
+# the minted principal's user matches no seeded row (rows 1-10 belong to
+# s1/s2), so the owner predicate keeps the scope EMPTY exactly as before — the
+# empty-set observables are unchanged. The clauseless shape this fixture rode
+# before now refuses at check (the zero-row trap closes), so the pin rides the
+# declared edge instead of the silent fall-through.
 rows Students {
   value: Int
 }
 
 role External
-scope External(id: Int) for External
+scope External(id: Int) for External kind owner
 
 fn main(p: Principal<External>, db: DbRead) -> Int {
   let s = db.scoped(p)

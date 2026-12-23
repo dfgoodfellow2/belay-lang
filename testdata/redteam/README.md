@@ -6,7 +6,7 @@ human-owned `.belay.expect` sidecar pinning its verdict — a single fixture is
 root `check.expect`/`run.expect`/`proof.expect` sidecar selects the door — so
 a verdict change is a hard failure, not a warning
 ([gates.md](../../docs/agent/blocks/gates.md)). The corpus is the verdict
-oracle: **171/171 pinned verdicts** as of 2026-12-23, and the count grows only
+oracle: **172/172 pinned verdicts** as of 2026-12-23, and the count grows only
 deliberately (the doc counts are pinned by `cmd/belay/corpus_count_pin_test.go`).
 
 ## The `{TMP}` placeholder
@@ -36,7 +36,7 @@ sidecar while the path the gate sees is absolute on every host.
 | `grok_*` | Grok 4.7 wave 2 (M25) | capability sinks, field/method taint, and the interpreter's own laundering paths all refuse |
 | `hx_fragment_route` | the htmx door (C-parity increment 4) | the fragment door end to end: a `Tainted<String>` body, the validated `HX-*` channel, the `text/html` fragment response |
 | `it2_/it3_/it5_*` | the iteration arc (IT-4/IT-5) | `at_most` is a safety bound, not a truncation point (`E_LOOP_*`); aggregates decide empty scopes; the Apsis cadence-loop shape |
-| `kind_*` | the indexer-prerequisites arc (I2) | the declared `kind` clause on the role→scope edge: an honest role (`Agent`) with `kind owner` receives owner-filtered rows — NOT zero (the pre-I2 trap, pinned by the run-door stdout count); and an unknown kind token refuses `E_TYPE` naming the closed set |
+| `kind_*` | the indexer-prerequisites arc (I2+I3) | the declared `kind` clause on the role→scope edge: an honest role (`Agent`) with `kind owner` receives owner-filtered rows — NOT zero (the pre-I2 trap, pinned by the run-door stdout count); an unknown kind token refuses `E_TYPE` naming the closed set; and an honest role with a scope but NO kind binding and no legacy mapping refuses at CHECK time the moment the program reaches a db surface — the zero-row trap closes at the checker (I3) |
 | `kimi_*` | Kimi K3.1 Pro wave 2/3 | audit-record forgery, capability roundtrip laundering, box-field taint, and the missing-row / missing-read nullability refusals |
 | `mf_*` (directories) | pass 8 S3 (construct / MF) | module duplication (`E_COLLISION`), module headers, private escaping, and cross-module calls/routes/spawns |
 | `p7_*` | pass 7 B4a | mass expiry: the single-logical-counter shape that let an anonymous route mass-expire every live session is closed |

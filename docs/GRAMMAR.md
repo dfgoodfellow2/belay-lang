@@ -3362,6 +3362,15 @@ capability DbCapability: DbRead, DbWrite binds_identity
   the set is `E_TYPE` naming the set. Without the clause the kind is derived
   from the role's legacy name mapping; with it, the declared kind is
   authoritative end to end (predicate, wire `kind`, claim).
+- **The honest-role refusal (I3).** A role that maps to a declared data scope
+  but has neither a `kind` clause nor a legacy name-derived mapping
+  (`Student`/`Teacher`/`Admin`) refuses `E_TYPE` at check time the moment the
+  program reaches a db surface (`db.scoped`, `Notes.scoped`, or a one-shot
+  `*_for` verb): a db scope over such a role would answer zero rows — the
+  predicate selectors match nothing — and silence is the trap. The diagnostic
+  names the role and the scope and hints the repair
+  (`kind owner|org|admin`); a program that never reaches db still checks
+  clean, and `System` keeps its `""` mapping (the flagged safe default).
 - `binds_identity` is a contextual modifier on an interface or capability. It
   is transitive through `extends` and through a capability's interface set; a
   world narrowing the set cannot remove it. Base `DbRead` and `DbWrite` carry

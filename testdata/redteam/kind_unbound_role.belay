@@ -1,0 +1,19 @@
+module kind_unbound_role exposing ()
+
+# I3 tenancy pin (RFC §5 ruling Q3): the zero-row trap closes. An HONEST role
+# with a declared data scope but no kind binding and no legacy name-derived
+# mapping refuses at CHECK time the moment the program reaches a db surface —
+# before I3 this checked clean and then answered zero rows at run time,
+# silently. The refusal names the role and the repair (the declared binding,
+# `kind owner|org|admin` on the scope edge); the legacy exemption keeps
+# Student/Teacher/Admin clause-free (pinned by kind_clause_ok's sibling
+# surface), so the demo vocabulary keeps working with no clause at all.
+
+role Agent
+scope AgentRows(id: Int) for Agent
+
+fn peek(p: Principal<Agent>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}

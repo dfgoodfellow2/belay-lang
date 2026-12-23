@@ -479,3 +479,135 @@ scope AgentRows(id: Int) for Agent
 		t.Fatalf("absent clause = %v, want none", absent.Errors)
 	}
 }
+
+// TestHonestRoleRefusal pins the I3 honest-role refusal (tenancy RFC ruling
+// Q3, §8.3): a db-reaching role that maps to a declared data scope but
+// resolves to no tenancy kind — no `kind` clause and no legacy name-derived
+// mapping — refuses at check time instead of silently zero-rowing at run
+// time. The non-firing cases are pinned alongside: the legacy vocabulary, a
+// declared kind, a program that never reaches db, and a no-`for` contract
+// scope (no role edge to bind).
+func TestHonestRoleRefusal(t *testing.T) {
+	// The refusal itself, exact message pinned (the design's E_TYPE shape).
+	refused := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent
+
+fn peek(p: Principal<Agent>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	errs := errorsWithCode(refused.Errors, belayerr.EType)
+	if len(errs) != 1 {
+		t.Fatalf("unbound kind over db = %v, want one E_TYPE", refused.Errors)
+	}
+	const wantMsg = "scope `AgentRows` is for role `Agent`, which has no kind binding and no legacy mapping; a db scope over this role would answer zero rows"
+	if errs[0].Msg != wantMsg {
+		t.Errorf("message = %q, want %q", errs[0].Msg, wantMsg)
+	}
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{
+		"declare the kind: `scope AgentRows(id: Int) for Agent kind owner|org|admin`",
+		"legacy roles Student/Teacher/Admin keep their name-derived mapping",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hint missing %q:\n%s", want, joined)
+		}
+	}
+
+	// The one-shot verbs are db-reaching too (risk register c: the refusal
+	// must not depend on the mint spelling).
+	oneshot := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent
+
+fn peek(p: Principal<Agent>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}
+`)
+	if errs := errorsWithCode(oneshot.Errors, belayerr.EType); len(errs) != 1 {
+		t.Fatalf("one-shot verb = %v, want one E_TYPE", oneshot.Errors)
+	}
+
+	// ...and a db reach through a call chain (the mint lives in a helper the
+	// entry fn calls) still derives, so it still refuses.
+	chain := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent
+
+fn mint(p: Principal<Agent>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+
+fn entry(p: Principal<Agent>, db: DbRead) -> Int
+{
+  mint(p, db)
+}
+`)
+	if errs := errorsWithCode(chain.Errors, belayerr.EType); len(errs) != 1 {
+		t.Fatalf("call-chain reach = %v, want one E_TYPE", chain.Errors)
+	}
+
+	// The legacy exemption: Student keeps its name-derived mapping with no
+	// clause — zero diagnostics, bit-identical to the pre-I2 program.
+	legacy := checkSource(t, `role Student
+scope StudentRows(id: Int) for Student
+
+fn peek(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(legacy.Errors) != 0 {
+		t.Fatalf("legacy role = %v, want none", legacy.Errors)
+	}
+
+	// A declared kind binds the role: zero diagnostics.
+	declared := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent kind org
+
+fn peek(p: Principal<Agent>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(declared.Errors) != 0 {
+		t.Fatalf("declared kind = %v, want none", declared.Errors)
+	}
+
+	// A program that never reaches a db surface is not refused: the refusal
+	// is scoped to db-reaching programs only.
+	nonDb := checkSource(t, `role Agent
+scope AgentRows(id: Int) for Agent
+
+fn hello() -> String
+{
+  "hi"
+}
+`)
+	if len(nonDb.Errors) != 0 {
+		t.Fatalf("non-db program = %v, want none", nonDb.Errors)
+	}
+
+	// A contract scope with no `for` has no role edge to bind — it never
+	// enters the derivation, so it never fires (I2 already refuses `kind` on
+	// it; an unadorned one stays diagnostic-free).
+	noFor := checkSource(t, `scope Legacy(id: Int)
+
+role Student
+scope StudentRows(id: Int) for Student
+
+fn peek(p: Principal<Student>, db: DbRead) -> Int
+{
+  let s = db.scoped(p)
+  s.count()
+}
+`)
+	if len(noFor.Errors) != 0 {
+		t.Fatalf("no-`for` contract scope = %v, want none", noFor.Errors)
+	}
+}

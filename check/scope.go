@@ -925,7 +925,69 @@ func (c *checker) checkPrincipalArg(fs *FunctionSummary, scope *Scope, x *syntax
 			"a raw id or a Tainted credential is not an identity"))
 		return principalInfo{}, false
 	}
+	c.checkRoleKindBinding(x.Args[idx], info.Roles)
 	return info, true
+}
+
+// legacyRoleKind is the checker's copy of the storage arc's name-derived role
+// mapping — the same compatibility shim interp/gym.go carries (the import
+// direction forbids sharing it, so the two tables must stay in lockstep; the
+// runtime one is the authority). A program that declares no `kind` clause
+// keeps working on the demo school vocabulary: `Student` maps to the owner
+// predicate, `Teacher` to org, `Admin` to admin. Everything else — including
+// `System`, which was never in the claim's closed set — maps to "".
+func legacyRoleKind(role string) string {
+	switch role {
+	case "Student":
+		return "owner"
+	case "Teacher":
+		return "org"
+	case "Admin":
+		return "admin"
+	}
+	return ""
+}
+
+// checkRoleKindBinding is the honest-role refusal (tenancy RFC ruling Q3,
+// §8.3): at the db-scope derivation point — the only place "db-reaching" is
+// knowable — a role that maps to a declared data scope but resolves to NO
+// tenancy kind (no `kind` clause and no legacy name-derived mapping) refuses:
+// the runtime predicate selectors match nothing and every db surface over
+// this role answers zero rows, silently. The repair is the declared binding
+// (`kind owner|org|admin` on the role→scope edge); the legacy exemption keeps
+// the demo vocabulary working with no clause. It never fires for a role with
+// no declared scope (R6 rule 4's own refusal covers the mint), a declared
+// `kind`, a legacy-mapped role, or a program that never reaches a db surface
+// — this helper runs only on a db-head verb's Principal argument.
+func (c *checker) checkRoleKindBinding(arg syntax.BodyExpr, roles []string) {
+	for _, role := range roles {
+		scopeName := c.roleScope[role]
+		if scopeName == "" {
+			continue
+		}
+		if c.roleKind[role] != "" || legacyRoleKind(role) != "" {
+			continue
+		}
+		line, col := exprPos(arg)
+		c.add(belayerr.IdentityType(line, col,
+			"scope `"+scopeName+"` is for role `"+role+"`, which has no kind binding and no legacy mapping; a db scope over this role would answer zero rows",
+			"declare the kind: `scope "+scopeName+"("+c.scopeKeySignature(scopeName)+") for "+role+" kind owner|org|admin`",
+			"legacy roles Student/Teacher/Admin keep their name-derived mapping"))
+	}
+}
+
+// scopeKeySignature renders one scope's declared key parameter for a repair
+// hint (`id: Int`); an unresolvable key keeps the conventional placeholder.
+func (c *checker) scopeKeySignature(scopeName string) string {
+	info := c.scopes[scopeName]
+	if info == nil || info.Key.Unknown || info.Key.String() == "" {
+		return "id: Int"
+	}
+	name := info.KeyName
+	if name == "" {
+		name = "id"
+	}
+	return name + ": " + info.Key.String()
 }
 
 // aggFieldKind distinguishes the two field positions of the aggregate family:

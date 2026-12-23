@@ -25,12 +25,16 @@ type ScopeInfo struct {
 	// Key is the scope's key type. A scoped row verb takes exactly this key;
 	// the request's id is only a key within the scope, never an owner id.
 	Key Type
+	// KeyName is the declared key parameter's name, so a repair hint can
+	// render the scope's own signature (`scope X(id: Int) for R kind ...`).
+	KeyName string
 	// Role is the declared role this scope serves ("" for a legacy contract
 	// scope, which is not derivable from a Principal).
 	// Kind is the declared tenancy kind token on the role→scope edge
 	// (tenancy RFC ruling Q1, I2): owner/org/admin, or "" when the scope
-	// carries no `kind` clause (the legacy name-derived mapping then applies,
-	// until I3's honest-role refusal).
+	// carries no `kind` clause (the legacy name-derived mapping applies on
+	// the demo vocabulary; I3's honest-role refusal refuses an unbound role
+	// the moment the program reaches a db surface).
 	Role      string
 	Kind      string
 	Line, Col int
@@ -49,10 +53,11 @@ func collectScopes(decls []syntax.Decl) map[string]*ScopeInfo {
 			continue
 		}
 		out[x.Name] = &ScopeInfo{
-			Name: x.Name,
-			Key:  FromSyntax(x.Param.Type),
-			Role: x.For,
-			Kind: x.Kind,
+			Name:    x.Name,
+			Key:     FromSyntax(x.Param.Type),
+			KeyName: x.Param.Name,
+			Role:    x.For,
+			Kind:    x.Kind,
 		}
 	}
 	return out
@@ -214,8 +219,9 @@ func BuildRoleScope(scopes map[string]*ScopeInfo) map[string]string { return bui
 // source of truth). Same discipline as buildRoleScope: a duplicate role is a
 // declaration defect reported by checkScopeDecls and the lexicographically
 // first name wins here, deterministically. A scope with no `kind` clause
-// contributes nothing — the legacy name-derived mapping covers it (gym.go's
-// legacyRoleKind) until I3's honest-role refusal.
+// contributes nothing — the legacy name-derived mapping covers the demo
+// vocabulary (gym.go's legacyRoleKind), and I3's honest-role refusal refuses
+// an unbound role the moment the program reaches a db surface.
 func buildRoleKind(scopes map[string]*ScopeInfo) map[string]string {
 	names := make([]string, 0, len(scopes))
 	for name := range scopes {

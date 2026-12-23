@@ -15,8 +15,12 @@ role Admin
 # row in its org (say .acme), and admin sees all; every other scope sees none,
 # and an out-of-scope read answers exactly like a missing row — never a
 # distinct denial, so the scope is no existence oracle. A role with no scope
-# cannot reach rows at all.
-scope User(id: Int) for User
+# cannot reach rows at all. The DECLARED kind is the tenancy binding
+# (tenancy RFC ruling Q3): a role with a scope but no kind binding and no
+# legacy mapping refuses at check the moment the program reaches the db —
+# the scaffold carries the declared kind owner on the role→scope edge, so
+# the honest binding is emitted, never the silent zero-row fall-through.
+scope User(id: Int) for User kind owner
 
 # The app's table. A rows declaration IS a table declaration (the table is
 # the lowercased name), and the memberwise Notes(title: ...) call is the Row
