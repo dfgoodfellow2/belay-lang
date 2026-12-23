@@ -223,9 +223,9 @@ definition — and a schema fault answers ` + "`400 BadRequest.json`" + `.)
   increment touching ` + "`docs/`" + `, ` + "`sitegen/`" + `, the corpus, or a shared runtime
   surface runs ` + "`go test -count=1 -timeout 30m ./...`" + ` — the skills verifier and
   the drift pins live in ` + "`cmd/belay/`" + `, and a subset run never sees them.
-- **The corpus is the verdict oracle.** 163 pinned verdicts (the count grows;
-  the README and the gates block must agree — a counting test refuses doc
-  drift). Every fixture carries a human-owned ` + "`.belay.expect`" + ` sidecar, and
+- **The corpus is the verdict oracle.** 169/169 pinned verdicts (the count
+  grows; the README, the gates block, and this card must agree — a counting
+  test refuses doc drift, this card included). Every fixture carries a human-owned ` + "`.belay.expect`" + ` sidecar, and
   the nightly verdict-diff gate diffs the artifact against the previous day's:
   a security regression cannot land silently overnight.
 - **The parity harness.** The compiled serve tier's wire behaviour is pinned

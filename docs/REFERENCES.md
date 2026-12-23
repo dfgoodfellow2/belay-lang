@@ -98,7 +98,7 @@ In-repo: [docs/DATA-PLANE-AUDIT.md § P6-B2 mechanics verified and adopted](DATA
 Cited at:
 
 - `authcore/claim.go`: 76
-- `cmd/belay-db-pg/parity_test.go`: 642
+- `cmd/belay-db-pg/parity_test.go`: 660
 - `cmd/belay-db/main_test.go`: 700
 - `cmd/belay/serve.go`: 1583
 - `cmd/belay/serve_test.go`: 243, 990, 1022

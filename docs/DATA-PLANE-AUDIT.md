@@ -39,7 +39,7 @@ this document is the audit surface the deployment reads.
 | `interp/dbcore.go` | The interpreter-side store/client: scope→wire, one JSON request per line, belt re-filter, `BELAY_DB_ADMIN=1` opt-in |
 | `interp/dbpath.go` | `ResolveDBPath`: symlink-aware confinement beneath a declared `fs_root` (`E_FS_CONFINE`) |
 | `interp/rowstore.go` | The `RowStore` seam and its scope semantics (admin/owner/org, write bit, expiry, anti-oracle) |
-| `interp/scratchdb.go` | The deterministic reference implementation; same scope semantics, no file |
+| `interp/scratchdb.go` | The deterministic reference implementation; same scope semantics, no file. The C ScratchDB twin (`backend/runtime/runtime.c`) stays the partial, interpreter-only demo convenience it already is — the compiled tier speaks no dbproto (no tenancy columns, no scoped ops); the boundary is the compiled tier's honest limit, named and left open (storage-generalization §5: zero C db-protocol work) |
 | `interp/selfconfine_linux.go` | Serve's self-applied Landlock ruleset (declared roots + db file) |
 | `testdata` / `cmd/belay/*_db_test.go` | Served-path and confinement fixtures |
 

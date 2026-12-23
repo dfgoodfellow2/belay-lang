@@ -36,12 +36,30 @@
 // `now`, foreign-clock expiry, the v1 downgrade refusal, the attested raw-op
 // absence), the admin path (raw row/rows/count with and without
 // BELAY_DB_ADMIN), and the shared protocol vocabulary (unknown op, scopeless
-// scoped op, keyless v2). The belt (rowVisible) is exercised on every
-// write-path read-back (update/delete/insert) and inside the aggregate fold;
-// a belt refusal cannot be induced through the wire on a healthy pushdown
-// (the SQL WHERE already filters), so the matrix pins the belt's OBSERVABLE
-// contract — identical rows, counts, and denials — which is exactly what a
-// belt divergence would break.
+// scoped op, keyless v2).
+//
+// THE LEGACY SHAPE (post-I3/I5, the honest reading): every request in the
+// legacy subtests below (rows_for through protocol) carries the EMPTY table
+// selector — the hidden demo table those request shapes were written against
+// is GONE (declare = create-empty, ruling 5), and the empty selector is the
+// loud bad-identifier refusal on both dialects (resolveTable refuses before
+// any predicate; verification refusals still fire first for a bad claim).
+// Those subtests therefore survive as REFUSAL-parity cells — each compared
+// pair is the byte-identical empty-selector (or verification) refusal — and
+// their per-request comments record the historical demo-table shape they
+// were written against, not the answers the wire carries today. The
+// LIVE-shape coverage on declared tables is the newer cells: table_selector,
+// table_org_scope, and secret_field.
+//
+// The belt (rowVisible) is exercised on the declared-table write-path
+// read-backs (table_org_scope's insert, secret_field's update) and inside
+// secret_field's read paths; a belt refusal cannot be induced through the
+// wire on a healthy pushdown (the SQL WHERE already filters), so the matrix
+// pins the belt's OBSERVABLE contract — identical rows, counts, and denials —
+// which is exactly what a belt divergence would break. The raw-admin gate
+// itself is pinned per-child (each child's own tests); over the empty
+// selector the raw ops refuse at table resolution before the gate is
+// consulted, so the raw_admin_gate cell pins refusal parity, not the gate.
 //
 // THE ISOLATION APPROACH (documented per the increment): schema-per-subtest.
 // The harness appends `search_path=<schema>` to the test DSN as a runtime
@@ -57,7 +75,7 @@
 //
 // THE SKIP-CLEAN BEHAVIOR (spec §3.1): with no BELAY_TEST_POSTGRES_DSN the
 // whole matrix skips with the ruling named, so `go test ./cmd/belay-db-pg/`
-// and `go run ./cmd/belay test` (163) stay green on a machine without
+// and `go run ./cmd/belay test` (169) stay green on a machine without
 // Postgres. The sqlite twin is always available (it is bundled), so the
 // matrix never skips for ITS half.
 //
@@ -682,10 +700,12 @@ func TestParityMatrix(t *testing.T) {
 
 	t.Run("raw_admin_gate", func(t *testing.T) {
 		childDSN := paritySchema(t, dsn)
-		// Pair A: the plain spawn — a second consumer's posture. The raw
-		// surface is refused with the same diagnostic; the scoped surface
-		// stays available. BELAY_DB_ADMIN is pinned empty so the parent test
-		// process's environment cannot widen it.
+		// Pair A: the plain spawn — a second consumer's posture. Post-I3/I5
+		// every request here (raw ops and the scoped one alike) carries the
+		// empty selector and refuses at table resolution BEFORE the gate is
+		// consulted — this cell pins the refusal parity, not the gate (the
+		// gate itself is pinned per-child). BELAY_DB_ADMIN is pinned empty so
+		// the parent test process's environment cannot widen it.
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil,
 			"BELAY_DB_TIER=local", "BELAY_DB_ADMIN=", "BELAY_DB_SEAL_KEY="+paritySealKey())
 		defer sq.stop(t)
@@ -694,11 +714,13 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 1, Op: dbproto.OpRow, RowID: 1},
 			{ID: 2, Op: dbproto.OpRows},
 			{ID: 3, Op: dbproto.OpCount},
-			{ID: 4, Op: dbproto.OpRowsFor, Scope: studentScope("s1")}, // the scoped surface stays up
+			{ID: 4, Op: dbproto.OpRowsFor, Scope: studentScope("s1")}, // refused with the same empty-selector refusal
 		})
 
 		// Pair B: BELAY_DB_ADMIN=1 — the env opt-in the interpreter sets. The
-		// same raw ops answer identically on both dialects.
+		// same raw ops answer identically on both dialects (identical
+		// empty-selector refusals over this shape; the gate's own behavior is
+		// the per-child tests').
 		childDSN = paritySchema(t, dsn, "admin")
 		sq2, pgc2 := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)
 		defer sq2.stop(t)
@@ -808,6 +830,83 @@ func TestParityMatrix(t *testing.T) {
 		})
 	})
 
+	// table_org_scope closes the declared-table org-scope parity cell
+	// (§7.8 (a), the DoD's "the CRUD sequence + the org scope"): the
+	// School→Org tier had parity coverage only on the legacy empty-selector
+	// subtests — which are refusal cells now — so the Org and Admin kinds
+	// ride a DECLARED table here. The seed goes through the real write path
+	// (a Student write token whose claim carries the org the org tier reads —
+	// the insert stamps owner+org from the verified claim), then the same
+	// org/admin reads through BOTH children must be byte-identical, ROWS and
+	// all — a trivially-empty parity would pass with both children answering
+	// nothing.
+	t.Run("table_org_scope", func(t *testing.T) {
+		childDSN := paritySchema(t, dsn)
+		key := bytes.Repeat([]byte{0x42}, 32)
+		clock := int64(1790000000000)
+		expires := clock + 60000
+
+		// The seeding claim: a v2 Student WRITE token bound to `notes`, its
+		// org the School the org tier reads back.
+		seedToken := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Student", Owner: "s1", Org: "sch1", Write: true,
+			ExpiresAt: expires, ScopeID: "Student", Table: "notes",
+		})
+		// The reads under parity: an Org claim (the School→Org teacher tier)
+		// and an Admin claim, both MAC-bound to the same declared table; plus
+		// a foreign-org claim for the anti-oracle shape.
+		orgToken := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Org", Org: "sch1", ExpiresAt: expires, ScopeID: "Org", Table: "notes",
+		})
+		adminToken := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Admin", ExpiresAt: expires, ScopeID: "Admin", Table: "notes",
+		})
+		orgForeign := signScope(t, key, authcore.ScopeClaim{
+			Kind: "Org", Org: "sch2", ExpiresAt: expires, ScopeID: "Org", Table: "notes",
+		})
+
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
+			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock),
+			"BELAY_DB_SEAL_KEY="+paritySealKey())
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table: "notes",
+				Fields: []dbproto.FieldMeta{
+					{Name: "name", Type: "String"},
+					{Name: "value", Type: "Int"},
+				},
+			}},
+			// The seed: two inserts through the Student write path land
+			// stamped owner=s1, org=sch1 — the same MAX(id)+1 ids on both
+			// children (each store starts EMPTY), and each read-back is
+			// itself a compared pair (the belt's rowVisible included).
+			{ID: 2, Op: dbproto.OpInsertFor, Table: "notes", Scope: seedToken,
+				Row: map[string]dbproto.Value{"name": dbproto.NewString("alpha"), "value": dbproto.NewInt(1)}},
+			{ID: 3, Op: dbproto.OpInsertFor, Table: "notes", Scope: seedToken,
+				Row: map[string]dbproto.Value{"name": dbproto.NewString("beta"), "value": dbproto.NewInt(2)}},
+			// The org tier's reads on the declared table: identical ROWS,
+			// counts, and hits — not just identical refusals.
+			{ID: 4, Op: dbproto.OpRowsFor, Table: "notes", Scope: orgToken}, // both seeded rows
+			{ID: 5, Op: dbproto.OpRowFor, Table: "notes", Scope: orgToken, RowID: 1},
+			{ID: 6, Op: dbproto.OpRowFor, Table: "notes", Scope: orgToken, RowID: 2},
+			{ID: 7, Op: dbproto.OpCountFor, Table: "notes", Scope: orgToken}, // 2
+			// The admin read over the declared table: the same rows,
+			// byte-identically.
+			{ID: 8, Op: dbproto.OpRowsFor, Table: "notes", Scope: adminToken},
+			{ID: 9, Op: dbproto.OpCountFor, Table: "notes", Scope: adminToken}, // 2
+			// The anti-oracle: a foreign org (sch2) answers the empty shape,
+			// never an error — identical on both dialects.
+			{ID: 10, Op: dbproto.OpRowsFor, Table: "notes", Scope: orgForeign},
+			{ID: 11, Op: dbproto.OpCountFor, Table: "notes", Scope: orgForeign}, // 0
+			// The MAC binding holds for the org tier too: the org token
+			// replayed against `salaries` — never minted for it — is the
+			// verification refusal on both dialects.
+			{ID: 12, Op: dbproto.OpRowsFor, Table: "salaries", Scope: orgToken},
+		})
+	})
+
 	// secret_field pins the Secret<String> field layer's parity (I7, §9.2.3;
 	// risk register (b)): a declare carrying the Secrecy flag, an insert, and
 	// the read-back produce BYTE-IDENTICAL plaintext responses on both
@@ -840,20 +939,22 @@ func TestParityMatrix(t *testing.T) {
 		const marker = "sk-parity-secret-marker-9f3a"
 
 		// Sealed mode (localPairEnv carries the parity seal key): blob seal
-		// plus field envelopes.
+		// plus field envelopes. The table selector rides the REQUEST (the
+		// child resolves req.Table — a v1 claim's own Table field is not the
+		// selector), exactly as table_selector drives it.
 		childDSN := paritySchema(t, dsn, "secret")
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)
 		driveParity(t, sq, pgc, []dbproto.Request{
 			{ID: 1, Op: dbproto.OpDeclare, Schema: secretSchema("credentials")},
-			{ID: 2, Op: dbproto.OpInsertFor, Scope: scope("s1", true), Row: secretRow(marker)},
-			{ID: 3, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
-			{ID: 4, Op: dbproto.OpUpdateFor, Scope: scope("s1", true), RowID: 1,
+			{ID: 2, Op: dbproto.OpInsertFor, Table: "credentials", Scope: scope("s1", true), Row: secretRow(marker)},
+			{ID: 3, Op: dbproto.OpRowFor, Table: "credentials", Scope: scope("s1", false), RowID: 1},
+			{ID: 4, Op: dbproto.OpUpdateFor, Table: "credentials", Scope: scope("s1", true), RowID: 1,
 				Row: map[string]dbproto.Value{"token": dbproto.NewString("rotated-parity-2")}},
-			{ID: 5, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
-			{ID: 6, Op: dbproto.OpRowsFor, Scope: scope("s1", false)},
-			{ID: 7, Op: dbproto.OpCountFor, Scope: scope("s1", false)},
+			{ID: 5, Op: dbproto.OpRowFor, Table: "credentials", Scope: scope("s1", false), RowID: 1},
+			{ID: 6, Op: dbproto.OpRowsFor, Table: "credentials", Scope: scope("s1", false)},
+			{ID: 7, Op: dbproto.OpCountFor, Table: "credentials", Scope: scope("s1", false)},
 		})
-		read := sq.send(t, dbproto.Request{ID: 8, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1})
+		read := sq.send(t, dbproto.Request{ID: 8, Op: dbproto.OpRowFor, Table: "credentials", Scope: scope("s1", false), RowID: 1})
 		if !read.OK || read.Row == nil || read.Row.Fields["token"].S == nil || *read.Row.Fields["token"].S != "rotated-parity-2" {
 			t.Fatalf("the sealed+Secret read-back = %+v, want the rotated plaintext token", read)
 		}
@@ -867,8 +968,8 @@ func TestParityMatrix(t *testing.T) {
 			"BELAY_DB_TIER=local", "BELAY_DB_SEAL=plain", "BELAY_DB_SEAL_KEY="+paritySealKey())
 		driveParity(t, sq, pgc, []dbproto.Request{
 			{ID: 1, Op: dbproto.OpDeclare, Schema: secretSchema("credentials")},
-			{ID: 2, Op: dbproto.OpInsertFor, Scope: scope("s1", true), Row: secretRow(marker)},
-			{ID: 3, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
+			{ID: 2, Op: dbproto.OpInsertFor, Table: "credentials", Scope: scope("s1", true), Row: secretRow(marker)},
+			{ID: 3, Op: dbproto.OpRowFor, Table: "credentials", Scope: scope("s1", false), RowID: 1},
 		})
 		sq.stop(t)
 		pgc.stop(t)

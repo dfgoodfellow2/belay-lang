@@ -1,13 +1,15 @@
 package main
 
 // The corpus-count drift pin (the tidiness pass). The corpus count is stated
-// in prose — README.md and docs/agent/blocks/gates.md — and prose drifts
-// silently when the corpus grows. This test re-counts the corpus from its own
-// sidecars (every corpus entry is a `*.expect` sidecar under
-// testdata/redteam: `name.belay.expect` for a single fixture, `door.expect`
-// at a project fixture's root) and refuses any stated count that disagrees.
+// in prose — README.md, docs/agent/blocks/gates.md, and the generated skill
+// card's source (sitegen/skill.go, the third surface the count drifted on
+// once) — and prose drifts silently when the corpus grows. This test
+// re-counts the corpus from its own sidecars (every corpus entry is a
+// `*.expect` sidecar under testdata/redteam: `name.belay.expect` for a single
+// fixture, `door.expect` at a project fixture's root) and refuses any stated
+// count that disagrees.
 //
-// When the corpus grows deliberately, update BOTH docs in the same commit;
+// When the corpus grows deliberately, update ALL THREE in the same commit;
 // this test fails loudly otherwise. It does not run the corpus (the corpus
 // run itself is gate rung 4); it only pins the stated numbers.
 
@@ -82,4 +84,8 @@ func TestCorpusCountMatchesDocs(t *testing.T) {
 	want := corpusSidecarCount(t)
 	checkStatedCounts(t, filepath.Join(corpusCountRoot, "README.md"), want)
 	checkStatedCounts(t, filepath.Join(corpusCountRoot, "docs", "agent", "blocks", "gates.md"), want)
+	// The skill card is generated, but its SOURCE carries the count (the
+	// generated public/skill.md follows the regen): pin the source so the
+	// card cannot drift silently again (it held 163 through two count bumps).
+	checkStatedCounts(t, filepath.Join(corpusCountRoot, "sitegen", "skill.go"), want)
 }
