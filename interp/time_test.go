@@ -55,7 +55,7 @@ func TestTimeNowWallInjection(t *testing.T) {
 
 	call := func() int64 {
 		t.Helper()
-		v, err := cap.Call("now", nil, 1, 1)
+		v, err := cap.Call(nil, "now", nil, 1, 1)
 		if err != nil {
 			t.Fatalf("time.now: %v", err)
 		}
@@ -91,7 +91,7 @@ func TestTimeNowAttestedAnchorsToDeployment(t *testing.T) {
 	}
 	cap := capOf(t, g, "TimeCapability")
 	before := time.Now().UnixMilli()
-	v, err := cap.Call("now", nil, 1, 1)
+	v, err := cap.Call(nil, "now", nil, 1, 1)
 	if err != nil {
 		t.Fatalf("time.now: %v", err)
 	}

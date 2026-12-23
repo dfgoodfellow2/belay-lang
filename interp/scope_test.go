@@ -60,7 +60,7 @@ func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
 	s2 := bindPrincipal(t, g, "other@demo.belay")
 
 	// s1 reads its own row.
-	v, err := db.Call("row_for", []Value{s1, IntValue(1)}, 1, 1)
+	v, err := db.Call(nil, "row_for", []Value{s1, IntValue(1)}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 row 1: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
 	}
 
 	// s1 reading s2's row is the SAME answer as a missing row.
-	v, err = db.Call("row_for", []Value{s1, IntValue(5)}, 1, 1)
+	v, err = db.Call(nil, "row_for", []Value{s1, IntValue(5)}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 row 5: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestIDORStudentCannotReadAnotherStudent(t *testing.T) {
 	}
 
 	// s2 sees rows 5-10, not s1's row 1.
-	v, _ = db.Call("count_for", []Value{s2}, 1, 1)
+	v, _ = db.Call(nil, "count_for", []Value{s2}, 1, 1)
 	if got := int64(v.(IntValue)); got != 6 {
 		t.Fatalf("s2 scoped count = %d, want 6", got)
 	}
@@ -91,7 +91,7 @@ func TestIDORTeacherOrgScope(t *testing.T) {
 	t2 := bindPrincipal(t, g, "teacher2@demo.belay")
 
 	// t1 (sch1) sees s2's row 5, because it is in the same org.
-	v, err := db.Call("row_for", []Value{t1, IntValue(5)}, 1, 1)
+	v, err := db.Call(nil, "row_for", []Value{t1, IntValue(5)}, 1, 1)
 	if err != nil {
 		t.Fatalf("t1 row 5: %v", err)
 	}
@@ -99,16 +99,16 @@ func TestIDORTeacherOrgScope(t *testing.T) {
 		t.Fatalf("t1 row 5 = %v, want ok", v)
 	}
 	// t1 does not see sch2's row 9.
-	v, _ = db.Call("row_for", []Value{t1, IntValue(9)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{t1, IntValue(9)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
 		t.Fatalf("t1 row 9 = %v, want missing", v)
 	}
 	// t2 (sch2) is the mirror image.
-	v, _ = db.Call("row_for", []Value{t2, IntValue(5)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{t2, IntValue(5)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
 		t.Fatalf("t2 row 5 = %v, want missing", v)
 	}
-	v, _ = db.Call("row_for", []Value{t2, IntValue(9)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{t2, IntValue(9)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "ok" {
 		t.Fatalf("t2 row 9 = %v, want ok", v)
 	}
@@ -119,7 +119,7 @@ func TestIDORAdminSeesAllRows(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
-	v, err := db.Call("count_for", []Value{admin}, 1, 1)
+	v, err := db.Call(nil, "count_for", []Value{admin}, 1, 1)
 	if err != nil {
 		t.Fatalf("admin count: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestIDORAdminSeesAllRows(t *testing.T) {
 		t.Fatalf("admin scoped count = %d, want %d", got, ScratchRows)
 	}
 	for _, id := range []int64{1, 5, 10} {
-		v, _ = db.Call("row_for", []Value{admin, IntValue(id)}, 1, 1)
+		v, _ = db.Call(nil, "row_for", []Value{admin, IntValue(id)}, 1, 1)
 		if caseName, _ := resultOf(t, v); caseName != "ok" {
 			t.Fatalf("admin row %d = %v, want ok", id, v)
 		}
@@ -140,7 +140,7 @@ func TestScopedWriteRequiresTheWriteBit(t *testing.T) {
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
 	// A read principal cannot update or delete.
-	v, err := db.Call("delete_for", []Value{s1, IntValue(1)}, 1, 1)
+	v, err := db.Call(nil, "delete_for", []Value{s1, IntValue(1)}, 1, 1)
 	if err != nil {
 		t.Fatalf("read-scope delete: %v", err)
 	}
@@ -153,18 +153,18 @@ func TestScopedWriteRequiresTheWriteBit(t *testing.T) {
 	write := s1
 	write.Write = true
 	row, _ := g.db.Row(studentsTable, 1)
-	v, err = db.Call("update_for", []Value{write, IntValue(1), row}, 1, 1)
+	v, err = db.Call(nil, "update_for", []Value{write, IntValue(1), row}, 1, 1)
 	if err != nil {
 		t.Fatalf("write-scope update: %v", err)
 	}
 	if caseName, _ := resultOf(t, v); caseName != "ok" {
 		t.Fatalf("write-scope update = %v, want ok", v)
 	}
-	v, _ = db.Call("update_for", []Value{write, IntValue(5), row}, 1, 1)
+	v, _ = db.Call(nil, "update_for", []Value{write, IntValue(5), row}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "denied" {
 		t.Fatalf("write-scope cross-user update = %v, want denied", v)
 	}
-	v, _ = db.Call("delete_for", []Value{write, IntValue(2)}, 1, 1)
+	v, _ = db.Call(nil, "delete_for", []Value{write, IntValue(2)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "ok" {
 		t.Fatalf("write-scope delete = %v, want ok", v)
 	}

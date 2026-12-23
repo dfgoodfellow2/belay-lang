@@ -17,7 +17,7 @@ func newChanCap(t *testing.T, g *Gym) Capability {
 // callChanM runs one channel method and fails on a runtime error.
 func callChanM(t *testing.T, c Capability, method string, args ...Value) Value {
 	t.Helper()
-	v, err := c.Call(method, args, 1, 1)
+	v, err := c.Call(nil, method, args, 1, 1)
 	if err != nil {
 		t.Fatalf("chan.%s: %s", method, err.Error())
 	}
@@ -86,10 +86,10 @@ func TestChanNewRejectsNegative(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	c := newChanCap(t, g)
 	// M28a: 0 is the rendezvous form and must be accepted.
-	if _, err := c.Call("new", []Value{IntValue(0)}, 1, 1); err != nil {
+	if _, err := c.Call(nil, "new", []Value{IntValue(0)}, 1, 1); err != nil {
 		t.Fatalf("new(0) = %s, want an unbuffered channel", err.Error())
 	}
-	_, err := c.Call("new", []Value{IntValue(-1)}, 1, 1)
+	_, err := c.Call(nil, "new", []Value{IntValue(-1)}, 1, 1)
 	if err == nil {
 		t.Fatal("new(-1) succeeded, want E_RUNTIME")
 	}
@@ -106,7 +106,7 @@ func TestChanNewRejectsNegative(t *testing.T) {
 func TestChanHandleNotLive(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	c := newChanCap(t, g)
-	_, err := c.Call("send", []Value{ChanValue{ID: 99}, IntValue(1)}, 1, 1)
+	_, err := c.Call(nil, "send", []Value{ChanValue{ID: 99}, IntValue(1)}, 1, 1)
 	if err == nil {
 		t.Fatal("send on a forged handle succeeded")
 	}

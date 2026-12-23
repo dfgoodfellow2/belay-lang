@@ -199,14 +199,14 @@ fn worker(n: Int) -> Int
 	if !ok || cv.Cap == nil {
 		t.Fatal("no spawn capability handle")
 	}
-	_, err := cv.Cap.Call("poll", []Value{TaskValue{ID: 99}}, 1, 1)
+	_, err := cv.Cap.Call(in, "poll", []Value{TaskValue{ID: 99}}, 1, 1)
 	if err == nil {
 		t.Fatal("poll on a forged handle succeeded")
 	}
 	if !strings.Contains(err.Msg, "not live") {
 		t.Fatalf("message = %q, want a not-live diagnostic", err.Msg)
 	}
-	_ = in
+
 }
 
 // TestUnbufferedSendThenRecv pins one rendezvous order: a receiver parks first,

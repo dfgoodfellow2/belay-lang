@@ -251,7 +251,7 @@ func TestAuthCoreTamperedSessionIsADeniedValue(t *testing.T) {
 	gym.SetForeignHarness(h)
 	gym.SetIdentityCore(decl)
 	cap := &gymCap{g: gym, kind: "identity"}
-	v, err := cap.Call("principal", []Value{SessionValue{State: "Guest", Token: "v1.bogus.bogus"}}, 1, 1)
+	v, err := cap.Call(nil, "principal", []Value{SessionValue{State: "Guest", Token: "v1.bogus.bogus"}}, 1, 1)
 	if err != nil {
 		t.Fatalf("tampered session crashed: %v", err)
 	}

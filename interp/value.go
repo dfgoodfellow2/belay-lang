@@ -412,10 +412,18 @@ func (SessionValue) isValue() {}
 // Capability is one gym-provided capability object. Methods returns the
 // canonical method list for unknown-method diagnostics; Call dispatches one
 // method invocation and reports a structured runtime error at the call site.
+//
+// Call takes the running interpreter as its first parameter (the B1 fix of the
+// concurrency arc, §9.1): the scheduler's pump — pumpUntil/runTask/spawnTask/
+// pollTask — lives on *Interp, and the interpreter whose pump runs tasks is
+// per-request under a concurrent serve. The gym holds no back-pointer: the
+// dispatch site threads the calling request's interpreter through every
+// capability call, so a spawned task always pumps through the interpreter it
+// was spawned from, never another request's.
 type Capability interface {
 	Name() string
 	Methods() []string
-	Call(method string, args []Value, line, col int) (Value, *belayerr.Err)
+	Call(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err)
 }
 
 // renderDecimal formats a scaled Int as a fixed-point decimal string.

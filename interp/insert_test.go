@@ -23,7 +23,7 @@ func TestScopedInsertStampsIdentityAndRowsForSeesIt(t *testing.T) {
 	}}
 
 	// A read principal cannot insert.
-	v, err := db.Call("insert_for", []Value{s1, row}, 1, 1)
+	v, err := db.Call(nil, "insert_for", []Value{s1, row}, 1, 1)
 	if err != nil {
 		t.Fatalf("read-scope insert: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestScopedInsertStampsIdentityAndRowsForSeesIt(t *testing.T) {
 	write := s1
 	write.Write = true
 	sv := g.scopeFromPrincipal(write)
-	v, err = db.Call("insert_for", []Value{write, row}, 1, 1)
+	v, err = db.Call(nil, "insert_for", []Value{write, row}, 1, 1)
 	if err != nil {
 		t.Fatalf("write-scope insert: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestScopedInsertStampsIdentityAndRowsForSeesIt(t *testing.T) {
 	}
 
 	// rows_for sees the inserted row (the fresh id is the scope's own).
-	v, err = db.Call("rows_for", []Value{s1}, 1, 1)
+	v, err = db.Call(nil, "rows_for", []Value{s1}, 1, 1)
 	if err != nil {
 		t.Fatalf("rows_for: %v", err)
 	}

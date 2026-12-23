@@ -98,7 +98,7 @@ func TestRealFSSandboxDefaultUnchanged(t *testing.T) {
 		t.Fatalf("a new gym must have no roots, got %v", g.FSRoots())
 	}
 	fs := capOf(t, g, "FsCapability")
-	v, err := fs.Call("read", []Value{StringValue("/etc/passwd")}, 1, 1)
+	v, err := fs.Call(nil, "read", []Value{StringValue("/etc/passwd")}, 1, 1)
 	if err != nil {
 		t.Fatalf("sandbox read of a virtual missing path must be a value: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestRealFSConfinement(t *testing.T) {
 	_, fs := realGym(t, root)
 	read := func(raw string) string {
 		t.Helper()
-		v, err := fs.Call("read", []Value{StringValue(raw)}, 1, 1)
+		v, err := fs.Call(nil, "read", []Value{StringValue(raw)}, 1, 1)
 		if err != nil {
 			t.Fatalf("read(%q) crashed: %v", raw, err)
 		}
@@ -156,13 +156,13 @@ func TestRealFSConfinement(t *testing.T) {
 		t.Errorf("read(alias) = %s", got)
 	}
 	// exists is the same lookup in Bool form.
-	if v, err := fs.Call("exists", []Value{StringValue("/etc/passwd")}, 1, 1); err != nil || v != BoolValue(false) {
+	if v, err := fs.Call(nil, "exists", []Value{StringValue("/etc/passwd")}, 1, 1); err != nil || v != BoolValue(false) {
 		t.Errorf("exists(/etc/passwd) = %v, %v; want false", v, err)
 	}
 
 	// write creates missing parent directories inside the root, and the
 	// returned path is the virtual, root-relative form.
-	w, err := fs.Call("write", []Value{StringValue("notes/report.txt"), StringValue("x")}, 1, 1)
+	w, err := fs.Call(nil, "write", []Value{StringValue("notes/report.txt"), StringValue("x")}, 1, 1)
 	if err != nil {
 		t.Fatalf("write inside root: %v", err)
 	}
@@ -180,19 +180,19 @@ func TestRealFSConfinement(t *testing.T) {
 
 	// Write denials are E_FS_CONFINE (no Result return to carry a value).
 	for _, raw := range []string{"../escape.txt", "escape/pwn.txt"} {
-		_, werr := fs.Call("write", []Value{StringValue(raw), StringValue("x")}, 1, 1)
+		_, werr := fs.Call(nil, "write", []Value{StringValue(raw), StringValue("x")}, 1, 1)
 		if werr == nil || werr.Code != belayerr.EFSConfine {
 			t.Errorf("write(%q) = %v, want E_FS_CONFINE", raw, werr)
 		}
 	}
 	// Delete denials are E_FS_CONFINE too; a missing in-root file is E_RUNTIME.
-	if _, derr := fs.Call("delete", []Value{StringValue("../secret.txt")}, 1, 1); derr == nil || derr.Code != belayerr.EFSConfine {
+	if _, derr := fs.Call(nil, "delete", []Value{StringValue("../secret.txt")}, 1, 1); derr == nil || derr.Code != belayerr.EFSConfine {
 		t.Errorf("delete(../secret.txt) = %v, want E_FS_CONFINE", derr)
 	}
-	if _, derr := fs.Call("delete", []Value{StringValue("escape/secret.txt")}, 1, 1); derr == nil || derr.Code != belayerr.EFSConfine {
+	if _, derr := fs.Call(nil, "delete", []Value{StringValue("escape/secret.txt")}, 1, 1); derr == nil || derr.Code != belayerr.EFSConfine {
 		t.Errorf("delete through escaping symlink = %v, want E_FS_CONFINE", derr)
 	}
-	if _, derr := fs.Call("delete", []Value{StringValue("missing.txt")}, 1, 1); derr == nil || derr.Code != belayerr.ERuntime {
+	if _, derr := fs.Call(nil, "delete", []Value{StringValue("missing.txt")}, 1, 1); derr == nil || derr.Code != belayerr.ERuntime {
 		t.Errorf("delete(missing) = %v, want E_RUNTIME", derr)
 	}
 
@@ -224,8 +224,8 @@ func TestRealFSSandboxParity(t *testing.T) {
 		{"read", []Value{StringValue("notes/report.txt")}},
 	}
 	for _, s := range steps {
-		sv, serr := sandboxFS.Call(s.method, s.args, 1, 1)
-		rv, rerr := realFS.Call(s.method, s.args, 1, 1)
+		sv, serr := sandboxFS.Call(nil, s.method, s.args, 1, 1)
+		rv, rerr := realFS.Call(nil, s.method, s.args, 1, 1)
 		if (serr == nil) != (rerr == nil) {
 			t.Fatalf("%s: sandbox err %v, real err %v", s.method, serr, rerr)
 		}
@@ -322,7 +322,7 @@ func TestRealFSRejectsHardLink(t *testing.T) {
 	}
 
 	_, fs := realGym(t, root)
-	_, rerr := fs.Call("read", []Value{StringValue("alias.txt")}, 1, 1)
+	_, rerr := fs.Call(nil, "read", []Value{StringValue("alias.txt")}, 1, 1)
 	if rerr == nil || rerr.Code != belayerr.EFSConfine {
 		t.Fatalf("read through hard link = %v, want E_FS_CONFINE", rerr)
 	}
@@ -330,7 +330,7 @@ func TestRealFSRejectsHardLink(t *testing.T) {
 		t.Fatalf("read denial message = %q, want it to name the hard link", rerr.Msg)
 	}
 
-	if _, werr := fs.Call("write", []Value{StringValue("alias.txt"), StringValue("PWNED")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
+	if _, werr := fs.Call(nil, "write", []Value{StringValue("alias.txt"), StringValue("PWNED")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
 		t.Fatalf("write through hard link = %v, want E_FS_CONFINE", werr)
 	}
 	if data, err := os.ReadFile(secret); err != nil || string(data) != "OUTSIDE-SECRET" {
@@ -346,7 +346,7 @@ func TestRealFSRejectsHardLink(t *testing.T) {
 	if err := os.Link(inner, filepath.Join(root, "inner2.txt")); err != nil {
 		t.Skipf("hard links are unavailable on this filesystem: %v", err)
 	}
-	if _, ierr := fs.Call("read", []Value{StringValue("inner2.txt")}, 1, 1); ierr == nil || ierr.Code != belayerr.EFSConfine {
+	if _, ierr := fs.Call(nil, "read", []Value{StringValue("inner2.txt")}, 1, 1); ierr == nil || ierr.Code != belayerr.EFSConfine {
 		t.Fatalf("read of an in-root hard link = %v, want E_FS_CONFINE (documented conservatism)", ierr)
 	}
 }
@@ -365,7 +365,7 @@ func TestRealFSRejectsFIFO(t *testing.T) {
 
 	called := make(chan *belayerr.Err, 1)
 	go func() {
-		_, rerr := fs.Call("read", []Value{StringValue("pipe")}, 1, 1)
+		_, rerr := fs.Call(nil, "read", []Value{StringValue("pipe")}, 1, 1)
 		called <- rerr
 	}()
 	select {
@@ -380,7 +380,7 @@ func TestRealFSRejectsFIFO(t *testing.T) {
 		t.Fatal("fs.read of a FIFO blocked; the confinement check did not run before I/O")
 	}
 
-	if _, werr := fs.Call("write", []Value{StringValue("pipe"), StringValue("x")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
+	if _, werr := fs.Call(nil, "write", []Value{StringValue("pipe"), StringValue("x")}, 1, 1); werr == nil || werr.Code != belayerr.EFSConfine {
 		t.Fatalf("write to a FIFO = %v, want E_FS_CONFINE", werr)
 	}
 }

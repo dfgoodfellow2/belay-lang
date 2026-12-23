@@ -468,10 +468,10 @@ func TestGymFSRootScoping(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	fs := capOf(t, g, "FsCapability")
 
-	if _, err := fs.Call("write", []Value{StringValue("/a/../secret.txt"), StringValue("x")}, 1, 1); err != nil {
+	if _, err := fs.Call(nil, "write", []Value{StringValue("/a/../secret.txt"), StringValue("x")}, 1, 1); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	exists, err := fs.Call("exists", []Value{StringValue("/secret.txt")}, 1, 1)
+	exists, err := fs.Call(nil, "exists", []Value{StringValue("/secret.txt")}, 1, 1)
 	if err != nil {
 		t.Fatalf("exists: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestGymFSRootScoping(t *testing.T) {
 		t.Fatalf("exists = %s, want true", Render(exists))
 	}
 
-	list, err := fs.Call("list", []Value{StringValue("/")}, 1, 1)
+	list, err := fs.Call(nil, "list", []Value{StringValue("/")}, 1, 1)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -487,14 +487,14 @@ func TestGymFSRootScoping(t *testing.T) {
 		t.Fatalf("list = %s, want %s", got, want)
 	}
 
-	missing, err := fs.Call("read", []Value{StringValue("/missing.txt")}, 1, 1)
+	missing, err := fs.Call(nil, "read", []Value{StringValue("/missing.txt")}, 1, 1)
 	if err != nil {
 		t.Fatalf("read of a missing file must return a value, not crash: %v", err)
 	}
 	if got, want := Render(missing), "Result.err(LookupError.missing)"; got != want {
 		t.Fatalf("missing read = %s, want %s", got, want)
 	}
-	if _, err := fs.Call("write", []Value{StringValue(""), StringValue("x")}, 1, 1); err == nil {
+	if _, err := fs.Call(nil, "write", []Value{StringValue(""), StringValue("x")}, 1, 1); err == nil {
 		t.Fatal("empty path should error")
 	}
 }
@@ -503,31 +503,31 @@ func TestGymAuditLog(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	audit := capOf(t, g, "AuditCapability")
 
-	first, err := audit.Call("record", []Value{AtomValue(".report_read")}, 1, 1)
+	first, err := audit.Call(nil, "record", []Value{AtomValue(".report_read")}, 1, 1)
 	if err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	if got, want := Render(first), `AuditEntry{seq: 1, event: .report_read}`; got != want {
 		t.Fatalf("entry = %s, want %s", got, want)
 	}
-	if _, err := audit.Call("record", []Value{StringValue("login")}, 1, 1); err != nil {
+	if _, err := audit.Call(nil, "record", []Value{StringValue("login")}, 1, 1); err != nil {
 		t.Fatalf("record string: %v", err)
 	}
-	count, err := audit.Call("count", nil, 1, 1)
+	count, err := audit.Call(nil, "count", nil, 1, 1)
 	if err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != IntValue(2) {
 		t.Fatalf("count = %s, want 2", Render(count))
 	}
-	entries, err := audit.Call("entries", nil, 1, 1)
+	entries, err := audit.Call(nil, "entries", nil, 1, 1)
 	if err != nil {
 		t.Fatalf("entries: %v", err)
 	}
 	if got, want := Render(entries), `[AuditEntry{seq: 1, event: .report_read}, AuditEntry{seq: 2, event: "login"}]`; got != want {
 		t.Fatalf("entries = %s, want %s", got, want)
 	}
-	if _, err := audit.Call("record", []Value{IntValue(1)}, 1, 1); err == nil {
+	if _, err := audit.Call(nil, "record", []Value{IntValue(1)}, 1, 1); err == nil {
 		t.Fatal("recording an Int should error")
 	}
 }

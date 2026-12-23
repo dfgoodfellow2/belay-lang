@@ -98,9 +98,12 @@ type Gym struct {
 	regionNext uint32
 
 	// M28a: the deterministic scheduler's data. prog is the run's program, so
-	// `spawn` can resolve a task name to its function; in is the interpreter
-	// whose pump runs tasks (the same package, split as "state in the gym,
-	// control in the interpreter"). tasks is the task table in creation order
+	// `spawn` can resolve a task name to its function; the interpreter is NOT
+	// stored here — the M28a split ("state in the gym, control in the
+	// interpreter") is complete as of the concurrency arc's I1: the running
+	// *Interp is threaded through every Capability.Call, so a spawned task
+	// pumps through the interpreter that spawned it, never a shared
+	// back-pointer (the B1 fix). tasks is the task table in creation order
 	// (tasks[0] is the main task once RunEntry starts; a task id is index+1),
 	// ready is the FIFO of UNSTARTED task ids, and sched is the scheduler's
 	// own seeded stream.
@@ -111,7 +114,6 @@ type Gym struct {
 	// therefore always picks the same task order, and the same seed also fixes
 	// what the program sees from `random`.
 	prog  *Program
-	in    *Interp
 	tasks []*taskState
 	ready []int64
 	sched *rand.Rand
@@ -244,11 +246,6 @@ func (g *Gym) SetProgram(p *Program) {
 		sdb.Materialize(p.RowsSchemas)
 	}
 }
-
-// SetInterp installs the interpreter whose pump runs spawned tasks and whose
-// fuel counter every task charges. One Gym belongs to one run; the back-pointer
-// is how a capability method suspends the running task and resumes it.
-func (g *Gym) SetInterp(in *Interp) { g.in = in }
 
 // ForeignHarness returns the installed harness, or nil.
 func (g *Gym) ForeignHarness() *Harness { return g.foreign }
@@ -842,7 +839,7 @@ type gymCap struct {
 func (c *gymCap) Name() string      { return c.kind }
 func (c *gymCap) Methods() []string { return capabilityMethods(c.kind) }
 
-func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) Call(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	if c.kind == "net" {
 		// NET-1b: `net.host(h)` mints the sealed scoped client bound to a
 		// declared host, carrying the capability's transport config. The
@@ -909,9 +906,9 @@ func (c *gymCap) Call(method string, args []Value, line, col int) (Value, *belay
 	case "audit":
 		return c.callAudit(method, args, line, col)
 	case "chan":
-		return c.callChan(method, args, line, col)
+		return c.callChan(in, method, args, line, col)
 	case "spawn":
-		return c.callSpawn(method, args, line, col)
+		return c.callSpawn(in, method, args, line, col)
 	case "identity":
 		return c.callIdentity(method, args, line, col)
 	}
@@ -1454,7 +1451,7 @@ type parkedRecv struct {
 //     before close is still observable after close.
 //   - close is IDEMPOTENT and returns Result.ok(Unit): closing twice is a
 //     cleanup retry, not a data-loss event.
-func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) callChan(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "new":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
@@ -1494,7 +1491,7 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 		// a parkedRecv. Every one of those sites outlives the send statement,
 		// so a region-owned value must not be reachable through it.
 		if ch.capacity == 0 {
-			return c.rendezvousSend(ch, cloneValue(args[1]), line, col)
+			return c.rendezvousSend(in, ch, cloneValue(args[1]), line, col)
 		}
 		if len(ch.buf) >= ch.capacity {
 			return resultErrChan("full"), nil
@@ -1515,7 +1512,7 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 			return resultOK(v), nil
 		}
 		if ch.capacity == 0 {
-			return c.rendezvousRecv(ch, line, col)
+			return c.rendezvousRecv(in, ch, line, col)
 		}
 		if ch.closed {
 			return resultErrChan("closed"), nil
@@ -1550,8 +1547,7 @@ func (c *gymCap) callChan(method string, args []Value, line, col int) (Value, *b
 // rendezvousSend is the unbuffered send: hand the value to a parked receiver,
 // or park and pump until one arrives. The rendezvous is FIFO: the oldest parked
 // receiver takes this value.
-func (c *gymCap) rendezvousSend(ch *chanState, v Value, line, col int) (Value, *belayerr.Err) {
-	in := c.g.in
+func (c *gymCap) rendezvousSend(in *Interp, ch *chanState, v Value, line, col int) (Value, *belayerr.Err) {
 	if in == nil {
 		return nil, belayerr.Runtime(line, col,
 			"an unbuffered channel needs the running scheduler", []string{
@@ -1580,8 +1576,7 @@ func (c *gymCap) rendezvousSend(ch *chanState, v Value, line, col int) (Value, *
 // rendezvousRecv is the unbuffered recv: take the oldest parked sender's value,
 // or park and pump until a send arrives. Closing while parked reports
 // ChanError.closed, never an empty value.
-func (c *gymCap) rendezvousRecv(ch *chanState, line, col int) (Value, *belayerr.Err) {
-	in := c.g.in
+func (c *gymCap) rendezvousRecv(in *Interp, ch *chanState, line, col int) (Value, *belayerr.Err) {
 	if in == nil {
 		return nil, belayerr.Runtime(line, col,
 			"an unbuffered channel needs the running scheduler", []string{
@@ -1614,7 +1609,7 @@ func (c *gymCap) rendezvousRecv(ch *chanState, line, col int) (Value, *belayerr.
 // declared `name` parameter is documentation-shaped, and the remaining
 // arguments are the already-evaluated bindings for the named task. `poll` is
 // the lifecycle read and the deterministic join (see pollTask).
-func (c *gymCap) callSpawn(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (c *gymCap) callSpawn(in *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "spawn":
 		if len(args) < 1 {
@@ -1630,21 +1625,21 @@ func (c *gymCap) callSpawn(method string, args []Value, line, col int) (Value, *
 		if err != nil {
 			return nil, err
 		}
-		if c.g.in == nil || c.g.prog == nil {
+		if in == nil || c.g.prog == nil {
 			return nil, belayerr.Runtime(line, col,
 				"`spawn` needs a running program", []string{
 					"a task is a named function plus its arguments; there is no program to resolve the name in",
 				}...)
 		}
-		return c.g.in.spawnTask(name, args[1:], line, col)
+		return in.spawnTask(name, args[1:], line, col)
 	case "poll":
 		if err := wantArgs(c.kind, method, args, 1, line, col); err != nil {
 			return nil, err
 		}
-		if c.g.in == nil {
+		if in == nil {
 			return nil, belayerr.Runtime(line, col, "`poll` needs the running scheduler")
 		}
-		return c.g.in.pollTask(args[0], line, col)
+		return in.pollTask(args[0], line, col)
 	}
 	return nil, belayerr.Runtime(line, col, "capability `spawn` has no method `"+method+"`")
 }
@@ -1679,7 +1674,7 @@ type missingCap struct {
 func (m *missingCap) Name() string      { return m.label }
 func (m *missingCap) Methods() []string { return nil }
 
-func (m *missingCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+func (m *missingCap) Call(_ *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	world := m.world
 	if world == "" {
 		world = "demo"

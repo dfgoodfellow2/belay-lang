@@ -92,14 +92,14 @@ func TestScopedAggregatesOwnerCorrect(t *testing.T) {
 		wantAdmin += n
 	}
 
-	v, err := db.Call("sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
+	v, err := db.Call(nil, "sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 sum_for: %v", err)
 	}
 	if got := int64(v.(IntValue)); got != wantS1 {
 		t.Fatalf("s1 sum = %d, want %d (the four rows s1 owns)", got, wantS1)
 	}
-	v, _ = db.Call("sum_for", []Value{admin, AtomValue(".value")}, 1, 1)
+	v, _ = db.Call(nil, "sum_for", []Value{admin, AtomValue(".value")}, 1, 1)
 	if got := int64(v.(IntValue)); got != wantAdmin {
 		t.Fatalf("admin sum = %d, want %d (every row)", got, wantAdmin)
 	}
@@ -117,16 +117,16 @@ func TestScopedAggregateAntiOracle(t *testing.T) {
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	s2 := bindPrincipal(t, g, "other@demo.belay")
 
-	v1, err := db.Call("sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
+	v1, err := db.Call(nil, "sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 sum_for: %v", err)
 	}
-	v2, err := db.Call("sum_for", []Value{s2, AtomValue(".value")}, 1, 1)
+	v2, err := db.Call(nil, "sum_for", []Value{s2, AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("s2 sum_for: %v", err)
 	}
 	admin := bindPrincipal(t, g, "admin@demo.belay")
-	vAll, _ := db.Call("sum_for", []Value{admin, AtomValue(".value")}, 1, 1)
+	vAll, _ := db.Call(nil, "sum_for", []Value{admin, AtomValue(".value")}, 1, 1)
 
 	// The two disjoint student sums plus any unowned middle rows must total the
 	// admin sum; crucially s1 never sees s2's rows.
@@ -184,7 +184,7 @@ func TestScopedAggregateEmptySet(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
 
-	v, err := db.Call("sum_for", []Value{expired, AtomValue(".value")}, 1, 1)
+	v, err := db.Call(nil, "sum_for", []Value{expired, AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("expired sum_for: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestScopedAggregateEmptySet(t *testing.T) {
 		t.Fatalf("empty sum = %d, want 0", got)
 	}
 	for _, op := range []string{"avg_for", "min_for", "max_for"} {
-		v, err = db.Call(op, []Value{expired, AtomValue(".value")}, 1, 1)
+		v, err = db.Call(nil, op, []Value{expired, AtomValue(".value")}, 1, 1)
 		if err != nil {
 			t.Fatalf("%s: %v", op, err)
 		}
@@ -211,13 +211,13 @@ func TestScopedAggregateBadFieldFailsClosed(t *testing.T) {
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
 	for _, op := range []string{"sum_for", "avg_for", "min_for", "max_for"} {
-		_, err := db.Call(op, []Value{s1, AtomValue(".name")}, 1, 1)
+		_, err := db.Call(nil, op, []Value{s1, AtomValue(".name")}, 1, 1)
 		if err == nil || err.Code != belayerr.ERuntime {
 			t.Fatalf("%s(.name) = %v, want E_RUNTIME", op, err)
 		}
 	}
 	// A missing field is the same answer.
-	_, err := db.Call("sum_for", []Value{s1, AtomValue(".nonesuch")}, 1, 1)
+	_, err := db.Call(nil, "sum_for", []Value{s1, AtomValue(".nonesuch")}, 1, 1)
 	if err == nil || err.Code != belayerr.ERuntime {
 		t.Fatalf("sum_for(.nonesuch) = %v, want E_RUNTIME", err)
 	}
@@ -237,7 +237,7 @@ func TestScopeReceiverAggregates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scope sum: %v", err)
 	}
-	oneShot, _ := db.Call("sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
+	oneShot, _ := db.Call(nil, "sum_for", []Value{s1, AtomValue(".value")}, 1, 1)
 	if int64(recv.(IntValue)) != int64(oneShot.(IntValue)) {
 		t.Fatalf("scope sum %v != sum_for %v", recv, oneShot)
 	}
@@ -299,7 +299,7 @@ func TestGroupedAggregatesOwnerCorrect(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v, err := db.Call("count_by_for", []Value{tc.p, AtomValue(".org")}, 1, 1)
+			v, err := db.Call(nil, "count_by_for", []Value{tc.p, AtomValue(".org")}, 1, 1)
 			if err != nil {
 				t.Fatalf("count_by_for: %v", err)
 			}
@@ -327,7 +327,7 @@ func TestGroupedAggregateAntiOracle(t *testing.T) {
 		}
 		want += n
 	}
-	v, err := db.Call("sum_by_for", []Value{s1, AtomValue(".org"), AtomValue(".value")}, 1, 1)
+	v, err := db.Call(nil, "sum_by_for", []Value{s1, AtomValue(".org"), AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("sum_by_for: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestGroupedAggregateEmptySet(t *testing.T) {
 		if op != "count_by_for" {
 			args = append(args, AtomValue(".value"))
 		}
-		v, err := db.Call(op, args, 1, 1)
+		v, err := db.Call(nil, op, args, 1, 1)
 		if err != nil {
 			t.Fatalf("%s: %v", op, err)
 		}
@@ -388,7 +388,7 @@ func TestGroupedAggregateSortedKeys(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
-	v, err := db.Call("sum_by_for", []Value{admin, AtomValue(".org"), AtomValue(".value")}, 1, 1)
+	v, err := db.Call(nil, "sum_by_for", []Value{admin, AtomValue(".org"), AtomValue(".value")}, 1, 1)
 	if err != nil {
 		t.Fatalf("sum_by_for: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestGroupedAggregateSortedKeys(t *testing.T) {
 	if m[0].Key != StringValue(".sch1") || m[1].Key != StringValue(".sch2") {
 		t.Fatalf("keys = %v, %v, want .sch1 then .sch2", m[0].Key, m[1].Key)
 	}
-	again, _ := db.Call("sum_by_for", []Value{admin, AtomValue(".org"), AtomValue(".value")}, 1, 1)
+	again, _ := db.Call(nil, "sum_by_for", []Value{admin, AtomValue(".org"), AtomValue(".value")}, 1, 1)
 	if Render(again) != Render(v) {
 		t.Fatalf("grouped aggregate is nondeterministic: %s vs %s", Render(v), Render(again))
 	}
@@ -424,7 +424,7 @@ func TestGroupedAggregateOneShotMatchesScope(t *testing.T) {
 			t.Fatalf("scope %s: %v", op, err)
 		}
 		forArgs := append([]Value{s1}, args...)
-		oneShot, err := db.Call(op+"_for", forArgs, 1, 1)
+		oneShot, err := db.Call(nil, op+"_for", forArgs, 1, 1)
 		if err != nil {
 			t.Fatalf("%s_for: %v", op, err)
 		}
@@ -442,13 +442,13 @@ func TestGroupedAggregateBadFieldFailsClosed(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 
-	if _, err := db.Call("sum_by_for", []Value{s1, AtomValue(".org"), AtomValue(".name")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+	if _, err := db.Call(nil, "sum_by_for", []Value{s1, AtomValue(".org"), AtomValue(".name")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
 		t.Fatalf("sum_by(.org, .name) = %v, want E_RUNTIME", err)
 	}
-	if _, err := db.Call("count_by_for", []Value{s1, AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+	if _, err := db.Call(nil, "count_by_for", []Value{s1, AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
 		t.Fatalf("count_by(.value) = %v, want E_RUNTIME (Int is not a key)", err)
 	}
-	if _, err := db.Call("sum_by_for", []Value{s1, AtomValue(".nonesuch"), AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
+	if _, err := db.Call(nil, "sum_by_for", []Value{s1, AtomValue(".nonesuch"), AtomValue(".value")}, 1, 1); err == nil || err.Code != belayerr.ERuntime {
 		t.Fatalf("sum_by(.nonesuch, .value) = %v, want E_RUNTIME", err)
 	}
 }

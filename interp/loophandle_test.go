@@ -23,7 +23,7 @@ func TestLoopHandleSendAdmitted(t *testing.T) {
 	inbox := NewLoopInbox(2)
 	h := loopHandleFor("OrderMsg", inbox)
 
-	got, rerr := h.Cap.Call("send", []Value{loophandleMessageFixture()}, 1, 1)
+	got, rerr := h.Cap.Call(nil, "send", []Value{loophandleMessageFixture()}, 1, 1)
 	if rerr != nil {
 		t.Fatalf("send: %v", rerr)
 	}
@@ -50,10 +50,10 @@ func TestLoopHandleSendFull(t *testing.T) {
 	inbox := NewLoopInbox(1)
 	h := loopHandleFor("OrderMsg", inbox)
 
-	if _, rerr := h.Cap.Call("send", []Value{loophandleMessageFixture()}, 1, 1); rerr != nil {
+	if _, rerr := h.Cap.Call(nil, "send", []Value{loophandleMessageFixture()}, 1, 1); rerr != nil {
 		t.Fatalf("first send: %v", rerr)
 	}
-	got, rerr := h.Cap.Call("send", []Value{loophandleMessageFixture()}, 1, 1)
+	got, rerr := h.Cap.Call(nil, "send", []Value{loophandleMessageFixture()}, 1, 1)
 	if rerr != nil {
 		t.Fatalf("second send: %v", rerr)
 	}
@@ -69,7 +69,7 @@ func TestLoopHandleSendStopped(t *testing.T) {
 	inbox.close()
 	h := loopHandleFor("OrderMsg", inbox)
 
-	got, rerr := h.Cap.Call("send", []Value{loophandleMessageFixture()}, 1, 1)
+	got, rerr := h.Cap.Call(nil, "send", []Value{loophandleMessageFixture()}, 1, 1)
 	if rerr != nil {
 		t.Fatalf("send after close: %v", rerr)
 	}
@@ -84,7 +84,7 @@ func TestLoopHandleSendStopped(t *testing.T) {
 func TestLoopHandleSendWrongMessageType(t *testing.T) {
 	h := loopHandleFor("OrderMsg", NewLoopInbox(2))
 	other := EnumValue{Type: "OtherMsg", Case: "Placed"}
-	if _, rerr := h.Cap.Call("send", []Value{other}, 1, 1); rerr == nil {
+	if _, rerr := h.Cap.Call(nil, "send", []Value{other}, 1, 1); rerr == nil {
 		t.Fatal("send of a foreign message type was accepted")
 	}
 }
@@ -118,7 +118,7 @@ func TestLoopHandleBindingResolves(t *testing.T) {
 	if !ok {
 		t.Fatalf("bound value = %T, want CapValue", v)
 	}
-	if _, rerr := cv.Cap.Call("send", []Value{loophandleMessageFixture()}, 1, 1); rerr != nil {
+	if _, rerr := cv.Cap.Call(nil, "send", []Value{loophandleMessageFixture()}, 1, 1); rerr != nil {
 		t.Fatalf("send through bound handle: %v", rerr)
 	}
 	if ev, ok := inbox.pop(); !ok || ev.Variant != "Placed" {

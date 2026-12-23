@@ -122,7 +122,7 @@ func TestWorldNarrowedMethodGate(t *testing.T) {
 	if !ok || cv.Cap == nil {
 		t.Fatal("no capability handle")
 	}
-	_, err := cv.Cap.Call("write", []Value{StringValue("/x"), StringValue("y")}, 1, 1)
+	_, err := cv.Cap.Call(nil, "write", []Value{StringValue("/x"), StringValue("y")}, 1, 1)
 	if err == nil {
 		t.Fatal("want the narrowed-set refusal")
 	}
@@ -132,7 +132,7 @@ func TestWorldNarrowedMethodGate(t *testing.T) {
 		t.Fatalf("message = %q, want the narrowed-set diagnostic", err.Msg)
 	}
 	// A provided method still works.
-	if _, err := cv.Cap.Call("exists", []Value{StringValue("/x")}, 1, 1); err != nil {
+	if _, err := cv.Cap.Call(nil, "exists", []Value{StringValue("/x")}, 1, 1); err != nil {
 		t.Fatalf("provided method exists failed: %v", err)
 	}
 }

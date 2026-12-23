@@ -146,7 +146,7 @@ func seedSQLiteForeign(t *testing.T, g *Gym) {
 				"tag":   AtomValue(tag),
 				"value": IntValue(base + int64(10*i)),
 			}}
-			v, err := db.Call("insert_for", []Value{p, row}, 1, 1)
+			v, err := db.Call(nil, "insert_for", []Value{p, row}, 1, 1)
 			if err != nil {
 				t.Fatalf("seed insert_for (%s): %v", email, err)
 			}
@@ -276,7 +276,7 @@ func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
 	s1 := bindPrincipal(t, g, "student@demo.belay")
 	admin := bindPrincipal(t, g, "admin@demo.belay")
 
-	v, err := db.Call("row_for", []Value{s1, IntValue(1)}, 1, 1)
+	v, err := db.Call(nil, "row_for", []Value{s1, IntValue(1)}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 row 1: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
 	}
 
 	// Out-of-scope is missing, never a denial: no existence oracle over SQL.
-	v, err = db.Call("row_for", []Value{s1, IntValue(5)}, 1, 1)
+	v, err = db.Call(nil, "row_for", []Value{s1, IntValue(5)}, 1, 1)
 	if err != nil {
 		t.Fatalf("s1 row 5: %v", err)
 	}
@@ -297,11 +297,11 @@ func TestSQLiteForeignScopeAndAntiOracle(t *testing.T) {
 		t.Fatalf("s1 row 5 = %v, want LookupError.missing", v)
 	}
 
-	v, _ = db.Call("count_for", []Value{s1}, 1, 1)
+	v, _ = db.Call(nil, "count_for", []Value{s1}, 1, 1)
 	if got := int64(v.(IntValue)); got != 4 {
 		t.Fatalf("s1 scoped count = %d, want 4", got)
 	}
-	v, _ = db.Call("count_for", []Value{admin}, 1, 1)
+	v, _ = db.Call(nil, "count_for", []Value{admin}, 1, 1)
 	if got := int64(v.(IntValue)); got != 5 {
 		t.Fatalf("admin scoped count = %d, want 5 (the app-seeded surface)", got)
 	}
@@ -333,7 +333,7 @@ func TestSQLiteForeignWritesPersist(t *testing.T) {
 		"tag":   AtomValue(".alpha"),
 		"value": IntValue(7),
 	}}
-	v, err := db.Call("update_for", []Value{s1, IntValue(1), row}, 1, 1)
+	v, err := db.Call(nil, "update_for", []Value{s1, IntValue(1), row}, 1, 1)
 	if err != nil {
 		t.Fatalf("update_for: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestSQLiteForeignWritesPersist(t *testing.T) {
 	defer g2.Close()
 	db2 := capOf(t, g2, "DbCapability")
 	s2 := bindPrincipal(t, g2, "student@demo.belay")
-	v, err = db2.Call("row_for", []Value{s2, IntValue(1)}, 1, 1)
+	v, err = db2.Call(nil, "row_for", []Value{s2, IntValue(1)}, 1, 1)
 	if err != nil {
 		t.Fatalf("reopen row 1: %v", err)
 	}
@@ -366,21 +366,21 @@ func TestSQLiteForeignTTL(t *testing.T) {
 	db := capOf(t, g, "DbCapability")
 
 	expired := PrincipalValue{Role: "Student", User: "s1", ExpiresAt: 1}
-	v, err := db.Call("count_for", []Value{expired}, 1, 1)
+	v, err := db.Call(nil, "count_for", []Value{expired}, 1, 1)
 	if err != nil {
 		t.Fatalf("expired count_for: %v", err)
 	}
 	if got := int64(v.(IntValue)); got != 0 {
 		t.Fatalf("expired count = %d, want 0", got)
 	}
-	v, _ = db.Call("row_for", []Value{expired, IntValue(1)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{expired, IntValue(1)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
 		t.Fatalf("expired row_for = %v, want missing", v)
 	}
 
 	expiredWrite := PrincipalValue{Role: "Student", User: "s1", Write: true, ExpiresAt: 1}
 	row := &RowValue{Fields: map[string]Value{"id": IntValue(1), "name": StringValue("x")}}
-	v, err = db.Call("update_for", []Value{expiredWrite, IntValue(1), row}, 1, 1)
+	v, err = db.Call(nil, "update_for", []Value{expiredWrite, IntValue(1), row}, 1, 1)
 	if err != nil {
 		t.Fatalf("expired update_for: %v", err)
 	}
@@ -504,18 +504,18 @@ func TestSQLiteAttestedScope(t *testing.T) {
 	// insert_for verb under the live s1 write claim.
 	seedSQLiteForeign(t, g)
 
-	v, err := db.Call("count_for", []Value{s1}, 1, 1)
+	v, err := db.Call(nil, "count_for", []Value{s1}, 1, 1)
 	if err != nil {
 		t.Fatalf("attested count_for: %v", err)
 	}
 	if got := int64(v.(IntValue)); got != 4 {
 		t.Fatalf("attested s1 count = %d, want 4", got)
 	}
-	v, _ = db.Call("row_for", []Value{s1, IntValue(1)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{s1, IntValue(1)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "ok" {
 		t.Fatalf("attested s1 row 1 = %v, want ok", v)
 	}
-	v, _ = db.Call("row_for", []Value{s1, IntValue(5)}, 1, 1)
+	v, _ = db.Call(nil, "row_for", []Value{s1, IntValue(5)}, 1, 1)
 	if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "missing" {
 		t.Fatalf("attested s1 row 5 = %v, want missing (anti-oracle)", v)
 	}

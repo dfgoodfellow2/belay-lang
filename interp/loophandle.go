@@ -68,8 +68,10 @@ func (h *loopHandleCap) Methods() []string { return []string{"send"} }
 
 // Call dispatches one LoopHandle method. An unknown verb is a law violation at
 // the call site (the checker validates the verb set); `send` validates its
-// argument shape before touching the inbox.
-func (h *loopHandleCap) Call(method string, args []Value, line, col int) (Value, *belayerr.Err) {
+// argument shape before touching the inbox. The threaded interpreter is
+// unused here — enqueue-only authority never pumps — but the interface carries
+// it so no capability can reach a shared back-pointer.
+func (h *loopHandleCap) Call(_ *Interp, method string, args []Value, line, col int) (Value, *belayerr.Err) {
 	switch method {
 	case "send":
 		return h.send(args, line, col)

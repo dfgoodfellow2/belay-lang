@@ -74,7 +74,6 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 	if gym != nil && prog != nil {
 		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods, prog.NetConfig)
 		gym.SetProgram(prog)
-		gym.SetInterp(in)
 	}
 	return in
 }
@@ -1652,7 +1651,7 @@ func (in *Interp) dispatch(recv Value, method string, env *Env, argExprs []synta
 	if err != nil {
 		return nil, err
 	}
-	return capv.Cap.Call(method, args, line, col)
+	return capv.Cap.Call(in, method, args, line, col)
 }
 
 // dispatchChained lowers a method call whose callee is a field path,
