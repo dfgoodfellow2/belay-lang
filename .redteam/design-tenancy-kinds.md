@@ -3,7 +3,7 @@
 > **STATUS: RESOLVED (owner, 2026-12-23) — the indexer-prerequisites arc; increments below; NOT YET BUILT.**
 > Written at `2c13b14dd53dafa42b3988e212073bf24114aa6d` (clean), 2026-12-23. Read-only
 > recon: no product code changed; this pass writes only this file. First customer:
-> **agent-records-indexer** (a separate repo; ingests the Obsidian vault into Belay
+> **agent-records-indexer** (a separate repo; ingests a document corpus into Belay
 > app-owned tables).
 >
 > **Read order:** this note; `check/scope.go` (`checkScopeDecls`, `buildRoleScope`);
@@ -25,8 +25,8 @@ Owner ruling (2026-12-23), recorded in intent:
 > Tenancy should be either **agnostic in basic roles** or **extendable** to match user
 > needs; **the role name must not be the runtime kind token.**
 
-First customer: **agent-records-indexer**, a separate repo that ingests an Obsidian
-vault into Belay app-owned tables. It needs the owner predicate on **honestly named**
+First customer: **agent-records-indexer**, a separate repo that ingests a document
+corpus into Belay app-owned tables. It needs the owner predicate on **honestly named**
 agent roles (`Agent`, `Librarian`, per-agent writer roles), and the org predicate for
 a shared index. Its route split — per-agent routes, shared query routes, an Admin
 rebuild route — is already expressible and not in question. **The ask is naming
@@ -283,7 +283,7 @@ is the design that would reintroduce predicate plurality in the foreign.
 
 ## §3 First-customer requirements (agent-records-indexer)
 
-The indexer is a separate repo that ingests an Obsidian vault into Belay app-owned
+The indexer is a separate repo that ingests a document corpus into Belay app-owned
 tables. What it needs from Belay, as requirements on this RFC:
 
 1. **Owner-filtered rows under honest role names.** Roles such as `Agent`,
@@ -524,3 +524,327 @@ the storage arc's zero-C-work).
 `d6fca46` + this note; no product code, no wire change yet. First build increment:
 I1 (§6), then I2 (the clause + the rename + the claim-domain bump), then I3 (the
 check-time refusal).*
+
+---
+
+## §8 The build plan (the indexer-prerequisites arc)
+
+> **BUILD-PLANNED (agent:implementation-specialist, 2026-12-23) at `eb0bdfb`.**
+> §8 is the build plan the flash lanes execute. It follows the storage arc's §7
+> standard: file-level work lists verified at HEAD, the version-bump decision
+> pinned, per-increment gates/commits/risk registers, the dependency spine, and
+> sizing by **pin surfaces** (not LOC) — the storage §7.9 lesson, stated once
+> here and applied throughout: *every increment ran 3–6× the LOC estimate
+> because the pins are the budget.*
+>
+> **Agnosticism note (the anti-lesson, held).** The three mechanisms below are
+> consumer-agnostic by construction: the `kind` clause, the program-derived
+> binding, and the honest-role refusal hold for any adopter that needs the three
+> fixed predicates (`owner`/`org`/`admin`) over honestly-named roles. The
+> agent-records-indexer appears only as the *witness* (§3) — one adopter's
+> numbers, never a load-bearing assumption. The acceptance test is the vault
+> brief's: the design is agnostic iff a structurally different second consumer
+> (different table count, shapes, tenancy mix) is served with zero wire changes.
+> Nothing here names the owner's setup; the demo school vocabulary
+> (Student/Teacher roles, seeded rows) stays shipped demo *content*, and the
+> legacy name-derived role mapping is a compatibility shim whose end-date logic
+> is exactly I3's check-time refusal.
+
+### 8.0 Dependency spine, parallelism, pause points
+
+- **Strict order: I1 → I2 → I3.** I1 is the runtime foundation (multi-table
+  wire); I2 is the language/claim surface (kind clause + rename) — it does not
+  *code-depend* on I1 but is sequenced after so the I1 wire review stays
+  focused (the storage arc's "one review season" reasoning); I3 **does** depend
+  on I2 (the `roleKind` map + program-derived binding must exist before the
+  "no kind" refusal can fire).
+- **Parallelism within an increment:** file-level lanes are safe (single repo,
+  no concurrent *commits* — discipline §parallel-file-etiquette). I2's rename
+  is **atomic** — one increment, one commit: claim + wire + interp + both
+  children + the golden re-pin sweep land together (the storage I1 lesson; a
+  half-landed rename leaves a child verifying `owner` against a `Student`
+  token).
+- **Pause points:** after I1 (a green, releasable multi-table wire — the first
+  customer's table set is expressible), after I2 (the kind clause + rename),
+  after I3 (the honest-role refusal closes the zero-row trap). Each increment
+  is independently green; never pause mid-increment.
+- **Resume prompt per increment:** "verify `git log --oneline -1` is
+  `<increment commit>`; land `<next>`." Each increment's report names the next
+  increment's first file and its gate.
+- **The dogfood gates the arc's end:** the agent-records-indexer launches after
+  I3 — it needs multi-table (I1) + honest roles (I2) + the refusal so an
+  unmapped role refuses loudly rather than silently zero-rowing (I3). The
+  C-parity arc follows, after the indexer.
+
+### 8.1 I1 — the multi-table wire
+
+The one product-code increment of the arc: the interpreter sends N declares and
+the single-schema refusal dies. No wire/claim change — `OpDeclare` + `SchemaMeta`
+are already per-table (`internal/dbproto`), and the child's `tableSet` is already
+a map keyed by table name (`cmd/belay-db/main.go:133-175`,
+`cmd/belay-db-pg/main.go:312-359`) with declare-ONCE = re-declaration refused
+byte-identically. The whole increment is interpreter-side.
+
+**Files (exact, verified at `eb0bdfb`):**
+
+- `interp/dbcore.go` —
+  - `dbSchemaMeta` (383–436) reshapes into `buildSchemaMeta(schema *construct.RowsSchema,
+    foreignName string)` (the existing body applied to one schema) plus a new
+    `dbSchemaMetas(prog *Program, foreignName string) ([]*dbproto.SchemaMeta,
+    *belayerr.Err)` that loops `prog.RowsSchemas` in sorted name order and
+    returns N metas. The ≥2-schemas `E_FOREIGN` branch (387–397) dies.
+  - `SetDBForeign` (291–325): call `dbSchemaMetas`, pass the slice to
+    `startDBClient`, and build the **per-table** read-back map (the `for name,
+    rs := range g.prog.RowsSchemas { ...; break }` single-schema pick at
+    312–319 loses the `break` and keys by lowered table name).
+  - `dbForeignStore` (492–507): `schema string` / `secrets map[string]bool` →
+    `schemas map[string]secrecySet` (lowered table name → name + Secrecy set);
+    `decodeRow`/`decodeRows` (514–534) take the table; `wrapSecretReadback`
+    (542–554) is unchanged (it already takes `schema`+`secrets` params — the
+    caller now resolves them per table).
+  - `startDBClient` (995–1234): signature `schema *dbproto.SchemaMeta` →
+    `schemas []*dbproto.SchemaMeta`; the declare send (1224–1232) loops N;
+    the `decl.Plain && schemaHasSecretField(schema) && seal.Key == ""` backstop
+    (1059) becomes `decl.Plain && anySchemaHasSecretField(schemas) && seal.Key
+    == ""` (the disjunction over tables).
+- `interp/db_multischema_test.go` — **flip** `TestMultiSchemaForeignRunIsRefused`
+  into `TestMultiSchemaForeignRunDeclaresBoth`: a two-schema program + a mapped
+  foreign starts, both tables declare, the registry holds both names. Add
+  `TestMultiSchemaRedeclareRefused` (a second declare of the SAME table is
+  refused byte-identically — `dbproto.ErrorRedeclaredTable`).
+- `interp/dbcore_test.go` — a two-table declare/CRUD round-trip (insert/select/
+  update across both tables on one child).
+- `cmd/belay-db/main_test.go` + `cmd/belay-db-pg/main_test.go` — a two-table
+  declare/CRUD + re-declare-refusal test (the child-side face).
+- `cmd/belay-db-pg/parity_test.go` — a two-table parity cell (drive both
+  children through two declares + the CRUD sequence, assert byte-identical
+  responses). **Recommended, cheap** (shared `dbproto`, ~20 lines); the wire is
+  proven by the SQLite child, the cell pins the shared declare path.
+- `docs/agent/blocks/db.md` — the "one declare per child" fact (and the
+  "multi-table wire surface is a future extension" note) flips to N declares.
+
+**Gates:** `go build ./...`; `go test -count=1 -timeout 30m ./...` (full suite —
+`interp/` and both children are shared surface); `go vet ./...`;
+`go run ./cmd/belay test` (169/169 — no verdict change; I1 is a re-pin not a
+re-verdict, and it adds no fixture).
+
+**Commit:** `db: the multi-table wire lands — N declares per child, per-table read-back secrecy, the single-schema refusal dies`
+
+**Risk register:** (a) a half-landed per-table read-back — a `Secret<String>`
+field on table B echoed plaintext on table A (the `schema`/`secrets` pick is
+single-schema today and must become per-table) — caught by a new two-table
+Secret read-back test (declare `Notes{title: Secret<String>}` + `Salaries{
+amount: Int}`, insert a Secret into Notes, read back Salaries, assert no-echo,
+then read back Notes and assert the wrap fires); (b) declare ordering — a CRUD
+op on table B before its declare — caught by the existing child
+undeclared-table refusal plus the two-table test; (c) the `plain`+secret
+backstop fires per-schema instead of disjunction — caught by a two-schema test
+where only one schema is secret-bearing under `plain` (must still demand the
+key).
+
+### 8.2 I2 — the kind clause + the rename (A+C paired, rulings Q1/Q2)
+
+**The version-bump decision (pinned): claim domain `scope/v2` → `scope/v3`,
+wire `Scope.Version` 2 → 3 in lockstep.** The kind-token rename
+(`Admin`→`admin`, `Student`→`owner`, `Org`→`org`) changes the canonical
+`kind`/`scope_id` *values* and the per-kind required-field rules in
+`ScopeClaim.Canonical`, so every MAC changes. Storage §11.3's ruling applies
+verbatim: an explicit, nameable version is what makes the fail-closed ruling
+enforceable — children refuse `scope/v2` claims; "the MAC field list IS the
+version" is implicit and uncheckable, refused. No dual-accept. The wire
+lockstep: v1=plain local, v2=MAC'd `scope/v2` (dies), v3=MAC'd `scope/v3`; the
+children's `sc.Version >= 2` gates (`cmd/belay-db/main.go:659`,
+`cmd/belay-db-pg/main.go:818`) and the `verifyScope`/`scopeWhere` liveness
+gates already treat ≥2 uniformly, so the only literal version constant to move
+is `scopeToWire`'s `Version: 2` (`interp/dbcore.go:897`) → 3. The child refuses
+a `scope/v2` claim two ways — the rebuilt claim's kind token fails `Canonical`'s
+new switch ("unknown kind `Student`"), and the MAC fails over the bumped domain.
+
+**Files (exact, verified at `eb0bdfb`):**
+
+- `syntax/ast.go:186–190` — `ScopeDecl` gains `Kind string` (the declared kind
+  token, `""` when absent).
+- `syntax/parse.go:745–772` — `parseScope` accepts the optional `kind TOKEN`
+  after `for ROLE` (and positionally on a no-`for` scope; the checker refuses
+  that).
+- `construct/scope.go:23–32` — `ScopeInfo` gains `Kind string`; `collectScopes`
+  (46–50) carries `Kind: x.Kind`. Add `buildRoleKind(scopes map[string]
+  *ScopeInfo) map[string]string` (the `buildRoleScope` twin at 168–185),
+  exposed as `BuildRoleKind`.
+- `construct/program.go:233` / `construct/load.go:60` — the `Scopes` map
+  already carries `ScopeInfo`; no structural change beyond the `Kind` field.
+- `check/aliases.go:94–96` — delegate `buildRoleKind` to construct.
+- `check/check.go:253` + the checker fields at 468–469 — add `roleKind
+  map[string]string` built from `buildRoleKind(scopes)`.
+- `check/scope.go:217–258` — `checkScopeDecls` validates the kind token against
+  the closed set `{owner, org, admin}`; a non-member is `E_TYPE` naming the set
+  (same shape as the existing `"scope ..."` errors); `kind` on a legacy
+  no-`for` scope is `E_TYPE` (no role edge to bind). Add the closed-set
+  constant beside `knownDBEngines`.
+- `fmt/fmt.go:238–244` — `formatScope` emits ` kind <token>` when `Kind != ""`.
+- `interp/program.go:57–68` — `Program` gains `RoleKinds map[string]string`
+  (role → declared kind); `LoadProgram` (148–165) lowers `cp.Scopes` into it
+  (the storage arc's `RowsSchemas` pattern).
+- `interp/gym.go:346–358` — `scopeNameForRole` **dies**; `scopeFromPrincipal`
+  (460–475) reads the declared kind via `g.roleKind(p.Role)` with a
+  `legacyRoleKind` fallback (`Student`→`owner`, `Teacher`→`org`, `Admin`→
+  `admin`, else `""`). `System` is no longer returned as a token — it was never
+  in `Canonical`'s closed set, so a `System` role already answered zero rows;
+  `System`→`""` is behavior-preserving (see §8.5 flag).
+- `interp/rowstore.go:131–146` — `scopeVisible` switches `admin`/`owner`/`org`.
+- `interp/dbcore.go:867–907` — `scopeToWire` `Version: 2` → `3` (897);
+  `ScopeID: sv.Scope` stays (now the kind token).
+- `authcore/claim.go:71` — `ScopeDomain = "scope/v2"` → `"scope/v3"`;
+  `Canonical` switch (158–172) → `case "admin", "owner", "org"` with `owner`→
+  requires non-empty owner, `org`→ requires non-empty org; the header comment
+  (15–24) updates.
+- `internal/dbproto/dbproto.go:94–104` + the `Scope` comment — the v3 narrative.
+- `cmd/belay-db/main.go:765–785` + `cmd/belay-db-pg/main.go:942–961` —
+  `scopeWhere` switches `admin`/`owner`/`org`; the `verifyScope` prose
+  ("v2 claim", `main.go:648–649, 662–663`, the pg twin) → "MAC'd claim".
+- `cmd/belay/datatier.go:272` — the stale "scope/v1 MAC verified" banner → v3.
+
+**Pin surfaces (THE budget — the storage §7.9 lesson):**
+
+- `authcore/claim_test.go` — the `scope/v2` golden (line 79 `kind:7:Student…`)
+  → `scope/v3` + `kind:5:owner`; the `scope/v1`-refusal test (227–233) →
+  `scope/v2`-refusal; the field-order test (191+); **add** a dual-accept case
+  (a `Student`-spelled claim fails `Canonical`/`VerifyScopeMAC`).
+- `interp` — `scratchdb_test.go` (44, 155), `scope_test.go`, `dbcore_test.go`
+  (189), `aggregate_test.go` (indirect via `scopeFromPrincipal`): the
+  `ScopeValue{Scope:"Student"}` literals → `"owner"` (etc.). `identity_test.go`
+  (banner `Org(sch1)` at 112) and `m37_test.go` (`evidenceScope` `Org(sch1)`)
+  are **scope names, not kind tokens** — VERIFY, expected unchanged.
+- `cmd/belay-db/main_test.go` (637, 979: `Kind:"Student"`→`"owner"`,
+  `Version:2`→`3`), `cmd/belay-db-pg/main_test.go` (467, 583, 591),
+  `cmd/belay-db-pg/parity_test.go` (743).
+- `syntax/parse_test.go` (50, 54, 1033, 1037) + `check/scope_test.go` (new kind
+  clause tests: accepted; unknown token refused; `kind` on no-`for` refused).
+- `fmt/fmt_test.go` — a format→parse→format round-trip pin for the `kind`
+  clause.
+- **Corpus:** no re-pin expected — the rename is behavior-preserving at the
+  corpus level (rows still render `owner`/`org`, unchanged since the storage
+  arc's `school`→`org` rename; the kind token is internal to predicate
+  selection and never appears in a program-visible value). **New fixtures:**
+  `kind_clause_ok.belay` (a `kind owner`/`kind org`/`kind admin` declaration,
+  check-green) and `kind_unknown_token.belay` (an unknown kind token → `E_TYPE`
+  refusal). Count 169 → 171; `README.md` + `docs/agent/blocks/gates.md` +
+  `sitegen/skill.go` update in the same commit (all three are pinned by
+  `cmd/belay/corpus_count_pin_test.go`).
+- **Docs:** `docs/GRAMMAR.md` — the kind list at 4909 **and the surrounding
+  stale claim section** (see the §8.5 flag: 4896–4922, 4967, 4994, 5039, 5112
+  still document `scope/v1` + `school` + `Student/Admin/School`); the
+  scope-decl examples (3345, 3357, 3511–3513, 5209) gain the `kind` clause.
+  `docs/agent/blocks/db.md` + `docs/agent/blocks/checker.md` — the scope-belt
+  kind tokens.
+
+**Gates:** full suite (`authcore/`, `check/`, `interp/`, both children are
+shared surface); `go run ./cmd/belay test` (171/171 after the count update);
+diagnostics-then-refs regen is **not** required (no new E-code — `E_TYPE`
+only).
+
+**Commit:** `check: the kind clause and the owner/org/admin rename — declared kind on the role→scope edge, claim domain scope/v3, program-derived binding`
+
+**Risk register:** (a) a half-landed rename (a child verifying `owner` against
+a `Student` token, or a claim golden left on `scope/v2`) — caught by the
+`authcore/claim_test.go` goldens + the two child `scopeWhere` pins + the
+atomic-increment rule; (b) dual-accept (a child still accepting `Student`) —
+caught by the new claim_test.go case asserting a `Student`-spelled claim fails
+`Canonical`/`VerifyScopeMAC`; (c) the legacy fallback drops `System` silently —
+caught by an explicit note + the `scopeFromPrincipal` unit (System→"" zero rows,
+unchanged); (d) the formatter drops the `kind` clause — caught by the fmt
+round-trip pin.
+
+**The C-tier parity cell (ruling Q4).** The `kind` clause is AST/checker state;
+the C backend skips `ScopeDecl` (`backend/channels.go:169`) and speaks no
+dbproto, so the compiled tier has no kind token and no scoped db ops. **Zero C
+work in I2.** The parity cell — the compiled tier's db surface (a C dbproto
+client, MAC'd claims, the declare channel, the sealing via vendored crypto) — is
+the C-parity arc, sequenced **after the indexer**. Recorded here, not closed.
+
+### 8.3 I3 — the honest-role refusal (ruling Q3)
+
+**The diagnostic design (pinned): `E_TYPE` via `belayerr.IdentityType`** — the
+same family as `checkScopeDecls`'s existing scope-defect refusals, so no new
+E-code and no diagnostics/refs regen. Message shape: `` scope `X` is for role
+`R`, which has no kind binding and no legacy mapping; a db scope over this role
+would answer zero rows `` with hints naming the repair (`` declare the kind:
+scope X(id: Int) for R kind owner|org|admin ``) and the legacy exemption
+(`` legacy roles Student/Teacher/Admin keep their name-derived mapping ``).
+
+**Files (exact, verified at `eb0bdfb`):**
+
+- `check/scope.go` — the refusal fires at the **db-scope derivation point** (the
+  place a `Principal<R>` resolves to a `DbScope`: `scopeForRoles` 1061–1080 /
+  `scopeKeyForRoles` 605–618 / the db-head dispatch), which is the only point
+  "db-reaching" is knowable: role R has a scope, `c.roleKind[R] == ""`, and
+  `!legacyRoleKind(R)` → `E_TYPE`. A `legacyRoleKind` helper (`Student`/
+  `Teacher`/`Admin`) lives beside it. `checkScopeDecls` already refuses
+  `kind`-on-no-`for` (I2) and one-scope-per-role (unchanged).
+- `check/scope_test.go` — `role Agent` + `scope AgentRows(id: Int) for Agent` +
+  a db-reaching fn → `E_TYPE`; `role Student` + `scope S(id: Int) for Student`
+  (no `kind`) → accepted (the legacy exemption).
+- `testdata/redteam/kind_unbound_role.belay` — a new corpus fixture (honest
+  role, scope, no `kind`, reaches a db scope → check refusal). Count 171 → 172;
+  the three-surface count pin updates in the same commit.
+- `docs/agent/blocks/checker.md` + `docs/GRAMMAR.md` (the kind-clause section) —
+  the new refusal.
+
+**Gates:** full suite (`check/` is shared surface); `go run ./cmd/belay test`
+(172/172).
+
+**Commit:** `check: the honest-role refusal — a db-reaching role with a scope but no kind binding refuses at check time`
+
+**Risk register:** (a) the refusal over-fires (a legacy role or a declared kind
+wrongly refused) — caught by the legacy-acceptance test + the I2
+`kind_clause_ok` fixture staying green; (b) the refusal under-fires (an honest
+role with no `kind` slips through to zero rows) — caught by the
+`kind_unbound_role` fixture; (c) the "db-reaching" gate is too narrow (a role's
+scope reached indirectly — through a helper fn, not the direct verb) — caught by
+a fixture that reaches the db through a call chain.
+
+### 8.4 Definition of done (the arc)
+
+- I1+I2+I3 landed on the design branch, each green: build, full suite (30m),
+  vet, corpus (172/172), sitegen.
+- The multi-table wire: N declares per child, per-table read-back secrecy, the
+  single-schema refusal dead; the two-table child test + parity cell green.
+- The kind clause: `scope X(...) for R kind owner|org|admin` parses, checks,
+  formats, and reaches the wire; the claim domain is `scope/v3` with wire
+  `Version` 3 in lockstep; `scope/v2` claims fail closed.
+- Program-derived binding: `scopeNameForRole`'s switch is dead; the interpreter
+  reads the declared `ScopeDecl`s (`RoleKinds`), with the legacy fallback as the
+  compatibility shim.
+- The honest-role refusal: a db-reaching role with a scope, no `kind`, and no
+  legacy mapping refuses `E_TYPE` at check; legacy `Student`/`Teacher`/`Admin`
+  keep name-derived mapping.
+- The corpus re-pinned + recounted (169 → 172) in `README.md` +
+  `docs/agent/blocks/gates.md` + `sitegen/skill.go` (the three pinned surfaces).
+- `db.md`, `checker.md`, `GRAMMAR.md` (kind clause + the claim section) updated
+  in the increments that touched them.
+- The C-parity cell is **recorded** (kind clause is AST-only in C; the C
+  db-parity arc is sequenced after the indexer).
+
+### 8.5 Sizing (calibrated against the storage arc's honest actuals)
+
+| increment | LOC band | lanes | step budget | the pin surfaces that ARE the budget |
+|---|---|---|---|---|
+| I1 | 250–450 | 1 | 60–110 | flip `db_multischema_test.go`; two-table declare/CRUD + re-declare tests (interp + both children); the parity cell; `db.md` |
+| I2 | 600–900 | 3–4 | 250–400 | `claim_test.go` goldens (scope/v3); 2 child `scopeWhere` + parity + datatier pins; the `ScopeValue` re-pins across interp tests; 2 new corpus fixtures + three-surface count pin; the GRAMMAR claim section (incl. the pre-existing `scope/v1` drift); the fmt round-trip |
+| I3 | 150–300 | 1 | 50–90 | `check/scope_test.go` acceptance + refusal; 1 new fixture + count pin; `checker.md` + GRAMMAR |
+
+Total ~1,000–1,650 LOC, ~5–6 lane-increments. I2 is the arc's mass — the atomic
+rename fanned across claim/wire/interp/both-children plus the golden re-pin
+sweep — mirroring storage I1's 4-lane/700-step actual but smaller (no C
+attribute rename, no org *column* rename: only the kind *token*, which is
+internal to predicate selection and never program-visible, so the corpus
+re-pin sweep the storage org-rename needed is **not** expected here).
+
+**The `System` flag (for the owner, non-blocking).** Today `scopeNameForRole`
+returns `"System"` for a `System` role (`gym.go:354–355`), a token that was
+never in `Canonical`'s closed set — so `System` always answered zero rows. I2
+deletes the function; this plan's `legacyRoleKind` maps `Student`/`Teacher`/
+`Admin` and leaves `System`→`""`, which is behavior-preserving. If the owner
+wants `System` to keep a distinct ghost token for the `shared` scheduling work
+(storage §8 ruling 3, sequenced later), that is a one-line decision in I2 —
+flagged, not silently decided.
