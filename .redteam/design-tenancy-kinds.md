@@ -1,6 +1,6 @@
 # Design — tenancy kinds: agnostic or extensible (RFC)
 
-> **STATUS: PROPOSED RFC — NOT SCHEDULED; NO RULING BEYOND THE OWNER DIRECTION IN §0.**
+> **STATUS: RESOLVED (owner, 2026-12-23) — the indexer-prerequisites arc; increments below; NOT YET BUILT.**
 > Written at `2c13b14dd53dafa42b3988e212073bf24114aa6d` (clean), 2026-12-23. Read-only
 > recon: no product code changed; this pass writes only this file. First customer:
 > **agent-records-indexer** (a separate repo; ingests the Obsidian vault into Belay
@@ -358,42 +358,169 @@ where a new clause is added.
 
 ---
 
-## §5 Open questions
+## §5 Open questions — RESOLVED (owner, 2026-12-23)
 
-1. **Token names for the first customer.** Ship A with the existing closed tokens
-   (`kind Student`/`kind Org`), or pair it with C's rename (`kind owner`/`kind org`/
-   `kind admin`, clean wire bump, fail-closed on old spelling)? Recommendation: A with
-   existing tokens if the owner wants zero wire churn now; pair C if the indexer's
-   declarations will be public-facing. The clause syntax is identical either way.
-2. **Where the runtime reads the declared binding.** Today `scopeNameForRole` is a
-   package-level switch in `interp/gym.go` (`scopeFromPrincipal` line 468 is its only
-   caller). The parsed/checked role→kind table must be threaded to the `Gym` (and any
-   other tier that builds a `ScopeValue` — grep shows `interp/gym.go:467` is the sole
-   `ScopeValue` construction at HEAD). Decide whether the checker exposes the table on
-   its result or the interpreter re-derives it from the `ScopeDecl`s; avoid a second
-   source of truth.
-3. **Undeclared honest roles.** With the clause optional, `role Agent` +
-   `scope ... for Agent` still checks and still means zero rows (current behavior).
-   Keep that legacy fallback (backwards compatibility) or refuse a db-reaching program
-   whose role has no kind bound and no legacy mapping? Recommendation: keep A minimal
-   (fallback unchanged) and add a diagnostic only if the owner wants the trap closed;
-   note that changing it touches `check/scope.go` beyond the clause.
-4. **Compiled-tier parity.** The compiled tier must parse the clause (checker accepts
-   it) but db scoped claims appear to be minted only through the interpreter path
-   (`interp/dbcore.go:867-901`). Confirm whether the C tier serves db scopes at all; if
-   yes, the declared table must be emitted with the program; if no, record the parity
-   cell as "clause is AST-only in C" until the db surface reaches C.
-5. **One-scope-per-role.** Does A keep M36's one-scope-per-role rule untouched (yes in
-   this RFC), or does the first customer eventually need a role with two data views
-   (owner + shared)? A second view would be a second `scope ... for Agent kind ...`;
-   relaxing the rule is a separate design and not required by the indexer's stated ask.
-6. **`shared` and `System`.** Does the scheduled `shared` kind (storage §8 ruling 3)
-   enter the closed set as a fourth token under the same clause, and is `System`
-   removed from `scopeNameForRole` (it cannot canonicalize a claim today,
-   `claim.go:158-159`)? Both are follow-ups, not prerequisites for A.
+1. **Token names for the first customer — RESOLVED: PAIR C.** The kind clause ships
+   with **renamed tokens**: `kind owner` / `kind org` / `kind admin` (A+C paired, as
+   §2's recommendation anticipated). Clean wire bump, **fail-closed on the old
+   spelling, no dual-accept** — the storage §1 ruling 4 precedent. This fixes both
+   `Student`-for-owner and the stale `GRAMMAR.md:4909` list in the same pass. The
+   no-users window applies: no backwards-compatibility burden. `shared` joins when
+   its storage-§8 scheduling arrives; it is not a fourth token today.
+2. **Where the runtime reads the declared binding — RESOLVED: DERIVED FROM THE
+   PROGRAM.** The interpreter reads the declared `ScopeDecl`s (the same pattern the
+   storage arc used for `RowsSchemas`/`dbTableName`) — **no new checker channel, no
+   second source of truth**. The parsed/checked table is not threaded separately; the
+   program's own declarations are the table, so the two sources cannot disagree.
+3. **Undeclared honest roles — RESOLVED: the ZERO-ROW TRAP CLOSES.** A db-reaching
+   program whose role has a scope but **no kind binding and no legacy name-derived
+   mapping refuses at CHECK time**. Legacy `Student`/`Teacher`/`Admin` keep their
+   name-derived mapping (the absent-clause fallback is bit-identical to today, §2's
+   semantics). `System` remains a ghost — handled with the `shared` scheduling
+   (storage §8), not by this arc.
+4. **Compiled-tier parity — RESOLVED as a DIRECTION RULING: the compiled tier MUST
+   REACH PARITY WITH THE GO INTERPRETER.** That is a major future arc — a dbproto
+   client in C, MAC'd v2 claims, the declare channel, the sealing via vendored
+   crypto — larger than the storage arc's C work (which was zero). It gets **its own
+   design pass** and is **sequenced AFTER the indexer**. For this RFC, the clause is
+   AST/checker state in C until the db surface reaches C.
+5. **One-scope-per-role — RESOLVED: unchanged.** M36's rule stands (§1.3); a second
+   data view per role stays a separate design.
+6. **`shared` and `System` — RESOLVED: later for both.** Neither enters this arc;
+   both ride the shared scheduling (storage §8 ruling 3) named in Q3/Q1.
+
+**Sequencing ruled:** the indexer-prerequisites arc (I1 the multi-table wire
+extension, I2 the kind clause, I3 the honest-role refusal) → the
+agent-records-indexer (the dogfood proof, the public feedback vehicle) → the
+C-parity arc.
 
 ---
 
-*End of RFC. Written at `2c13b14`; no product code, no wire change. First increment if
-accepted: parser + AST field + checker validation + one pinned diagnostic, then the
-runtime table read.*
+## §6 The multi-table wire extension (increment I1 of the indexer-prerequisites arc)
+
+**Ruling shape:** the owner assessed the multi-table blocker as large; the storage
+arc already built most of it. What remains is mostly the interpreter sending N
+declares and the single-schema refusal dying. All facts below verified at HEAD
+(`d6fca46` on the RFC branch; code identical to `2c13b14` — the RFC commit touched
+only this note).
+
+**Today's refusal.** `dbSchemaMeta` (`interp/dbcore.go:379-397`) builds exactly ONE
+`dbproto.SchemaMeta`: it loops `prog.RowsSchemas` and refuses **two or more** schemas
+with a loud `E_FOREIGN` startup failure ("the db foreign takes one declare per
+child"), naming every declared schema in the house sorted order. The pinned
+refusal lives in `interp/db_multischema_test.go` (`TestMultiSchemaForeignRunIsRefused`).
+
+**The reshape.**
+
+- **Per-schema metadata.** `dbSchemaMeta(prog, foreignName)` reshapes to
+  `buildSchemaMeta(schema)` per schema: the same body (the lowered table name, the
+  4-tag field vocabulary, the `Secret<String>`-only secrecy mapping) applied to each
+  declared `RowsSchema`, yielding one `SchemaMeta` per table instead of one per
+  program.
+- **N declares on the stream.** `startDBClient` (`interp/dbcore.go:~1200-1231`)
+  already sends the `OpDeclare` after the `health` handshake. It now sends **N
+  `OpDeclare`s** — one per schema — in the same position. The declare op rides the
+  MAC'd op stream like every other op, so N ops on the stream are fine; no new op,
+  no wire version change.
+- **The refusal dies.** The ≥2-schemas `E_FOREIGN` branch is deleted; multi-schema
+  foreign runs become **legal**. The per-field vocabulary refusals stay per table
+  (an illegal field names its table).
+
+**The child: declare-ONCE becomes declare-PER-TABLE.** `tableSet`
+(`cmd/belay-db/main.go:123-175`) is already a **map** (`secrets:
+map[string][]string`); the registry is a declared-name allowlist, not a single
+table. The rule reshapes, not the structure:
+
+- The **first declare of a table registers** it (create-EMPTY, storage I5 —
+  unchanged).
+- A **second declare of the SAME table is refused byte-identically** to today's
+  declare-ONCE refusal (`tableSet.declare` returns false on a re-registered name;
+  the refusal text is unchanged).
+- **Different tables are fine** — N declares of N distinct names all succeed.
+- The **fields-key rule (I7) evaluates per table's secrecy set**:
+  `DBEngineNeedsFieldKey` (`interp/dbcore.go`) already iterates every schema's
+  `Secrecy` map; it becomes the disjunction over tables — any declared `Secret<String>`
+  field anywhere still forces the key. The child-side half
+  (`schemaHasSecretField`) is per-`SchemaMeta` already.
+
+**Already built by the storage arc (verified, no work).**
+
+- **The table selector is MAC-bound per request** — every request carries `Table`
+  (`interp/dbcore.go:586-728`: `OpRow`/`OpRows`/`OpCount`/`OpRowsFor`/`OpCountFor`/
+  `OpRowsSince`/the `_for` verbs all carry the table), and the attested tier's
+  ScopeClaim covers the selector, so a scope token minted for one table cannot be
+  replayed on another (storage I1).
+- **The verbs resolve per-handle** — the gym's `dbTableFor` resolves the table per
+  verb (`interp/gym.go:991-1119`), and its ambiguity refusal (two schemas matching
+  a verb's selector → refuse, never a silent pick) landed at the verbs in storage
+  I2/I3. With N tables declared, `Notes.scoped(p)` resolves to `Notes` unambiguously;
+  an ambiguous selector still refuses loudly.
+- **ScratchDB already materializes plural shapes** (storage I3) — the interpreter's
+  in-memory tier needs no change for a second table.
+- **Sealing composes with zero dbseal change** — the blob seal is **already
+  per-table** under the same db key (`dbseal.Seal`/`Mode.StoreRow` take `table` and
+  bind it into the blob AAD, `internal/dbseal/dbseal.go:330-359`), and the field
+  envelopes already bind **`table.field` AAD** (`fieldAAD(table, field)`,
+  `dbseal.go:511-512`). Two tables under one child = two AAD namespaces under one
+  key; nothing to design here.
+
+**The `foreignName` parameter question.** `dbSchemaMeta`'s `foreignName` today only
+names the failing foreign in the refusal. After the reshape it stays exactly that:
+a per-schema failure still names the one foreign child; the declare's `Table` is
+the **schema's lowered name per table** (`strings.ToLower(rows.Name)`, the
+identical derivation the single-schema path uses) — no renaming, no collision rule
+beyond the child's existing per-table registry.
+
+**Tests.**
+
+- **Flip** `interp/db_multischema_test.go`: the refusal pin becomes the **positive
+  multi-schema pin** — a two-schema program + a foreign db starts, both tables
+  declare, the registry holds both names.
+- A **two-table declare/CRUD child test**: insert/select/update across both tables
+  on one child; re-declare of the same table still refused byte-identically.
+- Parity (Postgres) **optional** for I1: the SQLite child proves the wire; the
+  Postgres twin's parameterization already landed and rides the same declare op.
+
+---
+
+## §7 The increment chain (ruled sequencing)
+
+The indexer-prerequisites arc precedes the agent-records-indexer; the C-parity arc
+follows it. Three increments:
+
+- **I1 — the multi-table wire extension.** Designed in §6. The one product-code
+  increment of the arc (interp sends N declares; the child's per-table registry is
+  already a map; the refusal dies; sealing composes as-is).
+- **I2 — the kind clause + the rename** (A+C paired, §5 Q1): the declared
+  `kind owner/org/admin` clause on the role→scope edge, carried from the program's
+  `ScopeDecl`s (program-derived, §5 Q2), with the clean claim-domain bump.
+  **Version-bump question:** renaming the kind token strings changes the **MAC
+  inputs** (the kind tokens ride the claim's MAC; `ScopeClaim.Canonical`'s
+  per-kind field rules change too). This is the **same shape as the storage arc's
+  §11.3 decision** (the rename under the MAC); the **clean-bump ruling applies:
+  bump the claim domain (`scope/v2` → `scope/v3`), fail-closed on the old
+  spelling, no dual-accept** — the no-users window decides it.
+  **Documentation drift rides I2:** the stale `docs/GRAMMAR.md:4909` kind list
+  (`Admin`/`Student`/`School`, pre-rename spelling) is **NOT fixed now** — it
+  changes to `owner/org/admin` in the same increment as the rename; fixing it
+  separately would restate a list I2 immediately rewrites.
+- **I3 — the honest-role refusal** (§5 Q3): the check-time diagnostic for a
+  db-reaching program whose role has a scope but no kind binding and no legacy
+  name-derived mapping. The zero-row trap closes at CHECK time; legacy
+  `Student`/`Teacher`/`Admin` mappings are untouched.
+
+**Sequencing:** I1 → I2 → I3 → **the agent-records-indexer** (the dogfood proof,
+the public feedback vehicle) → **the C-parity arc** (§5 Q4: compiled tier reaches
+parity with the Go interpreter — a dbproto client in C, MAC'd v2 claims, the
+declare channel, the sealing via vendored crypto; its own design pass, larger than
+the storage arc's zero-C-work).
+
+`shared` and `System` ride the storage-§8 shared scheduling, outside this chain
+(§5 Q6). One-scope-per-role (M36) unchanged throughout (§5 Q5).
+
+---
+
+*End of RFC — resolved. Written at `2c13b14`, resolved on the RFC branch at
+`d6fca46` + this note; no product code, no wire change yet. First build increment:
+I1 (§6), then I2 (the clause + the rename + the claim-domain bump), then I3 (the
+check-time refusal).*
