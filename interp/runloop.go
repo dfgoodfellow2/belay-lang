@@ -364,7 +364,7 @@ func (in *Interp) runloopInvariant(rl *RunloopInfo, state Value, ev RawLoopEvent
 func (in *Interp) runloopFinish(loop LoopID, rl *RunloopInfo, out *LoopOutcome, drained int) {
 	in.settleChildren(loop, rl.Capacity, rl.Line, rl.Col)
 	out.Drained = drained
-	out.Settled = len(in.gym.childrenOf(loop))
+	out.Settled = len(in.childrenOf(loop))
 }
 
 // runloopInit invokes the loop's init (pure — no Principal, no fuel reset of

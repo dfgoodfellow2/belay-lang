@@ -41,22 +41,22 @@ fn main(spawner: SpawnCapability) -> Int
 		t.Fatalf("main-level spawn: %s", err.Error())
 	}
 
-	if len(gym.tasks) != 2 {
-		t.Fatalf("tasks = %d, want 2", len(gym.tasks))
+	if len(in.tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2", len(in.tasks))
 	}
-	if gym.tasks[0].owner == nil || gym.tasks[0].owner.Name != "orders" {
-		t.Fatalf("loop spawn owner = %v, want orders", gym.tasks[0].owner)
+	if in.tasks[0].owner == nil || in.tasks[0].owner.Name != "orders" {
+		t.Fatalf("loop spawn owner = %v, want orders", in.tasks[0].owner)
 	}
-	if gym.tasks[1].owner != nil {
-		t.Fatalf("main-level spawn owner = %v, want nil", gym.tasks[1].owner)
+	if in.tasks[1].owner != nil {
+		t.Fatalf("main-level spawn owner = %v, want nil", in.tasks[1].owner)
 	}
 
 	// The tag is metadata only: it is not a program value, and normal program
 	// behavior does not read it.
-	if got := gym.childrenOf(LoopID{Name: "orders"}); len(got) != 1 || got[0] != gym.tasks[0] {
+	if got := in.childrenOf(LoopID{Name: "orders"}); len(got) != 1 || got[0] != in.tasks[0] {
 		t.Fatalf("childrenOf(orders) = %v, want just the tagged task", got)
 	}
-	if got := gym.childrenOf(LoopID{Name: "billing"}); len(got) != 0 {
+	if got := in.childrenOf(LoopID{Name: "billing"}); len(got) != 0 {
 		t.Fatalf("childrenOf(billing) = %v, want empty", got)
 	}
 }
@@ -82,10 +82,10 @@ fn main(spawner: SpawnCapability) -> Int
 	if _, err := in.RunEntry(); err != nil {
 		t.Fatalf("run: %s", err.Error())
 	}
-	if len(gym.tasks) != 2 {
-		t.Fatalf("tasks = %d, want main + worker", len(gym.tasks))
+	if len(in.tasks) != 2 {
+		t.Fatalf("tasks = %d, want main + worker", len(in.tasks))
 	}
-	for _, task := range gym.tasks {
+	for _, task := range in.tasks {
 		if task.owner != nil {
 			t.Fatalf("task %q owner = %v, want nil outside a runloop", task.name, task.owner)
 		}
@@ -136,21 +136,21 @@ fn main(spawner: SpawnCapability) -> Int
 	}
 	restore()
 
-	if got := gym.childrenOf(orders); len(got) != 1 || got[0].name != "parent" {
+	if got := in.childrenOf(orders); len(got) != 1 || got[0].name != "parent" {
 		t.Fatalf("childrenOf(orders) before settle = %v, want just parent", got)
 	}
-	if gym.childrenSettled(orders) {
+	if in.childrenSettled(orders) {
 		t.Fatal("childrenSettled(orders) = true before the parent ran")
 	}
 
 	if err := in.settleChildren(orders, settleBudget, 1, 1); err != nil {
 		t.Fatalf("settleChildren(orders): %s", err.Error())
 	}
-	if !gym.childrenSettled(orders) {
+	if !in.childrenSettled(orders) {
 		t.Fatal("childrenSettled(orders) = false after settleChildren")
 	}
 
-	children := gym.childrenOf(orders)
+	children := in.childrenOf(orders)
 	if len(children) != 2 {
 		t.Fatalf("childrenOf(orders) after settle = %d tasks, want parent + transitive leaf", len(children))
 	}
@@ -165,7 +165,7 @@ fn main(spawner: SpawnCapability) -> Int
 	if children[0].name != "parent" || children[1].name != "leaf" {
 		t.Fatalf("childrenOf order = %q,%q, want creation order parent,leaf", children[0].name, children[1].name)
 	}
-	if got := gym.childrenOf(billing); len(got) != 1 || got[0].name != "worker" {
+	if got := in.childrenOf(billing); len(got) != 1 || got[0].name != "worker" {
 		t.Fatalf("childrenOf(billing) = %v, want just worker", got)
 	}
 }

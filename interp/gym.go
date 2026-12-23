@@ -7,6 +7,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/belay-lang/belay/construct"
@@ -53,8 +55,13 @@ type Gym struct {
 	// gym tier's time.now advance it. The value a program observes is
 	// demoEpoch + (reqSteps + obsSteps)·step, byte-identical to the pre-split
 	// single counter; the split changes only which counter the authority reads.
-	reqSteps int64 // harness request steps (expiry authority)
-	obsSteps int64 // program clock observations (presented to the program)
+	//
+	// reqSteps is an ATOMIC counter (the I2 cutover): the adapter advances it
+	// per request while concurrent bodies read it through nowMillis (session
+	// TTL checks, the freshness window), so the expiry authority's one write
+	// per request must never race a body's read.
+	reqSteps atomic.Int64 // harness request steps (expiry authority)
+	obsSteps int64        // program clock observations (presented to the program)
 
 	// principalNext is the next harness-bound principal handle. Handle 0 is
 	// Guest and is never minted, so the first mint is h=1 — exactly the C
@@ -98,30 +105,46 @@ type Gym struct {
 	regionNext uint32
 
 	// M28a: the deterministic scheduler's data. prog is the run's program, so
-	// `spawn` can resolve a task name to its function; the interpreter is NOT
-	// stored here — the M28a split ("state in the gym, control in the
-	// interpreter") is complete as of the concurrency arc's I1: the running
-	// *Interp is threaded through every Capability.Call, so a spawned task
-	// pumps through the interpreter that spawned it, never a shared
-	// back-pointer (the B1 fix). tasks is the task table in creation order
-	// (tasks[0] is the main task once RunEntry starts; a task id is index+1),
-	// ready is the FIFO of UNSTARTED task ids, and sched is the scheduler's
-	// own seeded stream.
+	// a db scope can resolve a role's declared kind. The task table itself is
+	// NOT stored here: as of the concurrency arc's I2 cutover the M28a split
+	// ("state in the gym, control in the interpreter") is complete on both
+	// halves — the running *Interp is threaded through every Capability.Call
+	// (I1, the B1 fix) AND owns its run's task table, ready queue, and seeded
+	// pick stream (I2). A serve's concurrent requests therefore share no
+	// per-run scheduler state: a request's appends, its picks, and its
+	// end-of-run crash scan touch only its own Interp's table, never another
+	// request's tasks.
 	//
-	// sched is deliberately a SEPARATE rand from g.rng: the program's
-	// `random.next` observations must not shift the schedule, and scheduling
-	// must not shift the program's random stream. Same program + same seed
-	// therefore always picks the same task order, and the same seed also fixes
-	// what the program sees from `random`.
-	prog  *Program
-	tasks []*taskState
-	ready []int64
-	sched *rand.Rand
+	// The gym's seed still feeds each run's scheduler stream: every Interp
+	// derives its own seeded pick rand from it (interp.New), so scheduling
+	// stays deterministic per run and the program's `random` stream never
+	// perturbs it.
+	prog *Program
 
 	// M36a identity state. sessions is the server-side store keyed by a
 	// monotonic id (the raw token/cookie never reaches app code); sessionNext
 	// makes ids deterministic per run. asRole is the test-harness identity
 	// selected by `belay run --as`; empty means "use the annotation's role".
+	//
+	// THE HOST-OWNS-MUTATION RULE (the concurrency arc's named rule,
+	// design-concurrency §3.3, owner ruling 3 of 2026-12-23). The host owns
+	// ALL mutable state; the program owns none. This store is host
+	// infrastructure behind the identity capability seam — exactly like the
+	// adapter's cookie-token map or the TCP listen queue — never "a mutable
+	// table inside a language function": the program's only view of a session
+	// is the immutable SessionValue minted at the harness boundary. A mutable
+	// structure that cannot name its host-side guard is a defect, not a
+	// feature. This is the store's named guard:
+	//
+	// sessionMu is ONE sync.RWMutex, unsharded (ruling 3 — the one-mutex
+	// answer is the chosen lesson; sharding revisits only on a measured
+	// workload). Reads scale via RLock; writes are login/elevation only
+	// (login, rotation, logout, the revocations, CSRF elevation) plus the
+	// resolve path's own maintenance writes (expiry cleanup, the sliding
+	// idle refresh). A concurrent serve shares this one store across
+	// requests; the guard is what makes that honest.
+	sessionMu sync.RWMutex
+
 	sessions    map[int64]SessionValue
 	sessionNext int64
 	lineageNext int64
@@ -199,10 +222,6 @@ func NewGymInWorld(seed int64, stdout io.Writer, world string) *Gym {
 		// exercise expiry deterministically. The default is the design's 12 h.
 		sessionTTLMillis:     DefaultSessionTTLMillis,
 		sessionIdleTTLMillis: DefaultSessionIdleTTLMillis,
-		// The scheduler's stream: a different PCG stream from g.rng (same
-		// seed, different increment), so task scheduling and the program's
-		// `random` capability never perturb each other.
-		sched: rand.New(rand.NewPCG(uint64(seed), 0x5bf03635d3d9f4e3)),
 		// SE-1: the deterministic secret store. Same program + same seed
 		// resolves the same fake values, so replay discipline covers secrets
 		// too; SetSecrets replaces it for a provisioned deployment.
@@ -427,7 +446,7 @@ func (g *Gym) SetSessionIdleTTL(ms int64) {
 // stream, so only the listener calls this; a run's clock is still advanced by
 // clock.now observations exactly as before.
 func (g *Gym) AdvanceRequestClock() {
-	g.reqSteps++
+	g.reqSteps.Add(1)
 }
 
 // SetWallClock injects the deployment's wall clock (epoch milliseconds) as the
@@ -476,7 +495,7 @@ func (g *Gym) TimeSource() string {
 // move only obsSteps, so nothing a program does can expire its own session.
 // It does not advance the clock.
 func (g *Gym) nowMillis() int64 {
-	return demoEpoch.UnixMilli() + g.reqSteps*clockStepMillis
+	return demoEpoch.UnixMilli() + g.reqSteps.Load()*clockStepMillis
 }
 
 // observedMillis is the value clock.now/time.now present to the program:
@@ -484,7 +503,7 @@ func (g *Gym) nowMillis() int64 {
 // (the old single counter was exactly reqSteps + obsSteps), so traces and
 // fixtures observe the same timestamps while expiry reads nowMillis.
 func (g *Gym) observedMillis() int64 {
-	return demoEpoch.UnixMilli() + (g.reqSteps+g.obsSteps)*clockStepMillis
+	return demoEpoch.UnixMilli() + (g.reqSteps.Load()+g.obsSteps)*clockStepMillis
 }
 
 // principalFromValue returns the identity and scope a Principal implies, for

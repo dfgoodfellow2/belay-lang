@@ -3,6 +3,7 @@ package interp
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 
@@ -50,6 +51,22 @@ type Interp struct {
 	// string into the neutral tree the schema binder consumes. Nil means no
 	// decoder is installed (the serve path is the only one that needs it).
 	decodeJSON func(string) (JSONValue, bool)
+
+	// M28a: the run's scheduler data. tasks is the task table in creation
+	// order (tasks[0] is the main task once RunEntry starts; a task id is
+	// index+1), ready is the FIFO of UNSTARTED task ids, and sched is the
+	// scheduler's own seeded stream. This state is PER-RUN and the run's unit
+	// is one Interp, so it lives here: a serve's concurrent requests each own
+	// a table (the concurrency arc's I2 cutover — a shared table would race
+	// the appends and would let one request's unobservedCrash scan see
+	// another request's tasks). The stream is seeded from the gym seed and is
+	// deliberately a SEPARATE rand from the gym's `random` stream: the
+	// program's `random.next` observations must not shift the schedule, and
+	// scheduling must not shift the program's random stream. Same program +
+	// same seed therefore always picks the same task order.
+	tasks []*taskState
+	ready []int64
+	sched *rand.Rand
 }
 
 // SetJSONDecoder installs the adapter JSON text decoder (NET-1c). It preserves
@@ -71,9 +88,20 @@ func New(prog *Program, gym *Gym, opts Options) *Interp {
 		opts.MaxDepth = DefaultMaxDepth
 	}
 	in := &Interp{prog: prog, gym: gym, fuel: opts.Fuel, maxDepth: opts.MaxDepth}
-	if gym != nil && prog != nil {
-		gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods, prog.NetConfig)
-		gym.SetProgram(prog)
+	if gym != nil {
+		// The run's scheduler stream: a different PCG stream from the gym's
+		// `random` rand (same seed, different increment), so task scheduling
+		// and the program's random capability never perturb each other.
+		in.sched = rand.New(rand.NewPCG(uint64(gym.seed), 0x5bf03635d3d9f4e3))
+		if prog != nil && gym.prog != prog {
+			// The install is IDEMPOTENT per program: the serve door builds a
+			// fresh Interp per request over one shared gym, so a concurrent
+			// cutover must not re-write the load-immutable spine (and must
+			// not re-run Materialize's map writes) for a program the gym
+			// already holds. A different program pointer installs as before.
+			gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods, prog.NetConfig)
+			gym.SetProgram(prog)
+		}
 	}
 	return in
 }
@@ -149,7 +177,7 @@ func (in *Interp) RunEntry() (Value, *belayerr.Err) {
 // `fn main` and a `--route` handler enter here, so route execution has exactly
 // the same task, fuel, drain, and crash semantics as a normal run.
 func (in *Interp) runEntryFunc(fn *Func, args []Value) (Value, *belayerr.Err) {
-	main := in.gym.newTask(fn.Name, fn, args, fn.Line, fn.Col)
+	main := in.newTask(fn.Name, fn, args, fn.Line, fn.Col)
 	main.started = true
 	in.current = main
 	v, rerr := in.invoke(fn, args, fn.Line, fn.Col)

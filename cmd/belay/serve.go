@@ -79,6 +79,18 @@ const (
 	// loudly (operator log) rather than growing without a stated maximum.
 	serveMaxLoginClients = 1_000
 
+	// serveMaxInFlight bounds how many route bodies execute at once (the
+	// concurrency arc, design-concurrency §6 + the §9.9 owner resolution of
+	// 2026-12-23). The rt.mu cutover releases the run lock before a body runs,
+	// so the serve is NEVER unbounded: this many bodies run concurrently and
+	// further requests queue at the admission gate. The per-request preflight
+	// (cookie/session resolution, the login budget) and the response write sit
+	// outside the bound — only the body counts. The default is a NAMED,
+	// reviewable constant ("defaults never expose": bounded, never unbounded);
+	// the user-facing `--max-in-flight` flag spelling arrives later and
+	// `0`-means-explicitly-unbounded is its opt-out, never a default.
+	serveMaxInFlight = 64
+
 	// IT5-3b: the durable stream reader's poll interval. The stream is an
 	// append-only JSONL file a deployment writes; serve tails it by polling
 	// because a file is the honest v1 durable input (no broker, no socket, no
@@ -105,10 +117,13 @@ type loginBudgetEntry struct {
 }
 
 // serveRuntime is one checked program plus its gym, ready to serve. The
-// interpreter is SERIALIZED: the gym's session store, audit log, logical clock,
-// and print sink are single-run state, and route execution is not internally
-// concurrent. A fresh interp.New per request resets fuel without restarting the
-// process, while the Gym (and therefore its session store) survives.
+// interpreter is PER-REQUEST: a fresh interp.New runs each route body while the
+// Gym (its session store, audit log, logical clock, and print sink) survives
+// across requests. Since the concurrency arc's I2 cutover the door is
+// CONCURRENT, bounded by the serveMaxInFlight admission gate: rt.mu guards only
+// the adapter's shared maps (cookies, the login budget) and the preflight
+// section; bodies run outside it, each against the gym's named guards (the
+// session store's one RWMutex, THE HOST-OWNS-MUTATION RULE).
 type serveRuntime struct {
 	prog     *interp.Program
 	gym      *interp.Gym
@@ -140,6 +155,21 @@ type serveRuntime struct {
 	loginSeq   uint64                       // monotonic attempt sequence (eviction)
 	loginCap   int                          // max clients; defaults to serveMaxLoginClients
 	log        io.Writer                    // operator-side error log; never the response body
+
+	// The operator log's own guard. Since the I2 cutover the requests are
+	// CONCURRENT (rt.mu releases before the body), and log lines land from
+	// the preflight, the body's error exit, and the response write — different
+	// goroutines, often simultaneously. One small mutex keeps every line
+	// whole; this is the census's operator-log cell, made live by the same
+	// cutover and first caught by the cutover's own -race pins.
+	logMu sync.Mutex
+
+	// The I2 cutover's admission gate: a buffered channel of serveMaxInFlight
+	// tokens. A body acquires one token before interp.New and releases it as
+	// soon as the body's value is computed, so at most serveMaxInFlight bodies
+	// evaluate at once and further requests queue here (the response write and
+	// the preflight sit outside the bound). The serve is never unbounded.
+	inflight chan struct{}
 
 	// M44: per-process outcome counters. Requests increment these in memory
 	// under telMu; they are flushed once, as serve events, when the listener
@@ -718,6 +748,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		cookieCap:  serveMaxCookieTokens,
 		loginFail:  make(map[string]*loginBudgetEntry),
 		loginCap:   serveMaxLoginClients,
+		inflight:   make(chan struct{}, serveMaxInFlight),
 		log:        stderr,
 		telCounts:  make(map[string]int64),
 		telRunID:   tel.NewRunID(),
@@ -805,16 +836,25 @@ func buildServeGym(prog *interp.Program, project *check.Project, cfg serveConfig
 	if authCore {
 		gym.SetIdentityCore(prog.Foreigns["go.auth_core"])
 	}
+	// The load-immutable spine installs ONCE, before the socket opens (the
+	// concurrency arc's I2 cutover). Each request's interp.New finds the gym
+	// already holding exactly this program and skips the install (the
+	// idempotent-install rule), so a concurrent serve never has one request
+	// writing `gym.prog` and the capability tables while every other request
+	// reads them — the cutover's own -race pins caught exactly that race when
+	// the install was left to the first request. The install is the WHOLE
+	// spine: the declared world tables AND the program (a program the gym
+	// holds without its tables would dispatch nothing).
+	gym.SetCapabilityTables(prog.Capabilities, prog.Kinds, prog.Methods, prog.NetConfig)
+	gym.SetProgram(prog)
 	// The persistent data child is spawned once, before the socket opens, so a
 	// missing binary, failed audit pin, or unopenable database is loud at
 	// startup rather than a silent missing row later.
 	if dbMapped {
 		// The declared rows schema is the run's table surface (§3.2): the gym
-		// sees the program before the db child spawns, so SetDBForeign can
-		// derive the table selector and the declare op's metadata from the
-		// schema. Each request's interp.New sets the same value and stays
-		// idempotent.
-		gym.SetProgram(prog)
+		// holds the program above, before the db child spawns, so SetDBForeign
+		// can derive the table selector and the declare op's metadata from the
+		// schema. Each request's interp.New finds the install already done.
 		if derr := gym.SetDBForeign(engineDecl, dbPath, dbDSN, dbSeal); derr != nil {
 			gym.Close()
 			writeDiagnostics(stderr, derr)
@@ -1441,7 +1481,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 		body, status, code, derr := rt.readJSONBody(w, r)
 		if status != 0 {
 			if derr != nil {
-				fmt.Fprintf(rt.log, "belay serve: %s %s: %v\n", route.Method, route.Path, derr)
+				rt.logf("belay serve: %s %s: %v\n", route.Method, route.Path, derr)
 			}
 			rt.noteTelemetry(strconv.Itoa(status))
 			rt.noteTelemetry(tel.ServeFrameRejection)
@@ -1479,7 +1519,7 @@ func (rt *serveRuntime) handle(w http.ResponseWriter, r *http.Request) {
 	// T-2: a conflict/unprocessable reason is operator-only. It is written to
 	// the log here and NEVER enters the network body (the anti-oracle rule).
 	if resp.LogReason != "" {
-		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, resp.LogReason)
+		rt.logf("belay serve: %s %s: %s\n", route.Method, route.Path, resp.LogReason)
 	}
 	if cookie != nil {
 		http.SetCookie(w, cookie)
@@ -1504,7 +1544,7 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 			if route != nil {
 				label = route.Method + " " + route.Path
 			}
-			fmt.Fprintf(rt.log, "belay serve: %s: refusing invalid Location %q\n", label, resp.Location)
+			rt.logf("belay serve: %s: refusing invalid Location %q\n", label, resp.Location)
 			writeRouteError(w, interp.RouteStatusInternal, "internal")
 			return
 		}
@@ -1512,7 +1552,7 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 		w.Header().Set("Location", resp.Location)
 		w.WriteHeader(resp.Status)
 		if _, err := fmt.Fprintln(w, interp.RenderJSON(resp.Value)); err != nil {
-			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+			rt.logf("belay serve: write response: %v\n", err)
 		}
 	case resp.HTML != "":
 		// Hx fragment (htmx-door chain, increment 2): a text/html body with the
@@ -1525,7 +1565,7 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 				if route != nil {
 					label = route.Method + " " + route.Path
 				}
-				fmt.Fprintf(rt.log, "belay serve: %s: refusing invalid Hx header %s\n", label, k)
+				rt.logf("belay serve: %s: refusing invalid Hx header %s\n", label, k)
 				writeRouteError(w, interp.RouteStatusInternal, "internal")
 				return
 			}
@@ -1536,7 +1576,7 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 		}
 		w.WriteHeader(resp.Status)
 		if _, err := fmt.Fprintln(w, resp.HTML); err != nil {
-			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+			rt.logf("belay serve: write response: %v\n", err)
 		}
 	case resp.Status == interp.RouteStatusOK:
 		jsonBody := (route != nil && route.BodyType != nil) || resp.JSON
@@ -1544,14 +1584,14 @@ func (rt *serveRuntime) writeRouteResult(w http.ResponseWriter, route *interp.Ro
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.Status)
 			if _, err := fmt.Fprintln(w, interp.RenderJSON(resp.Value)); err != nil {
-				fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+				rt.logf("belay serve: write response: %v\n", err)
 			}
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(resp.Status)
 		if _, err := fmt.Fprintln(w, interp.Render(resp.Value)); err != nil {
-			fmt.Fprintf(rt.log, "belay serve: write response: %v\n", err)
+			rt.logf("belay serve: write response: %v\n", err)
 		}
 	default:
 		writeRouteError(w, resp.Status, resp.Error)
@@ -1574,86 +1614,126 @@ func validLocation(loc string) bool {
 	return true
 }
 
-// run executes one route under the shared-runtime lock. It re-validates the
-// preflighted session first: a session may have expired or been logged out
-// between the preflight and this serialized run, and the run must not proceed
-// on a stale identity. It returns the outward status, the 200 value, the fixed
-// error literal, and (on a session-bearing 200) the cookie to set.
+// run executes one route. Since the I2 cutover it is structured in three
+// sections:
+//
+//  1. THE PREFLIGHT under rt.mu: the harness clock step, the demo-tier login
+//     budget check, and the session re-validation — a session may have expired
+//     or been logged out between the door's preflight and this run, and the
+//     run must not proceed on a stale identity (the stale-identity rule). The
+//     lock guards exactly the adapter's shared maps (cookies, budget) plus
+//     these two gym touches, and releases before the body.
+//  2. THE ADMISSION under the serveMaxInFlight gate: the body (interp.New +
+//     RunRouteAuthJSON) runs OUTSIDE rt.mu, bounded by the named constant —
+//     the serve is never unbounded. N bodies evaluate concurrently, each
+//     against the gym's named guards.
+//  3. THE SETTLE: the response mapping, then the adapter bookkeeping — the
+//     cookie mint and the login-budget update — each back under rt.mu.
 //
 // For a login-shaped route (a `Session<Guest>` parameter, P6-B1d) the run also
 // owns the demo-tier attempt budget: before the credential is checked, an
 // over-budget client is refused with the SAME coarse AuthError.denied 401 a
 // wrong credential produces. A failed login increments the client's count
-// (saturating at the budget); a successful one clears it. The check and update
-// happen under rt.mu, so the serialized executor sees a consistent counter.
+// (saturating at the budget); a successful one clears it. Each recording is
+// brief and rt.mu-guarded, so concurrent attempts see a consistent counter.
+// logf writes one operator-log line under the log's guard. Since the I2
+// cutover the requests are concurrent, so the log is written from many
+// goroutines at once; the guard keeps each line whole. Callers already
+// holding rt.mu may call this freely: the lock order is always
+// rt.mu → logMu, never the reverse, so no site deadlocks.
+func (rt *serveRuntime) logf(format string, args ...any) {
+	rt.logMu.Lock()
+	defer rt.logMu.Unlock()
+	fmt.Fprintf(rt.log, format, args...)
+}
+
 func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonBody *interp.JSONValue, session *interp.SessionValue, client string) (resp interp.RouteResponse, cookie *http.Cookie) {
-	rt.mu.Lock()
-	// R4: the gym's logical clock advances exactly one step per request that
-	// reaches the runtime. The step is per-request-COUNT (the same unit
-	// clock.now uses), never wall-clock time, so an identical request sequence
-	// observes identical timestamps. It runs before the session revalidation
-	// below, which is what lets a policy-owned TTL fire on serve. A request
-	// refused at preflight never runs a body and never advances the clock.
-	rt.gym.AdvanceRequestClock()
+	// The budget update runs on every exit path: any 401 from a login-shaped
+	// route records a failure (saturating), any 200 clears the count. Each
+	// recording is its own brief rt.mu hold, so the check-then-update never
+	// spans the body.
 	login := interp.RouteAcceptsGuestSession(route)
 	defer func() {
 		if login {
+			rt.mu.Lock()
 			switch resp.Status {
 			case interp.RouteStatusUnauthorized:
 				rt.noteLoginFailureLocked(client)
 			case interp.RouteStatusOK:
 				delete(rt.loginFail, client)
 			}
+			rt.mu.Unlock()
 		}
-		rt.mu.Unlock()
 	}()
 
+	// R4: the gym's logical clock advances exactly one step per request that
+	// reaches the runtime. The step is per-request-COUNT (the same unit
+	// clock.now uses), never wall-clock time, so an identical request sequence
+	// observes identical timestamps. It runs before the session revalidation
+	// below, which is what lets a policy-owned TTL fire on serve. A request
+	// refused at preflight never runs a body and never advances the clock.
+	rt.mu.Lock()
+	rt.gym.AdvanceRequestClock()
 	if login && rt.loginBudgetExceededLocked(client) {
+		rt.mu.Unlock()
 		rt.noteTelemetry(tel.ServeLoginBudgetTrip)
-		fmt.Fprintf(rt.log, "belay serve: login attempt budget %d reached for client %s; refusing with the uniform 401\n", serveLoginAttemptBudget, client)
-		return interp.MapAuthError("denied"), nil
+		rt.logf("belay serve: login attempt budget %d reached for client %s; refusing with the uniform 401\n", serveLoginAttemptBudget, client)
+		resp = interp.MapAuthError("denied")
+		return resp, nil
 	}
-
 	if session != nil {
 		live, authCase := rt.gym.ResolveSessionAuth(session.ID)
 		if authCase != "" {
 			// R4: with a per-request clock step, a session can cross its TTL
-			// between the preflight and this serialized run. Clean the stale
+			// between the door's preflight and this run. Clean the stale
 			// handle on the same observation, so the token map cannot retain a
 			// handle whose record the store already dropped.
 			rt.deleteSessionTokens(session.ID)
-			return interp.MapAuthError(authCase), nil
+			rt.mu.Unlock()
+			resp = interp.MapAuthError(authCase)
+			return resp, nil
 		}
 		session = &live
 	}
+	rt.mu.Unlock()
 
-	// Fresh fuel per request; the Gym (and its session store) is shared.
-	in := interp.New(rt.prog, rt.gym, rt.opts)
-	// NET-1c: install the adapter JSON decoder as the response-decode hook. The
-	// interpreter core gains no JSON library; this adapter owns the parser.
-	in.SetJSONDecoder(func(text string) (interp.JSONValue, bool) {
-		v, err := decodeJSONBodyBytes([]byte(text))
-		if err != nil {
-			return interp.JSONValue{}, false
-		}
-		return v, true
-	})
-	value, rerr := in.RunRouteAuthJSON(route.Method, route.Path, params, &interp.RouteAuth{Session: session}, jsonBody)
+	// The ADMISSION gate: the named bound. The token is released the moment
+	// the body's value exists — the response write and everything after are
+	// outside the bound, so a slow client cannot occupy a body slot.
+	rt.inflight <- struct{}{}
+	value, rerr := func() (interp.Value, *belayerr.Err) {
+		defer func() { <-rt.inflight }()
+		// Fresh fuel per request; the Gym's shared state is guarded by name.
+		in := interp.New(rt.prog, rt.gym, rt.opts)
+		// NET-1c: install the adapter JSON decoder as the response-decode hook.
+		// The interpreter core gains no JSON library; this adapter owns the parser.
+		in.SetJSONDecoder(func(text string) (interp.JSONValue, bool) {
+			v, err := decodeJSONBodyBytes([]byte(text))
+			if err != nil {
+				return interp.JSONValue{}, false
+			}
+			return v, true
+		})
+		return in.RunRouteAuthJSON(route.Method, route.Path, params, &interp.RouteAuth{Session: session}, jsonBody)
+	}()
 	if rerr != nil {
 		// The client sees a coarse error with no internal detail. The operator
 		// log records the stable code and, for a client-input fault, the
 		// diagnostic that names the offending parameter.
-		fmt.Fprintf(rt.log, "belay serve: %s %s: %s\n", route.Method, route.Path, rerr.Code)
+		rt.logf("belay serve: %s %s: %s\n", route.Method, route.Path, rerr.Code)
 		if rerr.IsJSONBodyFault() {
-			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
-			return interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.json"}, nil
+			rt.logf("belay serve: %s\n", rerr.Msg)
+			resp = interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.json"}
+			return resp, nil
 		}
 		if rerr.IsClientFault() {
-			fmt.Fprintf(rt.log, "belay serve: %s\n", rerr.Msg)
-			return interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.parameter"}, nil
+			rt.logf("belay serve: %s\n", rerr.Msg)
+			resp = interp.RouteResponse{Status: interp.RouteStatusBadRequest, Error: "BadRequest.parameter"}
+			return resp, nil
 		}
-		fmt.Fprintln(rt.log, "belay serve: client saw 500")
-		return interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}, nil
+		rt.logf("belay serve: client saw 500\n")
+		resp = interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}
+		return resp, nil
 	}
 
 	resp = interp.MapRouteResponse(value)
@@ -1663,10 +1743,13 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 	if s, ok := resp.Value.(interp.SessionValue); ok {
 		// D-SESS: a session-bearing result sets the cookie. The cookie carries
 		// an opaque random token, never the predictable integer.
+		rt.mu.Lock()
 		token, terr := rt.mintCookie(s)
+		rt.mu.Unlock()
 		if terr != nil {
-			fmt.Fprintf(rt.log, "belay serve: mint session cookie: %v\n", terr)
-			return interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}, nil
+			rt.logf("belay serve: mint session cookie: %v\n", terr)
+			resp = interp.RouteResponse{Status: interp.RouteStatusInternal, Error: "internal"}
+			return resp, nil
 		}
 		cookie = &http.Cookie{
 			Name:     serveCookieName,
@@ -1757,7 +1840,7 @@ func (rt *serveRuntime) requestParams(w http.ResponseWriter, r *http.Request, bo
 	if !jsonRoute && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		r.Body = http.MaxBytesReader(w, r.Body, serveMaxFormBytes)
 		if err := r.ParseForm(); err != nil {
-			fmt.Fprintf(rt.log, "belay serve: parse form: %v\n", err)
+			rt.logf("belay serve: parse form: %v\n", err)
 			return nil, false
 		}
 		for k, vs := range r.PostForm {
@@ -1910,7 +1993,7 @@ func (rt *serveRuntime) evictCookiesOverCap() {
 		id := rt.cookies[oldest]
 		rt.deleteCookieToken(oldest)
 		rt.noteTelemetry(tel.ServeTokenEviction)
-		fmt.Fprintf(rt.log, "belay serve: cookie token cap %d reached: evicted the oldest token (session %d)\n", limit, id)
+		rt.logf("belay serve: cookie token cap %d reached: evicted the oldest token (session %d)\n", limit, id)
 	}
 }
 
@@ -1966,7 +2049,7 @@ func (rt *serveRuntime) evictLoginClientsOverCap() {
 		}
 		delete(rt.loginFail, oldest)
 		rt.noteTelemetry(tel.ServeLoginEviction)
-		fmt.Fprintf(rt.log, "belay serve: login budget map cap %d reached: evicted least-recent client %s\n", limit, oldest)
+		rt.logf("belay serve: login budget map cap %d reached: evicted least-recent client %s\n", limit, oldest)
 	}
 }
 

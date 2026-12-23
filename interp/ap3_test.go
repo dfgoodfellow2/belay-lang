@@ -101,7 +101,7 @@ route GET /fresh
 	}
 
 	// Advance the harness clock 3 s; the 2000 ms window is exceeded.
-	g.reqSteps += 3
+	g.reqSteps.Add(3)
 	stale, err := New(prog, g, Options{}).RunRouteAuth("GET", "/fresh", map[string]string{}, &RouteAuth{Session: &s})
 	if err != nil {
 		t.Fatalf("stale run: %v", err)

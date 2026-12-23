@@ -119,14 +119,19 @@ type taskState struct {
 // clone of the arguments, never the caller's values. A task outlives the spawn
 // statement (it is picked up at a later schedule point), so a region-owned
 // argument must not be reachable through taskState.args.
-func (g *Gym) newTask(name string, fn *Func, args []Value, line, col int) *taskState {
-	return g.newTaskOwnedBy(nil, name, fn, args, line, col)
+//
+// The table is PER-RUN state owned by the Interp (the concurrency arc's I2
+// cutover): one request owns its table, so concurrent requests never race the
+// appends, and a run's end-of-run crash scan (`unobservedCrash`) sees only its
+// own tasks — never another request's unpolled crash.
+func (in *Interp) newTask(name string, fn *Func, args []Value, line, col int) *taskState {
+	return in.newTaskOwnedBy(nil, name, fn, args, line, col)
 }
 
 // newTaskOwnedBy is newTask with the scheduler's owner-loop tag (IT5-2a). The
 // tag is copied so a later mutation of the caller's LoopID cannot retag a task
 // that is already attributed.
-func (g *Gym) newTaskOwnedBy(owner *LoopID, name string, fn *Func, args []Value, line, col int) *taskState {
+func (in *Interp) newTaskOwnedBy(owner *LoopID, name string, fn *Func, args []Value, line, col int) *taskState {
 	owned := make([]Value, len(args))
 	for i, arg := range args {
 		owned[i] = cloneValue(arg)
@@ -137,7 +142,7 @@ func (g *Gym) newTaskOwnedBy(owner *LoopID, name string, fn *Func, args []Value,
 		tag = &copied
 	}
 	t := &taskState{
-		id:     int64(len(g.tasks)) + 1,
+		id:     int64(len(in.tasks)) + 1,
 		name:   name,
 		fn:     fn,
 		args:   owned,
@@ -146,20 +151,20 @@ func (g *Gym) newTaskOwnedBy(owner *LoopID, name string, fn *Func, args []Value,
 		status: taskRunning,
 		owner:  tag,
 	}
-	g.tasks = append(g.tasks, t)
+	in.tasks = append(in.tasks, t)
 	return t
 }
 
 // task resolves a task handle id, or nil when the run never issued it.
-func (g *Gym) task(id int64) *taskState {
-	if id < 1 || id > int64(len(g.tasks)) {
+func (in *Interp) task(id int64) *taskState {
+	if id < 1 || id > int64(len(in.tasks)) {
 		return nil
 	}
-	return g.tasks[id-1]
+	return in.tasks[id-1]
 }
 
 // enqueue makes an unstarted task ready.
-func (g *Gym) enqueue(t *taskState) { g.ready = append(g.ready, t.id) }
+func (in *Interp) enqueue(t *taskState) { in.ready = append(in.ready, t.id) }
 
 // withLoop installs loop as the dynamic owner-loop tag and returns a restore
 // function. The IT5-2b runtime wraps a handler call in it, so every task the
@@ -174,9 +179,9 @@ func (in *Interp) withLoop(loop *LoopID) func() {
 // childrenOf returns every task the scheduler attributed to loop, in creation
 // order. This is the set the IT5-2b drain settles (§3.2 step 3); the returned
 // slice is fresh, so a caller cannot retag the table through it.
-func (g *Gym) childrenOf(loop LoopID) []*taskState {
+func (in *Interp) childrenOf(loop LoopID) []*taskState {
 	var out []*taskState
-	for _, t := range g.tasks {
+	for _, t := range in.tasks {
 		if t.owner != nil && t.owner.Name == loop.Name {
 			out = append(out, t)
 		}
@@ -186,8 +191,8 @@ func (g *Gym) childrenOf(loop LoopID) []*taskState {
 
 // childrenSettled reports whether every task attributed to loop has reached a
 // terminal status. It is the done-predicate for the drain's join.
-func (g *Gym) childrenSettled(loop LoopID) bool {
-	for _, t := range g.tasks {
+func (in *Interp) childrenSettled(loop LoopID) bool {
+	for _, t := range in.tasks {
 		if t.owner != nil && t.owner.Name == loop.Name && t.status == taskRunning {
 			return false
 		}
@@ -205,7 +210,7 @@ func (g *Gym) childrenSettled(loop LoopID) bool {
 // program's budget, and a settle that cannot reach its done-predicate within
 // the bound exits honestly instead of running forever.
 func (in *Interp) settleChildren(loop LoopID, budget, line, col int) *belayerr.Err {
-	return in.pumpUntilBudget(func() bool { return in.gym.childrenSettled(loop) },
+	return in.pumpUntilBudget(func() bool { return in.childrenSettled(loop) },
 		"runloop `"+loop.Name+"` children to settle", budget, line, col)
 }
 
@@ -220,18 +225,17 @@ func (in *Interp) taskID() int64 {
 // nextReady removes and returns one ready task, or nil when the queue is
 // empty. The pick rule is the model's one seeded choice (see the file comment).
 func (in *Interp) nextReady() *taskState {
-	g := in.gym
-	n := len(g.ready)
+	n := len(in.ready)
 	if n == 0 {
 		return nil
 	}
 	idx := 0
 	if n > 1 {
-		idx = int(g.sched.Int64N(int64(n)))
+		idx = int(in.sched.Int64N(int64(n)))
 	}
-	id := g.ready[idx]
-	g.ready = append(g.ready[:idx], g.ready[idx+1:]...)
-	return g.task(id)
+	id := in.ready[idx]
+	in.ready = append(in.ready[:idx], in.ready[idx+1:]...)
+	return in.task(id)
 }
 
 // runTask runs one task to completion (or to a crash). A body failure becomes
@@ -338,7 +342,7 @@ func (in *Interp) drainTasks() *belayerr.Err {
 // crash is a value, but a value nobody polled would be a silently lost failure.
 // The run fails closed instead, naming the task and its reason.
 func (in *Interp) unobservedCrash() *belayerr.Err {
-	for _, t := range in.gym.tasks {
+	for _, t := range in.tasks {
 		if t.status != taskCrashed || t.observed {
 			continue
 		}
@@ -394,8 +398,8 @@ func (in *Interp) spawnTask(name string, args []Value, line, col int) (Value, *b
 			"spawn: `"+name+"` expects "+strconv.Itoa(len(fn.Params))+" argument(s), got "+strconv.Itoa(len(args)),
 			hints...)
 	}
-	t := in.gym.newTaskOwnedBy(in.loop, name, fn, args, line, col)
-	in.gym.enqueue(t)
+	t := in.newTaskOwnedBy(in.loop, name, fn, args, line, col)
+	in.enqueue(t)
 	return TaskValue{ID: t.id}, nil
 }
 
@@ -411,7 +415,7 @@ func (in *Interp) pollTask(tv Value, line, col int) (Value, *belayerr.Err) {
 	if !ok {
 		return nil, argTypeErr("spawn", "poll", 0, tv, "task", line, col)
 	}
-	t := in.gym.task(handle.ID)
+	t := in.task(handle.ID)
 	if t == nil {
 		return nil, belayerr.Runtime(line, col,
 			"task handle #"+strconv.FormatInt(handle.ID, 10)+" is not live in this run", []string{

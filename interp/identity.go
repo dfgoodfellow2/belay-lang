@@ -173,7 +173,10 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		if err != nil {
 			return nil, err
 		}
+		// A store write under the session guard (the named rule).
+		g.sessionMu.Lock()
 		delete(g.sessions, session.ID)
+		g.sessionMu.Unlock()
 		return resultOK(UnitValue{}), nil
 	case "revoke_lineage":
 		// AP-3: kill every session in the presented session's lineage (the
@@ -212,16 +215,22 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 		if token != "demo-csrf-"+session.User {
 			return resultErrAuth("csrf"), nil
 		}
+		// verify_csrf is ELEVATION: a store read that upgrades the record's
+		// state/write bits, so it takes the session guard's write lock.
+		g.sessionMu.Lock()
 		s, ok := g.sessions[session.ID]
 		if !ok {
+			g.sessionMu.Unlock()
 			return resultErrAuth("denied"), nil
 		}
 		if s.ExpiresAt > 0 && g.nowMillis() > s.ExpiresAt {
+			g.sessionMu.Unlock()
 			return resultErrAuth("expired"), nil
 		}
 		s.State = s.Role
 		s.Write = true
 		g.sessions[s.ID] = s
+		g.sessionMu.Unlock()
 		return resultOK(s), nil
 	}
 	return nil, belayerr.Runtime(line, col, "capability `identity` has no method `"+method+"`")
@@ -232,6 +241,10 @@ func (c *gymCap) callIdentity(method string, args []Value, line, col int) (Value
 // db+hash); the kernel never sees a password. A fresh server-side session id is
 // minted and the session carries the principal's role and user.
 func (g *Gym) login(p PrincipalValue) Value {
+	// A store write under the session guard (the named rule): the mint
+	// counters and the record land atomically with respect to any other
+	// request's login, resolve, or revocation.
+	g.sessionMu.Lock()
 	g.sessionNext++
 	g.lineageNext++
 	now := g.nowMillis()
@@ -246,6 +259,7 @@ func (g *Gym) login(p PrincipalValue) Value {
 		ExpiresAt:     now + g.sessionTTLMillis,
 	}
 	g.sessions[s.ID] = s
+	g.sessionMu.Unlock()
 	return resultOK(s)
 }
 
@@ -256,6 +270,11 @@ func (g *Gym) login(p PrincipalValue) Value {
 // rotation is not a re-authentication). Returns the new record and true, or
 // false when id is not live.
 func (g *Gym) RotateSession(id int64) (SessionValue, bool) {
+	// A store write under the session guard (the named rule): the fresh id
+	// and the old id's death land atomically with respect to any other
+	// request's resolve or revocation.
+	g.sessionMu.Lock()
+	defer g.sessionMu.Unlock()
 	s, ok := g.sessions[id]
 	if !ok {
 		return SessionValue{}, false
@@ -274,6 +293,9 @@ func (g *Gym) revokeLineage(lineage int64) int {
 	if lineage == 0 {
 		return 0
 	}
+	// A store write under the session guard (the named rule).
+	g.sessionMu.Lock()
+	defer g.sessionMu.Unlock()
 	n := 0
 	for id, s := range g.sessions {
 		if s.Lineage == lineage {
@@ -291,6 +313,9 @@ func (g *Gym) revokeAllForHolder(user, role string) int {
 	if user == "" {
 		return 0
 	}
+	// A store write under the session guard (the named rule).
+	g.sessionMu.Lock()
+	defer g.sessionMu.Unlock()
 	n := 0
 	for id, s := range g.sessions {
 		if s.User == user && s.Role == role {
@@ -348,15 +373,42 @@ func (g *Gym) ResolveSession(id int64) (SessionValue, bool) {
 //
 // A TTL-expired record is deleted from the store on observation, so expiry is
 // also cleanup: the map cannot retain dead ids (P6-004).
+//
+// The guard is two-phase (the named rule's read/write shape): the lookup and
+// TTL check run under RLock — concurrent resolutions of live, already-fresh
+// records share the read lock — and the lock ESCALATES to write mode only for
+// the maintenance writes (an expiry's deletion, the sliding idle refresh).
+// A record whose idle window is already fresh at the current clock step needs
+// no write at all, so the revalidation resolve (the run's second resolve of
+// the same request) is a pure read. Serial behavior is byte-identical: the
+// refresh writes the same value the stored record already carries.
 func (g *Gym) ResolveSessionAuth(id int64) (SessionValue, string) {
 	if id == 0 {
 		return SessionValue{}, "denied"
 	}
+	g.sessionMu.RLock()
 	s, ok := g.sessions[id]
+	g.sessionMu.RUnlock()
 	if !ok || s.Role == "" {
 		return SessionValue{}, "denied"
 	}
 	now := g.nowMillis()
+	expired := (s.IdleExpiresAt > 0 && now > s.IdleExpiresAt) ||
+		(s.ExpiresAt > 0 && now > s.ExpiresAt)
+	fresh := s.IdleExpiresAt == 0 || s.IdleExpiresAt == now+g.sessionIdleTTLMillis
+	if !expired && fresh {
+		return s, ""
+	}
+	// Phase 2: the maintaining write. Re-read under the write lock — a
+	// concurrent logout, revocation, or expiry may have removed the record
+	// between the phases, and a stale phase-1 copy must never be written back.
+	g.sessionMu.Lock()
+	defer g.sessionMu.Unlock()
+	s, ok = g.sessions[id]
+	if !ok || s.Role == "" {
+		return SessionValue{}, "denied"
+	}
+	now = g.nowMillis()
 	// AP-1 dual TTL: idle first (the sliding window), then the fixed absolute
 	// cap. Both clocks must be live for the session to resolve.
 	if s.IdleExpiresAt > 0 && now > s.IdleExpiresAt {

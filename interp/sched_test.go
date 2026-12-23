@@ -373,20 +373,21 @@ fn main(spawner: SpawnCapability, out: PrintCapability) -> Int
 // arguments, so mutating the caller's value after spawn cannot reach the task.
 func TestSpawnCopiesArguments(t *testing.T) {
 	g := NewGym(1, io.Discard)
+	in := New(nil, g, Options{})
 	program := &RowValue{Fields: map[string]Value{
 		"name":  StringValue("First"),
 		"items": ListValue{StringValue("a")},
 	}}
-	g.newTask("worker", nil, []Value{program}, 1, 1)
-	if len(g.tasks) != 1 {
-		t.Fatalf("tasks = %d, want 1", len(g.tasks))
+	in.newTask("worker", nil, []Value{program}, 1, 1)
+	if len(in.tasks) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(in.tasks))
 	}
 	program.Fields["name"] = StringValue("Mutated")
 	program.Fields["items"].(ListValue)[0] = StringValue("mutated")
 
-	got, ok := g.tasks[0].args[0].(*RowValue)
+	got, ok := in.tasks[0].args[0].(*RowValue)
 	if !ok {
-		t.Fatalf("task arg = %T, want *RowValue", g.tasks[0].args[0])
+		t.Fatalf("task arg = %T, want *RowValue", in.tasks[0].args[0])
 	}
 	if name := got.Fields["name"]; name != StringValue("First") {
 		t.Fatalf("task arg name = %v, want First (task table aliased the caller's value)", name)

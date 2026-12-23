@@ -95,7 +95,7 @@ func TestResolveSessionExpiry(t *testing.T) {
 	}
 	// P7-B4a: expiry reads the harness request counter, not the program-
 	// observable one, so advance reqSteps (what a served request does).
-	g.reqSteps += 3 // the harness clock advances 1s per served request
+	g.reqSteps.Add(3) // the harness clock advances 1s per served request
 	if _, ok := g.ResolveSession(s.ID); ok {
 		t.Fatal("expired session resolved, want Guest (false)")
 	}
