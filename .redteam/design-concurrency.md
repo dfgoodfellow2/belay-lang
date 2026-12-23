@@ -28,7 +28,8 @@
 > the definition of done, and the pin-surface-led estimates. Every §1–§5
 > citation was re-verified at HEAD (product code unchanged since the §0–§8
 > pass; the small line-drifts are named inline in §9). One OWNER-flagged item
-> is recorded at §9.9 (the bounded-default window). Product code still unchanged
+> is resolved at §9.9 (the bounded-default window, owner 2026-12-23: the cap
+> lands at the I2 cutover). Product code still unchanged
 > by this pass.
 
 ---
@@ -1066,7 +1067,10 @@ before the body runs (§2.1).
   (serve.go:1590) across the whole body; restructure so `rt.mu` guards the
   preflight (cookie resolution, the session re-validation at serve.go:1616, the
   login budget) and releases before `interp.New` + the route body
-  (serve.go:1631). The `defer rt.mu.Unlock()` (serve.go:1602) narrows.
+  (serve.go:1631). The `defer rt.mu.Unlock()` (serve.go:1602) narrows. Also
+  land the internal semaphore here: `serveMaxInFlight = 64` wraps the route
+  body (the §9.9 resolution — the cutover is bounded from day one; the
+  user-facing `--max-in-flight` flag follows in I6).
 - `interp/gym.go` — add `sessionMu sync.RWMutex` to `Gym`; guard
   `sessions`/`sessionNext`/`lineageNext` (gym.go:123–125) and the identity
   methods that read/write them (`ResolveSessionAuth`, the login/logout/principal
@@ -1082,9 +1086,10 @@ before the body runs (§2.1).
 
 **Risk register:** (a) **the cutover leaves the serve unbounded** — rt.mu
 released before the body with no semaphore means N bodies run at once with no
-bound, violating ruling 2 between I2 and I6. **OWNER-flagged (§9.9 note): the
-`serveMaxInFlight = 64` semaphore either lands here (bounded from the cutover)
-or the window is named and accepted.** (b) a stale-identity regression (§0.5
+bound. **RESOLVED (§9.9, owner 2026-12-23): the `serveMaxInFlight = 64`
+semaphore lands here, in I2** — the cutover is bounded from day one and the
+serve is never unbounded mid-arc (ruling 2's "defaults never expose" holds
+continuously; I6 adds only the user-facing flag spelling). (b) a stale-identity regression (§0.5
 item 6): a session resolved in preflight and reused after the lock releases
 must be re-validated under the lock — caught by `interp/login_principal_test.go`'s
 TTL/expiry pins and the serve re-validation path (serve.go:1616, today under
@@ -1221,9 +1226,9 @@ the census (§2), plus a *stressed* N (clients > 64) to force contention.
 
 - `cmd/belay/serve.go` — the `--max-in-flight N` flag (semantics per §6: N ≥ 1
   bounds concurrent route bodies, preflight/write outside the bound; the named
-  constant `serveMaxInFlight = 64`; `0` = explicit unbounded). *If the semaphore
-  landed in I2 (the §9.9 flag), this increment adds only the flag spelling; if
-  not, the semaphore + constant land here.*
+  constant `serveMaxInFlight = 64`; `0` = explicit unbounded). *The semaphore
+  landed in I2 (the §9.9 resolution), so this increment adds only the flag
+  spelling.*
 - `cmd/belay/serve_test.go` — flag tests: N bounds bodies; `0` unbounds; the
   banner names the bound.
 - `interp/loopinbox.go` / `interp/runloop.go` / `cmd/belay/run.go` — the
@@ -1322,14 +1327,12 @@ storage §7.9 lesson (each touched surface carries test re-pins, golden fixtures
 and doc mirrors whose cost LOC bands never modeled — that arc's actuals ran
 3–6× their LOC estimate on every increment).
 
-**The OWNER-flagged item (do not decide here):** the §9.2(a) bounded-default
-window — the `serveMaxInFlight = 64` semaphore either lands **in I2** (with the
-rt.mu narrowing, so the cutover is bounded from day one, honoring ruling 2's
-"defaults never expose") or **in I6** (per the §7 sketch, leaving I2–I5
-unbounded). The design's §7 assigns the flag to I6, but ruling 2's rationale
-("unbounded is a goroutine-and-memory leak with a fixed response cost") argues
-for bounding at the cutover. This is a policy decision the lead takes to the
-owner before I1.
+**The bounded-default window — RESOLVED (owner, 2026-12-23):** the
+`serveMaxInFlight = 64` semaphore lands **in I2 (the cutover)**, alongside the
+rt.mu narrowing, so the cutover is bounded from day one; the user-facing
+`--max-in-flight` flag arrives in I6 per the §7 sketch. The serve is never
+unbounded mid-arc — ruling 2's "defaults never expose" holds continuously
+from I2 through I6 (the flag spelling merely makes the bound tunable).
 
 ---
 
