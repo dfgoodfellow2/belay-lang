@@ -125,16 +125,27 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 		}
 		fields := make(map[string]Type, len(x.Fields))
 		order := make([]string, 0, len(x.Fields))
+		secrecy := map[string]bool{}
 		for _, f := range x.Fields {
-			fields[f.Name] = FromSyntax(f.Type)
+			t := FromSyntax(f.Type)
+			fields[f.Name] = t
 			order = append(order, f.Name)
+			// The Secrecy flag is the §9.2.3 field class, decided by the TYPE
+			// (never the name): a field declared `Secret<String>` is a Secret
+			// field the sealed-at-rest layer envelopes individually. The inner
+			// must be exactly `String` — the sealed-at-rest layer seals the
+			// tagged wire value, and only the `s` tag's string payload has a
+			// defined envelope shape today.
+			if inner, ok := t.SecretInner(); ok && t.IsSecret() && inner.Text == "String" {
+				secrecy[f.Name] = true
+			}
 		}
 		out[x.Name] = &RowsSchema{
 			Name:      x.Name,
 			Table:     strings.ToLower(x.Name),
 			Fields:    fields,
 			Order:     order,
-			Secrecy:   map[string]bool{},
+			Secrecy:   secrecy,
 			Queryable: map[string]bool{},
 		}
 	}

@@ -21,7 +21,7 @@ map`; never hand-edit it (the drift gate fails closed on a stale file).
 - Budget: the map is token-budgeted; the ranked tail truncates at the cap
   with an explicit line, never a silent cut.
 
-- Packages: **24** · doors: **7** · in-module import edges: **59**
+- Packages: **24** · doors: **7** · in-module import edges: **60**
 - Module: `github.com/belay-lang/belay` (package paths below drop this prefix)
 
 ## Doors (the seed)
@@ -45,18 +45,18 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
    types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +214 more
 2. **`authcore`** — score 0.0406 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
-3. **`cmd/auth-core`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-4. **`cmd/belay`** — score 0.0214 · fan-in 0 · 1 exported symbol · door
+3. **`internal/dbproto`** — score 0.0315 · fan-in 4 · 54 exported symbols
+   types: `FieldMeta` `Request` `Response` `Row` `SchemaMeta` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorBadFieldName` `ErrorBadFieldType` `ErrorBadTableName` `ErrorDuplicateField` · +42 more
+4. **`cmd/auth-core`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+5. **`cmd/belay`** — score 0.0214 · fan-in 0 · 1 exported symbol · door
    consts: `ToolchainVersion`
-5. **`cmd/belay-db`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-6. **`cmd/belay-db-pg`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-7. **`cmd/belay-net`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-8. **`cmd/foreign-demo`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-9. **`sitegen`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
-10. **`internal/dbseal`** — score 0.0166 · fan-in 4 · 18 exported symbols
-   types: `Keyring` · funcs: `GenerateKey` `IsSealed` `ParseKeyEnv` `PlainModeRefusal` `ResolveMode` `Seal` · consts: `EnvKey` `EnvKeyPrev` `EnvMode` `KeyHexLen` `ModePlain` · +6 more
-11. **`internal/dbproto`** — score 0.0149 · fan-in 3 · 50 exported symbols
-   types: `FieldMeta` `Request` `Response` `Row` `SchemaMeta` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorBadFieldName` `ErrorBadFieldType` `ErrorBadTableName` `ErrorDuplicateField` · +38 more
+6. **`cmd/belay-db`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+7. **`cmd/belay-db-pg`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+8. **`cmd/belay-net`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+9. **`cmd/foreign-demo`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+10. **`sitegen`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
+11. **`internal/dbseal`** — score 0.0166 · fan-in 4 · 29 exported symbols
+   types: `EnvelopeBody` `FieldEnvelope` `Keyring` `Mode` · funcs: `FieldKey` `GenerateKey` `IsFieldEnvelope` `IsSealed` `OpenStoredFields` `ParseFieldEnvelope` `ParseKeyEnv` `PlainModeRefusal` · +17 more
 12. **`syntax`** — score 0.0116 · fan-in 9 · 264 exported symbols
    types: `Arg` `ArgKind` `AtomExpr` `BinExpr` `BinaryExpr` `BlockSite` `Body` `BodyDecl` `BodyExpr` `CallBodyExpr` `CallExpr` `CapabilityDecl` · +252 more
 13. **`check`** — score 0.0064 · fan-in 4 · 184 exported symbols
@@ -65,8 +65,8 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
    types: `Closure` `Content` `DirMap` `File` `Locator` `Manifest` `Pin` `PinSet` `Requirement` `ResolvedPack` `SignatureVerifier` · funcs: `ContentHash` · +22 more
 15. **`tracepin`** — score 0.0056 · fan-in 3 · 7 exported symbols
    types: `Event` `Record` · funcs: `Encode` `Parse` `StateDigest` · consts: `FormatVersion` `StateDomain`
-16. **`interp`** — score 0.0051 · fan-in 3 · 146 exported symbols
-   types: `Admission` `AggStatus` `ArenaValue` `AtomValue` `AuditEntryValue` `BoolValue` `BuiltinVerb` `CapValue` `Capability` `CaseInfo` `ChanValue` `DBSeal` · +134 more
+16. **`interp`** — score 0.0051 · fan-in 3 · 147 exported symbols
+   types: `Admission` `AggStatus` `ArenaValue` `AtomValue` `AuditEntryValue` `BoolValue` `BuiltinVerb` `CapValue` `Capability` `CaseInfo` `ChanValue` `DBSeal` · +135 more
 17. **`sitegen/checkbridge`** — score 0.0031 · fan-in 1 · 6 exported symbols
    types: `Diagnostic` `Diagnostics` · funcs: `Check` `CheckJSON` `CheckWithPins` `Header`
 18. **`fmt`** — score 0.0025 · fan-in 2 · 2 exported symbols

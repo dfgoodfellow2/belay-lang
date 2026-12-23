@@ -126,27 +126,33 @@ func createTableSQL(table string) string {
 // second declare for any registered name is refused, and every selector must
 // name a registered table — an undeclared one (including the empty selector)
 // is the child-side face of declare-first, a loud refusal, never a guessed
-// table. The loop is serial, so the mutex is a formality kept for the same
-// reason the transport is.
+// table. Each name carries its declared Secret fields (the secrecy set the
+// metadata rode in, I7 §9.2.3): the write path envelopes exactly those fields
+// inside the row's fields payload. The loop is serial, so the mutex is a
+// formality kept for the same reason the transport is.
 type tableSet struct {
-	mu sync.Mutex
-	m  map[string]bool
+	mu      sync.Mutex
+	secrets map[string][]string
 }
 
 // newTableSet builds the empty registry. There is no built-in table.
 func newTableSet() *tableSet {
-	return &tableSet{m: map[string]bool{}}
+	return &tableSet{secrets: map[string][]string{}}
 }
 
-// declare registers a new table name. It reports false when the name is
-// already registered — the declare-ONCE refusal.
-func (t *tableSet) declare(name string) bool {
+// declare registers a new table name with its declared Secret fields. It
+// reports false when the name is already registered — the declare-ONCE
+// refusal. The secrecy set is copied so a later mutation of the declare
+// payload cannot reach a registered table.
+func (t *tableSet) declare(name string, secrets []string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.m[name] {
+	if _, ok := t.secrets[name]; ok {
 		return false
 	}
-	t.m[name] = true
+	set := make([]string, len(secrets))
+	copy(set, secrets)
+	t.secrets[name] = set
 	return true
 }
 
@@ -154,7 +160,18 @@ func (t *tableSet) declare(name string) bool {
 func (t *tableSet) allows(name string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.m[name]
+	_, ok := t.secrets[name]
+	return ok
+}
+
+// secretsOf reports a declared table's Secret field names, in declaration
+// order (nil for a table with none — the write rule treats nil as no
+// envelopes). An undeclared name is not a caller here (the selector resolved
+// first), so it answers nil like a secretless table.
+func (t *tableSet) secretsOf(name string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.secrets[name]
 }
 
 // dataPlane is the foreign's declared trust configuration (TR-3). tier is
@@ -164,18 +181,20 @@ func (t *tableSet) allows(name string) bool {
 // allowlist (the selector resolves against it; declare registers into it).
 // There is no seed: the child creates declared tables EMPTY (storage-
 // generalization I5, ruling 5) and the app's own inserts populate them.
-// seal is the resolved at-rest mode (sealed-at-rest I6, §9): nil is the
-// DECLARED plaintext mode (`plain` on the engine declaration), a non-nil
-// *dbseal.Keyring seals every write and opens sealed rows on read with the
-// dual-era window. Startup resolved it fail-closed — a child with neither
-// mode never reaches the loop.
+// seal is the resolved at-rest mode (sealed-at-rest I6 §9; the I7 field-layer
+// evolution): a zero Mode is the fully plaintext posture (legal only for a
+// schema with no Secret field — the declare gate enforces that), Mode.Fields
+// non-nil carries the dual-era keyring the field envelopes derive from, and
+// Mode.Blob seals the whole fields blob per row (false under the declared
+// `plain` — the fields-only mode still envelopes Secret fields). Startup
+// resolved it fail-closed — a child with neither mode never reaches the loop.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
-	seal   *dbseal.Keyring
+	seal   dbseal.Mode
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -432,7 +451,18 @@ func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dat
 		resp.Error = err.Error()
 		return resp
 	}
-	if !dp.tables.declare(meta.Table) {
+	// The fields-key rule (I7, §9.2.3): a schema carrying a Secret<String>
+	// field into a KEYLESS plaintext posture is refused before the registry
+	// take — the keyless child could never envelope the field, so the first
+	// write would be a plaintext store of a value the type promises to seal.
+	// The refusal leaves the name unregistered (declare-once does not consume
+	// it); `plain` WITH a key is the legal fields-only mode and passes.
+	secrets := dbseal.SecretFieldNames(meta)
+	if len(secrets) > 0 && dp.seal.Fields == nil {
+		resp.Error = dbproto.ErrorSecretFieldNoKey(meta.Table, secrets[0])
+		return resp
+	}
+	if !dp.tables.declare(meta.Table, secrets) {
 		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
 		return resp
 	}
@@ -448,8 +478,10 @@ func declareTable(db *sql.DB, resp dbproto.Response, req dbproto.Request, dp dat
 // validateSchemaMeta enforces the declare metadata's contract before the
 // child does anything with it: the table name is a legal identifier, every
 // field name is a legal non-reserved identifier, no name is declared twice,
-// and every field type is in the closed 4-tag wire vocabulary. Every failure
-// text comes from dbproto so both dialect children refuse byte-identically.
+// every field type is in the closed 4-tag wire vocabulary, and the secrecy
+// metadata is well-formed (I7 §9.2.3 — no orphan flags, a flagged field is
+// exactly String). Every failure text comes from dbproto so both dialect
+// children refuse byte-identically.
 func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 	if meta.Table == "" || !dbproto.ValidIdentifier(meta.Table) {
 		return fmt.Errorf("%s", dbproto.ErrorBadTableName(meta.Table))
@@ -469,6 +501,9 @@ func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 		if !dbproto.ValidFieldType(f.Type) {
 			return fmt.Errorf("%s", dbproto.ErrorBadFieldType(f.Name, f.Type))
 		}
+	}
+	if err := dbproto.ValidateSchemaSecrecy(meta); err != nil {
+		return err
 	}
 	return nil
 }
@@ -889,13 +924,15 @@ type rowScanner interface {
 }
 
 // scanRow decodes one scanned row into the wire Row shape. `table` and
-// `seal` are the at-rest read rule (sealed-at-rest I6, §9): under a keyring,
-// a sealed blob unseals against the dual-era window (current + previous era)
-// and a legacy plaintext row reads as-is — the migration-on-write pattern
-// (the row's next write seals it). In the DECLARED plaintext mode a sealed
-// row is the loud canary refusal — the sealed store is unreadable without
-// the key, by design — never silent garbage.
-func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, error) {
+// `seal` are the at-rest read rule (sealed-at-rest I6 §9; the I7 field-layer
+// evolution, applied by the shared dbseal.Mode.OpenRow): a sealed blob
+// unseals against the dual-era window, every field envelope inside the
+// payload opens against the same window, and a legacy plaintext row reads
+// as-is — the migration-on-write pattern (the row's next write seals and
+// envelopes it). In a keyless posture a sealed row is the loud ErrPlainMode
+// canary and an envelope is the loud ErrFieldNoKey canary — the sealed store
+// is unreadable without the key, by design — never silent garbage.
+func scanRow(s rowScanner, table string, seal dbseal.Mode) (*dbproto.Row, error) {
 	var (
 		id    int64
 		owner string
@@ -905,23 +942,9 @@ func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, er
 	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
 	}
-	if seal != nil {
-		if dbseal.IsSealed(raw) {
-			pt, err := seal.Open(table, raw)
-			if err != nil {
-				return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
-			}
-			raw = string(pt)
-		}
-		// A row without the prefix is pre-I6 plaintext: read as-is.
-	} else if dbseal.IsSealed(raw) {
-		return nil, fmt.Errorf("decode fields for id %d: %w", id, dbseal.PlainModeRefusal(table, raw))
-	}
-	fields := make(map[string]dbproto.Value)
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-			return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
-		}
+	fields, err := seal.OpenRow(table, raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
 	}
 	fields["id"] = dbproto.NewInt(id)
 	fields["owner"] = dbproto.NewAtom("." + owner)
@@ -978,22 +1001,18 @@ func updateFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, re
 		}
 		stored[k] = v
 	}
-	raw, err := json.Marshal(stored)
-	if err != nil {
-		resp.Error = err.Error()
+	// Sealed-at-rest I6 §9 plus the Secret field layer (I7, §9.2.3): the
+	// row's fields always write through the resolved Mode — the declared
+	// Secret fields envelope FIRST (always, so ciphertext survives the
+	// engine-level `plain` opt-out), then the whole blob seals unless the
+	// mode is the fields-only/plaintext posture. A legacy plaintext row is
+	// sealed by its next write (the migration-on-write pattern) and a merged
+	// sealed row re-seals whole. StoreRow marshals the map itself, so the
+	// stored bytes are exactly the canonical sorted-key JSON the wire carried.
+	payload, serr := dp.seal.StoreRow(table, stored, dp.tables.secretsOf(table))
+	if serr != nil {
+		resp.Error = serr.Error()
 		return resp
-	}
-	// Sealed-at-rest I6 (§9): the row's fields always write under the CURRENT
-	// era — a legacy plaintext row is sealed by its next write (the
-	// migration-on-write pattern) and a merged sealed row re-seals whole.
-	payload := string(raw)
-	if dp.seal != nil {
-		blob, serr := dp.seal.SealTo(table, raw)
-		if serr != nil {
-			resp.Error = serr.Error()
-			return resp
-		}
-		payload = blob
 	}
 	sqlText := "UPDATE " + table + " SET fields = ? WHERE id = ?"
 	sqlArgs := []any{payload, req.RowID}
@@ -1055,22 +1074,18 @@ func insertFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, re
 		}
 		fields[k] = v
 	}
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		resp.Error = err.Error()
+	// Sealed-at-rest I6 §9 plus the Secret field layer (I7, §9.2.3): an
+	// inserted row's fields write through the resolved Mode — the declared
+	// Secret fields envelope FIRST (always, so ciphertext survives the
+	// engine-level `plain` opt-out; the write rule — there is no plaintext
+	// write of a Secret field in any mode), then the whole blob seals unless
+	// the mode is the fields-only/plaintext posture. StoreRow marshals the
+	// map itself, so the stored bytes are exactly the canonical sorted-key
+	// JSON the wire carried.
+	payload, serr := dp.seal.StoreRow(table, fields, dp.tables.secretsOf(table))
+	if serr != nil {
+		resp.Error = serr.Error()
 		return resp
-	}
-	// Sealed-at-rest I6 (§9): an inserted row's fields write sealed under the
-	// CURRENT era (the write rule — there is no plaintext insert in sealed
-	// mode). In the declared plaintext mode the row writes as before.
-	payload := string(raw)
-	if dp.seal != nil {
-		blob, serr := dp.seal.SealTo(table, raw)
-		if serr != nil {
-			resp.Error = serr.Error()
-			return resp
-		}
-		payload = blob
 	}
 	// The store is single-connection and the loop serial, so two inserts cannot
 	// race; the transaction still keeps the MAX(id)+1 read and the write

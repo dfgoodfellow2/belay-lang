@@ -807,4 +807,86 @@ func TestParityMatrix(t *testing.T) {
 			})},
 		})
 	})
+
+	// secret_field pins the Secret<String> field layer's parity (I7, §9.2.3;
+	// risk register (b)): a declare carrying the Secrecy flag, an insert, and
+	// the read-back produce BYTE-IDENTICAL plaintext responses on both
+	// dialects — each child envelopes the field inside its own store and
+	// opens it before fill, so sealed+Secret answers exactly what a
+	// plaintext store would. The read-back's actual value is asserted too
+	// (parity alone could pass with both children echoing garbage).
+	t.Run("secret_field", func(t *testing.T) {
+		secretSchema := func(table string) *dbproto.SchemaMeta {
+			return &dbproto.SchemaMeta{
+				Table: table,
+				Fields: []dbproto.FieldMeta{
+					{Name: "user", Type: "String"},
+					{Name: "token", Type: "String"},
+					{Name: "note", Type: "Int"},
+				},
+				Secrecy: map[string]bool{"token": true},
+			}
+		}
+		scope := func(owner string, write bool) *dbproto.Scope {
+			return &dbproto.Scope{Kind: "Student", Owner: owner, Table: "credentials", Write: write}
+		}
+		secretRow := func(token string) map[string]dbproto.Value {
+			return map[string]dbproto.Value{
+				"user":  dbproto.NewString("ada"),
+				"token": dbproto.NewString(token),
+				"note":  dbproto.NewInt(7),
+			}
+		}
+		const marker = "sk-parity-secret-marker-9f3a"
+
+		// Sealed mode (localPairEnv carries the parity seal key): blob seal
+		// plus field envelopes.
+		childDSN := paritySchema(t, dsn, "secret")
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: secretSchema("credentials")},
+			{ID: 2, Op: dbproto.OpInsertFor, Scope: scope("s1", true), Row: secretRow(marker)},
+			{ID: 3, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
+			{ID: 4, Op: dbproto.OpUpdateFor, Scope: scope("s1", true), RowID: 1,
+				Row: map[string]dbproto.Value{"token": dbproto.NewString("rotated-parity-2")}},
+			{ID: 5, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
+			{ID: 6, Op: dbproto.OpRowsFor, Scope: scope("s1", false)},
+			{ID: 7, Op: dbproto.OpCountFor, Scope: scope("s1", false)},
+		})
+		read := sq.send(t, dbproto.Request{ID: 8, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1})
+		if !read.OK || read.Row == nil || read.Row.Fields["token"].S == nil || *read.Row.Fields["token"].S != "rotated-parity-2" {
+			t.Fatalf("the sealed+Secret read-back = %+v, want the rotated plaintext token", read)
+		}
+		sq.stop(t)
+		pgc.stop(t)
+
+		// The fields-only mode (`plain` + key): the blob is not sealed, the
+		// Secret fields still envelope — the same plaintext responses.
+		childDSN = paritySchema(t, dsn, "secret", "fieldsonly")
+		sq, pgc = startParityPair(t, sqliteBin, pgBin, childDSN, nil,
+			"BELAY_DB_TIER=local", "BELAY_DB_SEAL=plain", "BELAY_DB_SEAL_KEY="+paritySealKey())
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: secretSchema("credentials")},
+			{ID: 2, Op: dbproto.OpInsertFor, Scope: scope("s1", true), Row: secretRow(marker)},
+			{ID: 3, Op: dbproto.OpRowFor, Scope: scope("s1", false), RowID: 1},
+		})
+		sq.stop(t)
+		pgc.stop(t)
+
+		// The fields-key rule: a Secret field declared into a KEYLESS
+		// plaintext posture is the byte-identical ErrorSecretFieldNoKey
+		// refusal on both dialects, and the name stays unconsumed — the
+		// secretless re-declare answers identically.
+		childDSN = paritySchema(t, dsn, "secret", "keyless")
+		sq, pgc = startParityPair(t, sqliteBin, pgBin, childDSN, nil, "BELAY_DB_TIER=local", "BELAY_DB_SEAL=plain")
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: secretSchema("credentials")},
+			{ID: 2, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "credentials",
+				Fields: []dbproto.FieldMeta{{Name: "user", Type: "String"}},
+			}},
+		})
+		sq.stop(t)
+		pgc.stop(t)
+	})
 }

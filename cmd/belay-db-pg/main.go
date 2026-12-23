@@ -188,17 +188,20 @@ func insertSQLFor(table string) string {
 // resolves against it; declare registers into it). There is no seed: the
 // child creates declared tables EMPTY (storage-generalization I5, ruling 5)
 // and the app's own inserts populate them. seal is the resolved at-rest mode
-// (sealed-at-rest I6, §9), identical to the sqlite twin's: nil is the
-// DECLARED plaintext mode (`plain` on the engine declaration), a non-nil
-// *dbseal.Keyring seals every write and opens sealed rows on read with the
-// dual-era window; startup resolved it fail-closed.
+// (sealed-at-rest I6 §9; the I7 field-layer evolution), identical to the
+// sqlite twin's: a zero Mode is the fully plaintext posture (legal only for
+// a schema with no Secret field — the declare gate enforces that),
+// Mode.Fields non-nil carries the dual-era keyring the field envelopes
+// derive from, and Mode.Blob seals the whole fields blob per row (false
+// under the declared `plain` — the fields-only mode still envelopes Secret
+// fields); startup resolved it fail-closed.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
-	seal   *dbseal.Keyring
+	seal   dbseal.Mode
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -309,28 +312,35 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 // tableSet is the child's table registry: the declared-name allowlist the
 // selector resolves against, plus the declare-ONCE gate — the same shape the
 // sqlite twin holds, so the selector semantics are identical across dialects.
-// The registry starts EMPTY (storage-generalization I3): a declare registers
-// one new name, a second declare for any registered name is refused, and
-// every selector must name a registered table.
+// Each name carries its declared Secret fields (the secrecy set the metadata
+// rode in, I7 §9.2.3): the write path envelopes exactly those fields inside
+// the row's fields payload. The registry starts EMPTY (storage-
+// generalization I3): a declare registers one new name, a second declare for
+// any registered name is refused, and every selector must name a registered
+// table.
 type tableSet struct {
-	mu sync.Mutex
-	m  map[string]bool
+	mu      sync.Mutex
+	secrets map[string][]string
 }
 
 // newTableSet builds the empty registry. There is no built-in table.
 func newTableSet() *tableSet {
-	return &tableSet{m: map[string]bool{}}
+	return &tableSet{secrets: map[string][]string{}}
 }
 
-// declare registers a new table name. It reports false when the name is
-// already registered — the declare-ONCE refusal.
-func (t *tableSet) declare(name string) bool {
+// declare registers a new table name with its declared Secret fields. It
+// reports false when the name is already registered — the declare-ONCE
+// refusal. The secrecy set is copied so a later mutation of the declare
+// payload cannot reach a registered table.
+func (t *tableSet) declare(name string, secrets []string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.m[name] {
+	if _, ok := t.secrets[name]; ok {
 		return false
 	}
-	t.m[name] = true
+	set := make([]string, len(secrets))
+	copy(set, secrets)
+	t.secrets[name] = set
 	return true
 }
 
@@ -338,7 +348,18 @@ func (t *tableSet) declare(name string) bool {
 func (t *tableSet) allows(name string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.m[name]
+	_, ok := t.secrets[name]
+	return ok
+}
+
+// secretsOf reports a declared table's Secret field names, in declaration
+// order (nil for a table with none — the write rule treats nil as no
+// envelopes). An undeclared name is not a caller here (the selector resolved
+// first), so it answers nil like a secretless table.
+func (t *tableSet) secretsOf(name string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.secrets[name]
 }
 
 // resolveTable resolves the request's table selector to the SQL table the op
@@ -395,7 +416,19 @@ func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response
 		resp.Error = err.Error()
 		return resp
 	}
-	if !dp.tables.declare(meta.Table) {
+	// The fields-key rule (I7, §9.2.3), byte-identically with the sqlite
+	// twin: a schema carrying a Secret<String> field into a KEYLESS plaintext
+	// posture is refused before the registry take — the keyless child could
+	// never envelope the field, so the first write would be a plaintext store
+	// of a value the type promises to seal. The refusal leaves the name
+	// unregistered (declare-once does not consume it); `plain` WITH a key is
+	// the legal fields-only mode and passes.
+	secrets := dbseal.SecretFieldNames(meta)
+	if len(secrets) > 0 && dp.seal.Fields == nil {
+		resp.Error = dbproto.ErrorSecretFieldNoKey(meta.Table, secrets[0])
+		return resp
+	}
+	if !dp.tables.declare(meta.Table, secrets) {
 		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
 		return resp
 	}
@@ -411,9 +444,11 @@ func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response
 // validateSchemaMeta enforces the declare metadata's contract before the
 // child does anything with it, byte-identically with the sqlite twin: the
 // table name is a legal identifier, every field name is a legal non-reserved
-// identifier, no name is declared twice, and every field type is in the
-// closed 4-tag wire vocabulary. Every failure text comes from dbproto, so
-// both dialect children refuse byte-identically on the wire.
+// identifier, no name is declared twice, every field type is in the closed
+// 4-tag wire vocabulary, and the secrecy metadata is well-formed (I7 §9.2.3 —
+// no orphan flags, a flagged field is exactly String). Every failure text
+// comes from dbproto, so both dialect children refuse byte-identically on
+// the wire.
 func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 	if meta.Table == "" || !dbproto.ValidIdentifier(meta.Table) {
 		return fmt.Errorf("%s", dbproto.ErrorBadTableName(meta.Table))
@@ -433,6 +468,9 @@ func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 		if !dbproto.ValidFieldType(f.Type) {
 			return fmt.Errorf("%s", dbproto.ErrorBadFieldType(f.Name, f.Type))
 		}
+	}
+	if err := dbproto.ValidateSchemaSecrecy(meta); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1138,12 +1176,15 @@ func quotedJSON(s string) string {
 
 // scanRow decodes one scanned row into the wire Row shape, the sqlite twin's
 // at-rest read rule adapted to the JSONB framing: a sealed blob (stored as a
-// quoted JSON string) unseals against the dual-era window and a legacy
-// plaintext JSON-object row reads as-is — the migration-on-write pattern
-// (the row's next write seals it). In the DECLARED plaintext mode a sealed
-// row is the loud canary refusal — the sealed store is unreadable without
-// the key, by design — never silent garbage.
-func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, error) {
+// quoted JSON string) has its framing unquoted first, then the shared
+// dbseal.Mode.OpenRow read rule applies — the blob unseals against the
+// dual-era window, every field envelope inside the payload opens against the
+// same window, and a legacy plaintext JSON-object row reads as-is (the
+// migration-on-write pattern; the row's next write seals and envelopes it).
+// In a keyless posture a sealed row is the loud ErrPlainMode canary and an
+// envelope is the loud ErrFieldNoKey canary — the sealed store is unreadable
+// without the key, by design — never silent garbage.
+func scanRow(s rowScanner, table string, seal dbseal.Mode) (*dbproto.Row, error) {
 	var (
 		id    int64
 		owner string
@@ -1153,21 +1194,17 @@ func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, er
 	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
 	}
+	// The JSONB framing comes off a sealed blob before the read rule sees it
+	// (`fields::text` returns the string literal with its quotes on); a JSON
+	// object row — legacy plaintext or a fields-only/plain-mode payload —
+	// rides as-is.
+	stored := raw
 	if blob, sealed := sealedFromStored(raw); sealed {
-		if seal == nil {
-			return nil, fmt.Errorf("decode fields for id %d: %w", id, dbseal.PlainModeRefusal(table, blob))
-		}
-		pt, err := seal.Open(table, blob)
-		if err != nil {
-			return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
-		}
-		raw = string(pt)
+		stored = blob
 	}
-	fields := make(map[string]dbproto.Value)
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-			return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
-		}
+	fields, err := seal.OpenRow(table, stored)
+	if err != nil {
+		return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
 	}
 	fields["id"] = dbproto.NewInt(id)
 	fields["owner"] = dbproto.NewAtom("." + owner)
@@ -1223,24 +1260,24 @@ func updateFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table stri
 		}
 		stored[k] = v
 	}
-	raw, err := json.Marshal(stored)
-	if err != nil {
-		resp.Error = err.Error()
+	// Sealed-at-rest I6 §9 plus the Secret field layer (I7, §9.2.3): the
+	// row's fields always write through the resolved Mode — the declared
+	// Secret fields envelope FIRST (always, so ciphertext survives the
+	// engine-level `plain` opt-out), then the whole blob seals unless the
+	// mode is the fields-only/plaintext posture. A legacy plaintext row is
+	// sealed by its next write (the migration-on-write pattern) and a merged
+	// sealed row re-seals whole. Under the blob seal the payload crosses as a
+	// QUOTED JSON string so `$1` (the ::jsonb-cast JSON the column holds)
+	// accepts it — the bare `sealed:` framing is not JSON; a fields-only or
+	// plain-mode payload is a JSON object and rides bare. The sqlite twin
+	// binds the bare blob into its TEXT column.
+	payload, serr := dp.seal.StoreRow(table, stored, dp.tables.secretsOf(table))
+	if serr != nil {
+		resp.Error = serr.Error()
 		return resp
 	}
-	// Sealed-at-rest I6 (§9): the row's fields always write under the CURRENT
-	// era — a legacy plaintext row is sealed by its next write (the
-	// migration-on-write pattern) and a merged sealed row re-seals whole. The
-	// sealed blob crosses as a QUOTED JSON string so `$1` (the ::jsonb-cast
-	// JSON the column holds) accepts it; the sqlite twin binds the bare blob.
-	payload := string(raw)
-	if dp.seal != nil {
-		blob, serr := dp.seal.SealTo(table, raw)
-		if serr != nil {
-			resp.Error = serr.Error()
-			return resp
-		}
-		payload = quotedJSON(blob)
+	if dp.seal.Blob {
+		payload = quotedJSON(payload)
 	}
 	sqlText := updateSQLText(table, where)
 	sqlArgs := []any{payload, req.RowID}
@@ -1299,23 +1336,21 @@ func insertFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table stri
 		}
 		fields[k] = v
 	}
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		resp.Error = err.Error()
+	// Sealed-at-rest I6 §9 plus the Secret field layer (I7, §9.2.3): an
+	// inserted row's fields write through the resolved Mode — the declared
+	// Secret fields envelope FIRST (always, so ciphertext survives the
+	// engine-level `plain` opt-out; the write rule — there is no plaintext
+	// write of a Secret field in any mode), then the whole blob seals unless
+	// the mode is the fields-only/plaintext posture. Under the blob seal the
+	// payload crosses as a QUOTED JSON string so `$4::jsonb` accepts it; a
+	// fields-only or plain-mode payload is a JSON object and rides bare.
+	payload, serr := dp.seal.StoreRow(table, fields, dp.tables.secretsOf(table))
+	if serr != nil {
+		resp.Error = serr.Error()
 		return resp
 	}
-	// Sealed-at-rest I6 (§9): an inserted row's fields write sealed under the
-	// CURRENT era (the write rule — there is no plaintext insert in sealed
-	// mode); in the declared plaintext mode the row writes as before. The
-	// sealed blob crosses as a QUOTED JSON string so `$4::jsonb` accepts it.
-	payload := string(raw)
-	if dp.seal != nil {
-		blob, serr := dp.seal.SealTo(table, raw)
-		if serr != nil {
-			resp.Error = serr.Error()
-			return resp
-		}
-		payload = quotedJSON(blob)
+	if dp.seal.Blob {
+		payload = quotedJSON(payload)
 	}
 	// The loop is serial (one request at a time), so two inserts cannot
 	// race — the pool exists for connection resilience, not concurrency

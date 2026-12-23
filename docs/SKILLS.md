@@ -307,6 +307,20 @@ worked example). The List pair `xs.min()`/`xs.max()` is the same generalized
 Ordered result; an empty list is `err(LookupError.empty)`. The scoped field
 aggregate `min(.field)`/`max(.field)` remains Int-valued.
 
+**Secret fields.** A `rows` schema may declare a field of exactly
+`Secret<String>` (any other Secret shape is `E_TYPE` at the declaration). The
+memberwise constructor takes the app's own plaintext for that field — a clean
+`String` flows in with no widening — and the store envelopes the field
+individually at rest, even under the engine declaration's `plain` opt-out
+(`plain` with a key is the fields-only mode: blob sealing off, Secret fields
+still sealed). The anti-oracle holds at the seam: a `secrets.NAME` value never
+flows into a Secret field (`E_SECRET_LEAK`), and a stored Secret field read
+back renders as the opaque `secret(<Schema>.<field>)` on every path — print,
+diagnostics, JSON — never the stored value. A sensitive-looking plain `String`
+field name (password, username, token, and kin — a closed trigger list) earns a
+green, exit-neutral advisory suggesting `Secret<String>`; the advisory never
+refuses. The type is the mechanism.
+
 ## 4. Iteration: bounded loops, aggregates for values
 
 The collection loop is the default iteration shape: `for row in s.rows()` walks

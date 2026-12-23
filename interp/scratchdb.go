@@ -42,6 +42,20 @@ const ScratchRows = 10
 type ScratchDB struct {
 	seed   uint64
 	tables map[string]*scratchTable
+	// secrecy carries the per-table Secret<String> field names the declared
+	// schema marked (the I7 field layer), keyed by the lowercased table name
+	// with the schema's declared name for the wrapper's `<Schema>.<field>`
+	// label. The read-back wrap below uses it to keep the no-echo guarantee
+	// identical across every store tier.
+	secrecy map[string]*tableSecrets
+}
+
+// tableSecrets is one materialized table's declared Secret fields: the
+// schema's declared NAME (the no-echo label's prefix) and the marked field
+// names.
+type tableSecrets struct {
+	schema string
+	fields map[string]bool
 }
 
 // scratchTable is one materialized table's state: the seeded demo permutation
@@ -85,7 +99,47 @@ func (d *ScratchDB) Materialize(schemas map[string]*construct.RowsSchema) {
 	sort.Strings(names)
 	for _, name := range names {
 		d.materialize(strings.ToLower(name))
+		if s := secretTableOf(schemas[name]); s != nil {
+			if d.secrecy == nil {
+				d.secrecy = map[string]*tableSecrets{}
+			}
+			d.secrecy[strings.ToLower(name)] = s
+		}
 	}
+}
+
+// secretTableOf extracts one declared schema's Secret field names (the
+// construct table's secrecy map, keyed in declaration order), nil when the
+// schema declares no Secret field.
+func secretTableOf(schema *construct.RowsSchema) *tableSecrets {
+	if schema == nil {
+		return nil
+	}
+	var fields map[string]bool
+	for _, name := range schema.Order {
+		if schema.Secrecy[name] {
+			if fields == nil {
+				fields = map[string]bool{}
+			}
+			fields[name] = true
+		}
+	}
+	if fields == nil {
+		return nil
+	}
+	return &tableSecrets{schema: schema.Name, fields: fields}
+}
+
+// wrapSecrets is ScratchDB's read-back no-echo wrap — the identical rule the
+// foreign child's store applies (wrapSecretReadback): a declared Secret
+// field's StringValue becomes the opaque SecretValue named `<Schema>.<field>`,
+// so every render path sees `secret(...)` and never the stored value. The
+// input row must already be a copy (every caller of this method clones first).
+func (d *ScratchDB) wrapSecrets(table string, row *RowValue) *RowValue {
+	if s := d.secrecy[table]; s != nil {
+		wrapSecretReadback(s.schema, s.fields, row.Fields)
+	}
+	return row
 }
 
 // DemoTable materializes one demo-seeded table: the sandbox tier's determinism
@@ -171,12 +225,12 @@ func (d *ScratchDB) Row(table string, id int64) (*RowValue, bool) {
 		return nil, false
 	}
 	if row, ok := t.overrides[id]; ok {
-		return cloneRow(row), true
+		return d.wrapSecrets(table, cloneRow(row)), true
 	}
 	if id < 1 || id > t.count {
 		return nil, false
 	}
-	return cloneRow(d.seedRow(d.seed, id)), true
+	return d.wrapSecrets(table, cloneRow(d.seedRow(d.seed, id))), true
 }
 
 // seedRow builds one demo row for (seed, id): the splitmix64 permutation, the
@@ -262,7 +316,7 @@ func (d *ScratchDB) Update(table string, id int64, row *RowValue) (*RowValue, bo
 	}
 	stored := &RowValue{Fields: merged}
 	t.overrides[id] = stored
-	return cloneRow(stored), true
+	return d.wrapSecrets(table, cloneRow(stored)), true
 }
 
 // Delete removes a row from the table's live set.
@@ -414,7 +468,7 @@ func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row 
 	stored.Fields["id"] = IntValue(newID)
 	t.overrides[newID] = stored
 	t.createdAt[newID] = demoEpoch.UnixMilli()
-	return cloneRow(stored), true
+	return d.wrapSecrets(table, cloneRow(stored)), true
 }
 
 // DeleteFor removes an in-scope row. The same denials as UpdateFor apply.

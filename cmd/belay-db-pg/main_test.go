@@ -223,7 +223,7 @@ func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	// the table its frames address — no SQL runs (nil pool), but the selector
 	// must resolve before any op is answered, refusals included.
 	dp := dataPlane{tables: newTableSet()}
-	dp.tables.declare("students")
+	dp.tables.declare("students", nil)
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
 		// nil pool: anything that reached SQL would panic; the gates must fire

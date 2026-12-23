@@ -831,7 +831,7 @@ season, **NOT simultaneous increments**.
    child reads current + previous era and writes current. Rotation is a
    deployment-run re-encrypt; **no online rotation in v1**.
 
-### 9.3 The I6 build-time amendments (landed 2026-12-22; the §9.2.2 spelling, the delivered-mode contract, the hybrid ruling)
+### 9.3 The I6/I7 build-time amendments (landed 2026-12-22; the §9.2.2 spelling, the delivered-mode contract, the hybrid ruling, the I7 fields-only mode)
 
 **The opt-out spelling (ruling 2 resolved): `plain`.** The engine declaration
 opts out with the bare word `plain` immediately after the engine clause
@@ -875,6 +875,33 @@ word is the RECORDED FOLLOW-UP (a later increment adds it beside `plain`;
 until then a generated sealed declaration leans on prose, not grammar, to
 state its mode).
 
+**The I7 fields-only amendment (the delivery contract's evolution).** With the
+Secret field layer landed (§7.7, §9.2.3), the delivered-mode pair is no longer
+two mutually exclusive spells. `plain` **with** a delivered key is now
+**fields-only sealing**: the whole-blob seal is opted out, but every declared
+`Secret<String>` field is still individually enveloped inside the blob — the
+owner's ruling 3 verbatim ("ciphertext at rest EVEN under the engine-level
+opt-out"), now mechanically real. The interpreter delivers `BELAY_DB_SEAL=plain`
+AND `BELAY_DB_SEAL_KEY`/`_PREV` together in that shape, and `ResolveMode`'s
+`ErrContradictory` is dead: the both-set shape is the fields-only mode, a child
+that starts and serves (pinned by both children's
+`TestSecretFieldsOnlyModeAtRest`/`plain_plus_key_is_fields_only`). `plain`
+**without** a key remains legal only for a no-secret schema: a secret-bearing
+schema arriving with neither the fields mode nor a refusal is
+`ErrorSecretFieldNoKey`, byte-identical in both children via
+`internal/dbproto`'s helpers, refused at declare BEFORE the registry take — an
+unenvelopable Secret field must never silently store plaintext. The at-rest
+evidence is split honestly across the tiers: the wire-facing door refuses
+behind the gate (dbseal unit tests own the write-path belt), and the corpus
+carries the program-facing half (the no-echo read-back).
+
+**The field-envelope key decision (risk register (a), decided + documented).**
+Field envelopes are AEAD under the SAME db key over a distinct AAD domain —
+`belay-db-seal-field/v1 <table>.<field>` against the blob seal's
+`belay-db-seal/v1 <table>` — so the layers share no associated-data space and
+a ciphertext spliced across layers cannot cross-open (documented in
+`docs/GRAMMAR.md`'s RUN-3 item 6 and the db block).
+
 ---
 
 ## §10 The field-query future (designed 2026-12-22 for coherence; the arc itself unscheduled)
@@ -916,6 +943,20 @@ one** (the channel this arc builds for table names/types/secrecy flags,
 wire/claim version bump for the flag, no schema-syntax reshape, and no
 migration of declared schemas** — the reserved bit flips from ignored to
 consumed. The additive guarantee is the point of pinning the classes now.
+
+**The advisory lint's closed trigger list (landed I7, 2026-12-22).** The
+did-you-mean lint of ruling 3 normalizes the field name (lowercase, strip
+non-alphanumerics) and exact-matches against exactly ten triggers:
+`password`, `passwd`, `userpassword`, `username`, `email`, `token`,
+`accesstoken`, `secret`, `apikey`, `privatekey`. A hit records a green,
+exit-neutral `ClaimAdvisory` contract row suggesting `Secret<String>` — the
+advisory never refuses, never changes an exit code, and a `Secret<String>`-
+declared field never emits one (the type already spoke). The corpus pins the
+claim rows' exact text via the `db_secret_lint_advisory` sidecar `claims`
+array, so the advisory going silent or drifting is a hard failure. The list
+is closed BY DESIGN — name lists are incomplete and fail silently, so the
+lint teaches but never protects (ruling 3: the type is the mechanism);
+extending the list is a deliberate, diff-visible edit to this section.
 
 ### 10.3 The query arc's two-tier contract
 

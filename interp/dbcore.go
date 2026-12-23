@@ -303,7 +303,21 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string
 	if old, ok := g.db.(interface{ Close() error }); ok {
 		_ = old.Close()
 	}
-	g.db = &dbForeignStore{client: client, trust: g.dataTrust}
+	// The Secret<String> read-back layer (§9.2.3, I7): the declared schema's
+	// name and Secret field names thread into the store so every read-back
+	// wraps a secret field's value as the opaque SecretValue named
+	// `<Schema>.<field>`. The names come from the construct table — the same
+	// source the declare metadata was rendered from (one schema per child,
+	// refused otherwise).
+	store := &dbForeignStore{client: client, trust: g.dataTrust}
+	if g.prog != nil {
+		for name, rs := range g.prog.RowsSchemas {
+			store.schema = name
+			store.secrets = rs.Secrecy
+			break
+		}
+	}
+	g.db = store
 	g.dbName = decl.Name
 	g.dbDialect = dialectForEngine(decl.Engine)
 	g.dbConfinement = client.confinement
@@ -390,16 +404,74 @@ func dbSchemaMeta(prog *Program, foreignName string) (*dbproto.SchemaMeta, *bela
 		Fields: make([]dbproto.FieldMeta, 0, len(rows.Order)),
 	}
 	for _, name := range rows.Order {
-		t := rows.Fields[name].Text
-		if !dbproto.ValidFieldType(t) {
+		t := rows.Fields[name]
+		wire := t.Text
+		// The Secret<String> field layer (§9.2.3, I7): a Secret field rides
+		// the declare metadata as its `s`-tag payload type `String` plus the
+		// per-field Secrecy flag — the 4-tag wire vocabulary is UNCHANGED.
+		// Only exactly `Secret<String>` maps; any other Secret head is a
+		// targeted refusal here (the belt behind the checker's declaration
+		// validation), naming the admitted shape.
+		if inner, ok := t.SecretInner(); ok && t.IsSecret() && inner.Text == "String" {
+			wire = "String"
+			if meta.Secrecy == nil {
+				meta.Secrecy = map[string]bool{}
+			}
+			meta.Secrecy[name] = true
+		} else if !dbproto.ValidFieldType(wire) {
+			if t.IsSecret() {
+				return nil, belayerr.ForeignFailure(1, 1, foreignName,
+					"declared row field `"+name+"` has type `"+t.Text+"`; the Secret field layer seals exactly `Secret<String>`",
+					"the field envelope seals the string payload the `s` tag carries, so only Secret<String> has a defined shape",
+					"change the field's type to Secret<String>")
+			}
 			return nil, belayerr.ForeignFailure(1, 1, foreignName,
-				"declared row field `"+name+"` has type `"+t+"`, outside the wire vocabulary (Int, String, Atom, Bool)",
+				"declared row field `"+name+"` has type `"+wire+"`, outside the wire vocabulary (Int, String, Atom, Bool)",
 				"a declared table's fields cross the db wire as tagged values; only the 4-tag vocabulary has a representation",
 				"change the field's type to Int, String, Atom, or Bool")
 		}
-		meta.Fields = append(meta.Fields, dbproto.FieldMeta{Name: name, Type: t})
+		meta.Fields = append(meta.Fields, dbproto.FieldMeta{Name: name, Type: wire})
 	}
 	return meta, nil
+}
+
+// DBEngineNeedsFieldKey is the I7 fields-key seam the run/serve doors use to
+// decide whether the `db.key` secret must be resolved even for a `plain`
+// engine declaration (storage-generalization §9.2.3): a program whose rows
+// schema declares a `Secret<String>` field needs the key in EVERY mapped
+// at-rest mode — the field envelope must be writable on insert and openable
+// on read-back, and `plain` with no key is legal only for a schema with no
+// Secret field. It reads the construct's secrecy map (the type decided the
+// flag, never the name), so the answer is exactly the schema the child will
+// receive on the declare op.
+func DBEngineNeedsFieldKey(prog *Program) bool {
+	if prog == nil {
+		return false
+	}
+	for _, schema := range prog.RowsSchemas {
+		for _, name := range schema.Order {
+			if schema.Secrecy[name] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// schemaHasSecretField reports whether the declare metadata carries any
+// Secrecy flag. It is the child-facing half of DBEngineNeedsFieldKey (the
+// startDBClient backstop reads the metadata, not the construct), and the
+// source of truth in both places is the same map the wire carried.
+func schemaHasSecretField(schema *dbproto.SchemaMeta) bool {
+	if schema == nil {
+		return false
+	}
+	for _, flag := range schema.Secrecy {
+		if flag {
+			return true
+		}
+	}
+	return false
 }
 
 // dbForeignStore implements RowStore over the persistent child. It is the
@@ -421,8 +493,64 @@ type dbForeignStore struct {
 	client *dbClient
 	trust  DataTrust
 
+	// The Secret<String> read-back layer (§9.2.3, I7): the declared schema's
+	// NAME and its Secret field names. Every read-back wraps a secret
+	// field's StringValue as the opaque SecretValue (the anti-oracle's
+	// runtime form), so a secret row value renders `secret(<Schema>.<field>)`
+	// everywhere — print, diagnostics, the run's final value, JSON bodies —
+	// and no display path can echo the field's stored value.
+	schema  string
+	secrets map[string]bool
+
 	mu      sync.Mutex
 	pending string
+}
+
+// decodeRow is the read-back conversion every dbForeignStore read goes
+// through: the tagged wire row becomes a RowValue, then the Secret fields'
+// StringValues are wrapped as SecretValues (the no-echo guarantee — the wire
+// carried the plaintext the AEAD layer had to open; the interpreter's belt is
+// that it is never DISPLAYED).
+func (s *dbForeignStore) decodeRow(row *dbproto.Row) (*RowValue, error) {
+	rv, err := wireRowToValue(row)
+	if err != nil {
+		return nil, err
+	}
+	wrapSecretReadback(s.schema, s.secrets, rv.Fields)
+	return rv, nil
+}
+
+// decodeRows is decodeRow over a list of wire rows.
+func (s *dbForeignStore) decodeRows(rows []dbproto.Row) ([]*RowValue, error) {
+	out := make([]*RowValue, 0, len(rows))
+	for i := range rows {
+		rv, err := s.decodeRow(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rv)
+	}
+	return out, nil
+}
+
+// wrapSecretReadback is the shared no-echo wrap (both store tiers use it —
+// the foreign child's read-backs and ScratchDB's identical rule): a declared
+// Secret field's StringValue becomes the opaque SecretValue named
+// `<Schema>.<field>`. The value rides unexported inside the wrapper, so only
+// a declared sink can ever read it, and every render path sees
+// `secret(<Schema>.<field>)`.
+func wrapSecretReadback(schema string, secrets map[string]bool, fields map[string]Value) {
+	if len(secrets) == 0 {
+		return
+	}
+	for name, v := range fields {
+		if !secrets[name] {
+			continue
+		}
+		if str, ok := v.(StringValue); ok {
+			fields[name] = SecretValue{Name: schema + "." + name, value: string(str)}
+		}
+	}
 }
 
 func (s *dbForeignStore) setErr(err error) {
@@ -459,7 +587,7 @@ func (s *dbForeignStore) Row(table string, id int64) (*RowValue, bool) {
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	row, err := wireRowToValue(resp.Row)
+	row, err := s.decodeRow(resp.Row)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -472,7 +600,7 @@ func (s *dbForeignStore) Rows(table string) []*RowValue {
 	if !ok {
 		return nil
 	}
-	out, err := wireRowsToValues(resp.Rows)
+	out, err := s.decodeRows(resp.Rows)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -500,7 +628,7 @@ func (s *dbForeignStore) RowsFor(table string, sv ScopeValue, nowMillis int64) [
 	if !ok {
 		return nil
 	}
-	rows, err := wireRowsToValues(resp.Rows)
+	rows, err := s.decodeRows(resp.Rows)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -545,7 +673,7 @@ func (s *dbForeignStore) RowsSince(table string, sv ScopeValue, nowMillis, since
 	if !ok {
 		return nil
 	}
-	rows, err := wireRowsToValues(resp.Rows)
+	rows, err := s.decodeRows(resp.Rows)
 	if err != nil {
 		s.setErr(err)
 		return nil
@@ -604,7 +732,7 @@ func (s *dbForeignStore) RowFor(table string, sv ScopeValue, nowMillis int64, id
 	if !ok || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	row, err := wireRowToValue(resp.Row)
+	row, err := s.decodeRow(resp.Row)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -648,7 +776,7 @@ func (s *dbForeignStore) UpdateFor(table string, sv ScopeValue, nowMillis int64,
 	if !ok || resp.Denied || !resp.Found || resp.Row == nil {
 		return nil, false
 	}
-	updated, err := wireRowToValue(resp.Row)
+	updated, err := s.decodeRow(resp.Row)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -686,7 +814,7 @@ func (s *dbForeignStore) InsertFor(table string, sv ScopeValue, nowMillis int64,
 	if !ok || resp.Denied || resp.Row == nil {
 		return nil, false
 	}
-	inserted, err := wireRowToValue(resp.Row)
+	inserted, err := s.decodeRow(resp.Row)
 	if err != nil {
 		s.setErr(err)
 		return nil, false
@@ -919,6 +1047,21 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 			"the run and serve doors read the `db.key` secret (auto-generated on first sealed use) from the unlocked .belay-secrets store before the child spawns; this refusal is the interp-side backstop",
 			"unlock the store at the door: answer the passphrase prompt, or pass --secrets-key-file <file> on headless hosts (the store is created by `belay secrets init`)")
 	}
+	// The Secret<String> field layer (§9.2.3, I7): the fields-only mode's
+	// interp-side backstop. A `plain` declaration whose schema carries a
+	// Secret field still needs the key — the field envelope must be writable
+	// and openable — so a keyless plain spawn of a secret-bearing schema
+	// refuses here exactly as a sealed engine does. The doors refuse first
+	// (E_SECRET_MISSING via DBEngineNeedsFieldKey), so this arm is reachable
+	// only through a caller that bypassed them; the invariant is the point:
+	// a missing key NEVER becomes a silent plaintext store of an individually
+	// sealed field.
+	if decl.Plain && schemaHasSecretField(schema) && seal.Key == "" {
+		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+			"the "+decl.Engine+" engine declared `plain` but its rows schema carries a Secret<String> field and resolved with no seal key",
+			"the field envelope must be written on insert and opened on read-back, so a Secret field needs the db key in every at-rest mode — the declared opt-out covers the fields blob only",
+			"resolve the `db.key` secret at the door (auto-generated on first use), or declare the field plain `String` if it is not a secret")
+	}
 
 	scratch, err := os.MkdirTemp("", "belay-db-")
 	if err != nil {
@@ -978,6 +1121,18 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 	// mechanism) is the recorded next step for the key channel.
 	if decl.Plain {
 		env = append(env, dbseal.EnvMode+"="+dbseal.ModePlain)
+		// The Secret<String> field layer (§9.2.3, I7): `plain` plus a
+		// delivered key is the legal FIELDS-ONLY mode — the fields blob is
+		// not sealed, but the declared Secret fields still envelope, so the
+		// key rides WITH the plain marker when both apply. A keyless plain
+		// spawn of a secret-bearing schema is refused above (the backstop),
+		// so a delivered key here is exactly the fields-only posture.
+		if seal.Key != "" {
+			env = append(env, dbseal.EnvKey+"="+seal.Key)
+			if seal.Prev != "" {
+				env = append(env, dbseal.EnvKeyPrev+"="+seal.Prev)
+			}
+		}
 	} else {
 		env = append(env, dbseal.EnvKey+"="+seal.Key)
 		if seal.Prev != "" {

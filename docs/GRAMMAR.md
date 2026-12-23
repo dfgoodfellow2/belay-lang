@@ -4658,9 +4658,9 @@ The full story:
    fail-closed: the child's at-rest mode comes ONLY from its delivered
    configuration — a child started with neither the marker nor a key refuses
    loudly at startup (a missing delivery must never become a silent
-   plaintext store), both together refuse as contradictory, and a sealed row
-   meeting a plaintext child (or a blob that fails to unseal under the loaded
-   key) is a loud canary refusal, never silent garbage. A pre-I6 unsealed
+   plaintext store), and a sealed row meeting a plaintext child (or a blob
+   that fails to unseal under the loaded key) is a loud canary refusal,
+   never silent garbage. A pre-I6 unsealed
    database still reads under sealed mode — its rows were already plaintext
    at rest; the row's next write seals it. A **locked** secrets store behind
    a sealed db is unreadable BY DESIGN: the doors refuse with
@@ -4668,6 +4668,57 @@ The full story:
    fallback. (The scaffold states the mode in its emitted declaration; an
    explicit `sealed` word on the engine clause is the recorded follow-up —
    the grammar does not yet accept it.)
+
+   **The `Secret<String>` field layer (storage-generalization §9.2.3, I7).**
+   A `rows` schema may declare a field of exactly `Secret<String>` — the only
+   Secret shape the layer defines (`Secret<Int>`, a container inner, or a
+   union carrying a Secret alternative is `E_TYPE` at the declaration, never
+   a silently plain-sealed field). The memberwise record constructor is the
+   db seam: the app's own plaintext — a clean `String` — flows into the field
+   with no widening and no laundering, and the 4-tag wire vocabulary is
+   unchanged (the field rides the `s` tag plus the per-field `Secrecy` flag
+   on the declare channel). The anti-oracle stays closed at the seam: an
+   already-restricted `secrets.NAME` value NEVER flows into the field
+   (`E_SECRET_LEAK` — a restricted value would ride the wire into the child
+   process).
+
+   **Per-field envelopes; the fields-only mode.** The child envelopes each
+   Secret field with its own era-tagged AEAD envelope INSIDE the fields
+   blob, FIRST, before the whole-blob seal — field-envelope ALWAYS, blob-seal
+   unless `plain`: ciphertext survives the engine-level opt-out (the owner's
+   ruling — an opted-out store is a cheaper store, never a leakier one).
+   Field envelopes are AEAD under the same db key over a distinct AAD domain
+   — `belay-db-seal-field/v1 <table>.<field>`, against the blob seal's
+   `belay-db-seal/v1 <table>` — so the two layers share no associated-data
+   space and a ciphertext spliced across layers cannot open. `plain` WITH a delivered key
+   is the **fields-only mode**: blob sealing off, Secret fields still
+   enveloped (the interpreter delivers the `plain` marker AND the key
+   together; the both-set shape is a child that starts and serves).
+   `plain` without a key stays legal only for a no-secret schema — a
+   secret-bearing schema arriving with neither is refused at declare, before
+   the table registers, rather than silently storing plaintext.
+
+   **No echo.** A Secret field read back wraps as the opaque runtime value:
+   every render path sees `secret(<Schema>.<field>)` and never the stored
+   value — print, diagnostics, the final value, JSON. The at-rest half is
+   the envelope; the read-back half is the wrap; both are pinned (the
+   children's seal tests carry the stored-byte evidence, and the corpus's
+   `db_secret_*` fixtures carry the program-facing half).
+
+   **The advisory lint.** A plain `String` field whose name normalizes to the
+   closed trigger list — `password`, `passwd`, `userpassword`, `username`,
+   `email`, `token`, `accesstoken`, `secret`, `apikey`, `privatekey` —
+   records a green, exit-neutral advisory claim suggesting `Secret<String>`:
+
+   ```text
+   field `password` is plain `String`; a name in the advisory trigger list
+   suggests `Secret<String>` — advisory only
+   ```
+
+   Advisory only: the lint never refuses and changes no exit code, and a
+   Secret-declared field never emits one (the type already spoke). Name
+   lists are incomplete and fail silently, so the lint teaches and never
+   protects — the type is the mechanism.
 
 7. **The pool is sized for resilience under the serialized v1 serve, and the
    concurrency rider is recorded.** `belay-db-pg` serves through a small

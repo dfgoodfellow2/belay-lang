@@ -10,6 +10,7 @@ package dbseal
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -208,33 +209,37 @@ func TestParseKeyEnv(t *testing.T) {
 	}
 }
 
-// TestResolveMode pins the startup contract: the plain marker takes the mode
-// (nil keyring); a key enables sealed mode with the optional previous-era key
-// whose era must be exactly current−1; NEITHER is ErrNoMode; BOTH is
-// ErrContradictory.
+// TestResolveMode pins the startup contract: a key with no `plain` marker is
+// the sealed mode (blob seal + field envelopes, with the optional previous-era
+// key whose era must be exactly current−1); `plain` plus a key is the
+// fields-only mode (blob unsealed, envelopes live — the I7 delivery-contract
+// evolution, the former ErrContradictory refusal); `plain` with no key is the
+// fully plaintext posture (legal only for a no-secret schema, enforced at
+// declare); NEITHER is ErrNoMode.
 func TestResolveMode(t *testing.T) {
 	hexKey := hexStr(testKey)
 
 	kr, err := ResolveMode(true, "", "")
-	if err != nil || kr != nil {
-		t.Fatalf("plain resolution = %v, %v, want nil, nil", kr, err)
+	if err != nil || kr.Blob || kr.Fields != nil {
+		t.Fatalf("plain+no-key resolution = %+v, %v, want the zero mode", kr, err)
 	}
-	if _, err := ResolveMode(true, EnvKey+"-should-not-be-here="+hexKey, ""); !errors.Is(err, ErrContradictory) {
-		t.Fatalf("contradictory resolution error = %v, want ErrContradictory", err)
+	fieldsOnly, err := ResolveMode(true, "era=2:"+hexKey, "")
+	if err != nil || fieldsOnly.Blob || fieldsOnly.Fields == nil || fieldsOnly.Fields.Era != 2 {
+		t.Fatalf("plain+key resolution = %+v, %v, want the fields-only mode", fieldsOnly, err)
+	}
+	sealed, err := ResolveMode(false, "era=2:"+hexKey, "")
+	if err != nil || !sealed.Blob || sealed.Fields == nil || sealed.Fields.Era != 2 {
+		t.Fatalf("sealed resolution = %+v, %v", sealed, err)
 	}
 	if _, err := ResolveMode(false, "", ""); !errors.Is(err, ErrNoMode) {
 		t.Fatalf("neither resolution error = %v, want ErrNoMode", err)
 	}
-	kr, err = ResolveMode(false, "era=2:"+hexKey, "")
-	if err != nil || kr == nil || kr.Era != 2 || kr.PrevEra != 0 {
-		t.Fatalf("sealed resolution = %+v, %v", kr, err)
-	}
 	if _, err := ResolveMode(false, "era=2:"+hexKey, "era=5:"+hexKey); err == nil || !strings.Contains(err.Error(), "exactly one era back") {
 		t.Fatalf("mismatched prev era error = %v, want the window refusal", err)
 	}
-	kr, err = ResolveMode(false, "era=2:"+hexKey, "era=1:"+hexStr(flipped()))
-	if err != nil || kr == nil || kr.PrevEra != 1 {
-		t.Fatalf("dual-era resolution = %+v, %v", kr, err)
+	sealed, err = ResolveMode(false, "era=2:"+hexKey, "era=1:"+hexStr(flipped()))
+	if err != nil || sealed.Fields.PrevEra != 1 {
+		t.Fatalf("dual-era resolution = %+v, %v", sealed, err)
 	}
 	if _, err := ResolveMode(false, "era=2:"+hexKey[:63], ""); err == nil {
 		t.Fatal("malformed key resolved")
@@ -254,6 +259,232 @@ func TestPlainModeRefusal(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), ModePlain) || !strings.Contains(err.Error(), "key era 4") {
 		t.Fatalf("refusal = %v, want the mode marker and the row's era", err)
+	}
+}
+
+// TestFieldEnvelopeRoundTrip pins the field envelope's shape and round trip:
+// the stored form is the JSON-structural marker object (a tagged wire value
+// can never carry the `belay_secret` key), the era tag rides inside, and the
+// open returns the exact tagged wire-value bytes the envelope replaced.
+func TestFieldEnvelopeRoundTrip(t *testing.T) {
+	kr := &Keyring{Era: 2, Key: testKey}
+	env, err := SealField(kr, "notes", "password", []byte(`{"s":"hunter2"}`))
+	if err != nil {
+		t.Fatalf("SealField: %v", err)
+	}
+	if !strings.HasPrefix(env, `{"belay_secret":{"era":2,"nonce":"`) {
+		t.Fatalf("envelope %q does not carry the canonical marker framing", env)
+	}
+	parsed, ok := ParseFieldEnvelope(env)
+	if !ok {
+		t.Fatalf("envelope %q does not parse back", env)
+	}
+	pt, err := kr.OpenField("notes", "password", parsed)
+	if err != nil {
+		t.Fatalf("OpenField: %v", err)
+	}
+	if string(pt) != `{"s":"hunter2"}` {
+		t.Fatalf("open = %q, want the tagged wire value", pt)
+	}
+	// The canonical framing is stable: a re-marshal of the parsed envelope is
+	// byte-identical (the same-content-same-bytes rule, applied to the blob).
+	again, _ := json.Marshal(parsed)
+	if string(again) != env {
+		t.Fatalf("re-marshal %q differs from the stored form %q", again, env)
+	}
+}
+
+// TestFieldEnvelopeFreshNonce pins the per-field random nonce: two envelopes
+// of the SAME wire value under one key differ.
+func TestFieldEnvelopeFreshNonce(t *testing.T) {
+	kr := &Keyring{Era: 1, Key: testKey}
+	a, err := SealField(kr, "notes", "password", []byte(`{"s":"x"}`))
+	if err != nil {
+		t.Fatalf("SealField a: %v", err)
+	}
+	b, err := SealField(kr, "notes", "password", []byte(`{"s":"x"}`))
+	if err != nil {
+		t.Fatalf("SealField b: %v", err)
+	}
+	if a == b {
+		t.Fatal("two envelopes of the same value are byte-identical — the nonce is not fresh per field write")
+	}
+}
+
+// TestFieldEnvelopeWrongKeyAndSplice pins the canary at the field layer: an
+// envelope opened under a wrong key refuses with ErrWrongKey, and an envelope
+// spliced from one field (or one table) into another refuses as corrupt — the
+// per-field AAD binding, never attacker-chosen bytes.
+func TestFieldEnvelopeWrongKeyAndSplice(t *testing.T) {
+	kr := &Keyring{Era: 1, Key: testKey}
+	env, err := SealField(kr, "notes", "password", []byte(`{"s":"hunter2"}`))
+	if err != nil {
+		t.Fatalf("SealField: %v", err)
+	}
+	parsed, _ := ParseFieldEnvelope(env)
+	if _, err := (&Keyring{Era: 1, Key: flipped()}).OpenField("notes", "password", parsed); !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("wrong-key open error = %v, want ErrWrongKey", err)
+	}
+	if _, err := kr.OpenField("notes", "username", parsed); !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("cross-field splice error = %v, want ErrWrongKey", err)
+	}
+	if _, err := kr.OpenField("salaries", "password", parsed); !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("cross-table splice error = %v, want ErrWrongKey", err)
+	}
+}
+
+// TestFieldEnvelopeEraWindow pins the dual-era window at the field layer:
+// envelopes resolve current + previous era exactly like blobs, and an era
+// outside the window refuses naming it.
+func TestFieldEnvelopeEraWindow(t *testing.T) {
+	prev := mustKey("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	kr := &Keyring{Era: 2, Key: testKey, PrevEra: 1, PrevKey: prev}
+	era1, err := SealField(&Keyring{Era: 1, Key: prev}, "notes", "password", []byte(`{"s":"e1"}`))
+	if err != nil {
+		t.Fatalf("SealField era 1: %v", err)
+	}
+	parsed1, ok := ParseFieldEnvelope(era1)
+	if !ok || parsed1.BelaySecret.Era != 1 {
+		t.Fatalf("envelope %q does not carry the era-1 tag", era1)
+	}
+	pt, err := kr.OpenField("notes", "password", parsed1)
+	if err != nil || string(pt) != `{"s":"e1"}` {
+		t.Fatalf("previous-era envelope open = %q, %v", pt, err)
+	}
+	era3, err := SealField(&Keyring{Era: 3, Key: mustKey("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")}, "notes", "password", []byte(`{"s":"e3"}`))
+	if err != nil {
+		t.Fatalf("SealField era 3: %v", err)
+	}
+	parsed3, _ := ParseFieldEnvelope(era3)
+	_, err = kr.OpenField("notes", "password", parsed3)
+	if err == nil || !strings.Contains(err.Error(), "era 3") {
+		t.Fatalf("outside-window error = %v, want a refusal naming era 3", err)
+	}
+}
+
+// TestFieldKeyDomainSeparation pins risk register (a)'s mechanical half: the
+// derived subkey is not the db key's bytes, and two different db keys derive
+// different subkeys — no field envelope is ever sealed under the blob seal's
+// key.
+func TestFieldKeyDomainSeparation(t *testing.T) {
+	sub := FieldKey(testKey)
+	if string(sub) == string(testKey) {
+		t.Fatal("the field subkey equals the db key — the domain separation is missing")
+	}
+	if len(sub) != 32 {
+		t.Fatalf("subkey length = %d, want 32", len(sub))
+	}
+	other := FieldKey(flipped())
+	if string(other) == string(sub) {
+		t.Fatal("two different db keys derived the same subkey")
+	}
+	// Deterministic: the same db key derives the same subkey (the read path
+	// re-derives it on every open).
+	if string(FieldKey(testKey)) != string(sub) {
+		t.Fatal("the derivation is not deterministic")
+	}
+}
+
+// TestIsFieldEnvelope pins the structural discrimination: a tagged wire
+// value — exactly one of i/s/a/b — is never read as an envelope, and neither
+// is garbage, an empty object, or a null marker.
+func TestIsFieldEnvelope(t *testing.T) {
+	kr := &Keyring{Era: 1, Key: testKey}
+	env, err := SealField(kr, "notes", "password", []byte(`{"s":"x"}`))
+	if err != nil {
+		t.Fatalf("SealField: %v", err)
+	}
+	if !IsFieldEnvelope(env) {
+		t.Fatal("a real envelope does not discriminate")
+	}
+	for _, not := range []string{`{"s":"x"}`, `{"i":1}`, `{"a":".y"}`, `{"b":true}`, `{}`, `{"belay_secret":null}`, `not json`, ``} {
+		if IsFieldEnvelope(not) {
+			t.Fatalf("%q misread as an envelope", not)
+		}
+	}
+}
+
+// TestSealStoredFieldsEnvelopeFirstThenBlobSeal pins the assembly order and
+// the belt behind the declare gate: the declared Secret fields envelope
+// BEFORE the caller's whole-blob seal (envelope-first-then-blob-seal), plain
+// fields ride unchanged, and a nil keyring with a declared secret field
+// refuses with ErrFieldNoKey — a keyless posture never stores a plaintext
+// secret value.
+func TestSealStoredFieldsEnvelopeFirstThenBlobSeal(t *testing.T) {
+	kr := &Keyring{Era: 3, Key: testKey}
+	raw := map[string]json.RawMessage{
+		"name":     json.RawMessage(`{"s":"Ada"}`),
+		"password": json.RawMessage(`{"s":"hunter2"}`),
+		"value":    json.RawMessage(`{"i":7}`),
+	}
+	payload, err := SealStoredFields(kr, "notes", raw, []string{"password"})
+	if err != nil {
+		t.Fatalf("SealStoredFields: %v", err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("payload %q does not decode: %v", payload, err)
+	}
+	if string(got["name"]) != `{"s":"Ada"}` || string(got["value"]) != `{"i":7}` {
+		t.Fatalf("plain fields did not ride unchanged: %q / %q", got["name"], got["value"])
+	}
+	if !IsFieldEnvelope(string(got["password"])) {
+		t.Fatalf("the secret field %q is not enveloped", got["password"])
+	}
+	// The whole blob then seals over the enveloped payload (the caller's
+	// half): the round trip through both layers returns the original fields.
+	blob, err := kr.SealTo("notes", payload)
+	if err != nil {
+		t.Fatalf("SealTo: %v", err)
+	}
+	pt, err := kr.Open("notes", blob)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	var opened map[string]json.RawMessage
+	if err := json.Unmarshal(pt, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStoredFields(kr, "notes", opened); err != nil {
+		t.Fatalf("OpenStoredFields: %v", err)
+	}
+	if string(opened["password"]) != `{"s":"hunter2"}` {
+		t.Fatalf("opened secret field = %q, want the original wire value", opened["password"])
+	}
+	// The keyless belt: a declared secret field with no key refuses.
+	if _, err := SealStoredFields(nil, "notes", map[string]json.RawMessage{"password": json.RawMessage(`{"s":"x"}`)}, []string{"password"}); !errors.Is(err, ErrFieldNoKey) {
+		t.Fatalf("keyless assembly error = %v, want ErrFieldNoKey", err)
+	}
+}
+
+// TestOpenStoredFieldsBelts pins the read-side belts: a keyless posture
+// meeting an envelope refuses with ErrFieldNoKey (the canary, never silence),
+// a tampered envelope refuses with ErrWrongKey, and a legacy plaintext value
+// under a declared secret field rides unchanged (migration-on-write).
+func TestOpenStoredFieldsBelts(t *testing.T) {
+	kr := &Keyring{Era: 1, Key: testKey}
+	env, err := SealField(kr, "notes", "password", []byte(`{"s":"hunter2"}`))
+	if err != nil {
+		t.Fatalf("SealField: %v", err)
+	}
+	if _, err := OpenStoredFields(nil, "notes", map[string]json.RawMessage{"password": json.RawMessage(env)}); !errors.Is(err, ErrFieldNoKey) {
+		t.Fatalf("keyless open error = %v, want ErrFieldNoKey", err)
+	}
+	// A tampered ciphertext: the AEAD open refuses.
+	tampered, _ := ParseFieldEnvelope(env)
+	tampered.BelaySecret.Ct = tampered.BelaySecret.Ct[:2] + "00" + tampered.BelaySecret.Ct[4:]
+	tamperedText, _ := json.Marshal(tampered)
+	if _, err := OpenStoredFields(kr, "notes", map[string]json.RawMessage{"password": tamperedText}); !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("tampered open error = %v, want ErrWrongKey", err)
+	}
+	// A legacy plaintext value rides unchanged.
+	legacy := map[string]json.RawMessage{"password": json.RawMessage(`{"s":"legacy"}`), "name": json.RawMessage(`{"s":"Ada"}`)}
+	out, err := OpenStoredFields(kr, "notes", legacy)
+	if err != nil {
+		t.Fatalf("legacy open: %v", err)
+	}
+	if string(out["password"]) != `{"s":"legacy"}` || string(out["name"]) != `{"s":"Ada"}` {
+		t.Fatalf("legacy fields changed: %q / %q", out["password"], out["name"])
 	}
 }
 

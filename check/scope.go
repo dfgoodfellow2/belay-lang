@@ -118,8 +118,98 @@ func (c *checker) checkRowsDecls(f *syntax.File, sites []syntax.DeclSite) {
 			if construct.ReservedTenancyColumn(field.Name) {
 				c.add(belayerr.RowReserved(site.Line, site.Col, "field", field.Name, x.Name))
 			}
+			c.checkRowsFieldSecretHead(site, x.Name, field)
+			c.lintSensitiveRowsField(site, x.Name, field)
 		}
 	}
+}
+
+// checkRowsFieldSecretHead validates one rows field's Secret wrapper shape
+// (storage-generalization §9.2.3, the I7 field layer). The only Secret field
+// the sealed-at-rest layer defines is exactly `Secret<String>`: the field
+// envelope seals the `s` tag's string payload, so that is the only inner the
+// wire, the metadata secrecy flag, and both children have a defined shape for.
+// Any other Secret head — `Secret<Int>`, `Secret<List<String>>`, or a union
+// carrying a Secret alternative — is E_TYPE at the declaration, never a
+// silently plain-sealed field: a union alternative would read as clean to the
+// secrecy flag and store plaintext while the program believes it declared a
+// secret.
+func (c *checker) checkRowsFieldSecretHead(site syntax.DeclSite, schema string, field syntax.FieldDecl) {
+	t := construct.FromSyntax(field.Type)
+	if !t.IsSecret() {
+		return
+	}
+	inner, ok := t.SecretInner()
+	if ok && inner.Text == "String" {
+		return
+	}
+	e := belayerr.TypeMismatch(site.Line, site.Col, field.Type.String(), "Secret<String>",
+		site.Line, site.Col)
+	e.Hints = append(e.Hints,
+		"a rows field of the Secret layer is exactly `Secret<String>`: the envelope seals the string payload the `s` tag carries",
+		"the field `"+field.Name+"` of `"+schema+"` declared `"+field.Type.String()+"`")
+	c.add(e)
+}
+
+// secretLintTriggers is the CLOSED advisory trigger list (§9.2.3 ruling 3):
+// a plain `String` rows field whose name normalizes (lowercased, every
+// non-alphanumeric stripped) to an exact member gets the did-you-mean
+// advisory. It is deliberately closed and exact — no substring match, no
+// stemming, no guess at a name outside it — because the lint is a teaching
+// surface only: NO name-list-guessing ever refuses a field or seals one
+// (the type `Secret<String>` is the mechanism; name lists are incomplete and
+// fail silently).
+var secretLintTriggers = map[string]bool{
+	"password":     true,
+	"passwd":       true,
+	"userpassword": true,
+	"username":     true,
+	"email":        true,
+	"token":        true,
+	"accesstoken":  true,
+	"secret":       true,
+	"apikey":       true,
+	"privatekey":   true,
+}
+
+// normalizeFieldName lowercases name and strips every non-alphanumeric byte:
+// `user_password`, `UserPassword`, and `user-password` all normalize to
+// `userpassword` — the one comparison the trigger list makes.
+func normalizeFieldName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// lintSensitiveRowsField is the §9.2.3 advisory did-you-mean lint: a plain
+// `String` field whose name hits the closed trigger list emits a
+// ClaimAdvisory contract claim suggesting `Secret<String>`. The claim is
+// green — never an error, never counted in a verdict tally, never exit-code
+// changing — and rides the check summary's claims array (stdout-pinnable),
+// exactly like the other advisory rows. A Secret-declared field never
+// triggers it (the type already said it), and a non-String field never does
+// (a `Tainted<String>` body value is a taint concern, not a sealed-field
+// suggestion).
+func (c *checker) lintSensitiveRowsField(site syntax.DeclSite, schema string, field syntax.FieldDecl) {
+	t := construct.FromSyntax(field.Type)
+	if t.Text != "String" {
+		return
+	}
+	if !secretLintTriggers[normalizeFieldName(field.Name)] {
+		return
+	}
+	c.contractClaims = append(c.contractClaims, ContractClaim{
+		Function: schema,
+		Claim:    "field `" + field.Name + "` is plain `String`; a name in the advisory trigger list suggests `Secret<String>` — advisory only",
+		Line:     site.Line,
+		Col:      site.Col,
+		Status:   ClaimAdvisory,
+		Reason:   "the name normalizes to a closed-list trigger (`password`, `passwd`, `userpassword`, `username`, `email`, `token`, `accesstoken`, `secret`, `apikey`, `privatekey`); no name-based refusal ever fires — the type is the mechanism",
+	})
 }
 
 // checkScopeDecls validates the scope declarations in one file (M36b). M36a
@@ -946,6 +1036,17 @@ func (c *checker) checkRowRecord(fs *FunctionSummary, scope *Scope, record *synt
 			continue
 		}
 		want := schema.Fields[name]
+		// The Secret<String> seam admission (§9.2.3, I7): the record
+		// constructor IS the db seam, so a Secret field's value is checked as
+		// the plain String the wire will carry — a clean String flows in and
+		// the child envelopes it at rest, while the existing flow rules keep
+		// working unchanged: a Tainted value is FlowTainted (E_TAINT) and a
+		// Secret value is FlowLeak (E_SECRET_LEAK), exactly as at any plain
+		// String position — the seam accepts the app's own plaintext value,
+		// never an already-restricted one.
+		if inner, ok := want.SecretInner(); ok && want.IsSecret() && inner.Text == "String" {
+			want = Type{Text: "String"}
+		}
 		where := "field `" + name + "` of `" + schema.Name + "`"
 		got := c.checkExpr(fs, scope, v, want, where)
 		if !c.checkFlowAt(scope, v, got, want, record.Line, record.Col, where) {

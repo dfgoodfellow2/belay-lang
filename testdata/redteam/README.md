@@ -6,7 +6,7 @@ human-owned `.belay.expect` sidecar pinning its verdict — a single fixture is
 root `check.expect`/`run.expect`/`proof.expect` sidecar selects the door — so
 a verdict change is a hard failure, not a warning
 ([gates.md](../../docs/agent/blocks/gates.md)). The corpus is the verdict
-oracle: **166/166 pinned verdicts** as of 2026-12-22, and the count grows only
+oracle: **169/169 pinned verdicts** as of 2026-12-22, and the count grows only
 deliberately (the doc counts are pinned by `cmd/belay/corpus_count_pin_test.go`).
 
 ## The `{TMP}` placeholder
@@ -25,6 +25,7 @@ sidecar while the path the gate sees is absolute on every host.
 | `control_*` | standing controls | the negative controls the launder families are measured against: direct/record/enum taint flow refused `E_TAINT`, concurrent determinism, the validated-clean path |
 | `d02_*` | the M-series dogfood wave | a false claim is refused at the proof door (`E_COUNTEREXAMPLE`), never silently accepted |
 | `db_insert_readback` | the data-plane / db foreign arc | insert-then-readback through the db foreign returns the stored row |
+| `db_secret_*` | the storage arc (I7, the Secret field layer) | the seam admits the app's own plaintext into a `Secret<String>` rows field (green under `world local`); the read-back wraps the stored field as the opaque `secret(Credentials.token)` — never the plaintext (the no-echo pin); and the advisory lint's closed trigger list is pinned byte-exact by the sidecar `claims` rows (advisory only, never a refusal) |
 | `eg1_/eg2_/eg3_*` | the runloop ergonomics arc (EG-1..3) | pure-loop capability declarations (`E_RUNLOOP_CAPABILITY_UNDECLARED`), the break grammar (`E_PARSE` on premature break), min/max claims on loops |
 | `f3_*` | the two-door divergence hunt | a bare `len(xs)` once passed check and failed run — both doors must agree (`E_TYPE`) |
 | `f5_*` | the RUN arc | the runloop route dispatch: replay settles from the committed pin, then the route dispatches |

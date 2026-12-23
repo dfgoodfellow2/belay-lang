@@ -627,7 +627,14 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 	// SetDBForeign and into the child's env; they are never logged, recorded,
 	// or placed in a banner.
 	dsnNeeded := dbMapped && interp.DBEngineNeedsDSN(engineDecl)
-	sealNeeded := dbMapped && interp.DBEngineNeedsSealKey(engineDecl)
+	// The I7 field layer extends the key need to the fields-only mode: a
+	// `plain` engine declaration whose rows schema declares a Secret<String>
+	// field still needs the db key (the field envelope must be writable on
+	// insert and openable on read-back — `plain` with no key is legal only
+	// for a schema with no Secret field, the children's declare gate
+	// enforces it). DBEngineNeedsFieldKey reads the construct's secrecy map,
+	// so the answer is exactly the schema the declare op will carry.
+	sealNeeded := dbMapped && (interp.DBEngineNeedsSealKey(engineDecl) || (engineDecl != nil && interp.DBEngineNeedsFieldKey(prog)))
 	if (dsnNeeded || sealNeeded) && len(prog.Secrets) == 0 {
 		handle, pass, uerr := unlockSecretsForDB(prog, baseDir, cfg.secretsKeyFile)
 		if uerr != nil {

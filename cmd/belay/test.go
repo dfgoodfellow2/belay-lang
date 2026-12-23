@@ -130,6 +130,14 @@ type corpusExpectation struct {
 	// expectation. It is intentionally exact: per-event fuel and mint receipts
 	// are part of what the fixture pins.
 	Stdout string `json:"stdout,omitempty"`
+	// Claims optionally pins advisory contract-claim rows on a `check` entry
+	// (I7 §9.2.3): the advisory lints and the z3-free prover record green,
+	// exit-neutral ContractClaims, which a plain `expect` verdict cannot see.
+	// Each entry must equal some summary claim's `Function + " " + Claim`
+	// text exactly, so the advisory's presence AND its wording are counted
+	// verdicts — an advisory that goes silent or drifts is a hard failure,
+	// exactly like a refusal text drift.
+	Claims []string `json:"claims,omitempty"`
 }
 
 // runTest implements `belay test`. Named files contribute law and contract
@@ -623,6 +631,18 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 		return rec
 	}
 
+	// A committed advisory-claims pin (I7 §9.2.3): every named claim row must
+	// appear in the check summary, byte-exact. Advisory rows are green and
+	// exit-neutral, so the verdict alone cannot carry them; the sidecar does.
+	if len(exp.Claims) > 0 {
+		missing := missingSummaryClaims(out, exp.Claims)
+		if len(missing) > 0 {
+			rec.Verdict = testFail
+			rec.Reason = fmt.Sprintf("%s: advisory claim(s) drifted from the committed expectation: %s", exp.Tool, strings.Join(missing, "; "))
+			return rec
+		}
+	}
+
 	if exp.Expect == "ok" {
 		if actual == "ok" {
 			rec.Verdict = testPass
@@ -642,6 +662,34 @@ func runCorpusExpectation(sidecarPath, name string, sources []string, seed int64
 	rec.Verdict = testFail
 	rec.Reason = fmt.Sprintf("%s: want %s, got %s (exit %d)", exp.Tool, exp.Expect, actual, code)
 	return rec
+}
+
+// missingSummaryClaims parses a `check` door's stdout (one summary JSON line
+// per file) and reports every expected claim text absent from it. The
+// comparison is exact against `Function + " " + Claim`; a summary line that
+// fails to decode counts every expected claim as missing (an unreadable
+// summary can never satisfy the pin).
+func missingSummaryClaims(checkStdout string, want []string) []string {
+	have := make(map[string]bool)
+	for _, line := range strings.Split(strings.TrimSpace(checkStdout), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var s summary
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			continue
+		}
+		for _, c := range s.Claims {
+			have[c.Function+" "+c.Claim] = true
+		}
+	}
+	missing := make([]string, 0, len(want))
+	for _, w := range want {
+		if !have[w] {
+			missing = append(missing, strconv.Quote(w))
+		}
+	}
+	return missing
 }
 
 // tmpPlaceholder is the corpus-runner's platform-honest path affordance: a

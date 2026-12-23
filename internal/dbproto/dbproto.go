@@ -30,9 +30,11 @@ package dbproto
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 )
 
@@ -378,6 +380,87 @@ func ErrorDuplicateField(name string) string {
 // type has no tagged wire representation.
 func ErrorBadFieldType(name, t string) string {
 	return "declare: field " + strconv.Quote(name) + " has type " + strconv.Quote(t) + ", outside the wire vocabulary (Int, String, Atom, Bool)"
+}
+
+// ---------------------------------------------------------------------------
+// The secrecy metadata's contract (storage-generalization §9.2.3/§10.2, I7 —
+// the Secret<String> field layer)
+// ---------------------------------------------------------------------------
+
+// The secrecy flag rides SchemaMeta.Secrecy (keyed by field name). The rules
+// below are the child-side face of the checker's declaration validation: the
+// checker is not the child's trust boundary, so every child re-derives the
+// same refusals from the metadata — byte-identically, because the parity
+// harness compares `error` across dialects and a divergence in a refusal is a
+// divergence on the wire.
+
+// ValidateSchemaSecrecy enforces the secrecy metadata's contract on one
+// declare payload:
+//
+//   - every Secrecy key must name a DECLARED field (an orphan flag — naming a
+//     field the schema does not carry, at either value — is metadata
+//     corruption, refused rather than silently dropped: a dropped secrecy
+//     flag would store a Secret field's plaintext);
+//   - a secrecy-flagged field's wire type is exactly "String": the only
+//     admitted Secret shape is Secret<String> (the checker refuses every
+//     other Secret head at the declaration, and the interpreter refuses any
+//     that survives), so a flagged non-String field is a wire-shape
+//     corruption the child refuses rather than envelopes.
+//
+// Field order drives the non-String walk (deterministic, declaration order);
+// the orphan walk sorts the flag names, so two children — and two runs of one
+// child — refuse the same first offender with the same bytes.
+func ValidateSchemaSecrecy(meta *SchemaMeta) error {
+	types := make(map[string]string, len(meta.Fields))
+	for _, f := range meta.Fields {
+		types[f.Name] = f.Type
+	}
+	names := make([]string, 0, len(meta.Secrecy))
+	for name := range meta.Secrecy {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, ok := types[name]; !ok {
+			return errors.New(ErrorOrphanSecrecyFlag(name))
+		}
+	}
+	for _, f := range meta.Fields {
+		if meta.Secrecy[f.Name] && f.Type != "String" {
+			return errors.New(ErrorSecretFieldNotString(f.Name, f.Type))
+		}
+	}
+	return nil
+}
+
+// ErrorOrphanSecrecyFlag is the orphan-flag refusal: a Secrecy key naming a
+// field the declare payload does not carry. The flag set rides the declared
+// fields exactly; a dropped or invented name is corruption, never a silent
+// no-op (a silently dropped flag would store a Secret field's plaintext).
+func ErrorOrphanSecrecyFlag(name string) string {
+	return "declare: the secrecy metadata names " + strconv.Quote(name) + ", which is not a declared field (the secrecy flags ride the declared fields exactly)"
+}
+
+// ErrorSecretFieldNotString is the wire-shape refusal: a secrecy-flagged
+// field whose declared type is not String. The Secret field layer seals
+// exactly Secret<String> — the checker refuses every other Secret head at
+// the declaration — so a flagged Int/Atom/Bool field on the declare wire is
+// corruption, refused rather than enveloped.
+func ErrorSecretFieldNotString(name, t string) string {
+	return "declare: field " + strconv.Quote(name) + " carries the secrecy flag with type " + strconv.Quote(t) + "; the Secret field layer seals exactly Secret<String>"
+}
+
+// ErrorSecretFieldNoKey is the fields-key rule's declare refusal (I7, §9.2.3):
+// a schema carrying a Secret<String> field declared into a keyless plaintext
+// posture (BELAY_DB_SEAL=plain, no seal key). The keyless child could never
+// envelope the field — the first write would be a plaintext store of a value
+// the type promises to seal — so the declare refuses instead, and the schema
+// stays unregistered (declare-once does not consume the name). `plain` with
+// a key is the legal FIELDS-ONLY mode: the blob is not sealed, the Secret
+// fields still envelope. The env name is dbseal.EnvKey, kept literal because
+// dbseal imports this package (the layering runs vocabulary-first).
+func ErrorSecretFieldNoKey(table, field string) string {
+	return "declare: table " + strconv.Quote(table) + " declares the Secret field " + strconv.Quote(field) + " but the foreign was started with no seal key; a keyless plaintext foreign cannot store a Secret field — deliver BELAY_DB_SEAL_KEY (the fields-only mode) or remove the Secret<String> field"
 }
 
 // MaxFrameBytes bounds one accepted request frame. It is deliberately far

@@ -50,10 +50,10 @@ In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#desig
 Cited at:
 
 - `check/check.go`: 1103
-- `docs/GRAMMAR.md`: 1718, 5773, 6135
+- `docs/GRAMMAR.md`: 1718, 5824, 6186
 - `docs/HISTORY.md`: 3768
 - `docs/RULES.md`: 5, 13
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 
 #### `P2`
 
@@ -74,7 +74,7 @@ In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#desig
 Cited at:
 
 - `cmd/belay/m43_ledger_test.go`: 12, 18, 20, 78
-- `docs/GRAMMAR.md`: 562, 1719, 1757, 1759, 1771, 5514, 5611, 5950, 5955, 6367
+- `docs/GRAMMAR.md`: 562, 1719, 1757, 1759, 1771, 5565, 5662, 6001, 6006, 6418
 - `docs/HISTORY.md`: 1397, 1406, 1633, 1641, 1642, 2971, 3769, 3789, 3791
 - `docs/RULES.md`: 21, 57, 69
 - `syntax/eg2_test.go`: 185
@@ -86,10 +86,10 @@ In-repo: [docs/GRAMMAR.md § Design rules (the distilled book)](GRAMMAR.md#desig
 Cited at:
 
 - `check/defaults.go`: 11
-- `docs/GRAMMAR.md`: 1721, 1740, 5966
+- `docs/GRAMMAR.md`: 1721, 1740, 6017
 - `docs/HISTORY.md`: 3772
 - `docs/RULES.md`: 5, 25
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 
 #### `P6`
 
@@ -100,10 +100,10 @@ Cited at:
 - `authcore/claim.go`: 76
 - `cmd/belay-db-pg/parity_test.go`: 642
 - `cmd/belay-db/main_test.go`: 700
-- `cmd/belay/serve.go`: 1576
+- `cmd/belay/serve.go`: 1583
 - `cmd/belay/serve_test.go`: 243, 990, 1022
 - `docs/DATA-PLANE-AUDIT.md`: 87, 259
-- `docs/GRAMMAR.md`: 4822, 4827, 4861, 4921
+- `docs/GRAMMAR.md`: 4873, 4878, 4912, 4972
 - `docs/HISTORY.md`: 1671
 - `interp/identity.go`: 350
 
@@ -122,9 +122,9 @@ Cited at:
 - `check/region.go`: 209
 - `cmd/belay/p7_b4a_test.go`: 16
 - `cmd/belay/route_bounds_test.go`: 12
-- `cmd/belay/serve.go`: 1096
+- `cmd/belay/serve.go`: 1103
 - `cmd/belay/serve_test.go`: 1091
-- `docs/GRAMMAR.md`: 3776, 5909
+- `docs/GRAMMAR.md`: 3776, 5960
 - `interp/arena_test.go`: 55
 - `interp/gym.go`: 48, 388, 443
 - `interp/interp.go`: 344, 370, 386
@@ -224,10 +224,10 @@ Cited at:
 - `cmd/auth-core/main.go`: 83
 - `cmd/belay/m34_test.go`: 10
 - `cmd/belay/policy.go`: 148
-- `docs/GRAMMAR.md`: 1723, 2513, 2706, 2810, 3182, 5228, 5635
+- `docs/GRAMMAR.md`: 1723, 2513, 2706, 2810, 3182, 5279, 5686
 - `docs/HISTORY.md`: 486, 661, 775, 1104, 1398, 1433, 3773
 - `docs/RULES.md`: 5, 31, 33, 53
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 
 #### `S2`
 
@@ -247,10 +247,10 @@ Cited at:
 - `cmd/belay/main.go`: 585, 855, 899, 999
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19
-- `cmd/belay/run.go`: 263, 605
+- `cmd/belay/run.go`: 263, 612
 - `cmd/belay/run_test.go`: 223
 - `docs/DIAGNOSTICS.md`: 1400, 2361
-- `docs/GRAMMAR.md`: 1723, 1731, 2012, 2457, 2593, 2711, 3138, 4813, 5198, 5636, 5938
+- `docs/GRAMMAR.md`: 1723, 1731, 2012, 2457, 2593, 2711, 3138, 4864, 5249, 5687, 5989
 - `docs/HISTORY.md`: 358, 542, 610, 688, 1096, 1397, 1399, 1437, 1673, 3773, 3781
 - `docs/RULES.md`: 35, 51, 72
 - `errors/errors.go`: 283, 316, 1411, 1447
@@ -266,7 +266,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 1727
 - `docs/HISTORY.md`: 3777
 - `docs/RULES.md`: 5, 39, 72
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 
 #### `S11`
 
@@ -293,10 +293,10 @@ Cited at:
 - `cmd/belay/policy.go`: 148
 - `cmd/belay/run_route_test.go`: 146
 - `docs/DATA-PLANE-AUDIT.md`: 345
-- `docs/GRAMMAR.md`: 1728, 4895
+- `docs/GRAMMAR.md`: 1728, 4946
 - `docs/HISTORY.md`: 814, 1769, 3778
 - `docs/RULES.md`: 5, 45
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 - `errors/errors.go`: 967, 1540, 1578
 
 #### `A2`
@@ -307,10 +307,10 @@ Cited at:
 
 - `check/defaults.go`: 10
 - `cmd/belay/m44_telemetry_test.go`: 83
-- `docs/GRAMMAR.md`: 1729, 4075, 5223, 5966, 6084
+- `docs/GRAMMAR.md`: 1729, 4075, 5274, 6017, 6135
 - `docs/HISTORY.md`: 1398, 1405, 1657, 2911, 3779
 - `docs/RULES.md`: 5, 49
-- `docs/SKILLS.md`: 713
+- `docs/SKILLS.md`: 727
 - `telemetry/telemetry.go`: 21
 
 ### Milestones (M)
@@ -401,7 +401,7 @@ Cited at:
 - `check/summary.go`: 50, 86
 - `check/valuecall.go`: 23
 - `check/wrapper_head_ctor_test.go`: 11
-- `cmd/belay/run.go`: 561
+- `cmd/belay/run.go`: 568
 - `construct/interfaces.go`: 347
 - `construct/types.go`: 522
 - `docs/DIAGNOSTICS.md`: 677, 948
@@ -916,7 +916,7 @@ Cited at:
 - `cmd/belay/gate.go`: 18
 - `cmd/belay/main_test.go`: 1125
 - `cmd/belay/packs_test.go`: 464
-- `docs/GRAMMAR.md`: 58, 1775, 1779, 1875, 1968, 1970, 2037, 2126, 2645, 2791, 5611
+- `docs/GRAMMAR.md`: 58, 1775, 1779, 1875, 1968, 1970, 2037, 2126, 2645, 2791, 5662
 - `docs/HISTORY.md`: 341, 390, 436, 786, 1406, 1641, 2374-2384, 2436, 3494, 3509, 3650, 3797
 - `docs/TOUR.md`: 67, 74
 - `interp/fsreal.go`: 24, 390
@@ -1008,7 +1008,7 @@ Cited at:
 - `construct/dispatch.go`: 18
 - `construct/interfaces.go`: 474, 616, 916, 918
 - `construct/namedarg.go`: 41
-- `docs/GRAMMAR.md`: 160, 1132, 1270, 1791, 1794, 2014, 2217, 2219, 2376, 2637, 2775, 2811, 3020, 5611
+- `docs/GRAMMAR.md`: 160, 1132, 1270, 1791, 1794, 2014, 2217, 2219, 2376, 2637, 2775, 2811, 3020, 5662
 - `docs/HISTORY.md`: 243, 288, 433, 510, 731, 798, 1018, 1406, 1641, 2352, 2393-2399, 2640, 2938, 3504, 3510, 3559, 3562, 3564, 3801
 - `errors/errors.go`: 807, 2074, 2339
 - `interp/gym.go`: 504, 527
@@ -1131,7 +1131,7 @@ Cited at:
 - `cmd/belay/gate.go`: 12, 17
 - `cmd/belay/main_test.go`: 1125
 - `cmd/belay/run.go`: 330, 336
-- `cmd/belay/test.go`: 50, 81, 233, 337, 362
+- `cmd/belay/test.go`: 50, 81, 241, 345, 370
 - `cmd/belay/wave3_gate_test.go`: 10
 - `cmd/belay/wave3_sampler_test.go`: 9
 - `construct/namedarg.go`: 32, 33
@@ -1181,7 +1181,7 @@ Cited at:
 
 - `cmd/belay/main.go`: 158
 - `cmd/belay/shim_test.go`: 11
-- `docs/GRAMMAR.md`: 2014, 2015, 2025, 2272, 2907, 2909, 2916, 2952, 4725
+- `docs/GRAMMAR.md`: 2014, 2015, 2025, 2272, 2907, 2909, 2916, 2952, 4776
 - `docs/HISTORY.md`: 468, 472, 629, 633, 807, 871, 873, 918, 2446-2452, 3365, 3366, 3607, 3609, 3612, 3614, 3625, 3627, 3629, 3636
 - `errors/errors.go`: 1058
 - `interp/foreign.go`: 56, 129
@@ -1217,7 +1217,7 @@ Cited at:
 - `cmd/belay/m40_discharge_test.go`: 30, 74
 - `cmd/belay/main.go`: 704, 715, 751
 - `cmd/belay/main_test.go`: 1149, 1170, 1238, 1336, 1363
-- `docs/GRAMMAR.md`: 2996, 2998, 3044, 3062, 3087, 3118, 3188, 3231, 5714
+- `docs/GRAMMAR.md`: 2996, 2998, 3044, 3062, 3087, 3118, 3188, 3231, 5765
 - `docs/HISTORY.md`: 933, 935, 942, 990, 1074, 1104, 2453-2456, 2460-2462, 3310, 3523, 3644
 - `errors/errors.go`: 555
 - `errors/errors_test.go`: 154
@@ -1239,7 +1239,7 @@ Cited at:
 - `cmd/belay/m40_discharge_test.go`: 29
 - `cmd/belay/main.go`: 375
 - `cmd/belay/test.go`: 107
-- `docs/GRAMMAR.md`: 1803, 1807, 2733, 3045, 3078, 3089, 3106, 3136, 3147, 3149, 3177, 5580, 5611
+- `docs/GRAMMAR.md`: 1803, 1807, 2733, 3045, 3078, 3089, 3106, 3136, 3147, 3149, 3177, 5631, 5662
 - `docs/HISTORY.md`: 1008, 1011, 1013, 1072, 1075, 1087, 1095, 1406, 1641, 2263, 2456-2459, 3805
 - `interp/types.go`: 151
 
@@ -1249,7 +1249,7 @@ In-repo: [docs/GRAMMAR.md § M36a identity types](GRAMMAR.md#m36a-identity-types
 
 Cited at:
 
-- `construct/scope.go`: 155
+- `construct/scope.go`: 166
 - `docs/TOUR.md`: 24
 
 #### `M36a`
@@ -1265,7 +1265,7 @@ Cited at:
 - `check/interfaces.go`: 32
 - `check/project.go`: 419
 - `check/proof.go`: 1131
-- `check/scope.go`: 125
+- `check/scope.go`: 215
 - `check/scope_test.go`: 116
 - `check/typename.go`: 256, 267
 - `check/worlds.go`: 144
@@ -1298,7 +1298,7 @@ Cited at:
 - `check/identity.go`: 40
 - `check/obligations.go`: 59, 86
 - `check/project.go`: 40, 695
-- `check/scope.go`: 125, 1392, 1542
+- `check/scope.go`: 215, 1493, 1643
 - `check/scope_test.go`: 116, 144, 228
 - `check/summary.go`: 108, 153
 - `check/typename.go`: 171, 268, 307, 354
@@ -1307,7 +1307,7 @@ Cited at:
 - `construct/interfaces.go`: 471, 488
 - `construct/scope.go`: 10
 - `docs/DIAGNOSTICS.md`: 1955, 2039
-- `docs/GRAMMAR.md`: 3335, 3345, 3364, 3372, 3381, 3392, 3402, 3403, 3502, 3504, 5124, 5642
+- `docs/GRAMMAR.md`: 3335, 3345, 3364, 3372, 3381, 3392, 3402, 3403, 3502, 3504, 5175, 5693
 - `docs/HISTORY.md`: 1156, 1167-1178, 1212, 1501, 3215
 - `errors/errors.go`: 305, 312, 2509, 2532, 2568
 - `interp/gym.go`: 127, 194, 280, 549
@@ -1331,8 +1331,8 @@ Cited at:
 - `check/auth_core_audit_test.go`: 37
 - `check/identity.go`: 59, 89
 - `check/identity_test.go`: 170
-- `cmd/belay/run.go`: 533
-- `docs/GRAMMAR.md`: 3491, 5147, 5149
+- `cmd/belay/run.go`: 540
+- `docs/GRAMMAR.md`: 3491, 5198, 5200
 - `docs/HISTORY.md`: 1182, 1224, 1312, 1321-1331, 3429, 3433, 3434, 3438
 - `interp/foreign.go`: 356
 - `interp/gym.go`: 133
@@ -1355,7 +1355,7 @@ Cited at:
 - `check/audit_test.go`: 135
 - `check/defaults.go`: 38, 46, 51
 - `docs/AUTH-AUDIT.md`: 38, 41, 98, 119, 124, 144, 199, 265, 295, 297
-- `docs/GRAMMAR.md`: 5254
+- `docs/GRAMMAR.md`: 5305
 - `docs/HISTORY.md`: 1366, 1375-1385, 1389, 3261, 3431, 3435, 3436, 3438, 3512, 3638
 - `errors/errors.go`: 2089
 - `interp/foreign.go`: 96, 228, 293, 506
@@ -1371,7 +1371,7 @@ Cited at:
 - `authcore/authcore_test.go`: 80, 106, 225
 - `cmd/belay/policy_test.go`: 160
 - `docs/AUTH-AUDIT.md`: 56, 75, 164, 322
-- `docs/GRAMMAR.md`: 5553
+- `docs/GRAMMAR.md`: 5604
 
 #### `M39`
 
@@ -1389,10 +1389,10 @@ Cited at:
 - `cmd/belay/main.go`: 585, 855, 971
 - `cmd/belay/policy.go`: 13
 - `cmd/belay/policy_test.go`: 19, 236
-- `cmd/belay/run.go`: 263, 605
+- `cmd/belay/run.go`: 263, 612
 - `cmd/belay/run_test.go`: 208, 223, 241
 - `docs/DIAGNOSTICS.md`: 1400
-- `docs/GRAMMAR.md`: 1731, 1737, 5223, 5510, 5512, 5752, 5981
+- `docs/GRAMMAR.md`: 1731, 1737, 5274, 5561, 5563, 5803, 6032
 - `docs/HISTORY.md`: 1394, 1396, 1403-1414, 2911, 3361, 3382, 3513, 3781, 3787
 - `errors/errors.go`: 283, 1411
 
@@ -1402,7 +1402,7 @@ In-repo: [docs/GRAMMAR.md § M39 the policy file (human grants are files, not fl
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 5229
+- `docs/GRAMMAR.md`: 5280
 - `docs/HISTORY.md`: 2916
 
 #### `M40`
@@ -1420,7 +1420,7 @@ Cited at:
 - `check/policy.go`: 93, 242
 - `check/policy_test.go`: 101
 - `check/project.go`: 1404
-- `check/scope.go`: 732, 1506, 1567
+- `check/scope.go`: 822, 1607, 1668
 - `check/vc.go`: 1808
 - `check/w40_fixtures_test.go`: 12, 57
 - `cmd/belay/build.go`: 158
@@ -1431,7 +1431,7 @@ Cited at:
 - `cmd/belay/w40_gate_test.go`: 12
 - `cmd/belay/wave3_gate_test.go`: 10, 15, 62
 - `construct/interfaces.go`: 105, 158, 242, 269, 642
-- `docs/GRAMMAR.md`: 2727, 3149, 5566, 5575, 5577, 5624, 5626, 5752
+- `docs/GRAMMAR.md`: 2727, 3149, 5617, 5626, 5628, 5675, 5677, 5803
 - `docs/HISTORY.md`: 742, 1170, 1407, 1430, 1432, 1448-1461
 - `errors/errors.go`: 543, 1416, 2057
 
@@ -1460,11 +1460,11 @@ Cited at:
 - `cmd/belay/main.go`: 613, 677, 683
 - `cmd/belay/main_test.go`: 1218
 - `cmd/belay/policy.go`: 21, 48
-- `cmd/belay/run.go`: 593
+- `cmd/belay/run.go`: 600
 - `cmd/belay/run_test.go`: 240
-- `cmd/belay/serve.go`: 898
+- `cmd/belay/serve.go`: 905
 - `construct/worlds.go`: 27
-- `docs/GRAMMAR.md`: 3769, 5703, 5705, 5768, 5832, 5959, 5961, 6005, 6023, 6030
+- `docs/GRAMMAR.md`: 3769, 5754, 5756, 5819, 5883, 6010, 6012, 6056, 6074, 6081
 - `docs/HISTORY.md`: 1263, 1539, 1541, 1550-1557, 1565, 1574-1580, 1586, 1596-1603, 1609, 1619-1624, 1626, 3384, 3515, 3525, 3529, 3534
 - `errors/errors.go`: 1464, 1517
 
@@ -1476,7 +1476,7 @@ Cited at:
 
 - `cmd/belay/main.go`: 899, 999
 - `docs/DIAGNOSTICS.md`: 2361
-- `docs/GRAMMAR.md`: 1768, 5930, 5932, 5937, 6076
+- `docs/GRAMMAR.md`: 1768, 5981, 5983, 5988, 6127
 - `docs/HISTORY.md`: 1631, 1633, 1638-1643
 - `errors/errors.go`: 316, 1447
 - `telemetry/telemetry_test.go`: 10
@@ -1490,9 +1490,9 @@ Cited at:
 - `cmd/belay/main.go`: 175
 - `cmd/belay/new.go`: 49
 - `cmd/belay/run.go`: 140
-- `cmd/belay/serve.go`: 144, 1102
+- `cmd/belay/serve.go`: 144, 1109
 - `cmd/belay/shim_test.go`: 15
-- `docs/GRAMMAR.md`: 4, 5409, 6032, 6034, 6097
+- `docs/GRAMMAR.md`: 4, 5460, 6083, 6085, 6148
 - `docs/HISTORY.md`: 40, 1645, 1647, 1653-1660, 3367, 3368, 3370, 3372, 3375, 3376
 - `telemetry/telemetry.go`: 1
 
@@ -1571,10 +1571,10 @@ Cited at:
 - `check/net.go`: 3
 - `check/net_test.go`: 3
 - `cmd/belay/net_decode_hook_test.go`: 3
-- `cmd/belay/serve.go`: 1625
+- `cmd/belay/serve.go`: 1632
 - `construct/hosts_test.go`: 9
 - `construct/interfaces.go`: 74, 78, 1010
-- `docs/GRAMMAR.md`: 5422, 5437, 5455, 5462, 5471, 5508
+- `docs/GRAMMAR.md`: 5473, 5488, 5506, 5513, 5522, 5559
 - `docs/SKILLS.md`: 251
 - `fmt/net_hosts_test.go`: 5
 - `interp/gym.go`: 812, 814
@@ -1601,7 +1601,7 @@ Cited at:
 - `backend/net_lower_test.go`: 3, 196, 198, 224
 - `check/net_audit_test.go`: 3
 - `cmd/belay-net/main.go`: 1
-- `docs/GRAMMAR.md`: 5426, 5458, 5472, 5476, 5508
+- `docs/GRAMMAR.md`: 5477, 5509, 5523, 5527, 5559
 - `interp/gym.go`: 159
 - `interp/interp_test.go`: 321
 - `interp/net.go`: 6, 150
@@ -1615,7 +1615,7 @@ Cited at:
 
 - `.redteam/p12/goprobe/pack_test.go`: 8
 - `check/net_pack_test.go`: 3
-- `docs/GRAMMAR.md`: 5500
+- `docs/GRAMMAR.md`: 5551
 - `interp/net_pack_test.go`: 3
 
 #### `NET-5`
@@ -1636,7 +1636,7 @@ In-repo: [docs/GRAMMAR.md § The kernel session store (AP-1)](GRAMMAR.md#the-ker
 Cited at:
 
 - `backend/asan_session_test.go`: 3
-- `docs/GRAMMAR.md`: 5292, 5323, 7092
+- `docs/GRAMMAR.md`: 5343, 5374, 7143
 - `interp/gym.go`: 127
 - `interp/identity.go`: 360
 - `interp/session_ap1_test.go`: 32, 59, 75, 89, 107, 117, 130
@@ -1655,7 +1655,7 @@ Cited at:
 - `backend/serve_parity_test.go`: 11
 - `backend/verify_parity_test.go`: 3
 - `cmd/auth-core/main.go`: 111
-- `docs/GRAMMAR.md`: 3409, 3412, 3424, 5327, 7067, 7076, 7115
+- `docs/GRAMMAR.md`: 3409, 3412, 3424, 5378, 7118, 7127, 7166
 - `docs/HISTORY.md`: 2159
 - `docs/SKILLS.md`: 224
 - `interp/authcore_mint_test.go`: 5
@@ -1673,7 +1673,7 @@ Cited at:
 
 - `backend/identity_ap3_test.go`: 3
 - `backend/route_emit.go`: 157
-- `docs/GRAMMAR.md`: 5327, 5331, 5333, 7103, 7105
+- `docs/GRAMMAR.md`: 5378, 5382, 5384, 7154, 7156
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3
 - `interp/identity.go`: 179, 190
@@ -1689,7 +1689,7 @@ In-repo: [docs/GRAMMAR.md § The lifecycle verbs and the freshness window (AP-3)
 Cited at:
 
 - `check/belay_auth_pack_test.go`: 3
-- `docs/GRAMMAR.md`: 5367, 5393
+- `docs/GRAMMAR.md`: 5418, 5444
 - `interp/belay_auth_pack_test.go`: 3
 
 ### Scaffolder (SC)
@@ -1702,7 +1702,7 @@ Cited at:
 
 - `cmd/belay/new.go`: 3
 - `cmd/belay/new_test.go`: 3
-- `docs/GRAMMAR.md`: 5402
+- `docs/GRAMMAR.md`: 5453
 - `docs/SKILLS.md`: 232
 
 ### Map record keys (RK)
@@ -1733,7 +1733,7 @@ Cited at:
 - `check/check.go`: 984
 - `check/loop_test.go`: 10, 128, 130
 - `docs/DIAGNOSTICS.md`: 824, 871
-- `docs/GRAMMAR.md`: 6106, 6357
+- `docs/GRAMMAR.md`: 6157, 6408
 - `docs/HISTORY.md`: 1760, 1816, 2859
 - `errors/errors.go`: 349, 356, 935, 948
 - `interp/interp.go`: 332
@@ -1756,7 +1756,7 @@ Cited at:
 - `check/proof.go`: 121, 244
 - `check/summary.go`: 117, 128
 - `docs/DIAGNOSTICS.md`: 893
-- `docs/GRAMMAR.md`: 6117, 6358
+- `docs/GRAMMAR.md`: 6168, 6409
 - `docs/HISTORY.md`: 1758, 1761, 1769-1775, 1816, 2859
 - `errors/errors.go`: 362, 965, 980, 996
 - `interp/interp.go`: 340, 365, 380
@@ -1773,24 +1773,24 @@ Cited at:
 - `builtins/builtins.go`: 116
 - `check/aggregate_test.go`: 10
 - `check/check.go`: 99, 470, 4232
-- `check/scope.go`: 642, 655, 673, 832, 839, 1095, 1107
-- `cmd/belay-db-pg/main.go`: 102, 1026
+- `check/scope.go`: 732, 745, 763, 922, 929, 1196, 1208
+- `cmd/belay-db-pg/main.go`: 102, 1064
 - `cmd/belay-db-pg/main_test.go`: 702
 - `cmd/belay-db/aggregate_test.go`: 10
-- `cmd/belay-db/main.go`: 813
+- `cmd/belay-db/main.go`: 848
 - `docs/DIAGNOSTICS.md`: 110
-- `docs/GRAMMAR.md`: 4686, 6161, 6188, 6240, 6359
+- `docs/GRAMMAR.md`: 4737, 6212, 6239, 6291, 6410
 - `docs/HISTORY.md`: 1777, 1779, 1786-1796, 1817, 1820, 2872
 - `errors/errors.go`: 369, 2423, 2433
-- `internal/dbproto/dbproto.go`: 186, 208
+- `internal/dbproto/dbproto.go`: 188, 210
 - `interp/aggregate_test.go`: 10, 72
 - `interp/collections.go`: 266
-- `interp/dbcore.go`: 563
+- `interp/dbcore.go`: 691
 - `interp/gym.go`: 1067, 1091
 - `interp/program.go`: 63
 - `interp/rowstore.go`: 97
 - `interp/scope.go`: 98, 117
-- `interp/scratchdb.go`: 322
+- `interp/scratchdb.go`: 376
 
 #### `IT-4`
 
@@ -1798,7 +1798,7 @@ In-repo: [docs/GRAMMAR.md § IT-4 the iteration arc's honesty pass (the bounded 
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6331, 6333, 6360
+- `docs/GRAMMAR.md`: 6382, 6384, 6411
 - `docs/HISTORY.md`: 1797, 1799, 1801, 1807-1812, 1814, 1817
 
 #### `IT-5`
@@ -1812,10 +1812,10 @@ Cited at:
 - `check/runloop.go`: 16, 153
 - `check/runloop_test.go`: 113
 - `check/runlooplaw.go`: 11
-- `cmd/belay/serve.go`: 1177
-- `docs/GRAMMAR.md`: 6361, 6372, 6375, 7033
+- `cmd/belay/serve.go`: 1184
+- `docs/GRAMMAR.md`: 6412, 6423, 6426, 7084
 - `docs/HISTORY.md`: 1813, 1817, 1822, 1824, 1835, 1836
-- `docs/SKILLS.md`: 387
+- `docs/SKILLS.md`: 401
 - `docs/TOUR.md`: 32, 58
 - `interp/loopinbox.go`: 48, 61
 - `interp/runloop.go`: 19, 57, 62, 159, 176, 316, 362, 400, 407, 468, 493
@@ -1842,7 +1842,7 @@ Cited at:
 - `check/check.go`: 3709
 - `check/spawn_test.go`: 246
 - `cmd/belay/multifile_test.go`: 17
-- `cmd/belay/test.go`: 164
+- `cmd/belay/test.go`: 172
 - `docs/GRAMMAR.md`: 1375, 1423, 1482
 - `docs/HISTORY.md`: 2194, 2237
 - `interp/program_construct_test.go`: 12
@@ -1867,7 +1867,7 @@ In-repo: [docs/GRAMMAR.md § The multi-file project format (MF-4)](GRAMMAR.md#th
 
 Cited at:
 
-- `cmd/belay/test.go`: 367
+- `cmd/belay/test.go`: 375
 - `docs/GRAMMAR.md`: 1363, 1420, 1425, 1484, 2718
 - `docs/HISTORY.md`: 2220, 2239
 
@@ -1880,10 +1880,10 @@ In-repo: [docs/GRAMMAR.md § RUN-1: route execution (no sockets)](GRAMMAR.md#run
 Cited at:
 
 - `backend/emit.go`: 26
-- `check/scope.go`: 1270, 1401
-- `cmd/belay/run.go`: 633
+- `check/scope.go`: 1371, 1502
+- `cmd/belay/run.go`: 640
 - `cmd/belay/run_route_test.go`: 8, 92
-- `cmd/belay/serve.go`: 9, 1736
+- `cmd/belay/serve.go`: 9, 1743
 - `cmd/belay/serve_test.go`: 22
 - `docs/GRAMMAR.md`: 4, 3604, 3731, 3783
 - `docs/HISTORY.md`: 40, 1226, 1257, 2496, 3181, 3385, 3387, 3455, 3568, 3586, 3588, 3866
@@ -1900,11 +1900,11 @@ Cited at:
 - `check/defaults.go`: 30
 - `check/defaults_test.go`: 82
 - `cmd/belay/main.go`: 12
-- `cmd/belay/run.go`: 879
+- `cmd/belay/run.go`: 886
 - `cmd/belay/run_route_test.go`: 181
 - `cmd/belay/serve.go`: 3, 381, 468
 - `cmd/belay/serve_test.go`: 21
-- `docs/GRAMMAR.md`: 1733, 3680, 3685, 3687, 5530, 5981
+- `docs/GRAMMAR.md`: 1733, 3680, 3685, 3687, 5581, 6032
 - `docs/HISTORY.md`: 1243, 1245, 1409, 3176, 3389, 3393, 3590, 3868
 - `interp/identity.go`: 330
 - `interp/route.go`: 32, 54, 113, 155, 199, 644
@@ -1918,8 +1918,8 @@ Cited at:
 
 - `cmd/belay-db-pg/main.go`: 2
 - `cmd/belay-db/main.go`: 2, 70
-- `cmd/belay/run.go`: 387, 544, 571
-- `docs/GRAMMAR.md`: 1261, 1755, 3783, 4338, 4340, 4701
+- `cmd/belay/run.go`: 387, 551, 578
+- `docs/GRAMMAR.md`: 1261, 1755, 3783, 4338, 4340, 4752
 - `docs/HISTORY.md`: 279, 1265, 1267, 1294, 2497, 3170, 3398, 3401, 3404, 3598, 3600, 3602, 3870
 - `errors/errors.go`: 1040
 - `interp/dbcore.go`: 3
@@ -1939,7 +1939,7 @@ Cited at:
 - `cmd/belay/serve.go`: 121, 329, 468, 557
 - `cmd/belay/serve_db_test.go`: 15, 81
 - `docs/DEPLOY.md`: 260
-- `docs/GRAMMAR.md`: 3, 4, 3784, 3786, 4691, 4696, 4699, 4701
+- `docs/GRAMMAR.md`: 3, 4, 3784, 3786, 4742, 4747, 4750, 4752
 - `docs/HISTORY.md`: 40, 1265, 1290, 1292, 1294, 3178, 3391, 3395, 3397, 3616, 3618, 3621, 3623, 3624, 3627, 3869, 3870
 - `interp/selfconfine.go`: 3
 - `interp/selfconfine_linux.go`: 5
@@ -1970,7 +1970,7 @@ Cited at:
 - `check/runloop.go`: 252, 262, 447
 - `check/testutil_test.go`: 130
 - `cmd/belay/pin.go`: 25
-- `docs/GRAMMAR.md`: 6485, 6527
+- `docs/GRAMMAR.md`: 6536, 6578
 - `docs/TOUR.md`: 58, 97
 - `interp/runloop.go`: 81
 - `sitegen/checkbridge/bridge.go`: 45
@@ -1986,7 +1986,7 @@ Cited at:
 - `check/testutil_test.go`: 131
 - `cmd/belay/main_test.go`: 56, 181
 - `cmd/belay/pin.go`: 26, 106, 165
-- `docs/GRAMMAR.md`: 6527
+- `docs/GRAMMAR.md`: 6578
 - `interp/lawstate.go`: 10
 - `interp/program.go`: 267
 - `interp/runloop.go`: 82
@@ -2015,7 +2015,7 @@ Cited at:
 - `check/grants_signed_test.go`: 288
 - `cmd/belay/m42_grant_test.go`: 39
 - `docs/DATA-PLANE-AUDIT.md`: 233, 261
-- `docs/GRAMMAR.md`: 4537, 4771, 4902, 5004, 5841
+- `docs/GRAMMAR.md`: 4537, 4822, 4953, 5055, 5892
 - `docs/HISTORY.md`: 1662, 1664, 1670-1675, 1729
 
 #### `TR-2`
@@ -2030,10 +2030,10 @@ Cited at:
 - `cmd/belay/datatier.go`: 6, 284
 - `docs/DATA-PLANE-AUDIT.md`: 179, 206, 318
 - `docs/DIAGNOSTICS.md`: 173, 845
-- `docs/GRAMMAR.md`: 4774, 4830, 4832, 4898, 4907, 4916, 4938, 4976, 5921, 5924
+- `docs/GRAMMAR.md`: 4825, 4881, 4883, 4949, 4958, 4967, 4989, 5027, 5972, 5975
 - `docs/HISTORY.md`: 1603, 1666, 1676, 1678, 1680, 1687-1693, 1709, 1715
 - `errors/errors.go`: 323, 330, 1576, 1594
-- `interp/dbcore.go`: 752
+- `interp/dbcore.go`: 880
 - `pack/manifest.go`: 369
 - `pack/pack.go`: 36
 
@@ -2046,16 +2046,16 @@ Cited at:
 - `authcore/claim.go`: 10
 - `check/grants.go`: 20, 81
 - `cmd/belay-db-pg/main.go`: 183
-- `cmd/belay-db/main.go`: 160
+- `cmd/belay-db/main.go`: 177
 - `cmd/belay-db/main_test.go`: 648
 - `cmd/belay/datatier.go`: 3
 - `cmd/belay/run.go`: 298
-- `cmd/belay/serve.go`: 487, 752
+- `cmd/belay/serve.go`: 487, 759
 - `docs/DATA-PLANE-AUDIT.md`: 9, 89, 106, 174, 254, 296, 318, 322
-- `docs/GRAMMAR.md`: 4085, 4539, 4774, 4802, 4810, 4828, 4834, 4899, 4905, 4907, 4979
+- `docs/GRAMMAR.md`: 4085, 4539, 4825, 4853, 4861, 4879, 4885, 4950, 4956, 4958, 5030
 - `docs/HISTORY.md`: 1666, 1674, 1676, 1683, 1694, 1696, 1698, 1704-1711, 1935
 - `errors/errors.go`: 1476
-- `internal/dbproto/dbproto.go`: 90
+- `internal/dbproto/dbproto.go`: 92
 - `interp/dbcore.go`: 47, 130
 - `interp/gym.go`: 40, 416
 - `interp/time_test.go`: 85
@@ -2075,7 +2075,7 @@ Cited at:
 - `cmd/belay/run.go`: 298
 - `cmd/belay/serve.go`: 487
 - `docs/DATA-PLANE-AUDIT.md`: 19, 217, 320, 328
-- `docs/GRAMMAR.md`: 4539, 4835, 4949, 4957, 4959, 5841, 5843, 5921
+- `docs/GRAMMAR.md`: 4539, 4886, 5000, 5008, 5010, 5892, 5894, 5972
 - `docs/HISTORY.md`: 1596, 1603, 1683, 1694, 1710, 1713, 1715, 1724-1732
 - `errors/errors.go`: 1475, 1494
 
@@ -2090,14 +2090,14 @@ Cited at:
 - `check/worlds_test.go`: 45
 - `cmd/belay/datatier.go`: 128
 - `cmd/belay/main.go`: 592, 631, 862
-- `cmd/belay/run.go`: 285, 582
+- `cmd/belay/run.go`: 285, 589
 - `cmd/belay/serve.go`: 481
-- `cmd/belay/test.go`: 701
+- `cmd/belay/test.go`: 749
 - `cmd/belay/tr5_test.go`: 3
 - `construct/worlds.go`: 23
 - `docs/DATA-PLANE-AUDIT.md`: 22, 113, 132, 157, 336, 362
 - `docs/DIAGNOSTICS.md`: 397
-- `docs/GRAMMAR.md`: 4540, 4798, 4903, 5014, 5016
+- `docs/GRAMMAR.md`: 4540, 4849, 4954, 5065, 5067
 - `docs/HISTORY.md`: 1709, 1710, 1725, 1727, 1738, 1740, 1750-1755
 - `errors/errors.go`: 339, 1475, 1537, 1562
 - `fmt/fmt.go`: 430
@@ -2118,7 +2118,7 @@ Cited at:
 - `backend/asan_test.go`: 9, 15, 46, 350
 - `backend/loop_host_test.go`: 23
 - `backend/serve_test.go`: 766
-- `docs/GRAMMAR.md`: 7030
+- `docs/GRAMMAR.md`: 7081
 - `docs/HISTORY.md`: 2060, 2092, 2095, 2156
 - `docs/RC-SOUNDNESS.md`: 225, 249
 - `interp/gym.go`: 183, 294
@@ -2129,7 +2129,7 @@ In-repo: [docs/GRAMMAR.md § C-2 the memory model (Perceus RC in the codegen)](G
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6894, 6896
+- `docs/GRAMMAR.md`: 6945, 6947
 - `docs/HISTORY.md`: 2036, 2038, 2098, 2173
 - `docs/RC-SOUNDNESS.md`: 1, 236, 238, 302, 310
 
@@ -2140,7 +2140,7 @@ In-repo: [docs/GRAMMAR.md § C-3 the compiled serve tier (a Belay web backend co
 Cited at:
 
 - `backend/runloop.go`: 16, 403
-- `docs/GRAMMAR.md`: 6361, 7009, 7011, 7030
+- `docs/GRAMMAR.md`: 6412, 7060, 7062, 7081
 - `docs/HISTORY.md`: 1828, 2102, 2105, 2108, 2156, 2175
 - `docs/RC-SOUNDNESS.md`: 96, 273, 315
 
@@ -2212,7 +2212,7 @@ In-repo: none; defined outside the repository by design (see below).
 Cited at:
 
 - `check/net_hardening_test.go`: 3, 56, 70, 82
-- `check/scope.go`: 1626, 1637
+- `check/scope.go`: 1727, 1738
 
 #### `F-J`
 
@@ -2257,8 +2257,8 @@ In-repo: none; defined outside the repository by design (see below).
 Cited at:
 
 - `backend/route_emit.go`: 10
-- `check/scope.go`: 1524
-- `cmd/belay/run.go`: 633
+- `check/scope.go`: 1625
+- `cmd/belay/run.go`: 640
 - `docs/GRAMMAR.md`: 3655
 - `docs/HISTORY.md`: 1235
 - `interp/program.go`: 27
@@ -2287,9 +2287,9 @@ Cited at:
 
 - `backend/parity_test.go`: 52, 63
 - `backend/serve_test.go`: 15
-- `cmd/belay/run.go`: 878
+- `cmd/belay/run.go`: 885
 - `cmd/belay/run_route_test.go`: 35
-- `cmd/belay/serve.go`: 2015, 2021
+- `cmd/belay/serve.go`: 2022, 2028
 - `cmd/belay/serve_test.go`: 226
 - `docs/GRAMMAR.md`: 3661, 3738, 3908, 3929
 - `docs/HISTORY.md`: 1241, 1890, 3388, 3590
@@ -2317,9 +2317,9 @@ In-repo: none; defined outside the repository by design (see below).
 Cited at:
 
 - `backend/session_runtime_test.go`: 14
-- `cmd/belay/serve.go`: 12, 1657
+- `cmd/belay/serve.go`: 12, 1664
 - `cmd/belay/serve_test.go`: 362, 401
-- `docs/GRAMMAR.md`: 3704, 3760, 3770, 7028, 7082
+- `docs/GRAMMAR.md`: 3704, 3760, 3770, 7079, 7133
 - `docs/HISTORY.md`: 1262, 1263, 2132
 - `docs/VENDORED.md`: 71
 - `interp/identity.go`: 335
@@ -2339,7 +2339,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/serve.go`: 751
+- `cmd/belay/serve.go`: 758
 - `docs/GRAMMAR.md`: 4078, 4102
 - `docs/HISTORY.md`: 1936
 - `interp/gym.go`: 70, 404, 1247
@@ -2352,7 +2352,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 4104, 4174, 5909
+- `docs/GRAMMAR.md`: 4104, 4174, 5960
 - `docs/HISTORY.md`: 1937, 1948
 - `interp/gym.go`: 48, 390, 443
 
@@ -2370,7 +2370,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6826
+- `docs/GRAMMAR.md`: 6877
 
 #### `D-T1`
 
@@ -2380,7 +2380,7 @@ Cited at:
 
 - `cmd/belay/main.go`: 175
 - `cmd/belay/telemetry.go`: 151
-- `docs/GRAMMAR.md`: 6034
+- `docs/GRAMMAR.md`: 6085
 - `docs/HISTORY.md`: 1648, 3369, 3376
 - `telemetry/egress_test.go`: 12
 
@@ -2418,7 +2418,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `cmd/belay/test.go`: 164
+- `cmd/belay/test.go`: 172
 
 #### `D-P-4`
 
