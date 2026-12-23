@@ -77,6 +77,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -454,12 +455,23 @@ func expiredScope(write bool) *dbproto.Scope {
 	return &dbproto.Scope{Kind: "Student", Owner: "s1", Write: write, ExpiresAt: 10, Now: 11}
 }
 
+// paritySealKey is the ONE seal key both parity children receive (sealed-at-
+// rest I6, §9 — risk register (a)): the matrix runs in SEALED mode, so
+// sealed storage must still produce byte-identical PLAINTEXT responses after
+// each child opens its own store. The value is a fixed era-1 test key (the
+// `era=<n>:<64 hex>` grammar the door delivers); determinism keeps the
+// failure diff readable and the children comparable.
+func paritySealKey() string {
+	return "era=1:" + hex.EncodeToString(bytes.Repeat([]byte{0x37}, 32))
+}
+
 // localPairEnv is the trusted-consumer posture every ordinary subtest runs
 // under: the declared local tier (v1 claims accepted) with the admin opt-in
 // the interpreter sets, both explicit so a variable in the parent test
-// process cannot bend the posture.
+// process cannot bend the posture — and the parity seal key, so every
+// write/read in the matrix crosses the sealed-at-rest path on BOTH dialects.
 func localPairEnv() []string {
-	return []string{"BELAY_DB_TIER=local", "BELAY_DB_ADMIN=1"}
+	return []string{"BELAY_DB_TIER=local", "BELAY_DB_ADMIN=1", "BELAY_DB_SEAL_KEY=" + paritySealKey()}
 }
 
 // TestParityMatrix is increment 6's headline: the same request sequence
@@ -650,7 +662,8 @@ func TestParityMatrix(t *testing.T) {
 		v1 := &dbproto.Scope{Kind: "Admin", ExpiresAt: expires, Now: clock}
 
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
-			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock))
+			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock),
+			"BELAY_DB_SEAL_KEY="+paritySealKey())
 		defer sq.stop(t)
 		defer pgc.stop(t)
 		driveParity(t, sq, pgc, []dbproto.Request{
@@ -674,7 +687,7 @@ func TestParityMatrix(t *testing.T) {
 		// stays available. BELAY_DB_ADMIN is pinned empty so the parent test
 		// process's environment cannot widen it.
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil,
-			"BELAY_DB_TIER=local", "BELAY_DB_ADMIN=")
+			"BELAY_DB_TIER=local", "BELAY_DB_ADMIN=", "BELAY_DB_SEAL_KEY="+paritySealKey())
 		defer sq.stop(t)
 		defer pgc.stop(t)
 		driveParity(t, sq, pgc, []dbproto.Request{
@@ -734,7 +747,8 @@ func TestParityMatrix(t *testing.T) {
 		})
 
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, key,
-			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock))
+			"BELAY_DB_TIER=shared", fmt.Sprintf("BELAY_DB_CLOCK_MS=%d", clock),
+			"BELAY_DB_SEAL_KEY="+paritySealKey())
 		defer sq.stop(t)
 		defer pgc.stop(t)
 		driveParity(t, sq, pgc, []dbproto.Request{

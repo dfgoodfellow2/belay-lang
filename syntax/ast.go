@@ -113,13 +113,20 @@ type ForeignDecl struct {
 	Name    string
 	Trusted bool // declared trusted tier (audit-facing); default is sandboxed
 	// Engine names the database engine this foreign implements (pack-ization
-	// increment 2). The declaration name IS the engine selection: the kernel
-	// resolves the db foreign by the declared `engine:` clause, defaulting to
-	// the sqlite child (`go.sqlite`) when no declaration names one — so every
-	// pre-pack program keeps its meaning. Empty means "not an engine
-	// declaration". The field participates in the audited content hash, so a
-	// renamed engine re-audits.
-	Engine       string
+	// increment 2). A mapped db foreign with no `engine:` clause is refused
+	// at the doors (E_ENGINE_UNDECLARED, storage-generalization ruling 6 —
+	// there is no default engine). Empty means "not an engine declaration".
+	// The field participates in the audited content hash, so a renamed
+	// engine re-audits.
+	Engine string
+	// Plain is the sealed-at-rest opt-out (storage-generalization §9.2.2,
+	// sealed-at-rest I6): mapped engines seal their fields blobs by default;
+	// the engine declaration's `plain` word opts THIS declaration out — all
+	// tables plaintext or none, one audited path, no per-table opt-out. The
+	// word is accepted only attached to an `engine:` clause (the parser
+	// refuses it on a non-engine foreign) and participates in the audited
+	// content hash, so flipping the at-rest protection level re-audits.
+	Plain        bool
 	Bounds       []VerbInstance
 	Params       []Param
 	Return       *Type

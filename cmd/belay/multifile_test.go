@@ -478,6 +478,7 @@ func TestCrossFileServeProjectDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := belayDBBinary(t)
+	keyFile := dbSealStore(t, root)
 
 	sources, err := readSources([]string{src}, strings.NewReader(""))
 	if err != nil {
@@ -485,11 +486,12 @@ func TestCrossFileServeProjectDB(t *testing.T) {
 	}
 	var out, errText strings.Builder
 	rt, code := loadServe(sources, filepath.Join(src, "app.belay"), serveConfig{
-		seed:     1,
-		fuel:     interp.DefaultFuel,
-		world:    "local",
-		foreigns: foreignFlag{"go.sqlite": bin},
-		dbPath:   "app.sqlite",
+		seed:           1,
+		fuel:           interp.DefaultFuel,
+		world:          "local",
+		foreigns:       foreignFlag{"go.sqlite": bin},
+		dbPath:         "app.sqlite",
+		secretsKeyFile: keyFile,
 	}, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d (stderr %q)", code, errText.String())

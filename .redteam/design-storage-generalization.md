@@ -831,6 +831,50 @@ season, **NOT simultaneous increments**.
    child reads current + previous era and writes current. Rotation is a
    deployment-run re-encrypt; **no online rotation in v1**.
 
+### 9.3 The I6 build-time amendments (landed 2026-12-22; the §9.2.2 spelling, the delivered-mode contract, the hybrid ruling)
+
+**The opt-out spelling (ruling 2 resolved): `plain`.** The engine declaration
+opts out with the bare word `plain` immediately after the engine clause
+(`engine: go.sqlite plain`); the parser accepts it only attached to an engine
+clause (a stray `plain` on a non-engine foreign is a targeted parse refusal
+naming the repair), and it rides `CanonicalForeignText` (`\n  engine <name>
+plain`), so adopting or retiring it re-audits — flipping the at-rest
+protection level changes the `ForeignHash`, exactly the retarget rule. The
+word was landed rather than deferred: the ruling demands the opt-out exist,
+and NO locked-in-by-missing-opt-out landing was acceptable.
+
+**The delivered-mode fail-closed contract (risk register (c), landed).** The
+child's at-rest mode comes ONLY from its delivered configuration — spawn env
+`BELAY_DB_SEAL=plain` (the declared opt-out, delivered by the interpreter) or
+`BELAY_DB_SEAL_KEY` (the sealed mode, plus the optional
+`BELAY_DB_SEAL_KEY_PREV` of the dual-era window). `internal/dbseal`'s
+`ResolveMode` is the shared rule (the proven-once-used-twice pattern, both
+children byte-for-byte): a child started with NEITHER refuses loudly at
+startup (`ErrNoMode` — a missing delivery must never become a silent
+plaintext store), BOTH refuse as contradictory (`ErrContradictory`), a
+sealed row meeting a plaintext child is `ErrPlainMode` (the sealed store is
+unreadable without the key, by design — the refusal says exactly that), and
+a blob that fails to unseal under the loaded key is the wrong-key canary
+(`ErrWrongKey`) — loud, specific, never silent garbage. The key path is
+`cmd/belay/db_key.go`'s `resolveDBKey`: `db.key` auto-generated into the
+unlocked store on the first sealed use (the `postgres.dsn` pattern,
+ruling 1), `db.key.prev` optional with era exactly current−1.
+
+**The hybrid ruling (owner, 2026-12-22, folded in at the scaffold step).**
+The scaffold ALWAYS spells the at-rest mode explicitly in its emitted
+declaration — generated code never relies on the sealed default — while
+hand-written declarations keep sealed-as-default and the language accepts an
+explicit `sealed` word. Landed shape: the emitted declaration spells the
+mode in its comment (SEALED, the auto-generating `db.key`, the audited
+`plain` opt-out) and the README carries the store step (`belay secrets init`
+once; `db.key` auto-generates; the passphrase prompt or `--secrets-key-file`
+on headless hosts). The grammar does NOT yet accept an explicit `sealed`
+word on the engine clause — per the step's check, extending the grammar
+mid-increment was declined in favor of prose, and the explicit `sealed`
+word is the RECORDED FOLLOW-UP (a later increment adds it beside `plain`;
+until then a generated sealed declaration leans on prose, not grammar, to
+state its mode).
+
 ---
 
 ## §10 The field-query future (designed 2026-12-22 for coherence; the arc itself unscheduled)

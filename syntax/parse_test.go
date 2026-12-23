@@ -408,6 +408,47 @@ func TestParseForeignEngine(t *testing.T) {
 	}
 }
 
+// TestParseForeignPlain pins the sealed-at-rest opt-out (storage-
+// generalization §9.2.2, I6): the bare contextual word `plain` immediately
+// after the engine clause parses into ForeignDecl.Plain; a `plain` on a
+// non-engine foreign is a targeted parse refusal, never a silently ignored
+// word.
+func TestParseForeignPlain(t *testing.T) {
+	src := "foreign trusted go.sqlite\n  (op: String) -> Row\n  engine: go.sqlite plain\n"
+	f, err := syntax.Parse("plain.belay", []byte(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d, ok := f.Decls[0].(*syntax.ForeignDecl)
+	if !ok {
+		t.Fatalf("decl = %#v", f.Decls[0])
+	}
+	if !d.Plain {
+		t.Fatal("plain = false, want the opt-out parsed")
+	}
+	if d.Engine != "go.sqlite" {
+		t.Fatalf("engine = %q, want go.sqlite", d.Engine)
+	}
+
+	// No word keeps Plain false — the default (sealed).
+	bare, err := syntax.Parse("bare.belay", []byte("foreign trusted go.sqlite\n  (op: String) -> Row\n  engine: go.sqlite\n"))
+	if err != nil {
+		t.Fatalf("parse bare: %v", err)
+	}
+	if bd, _ := bare.Decls[0].(*syntax.ForeignDecl); bd.Plain {
+		t.Fatal("bare plain = true, want the default (sealed)")
+	}
+
+	// A stray `plain` with no engine clause refuses with the targeted text.
+	_, err = syntax.Parse("stray.belay", []byte("foreign trusted go.sqlite\n  (op: String) -> Row\n  plain\n"))
+	if err == nil {
+		t.Fatal("stray plain = nil error, want a parse refusal")
+	}
+	if !strings.Contains(err.Error(), "plain` sealing opt-out belongs to an engine declaration") {
+		t.Fatalf("error = %v, want the targeted refusal", err)
+	}
+}
+
 func TestParseEmptyAndMinimalForms(t *testing.T) {
 	tests := []struct {
 		name string

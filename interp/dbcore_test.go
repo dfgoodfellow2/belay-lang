@@ -107,11 +107,18 @@ func sqliteGym(t *testing.T, dbPath string) *Gym {
 	}
 	g.SetForeignHarness(h)
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, ""); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, "", DBSeal{Key: testSealKeyEnv}); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	return g
 }
+
+// testSealKeyEnv is a fixed era-1 seal key the interp-level child tests
+// deliver (sealed-at-rest I6): the mapped children these tests spawn run in
+// SEALED mode, exactly as a door-resolved run does — the wire behavior is
+// unchanged (the child opens before filling), so every existing assertion
+// here pins the sealed path for free.
+const testSealKeyEnv = "era=1:101112131415161718191a1b1c1d1e1f101112131415161718191a1b1c1d1e1f"
 
 // seedSQLiteForeign seeds the declared table through the REAL write path —
 // the `db.insert_for` verb a route would call — because declare =
@@ -388,7 +395,7 @@ func TestSQLiteForeignCrashIsLoud(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(&Harness{Binaries: map[string]string{"go.sqlite": "/bin/true"}, Timeout: time.Second})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), "")
+	err := g.SetDBForeign(decl, filepath.Join(t.TempDir(), "app.sqlite"), "", DBSeal{Key: testSealKeyEnv})
 	if err == nil {
 		t.Fatal("SetDBForeign with an exited child = nil, want E_FOREIGN")
 	}
@@ -425,7 +432,7 @@ func TestDBEngineDialectPostgres(t *testing.T) {
 func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	h := &Harness{Binaries: map[string]string{}, Timeout: time.Second}
 	decl := &syntax.ForeignDecl{Name: "go.postgres", Trusted: true, Engine: "go.postgres"}
-	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), "", DataTrust{}, nil)
+	_, err := startDBClient(h, decl, filepath.Join(t.TempDir(), "app.sqlite"), "", DBSeal{}, DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for go.postgres with no child = nil, want the not-built refusal")
 	}
@@ -441,7 +448,7 @@ func TestPostgresForeignNotBuiltRefusal(t *testing.T) {
 	// declaration is "no binary provided", not "not built" — the sqlite child
 	// is bundled, so its absence is a mapping gap, not a missing pack.
 	defaultDecl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), "", DataTrust{}, nil)
+	_, err = startDBClient(h, defaultDecl, filepath.Join(t.TempDir(), "app.sqlite"), "", DBSeal{}, DataTrust{}, nil)
 	if err == nil {
 		t.Fatal("startDBClient for unmapped go.sqlite = nil, want E_FOREIGN")
 	}
@@ -485,7 +492,7 @@ func TestSQLiteAttestedScope(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, 32)
 	g.SetDataTrust(DataTrust{Tier: authcore.TierShared, Key: key, KeySource: authcore.KeySourceFD})
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, dbPath, ""); err != nil {
+	if err := g.SetDBForeign(decl, dbPath, "", DBSeal{Key: testSealKeyEnv}); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()

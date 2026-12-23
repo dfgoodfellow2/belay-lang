@@ -55,14 +55,23 @@ that run the app's own write path — a real principal's write scope, the
 store stamping `id`/`owner`/`org`/`created_at`. The values are placeholder
 content for a first run, never a credential or a secret.
 
-The sandbox tier is per-run memory, so seed against the persistent store:
-build the `go.sqlite` child in the compiler repository, map it, and name
-an ABSOLUTE `--db-path` (the demo world refuses a relative one). The
-harness identity is governed — `--as` only selects a grant the human
-pre-authorized, so the human adds one line to `.belay-policy` first:
+The store seals its fields AT REST (the mapped engine's default): the
+first mapped run unlocks `.belay-secrets` — answer the passphrase
+prompt, or pass `--secrets-key-file <file>` on a headless host — and the
+seal key `db.key` auto-generates into the store on that first sealed use
+(provisioning through the store, never argv, never the log). Create the
+store once with `belay secrets init` — it prompts twice for a
+passphrase, and the passphrase is the root of the chain of trust (there
+is no recovery). The sandbox tier is per-run memory, so seed against the
+persistent store: build the `go.sqlite` child in the compiler
+repository, map it, and name an ABSOLUTE `--db-path` (the demo world
+refuses a relative one). The harness identity is governed — `--as` only
+selects a grant the human pre-authorized, so the human adds one line to
+`.belay-policy` first:
 
 ```console
 # .belay-policy (human-owned): add the grant line  grant --as
+belay secrets init
 go build -o belay-db ./cmd/belay-db
 belay run --as student \
   --foreign go.sqlite=./belay-db \

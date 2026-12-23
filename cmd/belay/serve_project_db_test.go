@@ -37,14 +37,17 @@ func TestServeProjectDBOverWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := belayDBBinary(t)
+	keyFile := dbSealStore(t, root)
 
-	rt := loadDBRuntime(t, program, serveConfig{
-		seed:     1,
-		fuel:     interp.DefaultFuel,
-		world:    "local",
-		foreigns: foreignFlag{"go.sqlite": bin},
-		dbPath:   "app.sqlite",
-	})
+	cfg := serveConfig{
+		seed:           1,
+		fuel:           interp.DefaultFuel,
+		world:          "local",
+		foreigns:       foreignFlag{"go.sqlite": bin},
+		dbPath:         "app.sqlite",
+		secretsKeyFile: keyFile,
+	}
+	rt := loadDBRuntime(t, program, cfg)
 	if !rt.dbMapped {
 		t.Fatal("runtime did not map go.sqlite in the project world")
 	}

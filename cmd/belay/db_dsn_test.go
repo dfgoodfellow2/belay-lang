@@ -320,6 +320,15 @@ func TestServeDoorPostgresDSNReachesTheChild(t *testing.T) {
 	if !strings.Contains(string(raw), "BELAY_DB_DSN="+dsn) {
 		t.Fatalf("child env = %q, want the DSN", raw)
 	}
+	// Sealed-at-rest I6: the second store-sourced need rides the same spawn —
+	// the auto-generated `db.key` (era-1 grammar) reaches the child as
+	// BELAY_DB_SEAL_KEY, and the plaintext opt-out marker is ABSENT.
+	if !strings.Contains(string(raw), "BELAY_DB_SEAL_KEY=era=1:") {
+		t.Fatalf("child env = %q, want the auto-generated seal key (era=1 grammar)", raw)
+	}
+	if strings.Contains(string(raw), "BELAY_DB_SEAL=") {
+		t.Fatalf("child env = %q, want no plaintext opt-out marker alongside the key", raw)
+	}
 	// The value is never recorded on the consent surface.
 	// The value is never recorded on the consent surface.
 	if strings.Contains(out.String(), dsn) {

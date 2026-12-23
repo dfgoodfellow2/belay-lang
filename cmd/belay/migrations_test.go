@@ -119,12 +119,18 @@ func TestMigrationsWorkedExample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read mapping source: %v", err)
 	}
-	program, _ := writeDBRepo(t, "student_rating.belay", string(src), "--as")
+	program, root := writeDBRepo(t, "student_rating.belay", string(src), "--as")
 	bin := belayDBBinary(t)
+	// Sealed-at-rest I6: the mapped child seals its fields blob by default,
+	// so the harness unlocks the store headlessly (--secrets-key-file); the
+	// seal key `db.key` auto-generates into the EMPTY store on this first
+	// sealed use (§9.2.1, the postgres.dsn pattern).
+	keyFile := dbSealStore(t, root)
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite="+bin,
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "GET /student/:id", "--param", "id=1",
 		program)
 	if code != 0 {

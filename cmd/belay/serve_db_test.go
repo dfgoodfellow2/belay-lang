@@ -83,11 +83,14 @@ func elevateAndSeed(t *testing.T, client *http.Client, base string) {
 // write path (I5, ruling 5), the cookie reads its own row from REAL SQL (200),
 // and a non-owned id is the same 404 as a missing row (anti-oracle over HTTP).
 func TestServeDBOverWireScopedRead(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", serveDBFixture(t), "--listen")
+	program, root := writeDBRepo(t, "app.belay", serveDBFixture(t), "--listen")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	keyFile := dbSealStore(t, root)
 
-	rt := loadDBRuntime(t, program, dbServeConfig(bin, dbPath))
+	cfg := dbServeConfig(bin, dbPath)
+	cfg.secretsKeyFile = keyFile
+	rt := loadDBRuntime(t, program, cfg)
 	if !rt.dbMapped {
 		t.Fatal("runtime did not map go.sqlite")
 	}
@@ -155,10 +158,13 @@ func TestServeDBOverWireScopedRead(t *testing.T) {
 // TestServeDBBannerStatesDataAndConfinement pins the consent surface: the db
 // file and its root, and the kernel tier (ABI + port pin) are all present.
 func TestServeDBBannerStatesDataAndConfinement(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", serveDBFixture(t), "--listen")
+	program, root := writeDBRepo(t, "app.belay", serveDBFixture(t), "--listen")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
-	rt := loadDBRuntime(t, program, dbServeConfig(bin, dbPath))
+	keyFile := dbSealStore(t, root)
+	cfg := dbServeConfig(bin, dbPath)
+	cfg.secretsKeyFile = keyFile
+	rt := loadDBRuntime(t, program, cfg)
 
 	conf := interp.SelfConfinement{Applied: true, ABI: 4, PortRuled: true, Mechanism: "landlock"}
 	got := strings.Join(rt.bannerLines("127.0.0.1:43210", conf), "\n")

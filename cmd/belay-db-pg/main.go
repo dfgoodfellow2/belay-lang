@@ -130,6 +130,7 @@ import (
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
+	"github.com/belay-lang/belay/internal/dbseal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -186,13 +187,18 @@ func insertSQLFor(table string) string {
 // on the v2 wire. tables is the declared-table allowlist (the selector
 // resolves against it; declare registers into it). There is no seed: the
 // child creates declared tables EMPTY (storage-generalization I5, ruling 5)
-// and the app's own inserts populate them.
+// and the app's own inserts populate them. seal is the resolved at-rest mode
+// (sealed-at-rest I6, §9), identical to the sqlite twin's: nil is the
+// DECLARED plaintext mode (`plain` on the engine declaration), a non-nil
+// *dbseal.Keyring seals every write and opens sealed rows on read with the
+// dual-era window; startup resolved it fail-closed.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
+	seal   *dbseal.Keyring
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -439,6 +445,16 @@ func main() {
 	keyFD := fs.Int("key-fd", envIntDefault("BELAY_DB_KEY_FD", authcore.SupervisorKeyFD), "supervisor key descriptor (attested tiers); -1 means unconfigured")
 	keyMount := fs.String("key-mount", os.Getenv("BELAY_DB_KEY_MOUNT"), "read-only key mount (attested tiers); empty means unconfigured")
 	clockMS := fs.Int64("clock-ms", envInt64Default("BELAY_DB_CLOCK_MS", 0), "TEST-ONLY fixed liveness clock in unix ms; 0 uses the wall clock")
+	// Sealed-at-rest I6 (§9): the at-rest mode resolves at startup exactly as
+	// the sqlite twin's, fail-closed. The interpreter delivers the mode as
+	// spawn env (the same channel contract as BELAY_DB_DSN); the flags exist
+	// so a hand-run child can name the same surface. `--seal` accepts only
+	// the literal `plain` (the declared opt-out, §9.2.2); the keys are the
+	// `db.key` / `db.key.prev` secret values, `era=<n>:<64 hex>` or a bare
+	// 64-hex key.
+	sealMode := fs.String("seal", os.Getenv(dbseal.EnvMode), "plaintext at-rest opt-out: the literal `plain` (defaults to "+dbseal.EnvMode+"; the interpreter delivers the declared `plain` word)")
+	sealKey := fs.String("seal-key", os.Getenv(dbseal.EnvKey), "current-era seal key: `era=<n>:<64 hex>` or a bare 64-hex key (defaults to "+dbseal.EnvKey+")")
+	sealKeyPrev := fs.String("seal-key-prev", os.Getenv(dbseal.EnvKeyPrev), "previous-era seal key of the dual-era read window, era exactly current−1 (defaults to "+dbseal.EnvKeyPrev+")")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db-pg:", err)
 		os.Exit(2)
@@ -485,7 +501,22 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet()}
+	// The at-rest mode resolves BEFORE the pool connects (sealed-at-rest I6,
+	// §9), byte-for-byte the sqlite twin's rule: a child started with neither
+	// the declared `plain` opt-out nor a seal key refuses loudly (exit 2,
+	// fail-closed), a contradictory delivery refuses, and a malformed key
+	// refuses with the grammar. ResolveMode returns a nil keyring exactly for
+	// the declared plaintext mode.
+	if raw := strings.TrimSpace(*sealMode); raw != "" && raw != dbseal.ModePlain {
+		fmt.Fprintf(os.Stderr, "belay-db-pg: bad --seal %q: the only plaintext opt-out is the literal %q (the declared `plain` word)\n", raw, dbseal.ModePlain)
+		os.Exit(2)
+	}
+	seal, serr := dbseal.ResolveMode(strings.TrimSpace(*sealMode) == dbseal.ModePlain, *sealKey, *sealKeyPrev)
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "belay-db-pg: %v\n", serr)
+		os.Exit(2)
+	}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(), seal: seal}
 
 	// Ruling 4.3: the small bounded pool. poolConfig is pure; NewWithConfig
 	// is where the child actually connects (and refuses loudly, exit 1, if
@@ -643,7 +674,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRow)
 		}
-		row, found, sqlText, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
+		row, found, sqlText, err := queryOne(dp, ctx, pool, table, "id = $1", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpRows:
 		if dp.attested() {
@@ -652,7 +683,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRows)
 		}
-		rows, sqlText, err := queryMany(ctx, pool, table, "", nil)
+		rows, sqlText, err := queryMany(dp, ctx, pool, table, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCount:
 		if dp.attested() {
@@ -668,7 +699,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
-		rows, sqlText, err := queryMany(ctx, pool, table, where, args)
+		rows, sqlText, err := queryMany(dp, ctx, pool, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
@@ -686,7 +717,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 			where = where + " AND " + sinceClause
 		}
 		args = append(args, req.Since)
-		rows, sqlText, err := queryMany(ctx, pool, table, where, args)
+		rows, sqlText, err := queryMany(dp, ctx, pool, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -697,7 +728,7 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 		count, sqlText, err := queryCount(ctx, pool, table, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
-		value, empty, bad, sqlText, err := queryAggregate(ctx, pool, table, req.Scope, nowMS, req.Op, req.Field)
+		value, empty, bad, sqlText, err := queryAggregate(dp, ctx, pool, table, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -705,14 +736,14 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 			return fill(resp, nil, false, "", nil)
 		}
 		where, args = combine("id = $1", req.RowID, where, args)
-		row, found, sqlText, err := queryOne(ctx, pool, table, where, args)
+		row, found, sqlText, err := queryOne(dp, ctx, pool, table, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpUpdateFor:
-		return updateFor(ctx, pool, table, resp, req, nowMS)
+		return updateFor(dp, ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpInsertFor:
-		return insertFor(ctx, pool, table, resp, req, nowMS)
+		return insertFor(dp, ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
-		return deleteFor(ctx, pool, table, resp, req, nowMS)
+		return deleteFor(dp, ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -924,7 +955,7 @@ func countSQL(table, where string) string {
 	return q
 }
 
-func queryMany(ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) ([]dbproto.Row, string, error) {
+func queryMany(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) ([]dbproto.Row, string, error) {
 	sqlText := selectSQL(table, where)
 	rows, err := pool.Query(ctx, sqlText, args...)
 	if err != nil {
@@ -933,7 +964,7 @@ func queryMany(ctx context.Context, pool *pgxpool.Pool, table, where string, arg
 	defer rows.Close()
 	var out []dbproto.Row
 	for rows.Next() {
-		row, err := scanRow(rows)
+		row, err := scanRow(rows, table, dp.seal)
 		if err != nil {
 			return nil, sqlText, err
 		}
@@ -942,10 +973,10 @@ func queryMany(ctx context.Context, pool *pgxpool.Pool, table, where string, arg
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) (*dbproto.Row, bool, string, error) {
+func queryOne(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table, where string, args []any) (*dbproto.Row, bool, string, error) {
 	sqlText := selectSQL(table, where)
 	row := pool.QueryRow(ctx, sqlText, args...)
-	wr, err := scanRow(row)
+	wr, err := scanRow(row, table, dp.seal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, sqlText, nil
 	}
@@ -998,12 +1029,12 @@ func sinceSQL(n int) string {
 // see a row outside the scope. The FIELD is never interpolated into SQL: the
 // row's `fields` JSONB column is folded in Go, so a bad field is reported as
 // BadField and fails closed at the verb layer.
-func queryAggregate(ctx context.Context, pool *pgxpool.Pool, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
 	}
-	rows, sqlText, err := queryMany(ctx, pool, table, where, args)
+	rows, sqlText, err := queryMany(dp, ctx, pool, table, where, args)
 	if err != nil {
 		return nil, false, "", sqlText, err
 	}
@@ -1076,7 +1107,43 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRow(s rowScanner) (*dbproto.Row, error) {
+// sealedFromStored normalizes one scanned fields::text value into the stored
+// blob the at-rest rule reads: a sealed blob lives in the JSONB column as a
+// QUOTED JSON string (the bare `sealed:` text is not JSON, so `$n::jsonb`
+// would refuse it — sealed-at-rest I6, §9), and `fields::text` returns that
+// string literal with its quotes on. The function reports ok=true exactly
+// when the stored value unquotes to a sealed blob; every other stored shape
+// (a JSON object — legacy plaintext or a plain-mode row) is the caller's cue
+// to decode as-is.
+func sealedFromStored(raw string) (string, bool) {
+	var s string
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return "", false
+	}
+	return s, dbseal.IsSealed(s)
+}
+
+// quotedJSON renders s as a JSON string literal — the JSONB framing for a
+// sealed blob on write. The blob's own bytes (hex digits and colons) never
+// need escaping, so the stored form is exactly `"sealed:<era>:<nonce>:<ct>"`.
+func quotedJSON(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		// Marshal of a plain string cannot fail; the branch keeps the helper
+		// total without inventing a framing.
+		return `"` + s + `"`
+	}
+	return string(b)
+}
+
+// scanRow decodes one scanned row into the wire Row shape, the sqlite twin's
+// at-rest read rule adapted to the JSONB framing: a sealed blob (stored as a
+// quoted JSON string) unseals against the dual-era window and a legacy
+// plaintext JSON-object row reads as-is — the migration-on-write pattern
+// (the row's next write seals it). In the DECLARED plaintext mode a sealed
+// row is the loud canary refusal — the sealed store is unreadable without
+// the key, by design — never silent garbage.
+func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, error) {
 	var (
 		id    int64
 		owner string
@@ -1085,6 +1152,16 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	)
 	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
+	}
+	if blob, sealed := sealedFromStored(raw); sealed {
+		if seal == nil {
+			return nil, fmt.Errorf("decode fields for id %d: %w", id, dbseal.PlainModeRefusal(table, blob))
+		}
+		pt, err := seal.Open(table, blob)
+		if err != nil {
+			return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
+		}
+		raw = string(pt)
 	}
 	fields := make(map[string]dbproto.Value)
 	if raw != "" {
@@ -1098,7 +1175,7 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func updateFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -1107,7 +1184,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 	}
 	// Identity columns are pinned: an update that tries to change owner or
 	// org is a denial, matching ScratchDB.Update's provider guard.
-	existing, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
+	existing, found, _, err := queryOne(dp, ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1151,8 +1228,22 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 		resp.Error = err.Error()
 		return resp
 	}
+	// Sealed-at-rest I6 (§9): the row's fields always write under the CURRENT
+	// era — a legacy plaintext row is sealed by its next write (the
+	// migration-on-write pattern) and a merged sealed row re-seals whole. The
+	// sealed blob crosses as a QUOTED JSON string so `$1` (the ::jsonb-cast
+	// JSON the column holds) accepts it; the sqlite twin binds the bare blob.
+	payload := string(raw)
+	if dp.seal != nil {
+		blob, serr := dp.seal.SealTo(table, raw)
+		if serr != nil {
+			resp.Error = serr.Error()
+			return resp
+		}
+		payload = quotedJSON(blob)
+	}
 	sqlText := updateSQLText(table, where)
-	sqlArgs := []any{string(raw), req.RowID}
+	sqlArgs := []any{payload, req.RowID}
 	sqlArgs = append(sqlArgs, args...)
 	tag, err := pool.Exec(ctx, sqlText, sqlArgs...)
 	if err != nil {
@@ -1166,7 +1257,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 		resp.Denied = true
 		return resp
 	}
-	updated, _, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
+	updated, _, _, err := queryOne(dp, ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1190,7 +1281,7 @@ func updateFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 // own writes). The read-back re-applies the rowVisible belt before returning
 // the row, so a bug that widened the scope cannot hand back a row the scope
 // must not see.
-func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func insertFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -1213,6 +1304,19 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 		resp.Error = err.Error()
 		return resp
 	}
+	// Sealed-at-rest I6 (§9): an inserted row's fields write sealed under the
+	// CURRENT era (the write rule — there is no plaintext insert in sealed
+	// mode); in the declared plaintext mode the row writes as before. The
+	// sealed blob crosses as a QUOTED JSON string so `$4::jsonb` accepts it.
+	payload := string(raw)
+	if dp.seal != nil {
+		blob, serr := dp.seal.SealTo(table, raw)
+		if serr != nil {
+			resp.Error = serr.Error()
+			return resp
+		}
+		payload = quotedJSON(blob)
+	}
 	// The loop is serial (one request at a time), so two inserts cannot
 	// race — the pool exists for connection resilience, not concurrency
 	// (ruling 4.3); the transaction still keeps the MAX(id)+1 read and the
@@ -1230,7 +1334,7 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 		resp.Error = err.Error()
 		return resp
 	}
-	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.Org, string(raw), nowMS); err != nil {
+	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.Org, payload, nowMS); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
@@ -1241,7 +1345,7 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 	// Re-read the stamped row and return it. rowVisible is the belt: even
 	// though the insert stamped the scope's own identity, a foreign bug cannot
 	// hand back a row the scope must not see.
-	inserted, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{newID})
+	inserted, found, _, err := queryOne(dp, ctx, pool, table, "id = $1", []any{newID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1258,14 +1362,14 @@ func insertFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbpro
 	return resp
 }
 
-func deleteFor(ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func deleteFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	existing, found, _, err := queryOne(ctx, pool, table, "id = $1", []any{req.RowID})
+	existing, found, _, err := queryOne(dp, ctx, pool, table, "id = $1", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp

@@ -310,13 +310,22 @@ func readmeTemplate(name string, seeded bool) string {
 			"that run the app's own write path — a real principal's write scope, the\n" +
 			"store stamping `id`/`owner`/`org`/`created_at`. The values are placeholder\n" +
 			"content for a first run, never a credential or a secret.\n\n" +
-			"The sandbox tier is per-run memory, so seed against the persistent store:\n" +
-			"build the `go.sqlite` child in the compiler repository, map it, and name\n" +
-			"an ABSOLUTE `--db-path` (the demo world refuses a relative one). The\n" +
-			"harness identity is governed — `--as` only selects a grant the human\n" +
-			"pre-authorized, so the human adds one line to `.belay-policy` first:\n\n" +
+			"The store seals its fields AT REST (the mapped engine's default): the\n" +
+			"first mapped run unlocks `.belay-secrets` — answer the passphrase\n" +
+			"prompt, or pass `--secrets-key-file <file>` on a headless host — and the\n" +
+			"seal key `db.key` auto-generates into the store on that first sealed use\n" +
+			"(provisioning through the store, never argv, never the log). Create the\n" +
+			"store once with `belay secrets init` — it prompts twice for a\n" +
+			"passphrase, and the passphrase is the root of the chain of trust (there\n" +
+			"is no recovery). The sandbox tier is per-run memory, so seed against the\n" +
+			"persistent store: build the `go.sqlite` child in the compiler\n" +
+			"repository, map it, and name an ABSOLUTE `--db-path` (the demo world\n" +
+			"refuses a relative one). The harness identity is governed — `--as` only\n" +
+			"selects a grant the human pre-authorized, so the human adds one line to\n" +
+			"`.belay-policy` first:\n\n" +
 			"```console\n" +
 			"# .belay-policy (human-owned): add the grant line  grant --as\n" +
+			"belay secrets init\n" +
 			"go build -o belay-db ./cmd/belay-db\n" +
 			"belay run --as student \\\n" +
 			"  --foreign go.sqlite=./belay-db \\\n" +
@@ -420,6 +429,11 @@ rows Notes {
 # is part of the AUDITED declaration, so a sqlite -> postgres retarget is a
 # human re-audit, never an edit. SQL never crosses the seam program-ward: the
 # program speaks verbs and bind values, the child owns every byte of dialect.
+# At-rest mode, stated here so this generated declaration never leans on the
+# sealed default: SEALED. Once this engine is mapped, the db child seals every
+# fields blob (XChaCha20-Poly1305) under the db.key secret, which
+# auto-generates into .belay-secrets on the first sealed run. The opt-out is
+# the audited spelling: engine: go.sqlite plain.
 foreign trusted go.sqlite
   (op: String) -> Row
   engine: go.sqlite

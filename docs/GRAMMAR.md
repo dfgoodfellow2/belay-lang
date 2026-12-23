@@ -4628,7 +4628,48 @@ The full story:
 
    Never a silent fallback to the sqlite child.
 
-6. **The pool is sized for resilience under the serialized v1 serve, and the
+6. **The store seals its fields at rest (storage-generalization §9, I6).**
+   A **mapped** engine's child seals every row's `fields` blob with
+   XChaCha20-Poly1305 before it touches the file, and opens it before any
+   `fill*` runs — so every verdict a route answers is the PLAINTEXT value,
+   byte-identical to the unsealed tier (the parity harness verifies it live).
+   Sealing is the **default**; the opt-out is the bare word `plain` on the
+   engine clause, part of the audited declaration:
+
+   ```belay
+   foreign trusted go.sqlite
+     (op: String) -> Row
+     engine: go.sqlite plain
+   ```
+
+   A `plain` word is accepted only attached to an engine clause — a stray
+   `plain` on a non-engine foreign is a targeted parse refusal. There is no
+   per-table opt-out: all of a store's tables are sealed or none (one audited
+   path; the mis-declaration failure mode — passwords on disk in the clear —
+   stays refused). The seal key is the fixed secret **`db.key`**,
+   auto-generated into the unlocked `.belay-secrets` store on the first
+   sealed use (the `postgres.dsn` pattern: provisioning through the store,
+   never argv, never the wire, never logged), with the optional
+   `db.key.prev` carrying the previous era for the dual-era read window
+   (read current + previous, write current; rotation is a deployment-run
+   re-encrypt, no online rotation in v1). The key rides spawn env
+   `BELAY_DB_SEAL_KEY` / `BELAY_DB_SEAL_KEY_PREV`, and the declared `plain`
+   opt-out rides `BELAY_DB_SEAL=plain`. The delivered-mode contract is
+   fail-closed: the child's at-rest mode comes ONLY from its delivered
+   configuration — a child started with neither the marker nor a key refuses
+   loudly at startup (a missing delivery must never become a silent
+   plaintext store), both together refuse as contradictory, and a sealed row
+   meeting a plaintext child (or a blob that fails to unseal under the loaded
+   key) is a loud canary refusal, never silent garbage. A pre-I6 unsealed
+   database still reads under sealed mode — its rows were already plaintext
+   at rest; the row's next write seals it. A **locked** secrets store behind
+   a sealed db is unreadable BY DESIGN: the doors refuse with
+   `E_SECRET_MISSING` naming `belay secrets init`, never a plaintext
+   fallback. (The scaffold states the mode in its emitted declaration; an
+   explicit `sealed` word on the engine clause is the recorded follow-up —
+   the grammar does not yet accept it.)
+
+7. **The pool is sized for resilience under the serialized v1 serve, and the
    concurrency rider is recorded.** `belay-db-pg` serves through a small
    bounded `pgxpool` (MaxConns 4, MinConns 1, MaxConnLifetime 30m,
    MaxConnIdleTime 5m, HealthCheckPeriod 1m) so a dropped or server-restarted

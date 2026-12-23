@@ -82,24 +82,32 @@ func secretsStoreExists(dir string) (bool, error) {
 
 // unlockSecrets opens the human's store for this run's declared secrets.
 //
-// The return is deliberately two-valued and both nils mean different things:
+// The return is deliberately three-valued and both nils mean different things:
 //
-//	(nil, nil)  no secrets are declared (untouched), or the store file is
-//	            absent (fail-closed: the caller installs the nil handle, the
-//	            interp door refuses with E_SECRET_MISSING);
-//	(nil, err)  the store is present but could not be opened — unreadable key
-//	            file, wrong passphrase, corrupt store. The caller surfaces the
-//	            wrapped `unlocking .belay-secrets: ...` message loudly and
-//	            refuses the run; it must never fall through to a silent pass.
-//	(h, nil)    the store is open; the caller installs h on the gym and calls
-//	            h.Close() when the run ends.
+//	(nil, "", nil)  no secrets are declared (untouched), or the store file is
+//	                absent (fail-closed: the caller installs the nil handle,
+//	                the interp door refuses with E_SECRET_MISSING);
+//	(nil, "", err)  the store is present but could not be opened — unreadable
+//	                key file, wrong passphrase, corrupt store. The caller
+//	                surfaces the wrapped `unlocking .belay-secrets: ...`
+//	                message loudly and refuses the run; it must never fall
+//	                through to a silent pass.
+//	(h, pass, nil)  the store is open; the caller installs h on the gym and
+//	                calls h.Close() when the run ends.
+//
+// The passphrase rides the return for ONE consumer: the db seal key's
+// auto-generation (resolveDBKey, sealed-at-rest I6 — §9.2.1) must be able to
+// provision `db.key` into the store on first sealed use, and provisioning is
+// a store write that needs the passphrase. The value is never logged,
+// recorded, or placed in an error; the honest cost is the design's own (§9.2
+// ruling 1 names the coupling).
 //
 // A program that declares no secrets short-circuits here and the store is
 // never opened — except through unlockSecretsForDB, which a DSN-driven db
-// engine requires.
-func unlockSecrets(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, error) {
+// engine or a sealed engine requires.
+func unlockSecrets(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, string, error) {
 	if prog == nil || len(prog.Secrets) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	return unlockSecretsStore(dir, keyFile)
 }
@@ -107,11 +115,14 @@ func unlockSecrets(prog *interp.Program, dir, keyFile string) (*secretsstore.Han
 // unlockSecretsForDB is the pack-ization increment 4 unlock: it opens the
 // store without the declared-secrets short-circuit, because a DSN-driven db
 // engine (go.postgres) reads `postgres.dsn` from the store even when the
-// world declares no body-facing secrets (ruling 4.2). The body-facing rule is
-// unchanged: the caller still installs the handle on the gym only when the
-// program declares secrets, and a nil handle stays fail-closed for both the
-// interp door (E_SECRET_MISSING) and the db DSN resolution (resolveDBDSN).
-func unlockSecretsForDB(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, error) {
+// world declares no body-facing secrets (ruling 4.2) — and, since sealed-at-
+// rest I6, because a mapped engine's at-rest seal key (`db.key`) must be
+// resolved for any engine that did not declare `plain` (§9.2.1). The
+// body-facing rule is unchanged: the caller still installs the handle on the
+// gym only when the program declares secrets, and a nil handle stays
+// fail-closed for both the interp door (E_SECRET_MISSING) and the db
+// resolution (resolveDBDSN / resolveDBKey).
+func unlockSecretsForDB(prog *interp.Program, dir, keyFile string) (*secretsstore.Handle, string, error) {
 	if prog != nil && len(prog.Secrets) > 0 {
 		return unlockSecrets(prog, dir, keyFile)
 	}
@@ -123,16 +134,16 @@ func unlockSecretsForDB(prog *interp.Program, dir, keyFile string) (*secretsstor
 // (headless hosts; no prompt is ever attempted) and from promptSecret
 // otherwise (the interactive path, the same prompt the `belay secrets` CLI
 // uses).
-func unlockSecretsStore(dir, keyFile string) (*secretsstore.Handle, error) {
+func unlockSecretsStore(dir, keyFile string) (*secretsstore.Handle, string, error) {
 	exists, err := secretsStoreExists(dir)
 	if err != nil {
-		return nil, fmt.Errorf("unlocking .belay-secrets: %w", err)
+		return nil, "", fmt.Errorf("unlocking .belay-secrets: %w", err)
 	}
 	if !exists {
 		// Fail-closed: with no store, no name has a provisioned value. The
 		// nil handle replaces the gym's scripted store, and the interp door
 		// refuses the run with E_SECRET_MISSING naming the human repair.
-		return nil, nil
+		return nil, "", nil
 	}
 	var pass string
 	if keyFile != "" {
@@ -141,11 +152,11 @@ func unlockSecretsStore(dir, keyFile string) (*secretsstore.Handle, error) {
 		pass, err = promptSecret("Passphrase for .belay-secrets: ")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("unlocking .belay-secrets: %w", err)
+		return nil, "", fmt.Errorf("unlocking .belay-secrets: %w", err)
 	}
 	h, err := secretsstore.Open(dir, pass)
 	if err != nil {
-		return nil, fmt.Errorf("unlocking .belay-secrets: %w", err)
+		return nil, "", fmt.Errorf("unlocking .belay-secrets: %w", err)
 	}
-	return h, nil
+	return h, pass, nil
 }

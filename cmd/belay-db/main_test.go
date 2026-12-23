@@ -67,6 +67,7 @@ func TestRowsForPushdownSQL(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 
 	cmd := exec.Command(bin, "--db", dbPath)
+	cmd.Env = plainSealEnv(nil)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +181,7 @@ func TestScopedUpdateSQL(t *testing.T) {
 	bin := buildBelayDB(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	cmd := exec.Command(bin, "--db", dbPath)
+	cmd.Env = plainSealEnv(nil)
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	var stderr bytes.Buffer
@@ -286,6 +288,21 @@ func startTestDB(t *testing.T, bin, dbPath string, extra ...string) *dbProc {
 	return startTestDBEnv(t, bin, dbPath, nil, extra...)
 }
 
+// plainSealEnv delivers the declared plaintext opt-out to a test child
+// (sealed-at-rest I6, §9): the protocol tests exercise the wire, not the
+// seal, so every default spawn says BELAY_DB_SEAL=plain — the same delivery
+// the interpreter makes for an engine declaration carrying `plain`. A caller
+// that already delivered a seal mode or key (the seal tests) is left alone,
+// and a nil env inherits the parent process either way.
+func plainSealEnv(env []string) []string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "BELAY_DB_SEAL=") || strings.HasPrefix(kv, "BELAY_DB_SEAL_KEY=") {
+			return env
+		}
+	}
+	return append(env, "BELAY_DB_SEAL=plain")
+}
+
 // startTestDBEnv is startTestDB with a caller-supplied environment. A nil env
 // inherits the parent's; the admin test uses it to set BELAY_DB_ADMIN without
 // passing the flag, which is exactly how the interpreter opts in.
@@ -293,7 +310,7 @@ func startTestDBEnv(t *testing.T, bin, dbPath string, env []string, extra ...str
 	t.Helper()
 	args := append([]string{"--db", dbPath}, extra...)
 	cmd := exec.Command(bin, args...)
-	cmd.Env = env
+	cmd.Env = plainSealEnv(env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +583,7 @@ func startTestDBKey(t *testing.T, bin, dbPath string, key []byte, extra ...strin
 		t.Fatal(err)
 	}
 	cmd.ExtraFiles = []*os.File{pr}
-	cmd.Env = append(os.Environ(), "BELAY_DB_TIER=shared")
+	cmd.Env = plainSealEnv(append(os.Environ(), "BELAY_DB_TIER=shared"))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -933,6 +950,7 @@ func TestAttestedNoKeyFailsClosed(t *testing.T) {
 	bin := buildBelayDB(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
 	cmd := exec.Command(bin, "--db", dbPath, "--deployment", "shared", "--key-fd", "-1")
+	cmd.Env = plainSealEnv(nil)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

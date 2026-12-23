@@ -27,18 +27,24 @@ func TestReportStageReadsGeneratedProjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read report_stage fixture: %v", err)
 	}
-	program, _ := writeDBRepo(t, "report_stage.belay", string(src), "--as")
+	program, root := writeDBRepo(t, "report_stage.belay", string(src), "--as")
 	dbPath := filepath.Join(t.TempDir(), "report.sqlite")
 	if err := writeReportSQLite(dbPath, proj); err != nil {
 		t.Fatalf("write projection sqlite: %v", err)
 	}
 	bin := belayDBBinary(t)
+	// Sealed-at-rest I6: the mapped child seals its fields blob by default,
+	// so the harness unlocks the store headlessly (--secrets-key-file); the
+	// seal key `db.key` auto-generates into the EMPTY store on this first
+	// sealed use (§9.2.1, the postgres.dsn pattern).
+	keyFile := dbSealStore(t, root)
 
 	runStage := func(as string, id string) (int, string, string) {
 		return runCLI(t, "",
 			"run", "--as", as,
 			"--foreign", "go.sqlite="+bin,
 			"--db-path", dbPath,
+			"--secrets-key-file", keyFile,
 			"--route", "GET /report/:id", "--param", "id="+id,
 			program)
 	}

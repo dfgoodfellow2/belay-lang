@@ -90,6 +90,7 @@ import (
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
+	"github.com/belay-lang/belay/internal/dbseal"
 	_ "modernc.org/sqlite"
 )
 
@@ -163,12 +164,18 @@ func (t *tableSet) allows(name string) bool {
 // allowlist (the selector resolves against it; declare registers into it).
 // There is no seed: the child creates declared tables EMPTY (storage-
 // generalization I5, ruling 5) and the app's own inserts populate them.
+// seal is the resolved at-rest mode (sealed-at-rest I6, §9): nil is the
+// DECLARED plaintext mode (`plain` on the engine declaration), a non-nil
+// *dbseal.Keyring seals every write and opens sealed rows on read with the
+// dual-era window. Startup resolved it fail-closed — a child with neither
+// mode never reaches the loop.
 type dataPlane struct {
 	tier   authcore.Tier
 	key    []byte
 	clock  func() int64
 	admin  bool
 	tables *tableSet
+	seal   *dbseal.Keyring
 }
 
 func (dp dataPlane) attested() bool { return dp.tier.Attested() }
@@ -212,6 +219,15 @@ func main() {
 	keyFD := fs.Int("key-fd", envIntDefault("BELAY_DB_KEY_FD", authcore.SupervisorKeyFD), "supervisor key descriptor (attested tiers); -1 means unconfigured")
 	keyMount := fs.String("key-mount", os.Getenv("BELAY_DB_KEY_MOUNT"), "read-only key mount (attested tiers); empty means unconfigured")
 	clockMS := fs.Int64("clock-ms", envInt64Default("BELAY_DB_CLOCK_MS", 0), "TEST-ONLY fixed liveness clock in unix ms; 0 uses the wall clock")
+	// Sealed-at-rest I6 (§9): the at-rest mode is resolved at startup,
+	// fail-closed. The interpreter delivers the mode as spawn env (the same
+	// channel contract as BELAY_DB_PATH); the flags exist so a hand-run child
+	// can name the same surface. `--seal` accepts only the literal `plain`
+	// (the declared opt-out, §9.2.2); the keys are the `db.key` /
+	// `db.key.prev` secret values, `era=<n>:<64 hex>` or a bare 64-hex key.
+	sealMode := fs.String("seal", os.Getenv(dbseal.EnvMode), "plaintext at-rest opt-out: the literal `plain` (defaults to "+dbseal.EnvMode+"; the interpreter delivers the declared `plain` word)")
+	sealKey := fs.String("seal-key", os.Getenv(dbseal.EnvKey), "current-era seal key: `era=<n>:<64 hex>` or a bare 64-hex key (defaults to "+dbseal.EnvKey+")")
+	sealKeyPrev := fs.String("seal-key-prev", os.Getenv(dbseal.EnvKeyPrev), "previous-era seal key of the dual-era read window, era exactly current−1 (defaults to "+dbseal.EnvKeyPrev+")")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "belay-db:", err)
 		os.Exit(2)
@@ -255,7 +271,23 @@ func main() {
 		}
 		return time.Now().UnixMilli()
 	}
-	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet()}
+	// The at-rest mode resolves BEFORE the loop opens (sealed-at-rest I6,
+	// §9): a child started with neither the declared `plain` opt-out nor a
+	// seal key refuses loudly (exit 2, the fail-closed rule — a missing
+	// delivery must never become a silent plaintext store), a contradictory
+	// delivery (both) refuses, and a malformed key refuses with the grammar.
+	// ResolveMode returns a nil keyring exactly for the declared plaintext
+	// mode; a non-nil one seals every write and reads both eras.
+	if raw := strings.TrimSpace(*sealMode); raw != "" && raw != dbseal.ModePlain {
+		fmt.Fprintf(os.Stderr, "belay-db: bad --seal %q: the only plaintext opt-out is the literal %q (the declared `plain` word)\n", raw, dbseal.ModePlain)
+		os.Exit(2)
+	}
+	seal, serr := dbseal.ResolveMode(strings.TrimSpace(*sealMode) == dbseal.ModePlain, *sealKey, *sealKeyPrev)
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "belay-db: %v\n", serr)
+		os.Exit(2)
+	}
+	dp := dataPlane{tier: tier, key: key, clock: clock, admin: *admin, tables: newTableSet(), seal: seal}
 
 	db, err := sql.Open("sqlite", "file:"+*dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -490,7 +522,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRow)
 		}
-		row, found, sqlText, err := queryOne(db, table, "id = ?", []any{req.RowID})
+		row, found, sqlText, err := queryOne(dp, db, table, "id = ?", []any{req.RowID})
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpRows:
 		if dp.attested() {
@@ -499,7 +531,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !dp.admin {
 			return unscopedRefused(resp, dbproto.OpRows)
 		}
-		rows, sqlText, err := queryMany(db, table, "", nil)
+		rows, sqlText, err := queryMany(dp, db, table, "", nil)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCount:
 		if dp.attested() {
@@ -515,7 +547,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		if !live {
 			return fillRows(resp, nil, "", nil)
 		}
-		rows, sqlText, err := queryMany(db, table, where, args)
+		rows, sqlText, err := queryMany(dp, db, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpRowsSince:
 		// R2: the scoped range query. The SAME scopeWhere predicate as rows_for
@@ -532,7 +564,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			where = where + " AND created_at >= ?"
 		}
 		args = append(args, req.Since)
-		rows, sqlText, err := queryMany(db, table, where, args)
+		rows, sqlText, err := queryMany(dp, db, table, where, args)
 		return fillRows(resp, rows, sqlText, err)
 	case dbproto.OpCountFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -543,7 +575,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		count, sqlText, err := queryCount(db, table, where, args)
 		return fillCount(resp, count, sqlText, err)
 	case dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
-		value, empty, bad, sqlText, err := queryAggregate(db, table, req.Scope, nowMS, req.Op, req.Field)
+		value, empty, bad, sqlText, err := queryAggregate(dp, db, table, req.Scope, nowMS, req.Op, req.Field)
 		return fillAggregate(resp, value, empty, bad, sqlText, err)
 	case dbproto.OpRowFor:
 		where, args, live := scopeWhere(req.Scope, nowMS)
@@ -551,14 +583,14 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 			return fill(resp, nil, false, "", nil)
 		}
 		where, args = combine("id = ?", req.RowID, where, args)
-		row, found, sqlText, err := queryOne(db, table, where, args)
+		row, found, sqlText, err := queryOne(dp, db, table, where, args)
 		return fill(resp, row, found, sqlText, err)
 	case dbproto.OpUpdateFor:
-		return updateFor(db, table, resp, req, nowMS)
+		return updateFor(dp, db, table, resp, req, nowMS)
 	case dbproto.OpInsertFor:
-		return insertFor(db, table, resp, req, nowMS)
+		return insertFor(dp, db, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
-		return deleteFor(db, table, resp, req, nowMS)
+		return deleteFor(dp, db, table, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -735,7 +767,7 @@ func selectSQL(table, where string) string {
 	return q + " ORDER BY id"
 }
 
-func queryMany(db *sql.DB, table, where string, args []any) ([]dbproto.Row, string, error) {
+func queryMany(dp dataPlane, db *sql.DB, table, where string, args []any) ([]dbproto.Row, string, error) {
 	sqlText := selectSQL(table, where)
 	rows, err := db.Query(sqlText, args...)
 	if err != nil {
@@ -744,7 +776,7 @@ func queryMany(db *sql.DB, table, where string, args []any) ([]dbproto.Row, stri
 	defer rows.Close()
 	var out []dbproto.Row
 	for rows.Next() {
-		row, err := scanRow(rows)
+		row, err := scanRow(rows, table, dp.seal)
 		if err != nil {
 			return nil, sqlText, err
 		}
@@ -753,10 +785,10 @@ func queryMany(db *sql.DB, table, where string, args []any) ([]dbproto.Row, stri
 	return out, sqlText, rows.Err()
 }
 
-func queryOne(db *sql.DB, table, where string, args []any) (*dbproto.Row, bool, string, error) {
+func queryOne(dp dataPlane, db *sql.DB, table, where string, args []any) (*dbproto.Row, bool, string, error) {
 	sqlText := selectSQL(table, where)
 	row := db.QueryRow(sqlText, args...)
-	wr, err := scanRow(row)
+	wr, err := scanRow(row, table, dp.seal)
 	if err == sql.ErrNoRows {
 		return nil, false, sqlText, nil
 	}
@@ -790,12 +822,12 @@ func queryCount(db *sql.DB, table, where string, args []any) (*int64, string, er
 // The arithmetic matches interp.foldScopedRows byte for byte: sum wraps in
 // uint64 (like List.sum), avg is truncating int64 division toward zero (Go's
 // `/`, Q6), min/max are signed comparisons.
-func queryAggregate(db *sql.DB, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
+func queryAggregate(dp dataPlane, db *sql.DB, table string, sc *dbproto.Scope, nowMS int64, op, field string) (*int64, bool, string, string, error) {
 	where, args, live := scopeWhere(sc, nowMS)
 	if !live {
 		return nil, true, "", "", nil
 	}
-	rows, sqlText, err := queryMany(db, table, where, args)
+	rows, sqlText, err := queryMany(dp, db, table, where, args)
 	if err != nil {
 		return nil, false, "", sqlText, err
 	}
@@ -856,7 +888,14 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRow(s rowScanner) (*dbproto.Row, error) {
+// scanRow decodes one scanned row into the wire Row shape. `table` and
+// `seal` are the at-rest read rule (sealed-at-rest I6, §9): under a keyring,
+// a sealed blob unseals against the dual-era window (current + previous era)
+// and a legacy plaintext row reads as-is — the migration-on-write pattern
+// (the row's next write seals it). In the DECLARED plaintext mode a sealed
+// row is the loud canary refusal — the sealed store is unreadable without
+// the key, by design — never silent garbage.
+func scanRow(s rowScanner, table string, seal *dbseal.Keyring) (*dbproto.Row, error) {
 	var (
 		id    int64
 		owner string
@@ -865,6 +904,18 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	)
 	if err := s.Scan(&id, &owner, &org, &raw); err != nil {
 		return nil, err
+	}
+	if seal != nil {
+		if dbseal.IsSealed(raw) {
+			pt, err := seal.Open(table, raw)
+			if err != nil {
+				return nil, fmt.Errorf("decode fields for id %d: %w", id, err)
+			}
+			raw = string(pt)
+		}
+		// A row without the prefix is pre-I6 plaintext: read as-is.
+	} else if dbseal.IsSealed(raw) {
+		return nil, fmt.Errorf("decode fields for id %d: %w", id, dbseal.PlainModeRefusal(table, raw))
 	}
 	fields := make(map[string]dbproto.Value)
 	if raw != "" {
@@ -878,7 +929,7 @@ func scanRow(s rowScanner) (*dbproto.Row, error) {
 	return &dbproto.Row{Fields: fields}, nil
 }
 
-func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func updateFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -887,7 +938,7 @@ func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 	}
 	// Identity columns are pinned: an update that tries to change owner or
 	// org is a denial, matching ScratchDB.Update's provider guard.
-	existing, found, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
+	existing, found, _, err := queryOne(dp, db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -932,8 +983,20 @@ func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 		resp.Error = err.Error()
 		return resp
 	}
+	// Sealed-at-rest I6 (§9): the row's fields always write under the CURRENT
+	// era — a legacy plaintext row is sealed by its next write (the
+	// migration-on-write pattern) and a merged sealed row re-seals whole.
+	payload := string(raw)
+	if dp.seal != nil {
+		blob, serr := dp.seal.SealTo(table, raw)
+		if serr != nil {
+			resp.Error = serr.Error()
+			return resp
+		}
+		payload = blob
+	}
 	sqlText := "UPDATE " + table + " SET fields = ? WHERE id = ?"
-	sqlArgs := []any{string(raw), req.RowID}
+	sqlArgs := []any{payload, req.RowID}
 	if where != "" {
 		sqlText += " AND " + where
 		sqlArgs = append(sqlArgs, args...)
@@ -953,7 +1016,7 @@ func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 		resp.Denied = true
 		return resp
 	}
-	updated, _, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
+	updated, _, _, err := queryOne(dp, db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -974,7 +1037,7 @@ func updateFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 // so the id read and the write are atomic. The read-back re-applies the
 // rowVisible belt before returning the row, so a bug that widened the scope
 // cannot hand back a row the scope must not see.
-func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func insertFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
@@ -997,6 +1060,18 @@ func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 		resp.Error = err.Error()
 		return resp
 	}
+	// Sealed-at-rest I6 (§9): an inserted row's fields write sealed under the
+	// CURRENT era (the write rule — there is no plaintext insert in sealed
+	// mode). In the declared plaintext mode the row writes as before.
+	payload := string(raw)
+	if dp.seal != nil {
+		blob, serr := dp.seal.SealTo(table, raw)
+		if serr != nil {
+			resp.Error = serr.Error()
+			return resp
+		}
+		payload = blob
+	}
 	// The store is single-connection and the loop serial, so two inserts cannot
 	// race; the transaction still keeps the MAX(id)+1 read and the write
 	// atomic as a matter of course rather than as the only correctness line.
@@ -1012,7 +1087,7 @@ func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 		return resp
 	}
 	sqlText := "INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES (?, ?, ?, ?, ?)"
-	if _, err := tx.Exec(sqlText, newID, req.Scope.Owner, req.Scope.Org, string(raw), nowMS); err != nil {
+	if _, err := tx.Exec(sqlText, newID, req.Scope.Owner, req.Scope.Org, payload, nowMS); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
@@ -1023,7 +1098,7 @@ func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 	// Re-read the stamped row and return it. rowVisible is the belt: even
 	// though the insert stamped the scope's own identity, a foreign bug cannot
 	// hand back a row the scope must not see.
-	inserted, found, _, err := queryOne(db, table, "id = ?", []any{newID})
+	inserted, found, _, err := queryOne(dp, db, table, "id = ?", []any{newID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp
@@ -1040,14 +1115,14 @@ func insertFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Requ
 	return resp
 }
 
-func deleteFor(db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+func deleteFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	where, args, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
 		resp.OK = true
 		resp.Denied = true
 		return resp
 	}
-	existing, found, _, err := queryOne(db, table, "id = ?", []any{req.RowID})
+	existing, found, _, err := queryOne(dp, db, table, "id = ?", []any{req.RowID})
 	if err != nil {
 		resp.Error = err.Error()
 		return resp

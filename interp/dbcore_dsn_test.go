@@ -66,7 +66,7 @@ func TestPostgresDSNRidesChildEnv(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
 	dsn := "postgres://belay:sekret@example.invalid:5432/app"
-	if err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), dsn); err != nil {
+	if err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), dsn, DBSeal{Key: testSealKeyEnv}); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()
@@ -74,6 +74,15 @@ func TestPostgresDSNRidesChildEnv(t *testing.T) {
 	env := envLines(t, envFile)
 	if got := env["BELAY_DB_DSN"]; got != dsn {
 		t.Fatalf("child BELAY_DB_DSN = %q, want the resolved DSN", got)
+	}
+	// Sealed-at-rest I6: the seal key rides the same env channel, and the
+	// at-rest mode is DELIVERED, never inferred — the pg foreign is sealed
+	// (no `plain` opt-out), so the key arrives, not the plain marker.
+	if got := env["BELAY_DB_SEAL_KEY"]; got != testSealKeyEnv {
+		t.Fatalf("child BELAY_DB_SEAL_KEY = %q, want the resolved seal key", got)
+	}
+	if got, ok := env["BELAY_DB_SEAL"]; ok {
+		t.Fatalf("child env carries %s=%q for a sealed foreign", "BELAY_DB_SEAL", got)
 	}
 	// The DSN is never recorded: the harness's enforcement lines carry foreign
 	// NAMES (and env allowlist names), never a secret's value.
@@ -100,7 +109,7 @@ func TestPostgresNoDSNRefusalAtSpawnSeam(t *testing.T) {
 	}
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
-	err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), "")
+	err := g.SetDBForeign(pgDecl(), filepath.Join(dir, "app.sqlite"), "", DBSeal{Key: testSealKeyEnv})
 	if err == nil {
 		t.Fatal("SetDBForeign with an empty DSN = nil, want the loud refusal")
 	}
@@ -151,7 +160,7 @@ func TestSQLiteForeignEnvGainsNoDSN(t *testing.T) {
 	g := NewGym(1, nil)
 	g.SetForeignHarness(h)
 	decl := &syntax.ForeignDecl{Name: "go.sqlite", Trusted: true}
-	if err := g.SetDBForeign(decl, filepath.Join(dir, "app.sqlite"), ""); err != nil {
+	if err := g.SetDBForeign(decl, filepath.Join(dir, "app.sqlite"), "", DBSeal{Key: testSealKeyEnv}); err != nil {
 		t.Fatalf("SetDBForeign: %v", err)
 	}
 	defer g.Close()
@@ -167,5 +176,13 @@ func TestSQLiteForeignEnvGainsNoDSN(t *testing.T) {
 	}
 	if _, ok := env["BELAY_DB_DSN"]; ok {
 		t.Fatalf("sqlite child env gained BELAY_DB_DSN: %v", env)
+	}
+	// Sealed-at-rest I6: a sealed foreign (no `plain` opt-out) carries the
+	// era-prefixed seal key, not the plain marker.
+	if env["BELAY_DB_SEAL_KEY"] != testSealKeyEnv {
+		t.Fatalf("child BELAY_DB_SEAL_KEY = %q, want the delivered seal key", env["BELAY_DB_SEAL_KEY"])
+	}
+	if got, ok := env["BELAY_DB_SEAL"]; ok {
+		t.Fatalf("child env carries %s=%q for a sealed foreign", "BELAY_DB_SEAL", got)
 	}
 }

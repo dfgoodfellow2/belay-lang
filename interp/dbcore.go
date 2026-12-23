@@ -39,6 +39,7 @@ import (
 	"github.com/belay-lang/belay/construct"
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/internal/dbproto"
+	"github.com/belay-lang/belay/internal/dbseal"
 	"github.com/belay-lang/belay/syntax"
 )
 
@@ -182,6 +183,29 @@ func DBEngineNeedsDSN(decl *syntax.ForeignDecl) bool {
 	return decl != nil && decl.Engine != "" && dbEngineNeedsDSN(decl.Engine)
 }
 
+// DBEngineNeedsSealKey is the sealed-at-rest seam the run/serve doors use to
+// decide whether the `db.key` secret must be resolved before the db foreign
+// spawns (storage-generalization §9, I6): a mapped engine seals its fields
+// blobs by default, and only the declaration's `plain` word opts out. A
+// declaration with no `engine:` clause names no engine at all (ruling 6), so
+// it never needs a key here (the doors refuse it as E_ENGINE_UNDECLARED
+// before this seam is consulted).
+func DBEngineNeedsSealKey(decl *syntax.ForeignDecl) bool {
+	return decl != nil && decl.Engine != "" && !decl.Plain
+}
+
+// DBSeal carries the resolved at-rest seal delivery (storage-generalization
+// §9, I6): the era-prefixed current key and the optional previous-era key,
+// exactly as the doors read them from the unlocked secrets store (`db.key`
+// and `db.key.prev`, the `postgres.dsn` pattern). The zero value means the
+// DECLARED plaintext mode — reachable only when the engine declaration said
+// `plain`, never when a sealed engine failed to resolve its key (the doors
+// refuse that fail-closed, and startDBClient backs the refusal up).
+type DBSeal struct {
+	Key  string
+	Prev string
+}
+
 // dialectForEngine returns the banner label for an engine name, or "unknown"
 // for a name outside the table (unreachable behind the checker's closed set).
 func dialectForEngine(engine string) string {
@@ -250,6 +274,13 @@ func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *be
 // declared table EMPTY (storage-generalization I5, ruling 5) — the only
 // seeding is the scaffold's `--seed` route or the app's own inserts.
 //
+// The seal parameter is the sealed-at-rest seam (§9, I6): the era-prefixed
+// keys the doors resolved from the unlocked store (`db.key`, optional
+// `db.key.prev`), or the zero value for the DECLARED plaintext mode. A sealed
+// engine with an empty Key refuses here (the interp-side backstop of the
+// doors' fail-closed resolution) — a missing key never becomes a silent
+// plaintext store.
+//
 // The declared `rows` schemas are the run's table surface (storage-
 // generalization §3.1): the single declared schema becomes the declare op's
 // metadata the child receives at spawn, and the run's table selector is
@@ -257,7 +288,7 @@ func (p *Program) DBEngineDecl(mapped map[string]bool) (*syntax.ForeignDecl, *be
 // client. A declared field whose type has no tagged wire representation
 // (anything outside Int/String/Atom/Bool) is a loud refusal in dbSchemaMeta,
 // at startup, never a silent widening mid-run.
-func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string) *belayerr.Err {
+func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal) *belayerr.Err {
 	if decl == nil || g.foreign == nil || !g.foreign.Has(decl.Name) {
 		return nil
 	}
@@ -265,7 +296,7 @@ func (g *Gym) SetDBForeign(decl *syntax.ForeignDecl, dbPath string, dbDSN string
 	if serr != nil {
 		return serr
 	}
-	client, err := startDBClient(g.foreign, decl, dbPath, dbDSN, g.dataTrust, schema)
+	client, err := startDBClient(g.foreign, decl, dbPath, dbDSN, seal, g.dataTrust, schema)
 	if err != nil {
 		return err
 	}
@@ -833,7 +864,7 @@ func wireRowsToValues(rows []dbproto.Row) ([]*RowValue, error) {
 // Declare-ONCE is the child's gate: its table registry starts EMPTY (the
 // built-in demo table is gone, storage-generalization I3), so a second
 // declare of the same name is refused loudly here.
-func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
+func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN string, seal DBSeal, trust DataTrust, schema *dbproto.SchemaMeta) (*dbClient, *belayerr.Err) {
 	bin := h.Binaries[decl.Name]
 	if bin == "" {
 		// The not-built refusal (pack-ization increment 1): an engine whose
@@ -874,6 +905,19 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 			"the "+engine+" engine resolved with no connection DSN",
 			"the run and serve doors read the `postgres.dsn` secret from the unlocked .belay-secrets store before the child spawns; this refusal is the interp-side backstop",
 			"provision it with `belay secrets set postgres.dsn`")
+	}
+	// Sealed-at-rest I6 (storage-generalization §9): the interp-side backstop
+	// of the doors' fail-closed key resolution. A sealed engine (no `plain`
+	// opt-out) whose door left the seal key empty refuses here — the doors
+	// refuse first (E_SECRET_MISSING, naming the store and `db.key`), so this
+	// arm is reachable only through a caller that bypassed them. The point is
+	// the invariant, not the reachability: a missing key NEVER becomes a
+	// silent plaintext store.
+	if DBEngineNeedsSealKey(decl) && seal.Key == "" {
+		return nil, belayerr.ForeignFailure(1, 1, decl.Name,
+			"the "+decl.Engine+" engine seals its fields at rest and resolved with no seal key",
+			"the run and serve doors read the `db.key` secret (auto-generated on first sealed use) from the unlocked .belay-secrets store before the child spawns; this refusal is the interp-side backstop",
+			"unlock the store at the door: answer the passphrase prompt, or pass --secrets-key-file <file> on headless hosts (the store is created by `belay secrets init`)")
 	}
 
 	scratch, err := os.MkdirTemp("", "belay-db-")
@@ -922,6 +966,23 @@ func startDBClient(h *Harness, decl *syntax.ForeignDecl, dbPath string, dbDSN st
 	// slice, and is never logged, recorded, or placed in an error.
 	if dbDSN != "" {
 		env = append(env, "BELAY_DB_DSN="+dbDSN)
+	}
+	// Sealed-at-rest I6 (storage-generalization §9): the at-rest mode is
+	// DELIVERED, never inferred. The `plain` opt-out rides as an explicit
+	// marker env (a child that guesses the mode from its env's absence would
+	// turn a delivery bug into a silent plaintext store); a sealed engine
+	// carries the era-prefixed key (and the optional previous-era key of the
+	// dual-era read window). The values leave the resolved store exactly once,
+	// into this slice, and are never logged, recorded, or placed in an error.
+	// The fd-passing hardening path (the supervisor key's BELAY_DB_KEY_FD
+	// mechanism) is the recorded next step for the key channel.
+	if decl.Plain {
+		env = append(env, dbseal.EnvMode+"="+dbseal.ModePlain)
+	} else {
+		env = append(env, dbseal.EnvKey+"="+seal.Key)
+		if seal.Prev != "" {
+			env = append(env, dbseal.EnvKeyPrev+"="+seal.Prev)
+		}
 	}
 	var extraFiles []*os.File
 	if trust.attested() {

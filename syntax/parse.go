@@ -599,6 +599,22 @@ func (p *parser) parseForeign() *ForeignDecl {
 				"the engine clause is `engine: NAME`, declared once")
 			return nil
 		}
+		// Sealed-at-rest I6 (storage-generalization §9.2.2): the `plain`
+		// word immediately after the engine name is the at-rest opt-out —
+		// mapped engines seal their fields blobs by default, and this
+		// declaration opts out (all tables plaintext or none, one audited
+		// path). The word is accepted ONLY here, attached to an engine
+		// clause; below, a stray `plain` on a non-engine foreign is a
+		// targeted refusal, never a silently ignored word.
+		if p.peek().Kind == TokIdent && p.peek().Text == "plain" {
+			p.next()
+			f.Plain = true
+		}
+	} else if p.peek().Kind == TokIdent && p.peek().Text == "plain" {
+		p.fail(p.peek(), "the `plain` sealing opt-out belongs to an engine declaration",
+			"mapped db engines seal their fields at rest by default; `plain` opts an engine declaration out",
+			"write `engine: <engine> plain` on the db foreign, or remove `plain`")
+		return nil
 	}
 
 	sort.SliceStable(f.Bounds, func(i, j int) bool {

@@ -86,16 +86,34 @@ func dbFixture(t *testing.T) string {
 	return string(raw)
 }
 
+// dbSealStore provisions the unlocked store + headless keyfile a sealed-at-
+// rest mapped run or serve needs (sealed-at-rest I6, §9.2.1): the store is
+// EMPTY — `db.key` auto-generates into it on the first sealed use, the
+// postgres.dsn pattern — and the 0600 key file is the `--secrets-key-file`
+// unlock door for the no-prompt test surface. It returns the key file.
+func dbSealStore(t *testing.T, root string) string {
+	t.Helper()
+	dsnStore(t, root, "pw")
+	keyFile := filepath.Join(t.TempDir(), "secrets.key")
+	if err := os.WriteFile(keyFile, []byte("pw"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return keyFile
+}
+
 // seedDBRun runs the fixture's app-source seed route over the mapped child.
 // A declared table starts EMPTY (storage-generalization ruling 5): the demo
 // rows enter only through this run — real Belay source through the real
-// identity/write path, never a hidden INSERT.
-func seedDBRun(t *testing.T, program, bin, dbPath string) {
+// identity/write path, never a hidden INSERT. keyFile is the headless
+// --secrets-key-file unlock (sealed-at-rest I6: the db key auto-generates on
+// this first sealed use).
+func seedDBRun(t *testing.T, program, bin, dbPath, keyFile string) {
 	t.Helper()
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite="+bin,
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "POST /student/seed",
 		program)
 	if code != 0 {
@@ -111,15 +129,17 @@ func seedDBRun(t *testing.T, program, bin, dbPath string) {
 // real write path (I5, ruling 5), the mapped go.sqlite foreign answers from a
 // REAL .sqlite file, and the row comes back with the store-stamped owner atom.
 func TestRunDBDemoScopedRead(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	program, root := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
-	seedDBRun(t, program, bin, dbPath)
+	keyFile := dbSealStore(t, root)
+	seedDBRun(t, program, bin, dbPath, keyFile)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite="+bin,
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "POST /student/:id/report", "--param", "id=1",
 		program)
 	if code != 0 {
@@ -151,15 +171,17 @@ func TestRunDBDemoScopedRead(t *testing.T) {
 // here: with an empty store the 404 proves nothing, so the miss must be
 // demonstrated against a store where s1's own rows 1-4 are live.
 func TestRunDBDemoOutOfScopeIsMissing(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	program, root := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
-	seedDBRun(t, program, bin, dbPath)
+	keyFile := dbSealStore(t, root)
+	seedDBRun(t, program, bin, dbPath, keyFile)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite="+bin,
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "POST /student/:id/report", "--param", "id=5",
 		program)
 	if code != 0 {
@@ -173,15 +195,17 @@ func TestRunDBDemoOutOfScopeIsMissing(t *testing.T) {
 // TestRunDBDemoScopedCount reads the count through the scoped verb: after the
 // app-source seed, s1's write scope owns exactly the four rows it inserted.
 func TestRunDBDemoScopedCount(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	program, root := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	bin := belayDBBinary(t)
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
-	seedDBRun(t, program, bin, dbPath)
+	keyFile := dbSealStore(t, root)
+	seedDBRun(t, program, bin, dbPath, keyFile)
 
 	code, stdout, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite="+bin,
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "POST /student/count",
 		program)
 	if code != 0 {
@@ -262,13 +286,18 @@ fn main() -> Int
 // TestRunDBForeignCrashLoud pins the failure model at the CLI: a mapped child
 // that exits immediately is E_FOREIGN (exit 4), never a silent ScratchDB run.
 func TestRunDBForeignCrashLoud(t *testing.T) {
-	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	program, root := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
 	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	// The store is provisioned so the E_FOREIGN verdict stays the crash: the
+	// sealed-at-rest key resolution must succeed (the db.key auto-generates,
+	// §9.2.1) BEFORE the child's own failure is the loud one.
+	keyFile := dbSealStore(t, root)
 
 	code, _, stderr := runCLI(t, "",
 		"run", "--as", "student",
 		"--foreign", "go.sqlite=/bin/true",
 		"--db-path", dbPath,
+		"--secrets-key-file", keyFile,
 		"--route", "POST /student/:id/report", "--param", "id=1",
 		program)
 	if code != 4 {
@@ -280,5 +309,50 @@ func TestRunDBForeignCrashLoud(t *testing.T) {
 	}
 	if !strings.Contains(err.Msg, "did not start") && !strings.Contains(err.Msg, "connection lost") {
 		t.Fatalf("message = %q, want a loud startup/crash diagnostic", err.Msg)
+	}
+}
+
+// TestRunDBNoStoreRefusesNamesTheInit is the sealed-by-default door refusal
+// (sealed-at-rest I6, §9.2.1): a mapped sqlite engine with NO secrets store
+// refuses E_SECRET_MISSING naming `belay secrets init` and the db.key
+// auto-generation — a locked or missing store is never a plaintext run, and
+// the refusal is the first thing the human sees.
+func TestRunDBNoStoreRefusesNamesTheInit(t *testing.T) {
+	program, _ := writeDBRepo(t, "app.belay", dbFixture(t), "--as")
+	bin := belayDBBinary(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+
+	code, stdout, stderr := runCLI(t, "",
+		"run", "--as", "student",
+		"--foreign", "go.sqlite="+bin,
+		"--db-path", dbPath,
+		"--route", "POST /student/count",
+		program)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	err := decodeErr(t, stderr)
+	if err.Code != "E_SECRET_MISSING" {
+		t.Fatalf("code = %s, want E_SECRET_MISSING", err.Code)
+	}
+	if !strings.Contains(err.Msg, "no store was unlocked") {
+		t.Fatalf("message = %q, want the no-store refusal", err.Msg)
+	}
+	hints := strings.Join(err.Hints, "\n")
+	for _, want := range []string{
+		"belay secrets init",
+		"db.key` auto-generates",
+		"--secrets-key-file",
+	} {
+		if !strings.Contains(hints, want) {
+			t.Fatalf("hints = %q, want %q", hints, want)
+		}
+	}
+	// The refusal precedes any child spawn and any at-rest file.
+	if strings.Contains(stdout, "db:") {
+		t.Fatalf("stdout = %q, want no data-backend preamble", stdout)
+	}
+	if _, statErr := os.Stat(dbPath); !os.IsNotExist(statErr) {
+		t.Fatalf("a refused run created the db file: %v", statErr)
 	}
 }

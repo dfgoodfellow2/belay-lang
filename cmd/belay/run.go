@@ -17,6 +17,7 @@ import (
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
 	"github.com/belay-lang/belay/secretsstore"
+	"github.com/belay-lang/belay/syntax"
 	tel "github.com/belay-lang/belay/telemetry"
 	"github.com/belay-lang/belay/tracepin"
 )
@@ -442,8 +443,9 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 	// key file, wrong passphrase, corrupt store) refuses the whole run —
 	// never a silent pass.
 	var secrets *secretsstore.Handle
+	var secretsPass string
 	if len(prog.Secrets) > 0 {
-		handle, uerr := unlockSecrets(prog, baseDir, *secretsKeyFile)
+		handle, pass, uerr := unlockSecrets(prog, baseDir, *secretsKeyFile)
 		if uerr != nil {
 			fmt.Fprintf(stderr, "belay run: %v\n", uerr)
 			return 1
@@ -452,32 +454,51 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		if handle != nil {
 			defer handle.Close()
 		}
-		secrets = handle
+		secrets, secretsPass = handle, pass
 	}
 	// Pack-ization increment 4 (design-sqlite-postgres-spec §2): the run door
 	// unlocks too, and when the resolved engine connects through a
 	// store-sourced DSN it opens the store even for a world that declares no
 	// body-facing secrets — the DSN is provisioned as `postgres.dsn` (ruling
-	// 4.2) and read below, before the child spawns. The refusals are honest
+	// 4.2) and read below, before the child spawns. Sealed-at-rest I6 (§9)
+	// adds the second store-sourced need: a mapped engine seals its fields at
+	// rest unless the declaration said `plain`, so `db.key` (auto-generated
+	// on first sealed use, §9.2.1) resolves here too. The refusals are honest
 	// and name the exact repair; a missing store or secret is never a silent
-	// fallback to sqlite. The value is handed to SetDBForeign and into the
-	// child's env; it is never logged, recorded, or placed in a preamble line.
-	if dbMapped && interp.DBEngineNeedsDSN(engineDecl) && len(prog.Secrets) == 0 {
-		handle, uerr := unlockSecretsForDB(prog, baseDir, *secretsKeyFile)
+	// fallback to plaintext or another engine. The values are handed to
+	// SetDBForeign and into the child's env; they are never logged, recorded,
+	// or placed in a preamble line.
+	dsnNeeded := dbMapped && interp.DBEngineNeedsDSN(engineDecl)
+	sealNeeded := dbMapped && interp.DBEngineNeedsSealKey(engineDecl)
+	if (dsnNeeded || sealNeeded) && len(prog.Secrets) == 0 {
+		handle, pass, uerr := unlockSecretsForDB(prog, baseDir, *secretsKeyFile)
 		if uerr != nil {
 			fmt.Fprintf(stderr, "belay run: %v\n", uerr)
 			return 1
 		}
-		secrets = handle
+		secrets, secretsPass = handle, pass
 	}
 	dbDSN := ""
-	if dbMapped && interp.DBEngineNeedsDSN(engineDecl) {
+	if dsnNeeded {
+		// The DSN resolves BEFORE the seal key: the corpus record
+		// pg_dsn_missing_refusal pins its refusal as the first repair a
+		// fresh postgres deployment sees, and the key's auto-generation
+		// (a store write) must not preempt a pinned verdict.
 		dsn, rerr := resolveDBDSN(secrets)
 		if rerr != nil {
 			writeDiagnostics(stderr, rerr)
 			return 1
 		}
 		dbDSN = dsn
+	}
+	dbSeal := interp.DBSeal{}
+	if sealNeeded {
+		key, prev, rerr := resolveDBKey(secrets, secretsPass, baseDir)
+		if rerr != nil {
+			writeDiagnostics(stderr, rerr)
+			return 1
+		}
+		dbSeal = interp.DBSeal{Key: key, Prev: prev}
 	}
 
 	env := envAllowlist(foreignEnv)
@@ -530,7 +551,7 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		// schema. interp.New's own SetProgram call sets the same value and
 		// stays idempotent.
 		gym.SetProgram(prog)
-		if derr := gym.SetDBForeign(engineDecl, dbPath, dbDSN); derr != nil {
+		if derr := gym.SetDBForeign(engineDecl, dbPath, dbDSN, dbSeal); derr != nil {
 			writeDiagnostics(stderr, derr)
 			return 4
 		}
@@ -549,9 +570,11 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 
 	// RUN-3: name the active data backend and its confinement before any body
 	// effect. ScratchDB emits nothing here, so an unmapped run is unchanged.
+	// The at-rest mode is named (sealed-at-rest I6, §9): the honest deployment
+	// story is one line — the seal state of the store the child writes.
 	if dbMapped {
-		if _, err := fmt.Fprintf(stdout, "db: %s backend sqlite, file %s, confinement %s\n",
-			gym.DBBackend(), dbPath, gym.DBConfinement()); err != nil {
+		if _, err := fmt.Fprintf(stdout, "db: %s backend sqlite, file %s, confinement %s, at rest %s\n",
+			gym.DBBackend(), dbPath, gym.DBConfinement(), dbAtRestLine(engineDecl)); err != nil {
 			fmt.Fprintf(stderr, "belay run: write stdout: %v\n", err)
 			return 1
 		}
@@ -683,6 +706,18 @@ func runRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int)
 		return 1
 	}
 	return 0
+}
+
+// dbAtRestLine names the at-rest seal state of the db child's store for the
+// run-door backend line (sealed-at-rest I6, §9): the honest deployment story
+// is one line. Sealed is the default for mapped engines — the key is
+// `db.key`, auto-generated into the unlocked store on first sealed use
+// (§9.2.1) — and `plain` is the declaration's explicit opt-out (§9.2.2).
+func dbAtRestLine(engineDecl *syntax.ForeignDecl) string {
+	if engineDecl.Plain {
+		return "plaintext (the declaration opted out with `plain`)"
+	}
+	return "sealed (key `db.key`, auto-generated on first sealed use)"
 }
 
 // runRunloopTrace executes the program's one runloop over the gym's event

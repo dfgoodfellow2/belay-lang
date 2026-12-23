@@ -29,6 +29,11 @@ rows Notes {
 # is part of the AUDITED declaration, so a sqlite -> postgres retarget is a
 # human re-audit, never an edit. SQL never crosses the seam program-ward: the
 # program speaks verbs and bind values, the child owns every byte of dialect.
+# At-rest mode, stated here so this generated declaration never leans on the
+# sealed default: SEALED. Once this engine is mapped, the db child seals every
+# fields blob (XChaCha20-Poly1305) under the db.key secret, which
+# auto-generates into .belay-secrets on the first sealed run. The opt-out is
+# the audited spelling: engine: go.sqlite plain.
 foreign trusted go.sqlite
   (op: String) -> Row
   engine: go.sqlite

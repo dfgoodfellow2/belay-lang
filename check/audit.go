@@ -373,6 +373,14 @@ func CanonicalForeignText(d *syntax.ForeignDecl) string {
 	// declaration hashes byte-identically.
 	if d.Engine != "" {
 		b.WriteString("\n  engine " + d.Engine)
+		// Sealed-at-rest I6 (storage-generalization §9.2.2): the `plain`
+		// opt-out is part of the audited declaration. Flipping the at-rest
+		// protection level changes the hash, so the human grant must be
+		// renewed — an agent cannot switch a store to plaintext after the
+		// audit without re-audit. Opted-in (the default) writes nothing.
+		if d.Plain {
+			b.WriteString(" plain")
+		}
 	}
 	for _, bd := range d.Bounds {
 		b.WriteString("\n  bounds " + bd.Canonical())
