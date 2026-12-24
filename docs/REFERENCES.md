@@ -1786,7 +1786,7 @@ Cited at:
 - `internal/dbproto/dbproto.go`: 218, 271
 - `interp/aggregate_test.go`: 10, 72
 - `interp/collections.go`: 266
-- `interp/dbcore.go`: 860
+- `interp/dbcore.go`: 888
 - `interp/gym.go`: 1227, 1251
 - `interp/program.go`: 63
 - `interp/rowstore.go`: 141
@@ -2035,7 +2035,7 @@ Cited at:
 - `docs/GRAMMAR.md`: 4841, 4897, 4899, 4970, 4979, 4988, 5011, 5049, 5994, 5997
 - `docs/HISTORY.md`: 1603, 1666, 1676, 1678, 1680, 1687-1693, 1709, 1715
 - `errors/errors.go`: 323, 330, 1598, 1616
-- `interp/dbcore.go`: 1289
+- `interp/dbcore.go`: 1317
 - `pack/manifest.go`: 369
 - `pack/pack.go`: 36
 
@@ -2058,7 +2058,7 @@ Cited at:
 - `docs/HISTORY.md`: 1666, 1674, 1676, 1683, 1694, 1696, 1698, 1704-1711, 1935
 - `errors/errors.go`: 1498
 - `internal/dbproto/dbproto.go`: 93
-- `interp/dbcore.go`: 47, 230
+- `interp/dbcore.go`: 47, 258
 - `interp/gym.go`: 43, 519
 - `interp/time_test.go`: 85
 - `syntax/base.go`: 403

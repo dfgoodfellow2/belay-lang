@@ -1281,6 +1281,75 @@ func TestDBRoutePolicyPluggable(t *testing.T) {
 	}
 }
 
+// TestDBRoutePolicyRawTransportSeamPlumbed is I5's seam-presence pin
+// (design-record-surface §5.3 — PLUMB, NOT PROGRAM): the rawTransport route —
+// the pack-SQL seam's transport (pack-owned SQL, values-only, §5.1) — is named
+// in the policy's contract, and this pin holds the seam OPEN without
+// programming the route: no op, no wire tag, no child handler. It proves the
+// three facts the future route needs from the landed shape:
+//
+//  1. The signature ADMITS a non-SQL route without change: a policy
+//     implementation shaped exactly like dbRoutePolicy classifies a
+//     raw-transport-class op and names a child of the set. The classification
+//     below uses rawTransportProbeOp — the TEST's stand-in marker for the
+//     future route's op class, never a protocol op (it crosses no wire: this
+//     test touches no pipe; the real classification is the future route's
+//     own, and dbOp is a parent-side struct that widens without changing the
+//     signature).
+//  2. The route decision never touches the framing: the policy returns a
+//     childRef — the same value type v1's routeAll returns — and the wire
+//     carries no "which child"/"which route" field (req g-iv holds by
+//     construction; TestDBChildSetWireIdentity keeps v1's traffic byte-exact).
+//  3. v1 behavior is unchanged: routeAll routes EVERY op — including the
+//     raw-transport-shaped one — to child 0, transport-blind. The named route
+//     changes nothing until a future policy is installed.
+func TestDBRoutePolicyRawTransportSeamPlumbed(t *testing.T) {
+	// rawTransportProbeOp is the test's stand-in for the future raw-transport
+	// op class (design-record-surface §5.3): no op tag, no wire tag, no child
+	// handler lands with the seam — I5 plumbs, never programs. The string is
+	// deliberately outside dbproto's op vocabulary and never crosses a wire.
+	const rawTransportProbeOp = "raw_transport_probe"
+
+	set := childSet{
+		&dbChild{confinement: "probe child 0"},
+		&dbChild{confinement: "probe child 1"},
+	}
+	// The future route's policy shape, expressed at the landed signature: a
+	// raw-transport-class op routes to the child that hosts the stream
+	// handler; every other op routes exactly as v1 would. Same function type,
+	// same input, same return — no widening, no second connection path.
+	var rawTransportPolicy dbRoutePolicy = func(op dbOp, s childSet) childRef {
+		if op.req.Op == rawTransportProbeOp {
+			return 1
+		}
+		return 0
+	}
+	rawOp := dbOp{req: dbproto.Request{ID: 7, Op: rawTransportProbeOp, Table: "notes"}}
+	if got := rawTransportPolicy(rawOp, set); got != 1 {
+		t.Fatalf("raw-transport-shaped op routed to child %d, want the route-named child 1", got)
+	}
+	frameOp := dbOp{req: dbproto.Request{ID: 8, Op: dbproto.OpCountFor, Table: "notes"}}
+	if got := rawTransportPolicy(frameOp, set); got != 0 {
+		t.Fatalf("frame-loop op routed to child %d, want child 0 (the non-raw class)", got)
+	}
+	// The decision is over the SAME dbOp the manager hands every policy: the
+	// request's set-wide ID is already assigned when the policy runs (req a),
+	// so a raw-transport route inherits the set-wide ID discipline for free.
+	if rawOp.req.ID != 7 || frameOp.req.ID != 8 {
+		t.Fatalf("the policy's input ops lost their set-wide IDs: %d/%d", rawOp.req.ID, frameOp.req.ID)
+	}
+
+	// v1 behavior unchanged: routeAll is transport-blind — the
+	// raw-transport-shaped op routes to child 0 like every op, so installing
+	// nothing keeps the wire byte-identical to the single-pipe client.
+	if got := routeAll(rawOp, set); got != 0 {
+		t.Fatalf("routeAll over the raw-transport-shaped op = %d, want 0 (v1's whole policy, unchanged)", got)
+	}
+	if got := routeAll(frameOp, set); got != 0 {
+		t.Fatalf("routeAll over a frame-loop op = %d, want 0", got)
+	}
+}
+
 // TestDBChildSetIDsUniqueUnderConcurrentOps is req a's pin: 32 goroutines
 // fire 256 ops through the set at once (the manager serializes the round
 // trips, but the CALLERS do not), and the union of the IDs the two fake

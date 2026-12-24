@@ -462,7 +462,19 @@ silently drops or silently overwrites.
   The pool increment (I8) routes pack SQL through the same routing policy — the
   seam is not a second connection path.
 
-### 5.3 The plumbing (planned, NOT programmed)
+### 5.3 The plumbing (plumbed I5, NOT programmed)
+
+> **Landed-state note (I5, 2026-12-24):** this section is now the LANDED
+> plumbing: the `dbRoutePolicy` contract (`interp/dbcore.go`) names the
+> **rawTransport route** and its doc comment records the signature-admits-it
+> verification (the which-child decision is the `childRef` return; the
+> which-transport decision is the policy implementation plus its child-side
+> handler — `TestDBRoutePolicyRawTransportSeamPlumbed` pins the seam's
+> presence and v1's unchanged behavior). The pack itself is **NOT built** —
+> pack-owned SQL is a future pack design, and §5 remains the recorded contract
+> that future arc executes against. Nothing was programmed: no op, no wire
+> tag, no child handler. The db block (`docs/agent/blocks/db.md`, concurrency
+> posture) mirrors this paragraph.
 
 The **stream/COPY path** is plumbed and named but not programmed: the child-set's
 routing policy (`dbRoutePolicy`, concurrency §5.5 requirement (e)) may name a

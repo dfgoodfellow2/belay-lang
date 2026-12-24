@@ -177,6 +177,34 @@ func (o dbOp) write() bool {
 // children), and the child protocol never gains set-awareness (req f). The
 // future pool lands as a new function plus its tests, not a rewrite of the
 // call path.
+//
+// The seam is PLUMBED for one more route than v1 serves (design-record-surface
+// §5.3, I5 — plumbed, not programmed): the **rawTransport route**, the pack-SQL
+// seam's transport — a child-side route that takes a high-throughput stream (a
+// bulk COPY / a direct SQL batch) instead of the JSON frame loop, for PACK-OWNED
+// SQL executed values-only (§5.1: the SQL text lives in the pack's audited,
+// manifest-pinned body; the program passes bound values, never SQL text). The
+// route is NAMED here, never implemented: no op, no wire tag, no child handler
+// lands with it in this arc. The signature already admits it without change —
+// the two decisions a raw-transport route needs both live inside this shape:
+//
+//   - WHICH CHILD: the return (childRef) — the raw-transport route is a route
+//     to a child of the SAME set, never a second connection path (§5.2 (d):
+//     pack SQL runs through the same child-set, the same guarded, scoped
+//     request/response discipline);
+//   - WHICH TRANSPORT: the policy IMPLEMENTATION is the decision point — a
+//     future raw-transport policy classifies the ops it routes (dbOp is a
+//     parent-side struct: it widens without changing this signature) and the
+//     transport itself is that policy's child-side handler. The pluggability
+//     the seam exists for (TestDBRoutePolicyPluggable) is the extension point;
+//     routeAll stays transport-blind, so v1 behavior is unchanged until a
+//     future policy is installed.
+//
+// The pack itself is NOT built here — pack-owned SQL is a future pack design
+// (design-record-surface §5 is the recorded contract that arc executes
+// against, §5.2 the four dangers it must carry: the re-audit step, the belt
+// shifting to the pack's reviewed code, the honest-limits surface outside the
+// verb guarantees, and the same-child-set concurrency rule).
 type dbRoutePolicy func(op dbOp, set childSet) childRef
 
 // routeAll is v1's policy: every op to the single child (set size 1 — the
