@@ -253,7 +253,7 @@ The map is sparse by construction (the `Row.Fields map[string]Value`), so no
 new tag, no new codec, no claim bump. The child stores the blob as-is (JSONB
 naturally holds a missing key); the 4-tag codec needs no change. The declare
 metadata **reserves** `Nullable map[string]bool` on `SchemaMeta` (parallel to
-`Secrecy`/`Queryable`, `dbproto.go:172-173`) so the future field-query arc has
+`Secrecy`/`Queryable`, `dbproto.go:181-182`) so the future field-query arc has
 the flag without a channel reshape — the storage §10 "reserve the bit now"
 pattern. The child's DDL is unchanged (JSONB, no column per field).
 
@@ -542,7 +542,7 @@ number this note rests on — `MaxFrameBytes = 1 << 20` — was read at
 
 ## §9 The build plan
 
-> **BUILT (the arc's six increments landed 2026-12-24; this section is the executed record).**
+> **BUILT (the arc's six increments landed 2026-12-24; I6 `46bc74d`; this section is the executed record).**
 > §9 is the build plan the flash lanes execute. It follows the storage §7 and
 > tenancy RFC §8 standard: file-level work lists verified at HEAD, per-increment
 > gates/commits/risk registers, the dependency spine, and sizing by **pin
@@ -676,9 +676,12 @@ round-trip pin.
 
 **Commit:** `db: native-atomic upsert, keyed delete, keyed read — ON CONFLICT replace-all, delete_for_key, row_for_key, keyed verbs scoped like every verb`
 
-**Risk register:** (a) the check-then-act race sneaking back — caught by a
-  concurrent-upsert child test asserting the ON CONFLICT path (not a SELECT-
-  then-write) and by the review rule "never check-then-act in the parent"; (b)
+**Risk register:** (a) the check-then-act race sneaking back — caught by the
+  SQL-shape assertion (the ONE-statement native-atomic shape, the
+  `TestKeyedUpsertInsertsThenReplaces` SQL diagnostic: no SELECT rides the
+  upsert path) plus the parity `keyed_upsert` cell — the guarantee holds
+  structurally via the single statement and the child's single-writer serve
+  loop, and by the review rule "never check-then-act in the parent"; (b)
   the scope belt dropped on a keyed verb (a cross-tenant key leak) — caught by
   the scoped-keyed-verb pin; (c) replace vs merge conflation (a dropped field
   persisting) — caught by the upsert-replace test; (d) a keyless-table

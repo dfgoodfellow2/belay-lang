@@ -1,15 +1,16 @@
 package main
 
 // The corpus-count drift pin (the tidiness pass). The corpus count is stated
-// in prose — README.md, docs/agent/blocks/gates.md, and the generated skill
+// in prose — README.md, docs/agent/blocks/gates.md, the generated skill
 // card's source (sitegen/skill.go, the third surface the count drifted on
-// once) — and prose drifts silently when the corpus grows. This test
+// once), and docs/AGENT-INDEX.md (the fourth surface, drifted on the same two
+// bumps) — and prose drifts silently when the corpus grows. This test
 // re-counts the corpus from its own sidecars (every corpus entry is a
 // `*.expect` sidecar under testdata/redteam: `name.belay.expect` for a single
 // fixture, `door.expect` at a project fixture's root) and refuses any stated
 // count that disagrees.
 //
-// When the corpus grows deliberately, update ALL THREE in the same commit;
+// When the corpus grows deliberately, update ALL FOUR in the same commit;
 // this test fails loudly otherwise. It does not run the corpus (the corpus
 // run itself is gate rung 4); it only pins the stated numbers.
 
@@ -88,4 +89,7 @@ func TestCorpusCountMatchesDocs(t *testing.T) {
 	// generated public/skill.md follows the regen): pin the source so the
 	// card cannot drift silently again (it held 163 through two count bumps).
 	checkStatedCounts(t, filepath.Join(corpusCountRoot, "sitegen", "skill.go"), want)
+	// AGENT-INDEX describes the ladder in prose too (it drifted once: it held
+	// "the 172 corpus" after two count bumps) — pin it as the fourth surface.
+	checkStatedCounts(t, filepath.Join(corpusCountRoot, "docs", "AGENT-INDEX.md"), want)
 }

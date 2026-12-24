@@ -4,9 +4,9 @@ The living block — today's state, written from the session's reality, not from
 
 This block is the **start-here** block for any lane that wants to know where the project stands *right now*. It is the one block that changes at arc boundaries rather than with area work: it is rewritten at each arc start/end by the orchestrator, and is deliberately short-lived prose. Everything else in the index is durable; this page is the snapshot.
 
-## The state today (2026-12-23)
+## The state today (2026-12-24)
 
-**Arc boundary:** the storage arc ✅ (the shared-table model, the pack-ized Postgres child, the org tenancy), the indexer-prerequisites arc ✅ (`design-tenancy-kinds.md` — multi-table, the scope-kind clause, the zero-row-trap refusal), and the concurrency arc ✅ (`design-concurrency.md` — I1–I7, the per-request serve). **Next: the records-indexer (unblocked), then the C-parity arc (the capability audit, `.redteam/design-c-parity-audit.md`, is its design basis).**
+**Arc boundary:** the storage arc ✅ (the shared-table model, the pack-ized Postgres child, the org tenancy), the indexer-prerequisites arc ✅ (`design-tenancy-kinds.md` — multi-table, the scope-kind clause, the zero-row-trap refusal), the concurrency arc ✅ (`design-concurrency.md` — I1–I7, the per-request serve), and the record-surface arc ✅ BUILT (`design-record-surface.md` — bulk/nullable/keyed mutation, the checker-proven has-guard, natural keys, the pack-SQL seam plumbed; six increments, corpus 182/182). **Next: the records-indexer (unblocked, born concurrent), then the C-parity arc (`.redteam/design-c-parity-audit.md` is its design basis).**
 
 - **The language is public.** v0.1.0 is tagged and released at belay-lang.dev; the repo is `github.com/dfgoodfellow2/belay-lang` (flipped public 2026-12-19). The corpus is green at **182/182 pinned verdicts**.
 - **THE GO was declared 2026-12-19.** The owner's milestone declaration under the three-decision rule: the falsification statement is public on the site, the verdict-diff gate exists and is green, the corpus green, the identity-audit armed on the public repo, the site live, v0.1.0 tagged, the release workflow building. The adoption measurement starts now — the scoreboard is the monthly onboarding test.
