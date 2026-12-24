@@ -982,6 +982,137 @@ func (s *dbForeignStore) InsertFor(table string, sv ScopeValue, nowMillis int64,
 	return inserted, true
 }
 
+// BulkInsertFor inserts a LIST of records as ONE call (record-surface arc I3,
+// design-record-surface §2): the collections form of InsertFor. The same
+// write-scope guard applies; the records then chunk across the child's 1 MiB
+// frames by MEASURED size (chunkBulkRows — never a fixed row count, the
+// frame's JSON length is the measurement), the call rides ONE batch id minted
+// from the client's set-wide allocator, and the frames are sent back-to-back
+// under the round-trip lock (callFrames — ONE logical round-trip, no other op
+// can interleave onto the child mid-call). The child holds the call's
+// transaction across frames and commits on the Final frame; ANY failing frame
+// rolls the whole call back (ruling 2), so the caller never sees a partial
+// batch. The child's named-record refusal surfaces as the parked backend
+// error (dbproto.ErrorBulkRecord names the batch-relative index and the
+// record's fields) — the single-row path's refusal surface exactly — and a
+// mid-call denial (an expired claim) is the verb's DbError.denied value. The
+// returned rows are the stamped copies, decoded through the no-echo secrecy
+// layer and re-checked against the scopeVisible belt, in the caller's order.
+//
+// The empty collection is the legal degenerate call: a live write scope
+// inserts nothing and answers an empty list — no frames cross the wire. A
+// one-element list rides the same machinery; its wire form (Rows with one
+// record, Batch set) is the bulk form, while the pre-arc single-row call (a
+// bare Row argument, no Rows, no Batch) stays byte-identical.
+func (s *dbForeignStore) BulkInsertFor(table string, sv ScopeValue, nowMillis int64, rows []*RowValue) ([]*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	if len(rows) == 0 {
+		return []*RowValue{}, true
+	}
+	fields := make([]map[string]dbproto.Value, len(rows))
+	for i, row := range rows {
+		f, err := rowToWire(row)
+		if err != nil {
+			s.setErr(err)
+			return nil, false
+		}
+		fields[i] = f
+	}
+	scope, ok := s.scopeWire(table, sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
+	batch := s.client.mintBatch()
+	chunks, err := chunkBulkRows(table, batch, scope, fields)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	frames := make([]dbproto.Request, 0, len(chunks))
+	for i, chunk := range chunks {
+		frames = append(frames, dbproto.Request{
+			Op:    dbproto.OpInsertFor,
+			Table: table,
+			Scope: scope,
+			Batch: batch,
+			Final: i == len(chunks)-1,
+			Rows:  chunk,
+		})
+	}
+	resps, denied, err := s.client.callFrames(frames)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	if denied {
+		return nil, false
+	}
+	out := make([]*RowValue, 0, len(rows))
+	for _, resp := range resps {
+		decoded, err := s.decodeRows(resp.Rows, table)
+		if err != nil {
+			s.setErr(err)
+			return nil, false
+		}
+		for _, row := range decoded {
+			if !scopeVisible(sv, row) {
+				return nil, false
+			}
+			out = append(out, row)
+		}
+	}
+	return out, true
+}
+
+// chunkBulkRows packs one bulk call's records into per-frame chunks measured
+// against dbproto.MaxFrameBytes (design-record-surface §2.4/§2.5): the
+// boundary is computed by MEASUREMENT — a candidate frame is rendered with
+// the same FrameRequest path the send uses, and a record joins the current
+// chunk only while the rendered frame stays within the cap. The measurement
+// always assumes the Final=true envelope (the largest frame shape), so every
+// frame the call emits — middle frames included — fits. The child answers
+// ErrorFrameTooLong and keeps serving if one ever slipped; measured chunking
+// means it cannot.
+func chunkBulkRows(table, batch string, scope *dbproto.Scope, fields []map[string]dbproto.Value) ([][]map[string]dbproto.Value, error) {
+	fits := func(rows []map[string]dbproto.Value) bool {
+		req := dbproto.Request{Op: dbproto.OpInsertFor, Table: table, Scope: scope, Batch: batch, Final: true, Rows: rows}
+		frame, err := dbproto.FrameRequest(req)
+		if err != nil {
+			return false
+		}
+		return len(frame) <= dbproto.MaxFrameBytes
+	}
+	chunks := make([][]map[string]dbproto.Value, 0, 1)
+	var cur []map[string]dbproto.Value
+	for i := range fields {
+		if len(cur) > 0 {
+			cand := make([]map[string]dbproto.Value, len(cur)+1)
+			copy(cand, cur)
+			cand[len(cur)] = fields[i]
+			if fits(cand) {
+				cur = cand
+				continue
+			}
+			chunks = append(chunks, cur)
+			cur = nil
+		}
+		// An empty current chunk: this record must fit a frame alone — a
+		// single record larger than the child's 1 MiB frame cannot cross the
+		// wire as one op, and the failure names it (the parked error the run
+		// surfaces), never a silent drop.
+		if !fits([]map[string]dbproto.Value{fields[i]}) {
+			return nil, fmt.Errorf("bulk insert: record %d alone exceeds the %d-byte frame cap; a single record cannot cross one frame", i, dbproto.MaxFrameBytes)
+		}
+		cur = []map[string]dbproto.Value{fields[i]}
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks, nil
+}
+
 func (s *dbForeignStore) DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool {
 	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
 		return false
@@ -1609,6 +1740,61 @@ func (c *dbClient) callOn(child *dbChild, req dbproto.Request) (dbproto.Response
 	c.nextID++
 	req.ID = c.nextID
 	return c.roundTripLocked(child, req)
+}
+
+// mintBatch mints ONE bulk call id from the set-wide allocator (req a;
+// record-surface arc I3, design-record-surface §2.2): a Batch is assigned
+// exactly the way a Request.ID is — from the client's ONE counter, under the
+// client's lock — so a batch id can never collide with another call's batch
+// (or its request ids) on the wire.
+func (c *dbClient) mintBatch() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextID++
+	return fmt.Sprintf("b%d", c.nextID)
+}
+
+// callFrames sends one bulk call's frames as ONE logical round-trip (record-
+// surface arc I3, design-record-surface §2.4): the set's ONE lock is held
+// across every frame, so no other op can interleave onto the child mid-call —
+// which is load-bearing now, because the child holds the call's transaction
+// open across frames and an interleaved op would block behind it on the
+// single-connection store. The FIRST frame routes through the policy (req e);
+// the call is then PINNED to that child — a batch's transaction lives on
+// exactly one child, so a policy is never consulted again mid-call (the pool
+// increment's "must not interleave a different call onto the same child
+// mid-batch" rule, made structural). Each frame is its own set-wide-id'd
+// request/response pair (the child matches responses by id, one per frame).
+// The call STOPS at the first frame the child answers denied (an expired
+// mid-call claim): the child rolled the batch back on that answer, and the
+// parent must not send further frames — the denied face reports false to the
+// verb (DbError.denied), exactly as a single denied write does. A transport
+// or child-refusal failure shuts the set down (roundTripLocked's rule) and
+// returns the error.
+func (c *dbClient) callFrames(frames []dbproto.Request) (resps []dbproto.Response, denied bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, false, fmt.Errorf("the child set is not running")
+	}
+	child, err := c.routeLocked(dbOp{req: frames[0]})
+	if err != nil {
+		return nil, false, err
+	}
+	for i := range frames {
+		req := frames[i]
+		c.nextID++
+		req.ID = c.nextID
+		resp, err := c.roundTripLocked(child, req)
+		if err != nil {
+			return nil, false, err
+		}
+		if resp.Denied {
+			return resps, true, nil
+		}
+		resps = append(resps, resp)
+	}
+	return resps, false, nil
 }
 
 // routeLocked asks the policy which child serves this op (req e) and

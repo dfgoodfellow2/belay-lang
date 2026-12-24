@@ -91,6 +91,18 @@ type RowStore interface {
 	// so the store never retains a program-owned pointer and never exposes its
 	// own state.
 	InsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
+	// BulkInsertFor is the collections form of InsertFor (record-surface arc
+	// I3, design-record-surface §2): a LIST of records crosses as ONE call —
+	// the same write-scope guard as every write, then all-or-nothing per
+	// call (ruling 2): any failing record rolls the WHOLE call's inserts
+	// back, so the caller never sees a partial batch, and the failure names
+	// its record (the child's dbproto.ErrorBulkRecord). The stamped rows
+	// return in the caller's order, each re-checked against the scopeVisible
+	// belt exactly as InsertFor's single row is. The empty collection is the
+	// legal degenerate call: a live write scope inserts nothing and answers
+	// an empty list, no store traffic. A read scope, an expired scope, or a
+	// nil record in the list returns false.
+	BulkInsertFor(table string, sv ScopeValue, nowMillis int64, rows []*RowValue) ([]*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 	DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool
 

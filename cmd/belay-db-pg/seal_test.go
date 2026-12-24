@@ -226,7 +226,7 @@ func TestSecretFieldDeclareGate(t *testing.T) {
 		}
 	}
 	t.Run("no_key", func(t *testing.T) {
-		resp := dispatch(context.Background(), nil, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: secretMeta()}, dp)
+		resp := dispatch(context.Background(), nil, newBatchSet(), dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: secretMeta()}, dp)
 		if resp.OK {
 			t.Fatalf("a Secret field declared into a keyless child = %+v, want the fields-key refusal", resp)
 		}
@@ -240,7 +240,7 @@ func TestSecretFieldDeclareGate(t *testing.T) {
 			Fields:  []dbproto.FieldMeta{{Name: "name", Type: "String"}},
 			Secrecy: map[string]bool{"ghost": true},
 		}
-		resp := dispatch(context.Background(), nil, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: meta}, dp)
+		resp := dispatch(context.Background(), nil, newBatchSet(), dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: meta}, dp)
 		if resp.OK {
 			t.Fatalf("an orphan secrecy flag = %+v, want the refusal", resp)
 		}
@@ -254,7 +254,7 @@ func TestSecretFieldDeclareGate(t *testing.T) {
 			Fields:  []dbproto.FieldMeta{{Name: "amount", Type: "Int"}},
 			Secrecy: map[string]bool{"amount": true},
 		}
-		resp := dispatch(context.Background(), nil, dbproto.Request{ID: 3, Op: dbproto.OpDeclare, Schema: meta}, dp)
+		resp := dispatch(context.Background(), nil, newBatchSet(), dbproto.Request{ID: 3, Op: dbproto.OpDeclare, Schema: meta}, dp)
 		if resp.OK {
 			t.Fatalf("a flagged non-String field = %+v, want the refusal", resp)
 		}

@@ -179,7 +179,7 @@ func TestRunLoopHealthCloseUnknown(t *testing.T) {
 	// here; the real dispatch answers, exactly as main wires it.
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
-		return dispatch(context.Background(), nil, req, dataPlane{})
+		return dispatch(context.Background(), nil, newBatchSet(), req, dataPlane{})
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"health"}`,
@@ -230,7 +230,7 @@ func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 		seen = append(seen, req)
 		// nil pool: anything that reached SQL would panic; the gates must fire
 		// before that for every op this test sends.
-		return dispatch(context.Background(), nil, req, dp)
+		return dispatch(context.Background(), nil, newBatchSet(), req, dp)
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"row","table":"students","row_id":1}`,
@@ -408,7 +408,7 @@ func TestTableNameInjectionRefused(t *testing.T) {
 	// nil pool: anything that reached SQL would panic; the identifier gate
 	// must fire before that for every op this test sends.
 	respond := func(req dbproto.Request) dbproto.Response {
-		return dispatch(context.Background(), nil, req, dataPlane{})
+		return dispatch(context.Background(), nil, newBatchSet(), req, dataPlane{})
 	}
 	for _, bad := range []string{`notes"`, "notes drop", "notes;drop", "notes'"} {
 		decl := respond(dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
@@ -894,7 +894,7 @@ func TestTwoTableRegistryFace(t *testing.T) {
 	dp.tables.declare("salaries", nil, nil)
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
-		return dispatch(context.Background(), nil, req, dp)
+		return dispatch(context.Background(), nil, newBatchSet(), req, dp)
 	}
 	lines, _ := runFrames(t, respond,
 		`{"id":1,"op":"declare","schema":{"table":"notes","fields":[{"name":"title","type":"String"}]}}`,
@@ -944,7 +944,7 @@ func TestKeyedRefusalsBeforeSQL(t *testing.T) {
 	dp := dataPlane{tables: newTableSet()}
 	dp.tables.declare("plain", nil, nil) // a keyless table (pre-arc shape)
 	respond := func(req dbproto.Request) dbproto.Response {
-		return dispatch(context.Background(), nil, req, dp)
+		return dispatch(context.Background(), nil, newBatchSet(), req, dp)
 	}
 	key := map[string]dbproto.Value{"path": dbproto.NewString("/a")}
 	for _, tc := range []struct {
@@ -1002,5 +1002,54 @@ func TestKeyWhereAndArgsNumbering(t *testing.T) {
 	}
 	if len(cargs) != 2 || cargs[0] != `{"i":1}` || cargs[1] != `{"s":"x"}` {
 		t.Fatalf("composite args = %#v, want the tagged encodings in declaration order", cargs)
+	}
+}
+
+// TestBulkNilPoolRefusals pins the bulk form's pre-SQL gates (record-surface
+// arc I3) in-process with no database at all (a nil pool — anything that
+// reached SQL would panic): the undeclared-table allowlist refusal, the
+// ErrorBulkNoBatch / ErrorBulkNoRows frame validations, and the write gate's
+// denial for an expired claim — every one fired BEFORE pool.Begin, so the
+// one-open-batch transaction table is never entered on a refusal.
+func TestBulkNilPoolRefusals(t *testing.T) {
+	dp := dataPlane{tables: newTableSet()}
+	// Keyless declare: the key metadata rides the declare channel as nil.
+	dp.tables.declare("entry", nil, nil)
+	respond := func(req dbproto.Request) dbproto.Response {
+		// nil pool: anything that reached SQL would panic; the gates must
+		// fire before that for every frame this test sends.
+		return dispatch(context.Background(), nil, newBatchSet(), req, dp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+
+	// The allowlist fires before any bulk handling.
+	undeclared := respond(dbproto.Request{ID: 1, Op: dbproto.OpInsertFor, Table: "other", Scope: write, Batch: "b1",
+		Rows: []map[string]dbproto.Value{{"path": dbproto.NewString("/a")}}})
+	if undeclared.OK || !strings.Contains(undeclared.Error, dbproto.ErrorUndeclaredTable("other")) {
+		t.Fatalf("undeclared bulk frame = %+v, want the byte-identical allowlist refusal", undeclared)
+	}
+
+	// Rows without a Batch id: the chunk belongs to no call.
+	noBatch := respond(dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Rows: []map[string]dbproto.Value{{"path": dbproto.NewString("/a")}}})
+	if noBatch.OK || noBatch.Error != dbproto.ErrorBulkNoBatch() {
+		t.Fatalf("no-batch frame = %+v, want the byte-identical %q", noBatch, dbproto.ErrorBulkNoBatch())
+	}
+
+	// A Batch without rows: the empty chunk is corruption.
+	noRows := respond(dbproto.Request{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1",
+		Rows: []map[string]dbproto.Value{}})
+	if noRows.OK || noRows.Error != dbproto.ErrorBulkNoRows() {
+		t.Fatalf("no-rows frame = %+v, want the byte-identical %q", noRows, dbproto.ErrorBulkNoRows())
+	}
+
+	// The write gate: an expired claim is answered denied BEFORE any SQL
+	// (and before the open-batch table is consulted — the denial's abort is
+	// a no-op on a batch that never began).
+	expired := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true, ExpiresAt: 10, Now: 11}
+	denied := respond(dbproto.Request{ID: 4, Op: dbproto.OpInsertFor, Table: "entry", Scope: expired, Batch: "never",
+		Rows: []map[string]dbproto.Value{{"path": dbproto.NewString("/a")}}})
+	if !denied.OK || !denied.Denied {
+		t.Fatalf("expired bulk frame = %+v, want OK denied (the write gate, before any SQL)", denied)
 	}
 }

@@ -1430,3 +1430,241 @@ func TestRowForKeyAndDeleteForKeyShapes(t *testing.T) {
 		t.Fatalf("missing key field = %+v, want the byte-exact shared refusal", missing)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// The bulk form's child-level frames (record-surface arc I3, design-record-
+// surface §2.3). The parent chunks one `db.insert_for(p, [r1, r2, …])` call
+// by MEASURED size into frames that all carry the call's Batch id — the child
+// holds ONE transaction per call across frames, commits on the Final frame,
+// and ANY failing frame rolls the whole call back, answering the shared
+// dbproto refusal that NAMES the record.
+// ---------------------------------------------------------------------------
+
+// bulkEntryRow mints one keyed Entry record for the bulk frames.
+func bulkEntryRow(path string, n int64) map[string]dbproto.Value {
+	return map[string]dbproto.Value{"path": dbproto.NewString(path), "n": dbproto.NewInt(n)}
+}
+
+// TestBulkWireValidationsAndBusy pins the child's protocol face: a chunk
+// without a Batch id is ErrorBulkNoBatch, an empty chunk is ErrorBulkNoRows,
+// and a second call's first frame while another call's transaction is open is
+// the byte-exact ErrorBulkBusy — after which the FIRST call's commit face
+// still works, and the busy state clears with the commit.
+func TestBulkWireValidationsAndBusy(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+
+	// Rows without a Batch: the chunk belongs to no call.
+	noBatch := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/a", 1)}})
+	if noBatch.OK || noBatch.Error != dbproto.ErrorBulkNoBatch() {
+		t.Fatalf("no-batch frame = %+v, want the byte-exact %q", noBatch, dbproto.ErrorBulkNoBatch())
+	}
+	// A Batch without rows: the empty chunk is corruption.
+	noRows := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Batch: "b1", Rows: []map[string]dbproto.Value{}})
+	if noRows.OK || noRows.Error != dbproto.ErrorBulkNoRows() {
+		t.Fatalf("no-rows frame = %+v, want the byte-exact %q", noRows, dbproto.ErrorBulkNoRows())
+	}
+
+	// Batch b1's first frame opens the call's transaction.
+	open1 := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1",
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/a", 1), bulkEntryRow("/b", 2)}})
+	if !open1.OK || open1.Denied || len(open1.Rows) != 2 {
+		t.Fatalf("b1 frame 1 = %+v, want OK with the frame's 2 stamped rows", open1)
+	}
+	if id := open1.Rows[0].Fields["id"]; id.I == nil || *id.I != 1 {
+		t.Fatalf("b1 frame 1 row 0 id = %v, want 1", id)
+	}
+	// A SECOND call's first frame while b1 is open: the byte-exact busy
+	// refusal naming BOTH batch ids.
+	busy := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b2",
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/c", 3)}})
+	if busy.OK || busy.Error != dbproto.ErrorBulkBusy("b1", "b2") {
+		t.Fatalf("second batch = %+v, want the byte-exact %q", busy, dbproto.ErrorBulkBusy("b1", "b2"))
+	}
+	// b1's commit face still works, and the busy state clears with it.
+	final1 := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1", Final: true,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/d", 4)}})
+	if !final1.OK || final1.Denied || len(final1.Rows) != 1 {
+		t.Fatalf("b1 final frame = %+v, want OK with the frame's stamped row", final1)
+	}
+	if id := final1.Rows[0].Fields["id"]; id.I == nil || *id.I != 3 {
+		t.Fatalf("b1 final row id = %v, want 3 (the call's contiguous sequence across frames)", id)
+	}
+	// The busy state cleared with the commit: a new call can begin.
+	begin3 := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b3", Final: true,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/e", 5)}})
+	if !begin3.OK || begin3.Denied {
+		t.Fatalf("post-commit batch b3 = %+v, want OK (the busy state cleared)", begin3)
+	}
+}
+
+// TestBulkSingleFrameRollback pins the all-or-nothing rollback (ruling 2) on
+// a single-frame call: a keyed table's dup key on record 2 fails the whole
+// frame, the refusal is the byte-exact shared ErrorBulkRecord text naming the
+// record (the driver's constraint text goes to stderr, never the wire), and
+// the table is UNCHANGED — record 1's insert rolled back with the call.
+func TestBulkSingleFrameRollback(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+
+	failed := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1", Final: true,
+		Rows: []map[string]dbproto.Value{
+			bulkEntryRow("/a", 1),
+			bulkEntryRow("/a", 2), // record 2: the dup key
+			bulkEntryRow("/b", 3),
+		}})
+	want := dbproto.ErrorBulkRecord("entry", "b1", 1, dbproto.RecordText([]string{"path"}, bulkEntryRow("/a", 2)))
+	if failed.OK || failed.Error != want {
+		t.Fatalf("dup-key bulk frame = %+v, want the byte-exact %q (stderr %q)", failed, want, p.stderr.String())
+	}
+	// The table is unchanged: all-or-nothing, zero rows survive.
+	read := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpRowsFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
+	if !read.OK || len(read.Rows) != 0 {
+		t.Fatalf("rows_for after the rolled-back call = %+v, want 0 rows", read)
+	}
+	// The aborted call released the busy state: a clean call inserts.
+	clean := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b2", Final: true,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/clean", 9)}})
+	if !clean.OK || clean.Denied || clean.Rows[0].Fields["n"].I == nil || *clean.Rows[0].Fields["n"].I != 9 {
+		t.Fatalf("post-rollback bulk = %+v, want OK (the child kept serving)", clean)
+	}
+}
+
+// TestBulkCrossFrameRollbackAndCommit pins the per-call transaction across
+// frames (design-record-surface §2.3): a two-frame call whose SECOND frame
+// fails (record 20 dupes record 1's key) rolls the FIRST frame's inserts back
+// too — the refusal names record 19 (the batch-relative index) — while the
+// clean twin of the same shape commits atomically and every frame's read-back
+// carries exactly that frame's contiguous id range.
+func TestBulkCrossFrameRollbackAndCommit(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+
+	// The ROLLBACK face: frame 1 inserts ten records inside the call's tx;
+	// frame 2's last record dupes record 1's key — the whole call rolls
+	// back, frame 1's ten included.
+	frame1 := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1",
+		Rows: []map[string]dbproto.Value{
+			bulkEntryRow("/k0", 0), bulkEntryRow("/k1", 1), bulkEntryRow("/k2", 2), bulkEntryRow("/k3", 3), bulkEntryRow("/k4", 4),
+			bulkEntryRow("/k5", 5), bulkEntryRow("/k6", 6), bulkEntryRow("/k7", 7), bulkEntryRow("/k8", 8), bulkEntryRow("/k9", 9),
+		}})
+	if !frame1.OK || frame1.Denied || len(frame1.Rows) != 10 {
+		t.Fatalf("b1 frame 1 = %+v, want OK with 10 stamped rows", frame1)
+	}
+	torn := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1", Final: true,
+		Rows: []map[string]dbproto.Value{
+			bulkEntryRow("/k10", 10), bulkEntryRow("/k11", 11), bulkEntryRow("/k12", 12), bulkEntryRow("/k13", 13), bulkEntryRow("/k14", 14),
+			bulkEntryRow("/k15", 15), bulkEntryRow("/k16", 16), bulkEntryRow("/k17", 17), bulkEntryRow("/k18", 18),
+			bulkEntryRow("/k0", 19), // record 20: the dup key
+		}})
+	want := dbproto.ErrorBulkRecord("entry", "b1", 19, dbproto.RecordText([]string{"path"}, bulkEntryRow("/k0", 19)))
+	if torn.OK || torn.Error != want {
+		t.Fatalf("torn final frame = %+v, want the byte-exact %q (stderr %q)", torn, want, p.stderr.String())
+	}
+	read := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
+	if !read.OK || len(read.Rows) != 0 {
+		t.Fatalf("rows_for after the torn call = %+v, want 0 rows (frame 1 rolled back with the call)", read)
+	}
+
+	// The COMMIT face: the same shape, all keys distinct — frame 1's
+	// read-back carries ids 1-10, frame 2's carries ids 11-20, and after the
+	// Final frame the commit makes all twenty visible.
+	frame1 = p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b2",
+		Rows: []map[string]dbproto.Value{
+			bulkEntryRow("/j0", 0), bulkEntryRow("/j1", 1), bulkEntryRow("/j2", 2), bulkEntryRow("/j3", 3), bulkEntryRow("/j4", 4),
+			bulkEntryRow("/j5", 5), bulkEntryRow("/j6", 6), bulkEntryRow("/j7", 7), bulkEntryRow("/j8", 8), bulkEntryRow("/j9", 9),
+		}})
+	if !frame1.OK || frame1.Denied || len(frame1.Rows) != 10 {
+		t.Fatalf("b2 frame 1 = %+v, want OK with 10 stamped rows", frame1)
+	}
+	for i, row := range frame1.Rows {
+		if id := row.Fields["id"]; id.I == nil || *id.I != int64(i+1) {
+			t.Fatalf("b2 frame 1 row %d id = %v, want %d", i, id, i+1)
+		}
+	}
+	frame2 := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b2", Final: true,
+		Rows: []map[string]dbproto.Value{
+			bulkEntryRow("/j10", 10), bulkEntryRow("/j11", 11), bulkEntryRow("/j12", 12), bulkEntryRow("/j13", 13), bulkEntryRow("/j14", 14),
+			bulkEntryRow("/j15", 15), bulkEntryRow("/j16", 16), bulkEntryRow("/j17", 17), bulkEntryRow("/j18", 18), bulkEntryRow("/j19", 19),
+		}})
+	if !frame2.OK || frame2.Denied || len(frame2.Rows) != 10 {
+		t.Fatalf("b2 final frame = %+v, want OK with 10 stamped rows", frame2)
+	}
+	for i, row := range frame2.Rows {
+		if id := row.Fields["id"]; id.I == nil || *id.I != int64(i+11) {
+			t.Fatalf("b2 final row %d id = %v, want %d (the call's contiguous sequence)", i, id, i+11)
+		}
+	}
+	read = p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowsFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
+	if !read.OK || len(read.Rows) != 20 {
+		t.Fatalf("rows_for after the committed call = %+v, want 20 rows", read)
+	}
+}
+
+// TestBulkDeniedMidCallAborts pins the mid-call denial (ruling 2's second
+// face): a frame of an OPEN call whose claim has expired is answered denied —
+// and the child ABORTS the call's transaction, so the earlier frames' inserts
+// roll back (the parent stops sending frames on the first denial; the child
+// makes the same fact structural). A denial for a batch that never began is
+// a safe no-op.
+func TestBulkDeniedMidCallAborts(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+
+	// Frame 1 opens the call's tx and inserts three records.
+	frame1 := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b1",
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/a", 1), bulkEntryRow("/b", 2), bulkEntryRow("/c", 3)}})
+	if !frame1.OK || frame1.Denied {
+		t.Fatalf("b1 frame 1 = %+v, want OK", frame1)
+	}
+	// Frame 2's claim is expired: denied, and b1's tx rolled back with it.
+	expired := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true, ExpiresAt: 10, Now: 11}
+	denied := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: expired, Batch: "b1", Final: true,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/d", 4)}})
+	if !denied.OK || !denied.Denied {
+		t.Fatalf("expired mid-call frame = %+v, want OK denied", denied)
+	}
+	read := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowsFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
+	if !read.OK || len(read.Rows) != 0 {
+		t.Fatalf("rows_for after the denied mid-call = %+v, want 0 rows (frame 1 rolled back)", read)
+	}
+	// The busy state cleared with the abort: a clean call inserts.
+	clean := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpInsertFor, Table: "entry", Scope: write, Batch: "b2", Final: true,
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/clean", 9)}})
+	if !clean.OK || clean.Denied {
+		t.Fatalf("post-abort bulk = %+v, want OK (the child kept serving)", clean)
+	}
+	// A denial for a batch that never began is a safe no-op (no panic, no
+	// state change), and the child keeps serving after it.
+	unknown := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpInsertFor, Table: "entry", Scope: expired, Batch: "never",
+		Rows: []map[string]dbproto.Value{bulkEntryRow("/x", 1)}})
+	if !unknown.OK || !unknown.Denied {
+		t.Fatalf("denial before begin = %+v, want OK denied (a safe no-op)", unknown)
+	}
+	again := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowsFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}})
+	if !again.OK || len(again.Rows) != 1 {
+		t.Fatalf("rows_for after the no-op denial = %+v, want the 1 clean row", again)
+	}
+}

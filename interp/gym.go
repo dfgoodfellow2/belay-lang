@@ -897,7 +897,7 @@ func methodSignature(kind, method string) string {
 		"db.max_by_for":     "max_by_for(p: Principal<R>, group: Atom, field: Atom) -> Map<String, Int>",
 		"db.update_for":     "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
 		"db.delete_for":     "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
-		"db.insert_for":     "insert_for(p: Principal<R, Write>, row: Row) -> Result<Row, DbError>",
+		"db.insert_for":     "insert_for(p: Principal<R, Write>, row: Row | List<Row>) -> Result<Row | List<Row>, DbError>",
 		// The keyed family (record-surface arc I2, §4.3/§4.4): the key
 		// argument is the declared key field's type — the checker holds it to
 		// exactly that type; the table-bound surface refuses a keyless table
@@ -1339,11 +1339,55 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 		if err != nil {
 			return nil, err
 		}
+		sv := c.g.scopeFromPrincipal(p)
+		// The collections form (record-surface arc I3, design-record-surface
+		// §2.1): a List<Row> argument dispatches to the bulk path — ONE call,
+		// chunked across the child's frames by measured size, all-or-nothing
+		// per call (ruling 2: any failing record rolls the whole call back).
+		// A single RowValue stays the single-row path, byte-identical with
+		// the pre-arc wire.
+		if list, ok := args[1].(ListValue); ok {
+			rows := make([]*RowValue, 0, len(list))
+			for i, el := range list {
+				row, ok := el.(*RowValue)
+				if !ok {
+					return nil, belayerr.Runtime(line, col,
+						fmt.Sprintf("element %d of the list argument to `%s.%s` must be a Row, got %s", i, c.kind, method, TypeName(el)))
+				}
+				rows = append(rows, row)
+			}
+			// The list is ONE call into ONE table: the first record's Table
+			// tag resolves the selector exactly as the single-row path's
+			// does, and every tagged record must name the SAME table — a
+			// list spanning two tables is a refusal, never a guessed split.
+			sel := sv
+			if len(rows) > 0 && rows[0].Table != "" {
+				sel.Table = strings.ToLower(rows[0].Table)
+			}
+			table, terr := c.g.dbTableFor(sel, line, col)
+			if terr != nil {
+				return nil, terr
+			}
+			for _, row := range rows {
+				if row.Table != "" && strings.ToLower(row.Table) != table {
+					return nil, belayerr.Runtime(line, col,
+						fmt.Sprintf("`%s.%s` list spans tables: a record tagged %q sits beside records for %q — split the call per table", c.kind, method, row.Table, table))
+				}
+			}
+			inserted, ok := c.g.db.BulkInsertFor(table, sv, c.g.nowMillis(), rows)
+			if !ok {
+				return resultErrDb("denied"), nil
+			}
+			out := make(ListValue, len(inserted))
+			for i := range inserted {
+				out[i] = inserted[i]
+			}
+			return resultOK(out), nil
+		}
 		row, ok := args[1].(*RowValue)
 		if !ok {
 			return nil, argTypeErr(c.kind, method, 1, args[1], "Row", line, col)
 		}
-		sv := c.g.scopeFromPrincipal(p)
 		// Storage-generalization I3: the row literal carries its own table tag
 		// (stamped by evalRowsConstruction), so `db.insert_for(p, Notes(...))`
 		// inserts into exactly the table the declaration named — the tag is

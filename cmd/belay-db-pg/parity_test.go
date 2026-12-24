@@ -1217,4 +1217,70 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 7, Op: dbproto.OpCountFor, Table: "ledger", Scope: scope("s1", false)}, // 2
 		})
 	})
+	// bulk_insert pins the collections form's parity (record-surface arc I3,
+	// design-record-surface §2): ONE `insert_for` call chunked across frames
+	// — the child holds ONE transaction per Batch id across them — plus the
+	// all-or-nothing rollback (a keyed table's dup key rolls the WHOLE call
+	// back and the refusal NAMES the record, byte-identically), the frame
+	// validations, the mid-call denial, and the reads that prove the store's
+	// state. The cell runs in the FIELDS-ONLY mode (`plain` + key): the dup
+	// key needs a keyed table, and a keyed table is REQUIRED to be
+	// fields-only — the same posture the keyed_upsert cell runs.
+	t.Run("bulk_insert", func(t *testing.T) {
+		childDSN := paritySchema(t, dsn)
+		env := append(localPairEnv(), "BELAY_DB_SEAL=plain")
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, env...)
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		entryRow := func(path string, n int64) map[string]dbproto.Value {
+			return map[string]dbproto.Value{"path": dbproto.NewString(path), "n": dbproto.NewInt(n)}
+		}
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:     "entry",
+				Fields:    []dbproto.FieldMeta{{Name: "path", Type: "String"}, {Name: "n", Type: "Int"}},
+				KeyFields: []string{"path"},
+			}},
+			// The frame validations, before any SQL.
+			{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"),
+				Rows: []map[string]dbproto.Value{entryRow("/a", 1)}}, // no batch id
+			{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b1",
+				Rows: []map[string]dbproto.Value{}}, // the empty chunk
+			// THE CALL: two frames of one batch id. Frame 1 is NOT final —
+			// its transaction must still be open between frames — and the
+			// Final frame commits. Fresh ids are dense 1..5 across the call.
+			{ID: 4, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b1",
+				Rows: []map[string]dbproto.Value{entryRow("/a", 1), entryRow("/b", 2), entryRow("/c", 3)}},
+			{ID: 5, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b1", Final: true,
+				Rows: []map[string]dbproto.Value{entryRow("/d", 4), entryRow("/e", 5)}},
+			// The reads prove the commit: all five visible, ids stamped in
+			// the call's order.
+			{ID: 6, Op: dbproto.OpRowsFor, Table: "entry", Scope: studentScope("s1")},
+			{ID: 7, Op: dbproto.OpRowFor, Table: "entry", Scope: studentScope("s1"), RowID: 4},
+			{ID: 8, Op: dbproto.OpCountFor, Table: "entry", Scope: adminScope()},
+			// THE ROLLBACK: a second call whose final frame dupes record 1's
+			// key — the whole call rolls back (frame 1's insert included)
+			// and the refusal NAMES record 1 (the batch-relative index) with
+			// the record's rendered fields. The driver's constraint text is
+			// dialect, the refusal is vocabulary: byte-identical.
+			{ID: 9, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b2",
+				Rows: []map[string]dbproto.Value{entryRow("/f", 6)}},
+			{ID: 10, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b2", Final: true,
+				Rows: []map[string]dbproto.Value{entryRow("/g", 7), entryRow("/a", 8)}},
+			// The table is unchanged: all-or-nothing.
+			{ID: 11, Op: dbproto.OpCountFor, Table: "entry", Scope: adminScope()}, // still 5
+			{ID: 12, Op: dbproto.OpRowsFor, Table: "entry", Scope: studentScope("s1")},
+			// The aborted call released the busy state: a clean call inserts.
+			{ID: 13, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b3", Final: true,
+				Rows: []map[string]dbproto.Value{entryRow("/clean", 9)}},
+			{ID: 14, Op: dbproto.OpCountFor, Table: "entry", Scope: adminScope()}, // 6
+			// The mid-call denial: an expired claim on an open call answers
+			// denied and aborts the call — nothing of it survives.
+			{ID: 15, Op: dbproto.OpInsertFor, Table: "entry", Scope: studentWriteScope("s1"), Batch: "b4",
+				Rows: []map[string]dbproto.Value{entryRow("/torn", 10)}},
+			{ID: 16, Op: dbproto.OpInsertFor, Table: "entry", Scope: expiredScope(true), Batch: "b4", Final: true,
+				Rows: []map[string]dbproto.Value{entryRow("/never", 11)}},
+			{ID: 17, Op: dbproto.OpCountFor, Table: "entry", Scope: adminScope()}, // still 6
+		})
+	})
 }

@@ -578,6 +578,13 @@ func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row 
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.insertLocked(table, sv, row)
+}
+
+// insertLocked is the lock-free half of InsertFor. The caller holds d.mu and
+// has already established the write guard (write scope, live scope); a nil or
+// unknown table returns false exactly as the guarded InsertFor does.
+func (d *ScratchDB) insertLocked(table string, sv ScopeValue, row *RowValue) (*RowValue, bool) {
 	t := d.tables[table]
 	if t == nil {
 		return nil, false
@@ -594,6 +601,44 @@ func (d *ScratchDB) InsertFor(table string, sv ScopeValue, nowMillis int64, row 
 	t.overrides[newID] = stored
 	t.createdAt[newID] = demoEpoch.UnixMilli()
 	return d.wrapSecrets(table, cloneRow(stored)), true
+}
+
+// BulkInsertFor inserts a LIST of records as ONE call (record-surface arc I3,
+// design-record-surface §2): the collections form of InsertFor, all-or-
+// nothing per call (ruling 2). The sandbox has no per-record failure a
+// pre-validated list can hit, so the call is trivially atomic: every record
+// is checked (nil) BEFORE any insert, then the list inserts under ONE write
+// lock — a half-applied batch is unreachable by construction. The stamps are
+// insertLocked's exactly (identity columns from the scope, fresh ids in
+// order, COPY-ON-BOUNDARY), so a one-element list is byte-identical with the
+// single-row path — the degenerate case is not a second idiom.
+func (d *ScratchDB) BulkInsertFor(table string, sv ScopeValue, nowMillis int64, rows []*RowValue) ([]*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	if len(rows) == 0 {
+		return []*RowValue{}, true
+	}
+	for _, row := range rows {
+		if row == nil {
+			return nil, false
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]*RowValue, 0, len(rows))
+	for _, row := range rows {
+		inserted, ok := d.insertLocked(table, sv, row)
+		if !ok {
+			// Unreachable after the pre-validation above (the nil check and
+			// the write guard are the only InsertFor failures) — the
+			// fail-closed shape stays: a store that cannot complete the
+			// call reports the whole call failed.
+			return nil, false
+		}
+		out = append(out, inserted)
+	}
+	return out, true
 }
 
 // DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
@@ -717,27 +762,13 @@ func (d *ScratchDB) UpsertFor(table string, sv ScopeValue, nowMillis int64, row 
 		d.tables[table].overrides[id] = stored
 		return d.wrapSecrets(table, cloneRow(stored)), true
 	}
-	// Absent key: a fresh insert, InsertFor's exact shape.
-	t := d.tables[table]
-	if t == nil {
+	// Absent key: a fresh insert, InsertFor's exact shape (insertLocked —
+	// the same locked half BulkInsertFor rides).
+	inserted, ok := d.insertLocked(table, sv, row)
+	if !ok {
 		return nil, false
 	}
-	t.count++
-	newID := t.count
-	stored := &RowValue{Fields: make(map[string]Value, len(row.Fields))}
-	for k, v := range row.Fields {
-		switch k {
-		case "id", "owner", "org":
-			continue
-		}
-		stored.Fields[k] = cloneValue(v)
-	}
-	stored.Fields["owner"] = AtomValue("." + sv.User)
-	stored.Fields["org"] = AtomValue("." + sv.Org)
-	stored.Fields["id"] = IntValue(newID)
-	t.overrides[newID] = stored
-	t.createdAt[newID] = demoEpoch.UnixMilli()
-	return d.wrapSecrets(table, cloneRow(stored)), true
+	return inserted, true
 }
 
 // RowForKey returns the in-scope row whose declared key field holds the

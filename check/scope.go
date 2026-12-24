@@ -904,6 +904,24 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 				"the write bit is minted only by `identity.verify_csrf`"))
 		}
 		if len(x.Args) > 1 {
+			// The collections form (record-surface arc I3, design-record-
+			// surface §2.1): a list literal is admitted where a record was
+			// admitted — bulk is a FORM of the same verb, not a family
+			// member. Each element is a row argument exactly as the
+			// single-row form's is (a record literal is held to its schema's
+			// memberwise rules; anything else is checked as an expression
+			// and guarded at runtime), and the call returns the stamped rows
+			// as a list. The single-row form is unchanged.
+			if list, ok := x.Args[1].(*syntax.ListExpr); ok {
+				for _, el := range list.Elems {
+					if record, ok := el.(*syntax.CallBodyExpr); ok {
+						c.checkRowRecord(fs, scope, record, method, c.rowRecordSchema(record))
+					} else {
+						c.checkExpr(fs, scope, el, UnknownType(), "row argument to `"+method+"`")
+					}
+				}
+				return ResultType(ListType(Type{Text: "Row"}), Type{Text: "DbError"}), true
+			}
 			if record, ok := x.Args[1].(*syntax.CallBodyExpr); ok {
 				c.checkRowRecord(fs, scope, record, method, c.rowRecordSchema(record))
 			} else {

@@ -463,6 +463,89 @@ func (t *tableSet) keysOf(name string) []string {
 	return t.keys[name]
 }
 
+// openBatch is one in-flight bulk call (record-surface arc I3, design-record-
+// surface §2.3), the pgx dialect of the sqlite twin's: the transaction the
+// call's frames write through, plus the batch-relative count of rows already
+// inserted — the count is what lets the all-or-nothing refusal name the failed
+// record by its position in the CALLER'S list (index 0 = the first record of
+// frame 1), independent of how the parent happened to chunk the call.
+type openBatch struct {
+	tx   pgx.Tx
+	rows int
+}
+
+// batchSet is the child's per-call-ID transaction table, byte-for-byte the
+// sqlite twin's posture: a bulk call's frames write through ONE transaction
+// held open across frames, keyed by the call's Batch id — the first frame
+// begins it, every frame inserts inside it, the Final frame commits it, and
+// ANY failing frame rolls the whole call back and forgets it (abort). There
+// is deliberately no mutex: the write loop is serial (one request frame at a
+// time, one response at a time), so the loop IS the guard.
+type batchSet struct {
+	batches map[string]*openBatch
+}
+
+// newBatchSet builds the empty transaction table.
+func newBatchSet() *batchSet {
+	return &batchSet{batches: map[string]*openBatch{}}
+}
+
+// put stores one call's open transaction.
+func (b *batchSet) put(batch string, ob *openBatch) { b.batches[batch] = ob }
+
+// drop forgets one call's transaction WITHOUT rolling back — the caller has
+// already committed (or already rolled back through ob.tx) when it drops.
+func (b *batchSet) drop(batch string) { delete(b.batches, batch) }
+
+// abort rolls one call's transaction back and forgets it — the all-or-nothing
+// failure path (ruling 2: any failing frame ends the whole call). A tx that
+// already ended rolls back as a no-op; an unknown batch is a no-op, so a
+// denial before any frame of the call arrived is safe.
+func (b *batchSet) abort(ctx context.Context, batch string) {
+	if ob, ok := b.batches[batch]; ok {
+		_ = ob.tx.Rollback(ctx)
+		delete(b.batches, batch)
+	}
+}
+
+// busy reports any currently-open batch id — the one-open-batch guard's input
+// (a second call's transaction cannot begin while one is open; see
+// insertForBulk).
+func (b *batchSet) busy() (string, bool) {
+	for id := range b.batches {
+		return id, true
+	}
+	return "", false
+}
+
+// pgQueryer is the *pgxpool.Pool / pgx.Tx intersection the bulk read-back
+// needs: the same $n-parameterized Query both transaction shapes answer.
+type pgQueryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// queryManyOn is queryMany against any pgQueryer — the pool or an open
+// transaction (pgx.Tx satisfies it). The bulk call's read-back runs INSIDE
+// the call's open transaction: the tx's own snapshot is what the stamped rows
+// read from, mid-call frames included.
+func queryManyOn(dp dataPlane, ctx context.Context, q pgQueryer, table, where string, args []any) ([]dbproto.Row, string, error) {
+	sqlText := selectSQL(table, where)
+	rows, err := q.Query(ctx, sqlText, args...)
+	if err != nil {
+		return nil, sqlText, err
+	}
+	defer rows.Close()
+	var out []dbproto.Row
+	for rows.Next() {
+		row, err := scanRow(rows, table, dp.seal)
+		if err != nil {
+			return nil, sqlText, err
+		}
+		out = append(out, *row)
+	}
+	return out, sqlText, rows.Err()
+}
+
 // resolveTable resolves the request's table selector to the SQL table the op
 // touches — the sqlite twin's rule byte-for-byte: there is no built-in table
 // and no empty-selector default (storage-generalization I3); the selector
@@ -695,8 +778,14 @@ func main() {
 	// is empty and the declare op is the ONLY DDL path; every op thereafter
 	// serves through the same pool.
 
+	// The bulk calls' per-call-ID transaction table (record-surface arc I3,
+	// design-record-surface §2.3), the sqlite twin's shape: one batchSet for
+	// the process's lifetime, touched only from dispatch under the serial
+	// loop — no lock.
+	batches := newBatchSet()
+
 	respond := func(req dbproto.Request) dbproto.Response {
-		return dispatch(ctx, pool, req, dp)
+		return dispatch(ctx, pool, batches, req, dp)
 	}
 	runLoop(bufio.NewReaderSize(os.Stdin, 64<<10), bufio.NewWriter(os.Stdout), respond)
 }
@@ -792,7 +881,7 @@ func ensureCreatedAt(ctx context.Context, pool *pgxpool.Pool, table string) erro
 	return nil
 }
 
-func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp dataPlane) dbproto.Response {
+func dispatch(ctx context.Context, pool *pgxpool.Pool, batches *batchSet, req dbproto.Request, dp dataPlane) dbproto.Response {
 	resp := dbproto.Response{ID: req.ID}
 	// The schema metadata belongs to the declare op alone: any other op that
 	// carries one is refused rather than guessed at, byte-identically with
@@ -908,6 +997,9 @@ func dispatch(ctx context.Context, pool *pgxpool.Pool, req dbproto.Request, dp d
 	case dbproto.OpUpdateFor:
 		return updateFor(dp, ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpInsertFor:
+		if req.Rows != nil || req.Batch != "" {
+			return insertForBulk(dp, ctx, pool, batches, table, resp, req, nowMS)
+		}
 		return insertFor(dp, ctx, pool, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
 		return deleteFor(dp, ctx, pool, table, resp, req, nowMS)
@@ -1552,6 +1644,171 @@ func insertFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table stri
 	resp.Found = true
 	resp.Row = inserted
 	resp.SQL = insertSQL
+	return resp
+}
+
+// insertForBulk is the collections form of insert_for (record-surface arc I3,
+// design-record-surface §2.3), the layer-4 go.postgres half of
+// `db.insert_for(p, [r1, r2, …])` — the pgx dialect of the sqlite twin's
+// handler, byte-for-byte the same WIRE behavior (the parity harness compares
+// every response after deleting only the `sql` diagnostic): the frame
+// validations, the write gate with abort-on-denial, the one-open-batch guard,
+// the per-call transaction held across frames (batches), the commit on Final,
+// the all-or-nothing rollback with the record-naming refusal, and the
+// rowVisible belt on the read-back. The dialect differences are exactly
+// insertFor's: the pgx.Tx transaction (pool.Begin), the `quotedJSON` payload
+// under the blob seal (a sealed row crosses as the ::jsonb cast of a bound
+// JSON string), $n placeholders in the read-back's `id >= $1 AND id <= $2`
+// range (queryManyOn against the tx — the tx's own snapshot is what the
+// stamped rows read from), and the driver's text on stderr, never the wire
+// (the SQLSTATE rendering would break the parity comparison).
+func insertForBulk(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, batches *batchSet, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	// The frame validations are protocol, pre-SQL, byte-identically with the
+	// sqlite twin (dbproto's shared texts).
+	if req.Batch == "" {
+		resp.Error = dbproto.ErrorBulkNoBatch()
+		return resp
+	}
+	if len(req.Rows) == 0 {
+		resp.Error = dbproto.ErrorBulkNoRows()
+		return resp
+	}
+	// The write gate is insertFor's: liveness and the Write bit, else a
+	// denial. A denial mid-call also ABORTS the call's transaction — the
+	// parent stops sending frames on the first denial (callFrames), and the
+	// child makes the same fact structural: nothing of the call survives.
+	_, _, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		batches.abort(ctx, req.Batch)
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	ob, open := batches.batches[req.Batch]
+	if !open {
+		// The one-open-batch guard (ErrorBulkBusy): a second call's
+		// transaction cannot begin while another is open. The trusted
+		// parent's round-trip lock means frames never interleave; the guard
+		// makes the same fact structural against a buggy parent — and the
+		// pool's spare connections must never widen it into two concurrent
+		// batch transactions (the pool is the CONNECTION layer, not a
+		// concurrency license).
+		if openID, busy := batches.busy(); busy {
+			resp.Error = dbproto.ErrorBulkBusy(openID, req.Batch)
+			return resp
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		ob = &openBatch{tx: tx}
+		// The call's tx is registered BEFORE the first insert: a frame is
+		// either entirely inside the call's transaction or answered before
+		// any of it, never half-outside.
+		batches.put(req.Batch, ob)
+	}
+	sqlText := insertSQLFor(table)
+	keys := dp.tables.keysOf(table)
+	// base records the id the frame's FIRST insert takes — the read-back
+	// names exactly this frame's contiguous range (ids are MAX+1 sequential
+	// inside the tx, so the frame's rows are base..base+len(Rows)-1). The
+	// BIGSERIAL sequence stays untouched by this child's own writes, exactly
+	// as insertFor keeps it.
+	base := int64(0)
+	for i, wire := range req.Rows {
+		// Identity columns are pinned out of the request, exactly as
+		// insertFor pins them: id/owner/org come from the store and the
+		// verified scope; only the record's own fields cross into the
+		// `fields` JSONB column.
+		fields := make(map[string]dbproto.Value, len(wire))
+		for k, v := range wire {
+			switch k {
+			case "id", "owner", "org":
+				continue
+			}
+			fields[k] = v
+		}
+		// The at-rest write rule is insertFor's (I6/I7): Secret fields
+		// envelope first, then the blob seals under the resolved mode —
+		// and under the blob seal the payload crosses as a QUOTED JSON
+		// string so `$4::jsonb` accepts it.
+		payload, serr := dp.seal.StoreRow(table, fields, dp.tables.secretsOf(table))
+		if serr != nil {
+			batches.abort(ctx, req.Batch)
+			fmt.Fprintf(os.Stderr, "belay-db-pg: batch %s record %d: %v\n", req.Batch, ob.rows+i, serr)
+			resp.Error = dbproto.ErrorBulkRecord(table, req.Batch, ob.rows+i, dbproto.RecordText(keys, wire))
+			return resp
+		}
+		if dp.seal.Blob {
+			payload = quotedJSON(payload)
+		}
+		var newID int64
+		if err := ob.tx.QueryRow(ctx, "SELECT COALESCE(MAX(id), 0) + 1 FROM "+table).Scan(&newID); err != nil {
+			batches.abort(ctx, req.Batch)
+			fmt.Fprintf(os.Stderr, "belay-db-pg: batch %s record %d: %v\n", req.Batch, ob.rows+i, err)
+			resp.Error = dbproto.ErrorBulkRecord(table, req.Batch, ob.rows+i, dbproto.RecordText(keys, wire))
+			return resp
+		}
+		if i == 0 {
+			base = newID
+		}
+		if _, err := ob.tx.Exec(ctx, sqlText, newID, req.Scope.Owner, req.Scope.Org, payload, nowMS); err != nil {
+			// The all-or-nothing refusal: the whole call rolls back and the
+			// failure names the record. The driver's dialect text (pgconn's
+			// SQLSTATE rendering included — the duplicate-key normalization
+			// is a single-row-path concern; here a dup key IS one failing
+			// record among the call's) goes to stderr, never the wire.
+			batches.abort(ctx, req.Batch)
+			fmt.Fprintf(os.Stderr, "belay-db-pg: batch %s record %d: %v\n", req.Batch, ob.rows+i, err)
+			resp.Error = dbproto.ErrorBulkRecord(table, req.Batch, ob.rows+i, dbproto.RecordText(keys, wire))
+			return resp
+		}
+	}
+	ob.rows += len(req.Rows)
+
+	// The read-back: this frame's contiguous id range, INSIDE the call's tx
+	// (the $n dialect of the twin's BETWEEN).
+	stamped, _, err := queryManyOn(dp, ctx, ob.tx, table, "id >= $1 AND id <= $2", []any{base, base + int64(len(req.Rows)) - 1})
+	if err != nil {
+		batches.abort(ctx, req.Batch)
+		resp.Error = err.Error()
+		return resp
+	}
+	// rowVisible is the belt, per row, exactly as insertFor's read-back is —
+	// a bug that widened the scope cannot hand back a row the scope must not
+	// see, and a row the belt refuses (or a row that failed to come back)
+	// ends the whole call.
+	if len(stamped) != len(req.Rows) {
+		batches.abort(ctx, req.Batch)
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	for i := range stamped {
+		if !rowVisible(req.Scope, &stamped[i]) {
+			batches.abort(ctx, req.Batch)
+			resp.OK = true
+			resp.Denied = true
+			return resp
+		}
+	}
+	resp.OK = true
+	resp.Found = true
+	resp.Rows = stamped
+	resp.SQL = sqlText
+	if req.Final {
+		// The commit frame: the call's work becomes visible atomically and
+		// the call is forgotten. A failed commit is the loud store error —
+		// the abort's Rollback is a no-op on the already-ended tx, and the
+		// entry leaves the map either way.
+		if err := ob.tx.Commit(ctx); err != nil {
+			batches.abort(ctx, req.Batch)
+			resp.Error = err.Error()
+			return resp
+		}
+		batches.drop(req.Batch)
+	}
 	return resp
 }
 

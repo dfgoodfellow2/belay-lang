@@ -36,6 +36,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Value is one tagged language value on the wire. Exactly one pointer is
@@ -211,6 +212,27 @@ type Request struct {
 	// Since is the lower time bound (epoch millis) for a scoped rows_since
 	// (R2), bound against the created_at column, never interpolated.
 	Since int64 `json:"since,omitempty"`
+	// Rows is the bulk form's chunk (record-surface arc I3, design-record-
+	// surface §2.2): this frame's slice of a `List<Row>` argument, each
+	// element the same map shape the single-row Row carries, so the codec is
+	// the existing 4-tag Value. The op stays `insert_for` — bulk is a FORM,
+	// not a family member — and a request with no Rows (the single-row form)
+	// is byte-identical on the wire with the pre-arc shape.
+	Rows []map[string]Value `json:"rows,omitempty"`
+	// Batch is the bulk call's parent-assigned call id, minted from the same
+	// set-wide allocator as Request.ID (concurrency §5.5 requirement (a) —
+	// the ID allocator stays the child-set manager's). The child keys the
+	// call's cross-frame transaction by it (§2.3): the first frame of a call
+	// begins the transaction, every frame writes inside it, the Final frame
+	// commits it, and ANY failing frame rolls the whole call back.
+	Batch string `json:"batch,omitempty"`
+	// Final marks the last frame of a bulk call: the commit frame. A bulk
+	// call is ONE logical round-trip expanded over frames — the parent holds
+	// its round-trip lock across the whole call and never interleaves
+	// another op onto the child mid-call (§2.4), which is what makes the
+	// child's open transaction safe and the pool increment's routing rule
+	// (§2.3) load-bearing.
+	Final bool `json:"final,omitempty"`
 	// Key carries the keyed family's within-scope selector (record-surface
 	// arc I2, design-record-surface §4.3/§4.4): the natural-key value(s)
 	// keyed by field name — a single-field map for the single-key form. The
@@ -723,6 +745,97 @@ func ValueText(v Value) string {
 		return "false"
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// The bulk form's contract (record-surface arc I3, design-record-surface
+// §2.2/§2.3). The texts live here so both dialect children refuse
+// byte-identically — the parity harness compares `error` — and so the
+// all-or-nothing refusal's shape is vocabulary, not dialect.
+// ---------------------------------------------------------------------------
+
+// ErrorBulkNoBatch is the protocol refusal for a bulk frame that carries Rows
+// without a Batch id: the chunk has no call to belong to.
+func ErrorBulkNoBatch() string {
+	return "protocol: bulk insert_for carries rows but no batch id"
+}
+
+// ErrorBulkNoRows is the protocol refusal for a bulk frame that names a Batch
+// but carries no rows. Every bulk frame carries at least one record — the
+// parent's measured chunking never emits an empty chunk — so an empty one is
+// corruption, never a commit frame.
+func ErrorBulkNoRows() string {
+	return "protocol: bulk insert_for carries a batch but no rows"
+}
+
+// ErrorBulkBusy is the one-open-batch guard: a second batch id cannot begin
+// while another call's transaction is open. The trusted parent holds its
+// round-trip lock across the whole call (§2.4), so frames never interleave;
+// the guard makes the same fact structural against a buggy parent (SQLite's
+// single connection would deadlock on a second Begin — the child refuses
+// instead), and it is the pool increment's routing rule (§2.3: a bulk call is
+// ONE logical round-trip; the policy must not interleave a different call
+// onto the same child mid-batch) stated on the wire.
+func ErrorBulkBusy(open, incoming string) string {
+	return "protocol: batch " + strconv.Quote(incoming) + " cannot begin while batch " + strconv.Quote(open) + " is open (one bulk call at a time)"
+}
+
+// ErrorBulkRecord is the all-or-nothing bulk refusal (ruling 2): the whole
+// call rolled back, and the failure NAMES the record — the batch-relative row
+// index (0-based: the record's position in the caller's list) plus the
+// record's deterministic field rendering (RecordText, its natural key named
+// first when the table declares one). Never a bare "failed".
+func ErrorBulkRecord(table, batch string, index int, record string) string {
+	return "insert_for: table " + strconv.Quote(table) + " batch " + strconv.Quote(batch) + " record " + strconv.Itoa(index) + " failed: the whole call rolled back — " + record
+}
+
+// RecordText renders one record's fields deterministically for the bulk
+// refusal: the natural-key fields first in declared key order (when the
+// table declares one — the caller passes its keysOf list), then the rest in
+// sorted name order, each as `name=payload` with strings and atoms quoted
+// (a String "1" is distinguishable from an Int 1). Both children render
+// byte-identically from the same wire map: the iteration is over sorted
+// names, never Go's map order.
+func RecordText(keys []string, fields map[string]Value) string {
+	inKeys := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		inKeys[k] = true
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		if !inKeys[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	terms := make([]string, 0, len(keys)+len(names))
+	for _, k := range keys {
+		if v, ok := fields[k]; ok {
+			terms = append(terms, k+"="+recordValueText(v))
+		}
+	}
+	for _, name := range names {
+		terms = append(terms, name+"="+recordValueText(fields[name]))
+	}
+	return strings.Join(terms, ", ")
+}
+
+// recordValueText renders one tagged value's payload for RecordText: strings
+// and atoms quoted, ints and bools bare. A zero- or multi-pointer value —
+// undecodable at the boundary, never stored — renders "?" so the refusal
+// still names the field.
+func recordValueText(v Value) string {
+	switch {
+	case v.S != nil:
+		return strconv.Quote(*v.S)
+	case v.I != nil:
+		return strconv.FormatInt(*v.I, 10)
+	case v.A != nil:
+		return strconv.Quote(*v.A)
+	case v.B != nil:
+		return strconv.FormatBool(*v.B)
+	}
+	return "?"
 }
 
 // The seal env spellings stay literal because dbseal imports this package
