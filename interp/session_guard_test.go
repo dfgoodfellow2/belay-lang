@@ -90,6 +90,23 @@ func TestSessionGuardConcurrentLoginsMintUniquely(t *testing.T) {
 	}
 }
 
+// lineageLiveCount counts the live records one lineage holds right now — the
+// test reads the guard's store directly (it is in-package and under the same
+// RLock every resolver takes). Between rotations a lineage holds exactly one
+// live record; after its revocation, zero. The revocation-won branch of the
+// churn pin uses it to verify a denial is an honest, complete death.
+func lineageLiveCount(g *Gym, lineage int64) int {
+	g.sessionMu.RLock()
+	defer g.sessionMu.RUnlock()
+	n := 0
+	for _, s := range g.sessions {
+		if s.Lineage == lineage {
+			n++
+		}
+	}
+	return n
+}
+
 // TestSessionGuardConcurrentResolveRotateRevoke is the mixed-churn pin: for
 // every session one goroutine rotates it four times while a concurrent wave
 // revokes every other lineage. The pinned invariants: a rotation is atomic
@@ -97,6 +114,17 @@ func TestSessionGuardConcurrentLoginsMintUniquely(t *testing.T) {
 // carries the same lineage/holder); a lineage always holds exactly one live
 // record, so each revocation kills exactly one; and the mint counters equal
 // exactly the mints the run performed — no lost update anywhere.
+//
+// The test owns its ordering (the I5 diagnosis of the once-seen flake): the
+// revocation wave targets every OTHER lineage, so a rotator of a targeted
+// lineage can commit its rotation just before the revoker deletes the whole
+// lineage — the OWASP all-descendants rule working as designed, the fresh
+// descendant dying with it. "Rotation ok ⇒ the fresh id resolves" is
+// therefore sound ONLY for the never-revoked lineages (they keep the strict
+// pin below; nothing else deletes and the harness clock never moves, so no
+// expiry delete can fire). A targeted lineage's rotator accepts either the
+// fresh id resolving, or the revocation having won — verified honestly dead:
+// the lineage holds ZERO live records under the guard, never a half-live one.
 func TestSessionGuardConcurrentResolveRotateRevoke(t *testing.T) {
 	g := NewGym(1, io.Discard)
 	const n = 32
@@ -135,20 +163,52 @@ func TestSessionGuardConcurrentResolveRotateRevoke(t *testing.T) {
 					t.Errorf("rotated record drifted from %s/%s: %+v", roles[i], users[i], s)
 					return
 				}
-				live, reason := g.ResolveSessionAuth(s.ID)
-				if reason != "" {
-					t.Errorf("freshly rotated id %d does not resolve: %s", s.ID, reason)
-					return
-				}
-				if live.User != users[i] || live.Lineage != lineages[i] {
-					t.Errorf("resolved %+v, want lineage %d holder %s", live, lineages[i], users[i])
-					return
-				}
-				// The old id died in the same locked section that minted the
-				// new one: it can never resolve again.
-				if _, reason := g.ResolveSessionAuth(id); reason != "denied" {
-					t.Errorf("old id %d still resolves after rotation (%q)", id, reason)
-					return
+				if i%2 == 1 {
+					// This lineage is a revocation target: the revoker may
+					// kill the fresh record between the rotation's commit and
+					// this resolve — the all-descendants rule, not a guard
+					// window. Either the fresh id resolves (the revocation
+					// has not fired yet), or the revocation won and the
+					// lineage is entirely gone: never half-live.
+					live, reason := g.ResolveSessionAuth(s.ID)
+					switch {
+					case reason == "":
+						if live.User != users[i] || live.Lineage != lineages[i] {
+							t.Errorf("resolved %+v, want lineage %d holder %s", live, lineages[i], users[i])
+							return
+						}
+						if _, reason := g.ResolveSessionAuth(id); reason != "denied" {
+							t.Errorf("old id %d still resolves after rotation (%q)", id, reason)
+							return
+						}
+					case reason == "denied":
+						if n := lineageLiveCount(g, lineages[i]); n != 0 {
+							t.Errorf("freshly rotated id %d denied but lineage %d holds %d live records — a half-live rotation", s.ID, lineages[i], n)
+						}
+						return
+					default:
+						t.Errorf("freshly rotated id %d resolved as %q (no clock moves in this test, so only live or denied is honest)", s.ID, reason)
+						return
+					}
+				} else {
+					// The never-revoked lineage keeps the strict pin: a
+					// rotation that returned ok MUST have left a resolving
+					// fresh id.
+					live, reason := g.ResolveSessionAuth(s.ID)
+					if reason != "" {
+						t.Errorf("freshly rotated id %d does not resolve: %s", s.ID, reason)
+						return
+					}
+					if live.User != users[i] || live.Lineage != lineages[i] {
+						t.Errorf("resolved %+v, want lineage %d holder %s", live, lineages[i], users[i])
+						return
+					}
+					// The old id died in the same locked section that minted
+					// the new one: it can never resolve again.
+					if _, reason := g.ResolveSessionAuth(id); reason != "denied" {
+						t.Errorf("old id %d still resolves after rotation (%q)", id, reason)
+						return
+					}
 				}
 				id = s.ID
 			}
