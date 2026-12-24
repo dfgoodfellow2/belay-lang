@@ -932,3 +932,75 @@ func TestTwoTableRegistryFace(t *testing.T) {
 		t.Fatalf("post-refusal health = %+v, want OK", resp[4])
 	}
 }
+
+// TestKeyedRefusalsBeforeSQL pins the pg child's re-derived keyed gates
+// (record-surface arc I2) with no database (a nil pool — every frame below is
+// refused before SQL): a keyed op on a KEYLESS declared table is the loud
+// byte-exact protocol refusal (never a silent plain insert), an undeclared
+// table is the allowlist refusal, and a keyed op with no claim is the
+// verification refusal — byte-identical with the sqlite twin (the parity
+// harness compares these texts).
+func TestKeyedRefusalsBeforeSQL(t *testing.T) {
+	dp := dataPlane{tables: newTableSet()}
+	dp.tables.declare("plain", nil, nil) // a keyless table (pre-arc shape)
+	respond := func(req dbproto.Request) dbproto.Response {
+		return dispatch(context.Background(), nil, req, dp)
+	}
+	key := map[string]dbproto.Value{"path": dbproto.NewString("/a")}
+	for _, tc := range []struct {
+		name string
+		req  dbproto.Request
+	}{
+		{"upsert_for", dbproto.Request{ID: 1, Op: dbproto.OpUpsertFor, Table: "plain", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true},
+			Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(1)}}},
+		{"row_for_key", dbproto.Request{ID: 2, Op: dbproto.OpRowForKey, Table: "plain", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, Key: key}},
+		{"delete_for_key", dbproto.Request{ID: 3, Op: dbproto.OpDeleteForKey, Table: "plain", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}, Key: key}},
+	} {
+		resp := respond(tc.req)
+		if resp.OK || resp.Error != dbproto.ErrorNoKeyField("plain") {
+			t.Fatalf("keyless %s = %+v, want the byte-exact keyless refusal", tc.name, resp)
+		}
+	}
+	// An undeclared table refuses at the allowlist before the keyed gate.
+	resp := respond(dbproto.Request{ID: 4, Op: dbproto.OpRowForKey, Table: "ghost", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, Key: key})
+	if resp.OK || !strings.Contains(resp.Error, dbproto.ErrorUndeclaredTable("ghost")) {
+		t.Fatalf("undeclared row_for_key = %+v, want the allowlist refusal", resp)
+	}
+	// A keyed op with no claim is the verification refusal — the belt fires
+	// before any predicate (the scoped family's closed set includes the
+	// keyed verbs).
+	scopeless := respond(dbproto.Request{ID: 5, Op: dbproto.OpUpsertFor, Table: "plain", Row: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if scopeless.OK || scopeless.Error == "" {
+		t.Fatalf("scopeless upsert_for = %+v, want the verification refusal", scopeless)
+	}
+}
+
+// TestKeyWhereAndArgsNumbering pins the pg keyed predicate's construction
+// (record-surface arc I2): the key value binds as its TAGGED wire encoding
+// (the encoding the fields blob stores per field) cast ::jsonb against the
+// JSONB extraction, and the base parameter numbers the bind past the
+// caller's already-numbered fragments — the composite-ready join in
+// declaration order.
+func TestKeyWhereAndArgsNumbering(t *testing.T) {
+	where, args, err := keyWhereAndArgs([]string{"path"}, map[string]dbproto.Value{"path": dbproto.NewString("/a")}, 3)
+	if err != nil {
+		t.Fatalf("keyWhereAndArgs: %v", err)
+	}
+	if where != `(fields->'path') = $3::jsonb` {
+		t.Fatalf("keyWhereAndArgs where = %q, want the JSONB extraction bound at the shifted base", where)
+	}
+	if len(args) != 1 || args[0] != `{"s":"/a"}` {
+		t.Fatalf("keyWhereAndArgs args = %#v, want the tagged wire encoding", args)
+	}
+	composite, cargs, err := keyWhereAndArgs([]string{"a", "b"},
+		map[string]dbproto.Value{"a": dbproto.NewInt(1), "b": dbproto.NewString("x")}, 5)
+	if err != nil {
+		t.Fatalf("keyWhereAndArgs composite: %v", err)
+	}
+	if composite != `(fields->'a') = $5::jsonb AND (fields->'b') = $6::jsonb` {
+		t.Fatalf("composite where = %q, want declaration order with shifted numbering", composite)
+	}
+	if len(cargs) != 2 || cargs[0] != `{"i":1}` || cargs[1] != `{"s":"x"}` {
+		t.Fatalf("composite args = %#v, want the tagged encodings in declaration order", cargs)
+	}
+}

@@ -854,8 +854,12 @@ func capabilityMethods(kind string) []string {
 
 // dbScopedVerbs is the structural scoped surface the db family implements. It
 // is not declared by the Base interfaces (the interface grammar has no type
-// parameters), so the world table adds it for every db head.
+// parameters), so the world table adds it for every db head. The keyed family
+// (record-surface arc I2, design-record-surface §4.3/§4.4 + flag ruling 1)
+// joins it: upsert_for, the keyed READ row_for_key, and the keyed delete
+// delete_for_key — scoped like every verb, keyed on the table's natural key.
 var dbScopedVerbs = []string{"scoped", "rows_for", "row_for", "count_for", "insert_for", "update_for", "delete_for",
+	"upsert_for", "row_for_key", "delete_for_key",
 	"sum_for", "avg_for", "min_for", "max_for",
 	"count_by_for", "sum_by_for", "avg_by_for", "min_by_for", "max_by_for"}
 
@@ -894,6 +898,14 @@ func methodSignature(kind, method string) string {
 		"db.update_for":     "update_for(p: Principal<R, Write>, id: Int, row: Row) -> Result<Row, DbError>",
 		"db.delete_for":     "delete_for(p: Principal<R, Write>, id: Int) -> Result<Unit, DbError>",
 		"db.insert_for":     "insert_for(p: Principal<R, Write>, row: Row) -> Result<Row, DbError>",
+		// The keyed family (record-surface arc I2, §4.3/§4.4): the key
+		// argument is the declared key field's type — the checker holds it to
+		// exactly that type; the table-bound surface refuses a keyless table
+		// at check. The read spells its principal like `row_for` (the family's
+		// read shape); the writes take the Write bit.
+		"db.upsert_for":     "upsert_for(p: Principal<R, Write>, row: Row) -> Result<Row, DbError>",
+		"db.row_for_key":    "row_for_key(p: Principal<R>, key) -> Result<Row, DbError>",
+		"db.delete_for_key": "delete_for_key(p: Principal<R, Write>, key) -> Result<Unit, DbError>",
 		"clock.now":         "now() -> Int",
 		"clock.iso":         "iso() -> String",
 		"time.now":          "now() -> Int",
@@ -1369,6 +1381,83 @@ func (c *gymCap) callDBInner(method string, args []Value, line, col int) (Value,
 			return nil, terr
 		}
 		if !c.g.db.DeleteFor(table, sv, c.g.nowMillis(), id) {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(UnitValue{}), nil
+	case "upsert_for":
+		// The keyed write (record-surface arc I2, §4.3): insert-or-REPLACE-
+		// all-fields by the declared natural key. The parent never
+		// checks-then-acts — the row goes over the wire and the child's
+		// single `ON CONFLICT` statement closes the race. The table resolves
+		// via the row's Table tag exactly as `insert_for`'s does.
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		row, ok := args[1].(*RowValue)
+		if !ok {
+			return nil, argTypeErr(c.kind, method, 1, args[1], "Row", line, col)
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		sel := sv
+		if row.Table != "" {
+			sel.Table = strings.ToLower(row.Table)
+		}
+		table, terr := c.g.dbTableFor(sel, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		updated, ok := c.g.db.UpsertFor(table, sv, c.g.nowMillis(), row)
+		if !ok {
+			return resultErrDb("denied"), nil
+		}
+		return resultOK(updated), nil
+	case "row_for_key", "delete_for_key":
+		// The keyed READ and the keyed delete (record-surface arc I2, §4.4 +
+		// the owner's flag ruling 1): the key is a within-scope selector, so
+		// the scope's predicate applies exactly as to `row_for`/`delete_for`,
+		// and an absent key answers the same denial shape (the scope is never
+		// an existence oracle). The key field comes from the declared schema
+		// the table resolves to — a keyless table is refused loudly here (the
+		// belt behind the checker's check-time refusal; the runtime never
+		// answers a keyed verb with a guessed key).
+		if err := wantArgs(c.kind, method, args, 2, line, col); err != nil {
+			return nil, err
+		}
+		p, err := argPrincipal(c.kind, method, args, 0, line, col)
+		if err != nil {
+			return nil, err
+		}
+		sv := c.g.scopeFromPrincipal(p)
+		table, terr := c.g.dbTableFor(sv, line, col)
+		if terr != nil {
+			return nil, terr
+		}
+		schema := c.g.rowsSchemaForTable(table)
+		keyField := ""
+		if schema != nil && len(schema.KeyFields) > 0 {
+			keyField = schema.KeyFields[0]
+		}
+		if keyField == "" {
+			return nil, belayerr.Runtime(line, col,
+				"`"+method+"` addresses table `"+table+"`, which declares no `key` field", []string{
+					"mark the natural key: `rows " + schemaNameFor(table, schema) + " { path: String key, ... }`",
+					"the keyed verbs conflict on the table's natural key; a keyless table refuses them",
+					"the record-surface arc (design-record-surface §4.3): never a silent plain insert",
+				}...)
+		}
+		key := &RowValue{Fields: map[string]Value{keyField: args[1]}}
+		if method == "row_for_key" {
+			row, ok := c.g.db.RowForKey(table, sv, c.g.nowMillis(), key)
+			if !ok {
+				return resultErrDb("denied"), nil
+			}
+			return resultOK(row), nil
+		}
+		if !c.g.db.DeleteForKey(table, sv, c.g.nowMillis(), key) {
 			return resultErrDb("denied"), nil
 		}
 		return resultOK(UnitValue{}), nil

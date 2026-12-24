@@ -211,6 +211,16 @@ type Request struct {
 	// Since is the lower time bound (epoch millis) for a scoped rows_since
 	// (R2), bound against the created_at column, never interpolated.
 	Since int64 `json:"since,omitempty"`
+	// Key carries the keyed family's within-scope selector (record-surface
+	// arc I2, design-record-surface §4.3/§4.4): the natural-key value(s)
+	// keyed by field name — a single-field map for the single-key form. The
+	// key rides as a TAGGED VALUE (never SQL text — a typed key cannot be
+	// confused with a query), and the child validates the map against the
+	// table's declared key fields before any predicate is built
+	// (ValidateRequestKey). `upsert_for` does not use this field: its key
+	// rides the record itself (the child extracts it from the row), while
+	// `row_for_key`/`delete_for_key` carry no row, so the key IS the payload.
+	Key map[string]Value `json:"key,omitempty"`
 }
 
 // Response is one framed response. OK=false carries Error; a scoped
@@ -250,12 +260,23 @@ const (
 	OpUpdateFor = "update_for"
 	OpInsertFor = "insert_for"
 	OpDeleteFor = "delete_for"
-	OpSumFor    = "sum_for"
-	OpAvgFor    = "avg_for"
-	OpMinFor    = "min_for"
-	OpMaxFor    = "max_for"
-	OpHealth    = "health"
-	OpClose     = "close"
+	// The keyed family (record-surface arc I2, design-record-surface §4.3/§4.4
+	// + the owner's flag ruling 1): the native-atomic upsert, the keyed READ,
+	// and the keyed delete. All three are SCOPED ops — the verified scope
+	// claim's owner/org/expiry predicate applies exactly as to every other
+	// `*_for` op (the scoped-keyed-verbs rule), and the key is a WITHIN-SCOPE
+	// selector: an owner's key cannot touch another owner's row, and a
+	// foreign-org key answers exactly like a missing one (the scope is never
+	// an existence oracle).
+	OpUpsertFor    = "upsert_for"
+	OpRowForKey    = "row_for_key"
+	OpDeleteForKey = "delete_for_key"
+	OpSumFor       = "sum_for"
+	OpAvgFor       = "avg_for"
+	OpMinFor       = "min_for"
+	OpMaxFor       = "max_for"
+	OpHealth       = "health"
+	OpClose        = "close"
 	// OpDeclare is the schema-metadata op (§11.4, RESOLVED): the child learns
 	// the declared table's name, field names/types, and the per-field
 	// secrecy/queryable flags through it, inside the MAC'd op stream after
@@ -577,6 +598,109 @@ func ErrorKeyFieldSealedBlob(table, field string) string {
 // so the app can repair without reading SQL.
 func ErrorDuplicateKey(table, field, value string) string {
 	return "insert: table " + strconv.Quote(table) + " already carries a row whose key field " + strconv.Quote(field) + " holds " + strconv.Quote(value) + " (a natural key is unique — insert_for inserts only and never replaces)"
+}
+
+// ---------------------------------------------------------------------------
+// The keyed family's request contract (record-surface arc I2, design-record-
+// surface §4.3/§4.4). The checker is the first gate (a keyed verb on a keyless
+// table refuses at check), but the checker is not the child's trust boundary,
+// so every child re-derives the same refusals from the metadata —
+// byte-identically, because the parity harness compares `error`.
+// ---------------------------------------------------------------------------
+
+// ValidateRequestKey validates one keyed op's Key map against the table's
+// DECLARED key fields:
+//
+//   - a keyless table (no declared key fields) refuses outright: the keyed
+//     verbs conflict on the natural key, and a keyless op has nothing to
+//     conflict on — a loud protocol refusal, never a silent plain insert;
+//   - the map must carry EXACTLY the declared key fields — a missing key
+//     field, an undeclared one, or a duplicate name (impossible in a Go map,
+//     but stated for the wire) is metadata corruption, refused rather than
+//     guessed at;
+//   - every value must be a well-formed tagged value (exactly one of i/s/a/b
+//     — the codec guarantees it at decode; this re-check covers a
+//     programmatically built map).
+//
+// The walk is sorted by field name so two children — and two runs of one
+// child — refuse the same first offender with the same bytes.
+func ValidateRequestKey(table string, keyFields []string, key map[string]Value) error {
+	if len(keyFields) == 0 {
+		return errors.New(ErrorNoKeyField(table))
+	}
+	names := make([]string, 0, len(key))
+	for name := range key {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	declared := make(map[string]bool, len(keyFields))
+	for _, field := range keyFields {
+		declared[field] = true
+	}
+	for _, name := range names {
+		if !declared[name] {
+			return errors.New(ErrorUnexpectedKeyField(table, name))
+		}
+		v := key[name]
+		n := 0
+		if v.I != nil {
+			n++
+		}
+		if v.S != nil {
+			n++
+		}
+		if v.A != nil {
+			n++
+		}
+		if v.B != nil {
+			n++
+		}
+		if n != 1 {
+			return errors.New("keyed: table " + strconv.Quote(table) + " key field " + strconv.Quote(name) + " carries a malformed tagged value (exactly one of i/s/a/b is required)")
+		}
+	}
+	for _, field := range keyFields {
+		if _, ok := key[field]; !ok {
+			return errors.New(ErrorMissingKeyField(table, field))
+		}
+	}
+	return nil
+}
+
+// ErrorNoKeyField is the keyless-table refusal: a keyed op (`upsert_for`,
+// `row_for_key`, `delete_for_key`) naming a table whose declare carried no
+// key fields. The keyed verbs conflict on the table's natural key; a keyless
+// table has none, so the op is refused loudly — never answered as a silent
+// plain insert (the checker refuses it first; this is the child's own gate).
+func ErrorNoKeyField(table string) string {
+	return "keyed: table " + strconv.Quote(table) + " declares no natural key field; the keyed verbs (upsert_for, row_for_key, delete_for_key) need one — declare `field: <Type> key` in the rows schema"
+}
+
+// ErrorMissingKeyField is the missing-key refusal: a keyed op whose Key does
+// not carry one of the table's declared key fields. The key fields ride the
+// request exactly; a dropped one is corruption, never a wildcard match.
+func ErrorMissingKeyField(table, field string) string {
+	return "keyed: table " + strconv.Quote(table) + " expects its key field " + strconv.Quote(field) + " in the request; the keyed op carried no value for it"
+}
+
+// ErrorUnexpectedKeyField is the undeclared-key refusal: a keyed op's Key
+// naming a field the table does not declare as key. An extra name is
+// corruption, never an ignored passenger.
+func ErrorUnexpectedKeyField(table, field string) string {
+	return "keyed: table " + strconv.Quote(table) + " does not declare " + strconv.Quote(field) + " as a key field; the Key rides the declared key fields exactly"
+}
+
+// KeyWireText renders one key value's tagged wire encoding as its JSON text —
+// the encoding the fields blob stores per field (StoreRow marshals every
+// field's tagged value), so the child's key predicate compares the SAME
+// encoding the UNIQUE expression index extracts. The marshal is
+// deterministic: the tagged struct carries exactly one non-nil pointer.
+func KeyWireText(v Value) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("key value: %w", err)
+	}
+	return string(b), nil
 }
 
 // ValueText renders one wire value's payload as text for refusal messages:

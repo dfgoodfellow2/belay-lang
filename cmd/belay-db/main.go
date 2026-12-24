@@ -142,10 +142,43 @@ func uniqueKeyIndexSQL(table string, keyFields []string) string {
 	}
 	exprs := make([]string, 0, len(keyFields))
 	for _, key := range keyFields {
-		exprs = append(exprs, "json_extract(fields, '$."+key+"')")
+		exprs = append(exprs, keyExtraction(key))
 	}
 	name := `"ukey:` + table + "." + strings.Join(keyFields, ".") + `"`
 	return "CREATE UNIQUE INDEX IF NOT EXISTS " + name + " ON " + table + " (" + strings.Join(exprs, ", ") + ")"
+}
+
+// keyExtraction is the sqlite key-extraction expression ONE declared key
+// field compiles to: `json_extract(fields, '$.<key>')`. It is the exact
+// expression the UNIQUE index was created over (uniqueKeyIndexSQL uses it),
+// so the upsert's ON CONFLICT target — which SQLite infers against the
+// indexes — names the very constraint the declare built, and every keyed
+// predicate reads the same extraction the index reads.
+func keyExtraction(key string) string {
+	return "json_extract(fields, '$." + key + "')"
+}
+
+// keyWhereAndArgs renders the keyed verbs' key predicate over the table's
+// declared key fields, joined in declaration order (composite-ready: single =
+// one term today). The bind is the key value's TAGGED wire encoding — the
+// encoding the fields blob stores per field (dbseal.StoreRow marshals every
+// field's tagged value), normalized on the sqlite side by `json(?)` so the
+// comparison is the extraction's own minified JSON against the same form:
+// text-to-text, no storage-class mismatch, no hand-built quoting. The
+// predicate is semantically exact; the ON CONFLICT target is what must (and
+// does) match the index expression byte for byte.
+func keyWhereAndArgs(keyFields []string, key map[string]dbproto.Value) (string, []any, error) {
+	terms := make([]string, 0, len(keyFields))
+	args := make([]any, 0, len(keyFields))
+	for _, k := range keyFields {
+		text, err := dbproto.KeyWireText(key[k])
+		if err != nil {
+			return "", nil, err
+		}
+		terms = append(terms, keyExtraction(k)+" = json(?)")
+		args = append(args, text)
+	}
+	return strings.Join(terms, " AND "), args, nil
 }
 
 // tableAndIndexDDL is the declare response's SQL diagnostic: the full
@@ -490,6 +523,7 @@ func tableOp(op string) bool {
 	case dbproto.OpRow, dbproto.OpRows, dbproto.OpCount,
 		dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor,
 		dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor,
+		dbproto.OpUpsertFor, dbproto.OpRowForKey, dbproto.OpDeleteForKey,
 		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
 		return true
 	}
@@ -707,6 +741,12 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 		return insertFor(dp, db, table, resp, req, nowMS)
 	case dbproto.OpDeleteFor:
 		return deleteFor(dp, db, table, resp, req, nowMS)
+	case dbproto.OpUpsertFor:
+		return upsertFor(dp, db, table, resp, req, nowMS)
+	case dbproto.OpRowForKey:
+		return rowForKey(dp, db, table, resp, req, nowMS)
+	case dbproto.OpDeleteForKey:
+		return deleteForKey(dp, db, table, resp, req, nowMS)
 	case dbproto.OpHealth:
 		resp.OK = true
 		return resp
@@ -720,6 +760,7 @@ func dispatch(db *sql.DB, req dbproto.Request, dp dataPlane) dbproto.Response {
 func scopedOp(op string) bool {
 	switch op {
 	case dbproto.OpRowsFor, dbproto.OpRowsSince, dbproto.OpCountFor, dbproto.OpRowFor, dbproto.OpUpdateFor, dbproto.OpDeleteFor, dbproto.OpInsertFor,
+		dbproto.OpUpsertFor, dbproto.OpRowForKey, dbproto.OpDeleteForKey,
 		dbproto.OpSumFor, dbproto.OpAvgFor, dbproto.OpMinFor, dbproto.OpMaxFor:
 		return true
 	}
@@ -1251,6 +1292,204 @@ func deleteFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, re
 	}
 	sqlText := "DELETE FROM " + table + " WHERE id = ?"
 	sqlArgs := []any{req.RowID}
+	if where != "" {
+		sqlText += " AND " + where
+		sqlArgs = append(sqlArgs, args...)
+	}
+	res, err := db.Exec(sqlText, sqlArgs...)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.OK = true
+	resp.Denied = affected == 0
+	resp.SQL = sqlText
+	return resp
+}
+
+// upsertFor inserts OR REPLACES ALL FIELDS by the table's declared natural
+// key (record-surface arc I2, design-record-surface §4.3), the layer-4 sqlite
+// half of `db.upsert_for`. The design's load-bearing shape is NATIVE ATOMIC:
+// ONE statement — the id assignment rides a scalar subquery inside the VALUES
+// list, so there is no check-then-act window anywhere in the child either
+// (no SELECT-then-INSERT two-step exists on this path):
+//
+//	INSERT INTO t (id, owner, org, fields, created_at)
+//	VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM t), ?, ?, ?, ?)
+//	ON CONFLICT (json_extract(fields, '$.<key>'))
+//	DO UPDATE SET fields = excluded.fields WHERE <scopeWhere>
+//
+// The conflict target is the UNIQUE expression index the declare created
+// (keyExtraction — the index's own expression), so the race the researched
+// parent-side SELECT+INSERT carries is structurally closed. REPLACE, never
+// MERGE: `fields = excluded.fields` swaps the WHOLE fields blob, so a field
+// the source dropped is dropped from the record (the record is what the
+// source says now); the identity columns and created_at are the existing
+// row's own, untouched. The DO UPDATE's WHERE is the scoped-keyed-verbs belt
+// (§4.4): an out-of-scope conflicting row is LEFT UNTOUCHED (the predicate
+// fails) and the read-back — key predicate AND scope predicate, then the
+// rowVisible belt — answers denied, exactly like an out-of-scope id. The
+// keyless table is a loud protocol refusal (ErrorNoKeyField), never a silent
+// plain insert; the checker refuses it first (the child re-derives the gate —
+// the checker is not the child's trust boundary).
+func upsertFor(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	where, scopeArgs, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	keys := dp.tables.keysOf(table)
+	if len(keys) == 0 {
+		resp.Error = dbproto.ErrorNoKeyField(table)
+		return resp
+	}
+	// The key rides the record itself (the checker demands the key field on
+	// every record); the child re-derives the shape gate from its registry.
+	keyValues := make(map[string]dbproto.Value, len(keys))
+	for _, k := range keys {
+		if v, ok := req.Row[k]; ok {
+			keyValues[k] = v
+		}
+	}
+	if err := dbproto.ValidateRequestKey(table, keys, keyValues); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	keyWhere, keyArgs, err := keyWhereAndArgs(keys, keyValues)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// Identity columns are pinned out of the request, exactly as insertFor:
+	// only the record's own fields cross into the `fields` JSON column.
+	fields := make(map[string]dbproto.Value, len(req.Row))
+	for k, v := range req.Row {
+		switch k {
+		case "id", "owner", "org":
+			continue
+		}
+		fields[k] = v
+	}
+	// The at-rest write rule is insertFor's (I6/I7): Secret fields envelope
+	// FIRST, then the blob seals unless the mode is the fields-only posture —
+	// which a keyed table is REQUIRED to be (ErrorKeyFieldSealedBlob), so the
+	// payload the conflict target extracts is plaintext JSON.
+	payload, serr := dp.seal.StoreRow(table, fields, dp.tables.secretsOf(table))
+	if serr != nil {
+		resp.Error = serr.Error()
+		return resp
+	}
+	sqlText := "INSERT INTO " + table + " (id, owner, org, fields, created_at) VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM " + table + "), ?, ?, ?, ?)" +
+		" ON CONFLICT (" + keyExtraction(keys[0]) + ") DO UPDATE SET fields = excluded.fields"
+	sqlArgs := []any{req.Scope.Owner, req.Scope.Org, payload, nowMS}
+	if where != "" {
+		sqlText += " WHERE " + where
+		sqlArgs = append(sqlArgs, scopeArgs...)
+	}
+	if _, err := db.Exec(sqlText, sqlArgs...); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	// The belt read-back: the key under the scope predicate. An in-scope key
+	// reads the inserted-or-replaced row; a key that exists only on another
+	// owner's row reads nothing — the same denial shape as an out-of-scope
+	// id, and the scope stays no-existence-oracle.
+	readWhere := keyWhere
+	readArgs := append([]any{}, keyArgs...)
+	if where != "" {
+		readWhere += " AND " + where
+		readArgs = append(readArgs, scopeArgs...)
+	}
+	updated, found, _, err := queryOne(dp, db, table, readWhere, readArgs)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	if !found || updated == nil || !rowVisible(req.Scope, updated) {
+		resp.OK = true
+		resp.Denied = true
+		resp.SQL = sqlText
+		return resp
+	}
+	resp.OK = true
+	resp.Found = true
+	resp.Row = updated
+	resp.SQL = sqlText
+	return resp
+}
+
+// rowForKey reads the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, the keyed READ — the owner's
+// flag ruling 1), the layer-4 sqlite half of `db.row_for_key`. The key
+// predicate rides beside the SAME scopeWhere predicate rows_for applies, and
+// an expired scope answers the honest miss without touching SQL. An absent
+// key, an out-of-scope key, and a keyless table are the shapes below: absent
+// and out-of-scope are the same answer (no existence oracle), keyless is a
+// loud protocol refusal. The store re-applies the scopeVisible belt on the
+// way back, as for every read.
+func rowForKey(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
+	if !live {
+		return fill(resp, nil, false, "", nil)
+	}
+	keys := dp.tables.keysOf(table)
+	if len(keys) == 0 {
+		resp.Error = dbproto.ErrorNoKeyField(table)
+		return resp
+	}
+	if err := dbproto.ValidateRequestKey(table, keys, req.Key); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	keyWhere, keyArgs, err := keyWhereAndArgs(keys, req.Key)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	readWhere, readArgs := keyWhere, keyArgs
+	if where != "" {
+		readWhere += " AND " + where
+		readArgs = append(readArgs, args...)
+	}
+	row, found, sqlText, err := queryOne(dp, db, table, readWhere, readArgs)
+	return fill(resp, row, found, sqlText, err)
+}
+
+// deleteForKey removes the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, §4.4), the layer-4 sqlite half
+// of `db.delete_for_key`. ONE DELETE carrying the key predicate AND the scope
+// predicate — no check-then-act: an absent key and an out-of-scope key both
+// affect zero rows and answer the same denial shape as `delete_for` on an
+// absent id. The keyless table is a loud protocol refusal.
+func deleteForKey(dp dataPlane, db *sql.DB, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
+	where, args, live := scopeWhere(req.Scope, nowMS)
+	if !live || req.Scope == nil || !req.Scope.Write {
+		resp.OK = true
+		resp.Denied = true
+		return resp
+	}
+	keys := dp.tables.keysOf(table)
+	if len(keys) == 0 {
+		resp.Error = dbproto.ErrorNoKeyField(table)
+		return resp
+	}
+	if err := dbproto.ValidateRequestKey(table, keys, req.Key); err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	keyWhere, keyArgs, err := keyWhereAndArgs(keys, req.Key)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	sqlText := "DELETE FROM " + table + " WHERE " + keyWhere
+	sqlArgs := append([]any{}, keyArgs...)
 	if where != "" {
 		sqlText += " AND " + where
 		sqlArgs = append(sqlArgs, args...)

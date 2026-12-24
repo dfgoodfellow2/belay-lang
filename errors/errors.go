@@ -2518,6 +2518,24 @@ func RowNameReserved(line, col int, name, schema, collides string, hints ...stri
 		"`rows "+schema+"` declares a schema named `"+name+"`, which is a reserved name", hs)
 }
 
+// KeyedVerbNeedsKey builds E_TYPE for a keyed verb (`upsert_for`,
+// `row_for_key`, `delete_for_key`) whose table declares no `key` field
+// (record-surface arc I2, design-record-surface §4.3 + the owner's flag
+// ruling 2): the keyed verbs conflict on the table's natural key, so a
+// keyless table refuses them AT CHECK — never a silent plain insert. The
+// diagnostic names the verb, the table, and the missing marker, so an agent
+// repairs by marking the key, not by switching verbs.
+func KeyedVerbNeedsKey(line, col int, verb, schema string, hints ...string) *Err {
+	hs := []string{
+		"mark the natural key: `rows " + schema + " { path: String key, ... }` — exactly one `key` field per rows schema",
+		"`upsert_for` needs a key to conflict on; `row_for_key`/`delete_for_key` need one to select by",
+		"the keyed verbs refuse a keyless table at check; there is no silent plain-insert fallback",
+	}
+	hs = append(hs, hints...)
+	return newErr(EType, line, col,
+		"`"+verb+"` addresses `"+schema+"`, which declares no `key` field", hs)
+}
+
 // EngineUndeclared builds E_ENGINE_UNDECLARED for a mapped db foreign whose
 // declaration carries no `engine:` clause (storage-generalization ruling 6).
 // foreign is the declaration's name; the hints always state the closed engine

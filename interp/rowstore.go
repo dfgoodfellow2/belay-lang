@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/belay-lang/belay/construct"
+
 	belayerr "github.com/belay-lang/belay/errors"
 )
 
@@ -91,6 +93,36 @@ type RowStore interface {
 	InsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
 	// DeleteFor removes an in-scope row. The same denials as UpdateFor apply.
 	DeleteFor(table string, sv ScopeValue, nowMillis int64, id int64) bool
+
+	// UpsertFor inserts OR REPLACES ALL FIELDS by the table's declared
+	// natural key (record-surface arc I2, design-record-surface §4.3): the
+	// row is what the source says now, so a key the table already carries is
+	// replaced wholesale — a field the source dropped is dropped from the
+	// record — and an absent key inserts a new row stamped with the scope's
+	// own identity. It is the native-atomic verb's parent-side contract: the
+	// parent never checks-then-acts (it sends the op; the child's single
+	// statement closes the race). SCOPED like every verb: the key is a
+	// WITHIN-SCOPE selector, so a key that exists only on an out-of-scope row
+	// answers false (denied) — never a replace of, or a duplicate insert
+	// beside, another owner's row. The store resolves the key from its own
+	// declared registry (ScratchDB: the materialized schema's KeyFields; the
+	// foreign child: the declare channel's); a keyless table answers false.
+	// A read scope, an expired scope, or a nil row returns false. The
+	// returned row is the stamped/updated copy, belt-rechecked (COPY-ON-
+	// BOUNDARY like every method).
+	UpsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool)
+	// RowForKey returns the in-scope row whose declared key field holds the
+	// request's key value — the keyed READ (the owner's flag ruling 1, the
+	// family-completing sibling). key is a RowValue whose Fields carries
+	// exactly the declared key fields. Out-of-scope, expired, keyless, and
+	// absent are deliberately the same answer as RowFor's: the scope is never
+	// an existence oracle.
+	RowForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) (*RowValue, bool)
+	// DeleteForKey removes the in-scope row whose declared key field holds
+	// the request's key value — the keyed delete (the file-gone case). The
+	// same denials as DeleteFor apply, and an absent key affects zero rows
+	// and answers false, the same shape as an out-of-scope key.
+	DeleteForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) bool
 
 	// AggregateFor folds an Int field over exactly the rows a scope may see.
 	// The row set is RowsFor's set: same provider predicate, same belt, no
@@ -201,6 +233,33 @@ func (g *Gym) declaredTable(table string) bool {
 		}
 	}
 	return false
+}
+
+// rowsSchemaForTable resolves the declared rows schema a lowercased table
+// name addresses: the plural map keyed by the declared name, matched
+// case-insensitively (the table IS the schema's name lowercased). nil when
+// the program declares nothing — every caller has already resolved the table
+// through dbTableFor, so nil is the belt, not the gate.
+func (g *Gym) rowsSchemaForTable(table string) *construct.RowsSchema {
+	if g.prog == nil {
+		return nil
+	}
+	for name, rs := range g.prog.RowsSchemas {
+		if strings.ToLower(name) == table {
+			return rs
+		}
+	}
+	return nil
+}
+
+// schemaNameFor names the declared schema a runtime diagnostic addresses: the
+// schema's declared name when it resolved, the lowered table otherwise — a
+// keyless refusal must still name SOMETHING the program wrote.
+func schemaNameFor(table string, schema *construct.RowsSchema) string {
+	if schema != nil && schema.Name != "" {
+		return schema.Name
+	}
+	return table
 }
 
 // declaredSchemaNames lists the program's declared schema names, sorted so the

@@ -626,6 +626,83 @@ func TestParityMatrix(t *testing.T) {
 		})
 	})
 
+	// keyed_upsert pins the keyed family's parity (record-surface arc I2):
+	// upsert-insert, the keyed READ, upsert-REPLACE (a field the source
+	// dropped is dropped — the whole fields blob is swapped), the scoped
+	// belt on all three keyed verbs (a foreign owner's upsert of a key that
+	// exists only on another owner's row is denied with the row untouched;
+	// the foreign keyed read is the honest miss — no existence oracle; the
+	// foreign keyed delete is denied), the keyed delete, and the keyless-
+	// table refusal — every pair byte-identical after normalization. The
+	// cell runs in the FIELDS-ONLY mode (`plain` + key): a keyed table is
+	// REQUIRED to be fields-only (ErrorKeyFieldSealedBlob — the conflict
+	// target must extract plaintext JSON), so the sealed matrix posture
+	// cannot carry this cell; every other parity cell keeps the sealed run.
+	t.Run("keyed_upsert", func(t *testing.T) {
+		childDSN := paritySchema(t, dsn)
+		env := append(localPairEnv(), "BELAY_DB_SEAL=plain")
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, env...)
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:     "entry",
+				Fields:    []dbproto.FieldMeta{{Name: "path", Type: "String"}, {Name: "n", Type: "Int"}},
+				KeyFields: []string{"path"},
+			}},
+			{ID: 2, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "notes",
+				Fields: []dbproto.FieldMeta{{Name: "title", Type: "String"}},
+			}}, // a keyless table for the keyed-gate refusal
+			// The upsert-INSERT face: a fresh key inserts the stamped row.
+			{ID: 3, Op: dbproto.OpUpsertFor, Table: "entry", Scope: studentWriteScope("s1"),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(1)}},
+			// The keyed READ hit.
+			{ID: 4, Op: dbproto.OpRowForKey, Table: "entry", Scope: studentScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// The upsert-REPLACE face: the same key WITHOUT n, WITH m — the
+			// dropped field is dropped (replace, never merge).
+			{ID: 5, Op: dbproto.OpUpsertFor, Table: "entry", Scope: studentWriteScope("s1"),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "m": dbproto.NewInt(5)}},
+			{ID: 6, Op: dbproto.OpRowForKey, Table: "entry", Scope: studentScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// A foreign owner's upsert of s1's key: the conflicting row is
+			// out of scope, left untouched, and the answer is denied.
+			{ID: 7, Op: dbproto.OpUpsertFor, Table: "entry", Scope: studentWriteScope("s2"),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(2)}},
+			// s1's row survived un-replaced.
+			{ID: 8, Op: dbproto.OpRowForKey, Table: "entry", Scope: studentScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// s2's keyed read of s1's key is the honest miss (no oracle).
+			{ID: 9, Op: dbproto.OpRowForKey, Table: "entry", Scope: studentScope("s2"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// s2's keyed delete of s1's key: zero affected rows in scope →
+			// denied, the row survives.
+			{ID: 10, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: studentWriteScope("s2"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// s2's own key inserts fine.
+			{ID: 11, Op: dbproto.OpUpsertFor, Table: "entry", Scope: studentWriteScope("s2"),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/b"), "n": dbproto.NewInt(9)}},
+			// The keyed delete removes exactly its row...
+			{ID: 12, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: studentWriteScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			{ID: 13, Op: dbproto.OpRowForKey, Table: "entry", Scope: studentScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// ...and the already-gone key answers denied again (the same
+			// shape as delete_for on an absent id).
+			{ID: 14, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: studentWriteScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// A keyless table is the loud shared refusal on both dialects.
+			{ID: 15, Op: dbproto.OpRowForKey, Table: "notes", Scope: studentScope("s1"),
+				Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}},
+			// A read scope cannot upsert; an expired scope neither.
+			{ID: 16, Op: dbproto.OpUpsertFor, Table: "entry", Scope: studentScope("s1"),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/c"), "n": dbproto.NewInt(3)}},
+			{ID: 17, Op: dbproto.OpUpsertFor, Table: "entry", Scope: expiredScope(true),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("/c"), "n": dbproto.NewInt(3)}},
+		})
+	})
+
 	t.Run("aggregates", func(t *testing.T) {
 		childDSN := paritySchema(t, dsn)
 		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)

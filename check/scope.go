@@ -926,6 +926,76 @@ func (c *checker) checkDbScopedMethod(fs *FunctionSummary, scope *Scope, x *synt
 		key, keyOK := c.scopeKeyForRoles(info.Roles)
 		c.checkScopedKey(fs, scope, x, 1, method, key, keyOK, UnknownType())
 		return ResultType(UnitType(), Type{Text: "DbError"}), true
+	case "upsert_for":
+		// The keyed write (record-surface arc I2, design-record-surface §4.3
+		// + the owner's flag ruling 2): the record literal names its table,
+		// so the keyless refusal is ALWAYS a check-time judgment here — a
+		// keyless table refuses the verb (never a silent plain insert), and a
+		// keyed table's record is checked memberwise exactly like insert_for's.
+		c.expectArgs(x, method, 2)
+		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
+		if !ok {
+			return UnknownType(), true
+		}
+		if !info.Write {
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"`upsert_for` needs write authority; the principal is read-only (R6)",
+				"take `p: Principal<R, Write>` and derive the write scope",
+				"the write bit is minted only by `identity.verify_csrf`"))
+		}
+		if len(x.Args) > 1 {
+			if record, ok := x.Args[1].(*syntax.CallBodyExpr); ok {
+				schema := c.rowRecordSchema(record)
+				if schema != nil && len(schema.KeyFields) == 0 {
+					c.add(belayerr.KeyedVerbNeedsKey(record.Line, record.Col, method, schema.Name))
+				}
+				c.checkRowRecord(fs, scope, record, method, schema)
+			} else {
+				c.checkExpr(fs, scope, x.Args[1], UnknownType(), "row argument to `upsert_for`")
+			}
+		}
+		return ResultType(Type{Text: "Row"}, Type{Text: "DbError"}), true
+	case "row_for_key", "delete_for_key":
+		// The keyed READ and the keyed delete (record-surface arc I2, §4.4 +
+		// the owner's flag ruling 1): the key argument is the declared key
+		// field's type. The verbs take a Principal, so the table resolves the
+		// way the runtime resolves it — exactly one declared schema names it;
+		// with zero or several the runtime's declare-first/ambiguity refusal
+		// is the judgment, and the key argument stays
+		// well-formedness-checked. A resolvable keyless table refuses AT
+		// CHECK (the owner's ruling — never a silent miss).
+		c.expectArgs(x, method, 2)
+		info, ok := c.checkPrincipalArg(fs, scope, x, 0, method)
+		if !ok {
+			return UnknownType(), true
+		}
+		if method == "delete_for_key" && !info.Write {
+			c.add(belayerr.Scope(x.Line, x.Col,
+				"`delete_for_key` needs write authority; the principal is read-only (R6)",
+				"take `p: Principal<R, Write>` and derive the write scope",
+				"the write bit is minted only by `identity.verify_csrf`"))
+		}
+		schema, resolvable := c.keyedVerbSchema()
+		if resolvable {
+			if len(schema.KeyFields) == 0 {
+				c.add(belayerr.KeyedVerbNeedsKey(x.Line, x.Col, method, schema.Name))
+			} else if len(x.Args) > 1 {
+				want := schema.Fields[schema.KeyFields[0]]
+				got := c.checkExpr(fs, scope, x.Args[1], want, "key argument to `"+method+"`")
+				// The key argument is the declared key field's type, not a
+				// loose string: the mismatch is the standard flow boundary
+				// (E_TYPE naming both types), so a String key against an Int
+				// key field refuses at check.
+				c.expectType(scope, method, x.Args[1], got, want,
+					"the key argument is the declared key field's type (`"+schema.KeyFields[0]+": "+want.String()+"`)")
+			}
+		} else if len(x.Args) > 1 {
+			c.checkExpr(fs, scope, x.Args[1], UnknownType(), "key argument to `"+method+"`")
+		}
+		if method == "row_for_key" {
+			return ResultType(Type{Text: "Row"}, Type{Text: "DbError"}), true
+		}
+		return ResultType(UnitType(), Type{Text: "DbError"}), true
 	case "row", "rows", "count", "delete":
 		// R5: the unscoped verb still exists for the trusted runtime, but a
 		// declaration that has a Principal cannot reach it. This is the
@@ -1101,6 +1171,24 @@ func (c *checker) rowRecordSchema(record *syntax.CallBodyExpr) *RowsSchema {
 		return nil
 	}
 	return c.rowsSchemas[sym.Name]
+}
+
+// keyedVerbSchema resolves the rows schema the table-unbound keyed verbs
+// (`row_for_key`/`delete_for_key`) address at check time (record-surface arc
+// I2): the one-shot keyed verbs take a Principal, so the table resolves the
+// way the runtime's dbTableFor does — exactly one declared schema names it.
+// With zero declared schemas (the runtime's declare-first refusal) or several
+// (the runtime's ambiguity refusal), the judgment is the runtime's: ok=false
+// and the key argument stays well-formedness-checked. `upsert_for` never uses
+// this helper — its record literal names the table, so its keyless judgment
+// is always check-time.
+func (c *checker) keyedVerbSchema() (*RowsSchema, bool) {
+	if len(c.rowsSchemas) == 1 {
+		for _, rs := range c.rowsSchemas {
+			return rs, true
+		}
+	}
+	return nil, false
 }
 
 // checkRowRecord validates a row record literal for `insert`/`insert_for`

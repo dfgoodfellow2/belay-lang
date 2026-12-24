@@ -143,3 +143,105 @@ route POST /work (p: Principal<Student>) body Claim -> Int
 		}
 	})
 }
+
+// TestKeyedVerbsOnKeylessTableRefused pins the keyed verbs' keyless gate
+// (record-surface arc I2, design-record-surface §4.3): `db.upsert_for`,
+// `db.row_for_key`, and `db.delete_for_key` on a table that declares no
+// `key` field are E_TYPE naming the verb and the schema — a keyless table
+// has nothing to conflict on or select by, so the refusal is AT CHECK and
+// there is no silent plain-insert fallback. The diagnostic's hint names the
+// repair (mark the natural key), not a verb switch.
+func TestKeyedVerbsOnKeylessTableRefused(t *testing.T) {
+	keyless := `rows Entry {
+  path: String
+  n: Int
+}
+
+role Student
+scope Student(id: Int) for Student
+`
+	for _, tc := range []struct {
+		verb string
+		ret  string
+		call string
+	}{
+		{"upsert_for", "Result<Row, DbError>", `db.upsert_for(p, Entry(path: "/a", n: 1))`},
+		{"row_for_key", "Result<Row, DbError>", `db.row_for_key(p, "/a")`},
+		{"delete_for_key", "Result<Unit, DbError>", `db.delete_for_key(p, "/a")`},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			src := keyless + `
+fn work(p: Principal<Student, Write>, db: DbRead) -> ` + tc.ret + `
+{
+  ` + tc.call + `
+}
+`
+			res := checkSource(t, src)
+			errs := errorsWithCode(res.Errors, belayerr.EType)
+			if len(errs) != 1 {
+				t.Fatalf("E_TYPE count = %d, want 1; errors: %v", len(errs), res.Errors)
+			}
+			joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+			for _, want := range []string{"`" + tc.verb + "`", "`Entry`", "no `key` field", "String key"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("keyless-refusal diagnostic missing %q:\n%s", want, joined)
+				}
+			}
+		})
+	}
+}
+
+// TestKeyedVerbsOnKeyedTableCheckClean is the positive control for the same
+// gate: the three keyed verbs over a keyed schema check clean, and the key
+// argument type-checks against the declared key field's type (an Int key
+// refuses a String argument — the argument is the key field's type, never a
+// loose string).
+func TestKeyedVerbsOnKeyedTableCheckClean(t *testing.T) {
+	keyed := `rows Entry {
+  path: String key
+  n: Int
+}
+
+role Student
+scope Student(id: Int) for Student
+
+fn work(p: Principal<Student, Write>, db: DbRead) -> Result<Unit, DbError>
+{
+  let a = db.upsert_for(p, Entry(path: "/a", n: 1))
+  let b = db.row_for_key(p, "/a")
+  let _ = a
+  let _ = b
+  db.delete_for_key(p, "/b")
+}
+`
+	if res := checkSource(t, keyed); len(res.Errors) != 0 {
+		t.Fatalf("keyed verbs errors = %v, want none", res.Errors)
+	}
+
+	// The key argument is the key field's type: an Int key field refuses a
+	// String argument.
+	intKey := `rows Counters {
+  slot: Int key
+  hits: Int
+}
+
+role Student
+scope Student(id: Int) for Student
+
+fn work(p: Principal<Student>, db: DbRead) -> Result<Row, DbError>
+{
+  db.row_for_key(p, "one")
+}
+`
+	res := checkSource(t, intKey)
+	errs := errorsWithCode(res.Errors, belayerr.EType)
+	if len(errs) != 1 {
+		t.Fatalf("E_TYPE count = %d, want 1; errors: %v", len(errs), res.Errors)
+	}
+	joined := errs[0].Msg + "\n" + strings.Join(errs[0].Hints, "\n")
+	for _, want := range []string{"String", "Int", "key field"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("key-argument diagnostic missing %q:\n%s", want, joined)
+		}
+	}
+}

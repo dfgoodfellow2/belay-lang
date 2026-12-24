@@ -164,7 +164,8 @@ type dbOp struct {
 // operations that never route — they ride the broadcast (req b).
 func (o dbOp) write() bool {
 	switch o.req.Op {
-	case dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor:
+	case dbproto.OpUpdateFor, dbproto.OpInsertFor, dbproto.OpDeleteFor,
+		dbproto.OpUpsertFor, dbproto.OpDeleteForKey:
 		return true
 	}
 	return false
@@ -997,6 +998,115 @@ func (s *dbForeignStore) DeleteFor(table string, sv ScopeValue, nowMillis int64,
 		Table: table,
 		Scope: scope,
 		RowID: id,
+	})
+	return ok && !resp.Denied
+}
+
+// UpsertFor adds-or-replaces by the table's declared natural key (record-
+// surface arc I2, design-record-surface §4.3). It mirrors InsertFor: a
+// write-scope guard, then the request row over the wire — the CHILD runs the
+// native-atomic `ON CONFLICT … DO UPDATE` statement, so the parent never
+// checks-then-acts (no SELECT-then-INSERT window exists on this path). The
+// child's read-back answers the stamped/updated row, or a denial when the
+// key exists only outside the scope (the within-scope key rule). A read
+// scope, an expired scope, or a nil row returns false. The returned row is
+// belt-rechecked exactly as InsertFor's.
+func (s *dbForeignStore) UpsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
+		return nil, false
+	}
+	fields, err := rowToWire(row)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	scope, ok := s.scopeWire(table, sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpUpsertFor,
+		Table: table,
+		Scope: scope,
+		Row:   fields,
+	})
+	if !ok || resp.Denied || resp.Row == nil {
+		return nil, false
+	}
+	updated, err := s.decodeRow(resp.Row, table)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	if !scopeVisible(sv, updated) {
+		return nil, false
+	}
+	return updated, true
+}
+
+// RowForKey reads the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, the keyed READ — the owner's
+// flag ruling 1). key is a RowValue whose Fields carries exactly the declared
+// key fields; the child resolves the row under the scope predicate, and the
+// same belt re-check as RowFor applies on the way back. Expired, keyless,
+// out-of-scope, and absent are deliberately the same answer (no existence
+// oracle).
+func (s *dbForeignStore) RowForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) (*RowValue, bool) {
+	if scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	wire, err := rowToWire(key)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	scope, ok := s.scopeWire(table, sv, nowMillis)
+	if !ok {
+		return nil, false
+	}
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpRowForKey,
+		Table: table,
+		Scope: scope,
+		Key:   wire,
+	})
+	if !ok || !resp.Found || resp.Row == nil {
+		return nil, false
+	}
+	row, err := s.decodeRow(resp.Row, table)
+	if err != nil {
+		s.setErr(err)
+		return nil, false
+	}
+	if !scopeVisible(sv, row) {
+		return nil, false
+	}
+	return row, true
+}
+
+// DeleteForKey removes the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, §4.4). The child's DELETE
+// carries the scope predicate in its WHERE clause, so an absent or
+// out-of-scope key affects zero rows and answers the same denial shape as
+// DeleteFor's.
+func (s *dbForeignStore) DeleteForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) bool {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return false
+	}
+	wire, err := rowToWire(key)
+	if err != nil {
+		s.setErr(err)
+		return false
+	}
+	scope, ok := s.scopeWire(table, sv, nowMillis)
+	if !ok {
+		return false
+	}
+	resp, ok := s.call(dbproto.Request{
+		Op:    dbproto.OpDeleteForKey,
+		Table: table,
+		Scope: scope,
+		Key:   wire,
 	})
 	return ok && !resp.Denied
 }

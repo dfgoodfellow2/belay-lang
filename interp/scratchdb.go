@@ -67,6 +67,12 @@ type ScratchDB struct {
 	// label. The read-back wrap below uses it to keep the no-echo guarantee
 	// identical across every store tier.
 	secrecy map[string]*tableSecrets
+	// keys carries the per-table natural-key field names (record-surface arc
+	// I2, design-record-surface §4.3): the declared schema's KeyFields, keyed
+	// by the lowercased table name, recorded at Materialize. A keyless table
+	// (and a DemoTable fixture, which registers no schema) carries no entry —
+	// the keyed verbs answer the honest miss/denial, never a guessed key.
+	keys map[string][]string
 }
 
 // tableSecrets is one materialized table's declared Secret fields: the
@@ -126,6 +132,17 @@ func (d *ScratchDB) Materialize(schemas map[string]*construct.RowsSchema) {
 			}
 			d.secrecy[strings.ToLower(name)] = s
 		}
+		// The keyed-verbs surface (record-surface arc I2): the declared
+		// schema's natural-key fields join the table's registry exactly as
+		// they ride the declare channel to the foreign child, so the sandbox
+		// answers the keyed verbs from the same declared source the child
+		// does. A keyless schema registers an empty entry — no key, no keyed
+		// verb (the same shape the child's registry carries).
+		keys := append([]string(nil), schemas[name].KeyFields...)
+		if d.keys == nil {
+			d.keys = map[string][]string{}
+		}
+		d.keys[strings.ToLower(name)] = keys
 	}
 }
 
@@ -603,6 +620,184 @@ func (d *ScratchDB) rowForLocked(table string, sv ScopeValue, id int64) (*RowVal
 		}
 	}
 	return nil, false
+}
+
+// keysOf reports a materialized table's declared natural-key field names, in
+// declaration order (nil for a table with no registered schema — the
+// DemoTable fixtures are keyless; the keyed verbs answer the honest miss).
+func (d *ScratchDB) keysOf(table string) []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.keys[table]
+}
+
+// keyMatchesLocked reports whether one row carries exactly the request key:
+// every field in the key RowValue's Fields equals the row's field value.
+// The caller holds d.mu (read or write); the key map is the caller's own
+// (never retained — COPY-ON-BOUNDARY).
+func keyMatchesLocked(row *RowValue, key *RowValue) bool {
+	if row == nil || key == nil || len(key.Fields) == 0 {
+		return false
+	}
+	for name, want := range key.Fields {
+		got, ok := row.Fields[name]
+		if !ok || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+// UpsertFor inserts OR REPLACES ALL FIELDS by the table's declared natural
+// key (record-surface arc I2, design-record-surface §4.3). The store resolves
+// the key fields from its registry, then — under ONE write lock, so the
+// lookup and the write are atomic against the overlay:
+//
+//   - the key exists on an IN-SCOPE row: that row's own fields are replaced
+//     WHOLESALE by the request row's (REPLACE, never merge — the record is
+//     what the source says now; a field the source dropped is dropped), and
+//     the identity columns (id/owner/org) and created_at stay the row's own;
+//   - the key exists only on an OUT-OF-SCOPE row: false (denied) — the key
+//     is a within-scope selector and a foreign-org key can never be replaced
+//     or duplicated beside;
+//   - the key is absent: a fresh insert, stamped with the scope's identity
+//     and a fresh id exactly as InsertFor does.
+//
+// A read scope, an expired scope, a nil row, or a keyless table returns
+// false. A key row whose Fields carry an undeclared name matches nothing
+// (the belt behind the checker and the child's validate).
+func (d *ScratchDB) UpsertFor(table string, sv ScopeValue, nowMillis int64, row *RowValue) (*RowValue, bool) {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) || row == nil {
+		return nil, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	keys := d.keys[table]
+	if len(keys) == 0 {
+		return nil, false
+	}
+	key := &RowValue{Fields: make(map[string]Value, len(keys))}
+	for _, name := range keys {
+		v, ok := row.Fields[name]
+		if !ok {
+			// The record does not carry its own key: the checker demands it
+			// (a key field is required), so this is a malformed write —
+			// denied, never a keyless insert.
+			return nil, false
+		}
+		key.Fields[name] = v
+	}
+	// Scan the WHOLE live table for the key: uniqueness is table-wide (the
+	// child's UNIQUE expression index knows no scope), so the honest answer
+	// distinguishes replace (in-scope) from denial (out-of-scope).
+	for id := int64(1); id <= d.tableCountLocked(table); id++ {
+		if !d.rowLiveLocked(table, id) {
+			continue
+		}
+		candidate := d.rowLocked(table, id)
+		if !keyMatchesLocked(candidate, key) {
+			continue
+		}
+		if !scopeVisible(sv, candidate) {
+			return nil, false
+		}
+		// REPLACE-ALL: the request row's fields become the record's own
+		// fields; the identity columns and created_at are the row's own.
+		stored := &RowValue{Fields: make(map[string]Value, len(row.Fields))}
+		for k, v := range row.Fields {
+			switch k {
+			case "id", "owner", "org":
+				continue
+			}
+			stored.Fields[k] = cloneValue(v)
+		}
+		for _, identity := range []string{"id", "owner", "org"} {
+			stored.Fields[identity] = cloneValue(candidate.Fields[identity])
+		}
+		d.tables[table].overrides[id] = stored
+		return d.wrapSecrets(table, cloneRow(stored)), true
+	}
+	// Absent key: a fresh insert, InsertFor's exact shape.
+	t := d.tables[table]
+	if t == nil {
+		return nil, false
+	}
+	t.count++
+	newID := t.count
+	stored := &RowValue{Fields: make(map[string]Value, len(row.Fields))}
+	for k, v := range row.Fields {
+		switch k {
+		case "id", "owner", "org":
+			continue
+		}
+		stored.Fields[k] = cloneValue(v)
+	}
+	stored.Fields["owner"] = AtomValue("." + sv.User)
+	stored.Fields["org"] = AtomValue("." + sv.Org)
+	stored.Fields["id"] = IntValue(newID)
+	t.overrides[newID] = stored
+	t.createdAt[newID] = demoEpoch.UnixMilli()
+	return d.wrapSecrets(table, cloneRow(stored)), true
+}
+
+// RowForKey returns the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, the keyed READ — the owner's
+// flag ruling 1). Expired, keyless, out-of-scope, and absent are
+// deliberately the same answer: the scope is never an existence oracle.
+// The returned row is a copy (COPY-ON-BOUNDARY).
+func (d *ScratchDB) RowForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) (*RowValue, bool) {
+	if scopeExpiredAt(sv, nowMillis) {
+		return nil, false
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	keys := d.keys[table]
+	if len(keys) == 0 {
+		return nil, false
+	}
+	for _, row := range d.rowsForLocked(table, sv) {
+		if keyMatchesLocked(row, key) {
+			return row, true
+		}
+	}
+	return nil, false
+}
+
+// DeleteForKey removes the in-scope row whose declared key field holds the
+// request's key value (record-surface arc I2, §4.4). The visibility check
+// and the delete run under ONE write lock, so the scoped keyed delete is
+// atomic against the overlay. An absent key affects zero rows and answers
+// false — the same shape as an out-of-scope key (no existence oracle).
+func (d *ScratchDB) DeleteForKey(table string, sv ScopeValue, nowMillis int64, key *RowValue) bool {
+	if !sv.Write || scopeExpiredAt(sv, nowMillis) {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	keys := d.keys[table]
+	if len(keys) == 0 {
+		return false
+	}
+	for _, row := range d.rowsForLocked(table, sv) {
+		if keyMatchesLocked(row, key) {
+			id, ok := rowInt(row, "id")
+			if !ok {
+				return false
+			}
+			return d.deleteLocked(table, id)
+		}
+	}
+	return false
+}
+
+// tableCountLocked returns a materialized table's id ceiling (the scan bound
+// the key walk uses). The caller holds d.mu (read or write).
+func (d *ScratchDB) tableCountLocked(table string) int64 {
+	t := d.tables[table]
+	if t == nil {
+		return 0
+	}
+	return t.count
 }
 
 var scratchNames = []string{

@@ -18,7 +18,7 @@ run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
 - Diagnostic codes: **78**
-- Constructors: **143**
+- Constructors: **144**
 
 ## Index
 
@@ -95,7 +95,7 @@ carry the split in their row.
 | `E_SECRET_UNDECLARED` | 2 (the checker refuses with 2; the runtime repeats the rule rather than trusting the front door (4)) | `SecretUndeclared` |
 | `E_SESSION` | 2 | `SessionErr` |
 | `E_TAINT` | 2 | `BodyFieldTaint`, `RouteParamTaint`, `TaintedFlow` |
-| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `IdentityType`, `IntervalZeroDivisor`, `MethodForm`, `TypeMismatch`, `UnexecutableCondition` |
+| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `IdentityType`, `IntervalZeroDivisor`, `KeyedVerbNeedsKey`, `MethodForm`, `TypeMismatch`, `UnexecutableCondition` |
 | `E_UNKNOWN` | 3 | `Unknown`, `UnknownOpaque` |
 | `E_UNKNOWN_TYPE` | 2 | `UnknownTypeName` |
 | `E_UNMATCHED_WORD` | 2 | `NonExposableExpose`, `UnimportedModule`, `UnknownExpose`, `UnknownModule`, `UnknownModuleItem`, `UnknownPackItem`, `UnmatchedSymbol`, `UnmatchedWord` |
@@ -2203,6 +2203,17 @@ Hints:
 - a divisor interval [lo, hi] with lo <= 0 <= hi has no v1 enclosure
 - narrow the divisor so it does not straddle zero, or divide pointwise with Decimal
 - zero-crossing division and the empty-interval proof are named follow-ups
+
+#### `KeyedVerbNeedsKey`
+
+Message: `{verb}` addresses `{schema}`, which declares no `key` field
+
+Hints:
+
+- mark the natural key: `rows {schema} { path: String key, ... }` — exactly one `key` field per rows schema
+- `upsert_for` needs a key to conflict on; `row_for_key`/`delete_for_key` need one to select by
+- the keyed verbs refuse a keyless table at check; there is no silent plain-insert fallback
+- (caller-supplied hints)
 
 #### `MethodForm`
 

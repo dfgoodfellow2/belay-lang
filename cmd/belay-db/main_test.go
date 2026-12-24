@@ -1240,3 +1240,193 @@ func TestKeyedDeclareSealedBlobRefused(t *testing.T) {
 		t.Fatalf("keyless re-declare = %+v, want OK (the refusal consumed nothing)", resp)
 	}
 }
+
+// TestKeyedUpsertInsertsThenReplaces pins the native-atomic upsert's TWO
+// faces (record-surface arc I2, design-record-surface §4.3): a fresh key
+// INSERTS (the stamped row reads back), and a second upsert of the same key
+// REPLACES ALL FIELDS — the whole fields blob is swapped (`fields =
+// excluded.fields`), so a field the source dropped is dropped from the
+// record. Replace, never merge: the record is what the source says now, and
+// the identity columns (id/owner/org) are the existing row's own, untouched.
+// The SQL diagnostic proves the load-bearing shape is ONE statement — the id
+// assignment rides the VALUES subquery and the conflict names the declare's
+// UNIQUE expression index; no check-then-act SELECT rides this path.
+func TestKeyedUpsertInsertsThenReplaces(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+	first := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpUpsertFor, Table: "entry", Scope: write,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(1)}})
+	if !first.OK || first.Denied || !first.Found || first.Row == nil {
+		t.Fatalf("first upsert = %+v, want OK found row", first)
+	}
+	if n := first.Row.Fields["n"]; n.I == nil || *n.I != 1 {
+		t.Fatalf("first upsert row = %+v, want n=1", first.Row)
+	}
+	if !strings.Contains(first.SQL, "ON CONFLICT (json_extract(fields, '$.path'))") ||
+		!strings.Contains(first.SQL, "DO UPDATE SET fields = excluded.fields") ||
+		!strings.Contains(first.SQL, "VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM entry)") {
+		t.Fatalf("upsert SQL = %q, want the ONE-statement native-atomic shape", first.SQL)
+	}
+	// The REPLACE face: the same key comes back WITHOUT `n` and WITH `m` —
+	// the whole blob is swapped, so the dropped field is dropped (a merge
+	// would have left n=1 silently persisting — the stale-fields trap).
+	second := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpUpsertFor, Table: "entry", Scope: write,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "m": dbproto.NewInt(5)}})
+	if !second.OK || second.Denied || !second.Found || second.Row == nil {
+		t.Fatalf("second upsert = %+v, want OK found row", second)
+	}
+	if _, dropped := second.Row.Fields["n"]; dropped {
+		t.Fatalf("second upsert row = %+v, want the dropped field GONE (replace, never merge)", second.Row)
+	}
+	if m := second.Row.Fields["m"]; m.I == nil || *m.I != 5 {
+		t.Fatalf("second upsert row = %+v, want m=5", second.Row)
+	}
+	// The identity columns are the existing row's own: the id did not move.
+	if id := second.Row.Fields["id"]; id.I == nil || *id.I != 1 {
+		t.Fatalf("second upsert row id = %+v, want the same row (id 1)", second.Row.Fields["id"])
+	}
+}
+
+// TestKeyedUpsertScopedBelt pins the scoped-keyed-verbs rule (record-surface
+// arc I2, §4.4): the key is a WITHIN-SCOPE selector, never a cross-tenant
+// key. s2's upsert of a key that exists only on s1's row finds the
+// conflicting row out of scope, leaves it UNTOUCHED, and answers denied —
+// the read-back (key predicate AND scope predicate, then the rowVisible
+// belt) reads nothing. The scope stays no-existence-oracle: s2's row_for_key
+// on s1's key is the same honest miss an absent key is, and s2's
+// delete_for_key on it is denied with s1's row surviving.
+func TestKeyedUpsertScopedBelt(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	s1 := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+	s2 := &dbproto.Scope{Kind: "owner", Owner: "s2", Write: true}
+	if r := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpUpsertFor, Table: "entry", Scope: s1,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(1)}}); !r.OK || r.Denied {
+		t.Fatalf("s1 upsert = %+v, want OK", r)
+	}
+	// A foreign owner's upsert of s1's key: denied, the row untouched.
+	foreign := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpUpsertFor, Table: "entry", Scope: s2,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(2)}})
+	if !foreign.OK || !foreign.Denied || foreign.Found || foreign.Row != nil {
+		t.Fatalf("foreign-owner upsert = %+v, want OK denied (the out-of-scope conflict is left untouched)", foreign)
+	}
+	// s1's row survived un-replaced.
+	mine := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpRowForKey, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"},
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if n := mine.Row.Fields["n"]; !mine.OK || !mine.Found || n.I == nil || *n.I != 1 {
+		t.Fatalf("s1 row_for_key after the foreign attempt = %+v, want the original n=1", mine)
+	}
+	// s2's read of s1's key is the honest miss (no existence oracle).
+	theirs := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpRowForKey, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s2"},
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !theirs.OK || theirs.Found || theirs.Row != nil || theirs.Error != "" {
+		t.Fatalf("s2 row_for_key on s1's key = %+v, want OK not-found (no oracle)", theirs)
+	}
+	// s2's delete of s1's key: zero affected rows in scope → denied, and the
+	// row survives.
+	del := p.send(t, dbproto.Request{ID: 6, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: s2,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !del.OK || !del.Denied {
+		t.Fatalf("s2 delete_for_key on s1's key = %+v, want OK denied", del)
+	}
+	still := p.send(t, dbproto.Request{ID: 7, Op: dbproto.OpRowForKey, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"},
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !still.OK || !still.Found {
+		t.Fatalf("s1 row_for_key after the foreign delete = %+v, want the row surviving", still)
+	}
+	// s2's own key inserts fine (the belt scoped the refusal, not the table).
+	own := p.send(t, dbproto.Request{ID: 8, Op: dbproto.OpUpsertFor, Table: "entry", Scope: s2,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/b"), "n": dbproto.NewInt(9)}})
+	if !own.OK || own.Denied || !own.Found {
+		t.Fatalf("s2 own-key upsert = %+v, want OK found", own)
+	}
+}
+
+// TestRowForKeyAndDeleteForKeyShapes pins the keyed read's and the keyed
+// delete's remaining shapes (record-surface arc I2, §4.4): a hit, an absent
+// key (the same answer as an out-of-scope key — no oracle), a keyless table
+// (the loud protocol refusal the child re-derives — the checker refuses
+// first), a missing key field in the request (the byte-exact shared
+// refusal), a keyed delete removing exactly its row, and the already-gone
+// key answering denied again.
+func TestRowForKeyAndDeleteForKeyShapes(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+	read := &dbproto.Scope{Kind: "owner", Owner: "s1"}
+	for i, key := range []string{"/a", "/b"} {
+		if r := p.send(t, dbproto.Request{ID: 10 + int64(i), Op: dbproto.OpUpsertFor, Table: "entry", Scope: write,
+			Row: map[string]dbproto.Value{"path": dbproto.NewString(key), "n": dbproto.NewInt(int64(i + 1))}}); !r.OK || r.Denied {
+			t.Fatalf("upsert %s = %+v, want OK", key, r)
+		}
+	}
+	// The keyed read hit.
+	hit := p.send(t, dbproto.Request{ID: 20, Op: dbproto.OpRowForKey, Table: "entry", Scope: read,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/b")}})
+	if !hit.OK || !hit.Found || hit.Row == nil {
+		t.Fatalf("row_for_key hit = %+v, want OK found", hit)
+	}
+	// An ABSENT key is the same miss an out-of-scope key is.
+	miss := p.send(t, dbproto.Request{ID: 21, Op: dbproto.OpRowForKey, Table: "entry", Scope: read,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/zzz")}})
+	if !miss.OK || miss.Found || miss.Row != nil || miss.Error != "" {
+		t.Fatalf("row_for_key absent key = %+v, want OK not-found (no oracle)", miss)
+	}
+	// The keyed delete removes exactly its row; the sibling survives.
+	del := p.send(t, dbproto.Request{ID: 22, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: write,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !del.OK || del.Denied {
+		t.Fatalf("delete_for_key = %+v, want OK affected", del)
+	}
+	gone := p.send(t, dbproto.Request{ID: 23, Op: dbproto.OpRowForKey, Table: "entry", Scope: read,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !gone.OK || gone.Found {
+		t.Fatalf("row_for_key after delete = %+v, want the row gone", gone)
+	}
+	sibling := p.send(t, dbproto.Request{ID: 24, Op: dbproto.OpRowForKey, Table: "entry", Scope: read,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/b")}})
+	if !sibling.OK || !sibling.Found {
+		t.Fatalf("sibling row_for_key = %+v, want /b surviving", sibling)
+	}
+	// The already-gone key deletes nothing again → the same denial shape as
+	// delete_for on an absent id.
+	again := p.send(t, dbproto.Request{ID: 25, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: write,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if !again.OK || !again.Denied {
+		t.Fatalf("delete_for_key already-gone = %+v, want OK denied", again)
+	}
+	// A keyless table is the loud protocol refusal, byte-identical with the
+	// shared dbproto text.
+	if resp := p.send(t, dbproto.Request{ID: 26, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("keyless declare = %+v, want OK", resp)
+	}
+	keyless := p.send(t, dbproto.Request{ID: 27, Op: dbproto.OpRowForKey, Table: demoTable, Scope: read,
+		Key: map[string]dbproto.Value{"path": dbproto.NewString("/a")}})
+	if keyless.OK || keyless.Error != dbproto.ErrorNoKeyField(demoTable) {
+		t.Fatalf("keyless row_for_key = %+v, want the byte-exact keyless refusal %q", keyless, dbproto.ErrorNoKeyField(demoTable))
+	}
+	// A Key missing a declared key field is the byte-exact shared refusal.
+	shorthand := p.send(t, dbproto.Request{ID: 28, Op: dbproto.OpRowForKey, Table: "entry", Scope: read,
+		Key: map[string]dbproto.Value{"other": dbproto.NewString("x")}})
+	if shorthand.OK || shorthand.Error != dbproto.ErrorUnexpectedKeyField("entry", "other") {
+		t.Fatalf("undeclared key field = %+v, want the byte-exact shared refusal", shorthand)
+	}
+	missing := p.send(t, dbproto.Request{ID: 29, Op: dbproto.OpDeleteForKey, Table: "entry", Scope: write,
+		Key: map[string]dbproto.Value{}})
+	if missing.OK || missing.Error != dbproto.ErrorMissingKeyField("entry", "path") {
+		t.Fatalf("missing key field = %+v, want the byte-exact shared refusal", missing)
+	}
+}
