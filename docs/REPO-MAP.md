@@ -41,12 +41,12 @@ Discovered mechanically: every package `go list ./...` reports with
 
 Score: personalized PageRank (door seed). Fan-in: in-module importers.
 
-1. **`errors`** — score 0.0662 · fan-in 10 · 226 exported symbols
-   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +214 more
+1. **`errors`** — score 0.0662 · fan-in 10 · 228 exported symbols
+   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +216 more
 2. **`authcore`** — score 0.0406 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
-3. **`internal/dbproto`** — score 0.0315 · fan-in 4 · 54 exported symbols
-   types: `FieldMeta` `Request` `Response` `Row` `SchemaMeta` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorBadFieldName` `ErrorBadFieldType` `ErrorBadTableName` `ErrorDuplicateField` · +42 more
+3. **`internal/dbproto`** — score 0.0315 · fan-in 4 · 61 exported symbols
+   types: `FieldMeta` `Request` `Response` `Row` `SchemaMeta` `Scope` `Value` · funcs: `ErrorAttestedRawOp` `ErrorBadFieldName` `ErrorBadFieldType` `ErrorBadKeyField` `ErrorBadTableName` · +49 more
 4. **`cmd/auth-core`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
 5. **`cmd/belay`** — score 0.0214 · fan-in 0 · 1 exported symbol · door
    consts: `ToolchainVersion`

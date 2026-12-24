@@ -408,6 +408,13 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 			// into a declared type can outlive the request, so naming it in a
 			// declaration is the escape. `let s = db.scoped(p)` and a
 			// same-scope fn parameter are uses, not storage, and stay legal.
+			for _, field := range x.Fields {
+				if field.Key {
+					c.add(belayerr.RowKey(site.Line, site.Col, "type", x.Name, field.Name,
+						"the `key` marker is a rows-schema surface (the table's natural key); it has no meaning on a `type` field",
+						"move the schema to `rows "+x.Name+"` if this shape is a table, or drop the marker"))
+				}
+			}
 			if c.declStoresScope(x.Name, nil) {
 				c.add(belayerr.Scope(site.Line, site.Col,
 					"a scope cannot be stored; derive it where used, from a Principal",

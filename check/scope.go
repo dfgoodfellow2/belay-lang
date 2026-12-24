@@ -81,6 +81,7 @@ func (c *checker) checkRowsDecls(f *syntax.File, sites []syntax.DeclSite) {
 		if i < len(sites) {
 			site = sites[i]
 		}
+		sawKey := ""
 		if construct.ReservedTenancyColumn(x.Name) {
 			c.add(belayerr.RowReserved(site.Line, site.Col, "schema", x.Name, x.Name))
 			continue
@@ -119,6 +120,7 @@ func (c *checker) checkRowsDecls(f *syntax.File, sites []syntax.DeclSite) {
 			if construct.ReservedTenancyColumn(field.Name) {
 				c.add(belayerr.RowReserved(site.Line, site.Col, "field", field.Name, x.Name))
 			}
+			c.checkRowsFieldKey(site, x.Name, field, &sawKey)
 			c.checkRowsFieldSecretHead(site, x.Name, field)
 			c.lintSensitiveRowsField(site, x.Name, field)
 		}
@@ -150,6 +152,34 @@ func (c *checker) checkRowsFieldSecretHead(site syntax.DeclSite, schema string, 
 		"a rows field of the Secret layer is exactly `Secret<String>`: the envelope seals the string payload the `s` tag carries",
 		"the field `"+field.Name+"` of `"+schema+"` declared `"+field.Type.String()+"`")
 	c.add(e)
+}
+
+// checkRowsFieldKey validates one rows field's natural-key marker
+// (record-surface arc I1, design-record-surface §4.1): at most one `key`
+// field per schema, and the key field must be a plain non-nullable scalar —
+// today that is exactly "not Secret" (every non-Secret rows field is a
+// 4-tag scalar and required-exactly-once in the record constructor; I4's
+// nullable `?` joins this refusal when it lands, the key cannot be absent —
+// it is the identity). The marker's composite future is a validation
+// relaxation: KeyFields already rides the declare channel as a slice.
+func (c *checker) checkRowsFieldKey(site syntax.DeclSite, schema string, field syntax.FieldDecl, sawKey *string) {
+	if !field.Key {
+		return
+	}
+	if *sawKey != "" {
+		c.add(belayerr.RowKey(site.Line, site.Col, "rows", schema, field.Name,
+			"the schema already declares the key field `"+*sawKey+"` — a table's natural key is exactly one field (composite keys are a later relaxation, not a second marker)",
+			"keep `"+*sawKey+"` as the key and drop the marker on `"+field.Name+"`"))
+		return
+	}
+	t := construct.FromSyntax(field.Type)
+	if t.IsSecret() {
+		c.add(belayerr.RowKey(site.Line, site.Col, "rows", schema, field.Name,
+			"a key field must be a plain non-nullable scalar; `"+field.Type.String()+"` is a Secret field, and a secret key is a contradiction — the key is the record's public identity the belt reads",
+			"declare `"+field.Name+"` as its plain scalar type and keep the secret in a separate Secret<String> field"))
+		return
+	}
+	*sawKey = field.Name
 }
 
 // secretLintTriggers is the CLOSED advisory trigger list (§9.2.3 ruling 3):

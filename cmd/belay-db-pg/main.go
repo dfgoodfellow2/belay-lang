@@ -132,6 +132,7 @@ import (
 	"github.com/belay-lang/belay/internal/dbproto"
 	"github.com/belay-lang/belay/internal/dbseal"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -170,6 +171,46 @@ func createTableSQL(table string) string {
 // sqlite twin's duplicate-column-error matching is unnecessary here).
 func createdAtColumnSQL(table string) string {
 	return "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0"
+}
+
+// uniqueKeyIndexSQL derives the natural key's UNIQUE constraint (record-
+// surface arc I1, design-record-surface §4.2), the Postgres dialect of the
+// sqlite twin's derivation: the key field lives INSIDE the JSONB fields blob
+// (no per-field columns), so the uniqueness is an EXPRESSION INDEX over the
+// key extraction — `(fields->>'<key>')` — never a column constraint. The
+// metadata carries `KeyFields` composite-ready (single = length 1 today; a
+// later composite key is a validation relaxation, not a plumbing change), so
+// the derivation walks the slice and joins the parenthesized extractions:
+// one index, one constraint, however many key fields. `table` and every key
+// name have passed the identifier allowlist by the time this string is built
+// (validateSchemaKeys), which is what makes the interpolation safe (§11.5).
+// The index name is quoted and dotted on purpose — `ukey:<table>.<key>` —
+// because a declared table name is an allowlist identifier (no dot, no
+// colon), so the name provably cannot collide with any declared table or
+// its objects. Empty keys (a keyless table, the pre-arc shape) derive
+// nothing, byte-identically with the pre-arc DDL.
+func uniqueKeyIndexSQL(table string, keyFields []string) string {
+	if len(keyFields) == 0 {
+		return ""
+	}
+	exprs := make([]string, 0, len(keyFields))
+	for _, key := range keyFields {
+		exprs = append(exprs, "(fields->>'"+key+"')")
+	}
+	name := `"ukey:` + table + "." + strings.Join(keyFields, ".") + `"`
+	return "CREATE UNIQUE INDEX IF NOT EXISTS " + name + " ON " + table + " (" + strings.Join(exprs, ", ") + ")"
+}
+
+// tableAndIndexDDL is the declare response's SQL diagnostic: the full
+// deterministic DDL the declare executed — the table and, for a keyed table,
+// its UNIQUE expression index (the SQL field is the one dialect-specific
+// field; the parity harness deletes it before compare).
+func tableAndIndexDDL(table string, keyFields []string) string {
+	ddl := createTableSQL(table)
+	if idx := uniqueKeyIndexSQL(table, keyFields); idx != "" {
+		ddl += "\n" + idx
+	}
+	return ddl
 }
 
 // insertSQLFor is the one row-insert shape the child performs, per table:
@@ -321,18 +362,21 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 type tableSet struct {
 	mu      sync.Mutex
 	secrets map[string][]string
+	keys    map[string][]string
 }
 
 // newTableSet builds the empty registry. There is no built-in table.
 func newTableSet() *tableSet {
-	return &tableSet{secrets: map[string][]string{}}
+	return &tableSet{secrets: map[string][]string{}, keys: map[string][]string{}}
 }
 
-// declare registers a new table name with its declared Secret fields. It
-// reports false when the name is already registered — the declare-ONCE
-// refusal. The secrecy set is copied so a later mutation of the declare
-// payload cannot reach a registered table.
-func (t *tableSet) declare(name string, secrets []string) bool {
+// declare registers a new table name with its declared Secret fields and its
+// natural-key fields (record-surface arc I1: the insert path needs the key
+// field to name the record in the duplicate-key refusal, §4.5). It reports
+// false when the name is already registered — the declare-ONCE refusal. Both
+// sets are copied so a later mutation of the declare payload cannot reach a
+// registered table.
+func (t *tableSet) declare(name string, secrets, keys []string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, ok := t.secrets[name]; ok {
@@ -341,6 +385,7 @@ func (t *tableSet) declare(name string, secrets []string) bool {
 	set := make([]string, len(secrets))
 	copy(set, secrets)
 	t.secrets[name] = set
+	t.keys[name] = append([]string(nil), keys...)
 	return true
 }
 
@@ -360,6 +405,16 @@ func (t *tableSet) secretsOf(name string) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.secrets[name]
+}
+
+// keysOf reports a declared table's natural-key field names, in declaration
+// order (nil for a keyless table — the pre-arc shape; the duplicate-key
+// refusal only exists for keyed tables). An undeclared name is not a caller
+// here (the selector resolved first), so it answers nil like a keyless table.
+func (t *tableSet) keysOf(name string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.keys[name]
 }
 
 // resolveTable resolves the request's table selector to the SQL table the op
@@ -428,16 +483,28 @@ func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response
 		resp.Error = dbproto.ErrorSecretFieldNoKey(meta.Table, secrets[0])
 		return resp
 	}
-	if !dp.tables.declare(meta.Table, secrets) {
+	// The natural-key seal rule (record-surface arc I1), byte-identically
+	// with the sqlite twin: the key's UNIQUE expression index extracts from
+	// the PLAINTEXT blob, so a keyed table under the sealed default (the
+	// whole blob is ciphertext per row) is refused before the registry take
+	// — every extraction would answer NULL and the key would silently stop
+	// being a key. The fields-only mode (`plain` plus the key) keeps the
+	// non-Secret fields plaintext, so the index reads exactly what the
+	// record carries.
+	if len(meta.KeyFields) > 0 && dp.seal.Blob {
+		resp.Error = dbproto.ErrorKeyFieldSealedBlob(meta.Table, meta.KeyFields[0])
+		return resp
+	}
+	if !dp.tables.declare(meta.Table, secrets, meta.KeyFields) {
 		resp.Error = dbproto.ErrorRedeclaredTable(meta.Table)
 		return resp
 	}
-	if err := initSchema(ctx, pool, meta.Table); err != nil {
+	if err := initSchema(ctx, pool, meta.Table, meta.KeyFields); err != nil {
 		resp.Error = err.Error()
 		return resp
 	}
 	resp.OK = true
-	resp.SQL = createTableSQL(meta.Table)
+	resp.SQL = tableAndIndexDDL(meta.Table, meta.KeyFields)
 	return resp
 }
 
@@ -445,10 +512,11 @@ func declareTable(ctx context.Context, pool *pgxpool.Pool, resp dbproto.Response
 // child does anything with it, byte-identically with the sqlite twin: the
 // table name is a legal identifier, every field name is a legal non-reserved
 // identifier, no name is declared twice, every field type is in the closed
-// 4-tag wire vocabulary, and the secrecy metadata is well-formed (I7 §9.2.3 —
-// no orphan flags, a flagged field is exactly String). Every failure text
-// comes from dbproto, so both dialect children refuse byte-identically on
-// the wire.
+// 4-tag wire vocabulary, the secrecy metadata is well-formed (I7 §9.2.3 —
+// no orphan flags, a flagged field is exactly String), and the natural-key
+// metadata is well-formed (record-surface arc I1 — legal identifiers,
+// declared fields only, no entry twice). Every failure text comes from
+// dbproto, so both dialect children refuse byte-identically on the wire.
 func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 	if meta.Table == "" || !dbproto.ValidIdentifier(meta.Table) {
 		return fmt.Errorf("%s", dbproto.ErrorBadTableName(meta.Table))
@@ -470,6 +538,9 @@ func validateSchemaMeta(meta *dbproto.SchemaMeta) error {
 		}
 	}
 	if err := dbproto.ValidateSchemaSecrecy(meta); err != nil {
+		return err
+	}
+	if err := dbproto.ValidateSchemaKeys(meta); err != nil {
 		return err
 	}
 	return nil
@@ -636,9 +707,20 @@ func emit(w *bufio.Writer, resp dbproto.Response) {
 // through the real identity/write path) or the app's own inserts.
 // pgx auto-caches statements, so nothing here needs an explicit Prepare.
 // `table` is allowlist-vetted by every caller.
-func initSchema(ctx context.Context, pool *pgxpool.Pool, table string) error {
+func initSchema(ctx context.Context, pool *pgxpool.Pool, table string, keyFields []string) error {
 	if _, err := pool.Exec(ctx, createTableSQL(table)); err != nil {
 		return err
+	}
+	// The natural key's UNIQUE expression index (record-surface arc I1,
+	// §4.2), byte-identically with the sqlite twin's rule: a keyed table's
+	// uniqueness is derived from the declare metadata, created at declare
+	// time alongside the table, idempotently (IF NOT EXISTS) exactly as the
+	// table itself. A keyless table derives nothing (a no-op),
+	// byte-identically with the pre-arc shape.
+	if idx := uniqueKeyIndexSQL(table, keyFields); idx != "" {
+		if _, err := pool.Exec(ctx, idx); err != nil {
+			return err
+		}
 	}
 	// R2: created_at is the store-maintained creation stamp. A pre-R2
 	// database has no column, so add it idempotently (a no-op on a fresh
@@ -1319,6 +1401,16 @@ func updateFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table stri
 // own writes). The read-back re-applies the rowVisible belt before returning
 // the row, so a bug that widened the scope cannot hand back a row the scope
 // must not see.
+// isUniqueViolation reports whether an insert error is a UNIQUE constraint
+// firing (the Postgres dialect's SQLSTATE 23505, through pgconn's typed
+// error). The caller gates on the table being keyed, so this only ever
+// normalizes the natural key's expression-index refusal (record-surface arc
+// I1, §4.5).
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
 func insertFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table string, resp dbproto.Response, req dbproto.Request, nowMS int64) dbproto.Response {
 	_, _, live := scopeWhere(req.Scope, nowMS)
 	if !live || req.Scope == nil || !req.Scope.Write {
@@ -1371,6 +1463,17 @@ func insertFor(dp dataPlane, ctx context.Context, pool *pgxpool.Pool, table stri
 		return resp
 	}
 	if _, err := tx.Exec(ctx, insertSQL, newID, req.Scope.Owner, req.Scope.Org, payload, nowMS); err != nil {
+		// The duplicate-key refusal (record-surface arc I1, §4.5): on a keyed
+		// table a UNIQUE violation IS the natural key's expression index
+		// firing (the id is MAX+1 — it cannot collide) — so the driver's
+		// dialect error is normalized into the dbproto text that names the
+		// record, the byte-identical answer the parity harness compares. A
+		// keyless table has no key index; any violation there is a store
+		// anomaly and keeps the driver's raw text.
+		if keys := dp.tables.keysOf(table); len(keys) > 0 && isUniqueViolation(err) {
+			resp.Error = dbproto.ErrorDuplicateKey(table, keys[0], dbproto.ValueText(req.Row[keys[0]]))
+			return resp
+		}
 		resp.Error = err.Error()
 		return resp
 	}

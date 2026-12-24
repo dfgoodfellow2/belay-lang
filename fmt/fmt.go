@@ -247,7 +247,8 @@ func formatScope(d *syntax.ScopeDecl) string {
 }
 
 // formatRowsDecl renders the optional aggregate row schema: one field per line,
-// in declaration order, exactly like a struct declaration.
+// in declaration order, exactly like a struct declaration. A key field keeps
+// its `key` marker (record-surface arc I1) so the round-trip re-parses.
 func formatRowsDecl(d *syntax.RowsDecl) string {
 	lines := []string{"rows " + d.Name + " {"}
 	for _, f := range d.Fields {
@@ -256,6 +257,9 @@ func formatRowsDecl(d *syntax.RowsDecl) string {
 			line += "taint "
 		}
 		line += f.Name + ": " + formatType(f.Type)
+		if f.Key {
+			line += " key"
+		}
 		if f.Claim != nil {
 			line += " where " + formatExpr(f.Claim, 0)
 		}
@@ -280,6 +284,9 @@ func formatBodyDecl(d *syntax.BodyDecl) string {
 			line += "taint "
 		}
 		line += f.Name + ": " + formatType(f.Type)
+		if f.Key {
+			line += " key"
+		}
 		if f.Claim != nil {
 			line += " where " + formatExpr(f.Claim, 0)
 		}
@@ -338,6 +345,9 @@ func formatTypeDecl(d *syntax.TypeDecl) string {
 			line += "taint "
 		}
 		line += f.Name + ": " + formatType(f.Type)
+		if f.Key {
+			line += " key"
+		}
 		if f.Claim != nil {
 			line += " where " + formatExpr(f.Claim, 0)
 		}

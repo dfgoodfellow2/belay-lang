@@ -391,6 +391,15 @@ const (
 	// 3: tenancy is structural, not per-schema declarable).
 	ERowReserved Code = "E_ROW_RESERVED"
 
+	// ERowKey reports a natural-key declaration defect (record-surface arc
+	// I1, design-record-surface §4.1): a second `key` field in one rows
+	// schema, a `key` marker on a Secret field (a secret key is a
+	// contradiction — the key is the record's PUBLIC identity), or a `key`
+	// marker outside a rows schema, where it has no meaning. The metadata
+	// carries `KeyFields` composite-ready from day one, so a later composite
+	// key is a validation relaxation, never a plumbing change.
+	ERowKey Code = "E_ROW_KEY"
+
 	// EEngineUndeclared reports a mapped db foreign whose declaration carries
 	// no `engine:` clause (storage-generalization ruling 6): SQLite is a pack
 	// like Postgres, so there is NO privileged default engine the kernel
@@ -2471,6 +2480,25 @@ func RowReserved(line, col int, what, name, schema string, hints ...string) *Err
 	hs = append(hs, hints...)
 	return newErr(ERowReserved, line, col,
 		"`"+schema+"` declares "+what+" `"+name+"`, which is a reserved tenancy column", hs)
+}
+
+// RowKey builds E_ROW_KEY for a natural-key declaration defect
+// (record-surface arc I1, design-record-surface §4.1). `kind` names the
+// declaration form the marker landed on (`rows`, `type`, or `body`) so the
+// message never mislabels the schema. The problem text states the specific
+// defect the checker proved; the hints always state the key field's contract
+// so an agent can repair without reading this source: exactly one key field
+// per rows schema, a plain non-nullable scalar (never a Secret field — the
+// key is the record's public identity), and the marker only on a rows
+// schema, where the table's natural key means anything.
+func RowKey(line, col int, kind, schema, field, problem string, hints ...string) *Err {
+	hs := []string{
+		"the key field's contract: exactly one `key` field per rows schema, a plain non-nullable scalar (never `Secret<String>` — the key is the record's public identity)",
+		"the `key` marker is a rows-schema surface; it has no meaning on a `type` or `body` field",
+	}
+	hs = append(hs, hints...)
+	return newErr(ERowKey, line, col,
+		"`"+kind+" "+schema+"` declares the key field `"+field+"`: "+problem, hs)
 }
 
 // RowNameReserved builds E_ROW_RESERVED for a rows schema whose NAME would

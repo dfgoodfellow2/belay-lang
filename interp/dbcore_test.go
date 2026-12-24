@@ -1474,3 +1474,78 @@ func attestedSQLiteGym(t *testing.T, dbPath string, key []byte) *Gym {
 	t.Cleanup(g.Close)
 	return g
 }
+
+// TestBuildSchemaMetaKeyFields pins the natural-key surface's ride (record-
+// surface arc I1, design-record-surface §4.1): the declared key field names
+// cross the declare metadata IN DECLARATION ORDER exactly as the construct
+// collected them, and a keyless schema rides NOTHING (omitempty — the
+// keyless wire frame is byte-identically the pre-arc shape, the same shape
+// TestDBChildSetWireIdentity's golden frames pin). KeyFields is composite-
+// ready by construction: the slice carries whatever the schema declared, so
+// a later composite key is a validation relaxation, never a plumbing change
+// — this pin walks a two-entry slice to hold the order guarantee.
+func TestBuildSchemaMetaKeyFields(t *testing.T) {
+	keyed, err := buildSchemaMeta(&construct.RowsSchema{
+		Name:  "Entry",
+		Table: "entry",
+		Fields: map[string]construct.Type{
+			"path":  {Text: "String"},
+			"title": {Text: "String"},
+			"n":     {Text: "Int"},
+		},
+		Order:     []string{"path", "title", "n"},
+		KeyFields: []string{"path"},
+	}, "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta(keyed): %v", err)
+	}
+	if len(keyed.KeyFields) != 1 || keyed.KeyFields[0] != "path" {
+		t.Fatalf("keyed meta KeyFields = %v, want [path]", keyed.KeyFields)
+	}
+	// The fields ride unchanged beside the keys — the key field is an
+	// ordinary declared field with its wire type.
+	if len(keyed.Fields) != 3 || keyed.Fields[0].Name != "path" || keyed.Fields[0].Type != "String" {
+		t.Fatalf("keyed meta Fields = %+v, want path/title/n in order", keyed.Fields)
+	}
+	// Composite-ready: the declaration-order guarantee holds however many
+	// entries the slice carries (a validation relaxation away, not a
+	// plumbing change).
+	composite, err := buildSchemaMeta(&construct.RowsSchema{
+		Name:  "Pair",
+		Table: "pair",
+		Fields: map[string]construct.Type{
+			"a": {Text: "String"},
+			"b": {Text: "Int"},
+		},
+		Order:     []string{"a", "b"},
+		KeyFields: []string{"a", "b"},
+	}, "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta(composite): %v", err)
+	}
+	if len(composite.KeyFields) != 2 || composite.KeyFields[0] != "a" || composite.KeyFields[1] != "b" {
+		t.Fatalf("composite meta KeyFields = %v, want [a b] in declaration order", composite.KeyFields)
+	}
+	// The wire shape: keyed carries `key_fields`, keyless omits it entirely.
+	keyedJSON, merr := json.Marshal(keyed)
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if !strings.Contains(string(keyedJSON), `"key_fields":["path"]`) {
+		t.Fatalf("keyed schema wire = %s, want the key_fields field", keyedJSON)
+	}
+	keyless, err := buildSchemaMeta(declaredRowsSchemas()["Students"], "go.sqlite")
+	if err != nil {
+		t.Fatalf("buildSchemaMeta(keyless): %v", err)
+	}
+	if len(keyless.KeyFields) != 0 {
+		t.Fatalf("keyless meta KeyFields = %v, want empty", keyless.KeyFields)
+	}
+	keylessJSON, merr := json.Marshal(keyless)
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if strings.Contains(string(keylessJSON), "key_fields") {
+		t.Fatalf("keyless schema wire = %s, want no key_fields field (omitempty — the pre-arc frame bytes)", keylessJSON)
+	}
+}

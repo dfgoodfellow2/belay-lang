@@ -1863,7 +1863,15 @@ func (p *parser) parseDeclBody(what string) (string, int, int, bool) {
 }
 
 // parseStructFields parses the fields of a struct body. Each field is
-// `[taint] name: Type [where claim]`, separated by newlines and/or commas.
+// `[taint] name: Type [key] [where claim]`, separated by newlines and/or
+// commas. The `key` marker is the record-surface arc's natural-key field
+// (I1): the contextual identifier `key` directly after the type — never a
+// reserved word, so `key` stays a legal field name (`a: String, key: Int`
+// parses exactly as before; the marker is the ident only when the next
+// token is not the `:` of the loose same-line form, which preserves that
+// pre-marker behavior byte-for-byte). The checker is the marker's
+// authority: one key per rows schema, never on a Secret field, and never on
+// a `type`/`body` field, where it has no meaning.
 func (p *parser) parseStructFields(typeName string) []FieldDecl {
 	var fields []FieldDecl
 	for {
@@ -1885,6 +1893,10 @@ func (p *parser) parseStructFields(typeName string) []FieldDecl {
 		f.Type = p.parseType()
 		if p.err != nil {
 			return fields
+		}
+		if p.peek().Kind == TokIdent && p.peek().Text == "key" && p.peekN(1).Kind != TokColon {
+			p.next()
+			f.Key = true
 		}
 		if p.accept(TokWhere) {
 			f.Claim = p.parseFieldClaim()

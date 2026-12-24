@@ -17,8 +17,8 @@ program error or refusal, 3 is a claim the proof gate cannot decide
 run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
-- Diagnostic codes: **77**
-- Constructors: **142**
+- Diagnostic codes: **78**
+- Constructors: **143**
 
 ## Index
 
@@ -74,6 +74,7 @@ carry the split in their row.
 | `E_REGION_QUOTA` | 2 (constant cases fire at check time (2); the runtime belt refuses symbolic cases with 4) | `RegionQuota` |
 | `E_REPLAY_DIVERGENCE` | 2 | `ReplayDivergence` |
 | `E_RESULT` | 2 | `ResultSignature` |
+| `E_ROW_KEY` | 2 | `RowKey` |
 | `E_ROW_RESERVED` | 2 | `RowNameReserved`, `RowReserved` |
 | `E_RUNLOOP_CAPABILITY_UNDECLARED` | 2 | `RunloopCapabilityUndeclared` |
 | `E_RUNLOOP_DRAIN` | 2 | `RunloopDrain` |
@@ -1638,6 +1639,30 @@ Message: invalid Result signature on `{name}`: {msg}
 
 Hints:
 
+- (caller-supplied hints)
+
+### `E_ROW_KEY`
+
+ERowKey reports a natural-key declaration defect (record-surface arc
+I1, design-record-surface §4.1): a second `key` field in one rows
+schema, a `key` marker on a Secret field (a secret key is a
+contradiction — the key is the record's PUBLIC identity), or a `key`
+marker outside a rows schema, where it has no meaning. The metadata
+carries `KeyFields` composite-ready from day one, so a later composite
+key is a validation relaxation, never a plumbing change.
+
+Exit class: 2
+
+Emitters:
+
+#### `RowKey`
+
+Message: `{kind} {schema}` declares the key field `{field}`: {problem}
+
+Hints:
+
+- the key field's contract: exactly one `key` field per rows schema, a plain non-nullable scalar (never `Secret<String>` — the key is the record's public identity)
+- the `key` marker is a rows-schema surface; it has no meaning on a `type` or `body` field
 - (caller-supplied hints)
 
 ### `E_ROW_RESERVED`

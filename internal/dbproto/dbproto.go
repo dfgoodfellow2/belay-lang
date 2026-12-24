@@ -165,6 +165,14 @@ type FieldMeta struct {
 type SchemaMeta struct {
 	Table  string      `json:"table"`
 	Fields []FieldMeta `json:"fields"`
+	// KeyFields is the natural-key surface (record-surface arc I1,
+	// design-record-surface §4.1): the declared key field names, in
+	// declaration order. Composite-ready from day one — single = length 1, a
+	// later composite key is a validation relaxation, not a plumbing change —
+	// so the child's DDL derives the UNIQUE constraint from the SLICE, never
+	// from a "the key" singular. Empty means a keyless table (the pre-arc
+	// shape, byte-identical on the wire).
+	KeyFields []string `json:"key_fields,omitempty"`
 	// Secrecy and Queryable are per-field flags keyed by field name. Empty
 	// (the I1 shape: no Secret field type yet, every field queryable) means
 	// all-false; the flags ride so the channel does not change shape when
@@ -474,6 +482,131 @@ func ErrorSecretFieldNotString(name, t string) string {
 func ErrorSecretFieldNoKey(table, field string) string {
 	return "declare: table " + strconv.Quote(table) + " declares the Secret field " + strconv.Quote(field) + " but the foreign was started with no seal key; a keyless plaintext foreign cannot store a Secret field — deliver BELAY_DB_SEAL_KEY (the fields-only mode) or remove the Secret<String> field"
 }
+
+// ---------------------------------------------------------------------------
+// The natural-key metadata's contract (record-surface arc I1, design-record-
+// surface §4.1/§4.2)
+// ---------------------------------------------------------------------------
+
+// ValidateSchemaKeys enforces the natural-key metadata's contract on one
+// declare payload, byte-identically across the dialect children (the parity
+// harness compares `error`):
+//
+//   - every KeyFields entry is a legal identifier (the key extraction is
+//     interpolated into the child's DDL expression index, so the same
+//     allowlist the table name passes gates it — §11.5);
+//   - every KeyFields entry names a DECLARED field of the same schema (an
+//     orphan entry — naming a field the schema does not carry — is metadata
+//     corruption, refused rather than silently dropped: a dropped key would
+//     silently widen uniqueness away);
+//   - no entry is named twice (the duplicate would double-count one field's
+//     uniqueness, a shape no table means).
+//
+// The count is NOT validated here: the metadata is composite-ready by design
+// (single = length 1 today; a later composite key is a validation relaxation,
+// never a plumbing change), and the child's DDL derives the UNIQUE index from
+// the slice, never from a singular. The walk is in declaration order
+// (deterministic — two children refuse the same first offender with the same
+// bytes).
+func ValidateSchemaKeys(meta *SchemaMeta) error {
+	declared := make(map[string]bool, len(meta.Fields))
+	for _, f := range meta.Fields {
+		declared[f.Name] = true
+	}
+	seen := make(map[string]bool, len(meta.KeyFields))
+	for _, key := range meta.KeyFields {
+		if !ValidIdentifier(key) {
+			return errors.New(ErrorBadKeyField(key))
+		}
+		if !declared[key] {
+			return errors.New(ErrorOrphanKeyField(key))
+		}
+		if seen[key] {
+			return errors.New(ErrorDuplicateKeyField(key))
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// ErrorBadKeyField is the identifier-allowlist refusal for a key entry: the
+// key extraction expression is interpolated into the child's DDL, so a key
+// name outside the identifier pattern is refused before any interpolation.
+func ErrorBadKeyField(name string) string {
+	return "declare: key field " + strconv.Quote(name) + " is not a legal identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
+}
+
+// ErrorOrphanKeyField is the orphan-entry refusal: a KeyFields entry naming a
+// field the declare payload does not carry. The key set rides the declared
+// fields exactly; a dropped or invented name is corruption, never a silent
+// no-op (a silently dropped key would silently widen uniqueness away).
+func ErrorOrphanKeyField(name string) string {
+	return "declare: the key metadata names " + strconv.Quote(name) + ", which is not a declared field (the key fields ride the declared fields exactly)"
+}
+
+// ErrorDuplicateKeyField is the duplicate-entry refusal: one key field named
+// twice in the metadata. The declared-field loop already refuses a schema
+// declaring one NAME twice, so this fires only on a corrupted key set.
+func ErrorDuplicateKeyField(name string) string {
+	return "declare: the key metadata names " + strconv.Quote(name) + " twice (the key fields ride once each)"
+}
+
+// ErrorKeyFieldSealedBlob is the sealed-blob refusal for a keyed table
+// (record-surface arc I1): the natural key's UNIQUE expression index extracts
+// the key from the PLAINTEXT fields blob, but the sealed default seals the
+// whole blob per row — every extraction would read ciphertext, answer NULL,
+// and the key would silently stop being a key (SQLite's UNIQUE admits any
+// number of NULLs). Fail-closed: a keyed table requires the fields-only mode
+// (`plain` plus the seal key), where the key field — never a Secret field,
+// the checker refuses that — is plaintext inside the blob and the index
+// reads exactly what the record carries.
+func ErrorKeyFieldSealedBlob(table, field string) string {
+	return "declare: table " + strconv.Quote(table) + " declares the key field " + strconv.Quote(field) + " but the foreign's sealed-at-rest mode seals the whole fields blob; the key's UNIQUE index reads the plaintext blob, so a keyed table requires the fields-only mode — deliver " + dbsealEnvLiteral + "=" + dbsealModePlainLiteral + " plus the seal key, or drop the key field"
+}
+
+// ErrorDuplicateKey is the duplicate-key refusal for a keyed table
+// (record-surface arc I1, design-record-surface §4.5, the sibling refusal):
+// `insert_for` on a keyed table inserts only, so a record whose key value a
+// row already carries fires the child's UNIQUE expression index — and the
+// child answers THIS shared text, never the driver's constraint error. Every
+// other refusal on this surface comes from dbproto for exactly one reason:
+// the parity harness compares `error` byte for byte, and the two dialects'
+// raw constraint texts (sqlite's `UNIQUE constraint failed: index …`, pg's
+// `duplicate key value violates unique constraint …`) could never match. The
+// text names the record (the table, the key field, and the colliding value)
+// so the app can repair without reading SQL.
+func ErrorDuplicateKey(table, field, value string) string {
+	return "insert: table " + strconv.Quote(table) + " already carries a row whose key field " + strconv.Quote(field) + " holds " + strconv.Quote(value) + " (a natural key is unique — insert_for inserts only and never replaces)"
+}
+
+// ValueText renders one wire value's payload as text for refusal messages:
+// the s/i/a/b payload as-sent (an atom rides its full tag text). A zero- or
+// multi-pointer value — undecodable at the boundary — renders empty: the
+// message names the table and field regardless, and the codec never stored
+// such a value.
+func ValueText(v Value) string {
+	switch {
+	case v.S != nil:
+		return *v.S
+	case v.I != nil:
+		return strconv.FormatInt(*v.I, 10)
+	case v.A != nil:
+		return *v.A
+	case v.B != nil:
+		if *v.B {
+			return "true"
+		}
+		return "false"
+	}
+	return ""
+}
+
+// The seal env spellings stay literal because dbseal imports this package
+// (the layering runs vocabulary-first — ErrorSecretFieldNoKey's note).
+const (
+	dbsealEnvLiteral       = "BELAY_DB_SEAL"
+	dbsealModePlainLiteral = "plain"
+)
 
 // MaxFrameBytes bounds one accepted request frame. It is deliberately far
 // below the reader's internal buffers: an oversized frame is a recoverable

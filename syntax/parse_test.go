@@ -1197,3 +1197,79 @@ type Holder {
 		t.Errorf("field = %#v, want kind", ty.Fields[0])
 	}
 }
+
+// rowsKeyFields finds one rows declaration's fields by name, failing the
+// test when the declaration or a field is missing.
+func rowsKeyFields(t *testing.T, f *syntax.File, schema string) []syntax.FieldDecl {
+	t.Helper()
+	for _, d := range f.Decls {
+		rd, ok := d.(*syntax.RowsDecl)
+		if !ok || rd.Name != schema {
+			continue
+		}
+		return rd.Fields
+	}
+	t.Fatalf("no rows declaration %q in %#v", schema, f.Decls)
+	return nil
+}
+
+// TestRowsKeyFieldParses pins the natural-key marker's parse face (record-
+// surface arc I1, design-record-surface §4.1): the contextual identifier
+// `key` directly after a field's type marks it `Key: true` — on a one-field
+// schema and alongside other fields — and TWO marked fields still parse, the
+// checker (not the parser) being the marker's authority on the one-key rule.
+func TestRowsKeyFieldParses(t *testing.T) {
+	f, err := syntax.Parse("keys.belay", []byte(`rows Entry {
+  path: String key
+}
+
+rows Multi {
+  path: String key
+  title: String
+  n: Int key
+}
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	entry := rowsKeyFields(t, f, "Entry")
+	if len(entry) != 1 || entry[0].Name != "path" || !entry[0].Key {
+		t.Fatalf("Entry fields = %#v, want path: String key", entry)
+	}
+	multi := rowsKeyFields(t, f, "Multi")
+	if len(multi) != 3 {
+		t.Fatalf("Multi fields = %d, want 3", len(multi))
+	}
+	if !multi[0].Key || multi[1].Key || !multi[2].Key {
+		t.Fatalf("Multi key markers = %v/%v/%v, want true/false/true",
+			multi[0].Key, multi[1].Key, multi[2].Key)
+	}
+}
+
+// TestKeyStaysALegalFieldName pins the marker's loose-form guard: `key` is a
+// contextual identifier, never a reserved word — a field NAMED `key` in the
+// loose same-line form parses exactly as before the marker existed, on one
+// line (comma-separated) and in the bracketed list form. The marker is the
+// ident only when the next token is not the `:` of the field form, so
+// `key: Int` is a field, byte-for-byte the pre-marker behavior.
+func TestKeyStaysALegalFieldName(t *testing.T) {
+	f, err := syntax.Parse("keyname.belay", []byte(`type Holder {
+  a: String, key: Int
+}
+
+rows Entry {
+  name: String, key: Int
+}
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	holder := f.Decls[0].(*syntax.TypeDecl)
+	if holder.Fields[1].Name != "key" || holder.Fields[1].Key {
+		t.Fatalf("Holder field = %#v, want the plain field `key`", holder.Fields[1])
+	}
+	entry := rowsKeyFields(t, f, "Entry")
+	if len(entry) != 2 || entry[1].Name != "key" || entry[1].Key {
+		t.Fatalf("Entry fields = %#v, want name: String + the plain field `key`", entry)
+	}
+}

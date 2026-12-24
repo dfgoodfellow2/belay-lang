@@ -910,3 +910,30 @@ scope Plain(id: Int) for Agent
 		}
 	}
 }
+
+// TestRowsKeyFieldRoundTrip pins the natural-key marker's formatter face
+// (record-surface arc I1, design-record-surface §4.1): a `key`-marked rows
+// field keeps its marker through format — reparse, reformat is the fixed
+// point — and a PLAIN field named `key` gains no marker (the loose same-line
+// form canonicalizes to one field per line, the formatter's standing struct
+// shape; its parse-level byte-for-byte preservation is the syntax layer's
+// pin, TestKeyStaysALegalFieldName there).
+func TestRowsKeyFieldRoundTrip(t *testing.T) {
+	src := `rows Entry {
+  path: String key
+  title: String
+}
+
+rows Holder {
+  name: String
+  key: Int
+}
+`
+	got := formatSource(t, src)
+	if got != src {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, src)
+	}
+	if again := formatSource(t, got); again != got {
+		t.Fatalf("formatter is not a fixed point:\n%s", again)
+	}
+}

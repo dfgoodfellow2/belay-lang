@@ -64,6 +64,11 @@ func (c *checker) checkBodyDecl(x *syntax.BodyDecl, site syntax.DeclSite) {
 	}
 	stack := map[string]bool{x.Name: true}
 	for _, f := range x.Fields {
+		if f.Key {
+			c.add(belayerr.RowKey(site.Line, site.Col, "body", x.Name, f.Name,
+				"the `key` marker is a rows-schema surface (the table's natural key); it has no meaning on a `body` field",
+				"drop the marker — a request body has no natural key, the route's Principal is its identity"))
+		}
 		if f.Name == "" || f.Type == nil {
 			continue
 		}

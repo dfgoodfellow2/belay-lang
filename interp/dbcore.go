@@ -516,6 +516,13 @@ func buildSchemaMeta(schema *construct.RowsSchema, foreignName string) (*dbproto
 		}
 		meta.Fields = append(meta.Fields, dbproto.FieldMeta{Name: name, Type: wire})
 	}
+	// The natural-key surface (record-surface arc I1, §4.1): the declared key
+	// field names ride the declare metadata IN DECLARATION ORDER — the same
+	// order the construct collected them in, so the child's UNIQUE expression
+	// index is derived from exactly what the schema declared. Composite-ready
+	// from day one (single = length 1); the checker is the marker's authority,
+	// so a key name here is a declared field by construction.
+	meta.KeyFields = append(meta.KeyFields, schema.KeyFields...)
 	return meta, nil
 }
 

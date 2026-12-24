@@ -92,10 +92,16 @@ func mergeScopes(dst, other map[string]*ScopeInfo) {
 // has a source spelling yet; the maps exist so the construct table is the one
 // place the flags live when the syntax lands.
 type RowsSchema struct {
-	Name      string
-	Table     string
-	Fields    map[string]Type
-	Order     []string
+	Name   string
+	Table  string
+	Fields map[string]Type
+	Order  []string
+	// KeyFields is the natural-key surface (record-surface arc I1): the
+	// schema's `key`-marked field names, in declaration order. Composite-ready
+	// from day one (the metadata carries the slice; single = length 1), so a
+	// later composite key is a validation relaxation, not a plumbing change.
+	// A keyless schema carries nil.
+	KeyFields []string
 	Secrecy   map[string]bool
 	Queryable map[string]bool
 }
@@ -137,10 +143,19 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 		fields := make(map[string]Type, len(x.Fields))
 		order := make([]string, 0, len(x.Fields))
 		secrecy := map[string]bool{}
+		var keys []string
 		for _, f := range x.Fields {
 			t := FromSyntax(f.Type)
 			fields[f.Name] = t
 			order = append(order, f.Name)
+			// The natural-key surface (record-surface arc I1): a `key`-marked
+			// field's name joins KeyFields in declaration order. The marker's
+			// validity (one key per schema, never Secret, never outside a rows
+			// schema) is the checker's judgment, not the construct's — the
+			// collect stays diagnosis-free by construction.
+			if f.Key {
+				keys = append(keys, f.Name)
+			}
 			// The Secrecy flag is the §9.2.3 field class, decided by the TYPE
 			// (never the name): a field declared `Secret<String>` is a Secret
 			// field the sealed-at-rest layer envelopes individually. The inner
@@ -156,6 +171,7 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 			Table:     strings.ToLower(x.Name),
 			Fields:    fields,
 			Order:     order,
+			KeyFields: keys,
 			Secrecy:   secrecy,
 			Queryable: map[string]bool{},
 		}

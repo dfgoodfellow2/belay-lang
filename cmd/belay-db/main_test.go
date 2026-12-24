@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/belay-lang/belay/authcore"
 	"github.com/belay-lang/belay/internal/dbproto"
@@ -1074,5 +1077,166 @@ func TestTwoTableDeclareAndCRUD(t *testing.T) {
 		if !resp.OK || !resp.Found {
 			t.Fatalf("post-refusal %s row_for = %+v, want OK (the refusal consumed nothing)", tc.table, resp)
 		}
+	}
+}
+
+// keyedEntryMeta is the declare payload for the keyed-table pins (record-
+// surface arc I1, §4.1): the entry surface with its natural key `path` — the
+// key fields ride the declare channel exactly as buildSchemaMeta renders
+// them, in declaration order.
+func keyedEntryMeta() *dbproto.SchemaMeta {
+	return &dbproto.SchemaMeta{
+		Table: "entry",
+		Fields: []dbproto.FieldMeta{
+			{Name: "path", Type: "String"},
+			{Name: "n", Type: "Int"},
+		},
+		KeyFields: []string{"path"},
+	}
+}
+
+// TestKeyedDeclareCreatesUniqueIndex pins the child's DDL derivation
+// (record-surface arc I1, §4.2): a keyed declare creates the UNIQUE
+// EXPRESSION index over the key extraction — `json_extract(fields, '$.path')`
+// — alongside the table, idempotently, and the declare response's SQL
+// diagnostic names it. The index is verified in the STORE (sqlite_master),
+// not just in the diagnostic string: the derivation the child executed is
+// what the file carries.
+func TestKeyedDeclareCreatesUniqueIndex(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	p := startTestDB(t, bin, dbPath) // plain mode: the keyed declare is legal
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK (stderr %q)", resp, p.stderr.String())
+	}
+	p.stop(t)
+
+	// The diagnostic names the derivation:
+	if !strings.Contains(tableAndIndexDDL("entry", []string{"path"}), `CREATE UNIQUE INDEX IF NOT EXISTS "ukey:entry.path" ON entry (json_extract(fields, '$.path'))`) {
+		t.Fatalf("tableAndIndexDDL = %q, want the UNIQUE expression index", tableAndIndexDDL("entry", []string{"path"}))
+	}
+
+	// ...and the store carries it: sqlite_master holds the index over the
+	// key extraction (opened directly — the file is the evidence).
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var name, indexSQL string
+	if err := db.QueryRow(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'ukey:entry.path'`).Scan(&name, &indexSQL); err != nil {
+		t.Fatalf("sqlite_master missing the key index: %v", err)
+	}
+	if !strings.Contains(indexSQL, "json_extract(fields, '$.path')") {
+		t.Fatalf("stored index sql = %q, want the key extraction expression", indexSQL)
+	}
+}
+
+// TestKeyedDeclareDuplicateInsertRefused pins the duplicate-key story
+// (record-surface arc I1, §4.5): the second insert of the same key value
+// fires the UNIQUE expression index, and the child answers the SHARED dbproto
+// text naming the record — never the driver's raw constraint error (the
+// parity harness compares `error` byte for byte). The refusal consumed
+// nothing: a different key value inserts, and the original row survives.
+func TestKeyedDeclareDuplicateInsertRefused(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDB(t, bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	defer p.stop(t)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()}); !resp.OK {
+		t.Fatalf("keyed declare = %+v, want OK", resp)
+	}
+	write := &dbproto.Scope{Kind: "owner", Owner: "s1", Write: true}
+	first := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(1)}})
+	if !first.OK || first.Denied || first.Row == nil {
+		t.Fatalf("first insert = %+v, want OK stamped row", first)
+	}
+	dup := p.send(t, dbproto.Request{ID: 3, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/a"), "n": dbproto.NewInt(2)}})
+	if dup.OK || dup.Error != dbproto.ErrorDuplicateKey("entry", "path", "/a") {
+		t.Fatalf("duplicate insert = %+v, want the byte-exact shared duplicate-key refusal %q", dup, dbproto.ErrorDuplicateKey("entry", "path", "/a"))
+	}
+	// A different key value inserts, and the original row is untouched.
+	second := p.send(t, dbproto.Request{ID: 4, Op: dbproto.OpInsertFor, Table: "entry", Scope: write,
+		Row: map[string]dbproto.Value{"path": dbproto.NewString("/b"), "n": dbproto.NewInt(3)}})
+	if !second.OK || second.Denied || second.Row == nil {
+		t.Fatalf("non-duplicate insert = %+v, want OK stamped row", second)
+	}
+	read := p.send(t, dbproto.Request{ID: 5, Op: dbproto.OpRowFor, Table: "entry", Scope: &dbproto.Scope{Kind: "owner", Owner: "s1"}, RowID: 1})
+	n := read.Row.Fields["n"]
+	if !read.OK || !read.Found || read.Row == nil || n.I == nil || *n.I != 1 {
+		t.Fatalf("original row read-back = %+v, want the first insert's n=1 (the duplicate consumed nothing)", read)
+	}
+}
+
+// TestKeylessDeclareStaysPreArcShape pins the no-regression face (record-
+// surface arc I1): a keyless declare derives NOTHING — the response's SQL
+// diagnostic is byte-identically the pre-arc table DDL (no index line), and
+// the store carries no ukey:* index. Empty KeyFields is the pre-arc shape,
+// byte-identically, on the wire and in the file.
+func TestKeylessDeclareStaysPreArcShape(t *testing.T) {
+	bin := buildBelayDB(t)
+	dbPath := filepath.Join(t.TempDir(), "app.sqlite")
+	p := startTestDB(t, bin, dbPath)
+	if resp := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: demoSchemaMeta()}); !resp.OK {
+		t.Fatalf("keyless declare = %+v, want OK", resp)
+	}
+	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpClose}); !resp.OK {
+		t.Fatalf("close = %+v", resp)
+	}
+	_ = p.stdin.Close()
+	if err := p.cmd.Wait(); err != nil {
+		t.Fatalf("wait: %v (stderr %q)", err, p.stderr.String())
+	}
+	if strings.Contains(createTableSQL(demoTable), "UNIQUE") {
+		t.Fatalf("keyless DDL = %q, want byte-identically the pre-arc table DDL (no index)", createTableSQL(demoTable))
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(name, "ukey:") {
+			t.Fatalf("keyless table carries the index %q — empty KeyFields must derive nothing", name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestKeyedDeclareSealedBlobRefused pins the fail-closed seal rule (record-
+// surface arc I1): a keyed declare into the SEALED mode (the whole fields
+// blob is ciphertext per row) is refused with the byte-exact
+// ErrorKeyFieldSealedBlob text — every extraction would answer NULL and the
+// key would silently stop being a key. The refusal fires BEFORE the registry
+// take, so the name stays unconsumed: the keyless re-declare answers OK.
+func TestKeyedDeclareSealedBlobRefused(t *testing.T) {
+	bin := buildBelayDB(t)
+	p := startTestDBEnv(t, bin, filepath.Join(t.TempDir(), "app.sqlite"),
+		[]string{"BELAY_DB_SEAL_KEY=" + sealKey(1, 0x11)}) // sealed mode: Blob = true
+	defer p.stop(t)
+	refused := p.send(t, dbproto.Request{ID: 1, Op: dbproto.OpDeclare, Schema: keyedEntryMeta()})
+	if refused.OK || refused.Error != dbproto.ErrorKeyFieldSealedBlob("entry", "path") {
+		t.Fatalf("keyed declare under the sealed mode = %+v, want the byte-exact sealed-blob refusal %q", refused, dbproto.ErrorKeyFieldSealedBlob("entry", "path"))
+	}
+	// The name was never taken: the keyless declare of the same table
+	// registers (the refusal consumed nothing).
+	keyless := &dbproto.SchemaMeta{
+		Table:  "entry",
+		Fields: []dbproto.FieldMeta{{Name: "path", Type: "String"}, {Name: "n", Type: "Int"}},
+	}
+	if resp := p.send(t, dbproto.Request{ID: 2, Op: dbproto.OpDeclare, Schema: keyless}); !resp.OK {
+		t.Fatalf("keyless re-declare = %+v, want OK (the refusal consumed nothing)", resp)
 	}
 }

@@ -1055,4 +1055,89 @@ func TestParityMatrix(t *testing.T) {
 			{ID: 17, Op: dbproto.OpRowFor, Table: "salaries", Scope: read, RowID: 1},
 		})
 	})
+
+	// keyed_declare pins the natural-key surface's parity face (record-surface
+	// arc I1, design-record-surface §4.2/§4.5): a declare carrying KeyFields
+	// and the keyed-table insert path answer byte-identically on BOTH
+	// dialects. Three facts, each its own compared pair:
+	//
+	//  1. The seal rule (the shared ErrorKeyFieldSealedBlob refusal): under
+	//     the sealed default the key's UNIQUE expression index extracts from
+	//     the PLAINTEXT fields blob — every extraction would read ciphertext,
+	//     answer NULL, and the key would silently stop being a key — so a
+	//     keyed declare is refused fail-closed, before the registry take, and
+	//     the refused declare registers NOTHING (the keyless re-declare
+	//     answers). The fields-only mode (`plain` plus the seal key) is the
+	//     legal posture: the key field — never a Secret field, the checker
+	//     refuses that — stays plaintext inside the blob and the index reads
+	//     exactly what the record carries.
+	//  2. The keyed declare itself, in fields-only mode: the table plus its
+	//     UNIQUE expression index are created identically (`sql` is the one
+	//     dialect-specific field, deleted before compare), and the empty
+	//     keyed store answers identically.
+	//  3. The duplicate refusal (the shared ErrorDuplicateKey text):
+	//     insert_for inserts only, so a record whose key value a row already
+	//     carries fires the child's UNIQUE expression index — and the child
+	//     answers THIS shared text, never the driver's dialect error (sqlite
+	//     and pg's raw constraint texts could never match). The refusal
+	//     inserts NOTHING: the count is unchanged after it, and the next
+	//     distinct key inserts normally.
+	t.Run("keyed_declare", func(t *testing.T) {
+		keyedSchema := func(table string) *dbproto.SchemaMeta {
+			return &dbproto.SchemaMeta{
+				Table: table,
+				Fields: []dbproto.FieldMeta{
+					{Name: "path", Type: "String"},
+					{Name: "note", Type: "Int"},
+				},
+				KeyFields: []string{"path"},
+			}
+		}
+		scope := func(owner string, write bool) *dbproto.Scope {
+			return &dbproto.Scope{Kind: "owner", Owner: owner, Table: "ledger", Write: write}
+		}
+
+		// Pair A — the SEALED default (localPairEnv carries the seal key and
+		// no BELAY_DB_SEAL override, so the blob is sealed): the keyed
+		// declare is the byte-identical sealed-blob refusal, and the refused
+		// name stays unconsumed — the keyless re-declare answers identically
+		// (the same unconsumed-name pin the secret_field keyless cell holds).
+		childDSN := paritySchema(t, dsn, "keyed", "sealed")
+		sq, pgc := startParityPair(t, sqliteBin, pgBin, childDSN, nil, localPairEnv()...)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: keyedSchema("ledger")}, // the sealed-blob refusal
+			{ID: 2, Op: dbproto.OpDeclare, Schema: &dbproto.SchemaMeta{
+				Table:  "ledger",
+				Fields: []dbproto.FieldMeta{{Name: "path", Type: "String"}},
+			}}, // keyless re-declare: the refusal registered nothing
+		})
+		sq.stop(t)
+		pgc.stop(t)
+
+		// Pair B — the fields-only mode: the keyed declare, an insert, the
+		// read-back, the duplicate-key refusal, and proof the refusal
+		// consumed nothing. `sql` rides the declare and insert responses and
+		// is deleted before compare (the harness's one legitimate dialect
+		// field); the refusal texts are compared BYTE for BYTE.
+		childDSN = paritySchema(t, dsn, "keyed", "fieldsonly")
+		sq, pgc = startParityPair(t, sqliteBin, pgBin, childDSN, nil,
+			"BELAY_DB_TIER=local", "BELAY_DB_SEAL=plain", "BELAY_DB_SEAL_KEY="+paritySealKey())
+		defer sq.stop(t)
+		defer pgc.stop(t)
+		driveParity(t, sq, pgc, []dbproto.Request{
+			{ID: 1, Op: dbproto.OpDeclare, Schema: keyedSchema("ledger")}, // OK: table + UNIQUE index
+			{ID: 2, Op: dbproto.OpInsertFor, Table: "ledger", Scope: scope("s1", true),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("alpha"), "note": dbproto.NewInt(1)}},
+			{ID: 3, Op: dbproto.OpRowFor, Table: "ledger", Scope: scope("s1", false), RowID: 1}, // the read-back
+			// THE DUPLICATE: the same key value again — the shared
+			// ErrorDuplicateKey text names the record, identical on both.
+			{ID: 4, Op: dbproto.OpInsertFor, Table: "ledger", Scope: scope("s1", true),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("alpha"), "note": dbproto.NewInt(2)}},
+			{ID: 5, Op: dbproto.OpCountFor, Table: "ledger", Scope: scope("s1", false)}, // still 1
+			// A distinct key inserts normally after the refusal.
+			{ID: 6, Op: dbproto.OpInsertFor, Table: "ledger", Scope: scope("s1", true),
+				Row: map[string]dbproto.Value{"path": dbproto.NewString("beta"), "note": dbproto.NewInt(3)}},
+			{ID: 7, Op: dbproto.OpCountFor, Table: "ledger", Scope: scope("s1", false)}, // 2
+		})
+	})
 }

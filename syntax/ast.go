@@ -214,9 +214,16 @@ type TypeDecl struct {
 
 // FieldDecl is one struct field. Taint marks a tainted field: reading it
 // yields Tainted<Type>. Claim is nil when the field carries no invariant.
+// Key marks the record-surface arc's natural-key field (I1): a field the
+// table's rows schema declares `name: Type key`. The marker is only
+// meaningful on a rows schema — a `type`/`body` field carrying it is refused
+// by the checker — and the checker is the marker's authority: at most one key
+// per schema, never on a Secret field (the key is the record's public
+// identity), and implicitly required (the identity cannot be absent).
 type FieldDecl struct {
 	Name  string
 	Taint bool
+	Key   bool
 	Type  *Type
 	Claim Expr
 }
@@ -244,6 +251,16 @@ type BodyDecl struct {
 //	  name: String
 //	  amount: Int
 //	}
+//
+// A field may be marked the table's natural key (record-surface arc I1):
+//
+//	rows Entry {
+//	  path: String key
+//	}
+//
+// — at most one key field per schema (the checker is the authority; the
+// metadata carries `KeyFields` composite-ready from day one, so a later
+// composite key is a validation relaxation, not a plumbing change).
 //
 // A rows schema is deliberately NOT a `type`: it describes the opaque `Row` the
 // data foreign returns, so it has no constructors and no values of its own. It

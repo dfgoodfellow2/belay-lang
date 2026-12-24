@@ -223,7 +223,9 @@ func TestRunLoopRefusalsBeforeSQL(t *testing.T) {
 	// the table its frames address — no SQL runs (nil pool), but the selector
 	// must resolve before any op is answered, refusals included.
 	dp := dataPlane{tables: newTableSet()}
-	dp.tables.declare("students", nil)
+	// Keyless: the natural-key set rides the declare too (record-surface arc
+	// I1) — a keyless table's keys entry is nil, the pre-arc shape.
+	dp.tables.declare("students", nil, nil)
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
 		// nil pool: anything that reached SQL would panic; the gates must fire
@@ -328,6 +330,34 @@ func TestTableDDL(t *testing.T) {
 	}
 	if !strings.Contains(createdAtColumnSQL(demoTable), "ADD COLUMN IF NOT EXISTS created_at") {
 		t.Fatalf("createdAtColumnSQL(demoTable) = %q, want the idempotent column add", createdAtColumnSQL(demoTable))
+	}
+
+	// The natural key's UNIQUE expression index (record-surface arc I1, §4.2):
+	// the key lives INSIDE the JSONB fields blob (no per-field columns), so
+	// the uniqueness is an EXPRESSION index over `(fields->>'<key>')` — never
+	// a column constraint. The name is quoted and dotted
+	// (`ukey:<table>.<key>`), the derivation walks KeyFields in declaration
+	// order (composite-ready — the join is over however many entries ride),
+	// and EMPTY keys derive nothing, byte-identically with the pre-arc DDL.
+	idx := uniqueKeyIndexSQL("students", []string{"path"})
+	if want := `CREATE UNIQUE INDEX IF NOT EXISTS "ukey:students.path" ON students ((fields->>'path'))`; idx != want {
+		t.Fatalf("uniqueKeyIndexSQL = %q, want %q", idx, want)
+	}
+	if got := uniqueKeyIndexSQL("students", []string{"a", "b"}); got != `CREATE UNIQUE INDEX IF NOT EXISTS "ukey:students.a.b" ON students ((fields->>'a'), (fields->>'b'))` {
+		t.Fatalf("composite uniqueKeyIndexSQL = %q, want the parenthesized extraction join in declaration order", got)
+	}
+	if got := uniqueKeyIndexSQL("students", nil); got != "" {
+		t.Fatalf("keyless uniqueKeyIndexSQL = %q, want the empty derivation (the pre-arc shape)", got)
+	}
+	// The declare response's SQL diagnostic: the table and, for a keyed
+	// table, its index — the full deterministic DDL the declare executed
+	// (the `sql` field is the one dialect-specific field; the parity harness
+	// deletes it before compare).
+	if got := tableAndIndexDDL("students", nil); got != createTableSQL("students") {
+		t.Fatalf("keyless tableAndIndexDDL = %q, want byte-identically the pre-arc table DDL", got)
+	}
+	if got := tableAndIndexDDL("students", []string{"path"}); !strings.Contains(got, "CREATE UNIQUE INDEX") || !strings.HasPrefix(got, createTableSQL("students")) {
+		t.Fatalf("keyed tableAndIndexDDL = %q, want the table DDL plus the index line", got)
 	}
 }
 
@@ -860,8 +890,8 @@ func TestTwoTableRegistryFace(t *testing.T) {
 	// registry state); a nil pool is safe because every frame below is
 	// refused before SQL.
 	dp := dataPlane{tables: newTableSet()}
-	dp.tables.declare("notes", nil)
-	dp.tables.declare("salaries", nil)
+	dp.tables.declare("notes", nil, nil)
+	dp.tables.declare("salaries", nil, nil)
 	respond := func(req dbproto.Request) dbproto.Response {
 		seen = append(seen, req)
 		return dispatch(context.Background(), nil, req, dp)
