@@ -479,7 +479,7 @@ pack SQL itself; §5 is the recorded contract the future arc executes against.
 | # | increment | what it lands | pin surfaces (the budget) |
 | --- | --- | --- | --- |
 | I1 | natural keys — plumb composite, ship single | `key` on one field; `KeyFields []string` through syntax→construct→check→declare; the child's UNIQUE expression index from metadata | the declare-channel golden (KeyFields on the wire), the checker single-key/secret-key refusals, the child DDL test (both children), the parity declare cell |
-| I2 | keyed mutation — native-atomic upsert + keyed delete | `upsert_for` (ON CONFLICT, replace) + `delete_for_key`; scoped-keyed-verbs (scopeWhere on both) | the child upsert/delete tests (both children, the ON CONFLICT SQL), the scoped-keyed-verb pin (an owner's key answering denied against another owner's row), the parity keyed cells |
+| I2 | keyed mutation — native-atomic upsert + keyed delete + the keyed read | `upsert_for` (ON CONFLICT, replace) + `delete_for_key` + `row_for_key` (the owner's flag ruling joins the read to the family); scoped-keyed-verbs (scopeWhere on all three) | the child upsert/delete/read tests (both children, the ON CONFLICT SQL), the scoped-keyed-verb pin (an owner's key answering denied against another owner's row), the parity keyed cells |
 | I3 | bulk — collections on the verbs + the chunked transaction | `insert_for(p, [r…])`; `Rows`/`Batch`/`Final` on the wire; the child's per-call tx; the parent's measured chunking + round-trip lock | the bulk round-trip test, the all-or-nothing rollback test (names the record), the cross-frame tx test, the frame-cap test (a chunk never exceeds 1 MiB) |
 | I4 | nullable — `?` + has-guards | `String?` syntax; required-vs-optional in the record constructor; `row.has(.field)` guard + the proven field access; aggregate skip | the nullable record fixtures, the has-guard pass/refuse fixtures, the aggregate-skip fixture, the no-echo-with-has-guards fixture (Secret × nullable) |
 | I5 | the pack-SQL seam — plumb, don't program | the raw-transport route named in the routing policy seam + the §5 contract in the docs | the routing-policy seam comment/test-double (a raw-transport route name is accepted), the db block's honest-limits mirror |
@@ -494,27 +494,27 @@ LANDS alone (discipline §parallel-file-etiquette). Pause points: after I2 (the
 keyed surface is user-visible), after I4 (the record surface is complete), never
 mid-increment.
 
-## §7 Open questions (genuine, for the owner before I1)
+## §7 The four flags — resolved by the owner (2026-12-24), recorded
 
-1. **Keyed read — in or out?** R11 needs upsert + keyed delete; a *keyed read*
-   (`row_for_key`) is NOT ruled. The rebuild pattern (upsert-every-file +
-   delete-missing) may never need it; a lookup-heavy consumer would. **Owner
-   call: ship keyed read in this arc (a third keyed verb, same scoped rule), or
-   name it future?** The plan below assumes **not** (upsert + delete_for_key
-   only), so keyed read is a one-increment rider if the owner wants it.
-2. **`upsert_for` on a keyless table** — the plan refuses at check (needs a key
-   to conflict on). If the owner wants keyless upsert to mean "insert always"
-   (a non-idempotent insert), that is a different verb and a different refusal;
-   the plan refuses rather than guesses.
-3. **The `has` spelling** — `row.has(.title)` is the plan's spelling (the
-   field-atom form). If the owner prefers `row.has("title")` or a `has` builtin,
-   it is a one-line spelling change; the checker's guard machinery is identical
-   either way.
-4. **Nullable × the declare channel** — the plan reserves `Nullable
-   map[string]bool` on `SchemaMeta` but the child does not *consume* it (JSONB
-   needs no column change). If the owner wants the flag consumed now (e.g. the
-   child refusing a non-nullable field that arrives absent), that is a small
-   child-side addition; the plan reserves, not consumes.
+> Each was an open question before I1; the owner's rulings are recorded here
+> verbatim-in-intent and the affected sections above carry them. The plan
+> below (§9) is amended accordingly.
+
+1. **Keyed read — IN.** `row_for_key(p, key)` joins the keyed-mutation surface:
+   the READ completes the keyed family (upsert + delete_for_key alone would
+   leave a keyed WRITE-only surface — the family-completeness rule the
+   collection family taught). It rides I2's plan (§9.2 amended): the op on the
+   wire, the scoped RowStore/ScratchDB read, the verb signature (key arg typed
+   to the key field's type; the same scopeWhere belt), the child handlers, the
+   parity cells. Scoped like every keyed verb (§4.4); absent key answers the
+   same denial shape as a scoped miss (never an existence oracle).
+2. **`upsert_for` on a keyless table — refuses at check** (the plan's
+   assumption confirmed; §4.3's "never a silent insert" stands).
+3. **The has-guard spelling — `row.has(.field)`** (the field-atom form
+   confirmed; §3.5 stands unchanged).
+4. **Nullable on the declare channel — reserved, not consumed** (confirmed;
+   §3.4's reserve-the-bit-now pattern stands — `Nullable map[string]bool` rides
+   `SchemaMeta`, the child does not consume it yet).
 
 ## §8 Sanity
 
@@ -607,48 +607,62 @@ legal identifier — caught by the existing `TenancyFields`/`ValidIdentifier`
 gates at declare; (c) the formatter drops the `key` suffix — caught by the fmt
 round-trip pin.
 
-### 9.2 I2 — keyed mutation: native-atomic upsert + keyed delete
+### 9.2 I2 — keyed mutation: native-atomic upsert + keyed delete + the keyed read
+
+> **Amended (the owner's flag ruling 1):** the keyed read `row_for_key` joins
+> I2 — the READ completes the keyed family. Every line below that said
+> "upsert + delete_for_key" now means all three keyed verbs; the added files
+> are named inline.
 
 **Files (exact, verified at `98149f8`):**
 
-- `internal/dbproto/dbproto.go:234-259` — two new ops `OpUpsertFor = "upsert_for"`
-  and `OpDeleteForKey = "delete_for_key"`; `Request` gains `Key map[string]Value
+- `internal/dbproto/dbproto.go:234-259` — three new ops `OpUpsertFor = "upsert_for"`, `OpDeleteForKey = "delete_for_key"`, and `OpRowForKey = "row_for_key"`; `Request` gains `Key map[string]Value
   \`json:"key,omitempty"\`` (the key value(s), a single-field map for the
   single-key form) — the key rides as a tagged value, not a string, so a typed
   key cannot be confused with SQL text.
 - `interp/rowstore.go:45-103` — `RowStore` gains `UpsertFor(table, sv, nowMillis,
-  row) (*RowValue, bool)` (replace-all, scoped) and `DeleteForKey(table, sv,
-  nowMillis, key *RowValue) bool` (scoped); both documented with the same
-  denial contract as `InsertFor`/`DeleteFor`.
-- `interp/scratchdb.go` — the two new methods on the deterministic backend
-  (in-memory, key extraction from the row's fields, replace-all, scoped).
-- `interp/dbcore.go:895-990` — `dbForeignStore.UpsertFor`/`DeleteForKey` (the
-  `OpUpsertFor`/`OpDeleteForKey` builders, mirroring `UpdateFor`/`DeleteFor`);
-  `dbcore.go:167` (the scoped-op dispatch) admits the two ops.
-- `interp/gym.go:858` (`dbScopedVerbs`) + the `callDb` switch (1296–1374) — two
-  new cases `upsert_for` (row arg, keyed by the declared key field) and
-  `delete_for_key` (key arg); the table resolves via the row's `Table` tag
-  (`gym.go:1335-1344`) exactly as `insert_for`.
-- `check/` — the two verb signatures: `upsert_for(p: Principal<R, Write>, row:
-  Row) -> Result<Row, DbError>` and `delete_for_key(p: Principal<R, Write>, key:
-  K) -> Result<Unit, DbError>` where `K` is the declared key field's type; a
-  `upsert_for` on a table with NO `KeyFields` is a check refusal (`E_TYPE`
-  naming the missing key); a `delete_for_key`'s key argument is type-checked
-  against the key field's type.
+  row) (*RowValue, bool)` (replace-all, scoped), `DeleteForKey(table, sv,
+  nowMillis, key *RowValue) bool` (scoped), and `RowForKey(table, sv, key
+  *RowValue) (*RowValue, bool)` (scoped — the read sibling, same denial
+  contract); all documented with the same denial contract as
+  `InsertFor`/`DeleteFor`.
+- `interp/scratchdb.go` — the three new methods on the deterministic backend
+  (in-memory, key extraction from the row's fields, replace-all, scoped; the
+  keyed read returns the row or the scoped miss).
+- `interp/dbcore.go:895-990` — `dbForeignStore.UpsertFor`/`DeleteForKey`/
+  `RowForKey` (the `OpUpsertFor`/`OpDeleteForKey`/`OpRowForKey` builders,
+  mirroring `UpdateFor`/`DeleteFor`); `dbcore.go:167` (the scoped-op dispatch)
+  admits the three ops.
+- `interp/gym.go:858` (`dbScopedVerbs`) + the `callDb` switch (1296–1374) —
+  three new cases: `upsert_for` (row arg, keyed by the declared key field),
+  `delete_for_key` (key arg), and `row_for_key` (key arg → the Row or the
+  scoped miss); the table resolves via the row's `Table` tag
+  (`gym.go:1335-1344`) exactly as `insert_for` (the keyed read resolves via the
+  declared table's key field type).
+- `check/` — the three verb signatures: `upsert_for(p: Principal<R, Write>, row:
+  Row) -> Result<Row, DbError>`, `delete_for_key(p: Principal<R, Write>, key:
+  K) -> Result<Unit, DbError>`, and `row_for_key(p: Principal<R, Read>, key: K)
+  -> Result<Row, DbError>` where `K` is the declared key field's type; a
+  `upsert_for`/`row_for_key`/`delete_for_key` on a table with NO `KeyFields`
+  is a check refusal (`E_TYPE` naming the missing key); the key arguments are
+  type-checked against the key field's type.
 - `cmd/belay-db/main.go:1051-1110` (`insertFor`) + the sibling `cmd/belay-db-pg/main.go`
   — `upsertFor` (the `INSERT … ON CONFLICT (<key-expr>) DO UPDATE SET fields =
-  excluded.fields`, then the scope-belt read-back) and `deleteForKey` (`DELETE …
-  WHERE <key-expr> = ? AND <scopeWhere>`), both applying `scopeWhere` (§4.4).
+  excluded.fields`, then the scope-belt read-back), `deleteForKey` (`DELETE …
+  WHERE <key-expr> = ? AND <scopeWhere>`), and `rowForKey` (`SELECT … WHERE
+  <key-expr> = ? AND <scopeWhere>` — the same scope belt; absent key answers
+  the same denial shape as `delete_for` on an absent id), all applying
+  `scopeWhere` (§4.4).
 - `cmd/belay-db/main_test.go`, `cmd/belay-db-pg/main_test.go`,
   `cmd/belay-db-pg/parity_test.go` — upsert-insert, upsert-replace (a field
-  dropped by the source is dropped from the record), delete-by-key, and the
-  scoped-keyed-verb pin (an owner's key answering `denied` against another
-  owner's row).
+  dropped by the source is dropped from the record), delete-by-key,
+  row-for-key (hit + the scoped miss), and the scoped-keyed-verb pin (an
+  owner's key answering `denied` against another owner's row).
 
 **Gates:** full suite; `go run ./cmd/belay test` (172/172 — I2 adds no fixture;
   the keyed verbs pin at the unit + parity surface first).
 
-**Commit:** `db: native-atomic upsert and keyed delete — ON CONFLICT replace-all, delete_for_key, keyed verbs scoped like every verb`
+**Commit:** `db: native-atomic upsert, keyed delete, keyed read — ON CONFLICT replace-all, delete_for_key, row_for_key, keyed verbs scoped like every verb`
 
 **Risk register:** (a) the check-then-act race sneaking back — caught by a
   concurrent-upsert child test asserting the ON CONFLICT path (not a SELECT-
@@ -823,7 +837,8 @@ round-trip pin.
 - **Keyed:** `field: String key` declares; `KeyFields` rides the declare channel
   (single = length 1); the child's DDL carries the UNIQUE expression index;
   `upsert_for` is native-atomic replace (ON CONFLICT); `delete_for_key` deletes
-  by key; both scoped like every verb.
+  by key; `row_for_key` reads by key (the owner's flag ruling); all scoped
+  like every verb.
 - **The seam:** §5 records the why + the four dangers prominently; the routing
   policy names the raw-transport route; nothing is programmed.
 - **The C-tier boundary:** recorded — these surfaces are interpreter-first; the
