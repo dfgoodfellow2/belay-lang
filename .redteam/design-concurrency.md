@@ -1380,3 +1380,5 @@ per the owner's ruling; every §0.5 STILL-BINDING row is consistent with the
 rulings and the shape (the C-tier deferrals and the parity contract are
 explicitly untouched by §5.5 — it is a parent-side abstraction, §5.5(f)).
 The arc is decision-complete (§8) and unscheduled (sequencing, §0.5 item 9).
+
+UPDATE (2026-12-23): the arc was scheduled and BUILT after this pass — see §9.

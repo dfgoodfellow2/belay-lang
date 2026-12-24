@@ -166,7 +166,7 @@ func landingContent(gate snippetGateResult) *landing {
 			{
 				Surface: `<code>serve</code>`,
 				State:   `[today]`,
-				Limit:   `Routes, in-memory sessions, and transport config; C-3 compiles it to one Landlock-confined C binary. Deployment is loopback-only, and the compiled tier has no mapped-db live loop.`,
+				Limit:   `Routes, in-memory sessions, and transport config; route bodies run CONCURRENTLY behind the admission gate — <code>--max-in-flight</code>, default 64 (<code>0</code> is the operator's explicit unbounded opt-out) — with the program-identity property pinned under <code>-race</code> (each response equals its serial twin). The honest ceilings: db throughput stays one child round-trip at a time (the single-writer child-set — one child = one SQLite writer; the writer pool is the named I8 rider), the compiled tier stays serialized, and a mapped-db live loop is refused. C-3 compiles it to one Landlock-confined C binary. Deployment is loopback-only.`,
 			},
 			{
 				Surface: `Net capability`,

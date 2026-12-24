@@ -7,15 +7,16 @@
 > records the `--admin` decision (trust-arc Q16), and gives the deployment the
 > checklist that makes "scoped reads" true for an untrusted local process.
 > **TR-3 lands the attested tier alongside local**: with `--deployment ci|shared`
-> the interpreter sends a MAC'd `scope/v2` claim (wire v2), the foreign verifies
+> the interpreter sends a MAC'd `scope/v3` claim (wire v3), the foreign verifies
 > it with a supervisor-provisioned key and stamps liveness with its own clock,
 > and a v1/unkeyed claim is refused. `local` stays keyless and exactly as before.
 > **The storage-generalization arc bumped the claim generation in lockstep with
 > the wire (the atomic rename, §8.4/§11.3):** the claim's `org` field (org
 > tenancy beside `owner`), the `Org` Kind spelling, and the MAC-bound `table`
-> selector all changed the canonical bytes, so the claim domain is `scope/v2` —
-> a claim minted under `scope/v1` cannot verify, and an old-spelling Kind fails
-> claim construction; both are loud refusals, never a reinterpretation.
+> selector all changed the canonical bytes, so the claim domain is `scope/v3` —
+> a claim minted under an earlier generation (`scope/v1`, `scope/v2`) cannot
+> verify, and an old-spelling Kind fails claim construction; both are loud
+> refusals, never a reinterpretation.
 > **TR-4 signs the grant**: `BELAY_GRANTS` carries a `grant/v1` MAC verified by
 > the checker; an unsigned token is local-only, and a forged/expired/wrong-key
 > token is absent.
@@ -116,7 +117,7 @@ overrides that print a loud mismatch warning when they contradict the world.
 
 ```text
   data tier: trusted-consumer local (world local: declared local; unattested v1; keyless) — the file is the boundary
-  data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v2 MAC verified, foreign clock authoritative)
+  data tier: attested (world apsis: declared shared; key: supervisor-fd; tier shared; scope/v3 MAC verified, foreign clock authoritative)
 ```
 
 The operator therefore always sees which boundary is in force, where the tier
@@ -171,13 +172,13 @@ truth).
 | malformed, forged, or expired token; policy-file matter | `E_POLICY` |
 | bad/garbled scope claim at the foreign | `E_SCOPE` |
 
-## The attested tier (TR-3, wire v2)
+## The attested tier (TR-3, wire v3)
 
-Declaring `ci` or `shared` switches the scoped wire to v2:
+Declaring `ci` or `shared` switches the scoped wire to v3:
 
-- The interpreter signs a `scope/v2` claim (`kind`, `owner`, `org`, `table`,
+- The interpreter signs a `scope/v3` claim (`kind`, `owner`, `org`, `table`,
   `write`, `expires_at`, `scope_id`) with the TR-2 key and sends it with
-  `version: 2` and a `mac`. **No `now` is on the wire.**
+  `version: 3` and a `mac`. **No `now` is on the wire.**
 - **Org tenancy rides the claim (the storage-generalization rename).** The
   claim carries `org` beside `owner` — the tenancy columns are
   `id`/`owner`/`org`/`created_at` on every table, and an `Org`-kind claim
@@ -185,7 +186,7 @@ Declaring `ci` or `shared` switches the scoped wire to v2:
   the org exactly as it covers the owner, so a cross-tenant `org` cannot be
   asserted by a pipe consumer any more than an `owner` can.
 - **The table selector is MAC-bound (risk register (b), made structural).** A
-  v2 claim is minted for ONE declared table and the selector is INSIDE the MAC
+  v3 claim is minted for ONE declared table and the selector is INSIDE the MAC
   input: the child rebuilds the verified claim with exactly the request's
   `Table` before building any predicate. Replaying the same token against
   another table — declared or not — fails verification before any SQL; a token
@@ -198,7 +199,7 @@ Declaring `ci` or `shared` switches the scoped wire to v2:
 - **The foreign's clock is authoritative**: `expires_at` is compared against the
   foreign's own clock (a test-only `--clock-ms` pins it at process start; a
   caller can never supply it per request).
-- A v2 claim carrying a caller `now` is refused, so `now:0` resurrection is
+- A v3 claim carrying a caller `now` is refused, so `now:0` resurrection is
   structurally absent. A v1 claim is refused outside `local` (`E_SCOPE`).
 - Raw `row`/`rows`/`count` are **absent** from the attested wire even with
   `--admin`: the admin switch is a local trusted-consumer configuration, not
@@ -210,8 +211,8 @@ Declaring `ci` or `shared` switches the scoped wire to v2:
 The second-consumer proofs live in `cmd/belay-db/main_test.go`
 (`TestAttestedScopeVerification`, `TestAttestedNoKeyFailsClosed`,
 `TestLocalKeylessV1`) and `interp/dbcore_test.go`
-(`TestSQLiteAttestedScope`): an asserted `Admin`/wrong-key claim, a v2 with a
-caller clock, and a v1 claim in `shared` are all refused; the valid v2 claim
+(`TestSQLiteAttestedScope`): an asserted `Admin`/wrong-key claim, a claim with a
+caller clock, and a v1 claim in `shared` are all refused; the valid v3 claim
 reads exactly the scoped rows.
 
 ## The signed grant (TR-4)
@@ -320,8 +321,8 @@ the unkeyed raw surface, not a universal claim that the data is safe.
 ## The attestation status (TR-4 landed)
 
 TR-3 attached the audited primitive to the data wire: a canonical scope claim,
-HMAC-SHA256 with `scope/v2` domain separation, a key from a supervisor fd or a
-read-only secret mount, a foreign-authoritative clock (`now` leaves the v2
+HMAC-SHA256 with `scope/v3` domain separation, a key from a supervisor fd or a
+read-only secret mount, a foreign-authoritative clock (`now` leaves the v3
 wire), and the downgrade rule (v1 only in a declared `local` tier). In the
 attested tier the raw `row`/`rows`/`count` surface is absent.
 
@@ -351,7 +352,7 @@ document-and-confine; attested tiers = verified claims.**
   Tests: `cmd/belay/tr5_test.go`, `check/grants_signed_test.go`,
   `interp/dbcore_test.go`, `cmd/belay-db/main_test.go`.
 - **The residual is unchanged and named:** one master key plus mandatory domain
-  labels (`grant/v1`, `scope/v2`) in v1, with independent derived subkeys as the
+  labels (`grant/v1`, `scope/v3`) in v1, with independent derived subkeys as the
   documented fallback for a deployment that cannot share the master. The SQLite
   file remains the confidentiality boundary; a compromised supervisor, a pipe
   MITM, or a malicious dependency is outside what the claim proves.

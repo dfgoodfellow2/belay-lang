@@ -129,10 +129,13 @@ type dbClient struct {
 }
 
 // dbChildSetSize is the set's size (§5.5: the pool increment widens exactly
-// this constant and the policy — nothing else). v1 is one child: the
-// serialized v1 serve, one SQLite writer. A wider set is the pool increment's
-// design question (the writer-gate vs round-robin ruling, §5.5's "what the
-// pool does NOT solve"), named here, not made here.
+// this constant and the policy — nothing else). v1 is one child = one SQLite
+// writer: the serve door is concurrent (route bodies run behind the bounded
+// --max-in-flight admission gate), so the child is the single-writer
+// serialization point — db throughput is one child round-trip at a time
+// regardless of the flag. The writer pool is the I8 rider (the writer-gate vs
+// round-robin ruling, §5.5's "what the pool does NOT solve"), named here, not
+// made here.
 const dbChildSetSize = 1
 
 // childSet is the read-only view of the set a routing policy routes over:

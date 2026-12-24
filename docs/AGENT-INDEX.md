@@ -21,7 +21,7 @@ This is the **router**. It does not teach; it tells a lane which block to read f
 ## Blocks
 
 - [discipline](agent/blocks/discipline.md): The house rules for how work lands — incremental-write, explicit git add, the resumable chain, the step budget, STOP-after-increment, provenance.
-- [gates](agent/blocks/gates.md): The gate ladder — build, tests, the 169 corpus, vet, the drift pins, the GOOS matrix, the backend-timeout note.
+- [gates](agent/blocks/gates.md): The gate ladder — build, tests, the 172 corpus, vet, the drift pins, the GOOS matrix, the backend-timeout note.
 - [checker](agent/blocks/checker.md): The law/proof machinery — the fixpoint, the vacuity rule, guard handling, taint and the sinks, the refusal shapes.
 - [db](agent/blocks/db.md): The RowStore seam, ScratchDB vs the foreign child, the insert path, the engine seam.
 - [secrets](agent/blocks/secrets.md): The sealed store, era discrimination, the anti-oracle, the tty rule.

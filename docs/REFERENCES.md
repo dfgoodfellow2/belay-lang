@@ -102,7 +102,7 @@ Cited at:
 - `cmd/belay-db/main_test.go`: 700
 - `cmd/belay/serve.go`: 1714
 - `cmd/belay/serve_test.go`: 244, 991, 1023
-- `docs/DATA-PLANE-AUDIT.md`: 87, 259
+- `docs/DATA-PLANE-AUDIT.md`: 88, 260
 - `docs/GRAMMAR.md`: 4889, 4894, 4933, 4994
 - `docs/HISTORY.md`: 1671
 - `interp/identity.go`: 381
@@ -292,7 +292,7 @@ Cited at:
 - `cmd/auth-core/main.go`: 83
 - `cmd/belay/policy.go`: 148
 - `cmd/belay/run_route_test.go`: 146
-- `docs/DATA-PLANE-AUDIT.md`: 345
+- `docs/DATA-PLANE-AUDIT.md`: 346
 - `docs/GRAMMAR.md`: 1728, 4967
 - `docs/HISTORY.md`: 814, 1769, 3778
 - `docs/RULES.md`: 5, 45
@@ -1509,7 +1509,7 @@ Cited at:
 - `check/contractclaim.go`: 34, 136
 - `check/z3.go`: 40
 - `cmd/belay/refs.go`: 363
-- `docs/DATA-PLANE-AUDIT.md`: 51
+- `docs/DATA-PLANE-AUDIT.md`: 52
 - `docs/GRAMMAR.md`: 1911
 - `syntax/ast.go`: 134
 - `syntax/parse.go`: 558
@@ -1540,7 +1540,7 @@ In-repo: [docs/DATA-PLANE-AUDIT.md § The typed foreign seam (TF-1..TF-3)](DATA-
 Cited at:
 
 - `cmd/belay/foreign_conformance_test.go`: 13
-- `docs/DATA-PLANE-AUDIT.md`: 51
+- `docs/DATA-PLANE-AUDIT.md`: 52
 
 #### `TF-4`
 
@@ -1785,7 +1785,7 @@ Cited at:
 - `internal/dbproto/dbproto.go`: 200, 222
 - `interp/aggregate_test.go`: 10, 72
 - `interp/collections.go`: 266
-- `interp/dbcore.go`: 837
+- `interp/dbcore.go`: 840
 - `interp/gym.go`: 1215, 1239
 - `interp/program.go`: 63
 - `interp/rowstore.go`: 97
@@ -2015,7 +2015,7 @@ Cited at:
 - `check/grants.go`: 222
 - `check/grants_signed_test.go`: 288
 - `cmd/belay/m42_grant_test.go`: 39
-- `docs/DATA-PLANE-AUDIT.md`: 233, 261
+- `docs/DATA-PLANE-AUDIT.md`: 234, 262
 - `docs/GRAMMAR.md`: 4553, 4838, 4974, 5077, 5914
 - `docs/HISTORY.md`: 1662, 1664, 1670-1675, 1729
 
@@ -2029,12 +2029,12 @@ Cited at:
 - `authcore/signkey.go`: 3
 - `check/grants.go`: 79
 - `cmd/belay/datatier.go`: 6, 284
-- `docs/DATA-PLANE-AUDIT.md`: 179, 206, 318
+- `docs/DATA-PLANE-AUDIT.md`: 180, 207, 319
 - `docs/DIAGNOSTICS.md`: 173, 845
 - `docs/GRAMMAR.md`: 4841, 4897, 4899, 4970, 4979, 4988, 5011, 5049, 5994, 5997
 - `docs/HISTORY.md`: 1603, 1666, 1676, 1678, 1680, 1687-1693, 1709, 1715
 - `errors/errors.go`: 323, 330, 1576, 1594
-- `interp/dbcore.go`: 1026
+- `interp/dbcore.go`: 1029
 - `pack/manifest.go`: 369
 - `pack/pack.go`: 36
 
@@ -2052,12 +2052,12 @@ Cited at:
 - `cmd/belay/datatier.go`: 3
 - `cmd/belay/run.go`: 298
 - `cmd/belay/serve.go`: 581, 854
-- `docs/DATA-PLANE-AUDIT.md`: 9, 89, 106, 174, 254, 296, 318, 322
+- `docs/DATA-PLANE-AUDIT.md`: 9, 90, 107, 175, 255, 297, 319, 323
 - `docs/GRAMMAR.md`: 4100, 4555, 4841, 4869, 4877, 4895, 4901, 4971, 4977, 4979, 5052
 - `docs/HISTORY.md`: 1666, 1674, 1676, 1683, 1694, 1696, 1698, 1704-1711, 1935
 - `errors/errors.go`: 1476
 - `internal/dbproto/dbproto.go`: 92
-- `interp/dbcore.go`: 47, 226
+- `interp/dbcore.go`: 47, 229
 - `interp/gym.go`: 43, 519
 - `interp/time_test.go`: 85
 - `syntax/base.go`: 403
@@ -2075,7 +2075,7 @@ Cited at:
 - `cmd/belay/policy.go`: 72
 - `cmd/belay/run.go`: 298
 - `cmd/belay/serve.go`: 581
-- `docs/DATA-PLANE-AUDIT.md`: 19, 217, 320, 328
+- `docs/DATA-PLANE-AUDIT.md`: 20, 218, 321, 329
 - `docs/GRAMMAR.md`: 4555, 4902, 5022, 5030, 5032, 5914, 5916, 5994
 - `docs/HISTORY.md`: 1596, 1603, 1683, 1694, 1710, 1713, 1715, 1724-1732
 - `errors/errors.go`: 1475, 1494
@@ -2096,7 +2096,7 @@ Cited at:
 - `cmd/belay/test.go`: 749
 - `cmd/belay/tr5_test.go`: 3
 - `construct/worlds.go`: 23
-- `docs/DATA-PLANE-AUDIT.md`: 22, 113, 132, 157, 336, 362
+- `docs/DATA-PLANE-AUDIT.md`: 23, 114, 133, 158, 337, 363
 - `docs/DIAGNOSTICS.md`: 397
 - `docs/GRAMMAR.md`: 4556, 4865, 4975, 5087, 5089
 - `docs/HISTORY.md`: 1709, 1710, 1725, 1727, 1738, 1740, 1750-1755
