@@ -1,0 +1,42 @@
+module nullable_aggregate_skip exposing ()
+
+# Record-surface I4, §3.6 — aggregates skip absent entries. The seeded demo
+# rows carry no `reading` field at all, so after one present-row insert the
+# scoped fold sees 1 present `reading` beside 4 absent ones: `avg(.reading)`
+# is ok(7) — the divisor is the folded COUNT, never len(rows) (7/5 would be
+# the three-valued lie). Then the fail-closed face: folding the same
+# aggregate over a PRESENT non-Int (the String column `.label`) stops loudly
+# at the runtime (E_RUNTIME), never a wrong number and never a zero.
+
+rows Measures {
+  label: String
+  reading: Int?
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let _ = db.insert_for(p, Measures(label: "hit", reading: 7))
+  let s = db.scoped(p)
+  let avg_reading = s.avg(.reading)
+  dispatch avg_reading on Result {
+    when ok(avg) {
+      let _ = out.print(avg)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let avg_label = s.avg(.label)
+  dispatch avg_label on Result {
+    when ok(avg) {
+      let _ = out.print(avg)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  0
+}

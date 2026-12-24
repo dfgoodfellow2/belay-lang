@@ -6,7 +6,7 @@ human-owned `.belay.expect` sidecar pinning its verdict — a single fixture is
 root `check.expect`/`run.expect`/`proof.expect` sidecar selects the door — so
 a verdict change is a hard failure, not a warning
 ([gates.md](../../docs/agent/blocks/gates.md)). The corpus is the verdict
-oracle: **172/172 pinned verdicts** as of 2026-12-23, and the count grows only
+oracle: **182/182 pinned verdicts** as of 2026-12-24, and the count grows only
 deliberately (the doc counts are pinned by `cmd/belay/corpus_count_pin_test.go`).
 
 ## The `{TMP}` placeholder
@@ -46,6 +46,9 @@ sidecar while the path the gate sees is absolute on every host.
 | `r1_/r2_/r3b_*` | the report-chain / rows_since arc (FRICTION-1/2) | sealed enum code sets, the scoped range query `rows_since(t)`, the sealed-day `Set<Int>` field |
 | `rk1_*` | pass 11 collections (RK-1) | a Map keyed by a flat composite record upserts on the structural key at its sorted position |
 | `secret_*` | the SECRETS arc (SE-1/SE-2) | the leak spellings — print, render, return, error-embed, enum payload, composite carrier, route JSON — each refuses `E_SECRET_LEAK` at its own door arm |
+| `bulk_*` | the record-surface arc (I3) | the collections form of `insert_for(p, [r…])` is THE bulk spelling — one call, all-or-nothing: a 3-record call round-trips in the caller's order (count widens by exactly 3), and a list that cannot apply whole (records naming two tables) refuses the whole call at the verb before any record of it applies (the child-side chunked-transaction rollback + the named-record refusal is pinned at the child's unit + parity surface — the corpus tier is the sandbox, no child binary is built at corpus time) |
+| `nullable_*` | the record-surface arc (I4) | `String?` is the nullable field: the omission is legal and rides the wire as the key's absence (the read-back answers ABSENT under the has-guard); an unguarded nullable read refuses at check (`E_HAS_GUARD` naming the exact guard spelling); the aggregate fold skips absent (the avg divisor is the folded count, not len(rows)) and a present non-Int still stops loudly (`E_RUNTIME`) |
+| `key_declare`/`upsert_*`/`delete_for_key`/`secret_nullable_*` | the record-surface arc (I1/I2 + I4 §3.7) | a `key` field declares the table's natural key (check-green; single = length 1); `upsert_for` is native-atomic REPLACE — the second upsert on the same key drops the field the source dropped (the has-guard says so) and the count never moves; `delete_for_key` deletes scoped (a second delete of the same key answers `DbError.denied`); a keyed verb is SCOPED — a foreign-owned key answers denied and inserts nothing beside (the absent-key insert control moves the count by exactly one, proving the denial); `Secret<String>?` composes and the no-echo wrap holds under the has-guard (`secret(Credentials.token)` on the present face, the absent face answers without any Secret value existing) |
 | `st1_`, `st2_*` | the storage arc (I5) | a declared field named `id` is `E_ROW_RESERVED` (ruling 2/3), and a mapped `go.sqlite` foreign with no `engine:` clause refuses `E_ENGINE_UNDECLARED` at the run door behind its birth-grant audit (ruling 6 — no default engine) |
 | `t1_/t2_/t3_/t4_*` | the transport / run / time arcs (T-1..T-4) | body schema taint, the Reply status surface, the pagination cap, and duration-literal sugar (pass 8 S5: year/month refused `E_PARSE`) |
 | `tp1_/tp2_*` | the trace-pin arc (TP-1/TP-2) | the committed record format and uncovered arms; the ensures failure and the replay divergence at run |

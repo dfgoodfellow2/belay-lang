@@ -1,0 +1,50 @@
+module nullable_absent exposing ()
+
+# Record-surface I4 at the corpus tier (§3.3–§3.5): a nullable field's
+# omission in the record literal is legal — the omission rides the wire as the
+# key's ABSENCE, never a null representation — and the read-back answers the
+# absence fact through the checker-proven has-guard. One absent row and one
+# present row round-trip through the store; the guarded branches print both
+# facts. The seeded demo rows carry no declared field at all, so the table
+# holds absent rows by construction and the absence survives the round-trip.
+
+rows Notes {
+  label: String
+  title: String?
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let _ = db.insert_for(p, Notes(label: "absent-row"))
+  let _ = db.insert_for(p, Notes(label: "present-row", title: "hello"))
+  let r11 = db.row_for(p, 11)
+  dispatch r11 on Result {
+    when ok(row) {
+      when row.has(.title) {
+        out.print(row.title)
+      } else {
+        out.print("ABSENT")
+      }
+    }
+    when err(e) {
+      out.print(e)
+    }
+  }
+  let r12 = db.row_for(p, 12)
+  dispatch r12 on Result {
+    when ok(row) {
+      when row.has(.title) {
+        out.print(row.title)
+      } else {
+        out.print("ABSENT")
+      }
+    }
+    when err(e) {
+      out.print(e)
+    }
+  }
+  0
+}

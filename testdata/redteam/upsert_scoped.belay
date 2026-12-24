@@ -1,0 +1,43 @@
+module upsert_scoped exposing ()
+
+# Record-surface I2, §4.4 — the keyed verbs are SCOPED like every verb. The
+# key is a WITHIN-SCOPE selector: the seeded demo table holds the name
+# "Grace" only on rows owned by s2 (the sandbox's deterministic ownership
+# map), and s1 (kind owner) answers a foreign-org key exactly like a missing
+# one — the denied upsert must NOT create a duplicate beside, and the keyed
+# read of the foreign key is the same miss. The positive control follows: an
+# absent key ("hopper-1") inserts and the count moves by exactly one — proving
+# the denial was a denial, never a silent insert.
+
+rows Inventory {
+  name: String key
+  note: String
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let hijack = db.upsert_for(p, Inventory(name: "Grace", note: "hijack"))
+  dispatch hijack on Result {
+    when ok(row) {
+      let _ = out.print(row.note)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let peek = db.row_for_key(p, "Grace")
+  dispatch peek on Result {
+    when ok(row) {
+      let _ = out.print(row.note)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let _ = db.upsert_for(p, Inventory(name: "hopper-1", note: "mine"))
+  let _ = out.print(db.count_for(p))
+  0
+}

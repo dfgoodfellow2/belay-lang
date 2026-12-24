@@ -65,15 +65,15 @@ route POST /csrf public
 
 # The app-source seed (the same shape `belay new --seed` emits): the store
 # stamps id, owner, and created_at from the calling principal's write scope.
-# Running the route twice adds another batch.
+# A batch of rows is ONE bulk call — db.insert_for(p, [r…]), the collections
+# form, all-or-nothing per call — never a run of per-row inserts (the
+# record-surface arc's one spelling). Running the route twice adds another
+# batch.
 route POST /student/seed
-  (p: Principal<Student, Write>) -> Int
+  (p: Principal<Student, Write>, db: DbRead) -> Int
 {
+  let _ = db.insert_for(p, [Students(name: "Ada", value: 10), Students(name: "Babbage", value: 20), Students(name: "Curie", value: 30), Students(name: "Dijkstra", value: 40)])
   let s = Students.scoped(p)
-  let _ = s.insert(Students(name: "Ada", value: 10))
-  let _ = s.insert(Students(name: "Babbage", value: 20))
-  let _ = s.insert(Students(name: "Curie", value: 30))
-  let _ = s.insert(Students(name: "Dijkstra", value: 40))
   s.count()
 }
 

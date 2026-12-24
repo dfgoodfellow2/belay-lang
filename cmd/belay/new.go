@@ -550,6 +550,11 @@ route GET /records/recent
 // credential or a secret (a secret is a Secret<T> the human provisions). The
 // sandbox tier is per-run memory, so the seed matters against the persistent
 // foreign store; the README shows the mapped run.
+// The inserts ride the record-surface arc's bulk form (design-record-surface
+// §2.1): a batch of rows is ONE `insert_for(p, [r…])` call — the collections
+// form is THE bulk spelling, never a run of per-row inserts. The values are
+// DEMO-ONLY. The sandbox tier is per-run memory, so the seed matters against
+// the persistent foreign store; the README shows the mapped run.
 const skeletonSeedRoute = `
 # The demo seed (belay new --seed). These are DEMO VALUES ONLY — placeholder
 # content for a first run, never a credential or a secret: a real value enters
@@ -557,14 +562,14 @@ const skeletonSeedRoute = `
 # provisions with the secrets verb. The inserts run the REAL identity/write
 # path: the calling principal's write scope, the store stamping id, owner,
 # org, and created_at from the scope — nothing here touches the store behind
-# the belt. Running the route twice adds another batch of demo rows.
+# the belt. A batch of rows is ONE bulk call: db.insert_for(p, [r…]) —
+# all-or-nothing per call, not a run of per-row inserts. Running the route
+# twice adds another batch of demo rows.
 route POST /demo/seed
-  (p: Principal<User, Write>) -> Int
+  (p: Principal<User, Write>, db: DbRead) -> Int
 {
+  let _ = db.insert_for(p, [Notes(title: "acme kickoff"), Notes(title: "acme onboarding"), Notes(title: "acme retro")])
   let s = Notes.scoped(p)
-  let _ = s.insert(Notes(title: "acme kickoff"))
-  let _ = s.insert(Notes(title: "acme onboarding"))
-  let _ = s.insert(Notes(title: "acme retro"))
   s.count()
 }
 `

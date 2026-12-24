@@ -1,0 +1,29 @@
+module nullable_has_guard_refuse exposing ()
+
+# Record-surface I4 (§3.5): an unguarded read of a nullable field refuses at
+# check — E_HAS_GUARD naming the receiver, the field, and the exact guard
+# spelling in its hints. Absence carries the taint discipline's obligation
+# shape (the read must be proven reachable), never a three-valued null to
+# compare against. The repair is the guard citation: `when row.has(.title)`.
+
+rows Notes {
+  label: String
+  title: String?
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn read(p: Principal<Student>, db: DbRead, out: PrintCapability) -> Int
+{
+  let r = db.row_for(p, 1)
+  dispatch r on Result {
+    when ok(row) {
+      let _ = out.print(row.title)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  0
+}

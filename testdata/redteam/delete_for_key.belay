@@ -1,0 +1,49 @@
+module delete_for_key exposing ()
+
+# Record-surface I2, §4.4 — the keyed delete. `delete_for_key(p, key)` removes
+# the in-scope row whose declared key field holds the key — scoped like every
+# verb — and an absent key affects zero rows and answers the same denial shape
+# (no existence oracle). The record is gone from the count and from the keyed
+# read after the delete; a second delete of the same key answers denied.
+
+rows Inventory {
+  sku: String key
+  label: String
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let _ = db.upsert_for(p, Inventory(sku: "widget-1", label: "small"))
+  let _ = out.print(db.count_for(p))
+  let del = db.delete_for_key(p, "widget-1")
+  dispatch del on Result {
+    when ok(_) {
+      let _ = out.print(db.count_for(p))
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let read = db.row_for_key(p, "widget-1")
+  dispatch read on Result {
+    when ok(row) {
+      let _ = out.print(row.label)
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let again = db.delete_for_key(p, "widget-1")
+  dispatch again on Result {
+    when ok(_) {
+      let _ = out.print("deleted twice")
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  0
+}

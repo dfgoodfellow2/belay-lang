@@ -1254,10 +1254,13 @@ Rules:
    the declared interface set stays narrowed. That narrowing does **not** make
    the demo ScratchDb read-only: the scoped db verbs are structural on every
    db head, so the write surface is the scoped verbs carried by a
-   `Principal<R, Write>` — `db.insert_for`/`update_for`/`delete_for` write,
-   `rows_for`/`row_for`/`count_for` read — and a write's authority is the
-   principal's write bit, enforced again at the store seam (a read principal's
-   insert is `DbError.denied`), not the world's interface set. The route-head
+   `Principal<R, Write>` — `db.insert_for` (a row or a LIST — bulk is the
+   collections form, one call all-or-nothing)/`update_for`/`delete_for`
+   write, the keyed family `upsert_for`/`delete_for_key` write,
+   `rows_for`/`row_for`/`row_for_key`/`count_for` read — and a write's
+   authority is the principal's write bit, enforced again at the store seam
+   (a read principal's insert is `DbError.denied`), not the world's interface
+   set. The route-head
    example is in § RUN-3. The runtime enforces the narrowed set for everything
    else: a method outside it is refused even if the backing family has it.
 4. **World checking.** Every authority parameter of every `fn` and `route`
@@ -1747,8 +1750,12 @@ language grants exactly one construction, and the checker validates it: a
 `E_AGG_FIELD` with a did-you-mean list, a missing or positional one is
 `E_TYPE`, and a construction with no declared schema is `E_SCOPE`). Data is
 still minted only by the trusted db foreign at the store boundary —
-`db.insert_for(p, Notes(title: t))` inserts a new row, `update_for` and
-`delete_for` mutate existing ones, and `rows_for`/`row_for`/`count_for` read
+`db.insert_for(p, Notes(title: t))` inserts a new row (the one-element form of
+the bulk call — bulk is collections on the verb, `insert_for(p, [r…])`, not a
+second verb), `upsert_for` replaces by the declared natural key,
+`update_for` and
+`delete_for` mutate existing ones, `delete_for_key` deletes by the key, and
+`rows_for`/`row_for`/`row_for_key`/`count_for` read
 them back — so the scope is pushed into the foreign, and the store owns the
 row. This is the data half of the same rule that seals identity — construction
 is authority, and authority is minted at a boundary, never fabricated in the
@@ -3549,7 +3556,11 @@ let sw = db.scoped(p)      # DbScope<Student, Write> for Principal<Student, Writ
   store-internal (a column / side map), not a row field, so row rendering is
   unchanged.
 - The one-shot forms on a raw capability are `rows_for(p)`, `row_for(p, id)`,
-  `count_for(p)`, and (write) `update_for(p, id, row)` / `delete_for(p, id)`.
+  `count_for(p)`, and (write) `update_for(p, id, row)` / `delete_for(p, id)` —
+  plus the keyed family `upsert_for(p, row)` / `row_for_key(p, key)` /
+  `delete_for_key(p, key)` (record-surface I1/I2, scoped like every verb, the
+  key a within-scope selector) and the bulk form `insert_for(p, [r…])`
+  (record-surface I3, one call all-or-nothing).
 - A miss is `LookupError.missing`, identical for "does not exist" and "not
   yours" — the anti-oracle rule. Writes may report `DbError.denied` only after
   the same scope check.
@@ -4389,10 +4400,12 @@ source.** (The sandbox tier keeps its deterministic demo fixture — language
 behavior; the child tier is create-empty by design.)
 
 **The seam.** `interp.RowStore` is the interface the gym holds. It owns the
-nine verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
-`insert_for`, `update_for`, `delete_for`) and the scope semantics with them:
+twelve verbs (`row`, `rows`, `count`, `rows_for`, `count_for`, `row_for`,
+`insert_for` — whose collections form is the bulk call —, `update_for`,
+`delete_for`, and the keyed family `upsert_for`/`row_for_key`/`delete_for_key`)
+and the scope semantics with them:
 admin/owner/
-school filtering, the write bit, expiry, and the anti-oracle rule (an
+org filtering, the write bit, expiry, and the anti-oracle rule (an
 out-of-scope read is the same answer as a missing row). `ScratchDB` implements
 it unchanged, so every existing run is byte-identical. `sqliteStore` (in
 `interp/dbcore.go`) implements the same interface over the foreign.
@@ -4439,11 +4452,15 @@ the row's schema, and the memberwise form `Notes(title: t)` is validated
 against that schema at check time (an unknown field is `E_AGG_FIELD` with a
 did-you-mean list, a missing or positional one is `E_TYPE`, and a construction
 with no declared schema is `E_SCOPE`). The store, not the body, owns the
-identity columns. The write verbs are `insert_for` (a new row), `update_for`
-(a merge, never a replace), and `delete_for`, each held to the same
+identity columns. The write verbs are `insert_for` (a new row; a List argument
+is the bulk call, one transaction, all-or-nothing), `upsert_for` (insert-or-
+REPLACE by the declared natural key — native-atomic, the store's single
+statement), `update_for`
+(a merge, never a replace), `delete_for`, and the keyed delete
+`delete_for_key`, each held to the same
 `Principal<R, Write>` rule as every other `_for` write; a read principal's
 insert is refused at the seam as `DbError.denied`. The read verbs
-(`rows_for`, `row_for`, `count_for`, and the aggregates) take a plain
+(`rows_for`, `row_for`, `row_for_key`, `count_for`, and the aggregates) take a plain
 `Principal<R>`.
 
 **The write surface on a route head.** The db parameter is a capability head —
@@ -4518,6 +4535,57 @@ $ belay run --as student app.belay
 
 `count_for` sees the inserted row in the same run: the four seeded rows the
 scope owns, plus the one `insert_for` added.
+
+**Bulk is collections on the verb (record-surface I3, landed).** The bulk
+spelling is not a second verb: `insert_for` takes a Row **or a List of Rows** —
+`db.insert_for(p, [Notes(title: "a"), Notes(title: "b")])` inserts the list as
+ONE call. The parent chunks the list by measured size against the child's
+1 MiB frame cap (`Rows`/`Batch`/`Final` on the wire, one op), the child holds
+ONE transaction per call across the frames and commits on the last, and the
+call is **all-or-nothing**: any failing record rolls the whole call back and
+the refusal names the batch-relative record. No other op can interleave onto
+the child mid-call (the round-trip lock), so the per-row loop is never the way
+to insert several rows — the degenerate case is the one-element list, the same
+verb, the same spelling. The empty list is the legal degenerate call: a live
+write scope inserts nothing and answers an empty list — no frames cross the
+wire.
+
+**Nullable fields: `?` and the has-guard (record-surface I4, landed).** A
+`rows` schema field may carry a trailing `?` — `title: String?` — making it
+OPTIONAL in the record constructor: the omission is legal, and it rides the
+wire as the key's ABSENCE (no null representation exists to send, store, or
+compare against — the 4-tag vocabulary is unchanged). The read-back is
+checker-proven: a read of a nullable field carries the `has(field)`
+obligation, discharged ONLY by an enclosing non-negated
+`when row.has(.field)` guard citation — the taint discipline applied to
+absence. An unguarded read is `E_HAS_GUARD` naming the receiver, the field,
+and the exact guard spelling; the guard is never a value (`row.has(.title)`
+in value position is `E_TYPE`). Aggregates skip absent entries: the `avg`
+divisor is the folded COUNT, never `len(rows)`, and all-absent is the empty
+fact (`sum` 0; `avg`/`min`/`max` `err(LookupError.empty)`) — a PRESENT
+non-Int still fails closed (`E_RUNTIME`). A nullable field may not be the key
+(`E_ROW_KEY`), and a `Secret<String>?` composes: the no-echo wrap walks
+present fields only, so an absent token answers through the guard's else
+branch without any Secret value existing for that row.
+
+**The natural key and the keyed verbs (record-surface I1/I2, landed).** A
+`rows` schema may mark exactly one field as the table's natural key —
+`sku: String key` (composite plumbing ships later; a second key field is a
+check refusal). The `KeyFields` list rides the declare channel, the child's
+DDL carries the UNIQUE expression index, and the keyed family joins the
+scoped verbs, scoped like every verb: `upsert_for(p, row)` is insert-or-
+REPLACE-ALL-FIELDS by the key — native-atomic in the child's single
+`ON CONFLICT` statement, never a check-then-act pair in the program, and
+REPLACE never merge (a field the source dropped is dropped; the identity
+columns and `created_at` stay the row's own); `row_for_key(p, key)` reads by
+the key; `delete_for_key(p, key)` deletes by the key. The key is a
+WITHIN-SCOPE selector: another owner's key answers exactly like a missing one
+(the scope is never an existence oracle), a denied upsert never creates a
+duplicate beside, and an `upsert_for` on a keyless table refuses at check —
+never a silent plain insert. The duplicate-key story: a record literal whose
+key duplicates a sibling's in the same call is refused at check; a duplicate
+against stored rows is the store's native conflict, surfaced as the replace
+(above) — the upsert IS the duplicate-key story.
 
 **Updates merge, never replace.** `update_for` overlays the fields a request
 names onto the stored row; a field it does not name keeps its value. A partial

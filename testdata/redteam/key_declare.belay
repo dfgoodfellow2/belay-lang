@@ -1,0 +1,22 @@
+module key_declare exposing ()
+
+# Record-surface I1 at the corpus tier (§4.1): a `key` field declares the
+# table's natural key. The KeyFields list rides the declare channel (single =
+# length 1; composite plumbing ships later), the child's DDL carries the
+# UNIQUE expression index, and the keyed verbs (upsert_for / row_for_key /
+# delete_for_key) address the table by it. The declaration checks green — the
+# key is part of the declared, audited surface, and the record constructor
+# holds the key field required exactly like every non-nullable field.
+
+rows Inventory {
+  sku: String key
+  label: String
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn stock(p: Principal<Student>, db: DbRead) -> Int
+{
+  db.count_for(p)
+}

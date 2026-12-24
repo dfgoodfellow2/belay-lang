@@ -307,6 +307,34 @@ worked example). The List pair `xs.min()`/`xs.max()` is the same generalized
 Ordered result; an empty list is `err(LookupError.empty)`. The scoped field
 aggregate `min(.field)`/`max(.field)` remains Int-valued.
 
+**Record-shaped writes: bulk, nullable, keyed (the record-surface arc).**
+Three spellings complete the data surface, each the ONE way for its job:
+
+- **Bulk is the collections form of `insert_for`** — not a second verb:
+  `db.insert_for(p, [Notes(title: "a"), Notes(title: "b")])` inserts the list
+  as ONE call, all-or-nothing (any failing record rolls the whole call back
+  and names the record). A one-element list is the same verb, the same
+  spelling — never a per-row loop, and the empty list is the legal degenerate
+  call that answers an empty list.
+- **A nullable field is `?` on the rows schema** — `title: String?`. The
+  omission is legal in the record literal and rides the wire as the key's
+  absence (there is no null value to compare against). Reading a nullable
+  field requires the checker-proven guard: `when row.has(.title) { ... }`
+  discharges it inside the branch; an unguarded read refuses at check
+  (`E_HAS_GUARD` with the exact spelling). Aggregates skip absent entries —
+  the `avg` divisor is the folded count — and a present non-Int still stops
+  loudly.
+- **A natural key is `key` on one field** — `sku: String key` (single =
+  length 1; a second key field is a check refusal). The keyed verbs are
+  scoped like every verb: `upsert_for(p, row)` is insert-or-REPLACE by the
+  key (native-atomic in the store's single statement — the parent never
+  checks-then-acts, and a field the source dropped is dropped);
+  `row_for_key(p, key)` reads by it; `delete_for_key(p, key)` deletes by it.
+  Another owner's key answers exactly like a missing one, and `upsert_for` on
+  a keyless table refuses at check. Row-id mutation (`update_for(id, …)`,
+  `delete_for(id)`) and keyed mutation are different jobs — surrogate identity
+  vs natural identity — and the family carries both.
+
 **Secret fields.** A `rows` schema may declare a field of exactly
 `Secret<String>` (any other Secret shape is `E_TYPE` at the declaration). The
 memberwise constructor takes the app's own plaintext for that field — a clean

@@ -1,0 +1,34 @@
+module bulk_insert_many exposing ()
+
+# Record-surface I3 at the corpus tier (design-record-surface §2.1): the
+# collections form of `insert_for` is THE bulk spelling — `db.insert_for(p,
+# [r…])` inserts the list as ONE call (one logical round-trip, all-or-nothing
+# per call on the child tier). The sandbox answers through the declared
+# declared table: 4 seeded rows for s1 (kind owner), then one 3-record call
+# widens the count to exactly 7. The call's returned rows are the stamped
+# copies in the caller's order, so the read-back is the round-trip, not a
+# re-query guess.
+
+rows Notes {
+  title: String
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let made = db.insert_for(p, [Notes(title: "alpha"), Notes(title: "beta"), Notes(title: "gamma")])
+  dispatch made on Result {
+    when ok(rows) {
+      let _ = out.print(db.count_for(p))
+      for row in rows {
+        let _ = out.print(row.title)
+      }
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  0
+}

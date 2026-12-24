@@ -1,0 +1,41 @@
+module upsert_replace exposing ()
+
+# Record-surface I2, §4.3 — native-atomic upsert, REPLACE never merge. The
+# first upsert finds the key absent and inserts (id 11, the store's stamp);
+# the second upsert hits the same key IN SCOPE and replaces the record
+# WHOLESALE: the fields the source names now are the record's fields — a
+# field the source dropped is dropped (qty is gone, the has-guard says so) —
+# and the identity columns and created_at stay the row's own. The count never
+# moves: two upserts, one record. The parent never checks-then-acts; the
+# store's single statement closes the race.
+
+rows Inventory {
+  sku: String key
+  label: String
+  qty: Int?
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let _ = db.upsert_for(p, Inventory(sku: "widget-1", label: "small", qty: 4))
+  let _ = db.upsert_for(p, Inventory(sku: "widget-1", label: "large"))
+  let _ = out.print(db.count_for(p))
+  let r = db.row_for_key(p, "widget-1")
+  dispatch r on Result {
+    when ok(row) {
+      let _ = out.print(row.label)
+      when row.has(.qty) {
+        out.print(row.qty)
+      } else {
+        out.print("qty dropped")
+      }
+    }
+    when err(e) {
+      out.print(e)
+    }
+  }
+  0
+}

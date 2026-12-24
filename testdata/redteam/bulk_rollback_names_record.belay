@@ -1,0 +1,48 @@
+module bulk_rollback_names_record exposing ()
+
+# Record-surface I3, ruling 2 — the bulk CALL is the unit. The corpus runs the
+# SANDBOX store, so the child-side chunked-transaction rollback (a mid-batch
+# failure rolls the whole call back and the refusal names the batch-relative
+# record) stays pinned at the child's unit + parity surface (cmd/belay-db and
+# the parity harness; no child binary is built at corpus time). This record
+# pins the caller-visible half at the counted surface: a legal 2-record call
+# lands WHOLE (count 4 -> 6), and a list that cannot apply WHOLE — records
+# naming two tables — refuses the whole call at the verb (E_RUNTIME) before
+# any record of it applies. A torn batch is unreachable by construction at
+# every tier: the pre-flight refuses before the first frame, and a child-side
+# failure aborts the call's transaction.
+
+rows Alpha {
+  x: Int
+}
+
+rows Beta {
+  y: Int
+}
+
+role Student
+scope Student(id: Int) for Student kind owner
+
+fn main(p: Principal<Student, Write>, db: DbRead, out: PrintCapability) -> Int
+{
+  let sa = Alpha.scoped(p)
+  let made = db.insert_for(p, [Alpha(x: 1), Alpha(x: 2)])
+  dispatch made on Result {
+    when ok(rows) {
+      let _ = out.print(rows.len())
+      let _ = out.print(sa.count())
+    }
+    when err(e) {
+      let _ = out.print(e)
+    }
+  }
+  let torn = db.insert_for(p, [Alpha(x: 3), Beta(y: 1)])
+  dispatch torn on Result {
+    when ok(rows) {
+      1
+    }
+    when err(e) {
+      2
+    }
+  }
+}

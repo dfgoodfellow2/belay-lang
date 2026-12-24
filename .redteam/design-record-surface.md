@@ -1,6 +1,6 @@
 # Design — the record-surface arc: bulk, nullable, keyed mutation, the pack-SQL seam
 
-> **STATUS: DESIGNED + BUILD-PLANNED (agent:implementation-specialist, 2026-12-24) at HEAD `98149f8`** (the concurrency arc landed at `cbe87c6`, plus the record-workload findings `98149f8`). This note is the design the flash lanes execute. It follows the storage arc's §7 build-plan standard (§9 below) and the tenancy RFC's §8 second instance, sized by **pin surfaces** — the storage §7.9 lesson, stated once and applied throughout: *every increment ran 3–6× its LOC estimate because the pins, not the code, are the budget.*
+> **STATUS: BUILT — the arc's six increments landed 2026-12-24** (I1 keys `d864c07`, I2 keyed mutation `5b3f226`, I3 bulk `799bddb`, I4 nullable `671b538`, I5 the seam `b055252`, I6 the re-pin — corpus **182/182**). The §9 build plan below is the executed record; the landed state is §5.3's landed-state note, the db block's record-surface bullet, and the corpus's `bulk_*`/`nullable_*`/`keyed` family rows. This note is the design the flash lanes executed. It follows the storage arc's §7 build-plan standard (§9 below) and the tenancy RFC's §8 second instance, sized by **pin surfaces** — the storage §7.9 lesson, stated once and applied throughout: *every increment ran 3–6× its LOC estimate because the pins, not the code, are the budget.*
 >
 > **The six owner rulings are the design inputs, recorded verbatim-in-intent in §0.** This note does not re-decide them; it designs the *mechanics* each ruling names as "the design detail to solve" (the chunked transaction §2, the has-guard proof §3, the native-atomic upsert + keyed-delete spelling §4, the pack-SQL seam's plumbing §5), and sequences them into the §9 build plan.
 
@@ -542,7 +542,7 @@ number this note rests on — `MaxFrameBytes = 1 << 20` — was read at
 
 ## §9 The build plan
 
-> **BUILD-PLANNED (agent:implementation-specialist, 2026-12-24) at `98149f8`.**
+> **BUILT (the arc's six increments landed 2026-12-24; this section is the executed record).**
 > §9 is the build plan the flash lanes execute. It follows the storage §7 and
 > tenancy RFC §8 standard: file-level work lists verified at HEAD, per-increment
 > gates/commits/risk registers, the dependency spine, and sizing by **pin
