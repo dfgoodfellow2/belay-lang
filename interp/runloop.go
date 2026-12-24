@@ -230,6 +230,13 @@ func (in *Interp) RunLoop(p *Program, rl *RunloopInfo, events []RawLoopEvent) (L
 // harness's stop signal ends the wait, after which the same bounded drain and
 // settle run. It is serve-only: the gym never calls it, so the replay story
 // RunLoop carries is unaffected.
+//
+// THE TRACE PIN (design-concurrency §9.6): because every event goes through
+// the same runloopStep and the inbox's serialized push defines the arrival
+// order, a concurrently-fed ServeLoop commits the SAME tracepin.Record a
+// serial RunLoop does over the same admission order — the record is a pure
+// function of the order, never of the schedule. Pinned by
+// TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency.
 func (in *Interp) ServeLoop(p *Program, rl *RunloopInfo, inbox *LoopInbox, stop <-chan struct{}) (LoopOutcome, error) {
 	out := LoopOutcome{Events: []LoopEvent{}}
 	if rl == nil {

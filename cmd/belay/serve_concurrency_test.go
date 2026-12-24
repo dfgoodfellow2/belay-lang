@@ -42,10 +42,21 @@ route GET /echo/:id public
 
 // newConcurrencyRuntime loads concurrencyProgram with the requested grants.
 func newConcurrencyRuntime(t *testing.T, grants ...string) *serveRuntime {
+	return newConcurrencyRuntimeCfg(t, nil, grants...)
+}
+
+// newConcurrencyRuntimeCfg is newConcurrencyRuntime with a config hook, so the
+// I6 flag tests pass --max-in-flight values through the exact same door
+// (loadServe) the CLI's parsed flags land in.
+func newConcurrencyRuntimeCfg(t *testing.T, mutate func(*serveConfig), grants ...string) *serveRuntime {
 	t.Helper()
 	path := writeRepoProgram(t, "concurrency.belay", concurrencyProgram, grants...)
 	var out, errText bytes.Buffer
-	rt, code := loadServe(oneSourceFile(path), path, serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}, &out, &errText)
+	cfg := serveConfig{seed: 1, fuel: interp.DefaultFuel, world: "demo"}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	rt, code := loadServe(oneSourceFile(path), path, cfg, &out, &errText)
 	if rt == nil {
 		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, errText.String())
 	}

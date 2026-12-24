@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1240,5 +1241,142 @@ func TestServeSlowBodyDoesNotBlockOtherRequests(t *testing.T) {
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("concurrent GET took %v, want <1s (the slow body still holds the lock)", elapsed)
+	}
+}
+
+// THE I6 FLAG (design-concurrency §9.6, ruling 2): --max-in-flight exposes the
+// I2 admission gate's capacity to the operator. The default IS the named
+// constant serveMaxInFlight (64) — "defaults never expose" holds continuously
+// from the I2 cutover through the flag's arrival; a positive N bounds route
+// bodies; `0` is the operator's EXPLICIT unbounded opt-out, never a default;
+// a negative count is a refused typo. The banner names the bound in both
+// shapes, so the consent surface always states the concurrency posture.
+
+// TestServeMaxInFlightBoundsBodies pins N ≥ 1: with --max-in-flight 1 exactly
+// one slot exists, a second request's body WAITS at the admission gate while
+// the slot is held, and releasing the slot admits it. The gate is the same
+// rt.inflight channel the I2 cutover shipped — the flag only tunes its
+// capacity.
+func TestServeMaxInFlightBoundsBodies(t *testing.T) {
+	rt := newConcurrencyRuntimeCfg(t, func(cfg *serveConfig) { cfg.maxInFlight = 1 }, "--listen")
+	if cap(rt.inflight) != 1 {
+		t.Fatalf("gate capacity = %d, want 1 (--max-in-flight 1)", cap(rt.inflight))
+	}
+	base := startHandler(t, rt)
+
+	rt.inflight <- struct{}{} // the one slot is held
+
+	done := make(chan outcome, 1)
+	go func() {
+		resp, err := http.Get(base + "/echo/1")
+		if err != nil {
+			done <- outcome{}
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		done <- outcome{status: resp.StatusCode, body: string(b)}
+	}()
+
+	select {
+	case o := <-done:
+		t.Fatalf("a request completed while the single slot was held (status %d body %q) — the bound is not 1", o.status, o.body)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	<-rt.inflight
+	select {
+	case o := <-done:
+		if o.status != http.StatusOK || strings.TrimSpace(o.body) != "1" {
+			t.Fatalf("released request = %d %q, want 200 \"1\"", o.status, o.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("releasing the slot did not admit the queued request")
+	}
+}
+
+// TestServeMaxInFlightZeroIsExplicitUnbounded pins the opt-out: --max-in-flight
+// 0 leaves NO gate (a nil channel — admit is a no-op), and more than the named
+// default's worth of concurrent requests all complete with identical
+// responses. Unbounded is the operator's stated choice: the banner says so.
+func TestServeMaxInFlightZeroIsExplicitUnbounded(t *testing.T) {
+	rt := newConcurrencyRuntimeCfg(t, func(cfg *serveConfig) { cfg.unboundedInFlight = true }, "--listen")
+	if rt.inflight != nil {
+		t.Fatalf("gate is a %d-slot channel, want nil (the explicit unbounded opt-out)", cap(rt.inflight))
+	}
+	bannerStated := false
+	for _, line := range rt.bannerLines("127.0.0.1:8080", interp.SelfConfinement{}) {
+		if strings.Contains(line, "route bodies") {
+			if !strings.Contains(line, "UNBOUNDED") || !strings.Contains(line, "--max-in-flight 0") {
+				t.Fatalf("unbounded banner line = %q, want the operator's own choice named", line)
+			}
+			bannerStated = true
+			break
+		}
+	}
+	if !bannerStated {
+		t.Fatal("the banner does not state the concurrency bound")
+	}
+
+	base := startHandler(t, rt)
+	ref := get(t, base, "/echo/1")
+	if ref.status != http.StatusOK {
+		t.Fatalf("serial /echo/1 = %d, want 200", ref.status)
+	}
+
+	// Far past the named 64 default: with no gate every request proceeds.
+	const n = serveMaxInFlight + 6
+	results := make([]outcome, n)
+	var start, wg sync.WaitGroup
+	start.Add(n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			start.Done()
+			start.Wait()
+			results[i] = get(t, base, "/echo/1")
+		}(i)
+	}
+	wg.Wait()
+	for i, r := range results {
+		if r.status != ref.status || r.body != ref.body {
+			t.Fatalf("unbounded request %d = %d %q, want the serial %d %q", i, r.status, r.body, ref.status, ref.body)
+		}
+	}
+}
+
+// TestServeMaxInFlightBannerNamesTheBound pins the default's consent surface:
+// the out-of-the-box runtime's banner states the named 64 bound, so the
+// bounded default is visible to the operator without reading the source.
+func TestServeMaxInFlightBannerNamesTheBound(t *testing.T) {
+	// The zero-value config IS the named default (the flag's own default too).
+	rt := newConcurrencyRuntime(t, "--listen")
+	for _, line := range rt.bannerLines("127.0.0.1:8080", interp.SelfConfinement{}) {
+		if strings.Contains(line, "route bodies") {
+			if !strings.Contains(line, "at most "+strconv.Itoa(serveMaxInFlight)) ||
+				!strings.Contains(line, "--max-in-flight") {
+				t.Fatalf("default banner line = %q, want the named %d bound", line, serveMaxInFlight)
+			}
+			return
+		}
+	}
+	t.Fatal("the banner does not state the concurrency bound")
+}
+
+// TestServeMaxInFlightNegativeRefused pins the honest refusal: a negative count
+// is a typo, not a bound, so the door refuses at parse time before anything
+// loads or binds.
+func TestServeMaxInFlightNegativeRefused(t *testing.T) {
+	path := writeRepoProgram(t, "consent.belay", serveProgram, "--listen")
+	code, stdout, stderr := runCLI(t, "", "serve", "--listen", "127.0.0.1:0", "--max-in-flight", "-3", path)
+	if code != 2 {
+		t.Fatalf("serve exit = %d, want 2 (stdout %q stderr %q)", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("serve stdout = %q, want empty (a refusal is not a result)", stdout)
+	}
+	if !strings.Contains(stderr, "--max-in-flight") || !strings.Contains(stderr, "explicit unbounded") {
+		t.Errorf("stderr = %q, want the 0-or-positive rule", stderr)
 	}
 }

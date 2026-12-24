@@ -87,8 +87,10 @@ const (
 	// (cookie/session resolution, the login budget) and the response write sit
 	// outside the bound — only the body counts. The default is a NAMED,
 	// reviewable constant ("defaults never expose": bounded, never unbounded);
-	// the user-facing `--max-in-flight` flag spelling arrives later and
-	// `0`-means-explicitly-unbounded is its opt-out, never a default.
+	// the `--max-in-flight` flag makes the bound tunable and `0`-means-
+	// explicitly-unbounded is its opt-out, never a default (the concurrency
+	// arc's ruling 2). The flag's default IS this constant, so the
+	// out-of-the-box serve is exactly the bounded serve the cutover shipped.
 	serveMaxInFlight = 64
 
 	// IT5-3b: the durable stream reader's poll interval. The stream is an
@@ -250,6 +252,18 @@ type serveConfig struct {
 	// (SE-2b). Empty means the interactive prompt; a headless host passes the
 	// systemd-creds-decrypted credential path.
 	secretsKeyFile string
+	// maxInFlight is the operator's `--max-in-flight`: N ≥ 1 bounds how many
+	// route bodies run at once (the I2 admission gate's capacity). The zero
+	// value means "the named default" — serveMaxInFlight — because a test or
+	// harness that never touches the flag must get exactly the bounded
+	// out-of-the-box serve.
+	maxInFlight int
+	// unboundedInFlight is the `--max-in-flight 0` opt-out (the concurrency
+	// arc's ruling 2): an int cannot carry "explicitly unbounded" through a
+	// zero value without colliding with "the named default", so the operator's
+	// deliberate choice is its own bit. It is never set by a default — only a
+	// stated `0` on the command line lands here.
+	unboundedInFlight bool
 }
 
 // runServe implements `belay serve`. It validates deployment transport
@@ -274,6 +288,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	keyFD := fs.Int("key-fd", defaultKeyFD(), "supervisor signing-key descriptor for an attested tier; -1 means unconfigured")
 	keyMount := fs.String("key-mount", defaultKeyMount(), "read-only signing-key mount for an attested tier; empty means unconfigured")
 	loopEvents := fs.String("loop-events", "", "append-only JSONL event stream that feeds a declared runloop (required when the program declares one)")
+	maxInFlight := fs.Int("max-in-flight", serveMaxInFlight, "maximum route bodies evaluated concurrently; the bounded default is 64 (named constant serveMaxInFlight); 0 runs explicitly unbounded — the operator's deliberate opt-out")
 	secretsKeyFile := fs.String("secrets-key-file", "", secretsKeyFileHelp)
 	params := paramFlag{}
 	fs.Var(params, "param", "deployment default route parameter: name=value (repeatable)")
@@ -296,6 +311,14 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *foreignTimeout <= 0 {
 		fmt.Fprintln(stderr, "belay serve: --foreign-timeout must be positive")
+		return 2
+	}
+	// The concurrency arc's ruling 2: the bound is tunable, never silent. A
+	// negative count is a typo, not a bound; `0` is the explicit unbounded
+	// opt-out and is recorded as the operator's own choice (the banner names
+	// it, so an explicitly unbounded serve is never a surprise).
+	if *maxInFlight < 0 {
+		fmt.Fprintln(stderr, "belay serve: --max-in-flight must be 0 (explicit unbounded) or a positive count")
 		return 2
 	}
 	for _, name := range foreignEnv {
@@ -339,7 +362,9 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		keyMount:       *keyMount,
 		loopEvents:     *loopEvents,
 		secretsKeyFile: *secretsKeyFile,
+		maxInFlight:    *maxInFlight,
 	}
+	cfg.unboundedInFlight = *maxInFlight == 0
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "deployment" {
 			cfg.deploymentSet = true
@@ -495,10 +520,35 @@ func boundAddrIsLoopback(addr net.Addr) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// inflightGate builds the admission gate from the operator's --max-in-flight.
+// The capacity is cfg.maxInFlight when the flag stated a positive count, the
+// named serveMaxInFlight default otherwise (the zero value IS the default, so
+// a harness that never touches the flag gets the bounded out-of-the-box
+// serve). The explicit unbounded opt-out is a NIL channel: rt.run's admit
+// step no-ops on it, no token is ever held, and the banner states the choice
+// loudly. A negative count cannot reach this helper — runServe refuses it at
+// parse time.
+func inflightGate(cfg serveConfig) chan struct{} {
+	if cfg.unboundedInFlight {
+		return nil
+	}
+	bound := cfg.maxInFlight
+	if bound == 0 {
+		bound = serveMaxInFlight
+	}
+	return make(chan struct{}, bound)
+}
+
 // loadServe runs the SAME gate `belay run` runs — parse, project check, world
 // load, root resolution, world verification — then builds the demo gym. The
-// policy gate is the listener's authority: `--listen` is a selection among the
-// human's grants, never the grant itself.
+// inflightGate helper below builds the admission gate from the operator's
+// --max-in-flight: the capacity is cfg.maxInFlight when the flag stated a
+// positive count, the named serveMaxInFlight default otherwise (the zero
+// value IS the default, so a harness that never touches the flag gets the
+// bounded out-of-the-box serve). The explicit unbounded opt-out is a NIL
+// channel: rt.run's admit step no-ops on it, no token is ever held, and the
+// banner states the choice loudly. A negative count cannot reach this helper
+// — runServe refuses it at parse time.
 func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, stderr io.Writer) (*serveRuntime, int) {
 	baseDir := "."
 	displayName := path
@@ -762,7 +812,7 @@ func loadServe(sources []check.Source, path string, cfg serveConfig, stdout, std
 		cookieCap:  serveMaxCookieTokens,
 		loginFail:  make(map[string]*loginBudgetEntry),
 		loginCap:   serveMaxLoginClients,
-		inflight:   make(chan struct{}, serveMaxInFlight),
+		inflight:   inflightGate(cfg),
 		log:        stderr,
 		telCounts:  make(map[string]int64),
 		telRunID:   tel.NewRunID(),
@@ -991,8 +1041,24 @@ func (rt *serveRuntime) bannerLines(addr string, conf interp.SelfConfinement) []
 	out = append(out,
 		"  transport: deployment-owned HTTP; the program never receives a socket, outbound net stays NONE",
 		"  sessions: per-process, in-memory — restart = re-login (D-SESS); at most "+
-			strconv.Itoa(rt.cookieCapOrDefault())+" cookie tokens, oldest evicted")
+			strconv.Itoa(rt.cookieCapOrDefault())+" cookie tokens, oldest evicted",
+		rt.inFlightBannerLine())
 	return out
+}
+
+// inFlightBannerLine states the concurrency bound in the consent surface. The
+// default names the named constant it comes from (the bounded-default rule:
+// an operator reading the banner sees the serve is never unbounded); the
+// explicit `--max-in-flight 0` opt-out states ITS choice just as loudly, so
+// an unbounded serve is always something the operator's own command line
+// asked for.
+func (rt *serveRuntime) inFlightBannerLine() string {
+	if rt.inflight == nil {
+		return "  concurrency: route bodies run UNBOUNDED — the operator's explicit --max-in-flight 0 (the default is " +
+			strconv.Itoa(serveMaxInFlight) + " in flight)"
+	}
+	return "  concurrency: at most " + strconv.Itoa(cap(rt.inflight)) + " route bodies in flight (--max-in-flight; " +
+		strconv.Itoa(serveMaxInFlight) + " is the bounded default)"
 }
 
 // escapeBanner renders program-derived banner text with control bytes escaped.
@@ -1637,9 +1703,10 @@ func validLocation(loc string) bool {
 //     run must not proceed on a stale identity (the stale-identity rule). The
 //     lock guards exactly the adapter's shared maps (cookies, budget) plus
 //     these two gym touches, and releases before the body.
-//  2. THE ADMISSION under the serveMaxInFlight gate: the body (interp.New +
-//     RunRouteAuthJSON) runs OUTSIDE rt.mu, bounded by the named constant —
-//     the serve is never unbounded. N bodies evaluate concurrently, each
+//  2. THE ADMISSION under the --max-in-flight gate: the body (interp.New +
+//     RunRouteAuthJSON) runs OUTSIDE rt.mu, bounded by the named
+//     serveMaxInFlight default or the operator's stated count — the serve is
+//     never unbounded unless the operator explicitly opted out with `0`. N bodies evaluate concurrently, each
 //     against the gym's named guards.
 //  3. THE SETTLE: the response mapping, then the adapter bookkeeping — the
 //     cookie mint and the login-budget update — each back under rt.mu.
@@ -1659,6 +1726,18 @@ func (rt *serveRuntime) logf(format string, args ...any) {
 	rt.logMu.Lock()
 	defer rt.logMu.Unlock()
 	fmt.Fprintf(rt.log, format, args...)
+}
+
+// admitInflight acquires one admission slot and returns the release. A nil
+// gate is the operator's explicit `--max-in-flight 0`: no token is taken and
+// the release is a no-op, so bodies run unbounded exactly as the flag's
+// semantics state — never by accident, never by a default.
+func (rt *serveRuntime) admitInflight() func() {
+	if rt.inflight == nil {
+		return func() {}
+	}
+	rt.inflight <- struct{}{}
+	return func() { <-rt.inflight }
 }
 
 func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonBody *interp.JSONValue, session *interp.SessionValue, client string) (resp interp.RouteResponse, cookie *http.Cookie) {
@@ -1718,12 +1797,15 @@ func (rt *serveRuntime) run(route *interp.Route, params map[string]string, jsonB
 	}
 	rt.mu.Unlock()
 
-	// The ADMISSION gate: the named bound. The token is released the moment
-	// the body's value exists — the response write and everything after are
-	// outside the bound, so a slow client cannot occupy a body slot.
-	rt.inflight <- struct{}{}
+	// The ADMISSION gate: the operator's --max-in-flight bound (the named
+	// serveMaxInFlight default). The token is released the moment the body's
+	// value exists — the response write and everything after are outside the
+	// bound, so a slow client cannot occupy a body slot. The explicit
+	// `--max-in-flight 0` opt-out is a nil gate: the release no-ops and the
+	// serve runs unbounded by the operator's own stated choice.
+	release := rt.admitInflight()
 	value, rerr := func() (interp.Value, *belayerr.Err) {
-		defer func() { <-rt.inflight }()
+		defer release()
 		// Fresh fuel per request; the Gym's shared state is guarded by name.
 		in := interp.New(rt.prog, rt.gym, rt.opts)
 		// I4: arm the request's program-observable streams from its admission

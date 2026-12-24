@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	belayerr "github.com/belay-lang/belay/errors"
 	"github.com/belay-lang/belay/interp"
+	"github.com/belay-lang/belay/tracepin"
 )
 
 // runloopGateGreenProgram is the IT5-1c green-loop fixture copied from
@@ -586,5 +589,394 @@ func TestServeHostsRunloop(t *testing.T) {
 	// (c) Post-Shutdown Offer: the settled inbox refuses admission.
 	if adm := rt.loop.InboxQueue.Offer(interp.RawLoopEvent{Variant: "Placed"}); adm != interp.AdmissionStopped {
 		t.Errorf("post-Shutdown Offer = %v, want AdmissionStopped", adm)
+	}
+}
+
+// THE I6 TRACE PIN (design-concurrency §9.6, the B5-boundary item): the
+// committed tracepin.Record is byte-identical whether events arrive SERIALly
+// (the gym-mode RunLoop that commits records) or CONCURRENTLY (the serve-mode
+// ServeLoop fed by the live inbox) in the same admission order. The inbox's
+// push is mutex-serialized (loopinbox.go), so ADMISSION ORDER IS TRACE ORDER;
+// this pin holds the door to it. The fold fixture is order-visible: Placed
+// folds the payload into the state most-significant-first (open = open*10 +
+// p), so the final state IS the admission order spelled in digits.
+
+// runloopTraceFoldProgram is the order-visible fold fixture, the green
+// IT5-1c shape with one handler edit. The fold keeps digits 1..6 distinct, so
+// every admission order produces a different trace and a permutation check is
+// exact.
+const runloopTraceFoldProgram = `module orders exposing (boot, place, paid)
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(OrderDesk(open: desk.open * 10 + p))
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.err(DeskError.Busy)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 16
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  pin "test.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// runloopTraceEvents builds the six distinct Placed payloads (digits 1..6).
+func runloopTraceEvents() []interp.RawLoopEvent {
+	events := make([]interp.RawLoopEvent, 0, 6)
+	for p := 1; p <= 6; p++ {
+		events = append(events, interp.RawLoopEvent{Variant: "Placed", Fields: map[string]any{"p": p}})
+	}
+	return events
+}
+
+// runloopRecordBytes encodes the committed-record bytes exactly as `belay pin`
+// does (pin.go): one Event line per application event carrying its payload
+// fields and the state digest after it, then the terminal final digest.
+// Identical bytes ⇒ identical trace: variant order, payloads, per-event state,
+// and the final fold all agree.
+func runloopRecordBytes(t *testing.T, events []interp.RawLoopEvent, out interp.LoopOutcome) []byte {
+	t.Helper()
+	app := make([]interp.RawLoopEvent, 0, len(events))
+	for _, ev := range events {
+		if ev.Variant != "Shutdown" {
+			app = append(app, ev)
+		}
+	}
+	if len(app) != len(out.Events) || len(out.Events) != len(out.States) {
+		t.Fatalf("pin accounting is not index-aligned: app=%d events=%d states=%d",
+			len(app), len(out.Events), len(out.States))
+	}
+	rec := make([]tracepin.Event, len(app))
+	for i, ev := range app {
+		rec[i] = tracepin.Event{
+			Index:   i,
+			Variant: ev.Variant,
+			Fields:  ev.Fields,
+			State:   tracepin.StateDigest(interp.Render(out.States[i])),
+		}
+	}
+	data, err := tracepin.Encode(rec, tracepin.StateDigest(interp.Render(out.State)))
+	if err != nil {
+		t.Fatalf("encode record: %v", err)
+	}
+	return data
+}
+
+// runloopOpenDigits reads the fold's `open` counter out of a rendered state,
+// so the digits themselves are the admission-order witness.
+func runloopOpenDigits(t *testing.T, rendered string) int64 {
+	t.Helper()
+	const marker = "OrderDesk{open: "
+	i := strings.Index(rendered, marker)
+	if i < 0 {
+		t.Fatalf("rendered state %q does not carry the fold's open counter", rendered)
+	}
+	rest := rendered[i+len(marker):]
+	end := strings.IndexByte(rest, '}')
+	if end < 0 {
+		t.Fatalf("rendered state %q is not a closed record", rendered)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(rest[:end]), 10, 64)
+	if err != nil {
+		t.Fatalf("rendered state %q does not carry an integer open counter", rendered)
+	}
+	return n
+}
+
+// loadFoldRuntime loads the fold program through the REAL serve door exactly
+// as a served process would (a stream named, the loop's own gym built), so the
+// concurrent legs run on the startServeLoop construction, not a stand-in.
+func loadFoldRuntime(t *testing.T, path string) *serveRuntime {
+	t.Helper()
+	stream := writeEvents(t, "")
+	var loadOut, loadErr bytes.Buffer
+	rt, code := loadServe(oneSourceFile(path), path, serveConfig{
+		seed:       1,
+		fuel:       interp.DefaultFuel,
+		world:      "demo",
+		loopEvents: stream,
+	}, &loadOut, &loadErr)
+	if rt == nil {
+		t.Fatalf("loadServe = code %d, want a runtime (stderr %q)", code, loadErr.String())
+	}
+	t.Cleanup(rt.close)
+	return rt
+}
+
+// loopServeResult carries the loop outcome out of its goroutine.
+type loopServeResult struct {
+	out interp.LoopOutcome
+	err error
+}
+
+// TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency is the
+// equivalence pin, in two legs:
+//
+//   - CONTROLLED admission: every pusher is alive at once (concurrent
+//     dispatch) and chained so the serialized pushes land in one chosen
+//     order — the committed record is byte-identical to the serial gym-mode
+//     record over that same order.
+//   - UNCONTROLLED admission: the pushers race into the inbox and the mutex
+//     decides the order — the arrival order read back out of the fold's own
+//     states (each event folds one digit) is a permutation of the payloads,
+//     and the serial trace over THAT order is byte-identical to the
+//     concurrent trace. The trace is a pure function of the admission order;
+//     no untraced choice (map iteration, goroutine scheduling, telemetry
+//     ordering) can sneak into the record.
+func TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency(t *testing.T) {
+	path := writeRepoProgram(t, "orders.belay", runloopTraceFoldProgram, "--listen")
+	events := runloopTraceEvents()
+
+	// The serial reference: the gym-mode RunLoop on its own seed-1 gym, the
+	// exact construction `belay pin` replays and commits from.
+	serialRT := loadFoldRuntime(t, path)
+	serialIn := interp.New(serialRT.prog, interp.NewGym(1, io.Discard), serialRT.opts)
+	serialOut, serr := serialIn.RunLoop(serialRT.prog, serialRT.loop, events)
+	if serr != nil {
+		t.Fatalf("serial RunLoop: %v", serr)
+	}
+	serialRecord := runloopRecordBytes(t, events, serialOut)
+	if d := runloopOpenDigits(t, interp.Render(serialOut.State)); d != 123456 {
+		t.Fatalf("the serial fold over the digits 1..6 = %d, want 123456 (the order witness must be exact)", d)
+	}
+
+	// LEG 1 — controlled admission: concurrent pushers, chained order.
+	rt1 := loadFoldRuntime(t, path)
+	stop1 := make(chan struct{})
+	done1 := make(chan loopServeResult, 1)
+	go func() {
+		// The startServeLoop construction: one Interp over the loop's own
+		// Gym, owned by this one goroutine, live-popping the inbox.
+		in := interp.New(rt1.prog, rt1.loopGym, rt1.opts)
+		out, err := in.ServeLoop(rt1.prog, rt1.loop, rt1.loop.InboxQueue, stop1)
+		done1 <- loopServeResult{out: out, err: err}
+	}()
+
+	// Every pusher is alive at once; pusher k waits until pusher k-1's Offer
+	// RETURNED Admitted, so the mutex-serialized admissions land in the
+	// chosen order while the dispatch itself is concurrent.
+	n := len(events)
+	ready := make(chan struct{})
+	admitted := make([]chan struct{}, n+1)
+	for i := range admitted {
+		admitted[i] = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	for k, ev := range events {
+		wg.Add(1)
+		go func(k int, ev interp.RawLoopEvent) {
+			defer wg.Done()
+			<-ready
+			if k > 0 {
+				<-admitted[k] // pusher k waits until pusher k-1's admission returned
+			}
+			if adm := rt1.loop.InboxQueue.Offer(ev); adm != interp.AdmissionAdmitted {
+				t.Errorf("controlled pusher %d: Offer = %v, want Admitted", k, adm)
+				return
+			}
+			close(admitted[k+1])
+		}(k, ev)
+	}
+	close(ready) // all pushers released at once: concurrent dispatch begins
+	wg.Wait()    // every Offer returned: all six admitted, in the chosen order
+	close(stop1) // the harness's Shutdown: the same bounded drain and settle
+	res1 := <-done1
+	if res1.err != nil {
+		t.Fatalf("controlled ServeLoop: %v", res1.err)
+	}
+	if got := runloopRecordBytes(t, events, res1.out); !bytes.Equal(got, serialRecord) {
+		t.Fatalf("the concurrent trace diverged from the serial record under a controlled admission order:\nserial      = %q\nconcurrent  = %q", serialRecord, got)
+	}
+	if d := runloopOpenDigits(t, interp.Render(res1.out.State)); d != 123456 {
+		t.Fatalf("the controlled concurrent fold = %d, want 123456 (the admission order was chained 1..6)", d)
+	}
+
+	// LEG 2 — uncontrolled admission: the pushers race into the inbox and the
+	// mutex decides the order. Whatever order lands, the trace must be the
+	// serial trace over exactly that order.
+	rt2 := loadFoldRuntime(t, path)
+	stop2 := make(chan struct{})
+	done2 := make(chan loopServeResult, 1)
+	go func() {
+		in := interp.New(rt2.prog, rt2.loopGym, rt2.opts)
+		out, err := in.ServeLoop(rt2.prog, rt2.loop, rt2.loop.InboxQueue, stop2)
+		done2 <- loopServeResult{out: out, err: err}
+	}()
+
+	var start, wg2 sync.WaitGroup
+	start.Add(n)
+	for _, ev := range events {
+		wg2.Add(1)
+		go func(ev interp.RawLoopEvent) {
+			defer wg2.Done()
+			start.Done()
+			start.Wait() // released at once: the inbox mutex decides
+			if adm := rt2.loop.InboxQueue.Offer(ev); adm != interp.AdmissionAdmitted {
+				t.Errorf("unchained Offer of %v = %v, want Admitted", ev.Fields, adm)
+			}
+		}(ev)
+	}
+	wg2.Wait()
+	close(stop2)
+	res2 := <-done2
+	if res2.err != nil {
+		t.Fatalf("unchained ServeLoop: %v", res2.err)
+	}
+
+	// The arrival order read back out of the fold: open_k = 10*open_{k-1}+p_k,
+	// so p_k = open_k − 10·open_{k−1} and the digit deltas ARE the admission
+	// order. Every event folds, so the reconstruction is total.
+	order := make([]interp.RawLoopEvent, 0, len(res2.out.Events))
+	seen := make(map[int64]bool, n)
+	prev := int64(0)
+	for i, st := range res2.out.States {
+		d := runloopOpenDigits(t, interp.Render(st))
+		p := d - 10*prev
+		if p < 1 || p > int64(n) || seen[p] {
+			t.Fatalf("the fold's digit delta at event %d = %d, want a fresh payload 1..%d (the trace stopped being a pure function of the admission order)", i, p, n)
+		}
+		seen[p] = true
+		order = append(order, interp.RawLoopEvent{Variant: res2.out.Events[i].Variant, Fields: map[string]any{"p": int(p)}})
+		prev = d
+	}
+	if len(order) != n {
+		t.Fatalf("the concurrent loop handled %d events, want %d", len(order), n)
+	}
+
+	serialIn2 := interp.New(rt2.prog, interp.NewGym(1, io.Discard), rt2.opts)
+	serialOut2, serr2 := serialIn2.RunLoop(rt2.prog, rt2.loop, order)
+	if serr2 != nil {
+		t.Fatalf("serial RunLoop over the reconstructed order: %v", serr2)
+	}
+	if got := runloopRecordBytes(t, order, res2.out); !bytes.Equal(got, runloopRecordBytes(t, order, serialOut2)) {
+		t.Fatalf("the concurrent trace diverged from the serial trace over the reconstructed admission order:\nserial      = %q\nconcurrent  = %q", runloopRecordBytes(t, order, serialOut2), got)
+	}
+}
+
+// runloopGateDBProgram is the ruling-5 fixture: the mapped go.sqlite foreign
+// (declared without `trusted`, so no audit grant is owed for a fixture that
+// never reaches a db verb) AND a declared runloop in one program.
+// serveLoopPlan must refuse it: the loop's runtime is its own Gym and each Gym
+// opens its own db client, so a served live loop would double-open the file.
+const runloopGateDBProgram = `role Student
+scope Student(id: Int) for Student
+
+rows Students {
+  name: String
+  value: Int
+}
+
+foreign go.sqlite
+  (op: String) -> Row
+  engine: go.sqlite
+
+enum OrderMsg {
+  Placed(p: Int)
+  Paid(id: Int)
+}
+
+enum DeskError {
+  Busy
+}
+
+type OrderDesk {
+  open: Int
+}
+
+fn boot() -> OrderDesk
+{
+  OrderDesk(open: 0)
+}
+
+fn place(desk: OrderDesk, p: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+fn paid(desk: OrderDesk, id: Int) -> Result<OrderDesk, DeskError>
+{
+  Result.ok(desk)
+}
+
+runloop orders
+  on inbox(OrderMsg)
+  capacity 8
+  drain at_most(16)
+  state OrderDesk
+  init boot()
+  pin "test.pin"
+  with record: DbCapability
+{
+  when OrderMsg.Placed(p) -> place(desk, p)
+  when OrderMsg.Paid(id) -> paid(desk, id)
+}
+`
+
+// TestServeLiveLoopWithMappedDBStillRefused is ruling 5's re-assert (the
+// concurrency arc's I6): the db + live-loop refusal is a REGRESSION if it
+// moves, not a feature. A program that declares a runloop AND maps the audited
+// go.sqlite foreign refuses at load — before any socket opens, before any
+// concurrency exists — because each Gym opens its own db client and a served
+// loop would double-open the file. The concurrency arc widened NOTHING here.
+func TestServeLiveLoopWithMappedDBStillRefused(t *testing.T) {
+	program := writeRepoProgram(t, "orders.belay", runloopGateDBProgram, "--listen")
+	bin := belayDBBinary(t)
+	root := filepath.Dir(filepath.Dir(program))
+
+	cfg := dbServeConfig(bin, filepath.Join(t.TempDir(), "app.sqlite"))
+	cfg.secretsKeyFile = dbSealStore(t, root)
+	cfg.loopEvents = writeEvents(t, "")
+
+	var out, errText bytes.Buffer
+	rt, code := loadServe(oneSourceFile(program), program, cfg, &out, &errText)
+	if rt != nil {
+		rt.close()
+		t.Fatal("loadServe accepted a live loop over a mapped database")
+	}
+	if code != 2 {
+		t.Fatalf("loadServe code = %d, want 2 (stderr %q)", code, errText.String())
+	}
+	var e belayerr.Err
+	if err := json.Unmarshal([]byte(errText.String()), &e); err != nil {
+		t.Fatalf("stderr is not a diagnostic: %v\n%s", err, errText.String())
+	}
+	if e.Code != belayerr.ERunloopRuntime {
+		t.Fatalf("code = %s, want %s", e.Code, belayerr.ERunloopRuntime)
+	}
+	if !strings.Contains(e.Msg, "cannot serve a live loop with a mapped database yet") {
+		t.Errorf("message = %q, want the standing refusal", e.Msg)
+	}
+	joined := strings.Join(e.Hints, "\n")
+	if !strings.Contains(joined, "its own deterministic Gym") || !strings.Contains(joined, "second db client") || !strings.Contains(joined, "ScratchDB") {
+		t.Errorf("hints do not state the double-open rule:\n%s", joined)
 	}
 }

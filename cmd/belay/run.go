@@ -736,6 +736,14 @@ func dbAtRestLine(engineDecl *syntax.ForeignDecl) string {
 // interleaving, so the door names every loop and refuses instead of picking
 // one. The events file is optional; an empty list runs init and the immediate
 // (empty) drain, which is the documented no-trace behavior.
+//
+// THE TRACE PIN (design-concurrency §9.6): this gym-mode replay is the
+// SERIAL leg that commits records; a served loop fed the same events
+// CONCURRENTLY commits the byte-identical record (the inbox's serialized push
+// makes admission order = trace order). The equivalence is pinned by
+// TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency in
+// runloop_gate_test.go — a divergence here would mean an untraced choice
+// entered the loop runtime.
 func runRunloopTrace(in *interp.Interp, prog *interp.Program, baseDir, eventsPath string, stdout, stderr io.Writer) (code int, fuelExhausted bool) {
 	if len(prog.Runloops) > 1 {
 		names := make([]string, len(prog.Runloops))

@@ -70,6 +70,14 @@ func newLoopInbox(capacity int) *LoopInbox {
 
 // push offers one event to the loop without blocking. It reports whether the
 // event was queued, the queue was full, or Shutdown already stopped admission.
+//
+// THE TRACE PIN (design-concurrency §9.6): this mutex hold IS the admission
+// order. Two pushers that race here are serialized by it, and the queue's
+// FIFO pop hands events to the loop in exactly that order — so the committed
+// tracepin.Record is identical whether events arrive serially or concurrently
+// in the same admission order. The equivalence is pinned by
+// TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency
+// (cmd/belay/runloop_gate_test.go); a second ordering input would break it.
 func (b *LoopInbox) push(ev RawLoopEvent) Admission {
 	b.mu.Lock()
 	defer b.mu.Unlock()
