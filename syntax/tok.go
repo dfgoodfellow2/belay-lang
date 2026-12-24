@@ -54,6 +54,7 @@ const (
 	TokStar     // *
 	TokSlash    // / (division, body and term mode)
 	TokPercent  // % (remainder, body and term mode)
+	TokQuestion // ? (the nullable-field marker, record-surface arc I4)
 	TokNewline  // significant newline (body mode only)
 	TokEllipsis // ... (typed hole in a body)
 	TokDotDot   // .. (range separator in a counted loop header)
@@ -241,6 +242,8 @@ func (k TokenKind) String() string {
 		return "`/`"
 	case TokPercent:
 		return "`%`"
+	case TokQuestion:
+		return "`?`"
 	case TokNewline:
 		return "end of line"
 	case TokEllipsis:

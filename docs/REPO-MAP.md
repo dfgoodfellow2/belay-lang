@@ -41,8 +41,8 @@ Discovered mechanically: every package `go list ./...` reports with
 
 Score: personalized PageRank (door seed). Fan-in: in-module importers.
 
-1. **`errors`** — score 0.0662 · fan-in 10 · 229 exported symbols
-   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +217 more
+1. **`errors`** — score 0.0662 · fan-in 10 · 233 exported symbols
+   types: `Code` `Err` `List` · funcs: `AggField` `AggType` `AssignIDs` `BodyFieldTaint` `BodyFieldType` `BoundExceeded` `BoundUnsatisfied` `Build` `CannotInferTypeArg` · +221 more
 2. **`authcore`** — score 0.0406 · fan-in 7 · 72 exported symbols
    types: `Claim` `Claims` `Evidence` `GrantClaim` `KeyConfig` `KeySource` `KeyringLookup` `LoadedKey` `OIDCClaims` `OIDCConfig` `ScopeClaim` `SessionStore` · +60 more
 3. **`internal/dbproto`** — score 0.0315 · fan-in 4 · 74 exported symbols
@@ -57,8 +57,8 @@ Score: personalized PageRank (door seed). Fan-in: in-module importers.
 10. **`sitegen`** — score 0.0214 · fan-in 0 · 0 exported symbols · door
 11. **`internal/dbseal`** — score 0.0166 · fan-in 4 · 29 exported symbols
    types: `EnvelopeBody` `FieldEnvelope` `Keyring` `Mode` · funcs: `FieldKey` `GenerateKey` `IsFieldEnvelope` `IsSealed` `OpenStoredFields` `ParseFieldEnvelope` `ParseKeyEnv` `PlainModeRefusal` · +17 more
-12. **`syntax`** — score 0.0116 · fan-in 9 · 264 exported symbols
-   types: `Arg` `ArgKind` `AtomExpr` `BinExpr` `BinaryExpr` `BlockSite` `Body` `BodyDecl` `BodyExpr` `CallBodyExpr` `CallExpr` `CapabilityDecl` · +252 more
+12. **`syntax`** — score 0.0116 · fan-in 9 · 265 exported symbols
+   types: `Arg` `ArgKind` `AtomExpr` `BinExpr` `BinaryExpr` `BlockSite` `Body` `BodyDecl` `BodyExpr` `CallBodyExpr` `CallExpr` `CapabilityDecl` · +253 more
 13. **`check`** — score 0.0064 · fan-in 4 · 184 exported symbols
    types: `AuditConfig` `AuditGrant` `AuthorityTable` `Call` `CalleeKind` `CapabilityHeadline` `CapabilityInfo` `CapabilityRequirement` `CaseInfo` `CheckOptions` `ClaimResult` `ContractClaim` · +172 more
 14. **`pack`** — score 0.0056 · fan-in 3 · 34 exported symbols

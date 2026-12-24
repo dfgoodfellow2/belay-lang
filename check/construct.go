@@ -586,6 +586,27 @@ func (c *checker) fieldAccessType(scope *Scope, path string, line, col int) Type
 					return UnknownType()
 				}
 			}
+			// The has-guard obligation (record-surface arc I4, design-
+			// record-surface §3.5): a member read of a nullable rows field on
+			// a Row receiver carries `has(field)`, proven ONLY by an enclosing
+			// non-negated `recv.has(.field)` citation on the branch-assumption
+			// stack (the M34 seam the taint discipline already owns). An
+			// unguarded read refuses E_HAS_GUARD naming the receiver, the
+			// field, and the exact guard spelling — the taint discipline
+			// applied to absence: no runtime tri-state, ever. A non-Row
+			// receiver (a declared struct, a body schema, a foreign value) and
+			// a non-nullable field carry no obligation — serial behavior
+			// preserved.
+			if typeHead(typ.Text) == "Row" && !typ.Unknown && c.nullableRowsField(parts[i]) {
+				recv := strings.Join(parts[:i], ".")
+				if !c.hasGuardEntailed(recv, parts[i]) {
+					c.add(belayerr.HasGuard(line, col, recv, parts[i]))
+					if tainted {
+						return TaintOf(UnknownType())
+					}
+					return UnknownType()
+				}
+			}
 			// TF-2: a structured foreign result is typed by its declared body
 			// schema. Field access uses the schema's types; a tainted field
 			// (or a tainted whole result) stays Tainted.

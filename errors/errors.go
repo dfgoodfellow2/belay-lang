@@ -400,6 +400,19 @@ const (
 	// key is a validation relaxation, never a plumbing change.
 	ERowKey Code = "E_ROW_KEY"
 
+	// EHasGuard reports an unguarded read of a nullable row field
+	// (record-surface arc I4, design-record-surface §3.5 — the taint
+	// discipline applied to absence): a member access `row.field` whose
+	// field some declared rows schema marks `?` (nullable) carries the
+	// obligation `has(field)`, and the checker proves it from the branch
+	// assumption stack — exactly one enclosing `when row.has(.field)` guard
+	// (the citation form) discharges it. An unguarded access refuses here,
+	// never a runtime missing-key error: absence is NOT a value, so there is
+	// no three-valued comparison to write and no tri-state to leak. The
+	// diagnostic names the receiver, the field, and the guard spelling; the
+	// repair is the guard.
+	EHasGuard Code = "E_HAS_GUARD"
+
 	// EEngineUndeclared reports a mapped db foreign whose declaration carries
 	// no `engine:` clause (storage-generalization ruling 6): SQLite is a pack
 	// like Postgres, so there is NO privileged default engine the kernel
@@ -2499,6 +2512,53 @@ func RowKey(line, col int, kind, schema, field, problem string, hints ...string)
 	hs = append(hs, hints...)
 	return newErr(ERowKey, line, col,
 		"`"+kind+" "+schema+"` declares the key field `"+field+"`: "+problem, hs)
+}
+
+// HasGuard builds E_HAS_GUARD for an unguarded read of a nullable row field
+// (record-surface arc I4, design-record-surface §3.5). The message names the
+// receiver and the field; the hints state the obligation and the exact guard
+// spelling, so an agent repairs without reading the checker.
+func HasGuard(line, col int, recv, field string, hints ...string) *Err {
+	hs := []string{
+		"the field is nullable (`?` on the `rows` schema): absent is NOT a value, so the read needs a proven presence guard",
+		"guard it: `when " + recv + ".has(." + field + ") { ... " + recv + "." + field + " ... }` — the checker proves the guard for the branch body",
+		"the taint discipline applied to absence: an unguarded nullable read refuses at check, never a runtime missing-key error",
+	}
+	hs = append(hs, hints...)
+	return newErr(EHasGuard, line, col,
+		"`"+recv+"."+field+"` reads a nullable row field without a proven has guard", hs)
+}
+
+// NullableMarker builds E_TYPE for a `?` marker on a field where the marker
+// has no meaning (record-surface arc I4, §3.2): the nullable field is a
+// rows-schema record surface — the record literal may omit the field and the
+// wire omits the key — and a `type` or `body` field has no record-omission
+// semantics, so the marker there is refused, never silently ignored.
+func NullableMarker(line, col int, kind, name, field string, hints ...string) *Err {
+	hs := []string{
+		"the `?` marker is a rows-schema surface: a nullable field is optional in the record literal (`" + field + "` may be omitted), and its absence is the key's omission on the wire",
+		"a `" + kind + "` field is always present in every value — drop the marker, or move the shape to `rows " + name + "` if this is a table",
+	}
+	hs = append(hs, hints...)
+	return newErr(EType, line, col,
+		"`"+kind+" "+name+"` declares the field `"+field+"` with a `?` marker, which has no meaning on a `"+kind+"` field", hs)
+}
+
+// HasGuardValue builds E_TYPE for the has-guard citation used as a value
+// (record-surface arc I4, §3.5): `row.has(.field)` is a when-condition guard
+// predicate — the checker proves it from the branch assumption stack and the
+// branch body discharges its nullable reads against it. It is never a Bool
+// value a comparison could consume: absence is not a value, so a presence
+// fact flowing into a value comparison is exactly the tri-state trap the
+// record surface structurally refuses.
+func HasGuardValue(line, col int, recv, field string, hints ...string) *Err {
+	hs := []string{
+		"`" + recv + ".has(." + field + ")` is a checker-proven citation, never evaluated into a comparison — presence is proven by the guard, not queried",
+		"cite it as the when-condition: `when " + recv + ".has(." + field + ") { ... " + recv + "." + field + " ... }`",
+	}
+	hs = append(hs, hints...)
+	return newErr(EType, line, col,
+		"`"+recv+".has(."+field+")` is a when-condition guard citation, not a value", hs)
 }
 
 // RowNameReserved builds E_ROW_RESERVED for a rows schema whose NAME would

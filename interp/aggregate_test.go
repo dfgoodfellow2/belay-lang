@@ -203,8 +203,11 @@ func TestScopedAggregateEmptySet(t *testing.T) {
 }
 
 // TestScopedAggregateBadFieldFailsClosed pins the runtime field stop: a
-// non-Int field (here the String `name`) is E_RUNTIME, never a silently skipped
-// row and never a wrong number (Q5's runtime face).
+// PRESENT non-Int field (here the String `name`) is E_RUNTIME, never a silently
+// skipped row and never a wrong number (Q5's runtime face). Absence is a
+// different answer (§3.6): a field absent from every row is not a type error —
+// the fold skips it and the empty fold keeps the empty-set semantics
+// (sum→0; avg/min/max→err(empty)).
 func TestScopedAggregateBadFieldFailsClosed(t *testing.T) {
 	g := declaredSandboxGym()
 	db := capOf(t, g, "DbCapability")
@@ -216,10 +219,26 @@ func TestScopedAggregateBadFieldFailsClosed(t *testing.T) {
 			t.Fatalf("%s(.name) = %v, want E_RUNTIME", op, err)
 		}
 	}
-	// A missing field is the same answer.
-	_, err := db.Call(nil, "sum_for", []Value{s1, AtomValue(".nonesuch")}, 1, 1)
-	if err == nil || err.Code != belayerr.ERuntime {
-		t.Fatalf("sum_for(.nonesuch) = %v, want E_RUNTIME", err)
+	// The §3.6 skip-absent (record-surface arc I4): `.nonesuch` is absent from
+	// every row, so the fold runs over nothing and keeps the empty-set
+	// semantics. The checker refuses a misspelled field up front (E_AGG_FIELD),
+	// so checked code never reaches this shape; the direct-capability caller
+	// does, and sees absence, not a field error.
+	v, err := db.Call(nil, "sum_for", []Value{s1, AtomValue(".nonesuch")}, 1, 1)
+	if err != nil {
+		t.Fatalf("sum_for(.nonesuch): %v", err)
+	}
+	if got := int64(v.(IntValue)); got != 0 {
+		t.Fatalf("sum_for(.nonesuch) = %d, want 0 (the empty fold)", got)
+	}
+	for _, op := range []string{"avg_for", "min_for", "max_for"} {
+		v, err = db.Call(nil, op, []Value{s1, AtomValue(".nonesuch")}, 1, 1)
+		if err != nil {
+			t.Fatalf("%s(.nonesuch): %v", op, err)
+		}
+		if caseName, _ := resultOf(t, v); caseName != "err" || errCase(t, v) != "empty" {
+			t.Fatalf("%s(.nonesuch) = %v, want Result.err(LookupError.empty)", op, v)
+		}
 	}
 }
 

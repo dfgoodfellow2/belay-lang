@@ -100,6 +100,7 @@ var exitClasses = map[string]diagExit{
 	"E_AGG_FIELD":                     {class: "2"},
 	"E_ROW_RESERVED":                  {class: "2"},
 	"E_ROW_KEY":                       {class: "2"},
+	"E_HAS_GUARD":                     {class: "2"},
 	"E_ENGINE_UNDECLARED":             {class: "4", note: "the run/serve doors refuse before any child spawns, so the refusal is the run's first output"},
 	"E_AGG_TYPE":                      {class: "2"},
 	"E_REGION_ESCAPE":                 {class: "2"},

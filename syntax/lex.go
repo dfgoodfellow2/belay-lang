@@ -215,6 +215,11 @@ func (l *Lexer) Next() (tok Token) {
 			return l.token(TokPercent, "%", startLine, startCol, startPos)
 		}
 		return l.invalid(startLine, startCol, startPos, "unexpected `%`")
+	case '?':
+		// The nullable-field marker (record-surface arc I4): `title: String?`
+		// on a rows-schema field. Outside a field type it is invalid, so the
+		// marker never becomes an accidental operator elsewhere.
+		return l.token(TokQuestion, "?", startLine, startCol, startPos)
 	case '=':
 		if l.cur() == '=' {
 			l.advance()

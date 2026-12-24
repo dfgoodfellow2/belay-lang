@@ -281,7 +281,7 @@ func aggValue(method string, value int64, status AggStatus, field string, line, 
 	case AggBadField:
 		return nil, belayerr.Runtime(line, col,
 			"`"+method+"` requires an Int field `."+field+"` on every in-scope row", []string{
-				"the field is missing or is not Int on at least one row in the scope",
+				"a present value is not Int on at least one row in the scope (an absent nullable field's omitted key is skipped)",
 				"aggregates never skip a non-numeric row: that would be a wrong number",
 				"declare a row schema for a compile-time field check (a later phase), or select an Int field",
 			}...)
@@ -315,11 +315,16 @@ func groupKeyString(v Value) (string, bool) {
 // is the shared in-memory grouped fold: every backend's RowsFor result goes
 // through it, so the row set is exactly the scoped set. op is one of count,
 // sum, avg, min, max. The returned bad field is empty on success; an empty row
-// set returns an empty map and AggEmpty. A missing/unsupported group field or a
-// non-Int value field is AggBadField with the offending field name — the fold
-// never skips a row, because skipping would turn a type error into a wrong
-// number. `avg` truncates toward zero per group (Q6), after the group's total
-// and count are known, so it never divides by zero.
+// set returns an empty map and AggEmpty. A missing/unsupported group field or
+// a non-Int value field is AggBadField with the offending field name — the fold
+// never skips a PRESENT non-Int value, because skipping would turn a type
+// error into a wrong number. A row whose aggField is ABSENT (the
+// record-surface arc I4 §3.6 skip: a nullable field's omitted key is not a
+// value) is skipped entirely for the non-count ops — counts included, so a
+// group is only formed from rows that carry the field; a count op needs no
+// field at all, so it never skips. `avg` truncates toward zero per group
+// (Q6), after the group's total and count are known, so it never divides by
+// zero.
 func groupScopedRows(rows []*RowValue, op, groupField, aggField string) (map[string]int64, string, AggStatus) {
 	groups := make(map[string]int64)
 	if len(rows) == 0 {
@@ -337,6 +342,14 @@ func groupScopedRows(rows []*RowValue, op, groupField, aggField string) (map[str
 		key, ok := groupKeyString(gv)
 		if !ok {
 			return nil, groupField, AggBadField
+		}
+		if op != "count" {
+			if _, present := row.Fields[aggField]; !present {
+				// The skip-absent (record-surface arc I4 §3.6): the key's
+				// omission is the field's absence, not a type error — the row
+				// contributes nothing, its group slot included.
+				continue
+			}
 		}
 		counts[key]++
 		if op == "count" {

@@ -179,6 +179,18 @@ func (c *checker) checkRowsFieldKey(site syntax.DeclSite, schema string, field s
 			"declare `"+field.Name+"` as its plain scalar type and keep the secret in a separate Secret<String> field"))
 		return
 	}
+	// The nullable-key contradiction (record-surface arc I4,
+	// design-record-surface §3.2/§3.3): the key is the record's identity, and
+	// the identity cannot be absent. The keyed index (upsert conflicts, keyed
+	// reads) extracts the key from the fields blob; a missing key is no key at
+	// all — every row would look keyless — so `key` + `?` on one field is
+	// refused, never silently total.
+	if field.Nullable {
+		c.add(belayerr.RowKey(site.Line, site.Col, "rows", schema, field.Name,
+			"a key field cannot be nullable: the key is the record's identity and cannot be absent — the keyed index needs a total field",
+			"drop the `?` on `"+field.Name+"`; the `?` optionality belongs on a non-key field"))
+		return
+	}
 	*sawKey = field.Name
 }
 
@@ -1177,6 +1189,155 @@ func (c *checker) checkAggSchema(x *syntax.CallBodyExpr, idx int, method string,
 	}
 }
 
+// --- the has-guard citation (record-surface arc I4, §3.5) -----------------
+
+// declaredRowsFields lists every field the declared rows schemas name, in
+// schema-name order with per-schema declaration order preserved and duplicates
+// dropped. It is the did-you-mean surface for a has-guard atom that names no
+// declared field: with one schema it is exactly that schema's field order.
+func (c *checker) declaredRowsFields() []string {
+	names := make([]string, 0, len(c.rowsSchemas))
+	for name := range c.rowsSchemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]string, 0, len(names)*4)
+	seen := make(map[string]bool)
+	for _, name := range names {
+		for _, field := range c.rowsSchemas[name].Order {
+			if !seen[field] {
+				seen[field] = true
+				out = append(out, field)
+			}
+		}
+	}
+	return out
+}
+
+// nullableRowsField reports whether SOME declared rows schema marks the field
+// nullable. The obligation is field-name-shaped because a Row value is opaque:
+// the checker cannot bind a read-back value to its one declaring schema, so
+// any schema's `?` on the name makes the read carry the presence obligation.
+// The rule is sound (a guarded read is always legal) and the over-obligation
+// it can impose on a same-named non-nullable field is discharged by the same
+// one-line guard, which the diagnostic spells out.
+func (c *checker) nullableRowsField(field string) bool {
+	for _, schema := range c.rowsSchemas {
+		if schema.Nullable[field] {
+			return true
+		}
+	}
+	return false
+}
+
+// hasGuardEntailed reports whether the current branch-assumption stack
+// (the M34 `assumes` seam, pushed by `when`/dispatch arms) carries a
+// non-negated `recv.has(.field)` citation. The has-guard is a CITATION, not a
+// value: the checker proves it, exactly like the taint discipline's guard
+// proofs — so one enclosing guard discharges the obligation, a negated else
+// branch (absence proven on another path) never does, and a sibling row's
+// guard never discharges this row's read.
+func (c *checker) hasGuardEntailed(recv, field string) bool {
+	want := recv + ".has"
+	for i := len(c.assumes) - 1; i >= 0; i-- {
+		a := c.assumes[i]
+		if a.Negated || a.Cond.Name != want {
+			continue
+		}
+		if len(a.Cond.Args) == 1 && a.Cond.Args[0].Kind == syntax.ArgAtom &&
+			a.Cond.Args[0].Value == "."+field {
+			return true
+		}
+	}
+	return false
+}
+
+// checkHasCitation types the record-surface arc's has-guard citation:
+// `when row.has(.field) { ... }`. The condition is a Bool guard predicate on a
+// Row receiver — checked, not evaluated: the checker records the citation in
+// the branch assumption stack (the caller's pushAssume) and the body's
+// nullable reads discharge against it. handled=false falls through to the
+// ordinary citation paths, so a non-`has` word, a non-Row receiver, a missing
+// receiver, a `has` over no rows schemas, or a non-atom argument keeps its
+// existing refusal.
+func (c *checker) checkHasCitation(scope *Scope, v syntax.VerbInstance, line, col int) (Type, bool) {
+	if !v.HasArgs || len(v.Args) != 1 || v.Args[0].Kind != syntax.ArgAtom {
+		return Type{}, false
+	}
+	atom := v.Args[0].Value
+	if !strings.HasPrefix(atom, ".") || len(atom) < 2 {
+		return Type{}, false
+	}
+	field := strings.TrimPrefix(atom, ".")
+	recv := hasGuardReceiver(v.Name)
+	if recv == "" || typeHead(receiverRowType(c, scope, recv, line, col).Text) != "Row" {
+		return Type{}, false
+	}
+	if len(c.rowsSchemas) == 0 {
+		return Type{}, false
+	}
+	var declared bool
+	for _, schema := range c.rowsSchemas {
+		if _, ok := schema.Fields[field]; ok {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		// §3.5: the atom reuses the aggregate family's field resolution, so a
+		// misspelled field is refused, never a silent false.
+		c.add(belayerr.AggField(line, col, recv+".has", field, c.declaredRowsFields()))
+		return BoolType(), true
+	}
+	return BoolType(), true
+}
+
+// hasGuardReceiver splits a has-guard citation's dotted callee into the
+// receiver path: `row.has` names receiver `row`; `x.row.has` names `x.row`.
+// A callee that does not end in the `has` word returns "".
+func hasGuardReceiver(name string) string {
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 || name[dot+1:] != "has" {
+		return ""
+	}
+	return name[:dot]
+}
+
+// receiverRowType resolves a has-guard receiver's value type: a plain local
+// through the scope, a dotted chain through the field-access resolver. An
+// unresolvable receiver is Unknown, which the caller refuses (falling through
+// to the ordinary citation paths).
+func receiverRowType(c *checker, scope *Scope, recv string, line, col int) Type {
+	if !strings.Contains(recv, ".") {
+		if sym, ok := scope.Lookup(recv); ok {
+			return sym.Type
+		}
+		return UnknownType()
+	}
+	return c.fieldAccessType(scope, recv, line, col)
+}
+
+// checkHasValuePosition refuses the has-guard cited as a value (record-surface
+// arc I4, §3.5): `row.has(.field)` is a when-condition citation proven by the
+// checker, never a Bool value a comparison could consume. The gate mirrors
+// checkHasCitation's receiver gate exactly, so the same spelling is admissible
+// in a condition and refused in value position.
+func (c *checker) checkHasValuePosition(scope *Scope, x *syntax.CallBodyExpr, sym *syntax.SymExpr) {
+	recv := hasGuardReceiver(sym.Name)
+	if recv == "" || len(x.Args) != 1 || len(c.rowsSchemas) == 0 {
+		return
+	}
+	atom, ok := x.Args[0].(*syntax.AtomExpr)
+	if !ok {
+		return
+	}
+	field := strings.TrimPrefix(atom.Name, ".")
+	if field == "" || typeHead(receiverRowType(c, scope, recv, x.Line, x.Col).Text) != "Row" {
+		return
+	}
+	c.add(belayerr.HasGuardValue(x.Line, x.Col, recv, field))
+}
+
 // rowRecordSchema resolves the rows schema a record literal names: the
 // callee's head IS the schema selector (`Notes(title: "x")` names `notes`).
 // Storage-generalization I2 pluralized the schema table, so the record
@@ -1244,12 +1405,38 @@ func (c *checker) checkRowRecord(fs *FunctionSummary, scope *Scope, record *synt
 	}
 
 	// Field values are checked in declaration order so diagnostics are stable.
+	// The required set is the non-nullable fields (record-surface arc I4,
+	// design-record-surface §3.3): a `?` field is OPTIONAL in the record
+	// literal — its omission is legal and the wire omits the key — while a
+	// non-nullable field's omission still refuses. Presence rules otherwise
+	// unchanged: a nullable field named twice is still the duplicate refusal,
+	// and a value named is checked against the declared INNER type (absence is
+	// not a value, so the type is never widened).
+	required := make([]string, 0, len(schema.Order))
+	for _, name := range schema.Order {
+		if !schema.Nullable[name] {
+			required = append(required, name)
+		}
+	}
 	for _, name := range schema.Order {
 		v, ok := values[name]
 		if !ok {
-			c.add(belayerr.Construction(record.Line, record.Col, schema.Name,
-				"missing field `"+name+"`",
-				"every field is required: "+strings.Join(schema.Order, ", ")))
+			if schema.Nullable[name] {
+				// The §3.3 relaxation: a nullable field's omission is legal.
+				// The constructed record simply lacks the key; the read-back
+				// side proves presence with the has-guard before any access.
+				continue
+			}
+			if len(required) == len(schema.Order) {
+				c.add(belayerr.Construction(record.Line, record.Col, schema.Name,
+					"missing field `"+name+"`",
+					"every field is required: "+strings.Join(schema.Order, ", ")))
+			} else {
+				c.add(belayerr.Construction(record.Line, record.Col, schema.Name,
+					"missing field `"+name+"`",
+					"every non-nullable field is required: "+strings.Join(required, ", "),
+					"a `?` field is optional in the record literal: its absence is the key's omission on the wire"))
+			}
 			continue
 		}
 		want := schema.Fields[name]

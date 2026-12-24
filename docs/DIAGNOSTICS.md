@@ -17,8 +17,8 @@ program error or refusal, 3 is a claim the proof gate cannot decide
 run time (a stopped program is not a wrong program). Door-dependent codes
 carry the split in their row.
 
-- Diagnostic codes: **78**
-- Constructors: **144**
+- Diagnostic codes: **79**
+- Constructors: **147**
 
 ## Index
 
@@ -40,6 +40,7 @@ carry the split in their row.
 | `E_FS_CONFINE` | 4 | `Confined`, `ConfinedBy`, `DBConfined` |
 | `E_FUEL` | 4 | `Fuel`, `LoopFuelReserve` |
 | `E_GET_SAFETY` | 2 | `GetSafety` |
+| `E_HAS_GUARD` | 2 | `HasGuard` |
 | `E_HEADER_INJECTION` | 2 | `HxHeaderInjection` |
 | `E_HOLE` | 2 (`check` refuses an incomplete program with 2; a hole hit at run time stops the run with 4) | `Hole`, `RuntimeHole` |
 | `E_IDENTITY_FORGE` | 2 | `IdentityForge` |
@@ -95,7 +96,7 @@ carry the split in their row.
 | `E_SECRET_UNDECLARED` | 2 (the checker refuses with 2; the runtime repeats the rule rather than trusting the front door (4)) | `SecretUndeclared` |
 | `E_SESSION` | 2 | `SessionErr` |
 | `E_TAINT` | 2 | `BodyFieldTaint`, `RouteParamTaint`, `TaintedFlow` |
-| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `IdentityType`, `IntervalZeroDivisor`, `KeyedVerbNeedsKey`, `MethodForm`, `TypeMismatch`, `UnexecutableCondition` |
+| `E_TYPE` | 2 | `BodyFieldType`, `BoundUnsatisfied`, `CannotInferTypeArg`, `Construction`, `EnumFieldAccess`, `HasGuardValue`, `IdentityType`, `IntervalZeroDivisor`, `KeyedVerbNeedsKey`, `MethodForm`, `NullableMarker`, `TypeMismatch`, `UnexecutableCondition` |
 | `E_UNKNOWN` | 3 | `Unknown`, `UnknownOpaque` |
 | `E_UNKNOWN_TYPE` | 2 | `UnknownTypeName` |
 | `E_UNMATCHED_WORD` | 2 | `NonExposableExpose`, `UnimportedModule`, `UnknownExpose`, `UnknownModule`, `UnknownModuleItem`, `UnknownPackItem`, `UnmatchedSymbol`, `UnmatchedWord` |
@@ -690,6 +691,35 @@ Message: GET route `{route}` takes write-class capability `{param}: {typ}`
 Hints:
 
 - write-class interfaces reachable from `{typ}`: {strings.Join(writes, ", ")}
+- (caller-supplied hints)
+
+### `E_HAS_GUARD`
+
+EHasGuard reports an unguarded read of a nullable row field
+(record-surface arc I4, design-record-surface §3.5 — the taint
+discipline applied to absence): a member access `row.field` whose
+field some declared rows schema marks `?` (nullable) carries the
+obligation `has(field)`, and the checker proves it from the branch
+assumption stack — exactly one enclosing `when row.has(.field)` guard
+(the citation form) discharges it. An unguarded access refuses here,
+never a runtime missing-key error: absence is NOT a value, so there is
+no three-valued comparison to write and no tri-state to leak. The
+diagnostic names the receiver, the field, and the guard spelling; the
+repair is the guard.
+
+Exit class: 2
+
+Emitters:
+
+#### `HasGuard`
+
+Message: `{recv}.{field}` reads a nullable row field without a proven has guard
+
+Hints:
+
+- the field is nullable (`?` on the `rows` schema): absent is NOT a value, so the read needs a proven presence guard
+- guard it: `when {recv}.has(.{field}) { ... {recv}.{field} ... }` — the checker proves the guard for the branch body
+- the taint discipline applied to absence: an unguarded nullable read refuses at check, never a runtime missing-key error
 - (caller-supplied hints)
 
 ### `E_HEADER_INJECTION`
@@ -2186,6 +2216,16 @@ Hints:
 - a capability call returns a value: bind it with `let`, then dispatch
 - enum payloads are values inside their case, not fields on the enum
 
+#### `HasGuardValue`
+
+Message: `{recv}.has(.{field})` is a when-condition guard citation, not a value
+
+Hints:
+
+- `{recv}.has(.{field})` is a checker-proven citation, never evaluated into a comparison — presence is proven by the guard, not queried
+- cite it as the when-condition: `when {recv}.has(.{field}) { ... {recv}.{field} ... }`
+- (caller-supplied hints)
+
 #### `IdentityType`
 
 Message: {msg}
@@ -2223,6 +2263,16 @@ Hints:
 
 - `{name}` is a method — call it on the value: `v.{name}()` (receivers carrying `.{name}`: {joinComma(recvs)})
 - the free built-in functions are `min` and `max`; every other built-in lives on its receiver
+
+#### `NullableMarker`
+
+Message: `{kind} {name}` declares the field `{field}` with a `?` marker, which has no meaning on a `{kind}` field
+
+Hints:
+
+- the `?` marker is a rows-schema surface: a nullable field is optional in the record literal (`{field}` may be omitted), and its absence is the key's omission on the wire
+- a `{kind}` field is always present in every value — drop the marker, or move the shape to `rows {name}` if this is a table
+- (caller-supplied hints)
 
 #### `TypeMismatch`
 

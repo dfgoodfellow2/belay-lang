@@ -414,6 +414,14 @@ func CheckWithOptions(src []byte, f *syntax.File, opts CheckOptions) *Result {
 						"the `key` marker is a rows-schema surface (the table's natural key); it has no meaning on a `type` field",
 						"move the schema to `rows "+x.Name+"` if this shape is a table, or drop the marker"))
 				}
+				if field.Nullable {
+					// The stray-`?` refusal (record-surface arc I4, §3.2): the
+					// nullable field is a rows-schema record surface — the
+					// record literal may omit it and the wire omits the key —
+					// and a `type` record is always total, so the marker there
+					// is refused, never silently ignored.
+					c.add(belayerr.NullableMarker(site.Line, site.Col, "type", x.Name, field.Name))
+				}
 			}
 			if c.declStoresScope(x.Name, nil) {
 				c.add(belayerr.Scope(site.Line, site.Col,
@@ -1341,6 +1349,14 @@ func (c *checker) checkWhen(fs *FunctionSummary, scope *Scope, x *syntax.WhenExp
 // interfaces and their methods, declared composites, partition verbs) is an
 // E_UNMATCHED_WORD typo (M23), not a silently opaque condition.
 func (c *checker) checkCondition(scope *Scope, v syntax.VerbInstance, line, col int) Type {
+	// The has-guard citation (record-surface arc I4, design-record-surface
+	// §3.5): `row.has(.field)` is a Bool guard predicate on a Row receiver.
+	// The caller's pushAssume records it in the branch assumption stack; the
+	// obligation is discharged in fieldAccessType. Non-`has` citations keep
+	// the ordinary paths untouched.
+	if t, handled := c.checkHasCitation(scope, v, line, col); handled {
+		return t
+	}
 	if !v.HasArgs {
 		if c.knownCitation(v.Name) {
 			return BoolType()
@@ -2764,6 +2780,16 @@ func (c *checker) checkCall(fs *FunctionSummary, scope *Scope, x *syntax.CallBod
 		if typ, handled := c.checkChainedMethod(fs, scope, x, sym, callee); handled {
 			return typ
 		}
+	}
+
+	// The has-guard is a CITATION, never a value (record-surface arc I4,
+	// design-record-surface §3.5): `row.has(.field)` cited in value position —
+	// `let b = row.has(.field)` or inside a comparison — would smuggle a
+	// presence fact into a value comparison, exactly the three-valued trap the
+	// design structurally refuses. The one legal spelling is the `when`
+	// condition, where the checker proves the guard for the branch body.
+	if sym, ok := x.Callee.(*syntax.SymExpr); ok {
+		c.checkHasValuePosition(scope, x, sym)
 	}
 
 	// Type-directed built-in methods (M10): `s.len()`, `n.to_str()`. The

@@ -129,6 +129,13 @@ func (in *Interp) evalRowsConstruction(env *Env, x *syntax.CallBodyExpr, schema 
 	}
 	for _, field := range schema.Order {
 		if _, ok := vals[field]; !ok {
+			if schema.Nullable[field] {
+				// The §3.3 relaxation (record-surface arc I4): a nullable
+				// field's omission is legal — the constructed Row simply lacks
+				// the key, and the wire omits it. Defense in depth stays
+				// fail-closed for non-nullable fields.
+				continue
+			}
 			return nil, belayerr.Runtime(x.Line, x.Col,
 				"missing field `"+field+"` in construction of `"+schema.Name+"`",
 				"every field is required")

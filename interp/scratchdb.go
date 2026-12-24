@@ -498,29 +498,44 @@ func (d *ScratchDB) AggregateFor(table string, sv ScopeValue, nowMillis int64, o
 }
 
 // foldScopedRows is the shared in-memory aggregate fold. It returns AggEmpty
-// for no rows and AggBadField when any row lacks an Int field. Iteration order
-// is irrelevant to the result; the arithmetic is exact and deterministic.
+// for no rows — and for an all-absent field, the record-surface arc I4 §3.6
+// aggregate skip: a nullable field's omitted key is NOT a value, so the fold
+// skips the row entirely (SUM skipping absent is honest — this is the one
+// place the three-valued trap would otherwise sneak back in), while a PRESENT
+// non-Int field still refuses AggBadField. The `avg` divisor is the folded
+// count — the number of rows whose field is present — never len(rows).
+// Iteration order is irrelevant to the result; the arithmetic is exact and
+// deterministic.
 func foldScopedRows(rows []*RowValue, op, field string) (int64, AggStatus) {
-	if len(rows) == 0 {
-		return 0, AggEmpty
-	}
 	var total int64
 	var best int64
-	for i, row := range rows {
-		n, ok := rowInt(row, field)
+	count := 0
+	for _, row := range rows {
+		v, present := row.Fields[field]
+		if !present {
+			// The skip-absent: the key's omission is the field's absence, not
+			// a type error — skip the row, never fold a missing value.
+			continue
+		}
+		iv, ok := v.(IntValue)
 		if !ok {
 			return 0, AggBadField
 		}
-		if i == 0 || (op == "min" && n < best) || (op == "max" && n > best) {
+		n := int64(iv)
+		if count == 0 || (op == "min" && n < best) || (op == "max" && n > best) {
 			best = n
 		}
 		total = int64(uint64(total) + uint64(n))
+		count++
+	}
+	if count == 0 {
+		return 0, AggEmpty
 	}
 	switch op {
 	case "sum":
 		return total, AggValue
 	case "avg":
-		return total / int64(len(rows)), AggValue
+		return total / int64(count), AggValue
 	case "min", "max":
 		return best, AggValue
 	}

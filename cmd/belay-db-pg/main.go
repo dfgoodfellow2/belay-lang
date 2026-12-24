@@ -1331,7 +1331,14 @@ func aggregateFold(sc *dbproto.Scope, op, field string, rows []dbproto.Row) (*in
 			continue
 		}
 		fv, ok := row.Fields[field]
-		if !ok || fv.I == nil {
+		if !ok {
+			// The aggregate skip-absent (record-surface arc I4, §3.6): a
+			// nullable field's omitted key is the field's ABSENCE, not a type
+			// error — the row is skipped, never folded as a missing value. A
+			// present non-Int still refuses BadField below.
+			continue
+		}
+		if fv.I == nil {
 			return nil, false, "field ." + field + " is not Int on row " + rowIDText(row)
 		}
 		n := *fv.I

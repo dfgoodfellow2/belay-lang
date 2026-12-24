@@ -524,6 +524,18 @@ func buildSchemaMeta(schema *construct.RowsSchema, foreignName string) (*dbproto
 	// from day one (single = length 1); the checker is the marker's authority,
 	// so a key name here is a declared field by construction.
 	meta.KeyFields = append(meta.KeyFields, schema.KeyFields...)
+	// The nullable surface (record-surface arc I4, §3.4): the reserved flag
+	// rides the declare metadata — the child does NOT consume it (JSONB holds
+	// a missing key natively; there is no DDL to derive), but the channel
+	// carries it so the future field-query arc has the bit without a reshape.
+	for _, name := range schema.Order {
+		if schema.Nullable[name] {
+			if meta.Nullable == nil {
+				meta.Nullable = map[string]bool{}
+			}
+			meta.Nullable[name] = true
+		}
+	}
 	return meta, nil
 }
 

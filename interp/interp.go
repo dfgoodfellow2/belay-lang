@@ -919,6 +919,25 @@ func (in *Interp) evalCondition(env *Env, v syntax.VerbInstance, line, col int) 
 	if err := in.tick(line, col); err != nil {
 		return nil, err
 	}
+	// The has-guard citation (record-surface arc I4, §3.5): `row.has(.field)`
+	// answers the row's own field PRESENCE at run time — the checker-proven
+	// Bool guard evaluates against the row's key set, where absence is the
+	// omitted key, never a value. The gate is fail-closed: a receiver that
+	// does not resolve to a row value (through the ordinary scope, which the
+	// `when ok(row)` dispatch-arm payload binding feeds too), a non-atom or
+	// non-`.` argument, or a bare `has` falls through to the ordinary
+	// condition paths, never a guessed Bool.
+	if strings.HasSuffix(v.Name, ".has") && len(v.Name) > len(".has") &&
+		len(v.Args) == 1 && v.Args[0].Kind == syntax.ArgAtom &&
+		strings.HasPrefix(v.Args[0].Value, ".") {
+		recv := strings.TrimSuffix(v.Name, ".has")
+		if row, ok := env.Lookup(recv); ok {
+			if rv, ok := row.(*RowValue); ok {
+				_, present := rv.Fields[v.Args[0].Value[1:]]
+				return BoolValue(present), nil
+			}
+		}
+	}
 	if !v.HasArgs {
 		return in.evalSym(env, &syntax.SymExpr{Name: v.Name, Line: line, Col: col})
 	}

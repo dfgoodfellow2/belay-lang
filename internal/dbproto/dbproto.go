@@ -180,6 +180,15 @@ type SchemaMeta struct {
 	// they gain meaning (I6/I7).
 	Secrecy   map[string]bool `json:"secrecy,omitempty"`
 	Queryable map[string]bool `json:"queryable,omitempty"`
+	// Nullable is the record-surface arc's nullable flag (I4,
+	// design-record-surface §3.4): per-field flags keyed by field name, the
+	// RESERVE-THE-BIT-NOW pattern (the storage §10 lesson) — the flag rides
+	// the channel so a future field-query arc has it without a reshape, and
+	// the child does NOT consume it: the fields blob is JSONB, absence is the
+	// key's omission (no column, no DDL, no wire change), so there is nothing
+	// for the child to derive from it yet. Empty means no nullable field (the
+	// pre-arc shape, byte-identical on the wire).
+	Nullable map[string]bool `json:"nullable,omitempty"`
 }
 
 // Request is one framed request. Trace is a child-side diagnostic hook (it

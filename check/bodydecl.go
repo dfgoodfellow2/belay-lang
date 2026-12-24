@@ -69,6 +69,13 @@ func (c *checker) checkBodyDecl(x *syntax.BodyDecl, site syntax.DeclSite) {
 				"the `key` marker is a rows-schema surface (the table's natural key); it has no meaning on a `body` field",
 				"drop the marker — a request body has no natural key, the route's Principal is its identity"))
 		}
+		if f.Nullable {
+			// The stray-`?` refusal (record-surface arc I4, §3.2): a body
+			// field is always present in every request value — there is no
+			// record-omission surface on the request side — so the marker is
+			// refused, never silently ignored.
+			c.add(belayerr.NullableMarker(site.Line, site.Col, "body", x.Name, f.Name))
+		}
 		if f.Name == "" || f.Type == nil {
 			continue
 		}

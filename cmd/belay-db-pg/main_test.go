@@ -775,9 +775,12 @@ func TestAggregateFold(t *testing.T) {
 		t.Fatalf("sum(empty) = (%v, %v, %q), want empty", v, empty, bad)
 	}
 
-	// A missing or non-Int field fails closed with the first offending row id.
-	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".nonesuch", rows); v != nil || empty || !strings.Contains(bad, "field .nonesuch is not Int on row 1") {
-		t.Fatalf("sum(missing field) = (%v, %v, %q)", v, empty, bad)
+	// A missing field is the §3.6 skip-absent (record-surface arc I4): the
+	// omitted key is the field's ABSENCE, not a type error — the row is
+	// skipped, so an all-absent fold is the Empty fact. A PRESENT non-Int
+	// still fails closed with the first offending row id.
+	if v, empty, bad := aggregateFold(sc, dbproto.OpSumFor, ".nonesuch", rows); v != nil || !empty || bad != "" {
+		t.Fatalf("sum(missing field) = (%v, %v, %q), want the empty fold", v, empty, bad)
 	}
 	str := rowSet([2]int64{1, 7}, [2]int64{2, 8})
 	str[1].Fields["value"] = dbproto.NewString("eight")

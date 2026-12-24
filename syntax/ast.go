@@ -220,12 +220,20 @@ type TypeDecl struct {
 // by the checker — and the checker is the marker's authority: at most one key
 // per schema, never on a Secret field (the key is the record's public
 // identity), and implicitly required (the identity cannot be absent).
+// Nullable marks the record-surface arc's nullable field (I4): a field the
+// table's rows schema declares `name: Type?` (the marker is a trailing `?`
+// after the type; the TYPE itself is not widened — a named value is still
+// checked against the declared inner type). It is only meaningful on a rows
+// schema — a `type`/`body` field carrying it is refused by the checker — and
+// it is the checker's authority that a nullable key is a contradiction: the
+// key is the record's identity and cannot be absent.
 type FieldDecl struct {
-	Name  string
-	Taint bool
-	Key   bool
-	Type  *Type
-	Claim Expr
+	Name     string
+	Taint    bool
+	Key      bool
+	Nullable bool
+	Type     *Type
+	Claim    Expr
 }
 
 // BodyDecl is a nominal JSON request body schema (T-1):
@@ -261,6 +269,13 @@ type BodyDecl struct {
 // — at most one key field per schema (the checker is the authority; the
 // metadata carries `KeyFields` composite-ready from day one, so a later
 // composite key is a validation relaxation, not a plumbing change).
+//
+// A field may be marked nullable (record-surface arc I4): a trailing `?`
+// after the type makes the field optional in the record literal, and its
+// absence is the key's omission on the wire — the JSONB natural model, no
+// new tag (§3.4). Absence is NOT a value: reading the field back requires a
+// checker-proven has guard (`when row.has(.title)`), and the type itself is
+// not widened — a named value is checked against the declared inner type.
 //
 // A rows schema is deliberately NOT a `type`: it describes the opaque `Row` the
 // data foreign returns, so it has no constructors and no values of its own. It

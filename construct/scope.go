@@ -91,6 +91,13 @@ func mergeScopes(dst, other map[string]*ScopeInfo) {
 // future field-query may filter on (§10: defaults never expose). Neither flag
 // has a source spelling yet; the maps exist so the construct table is the one
 // place the flags live when the syntax lands.
+//
+// Nullable carries the record-surface arc's nullable flag (I4, keyed by field
+// name like the other flags): a field whose rows-schema declaration carries
+// the trailing `?`. A nullable field is OPTIONAL in the record literal — its
+// omission is legal and the wire omits the key (§3.3/§3.4) — and its type in
+// Fields is the declared inner type, never a widened `Type?`: absence is not
+// a value (the three-valued trap is structurally avoided).
 type RowsSchema struct {
 	Name   string
 	Table  string
@@ -104,6 +111,7 @@ type RowsSchema struct {
 	KeyFields []string
 	Secrecy   map[string]bool
 	Queryable map[string]bool
+	Nullable  map[string]bool
 }
 
 // reservedTenancyColumns is the auto-injected set (ruling 2): every declared
@@ -143,6 +151,7 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 		fields := make(map[string]Type, len(x.Fields))
 		order := make([]string, 0, len(x.Fields))
 		secrecy := map[string]bool{}
+		nullable := map[string]bool{}
 		var keys []string
 		for _, f := range x.Fields {
 			t := FromSyntax(f.Type)
@@ -155,6 +164,14 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 			// collect stays diagnosis-free by construction.
 			if f.Key {
 				keys = append(keys, f.Name)
+			}
+			// The nullable surface (record-surface arc I4, §3.2): a `?`-marked
+			// field's name joins Nullable. The marker's validity (never on a
+			// key — the identity cannot be absent; never outside a rows
+			// schema) is the checker's judgment; the collect stays
+			// diagnosis-free by construction.
+			if f.Nullable {
+				nullable[f.Name] = true
 			}
 			// The Secrecy flag is the §9.2.3 field class, decided by the TYPE
 			// (never the name): a field declared `Secret<String>` is a Secret
@@ -174,6 +191,7 @@ func collectRowsSchemas(decls []syntax.Decl) map[string]*RowsSchema {
 			KeyFields: keys,
 			Secrecy:   secrecy,
 			Queryable: map[string]bool{},
+			Nullable:  nullable,
 		}
 	}
 	return out

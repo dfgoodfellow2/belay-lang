@@ -1863,7 +1863,7 @@ func (p *parser) parseDeclBody(what string) (string, int, int, bool) {
 }
 
 // parseStructFields parses the fields of a struct body. Each field is
-// `[taint] name: Type [key] [where claim]`, separated by newlines and/or
+// `[taint] name: Type [?] [key] [where claim]`, separated by newlines and/or
 // commas. The `key` marker is the record-surface arc's natural-key field
 // (I1): the contextual identifier `key` directly after the type — never a
 // reserved word, so `key` stays a legal field name (`a: String, key: Int`
@@ -1872,6 +1872,13 @@ func (p *parser) parseDeclBody(what string) (string, int, int, bool) {
 // pre-marker behavior byte-for-byte). The checker is the marker's
 // authority: one key per rows schema, never on a Secret field, and never on
 // a `type`/`body` field, where it has no meaning.
+//
+// The `?` marker is the record-surface arc's nullable field (I4): a single
+// trailing `?` after the type marks the field optional in the record literal
+// (the wire omits the key; §3.3's relaxation). It parses on any struct body
+// so a misplacement is a CHECK refusal with positions, not a lex error; the
+// checker refuses it on a `type`/`body` field and on a `key` field (the
+// identity cannot be absent).
 func (p *parser) parseStructFields(typeName string) []FieldDecl {
 	var fields []FieldDecl
 	for {
@@ -1893,6 +1900,9 @@ func (p *parser) parseStructFields(typeName string) []FieldDecl {
 		f.Type = p.parseType()
 		if p.err != nil {
 			return fields
+		}
+		if p.accept(TokQuestion) {
+			f.Nullable = true
 		}
 		if p.peek().Kind == TokIdent && p.peek().Text == "key" && p.peekN(1).Kind != TokColon {
 			p.next()
