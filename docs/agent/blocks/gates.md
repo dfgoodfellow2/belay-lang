@@ -26,6 +26,10 @@ Three docs are **generated**, and a test fails if any is stale:
 
 **Regen order is diagnostics-then-refs**: `refs` indexes `docs/*.md`, which *includes* `DIAGNOSTICS.md`, so refs must run after diagnostics to index the fresh content. When a change adds an E-code or a rule citation, regen diagnostics first, then refs, then re-run the tests. Never hand-edit either file — change the source and regenerate.
 
+## The -race rung (the concurrency arc's witness)
+
+The concurrency arc's posture is evidence-backed, so the race detector is a NAMED rung, not an optional extra: the concurrent surfaces — the serve door's gate/store/login-budget pins, the concurrent-serve harness (`serve_concurrent_test.go`, the program-identity pin), and the runloop trace-equivalence pin — run green under `-race` with **zero data races**. A box that cannot run the whole suite under the detector concurrently (the ASan+race peak) runs it with `-p 1` — serial packages, same coverage. A new concurrent surface lands with its race witness in the same commit; a race report is a red rung, never a fix-up note.
+
 ## Cross-platform
 
 The `GOOS` matrix is the honest-platform story, not a uniform promise: **linux** is full (Landlock foreigns, `openat2` fs-real, the termios tty prompt); **darwin** gets the fs-real gate and the tty prompt via TIOCGETA/TIOCSETA; **windows** fails closed where the OS cannot prove the confinement (no race-proof path resolution, no echo-off tty) — `interp/fsreal_windows.go` and `interp/osconfine_windows.go` refuse loudly rather than pretend. The build tags live in `interp/fsreal_{linux,windows,other}.go`, `interp/osconfine_*.go`, and `cmd/belay/prompt_{linux,darwin,other}.go`.

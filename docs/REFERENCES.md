@@ -1636,7 +1636,7 @@ In-repo: [docs/GRAMMAR.md § The kernel session store (AP-1)](GRAMMAR.md#the-ker
 Cited at:
 
 - `backend/asan_session_test.go`: 3
-- `docs/GRAMMAR.md`: 5365, 5396, 7165
+- `docs/GRAMMAR.md`: 5365, 5396, 7207
 - `interp/gym.go`: 194
 - `interp/identity.go`: 418
 - `interp/session_ap1_test.go`: 32, 59, 75, 89, 107, 117, 130
@@ -1655,7 +1655,7 @@ Cited at:
 - `backend/serve_parity_test.go`: 11
 - `backend/verify_parity_test.go`: 3
 - `cmd/auth-core/main.go`: 111
-- `docs/GRAMMAR.md`: 3424, 3427, 3439, 5400, 7140, 7149, 7188
+- `docs/GRAMMAR.md`: 3424, 3427, 3439, 5400, 7182, 7191, 7230
 - `docs/HISTORY.md`: 2159
 - `docs/SKILLS.md`: 224
 - `interp/authcore_mint_test.go`: 5
@@ -1673,7 +1673,7 @@ Cited at:
 
 - `backend/identity_ap3_test.go`: 3
 - `backend/route_emit.go`: 157
-- `docs/GRAMMAR.md`: 5400, 5404, 5406, 7176, 7178
+- `docs/GRAMMAR.md`: 5400, 5404, 5406, 7218, 7220
 - `interp/ap3_test.go`: 8
 - `interp/freshness.go`: 3
 - `interp/identity.go`: 188, 199
@@ -1813,7 +1813,7 @@ Cited at:
 - `check/runloop_test.go`: 113
 - `check/runlooplaw.go`: 11
 - `cmd/belay/serve.go`: 1304
-- `docs/GRAMMAR.md`: 6434, 6445, 6448, 7106
+- `docs/GRAMMAR.md`: 6434, 6445, 6448, 7148
 - `docs/HISTORY.md`: 1813, 1817, 1822, 1824, 1835, 1836
 - `docs/SKILLS.md`: 401
 - `docs/TOUR.md`: 32, 58
@@ -1939,7 +1939,7 @@ Cited at:
 - `cmd/belay/serve.go`: 138, 398, 562, 651
 - `cmd/belay/serve_concurrent_test.go`: 350
 - `cmd/belay/serve_db_test.go`: 15, 81
-- `docs/DEPLOY.md`: 260
+- `docs/DEPLOY.md`: 261
 - `docs/GRAMMAR.md`: 3, 4, 3799, 3801, 4758, 4763, 4766, 4768
 - `docs/HISTORY.md`: 40, 1265, 1290, 1292, 1294, 3178, 3391, 3395, 3397, 3616, 3618, 3621, 3623, 3624, 3627, 3869, 3870
 - `interp/selfconfine.go`: 3
@@ -2119,7 +2119,7 @@ Cited at:
 - `backend/asan_test.go`: 9, 15, 46, 350
 - `backend/loop_host_test.go`: 23
 - `backend/serve_test.go`: 766
-- `docs/GRAMMAR.md`: 7103
+- `docs/GRAMMAR.md`: 7145
 - `docs/HISTORY.md`: 2060, 2092, 2095, 2156
 - `docs/RC-SOUNDNESS.md`: 225, 249
 - `interp/gym.go`: 250, 351
@@ -2130,7 +2130,7 @@ In-repo: [docs/GRAMMAR.md § C-2 the memory model (Perceus RC in the codegen)](G
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6967, 6969
+- `docs/GRAMMAR.md`: 7009, 7011
 - `docs/HISTORY.md`: 2036, 2038, 2098, 2173
 - `docs/RC-SOUNDNESS.md`: 1, 236, 238, 302, 310
 
@@ -2141,7 +2141,7 @@ In-repo: [docs/GRAMMAR.md § C-3 the compiled serve tier (a Belay web backend co
 Cited at:
 
 - `backend/runloop.go`: 16, 403
-- `docs/GRAMMAR.md`: 6434, 7082, 7084, 7103
+- `docs/GRAMMAR.md`: 6434, 7124, 7126, 7145
 - `docs/HISTORY.md`: 1828, 2102, 2105, 2108, 2156, 2175
 - `docs/RC-SOUNDNESS.md`: 96, 273, 315
 
@@ -2320,7 +2320,7 @@ Cited at:
 - `backend/session_runtime_test.go`: 14
 - `cmd/belay/serve.go`: 12, 1852
 - `cmd/belay/serve_test.go`: 363, 402
-- `docs/GRAMMAR.md`: 3719, 3775, 3785, 7101, 7155
+- `docs/GRAMMAR.md`: 3719, 3775, 3785, 7143, 7197
 - `docs/HISTORY.md`: 1262, 1263, 2132
 - `docs/VENDORED.md`: 71
 - `interp/identity.go`: 366
@@ -2373,7 +2373,7 @@ In-repo: none; defined outside the repository by design (see below).
 
 Cited at:
 
-- `docs/GRAMMAR.md`: 6899
+- `docs/GRAMMAR.md`: 6941
 
 #### `D-T1`
 

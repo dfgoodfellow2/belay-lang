@@ -1,6 +1,8 @@
 # Design — the concurrency arc: per-request concurrency and the language
 
-> **STATUS: DESIGN — INVESTIGATION → DESIGN note; BUILD-PLANNED (§9), ARC UNSCHEDULED (I8).**
+> **STATUS: BUILT — the arc's I1–I7 LANDED (2026-12-23, commits through the
+> concurrency-arc tail on `design/tenancy-kind-agnosticism`); I8 (the pool
+> rider) UNSCHEDULED. §9.8's DoD is checked in the update note below.**
 > This note is the philosophy proof and the mutable-surface census for the
 > concurrency arc. It **composes with**:
 > - `.redteam/design-storage-generalization.md` — the honest-limits and
@@ -31,6 +33,30 @@
 > is resolved at §9.9 (the bounded-default window, owner 2026-12-23: the cap
 > lands at the I2 cutover). Product code still unchanged
 > by this pass.
+>
+> **UPDATED 2026-12-23 — THE ARC IS BUILT (I6 `99f7564` + the docs commit):**
+> I1 (`gym.in` split), I2 (the rt.mu cutover + the one-RWMutex session store +
+> the bounded `serveMaxInFlight = 64` gate), I3 (the child-set shape: set-wide
+> IDs, broadcast declares, the `dbRoutePolicy` seam + the census-cell guards),
+> I4 (admission-order-seeded `random`/`clock`), I5 (the concurrent-serve
+> harness + the program-identity pin, green under `-race` with 96 clients),
+> and I6 (the user-facing `--max-in-flight` flag + the runloop trace pin:
+> `TestRunloopTraceAdmissionOrderEqualsTraceOrderUnderConcurrency` — the
+> committed record is byte-identical serial vs concurrent in the same
+> admission order; the db + live-loop refusal re-asserted) are all landed.
+> **The §9.8 DoD is checked:** the PIP pin green under `-race`; the corpus
+> 172/172 with README + gates.md + sitegen agreeing in the same commit; the
+> CONCURRENCY POSTURE audited (every census cell named and guarded, nothing
+> outside the three-item mutable set mutated); the child-set's seven
+> requirements landed (I3, pool = extension not rework); the honest-limits
+> docs updated (this commit: db.md's posture is the delivered contract,
+> backend.md names the compiled tier's serialized deferral, gates.md names
+> the `-race` rung, GRAMMAR.md carries the host's story, README/DEPLOY name
+> the ceilings, the pg-pool rider maturing at I8); the five rulings folded
+> and the three redesign items landed (`gym.in`, `rng`, `obsSteps` in I1/I4);
+> the C-tier boundary honored (no concurrently-served compiled cell, the
+> parity contract unwidened). The records-indexer is unblocked. I8 (the
+> child-pool sizing) remains unscheduled by design.
 
 ---
 

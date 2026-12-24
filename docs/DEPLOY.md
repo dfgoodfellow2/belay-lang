@@ -212,12 +212,13 @@ There is no silent fallback to the sqlite child.
 `pgxpool` — MaxConns 4, MinConns 1, MaxConnLifetime 30m, MaxConnIdleTime 5m,
 HealthCheckPeriod 1m. The sizing target is **reconnection resilience**, not
 throughput: a dropped or server-restarted connection is re-established by the
-pool instead of killing the child. v1's serve is serialized (one request at a
-time under the shared-runtime lock; deterministic replay depends on it), so
-the pool never carries more than one in-flight query in practice — it is the
-connection layer only, never a worker pool. Pool behavior under a truly
-concurrent serve joins the unstarted concurrency arc; nothing here pre-builds
-for it.
+pool instead of killing the child. The serve door itself is now concurrent,
+bounded by its admission gate (`--max-in-flight`, default 64), but the child
+remains the single-writer serialization point (the child-set at set size 1),
+so the pool never carries more than one in-flight query in practice — it is
+the connection layer only, never a worker pool. Pool sizing under the
+concurrent serve's burstiness is the I8 owner question; nothing here
+pre-builds for it.
 
 **5. Mind the trust boundary.** The Postgres server holds the whole table,
 exactly as the sqlite file does for the bundled engine: the language's scope

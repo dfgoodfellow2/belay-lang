@@ -4736,16 +4736,16 @@ The full story:
    lists are incomplete and fail silently, so the lint teaches and never
    protects — the type is the mechanism.
 
-7. **The pool is sized for resilience under the serialized v1 serve, and the
-   concurrency rider is recorded.** `belay-db-pg` serves through a small
+7. **The pool is sized for resilience, and the concurrency rider matures at I8.** `belay-db-pg` serves through a small
    bounded `pgxpool` (MaxConns 4, MinConns 1, MaxConnLifetime 30m,
    MaxConnIdleTime 5m, HealthCheckPeriod 1m) so a dropped or server-restarted
-   connection is re-established instead of killing the child. v1's serve is
-   **serialized** (one request at a time under the shared-runtime lock —
-   deterministic replay depends on it), so the pool never carries more than
-   one in-flight query in practice; the pool is the connection layer only,
-   never a worker pool. True concurrent route serving, and pool sizing
-   under it, is the **unstarted concurrency arc** (the owner's rider,
+   connection is re-established instead of killing the child. The serve door
+   is now **concurrent, bounded by its admission gate** (`--max-in-flight`,
+   default 64 — the named `serveMaxInFlight` constant), but the child remains
+   the single-writer serialization point (the db child-set at set size 1), so
+   the pool never carries more than one in-flight query in practice; the pool
+   is the connection layer only, never a worker pool. Pool sizing under the
+   concurrent serve's burstiness is the **I8 owner question** (the rider,
    recorded 2026-12-20): nothing here pre-builds for it, and no v1 surface
    depends on it.
 
@@ -6717,6 +6717,48 @@ check that reads `p.role()` before touching state. Its committed trace
 then a byte-exact deterministic fold. Build new services from that skeleton — a
 new event is a new variant, a new transition is a pure handler, and a new reader
 reads the same state.
+
+## The serve's concurrency (the host's story, not the language's)
+
+The concurrency arc (design-concurrency §9, landed 2026-12-23) adds **zero
+language surface**: no keyword, no verb, no type, no annotation. A program
+cannot name concurrency (a route is already a pure fn) and cannot observe the
+schedule except through the two documented streams (§4.3). The whole story is
+the host's, and it is honest:
+
+- **The host owns the mutation.** Language-level values stay immutable; the
+  mutable host infrastructure — the session store, the adapter's token and
+  budget maps, the operator log — is guarded by name (the
+  HOST-OWNS-MUTATION RULE, one RWMutex per guarded store). A route body is a
+  pure function over its inputs, so concurrent bodies cannot corrupt each
+  other's values.
+- **The serve is concurrent and bounded.** `belay serve` runs route bodies
+  concurrently behind the admission gate: `--max-in-flight N` bounds how many
+  bodies evaluate at once (the preflight and the response write sit outside
+  the bound). The default is the named constant `serveMaxInFlight = 64` — a
+  reviewable constant, never a magic number ("defaults never expose");
+  `--max-in-flight 0` is the operator's explicit unbounded opt-out, never a
+  default. The flag is a plain deployment knob, not a governed one: it
+  creates no authority, so it appears in the consent banner instead of the
+  policy preamble.
+- **The program-identity property is pinned.** The same requests served
+  concurrently produce the same responses as served serially: each response
+  byte-identical to its serial twin, the store's final state identical, zero
+  data races under the detector. The program-observable streams (`random`,
+  the harness `clock`) derive from the door's ADMISSION ORDER — the order
+  requests are admitted is a defined, door-owned input — never from
+  goroutine scheduling, map iteration, or wall-clock noise.
+- **The runloop trace is admission-order-equivalent.** The loop's inbox
+  serializes admission (its mutex IS the ordering), so a loop fed events
+  concurrently commits the byte-identical `tracepin.Record` a serial replay
+  commits over the same admission order. Admission order is trace order;
+  nothing untraced can enter the record.
+- **The honest ceilings.** The bound governs evaluation, not the database: db
+  throughput stays one child round-trip at a time (the child is the
+  single-writer serialization point; the future child pool is the I8 rider).
+  The compiled C serve stays serialized (the parity contract is not
+  widened). A mapped database plus a live loop is refused (each Gym would
+  open its own db client on the same file).
 
 ## M-arc② the ArenaCapability (confined regions beside the GC)
 

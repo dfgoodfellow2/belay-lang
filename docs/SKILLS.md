@@ -534,7 +534,7 @@ no free. The argument is `docs/RC-SOUNDNESS.md`; the measurements are
 | `belay run FILE` | execute `main` in the sandboxed gym |
 | `belay run FILE --route 'POST /login' --param name=value` | execute one declared route without a socket |
 | `belay run --events FILE FILE` | replay a finite runloop trace in the gym (the runloop trace replay) |
-| `belay serve --listen 127.0.0.1:8080 FILE` | open the deployment listener (governed flag) |
+| `belay serve --listen 127.0.0.1:8080 FILE` | open the deployment listener (governed flag; route bodies run concurrently, bounded by `--max-in-flight` — default 64, `0` means explicitly unbounded) |
 | `belay serve --loop-events FILE FILE` | host the live loop against an append-only JSONL stream |
 | `belay build FILE` | lower the program to C and emit a binary — the C-arc: identity, foreigns, the runloop, and the serve harness |
 | `belay test FILE` | run laws, contract claims, and the red-team corpus |
