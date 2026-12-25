@@ -169,6 +169,10 @@ Two branches off the spine, not on it:
 figure, not a promise — the storage §7.9 lesson: every increment ran 3–6× the
 LOC estimate because the pins are the budget).
 
+> Amended 2026-12-24: the record-surface arc adds ~1–2 increments to the
+> db-client block's band (~**11–16** total) — see the amendment below for the
+> honest restatement.
+
 | block | lanes | LOC |
 |---|---|---|
 | harness extension | 1 | 300–600 |
@@ -205,6 +209,62 @@ secrets store shares the Secret value model; the kind clause and multi-table
 branch off the declare/selector link. The independent gaps (identity.bind, the
 time family, telemetry, the harness cells) are the cheap on-ramp and can land
 before or alongside the spine without ordering constraints.
+
+## Amendment (2026-12-24): the record-surface arc widened the interpreter-only gap
+
+Written at `d6b92f4` on `design/tenancy-kind-agnosticism`, after the
+record-surface arc's six increments landed (the design + build plan:
+`.redteam/design-record-surface.md`; the C-tier boundary note is that doc's §9:
+these surfaces are interpreter-first, the compiled tier speaks no dbproto, and
+"the audit's matrix grows a row per ruling when it [the C-parity arc] does" —
+this amendment is that growth). The matrix's rows grow:
+
+- **Bulk entries** — `insert_for(p, [r…])`, the `Rows`/`Batch`/`Final` frames
+  on the wire, the per-call chunked transaction — **interpreter-only**. C gap:
+  **moderate** — the db client first, then the framing extension (the client's
+  op loop must carry the chunked multi-frame op, not just the one-shot CRUD
+  verbs).
+- **Nullable fields** — `String?`, absence-by-omission on the wire, the
+  has-guard `E_HAS_GUARD` discipline — **interpreter-only**. C gap:
+  **moderate** — a nullable representation in the C value model (the 4-tag
+  model has no absent-field shape) plus the has-guard lowering — or its honest
+  refusal, which is itself a tier-parity statement to pin.
+- **Keyed mutation** — `upsert_for`/`row_for_key`/`delete_for_key`, native
+  ON CONFLICT over the UNIQUE expression index — **interpreter-only**. C gap:
+  **moderate-large** — the expression-index DDL must be derived in the C
+  child's dialect (both children), plus the keyed verb surface itself (the
+  scoped-keyed-verbs rule rides the interpreter's tenancy belt; the C tier has
+  no belt until the client lands).
+- **Natural keys** — `field: String key` declares; `KeyFields` rides the
+  declare channel — **rides the db client row** (the field name is already
+  allowlist-gated vocabulary; no separate gap beyond `SchemaMeta` carrying it).
+- **The multi-table wire** (N declares per child, I1 of the tenancy arc) —
+  **interpreter-only**; it widens the C db-client increment from single-table
+  to multi-table. The audit's own note in (f) stands (+200–500 LOC over the
+  single-table registry the client link needs anyway); it is now carried by a
+  larger surface, not a smaller one.
+- **The record-surface corpus** — 10 new fixtures, **172→182** — the
+  differential exclusions in (b) grow accordingly: every one of the new
+  `bulk_*`/`nullable_*`/`keyed` fixtures rides the db capability, so they join
+  the (b)-class interpreter-only exclusions the moment the differential
+  harness is re-extended (the same class as the stale `TestScratchDBParity`
+  skip: testable only after the C db client exists).
+
+### The sizing, restated honestly
+
+The record-surface surfaces **add to the db-client block's band** — they do not
+open a new block. The audit's ~**10–14 increments** grows by **~1–2** for the
+new surfaces' C lowering (the bulk framing extension, the nullable value tag +
+has-guard, the keyed verb surface + the expression-index DDL). The honest
+growth statement cites the storage §7.9 lesson the record-surface arc itself
+applied up front (`design-record-surface.md` §9.8): *every increment ran 3–6×
+its LOC estimate because the pins, not the code, are the budget* — so the +1–2
+increments are sized by their pin surfaces (the bulk chunked-transaction pin,
+the nullable absence-by-omission + `E_HAS_GUARD` pins, the ON CONFLICT DDL
+pins ×2 children, the keyed parity cells), and the db-client block's
+900–1,800 LOC band widens with them rather than staying flat. The spine is
+unchanged: everything above still hangs off the dbproto client as the single
+root.
 
 ## Vault alignment
 
