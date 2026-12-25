@@ -32,6 +32,17 @@ carve-out should be explicit and pinned).
 **Owner decision deferred:** name the boundary in the docs now, or design the
 deterministic-observation mode later.
 
+**RESOLVED (owner, 2026-12-24): OPTION B — make it testable anyway.** The
+deterministic-interleaving pin: the concurrency harness's admission FIFO already
+owns the order (no production hook — `rt.admissionNext` is the witness), so run
+the same σ twice and assert identical `rows_since` results *given the identical
+admission order*. The goroutine lottery stops mattering because the harness
+doesn't use it. The boundary itself gets NAMED in the honest-limits docs
+(time-window queries are schedule-observable) AND pinned. The deeper
+snapshot-semantics option — a request's `rows_since` sees exactly the writes
+admitted before it — is recorded as the design fork, deferred until a customer
+needs deterministic time-window reads.
+
 ## V-2. The db-equality definition
 
 The observation half of the rebuild idiom (INDEX-DON'T-REPLACE: the same vault
@@ -41,6 +52,13 @@ indexer's rebuild-compare and unwritten.
 
 **Likely the next design note** (the reporter's assessment).
 
+**RESOLVED (owner, 2026-12-24): SEMANTIC EQUALITY.** The natural-key →
+fields-content mapping, order-insensitive; ids are treated as
+derived-and-non-comparable (deterministic for the same ingest, unstable across
+ingest-order changes). Byte-equality is excluded outright — the sealing nonces
+are fresh per write, so identical content under sealing is impossible, full
+stop. The honest statement is: *the same vault produces the same RECORDS.*
+
 ## V-3. The measured rebuild economics
 
 Now cheap to measure with the bulk surface (the chunked transaction landed —
@@ -48,11 +66,19 @@ Now cheap to measure with the bulk surface (the chunked transaction landed —
 cost at vault scale is unmeasured. Not a design item; a **measurement task** with
 the bulk surface as the instrument.
 
+**RESOLVED (owner, 2026-12-24): DO IT.** The bulk surface (the chunked
+transaction, [design-record-surface.md](design-record-surface.md) §2) is the
+instrument: a benchmark run, and a number in the docs.
+
 ## V-4. F-3 replay economics
 
 The runloop's replay cost under the concurrency arc's trace/admission-order
 semantics ([design-concurrency.md](design-concurrency.md) §4.3–§4.4) — same
 class as V-3: **measurement, not design**.
+
+**RESOLVED (owner, 2026-12-24): DO IT.** Same class — measure the replay cost
+under the admission-order trace semantics
+([design-concurrency.md](design-concurrency.md) §4.3–§4.4).
 
 ## Cross-refs
 
