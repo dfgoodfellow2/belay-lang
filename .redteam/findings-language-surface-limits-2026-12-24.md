@@ -11,6 +11,8 @@
 > record when surfaced 2026-12-23; they lived only in a session summary. This file
 > closes that gap.
 
+> **UPDATE 2026-12-24 — F-1 and F-2 substantially overtaken by the record-surface arc** (`.redteam/design-record-surface.md`, STATUS: BUILT, six increments, corpus 182/182, branch tip `d6b92f4`): bulk = collections on the verbs with chunked all-or-nothing transactions; nullable = `?` + checker-proven has-guards, aggregates skip absent; native atomic REPLACE `upsert_for` + `delete_for_key`, scoped. The general statements below were true at the filing HEAD (`98149f8`) and are kept as the record of what was true; the open items are restated in the Update section at the end of this file.
+
 ## F-1 No optional/nullable row field spelling
 
 **General statement.** A `rows` schema has no optional or nullable field spelling:
@@ -89,3 +91,13 @@ All three statements are consumer-agnostic: remove the witness sections and ever
 requirement still stands on receipts alone. Any design that fires from this file
 must re-state its requirements in the same form and apply the second-consumer
 acceptance test (design-tenancy-kinds.md §8) before implementation.
+
+## Update 2026-12-24 — what remains open after the record-surface arc
+
+1. **The db-equality definition (the observation half of idempotent rebuilds).** `upsert_for` + natural keys gives per-key convergence (insert-or-REPLACE, native atomic, scoped). But "same vault → same db" still has no checkable meaning: there is no db dump/export op (op set at `d6b92f4` has no snapshot op); the pin record's per-event digests hash the declared runloop STATE, not db content (tracepin/record.go:25-28); the ScratchDB↔SQLite parity test compares row IDs only (interp/dbcore_test.go:528-543). A rebuild-verifying consumer needs either a defined equality over (natural key → field values, ignoring regenerated identity columns) or a canonical dump op. Open question for a design note.
+2. **Measured rebuild economics.** Chunked batch transactions change the per-row constant, but the rows-per-rebuild number is still unmeasured — no documented figure exists for how fast N rows move through the pipe (one set-wide request ID per call, chunked across 1 MiB frames; no measured throughput). Measure before any further design.
+3. **F-3 (loop-state durability economics) unchanged** — not touched by the record-surface arc; the replay-economics and checkpoint-contract questions stand as written above.
+4. **New hazards found by the 2026-12-24 audits:**
+   a. **`created_at` tier divergence:** the gym's ScratchDB stamps `created_at` DECREASING with id (interp/scratchdb.go:207-214) while the SQLite child stamps it from the child clock, increasing. `rows_since(t)` is therefore reverse-chronological in the gym and chronological in SQLite — and the pinned parity test compares IDs only, which masks the divergence. This is a candidate tier-parity crack: same program, different `rows_since` result sets across tiers.
+   b. **`id = MAX(id)+1` reuses ids after delete:** deleting the current max row lets the next insert take its id (cmd/belay-db/main.go:1318). Upsert-by-key is immune (keys are content, not identity), but any id-stable external reference is not. Worth a design note only if an id-referencing consumer appears; recorded here so the property is stated, not implicit.
+   c. **Ordering guarantee is id-order only:** every scoped read is `ORDER BY id` (insertion order), `rows_since` is a bare time lower bound with no row cap, no LIMIT/keyset exists (keyset/cursor and `sort_by` remain named futures in docs/GRAMMAR.md). Timeline consumers filter by time and sort the full in-scope set themselves.
