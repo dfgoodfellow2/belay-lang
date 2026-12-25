@@ -24,14 +24,23 @@
 # recorded decision).
 #
 # THE PRE-FLIGHT (phase 0-pre, BEFORE the backup): the projection ships
-# COMMITS, not working-tree edits. Uncommitted changes in the source repo
-# REFUSE the run (exit 2) — the executed trap this closes is the 2026-12-21
-# manual refs-regen that sat uncommitted while a projection ran and silently
-# didn't ship. --allow-dirty is the deliberate case: the dirty paths print
-# and the run continues. The HEAD check is a WARNING, not a refusal: the
-# projection ships whatever HEAD is, so a detached HEAD or a branch other
-# than `main` (the projection's default expectation) is named loudly and the
-# run continues — the branch choice is the owner's.
+# COMMITS, not working-tree edits — and MAIN's tip, not a branch's. Two
+# fail-closed checks. (1) The dirty-tree check: uncommitted changes in the
+# source repo REFUSE the run (exit 2) — the executed trap this closes is the
+# 2026-12-21 manual refs-regen that sat uncommitted while a projection ran
+# and silently didn't ship. --allow-dirty is the deliberate case: the dirty
+# paths print and the run continues. (2) The branch check (2026-12-24): local
+# branches carrying commits not in main REFUSE the run (exit 2) — the
+# projection ships MAIN's tip and only main's tip, so an unmerged branch's
+# work silently does not ship (the 2026-12-24 lesson: the record-surface arc
+# sat unmerged on a design branch and missed the release). The refusal names
+# every unmerged branch and its ahead count with the ff-merge command.
+# --allow-unmerged is the deliberate case: the unmerged branches print and
+# the run continues (e.g. a superseded design branch whose work landed
+# another way). The HEAD check is a WARNING, not a refusal: the projection
+# ships whatever HEAD is, so a detached HEAD or a branch other than `main`
+# (the projection's default expectation) is named loudly and the run
+# continues — the branch choice is the owner's.
 #
 # THE STANDING INVARIANT, restated for the topology: the PUBLIC repo never
 # holds pre-filter objects. Every phase works on the freshly filtered clone
@@ -53,13 +62,19 @@
 # fail-closed.
 #
 # CONTRACT:
-#   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests]
+#   Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests] [--allow-dirty] [--allow-unmerged]
 #
 #   Phase 0-pre the pre-flight — BEFORE the backup. The dirty-tree check:
 #                            uncommitted changes in the source repo REFUSE
 #                            the run (exit 2) — the projection ships COMMITS,
 #                            not working-tree edits. --allow-dirty prints the
 #                            dirty paths and continues (the deliberate case).
+#                            The branch check: local branches carrying
+#                            commits not in main REFUSE the run (exit 2) —
+#                            the projection ships MAIN's tip and only main's
+#                            tip; every unmerged branch and its ahead count
+#                            is named. --allow-unmerged prints the unmerged
+#                            branches and continues (the deliberate case).
 #                            The HEAD check: detached HEAD or a branch other
 #                            than main → loud WARNING (the branch/HEAD
 #                            named), the run continues.
@@ -128,9 +143,10 @@ DO_PUSH=0
 TAG=""
 SKIP_TESTS=0
 ALLOW_DIRTY=0
+ALLOW_UNMERGED=0
 
 usage() {
-  echo "Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests] [--allow-dirty]" >&2
+  echo "Usage: scripts/project-public.sh <path-to-source-repo> [--push] [--tag vX.Y.Z] [--skip-tests] [--allow-dirty] [--allow-unmerged]" >&2
   exit 2
 }
 
@@ -140,6 +156,7 @@ while [[ $# -gt 0 ]]; do
     --tag)        [[ $# -ge 2 ]] || usage; TAG="$2"; shift ;;
     --skip-tests) SKIP_TESTS=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
+    --allow-unmerged) ALLOW_UNMERGED=1 ;;
     -h|--help)    usage ;;
     -*)           echo "unknown flag: $1" >&2; usage ;;
     *)            [[ -z "$SRC" ]] || usage; SRC="$1" ;;
@@ -171,18 +188,22 @@ EXPECTED_IDENTITY="The Belay Authors"
 # published coordinate, and fail-soft if absent).
 BELAY_VAULT="${BELAY_VAULT:-$HOME/Obsidian/Brain}"
 
-# ── Phase 0-pre — the pre-flight (the dirty tree, the HEAD) ──────────────────
+# ── Phase 0-pre — the pre-flight (the dirty tree, the branches, the HEAD) ────
 # Runs FIRST, BEFORE the backup. The projection ships COMMITS, not
 # working-tree edits: uncommitted changes in the source repo refuse the run
 # (exit 2). The executed trap this closes: the 2026-12-21 manual refs-regen
 # sat uncommitted while a projection ran — the change shipped to no repo.
 # --allow-dirty is the deliberate case: the dirty paths print, the run
+# continues. The branch check (2026-12-24) is fail-closed the same way: the
+# projection ships MAIN's tip and only main's tip, so a local branch carrying
+# commits not in main refuses the run (exit 2) — its work would silently not
+# ship. --allow-unmerged is the deliberate case: the branches print, the run
 # continues. The HEAD check is a WARNING, not a refusal: the projection
 # ships whatever HEAD is, so a detached HEAD or a branch other than `main`
 # (the default expectation) is named loudly and the run continues — the
 # branch choice is the owner's.
 PHASE="0/pre-flight"
-echo "═══ phase 0-pre: the pre-flight (the working tree, the HEAD) ═══"
+echo "═══ phase 0-pre: the pre-flight (the working tree, the branches, the HEAD) ═══"
 DIRTY="$(git -C "$SRC" status --porcelain)"
 if [[ -n "$DIRTY" ]]; then
   if [[ "$ALLOW_DIRTY" == "1" ]]; then
@@ -204,6 +225,37 @@ elif [[ "$SRC_BRANCH" != "main" ]]; then
   echo "WARNING (phase 0-pre): $SRC is on branch '$SRC_BRANCH', not 'main' (the projection's default expectation) — the projection ships whatever HEAD is (branch '$SRC_BRANCH')."
 else
   echo "phase 0-pre done: HEAD is on 'main'"
+fi
+
+# The branch check (2026-12-24): the projection ships MAIN's tip and only
+# main's tip — a local branch carrying commits not in main silently does not
+# ship (the executed trap: the record-surface arc sat unmerged on
+# design/tenancy-kind-agnosticism while a projection ran, and the release
+# carried everything but it). Fail-closed like the dirty-tree check: REFUSE
+# (exit 2), naming every unmerged branch and its ahead count with the
+# ff-merge command. --allow-unmerged is the deliberate case: the branches
+# print and the run continues (e.g. a superseded design branch whose work
+# landed another way).
+UNMERGED="$(git -C "$SRC" branch --no-merged main --format='%(refname:short) %(upstream:track)' || true)"
+if [[ -n "$UNMERGED" ]]; then
+  if [[ "$ALLOW_UNMERGED" == "1" ]]; then
+    echo "phase 0-pre: --allow-unmerged — local branches carry commits not in main; proceeding (the deliberate case):"
+    while IFS= read -r row; do
+      NAME="${row%% *}"; TRACK="${row#* }"
+      AHEAD="$(git -C "$SRC" rev-list --count "main..$NAME")"
+      printf '    branch: %s has %s unmerged commit(s)%s\n' "$NAME" "$AHEAD" "${TRACK:+ (upstream: $TRACK)}"
+    done <<< "$UNMERGED"
+  else
+    echo "REFUSAL (phase 0-pre): the projection ships MAIN's tip and only main's tip — local branches carry commits not in main, and their work would silently not ship. Merge each one first, or pass --allow-unmerged:" >&2
+    while IFS= read -r row; do
+      NAME="${row%% *}"; TRACK="${row#* }"
+      AHEAD="$(git -C "$SRC" rev-list --count "main..$NAME")"
+      printf "  branch '%s' has %s unmerged commits; merge it first (git merge --ff-only %s) or pass --allow-unmerged.%s\n" "$NAME" "$AHEAD" "$NAME" "${TRACK:+ (upstream: $TRACK)}" >&2
+    done <<< "$UNMERGED"
+    exit 2
+  fi
+else
+  echo "phase 0-pre done: no local branch carries commits outside main (the projection ships main's tip)"
 fi
 
 # ── Phase 0 — the backup to the private mirror (FAIL-SOFT) ───────────────────
